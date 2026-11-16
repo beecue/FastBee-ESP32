@@ -30,7 +30,7 @@ const ENV_EXPECTATIONS = {
         psram: false,
         ds18b20: true,
         ota: false,
-        libIgnore: ['NimBLE-Arduino'],
+        libIgnore: ['IRremoteESP8266', 'NimBLE-Arduino'],
         networkAdapters: { ethernet: false, cellular: false },
         adapterSourceFilter: 'wifi-only',
         forbiddenAdapterLibs: ['TinyGSM', 'SSLClient']
@@ -68,7 +68,7 @@ const ENV_EXPECTATIONS = {
         psram: false,
         ds18b20: true,
         ota: false,
-        libIgnore: ['NimBLE-Arduino'],
+        libIgnore: ['IRremoteESP8266', 'NimBLE-Arduino'],
         networkAdapters: { ethernet: false, cellular: false },
         adapterSourceFilter: 'wifi-only',
         forbiddenAdapterLibs: ['TinyGSM', 'SSLClient']
@@ -80,6 +80,7 @@ const ENV_EXPECTATIONS = {
         psram: false,
         ds18b20: true,
         ota: true,
+        libIgnore: ['IRremoteESP8266', 'NimBLE-Arduino'],
         networkAdapters: { ethernet: true, cellular: true },
         adapterSourceFilter: 'all-adapters',
         requiredAdapterLibs: ['TinyGSM', 'SSLClient']
@@ -92,7 +93,7 @@ const ENV_EXPECTATIONS = {
         psram: false,
         ds18b20: true,
         ota: false,
-        libIgnore: ['NimBLE-Arduino'],
+        libIgnore: ['IRremoteESP8266', 'NimBLE-Arduino'],
         networkAdapters: { ethernet: false, cellular: false },
         adapterSourceFilter: 'wifi-only',
         forbiddenAdapterLibs: ['TinyGSM', 'SSLClient']

@@ -62,6 +62,7 @@ static int xSemaphoreTake(SemaphoreHandle_t lock, unsigned timeout) {
     ++busDepth; return pdTRUE;
 }
 static void xSemaphoreGive(SemaphoreHandle_t) { assert(busDepth==1 && !pmDepth); --busDepth; }
+static std::function<void()> pmWaitCompleteHook;
 static int xSemaphoreTakeRecursive(SemaphoreHandle_t lock, unsigned timeout) {
     assert(!busDepth);
     lastPmWait=timeout;
@@ -71,6 +72,7 @@ static int xSemaphoreTakeRecursive(SemaphoreHandle_t lock, unsigned timeout) {
         pmWaiting=true;
         if(timeout==portMAX_DELAY) {lock->native.lock();held=true;}
         else if(timeout) held=lock->native.try_lock_for(std::chrono::milliseconds(timeout));
+        if(pmWaitCompleteHook) { auto hook=std::move(pmWaitCompleteHook); pmWaitCompleteHook={}; hook(); }
     }
     if(held)++pmDepth;
     return held?pdTRUE:0;
@@ -848,12 +850,12 @@ int main(int argc,char**argv) {
                 source.operationDeadlineAt=static_cast<uint32_t>(millis())+50;
             }
             pmWaiting=false;
+            if(mode=="worker_lock_deadline")pmWaitCompleteHook=[]{clockUs+=40000;};
             std::thread holder([&] {
                 RecursiveMutexGuard lock(pm._mutex);
                 ready.set_value();
                 while(!pmWaiting.load())std::this_thread::sleep_for(std::chrono::microseconds(100));
                 std::this_thread::sleep_for(std::chrono::milliseconds(sustained?140:20));
-                if(mode=="worker_lock_deadline")clockUs+=40000;
                 if(mode=="worker_lock_cancel")terminal(pm,source,true);
                 if(mode=="worker_lock_stop") {
                     stop=context(pm,OC::Source::Http,2,30000);
@@ -885,7 +887,10 @@ int main(int argc,char**argv) {
             holder.join();
             assert(elapsed<300 && waited<=100 && waited>0 && bus.serial.frames.empty());
             if(sustained) {assert(!accepted && reason && !strcmp(reason,"CONTROL_BUSY"));assert(elapsed>=80);}
-            else if(mode=="worker_lock_deadline") {assert(!accepted && reason && !strcmp(reason,"CONTROL_OPERATION_DEADLINE_EXCEEDED"));assert(waited<=30);}
+            else if(mode=="worker_lock_deadline") {
+                std::cerr<<"worker_lock_deadline accepted="<<accepted<<" reason="<<(reason?reason:"none")<<" waited="<<waited<<std::endl;
+                assert(!accepted && reason && !strcmp(reason,"CONTROL_OPERATION_DEADLINE_EXCEEDED"));assert(waited<=30);
+            }
             else if(mode=="worker_lock_cancel" || mode=="worker_lock_stop") {
                 assert(!accepted && reason && !strcmp(reason,"CONTROL_WORK_PHASE_RETIRED"));
             } else assert(accepted && !reason);

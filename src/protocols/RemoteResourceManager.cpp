@@ -324,6 +324,14 @@ void RemoteResourceManager::getConfig(JsonObject out) {
     out["capabilities"]["weatherTestMinIntervalSeconds"]=300;
 }
 
+void RemoteResourceManager::getConfigPlain(JsonObject out) {
+    Guard lock(mutex_);
+    out["remoteChannels"]=config_["remoteChannels"];
+    out["weatherSources"]=config_["weatherSources"];
+    if (!out["remoteChannels"].is<JsonArray>()) out["remoteChannels"].to<JsonArray>();
+    if (!out["weatherSources"].is<JsonArray>()) out["weatherSources"].to<JsonArray>();
+}
+
 bool RemoteResourceManager::saveConfig(JsonVariantConst submitted,String& error) {
     if (!mutex_) { error="Remote resources not initialized"; return false; }
     Guard lock(mutex_);

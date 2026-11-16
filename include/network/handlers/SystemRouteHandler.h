@@ -15,9 +15,20 @@ class WebHandlerContext;
  */
 class SystemRouteHandler {
 public:
+    struct FactoryResetResult {
+        bool success = false;
+        bool partial = false;
+        int restoredFiles = 0;
+        int failedCount = 0;
+        int status = 500;
+        String error;
+        String failedFiles;
+    };
+
     explicit SystemRouteHandler(WebHandlerContext* ctx);
 
     void setupRoutes(AsyncWebServer* server);
+    FactoryResetResult executeFactoryResetForMcp(AsyncWebServerRequest* request, const String& password);
 
 private:
     WebHandlerContext* ctx;

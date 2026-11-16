@@ -121,7 +121,7 @@ public:
         uint16_t flashKB;          // 预估 Flash 占用
         uint32_t ramB;             // 预估 RAM 占用
         bool compiled;             // 编译时是否编入 (FASTBEE_ENABLE_xxx)
-        bool defaultEnabled;       // 默认启用状态（Web/mDNS 为 true，其余按需启用）
+        bool defaultEnabled;       // 旧配置默认状态（Web/mDNS 为 true；aiAssistant 仅恢复出厂时启用，其余按需启用）
         const char* hwDep;         // 硬件依赖描述 (可 nullptr)
         const char* dependsOn;     // 依赖的其他功能 key (可 nullptr)
         uint16_t minDramKB;        // 最低 DRAM 要求 (KB, 0=无要求)

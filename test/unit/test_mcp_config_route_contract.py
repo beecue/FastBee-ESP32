@@ -56,6 +56,23 @@ class McpConfigRouteContractTests(unittest.TestCase):
         self.assertNotIn("millis()", revision)
         self.assertNotIn("time(nullptr)", revision)
 
+    def test_capabilities_and_protocol_revision_avoid_unbounded_dom_reads(self):
+        source = read(SERVICE_CPP)
+        capabilities = function_body(source, r"ManagedConfigApplyService::capabilities\s*\(")
+        self.assertNotIn("readConsistentValues", capabilities)
+        protocol = source[source.index("class ProtocolAdapter"):]
+        protocol = protocol[:protocol.index("class ", 10)]
+        self.assertIn('{"version", "mqtt", "modbusRtu"}', protocol)
+        revision = function_body(protocol, r"String revision\(String& error\) override")
+        self.assertIn("readRawProjection", revision)
+        self.assertIn("redactSecrets(value.as<JsonVariant>(), secrets_)", revision)
+        self.assertNotIn("storageFileRevision", revision)
+        storage = source[source.index("class StorageSectionAdapter"):]
+        storage = storage[:storage.index("class FeatureAdapter")]
+        value_revision = function_body(storage, r"String revision\(JsonVariantConst value, String& error\) override")
+        self.assertIn("ManagedConfigSectionAdapter::revision(value, error)", value_revision)
+        self.assertNotIn("return revision(error);", value_revision)
+
     def test_routes_cover_the_section_5_2_api(self):
         source = read(HANDLER_CPP)
         for route in (
@@ -78,7 +95,7 @@ class McpConfigRouteContractTests(unittest.TestCase):
         self.assertIn("kMaxBodyBytes", read(HANDLER_H))
         self.assertIn("total > kMaxBodyBytes", source)
         self.assertIn("checkLowMemory", source)
-        self.assertNotIn("SystemRebooter", source)
+        self.assertIn("SystemRebooter::scheduleReboot", source)
         self.assertNotIn("ESP.restart", source)
 
     def test_mutation_admission_body_cleanup_and_protocol_lifecycle(self):
@@ -103,6 +120,13 @@ class McpConfigRouteContractTests(unittest.TestCase):
         migration = read(ROOT / "include/systems/ConfigMigrationStorage.h")
         self.assertIn("ConfigTransaction::mutex", migration)
         self.assertIn("validateProtocolConfigDocument", read(ROOT / "src/systems/ConfigStorage.cpp"))
+
+    def test_peripheral_exec_import_reads_the_candidate_slot_it_wrote(self):
+        source = read(SERVICE_CPP)
+        adapter = source[source.index("class PeriphExecAdapter"):source.index("class UnavailableExtendedAdapter")]
+        self.assertIn("storage.appendText(session.c_str(), 3", adapter)
+        self.assertIn("ConfigMigration::Storage::slotPath(3, ConfigMigration::Slot::Candidate)", adapter)
+        self.assertNotIn("ConfigMigration::Storage::slotPath(0, ConfigMigration::Slot::Candidate)", adapter)
 
     def test_null_service_setup_is_guarded_and_requests_fail_503(self):
         source = read(HANDLER_CPP)
@@ -143,10 +167,14 @@ class McpConfigRouteContractTests(unittest.TestCase):
         for name, method, path in (
             ("mcp-capabilities", "GET", "/api/mcp/capabilities"),
             ("mcp-config-snapshot", "GET", "/api/mcp/config/snapshot?sections=peripherals"),
+            ("mcp-maintenance-execute", "POST", "/api/mcp/maintenance/execute"),
+            ("mcp-maintenance-operation", "GET", "/api/mcp/maintenance/operations/mcp-missing-operation"),
+            ("mcp-maintenance-ota", "POST", "/api/mcp/maintenance/ota?operationId=mcp-missing-operation&index=0&final=true"),
         ):
             self.assertEqual(method, checks[name]["method"])
             self.assertEqual(path, checks[name]["path"])
-            self.assertEqual("GET", checks[name]["method"])
+        for name in ("mcp-maintenance-execute", "mcp-maintenance-operation", "mcp-maintenance-ota"):
+            self.assertTrue(checks[name]["skipSoak"])
 
     def test_device_section_adapter_is_writable_and_reuses_production_validation(self):
         source = read(SERVICE_CPP)
@@ -166,10 +194,10 @@ class McpConfigRouteContractTests(unittest.TestCase):
             self.assertIn(f'"{field}"', validation)
         # 注册并计入默认适配器数
         self.assertIn("registerAdapter(&defaults_->device)", source)
-        self.assertIn("adapters_.size() == 8", source)
-        # 网络与 AI Key 保持只读
-        self.assertIn('StorageSectionAdapter("network", FileSystem::NETWORK_CONFIG_FILE, true', source)
-        self.assertIn('StorageSectionAdapter("aiKey", "", true', source)
+        self.assertIn("adapters_.size() == 13", source)
+        # 网络与 AI 非秘密配置可写，秘密仍只走设备本地通道
+        self.assertIn('StorageSectionAdapter("network", FileSystem::NETWORK_CONFIG_FILE, false', source)
+        self.assertIn('StorageSectionAdapter(section, "", false', source)
 
     def test_mcp_compile_capability_is_independent_from_ai(self):
         flags = read(ROOT / "include/core/FeatureFlags.h")
@@ -196,6 +224,16 @@ class McpConfigRouteContractTests(unittest.TestCase):
         self.assertIn("maxSnapshotResultBytes", capabilities)
         self.assertIn("maxOperations", capabilities)
         self.assertIn("kMaxRequestBodyBytes", read(SERVICE_H))
+
+    def test_capabilities_use_bounded_streaming_and_heavy_request_admission(self):
+        source = read(HANDLER_CPP)
+        self.assertIn('#include "network/JsonDocumentResponse.h"', source)
+        capabilities = function_body(source, r"McpConfigRouteHandler::handleCapabilities\s*\(")
+        self.assertIn("admit(request, true)", capabilities)
+        send = function_body(source, r"McpConfigRouteHandler::sendDocument\s*\(")
+        self.assertIn("FastBee::JsonDocumentResponse(std::move(document))", send)
+        self.assertIn("response->setCode(status)", send)
+        self.assertNotIn("beginResponseStream", send)
 
     def test_internal_uncompiled_feature_intent_does_not_block_unrelated_config(self):
         service = read(SERVICE_CPP)
@@ -246,6 +284,56 @@ class McpConfigRouteContractTests(unittest.TestCase):
         self.assertIn("MQTT_TEST_NOT_FOUND", status)
         # 恢复结局按 testId 记录
         self.assertIn("s_mcpTestOutcome = {s_mqttTestId", routes)
+
+    def test_extended_sections_use_production_managers_and_adapter_capabilities(self):
+        source = read(SERVICE_CPP)
+        for section, manager in (
+            ("screenPanel", "ScreenPanelManager"),
+            ("weather", "RemoteResourceManager"),
+            ("irKeys", "IRRemoteDriver"),
+            ("rfKeys", "RFLearnDriver"),
+            ("sdRecorder", "projectSdRecorderConfig"),
+        ):
+            self.assertIn(f'"{section}"', source)
+            self.assertIn(manager, source)
+        for method in ("copyConfig", "saveConfig", "getConfig", "replaceKeys",
+                       "applySdRecorderConfig"):
+            self.assertIn(method, source)
+        for section in ("screenPanel", "weather", "irKeys", "rfKeys", "sdRecorder"):
+            self.assertIn(f'registerAdapter(&defaults_->{section})', source)
+        self.assertIn("adapters_.size() == 13", source)
+        self.assertIn('row["preflightAdapter"]', source)
+        self.assertIn('row["readbackAdapter"]', source)
+
+    def test_maintenance_output_uses_authenticated_control_arbitration(self):
+        handler = read(HANDLER_CPP)
+        output = handler[handler.index("hooks.output ="):]
+        output = output[:output.index("#if FASTBEE_ENABLE_OTA")]
+        for token in (
+            "ctx_->authenticateRequest", "beginOrdinaryControl", "DefaultManualHoldMs",
+            "executeActionItem", "&control, &result", "finishOrdinaryControl",
+        ):
+            self.assertIn(token, output)
+        self.assertIn("error = result.reason", output)
+        self.assertIn("CONTROL_TARGET_UNKNOWN", output)
+        self.assertIn("result.evaluated", output)
+
+    def test_maintenance_http_status_uses_operation_state(self):
+        handler = read(HANDLER_CPP)
+        self.assertIn('output["state"].as<String>() == "SUCCEEDED"', handler)
+        self.assertIn('output["state"].as<String>() == "UPLOAD_REQUIRED"', handler)
+        self.assertIn("errorStatus(error)", handler)
+
+    def test_network_and_ai_are_writable_with_device_local_secret_channels(self):
+        source = read(SERVICE_CPP)
+        self.assertIn('StorageSectionAdapter("network", FileSystem::NETWORK_CONFIG_FILE, false', source)
+        self.assertIn('StorageSectionAdapter(section, "", false', source)
+        for ref in ("network.staPassword", "network.apPassword", "network.networks.",
+                    "ai.apiKey", "weather.sources."):
+            self.assertIn(ref, source)
+        for method in ("updateConfig", "saveProvider", "restoreMaskedSecrets", "writeSecret"):
+            self.assertIn(method, source)
+        self.assertIn("parseManagedNetworkConfig", source)
 
 
 if __name__ == "__main__":

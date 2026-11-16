@@ -32,6 +32,7 @@ public:
     // Begin/copy/upload never writes an active configuration generation.
     bool begin(const char* session,const Selection* selected,size_t count,String& error);
     bool append(const char* session,uint32_t fileId,uint32_t offset,const uint8_t* data,size_t size,String& error);
+    bool appendText(const char* session,uint32_t fileId,const String& content,String& error);
     // Read-only comparison of browser-preserved rule bytes with this session's
     // immutable baseline; no original content is returned by the endpoint.
     bool matchesOriginalRange(const char* session,uint32_t fileId,uint32_t offset,uint32_t total,

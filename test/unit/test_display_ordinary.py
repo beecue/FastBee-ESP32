@@ -76,7 +76,10 @@ class DisplayOrdinaryTests(unittest.TestCase):
         source.write_text(code, encoding='utf-8')
         cls.binary = folder / 'display.exe'
         built = subprocess.run([compiler, '-std=c++17', '-Wall', '-Wextra', '-Werror',
+            '-DFASTBEE_ENABLE_SEVEN_SEGMENT=1', '-DFASTBEE_ENABLE_LCD=1',
+            '-DFASTBEE_ENABLE_PERIPH_EXEC=1',
             '-I' + str(ROOT / 'test/mocks'), '-I' + str(ROOT / 'include'),
+            '-I' + str(next((ROOT / '.pio/libdeps').glob('*/ArduinoJson/src/ArduinoJson.h')).parent),
             str(source), '-o', str(cls.binary)], capture_output=True, text=True, timeout=90)
         if built.returncode:
             raise AssertionError(built.stdout + built.stderr)

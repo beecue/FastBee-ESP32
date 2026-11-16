@@ -18,7 +18,7 @@ CPP = HERE if (HERE / "protocol_nested_write_before.inc").is_file() else ROOT / 
 sys.path.insert(0, str(ROOT / "test/unit"))
 from test_sensor_publication import definition
 
-ORACLE_SHA256 = "6ca7a9591826d9dc08f2fdcf8aaad90cb639da65946e7b53351d6be5221156b7"
+ORACLE_SHA256 = "b68673a3630d68b0c7aa34cadc0a4e436b6c4141cadaae7d5124fac230614a8f"
 ASSIGNMENT = re.compile(
     r'\b(doc|resp)\["([^"\n]+)"\]\["([^"\n]+)"\](\s*)=(?!=)(\s*)([^;\n]+);')
 CALL = re.compile(

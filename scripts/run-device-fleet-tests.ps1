@@ -110,6 +110,9 @@ if (-not [string]::IsNullOrWhiteSpace($DeviceConfig)) {
     try {
         $configText = [System.IO.File]::ReadAllText($configPath, [System.Text.Encoding]::UTF8)
         $configItems = @(ConvertFrom-Json -InputObject $configText -ErrorAction Stop)
+        if ($configItems.Count -eq 1 -and $configItems[0] -is [array]) {
+            $configItems = @($configItems[0])
+        }
     } catch {
         throw "Invalid DeviceConfig JSON ($configPath): $($_.Exception.Message)"
     }

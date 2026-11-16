@@ -20,6 +20,7 @@
     .fb-btn{display:inline-flex;align-items:center;justify-content:center;gap:var(--space-2);padding:8px var(--space-4);font-size:13px;font-weight:500;border:1px solid var(--border);border-radius:var(--rounded-md);cursor:pointer;white-space:nowrap}
     .fb-btn-primary{width:100%;color:#fff;background:var(--primary);border-color:var(--primary)}
     .fb-m-0{margin:0}.fb-text-xl{font-size:1.25rem}.fb-text-primary{color:var(--primary)}.fb-mt-3{margin-top:12px}.fb-my-3{margin:12px 0}
+    .app-wrapper{display:flex;height:100%;width:100%}.sidebar{width:220px;height:100vh;flex-shrink:0;background:#0a66e7;color:#fff}.sidebar-header{height:48px;padding:0 20px;display:flex;align-items:center;gap:8px}.sidebar-menu{padding:20px 0}.menu-item{display:flex;align-items:center;padding:12px 20px;color:rgba(255,255,255,.88);text-decoration:none}.menu-icon{width:20px;margin-right:8px;text-align:center}.main-content{flex:1;display:flex;flex-direction:column;min-width:0}.header{height:60px;padding:0 24px;display:flex;align-items:center;justify-content:space-between;flex-shrink:0;background:#fff;border-bottom:1px solid #e6e8eb}.header-left{display:flex;align-items:center;gap:16px}.page-title{font-size:18px;font-weight:600}.content{flex:1;width:100%;min-width:0;box-sizing:border-box;padding:24px;overflow-y:auto;background:#f3f5f7}@media(max-width:768px){.app-wrapper{flex-direction:column}.sidebar{width:100%;height:60px}.header{padding:0 16px}.content{padding:16px}}
     </style>
     <script>
     window.__fastbeeAssetVersion = '20260519-1822';
@@ -139,44 +140,44 @@
                     <h3 id="app-title">设备管理系统</h3>
                 </div>
                 <div class="sidebar-menu">
+                    <a href="#" class="menu-item" data-page="ai" style="display:none" aria-hidden="true">
+                        <span class="menu-icon fb-icon-ai"></span> <span id="menu-ai">AI 助理</span>
+                    </a>
                     <a href="#" class="menu-item active" data-page="dashboard">
-                        <span class="menu-icon">📊</span> <span id="menu-dashboard">设备监控</span>
+                        <span class="menu-icon fb-icon-grid"></span> <span id="menu-dashboard">设备监控</span>
                     </a>
                     <a href="#" class="menu-item" data-page="device">
-                        <span class="menu-icon">🛠️</span> <span id="menu-device">设备配置</span>
+                        <span class="menu-icon fb-icon-chip"></span> <span id="menu-device">设备配置</span>
                     </a>
                     <a href="#" class="menu-item" data-page="network">
-                        <span class="menu-icon">🌐</span> <span id="menu-network">网络设置</span>
+                        <span class="menu-icon fb-icon-globe"></span> <span id="menu-network">网络设置</span>
                     </a>
                     <a href="#" class="menu-item" data-page="peripheral">
-                        <span class="menu-icon">🔧</span> <span id="menu-peripheral">外设配置</span>
+                        <span class="menu-icon fb-icon-settings"></span> <span id="menu-peripheral">外设配置</span>
                     </a>
                     <a href="#" class="menu-item" data-page="periph-exec">
-                        <span class="menu-icon">⚡</span> <span id="menu-periph-exec">外设执行</span>
+                        <span class="menu-icon fb-icon-bolt"></span> <span id="menu-periph-exec">外设执行</span>
                     </a>
                     <a href="#" class="menu-item" data-page="protocol">
-                        <span class="menu-icon">🔌</span> <span id="menu-protocol">通信协议</span>
+                        <span class="menu-icon fb-icon-plug"></span> <span id="menu-protocol">通信协议</span>
                     </a>
                     <a href="#" class="menu-item" data-page="screen-panel" style="display:none" aria-hidden="true">
-                        <span class="menu-icon">▣</span> <span id="menu-screen-panel">设备屏幕</span>
+                        <span class="menu-icon fb-icon-panel"></span> <span id="menu-screen-panel">设备屏幕</span>
                     </a>
                     <a href="#" class="menu-item" data-page="device-control" style="display:none" aria-hidden="true">
-                        <span class="menu-icon">📺</span> <span id="menu-device-control">设备大屏</span>
+                        <span class="menu-icon fb-icon-monitor"></span> <span id="menu-device-control">设备大屏</span>
                     </a>
                     <a href="#" class="menu-item" data-page="rule-script" style="display:none" aria-hidden="true">
-                        <span class="menu-icon">📜</span> <span id="menu-rule-script">规则脚本</span>
+                        <span class="menu-icon fb-icon-script"></span> <span id="menu-rule-script">规则脚本</span>
                     </a>
                     <a href="#" class="menu-item" data-page="logs" style="display:none" aria-hidden="true">
-                        <span class="menu-icon">📜</span> <span id="menu-logs">设备日志</span>
+                        <span class="menu-icon fb-icon-logs"></span> <span id="menu-logs">设备日志</span>
                     </a>
                     <a href="#" class="menu-item" data-page="users" style="display:none" aria-hidden="true">
-                        <span class="menu-icon">👥</span> <span id="menu-users">用户管理</span>
-                    </a>
-                    <a href="#" class="menu-item" data-page="ai" style="display:none" aria-hidden="true">
-                        <span class="menu-icon">AI</span> <span id="menu-ai">AI 助手</span>
+                        <span class="menu-icon fb-icon-users"></span> <span id="menu-users">用户管理</span>
                     </a>
                     <a href="#" class="menu-item" data-page="features">
-                        <span class="menu-icon">🧩</span> <span id="menu-features">功能配置</span>
+                        <span class="menu-icon fb-icon-puzzle"></span> <span id="menu-features">功能配置</span>
                     </a>
                 </div>
 
@@ -187,29 +188,25 @@
                 <!-- 头部 -->
                 <div class="header">
                     <div class="header-left">
-                        <button id="sidebar-toggle" class="sidebar-toggle">☰</button>
+                        <button id="sidebar-toggle" class="sidebar-toggle" aria-label="折叠或展开导航"><span class="fb-icon-menu" aria-hidden="true"></span></button>
                         <h1 class="page-title" id="page-title">设备监控仪表盘</h1>
                     </div>
                     <div class="header-actions">
                         <!-- 用户下拉菜单 -->
                         <div class="user-dropdown">
                             <button class="user-dropdown-toggle" id="user-dropdown-btn">
-                                <span class="user-avatar">👤</span>
+                                <span class="user-avatar"><span class="fb-icon-user" aria-hidden="true"></span></span>
                                 <span class="user-name-text" id="user-name">管理员</span>
-                                <span class="dropdown-arrow">▼</span>
+                                <span class="dropdown-arrow"><span class="fb-icon-chevron" aria-hidden="true"></span></span>
                             </button>
                             <div class="user-dropdown-menu" id="user-dropdown-menu">
-                                <button class="dropdown-item" id="theme-toggle-item">
-                                    <span class="item-icon">🌙</span>
-                                    <span>切换主题</span>
-                                </button>
                                 <button class="dropdown-item" id="change-password-btn">
-                                    <span class="item-icon">🔑</span>
+                                    <span class="item-icon"><span class="fb-icon-key" aria-hidden="true"></span></span>
                                     <span>修改密码</span>
                                 </button>
                                 <div class="dropdown-divider"></div>
                                 <button class="dropdown-item dropdown-item-danger" id="logout-btn">
-                                    <span class="item-icon">🚪</span>
+                                    <span class="item-icon"><span class="fb-icon-logout" aria-hidden="true"></span></span>
                                     <span>退出登录</span>
                                 </button>
                             </div>

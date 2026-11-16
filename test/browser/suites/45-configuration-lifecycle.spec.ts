@@ -58,11 +58,15 @@ test('failed network load blocks every save until successful explicit retry',asy
   if(failed)return route.fulfill({json:{success:false,error:'离线读取失败'}});return route.continue();
  });
  await navigateTo('network');await expect(authPage.locator('#network-config-load-status')).toContainText('失败');
+ await expect(authPage.locator('#network-config-load-status')).toBeVisible();
  for(const name of ['wifi','ap','advanced','ethernet','cellular'])await expect(authPage.locator('#'+name+'-form button[type=submit]')).toBeDisabled();
  await authPage.evaluate(()=>{const a=(window as any).AppState;for(const name of ['saveNetworkConfig','saveAPConfig','saveAdvancedConfig','saveEthernetConfig','saveCellularConfig'])if(typeof a[name]==='function')a[name]();});
  expect(writes).toEqual([]);failed=false;
- await authPage.locator('#network-config-load-status button').click();await expect(authPage.locator('#network-config-load-status')).toContainText('已加载');
+ await authPage.locator('#network-config-load-status button').click();await expect(authPage.locator('#network-config-load-status')).toHaveText('');
+ await expect(authPage.locator('#network-config-load-status')).toBeHidden();
+ await authPage.waitForFunction(()=>(window as any).AppState?._networkConfigLoaded===true);
  for(const name of ['wifi','ap','advanced','ethernet','cellular'])await expect(authPage.locator('#'+name+'-form button[type=submit]')).toBeEnabled();
+ await authPage.locator('#wifi-form button[type=submit]').click();await expect.poll(()=>writes.length).toBe(1);
 });
 
 async function outputDraft(page:any,id:string){

@@ -38,7 +38,13 @@
             if (source) attrs += ' data-source="' + source + '"';
             var locked = action !== 'open-control-modal' && !this.isDeveloperModeEnabled();
             if (locked) attrs += ' disabled title="' + escapeHtml(this.getDeveloperModeDisabledText()) + '"';
-            return '<button type="button" class="fb-btn fb-btn-sm protocol-action-btn protocol-action-btn--' + tone +
+            var toneClasses = {
+                primary: 'protocol-action-btn--primary',
+                warning: 'protocol-action-btn--warning',
+                danger: 'protocol-action-btn--danger'
+            };
+            var toneClass = toneClasses[tone] || toneClasses.primary;
+            return '<button type="button" class="fb-btn fb-btn-sm protocol-action-btn ' + toneClass +
                 (locked ? ' dev-mode-locked' : '') + '" ' + attrs + '>' + label + '</button>';
         },
 

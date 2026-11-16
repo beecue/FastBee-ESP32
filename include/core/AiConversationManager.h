@@ -31,6 +31,7 @@ struct AiJobSnapshot {
     String toolCallId;
     String toolName;
     String toolArgumentsJson;
+    String channel = "DEVICE_AI_STANDALONE";
     uint8_t iteration = 0;
 };
 
@@ -49,7 +50,8 @@ public:
     bool isRunning() const { return running_; }
     bool isWorkerActive() const { return workerActive_.load(); }
     AiSubmitResult submit(const AiSessionIdentity& owner, const String& message,
-                          const String& documentContext, String& jobId, bool mcpEnabled = false);
+                          const String& documentContext, String& jobId, bool mcpEnabled = false,
+                          const String& mcpToolCatalogJson = "");
     bool provideToolResult(const AiSessionIdentity& owner, const String& jobId,
                            const String& toolCallId, const String& result, const String& error);
     bool getJob(const AiSessionIdentity& owner, const String& jobId, AiJobSnapshot& out) const;
@@ -71,6 +73,7 @@ private:
         uint32_t startedAtMs = 0;
         std::atomic<bool> cancelRequested{false};
         bool mcpEnabled = false;
+        String mcpToolCatalogJson;
         bool toolResultReady = false;
         String toolResult;
         String toolResultError;

@@ -125,7 +125,7 @@ void test_cloud_schema_and_initial_draft_version_are_compatible() {
     TEST_ASSERT_EQUAL(false, schema["additionalProperties"].as<bool>());
     TEST_ASSERT_TRUE(schema["properties"]["query"].is<JsonObject>());
     TEST_ASSERT_TRUE(schema["properties"]["limit"].is<JsonObject>());
-    TEST_ASSERT_TRUE(schema["properties"]["cursor"].is<JsonObject>());
+    TEST_ASSERT_FALSE(schema["properties"]["cursor"].is<JsonObject>());
     TEST_ASSERT_FALSE(schema["properties"]["page"].is<JsonObject>());
     TEST_ASSERT_FALSE(schema["properties"]["pageSize"].is<JsonObject>());
     TEST_ASSERT_TRUE(schema["required"][0].is<const char*>());
@@ -140,7 +140,8 @@ void test_all_safe_configuration_domains_have_strict_schemas() {
         "remove_modbus_device", "upsert_modbus_poll_task", "remove_modbus_poll_task", "configure_mqtt",
         "upsert_mqtt_topic", "remove_mqtt_topic", "preview_configuration_draft", "refresh_device_capabilities",
         "list_workflow_templates", "start_configuration_workflow", "get_workflow_run", "cancel_workflow_run",
-        "parse_document", "retry_document_parsing", "get_operation_audit", "submit_feedback"
+        "parse_document", "retry_document_parsing", "get_operation_audit", "submit_feedback",
+        "recommend_device_configuration", "adjust_device_configuration"
     };
     for (const char* name : names) {
         TEST_ASSERT_TRUE(AiMcpToolBridge::isAllowed(name));
@@ -170,6 +171,12 @@ void test_all_safe_configuration_domains_have_strict_schemas() {
     TEST_ASSERT_FALSE(AiMcpToolBridge::validateCall("configure_mqtt", args.as<JsonVariantConst>(), error));
     deserializeJson(args, "{\"templateId\":\"mqtt_reporting_setup\",\"input\":{\"deviceId\":\"dev-1\"}}");
     TEST_ASSERT_TRUE(AiMcpToolBridge::validateCall("start_configuration_workflow", args.as<JsonVariantConst>(), error));
+    deserializeJson(args, "{\"baseRevision\":\"rev-1\",\"items\":[{\"section\":\"peripherals\",\"stableId\":\"relay\",\"value\":{\"id\":\"relay\",\"type\":12}}]}");
+    TEST_ASSERT_TRUE(AiMcpToolBridge::validateCall("recommend_device_configuration", args.as<JsonVariantConst>(), error));
+    deserializeJson(args, "{\"recommendationId\":\"rec-1\",\"items\":[{\"section\":\"peripherals\",\"stableId\":\"relay\",\"operation\":\"REMOVE\",\"value\":{\"id\":\"relay\"}}]}");
+    TEST_ASSERT_TRUE(AiMcpToolBridge::validateCall("adjust_device_configuration", args.as<JsonVariantConst>(), error));
+    deserializeJson(args, "{\"baseRevision\":\"rev-1\",\"items\":[]}");
+    TEST_ASSERT_FALSE(AiMcpToolBridge::validateCall("recommend_device_configuration", args.as<JsonVariantConst>(), error));
 }
 
 void test_single_awaiting_tool_roundtrip_and_stale_result_rejection() {
@@ -186,6 +193,7 @@ void test_single_awaiting_tool_roundtrip_and_stale_result_rejection() {
     TEST_ASSERT_EQUAL_STRING("search_documents", snapshot.toolName.c_str());
     TEST_ASSERT_EQUAL_STRING("call-1", snapshot.toolCallId.c_str());
     TEST_ASSERT_EQUAL(1, snapshot.iteration);
+    TEST_ASSERT_EQUAL_STRING("DEVICE_AI_MCP", snapshot.channel.c_str());
     TEST_ASSERT_TRUE(snapshot.toolArgumentsJson.indexOf("GPIO4") >= 0);
     TEST_ASSERT_FALSE(manager.provideToolResult({"session-b"}, jobId, "call-1", "{}", ""));
     TEST_ASSERT_FALSE(manager.provideToolResult({"session-a"}, jobId, "wrong-call", "{}", ""));
@@ -275,6 +283,28 @@ void test_cloud_timeout_and_cancellation_never_retry_or_apply() {
     cancelled.stop();
 }
 
+void test_new_job_does_not_reuse_previous_catalog() {
+    const char* catalog = R"json([{"type":"function","function":{"name":"search_documents","parameters":{"type":"object"}}])json";
+    FakeMcpTransport transport;
+    transport.toolCallsRemaining = 1;
+    AiProposalService proposals;
+    AiConversationManager manager(transport, proposals);
+    String error;
+    TEST_ASSERT_TRUE(manager.start(error));
+    String jobId;
+    TEST_ASSERT_TRUE(manager.submit({"session-a"}, "first", "", jobId, true, catalog).success);
+    AiJobSnapshot snapshot;
+    TEST_ASSERT_TRUE(waitState(manager, jobId, AiJobState::AWAITING_TOOL, snapshot));
+    TEST_ASSERT_EQUAL_STRING(catalog, transport.lastRequest.mcpToolCatalogJson.c_str());
+    TEST_ASSERT_TRUE(manager.provideToolResult({"session-a"}, jobId, snapshot.toolCallId, "{}", ""));
+    TEST_ASSERT_TRUE(waitState(manager, jobId, AiJobState::COMPLETED, snapshot));
+    transport.toolCallsRemaining = 1;
+    TEST_ASSERT_TRUE(manager.submit({"session-a"}, "second", "", jobId, true).success);
+    TEST_ASSERT_TRUE(waitState(manager, jobId, AiJobState::AWAITING_TOOL, snapshot));
+    TEST_ASSERT_TRUE(transport.lastRequest.mcpToolCatalogJson.isEmpty());
+    manager.stop();
+}
+
 } // namespace
 
 void test_ai_mcp_tools_group() {
@@ -285,4 +315,5 @@ void test_ai_mcp_tools_group() {
     RUN_TEST(test_single_awaiting_tool_roundtrip_and_stale_result_rejection);
     RUN_TEST(test_max_eight_iterations_and_unknown_extra_fields_fail_closed);
     RUN_TEST(test_cloud_timeout_and_cancellation_never_retry_or_apply);
+    RUN_TEST(test_new_job_does_not_reuse_previous_catalog);
 }

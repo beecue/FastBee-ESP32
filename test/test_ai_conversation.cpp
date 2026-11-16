@@ -74,6 +74,7 @@ void test_local_chat_without_mcp_and_history_bound() {
     AiJobSnapshot snapshot;
     TEST_ASSERT_TRUE(waitFor(manager, {"a"}, jobId, AiJobState::COMPLETED, snapshot));
     TEST_ASSERT_EQUAL_STRING("已回答", snapshot.text.c_str());
+    TEST_ASSERT_EQUAL_STRING("DEVICE_AI_STANDALONE", snapshot.channel.c_str());
     TEST_ASSERT_FALSE(manager.getJob({"b"}, jobId, snapshot));
     TEST_ASSERT_EQUAL(1, transport.calls);
     TEST_ASSERT_TRUE(transport.lastRequest.documentContext.isEmpty());

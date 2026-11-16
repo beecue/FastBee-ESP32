@@ -18,6 +18,9 @@
 #ifndef FASTBEE_ENABLE_MCP_CONFIG
 #define FASTBEE_ENABLE_MCP_CONFIG 1
 #endif
+#ifndef FASTBEE_ENABLE_MCP_MAINTENANCE
+#define FASTBEE_ENABLE_MCP_MAINTENANCE 1
+#endif
 
 // Device screens are supported on ESP32-S3. Host tests retain the generic
 // model; production targets explicitly set these capabilities in platformio.ini.

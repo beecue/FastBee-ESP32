@@ -1,17 +1,19 @@
 """Documentation contracts for current device execution/protocol behavior."""
 from pathlib import Path
 import json
+import os
 import re
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
-DOC_ROOT = Path(r"D:/project/gitlab/FastBee-doc/src/device")
+DOC_ROOT = Path(os.environ.get("FASTBEE_DOC_ROOT", r"D:/project/gitlab/FastBee-doc/docs/device/v2"))
 SRC_ROOT = ROOT / "src"
 INCLUDE_ROOT = ROOT / "include"
 
 def read(path: Path) -> str:
     return path.read_text(encoding="utf-8-sig")
 
+@unittest.skipUnless(DOC_ROOT.is_dir(), "FastBee-doc device documentation is not installed")
 class DeviceExecutionDocumentationTests(unittest.TestCase):
     def test_action_ids_and_system_boundaries_match_headers(self):
         header = read(INCLUDE_ROOT / "core/PeripheralExecution.h")

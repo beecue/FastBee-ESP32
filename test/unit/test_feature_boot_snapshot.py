@@ -21,6 +21,7 @@ class FeatureBootSnapshotTests(unittest.TestCase):
             self.skipTest("Install ArduinoJson first")
         source = (ROOT / "src/core/RuntimeFeatureManager.cpp").read_text(encoding="utf-8")
         signatures = (
+            "bool factoryDefaultEnabled(",
             "void RuntimeFeatureManager::registerFeature(",
             "RuntimeFeatureManager::FeatureState* RuntimeFeatureManager::findFeature(",
             "const RuntimeFeatureManager::FeatureState* RuntimeFeatureManager::findFeature(",

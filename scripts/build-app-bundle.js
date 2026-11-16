@@ -38,7 +38,6 @@ const BUNDLE_SOURCES = [
     { dir: JS_SRC_DIR, file: 'module-loader.js' },
     { dir: JS_SRC_DIR, file: 'api-preloader.js' },
     { dir: JS_SRC_DIR, file: 'state.js' },
-    { dir: JS_SRC_DIR, file: 'state-theme.js' },
     { dir: JS_SRC_DIR, file: 'state-session.js' },
     { dir: JS_SRC_DIR, file: 'state-sse.js' },
     { dir: JS_SRC_DIR, file: 'state-ui.js' },
@@ -67,7 +66,6 @@ const CHUNK_DEFINITIONS = [
         outName: 'chunk-3-state.js',
         files: [
             { dir: JS_SRC_DIR, file: 'state.js' },
-            { dir: JS_SRC_DIR, file: 'state-theme.js' },
             { dir: JS_SRC_DIR, file: 'state-session.js' },
             { dir: JS_SRC_DIR, file: 'state-sse.js' },
             { dir: JS_SRC_DIR, file: 'state-ui.js' },

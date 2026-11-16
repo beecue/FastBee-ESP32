@@ -186,21 +186,21 @@ int main(){
     reset(500);for(auto& name:filenames)name="unrelated.txt";request={};readLogList(&ctx,&request);
     assert(request.status==503&&added==0&&openNextCalls==65&&closedFiles==0&&closedRoots==1);
     // Each individual batch is inclusive; a slow EOF still cannot succeed.
-    reset(0);fileOpenElapsedMs=120;request={};readLogList(&ctx,&request);assert(request.status==200);
-    reset(0);fileOpenElapsedMs=121;request={};readLogList(&ctx,&request);assert(request.status==503);
+    reset(0);fileOpenElapsedMs=750;request={};readLogList(&ctx,&request);assert(request.status==200);
+    reset(0);fileOpenElapsedMs=751;request={};readLogList(&ctx,&request);assert(request.status==503);
     assert(request.error.find("phase=after-readdir reason=operation-deadline")!=std::string::npos);
-    assert(request.error.find("operationMs=121")!=std::string::npos);
-    reset(1);fileOpenElapsedMs=61;request={};readLogList(&ctx,&request);
+    assert(request.error.find("operationMs=751")!=std::string::npos);
+    reset(1);fileOpenElapsedMs=200;request={};readLogList(&ctx,&request);
     assert(request.status==200&&added==1&&openNextCalls==2&&closedRoots==1&&yieldCount==1);
-    reset(1);rootOpenElapsedMs=121;request={};readLogList(&ctx,&request);
+    reset(1);rootOpenElapsedMs=751;request={};readLogList(&ctx,&request);
     assert(request.status==503&&added==0&&closedRoots==1&&openNextCalls==0);
     assert(request.error.find("phase=after-opendir reason=operation-deadline")!=std::string::npos);
-    assert(request.error.find("operationMs=121")!=std::string::npos);
-    reset(1);rootOpenElapsedMs=120;request={};readLogList(&ctx,&request);
+    assert(request.error.find("operationMs=751")!=std::string::npos);
+    reset(1);rootOpenElapsedMs=750;request={};readLogList(&ctx,&request);
     assert(request.status==200&&added==1&&closedRoots==1);
     reset(1);clockMs=UINT32_MAX-60;fileOpenElapsedMs=60;request={};readLogList(&ctx,&request);
-    assert(request.status==200&&added==1); // Exactly 120ms across millis wrap.
-    reset(1);clockMs=UINT32_MAX-60;fileOpenElapsedMs=61;request={};readLogList(&ctx,&request);
+    assert(request.status==200&&added==1); // Exactly 60ms across millis wrap.
+    reset(1);clockMs=UINT32_MAX-60;fileOpenElapsedMs=200;request={};readLogList(&ctx,&request);
     assert(request.status==200&&yieldCount==1);
     // Headroom lost inside openNextFile is rechecked before JSON allocation.
     for(int kind=0;kind<3;++kind){
@@ -223,11 +223,11 @@ int main(){
     assert(request.status==503&&added==0&&closedRoots==1);
     reset(1);metadataNegativeSizeCall=1;request={};readLogList(&ctx,&request);
     assert(request.status==503&&added==0&&closedRoots==1);
-    reset(1);metadataElapsedMs=121;request={};readLogList(&ctx,&request);
+    reset(1);metadataElapsedMs=751;request={};readLogList(&ctx,&request);
     assert(request.status==503&&added==0&&closedRoots==1);
     assert(request.error.find("phase=after-stat reason=operation-deadline")!=std::string::npos);
-    assert(request.error.find("operationMs=121")!=std::string::npos);
-    reset(1);metadataElapsedMs=120;request={};readLogList(&ctx,&request);
+    assert(request.error.find("operationMs=751")!=std::string::npos);
+    reset(1);metadataElapsedMs=750;request={};readLogList(&ctx,&request);
     assert(request.status==200&&added==1&&closedRoots==1);
     // Cancellation and pressure after a yield release the same DIR, with no
     // partial successful response and no second task or content file open.
@@ -236,14 +236,14 @@ int main(){
     reset(21);pressureYield=1;request={};readLogList(&ctx,&request);
     assert(request.status==503&&added==4&&closedRoots==1&&openNextCalls==4);
     // Scheduler starvation cannot keep ownership indefinitely even when each
-    // batch completes within 120 ms. The total ownership deadline is distinct.
-    reset(21);yieldElapsedMs=2001;request={};readLogList(&ctx,&request);
+    // batch completes within 750 ms. The total ownership deadline is distinct.
+    reset(21);yieldElapsedMs=7501;request={};readLogList(&ctx,&request);
     assert(request.status==503&&added==8&&closedRoots==1&&yieldCount==2);
     assert(request.error.find("phase=complete-entry reason=total-deadline")!=std::string::npos);
-    assert(request.error.find("totalMs=4002")!=std::string::npos);
-    reset(21);clockMs=UINT32_MAX-10;yieldElapsedMs=2001;request={};readLogList(&ctx,&request);
+    assert(request.error.find("totalMs=15002")!=std::string::npos);
+    reset(21);clockMs=UINT32_MAX-10;yieldElapsedMs=7501;request={};readLogList(&ctx,&request);
     assert(request.status==503&&added==8&&closedRoots==1&&yieldCount==2);
     assert(request.error.find("phase=complete-entry reason=total-deadline")!=std::string::npos);
-    assert(request.error.find("totalMs=4002")!=std::string::npos);
+    assert(request.error.find("totalMs=15002")!=std::string::npos);
     puts("PASS production log directory cap, batch/total deadlines, yields, wrap and resource rechecks");
 }

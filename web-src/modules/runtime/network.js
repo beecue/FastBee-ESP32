@@ -312,7 +312,7 @@
                     this._setValue('cell-baud', cell.baudRate !== undefined ? cell.baudRate.toString() : '115200');
                     this._setValue('cell-apn', cell.apn || 'CMNET');
                     this._networkConfigLoaded = true;
-                    this._networkLoadState('网络配置已加载', true);
+                    this._networkLoadState('', true);
 
                 })
                 .catch(err => {
@@ -344,6 +344,7 @@
                 root.prepend(status);
             }
             status.textContent = message;
+            status.classList.toggle('fb-hidden', !message);
             if (retry) {
                 const button = document.createElement('button');
                 button.type = 'button'; button.className = 'fb-btn fb-btn-sm';

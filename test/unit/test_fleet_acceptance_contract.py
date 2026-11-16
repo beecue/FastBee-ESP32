@@ -15,9 +15,14 @@ STABILITY_CONFIG = (
 STABILITY_SETUP = (
     ROOT / "test/browser/stability-global-setup.ts"
 ).read_text(encoding="utf-8")
+MONITOR = (ROOT / "test/browser/fleet-stability-monitor.mjs").read_text(encoding="utf-8")
 
 
 class FleetAcceptanceContractTests(unittest.TestCase):
+    def test_device_config_unwraps_windows_powershell_json_array(self):
+        self.assertIn("$configItems[0] -is [array]", FLEET)
+        self.assertIn("$configItems = @($configItems[0])", FLEET)
+
     def test_fleet_read_only_mode_is_explicit_and_forwarded(self):
         self.assertIn("[switch]$ReadOnly", FLEET)
         self.assertIn(
@@ -85,6 +90,10 @@ class FleetAcceptanceContractTests(unittest.TestCase):
             r"-AuthUsername\s+\$Username\s+-AuthPassword\s+\$Password",
         )
         self.assertIn("-Username $AuthUsername -Password $AuthPassword", FLEET)
+
+    def test_monitor_menu_contract_includes_ai_assistant(self):
+        self.assertRegex(MONITOR, r"OPTIONAL_MENU_FEATURES\s*=\s*Object\.freeze\(\{[\s\S]*ai:\s*'aiAssistant'")
+        self.assertRegex(MONITOR, r"MENU_PAGE_ORDER\s*=\s*Object\.freeze\(\[[\s\S]*'ai'")
 
     def test_monitor_falls_back_to_ip_when_mdns_is_not_configured(self):
         self.assertIn(

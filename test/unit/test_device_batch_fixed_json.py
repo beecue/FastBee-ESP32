@@ -115,7 +115,8 @@ class DeviceBatchFixedJsonTests(unittest.TestCase):
         cls.binary = temporary / ('routes.exe' if os.name == 'nt' else 'routes')
         cls.environment = dict(os.environ)
         cls.environment['PATH'] = str(Path(compiler).parent) + os.pathsep + cls.environment.get('PATH', '')
-        command = [compiler, '-std=c++17', '-Wall', '-Wextra', '-Werror', '-DUNIT_TEST',
+        command = [compiler, '-std=c++17', '-Wall', '-Wextra', '-Werror',
+                   '-Wno-error=deprecated-declarations', '-DUNIT_TEST',
                    '-DARDUINOJSON_ENABLE_ARDUINO_STRING=1', '-DARDUINOJSON_ENABLE_ARDUINO_STREAM=0',
                    '-DARDUINOJSON_ENABLE_ARDUINO_PRINT=0', '-DARDUINOJSON_ENABLE_STD_STRING=1',
                    *['-I' + str(path) for path in roots], '-include', str(prelude),

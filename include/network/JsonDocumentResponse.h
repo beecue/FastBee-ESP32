@@ -5,6 +5,8 @@
 #include <ESPAsyncWebServer.h>
 #include <algorithm>
 #include <cstring>
+#include <memory>
+#include <new>
 #include <utility>
 
 namespace FastBee {
@@ -26,13 +28,28 @@ public:
     bool _sourceValid() const override { return !document_.overflowed(); }
 
     size_t _fillBuffer(uint8_t* destination, size_t capacity) override {
+        if (capacity == 0 || _sentLength >= _contentLength) return 0;
+        if (finalBytes_) {
+            if (_sentLength < finalOffset_ || _sentLength >= finalOffset_ + finalSize_) return 0;
+            const size_t count = std::min(capacity, finalOffset_ + finalSize_ - _sentLength);
+            std::memcpy(destination, finalBytes_.get() + (_sentLength - finalOffset_), count);
+            return count;
+        }
         RangeWriter writer(destination, _sentLength, capacity);
         serializeJsonShared(document_, writer);
         const size_t written = writer.written();
-        // Once the last bytes are staged, retries use the response's staging
-        // buffer. Release the much larger JSON pool before TCP ACK/FIN and
-        // before the browser starts its next request.
-        if (_sentLength + written >= _contentLength) document_.clear();
+        if (written > 0 && _sentLength + written == _contentLength) {
+            std::unique_ptr<uint8_t[]> staged(new (std::nothrow) uint8_t[written]);
+            if (staged) {
+                std::memcpy(staged.get(), destination, written);
+                finalBytes_ = std::move(staged);
+                finalOffset_ = _sentLength;
+                finalSize_ = written;
+                // Release the larger JSON pool before ACK/FIN. A bounded final
+                // range remains available when TCP retries the same offset.
+                document_.clear();
+            }
+        }
         return written;
     }
 
@@ -61,6 +78,9 @@ private:
         size_t written_ = 0;
     };
     JsonDocument document_;
+    std::unique_ptr<uint8_t[]> finalBytes_;
+    size_t finalOffset_ = 0;
+    size_t finalSize_ = 0;
 };
 
 } // namespace FastBee

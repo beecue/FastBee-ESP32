@@ -108,7 +108,6 @@
             this._modbusCtrlGeneration = (this._modbusCtrlGeneration || 0) + 1;
             if (this._protocolMotorSyncTimer) clearTimeout(this._protocolMotorSyncTimer);
             this._protocolMotorAcknowledged = '';
-            this._protocolMotorReport(null);
             localStorage.setItem('modbus_active_device', String(idx));
             var dev = this._modbusDevices[idx];
             var type = dev.deviceType || 'relay';

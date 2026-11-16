@@ -4,6 +4,8 @@ import pathlib
 import re
 import unittest
 
+from test_periph_exec_config_persistence import cpp_function
+
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 STORAGE = (ROOT / "src/systems/ConfigStorage.cpp").read_text(encoding="utf-8")
@@ -47,10 +49,10 @@ class FactoryResetPersistenceContractTests(unittest.TestCase):
             "bool ConfigStorage::deleteJSONConfigGenerations(",
             "bool ConfigStorage::loadJSONConfig(",
         )
-        # D2 重构后 factory-reset 业务下沉到 handleFactoryReset 方法体
-        cls.web_reset = braced_block(
+        # HTTP 包装与恢复出厂业务分离后，直接检查实际执行函数。
+        cls.web_reset = cpp_function(
             SYSTEM_ROUTE,
-            "void SystemRouteHandler::handleFactoryReset(AsyncWebServerRequest* request)",
+            "SystemRouteHandler::FactoryResetResult SystemRouteHandler::executeFactoryResetForMcp(",
         )
         cls.exec_reset = braced_block(
             EXECUTOR, "case ExecActionType::ACTION_SYS_FACTORY_RESET:"
@@ -100,11 +102,21 @@ class FactoryResetPersistenceContractTests(unittest.TestCase):
         self.assertIn('"/config/screen_panel.json.touch-v1.bak"', self.web_reset)
 
     def test_web_reset_reports_partial_failure_without_scheduling_reboot(self):
-        failure_at = self.web_reset.index("if (resetFailureCount > 0)")
-        failure_return = self.web_reset.index("return;", failure_at)
-        restart_at = self.web_reset.index("SystemRebooter::scheduleReboot", failure_return)
-        self.assertLess(failure_return, restart_at)
-        self.assertIn('request->send(500, "application/json", errorJson)', self.web_reset)
+        self.assertIn("result.success = resetFailureCount == 0", self.web_reset)
+        self.assertIn("Factory reset incomplete; retry before rebooting", self.web_reset)
+        self.assertNotIn("SystemRebooter::scheduleReboot", self.web_reset)
+        route = braced_block(
+            SYSTEM_ROUTE,
+            "void SystemRouteHandler::handleFactoryReset(AsyncWebServerRequest* request)",
+        )
+        self.assertIn("result.success ? 200 : result.status", route)
+        self.assertLess(route.index("if (result.success)"), route.index("SystemRebooter::scheduleReboot"))
+
+    def test_mcp_reset_uses_structured_partial_failure_outcome(self):
+        self.assertIn("result.partial = true", self.web_reset)
+        mcp_route = (ROOT / "src/network/handlers/McpConfigRouteHandler.cpp").read_text(encoding="utf-8")
+        self.assertIn("result.partial", mcp_route)
+        self.assertIn("OUTCOME_UNKNOWN", mcp_route)
 
     def test_rule_triggered_reset_aborts_reboot_on_any_cleanup_failure(self):
         body = self.exec_reset

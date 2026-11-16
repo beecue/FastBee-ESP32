@@ -73,6 +73,7 @@ export async function runBrowserSoak(args, dependencies = {}) {
     startedAt: new Date().toISOString(), plannedEndAt: new Date(Date.now() + seconds * 1000).toISOString()});
   report.authenticationEvents = [];
   let browser, page, coverage, observing = false, loginSubmitted = false, loginUsed = false;
+  let sessionLost = false, recoveryLoginArmed = false, recoveryAttemptedThisEpisode = false, lastRecoveryAttemptAt = null;
   let stopped = false, completed = false, terminalFailure = false, closing = false, wake;
   const lastHttpData = {}, pending = new Set();
   const sleep = dependencies.sleep || (delay => new Promise(resolve => {
@@ -133,7 +134,7 @@ export async function runBrowserSoak(args, dependencies = {}) {
     page.on('crash', () => observerClosed('Observation page crashed'));
     await context.route('**/api/**', async route => {
       const request = route.request(), p = new URL(request.url()).pathname;
-      if (!requestAllowed(request.method(), request.url(), request.postData() || '', request.headers()['content-type'] || '', loginSubmitted && !loginUsed)) {
+      if (!requestAllowed(request.method(), request.url(), request.postData() || '', request.headers()['content-type'] || '', (loginSubmitted && !loginUsed) || recoveryLoginArmed)) {
         report.blockedWrites++; report.stabilityStatus = 'FAIL'; example('blockedWrite', p); save();
         await route.abort('blockedbyclient'); return;
       }
@@ -153,6 +154,10 @@ export async function runBrowserSoak(args, dependencies = {}) {
         pending.add(task); void task.finally(() => pending.delete(task));
       }
       if (recordHttpStatus(report, status, url, loginSubmitted)) { example('http', {path: p, status}); save(); }
+      if (p.startsWith('/api/') && (status === 401 || status === 403)) {
+        if (!sessionLost) recoveryAttemptedThisEpisode = false; // A new loss episode earns one re-login.
+        sessionLost = true;
+      }
       const group = p === '/api/modbus/status' ? 'modbus-data' : p === '/api/peripherals/read' ? 'sensor-data' : null;
       if (group && status === 200) {
         const task = response.json().then(body => { if (body?.success === true && body.data && Object.keys(body.data).length) lastHttpData[group] = now(); })
@@ -175,6 +180,7 @@ export async function runBrowserSoak(args, dependencies = {}) {
     await page.locator('#app-container').waitFor({state: 'visible'});
     const identity = await context.request.get(base + '/api/system/info', {timeout: 15000, maxRedirects: 0});
     if (recordHttpStatus(report, identity.status(), base + '/api/system/info', true)) example('http', {path: '/api/system/info', status: identity.status()});
+    if (report.authenticationLost) sessionLost = true;
     const body = await identity.json();
     if (!identity.ok() || body.success !== true || norm(body.data?.network?.macAddress) !== norm(args['expected-mac'])) {
       report.identityErrors++; report.stabilityStatus = 'FAIL'; throw Error('Device identity mismatch or unavailable');
@@ -196,7 +202,31 @@ export async function runBrowserSoak(args, dependencies = {}) {
       let row = {at: new Date().toISOString(), complete: false};
       let sampledAt;
       try {
-        if (report.authenticationLost) throw Error('Authentication lost; cached DOM is not a successful sample');
+        if (sessionLost) {
+          // One controlled re-login per session-loss episode, at least 60 seconds
+          // after any previous attempt; a failed attempt or repeated 401s inside
+          // the same episode never re-arm the login. The sticky authenticationLost
+          // flag and failure counters stay untouched.
+          let recovered = false;
+          const cooledDown = lastRecoveryAttemptAt === null || tick - lastRecoveryAttemptAt >= 60;
+          if (!recoveryAttemptedThisEpisode && cooledDown && await page.evaluate(() =>
+              !document.querySelector('#app-container')?.getClientRects().length &&
+              !!document.querySelector('#login-page')?.getClientRects().length)) {
+            recoveryAttemptedThisEpisode = true; lastRecoveryAttemptAt = tick;
+            report.authenticationRecoveryAttempts++;
+            example('authenticationRecoveryAttempt', {attempts: report.authenticationRecoveryAttempts});
+            await page.locator('#username').fill(process.env.FASTBEE_USERNAME || 'admin');
+            await page.locator('#password').fill(process.env.FASTBEE_PASSWORD);
+            recoveryLoginArmed = true;
+            try { await page.locator('#login-button').click(); }
+            finally { recoveryLoginArmed = false; }
+            await page.locator('#app-container').waitFor({state: 'visible'});
+            sessionLost = false; recovered = true;
+            report.authenticationRecoveries++;
+            example('authenticationRecovered', {recoveries: report.authenticationRecoveries}); save();
+          }
+          if (!recovered) throw Error('Authentication lost; cached DOM is not a successful sample');
+        }
         if (tick >= nextNavigation) {
           nextNavigation = tick + 600; // One navigation attempt per period, even on failure.
           await page.locator('.menu-item[data-page="peripheral"]').click();
@@ -204,7 +234,7 @@ export async function runBrowserSoak(args, dependencies = {}) {
           await page.locator('.menu-item[data-page="device-control"]').click(); await waitForDashboard();
         }
         row = await snapshot(); sampledAt = now(); await Promise.allSettled([...pending]);
-        Object.assign(row, validateSnapshot(row, {authenticated: !report.authenticationLost && row.appVisible, fresh: fresh(row)}));
+        Object.assign(row, validateSnapshot(row, {authenticated: !sessionLost && row.appVisible, fresh: fresh(row)}));
         if (!row.complete) { report.displayErrors++; report.stabilityStatus = 'FAIL'; example('display', row); }
         if (!row.measurementValid) { report.invalidMeasurementSamples++; report.measurementStatus = 'FAIL'; }
         if (row.complete && (report.samples === 0 || tick >= deadline)) await page.screenshot({path: path.join(output, report.samples === 0 ? 'initial.png' : 'final.png'), fullPage: true});

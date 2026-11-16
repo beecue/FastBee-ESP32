@@ -37,6 +37,32 @@ function fencedBlocks(source) {
     return blocks;
 }
 
+const siteRootCache = new Map();
+
+// The docs tree lives inside a VitePress site; root-absolute Markdown links are
+// served under the configured base (e.g. /doc/) and resolve against the site
+// source root, not the audited subtree's parent.
+function findSiteRoot(docsRoot) {
+    if (siteRootCache.has(docsRoot)) return siteRootCache.get(docsRoot);
+    let dir = path.resolve(docsRoot);
+    let root = null;
+    for (let depth = 0; depth < 8; depth++) {
+        if (fs.existsSync(path.join(dir, '.vitepress'))) { root = dir; break; }
+        const parent = path.dirname(dir);
+        if (parent === dir) break;
+        dir = parent;
+    }
+    if (!root) root = path.dirname(path.resolve(docsRoot));
+    const config = path.join(root, '.vitepress/config.ts');
+    const legacyConfig = path.join(root, '.vuepress/config.ts');
+    const configFile = fs.existsSync(config) ? config : (fs.existsSync(legacyConfig) ? legacyConfig : null);
+    const base = configFile ? fs.readFileSync(configFile, 'utf8').match(/\bbase:\s*["']([^"']+)["']/)?.[1] || null : null;
+    const publicDir = fs.existsSync(path.join(root, 'public')) ? path.join(root, 'public') : path.join(root, '.vuepress/public');
+    const resolved = { root, base, publicDir };
+    siteRootCache.set(docsRoot, resolved);
+    return resolved;
+}
+
 function localLinkExists(file, raw, docsRoot) {
     const target = raw.trim().replace(/^<([^>]+)>.*$/, '$1').replace(/\s+["'][^"']*["']$/, '');
     if (!target || /^(?:[a-z][a-z\d+.-]*:|\/\/|#)/i.test(target)) return true;
@@ -44,21 +70,25 @@ function localLinkExists(file, raw, docsRoot) {
     try { plain = decodeURIComponent(target.split(/[?#]/)[0]); }
     catch { return false; }
     if (!plain) return true;
-    const srcRoot = path.dirname(docsRoot);
-    const absolute = plain.startsWith('/') ? path.resolve(srcRoot, '.' + plain) : path.resolve(path.dirname(file), plain);
-    const candidates = [absolute, path.join(absolute, 'README.md')];
-    if (/\.html$/i.test(absolute)) candidates.push(absolute.replace(/\.html$/i, '.md'));
-    if (!path.extname(absolute)) candidates.push(absolute + '.md');
+    const bases = [];
     if (plain.startsWith('/')) {
-        candidates.push(path.resolve(srcRoot, '.vuepress/public', '.' + plain));
-        const config = path.join(srcRoot, '.vuepress/config.ts');
-        const base = fs.existsSync(config) ? fs.readFileSync(config, 'utf8').match(/\bbase:\s*["']([^"']+)["']/)?.[1] : null;
-        if (base && plain.startsWith(base)) {
-            const withoutBase = plain.slice(base.length);
-            const mounted = path.resolve(srcRoot, withoutBase);
-            candidates.push(mounted, path.join(mounted, 'README.md'), path.resolve(srcRoot, '.vuepress/public', withoutBase));
-            if (/\.html$/i.test(mounted)) candidates.push(mounted.replace(/\.html$/i, '.md'));
+        const site = findSiteRoot(docsRoot);
+        let mounted = plain;
+        if (site.base && plain.startsWith(site.base)) mounted = '/' + plain.slice(site.base.length);
+        bases.push(path.resolve(site.root, '.' + mounted));
+        bases.push(path.resolve(site.publicDir, '.' + mounted));
+        if (mounted !== plain) {
+            bases.push(path.resolve(site.root, '.' + plain));
+            bases.push(path.resolve(site.publicDir, '.' + plain));
         }
+    } else {
+        bases.push(path.resolve(path.dirname(file), plain));
+    }
+    const candidates = [];
+    for (const absolute of bases) {
+        candidates.push(absolute, path.join(absolute, 'index.md'), path.join(absolute, 'README.md'));
+        if (/\.html$/i.test(absolute)) candidates.push(absolute.replace(/\.html$/i, '.md'));
+        if (!path.extname(absolute)) candidates.push(absolute + '.md');
     }
     return candidates.some(candidate => fs.existsSync(candidate));
 }

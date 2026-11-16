@@ -32,7 +32,7 @@ flowchart LR
 
 ## 支持的构建环境
 
-构建环境以 [`platformio.ini`](platformio.ini) 为准；发布合并固件清单由 FastBee-doc 的 `src/device/fim/manifest.json` 维护：
+构建环境以 [`platformio.ini`](platformio.ini) 为准；发布合并固件清单由 FastBee-doc 的 `docs/device/fim/manifest.json` 维护（同步流程见 AGENTS.md「发布与在线烧录同步」）：
 
 | 环境 | 芯片 | Flash | PSRAM | OTA | 用途 |
 | --- | --- | ---: | ---: | :---: | --- |
@@ -88,16 +88,18 @@ powershell -ExecutionPolicy Bypass -File scripts\deploy.ps1 -Env esp32s3-F8R8 -B
 ### 4. 可选：接入 MCP 与设备 AI
 
 1. 使用包含 MCP 配置桥的固件；设备端 AI 对话首版使用 `esp32s3-F16R8`，其他板卡可通过管理后台或外部 MCP 客户端使用配置桥。
-2. 开启开发者模式和 `aiAssistant`，在“AI 助手 → 连接配置”中保存模型地址、模型和 API Key。无 MCP 时本地 AI 仍可独立使用。
-3. 部署 HTTPS MCP 服务并配置设备页面 Origin，在管理后台创建一次性配对码，准备包含所需 FastBee scope 的 OAuth 令牌。
-4. 在设备 AI 页面保存 MCP 地址，输入 OAuth 令牌和配对码。配对成功仅表示连接器在线，页面完成协议初始化、工具目录和设备能力验证后才显示“MCP 已就绪”。
-5. OAuth、连接器令牌和配对码仅保留在当前浏览器会话。刷新页面可恢复有效会话；过期或撤销后按提示重新授权，不需要重复消耗配对码。
+2. 出厂默认启用 `aiAssistant` 并预置 MCP 地址 `https://ca.fastbee.cn`；在“AI 助手 → 连接配置”中保存模型地址、模型和 API Key。无 MCP 时本地 AI 仍可独立使用；其他板卡通过 MCP 配置桥或外部 MCP 客户端使用，不表示其本地 AI 可用。
+3. 部署 HTTPS MCP 服务并配置设备页面 Origin，在管理后台“服务设置”签发公司授权码，再到“设备接入”创建一次性配对码，准备包含所需 FastBee scope 的 OAuth 令牌。
+4. 在设备 AI 页面保存 MCP 地址，输入 OAuth 令牌、公司授权码和一次性配对码。配对成功仅表示连接器在线，页面完成协议初始化、工具目录和设备能力验证后才显示“MCP 已就绪”。工具目录移除浏览器注入的 `deviceId`，仅 `create_config_draft` 额外移除由浏览器注入的 `baseRevision`；完整推荐所需的 `baseRevision` 属性和必填约束必须保留。
+5. OAuth、连接器令牌、公司授权码和配对码仅用于当前浏览器会话及配对流程，不写入设备 Flash。刷新页面可恢复有效会话；过期或撤销后按提示重新授权，不需要重复消耗配对码。
+
+配置桥还覆盖屏幕面板、天气、红外/射频按键、SD 记录等扩展分节，以及网络与 AI 的非秘密字段；密码、API Key 等秘密只在设备同源页面输入并直送设备。Modbus 映射支持 64 位数据类型（uint64/int64/float64），MQTT topicType 6 复用既有 OTA 命令通道（`/fetch/upgrade/set|reply`）。OTA 升级、重启、恢复出厂、账号变更和高风险输出属于独立维护操作，需 120 秒内的一次性人工确认，不能由模型或普通配置流程执行；OTA 固件仅从浏览器本地文件直传设备并校验大小与 SHA-256。这些能力的真实设备、真实 broker 与长期稳定性验证仍为待验证。
 
 详细协议与安全边界见 [设备 AI MCP 工具与文档契约](docs/ai-mcp-tool-contract.md)。
 
 ## 功能配置原则
 
-`features.json` 保存全部功能的用户期望状态；Web 服务和本地域名服务出厂默认启用，其他可选功能默认关闭。旧版稀疏配置会在首次加载时保留已有选择并自动补全一次。功能生效至少需要满足：
+`features.json` 保存全部功能的用户期望状态；Web 服务、本地域名服务和 AI 助手出厂默认启用，其他可选功能默认关闭。出厂 MCP 地址为 `https://ca.fastbee.cn`，不内置 token、配对码、模型 Key 或设备凭据，不自动配对；旧版稀疏配置会在首次加载时保留已有选择并自动补全一次。功能生效至少需要满足：
 
 <table>
   <tr>

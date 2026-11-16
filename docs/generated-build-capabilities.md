@@ -45,20 +45,20 @@ otaFs 的旧宏保留分区/发布配置兼容；即使宏为 1，当前无文�
 | ds18b20 / FASTBEE_ENABLE_DS18B20 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 |
 | modbus / FASTBEE_ENABLE_MODBUS | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 |
 | lcd / FASTBEE_ENABLE_LCD | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 |
-| lcdGb2312 / FASTBEE_ENABLE_LCD_GB2312 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 |
+| lcdGb2312 / FASTBEE_ENABLE_LCD_GB2312 | 包含 | 包含 | 包含 | 包含 | 裁剪 | 包含 | 包含 | 裁剪 | 包含 |
 | neopixel / FASTBEE_ENABLE_NEOPIXEL | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 |
 | sevenSegment / FASTBEE_ENABLE_SEVEN_SEGMENT | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 |
 | rfid / FASTBEE_ENABLE_RFID | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 |
 | i2cSensors / FASTBEE_ENABLE_I2C_SENSORS | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 |
 | ioExpander / FASTBEE_ENABLE_IO_EXPANDER | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 |
-| irRemote / FASTBEE_ENABLE_IR_REMOTE | 包含 | 包含 | 包含 | 包含 | 裁剪 | 包含 | 包含 | 裁剪 | 包含 |
-| rfLearn / FASTBEE_ENABLE_RF_LEARN | 包含 | 包含 | 包含 | 包含 | 裁剪 | 包含 | 包含 | 裁剪 | 包含 |
+| irRemote / FASTBEE_ENABLE_IR_REMOTE | 裁剪 | 包含 | 包含 | 裁剪 | 裁剪 | 裁剪 | 包含 | 裁剪 | 包含 |
+| rfLearn / FASTBEE_ENABLE_RF_LEARN | 裁剪 | 包含 | 包含 | 包含 | 裁剪 | 裁剪 | 包含 | 裁剪 | 包含 |
 | ds1302 / FASTBEE_ENABLE_DS1302 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 |
 | lcd1602 / FASTBEE_ENABLE_LCD1602 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 |
 | ruleScript / FASTBEE_ENABLE_RULE_SCRIPT | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 |
 | deviceControl / FASTBEE_ENABLE_DEVICE_CONTROL | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 |
 | screenPanel / FASTBEE_ENABLE_SCREEN_PANEL | 裁剪 | 裁剪 | 裁剪 | 裁剪 | 包含 | 裁剪 | 裁剪 | 包含 | 包含 |
-| remoteResources / FASTBEE_ENABLE_REMOTE_RESOURCES | 裁剪 | 包含 | 包含 | 裁剪 | 包含 | 裁剪 | 包含 | 包含 | 包含 |
+| remoteResources / FASTBEE_ENABLE_REMOTE_RESOURCES | 裁剪 | 包含 | 包含 | 裁剪 | 裁剪 | 裁剪 | 包含 | 裁剪 | 包含 |
 | ota / FASTBEE_ENABLE_OTA | 裁剪 | 包含 | 包含 | 裁剪 | 包含 | 裁剪 | 包含 | 包含 | 包含 |
 | otaFs / FASTBEE_ENABLE_OTA_FS | 裁剪 | 未实现（宏已声明启用） | 未实现（宏已声明启用） | 裁剪 | 未实现（宏已声明启用） | 裁剪 | 未实现（宏已声明启用） | 未实现（宏已声明启用） | 未实现（宏已声明启用） |
 | logViewer / FASTBEE_ENABLE_LOG_VIEWER | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 |
@@ -69,7 +69,7 @@ otaFs 的旧宏保留分区/发布配置兼容；即使宏为 1，当前无文�
 | ethernet / FASTBEE_ENABLE_ETHERNET | 裁剪 | 包含 | 包含 | 裁剪 | 包含 | 裁剪 | 裁剪 | 包含 | 包含 |
 | cellular / FASTBEE_ENABLE_CELLULAR | 裁剪 | 包含 | 包含 | 裁剪 | 包含 | 裁剪 | 裁剪 | 包含 | 包含 |
 | i18n / FASTBEE_ENABLE_I18N | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 |
-| aiAssistant / FASTBEE_ENABLE_AI | 未声明 | 未声明 | 未声明 | 未声明 | 未声明 | 未声明 | 未声明 | 未声明 | 包含 |
+| aiAssistant / FASTBEE_ENABLE_AI | 未声明 | 未声明 | 未声明 | 未声明 | 裁剪 | 未声明 | 未声明 | 未声明 | 包含 |
 | mcpConfigBridge / FASTBEE_ENABLE_MCP_CONFIG | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 |
 
 ## 可重现来源
@@ -78,20 +78,20 @@ otaFs 的旧宏保留分区/发布配置兼容；即使宏为 1，当前无文�
 
 | 来源 | 文本 SHA256 |
 | --- | --- |
-| platformio.ini | a1e300f6b98c5c4a02759d35eefd9d2f427e09051026391c986979ae619dca82 |
-| scripts/web-profile.js | 66562977f020fdfd819ee316272b8f870c71943f515b401606e5ca9a71e75619 |
+| platformio.ini | 3fa16469f84ee3ccd3290ad4026fafd5b2f6743c34989b7783444d81f054c7c0 |
+| scripts/web-profile.js | 0b18a159f21636edb0f0d6b6311966628edc40ed83a97ead6cce8f11862fbeef |
 | scripts/generate-build-capabilities.js | 2bbb9e1cc6337aac36e7fbe61dff28d8afa7d909f9c246110214845bd3019690 |
 
 每环境指纹沿用 Web 发布清单算法，包含解析后的构建定义；不能替代候选输入/源码/镜像哈希。
 
 | 环境 | Web capabilityFingerprint |
 | --- | --- |
-| esp32-F4R0 | 7f86d02aece645d8b827dab069e76f4b1d89ce3d2a659c30a0ad6dc6a98e10f1 |
-| esp32-F8R0 | fe7a1d712d68def51d38c4b2591d82a8e81e5f645617bc11cee670b01066f036 |
-| esp32-F8R8 | 0422faa6dbbd488db2218f960129dc8901067ec9c04e80812fad4d5659538b44 |
-| esp32c3-F4R0 | 328e44fcba0a965494ba07c825d03fc5d74915f8b58dd6b3659d6ea24be50a8a |
-| esp32s3-F8R0 | 0e35fe3a17b375dab3dc6c85f9c33055a9ded06f8c0df446a9fb10aac099edb0 |
-| esp32c6-F4R0 | 8db142dc28873ac28427fceecbff99d27a9fb3171e68ebac3e82d83c0e445553 |
-| esp32c6-F8R0 | 590f7dcd8e57a216b00a551467181f64574af82ee4ce31101ce942d511085b2f |
-| esp32s3-F8R8 | 85573751ce14bdef543105e085d159f9b016a34852314fad194247ae36d900c4 |
-| esp32s3-F16R8 | a4397e08f77879bc991fc99d6954585aa281ce4508dd9962d54df859b9c12103 |
+| esp32-F4R0 | baeeb108f38a04725602442f392385036f64fb7fdb70900fe59c3a233666e827 |
+| esp32-F8R0 | 0ef56a5cab2cbc4a20435a991e4a4e928f87c41103d1a7a4533568bb60aadee9 |
+| esp32-F8R8 | 97fb4c871d5ff13b3a754c0227a24df91df2dc0f12879631f9a59609648d3208 |
+| esp32c3-F4R0 | f2a3c71c4e5edede5f03f85c63e0c89617fca72950b5fd98cb942826770847ae |
+| esp32s3-F8R0 | 5382481324e61b172ff8437509589b96da6c9482aa78b7122232fce362e673bd |
+| esp32c6-F4R0 | 0019192f216cd781bb296f8720e0201aadf84abb18c6bbb45a757e0c50de95f5 |
+| esp32c6-F8R0 | 6e95607b908c7f9a141a066d62468398ac31ed96dd18995e6775b4e43f260ba1 |
+| esp32s3-F8R8 | 22f2d5f128b029609de83d3ae9a171cb256ca90277a13399137c53a3993faeb2 |
+| esp32s3-F16R8 | 627e1f1a25dcffdcc666b278cafd5b9cd956103dbd2f8d732e40361c2f971ccf |

@@ -7,6 +7,7 @@
 #include <memory>
 
 #include "core/ManagedConfigApplyService.h"
+#include "core/ManagedMaintenanceService.h"
 
 class WebHandlerContext;
 
@@ -18,6 +19,7 @@ public:
 private:
     WebHandlerContext* ctx_;
     std::unique_ptr<FastBee::ManagedConfigApplyService> service_;
+    std::unique_ptr<FastBee::ManagedMaintenanceService> maintenanceService_;
 
     bool admit(AsyncWebServerRequest* request, bool heavy = false);
     void accumulateBody(AsyncWebServerRequest* request, uint8_t* data,
@@ -33,6 +35,10 @@ private:
     void handleSecret(AsyncWebServerRequest* request);
     void handleMqttTest(AsyncWebServerRequest* request);
     void handleMqttTestStatus(AsyncWebServerRequest* request);
+    void handleMaintenanceExecute(AsyncWebServerRequest* request);
+    void handleMaintenanceOperation(AsyncWebServerRequest* request);
+    void handleMaintenanceOta(AsyncWebServerRequest* request, uint8_t* data, size_t len,
+                              size_t index, size_t total);
     void sendDocument(AsyncWebServerRequest* request, JsonDocument& document, int status = 200);
 
     static constexpr size_t kMaxBodyBytes = FastBee::ManagedConfigApplyService::kMaxRequestBodyBytes;

@@ -3,6 +3,10 @@
 #include <algorithm>
 #include <cstring>
 
+#ifndef UNIT_TEST
+#include <LittleFS.h>
+#endif
+
 namespace FastBee {
 namespace {
 
@@ -192,6 +196,38 @@ String ManagedConfigRevision::sha256(const std::string& content) {
     }
     return String(output.c_str());
 }
+
+#ifndef UNIT_TEST
+String ManagedConfigRevision::sha256File(const String& path) {
+    File file = LittleFS.open(path, FILE_READ);
+    if (!file) return "";
+    Sha256 hash;
+    static const char domain[] = "fastbee-mcp-raw-json-v1\n";
+    hash.update(reinterpret_cast<const uint8_t*>(domain), sizeof(domain) - 1);
+    size_t remaining = file.size();
+    uint8_t buffer[256];
+    while (remaining > 0) {
+        const size_t count = file.read(buffer, remaining < sizeof(buffer) ? remaining : sizeof(buffer));
+        if (count == 0) {
+            file.close();
+            return "";
+        }
+        hash.update(buffer, count);
+        remaining -= count;
+    }
+    file.close();
+    uint8_t digest[32];
+    hash.finish(digest);
+    static const char hex[] = "0123456789abcdef";
+    char output[65];
+    for (size_t i = 0; i < sizeof(digest); ++i) {
+        output[i * 2] = hex[digest[i] >> 4];
+        output[i * 2 + 1] = hex[digest[i] & 15];
+    }
+    output[64] = '\0';
+    return String(output);
+}
+#endif
 
 String ManagedConfigRevision::sectionHash(JsonVariantConst redactedSection) {
     std::string canonical;

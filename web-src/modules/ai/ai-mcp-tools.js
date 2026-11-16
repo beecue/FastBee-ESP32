@@ -13,11 +13,15 @@
     var MCP_PROTOCOL_VERSION = '2025-06-18';
     var sessionId = '';
     var initializing = null;
+    var providerCatalogTools = [];
+    var providerCatalogVersion = '';
     var MODEL_TOOLS = {
         get_device_capabilities: [], get_device_config_section: ['section'], get_device_status: [],
         list_peripherals: ['cursor', 'limit'], read_peripheral: ['peripheralId'],
         list_execution_rules: ['cursor', 'limit'], list_rule_scripts: ['cursor', 'limit'], get_protocol_configuration: [],
         get_configuration_history: ['cursor', 'limit'], create_config_draft: [],
+        recommend_device_configuration: ['baseRevision', 'conversationId', 'recommendationSessionId', 'items'],
+        adjust_device_configuration: ['recommendationId', 'items'],
         get_configuration_draft: ['draftId'], upsert_peripheral: ['draftId', 'expectedVersion', 'peripheral'],
         remove_peripheral: ['draftId', 'expectedVersion', 'peripheralId'],
         set_peripheral_enabled: ['draftId', 'expectedVersion', 'peripheralId', 'enabled'],
@@ -34,6 +38,9 @@
         upsert_modbus_poll_task: ['draftId', 'expectedVersion', 'taskIndex', 'task', 'source'],
         remove_modbus_poll_task: ['draftId', 'expectedVersion', 'taskIndex'],
         configure_mqtt: ['draftId', 'expectedVersion', 'connection'],
+        configure_network: ['draftId', 'expectedVersion', 'network'],
+        configure_ai_provider: ['draftId', 'expectedVersion', 'provider'],
+        update_registered_config_section: ['draftId', 'expectedVersion', 'section', 'patch'],
         upsert_mqtt_topic: ['draftId', 'expectedVersion', 'list', 'topic'],
         remove_mqtt_topic: ['draftId', 'expectedVersion', 'list', 'topic'],
         validate_configuration_draft: ['draftId'], preview_configuration_draft: ['draftId'],
@@ -41,7 +48,7 @@
         list_workflow_templates: [], start_configuration_workflow: ['templateId', 'input'],
         get_workflow_run: ['runId'], cancel_workflow_run: ['runId'],
         request_document_upload: ['fileName', 'sizeBytes', 'sha256'], list_documents: ['cursor', 'limit'],
-        get_document_status: ['documentId'], search_documents: ['query', 'documentId', 'cursor', 'limit'],
+        get_document_status: ['documentId'], search_documents: ['query', 'documentId', 'limit'],
         extract_configuration_facts: ['documentId', 'kind'], parse_document: ['documentId'],
         retry_document_parsing: ['documentId'], get_operation_audit: ['tool', 'resultCode', 'pageNum', 'pageSize'],
         submit_feedback: ['category', 'message']
@@ -49,6 +56,7 @@
     var REQUIRED = {
         get_device_config_section: ['section'], read_peripheral: ['peripheralId'],
         get_configuration_draft: ['draftId'], validate_configuration_draft: ['draftId'],
+        recommend_device_configuration: ['baseRevision', 'items'], adjust_device_configuration: ['recommendationId', 'items'],
         preview_configuration_draft: ['draftId'], get_configuration_operation: ['operationId'],
         upsert_peripheral: ['draftId', 'expectedVersion', 'peripheral'],
         remove_peripheral: ['draftId', 'expectedVersion', 'peripheralId'],
@@ -66,6 +74,9 @@
         upsert_modbus_poll_task: ['draftId', 'expectedVersion', 'taskIndex', 'task'],
         remove_modbus_poll_task: ['draftId', 'expectedVersion', 'taskIndex'],
         configure_mqtt: ['draftId', 'expectedVersion', 'connection'],
+        configure_network: ['draftId', 'expectedVersion', 'network'],
+        configure_ai_provider: ['draftId', 'expectedVersion', 'provider'],
+        update_registered_config_section: ['draftId', 'expectedVersion', 'section', 'patch'],
         upsert_mqtt_topic: ['draftId', 'expectedVersion', 'list', 'topic'],
         remove_mqtt_topic: ['draftId', 'expectedVersion', 'list', 'topic'],
         start_configuration_workflow: ['templateId'], get_workflow_run: ['runId'], cancel_workflow_run: ['runId'],
@@ -75,16 +86,58 @@
     };
     var DEVICE_CONTEXT_TOOLS = ['get_device_capabilities', 'get_device_config_section', 'get_device_status',
         'list_peripherals', 'read_peripheral', 'list_execution_rules', 'list_rule_scripts', 'get_protocol_configuration',
-        'get_configuration_history', 'create_config_draft', 'update_device_profile', 'configure_runtime_features',
+        'get_configuration_history', 'create_config_draft', 'recommend_device_configuration',
+        'adjust_device_configuration', 'update_device_profile', 'configure_runtime_features',
         'upsert_execution_rule', 'remove_execution_rule', 'upsert_rule_script', 'remove_rule_script',
         'configure_modbus_rtu', 'upsert_modbus_device', 'remove_modbus_device', 'upsert_modbus_poll_task',
-        'remove_modbus_poll_task', 'configure_mqtt', 'upsert_mqtt_topic', 'remove_mqtt_topic',
-        'refresh_device_capabilities', 'get_operation_audit', 'submit_feedback'];
+        'remove_modbus_poll_task', 'configure_mqtt', 'configure_network', 'configure_ai_provider',
+        'update_registered_config_section', 'upsert_mqtt_topic', 'remove_mqtt_topic', 'refresh_device_capabilities',
+        'get_operation_audit', 'submit_feedback'];
+    var TRUSTED_ONLY_TOOLS = ['list_devices', 'apply_configuration_draft', 'rollback_configuration_operation',
+        'set_execution_rule_enabled', 'set_rule_script_enabled', 'test_mqtt_configuration', 'delete_document',
+        'execute_device_maintenance'];
+    var activeTaskPack = 'full';
+    var TASK_PACKS = {
+        query: ['get_device_capabilities', 'get_device_status', 'get_device_config_section', 'list_peripherals',
+            'read_peripheral', 'get_configuration_operation'],
+        sensor: ['get_device_capabilities', 'get_device_status', 'list_peripherals', 'read_peripheral',
+            'create_config_draft', 'get_configuration_draft', 'upsert_peripheral', 'configure_runtime_features',
+            'upsert_execution_rule', 'configure_mqtt', 'upsert_mqtt_topic', 'validate_configuration_draft',
+            'preview_configuration_draft', 'get_configuration_operation', 'request_document_upload', 'list_documents',
+            'get_document_status', 'search_documents', 'extract_configuration_facts'],
+        modbus: ['get_device_capabilities', 'get_device_status', 'list_peripherals', 'read_peripheral',
+            'create_config_draft', 'get_configuration_draft', 'configure_runtime_features', 'configure_modbus_rtu',
+            'upsert_modbus_device', 'remove_modbus_device', 'upsert_modbus_poll_task', 'remove_modbus_poll_task',
+            'upsert_execution_rule', 'configure_mqtt', 'upsert_mqtt_topic', 'validate_configuration_draft',
+            'preview_configuration_draft', 'get_configuration_operation'],
+        mqtt: ['get_device_capabilities', 'get_device_status', 'create_config_draft', 'get_configuration_draft',
+            'configure_mqtt', 'upsert_mqtt_topic', 'remove_mqtt_topic', 'upsert_execution_rule',
+            'validate_configuration_draft', 'preview_configuration_draft', 'get_configuration_operation'],
+        output: ['get_device_capabilities', 'get_device_status', 'list_peripherals', 'read_peripheral',
+            'create_config_draft', 'get_configuration_draft', 'upsert_peripheral', 'configure_runtime_features',
+            'configure_modbus_rtu', 'upsert_modbus_device', 'upsert_modbus_poll_task', 'upsert_execution_rule',
+            'configure_mqtt', 'upsert_mqtt_topic', 'validate_configuration_draft', 'preview_configuration_draft',
+            'get_configuration_operation'],
+        full: null
+    };
 
     function isObject(value) { return !!value && typeof value === 'object' && !Array.isArray(value); }
     function error(code) { return new Error(code || 'MCP_UNAVAILABLE'); }
     function utf8Size(text) {
         return typeof TextEncoder === 'function' ? new TextEncoder().encode(text).length : unescape(encodeURIComponent(text)).length;
+    }
+    function utf8Truncate(text, maxBytes) {
+        var result = '';
+        for (var index = 0; index < text.length; index++) {
+            var character = text[index];
+            var highSurrogate = character >= '\uD800' && character <= '\uDBFF';
+            if (highSurrogate && index + 1 < text.length && text[index + 1] >= '\uDC00' && text[index + 1] <= '\uDFFF') {
+                character += text[++index];
+            }
+            if (utf8Size(result + character) > maxBytes) break;
+            result += character;
+        }
+        return result;
     }
     function throwIfAborted(signal) {
         if (signal && signal.aborted) throw error('MCP_TIMEOUT');
@@ -97,11 +150,12 @@
         return message || 'MCP_TOOL_FAILED';
     }
     function timeoutForTool(name) {
-        if (defaultTimeoutMs > 0) return defaultTimeoutMs;
+        var trustedWrite = ['apply_configuration_draft', 'test_mqtt_configuration'].indexOf(name) >= 0;
+        if (defaultTimeoutMs > 0 && !trustedWrite) return defaultTimeoutMs;
         if (['apply_configuration_draft', 'rollback_configuration_operation', 'start_configuration_workflow',
-            'parse_document', 'retry_document_parsing', 'configure_runtime_features'].indexOf(name) >= 0) return 130000;
+            'parse_document', 'retry_document_parsing', 'configure_runtime_features', 'test_mqtt_configuration'].indexOf(name) >= 0) return 130000;
         if (['create_config_draft', 'validate_configuration_draft', 'upsert_peripheral', 'remove_peripheral',
-            'set_peripheral_enabled'].indexOf(name) >= 0) return 45000;
+            'set_peripheral_enabled', 'configure_network', 'configure_ai_provider'].indexOf(name) >= 0) return 45000;
         return 25000;
     }
     var pendingSseStreams = [];
@@ -293,6 +347,8 @@
         defaultTimeoutMs = Number.isInteger(options.timeoutMs) ? Math.min(130000, Math.max(1, options.timeoutMs)) : 0;
         sessionId = '';
         initializing = null;
+        providerCatalogTools = [];
+        providerCatalogVersion = '';
         try { sessionStorage.setItem('fastbee.mcp.oauth.session', oauthToken); } catch (_) {}
         if (!listenersBound) {
             listenersBound = true;
@@ -321,7 +377,8 @@
                     return { body: body, response: response };
                 });
             }
-            return readJsonResponse(response, 65536, signal, true).then(function (body) {
+            var maxBytes = payload.method === 'tools/list' ? 262144 : 65536;
+            return readJsonResponse(response, maxBytes, signal, true).then(function (body) {
                 return { body: body, response: response };
             });
         }).finally(function () {
@@ -334,7 +391,7 @@
         if (initializing) return initializing;
         var id = nextId++;
         initializing = postWithResponse({ jsonrpc: '2.0', id: id, method: 'initialize', params: {
-            protocolVersion: MCP_PROTOCOL_VERSION, capabilities: { elicitation: {} },
+            protocolVersion: MCP_PROTOCOL_VERSION, capabilities: { elicitation: { form: {} } },
             clientInfo: { name: 'fastbee-device-ai', version: '1.0' } } }, signal, false).then(function (exchange) {
             var body = exchange.body;
             var newSessionId = exchange.response.headers && exchange.response.headers.get('Mcp-Session-Id');
@@ -477,15 +534,15 @@
             resultText = JSON.stringify(result);
             if (utf8Size(resultText) > 16384) throw error('MCP_RESULT_TOO_LARGE');
         }).catch(function (e) {
-            resultError = normalizeError(e, controller.signal).slice(0, 128);
+            resultError = utf8Truncate(normalizeError(e, controller.signal), 128);
         }).then(function () {
             var body = { toolCallId: call.toolCallId };
             if (resultError) body.error = resultError;
             else body.result = resultText;
-            return apiPost('/api/ai/jobs/' + encodeURIComponent(job.jobId) + '/tool-result', body);
+            return apiPostJson('/api/ai/jobs/' + encodeURIComponent(job.jobId) + '/tool-result', body);
         }).then(function (response) {
             if (!response || response.success !== true || !response.data || response.data.accepted !== true) {
-                throw error((response && (response.code || response.error)) || 'AI_STALE_TOOL_RESULT');
+                throw error((response && (response.error || response.code)) || 'AI_STALE_TOOL_RESULT');
             }
             if (resultError) return { error: resultError };
             var detail = { jobId: job.jobId, toolCallId: call.toolCallId, name: call.name, result: JSON.parse(resultText) };
@@ -524,7 +581,7 @@
         if (active[key]) return Promise.reject(error('AI_JOB_ACTIVE'));
         var controller = new AbortController();
         active[key] = controller;
-        var timeout = setTimeout(function () { controller.abort(); }, 130000);
+        var timeout = setTimeout(function () { controller.abort(); }, timeoutForTool('test_mqtt_configuration'));
         return rpcTrustedWrite('test_mqtt_configuration', { draftId: draftId }, controller.signal)
             .then(function (result) {
                 window.dispatchEvent(new CustomEvent('fastbee:ai-tool-result', { detail: {
@@ -663,12 +720,96 @@
                 }, function () { throw error('MCP_INVALID_RESPONSE'); });
             });
     }
+    function compactCatalogValue(value) {
+        if (Array.isArray(value)) return value.map(compactCatalogValue);
+        if (!isObject(value)) return value;
+        var compact = {};
+        Object.keys(value).forEach(function (key) {
+            if (key !== 'description' && key !== 'title' && key !== '$schema') compact[key] = compactCatalogValue(value[key]);
+        });
+        return compact;
+    }
+    function normalizeProviderCatalog(tools) {
+        var normalized = [];
+        var seen = Object.create(null);
+        var version = '';
+        tools.forEach(function (tool) {
+            if (!isObject(tool) || typeof tool.name !== 'string' || !tool.name) throw error('MCP_TOOL_CATALOG_INVALID');
+            if (TRUSTED_ONLY_TOOLS.indexOf(tool.name) >= 0) return;
+            if (!Object.prototype.hasOwnProperty.call(MODEL_TOOLS, tool.name) || seen[tool.name]) {
+                throw error('MCP_TOOL_CATALOG_INVALID');
+            }
+            var meta = tool._meta;
+            if (!isObject(meta) || typeof meta.catalogVersion !== 'string' || !meta.catalogVersion ||
+                meta.catalogVersion.length > 128 || (version && version !== meta.catalogVersion) ||
+                ['READ', 'CLOUD_WRITE'].indexOf(meta.scope) < 0 || ['LOW', 'MEDIUM'].indexOf(meta.risk) < 0 ||
+                !Number.isInteger(meta.deadlineMs) || meta.deadlineMs < 1 || meta.deadlineMs > 130000 ||
+                !Number.isInteger(meta.maxResultBytes) || meta.maxResultBytes < 1 || meta.maxResultBytes > 65536) {
+                throw error('MCP_TOOL_CATALOG_INVALID');
+            }
+            version = meta.catalogVersion;
+            var schema = tool.inputSchema;
+            if (!isObject(schema) || schema.type !== 'object' || schema.additionalProperties !== false ||
+                !isObject(schema.properties)) throw error('MCP_TOOL_CATALOG_INVALID');
+            schema = compactCatalogValue(schema);
+            delete schema.properties.deviceId;
+            if (tool.name === 'create_config_draft') delete schema.properties.baseRevision;
+            var allowed = MODEL_TOOLS[tool.name];
+            var keys = Object.keys(schema.properties);
+            if (keys.length !== allowed.length || allowed.some(function (key) { return !schema.properties[key]; })) {
+                throw error('MCP_TOOL_CATALOG_INVALID');
+            }
+            var required = Array.isArray(schema.required) ? schema.required.filter(function (key) {
+                return key !== 'deviceId' && (tool.name !== 'create_config_draft' || key !== 'baseRevision');
+            }) : [];
+            var expected = REQUIRED[tool.name] || [];
+            if (required.length !== expected.length || expected.some(function (key) { return required.indexOf(key) < 0; })) {
+                throw error('MCP_TOOL_CATALOG_INVALID');
+            }
+            schema.required = required;
+            seen[tool.name] = true;
+            normalized.push({ name: tool.name, description: String(tool.description || '').slice(0, 240), inputSchema: schema });
+        });
+        if (!version || !seen.get_device_capabilities) throw error('MCP_TOOL_CATALOG_INVALID');
+        return { version: version, tools: normalized };
+    }
+    function normalizeTaskPack(pack) {
+        var normalized = pack || activeTaskPack || 'full';
+        if (!Object.prototype.hasOwnProperty.call(TASK_PACKS, normalized)) throw error('AI_TASK_PACK_UNSUPPORTED');
+        return normalized;
+    }
+    function providerCatalog(pack) {
+        var selected = normalizeTaskPack(pack);
+        var allowed = TASK_PACKS[selected];
+        var localTool = { type: 'function', function: {
+            name: 'create_dht_sensor', description: 'Create a DHT sensor proposal',
+            parameters: { type: 'object', additionalProperties: false,
+                properties: { name: { type: 'string' }, pin: { type: 'integer' }, activeHigh: { type: 'boolean' } },
+                required: ['name', 'pin'] }
+        } };
+        var cloudTools = providerCatalogTools.filter(function (tool) {
+            return tool.name === 'get_device_capabilities' || !allowed || allowed.indexOf(tool.name) >= 0;
+        }).map(function (tool) {
+            return { type: 'function', function: {
+                name: tool.name,
+                description: tool.description || 'Call the named MCP tool through the browser',
+                parameters: tool.inputSchema || { type: 'object' }
+            } };
+        });
+        return { version: providerCatalogVersion, deviceId: pairedDeviceId,
+            channel: 'DEVICE_AI_MCP', taskPack: selected, tools: cloudTools.concat([localTool]) };
+    }
+    function selectTaskPack(pack) {
+        activeTaskPack = normalizeTaskPack(pack);
+        return providerCatalog(activeTaskPack);
+    }
     function resume(options) {
         options = options || {};
         var token = '';
         try { token = sessionStorage.getItem('fastbee.mcp.oauth.session') || ''; } catch (_) {}
         if (!token) return Promise.reject(error('MCP_UNAUTHENTICATED'));
         if (!options.cloudBase || !options.deviceId) return Promise.reject(error('MCP_DEVICE_CONTEXT_REQUIRED'));
+        activeTaskPack = normalizeTaskPack(options.taskPack);
         configure({ cloudBase: options.cloudBase, oauthToken: token, deviceId: options.deviceId,
             getBaseRevision: options.getBaseRevision, confirm: options.confirm, timeoutMs: options.timeoutMs });
         var controller = new AbortController();
@@ -680,6 +821,9 @@
             if (!body || body.id !== requestId || !isObject(body.result) || !Array.isArray(body.result.tools)) {
                 throw error('MCP_INVALID_RESPONSE');
             }
+            var catalog = normalizeProviderCatalog(body.result.tools);
+            providerCatalogTools = catalog.tools;
+            providerCatalogVersion = catalog.version;
             return callTrustedTool('get_device_capabilities', {}, controller.signal);
         }).then(function (capabilities) {
             return { ready: true, capabilities: capabilities };
@@ -696,6 +840,8 @@
         oauthToken = '';
         sessionId = '';
         initializing = null;
+        providerCatalogTools = [];
+        providerCatalogVersion = '';
         try { sessionStorage.removeItem('fastbee.mcp.oauth.session'); } catch (_) {}
     }
     function cancel(jobId) {
@@ -717,6 +863,8 @@
         beginOAuth: beginOAuth,
         completeOAuth: completeOAuth,
         resume: resume,
+        providerCatalog: providerCatalog,
+        selectTaskPack: selectTaskPack,
         disconnect: disconnect,
         decodeCallToolResult: decodeCallToolResult,
         executeJob: executeJob,

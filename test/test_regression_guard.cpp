@@ -4011,7 +4011,7 @@ void test_regression_unified_web_bundles_rule_script() {
 }
 
 /**
- * @brief 统一出厂镜像只启用管理入口，重型模块必须通过 features.json 显式打开。
+ * @brief 统一出厂镜像启用管理入口和 AI 助手，其余重型模块必须通过 features.json 显式打开。
  * 这条守卫防止无 PSRAM 设备再次随镜像默认启动规则脚本/文件日志。
  */
 void test_regression_factory_features_are_memory_safe() {
@@ -4275,7 +4275,6 @@ void test_regression_fastbee_ota_mqtt_defaults() {
 
     bool replyFound = false;
     bool commandFound = false;
-    bool enabledBinaryOtaFound = false;
     for (JsonObjectConst topic : mqtt["publishTopics"].as<JsonArrayConst>()) {
         const int topicType = topic["topicType"] | -1;
         const bool enabled = topic["enabled"] | false;
@@ -4283,7 +4282,6 @@ void test_regression_fastbee_ota_mqtt_defaults() {
         if (topicType == 5 && std::string(path) == "/{deviceNum}/http/upgrade/reply") {
             replyFound = enabled && !(topic["autoPrefix"] | true);
         }
-        if (topicType == 6 && enabled) enabledBinaryOtaFound = true;
     }
     for (JsonObjectConst topic : mqtt["subscribeTopics"].as<JsonArrayConst>()) {
         const int topicType = topic["topicType"] | -1;
@@ -4292,15 +4290,12 @@ void test_regression_fastbee_ota_mqtt_defaults() {
         if (topicType == 5 && std::string(path) == "/{deviceNum}/http/upgrade/set") {
             commandFound = enabled && !(topic["autoPrefix"] | true);
         }
-        if (topicType == 6 && enabled) enabledBinaryOtaFound = true;
     }
 
     TEST_ASSERT_TRUE_MESSAGE(replyFound,
         "OTA reply must be /{deviceNum}/http/upgrade/reply with autoPrefix disabled");
     TEST_ASSERT_TRUE_MESSAGE(commandFound,
         "OTA command must be /{deviceNum}/http/upgrade/set with autoPrefix disabled");
-    TEST_ASSERT_FALSE_MESSAGE(enabledBinaryOtaFound,
-        "Unsupported OTA_BINARY topics must not be enabled by default");
 
     std::string systemDefaults = readRegressionSrcFile("src/network/handlers/SystemRouteHandler.cpp");
     TEST_ASSERT_TRUE_MESSAGE(
@@ -4445,19 +4440,20 @@ void test_regression_fastbee_ota_topic_resolution_and_binary_guard() {
         otaLookup.find("if (!topic.enabled) return -1;") != std::string::npos,
         "OTA reply lookup must require the canonical resolved path and honor a disabled canonical row");
     TEST_ASSERT_TRUE_MESSAGE(
-        otaPublisher.find("findFastBeeOtaReplyTopicIndex()") != std::string::npos &&
+        otaPublisher.find("findFastBeeOtaReplyTopicIndex(topicType)") != std::string::npos &&
         otaPublisher.find("findEnabledPublishTopicIndex") == std::string::npos,
-        "OTA replies must not use an arbitrary enabled topicType=5 row");
+        "OTA replies must use the canonical reply row for their own protocol type");
 
     TEST_ASSERT_TRUE_MESSAGE(
-        mqtt.find("OTA_BINARY subscribe is not supported; topic forced disabled") != std::string::npos &&
-        mqtt.find("OTA_BINARY publish rejected because binary OTA is not supported") != std::string::npos &&
-        mqtt.find("OTA_BINARY message dropped because binary OTA is not supported") != std::string::npos,
-        "Firmware must disable OTA_BINARY at load, publish, and receive boundaries");
+        mqtt.find("topic forced disabled") == std::string::npos &&
+        mqtt.find("binary OTA is not supported") == std::string::npos &&
+        mqtt.find("/fetch/upgrade/reply") != std::string::npos &&
+        mqtt.find("/fetch/upgrade/set") != std::string::npos,
+        "Firmware must preserve OTA_BINARY and route its dedicated command and reply topics");
     TEST_ASSERT_TRUE_MESSAGE(
-        mqttUi.find("OTA二进制（暂不支持）") != std::string::npos &&
-        mqttUi.find("disabled: true") != std::string::npos,
-        "MQTT UI must not allow selecting unsupported binary OTA");
+        mqttUi.find("OTA二进制（暂不支持）") == std::string::npos &&
+        mqttUi.find("fastBeeBinaryOtaTopic") != std::string::npos,
+        "MQTT UI must allow selecting binary OTA with its canonical topic");
     TestLog::testEnd(true);
 }
 
@@ -4474,11 +4470,11 @@ void test_regression_fastbee_ota_success_reply_precedes_reboot() {
                              "FastBee OTA reply processor must exist");
     std::string process = manager.substr(processPos, processEnd - processPos);
 
-    size_t publishPos = process.find("publishOtaReply(payload)");
+    size_t publishPos = process.find("publishOtaReply(payload, event.topicType)");
     size_t successPos = process.find("STATUS_SUCCESS", publishPos);
     size_t clearPendingPos = process.find("fastBeeOtaHasPendingReply = false", publishPos);
     size_t rebootPos = process.find("SystemRebooter::scheduleReboot", publishPos);
-    size_t publishFailurePos = process.find("if (!mqttClient->publishOtaReply(payload))");
+    size_t publishFailurePos = process.find("if (!mqttClient->publishOtaReply(payload, event.topicType))");
     size_t publishFailureEnd = process.find("const bool otaSucceeded", publishFailurePos);
     size_t failureReleasePos = process.find(
         "if (event.status == FastBeeOtaProtocol::STATUS_FAILED)", publishFailureEnd);
@@ -4518,7 +4514,7 @@ void test_regression_fastbee_ota_success_reply_precedes_reboot() {
     size_t mqttGuardPos = command.find("if (!mqttClient)", parsePos);
     size_t connectionGuardPos = command.find("if (!mqttClient->getIsConnected())", mqttGuardPos);
     size_t usableReplyGuardPos = command.find(
-        "if (!mqttClient->hasUsableFastBeeOtaReplyTopic())", connectionGuardPos);
+        "if (!mqttClient->hasUsableFastBeeOtaReplyTopic(topicType))", connectionGuardPos);
     size_t replyAllocationPos = command.find("fastBeeOtaReplyQueues.ensureAndAcquire()", usableReplyGuardPos);
     size_t replyLeaseGuardPos = command.find("if (!replyStorage)", replyAllocationPos);
     size_t replyQueueGuardPos = command.find(

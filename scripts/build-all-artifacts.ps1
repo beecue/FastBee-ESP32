@@ -1,4 +1,4 @@
-# FastBee-Arduino: Build All Artifacts Script
+﻿# FastBee-Arduino: Build All Artifacts Script
 # ==========================================
 # Unified Architecture v2.0 - Single Firmware Variant
 #
@@ -19,6 +19,9 @@
 # USAGE:
 #   powershell scripts\build-all-artifacts.ps1                    # Build all 9 variants
 #   powershell scripts\build-all-artifacts.ps1 -Env s3,F4R0       # Build specific env(s)
+#   powershell scripts\build-all-artifacts.ps1 -SyncFimDocs       # Build, then sync merged images
+#                                                                 # to the FastBee-doc fim directory
+#                                                                 # for the online flasher page
 #
 # OUTPUT:
 #   dist\firmware\all-latest\manifest.json
@@ -51,7 +54,8 @@ param(
     ),
     [string]$OutputDir = "dist\firmware\all-latest",
     [switch]$SkipBuild,
-    [switch]$CleanOutput
+    [switch]$CleanOutput,
+    [switch]$SyncFimDocs
 )
 
 $ErrorActionPreference = "Stop"
@@ -658,6 +662,15 @@ finally {
 }
 
 if ($buildBlocked) { exit 1 }
+
+if ($SyncFimDocs) {
+    Write-Host ""
+    Write-Host "[FIM sync] Publishing merged images to FastBee-doc online-flasher directory..." -ForegroundColor Cyan
+    & node (Join-Path $ProjectDir "scripts\sync-fim-to-docs.js") "--source=$(Get-ProjectRelativePath $OutputPath)"
+    if ($LASTEXITCODE -ne 0) {
+        throw "FIM sync to FastBee-doc failed (exit $LASTEXITCODE)"
+    }
+}
 
 Write-Host ""
 Write-Host "All artifacts are ready:" -ForegroundColor Green

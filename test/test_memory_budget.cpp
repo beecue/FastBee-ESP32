@@ -618,9 +618,28 @@ void test_feature_flags_ini_coverage() {
     TestLog::testEnd(true);
 }
 
+void test_ai_budget_uses_psram_tls_reserve() {
+    TestLog::testStart("MemoryBudget: AI PSRAM TLS Reserve");
+
+    using FastBee::MemoryBudget;
+
+    TEST_ASSERT_FALSE(MemoryBudget::canAttemptAi(262143U, 50000U, 32768U, true));
+    TEST_ASSERT_FALSE(MemoryBudget::canAttemptAi(262144U,
+        MemoryBudget::MQTTS_MIN_DRAM_FREE - 1, MemoryBudget::MQTTS_MIN_LARGEST_BLOCK, true));
+    TEST_ASSERT_FALSE(MemoryBudget::canAttemptAi(262144U,
+        MemoryBudget::MQTTS_MIN_DRAM_FREE, MemoryBudget::MQTTS_MIN_LARGEST_BLOCK - 1, true));
+    TEST_ASSERT_TRUE(MemoryBudget::canAttemptAi(262144U, 38468U, 25588U, true));
+    TEST_ASSERT_FALSE(MemoryBudget::canAttemptAi(262144U, 50000U, 32768U, false));
+    TEST_ASSERT_TRUE(MemoryBudget::canAttemptAi(262144U,
+        MemoryBudget::MQTTS_NO_PSRAM_MIN_DRAM_FREE, MemoryBudget::MQTTS_NO_PSRAM_MIN_LARGEST_BLOCK, false));
+
+    TestLog::testEnd(true);
+}
+
 void test_memory_budget_group() {
     TestLog::groupStart("MemoryBudget Tests");
     RUN_TEST(test_mqtts_budget_gate_boundaries);
+    RUN_TEST(test_ai_budget_uses_psram_tls_reserve);
     RUN_TEST(test_mqtts_field_observed_s3_boot_budget);
     RUN_TEST(test_mqtts_field_observed_post_mqtt_restore_budget);
     RUN_TEST(test_mqtts_field_observed_ethernet_budget);

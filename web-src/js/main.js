@@ -36,32 +36,9 @@ function _ensureMainStylesheet(onReady) {
         : function(path) { return path; };
     function loadStylesheet() {
         return new Promise(function(resolve) {
-            var done = false;
-            function finish() {
-                if (done) return;
-                done = true;
-                resolve();
-            }
-
-            var existing = document.getElementById('fb-main-stylesheet');
-            if (existing) {
-                if (existing.dataset.ready === '1' || existing.sheet) {
-                    finish();
-                    return;
-                }
-                existing.addEventListener('load', function markReady() {
-                    existing.dataset.ready = '1';
-                    finish();
-                }, { once: true });
-                existing.addEventListener('error', finish, { once: true });
-                setTimeout(finish, 10000);
-                return;
-            }
-
             var link = document.createElement('link');
             link.id = 'fb-main-stylesheet';
             link.rel = 'stylesheet';
-            // 弱网/退化链路下 CSS 单次加载失败率高，失败后递增退避重试（最多 4 次）
             var cssAttempts = 0;
             var CSS_MAX_RETRY = 4;
             function applyCssHref() {
@@ -69,19 +46,19 @@ function _ensureMainStylesheet(onReady) {
             }
             link.onload = function() {
                 link.dataset.ready = '1';
-                finish();
+                resolve();
             };
             link.onerror = function() {
                 cssAttempts++;
                 if (cssAttempts < CSS_MAX_RETRY) {
                     setTimeout(applyCssHref, 600 * cssAttempts);
                 } else {
-                    finish();
+                    resolve();
                 }
             };
             applyCssHref();
             document.head.appendChild(link);
-            setTimeout(finish, 10000);
+            resolve();
         });
     }
 

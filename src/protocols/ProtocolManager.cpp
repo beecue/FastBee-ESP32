@@ -666,10 +666,6 @@ void ProtocolManager::handleFastBeeOtaCommand(const String& message,
                                               MqttTopicType topicType) {
     auto mqttRead = acquireMQTTClient();
     if (!mqttRead) return;
-    if (topicType == MqttTopicType::OTA_BINARY) {
-        LOG_WARNING("FastBee OTA: Binary package protocol is not supported; command ignored");
-        return;
-    }
 
     FastBeeOtaProtocol::Command command;
     String error;
@@ -689,7 +685,7 @@ void ProtocolManager::handleFastBeeOtaCommand(const String& message,
         LOG_WARNING("FastBee OTA: MQTT disconnected; command ignored before Flash write");
         return;
     }
-    if (!mqttClient->hasUsableFastBeeOtaReplyTopic()) {
+    if (!mqttClient->hasUsableFastBeeOtaReplyTopic(topicType)) {
         LOG_WARNING("FastBee OTA: Canonical reply topic disabled or missing; command ignored before Flash write");
         return;
     }
@@ -746,7 +742,8 @@ void ProtocolManager::handleFastBeeOtaCommand(const String& message,
         }
         queueFastBeeOtaReply(
             command.taskId, String(cachedTerminalVersion), cachedTerminalStatus,
-            cachedTerminalStatus == FastBeeOtaProtocol::STATUS_SUCCESS ? 100 : 0);
+            cachedTerminalStatus == FastBeeOtaProtocol::STATUS_SUCCESS ? 100 : 0,
+            "", topicType);
         return;
     }
     if (duplicateActiveTask) {
@@ -757,13 +754,13 @@ void ProtocolManager::handleFastBeeOtaCommand(const String& message,
     if (anotherTaskActive) {
         queueFastBeeOtaReply(command.taskId, command.version,
                              FastBeeOtaProtocol::STATUS_FAILED, 0,
-                             "Another FastBee OTA task is active");
+                             "Another FastBee OTA task is active", topicType);
         return;
     }
 #if !FASTBEE_ENABLE_OTA
     queueFastBeeOtaReply(command.taskId, command.version,
                          FastBeeOtaProtocol::STATUS_FAILED, 0,
-                         "OTA feature is disabled in this firmware");
+                         "OTA feature is disabled in this firmware", topicType);
     return;
 #else
     const MQTTConfig& mqttConfig = mqttClient->getConfig();
@@ -774,7 +771,7 @@ void ProtocolManager::handleFastBeeOtaCommand(const String& message,
         JsonDocument otaConfig;
         if (!FastBee::OtaConfigStorage::load(otaConfig, error)) {
             queueFastBeeOtaReply(command.taskId, command.version,
-                                 FastBeeOtaProtocol::STATUS_FAILED, 0, error);
+                                 FastBeeOtaProtocol::STATUS_FAILED, 0, error, topicType);
             return;
         }
         otaBaseUrl = otaConfig["mqtt"]["otaBaseUrl"] | "";
@@ -785,7 +782,7 @@ void ProtocolManager::handleFastBeeOtaCommand(const String& message,
             firmwareUrl, error)) {
         LOG_WARNINGF("FastBee OTA: URL rejected (%s)", error.c_str());
         queueFastBeeOtaReply(command.taskId, command.version,
-                             FastBeeOtaProtocol::STATUS_FAILED, 0, error);
+                             FastBeeOtaProtocol::STATUS_FAILED, 0, error, topicType);
         return;
     }
 
@@ -794,29 +791,29 @@ void ProtocolManager::handleFastBeeOtaCommand(const String& message,
     if (!otaManager) {
         queueFastBeeOtaReply(command.taskId, command.version,
                              FastBeeOtaProtocol::STATUS_FAILED, 0,
-                             "OTA manager is unavailable");
+                             "OTA manager is unavailable", topicType);
         return;
     }
 
     const int32_t taskId = command.taskId;
     const String version = command.version;
     queueFastBeeOtaReply(taskId, version,
-                         FastBeeOtaProtocol::STATUS_UPGRADING, 0);
+                         FastBeeOtaProtocol::STATUS_UPGRADING, 0, "", topicType);
     const bool started = otaManager->startOTAAsync(
         firmwareUrl,
-        [this, taskId, version](uint8_t progress) {
+        [this, taskId, version, topicType](uint8_t progress) {
             if (progress == 0) return;
             queueFastBeeOtaReply(taskId, version,
                                  FastBeeOtaProtocol::STATUS_UPGRADING,
-                                 progress);
+                                 progress, "", topicType);
         },
-        [this, taskId, version](bool success, const String& completionError) {
+        [this, taskId, version, topicType](bool success, const String& completionError) {
             queueFastBeeOtaReply(
                 taskId, version,
                 success ? FastBeeOtaProtocol::STATUS_SUCCESS
                         : FastBeeOtaProtocol::STATUS_FAILED,
                 success ? 100 : 0,
-                completionError);
+                completionError, topicType);
         },
         false);
 
@@ -827,7 +824,7 @@ void ProtocolManager::handleFastBeeOtaCommand(const String& message,
                      static_cast<long>(taskId), startError.c_str());
         queueFastBeeOtaReply(taskId, version,
                              FastBeeOtaProtocol::STATUS_FAILED, 0,
-                             startError);
+                             startError, topicType);
         return;
     }
 
@@ -840,7 +837,8 @@ void ProtocolManager::queueFastBeeOtaReply(int32_t taskId,
                                            const String& version,
                                            uint8_t status,
                                            uint8_t progress,
-                                           const String& error) {
+                                           const String& error,
+                                           MqttTopicType topicType) {
     // A claimed OTA task retains the owner until its terminal reply is sent.
     // This lease also keeps storage safe across idle retirement/destruction.
     auto replyStorage = fastBeeOtaReplyQueues.acquire();
@@ -884,6 +882,7 @@ void ProtocolManager::queueFastBeeOtaReply(int32_t taskId,
 
     FastBeeOtaReplyEvent event{};
     event.taskId = taskId;
+    event.topicType = topicType;
     event.status = status;
     event.progress = progress > 100 ? 100 : progress;
     strlcpy(event.version, version.c_str(), sizeof(event.version));
@@ -1028,7 +1027,7 @@ void ProtocolManager::processFastBeeOtaReplies() {
     const String payload = FastBeeOtaProtocol::buildReply(
         event.taskId, String(event.version), event.status, event.progress);
     fastBeeOtaLastPublishAttemptMs = now;
-    if (!mqttClient->publishOtaReply(payload)) {
+    if (!mqttClient->publishOtaReply(payload, event.topicType)) {
         LOG_WARNINGF("FastBee OTA: Reply publish deferred for task %ld",
                      static_cast<long>(event.taskId));
         return;

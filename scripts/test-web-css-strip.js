@@ -92,6 +92,7 @@ function runMainCssIntegration() {
 
     // Selectors proven referenced by web-src HTML/JS must survive stripping.
     ['.fb-btn', '.file-input-wrapper', '.dev-mode-locked', '.motor-run-badge',
+        '.protocol-action-btn--primary', '.protocol-action-btn--warning', '.protocol-action-btn--danger',
         '.fb-form-group', '@keyframes slideIn'].forEach((needle) => {
         assert.ok(result.css.includes(needle), `stripped main.css must keep ${needle}`);
     });

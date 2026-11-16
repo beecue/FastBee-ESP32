@@ -46,7 +46,7 @@ export default defineConfig({
   workers: 1,
   timeout: 240_000,
   reporter: suiteArtifacts ? [['list'], ['json', { outputFile: path.join(suiteArtifacts, 'browser-results.json') }]] : [['list']],
-  grep: /UI-005E|UI-005F|UI-005G|UI-007A|UI-007C|UI-031|UI-025A|UI-026A|UI-027|FCFG-004A|WEB-(?:SEC|UX|GENERIC|MATRIX|PANEL)-|WEB-00[1-4]|AI-/,
+  grep: /UI-005E|UI-005F|UI-005G|UI-007A|UI-007C|UI-031|UI-032|UI-033|UI-034|UI-025A|UI-026A|UI-027|FCFG-004A|WEB-(?:SEC|UX|GENERIC|MATRIX|PANEL)-|WEB-00[1-4]|AI maintenance|AI-/,
   webServer: {
     command: 'node offline-ui-server.mjs',
     url: `${baseURL}/api/health`,

@@ -29,6 +29,7 @@ module.exports = [
     { name: 'validate-feature-budgets', command: 'node scripts/validate-feature-budgets.js' },
     { name: 'validate-project-hygiene', command: 'node scripts/validate-project-hygiene.js' },
     { name: 'test-fim-manifest-validator', command: 'node scripts/test-fim-manifest-validator.js' },
+    { name: 'test-sync-fim-to-docs', command: 'node scripts/test-sync-fim-to-docs.js' },
     { name: 'validate-generic-architecture', command: 'node scripts/validate-generic-architecture.js' },
     { name: 'validate-network-ui', command: 'node scripts/validate-network-ui.js' },
     { name: 'test-web-assets', command: 'npm run test:web-assets' },

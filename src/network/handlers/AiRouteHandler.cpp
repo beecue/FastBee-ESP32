@@ -1,16 +1,18 @@
 #include "core/FeatureFlags.h"
-#if FASTBEE_ENABLE_AI || defined(UNIT_TEST)
+#if FASTBEE_ENABLE_AI || FASTBEE_ENABLE_MCP_CONFIG || defined(UNIT_TEST)
 #include "network/handlers/AiRouteHandler.h"
 
 #include <new>
 
 #include "core/AiConfig.h"
-#include "core/AiConversationManager.h"
-#include "core/FastBeeFramework.h"
 #include "core/RuntimeFeatureManager.h"
 #include "network/WebHandlerContext.h"
+#if FASTBEE_ENABLE_AI
+#include "core/AiConversationManager.h"
+#include "core/FastBeeFramework.h"
 #include "network/handlers/AiRoutePath.h"
 #include "security/AuthManager.h"
+#endif
 
 namespace {
 struct BodyBuffer {
@@ -26,6 +28,7 @@ void releaseBody(AsyncWebServerRequest* request) {
     delete bodyOf(request);
     request->_tempObject = nullptr;
 }
+#if FASTBEE_ENABLE_AI
 AiSessionIdentity requestOwner(WebHandlerContext* ctx, AsyncWebServerRequest* request) {
     AuthResult auth = ctx->authenticateRequest(request);
     SecurityConfig security = static_cast<AuthManager*>(ctx->authManager)->getSecurityConfig();
@@ -49,6 +52,7 @@ void jobJson(const AiJobSnapshot& snapshot, JsonObject output) {
     output["text"] = snapshot.text;
     output["error"] = snapshot.error;
     output["proposalId"] = snapshot.proposalId;
+    output["channel"] = snapshot.channel;
     output["iteration"] = snapshot.iteration;
     if (snapshot.state == AiJobState::AWAITING_TOOL) {
         JsonObject call = output["toolCall"].to<JsonObject>();
@@ -69,6 +73,7 @@ int executionStatus(const String& code) {
     if (code == "AI_CONFIRMATION_REQUIRED" || code == "AI_INVALID_TOOL_ARGUMENTS") return 422;
     return 503;
 }
+#endif
 }
 
 bool AiRouteHandler::admit(AsyncWebServerRequest* request, bool developer) {
@@ -83,7 +88,6 @@ void AiRouteHandler::accumulateBody(AsyncWebServerRequest* request, uint8_t* dat
     if (index == 0) {
         releaseBody(request);
         request->_tempObject = new (std::nothrow) BodyOwner(new (std::nothrow) BodyBuffer());
-        request->onDisconnect([request]() { releaseBody(request); });
         BodyOwner* body = bodyOf(request);
         if (body && *body) {
             (*body)->oversized = total > kMaxBodyBytes;
@@ -122,12 +126,16 @@ void AiRouteHandler::handleConfigGet(AsyncWebServerRequest* request) {
         return;
     }
     JsonDocument data;
+    auto output = data.to<JsonObject>();
     auto& features = FastBee::RuntimeFeatureManager::instance();
-    AiConfigStore::writePublicJson(config, data.to<JsonObject>(), features.isUserEnabled("aiAssistant"),
+    AiConfigStore::writePublicJson(config, output, features.isUserEnabled("aiAssistant"),
         features.shouldEnable("aiAssistant"), features.runtimeDisableReason("aiAssistant"));
+    output["localCompiled"] = FASTBEE_ENABLE_AI != 0;
+    output["mcpConfigBridge"] = FASTBEE_ENABLE_MCP_CONFIG != 0;
     ctx_->sendSuccess(request, data);
 }
 
+#if FASTBEE_ENABLE_AI
 void AiRouteHandler::handleConfigPut(AsyncWebServerRequest* request) {
     if (!admit(request, true)) return;
     JsonDocument input;
@@ -171,6 +179,8 @@ void AiRouteHandler::handleConfigPut(AsyncWebServerRequest* request) {
     ctx_->sendSuccess(request, data);
 }
 
+#endif
+
 void AiRouteHandler::handleMcpConfigPut(AsyncWebServerRequest* request) {
     if (!admit(request, true)) return;
     JsonDocument input;
@@ -192,31 +202,46 @@ void AiRouteHandler::handleMcpConfigPut(AsyncWebServerRequest* request) {
     ctx_->sendSuccess(request, data);
 }
 
+#if FASTBEE_ENABLE_AI
 void AiRouteHandler::handleJobSubmit(AsyncWebServerRequest* request) {
     if (!admit(request)) return;
     JsonDocument input;
     if (!parseBody(request, input)) return;
     for (JsonPairConst field : input.as<JsonObjectConst>()) {
         const String key = field.key().c_str();
-        if (key != "message" && key != "clientSessionId" && key != "documentContext" && key != "mcpEnabled") {
+        if (key != "message" && key != "clientSessionId" && key != "documentContext" && key != "mcpEnabled" &&
+            key != "mcpToolCatalog" && key != "channel") {
             ctx_->sendBadRequest(request, "AI_UNKNOWN_JOB_FIELD");
             return;
         }
     }
+    const char* expectedChannel = (input["mcpEnabled"] | false) ? "DEVICE_AI_MCP" : "DEVICE_AI_STANDALONE";
     if (!input["message"].is<JsonString>() || input["message"].as<JsonString>().size() > 2000 ||
+        (!input["channel"].isNull() && (!input["channel"].is<JsonString>() ||
+         String(input["channel"].as<const char*>()) != expectedChannel)) ||
         (!input["clientSessionId"].isNull() && (!input["clientSessionId"].is<JsonString>() ||
          input["clientSessionId"].as<JsonString>().size() > 128)) ||
         (!input["documentContext"].isNull() && (!input["documentContext"].is<JsonString>() ||
          input["documentContext"].as<JsonString>().size() > 12288)) ||
-        (!input["mcpEnabled"].isNull() && !input["mcpEnabled"].is<bool>())) {
+        (!input["mcpEnabled"].isNull() && !input["mcpEnabled"].is<bool>()) ||
+        (!input["mcpToolCatalog"].isNull() &&
+         (!(input["mcpToolCatalog"].is<JsonArray>() || input["mcpToolCatalog"].is<JsonString>()) ||
+          !(input["mcpEnabled"] | false)))) {
         ctx_->sendBadRequest(request, "AI_INVALID_REQUEST");
         return;
+    }
+    String mcpToolCatalog;
+    if (input["mcpToolCatalog"].is<JsonArray>()) {
+        serializeJson(input["mcpToolCatalog"], mcpToolCatalog);
+    } else if (input["mcpToolCatalog"].is<JsonString>()) {
+        mcpToolCatalog = input["mcpToolCatalog"].as<const char*>();
     }
     AiConversationManager* manager = FastBeeFramework::getInstance()->getAiConversationManager();
     if (!manager) { ctx_->sendError(request, 503, "AI_NOT_ACTIVE"); return; }
     String jobId;
     auto result = manager->submit(requestOwner(ctx_, request), input["message"].as<const char*>(),
-                                  input["documentContext"] | "", jobId, input["mcpEnabled"] | false);
+                                  input["documentContext"] | "", jobId, input["mcpEnabled"] | false,
+                                  mcpToolCatalog);
     if (!result.success) { ctx_->sendError(request, submitStatus(result.code), result.code); return; }
     JsonDocument response;
     response["success"] = true;
@@ -247,6 +272,7 @@ void AiRouteHandler::handleJobCancel(AsyncWebServerRequest* request) {
         handleToolResult(request);
         return;
     }
+    releaseBody(request);
     if (!admit(request)) return;
     if (rejectInvalidJobPostPath(path, [request]() { releaseBody(request); })) {
         ctx_->sendBadRequest(request, "AI_INVALID_JOB_PATH");
@@ -334,17 +360,19 @@ void AiRouteHandler::handleSessionClear(AsyncWebServerRequest* request) {
     if (manager) manager->clearSession(requestOwner(ctx_, request));
     ctx_->sendSuccess(request, "AI session cleared");
 }
+#endif
 
 void AiRouteHandler::setupRoutes(AsyncWebServer* server) {
     server->on(AsyncURIMatcher::exact("/api/ai/config"), HTTP_GET,
         [this](AsyncWebServerRequest* request) { handleConfigGet(request); });
-    server->on(AsyncURIMatcher::exact("/api/ai/config"), HTTP_PUT,
-        [this](AsyncWebServerRequest* request) { handleConfigPut(request); }, nullptr,
+    server->on(AsyncURIMatcher::exact("/api/ai/mcp-config"), HTTP_PUT,
+        [this](AsyncWebServerRequest* request) { handleMcpConfigPut(request); }, nullptr,
         [this](AsyncWebServerRequest* request, uint8_t* data, size_t len, size_t index, size_t total) {
             accumulateBody(request, data, len, index, total);
         });
-    server->on(AsyncURIMatcher::exact("/api/ai/mcp-config"), HTTP_PUT,
-        [this](AsyncWebServerRequest* request) { handleMcpConfigPut(request); }, nullptr,
+#if FASTBEE_ENABLE_AI
+    server->on(AsyncURIMatcher::exact("/api/ai/config"), HTTP_PUT,
+        [this](AsyncWebServerRequest* request) { handleConfigPut(request); }, nullptr,
         [this](AsyncWebServerRequest* request, uint8_t* data, size_t len, size_t index, size_t total) {
             accumulateBody(request, data, len, index, total);
         });
@@ -367,5 +395,6 @@ void AiRouteHandler::setupRoutes(AsyncWebServer* server) {
         });
     server->on(AsyncURIMatcher::exact("/api/ai/session"), HTTP_DELETE,
         [this](AsyncWebServerRequest* request) { handleSessionClear(request); });
+#endif
 }
 #endif

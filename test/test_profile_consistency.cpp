@@ -8,7 +8,7 @@
  * 1. unified_flags 完整性守卫（重型功能必须为 1，外部网络适配器按环境选择）
  * 2. 已删除产品档位预设段守卫
  * 3. Web 资源按目标能力生成，不以产品档位区分
- * 4. env lib_deps/lib_ignore 守卫（统一编译需要全部外设库；S3 排除红外库）
+ * 4. env lib_deps/lib_ignore 守卫（保留通用外设库；受限目标排除红外库）
  * 5. OTA 策略守卫（无 PSRAM 的 4MB 环境必须显式关闭 OTA）
  * 6. Web 构建设备大屏门控守卫（保持不变）
  */
@@ -209,26 +209,35 @@ void test_env_lib_deps_unified_build() {
             (std::string("[") + env + "] must keep DS18B20 in the unified image").c_str());
     }
 
-    // ESP32-S3 的 RMT 驱动与 IRremoteESP8266 冲突：lib_ignore 排除 + 宏关闭
-    const char* s3LiteEnvs[] = { "env:esp32s3-F8R8" };
-    for (const char* env : s3LiteEnvs) {
+    const char* irOffEnvs[] = {
+        "env:esp32-F4R0", "env:esp32c3-F4R0", "env:esp32c6-F4R0",
+        "env:esp32s3-F8R0", "env:esp32s3-F8R8"
+    };
+    for (const char* env : irOffEnvs) {
         std::string section = extractIniSection(pio, env);
         TEST_ASSERT_TRUE_MESSAGE(
-            section.find("IRremoteESP8266") != std::string::npos &&
-            section.find("lib_ignore") != std::string::npos,
-            (std::string("[") + env + "] must lib_ignore IRremoteESP8266 (RMT conflict)").c_str());
+            section.find("lib_ignore = IRremoteESP8266, NimBLE-Arduino") != std::string::npos,
+            (std::string("[") + env + "] must exclude the unused IRremoteESP8266 library").c_str());
         TEST_ASSERT_TRUE_MESSAGE(
             section.find("-DFASTBEE_ENABLE_IR_REMOTE=0") != std::string::npos,
-            (std::string("[") + env + "] must set -DFASTBEE_ENABLE_IR_REMOTE=0").c_str());
+            (std::string("[") + env + "] must disable IR support in its constrained image").c_str());
+    }
+    const char* gb2312OffEnvs[] = { "env:esp32s3-F8R0", "env:esp32s3-F8R8" };
+    for (const char* env : gb2312OffEnvs) {
+        std::string section = extractIniSection(pio, env);
+        TEST_ASSERT_TRUE_MESSAGE(
+            section.find("-DFASTBEE_ENABLE_LCD_GB2312=0") != std::string::npos,
+            (std::string("[") + env + "] must exclude the optional GB2312 font").c_str());
     }
 
     // F16R8 has enough flash/PSRAM for the optional IR/RF adapters.
     std::string f16r8 = extractIniSection(pio, "env:esp32s3-F16R8");
+    std::string unified = extractIniSection(pio, "unified_flags");
     TEST_ASSERT_TRUE_MESSAGE(
         f16r8.find("crankyoldgit/IRremoteESP8266") != std::string::npos &&
-        f16r8.find("-DFASTBEE_ENABLE_IR_REMOTE=1") != std::string::npos &&
-        f16r8.find("-DFASTBEE_ENABLE_RF_LEARN=1") != std::string::npos,
-        "[env:esp32s3-F16R8] must enable IR/RF adapters");
+        unified.find("-DFASTBEE_ENABLE_IR_REMOTE=1") != std::string::npos &&
+        unified.find("-DFASTBEE_ENABLE_RF_LEARN=1") != std::string::npos,
+        "[env:esp32s3-F16R8] must inherit IR/RF adapters without duplicate macros");
 
     TestLog::testEnd(true);
 }

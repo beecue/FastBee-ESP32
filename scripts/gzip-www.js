@@ -11,6 +11,10 @@
  *   node scripts/gzip-www.js                         # build/stage only
  *   node scripts/gzip-www.js --upload --env=esp32-F4R0
  *   node scripts/gzip-www.js --upload --no-monitor --env=esp32-F4R0
+ *
+ * FASTBEE_DATA_SOURCE_DIR optionally replaces non-Web inputs such as config/;
+ * data/www is always rebuilt from web-src. --stage-dir/PLATFORMIO_DATA_DIR
+ * selects the LittleFS staging output directory.
  */
 
 const fs = require('fs');
@@ -25,8 +29,13 @@ const { runWebQualityGate } = require('./web-quality-gate');
 const { withWebPublishLock } = require('./web-publish-lock');
 const { runNodeScriptUnderFirmwareLock } = require('./firmware-build-lock-runner');
 
-const DATA_DIR = path.join(__dirname, '..', 'data');
-const WWW_DIR = path.join(DATA_DIR, 'www');
+const REPO_DATA_DIR = path.join(__dirname, '..', 'data');
+// FASTBEE_DATA_SOURCE_DIR 仅替代 data/ 中的非 Web 输入（config 等）；
+// www 始终由 buildWebModules 从 web-src 重新生成，保持发布资源新鲜。
+const DATA_DIR = process.env.FASTBEE_DATA_SOURCE_DIR
+    ? path.resolve(process.env.FASTBEE_DATA_SOURCE_DIR)
+    : REPO_DATA_DIR;
+const WWW_DIR = path.join(REPO_DATA_DIR, 'www');
 const STAGING_ROOT_DIR = path.join(ROOT_DIR(), '.pio', 'fs-staging');
 const STAGING_RUN_ID = createStagingRunId();
 const STAGING_DATA_DIR = resolveStageDir();

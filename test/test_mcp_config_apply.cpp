@@ -284,6 +284,55 @@ void test_revision_canonical_and_content_derived() {
     TEST_ASSERT_NOT_EQUAL_STRING(globalA.c_str(), globalB.c_str());
 }
 
+// 跨端浮点 canonical JSON 契约：与云端 ConfigSectionRegistry.canonicalJsonForApproval 对齐
+void test_canonical_json_uses_arduinojson_double_formatting() {
+    JsonDocument doc;
+    doc["integer"] = 1;
+    doc["one"] = 1.0;
+    doc["tenth"] = 0.1;
+    doc["tiny"] = 1e-7;
+    doc["large"] = 1e7;
+    doc["scaleFactor"] = 0.001;
+    doc["many"] = 123.456789123;
+    doc["small"] = 0.000123456789123;
+    doc["float"] = 0.1f;
+
+    std::string canonical;
+    TEST_ASSERT_TRUE(FastBee::ManagedConfigRevision::canonicalJson(doc, canonical));
+    TEST_ASSERT_EQUAL_STRING(
+        "{\"float\":0.1,\"integer\":1,\"large\":1e7,\"many\":123.4567891,\"one\":1,"
+        "\"scaleFactor\":0.001,\"small\":0.000123457,\"tenth\":0.1,\"tiny\":1e-7}",
+        canonical.c_str());
+
+    // approvalHash 必须对相同 operation 集合稳定（base/draft 不同时会变）
+    const String hashA = FastBee::ManagedConfigRevision::approvalHash("rev-a", "draft-1", doc);
+    const String hashB = FastBee::ManagedConfigRevision::approvalHash("rev-a", "draft-1", doc);
+    TEST_ASSERT_EQUAL_STRING(hashA.c_str(), hashB.c_str());
+    TEST_ASSERT_EQUAL(64, hashA.length());
+}
+
+void test_revision_adapter_can_hash_without_dom_read() {
+    class RawRevisionAdapter final : public FakeAdapter {
+    public:
+        RawRevisionAdapter() : FakeAdapter("raw") {}
+        String revision(String&) override {
+            String value;
+            value.reserve(64);
+            for (size_t i = 0; i < 64; ++i) value += 'a';
+            return value;
+        }
+    };
+
+    RawRevisionAdapter adapter;
+    adapter.failRead = true;
+    FastBee::ManagedConfigApplyService service(false);
+    TEST_ASSERT_TRUE(service.registerAdapter(&adapter));
+    JsonDocument capabilities;
+    String error;
+    TEST_ASSERT_TRUE(service.capabilities(capabilities, error));
+    TEST_ASSERT_EQUAL(0, adapter.readCalls);
+}
+
 void test_snapshot_is_redacted_and_read_only_sections_cannot_apply() {
     Fixture fixture;
     JsonDocument snapshot;
@@ -529,6 +578,29 @@ void test_protocol_candidate_semantics_are_validated() {
     TEST_ASSERT_FALSE(FastBee::validateProtocolConfigDocument(invalid, error));
 }
 
+void test_protocol_weather_sections_are_validated() {
+    JsonDocument valid = parse(
+        "{\"version\":1,\"mqtt\":{},\"modbusRtu\":{},\"remoteChannels\":[],"
+        "\"weatherSources\":[{\"id\":\"home_weather\",\"provider\":\"seniverse\",\"enabled\":true,"
+        "\"location\":\"qujing\",\"intervalSeconds\":1800}],"
+        "\"screenWeatherVersion\":1,\"screenWeatherRevision\":2,"
+        "\"screenWeatherMigration\":{\"required\":false}}");
+    String error;
+    TEST_ASSERT_TRUE(FastBee::validateProtocolConfigDocument(valid, error));
+    JsonDocument invalid = parse("{\"weatherSource\":[]}");
+    TEST_ASSERT_FALSE(FastBee::validateProtocolConfigDocument(invalid, error));
+    invalid = parse("{\"remoteChannels\":{},\"weatherSources\":[]}");
+    TEST_ASSERT_FALSE(FastBee::validateProtocolConfigDocument(invalid, error));
+    invalid = parse("{\"weatherSources\":{}}");
+    TEST_ASSERT_FALSE(FastBee::validateProtocolConfigDocument(invalid, error));
+    invalid = parse("{\"screenWeatherVersion\":\"1\",\"screenWeatherRevision\":1}");
+    TEST_ASSERT_FALSE(FastBee::validateProtocolConfigDocument(invalid, error));
+    invalid = parse("{\"screenWeatherVersion\":1,\"screenWeatherRevision\":\"2\"}");
+    TEST_ASSERT_FALSE(FastBee::validateProtocolConfigDocument(invalid, error));
+    invalid = parse("{\"screenWeatherMigration\":true}");
+    TEST_ASSERT_FALSE(FastBee::validateProtocolConfigDocument(invalid, error));
+}
+
 void test_unknown_gates_writes_until_readonly_recovery_proves_outcome() {
     Fixture fixture;
     JsonDocument body = applyBody(fixture,
@@ -642,12 +714,14 @@ void test_rollback_propagates_pending_restart() {
     JsonDocument result;
     String error;
     TEST_ASSERT_TRUE(fixture.service.apply(body, result, error).isEmpty());
+    const String originalId = result["operationId"].as<const char*>();
     JsonDocument rollback;
-    rollback["operationId"] = result["operationId"];
+    rollback["operationId"] = originalId;
     rollback["idempotencyKey"] = "restart-rollback";
     rollback["approvalHash"] = FastBee::ManagedConfigRevision::rollbackApprovalHash(
-        rollback["operationId"].as<const char*>(), revision(fixture));
+        originalId, revision(fixture));
     TEST_ASSERT_TRUE(fixture.service.rollback(rollback, result, error).isEmpty());
+    TEST_ASSERT_EQUAL_STRING(originalId.c_str(), result["parentOperationId"]);
     TEST_ASSERT_TRUE(result["pendingRestart"]);
     TEST_ASSERT_TRUE(result["steps"][0]["pendingRestart"]);
 }
@@ -825,10 +899,21 @@ void test_partial_rollback_recovery_allows_rerollback_of_persisted_steps() {
 }
 
 void test_default_factory_protocol_is_valid() {
-    std::ifstream input("data/config/protocol.json");
+    std::ifstream input("src/network/handlers/SystemRouteHandler.cpp");
     TEST_ASSERT_TRUE(input.good());
+    const std::string source((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+    const size_t declaration = source.find("static const char DEFAULT_PROTOCOL");
+    const size_t begin = source.find('"', declaration);
+    const size_t end = source.rfind('"', source.find("writeDefault", declaration));
+    TEST_ASSERT_TRUE(begin != std::string::npos && end != std::string::npos && end > begin);
+    std::string json;
+    for (size_t i = begin + 1; i < end; ++i) {
+        if (source[i] == '"') continue;
+        if (source[i] == '\\' && i + 1 < end) json += source[++i];
+        else json += source[i];
+    }
     JsonDocument document;
-    const auto error = deserializeJson(document, input);
+    const auto error = deserializeJson(document, json.c_str());
     TEST_ASSERT_FALSE(error);
     String validationError;
     TEST_ASSERT_TRUE(FastBee::validateProtocolConfigDocument(document, validationError));
@@ -1146,10 +1231,23 @@ void test_mqtt_test_rejects_non_protocol_operations() {
     TEST_ASSERT_EQUAL_STRING("INVALID_ARGUMENT", result["code"]);
     TEST_ASSERT_EQUAL(0, g_starterCalls);
 }
+
+void test_feature_readback_ignores_only_refreshed_timestamp() {
+    JsonDocument expected = parse("{\"version\":1,\"updatedAt\":\"2026-11-11T08:00:00Z\","
+        "\"features\":{\"mdns\":{\"enabled\":true}}}");
+    FastBee::stripFeatureGenerationMetadata(expected.as<JsonVariant>());
+    TEST_ASSERT_TRUE(expected["updatedAt"].isNull());
+    TEST_ASSERT_EQUAL(1, expected["version"].as<int>());
+    TEST_ASSERT_TRUE(expected["features"]["mdns"]["enabled"]);
+    TEST_ASSERT_EQUAL(1, expected["features"]["mdns"].size());
+}
 } // namespace
 
 void test_mcp_config_apply_group() {
+    RUN_TEST(test_feature_readback_ignores_only_refreshed_timestamp);
     RUN_TEST(test_revision_canonical_and_content_derived);
+    RUN_TEST(test_canonical_json_uses_arduinojson_double_formatting);
+    RUN_TEST(test_revision_adapter_can_hash_without_dom_read);
     RUN_TEST(test_snapshot_is_redacted_and_read_only_sections_cannot_apply);
     RUN_TEST(test_unknown_section_field_and_schema_are_rejected_before_side_effects);
     RUN_TEST(test_preflight_is_side_effect_free_and_reports_resource_failure);
@@ -1162,6 +1260,7 @@ void test_mcp_config_apply_group() {
     RUN_TEST(test_readback_mismatch_is_unknown_and_pending_restart_is_not_observed);
     RUN_TEST(test_new_boot_has_no_replayable_operation_or_automatic_rollback);
     RUN_TEST(test_protocol_candidate_semantics_are_validated);
+    RUN_TEST(test_protocol_weather_sections_are_validated);
     RUN_TEST(test_unknown_gates_writes_until_readonly_recovery_proves_outcome);
     RUN_TEST(test_unresolved_unknown_remains_blocked_when_readback_does_not_match);
     RUN_TEST(test_cross_section_preflight_uses_candidate_dependency_graph);

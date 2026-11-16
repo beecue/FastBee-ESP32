@@ -2131,24 +2131,21 @@ void SystemRouteHandler::handleGetFilesystem(AsyncWebServerRequest* request) {
 
 #endif // FASTBEE_ENABLE_FILE_MANAGER
 
-void SystemRouteHandler::handleFactoryReset(AsyncWebServerRequest* request) {
-    if (!ctx->requireAuth(request)) return;
-    const String confirmation = ctx->getParamValue(request, "confirm", "");
-    if (confirmation != "RESET") {
-        ctx->sendError(request, 400, "Factory reset requires explicit RESET confirmation");
-        return;
-    }
-    const String password = ctx->getParamValue(request, "password", "");
+SystemRouteHandler::FactoryResetResult SystemRouteHandler::executeFactoryResetForMcp(
+        AsyncWebServerRequest* request, const String& password) {
+    FactoryResetResult result;
     if (!ctx->verifyCurrentUserPassword(request, password)) {
-        ctx->sendError(request, 403, "Current password verification failed");
-        return;
+        result.status = 403;
+        result.error = "Current password verification failed";
+        return result;
     }
     LOGGER.warning("Factory reset authorized by current-user password verification");
 
 #if FASTBEE_ENABLE_POINT_HISTORY
     if (!FastBee::PointHistory::instance().pauseWrites(2000)) {
-        ctx->sendError(request, 503, "Recent history storage is busy; retry factory reset");
-        return;
+        result.status = 503;
+        result.error = "Recent history storage is busy; retry factory reset";
+        return result;
     }
 #endif
 
@@ -2229,7 +2226,7 @@ void SystemRouteHandler::handleFactoryReset(AsyncWebServerRequest* request) {
         "{\"topic\":\"/info/get\",\"qos\":0,\"enabled\":true,\"autoPrefix\":true,\"topicType\":2},"
         "{\"topic\":\"/monitor/get\",\"qos\":0,\"enabled\":true,\"autoPrefix\":true,\"topicType\":3},"
         "{\"topic\":\"/ntp/get\",\"qos\":0,\"enabled\":true,\"autoPrefix\":true,\"topicType\":7},"
-        "{\"topic\":\"/{deviceNum}/http/upgrade/set\",\"qos\":0,\"enabled\":true,\"autoPrefix\":false,\"topicType\":5}],"
+        "{\"topic\":\"/{deviceNum}/http/upgrade/set\",\"qos\":0,\"enabled\":true,\"autoPrefix\":false,\"topicType\":5}]},"
         "\"http\":{\"enabled\":false,\"url\":\"\",\"port\":80,\"method\":\"POST\",\"timeout\":30,\"interval\":60,"
         "\"retry\":3,\"authType\":\"none\",\"authUser\":\"\",\"authToken\":\"\",\"contentType\":\"application/json\"},"
         "\"coap\":{\"enabled\":false,\"server\":\"\",\"port\":5683,\"method\":\"POST\","
@@ -2244,7 +2241,7 @@ void SystemRouteHandler::handleFactoryReset(AsyncWebServerRequest* request) {
     static const char DEFAULT_PERIPH_EXEC[] PROGMEM = "{\"rules\":[]}";
     writeDefault("/config/periph_exec.json", DEFAULT_PERIPH_EXEC);
 
-    // features.json - 恢复完整功能快照：Web 与 mDNS 默认启用，其余按需启用。
+    // features.json - 恢复完整功能快照：Web、mDNS 与 aiAssistant 默认启用，其余按需启用。
     // 通过管理器生成，避免这里维护第二份容易漂移的功能注册表。
     if (FastBee::RuntimeFeatureManager::instance().resetToDefaults()) {
         resetCount++;
@@ -2307,33 +2304,48 @@ void SystemRouteHandler::handleFactoryReset(AsyncWebServerRequest* request) {
 
     LOGGER.infof("Factory reset: %d config files restored to defaults", resetCount);
 
-    if (resetFailureCount > 0) {
-        JsonDocument errorDoc;
-        errorDoc["success"] = false;
-        errorDoc["error"] = "Factory reset incomplete; retry before rebooting";
-        errorDoc["restoredFiles"] = resetCount;
-        errorDoc["failedCount"] = resetFailureCount;
-        errorDoc["failedFiles"] = failedFiles;
-        errorDoc["timestamp"] = millis();
-        String errorJson;
-        serializeJson(errorDoc, errorJson);
-        request->send(500, "application/json", errorJson);
+    result.restoredFiles = resetCount;
+    result.failedCount = resetFailureCount;
+    result.failedFiles = failedFiles;
+    result.success = resetFailureCount == 0;
+    if (!result.success) {
+        result.partial = true;
+        result.error = "Factory reset incomplete; retry before rebooting";
+    }
+    return result;
+}
+
+void SystemRouteHandler::handleFactoryReset(AsyncWebServerRequest* request) {
+    if (!ctx->requireAuth(request)) return;
+    const String confirmation = ctx->getParamValue(request, "confirm", "");
+    if (confirmation != "RESET") {
+        ctx->sendError(request, 400, "Factory reset requires explicit RESET confirmation");
         return;
     }
-
+    const String password = ctx->getParamValue(request, "password", "");
+    auto result = executeFactoryResetForMcp(request, password);
     JsonDocument doc;
-    doc["success"] = true;
-    doc["message"] = "Factory reset completed. Device will restart.";
-    doc["restoredFiles"] = resetCount;
+    doc["success"] = result.success;
+    doc["restoredFiles"] = result.restoredFiles;
     doc["timestamp"] = millis();
-    String jsonStr; serializeJson(doc, jsonStr);
-    AsyncWebServerResponse* response = request->beginResponse(200, "application/json", jsonStr);
+    if (!result.success) {
+        doc["error"] = result.error;
+        doc["failedCount"] = result.failedCount;
+        doc["failedFiles"] = result.failedFiles;
+    } else {
+        doc["message"] = "Factory reset completed. Device will restart.";
+    }
+    String json;
+    serializeJson(doc, json);
+    AsyncWebServerResponse* response = request->beginResponse(result.success ? 200 : result.status,
+        "application/json", json);
     response->addHeader("Connection", "close");
-    request->onDisconnect([this]() {
-        LOGGER.info("Factory reset response sent, scheduling restart via SystemRebooter");
-        SystemRebooter::scheduleReboot("Factory reset completed", 2000,
-                                       RestartReason::FACTORY_RESET);
-    });
+    if (result.success) {
+        request->onDisconnect([this]() {
+            LOGGER.info("Factory reset response sent, scheduling restart via SystemRebooter");
+            SystemRebooter::scheduleReboot("Factory reset completed", 2000, RestartReason::FACTORY_RESET);
+        });
+    }
     request->send(response);
 }
 

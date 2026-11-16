@@ -17,7 +17,6 @@ void normalizeProtocolConfig(JsonDocument& doc) {
         doc["mqtt"]["enabled"] = true;
     }
     ensureFastBeeOtaTopics(doc["mqtt"].as<JsonObject>());
-    disableUnsupportedBinaryOtaTopics(doc["mqtt"].as<JsonObject>());
 }
 
 void ProtocolRouteHandler::handleSaveProtocolConfig(AsyncWebServerRequest* request) {
@@ -343,10 +342,10 @@ void ProtocolRouteHandler::handleSaveProtocolConfig(AsyncWebServerRequest* reque
 
     // Card 高级配置
     doc["mqtt"]["longitude"] = atof(GP("mqtt_longitude", "0").c_str());
-    doc["mqtt"]["latitude"]  = atof(GP("mqtt_latitude", "0").c_str());
-    doc["mqtt"]["iccid"]     = GP("mqtt_iccid", "");
+    doc["mqtt"]["latitude"] = atof(GP("mqtt_latitude", "0").c_str());
+    doc["mqtt"]["iccid"] = GP("mqtt_iccid", "");
     doc["mqtt"]["cardPlatformId"] = GPI("mqtt_cardPlatformId", "0");
-    doc["mqtt"]["summary"]   = GP("mqtt_summary", "");
+    doc["mqtt"]["summary"] = GP("mqtt_summary", "");
 
     // 发布主题配置（仅在前端实际发送了主题数据时才清空重建，避免覆盖已有配置）
     String publishTopicsJson = GP("mqtt_publishTopics", "[]");
@@ -362,9 +361,7 @@ void ProtocolRouteHandler::handleSaveProtocolConfig(AsyncWebServerRequest* reque
                 FastBee::setFixedJsonField(topicObj, "topic", v["topic"] | "");
                 FastBee::setFixedJsonField(topicObj, "qos", v["qos"] | 0);
                 FastBee::setFixedJsonField(topicObj, "retain", v["retain"] | false);
-                FastBee::setFixedJsonField(topicObj, "enabled", topicType == MQTT_TOPIC_TYPE_OTA_BINARY
-                    ? false
-                    : (v["enabled"] | true));
+                FastBee::setFixedJsonField(topicObj, "enabled", v["enabled"] | true);
                 FastBee::setFixedJsonField(topicObj, "autoPrefix", v["autoPrefix"] | true);
                 FastBee::setFixedJsonField(topicObj, "topicType", topicType);
             }
@@ -388,9 +385,7 @@ void ProtocolRouteHandler::handleSaveProtocolConfig(AsyncWebServerRequest* reque
                 JsonObject topicObj = subscribeTopics.add<JsonObject>();
                 FastBee::setFixedJsonField(topicObj, "topic", v["topic"] | "");
                 FastBee::setFixedJsonField(topicObj, "qos", v["qos"] | 0);
-                FastBee::setFixedJsonField(topicObj, "enabled", topicType == MQTT_TOPIC_TYPE_OTA_BINARY
-                    ? false
-                    : (v["enabled"] | true));
+                FastBee::setFixedJsonField(topicObj, "enabled", v["enabled"] | true);
                 FastBee::setFixedJsonField(topicObj, "autoPrefix", v["autoPrefix"] | true);
                 FastBee::setFixedJsonField(topicObj, "topicType", topicType);
             }
@@ -403,7 +398,6 @@ void ProtocolRouteHandler::handleSaveProtocolConfig(AsyncWebServerRequest* reque
     // Otherwise an empty/unrelated type=5 row can suppress the FastBee pair
     // until the next GET/restart, while the just-saved runtime config is wrong.
     ensureFastBeeOtaTopics(doc["mqtt"].as<JsonObject>());
-    disableUnsupportedBinaryOtaTopics(doc["mqtt"].as<JsonObject>());
     } // end: updateMqtt
 
     #undef GP

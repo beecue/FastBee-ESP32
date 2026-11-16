@@ -690,13 +690,14 @@ class LongTermMonitorScopeTests(unittest.TestCase):
     def test_browser_monitor_ignores_only_expected_browser_noise(self):
         self.assertIn("expectedSessionProbe", self.browser_source)
         self.assertIn("/api/auth/session", self.browser_source)
-        self.assertIn("failure === 'net::ERR_ABORTED'", self.browser_source)
-        self.assertIn("Date.now() <= navigationAbortUntil", self.browser_source)
+        cancellation = (ROOT / "scripts/lib/menu-cancellation-evidence.mjs").read_text(encoding="utf-8")
+        self.assertIn("reason !== 'net::ERR_ABORTED'", cancellation)
+        self.assertIn("now <= navigation.until", cancellation)
         self.assertIn("NAVIGATION_ABORT_WINDOW_MS", self.browser_source)
         self.assertIn("const NAVIGATION_ABORT_WINDOW_MS = 10_000", self.browser_source)
         self.assertIn("const requestGenerations = new WeakMap()", self.browser_source)
-        self.assertIn("requestGeneration < pageGeneration", self.browser_source)
-        self.assertIn("page.on('request', req => requestGenerations.set(req, pageGeneration))", self.browser_source)
+        self.assertIn("requestGeneration < generation", cancellation)
+        self.assertIn("requestGenerations.set(req, pageGeneration);", self.browser_source)
         self.assertIn("['fetch', 'xhr', 'eventsource'].includes(req.resourceType())", self.browser_source)
         self.assertIn("url.startsWith(`${base}/api/`)", self.browser_source)
         self.assertIn("ignoredNavigationAborts", self.browser_source)
@@ -739,10 +740,57 @@ class LongTermMonitorScopeTests(unittest.TestCase):
         self.assertIn("const workerErrors = collectWorkerErrors(workerResults, DEVICES_ACTIVE)", self.browser_source)
         self.assertIn("export function collectWorkerErrors", self.browser_source)
         self.assertIn("export function finalizeMonitorRun", self.browser_source)
-        self.assertIn("generateReport(workerErrors)", self.browser_source)
+        self.assertIn(
+            "generateReport(workerErrors, { finalReport: true, snapshot: false })",
+            self.browser_source,
+        )
         self.assertIn("const runState = finalizeMonitorRun", self.browser_source)
         self.assertIn("process.exitCode = 2", self.browser_source)
         self.assertIn("fleet-stability-verdict.json", self.browser_source)
+
+    def test_browser_monitor_bounds_private_http_evidence_and_identifies_process(self):
+        source = r'''
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {captureHttpError, monitorProcessMetadata} from './test/browser/fleet-stability-monitor.mjs';
+const privateDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'fastbee-http-evidence-'));
+const response = {
+  status: () => 503,
+  url: () => 'http://device.local/api/logs?token=secret-query',
+  request: () => ({method: () => 'GET'}),
+  headers: () => ({}),
+  text: async () => '{"error":"Log file is busy","password":"secret-value"}' + 'x'.repeat(100),
+};
+const publicError = await captureHttpError(response, {maxBytes: 48, privateDirectory});
+assert.equal(publicError, '503 GET /api/logs HTTP_503');
+assert.ok(!publicError.includes('secret'));
+assert.ok(!publicError.includes('Log file is busy'));
+const privateFiles = fs.readdirSync(privateDirectory);
+assert.equal(privateFiles.length, 1);
+const privateRaw = fs.readFileSync(path.join(privateDirectory, privateFiles[0]), 'utf8');
+assert.ok(privateRaw.includes('Log file is busy'));
+assert.ok(!privateRaw.includes('x'.repeat(100)));
+const running = monitorProcessMetadata(false);
+const reportOnly = monitorProcessMetadata(true);
+assert.equal(running.pid, process.pid);
+assert.equal(running.reportOnly, false);
+assert.equal(reportOnly.reportOnly, true);
+assert.ok(!Number.isNaN(Date.parse(running.startedAt)));
+assert.ok(!Number.isNaN(Date.parse(reportOnly.startedAt)));
+console.log('bounded private HTTP evidence and process metadata passed');
+'''
+        result = subprocess.run(
+            ["node", "--input-type=module", "--eval", source],
+            cwd=ROOT,
+            text=True,
+            encoding="utf-8",
+            capture_output=True,
+            check=False,
+            timeout=20,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_browser_monitor_rejected_worker_injection_forces_failure_exit(self):
         source = r'''
@@ -914,6 +962,115 @@ console.log('worker failure contract passed');
         self.assertIn('type = "serial-port-missing"', self.source)
         self.assertIn('$script:serialCaptureFailures -gt 0', self.source)
         self.assertIn('$script:serialMissingPorts -gt 0', self.source)
+
+    def test_serial_command_errors_classify_missing_and_busy_ports(self):
+        # FileNotFound / 系统找不到指定的文件 -> serial-port-missing,
+        # PermissionError / Access is denied -> serial-port-busy.
+        self.assertIn('系统找不到指定的文件|FileNotFoundError', self.source)
+        self.assertIn('Access is denied|PermissionError', self.source)
+        self.assertIn('type = "serial-port-busy"', self.source)
+        # The command-error branch of serial-port-missing carries exitCode,
+        # distinct from the result-gap branch that carries device.
+        self.assertIn('type = "serial-port-missing"; cycle = $Cycle; exitCode', self.source)
+        self.assertIn('type = "serial-port-missing"; cycle = $Cycle; device', self.source)
+        # The generic command-error bucket must remain as a fallback.
+        self.assertIn('type = "serial-command-error"', self.source)
+        # Counter accounting is unchanged: every command error still counts.
+        self.assertGreaterEqual(self.source.count('$script:serialCaptureFailures++'), 2)
+
+    def test_serial_zero_byte_unknown_capture_is_classified_silent(self):
+        # A status-unknown result with no captured boot log is silent rather
+        # than a generic capture gap, while non-empty unknown stays a gap.
+        self.assertIn('type = "serial-capture-gap"', self.source)
+        self.assertIn('type = "serial-capture-silent"', self.source)
+        # Unknown counter is shared and unchanged.
+        self.assertIn('$script:serialUnknown++', self.source)
+
+    def test_aux_monitor_resume_artifact_accounting_counts_classified_events(self):
+        # Resume must keep command errors (including classified busy/missing)
+        # in serialCaptureFailures and missing-port result gaps in
+        # serialMissingPorts, using payload fields to distinguish the same
+        # event type name.
+        self.assertIn('function Restore-ResumeArtifacts', self.source)
+        self.assertIn('[string]$_.type -eq "serial-port-missing" -and $_.PSObject.Properties.Name -contains "exitCode"', self.source)
+        self.assertIn('[string]$_.type -eq "serial-port-missing" -and $_.PSObject.Properties.Name -notcontains "exitCode"', self.source)
+        self.assertIn('"serial-port-busy"', self.source)
+        self.assertIn('"serial-command-error"', self.source)
+        self.assertIn('"serial-capture-error"', self.source)
+
+    def test_curl_discovery_selects_one_executable_when_multiple_are_installed(self):
+        self.assertIn(
+            'Get-Command curl.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1',
+            self.source,
+        )
+        self.assertIn(
+            'Get-Command curl -CommandType Application -ErrorAction Stop | Select-Object -First 1',
+            self.source,
+        )
+
+    def test_curl_transport_failures_reach_the_monitor_failure_accounting(self):
+        self.assertIn('$previousErrorActionPreference = $ErrorActionPreference', self.source)
+        self.assertIn('$ErrorActionPreference = "Continue"', self.source)
+        self.assertIn('$ErrorActionPreference = $previousErrorActionPreference', self.source)
+        self.assertIn('Get-CurlTransportError -ExitCode $curlExit', self.source)
+
+    def test_browser_monitor_distinguishes_snapshot_and_final_report(self):
+        # report-only must produce a snapshot verdict and markdown label
+        with tempfile.TemporaryDirectory() as temp_dir:
+            temp = Path(temp_dir)
+            verdict = self._run_menu_report(
+                temp,
+                {
+                    "deviceControl": "disabled",
+                    "ruleScript": "disabled",
+                    "logViewer": "disabled",
+                    "userAdmin": "disabled",
+                },
+                CORE_MENUS,
+            )
+            self.assertIn("finalReport", verdict)
+            self.assertIn("snapshot", verdict)
+            self.assertFalse(verdict["finalReport"])
+            self.assertTrue(verdict["snapshot"])
+            report = (temp / "report" / "fleet-stability-report.md").read_text(
+                encoding="utf-8"
+            )
+            self.assertIn("期中快照", report)
+            self.assertNotIn("最终验收", report)
+
+        # Source-level contract: generateReport accepts report-type flags and
+        # every invocation passes them consistently.
+        self.assertIn(
+            "function generateReport(extraReasons = [], { finalReport = false, snapshot = false } = {})",
+            self.browser_source,
+        )
+        snapshot_call = "generateReport([], { finalReport: false, snapshot: true })"
+        final_call = "generateReport(workerErrors, { finalReport: true, snapshot: false })"
+        fatal_call = "generateReport([], { finalReport: true, snapshot: false })"
+        self.assertIn(snapshot_call, self.browser_source)
+        self.assertIn(final_call, self.browser_source)
+        self.assertIn(fatal_call, self.browser_source)
+
+        report_only_start = self.browser_source.index("if (OPTS.reportOnly)")
+        report_only_end = self.browser_source.index("assertFreshOutput();")
+        self.assertIn(
+            snapshot_call, self.browser_source[report_only_start:report_only_end]
+        )
+
+        timer_start = self.browser_source.index("setInterval")
+        timer_end = self.browser_source.index(
+            "const workerResults = await Promise.allSettled"
+        )
+        self.assertIn(snapshot_call, self.browser_source[timer_start:timer_end])
+
+        end_start = self.browser_source.index(
+            "const workerResults = await Promise.allSettled"
+        )
+        end_end = self.browser_source.index("if (runState.exitCode !== 0")
+        self.assertIn(final_call, self.browser_source[end_start:end_end])
+
+        fatal_start = self.browser_source.index("main().catch")
+        self.assertIn(fatal_call, self.browser_source[fatal_start:])
 
 
 if __name__ == "__main__":

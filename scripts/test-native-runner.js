@@ -39,4 +39,42 @@ assert.deepStrictEqual(parseEnvironments(['esp32c3-F4R0']), ['esp32c3-F4R0']);
 assert.deepStrictEqual(parseEnvironments(['esp32-F4R0,esp32c3-F4R0']), ['esp32-F4R0', 'esp32c3-F4R0']);
 assert.throws(() => parseEnvironments(['unknown']), /Unknown firmware environment/);
 
+if (process.platform === 'win32') {
+    const { spawnSync } = require('child_process');
+    const ROOT = path.resolve(__dirname, '..');
+    const fixture = path.join(ROOT, 'tmp', `native-toolchain-path-probe-${process.pid}`);
+    fs.rmSync(fixture, { recursive: true, force: true });
+    fs.mkdirSync(fixture, { recursive: true });
+    for (const name of ['gcc.exe', 'g++.exe', 'ld.exe']) fs.writeFileSync(path.join(fixture, name), '');
+    const command = `
+$names = @('Test-CommandAvailable', 'Get-NativeToolchainBinCandidates', 'Ensure-NativeToolchainPath')
+$tokens = $null
+$errors = $null
+$ast = [System.Management.Automation.Language.Parser]::ParseFile($env:FASTBEE_TEST_ALL_SCRIPT, [ref]$tokens, [ref]$errors)
+$definitions = $ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $names -contains $node.Name }, $true)
+$IsWin = $true
+. ([ScriptBlock]::Create(($definitions | ForEach-Object { $_.Extent.Text }) -join [Environment]::NewLine))
+Ensure-NativeToolchainPath
+$first = ($env:Path -split [System.IO.Path]::PathSeparator)[0]
+if (-not [string]::Equals($first, $env:FASTBEE_EXPECT_TOOLCHAIN_BIN, [System.StringComparison]::OrdinalIgnoreCase)) {
+    throw "Native toolchain was not prepended; first PATH entry is $first"
+}
+`;
+    const encoded = Buffer.from(command, 'utf16le').toString('base64');
+    const result = spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded], {
+        cwd: ROOT,
+        encoding: 'utf8',
+        env: {
+            ...process.env,
+            PATH: `${process.env.SystemRoot || 'C:\\Windows'}\\System32\\WindowsPowerShell\\v1.0;${fixture};${process.env.PATH}`,
+            FASTBEE_NATIVE_TOOLCHAIN_BIN: '',
+            FASTBEE_TEST_ALL_SCRIPT: path.join(ROOT, 'scripts', 'test-all.ps1'),
+            FASTBEE_EXPECT_TOOLCHAIN_BIN: fixture
+        },
+        timeout: 10000
+    });
+    fs.rmSync(fixture, { recursive: true, force: true });
+    assert.strictEqual(result.status, 0, `${result.stdout}\n${result.stderr}`);
+}
+
 console.log('FastBee native and firmware runner contracts OK');

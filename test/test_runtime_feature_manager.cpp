@@ -91,6 +91,7 @@ void test_rfm_first_run_generates_defaults() {
     // 统一镜像默认只保留管理入口；外设/协议由功能配置显式启用。
     TEST_ASSERT_TRUE(mgr.shouldEnable("webServer"));
     TEST_ASSERT_TRUE(mgr.shouldEnable("mdns"));
+    TEST_ASSERT_EQUAL(FASTBEE_ENABLE_AI != 0, mgr.isUserEnabled("aiAssistant"));
     TEST_ASSERT_FALSE(mgr.shouldEnable("lcd"));
     TEST_ASSERT_FALSE(mgr.shouldEnable("neopixel"));
     TEST_ASSERT_FALSE(mgr.shouldEnable("modbus"));
@@ -150,6 +151,8 @@ void test_rfm_sparse_config_defers_missing_mdns() {
     TEST_ASSERT_TRUE(mgr.isUserEnabled("lcd"));
     TEST_ASSERT_FALSE(mgr.hasExplicitSetting("mdns"));
     TEST_ASSERT_EQUAL_STRING(sparse.c_str(), g_mockFiles["/config/features.json"].c_str());
+    TEST_ASSERT_FALSE(mgr.isUserEnabled("aiAssistant"));
+    TEST_ASSERT_FALSE(mgr.hasExplicitSetting("aiAssistant"));
     TEST_ASSERT_FALSE(LittleFS.exists("/config/features.json.bak"));
 }
 
@@ -159,6 +162,7 @@ void test_rfm_update_save_failure_restores_memory_snapshot() {
     TEST_ASSERT_TRUE(mgr.loadConfig());
     TEST_ASSERT_TRUE(mgr.isUserEnabled("mdns"));
     TEST_ASSERT_FALSE(mgr.isUserEnabled("lcd"));
+    const bool mdnsExplicitBeforeUpdate = mgr.hasExplicitSetting("mdns");
 
     JsonDocument update;
     update["features"]["mdns"]["enabled"] = false;
@@ -171,7 +175,7 @@ void test_rfm_update_save_failure_restores_memory_snapshot() {
                       static_cast<int>(result));
     TEST_ASSERT_TRUE(mgr.isUserEnabled("mdns"));
     TEST_ASSERT_FALSE(mgr.isUserEnabled("lcd"));
-    TEST_ASSERT_FALSE(mgr.hasExplicitSetting("mdns"));
+    TEST_ASSERT_EQUAL(mdnsExplicitBeforeUpdate, mgr.hasExplicitSetting("mdns"));
     TEST_ASSERT_TRUE(mgr.restoreUserConfig(previous));
 }
 
@@ -186,6 +190,7 @@ void test_rfm_reset_restores_complete_defaults() {
     TEST_ASSERT_TRUE(mgr.resetToDefaults());
     TEST_ASSERT_TRUE(mgr.isUserEnabled("webServer"));
     TEST_ASSERT_TRUE(mgr.isUserEnabled("mdns"));
+    TEST_ASSERT_EQUAL(FASTBEE_ENABLE_AI != 0, mgr.isUserEnabled("aiAssistant"));
     TEST_ASSERT_FALSE(mgr.isUserEnabled("lcd"));
     TEST_ASSERT_TRUE(mgr.hasExplicitSetting("mdns"));
 
@@ -250,10 +255,11 @@ void test_rfm_dependency_cascade() {
 // Optional recent storage is 32 fixed-width lines plus two indexes. File
 // logging also admits its ring indexes, allocator/control reserve and the
 // PSRAM profile's transient drain stack. Derive the expected cost from those
-// payloads and host ABI widths rather than the production budget helper.
+// payloads and firmware ABI widths rather than the production budget helper.
 static constexpr uint32_t kRfmExpectedLogBundleRamB =
     32U * 128U + 2U * sizeof(uint8_t) +
-    2048U + 2U * sizeof(size_t) + sizeof(unsigned long) + 512U
+    2048U + 2U * sizeof(size_t) + sizeof(unsigned long) +
+    (alignof(size_t) - sizeof(unsigned long)) + 512U
 #if FASTBEE_USE_PSRAM
     + 4096U
 #endif

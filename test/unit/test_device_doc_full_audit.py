@@ -7,13 +7,14 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import unittest
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[2]
-DOC_ROOT = Path(r"D:/project/gitlab/FastBee-doc/src/device")
+DOC_ROOT = Path(os.environ.get("FASTBEE_DOC_ROOT", r"D:/project/gitlab/FastBee-doc/docs/device/v2"))
 REVIEW_DIR = ROOT / "artifacts/device-doc-audit-20261011"
 AUDITOR = ROOT / "scripts/audit-device-docs.mjs"
 
@@ -34,7 +35,7 @@ class DeviceDocFullAuditTests(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             payload = json.loads(report.read_text(encoding="utf-8"))
-            self.assertEqual(payload["documents"], 187)
+            self.assertEqual(payload["documents"], 183)
             self.assertEqual(payload["reviewedDocuments"], payload["documents"])
             self.assertIs(payload["passed"], True)
             self.assertEqual(payload["issues"], [])

@@ -8,6 +8,7 @@
 
 #include "systems/ConfigStorage.h"
 #include "systems/ConfigTransaction.h"
+#include "core/ManagedExtendedSectionValidation.h"
 
 #ifndef UNIT_TEST
 #include "core/MemoryBudget.h"
@@ -18,6 +19,14 @@
 #include "core/RuleScriptManager.h"
 #include "core/RuleScriptResources.h"
 #include "core/RuntimeFeatureManager.h"
+#include "core/ScreenPanelManager.h"
+#include "core/AiConfig.h"
+#include "network/ManagedNetworkConfigValidation.h"
+#include "network/NetworkManager.h"
+#include "peripherals/drivers/IRRemoteDriver.h"
+#include "peripherals/drivers/RFLearnDriver.h"
+#include "protocols/RemoteResourceManager.h"
+#include "protocols/RemoteResourceModel.h"
 #include "network/ProtocolSecret.h"
 #include "network/ProtocolConfigValidation.h"
 #include "network/DeviceConfigValidation.h"
@@ -70,6 +79,7 @@ void stripConfiguredRecursive(JsonVariant value, const char* const* secrets, siz
     if (value.is<JsonObject>()) {
         std::vector<String> remove;
         for (JsonPair field : value.as<JsonObject>()) {
+            if (field.key() == "secretConfigured") remove.push_back(field.key().c_str());
             for (size_t i = 0; i < count; ++i) {
                 if (field.key() == (String(secrets[i]) + "Configured").c_str()) {
                     remove.push_back(field.key().c_str());
@@ -89,9 +99,40 @@ int sectionRank(const char* section) {
     if (!std::strcmp(section, "protocol") || !std::strcmp(section, "modbus")) return 2;
     if (!std::strcmp(section, "ruleScripts")) return 3;
     if (!std::strcmp(section, "periphExec")) return 4;
-    if (!std::strcmp(section, "device")) return 5;
+    if (!std::strcmp(section, "screenPanel")) return 5;
+    if (!std::strcmp(section, "weather")) return 6;
+    if (!std::strcmp(section, "irKeys")) return 7;
+    if (!std::strcmp(section, "rfKeys")) return 8;
+    if (!std::strcmp(section, "sdRecorder")) return 9;
+    if (!std::strcmp(section, "device")) return 10;
     return 5;
 }
+
+#ifndef UNIT_TEST
+String storageFileRevision(const String& path) {
+    String selected;
+    for (size_t candidate = 0; candidate < 2; ++candidate) {
+        const String pathCandidate = candidate == 0 ? path : path + ".bak";
+        File file = LittleFS.open(pathCandidate, FILE_READ);
+        if (!file || file.size() > ManagedConfigApplyService::kMaxAggregateBytes) {
+            file.close();
+            continue;
+        }
+        JsonDocument filter;
+        filter.to<JsonObject>();
+        JsonDocument projected;
+        const DeserializationError parseError = deserializeJson(
+            projected, file, DeserializationOption::Filter(filter));
+        file.close();
+        if (parseError || !projected.is<JsonObject>()) continue;
+        selected = pathCandidate;
+        break;
+    }
+    if (selected.isEmpty()) return "";
+
+    return ManagedConfigRevision::sha256File(selected);
+}
+#endif
 
 struct SnapshotValue {
     ManagedConfigSectionAdapter* adapter = nullptr;
@@ -115,7 +156,7 @@ bool readConsistentValues(const std::vector<ManagedConfigSectionAdapter*>& adapt
 #endif
         if (!adapter->readRedacted(entry.value, error) || entry.value.overflowed() ||
             !entry.value.is<JsonObject>()) {
-            if (error.isEmpty()) error = "CONFIG_READ_FAILED";
+            error = String(adapter->section()) + ":" + (error.isEmpty() ? String("CONFIG_READ_FAILED") : error);
             return false;
         }
         const size_t bytes = measureJson(entry.value);
@@ -124,7 +165,7 @@ bool readConsistentValues(const std::vector<ManagedConfigSectionAdapter*>& adapt
             return false;
         }
         aggregate += bytes;
-        entry.hash = ManagedConfigRevision::sectionHash(entry.value);
+        entry.hash = adapter->revision(entry.value, error);
         if (entry.hash.length() != 64) {
             error = "CONFIG_READ_FAILED";
             return false;
@@ -229,6 +270,22 @@ public:
         return !output.overflowed();
     }
 
+    String revision(JsonVariantConst value, String& error) override {
+        if (secrets_.empty() && !path_.isEmpty()) {
+            const String rawRevision = storageFileRevision(path_);
+            if (!rawRevision.isEmpty()) return rawRevision;
+        }
+        return ManagedConfigSectionAdapter::revision(value, error);
+    }
+
+    String revision(String& error) override {
+        if (secrets_.empty() && !path_.isEmpty()) {
+            const String rawRevision = storageFileRevision(path_);
+            if (!rawRevision.isEmpty()) return rawRevision;
+        }
+        return ManagedConfigSectionAdapter::revision(error);
+    }
+
     bool validate(JsonVariantConst candidate, String& error) override {
         if (!candidate.is<JsonObjectConst>()) {
             error = "CONFIG_OBJECT_REQUIRED";
@@ -260,7 +317,8 @@ public:
             error = "READBACK_FAILED";
             return false;
         }
-        redactSecrets(wanted.as<JsonVariant>(), secrets_);
+        FastBee::stripManagedSecretReadbackFields(wanted.as<JsonVariant>(), secrets_.data(), secrets_.size());
+        FastBee::stripManagedSecretReadbackFields(actual.as<JsonVariant>(), secrets_.data(), secrets_.size());
         if (!jsonSubset(wanted, actual)) {
             error = "READBACK_MISMATCH";
             return false;
@@ -301,6 +359,27 @@ protected:
         return !output.overflowed();
     }
 
+    bool readRawProjection(JsonDocument& output, JsonDocument& filter, String& error) {
+        output.clear();
+        if (path_.isEmpty() ||
+            (!LittleFS.exists(path_.c_str()) && !LittleFS.exists((path_ + ".bak").c_str()))) {
+            setDefault(output);
+            return !output.overflowed();
+        }
+        for (size_t candidate = 0; candidate < 2; ++candidate) {
+            const String pathCandidate = candidate == 0 ? path_ : path_ + ".bak";
+            File file = LittleFS.open(pathCandidate, FILE_READ);
+            if (!file) continue;
+            const DeserializationError parseError = deserializeJson(
+                output, file, DeserializationOption::Filter(filter));
+            file.close();
+            if (!parseError && output.is<JsonObject>() && !output.overflowed()) return true;
+            output.clear();
+        }
+        error = "CONFIG_READ_FAILED";
+        return false;
+    }
+
     virtual ManagedAdapterApplyResult applySection(JsonVariantConst candidate, String& error) {
         JsonDocument document;
         if (!document.set(candidate) ||
@@ -323,6 +402,16 @@ class FeatureAdapter final : public StorageSectionAdapter {
 public:
     FeatureAdapter() : StorageSectionAdapter("features", "/config/features.json", false,
                                              {}, {}) {}
+
+    bool readback(JsonVariantConst expected, String& error) override {
+        JsonDocument wanted;
+        if (!wanted.set(expected)) {
+            error = "READBACK_FAILED";
+            return false;
+        }
+        stripFeatureGenerationMetadata(wanted.as<JsonVariant>());
+        return StorageSectionAdapter::readback(wanted, error);
+    }
 protected:
     void setDefault(JsonDocument& output) override {
         output["version"] = 1;
@@ -475,6 +564,24 @@ public:
         return true;
     }
 
+    String revision(JsonVariantConst, String& error) override { return revision(error); }
+
+    String revision(String& error) override {
+        static const char* const parts[] = {"version", "mqtt", "modbusRtu"};
+        std::vector<std::pair<String, String>> hashes;
+        for (const char* part : parts) {
+            JsonDocument filter;
+            filter[part] = true;
+            JsonDocument value;
+            if (!readRawProjection(value, filter, error)) return "";
+            redactSecrets(value.as<JsonVariant>(), secrets_);
+            const String hash = ManagedConfigRevision::sectionHash(value);
+            if (hash.length() != 64) return "";
+            hashes.emplace_back(part, hash);
+        }
+        return ManagedConfigRevision::globalRevision(hashes);
+    }
+
 protected:
     bool validateSection(JsonVariantConst candidate, String& error) override {
         return validateProtocolConfigDocument(candidate, error);
@@ -543,6 +650,12 @@ public:
 protected:
     void setDefault(JsonDocument& output) override { output["rules"].to<JsonArray>(); }
 
+    bool readRaw(JsonDocument& output, String& error) override {
+        if (!StorageSectionAdapter::readRaw(output, error)) return false;
+        if (output["rules"].isNull()) output["rules"].to<JsonArray>();
+        return !output.overflowed();
+    }
+
     bool validateSection(JsonVariantConst candidate, String& error) override {
         if (measureJson(candidate) > RuleScriptImportMaxBytes) {
             error = "CONFIG_IMPORT_SCHEMA_OR_SIZE";
@@ -574,7 +687,7 @@ protected:
     }
 };
 
-class PeriphExecAdapter final : public StorageSectionAdapter {
+class PeriphExecAdapter : public StorageSectionAdapter {
 public:
     PeriphExecAdapter() : StorageSectionAdapter("periphExec", PERIPH_EXEC_CONFIG_FILE, false,
                                                  {"ruleScripts"}, {}) {}
@@ -611,11 +724,10 @@ protected:
         String content;
         content.reserve(bytes);
         const bool appended = serializeJson(candidate, content) == bytes &&
-            storage.append(session.c_str(), 3, 0,
-                           reinterpret_cast<const uint8_t*>(content.c_str()), content.length(), error);
+            storage.appendText(session.c_str(), 3, content, error);
         bool imported = false;
         if (appended) {
-            const String staged = ConfigMigration::Storage::slotPath(0, ConfigMigration::Slot::Candidate);
+            const String staged = ConfigMigration::Storage::slotPath(3, ConfigMigration::Slot::Candidate);
             imported = PeriphExecManager::getInstance().importConfigurationFile(staged.c_str(), error);
         }
         String discardError;
@@ -634,21 +746,466 @@ protected:
     }
 };
 
-class NetworkAdapter final : public StorageSectionAdapter {
+class UnavailableExtendedAdapter : public StorageSectionAdapter {
 public:
-    NetworkAdapter() : StorageSectionAdapter("network", FileSystem::NETWORK_CONFIG_FILE, true, {},
-                       {"password", "staPassword", "wifiPassword", "apPassword", "enterprisePassword", "pin"}) {}
+    explicit UnavailableExtendedAdapter(const char* section)
+        : StorageSectionAdapter(section, "", true, {}, {}) {}
+
+protected:
+    void setDefault(JsonDocument& output) override {
+        if (name_ == "screenPanel") {
+            output["version"] = 1;
+            output["pages"].to<JsonArray>();
+            output["cards"].to<JsonArray>();
+        } else if (name_ == "weather") {
+            output["remoteChannels"].to<JsonArray>();
+            output["weatherSources"].to<JsonArray>();
+        } else if (name_ == "sdRecorder") {
+            output["rules"].to<JsonArray>();
+        } else {
+            output["keys"].to<JsonArray>();
+        }
+    }
 };
 
+#if FASTBEE_ENABLE_SCREEN_PANEL
+class ScreenPanelAdapter final : public StorageSectionAdapter {
+public:
+    explicit ScreenPanelAdapter(const char* section = "screenPanel")
+        : StorageSectionAdapter(section, ScreenPanelManager::CONFIG_FILE, false,
+                                {"peripherals", "periphExec"}, {}) {}
+protected:
+    bool readRaw(JsonDocument& output, String& error) override {
+        uint32_t revision = 0;
+        bool persisted = false;
+        if (!ScreenPanelManager::instance().copyConfig(output, revision, persisted)) {
+            error = "CONFIG_READ_FAILED";
+            return false;
+        }
+        return !output.overflowed();
+    }
+
+    bool validateSection(JsonVariantConst candidate, String& error) override {
+        JsonDocument normalized;
+        return ScreenPanelManager::validateConfig(candidate, normalized, error);
+    }
+
+    ManagedAdapterApplyResult applySection(JsonVariantConst candidate, String& error) override {
+        const auto saved = ScreenPanelManager::instance().saveConfig(candidate,
+                ScreenPanelManager::instance().revision(), error);
+        if (saved != ScreenPanelManager::SaveResult::SAVED) {
+            if (error.isEmpty()) error = saved == ScreenPanelManager::SaveResult::REVISION_CONFLICT
+                ? "CONFIG_REVISION_CONFLICT" : "SAVE_FAILED";
+            return {ManagedAdapterApplyStatus::SaveFailed, false, error};
+        }
+        return {ManagedAdapterApplyStatus::Persisted, false, ""};
+    }
+};
+#else
+using ScreenPanelAdapter = UnavailableExtendedAdapter;
+#endif
+
+#if FASTBEE_ENABLE_REMOTE_RESOURCES
+class WeatherAdapter final : public StorageSectionAdapter {
+public:
+    explicit WeatherAdapter(const char* section = "weather")
+        : StorageSectionAdapter(section, "", false, {}, {"apiKey"}) {}
+
+    bool readPlain(JsonDocument& output, String& error) override {
+        JsonObject root = output.to<JsonObject>();
+        RemoteResourceManager::instance().getConfigPlain(root);
+        return !output.overflowed();
+    }
+
+    bool writeSecret(const String& secretRef, const String& value, String& error) override {
+        if (!secretRef.startsWith("weather.sources.") || !secretRef.endsWith(".apiKey")) {
+            error = "CAPABILITY_UNSUPPORTED";
+            return false;
+        }
+        const String id = secretRef.substring(16, secretRef.length() - 7);
+        if (id.isEmpty()) {
+            error = "CAPABILITY_UNSUPPORTED";
+            return false;
+        }
+        JsonDocument document;
+        if (!readPlain(document, error)) return false;
+        bool found = false;
+        for (JsonObject source : document["weatherSources"].as<JsonArray>()) {
+            if (source["id"] == id) {
+                source["apiKey"] = value;
+                found = true;
+            }
+        }
+        if (!found) {
+            error = "CAPABILITY_UNSUPPORTED";
+            return false;
+        }
+        JsonDocument revision;
+        RemoteResourceManager::instance().getScreenWeather(revision.to<JsonObject>());
+        document["expectedWeatherRevision"] = revision["revision"].as<uint32_t>();
+        return RemoteResourceManager::instance().saveConfig(document, error);
+    }
+
+protected:
+    bool readRaw(JsonDocument& output, String& error) override {
+        JsonObject root = output.to<JsonObject>();
+        RemoteResourceManager::instance().getConfig(root);
+        output.remove("capabilities");
+        (void)error;
+        return !output.overflowed();
+    }
+
+    bool validateSection(JsonVariantConst candidate, String& error) override {
+        std::string validation;
+        const bool valid = RemoteResourceModel::validate(candidate, validation);
+        if (!valid) error = validation.c_str();
+        return valid;
+    }
+
+    ManagedAdapterApplyResult applySection(JsonVariantConst candidate, String& error) override {
+        JsonDocument document;
+        JsonDocument current;
+        if (!document.set(candidate) || !readPlain(current, error)) {
+            if (error.isEmpty()) error = "SAVE_FAILED";
+            return {ManagedAdapterApplyStatus::SaveFailed, false, error};
+        }
+        for (JsonObject source : document["weatherSources"].as<JsonArray>()) {
+            if (!maskedSecret(source["apiKey"])) continue;
+            bool restored = false;
+            for (JsonObjectConst previous : current["weatherSources"].as<JsonArrayConst>()) {
+                if (source["id"] != previous["id"]) continue;
+                source["apiKey"] = previous["apiKey"];
+                restored = true;
+                break;
+            }
+            if (!restored) return {ManagedAdapterApplyStatus::SaveFailed, false, "SECRET_REQUIRED"};
+        }
+        JsonDocument revision;
+        RemoteResourceManager::instance().getScreenWeather(revision.to<JsonObject>());
+        document["expectedWeatherRevision"] = revision["revision"].as<uint32_t>();
+        if (document.overflowed() || !RemoteResourceManager::instance().saveConfig(document, error)) {
+            if (error.isEmpty()) error = "SAVE_FAILED";
+            return {ManagedAdapterApplyStatus::SaveFailed, false, error};
+        }
+        return {ManagedAdapterApplyStatus::Persisted, false, ""};
+    }
+};
+#else
+using WeatherAdapter = UnavailableExtendedAdapter;
+#endif
+
+class KeyStorageAdapter : public StorageSectionAdapter {
+public:
+    KeyStorageAdapter(const char* name, bool infrared)
+        : StorageSectionAdapter(name, "", false, {}, {}), infrared_(infrared) {}
+
+    bool readback(JsonVariantConst expected, String& error) override {
+        JsonDocument actual;
+        JsonDocument wanted;
+        if (!readRedacted(actual, error) || !wanted.set(expected)) {
+            error = "READBACK_FAILED";
+            return false;
+        }
+        JsonDocument normalizedActual;
+        JsonDocument normalizedExpected;
+        if (!FastBee::validateExtendedKeyPatch(actual, infrared_, normalizedActual, error) ||
+            !FastBee::validateExtendedKeyPatch(wanted, infrared_, normalizedExpected, error)) {
+            error = "READBACK_MISMATCH";
+            return false;
+        }
+        if (!jsonSubset(normalizedExpected, normalizedActual)) {
+            error = "READBACK_MISMATCH";
+            return false;
+        }
+        return true;
+    }
+
+protected:
+    virtual bool readKeys(JsonDocument& output, String& error) = 0;
+    virtual bool replaceKeys(const String& jsonArray, String& error) = 0;
+
+    bool readRaw(JsonDocument& output, String& error) override { return readKeys(output, error); }
+
+    void setDefault(JsonDocument& output) override { output["keys"].to<JsonArray>(); }
+
+    bool validateSection(JsonVariantConst candidate, String& error) override {
+        JsonDocument normalized;
+        return FastBee::validateExtendedKeyPatch(candidate, infrared_, normalized, error);
+    }
+
+    ManagedAdapterApplyResult applySection(JsonVariantConst candidate, String& error) override {
+        String json;
+        if (!serializeJson(candidate["keys"], json)) {
+            error = "SAVE_FAILED";
+            return {ManagedAdapterApplyStatus::SaveFailed, false, error};
+        }
+        if (!replaceKeys(json, error)) {
+            if (error.isEmpty()) error = "SAVE_FAILED";
+            return {ManagedAdapterApplyStatus::SaveFailed, false, error};
+        }
+        return {ManagedAdapterApplyStatus::Persisted, false, ""};
+    }
+
+    const bool infrared_;
+};
+
+#if FASTBEE_ENABLE_IR_REMOTE
+class IrKeysAdapter final : public KeyStorageAdapter {
+public:
+    explicit IrKeysAdapter(const char* section = "irKeys") : KeyStorageAdapter(section, true) {
+        path_ = PERIPH_EXEC_CONFIG_FILE;
+    }
+protected:
+    bool readKeys(JsonDocument& output, String& error) override {
+        JsonDocument filter;
+        filter["irKeys"] = true;
+        JsonDocument source;
+        if (!readRawProjection(source, filter, error)) return false;
+        return FastBee::projectIrKeysConfig(source, output, error);
+    }
+
+    bool replaceKeys(const String& jsonArray, String& error) override {
+        return IRRemoteDriver::getInstance().replaceKeys(jsonArray, error);
+    }
+};
+#else
+using IrKeysAdapter = UnavailableExtendedAdapter;
+#endif
+
+#if FASTBEE_ENABLE_RF_LEARN
+class RfKeysAdapter final : public KeyStorageAdapter {
+public:
+    explicit RfKeysAdapter(const char* section = "rfKeys") : KeyStorageAdapter(section, false) {}
+protected:
+    bool readKeys(JsonDocument& output, String& error) override {
+        constexpr const char* path = "/config/rf_keys.json";
+        if (!LittleFS.exists(path)) {
+            output["keys"].to<JsonArray>();
+            return !output.overflowed();
+        }
+        JsonDocument source;
+        if (!ConfigStorage::getInstance().loadJSONConfig(path, source)) {
+            error = "CONFIG_READ_FAILED";
+            return false;
+        }
+        return FastBee::projectRfKeysConfig(source, output, error);
+    }
+
+    bool replaceKeys(const String& jsonArray, String& error) override {
+        return RFLearnDriver::getInstance().replaceKeys(jsonArray, error);
+    }
+};
+#else
+using RfKeysAdapter = UnavailableExtendedAdapter;
+#endif
+
+class SdRecorderAdapter final : public PeriphExecAdapter {
+public:
+    explicit SdRecorderAdapter(const char* section = "sdRecorder") { name_ = section; }
+
+protected:
+    bool readRaw(JsonDocument& output, String& error) override {
+        JsonDocument filter;
+        JsonObject rule = filter["rules"].add<JsonObject>();
+        rule["id"] = true;
+        rule["enabled"] = true;
+        JsonObject action = rule["actions"].add<JsonObject>();
+        action["actionType"] = true;
+        action["actionValue"] = true;
+        JsonDocument source;
+        if (!readRawProjection(source, filter, error)) return false;
+        return FastBee::projectSdRecorderConfig(source, output, error);
+    }
+
+    void setDefault(JsonDocument& output) override { output["rules"].to<JsonArray>(); }
+
+    bool validateSection(JsonVariantConst candidate, String& error) override {
+        JsonDocument source;
+        JsonDocument updated;
+        if (!StorageSectionAdapter::readRaw(source, error)) return false;
+        return FastBee::applySdRecorderConfig(source, candidate, updated, error);
+    }
+
+    ManagedAdapterApplyResult applySection(JsonVariantConst candidate, String& error) override {
+        JsonDocument source;
+        JsonDocument updated;
+        if (!StorageSectionAdapter::readRaw(source, error) ||
+            !FastBee::applySdRecorderConfig(source, candidate, updated, error)) {
+            if (error.isEmpty()) error = "SAVE_FAILED";
+            return {ManagedAdapterApplyStatus::SaveFailed, true, error};
+        }
+        return PeriphExecAdapter::applySection(updated, error);
+    }
+};
+
+class NetworkAdapter final : public StorageSectionAdapter {
+public:
+    NetworkAdapter() : StorageSectionAdapter("network", FileSystem::NETWORK_CONFIG_FILE, false, {},
+                       {"password", "staPassword", "wifiPassword", "apPassword", "enterprisePassword", "pin"}) {}
+
+    void setManager(FBNetworkManager* manager) { manager_ = manager; }
+
+    bool writeSecret(const String& secretRef, const String& value, String& error) override {
+        JsonDocument document;
+        if (!readRaw(document, error)) return false;
+        if (secretRef == "network.staPassword") document["staPassword"] = value;
+        else if (secretRef == "network.apPassword") document["apPassword"] = value;
+        else if (secretRef.startsWith("network.networks.")) {
+            const int separator = secretRef.indexOf('.', 17);
+            if (separator < 0 || secretRef.substring(separator + 1) != "password") {
+                error = "CAPABILITY_UNSUPPORTED";
+                return false;
+            }
+            const String indexText = secretRef.substring(17, separator);
+            for (char c : indexText) if (!isdigit(static_cast<unsigned char>(c))) {
+                error = "CAPABILITY_UNSUPPORTED";
+                return false;
+            }
+            const size_t index = static_cast<size_t>(indexText.toInt());
+            if (index >= document["networks"].size()) {
+                error = "CAPABILITY_UNSUPPORTED";
+                return false;
+            }
+            document["networks"][index]["password"] = value;
+        } else {
+            error = "CAPABILITY_UNSUPPORTED";
+            return false;
+        }
+        return apply(document, error);
+    }
+
+protected:
+    bool validateSection(JsonVariantConst candidate, String& error) override {
+        WiFiConfig config;
+        return FastBee::parseManagedNetworkConfig(candidate, config, error);
+    }
+
+    bool preflightSection(JsonVariantConst candidate, ManagedPreflightResult& result,
+                          String& error) override {
+        WiFiConfig config;
+        if (!FastBee::parseManagedNetworkConfig(candidate, config, error)) {
+            result.allowed = false;
+            result.error = error;
+            return false;
+        }
+        result.pendingRestart = true;
+        return true;
+    }
+
+    ManagedAdapterApplyResult applySection(JsonVariantConst candidate, String& error) override {
+        JsonDocument document;
+        JsonDocument current;
+        if (!document.set(candidate) || !readRaw(current, error)) {
+            if (error.isEmpty()) error = "SAVE_FAILED";
+            return {ManagedAdapterApplyStatus::SaveFailed, true, error};
+        }
+        restoreMaskedSecrets(document.as<JsonVariant>(), current, secrets_);
+        WiFiConfig config;
+        if (!FastBee::parseManagedNetworkConfig(document, config, error) || !manager_) {
+            if (error.isEmpty()) error = "DEVICE_CHANNEL_UNAVAILABLE";
+            return {ManagedAdapterApplyStatus::SaveFailed, true, error};
+        }
+        String resourceError;
+        if (!manager_->updateConfig(config, true, &resourceError)) {
+            error = resourceError.isEmpty() ? String("SAVE_FAILED") : resourceError;
+            return {ManagedAdapterApplyStatus::SaveFailed, true, error};
+        }
+        return {ManagedAdapterApplyStatus::PendingRestart, true, ""};
+    }
+
+private:
+    bool apply(JsonDocument& document, String& error) {
+        WiFiConfig config;
+        if (!FastBee::parseManagedNetworkConfig(document, config, error) || !manager_) {
+            if (error.isEmpty()) error = "DEVICE_CHANNEL_UNAVAILABLE";
+            return false;
+        }
+        String resourceError;
+        if (!manager_->updateConfig(config, true, &resourceError)) {
+            error = resourceError.isEmpty() ? String("SAVE_FAILED") : resourceError;
+            return false;
+        }
+        return true;
+    }
+
+    FBNetworkManager* manager_ = nullptr;
+};
+
+#if FASTBEE_ENABLE_AI
 class AiKeyAdapter final : public StorageSectionAdapter {
 public:
-    AiKeyAdapter() : StorageSectionAdapter("aiKey", "", true, {}, {"apiKey"}) {}
+    explicit AiKeyAdapter(const char* section = "aiKey")
+        : StorageSectionAdapter(section, "", false, {}, {"apiKey"}) {}
+
+    bool writeSecret(const String& secretRef, const String& value, String& error) override {
+        if (secretRef != "ai.apiKey") {
+            error = "CAPABILITY_UNSUPPORTED";
+            return false;
+        }
+        AiConfig config;
+        AiConfigStore store;
+        if (!store.load(config, error)) return false;
+        config.apiKey = value;
+        return store.saveProvider(config, error);
+    }
+
 protected:
     void setDefault(JsonDocument& output) override {
         output["available"] = false;
         output["secretConfigured"] = false;
     }
+
+    bool readRaw(JsonDocument& output, String& error) override {
+        AiConfig config;
+        AiConfigStore store;
+        if (!store.load(config, error)) return false;
+        output["available"] = true;
+        output["baseUrl"] = config.baseUrl;
+        output["model"] = config.model;
+        output["mcpBaseUrl"] = config.mcpBaseUrl;
+        output["apiKey"] = config.apiKey;
+        output["secretConfigured"] = !config.apiKey.isEmpty();
+        return !output.overflowed();
+    }
+
+    bool readPlain(JsonDocument& output, String& error) override { return readRaw(output, error); }
+
+    bool validateSection(JsonVariantConst candidate, String& error) override {
+        AiConfig config;
+        AiConfigStore store;
+        config.baseUrl = candidate["baseUrl"] | config.baseUrl;
+        config.model = candidate["model"] | config.model;
+        config.mcpBaseUrl = candidate["mcpBaseUrl"] | config.mcpBaseUrl;
+        config.apiKey = candidate["apiKey"] | "";
+        return store.validateProvider(config, error) && store.validateMcpBaseUrl(config.mcpBaseUrl, error);
+    }
+
+    ManagedAdapterApplyResult applySection(JsonVariantConst candidate, String& error) override {
+        JsonDocument current;
+        if (!readPlain(current, error)) return {ManagedAdapterApplyStatus::SaveFailed, false, error};
+        JsonDocument document;
+        if (!document.set(candidate)) return {ManagedAdapterApplyStatus::SaveFailed, false, "SAVE_FAILED"};
+        restoreMaskedSecrets(document.as<JsonVariant>(), current, secrets_);
+        AiConfig config;
+        config.baseUrl = document["baseUrl"] | config.baseUrl;
+        config.model = document["model"] | config.model;
+        if (document["mcpBaseUrl"].is<String>()) {
+            config.mcpBaseUrl = document["mcpBaseUrl"].as<String>();
+        } else if (current["mcpBaseUrl"].is<String>()) {
+            config.mcpBaseUrl = current["mcpBaseUrl"].as<String>();
+        }
+        config.apiKey = document["apiKey"] | "";
+        AiConfigStore store;
+        if (!store.saveProvider(config, error)) {
+            if (error.isEmpty()) error = "SAVE_FAILED";
+            return {ManagedAdapterApplyStatus::SaveFailed, false, error};
+        }
+        return {ManagedAdapterApplyStatus::Persisted, false, ""};
+    }
 };
+#else
+using AiKeyAdapter = UnavailableExtendedAdapter;
+#endif
 
 /**
  * 设备信息分节（可写）：只允许展示/时间/日志字段经 MCP 草案变更；身份、产品、
@@ -682,8 +1239,13 @@ struct ManagedConfigApplyService::DefaultAdapters {
     ProtocolAdapter protocol;
     RuleScriptAdapter ruleScripts;
     PeriphExecAdapter periphExec;
+    ScreenPanelAdapter screenPanel{"screenPanel"};
+    WeatherAdapter weather{"weather"};
+    IrKeysAdapter irKeys{"irKeys"};
+    RfKeysAdapter rfKeys{"rfKeys"};
+    SdRecorderAdapter sdRecorder{"sdRecorder"};
     NetworkAdapter network;
-    AiKeyAdapter aiKey;
+    AiKeyAdapter aiKey{"aiKey"};
     DeviceAdapter device;
 };
 
@@ -693,6 +1255,11 @@ void ManagedConfigApplyService::registerDefaultAdapters() {
     registerAdapter(&defaults_->protocol);
     registerAdapter(&defaults_->ruleScripts);
     registerAdapter(&defaults_->periphExec);
+    registerAdapter(&defaults_->screenPanel);
+    registerAdapter(&defaults_->weather);
+    registerAdapter(&defaults_->irKeys);
+    registerAdapter(&defaults_->rfKeys);
+    registerAdapter(&defaults_->sdRecorder);
     registerAdapter(&defaults_->network);
     registerAdapter(&defaults_->aiKey);
     registerAdapter(&defaults_->device);
@@ -708,7 +1275,7 @@ ManagedConfigApplyService::ManagedConfigApplyService(bool registerDefaults) {
     if (registerDefaults) {
         defaults_ = new (std::nothrow) DefaultAdapters();
         if (defaults_) registerDefaultAdapters();
-        initialized_ = defaults_ && adapters_.size() == 8;
+        initialized_ = defaults_ && adapters_.size() == 13;
     }
 #else
     initialized_ = true;
@@ -756,9 +1323,7 @@ bool ManagedConfigApplyService::readValue(ManagedConfigSectionAdapter& adapterVa
 
 String ManagedConfigApplyService::currentSectionRevision(
     ManagedConfigSectionAdapter& adapterValue, String& error) const {
-    JsonDocument value;
-    if (!readValue(adapterValue, value, error)) return "";
-    return ManagedConfigRevision::sectionHash(value);
+    return adapterValue.revision(error);
 }
 
 String ManagedConfigApplyService::currentRevision(String* error) {
@@ -781,12 +1346,19 @@ bool ManagedConfigApplyService::capabilities(JsonDocument& output, String& error
     std::lock_guard<std::recursive_mutex> transaction(FastBee::ConfigTransaction::mutex());
     output.clear();
     if (!initialized_) return fail(output, "DEVICE_CHANNEL_UNAVAILABLE", error, "MCP adapter allocation failed");
-    std::vector<SnapshotValue> values;
-    if (!readConsistentValues(adapters_, {}, values, error)) {
-        return fail(output, error == "QUOTA_EXCEEDED" ? "QUOTA_EXCEEDED" : "DEVICE_CHANNEL_UNAVAILABLE",
-                    error, error.c_str());
+    std::vector<std::pair<String, String>> hashes;
+    hashes.reserve(adapters_.size());
+    for (auto* adapterValue : adapters_) {
+        String readError;
+        const String hash = currentSectionRevision(*adapterValue, readError);
+        if (hash.length() != 64) {
+            const String detail = String(adapterValue->section()) + ":" +
+                (readError.isEmpty() ? String("CONFIG_READ_FAILED") : readError);
+            return fail(output, "DEVICE_CHANNEL_UNAVAILABLE", error, detail.c_str());
+        }
+        hashes.emplace_back(adapterValue->section(), hash);
     }
-    const String revision = revisionFromValues(values);
+    const String revision = ManagedConfigRevision::globalRevision(hashes);
     if (revision.isEmpty()) return fail(output, "DEVICE_CHANNEL_UNAVAILABLE", error, "CONFIG_READ_FAILED");
     globalRevisionCache_ = revision;
     output["success"] = true;
@@ -799,13 +1371,15 @@ bool ManagedConfigApplyService::capabilities(JsonDocument& output, String& error
     limits["maxSnapshotResultBytes"] = kMaxSnapshotResultBytes;
     limits["maxOperations"] = kMaxOperations;
     JsonObject sections = output["sections"].to<JsonObject>();
-    for (const auto& entry : values) {
-        auto* adapterValue = entry.adapter;
+    for (size_t index = 0; index < adapters_.size(); ++index) {
+        auto* adapterValue = adapters_[index];
         JsonObject row = sections[adapterValue->section()].to<JsonObject>();
         row["schemaVersion"] = adapterValue->schemaVersion();
         row["readOnly"] = adapterValue->readOnly();
-        row["hash"] = entry.hash;
-        row["revision"] = entry.hash;
+        row["preflightAdapter"] = String(adapterValue->section()) + ".preflight.v1";
+        row["readbackAdapter"] = String(adapterValue->section()) + ".readback.v1";
+        row["hash"] = hashes[index].second;
+        row["revision"] = hashes[index].second;
         size_t count = 0;
         const char* const* dependencies = adapterValue->dependencies(count);
         JsonArray dependencyRows = row["dependencies"].to<JsonArray>();
@@ -864,13 +1438,11 @@ bool ManagedConfigApplyService::snapshot(const std::vector<String>& selected,
     }
     else {
         if (globalRevisionCache_.isEmpty()) {
-            std::vector<SnapshotValue> revisionValues;
-            if (!readConsistentValues(adapters_, {}, revisionValues, error)) {
-                return fail(output, error == "QUOTA_EXCEEDED" ? "QUOTA_EXCEEDED" :
-                            error == "INVALID_ARGUMENT" ? "INVALID_ARGUMENT" : "DEVICE_CHANNEL_UNAVAILABLE",
-                            error, error.c_str());
+            globalRevisionCache_ = currentRevision(&error);
+            if (globalRevisionCache_.isEmpty()) {
+                return fail(output, "DEVICE_CHANNEL_UNAVAILABLE", error,
+                            error.isEmpty() ? "CONFIG_READ_FAILED" : error.c_str());
             }
-            globalRevisionCache_ = revisionFromValues(revisionValues);
         }
         if (!readConsistentValues(adapters_, selected, values, error)) {
             return fail(output, error == "QUOTA_EXCEEDED" ? "QUOTA_EXCEEDED" :
@@ -890,6 +1462,8 @@ bool ManagedConfigApplyService::snapshot(const std::vector<String>& selected,
         JsonObject row = sections[adapterValue->section()].to<JsonObject>();
         row["schemaVersion"] = adapterValue->schemaVersion();
         row["readOnly"] = adapterValue->readOnly();
+        row["preflightAdapter"] = String(adapterValue->section()) + ".preflight.v1";
+        row["readbackAdapter"] = String(adapterValue->section()) + ".readback.v1";
         row["value"].set(entry.value);
         row["hash"] = entry.hash;
         row["revision"] = entry.hash;
@@ -1089,9 +1663,7 @@ bool ManagedConfigApplyService::combinedPreflight(std::vector<Candidate>& candid
             const size_t expected = measureJson(candidate.value);
             content.reserve(expected);
             if (serializeJson(candidate.value, content) != expected ||
-                !storage.append(session.c_str(), selected[index].fileId, 0,
-                                reinterpret_cast<const uint8_t*>(content.c_str()),
-                                content.length(), error)) {
+                !storage.appendText(session.c_str(), selected[index].fileId, content, error)) {
                 staged = false;
                 break;
             }
@@ -1189,6 +1761,7 @@ void ManagedConfigApplyService::serializeOperation(const OperationRecord& record
     output.clear();
     output["success"] = record.state != "FAILED" && record.state != "UNKNOWN";
     output["operationId"] = record.id;
+    if (!record.parentOperationId.isEmpty()) output["parentOperationId"] = record.parentOperationId;
     output["state"] = record.state;
     output["manualRecoveryRequired"] = record.manualRecoveryRequired;
     output["readbackRequired"] = record.readbackRequired;
@@ -1386,7 +1959,7 @@ String ManagedConfigApplyService::apply(JsonVariantConst request, JsonDocument& 
         String readbackError;
         if (!candidates[i].adapter->readback(candidates[i].value, readbackError)) {
             step.state = "UNKNOWN";
-            step.error = "READBACK_MISMATCH";
+            step.error = readbackError.isEmpty() ? String("READBACK_MISMATCH") : readbackError;
             stored->state = "UNKNOWN";
             stored->readbackRequired = true;
             stored->manualRecoveryRequired = true;
@@ -1852,6 +2425,10 @@ void ManagedConfigApplyService::clearCandidates(std::vector<Candidate>& candidat
 #ifndef UNIT_TEST
 void ManagedConfigApplyService::setProtocolManager(ProtocolManager* manager) {
     if (defaults_) defaults_->protocol.setManager(manager);
+}
+
+void ManagedConfigApplyService::setNetworkManager(FBNetworkManager* manager) {
+    if (defaults_) defaults_->network.setManager(manager);
 }
 #endif
 

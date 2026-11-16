@@ -21,6 +21,11 @@ assert.strictEqual(CAPABILITY_WEB_ASSET_BUDGETS.screenPanel.lazyGzip -
     CAPABILITY_WEB_ASSET_BUDGETS.screenPanel.reallocatedBaseGzip, 35.5 * 1024,
     'Panel allocation must not increase the combined publish allowance');
 assert.strictEqual(DEFAULT_WEB_ASSET_BUDGETS.runtimeBundleGzip, 16 * 1024);
+assert.deepStrictEqual(CAPABILITY_WEB_ASSET_BUDGETS.aiAssistant.assets,
+    ['js/modules/ai.js', 'pages/ai.html', 'css/ai.css']);
+assert.strictEqual(CAPABILITY_WEB_ASSET_BUDGETS.aiAssistant.lazyGzip, 32 * 1024);
+assert.strictEqual(CAPABILITY_WEB_ASSET_BUDGETS.aiAssistant.gzipFiles, 3);
+assert.strictEqual(CAPABILITY_WEB_ASSET_BUDGETS.aiAssistant.staticHtmlNodesTotal, 160);
 
 [
     'js/modules/periph-exec.js',

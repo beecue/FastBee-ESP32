@@ -56,8 +56,11 @@ class AiMcpConnectorContractTests(unittest.TestCase):
             "device.info.read",
             "device.capabilities.read",
             "device.config.section.read",
+            "device.peripheral.read",
         ):
             self.assertIn(job_type, SOURCE)
+        self.assertIn("peripheralId", SOURCE)
+        self.assertIn("'/api/peripherals/read?id=' + encodeURIComponent(job.peripheralId)", SOURCE)
         for section, path in SECTION_PATHS.items():
             self.assertIn(f"'{path}'", SOURCE, f"missing section path for {section}")
         # 云端任务不得携带 URL/任意方法：连接器必须显式拒绝这些键
@@ -171,7 +174,7 @@ class AiMcpConnectorContractTests(unittest.TestCase):
         self.assertIn("'/api/periph-exec/events/static'", SOURCE)
         self.assertIn("'/api/periph-exec/action-types'", SOURCE)
         self.assertIn("'/api/periph-exec/controls'", SOURCE)
-        self.assertIn("'/api/mcp/config/snapshot'", SOURCE)
+        self.assertIn("EXEC_REVISION_PATH = '/api/mcp/capabilities'", SOURCE)
         self.assertIn("_fetchExecutionCatalog", SOURCE)
         self.assertIn("executionCatalog", SOURCE)
         # 目录缺失/越界显式标记，云端失败关闭；超限时先放弃执行目录
@@ -194,6 +197,19 @@ class AiMcpConnectorContractTests(unittest.TestCase):
         self.assertIn("job.section", snapshot.group(1))
         self.assertIn("sections=", snapshot.group(1))
 
+    def test_extended_snapshot_sections_and_limit_are_explicit(self):
+        for section in ("weather", "irKeys", "rfKeys", "sdRecorder"):
+            self.assertRegex(SOURCE, rf"\b{section}: true\b")
+        self.assertIn("Object.keys(SECTION_PATHS)", SOURCE)
+        self.assertIn("var MAX_SNAPSHOT_RESULT_BYTES = 96 * 1024", SOURCE)
+
+    def test_ai_key_is_whitelisted_in_snapshot_sections(self):
+        # get_device_config_section('ai') 在云端映射为 aiKey，浏览器连接器快照白名单必须接受
+        match = re.search(r"var SNAPSHOT_SECTIONS = Object\.assign\(\{([^}]+)\}", SOURCE, re.DOTALL)
+        self.assertIsNotNone(match, "SNAPSHOT_SECTIONS declaration not found")
+        self.assertIn("aiKey: true", match.group(1))
+        self.assertIn("SNAPSHOT_SECTIONS[job.section]", SOURCE)
+
     def test_execution_catalog_rows_are_strictly_validated(self):
         # 畸形/重复目录行不得被接受：必填字段类型化非空、ID/类型值唯一，整体放弃而不是挑选部分行
         for validator in ("_validTriggerTypes", "_validEvents", "_validActionTypes", "_validControls"):
@@ -203,6 +219,10 @@ class AiMcpConnectorContractTests(unittest.TestCase):
         self.assertIn("valueSchema", SOURCE)  # 生产动作值 schema 行校验
         # 能力刷新附带固件版本供云端写回注册
         self.assertIn("'/api/system/info?brief=1'", SOURCE)
+
+    def test_pending_restart_rejections_match_backend_contract(self):
+        for code in ("CONFIG_IMPORT_BUSY_OR_PENDING_RESTART", "CONFIG_PENDING_RESTART"):
+            self.assertIn(f"'{code}'", SOURCE)
 
 
 if __name__ == "__main__":

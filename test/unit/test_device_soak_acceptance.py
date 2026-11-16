@@ -252,6 +252,8 @@ class SoakAcceptanceTests(unittest.TestCase):
             with self.assertRaises(ValueError): soak.read_api(session, 'http://device', '/api/info', None, {})
 
     def test_onboard_config_rejects_wrong_gpio_polarity_and_startup_state(self):
+        # Accepted HIGH-state fixture for the soak script's onboard NC-lamp
+        # validation path.  The real COM15 fixture keeps do1 initialState=0.
         valid = {'id':'do1','type':12,'enabled':True,'pins':[15], 'params':{'initialState':1,'invertLogic':False}}
         soak.validate_onboard_config(valid, 'do1', 15)
         for field, value in [('pins',[16]), ('id','modbus:0'), ('enabled',False)]:
@@ -272,6 +274,17 @@ class SoakAcceptanceTests(unittest.TestCase):
     def _run_main_scenario(self, mode='401', seconds=120, interval=30):
         root = Path(__file__).resolve().parents[2]
         configs = {x['id']: x for x in json.loads((root/'docs/device-test-configs/com15-esp32s3-f16r8/config/peripherals.json').read_text(encoding='utf8'))['peripherals']}
+        # The public COM15 fixture keeps do1 initialState=0 to match the real
+        # device (verified from flash backup 2026-11-07).  The soak script's
+        # onboard-NC-lamp check requires initialState=1, so these tests use an
+        # explicit offline-safe scenario fixture rather than mutating the real
+        # configuration in memory and pretending it is the device.
+        self.assertEqual(configs['do1']['params']['initialState'], 0)
+        onboard_safe_do1 = copy.deepcopy(configs['do1'])
+        onboard_safe_do1['params']['initialState'] = 1
+        # Synthetic rule id for the offline scenario; the real COM15 rule is
+        # 's3_photoelectric_relay_toggle' and must not be changed on-device.
+        onboard_rule_id = 'photo'
         protocol = json.loads((root/'docs/device-test-configs/com15-esp32s3-f16r8/config/protocol.json').read_text(encoding='utf8'))
         clock = [0.0]
         session = Mock()
@@ -296,7 +309,10 @@ class SoakAcceptanceTests(unittest.TestCase):
                                      'memoryDegradation': {'active': mode == 'degraded' or clock[0] == 0, 'mqttRestorePending': mode == 'degraded' or clock[0] == 0}})
                 return response({'memory': {'heapFree': 7000000, 'heapMaxAlloc': 6000000,
                     'guardLevel': 'NORMAL'}})
-            if url.endswith('/api/peripherals/'): return response(configs[params['id']])
+            if url.endswith('/api/peripherals/'):
+                if params.get('id') == 'do1' and mode == 'onboard':
+                    return response(onboard_safe_do1)
+                return response(configs[params['id']])
             if url.endswith('/api/protocol/config'):
                 changed=copy.deepcopy(protocol)
                 if mode=='config-change' and clock[0]>=300:
@@ -310,7 +326,7 @@ class SoakAcceptanceTests(unittest.TestCase):
                 return response({'id': ident, 'calibratedVoltage': True, 'pinVoltageMv': 590 if 'humidity' in ident else 1800,
                     'quality': 'low' if 'humidity' in ident else 'valid', 'valueValid': 'humidity' not in ident, 'value': None if 'humidity' in ident else 20})
             if url.endswith('/api/modbus/coil/status'): return response({'states': [True] * 4})
-            if url.endswith('/api/periph-exec'): return response({'id':'photo','enabled':True,
+            if url.endswith('/api/periph-exec'): return response({'id':onboard_rule_id,'enabled':True,
                 'actions':[{'targetPeriphId':'do1','actionType':30}], 'triggers':[{'triggerType':4,
                 'triggerPeriphId':'di1','eventId':'ds:di1','compareValue':'0','triggerCount':0,'lastTriggerTime':0}]})
             raise AssertionError('Unexpected request: '+url)
@@ -323,7 +339,7 @@ class SoakAcceptanceTests(unittest.TestCase):
                 deployment=Path(temp)/'deployment.json'
                 deployment.write_text(json.dumps(dict(written=True,verified=True,applicationWritten=True,firmwareSha256='a'*64)))
                 argv += ['--deployment',str(deployment)]
-            if mode == 'onboard': argv += ['--onboard-relay-id','do1','--onboard-rule-id','photo']
+            if mode == 'onboard': argv += ['--onboard-relay-id','do1','--onboard-rule-id',onboard_rule_id]
             with patch('sys.argv', argv), patch.dict('os.environ', {'FASTBEE_PASSWORD':'offline-test'}), \
                  patch('requests.Session', return_value=session), patch.object(soak.time,'monotonic',side_effect=lambda:clock[0]), \
                  patch.object(soak.time,'sleep',side_effect=lambda n:clock.__setitem__(0,clock[0]+n)), \

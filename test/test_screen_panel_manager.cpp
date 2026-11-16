@@ -415,6 +415,35 @@ void test_screen_panel_reports_only_live_system_action_capabilities() {
     allowPanelNativeRuntimeDependencies() = false;
 }
 
+void test_screen_panel_copy_config_works_before_runtime_initialization() {
+    auto& manager = ScreenPanelManager::instance();
+    LittleFS.remove(ScreenPanelManager::CONFIG_FILE);
+    LittleFS.remove((String(ScreenPanelManager::CONFIG_FILE) + ".bak").c_str());
+    JsonDocument out;
+    uint32_t revision = 0;
+    bool persisted = true;
+    TEST_ASSERT_TRUE(manager.copyConfig(out, revision, persisted));
+    TEST_ASSERT_EQUAL_UINT32(1, revision);
+    TEST_ASSERT_FALSE(persisted);
+    TEST_ASSERT_EQUAL_STRING("home", out["settings"]["homePageId"]);
+
+    JsonDocument envelope;
+    envelope["storageVersion"] = 1;
+    envelope["touchUiMigration"] = 2;
+    envelope["revision"] = 7;
+    envelope["config"].set(baseConfig());
+    File file = LittleFS.open(ScreenPanelManager::CONFIG_FILE, "w");
+    TEST_ASSERT_TRUE(file);
+    serializeJson(envelope, file);
+    file.close();
+    out.clear();
+    TEST_ASSERT_TRUE(manager.copyConfig(out, revision, persisted));
+    TEST_ASSERT_EQUAL_UINT32(7, revision);
+    TEST_ASSERT_TRUE(persisted);
+    TEST_ASSERT_EQUAL_STRING("home", out["settings"]["homePageId"]);
+    LittleFS.remove(ScreenPanelManager::CONFIG_FILE);
+}
+
 }  // namespace
 
 #endif  // UNIT_TEST
@@ -431,5 +460,6 @@ void test_screen_panel_manager_group() {
     RUN_TEST(test_screen_panel_received_input_requires_actual_boolean_capability);
     RUN_TEST(test_screen_panel_dynamic_refresh_clears_old_payload_without_changing_layout);
     RUN_TEST(test_screen_panel_reports_only_live_system_action_capabilities);
+    RUN_TEST(test_screen_panel_copy_config_works_before_runtime_initialization);
 #endif
 }

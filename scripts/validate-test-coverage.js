@@ -211,8 +211,8 @@ const CRITICAL_REGRESSION_CONTRACTS = [
             "reset(64)",
             "reset(65)",
             "reset(500)",
-            "fileOpenElapsedMs=120",
-            "fileOpenElapsedMs=121",
+            "fileOpenElapsedMs=750",
+            "fileOpenElapsedMs=751",
             "clockMs=UINT32_MAX-60",
             "pressureCall=2"
         ],

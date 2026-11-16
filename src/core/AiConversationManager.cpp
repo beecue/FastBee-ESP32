@@ -7,8 +7,10 @@
 #include "core/AiMcpToolBridge.h"
 
 #ifndef UNIT_TEST
+#include "core/MemoryBudget.h"
 #include "core/PeripheralChangeExecutor.h"
 #include "core/PeripheralManager.h"
+#include "network/TlsMemory.h"
 #endif
 
 AiConversationManager::AiConversationManager(AiProviderTransport& transport, AiProposalService& proposals)
@@ -26,8 +28,9 @@ AiConversationManager::AiConversationManager(AiProviderTransport& transport, AiP
     };
 #ifndef UNIT_TEST
     resourceProbe_ = []() {
-        return ESP.getPsramSize() > 0 && ESP.getFreePsram() >= 262144 &&
-               ESP.getFreeHeap() >= 65536 && ESP.getMaxAllocHeap() >= 32768;
+        return ESP.getPsramSize() > 0 && FastBee::MemoryBudget::canAttemptAi(
+            ESP.getFreePsram(), FastBee::MemoryBudget::dram8Free(),
+            FastBee::MemoryBudget::dram8Largest(), FastBee::TlsMemory::usesPsram());
     };
     configurationVersion_ = []() {
         return PeripheralManager::getInstance().getConfigurationReviewVersion();
@@ -115,12 +118,18 @@ void AiConversationManager::stop() {
 }
 
 AiSubmitResult AiConversationManager::submit(const AiSessionIdentity& owner, const String& message,
-                                             const String& documentContext, String& jobId, bool mcpEnabled) {
+                                             const String& documentContext, String& jobId, bool mcpEnabled,
+                                             const String& mcpToolCatalogJson) {
     AiSubmitResult result;
     if (owner.value.isEmpty() || message.isEmpty() || message.length() > 2000 ||
         message.length() != std::strlen(message.c_str()) || documentContext.length() > 12288 ||
         documentContext.length() != std::strlen(documentContext.c_str())) {
         result.code = "AI_INVALID_REQUEST";
+        return result;
+    }
+    String catalogError;
+    if (!AiProviderClient::validateToolCatalog(mcpToolCatalogJson, catalogError)) {
+        result.code = catalogError;
         return result;
     }
     if (!resourceProbe_ || !resourceProbe_()) {
@@ -144,6 +153,8 @@ AiSubmitResult AiConversationManager::submit(const AiSessionIdentity& owner, con
     job->message = message;
     job->documentContext = documentContext;
     job->mcpEnabled = mcpEnabled;
+    job->snapshot.channel = mcpEnabled ? "DEVICE_AI_MCP" : "DEVICE_AI_STANDALONE";
+    job->mcpToolCatalogJson = mcpToolCatalogJson;
     job->startedAtMs = millis();
     job->snapshot.jobId = "aij_" + String(job->startedAtMs, HEX) + "_" + String(sequence_, HEX) +
                           "_" + String(random(0x7fffffff), HEX);
@@ -294,6 +305,7 @@ void AiConversationManager::runJob(std::shared_ptr<Job> job) {
         request.userMessage = job->message;
         request.documentContext = job->documentContext;
         request.history = historyFor(job->owner);
+        request.mcpToolCatalogJson = job->mcpToolCatalogJson;
         request.allowedTools = {"create_dht_sensor"};
         if (job->mcpEnabled) {
             for (const auto& name : AiMcpToolBridge::toolNames()) request.allowedTools.push_back(name);
@@ -314,6 +326,9 @@ void AiConversationManager::runJob(std::shared_ptr<Job> job) {
             return;
         }
         if (!provider.ok()) {
+#ifndef UNIT_TEST
+            if (!provider.detail.isEmpty()) Serial.printf("[AI] provider HTTP status=%s\n", provider.detail.c_str());
+#endif
             fail(AiProviderClient::safeError(provider.error));
             return;
         }

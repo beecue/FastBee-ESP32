@@ -149,7 +149,7 @@ int main() { UNITY_BEGIN(); test_screen_panel_manager_group(); return UNITY_END(
         result = subprocess.run([str(binary)], capture_output=True, text=True,
                                 env=self.environment, timeout=15)
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
-        self.assertIn('10 Tests 0 Failures 0 Ignored', result.stdout)
+        self.assertIn('11 Tests 0 Failures 0 Ignored', result.stdout)
 
 
 if __name__ == '__main__':

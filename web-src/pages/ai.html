@@ -1,83 +1,136 @@
 <div id="ai-page" class="page ai-page">
-    <style>
-        .ai-page{max-width:1080px;margin:0 auto}.ai-tabs{display:flex;gap:8px;margin-bottom:16px}.ai-panel{display:none}.ai-panel.ai-active{display:block}.ai-card{background:var(--bg-card,#fff);border:1px solid var(--border,#d9d9d9);border-radius:8px;padding:16px;margin-bottom:12px}.ai-messages{min-height:120px;max-height:420px;overflow:auto;margin-bottom:12px}.ai-message{padding:8px;border-bottom:1px solid var(--border,#eee);white-space:pre-wrap;word-break:break-word}.ai-form-row{display:flex;gap:8px;margin:10px 0}.ai-form-row input,.ai-form-row textarea,.ai-config-field{flex:1;min-width:0;padding:8px;border:1px solid var(--border,#d9d9d9);border-radius:6px;box-sizing:border-box}.ai-config-label{display:block;margin:10px 0 4px}.ai-config-input{width:100%;padding:8px;border:1px solid var(--border,#d9d9d9);border-radius:6px;box-sizing:border-box}.ai-status{font-size:13px;color:var(--text-secondary,#666);margin:8px 0}.ai-error{color:#cf1322}.ai-result-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;font-size:13px}.ai-issue{width:100%;min-height:130px;box-sizing:border-box}.ai-hidden{display:none!important}@media(max-width:480px){.ai-card{padding:12px}.ai-form-row{flex-direction:column}.ai-result-grid{grid-template-columns:1fr}.ai-tabs{position:sticky;top:0;background:var(--bg-body,#f5f5f5);z-index:2}}
-    </style>
-    <div class="ai-tabs" role="tablist" aria-label="AI 助手">
-        <button type="button" class="fb-btn fb-btn-primary" data-ai-tab="chat" role="tab" aria-selected="true">AI 对话</button>
-        <button type="button" class="fb-btn" data-ai-tab="config" role="tab" aria-selected="false">连接配置</button>
-    </div>
-    <section id="ai-chat-panel" class="ai-panel ai-active" role="tabpanel">
-        <div class="ai-card">
-            <div id="ai-feature-hint" class="ai-status ai-hidden">请先到功能配置启用 AI 助手。</div>
-            <div id="ai-messages" class="ai-messages" aria-live="polite"></div>
-            <div id="ai-tool-results" class="ai-card ai-hidden" aria-live="polite"></div>
-            <div id="ai-proposal" class="ai-card ai-hidden">
-                <p id="ai-proposal-summary"></p>
-                尚未写入设备。确认后将执行资源预检；保存、回读和实物状态分别报告。
-                <button id="ai-confirm-proposal" type="button" class="fb-btn fb-btn-primary">确认执行</button>
+    <link rel="stylesheet" href="./css/ai.css">
+    <div class="ai-shell">
+        <div class="ai-head">
+            <div class="ai-heading">
+                <span class="ai-title-mark" aria-hidden="true"></span>
+                <h2>AI 工作台<small>设备配置、状态诊断与知识检索</small></h2>
             </div>
-            <div id="ai-execution-result" class="ai-result-grid ai-hidden" aria-live="polite"></div>
-            <textarea id="ai-message" rows="3" maxlength="2000" placeholder="例如：在 GPIO4 添加一个继电器"></textarea>
-            <button id="ai-send" type="button" class="fb-btn fb-btn-primary">发送</button>
-            <input id="ai-document-file" type="file" accept=".pdf,.doc,.docx,.png,.jpg,.jpeg" disabled>
-            <button id="ai-document-upload" type="button" class="fb-btn" disabled>配置 MCP 后可用</button>
-            <button id="ai-cancel" type="button" class="fb-btn" disabled>取消</button>
-            <input id="ai-doc-query" class="ai-config-input" type="search" placeholder="检索已授权文档" aria-label="检索已授权文档">
-            <button id="ai-doc-search" type="button" class="fb-btn" disabled>检索并引用</button>
-            <div id="ai-chat-status" class="ai-status" role="status"></div>
+            <div class="ai-tabs" role="tablist" aria-label="AI 助手">
+                <button id="ai-chat-tab" type="button" class="ai-tab ai-active" data-ai-tab="chat" role="tab" aria-selected="true" aria-controls="ai-chat-panel">AI 对话</button>
+                <button id="ai-config-tab" type="button" class="ai-tab" data-ai-tab="config" role="tab" aria-selected="false" aria-controls="ai-config-panel">连接配置</button>
+            </div>
+            <div class="ai-connection-summary">
+                <span class="ai-local-state">本地 AI</span>
+                <span id="ai-mcp-state" class="ai-status-pill" role="status">MCP 未配对</span>
+            </div>
         </div>
-        <button id="ai-issue-draft" type="button" class="fb-btn">生成脱敏 Issue 草稿</button>
-        <textarea id="ai-issue-preview" class="ai-issue ai-hidden" readonly></textarea>
-    </section>
-    <section id="ai-config-panel" class="ai-panel" role="tabpanel">
-        <form id="ai-provider-form" class="ai-card" aria-label="本地模型连接">
-            <button id="ai-deepseek-preset" type="button" class="fb-btn">使用 DeepSeek 预设</button>
-            <input id="ai-base-url" class="ai-config-input" type="url" aria-label="OpenAI 兼容 HTTPS 地址" placeholder="OpenAI 兼容 HTTPS 地址" required>
-            <input id="ai-model" class="ai-config-input" type="text" maxlength="64" aria-label="模型" placeholder="模型" required>
-            <input id="ai-api-key" class="ai-config-input" type="password" maxlength="256" aria-label="API Key（留空保留原值）" placeholder="API Key（留空保留原值）" autocomplete="new-password">
-            <label><input id="ai-clear-key" type="checkbox"> 清除已保存 Key</label>
-            <button id="ai-save-provider" type="submit" class="fb-btn fb-btn-primary">保存本地模型配置</button>
-        </form>
-        <div class="ai-card" aria-label="MCP 首次配置向导">
-            <strong>MCP 接入步骤</strong>
-            <ol>
-                <li>使用包含 MCP 配置桥的固件；设备端对话还需要编译 AI 的固件。</li>
-                <li>开启开发者模式和 AI 助手功能，保存模型连接。</li>
-                <li>保存公网可信 HTTPS MCP 地址，准备所需 scope 的 OAuth 令牌。</li>
-                <li>在管理后台创建一次性配对码，在此完成设备配对。</li>
-                <li>看到“MCP 已就绪”后再使用文档和配置工具。</li>
-            </ol>
-            <div id="ai-mcp-state" class="ai-status" role="status">MCP 未配对</div>
-            <div id="ai-mcp-state-detail" class="ai-status" role="status"></div>
-            <button id="ai-mcp-resume" type="button" class="fb-btn">恢复当前会话</button>
-            <button id="ai-mcp-disconnect" type="button" class="fb-btn">断开并清除会话</button>
-        </div>
-        <form id="ai-mcp-form" class="ai-card" aria-label="可选 MCP 文档与工具">
-            <input id="ai-mcp-url" class="ai-config-input" type="url" aria-label="MCP 云端 HTTPS 地址；留空使用本地模式" placeholder="MCP 云端 HTTPS 地址；留空使用本地模式">
-            <input id="ai-oauth-token" class="ai-config-input" type="password" aria-label="OAuth 令牌（仅本次浏览器会话）" placeholder="OAuth 令牌（仅本次浏览器会话）" autocomplete="off">
-            <input id="ai-pair-code" class="ai-config-input" type="password" aria-label="一次性配对码" placeholder="一次性配对码" autocomplete="off">
-            <button id="ai-save-mcp" type="submit" class="fb-btn">保存 MCP 地址</button>
-            <button id="ai-mcp-connect" type="button" class="fb-btn">配对并连接</button>
-            <details>
-                <summary>使用 OAuth Authorization Code + PKCE（可选）</summary>
-                <input id="ai-oauth-authorize" class="ai-config-input" type="url" aria-label="OAuth 授权端点" placeholder="OAuth 授权端点（HTTPS）">
-                <input id="ai-oauth-token-endpoint" class="ai-config-input" type="url" aria-label="OAuth 令牌端点" placeholder="OAuth 令牌端点（HTTPS）">
-                <input id="ai-oauth-client-id" class="ai-config-input" type="text" aria-label="OAuth Client ID" placeholder="OAuth Client ID" autocomplete="off">
-                <button id="ai-oauth-begin" type="button" class="fb-btn">跳转到授权服务器登录</button>
-                <p class="ai-status">state、nonce 和 PKCE verifier 仅保留在当前浏览器会话；无法使用时仍可输入短期 OAuth 令牌。</p>
-            </details>
-            <details>
-                <summary>MQTT 秘密与连接测试（独立确认）</summary>
-                <select id="ai-secret-ref" class="ai-config-input" aria-label="秘密引用">
-                    <option value="protocol.mqtt.password">protocol.mqtt.password</option>
-                    <option value="protocol.mqtt.mqttSecret">protocol.mqtt.mqttSecret</option>
-                    <option value="protocol.mqtt.authCode">protocol.mqtt.authCode</option>
-                </select>
-                <input id="ai-secret-value" class="ai-config-input" type="password" maxlength="1024" aria-label="设备本地秘密值" placeholder="设备本地秘密值（不进入云端或模型）" autocomplete="new-password">
-                <button id="ai-secret-submit" type="button" class="fb-btn">仅提交到设备秘密接口</button>
-                <button id="ai-mqtt-test" type="button" class="fb-btn">确认执行一次 MQTT 连接测试</button>
-            </details>
-        </form>
-        <div id="ai-config-status" class="ai-status" role="status"></div>
-    </section>
+
+        <section id="ai-chat-panel" class="ai-panel ai-active" role="tabpanel" aria-labelledby="ai-chat-tab">
+            <div class="ai-workspace">
+                <div class="ai-chat-main">
+                    <div class="ai-conversation">
+                        <div id="ai-feature-hint" class="ai-feature-hint ai-hidden">请先到功能配置启用 AI 助手。</div>
+                        <div id="ai-messages" class="ai-messages" aria-live="polite">
+                            <div id="ai-empty" class="ai-empty">
+                                <div class="ai-empty-icon" aria-hidden="true"></div>
+                                <h2>设备配置，从一句话开始</h2>
+                                <p>查询运行状态、生成外设配置，或引用授权文档解决现场问题。</p>
+                                <div class="ai-prompts">
+                                    <button type="button" class="ai-prompt" data-ai-prompt="在 GPIO4 添加一个继电器"><strong>配置外设</strong><span>在 GPIO4 添加一个继电器</span></button>
+                                    <button type="button" class="ai-prompt" data-ai-prompt="查询当前设备状态和资源使用情况"><strong>设备诊断</strong><span>查询状态与资源使用情况</span></button>
+                                    <button type="button" class="ai-prompt" data-ai-prompt="检索 GPIO 继电器相关技术文档"><strong>知识检索</strong><span>查找 GPIO 继电器技术文档</span></button>
+                                </div>
+                            </div>
+                        </div>
+                        <div id="ai-tool-results" class="ai-detail-card ai-hidden" aria-live="polite"></div>
+                        <div id="ai-proposal" class="ai-detail-card ai-hidden">
+                            <div class="ai-detail-heading"><strong>配置草案</strong><span class="ai-badge-warning">尚未写入设备</span></div>
+                            <p id="ai-proposal-summary"></p>
+                            <p class="ai-detail-note">确认后将执行资源预检；保存、回读和实物状态分别报告。</p>
+                            <div class="ai-detail-actions"><button id="ai-confirm-proposal" type="button" class="fb-btn fb-btn-primary">确认执行</button></div>
+                        </div>
+                        <div id="ai-execution-result" class="ai-execution-grid ai-hidden" aria-live="polite"></div>
+                    </div>
+
+                    <div class="ai-composer">
+                        <div class="ai-input-shell">
+                            <textarea id="ai-message" rows="2" maxlength="2000" placeholder="描述你想完成的设备配置或问题…" aria-label="发送给 AI 助理的消息"></textarea>
+                            <div class="ai-input-actions">
+                                <span id="ai-message-counter">0 / 2000</span>
+                                <button id="ai-cancel" type="button" class="fb-btn" disabled>取消</button>
+                                <button id="ai-send" type="button" class="fb-btn fb-btn-primary">发送</button>
+                            </div>
+                        </div>
+                        <div class="ai-composer-meta"><span>Enter 发送 · Shift + Enter 换行，配置写入需人工确认</span><span id="ai-chat-status" role="status"></span></div>
+                        <textarea id="ai-issue-preview" class="ai-issue ai-hidden" readonly aria-label="脱敏 Issue 草稿"></textarea>
+                    </div>
+                </div>
+
+                <aside class="ai-tool-dock" aria-label="AI 工作台工具">
+                    <section class="ai-dock-section">
+                        <div class="ai-dock-heading"><h3>资料与工具</h3><span class="ai-dock-badge">MCP</span></div>
+                        <p class="ai-dock-description">上传现场资料，或检索已授权文档并引用到当前对话。</p>
+                        <label id="ai-document-picker" class="ai-tool-button ai-disabled" for="ai-document-file">选择附件</label>
+                        <input id="ai-document-file" class="ai-hidden" type="file" accept=".pdf,.doc,.docx,.png,.jpg,.jpeg" disabled>
+                        <button id="ai-document-upload" type="button" class="ai-tool-button" disabled>上传文档</button>
+                        <button id="ai-doc-toggle" type="button" class="ai-tool-button ai-doc-toggle" aria-expanded="true" aria-controls="ai-document-search-row">文档检索</button>
+                        <div id="ai-document-search-row" class="ai-document-search-row">
+                            <input id="ai-doc-query" class="ai-config-input" type="search" placeholder="输入关键词检索授权文档" aria-label="检索已授权文档">
+                            <button id="ai-doc-search" type="button" class="fb-btn" disabled>检索并引用</button>
+                        </div>
+                    </section>
+                    <section class="ai-dock-section">
+                        <div class="ai-dock-heading"><h3>会话操作</h3></div>
+                        <button id="ai-new-chat" type="button" class="ai-tool-button">新建对话</button>
+                        <button id="ai-issue-draft" type="button" class="ai-tool-button">生成脱敏 Issue</button>
+                    </section>
+                    <section class="ai-dock-note">
+                        <strong>配置写入保护</strong>
+                        <p>AI 只生成建议。任何配置写入都需人工确认，保存、回读和实物状态分别报告。</p>
+                    </section>
+                </aside>
+            </div>
+        </section>
+
+        <section id="ai-config-panel" class="ai-panel" role="tabpanel" aria-labelledby="ai-config-tab">
+            <div class="settings-inner">
+                <form id="ai-provider-form" class="settings-card" aria-label="本地模型连接">
+                    <div class="settings-card-head"><h3>模型连接</h3><button id="ai-deepseek-preset" type="button" class="fb-btn fb-btn-sm">使用 DeepSeek 预设</button></div>
+                    <div class="ai-form-grid">
+                        <label class="ai-field ai-field-full" for="ai-base-url">OpenAI 兼容 HTTPS 地址<input id="ai-base-url" class="ai-config-input" type="url" placeholder="https://api.deepseek.com" required></label>
+                        <label class="ai-field" for="ai-model">模型<input id="ai-model" class="ai-config-input" type="text" maxlength="64" placeholder="deepseek-chat" required></label>
+                        <label class="ai-field" for="ai-api-key">API Key<input id="ai-api-key" class="ai-config-input" type="password" maxlength="256" placeholder="留空保留设备已保存的 Key" autocomplete="new-password"></label>
+                    </div>
+                    <div class="ai-form-actions"><label class="ai-checkbox"><input id="ai-clear-key" type="checkbox">清除已保存 Key</label><button id="ai-save-provider" type="submit" class="fb-btn fb-btn-primary">保存模型配置</button></div>
+                </form>
+
+                <form id="ai-mcp-form" class="settings-card" aria-label="可选 MCP 文档与工具">
+                    <div id="ai-mcp-state-detail" class="ai-status-detail" role="status">完成 OAuth 和设备配对后才会显示“MCP 已就绪”。</div>
+                    <div class="ai-form-actions"><button id="ai-mcp-resume" type="button" class="fb-btn">恢复当前会话</button><button id="ai-mcp-disconnect" type="button" class="fb-btn">断开并清除会话</button></div>
+                    <div class="ai-form-grid">
+                        <label class="ai-field ai-field-full" for="ai-mcp-url">MCP 云端 HTTPS 地址<input id="ai-mcp-url" class="ai-config-input" type="url" placeholder="留空使用本地模式"></label>
+                        <label class="ai-field" for="ai-pair-code">一次性配对码<input id="ai-pair-code" class="ai-config-input" type="password" placeholder="在管理后台创建" autocomplete="off"></label>
+                        <label class="ai-field" for="ai-license-code">公司授权码<input id="ai-license-code" class="ai-config-input" type="password" maxlength="128" placeholder="FBMCP2. 公司授权码" autocomplete="off"></label>
+                        <label class="ai-field ai-field-full" for="ai-oauth-token">OAuth 令牌<input id="ai-oauth-token" class="ai-config-input" type="password" placeholder="仅保留在当前浏览器会话" autocomplete="off"></label>
+                    </div>
+                    <div class="ai-form-actions"><button id="ai-save-mcp" type="submit" class="fb-btn">保存 MCP 地址</button><button id="ai-mcp-connect" type="button" class="fb-btn fb-btn-primary">配对并连接</button></div>
+                    <details class="ai-advanced"><summary>使用 OAuth Authorization Code + PKCE（可选）</summary>
+                        <label class="ai-field" for="ai-oauth-authorize">OAuth 授权端点<input id="ai-oauth-authorize" class="ai-config-input" type="url" placeholder="https://issuer.example/oauth/authorize"></label>
+                        <label class="ai-field" for="ai-oauth-token-endpoint">OAuth 令牌端点<input id="ai-oauth-token-endpoint" class="ai-config-input" type="url" placeholder="https://issuer.example/oauth/token"></label>
+                        <label class="ai-field" for="ai-oauth-client-id">OAuth Client ID<input id="ai-oauth-client-id" class="ai-config-input" type="text" autocomplete="off"></label>
+                        <button id="ai-oauth-begin" type="button" class="fb-btn">跳转到授权服务器登录</button>
+                        <p class="ai-status-detail">state、nonce 和 PKCE verifier 仅保留在当前浏览器会话；无法使用时仍可输入短期 OAuth 令牌。</p>
+                    </details>
+                    <details class="ai-advanced"><summary>设备秘密与连接测试（独立确认）</summary>
+                        <label class="ai-field" for="ai-secret-ref">秘密引用<select id="ai-secret-ref" class="ai-config-input">
+                            <option value="protocol.mqtt.password">protocol.mqtt.password</option><option value="protocol.mqtt.mqttSecret">protocol.mqtt.mqttSecret</option><option value="protocol.mqtt.authCode">protocol.mqtt.authCode</option><option value="network.staPassword">network.staPassword</option><option value="network.apPassword">network.apPassword</option><option value="network.networks.0.password">network.networks.0.password</option><option value="network.networks.1.password">network.networks.1.password</option><option value="network.networks.2.password">network.networks.2.password</option><option value="ai.apiKey">ai.apiKey</option><option value="weather.sources.local.apiKey">weather.sources.local.apiKey</option>
+                        </select></label>
+                        <label class="ai-field" for="ai-secret-value">设备本地秘密值<input id="ai-secret-value" class="ai-config-input" type="password" maxlength="1024" placeholder="不进入云端或模型" autocomplete="new-password"></label>
+                        <div class="ai-form-actions"><button id="ai-secret-submit" type="button" class="fb-btn">仅提交到设备秘密接口</button><button id="ai-mqtt-test" type="button" class="fb-btn">确认执行一次 MQTT 连接测试</button></div>
+                    </details>
+                    <details class="ai-advanced ai-danger-zone"><summary>可信设备维护（独立确认，不属于模型工具）</summary>
+                        <label class="ai-field" for="ai-maintenance-action">维护动作<select id="ai-maintenance-action" class="ai-config-input"><option value="OTA_UPLOAD">本地固件 OTA</option><option value="RESTART">重启设备</option><option value="FACTORY_RESET">恢复出厂设置</option><option value="ACCOUNT_UPDATE">修改账号密码</option><option value="ACCOUNT_UNLOCK">解锁账号</option><option value="OUTPUT_COMMAND">受控输出 SET=1</option></select></label>
+                        <label class="ai-field" for="ai-maintenance-target">维护目标<input id="ai-maintenance-target" class="ai-config-input" value="device" maxlength="64" placeholder="设备、用户名或输出 ID"></label>
+                        <label class="ai-field" for="ai-maintenance-file">本地固件文件<input id="ai-maintenance-file" class="ai-config-input" type="file" accept=".bin"></label>
+                        <label class="ai-field" for="ai-maintenance-current-password">当前账号密码<input id="ai-maintenance-current-password" class="ai-config-input" type="password" maxlength="1024" autocomplete="off" placeholder="恢复出厂/改密时填写"></label>
+                        <label class="ai-field" for="ai-maintenance-new-password">新账号密码<input id="ai-maintenance-new-password" class="ai-config-input" type="password" maxlength="1024" autocomplete="new-password" placeholder="仅改密时填写"></label>
+                        <button id="ai-maintenance-execute" type="button" class="fb-btn fb-btn-danger">复核并执行维护</button>
+                        <div id="ai-maintenance-status" class="ai-status-detail" role="status"></div>
+                    </details>
+                </form>
+                <div id="ai-config-status" class="ai-status-detail" role="status"></div>
+            </div>
+        </section>
+    </div>
 </div>

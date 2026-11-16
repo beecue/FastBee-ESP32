@@ -33,6 +33,7 @@ struct AiProviderRequest {
     String toolArgumentsJson;
     String toolResult;
     std::vector<String> allowedTools;
+    String mcpToolCatalogJson;
     uint32_t deadlineAtMs = 0;
     const std::atomic<bool>* cancelRequested = nullptr;
 };
@@ -75,6 +76,7 @@ public:
                                          const AiProviderRequest& request, AiProviderReply& reply,
                                          uint32_t deadlineAtMs);
     static bool buildRequest(const AiProviderRequest& request, JsonDocument& output, String& error);
+    static bool validateToolCatalog(const String& catalogJson, String& error);
     static bool parseResponse(const String& body, const std::vector<String>& allowedTools,
                               AiProviderReply& reply, String& error);
     static String completionUrl(const AiConfig& config);

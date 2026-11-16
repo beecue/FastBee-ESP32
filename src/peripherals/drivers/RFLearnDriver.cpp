@@ -367,4 +367,52 @@ bool RFLearnDriver::_editKeyMap(const String& name, uint32_t code, uint8_t bits,
         _keyMap.swap(candidate); _keyMapLoaded = true; return true;
     } catch (const std::bad_alloc&) { error = "RF_KEYS_MEMORY"; return false; }
 }
+
+bool RFLearnDriver::validateKeysJson(const String& jsonArray, String& error) {
+    std::vector<RfKeyEntry> candidate;
+    const bool valid = parseRfKeys(jsonArray, candidate);
+    error = valid ? "" : "RF_KEYS_INVALID";
+    return valid;
+}
+
+bool RFLearnDriver::replaceKeys(const String& jsonArray, String& error) {
+    if (!_mutex.load(std::memory_order_acquire)) { error = "RF_KEYS_UNAVAILABLE"; return false; }
+    RfMutation mutation(_keyMutation);
+    if (!mutation.held) { error = "RF_KEYS_BUSY"; return false; }
+    try {
+        String source, normalized;
+        bool existed;
+        std::vector<RfKeyEntry> candidate;
+        if (!readRfKeyFile(RF_KEYS_FILE, source, existed) || !parseRfKeys(jsonArray, candidate)) {
+            error = "RF_KEYS_INVALID";
+            return false;
+        }
+        if (!serializeRfKeys(candidate, normalized)) { error = "RF_KEYS_MEMORY"; return false; }
+        const String temporary = String(RF_KEYS_FILE) + ".tmp";
+        File output = FileUtils::openAtomicWrite(RF_KEYS_FILE);
+        if (!output) { error = "RF_KEYS_STORAGE_UNCONFIRMED"; return false; }
+        const size_t written = output.write(reinterpret_cast<const uint8_t*>(normalized.c_str()), normalized.length());
+        output.flush();
+        output.close();
+        String verified, latest;
+        bool stagedExists, latestExists;
+        if (written != normalized.length() || !readRfKeyFile(temporary.c_str(), verified, stagedExists) ||
+            !stagedExists || verified != normalized || !readRfKeyFile(RF_KEYS_FILE, latest, latestExists) ||
+            latestExists != existed || latest != source) {
+            LittleFS.remove(temporary);
+            error = "RF_KEYS_VERIFY_OR_SOURCE_CONFLICT";
+            return false;
+        }
+        if (!FileUtils::commitAtomicWrite(temporary, RF_KEYS_FILE)) {
+            error = "RF_KEYS_COMMIT_UNCONFIRMED";
+            return false;
+        }
+        RfGuard guard(_mutex.load(std::memory_order_acquire), portMAX_DELAY);
+        if (!guard.held) { error = "RF_KEYS_PUBLISH_UNCONFIRMED"; return false; }
+        _keyMap.swap(candidate);
+        _keyMapLoaded = true;
+        error = "";
+        return true;
+    } catch (const std::bad_alloc&) { error = "RF_KEYS_MEMORY"; return false; }
+}
 #endif // FASTBEE_ENABLE_RF_LEARN

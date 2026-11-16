@@ -131,7 +131,7 @@ function validateFeatureDefaults(issues) {
         return;
     }
 
-    const requiredEnabled = new Set(['webServer', 'mdns']);
+    const requiredEnabled = new Set(['webServer', 'mdns', 'aiAssistant']);
     for (const key of requiredEnabled) {
         if (!features[key] || features[key].enabled !== true) {
             issues.push(`data/config/features.json: ${key} must default to enabled=true`);

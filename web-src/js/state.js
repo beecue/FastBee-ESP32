@@ -1,7 +1,7 @@
 // ============================================================
 // AppState: 核心应用状态管理
 // 依赖: request-governor.js, notification.js, page-loader.js, module-loader.js
-// 子模块: state-theme.js, state-session.js, state-sse.js, state-ui.js
+// 子模块: state-session.js, state-sse.js, state-ui.js
 // ============================================================
 
 // escapeHtml 已由 utils.js 全局提供 (window.escapeHtml)，无需重复定义
@@ -362,7 +362,6 @@ var AppState = typeof AppState !== 'undefined' ? AppState : {
 
     // ============ 初始化 ============
     init() {
-        this.setupTheme();  // 主题初始化
         this.setupUserDropdown(); // 用户下拉菜单
         this.setupSidebarToggle();
         this.setupLanguage();
@@ -490,8 +489,6 @@ var AppState = typeof AppState !== 'undefined' ? AppState : {
     // setLoading, restoreButton, renderBadge, renderPagination,
     // setExclusiveActive, setupUserDropdown, toggleSection,
     // setupSidebarToggle, toggleSidebar, collapseSidebar, expandSidebar
-
-    // ============ 主题管理（由 state-theme.js 注册） ============
 
     // ============ 会话管理（由 state-session.js 注册） ============
 
@@ -975,6 +972,7 @@ var AppState = typeof AppState !== 'undefined' ? AppState : {
             'page-title-users': '用户管理',
             'page-title-device-control': '设备大屏',
             'page-title-rule-script': '规则脚本',
+            'page-title-ai': 'AI 助理',
             'page-title-admin': '用户管理',
             'page-title-features': '功能配置'
         };

@@ -27,7 +27,8 @@ node scripts/audit-device-docs.mjs \
 | `npm test` | 日常主机回归入口；运行静态门禁、Node/Python 单元测试、配置/UI/内存契约，与 CI 使用同一套清单 | `npm test` |
 | `test-all.ps1` | 发布前统一入口；默认在主机回归后继续运行 native 测试和九个固件环境编译，且与 CI 同口径：每个环境追加 LittleFS 构建（`pio run --target buildfs`）和 `test-build-artifacts.js --current-build` 产物校验；仅需固件快路径时传 `-SkipFs` | `powershell -ExecutionPolicy Bypass -File scripts\test-all.ps1` |
 | `deploy.ps1` | 构建并烧录指定 PlatformIO 环境的固件和 LittleFS 文件系统 | `powershell -ExecutionPolicy Bypass -File scripts\deploy.ps1 -Env <env> -Port <serial-port>` |
-| `build-all-artifacts.ps1` | 为所有版本生成发布固件包和 `manifest.json` | `powershell -ExecutionPolicy Bypass -File scripts\build-all-artifacts.ps1 -CleanOutput` |
+| `build-all-artifacts.ps1` | 为所有版本生成发布固件包和 `manifest.json`；加 `-SyncFimDocs` 在产物校验后自动把合并镜像同步到 FastBee-doc 的 fim 目录（供在线烧录页使用） | `powershell -ExecutionPolicy Bypass -File scripts\build-all-artifacts.ps1 -CleanOutput` |
+| `sync-fim-to-docs.js` | 把 `dist\firmware\all-latest` 的合并发布镜像同步到 FastBee-doc `docs\device\fim`：校验 size/sha256、重写 flasher `manifest.json`、清理孤儿 `.bin`、强制 WP-95 复验；只写 fim 目录内 `*.bin`/`manifest.json`，提交与 docs 构建部署仍在 FastBee-doc 手动执行 | `node scripts/sync-fim-to-docs.js [--source=<dir>] [--fim-dir=<dir>] [--dry-run]` |
 | `flash-release.ps1` | 直接烧录 `dist\firmware\all-latest` 中的合并发布镜像，适合量产和现场恢复 | `powershell -ExecutionPolicy Bypass -File scripts\flash-release.ps1 -Env <env> -Port <serial-port>` |
 | `smoke-test-device.ps1` | 对已上线设备执行一轮 API 冒烟测试；运行期功能被用户 features.json 关闭导致的确定性 503（"disabled by runtime feature config"）默认分类为 SKIPPED(feature-gated) 不计失败，`-RequireEnabledFeatures` 恢复旧的严格判定 | `powershell -ExecutionPolicy Bypass -File scripts\smoke-test-device.ps1 -BaseUrl http://<device-ip> -Profile unified -RequireNetworkConnected` |
 | `device-web-smoke.ps1` | 按间隔检查发布清单中的全部 Web 资源并输出 CSV，可选强制清单与延迟门槛 | `powershell -ExecutionPolicy Bypass -File scripts\device-web-smoke.ps1 -BaseUrl http://<device-ip> -RequireManifest -Rounds 2 -DelayMs 1000 -TimeoutSec 15 -MaxElapsedMs 5000` |
@@ -44,6 +45,8 @@ npm 脚本入口以 `package.json` 的 `scripts` 字段为准；`scripts/` 下�
 `deploy.ps1` 默认会清理继承的 `PLATFORMIO_DATA_DIR`，避免上传旧的 LittleFS staging；只有需要指定外部 PlatformIO 数据目录时才传入 `-DataDir <path>`。
 
 `deploy.ps1` 入口内置 penv 环境守卫：把 `~/.platformio/penv/Scripts` 固定到 PATH 最前并清除 `PYTHONHOME`/`PYTHONPATH`，防止旧版 mingw64/Git 自带的 Python 运行时或 DLL 抢占导致 pio 子进程随机失败（0xC0000135/依赖安装 exit 2）；派生入口（`deploy-config-bundle.ps1`、`deploy-multi-device.ps1`）经嵌套调用同样生效。
+
+仅更新 Web 时不得直接执行 `deploy.ps1 -SkipFirmware` 或 `pio run --target uploadfs`：该目标会重新打包整个 `data/` 并覆盖现场配置。安全流程是先独占串口并用 `read-device-flash-safe.py` 备份完整 Flash，再用 `extract-device-flash.py` 解出当前文件，随后以 `build-preserved-device-fs.py --extracted <目录> --web data/www --output <新镜像>` 只替换 `www/`、保留所有非 Web 文件。核对输出报告、分区偏移和摘要后，按目标分区直接写入新镜像并读回逐字节校验；应用固件、NVS、配置、历史和非 Web 文件不得改变。构建/烧录使用新输出路径，禁止覆盖既有备份或让 `uploadfs` 再次重建该保留镜像。
 
 penv 的 PlatformIO core 版本钉在 `scripts/platformio-core-pin.json`（当前 6.1.19）：pioarduino platform-espressif32 55.03.38 与 core 6.2.x 组合会在每次 pio 调用时重解析平台 GitHub URL，网络不稳时依赖复核偶发失败（2026-10-14 D11 构建证据），只能以 `PLATFORMIO_OFFLINE=1` 绕行。`deploy.ps1` 系列（经 `scripts/lib/pio-runner.ps1` 的 `Initialize-PioRunner`）、`scripts/test-all.ps1` 构建矩阵与 `npm run test:firmware`（`scripts/run-firmware-tests.js`）都会在构建/部署前断言实际版本与钉版一致，不匹配时直接报错并给出修复命令（`~/.platformio/penv/Scripts/python.exe -m pip install platformio==<钉版>`），不再静默放行。调整钉版时只改 `platformio-core-pin.json` 一处。
 
@@ -190,7 +193,7 @@ node test/browser/node_modules/@playwright/test/cli.js test -c test/browser/play
 |------|------|
 | `build-app-bundle.js`、`build-admin-bundle.js`、`build-web-modules.js` | 从 `web-src` 生成 Web 模块；HTML/JS/CSS 源文件仍只在 `web-src` 维护 |
 | `build-web-assets.js` | 生成完整的 gzip-only `data/www` 发布资源，不组装或上传 LittleFS staging |
-| `gzip-www.js` | 压缩 Web 静态资源并组装 LittleFS staging；`data/www` 和 staging 中的 HTML/JS/CSS 仅保留 `.gz`，默认不访问设备，只有显式传入 `--upload --env=<环境>` 才烧录 |
+| `gzip-www.js` | 压缩 Web 静态资源并组装 LittleFS staging；`data/www` 和 staging 中的 HTML/JS/CSS 仅保留 `.gz`，默认不访问设备，只有显式传入 `--upload --env=<环境>` 才烧录。`FASTBEE_DATA_SOURCE_DIR` 指定 LittleFS 输入数据源（替代仓库 `data/` 的非 Web 输入，如空规则、空密码等定制配置；`www/` 始终由 `web-src` 重新生成，不从该目录读取）；`--stage-dir`/`PLATFORMIO_DATA_DIR` 只控制 staging 输出目录，不改变输入源 |
 | `generate-sw-manifest.js` | 生成 Service Worker 资源清单 |
 | `minify-js.js` | 轻量 JS 压缩器 |
 | `validate-i18n.js` | 校验中英文 i18n 键完整性 |

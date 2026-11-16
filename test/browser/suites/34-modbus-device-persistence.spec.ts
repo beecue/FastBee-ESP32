@@ -5,6 +5,8 @@ import path from 'node:path';
 const root = path.resolve(__dirname, '../../..');
 const fragment = readFileSync(path.join(root, 'web-src/pages/fragments/protocol-modbus-rtu.html'), 'utf8');
 const source = ['common', 'protocol-config', 'modbus-config'].map(name => readFileSync(path.join(root, `web-src/modules/runtime/protocol/${name}.js`), 'utf8')).join('\n');
+const controlSource = ['modbus-control', 'modbus-relay-motor'].map(name => readFileSync(path.join(root, `web-src/modules/runtime/protocol/${name}.js`), 'utf8')).join('\n');
+const stateUiSource = readFileSync(path.join(root, 'web-src/js/state-ui.js'), 'utf8');
 const task = (i: number) => ({ name: `Sensor ${i}`, slaveAddress: i + 1, functionCode: 3, startAddress: 0, quantity: 1, mappings: [] });
 const relay = { name: 'Relay 6', deviceType: 'relay', slaveAddress: 6, channelCount: 2 };
 
@@ -27,10 +29,13 @@ async function setup(page: Page, tasks: object[], devices: object[]) {
     await route.fulfill({ contentType: 'text/html', body: `<!doctype html><meta charset="utf-8">${fragment}<script>
       window.notifications = [];
       window.Notification = Object.fromEntries(['error','warning','success'].map(k => [k, m => notifications.push({ kind:k, message:m })]));
+      window.FBConfirm = async () => true;
       window.AppState = {
         guardDeveloperModeAction: () => true, isDeveloperModeEnabled: () => true,
         applyDeveloperModeState: () => {}, hideElement: () => {}, showElement: () => {},
+        ensureModal: id => document.getElementById(id),
         _setValue: (id, value) => { const el = document.getElementById(id); if(el) el.value = value; },
+        _setText: (id, value) => { const el = document.getElementById(id); if(el) el.textContent = String(value); },
         _setCheckbox: (id, value) => { const el = document.getElementById(id); if(el) el.checked = value; }
       };
       window.t = (key, text) => text;
@@ -38,7 +43,9 @@ async function setup(page: Page, tasks: object[], devices: object[]) {
       window.apiGet = window.apiGetFresh = url => fetch(url).then(r => r.json());
       window.apiPost = (url, body) => fetch(url, { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(body) }).then(r => r.json());
       window.apiInvalidateCache = () => {};
+      ${stateUiSource}
       ${source}
+      ${controlSource}
       AppState._startMasterStatusRefresh = () => {};
       AppState.setupProtocolEvents();
       localStorage.setItem('modbus_devices', JSON.stringify([{ name:'Stale local relay', type:'relay' }]));
@@ -114,4 +121,19 @@ test('network rejection restores original task and cached server configuration',
   await clickDelete(page, 'sensor', 0);
   await expect(page.locator('#all-devices-body')).toContainText('Sensor 0');
   expect(await page.evaluate(() => (window as any).AppState._protocolConfig.modbusRtu.master.tasks.length)).toBe(1);
+});
+
+test('motor control button opens the control modal without script errors', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await setup(page, [], [{
+    name: 'Motor 8', deviceType: 'motor', slaveAddress: 8, enabled: true,
+    motorRegs: [0, 1, 2, 5, 7], motorDecimals: 0
+  }]);
+  await page.evaluate(() => (window as any).AppState.hideElement('modbus-device-ctrl-modal'));
+  await page.locator('[data-protocol-action="open-control-modal"]').click();
+  await expect(page.locator('#modbus-ctrl-modal-title')).toHaveText('Motor 8 - 设备控制');
+  await expect(page.locator('#modbus-device-ctrl-modal')).toBeVisible();
+  await expect(page.locator('#modbus-motor-panel')).toBeVisible();
+  expect(errors).toEqual([]);
 });

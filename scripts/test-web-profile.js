@@ -104,25 +104,54 @@ FIRMWARE_ENVIRONMENTS.forEach((environment) => {
 // The measured classic ESP32, C3 and C6 4 MB app slots cannot contain the optional
 // graphical panel and remote-resource packages. The C3 additionally omits recent
 // point history because it is otherwise the only code keeping the shared screen
-// route handler linked. Keep these exceptions local to the measured targets;
-// missing -D flags are unsafe because FeatureFlags.h defaults them to 1.
+// route handler linked. The two capacity-constrained S3 targets additionally
+// omit the optional GB2312 font. Missing -D flags are unsafe because
+// FeatureFlags.h defaults them to 1.
 const CONSTRAINED_4MB_ENVIRONMENTS = new Set(['esp32-F4R0', 'esp32c3-F4R0', 'esp32c6-F4R0']);
+const REMOTE_RESOURCE_DISABLED_ENVIRONMENTS = new Set([
+    ...CONSTRAINED_4MB_ENVIRONMENTS,
+    'esp32s3-F8R0',
+    'esp32s3-F8R8'
+]);
 const FOUR_MB_OPTIONAL_MACROS = [
     'FASTBEE_ENABLE_SCREEN_PANEL',
     'FASTBEE_ENABLE_SCREEN_UI',
     'FASTBEE_ENABLE_REMOTE_RESOURCES'
 ];
+const RF_LEARN_DISABLED_ENVIRONMENTS = new Set([
+    'esp32-F4R0', 'esp32c6-F4R0', 'esp32s3-F8R0', 'esp32s3-F8R8'
+]);
+const OPTIONAL_FEATURE_DISABLED_ENVIRONMENTS = {
+    FASTBEE_ENABLE_IR_REMOTE: new Set([
+        'esp32-F4R0', 'esp32c3-F4R0', 'esp32c6-F4R0', 'esp32s3-F8R0', 'esp32s3-F8R8'
+    ]),
+    FASTBEE_ENABLE_LCD_GB2312: new Set(['esp32s3-F8R0', 'esp32s3-F8R8']),
+    FASTBEE_ENABLE_MCP_MAINTENANCE: new Set([
+        'esp32-F4R0', 'esp32c3-F4R0', 'esp32c6-F4R0', 'esp32s3-F8R0', 'esp32s3-F8R8'
+    ])
+};
 function assertFourMbCompileBoundary(iniText) {
     FIRMWARE_ENVIRONMENTS.forEach((environment) => {
         const resolvedFlags = resolveBuildFlagsFromIni(iniText, environment).buildFlags;
         const definitions = parseDefines(resolvedFlags);
-        const constrained = CONSTRAINED_4MB_ENVIRONMENTS.has(environment);
+        const remoteResourcesEnabled = !REMOTE_RESOURCE_DISABLED_ENVIRONMENTS.has(environment);
         FOUR_MB_OPTIONAL_MACROS.forEach((macro) => {
             const matching = resolvedFlags.filter((flag) => flag === `-D${macro}` || flag.startsWith(`-D${macro}=`));
             const enabled = macro === 'FASTBEE_ENABLE_REMOTE_RESOURCES'
-                ? !constrained : environment.startsWith('esp32s3-');
+                ? remoteResourcesEnabled : environment.startsWith('esp32s3-');
             assert.deepStrictEqual(matching, [`-D${macro}=${enabled ? 1 : 0}`],
                 `${environment}: ${macro} must have one explicit definition after build_unflags`);
+        });
+        const rfLearnFlags = resolvedFlags.filter((flag) =>
+            flag.startsWith('-DFASTBEE_ENABLE_RF_LEARN='));
+        assert.deepStrictEqual(rfLearnFlags, [
+            `-DFASTBEE_ENABLE_RF_LEARN=${RF_LEARN_DISABLED_ENVIRONMENTS.has(environment) ? 0 : 1}`
+        ], `${environment}: RF learning must have one explicit definition after build_unflags`);
+        Object.entries(OPTIONAL_FEATURE_DISABLED_ENVIRONMENTS).forEach(([macro, disabledEnvironments]) => {
+            const matching = resolvedFlags.filter((flag) => flag.startsWith(`-D${macro}=`));
+            assert.deepStrictEqual(matching, [
+                `-D${macro}=${disabledEnvironments.has(environment) ? 0 : 1}`
+            ], `${environment}: ${macro} must have one explicit definition after build_unflags`);
         });
         const pointHistoryEnabled = environment !== 'esp32c3-F4R0';
         const pointHistoryMacro = 'FASTBEE_ENABLE_POINT_HISTORY';
@@ -142,7 +171,7 @@ function assertFourMbCompileBoundary(iniText) {
         const context = { compiledCapabilities: capabilitiesFromBuildFlags(resolvedFlags) };
         const screenSupported = environment.startsWith('esp32s3-');
         assert.strictEqual(context.compiledCapabilities.screenPanel, screenSupported, `${environment}: screenPanel`);
-        assert.strictEqual(context.compiledCapabilities.remoteResources, !constrained, `${environment}: remoteResources`);
+        assert.strictEqual(context.compiledCapabilities.remoteResources, remoteResourcesEnabled, `${environment}: remoteResources`);
         [
             'pages/screen-panel.html', 'css/screen-panel.css',
             'js/modules/screen-panel.js', 'js/modules/screen-panel-model.js',
@@ -151,6 +180,11 @@ function assertFourMbCompileBoundary(iniText) {
             const expected = asset.includes('protocol-remote-resources') ? false : screenSupported;
             assert.strictEqual(shouldIncludeAsset(asset, context), expected,
                 `${environment}: optional publish resource ${asset}`);
+        });
+        const aiSupported = environment === 'esp32s3-F16R8';
+        ['js/modules/ai.js', 'pages/ai.html', 'css/ai.css'].forEach((asset) => {
+            assert.strictEqual(shouldIncludeAsset(asset, context), aiSupported,
+                `${environment}: AI publish resource ${asset}`);
         });
         assert.strictEqual(shouldIncludeAsset('pages/protocol.html', context), true,
             `${environment}: MQTT/Modbus protocol page must remain available`);

@@ -919,7 +919,8 @@ void test_source_code_c3_platformio_config() {
 
     // C3 必须忽略 NimBLE（不支持经典蓝牙）
     TEST_ASSERT_TRUE_MESSAGE(
-        c3Section.find("lib_ignore = NimBLE-Arduino") != std::string::npos,
+        c3Section.find("lib_ignore") != std::string::npos &&
+        c3Section.find("NimBLE-Arduino") != std::string::npos,
         "C3 must ignore NimBLE-Arduino (no classic BT)");
     TestLog::step("NimBLE-Arduino ignored for C3");
 

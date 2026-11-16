@@ -2,10 +2,12 @@
 #include <cassert>
 #include <cstdint>
 #include <cstring>
+#include <chrono>
 #include <functional>
 #include <map>
 #include <string>
 #include <thread>
+#include <mutex>
 #include "systems/ProtocolConfigGuard.h"
 #include "core/ReportInstanceBinding.h"
 #include "protocols/MqttClientLease.h"
@@ -89,6 +91,7 @@ struct ConfigStorage {
     unsigned writes=0;
     std::function<void()> duringLoad;
     static ConfigStorage& getInstance() { static ConfigStorage value;return value; }
+    static std::recursive_mutex& transactionMutex() { static std::recursive_mutex mutex; return mutex; }
     bool saveJSONConfig(const String&,const JsonDocument&);
     bool loadJSONConfig(const String&,JsonDocument&);
     bool compareExchangeMqttConfig(JsonVariantConst,JsonVariantConst);
@@ -103,6 +106,15 @@ struct ConfigStorage {
     }
     bool loadProtocolConfig(JsonDocument& doc) { return loadJSONConfig(FileSystem::PROTOCOL_CONFIG_FILE,doc); }
 };
+namespace FastBee {
+bool validateProtocolConfigDocument(JsonVariantConst, String&) { return true; }
+}
+struct McpMqttTestOutcome {
+    String testId;
+    bool finished = false;
+    bool connected = false;
+};
+static McpMqttTestOutcome s_mcpTestOutcome;
 @METHODS@
 
 int main(int argc,char** argv) {
@@ -144,16 +156,20 @@ int main(int argc,char** argv) {
         assert(disk[FileSystem::PROTOCOL_CONFIG_FILE]==initial);return 0;
     }
     if(mode=="concurrent_save") {
-        unsigned rejected=0;
-        storage.duringLoad=[&] {
-            JsonDocument other;other["mqtt"]["server"]="racer";
-            std::thread rival([&] {
-                if(!storage.saveJSONConfig(FileSystem::PROTOCOL_CONFIG_FILE,other))++rejected;
+        std::atomic<bool> rivalStarted{false};
+        std::thread rival;
+        {
+            std::lock_guard<std::recursive_mutex> held(storage.transactionMutex());
+            rival=std::thread([&] {
+                rivalStarted.store(true, std::memory_order_release);
+                JsonDocument other;other["mqtt"]["server"]="racer";
+                assert(storage.saveJSONConfig(FileSystem::PROTOCOL_CONFIG_FILE,other));
             });
-            rival.join();
-        };
-        assert(stage());assert(rejected>=2);
-        storage.duringLoad={};assert(restoreMqttConfigFromBackup());return 0;
+            while (!rivalStarted.load(std::memory_order_acquire)) std::this_thread::yield();
+            assert(storage.writes==0);
+        }
+        rival.join();
+        assert(storage.writes==1);return 0;
     }
     if(mode=="save_fail")storage.failSave=true;
     const bool staged=stage();

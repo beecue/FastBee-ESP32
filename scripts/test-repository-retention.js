@@ -25,19 +25,30 @@ const REMOVED_LEGACY_SCRIPTS = Object.freeze([
     'scripts/test-motor-travel-settings-browser.cjs'
 ]);
 
+const REMOVED_UNUSED_ASSETS = Object.freeze([
+    'test/browser/artifacts/screen-panel',
+    'images/case-device-modbus.png',
+    'images/device_02.png',
+    'images/device_03.png',
+    'images/device_04.png',
+    'images/device_05.png',
+    'images/device_06.png',
+    'images/device_08.png',
+    'images/device_09.png',
+    'images/device_10.png',
+    'images/qq.jpg'
+]);
+
 const report = auditRepository();
 
 assert.deepStrictEqual(report.issues, [], 'repository retention manifest must match the live inventory');
-assert.strictEqual(report.images.length, 20, 'all tracked and committable repository images must be audited');
-assert(report.duplicates.some((group) =>
-    group.includes('images/case-device-modbus.png') && group.includes('images/device.png')),
-'the known Modbus image duplicate must remain visible until quarantine completes');
+assert.strictEqual(report.images.length, 10, 'all tracked and committable repository images must be audited');
+assert.deepStrictEqual(report.duplicates, [], 'duplicate image assets must be removed after quarantine');
 assert(report.references['images/device.png'].includes('README.md'),
     'the canonical Modbus image must retain its README consumer');
 assert(report.references['images/device_01.png'].includes('README.md'),
     'active UI screenshots must not be reported as unused');
-assert(report.unreferenced.includes('images/case-device-modbus.png'),
-    'the duplicate, unreferenced Modbus image must remain a cleanup candidate');
+assert.deepStrictEqual(report.unreferenced, [], 'no unreferenced image assets may remain');
 assert.deepStrictEqual(report.invalidScripts, [],
     'no invalid JavaScript may remain after the legacy script quarantine removal');
 
@@ -45,10 +56,10 @@ const manifest = JSON.parse(fs.readFileSync(
     path.join(__dirname, '..', 'docs', 'repository-retention-manifest.json'), 'utf8'));
 const removedEntries = new Set(
     manifest.entries.filter((entry) => entry.status === 'removed').map((entry) => entry.path));
-REMOVED_LEGACY_SCRIPTS.forEach((script) => {
-    assert(removedEntries.has(script), `${script} must be registered as removed in the retention manifest`);
-    assert(!fs.existsSync(path.join(__dirname, '..', script)),
-        `${script} must be deleted from the working tree`);
+[...REMOVED_LEGACY_SCRIPTS, ...REMOVED_UNUSED_ASSETS].forEach((asset) => {
+    assert(removedEntries.has(asset), `${asset} must be registered as removed in the retention manifest`);
+    assert(!fs.existsSync(path.join(__dirname, '..', asset)),
+        `${asset} must be deleted from the working tree`);
 });
 
 console.log('Repository retention audit contract OK');

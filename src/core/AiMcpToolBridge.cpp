@@ -68,6 +68,27 @@ bool validPeripheral(JsonVariantConst peripheral) {
     if (!peripheral["pinCount"].isNull() && peripheral["pinCount"].as<int>() != static_cast<int>(pins.size())) return false;
     return true;
 }
+bool validRecommendationItems(JsonVariantConst value) {
+    if (!value.is<JsonArrayConst>()) return false;
+    JsonArrayConst items = value.as<JsonArrayConst>();
+    if (items.size() < 1 || items.size() > 64) return false;
+    const char* keys[] = {"section", "stableId", "operation", "value", "valueSource", "citations",
+        "dependencies", "label", "reason"};
+    const char* sections[] = {"features", "peripherals", "mqtt", "modbus", "periphExec"};
+    for (JsonVariantConst item : items) {
+        if (!item.is<JsonObjectConst>() || !keysAre(item, keys, 9) || !text(item, "section", true, 16) ||
+            !text(item, "stableId", true, 128) || !item["value"].is<JsonObjectConst>()) return false;
+        bool sectionValid = false;
+        for (const char* section : sections) {
+            if (std::strcmp(item["section"].as<const char*>(), section) == 0) sectionValid = true;
+        }
+        if (!sectionValid) return false;
+        if (!item["operation"].isNull() && !text(item, "operation", false, 12)) return false;
+        if (!item["citations"].isNull() && !item["citations"].is<JsonArrayConst>()) return false;
+        if (!item["dependencies"].isNull() && !item["dependencies"].is<JsonArrayConst>()) return false;
+    }
+    return true;
+}
 bool containsSecret(JsonVariantConst value) {
     if (!value.is<JsonObjectConst>()) return false;
     for (JsonPairConst field : value.as<JsonObjectConst>()) {
@@ -83,7 +104,8 @@ const std::vector<String>& AiMcpToolBridge::toolNames() {
     static const std::vector<String> names = {
         "get_device_capabilities", "list_peripherals", "read_peripheral",
         "list_execution_rules", "list_rule_scripts", "get_protocol_configuration",
-        "get_configuration_history", "create_config_draft", "get_configuration_draft",
+        "get_configuration_history", "create_config_draft", "recommend_device_configuration",
+        "adjust_device_configuration", "get_configuration_draft",
         "upsert_peripheral", "remove_peripheral", "set_peripheral_enabled",
         "validate_configuration_draft", "get_configuration_operation",
         "request_document_upload", "list_documents", "get_document_status",
@@ -92,7 +114,9 @@ const std::vector<String>& AiMcpToolBridge::toolNames() {
         "upsert_execution_rule", "remove_execution_rule", "dry_run_execution_rule",
         "upsert_rule_script", "remove_rule_script", "configure_modbus_rtu", "upsert_modbus_device",
         "remove_modbus_device", "upsert_modbus_poll_task", "remove_modbus_poll_task", "configure_mqtt",
-        "upsert_mqtt_topic", "remove_mqtt_topic", "preview_configuration_draft", "refresh_device_capabilities",
+        "configure_network", "configure_ai_provider", "upsert_mqtt_topic", "remove_mqtt_topic",
+        "update_registered_config_section",
+        "preview_configuration_draft", "refresh_device_capabilities",
         "list_workflow_templates", "start_configuration_workflow", "get_workflow_run", "cancel_workflow_run",
         "parse_document", "retry_document_parsing", "get_operation_audit", "submit_feedback"
     };
@@ -188,6 +212,10 @@ bool AiMcpToolBridge::writeToolSchema(const String& name, JsonObject output) {
         peripheralRequired.add("type");
         peripheralRequired.add("pins");
         required({"draftId", "expectedVersion", "peripheral"});
+    } else if (name == "recommend_device_configuration") {
+        return writeJsonSchema(output, R"json({"type":"object","additionalProperties":false,"properties":{"baseRevision":{"type":"string"},"conversationId":{"type":"string"},"recommendationSessionId":{"type":"string"},"items":{"type":"array","minItems":1,"maxItems":64,"items":{"type":"object","additionalProperties":false,"properties":{"section":{"type":"string","enum":["features","peripherals","mqtt","modbus","periphExec"]},"stableId":{"type":"string","maxLength":128},"operation":{"type":"string","enum":["ADD","CHANGE","UNCHANGED"]},"value":{"type":"object"},"valueSource":{"type":"string"},"citations":{"type":"array"},"dependencies":{"type":"array"},"label":{"type":"string"},"reason":{"type":"string"}},"required":["section","stableId","value"]}}},"required":["baseRevision","items"]})json");
+    } else if (name == "adjust_device_configuration") {
+        return writeJsonSchema(output, R"json({"type":"object","additionalProperties":false,"properties":{"recommendationId":{"type":"string"},"items":{"type":"array","minItems":1,"maxItems":64,"items":{"type":"object","additionalProperties":false,"properties":{"section":{"type":"string","enum":["features","peripherals","mqtt","modbus","periphExec"]},"stableId":{"type":"string","maxLength":128},"operation":{"type":"string","enum":["ADD","CHANGE","UNCHANGED","REMOVE"]},"value":{"type":"object"},"valueSource":{"type":"string"},"citations":{"type":"array"},"dependencies":{"type":"array"},"label":{"type":"string"},"reason":{"type":"string"}},"required":["section","stableId","value"]}}},"required":["recommendationId","items"]})json");
     } else if (name == "remove_peripheral" || name == "set_peripheral_enabled") {
         draftProperties();
         textProperty("peripheralId", 128);
@@ -201,7 +229,7 @@ bool AiMcpToolBridge::writeToolSchema(const String& name, JsonObject output) {
         textProperty("query", 100);
         properties["query"]["minLength"] = 1;
         textProperty("documentId", 128);
-        pageProperties();
+        integerProperty("limit", 1, 100);
         properties["limit"]["maximum"] = 50;
         required({"query"});
     } else if (name == "extract_configuration_facts") {
@@ -218,7 +246,13 @@ bool AiMcpToolBridge::writeToolSchema(const String& name, JsonObject output) {
         properties["sha256"]["pattern"] = "^[0-9a-f]{64}$";
         required({"fileName", "sizeBytes", "sha256"});
     } else if (name == "get_device_config_section") {
-        return writeJsonSchema(output, R"json({"type":"object","additionalProperties":false,"properties":{"section":{"type":"string","enum":["device","features","peripherals","periphExec","ruleScripts","protocol","screenPanel","network","ai"]}},"required":["section"]})json");
+        return writeJsonSchema(output, R"json({"type":"object","additionalProperties":false,"properties":{"section":{"type":"string","enum":["device","features","peripherals","periphExec","ruleScripts","protocol","screenPanel","weather","irKeys","rfKeys","sdRecorder","network","ai"]}},"required":["section"]})json");
+    } else if (name == "configure_network") {
+        return writeJsonSchema(output, R"json({"type":"object","additionalProperties":false,"properties":{"draftId":{"type":"string"},"expectedVersion":{"type":"integer","minimum":0},"network":{"type":"object"}},"required":["draftId","expectedVersion","network"]})json");
+    } else if (name == "configure_ai_provider") {
+        return writeJsonSchema(output, R"json({"type":"object","additionalProperties":false,"properties":{"draftId":{"type":"string"},"expectedVersion":{"type":"integer","minimum":0},"provider":{"type":"object","additionalProperties":false,"properties":{"baseUrl":{"type":"string","maxLength":256},"model":{"type":"string","maxLength":64},"mcpBaseUrl":{"type":"string","maxLength":256},"secretRef":{"type":"string","enum":["ai.apiKey"]}}}},"required":["draftId","expectedVersion","provider"]})json");
+    } else if (name == "update_registered_config_section") {
+        return writeJsonSchema(output, R"json({"type":"object","additionalProperties":false,"properties":{"draftId":{"type":"string"},"expectedVersion":{"type":"integer","minimum":0},"section":{"type":"string","enum":["screenPanel","weather","irKeys","rfKeys","sdRecorder"]},"patch":{"type":"object"}},"required":["draftId","expectedVersion","section","patch"]})json");
     } else if (name == "get_device_status" || name == "refresh_device_capabilities" || name == "list_workflow_templates") {
         return writeJsonSchema(output, R"json({"type":"object","additionalProperties":false,"properties":{}})json");
     } else if (name == "update_device_profile") {
@@ -242,7 +276,7 @@ bool AiMcpToolBridge::writeToolSchema(const String& name, JsonObject output) {
     } else if (name == "remove_modbus_device") {
         return writeJsonSchema(output, R"json({"type":"object","additionalProperties":false,"properties":{"draftId":{"type":"string"},"expectedVersion":{"type":"integer","minimum":0},"slaveAddress":{"type":"integer","minimum":1,"maximum":247}},"required":["draftId","expectedVersion","slaveAddress"]})json");
     } else if (name == "upsert_modbus_poll_task") {
-        return writeJsonSchema(output, R"json({"type":"object","additionalProperties":false,"properties":{"draftId":{"type":"string"},"expectedVersion":{"type":"integer","minimum":0},"taskIndex":{"type":"integer","minimum":0},"task":{"type":"object","additionalProperties":false,"properties":{"slaveAddress":{"type":"integer","minimum":1,"maximum":247},"functionCode":{"type":"integer","enum":[1,2,3,4]},"startAddress":{"type":"integer","minimum":0,"maximum":65535},"startAddressText":{"type":"string"},"addressBase":{"type":"string","enum":["zero","one"]},"quantity":{"type":"integer","minimum":1,"maximum":125},"pollInterval":{"type":"integer","minimum":2,"maximum":3600},"enabled":{"type":"boolean"},"name":{"type":"string","maxLength":15},"deadband":{"type":"number","minimum":0,"maximum":100},"sensorId":{"type":"string","maxLength":15},"mappings":{"type":"array","maxItems":8,"items":{"type":"object","additionalProperties":false,"properties":{"regOffset":{"type":"integer","minimum":0,"maximum":124},"dataType":{"type":["integer","string"]},"wordOrder":{"type":"integer","enum":[0,1]},"byteOrder":{"type":"string","const":"bigEndian"},"scaleFactor":{"type":"number"},"decimalPlaces":{"type":"integer","minimum":0,"maximum":6},"sensorId":{"type":"string","maxLength":15},"unit":{"type":"string","maxLength":7}}}}},"required":["slaveAddress","functionCode","quantity","pollInterval"]},"source":{"type":"object","additionalProperties":false,"properties":{"documentId":{"type":"string"},"choices":{"type":"object"}},"required":["documentId"]}},"required":["draftId","expectedVersion","taskIndex","task"]})json");
+        return writeJsonSchema(output, R"json({"type":"object","additionalProperties":false,"properties":{"draftId":{"type":"string"},"expectedVersion":{"type":"integer","minimum":0},"taskIndex":{"type":"integer","minimum":0},"task":{"type":"object","additionalProperties":false,"properties":{"slaveAddress":{"type":"integer","minimum":1,"maximum":247},"functionCode":{"type":"integer","enum":[1,2,3,4]},"startAddress":{"type":"integer","minimum":0,"maximum":65535},"startAddressText":{"type":"string"},"addressBase":{"type":"string","enum":["zero","one"]},"quantity":{"type":"integer","minimum":1,"maximum":125},"pollInterval":{"type":"integer","minimum":2,"maximum":3600},"enabled":{"type":"boolean"},"name":{"type":"string","maxLength":15},"deadband":{"type":"number","minimum":0,"maximum":100},"sensorId":{"type":"string","maxLength":15},"mappings":{"type":"array","maxItems":8,"items":{"type":"object","additionalProperties":false,"properties":{"regOffset":{"type":"integer","minimum":0,"maximum":124},"dataType":{"type":["integer","string"],"description":"0-7 或 uint16/int16/uint32/int32/float32/uint64/int64/float64"},"wordOrder":{"type":"integer","enum":[0,1]},"byteOrder":{"type":"string","const":"bigEndian"},"scaleFactor":{"type":"number"},"decimalPlaces":{"type":"integer","minimum":0,"maximum":6},"sensorId":{"type":"string","maxLength":15},"unit":{"type":"string","maxLength":7}}}}},"required":["slaveAddress","functionCode","quantity","pollInterval"]},"source":{"type":"object","additionalProperties":false,"properties":{"documentId":{"type":"string"},"choices":{"type":"object"}},"required":["documentId"]}},"required":["draftId","expectedVersion","taskIndex","task"]})json");
     } else if (name == "remove_modbus_poll_task") {
         return writeJsonSchema(output, R"json({"type":"object","additionalProperties":false,"properties":{"draftId":{"type":"string"},"expectedVersion":{"type":"integer","minimum":0},"taskIndex":{"type":"integer","minimum":0}},"required":["draftId","expectedVersion","taskIndex"]})json");
     } else if (name == "configure_mqtt") {
@@ -280,6 +314,15 @@ bool AiMcpToolBridge::validateCall(const String& name, JsonVariantConst argument
     if (name == "get_device_capabilities" || name == "get_protocol_configuration" ||
         name == "create_config_draft") {
         if (!noArguments(arguments)) return false;
+    } else if (name == "recommend_device_configuration") {
+        const char* keys[] = {"baseRevision", "conversationId", "recommendationSessionId", "items"};
+        if (!keysAre(arguments, keys, 4) || !text(arguments, "baseRevision", true) ||
+            !text(arguments, "conversationId", false) || !text(arguments, "recommendationSessionId", false) ||
+            !validRecommendationItems(arguments["items"])) return false;
+    } else if (name == "adjust_device_configuration") {
+        const char* keys[] = {"recommendationId", "items"};
+        if (!keysAre(arguments, keys, 2) || !text(arguments, "recommendationId", true) ||
+            !validRecommendationItems(arguments["items"])) return false;
     } else if (name == "list_peripherals" || name == "list_execution_rules" ||
                name == "list_rule_scripts" || name == "get_configuration_history" ||
                name == "list_documents") {
@@ -302,10 +345,9 @@ bool AiMcpToolBridge::validateCall(const String& name, JsonVariantConst argument
             !integer(arguments, "expectedVersion", true, 0, 1000000) ||
             (name == "set_peripheral_enabled" && !arguments["enabled"].is<bool>())) return false;
     } else if (name == "search_documents") {
-        const char* keys[] = {"query", "documentId", "cursor", "limit"};
-        if (!keysAre(arguments, keys, 4) || !text(arguments, "query", true, 100) ||
-            !text(arguments, "documentId", false) || !text(arguments, "cursor", false, 128) ||
-            !integer(arguments, "limit", false, 1, 50)) return false;
+        const char* keys[] = {"query", "documentId", "limit"};
+        if (!keysAre(arguments, keys, 3) || !text(arguments, "query", true, 100) ||
+            !text(arguments, "documentId", false) || !integer(arguments, "limit", false, 1, 50)) return false;
     } else if (name == "extract_configuration_facts") {
         const char* keys[] = {"documentId", "kind"};
         if (!keysAre(arguments, keys, 2) || !text(arguments, "documentId", true) ||

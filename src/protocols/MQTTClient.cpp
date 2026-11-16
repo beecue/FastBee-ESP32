@@ -637,10 +637,6 @@ bool MQTTClient::loadMqttConfig(const String& filename) {
             topic.enabled = v["enabled"] | true;
             topic.autoPrefix = v["autoPrefix"] | false;
             topic.topicType = static_cast<MqttTopicType>(v["topicType"] | 0);
-            if (topic.topicType == MqttTopicType::OTA_BINARY) {
-                topic.enabled = false;
-                LOG_WARNING("MQTT: OTA_BINARY publish is not supported; topic forced disabled");
-            }
             config.publishTopics.push_back(topic);
         }
     }
@@ -669,10 +665,6 @@ bool MQTTClient::loadMqttConfig(const String& filename) {
             topic.enabled = v["enabled"] | true;
             topic.autoPrefix = v["autoPrefix"] | false;
             topic.topicType = static_cast<MqttTopicType>(v["topicType"] | 1);
-            if (topic.topicType == MqttTopicType::OTA_BINARY) {
-                topic.enabled = false;
-                LOG_WARNING("MQTT: OTA_BINARY subscribe is not supported; topic forced disabled");
-            }
             config.subscribeTopics.push_back(topic);
         }
     }
@@ -962,10 +954,6 @@ bool MQTTClient::publish(const String& topic, const String& message) {
         const String configuredTopic =
             buildFullTopicWithType(pt.topic, pt.autoPrefix, pt.topicType);
         if (pt.topic == topic || configuredTopic == topic) {
-            if (pt.topicType == MqttTopicType::OTA_BINARY) {
-                LOG_WARNING("MQTT: OTA_BINARY publish rejected because binary OTA is not supported");
-                return false;
-            }
             if (!pt.enabled) {
                 LOG_WARNING("MQTT: Publish rejected because the configured topic is disabled");
                 return false;
@@ -1087,10 +1075,6 @@ bool MQTTClient::publishToTopicImpl(size_t topicIndex, const char* message, size
     }
 
     const MqttPublishTopic& pt = config.publishTopics[topicIndex];
-    if (pt.topicType == MqttTopicType::OTA_BINARY) {
-        LOG_WARNING("MQTT: OTA_BINARY publish rejected because binary OTA is not supported");
-        return false;
-    }
     if (!pt.enabled) {
         return false;
     }
@@ -1158,10 +1142,11 @@ int MQTTClient::findEnabledPublishTopicIndex(MqttTopicType type) const {
     return -1;
 }
 
-int MQTTClient::findFastBeeOtaReplyTopicIndex() const {
+int MQTTClient::findFastBeeOtaReplyTopicIndex(MqttTopicType topicType) const {
     if (config.deviceNum.isEmpty()) return -1;
 
-    const String expected = "/" + config.deviceNum + "/http/upgrade/reply";
+    const String expected = "/" + config.deviceNum +
+        (topicType == MqttTopicType::OTA_BINARY ? "/fetch/upgrade/reply" : "/http/upgrade/reply");
     int enabledIndex = -1;
     for (size_t i = 0; i < config.publishTopics.size(); ++i) {
         const MqttPublishTopic& topic = config.publishTopics[i];
@@ -1175,9 +1160,9 @@ int MQTTClient::findFastBeeOtaReplyTopicIndex() const {
     return enabledIndex;
 }
 
-bool MQTTClient::hasUsableFastBeeOtaReplyTopic() const {
+bool MQTTClient::hasUsableFastBeeOtaReplyTopic(MqttTopicType topicType) const {
     if (isConnectionTestOnly()) return false;
-    return findFastBeeOtaReplyTopicIndex() >= 0;
+    return findFastBeeOtaReplyTopicIndex(topicType) >= 0;
 }
 
 bool MQTTClient::publishDeviceInfo() {
@@ -1470,11 +1455,11 @@ bool MQTTClient::publishModbusRtuReport(const char* hexPayload, size_t hexLength
     return ok;
 }
 
-bool MQTTClient::publishOtaReply(const String& payload) {
+bool MQTTClient::publishOtaReply(const String& payload, MqttTopicType topicType) {
     if (isConnectionTestOnly()) return false;
     if (!isConnected) return false;
 
-    int otaTopicIdx = findFastBeeOtaReplyTopicIndex();
+    int otaTopicIdx = findFastBeeOtaReplyTopicIndex(topicType);
     if (otaTopicIdx < 0) {
         LOG_WARNING("MQTT: No enabled FastBee HTTPS OTA reply topic found");
         return false;
@@ -1682,10 +1667,6 @@ bool MQTTClient::subscribe(const String& topic) {
             break;
         }
     }
-    if (topicType == MqttTopicType::OTA_BINARY) {
-        LOG_WARNING("MQTT: OTA_BINARY subscribe rejected because binary OTA is not supported");
-        return false;
-    }
     if (!topicEnabled) {
         LOG_WARNING("MQTT: Subscribe rejected because the configured topic is disabled");
         return false;
@@ -1747,11 +1728,6 @@ bool MQTTClient::subscribeAll() {
     
     // 订阅所有配置的主题
     for (const auto& st : config.subscribeTopics) {
-        if (st.topicType == MqttTopicType::OTA_BINARY) {
-            ets_printf("[MQTT] skip OTA_BINARY topic='%s': binary OTA is not supported\n",
-                       st.topic.c_str());
-            continue;
-        }
         if (!st.topic.isEmpty() && st.enabled) {
             String fullTopic = buildFullTopicWithType(st.topic, st.autoPrefix, st.topicType);
             bool ok = FastBee::validMqttTopicText(fullTopic, false) &&
@@ -2627,7 +2603,7 @@ void MQTTClient::mqttCallback(char* topic, byte* payload, unsigned int length) {
             buildFullTopicWithType(st.topic, st.autoPrefix, st.topicType);
         if (st.topic == topicStr || configuredTopic == topicStr) {
             if (st.topicType == MqttTopicType::OTA_BINARY) {
-                LOG_WARNING("MQTT: OTA_BINARY message dropped because binary OTA is not supported");
+                LOG_WARNING("MQTT: OTA_BINARY message dropped because subscription is disabled");
             } else {
                 LOG_WARNINGF("MQTT: Message dropped for disabled subscription topic=%s",
                              topicStr.c_str());
@@ -2654,12 +2630,21 @@ void MQTTClient::mqttCallback(char* topic, byte* payload, unsigned int length) {
                      topicStr.c_str(), fastBeeOtaCommandTopic.c_str());
         return;
     }
-    if (tType == MqttTopicType::OTA_BINARY) {
-        LOG_WARNING("MQTT: OTA_BINARY message dropped because binary OTA is not supported");
+    const String fastBeeOtaBinaryCommandTopic = buildFullTopicWithType(
+        "/fetch/upgrade/set", true, MqttTopicType::OTA_BINARY);
+    const bool matchedOtaBinarySubscription =
+        matchedSubIndex >= 0 &&
+        static_cast<size_t>(matchedSubIndex) < config.subscribeTopics.size() &&
+        config.subscribeTopics[static_cast<size_t>(matchedSubIndex)].topicType ==
+            MqttTopicType::OTA_BINARY;
+    if ((matchedOtaBinarySubscription || tType == MqttTopicType::OTA_BINARY) &&
+        topicStr != fastBeeOtaBinaryCommandTopic) {
+        LOG_WARNINGF("MQTT: Rejected non-canonical FastBee OTA_BINARY topic=%s expected=%s",
+                     topicStr.c_str(), fastBeeOtaBinaryCommandTopic.c_str());
         return;
     }
     const bool isOtaProtocol =
-        tType == MqttTopicType::OTA_UPGRADE;
+        tType == MqttTopicType::OTA_UPGRADE || tType == MqttTopicType::OTA_BINARY;
     const uint8_t modbusTransferType =
         tType == MqttTopicType::DATA_COMMAND ? currentModbusTransferType() : 0;
     const bool originalIsStructuredJson =

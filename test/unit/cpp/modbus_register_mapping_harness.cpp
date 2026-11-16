@@ -103,5 +103,55 @@ int main(int argc, char** argv) {
         directReport(config.as<JsonObject>(), read, output.to<JsonArray>()); assert(output.size() == 0);
         read.count = 2; read.data[0] = 0; read.data[1] = 0x7fc0;
         assert(mappedReport(task, read, false, {}) == "[]");
+    } else if (mode == "wide") {
+        uint16_t exact[] = {0x0021, 0, 0, 0};
+        assert(FastBee::decodeModbusRegisterValue(exact, 4, 0, 5, 0, 1, value));
+        uint16_t lowFirst[] = {0, 0, 0, 0x0021};
+        assert(FastBee::decodeModbusRegisterValue(lowFirst, 4, 0, 5, 1, 1, value));
+        uint16_t negative[] = {0x8000, 0, 0, 0};
+        assert(FastBee::decodeModbusRegisterValue(negative, 4, 0, 6, 0, 1, value));
+        uint16_t pi[] = {0x4009, 0x1eb8, 0x51eb, 0x851f};
+        assert(FastBee::decodeModbusRegisterValue(pi, 4, 0, 7, 0, 1, value));
+        assert(std::fabs(value - 3.14) < 0.000001);
+    } else if (mode == "wideinvalid") {
+        uint16_t shortWords[] = {0, 0, 0};
+        assert(!FastBee::decodeModbusRegisterValue(shortWords, 3, 0, 5, 0, 1, value));
+        uint16_t nanWords[] = {0x7ff8, 0, 0, 0};
+        assert(!FastBee::decodeModbusRegisterValue(nanWords, 4, 0, 7, 0, 1, value));
+        uint16_t infWords[] = {0x7ff0, 0, 0, 0};
+        assert(!FastBee::decodeModbusRegisterValue(infWords, 4, 0, 7, 0, 1, value));
+        assert(!decode(8));
+    } else if (mode == "wideformat") {
+        RegisterMapping m; m.dataType = 5; m.decimalPlaces = 0;
+        uint16_t exact[] = {0x0020, 0, 0, 1};
+        char result[96];
+        assert(FastBee::formatModbusMapping(exact, 4, m, result, sizeof(result)));
+        assert(std::string(result) == "9007199254740993");
+        m.dataType = 6;
+        uint16_t minimum[] = {0x8000, 0, 0, 0};
+        assert(FastBee::formatModbusMapping(minimum, 4, m, result, sizeof(result)));
+        assert(std::string(result) == "-9223372036854775808");
+        m.dataType = 5;
+        uint16_t maximum[] = {0xffff, 0xffff, 0xffff, 0xffff};
+        assert(FastBee::formatModbusMapping(maximum, 4, m, result, sizeof(result)));
+        assert(std::string(result) == "18446744073709551615");
+        m.wordOrder = 1; m.decimalPlaces = 2;
+        uint16_t reversed[] = {1, 0, 0, 0x0020};
+        assert(FastBee::formatModbusMapping(reversed, 4, m, result, sizeof(result)));
+        assert(std::string(result) == "9007199254740993.00");
+        m.wordOrder = 0; m.decimalPlaces = 6;
+        char exactCapacity[28], tooSmall[27];
+        assert(FastBee::formatModbusMapping(maximum, 4, m, exactCapacity, sizeof(exactCapacity)));
+        assert(std::string(exactCapacity) == "18446744073709551615.000000");
+        assert(!FastBee::formatModbusMapping(maximum, 4, m, tooSmall, sizeof(tooSmall)));
+    } else if (mode == "wideparser") {
+        JsonDocument doc; RegisterMapping m;
+        for (uint8_t type : {uint8_t(5), uint8_t(6), uint8_t(7)}) {
+            doc.clear(); doc["dataType"] = type; doc["wordOrder"] = 1;
+            assert(FastBee::readModbusRegisterMapping(doc.as<JsonObjectConst>(), 4, m));
+            assert(m.dataType == type && m.wordOrder == 1);
+        }
+        doc.clear(); doc["dataType"] = 5; doc["regOffset"] = 1;
+        assert(!FastBee::readModbusRegisterMapping(doc.as<JsonObjectConst>(), 4, m));
     } else return 2;
 }

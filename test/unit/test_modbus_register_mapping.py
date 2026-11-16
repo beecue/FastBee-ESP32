@@ -46,5 +46,6 @@ class ModbusRegisterMappingTests(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
 
 
-for _mode in ('legacy', 'unsigned', 'signed', 'float', 'orders', 'invalid', 'short', 'zero', 'format', 'parser', 'outputs'):
+for _mode in ('legacy', 'unsigned', 'signed', 'float', 'orders', 'invalid', 'short', 'zero', 'format', 'parser', 'outputs',
+              'wide', 'wideinvalid', 'wideformat', 'wideparser'):
     setattr(ModbusRegisterMappingTests, 'test_' + _mode, lambda self, mode=_mode: self.check(mode))

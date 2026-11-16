@@ -58,7 +58,10 @@ test('device tabs save independently and remain available after OTA module loads
 
 for(const form of ['wifi','ap','advanced','ethernet','cellular']) test('network '+form+' saves its fields and recovers from rejected save',async({authPage,navigateTo})=>{
   await navigateTo('network');
-  await expect(authPage.locator('#network-config-load-status')).toContainText('已加载');
+  await expect(authPage.locator('#network-config-load-status')).toHaveText('');
+  await expect(authPage.locator('#network-config-load-status')).toBeHidden();
+  await authPage.waitForFunction(()=>(window as any).AppState?._networkConfigLoaded===true);
+  await expect(authPage.locator('#'+form+'-form button[type=submit]')).toBeEnabled();
   const writes:any[]=[];
   let fail=true;
   await authPage.route('**/api/network/config*',async route=>{

@@ -17,7 +17,7 @@ const ROOT = path.resolve(__dirname, '..');
 const TOUCH_BUNDLE = path.join(ROOT, 'docs', 'device-test-configs', 'com8-com9-esp32s3-touch', 'config');
 const CONTRACT_FILE = path.join(TOUCH_BUNDLE, '..', 'rgb-build-contract.json');
 const RGB_BACKEND_SOURCE = path.join(ROOT, 'src', 'screen', 'RgbDisplayBackend.cpp');
-const OPTIONAL_CANDIDATE_INI = path.join(ROOT, 'artifacts', 'platformio-screen-r1.ini');
+const OPTIONAL_CANDIDATE_INI = path.join(ROOT, 'artifacts', 'platformio-screen-r7.ini');
 const OPTIONAL_BUILD_REPORTS = [
     path.join(ROOT, 'artifacts', 'screen-r1-build.json')
 ];
@@ -48,7 +48,7 @@ function findTouchDisplay(bundle) {
 
 function parseCandidateIni(text) {
     const section = text.match(/\[env:([^\]\r\n]+)\]/);
-    const flags = [...text.matchAll(/^\s*(-DFASTBEE_RGB_[A-Z_]+=-?\d+)\s*$/gm)]
+    const flags = [...text.matchAll(/^\s*(-DFASTBEE_[A-Z_]+=-?\d+)\s*$/gm)]
         .map((match) => match[1]);
     const sdkLines = text.split(/\r?\n/)
         .map((line) => line.trim())
@@ -100,6 +100,9 @@ function validateTouchBuildContract({ bundle, candidateIni, build }) {
     }
     if (requireFlags.length !== 1 || requireFlags[0] !== '-DFASTBEE_RGB_REQUIRE_BOUNCE=1') {
         fail('candidate ini must require the RGB bounce buffer');
+    }
+    if (!candidateIni.flags.includes('-DFASTBEE_ENABLE_AI=1')) {
+        fail('candidate ini must enable the AI assistant to match the canonical S3-F16R8 target');
     }
     for (const required of [
         'CONFIG_SPIRAM_XIP_FROM_PSRAM=y',

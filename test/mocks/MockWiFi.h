@@ -12,6 +12,9 @@
 #include <Arduino.h>
 #include <IPAddress.h>
 
+using arduino_event_id_t = int;
+struct arduino_event_info_t {};
+
 // WiFi模式枚举
 enum WiFiMode_t {
     WIFI_OFF = 0,

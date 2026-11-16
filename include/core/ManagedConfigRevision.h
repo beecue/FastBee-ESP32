@@ -14,6 +14,7 @@ public:
     static bool canonicalJson(JsonVariantConst value, std::string& output,
                               uint8_t depth = 0);
     static String sha256(const std::string& content);
+    static String sha256File(const String& path);
     static String sectionHash(JsonVariantConst redactedSection);
     static String globalRevision(
         const std::vector<std::pair<String, String>>& sectionHashes);

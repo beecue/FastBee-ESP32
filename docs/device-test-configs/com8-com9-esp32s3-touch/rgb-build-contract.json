@@ -3,7 +3,8 @@
   "previousEnvironment": "esp32s3-F16R8-rgb-xip40-v12",
   "buildFlags": [
     "-DFASTBEE_RGB_BOUNCE_LINES=16",
-    "-DFASTBEE_RGB_REQUIRE_BOUNCE=1"
+    "-DFASTBEE_RGB_REQUIRE_BOUNCE=1",
+    "-DFASTBEE_ENABLE_AI=1"
   ],
   "sdkConfig": [
     "CONFIG_SPIRAM_XIP_FROM_PSRAM=y",

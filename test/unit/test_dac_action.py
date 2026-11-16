@@ -51,6 +51,9 @@ class DacActionTests(unittest.TestCase):
         cls.temp = tempfile.TemporaryDirectory(prefix='fastbee-dac-action-')
         cls.addClassCleanup(cls.temp.cleanup)
         directory = Path(cls.temp.name)
+        (directory / 'Arduino.h').write_text(
+            (ROOT / 'test/mocks/Arduino.h').read_text(encoding='utf-8') +
+            '\n#define ARDUINO_ISR_FLAG 0\n', encoding='utf-8')
         source = directory / 'dac_action.cpp'
         source.write_text(template.replace('// @executor@', branch)
                           .replace('// @write_data@', io_branch)
@@ -63,12 +66,15 @@ class DacActionTests(unittest.TestCase):
         for chip in ('ESP32', 'ESP32S3', 'ESP32C3', 'ESP32C6'):
             binary = directory / (chip + '.exe')
             built = subprocess.run([compiler, '-std=c++17', '-pthread', '-Wall', '-Wextra', '-Werror',
-                '-DCONFIG_IDF_TARGET_' + chip + '=1', '-I' + str(CPP),
+                '-DCONFIG_IDF_TARGET_' + chip + '=1',
+                '-I' + str(directory), '-I' + str(CPP),
                 '-I' + str(CPP / 'managed_pin_mocks'), '-I' + str(ROOT / 'include'),
+                '-I' + str(next((ROOT / '.pio/libdeps').glob('*/ArduinoJson/src/ArduinoJson.h')).parent),
                 str(source), str(ROOT / 'src/core/ManagedPinIo.cpp'), '-o', str(binary)],
-                capture_output=True, text=True, timeout=90)
+                capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=90)
             if built.returncode:
-                raise AssertionError(chip + '\n' + built.stdout + built.stderr)
+                raise AssertionError(chip + ' exit=' + str(built.returncode) + '\n' +
+                    (built.stdout or '') + (built.stderr or ''))
             cls.binaries[chip] = binary
 
     def check(self, case):

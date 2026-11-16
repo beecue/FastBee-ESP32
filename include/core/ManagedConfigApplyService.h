@@ -9,8 +9,13 @@
 #include "core/ManagedConfigRevision.h"
 
 class ProtocolManager;
+class FBNetworkManager;
 
 namespace FastBee {
+
+inline void stripFeatureGenerationMetadata(JsonVariant value) {
+    if (value.is<JsonObject>()) value.remove("updatedAt");
+}
 
 struct ManagedPreflightResult {
     bool allowed = true;
@@ -38,6 +43,17 @@ public:
     virtual const char* section() const = 0;
     virtual uint32_t schemaVersion() const = 0;
     virtual bool readRedacted(JsonDocument& output, String& error) = 0;
+    virtual String revision(JsonVariantConst value, String&) {
+        return ManagedConfigRevision::sectionHash(value);
+    }
+    virtual String revision(String& error) {
+        JsonDocument value;
+        if (!readRedacted(value, error) || value.overflowed() || !value.is<JsonObject>()) {
+            if (error.isEmpty()) error = "CONFIG_READ_FAILED";
+            return "";
+        }
+        return revision(value, error);
+    }
     virtual bool validate(JsonVariantConst candidate, String& error) = 0;
     virtual bool preflight(JsonVariantConst candidate, ManagedPreflightResult& result,
                            String& error) = 0;
@@ -65,9 +81,9 @@ public:
 
 class ManagedConfigApplyService {
 public:
-    static constexpr size_t kMaxAdapters = 10;
+    static constexpr size_t kMaxAdapters = 16;
     static constexpr size_t kMaxRequestBodyBytes = 32768;
-    static constexpr size_t kMaxSnapshotResultBytes = 49152;
+    static constexpr size_t kMaxSnapshotResultBytes = 96 * 1024;
     static constexpr size_t kMaxOperations = 8;
     static constexpr size_t kMaxOperationHistory = 8;
     static constexpr size_t kMaxAggregateBytes = 96 * 1024;
@@ -107,6 +123,7 @@ public:
 
 #ifndef UNIT_TEST
     void setProtocolManager(ProtocolManager* manager);
+    void setNetworkManager(FBNetworkManager* manager);
 #endif
 
 private:

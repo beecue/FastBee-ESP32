@@ -70,6 +70,9 @@ extern void test_screen_panel_manager_group();
 extern void test_feature_budget_group();
 extern void test_network_config_additional_group();  // Added: LittleFS & network.json config tests
 extern void test_mcp_config_apply_group();
+extern void test_mcp_extended_sections_group();
+extern void test_mcp_network_ai_group();
+extern void test_mcp_maintenance_group();
 extern void test_ai_config_group();
 extern void test_ai_provider_group();
 extern void test_ai_proposal_group();
@@ -294,6 +297,9 @@ void setup() {
 
     Serial.println("\n[TEST] Running MCP Managed Configuration Tests...");
     test_mcp_config_apply_group();
+    test_mcp_extended_sections_group();
+    test_mcp_network_ai_group();
+    test_mcp_maintenance_group();
 
     Serial.println("\n[TEST] Running Local AI Baseline Tests...");
     test_ai_config_group();

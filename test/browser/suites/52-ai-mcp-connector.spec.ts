@@ -115,6 +115,10 @@ async function setup(page: any) {
         if ((window as any).typesFail) throw new Error('types endpoint down');
         return structuredClone((window as any).PERIPHERAL_TYPES);
       }
+      if (path.startsWith('/api/peripherals/read?id=')) {
+        return { success: true, data: { id: decodeURIComponent(path.slice(path.indexOf('=') + 1)),
+          type: 38, value: 0, unit: '°C', sampledAtMs: 123456, quality: 'good' } };
+      }
       if (path === '/api/periph-exec/trigger-types') {
         if ((window as any).execCatalogFail) throw new Error('exec catalog down');
         return structuredClone((window as any).TRIGGER_TYPES);
@@ -132,7 +136,6 @@ async function setup(page: any) {
         return structuredClone((window as any).CONTROLS);
       }
       if (path.startsWith('/api/mcp/config/snapshot')) {
-        if ((window as any).snapshotFail) throw new Error('snapshot down');
         return structuredClone((window as any).MCP_SNAPSHOT);
       }
       if (path === '/api/mcp/config/operations/op-browser') {
@@ -144,14 +147,17 @@ async function setup(page: any) {
         memory: { freeHeap: 123456, maxAlloc: 65536, psramFree: 789012 }, taskStackMinFree: 8192 } };
       if (path === '/api/mqtt/status') return { success: true, data: { state: 'CONNECTED', connected: true } };
       if (path === '/api/modbus/status') return { success: true, data: { state: 'DISCONNECTED', connected: false } };
-      if (path === '/api/mcp/capabilities') return { success: true, revision: 'rev-heartbeat', sections: {},
-        limits: { maxOperations: 8, maxApplyBodyBytes: 32768, maxSnapshotResultBytes: 49152 } };
+      if (path === '/api/mcp/capabilities') {
+        if ((window as any).revisionFail) throw new Error('revision down');
+        return { success: true, revision: 'rev-heartbeat', sections: {},
+          limits: { maxOperations: 8, maxApplyBodyBytes: 32768, maxSnapshotResultBytes: 49152 } };
+      }
       if (path === '/api/device/config') return structuredClone((window as any).DEVICE_CONFIG);
       throw new Error('unexpected device api: ' + path);
     };
     w.apiPost = async (path: string, body: any) => {
       w.apiPostCalls.push({ path, body });
-      if (path === '/api/mcp/secrets/protocol.mqtt.password') return { success: true, data: { consumed: true } };
+      if (path.startsWith('/api/mcp/secrets/')) return { success: true, data: { consumed: true } };
       if (path === '/api/mcp/config/apply') {
         if (w.applyResponses?.length) return w.applyResponses.shift();
         return { success: true, operationId: 'op-browser', state: 'SUCCEEDED', steps: [
@@ -228,20 +234,24 @@ async function setup(page: any) {
     ACTION_TYPES, CONTROLS, MCP_SNAPSHOT });
 }
 
+const LICENSE_CODE = 'FBMCP2.' + 'A'.repeat(43);
+
 async function pair(page: any) {
-  const result = await page.evaluate(async (cloud: string) => {
-    return await (window as any).FastBeeAiMcpConnector.pair(cloud, 'ABCD234567');
-  }, CLOUD);
+  const result = await page.evaluate(async ({ cloud, licenseCode }) => {
+    return await (window as any).FastBeeAiMcpConnector.pair(cloud, 'ABCD234567', licenseCode);
+  }, { cloud: CLOUD, licenseCode: LICENSE_CODE });
   expect(result.ok).toBe(true);
 }
 
-test('pair stores token only in sessionStorage and never in URLs', async ({ page }) => {
+test('pair sends the company license code without persisting it or exposing tokens in URLs', async ({ page }) => {
   await setup(page);
   await pair(page);
   const stored = await page.evaluate(() => window.sessionStorage.getItem('fastbee.mcp.connector.session'));
   expect(stored).toContain('tok-1');
+  expect(stored).not.toContain(LICENSE_CODE);
   const localDump = await page.evaluate(() => Object.keys(window.localStorage).map((k) => window.localStorage.getItem(k)).join('|'));
   expect(localDump).not.toContain('tok-1');
+  expect(localDump).not.toContain(LICENSE_CODE);
   const calls = await page.evaluate(() => (window as any).cloudCalls);
   expect(calls[0].path).toBe('/connector/v1/pair');
   expect(calls[0].body.code).toBe('ABCD234567');
@@ -250,6 +260,7 @@ test('pair stores token only in sessionStorage and never in URLs', async ({ page
   expect(calls[0].body.device.macAddress).toBe('00:11:22:33:44:55');
   expect(calls[0].body.device.chipModel).toBe('ESP32-S3');
   expect(calls[0].body.device.firmwareVersion).toBe('1.2.3');
+  expect(calls[0].body.device.authorizationCode).toBe(LICENSE_CODE);
   expect(calls[0].body.device.capabilities.limits).toEqual({
     maxOperations: 8, maxApplyBodyBytes: 32768, maxSnapshotResultBytes: 49152 });
   const status = await page.evaluate(() => (window as any).FastBeeAiMcpConnector.status());
@@ -257,6 +268,7 @@ test('pair stores token only in sessionStorage and never in URLs', async ({ page
   // token 不得出现在任何请求 URL 中
   const urls = await page.evaluate(() => (window as any).cloudCalls.map((c: any) => c.path).join('|'));
   expect(urls).not.toContain('tok-1');
+  expect(urls).not.toContain(LICENSE_CODE);
 });
 
 test('whitelisted job executes via same-origin device api and submits idempotent result', async ({ page }) => {
@@ -332,6 +344,32 @@ test('managed writes prefer the production JSON request helper over form apiPost
   expect(jsonPosts[0].path).toBe('/api/mcp/config/apply');
   expect(jsonPosts[0].timeoutMs).toBe(130000);
   expect(formPosts).toHaveLength(0);
+});
+
+test('managed preflight preserves structured rejections from the production JSON helper', async ({ page }) => {
+  await setup(page);
+  await pair(page);
+  await page.evaluate(() => {
+    const w = window as any;
+    w.apiPostJson = async () => Promise.reject({ status: 400, data: {
+      success: false, code: 'INVALID_ARGUMENT', error: 'Unknown section',
+    } });
+    w.FastBeeAiMcpConnector.start();
+  });
+  await expect.poll(() => page.evaluate(() => (window as any).pendingPolls.length)).toBe(1);
+  await page.evaluate(() => {
+    (window as any).pendingPolls.shift()([
+      { jobId: 'job-rejected-preflight', type: 'device.config.preflight', idempotencyKey: 'k-rejected',
+        deadlineAt: Date.now() + 60_000, baseRevision: 'rev-a',
+        operations: [{ section: 'ai', schemaVersion: 1, patch: { model: 'deepseek-chat' } }] },
+    ]);
+  });
+  await expect.poll(() => page.evaluate(() => (window as any).cloudCalls.filter((c: any) =>
+    c.path.includes('job-rejected-preflight')).length)).toBe(1);
+  const result = (await page.evaluate(() => (window as any).cloudCalls)).find((c: any) =>
+    c.path.includes('job-rejected-preflight'));
+  expect(result.body.status).toBe('FAILED');
+  expect(result.body.error).toBe('INVALID_ARGUMENT');
 });
 
 test('request governor sends structured JSON and honors an explicit MCP deadline', async ({ page }) => {
@@ -467,12 +505,12 @@ test('cloud leased-job transport metadata and section query reach the snapshot h
   expect(leased.result.revision).toBe('rev-a');
   expect(unleased.status).toBe('FAILED');
   expect(unleased.error).toBe('INVALID_ARGUMENT');
-  expect(screen.status).toBe('FAILED');
-  expect(screen.error).toBe('INVALID_ARGUMENT');
+  expect(screen.status).toBe('SUCCEEDED');
   const apiCalls = await page.evaluate(() => (window as any).apiCalls);
   expect(apiCalls.filter((path: string) => path.startsWith('/api/mcp/config/snapshot')))
-    .toHaveLength(snapshotCallsBefore + 1);
+    .toHaveLength(snapshotCallsBefore + 2);
   expect(apiCalls).toContain('/api/mcp/config/snapshot?sections=peripherals');
+  expect(apiCalls).toContain('/api/mcp/config/snapshot?sections=screenPanel');
 });
 
 test('peripheral catalog compaction preserves cloud validation semantics within the registration budget', async ({ page }) => {
@@ -603,7 +641,7 @@ test('unknown section and oversized results fail explicitly without fake success
   expect(calls.find((c: any) => c.path.includes('job-bad-section')).body.status).toBe('FAILED');
 
   await page.evaluate(() => {
-    (window as any).DEVICE_CONFIG = { success: true, data: { blob: 'x'.repeat(50000) } };
+    (window as any).DEVICE_CONFIG = { success: true, data: { blob: 'x'.repeat(100000) } };
     (window as any).pendingPolls.shift()([
       { jobId: 'job-big', type: 'device.config.section.read', section: 'device', idempotencyKey: 'k-3', deadlineAt: Date.now() + 60_000, leaseExpiresAt: Date.now() + 60_000 },
     ]);
@@ -700,6 +738,82 @@ test('refresh outage and invalid returned expiry use bounded exponential backoff
   expect(await page.evaluate(() => (window as any).cloudCalls.length)).toBe(total);
 });
 
+test('peripheral read job uses only the fixed live-read route and returns the device sample', async ({ page }) => {
+  await setup(page);
+  await pair(page);
+  await page.evaluate(() => (window as any).FastBeeAiMcpConnector.start());
+  await expect.poll(() => page.evaluate(() => (window as any).pendingPolls.length)).toBe(1);
+  await page.evaluate(() => {
+    (window as any).pendingPolls.shift()([
+      { jobId: 'job-read', type: 'device.peripheral.read', peripheralId: 'sht30', idempotencyKey: 'k-read', deadlineAt: Date.now() + 60_000 },
+    ]);
+  });
+  await expect.poll(() => page.evaluate(() =>
+    (window as any).cloudCalls.filter((c: any) => c.path.endsWith('/result')).length)).toBe(1);
+  const calls = await page.evaluate(() => (window as any).cloudCalls);
+  const result = calls.find((c: any) => c.path.endsWith('/result'));
+  expect(result.body.status).toBe('SUCCEEDED');
+  expect(result.body.result.id).toBe('sht30');
+  expect(result.body.result.value).toBe(0);
+  expect(result.body.result.quality).toBe('good');
+  expect(await page.evaluate(() => (window as any).apiCalls)).toContain('/api/peripherals/read?id=sht30');
+});
+
+test('peripheral read job rejects a missing or unsafe peripheral id before any device request', async ({ page }) => {
+  await setup(page);
+  await pair(page);
+  await page.evaluate(() => (window as any).FastBeeAiMcpConnector.start());
+  await expect.poll(() => page.evaluate(() => (window as any).pendingPolls.length)).toBe(1);
+  await page.evaluate(() => {
+    (window as any).pendingPolls.shift()([
+      { jobId: 'job-read-invalid', type: 'device.peripheral.read', peripheralId: '../secret', idempotencyKey: 'k-invalid', deadlineAt: Date.now() + 60_000 },
+    ]);
+  });
+  await expect.poll(() => page.evaluate(() =>
+    (window as any).cloudCalls.filter((c: any) => c.path.endsWith('/result')).length)).toBe(1);
+  const calls = await page.evaluate(() => (window as any).cloudCalls);
+  expect(calls.find((c: any) => c.path.endsWith('/result')).body.status).toBe('FAILED');
+  expect(calls.find((c: any) => c.path.endsWith('/result')).body.error).toBe('INVALID_ARGUMENT');
+  expect(await page.evaluate(() => (window as any).apiCalls.some((path: string) => path.startsWith('/api/peripherals/read')))).toBe(false);
+});
+
+test('peripheral read job rejects a missing peripheral id before any device request', async ({ page }) => {
+  await setup(page);
+  await pair(page);
+  await page.evaluate(() => (window as any).FastBeeAiMcpConnector.start());
+  await expect.poll(() => page.evaluate(() => (window as any).pendingPolls.length)).toBe(1);
+  await page.evaluate(() => {
+    (window as any).pendingPolls.shift()([
+      { jobId: 'job-read-missing-id', type: 'device.peripheral.read', idempotencyKey: 'k-missing-id', deadlineAt: Date.now() + 60_000 },
+    ]);
+  });
+  await expect.poll(() => page.evaluate(() =>
+    (window as any).cloudCalls.filter((c: any) => c.path.endsWith('/result')).length)).toBe(1);
+  const result = (await page.evaluate(() => (window as any).cloudCalls)).find((c: any) => c.path.endsWith('/result'));
+  expect(result.body.status).toBe('FAILED');
+  expect(result.body.error).toBe('INVALID_ARGUMENT');
+  expect(await page.evaluate(() => (window as any).apiCalls.some((path: string) => path.startsWith('/api/peripherals/read')))).toBe(false);
+});
+
+test('peripheral read job rejects a section override before any device request', async ({ page }) => {
+  await setup(page);
+  await pair(page);
+  await page.evaluate(() => (window as any).FastBeeAiMcpConnector.start());
+  await expect.poll(() => page.evaluate(() => (window as any).pendingPolls.length)).toBe(1);
+  await page.evaluate(() => {
+    (window as any).pendingPolls.shift()([
+      { jobId: 'job-read-section', type: 'device.peripheral.read', peripheralId: 'sht30', section: 'peripherals',
+        idempotencyKey: 'k-read-section', deadlineAt: Date.now() + 60_000 },
+    ]);
+  });
+  await expect.poll(() => page.evaluate(() =>
+    (window as any).cloudCalls.filter((c: any) => c.path.endsWith('/result')).length)).toBe(1);
+  const result = (await page.evaluate(() => (window as any).cloudCalls)).find((c: any) => c.path.endsWith('/result'));
+  expect(result.body.status).toBe('FAILED');
+  expect(result.body.error).toBe('INVALID_ARGUMENT');
+  expect(await page.evaluate(() => (window as any).apiCalls.some((path: string) => path.startsWith('/api/peripherals/read')))).toBe(false);
+});
+
 test('without pairing the connector stays inert and issues no requests', async ({ page }) => {
   await setup(page);
   const started = await page.evaluate(() => (window as any).FastBeeAiMcpConnector.start());
@@ -792,7 +906,7 @@ test('pair proceeds without catalog when the types endpoint fails and marks it u
   await setup(page);
   await page.evaluate(() => { (window as any).typesFail = true; });
   const result = await page.evaluate(async (cloud: string) => {
-    return await (window as any).FastBeeAiMcpConnector.pair(cloud, 'ABCD234567');
+    return await (window as any).FastBeeAiMcpConnector.pair(cloud, 'ABCD234567', 'FBMCP2.' + 'A'.repeat(43));
   }, CLOUD);
   // 目录读取失败不阻断配对；云端外设工具按目录缺失失败关闭
   expect(result.ok).toBe(true);
@@ -833,7 +947,7 @@ test('multibyte catalog oversize drops the catalog by UTF-8 bytes without pairin
     w.PERIPHERAL_TYPES = big;
   });
   const result = await page.evaluate(async (cloud: string) => {
-    return await (window as any).FastBeeAiMcpConnector.pair(cloud, 'ABCD234567');
+    return await (window as any).FastBeeAiMcpConnector.pair(cloud, 'ABCD234567', 'FBMCP2.' + 'A'.repeat(43));
   }, CLOUD);
   expect(result.ok).toBe(true);
   const calls = await page.evaluate(() => (window as any).cloudCalls);
@@ -855,7 +969,7 @@ test('pair sends the real execution catalog with device capabilities', async ({ 
   const exec = pairCall.body.device.executionCatalog;
   expect(exec.schemaVersion).toBe(1);
   expect(exec.firmwareVersion).toBe('1.2.3');
-  expect(exec.configRevision).toBe('rev-a');
+  expect(exec.configRevision).toBe('rev-heartbeat');
   expect(exec.triggerTypes.map((t: any) => t.type)).toEqual([0, 1, 4, 5]);
   expect(exec.events.map((e: any) => e.id)).toEqual(['wifi_connected', 'system_boot']);
   expect(exec.actions.map((a: any) => a.value)).toEqual([0, 4, 6, 10]);
@@ -869,14 +983,15 @@ test('pair sends the real execution catalog with device capabilities', async ({ 
   expect(apiCalls).toContain('/api/periph-exec/events/static');
   expect(apiCalls).toContain('/api/periph-exec/action-types');
   expect(apiCalls).toContain('/api/periph-exec/controls');
-  expect(apiCalls).toContain('/api/mcp/config/snapshot');
+  expect(apiCalls).toContain('/api/mcp/capabilities');
+  expect(apiCalls).not.toContain('/api/mcp/config/snapshot');
 });
 
 test('pair proceeds without execution catalog when its endpoints fail and marks it unavailable', async ({ page }) => {
   await setup(page);
   await page.evaluate(() => { (window as any).execCatalogFail = true; });
   const result = await page.evaluate(async (cloud: string) => {
-    return await (window as any).FastBeeAiMcpConnector.pair(cloud, 'ABCD234567');
+    return await (window as any).FastBeeAiMcpConnector.pair(cloud, 'ABCD234567', 'FBMCP2.' + 'A'.repeat(43));
   }, CLOUD);
   // 执行目录读取失败不阻断配对；云端规则工具按目录缺失失败关闭
   expect(result.ok).toBe(true);
@@ -920,7 +1035,7 @@ test('capabilities refresh job carries flags only; catalog travels on its own bo
   calls = await page.evaluate(() => (window as any).cloudCalls);
   result = calls.find((c: any) => c.path.includes('job-exec-cat'));
   expect(result.body.status).toBe('SUCCEEDED');
-  expect(result.body.result.configRevision).toBe('rev-a');
+  expect(result.body.result.configRevision).toBe('rev-heartbeat');
   expect(result.body.result.actions).toHaveLength(4);
   expect(result.body.result.controls.gpio[0].id).toBe('rule_1');
 });
@@ -961,7 +1076,7 @@ test('action catalog without firmware metadata or with duplicate values is rejec
     w.ACTION_TYPES = bad;
   });
   const pairCall = await page.evaluate((cloud: string) => {
-    return (window as any).FastBeeAiMcpConnector.pair(cloud, 'ABCD234567').then(() =>
+    return (window as any).FastBeeAiMcpConnector.pair(cloud, 'ABCD234567', 'FBMCP2.' + 'A'.repeat(43)).then(() =>
       (window as any).cloudCalls.filter((c: any) => c.path === '/connector/v1/pair').pop());
   }, CLOUD);
   expect(pairCall.body.device.capabilities.executionCatalogAvailable).toBe(false);
@@ -982,7 +1097,7 @@ test('oversize execution catalog is dropped from its own bounded channel without
     w.CONTROLS = big;
   });
   const result = await page.evaluate(async (cloud: string) => {
-    return await (window as any).FastBeeAiMcpConnector.pair(cloud, 'ABCD234567');
+    return await (window as any).FastBeeAiMcpConnector.pair(cloud, 'ABCD234567', 'FBMCP2.' + 'A'.repeat(43));
   }, CLOUD);
   expect(result.ok).toBe(true);
   const calls = await page.evaluate(() => (window as any).cloudCalls);
@@ -1026,12 +1141,12 @@ test('near-boundary execution catalog DTO round-trips intact through the bounded
   expect(pairCall.body.device.capabilities.executionCatalogOversize).toBeUndefined();
 });
 
-test('snapshot failure marks the execution catalog fetch as failed, not merely unavailable', async ({ page }) => {
+test('revision failure marks the execution catalog fetch as failed, not merely unavailable', async ({ page }) => {
   await setup(page);
   // revision 绑定读取失败：目录整体标记失败（供云端能力刷新保留旧注册），不伪造内容
-  await page.evaluate(() => { (window as any).snapshotFail = true; });
+  await page.evaluate(() => { (window as any).revisionFail = true; });
   const result = await page.evaluate(async (cloud: string) => {
-    return await (window as any).FastBeeAiMcpConnector.pair(cloud, 'ABCD234567');
+    return await (window as any).FastBeeAiMcpConnector.pair(cloud, 'ABCD234567', 'FBMCP2.' + 'A'.repeat(43));
   }, CLOUD);
   expect(result.ok).toBe(true);
   const calls = await page.evaluate(() => (window as any).cloudCalls);
@@ -1054,6 +1169,33 @@ test('secret submission uses only the fixed device endpoint', async ({ page }) =
   expect(JSON.stringify(cloud)).not.toContain('secret-value');
 });
 
+test('network AI and weather secrets use fixed references and never reach cloud', async ({ page }) => {
+  await setup(page);
+  const result = await page.evaluate(async () => {
+    const w = window as any;
+    await w.FastBeeAiMcpConnector.submitSecret('network.staPassword', 'wifi-secret', 'secret-network');
+    await w.FastBeeAiMcpConnector.submitSecret('ai.apiKey', 'model-secret', 'secret-ai');
+    await w.FastBeeAiMcpConnector.submitSecret('weather.sources.local.apiKey', 'weather-secret', 'secret-weather');
+    await w.FastBeeAiMcpConnector.submitSecret('weather.sources.home_weather.apiKey', 'home-weather-secret', 'secret-home-weather');
+    let rejected = '';
+    try {
+      await w.FastBeeAiMcpConnector.submitSecret('network.enterprisePassword', 'unsupported', 'secret-unsupported');
+    } catch (error: any) { rejected = error.message; }
+    return { calls: w.apiPostCalls, cloud: w.cloudCalls, rejected };
+  });
+  expect(result.calls.map((call: any) => call.path)).toEqual([
+    '/api/mcp/secrets/network.staPassword',
+    '/api/mcp/secrets/ai.apiKey',
+    '/api/mcp/secrets/weather.sources.local.apiKey',
+    '/api/mcp/secrets/weather.sources.home_weather.apiKey',
+  ]);
+  expect(result.rejected).toBe('INVALID_ARGUMENT');
+  expect(JSON.stringify(result.cloud)).not.toContain('wifi-secret');
+  expect(JSON.stringify(result.cloud)).not.toContain('model-secret');
+  expect(JSON.stringify(result.cloud)).not.toContain('weather-secret');
+  expect(JSON.stringify(result.cloud)).not.toContain('home-weather-secret');
+});
+
 test('resource heartbeat contains measured values and omits unavailable fields', async ({ page }) => {
   await setup(page);
   const sample = await page.evaluate(async () => {
@@ -1074,4 +1216,61 @@ test('resource heartbeat contains measured values and omits unavailable fields',
   expect(sample.missing.dramFree).toBeUndefined();
   expect(sample.missing.psramFree).toBeUndefined();
   expect(sample.missing.configRevision).toBeUndefined();
+});
+
+test('maintenance confirmation and execute use fixed connector endpoints with token in header only', async ({ page }) => {
+  await setup(page);
+  await pair(page);
+  const result = await page.evaluate(async () => {
+    const w = window as any;
+    const original = w.fetch;
+    w.fetch = (url: string, opts: any = {}) => {
+      const u = new URL(url);
+      if (u.pathname === '/connector/v1/maintenance/confirmation') {
+        w.maintenanceConfirmation = { body: JSON.parse(opts.body), auth: opts.headers.Authorization || null };
+        return Promise.resolve({ status: 200, ok: true, json: async () => ({
+          operationId: '11111111-2222-4333-8444-555555555555', expiresAt: Date.now() + 60000 }) });
+      }
+      if (u.pathname.endsWith('/execute')) {
+        w.maintenanceExecute = { path: u.pathname, body: JSON.parse(opts.body), auth: opts.headers.Authorization || null };
+        return Promise.resolve({ status: 200, ok: true, json: async () => ({
+          operationId: '11111111-2222-4333-8444-555555555555', state: 'SUCCEEDED',
+          steps: [{ accepted: true, persisted: true, readback: true, observed: false, physicalConfirmed: false }] }) });
+      }
+      return original(url, opts);
+    };
+    const request = { action: 'RESTART', target: 'device', parameters: {},
+      currentRevision: 'rev-a', channel: 'DEVICE_BROWSER' };
+    const challenge = await w.FastBeeAiMcpConnector.requestMaintenanceConfirmation(request);
+    const executed = await w.FastBeeAiMcpConnector.executeMaintenance(challenge.operationId, request, 'CONFIRM');
+    return { challenge, executed, confirmation: w.maintenanceConfirmation, execute: w.maintenanceExecute };
+  });
+  expect(result.challenge.operationId).toBe('11111111-2222-4333-8444-555555555555');
+  expect(result.confirmation.body).toEqual({ action: 'RESTART', target: 'device', parameters: {},
+    currentRevision: 'rev-a', channel: 'DEVICE_BROWSER' });
+  expect(result.confirmation.auth).toBe('Bearer tok-1');
+  expect(result.execute.path).toBe('/connector/v1/maintenance/operations/11111111-2222-4333-8444-555555555555/execute');
+  expect(result.execute.auth).toBe('Bearer tok-1');
+  expect(result.execute.body.request).toEqual(result.confirmation.body);
+  expect(result.execute.body.decision).toBe('CONFIRM');
+  expect(result.executed.state).toBe('SUCCEEDED');
+  // token 与维护请求不得出现在 URL 中
+  expect(result.execute.path).not.toContain('tok-1');
+  expect(result.execute.path).not.toContain('RESTART');
+});
+
+test('maintenance helpers fail closed without a paired session', async ({ page }) => {
+  await setup(page);
+  const result = await page.evaluate(async () => {
+    const w = window as any;
+    const grab = async (fn: () => Promise<any>) => {
+      try { await fn(); return ''; } catch (error: any) { return error.message; }
+    };
+    return {
+      confirmation: await grab(() => w.FastBeeAiMcpConnector.requestMaintenanceConfirmation({ action: 'RESTART' })),
+      execute: await grab(() => w.FastBeeAiMcpConnector.executeMaintenance('op-1', {}, 'CONFIRM')),
+      cloudCalls: w.cloudCalls.length,
+    };
+  });
+  expect(result).toEqual({ confirmation: 'MCP_UNPAIRED', execute: 'MCP_UNPAIRED', cloudCalls: 0 });
 });

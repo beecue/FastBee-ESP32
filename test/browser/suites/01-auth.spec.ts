@@ -271,14 +271,9 @@ test.describe('Suite-01: 登录与认证', () => {
     }
   });
 
-  test('AUTH-020: 主题切换-亮暗切换', async ({ authPage }) => {
+  test('AUTH-020: 固定浅色主题-无切换入口', async ({ authPage }) => {
     await authPage.click('#user-dropdown-btn');
-    await authPage.click('#theme-toggle-item');
-    await authPage.waitForTimeout(500);
-    // 检查是否有暗色主题 class
-    const htmlClass = await authPage.locator('html').getAttribute('class');
-    // 再次切换回来
-    await authPage.click('#user-dropdown-btn');
-    await authPage.click('#theme-toggle-item');
+    await expect(authPage.locator('#theme-toggle-item, [data-action="toggleTheme"]')).toHaveCount(0);
+    await expect(authPage.locator('#app-container')).toBeVisible();
   });
 });

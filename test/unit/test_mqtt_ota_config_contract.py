@@ -1,3 +1,4 @@
+import subprocess
 import unittest
 from pathlib import Path
 
@@ -67,8 +68,8 @@ class MqttOtaConfigContractTests(unittest.TestCase):
         )
         lookup = function_body(
             MQTT_RUNTIME,
-            "int MQTTClient::findFastBeeOtaReplyTopicIndex() const",
-            "bool MQTTClient::hasUsableFastBeeOtaReplyTopic() const",
+            "int MQTTClient::findFastBeeOtaReplyTopicIndex(MqttTopicType topicType) const",
+            "bool MQTTClient::hasUsableFastBeeOtaReplyTopic(MqttTopicType topicType) const",
         )
         self.assertGreaterEqual(normalizer.count("buildFullTopicWithType"), 4)
         self.assertIn("config.publishTopics.erase", normalizer)
@@ -90,9 +91,9 @@ class MqttOtaConfigContractTests(unittest.TestCase):
             "_bindMqttBinaryOtaTopicGuard(container) {",
             "_syncMqttBinaryOtaTopicState(item, options) {",
         )
-        self.assertIn("Number(target.value) === 5", listener)
-        self.assertIn("topicInput.value = options.fastBeeOtaTopic", listener)
-        self.assertIn("autoPrefixInput.checked = false", listener)
+        self.assertIn("if (topicType === 5 || topicType === 6)", listener)
+        self.assertIn("options.fastBeeBinaryOtaTopic : options.fastBeeOtaTopic", listener)
+        self.assertIn("autoPrefixInput.checked = topicType === 6", listener)
         self.assertIn("/{deviceNum}/http/upgrade/reply", MQTT_UI)
         self.assertIn("/{deviceNum}/http/upgrade/set", MQTT_UI)
 
@@ -110,11 +111,51 @@ class MqttOtaConfigContractTests(unittest.TestCase):
         )
         self.assertIn("FastBeeOtaProtocol::validateBaseUrl(value, error)", validation)
 
-    def test_binary_ota_is_disabled_in_api_and_runtime(self):
-        self.assertIn("disableUnsupportedBinaryOtaTopics(mqttIn);", HANDLER)
-        self.assertIn("disableUnsupportedBinaryOtaTopics(mqtt);", HANDLER)
-        self.assertIn("OTA_BINARY publish is not supported; topic forced disabled", MQTT_RUNTIME)
-        self.assertIn("OTA_BINARY subscribe is not supported; topic forced disabled", MQTT_RUNTIME)
+    def test_binary_ota_uses_dedicated_fetch_command_and_reply_topics(self):
+        self.assertNotIn("topic forced disabled", MQTT_RUNTIME)
+        self.assertIn("/fetch/upgrade/reply", MQTT_RUNTIME)
+        self.assertIn("/fetch/upgrade/set", MQTT_RUNTIME)
+        manager = (ROOT / "src/protocols/ProtocolManager.cpp").read_text(encoding="utf-8")
+        self.assertIn("event.topicType = topicType;", manager)
+        self.assertIn("publishOtaReply(payload, event.topicType)", manager)
+        self.assertIn("hasUsableFastBeeOtaReplyTopic(MqttTopicType topicType)", MQTT_RUNTIME)
+        self.assertIn("findFastBeeOtaReplyTopicIndex(MqttTopicType topicType)", MQTT_RUNTIME)
+
+    def test_binary_ota_enabled_state_survives_web_and_api_round_trip(self):
+        self.assertNotIn("topicType == MQTT_TOPIC_TYPE_OTA_BINARY", HANDLER)
+        probe = r"""
+const fs = require('fs');
+const vm = require('vm');
+const sandbox = { AppState: {}, document: {}, console };
+vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), sandbox);
+const app = sandbox.AppState;
+const options = app._getMqttPublishTopicOptions({ topicType: 6, enabled: true });
+if (options.fastBeeBinaryOtaTopic !== '/{deviceNum}/fetch/upgrade/reply') {
+  throw new Error('binary OTA publish template is not canonical');
+}
+if (options.toggles.find(toggle => toggle.inputClass === options.enabledInputClass).disabled) {
+  throw new Error('binary OTA enable control is disabled');
+}
+const inputs = {
+  [options.topicInputClass]: { value: '/fetch/upgrade/reply' },
+  [options.qosInputClass]: { value: '1' },
+  [options.enabledInputClass]: { checked: true },
+  [options.autoPrefixInputClass]: { checked: true },
+  [options.topicTypeInputClass]: { value: '6' },
+  [options.retainInputClass]: { checked: false },
+};
+const item = { querySelector: selector => inputs[selector.slice(1)] || null };
+sandbox.document.getElementById = () => ({ querySelectorAll: () => [item] });
+const topics = app._collectMqttPublishTopics();
+if (topics.length !== 1 || topics[0].enabled !== true || topics[0].autoPrefix !== true) {
+  throw new Error('binary OTA enabled state was not preserved: ' + JSON.stringify(topics));
+}
+"""
+        result = subprocess.run(
+            ["node", "-e", probe, str(ROOT / "web-src/modules/runtime/protocol/mqtt-config.js")],
+            capture_output=True, text=True, timeout=15,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
 if __name__ == "__main__":

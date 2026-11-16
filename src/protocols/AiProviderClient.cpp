@@ -47,6 +47,7 @@ namespace {
 constexpr size_t kMaxResponseBytes = 65536;
 constexpr size_t kMaxMessageBytes = 2000;
 constexpr size_t kMaxDocumentBytes = 12288;
+constexpr size_t kMaxToolCatalogBytes = 32768;
 
 bool containsTool(const std::vector<String>& tools, const String& name) {
     for (const auto& tool : tools) if (tool == name) return true;
@@ -71,6 +72,87 @@ void addTool(JsonArray tools, const char* name, const char* description, bool ac
     required.add("name");
     required.add("pin");
 }
+
+bool containsSecretValue(JsonVariantConst value) {
+    if (value.is<JsonObjectConst>()) {
+        for (JsonPairConst field : value.as<JsonObjectConst>()) {
+            const String key = field.key().c_str();
+            if (key == "password" || key == "mqttSecret" || key == "authCode" || key == "apiKey" ||
+                key == "authorization" || key == "authHeader" || containsSecretValue(field.value())) return true;
+        }
+    } else if (value.is<JsonArrayConst>()) {
+        for (JsonVariantConst item : value.as<JsonArrayConst>()) {
+            if (containsSecretValue(item)) return true;
+        }
+    }
+    return false;
+}
+}
+
+bool AiProviderClient::validateToolCatalog(const String& catalogJson, String& error) {
+    if (catalogJson.isEmpty()) {
+        error = "";
+        return true;
+    }
+    if (catalogJson.length() > kMaxToolCatalogBytes || catalogJson.length() != std::strlen(catalogJson.c_str())) {
+        error = "AI_TOOL_CATALOG_TOO_LARGE";
+        return false;
+    }
+    JsonDocument document;
+    const auto parseError = deserializeJson(document, catalogJson);
+    if ((parseError && parseError != DeserializationError::InvalidInput) || document.overflowed() ||
+        !document.is<JsonArray>()) {
+        error = "AI_TOOL_CATALOG_INVALID";
+        return false;
+    }
+    JsonArrayConst tools = document.as<JsonArrayConst>();
+    if (tools.size() == 0 || tools.size() > 64) {
+        error = "AI_TOOL_CATALOG_INVALID";
+        return false;
+    }
+    std::vector<String> names;
+    for (JsonVariantConst tool : tools) {
+        if (!tool.is<JsonObjectConst>()) {
+            error = "AI_TOOL_CATALOG_INVALID";
+            return false;
+        }
+        for (JsonPairConst field : tool.as<JsonObjectConst>()) {
+            const String key = field.key().c_str();
+            if (key != "type" && key != "function") {
+                error = "AI_TOOL_CATALOG_INVALID";
+                return false;
+            }
+        }
+        if (tool["type"] != "function" || !tool["function"].is<JsonObjectConst>()) {
+            error = "AI_TOOL_CATALOG_INVALID";
+            return false;
+        }
+        JsonObjectConst function = tool["function"];
+        for (JsonPairConst field : function) {
+            const String key = field.key().c_str();
+            if (key != "name" && key != "description" && key != "parameters") {
+                error = "AI_TOOL_CATALOG_INVALID";
+                return false;
+            }
+        }
+        if (!function["name"].is<JsonString>()) {
+            error = "AI_TOOL_CATALOG_INVALID";
+            return false;
+        }
+        const String name = function["name"].as<const char*>();
+        if (name.isEmpty() || name.length() > 128 || containsTool(names, name) ||
+            (name != "create_dht_sensor" && !AiMcpToolBridge::isAllowed(name))) {
+            error = "AI_UNSUPPORTED_TOOL";
+            return false;
+        }
+        if (name == "execute_device_maintenance" || containsSecretValue(tool)) {
+            error = "AI_TOOL_CATALOG_INVALID";
+            return false;
+        }
+        names.push_back(name);
+    }
+    error = "";
+    return true;
 }
 
 bool AiProviderClient::terminalAllowed(uint32_t deadlineAtMs, const std::atomic<bool>* cancelRequested) {
@@ -285,19 +367,24 @@ bool AiProviderClient::buildRequest(const AiProviderRequest& request, JsonDocume
         result["tool_call_id"] = request.toolCallId;
         result["content"] = request.toolResult;
     }
-    JsonArray tools = output["tools"].to<JsonArray>();
-    if (request.allowedTools.empty() || containsTool(request.allowedTools, "create_dht_sensor")) {
-        addTool(tools, "create_dht_sensor", "Create a DHT sensor proposal", false);
-    }
-    for (const auto& name : request.allowedTools) {
-        if (name == "create_gpio_output" || name == "create_dht_sensor") continue;
-        JsonObject tool = tools.add<JsonObject>();
-        tool["type"] = "function";
-        tool["function"]["name"] = name;
-        tool["function"]["description"] = "Call the named read-only or draft MCP tool through the browser";
-        if (!AiMcpToolBridge::writeToolSchema(name, tool["function"]["parameters"].to<JsonObject>())) {
-            error = "AI_UNSUPPORTED_TOOL";
-            return false;
+    if (!request.mcpToolCatalogJson.isEmpty()) {
+        if (!validateToolCatalog(request.mcpToolCatalogJson, error)) return false;
+        output["tools"].set(serialized(request.mcpToolCatalogJson.c_str()));
+    } else {
+        JsonArray tools = output["tools"].to<JsonArray>();
+        if (request.allowedTools.empty() || containsTool(request.allowedTools, "create_dht_sensor")) {
+            addTool(tools, "create_dht_sensor", "Create a DHT sensor proposal", false);
+        }
+        for (const auto& name : request.allowedTools) {
+            if (name == "create_gpio_output" || name == "create_dht_sensor") continue;
+            JsonObject tool = tools.add<JsonObject>();
+            tool["type"] = "function";
+            tool["function"]["name"] = name;
+            tool["function"]["description"] = "Call the named read-only or draft MCP tool through the browser";
+            if (!AiMcpToolBridge::writeToolSchema(name, tool["function"]["parameters"].to<JsonObject>())) {
+                error = "AI_UNSUPPORTED_TOOL";
+                return false;
+            }
         }
     }
     error = "";
@@ -327,12 +414,12 @@ bool AiProviderClient::parseResponse(const String& body, const std::vector<Strin
         return false;
     }
     const bool hasTools = !message["tool_calls"].isNull();
-    const bool hasContent = message["content"].is<JsonString>();
-    if (hasTools == hasContent) {
+    const bool hasContent = message["content"].is<JsonString>() && message["content"].as<JsonString>().size() > 0;
+    if (!hasTools && !hasContent) {
         error = "AI_INVALID_RESPONSE";
         return false;
     }
-    if (hasContent) {
+    if (hasContent && !hasTools) {
         const String text = message["content"].as<const char*>();
         if (text.isEmpty() || text.length() > 16384) {
             error = "AI_INVALID_RESPONSE";
@@ -350,10 +437,14 @@ bool AiProviderClient::parseResponse(const String& body, const std::vector<Strin
     JsonObjectConst call = calls[0];
     for (JsonPairConst field : call) {
         const String key = field.key().c_str();
-        if (key != "id" && key != "type" && key != "function") {
+        if (key != "index" && key != "id" && key != "type" && key != "function") {
             error = "AI_INVALID_TOOL_CALL";
             return false;
         }
+    }
+    if (!call["index"].isNull() && (!call["index"].is<JsonInteger>() || call["index"].as<int>() < 0)) {
+        error = "AI_INVALID_TOOL_CALL";
+        return false;
     }
     if (!call["id"].is<JsonString>() || call["id"].as<JsonString>().size() == 0 ||
         call["id"].as<JsonString>().size() > 128 || call["type"] != "function" ||
@@ -433,6 +524,7 @@ AiProviderResult AiProviderClient::completePost(AiProviderHttpClient& http, cons
             }
         }
     }
+    if (status >= 300) result.detail = String(status);
     http.end();
     return result;
 }
@@ -472,6 +564,8 @@ AiProviderResult AiProviderClient::complete(const AiProviderRequest& request, Ai
     http.setTimeout(remaining() > 20000 ? 20000 : remaining());
     http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
     http.setReuse(false);
+    const char* responseHeaders[] = {"Transfer-Encoding", "Content-Encoding"};
+    http.collectHeaders(responseHeaders, 2);
     http.addHeader("Content-Type", "application/json");
     http.addHeader("Accept", "application/json");
     http.addHeader("Authorization", "Bearer " + request.config.apiKey);

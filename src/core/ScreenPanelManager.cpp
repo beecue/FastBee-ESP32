@@ -811,8 +811,28 @@ bool ScreenPanelManager::loadConfigFile(const String& path, String& configJson,
 
 bool ScreenPanelManager::copyConfig(JsonDocument& out, uint32_t& revision,
                                     bool& persisted) const {
+    if (!_initialized) {
+        String loaded;
+        uint32_t loadedRevision = 1;
+        bool needsMigration = false;
+        persisted = loadConfigFile(CONFIG_FILE, loaded, loadedRevision, &needsMigration);
+        if (!persisted) {
+            const String backup = String(CONFIG_FILE) + ".bak";
+            persisted = loadConfigFile(backup, loaded, loadedRevision, &needsMigration);
+        }
+        if (!persisted) {
+            JsonDocument defaults;
+            makeDefaultConfig(defaults);
+            out.set(defaults);
+            revision = 1;
+            return !out.overflowed();
+        }
+        if (deserializeJson(out, loaded.c_str(), loaded.length())) return false;
+        revision = loadedRevision;
+        return !out.overflowed();
+    }
     PanelLock lock(_mutex);
-    if (!lock.locked() || !_initialized) return false;
+    if (!lock.locked()) return false;
     if (deserializeJson(out, _configJson.c_str(), _configJson.length())) return false;
     revision = _revision;
     persisted = _persisted;

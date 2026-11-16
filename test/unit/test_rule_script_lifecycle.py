@@ -55,7 +55,7 @@ class RuleScriptLifecycleTests(unittest.TestCase):
         mqtt = (ROOT/'src/protocols/MQTTClient.cpp').read_text(encoding='utf-8')
         queue = definition(mqtt, 'bool MQTTClient::queueTopicMessage(')
         self.assertIn('isUserEnabled("ruleScript")', queue)
-        self.assertIn('copyCheckedText(payload, message.c_str(), message.length(), MQTT_SLOT_MAX_PAYLOAD)', queue)
+        self.assertIn('queueReportDataEncoded(message.c_str(), static_cast<uint16_t>(message.length()),', queue)
         receive = definition(mqtt, 'void MQTTClient::mqttCallback(')
         self.assertIn('!isOtaProtocol && !isRawModbusCommand &&', receive)
         self.assertIn('shouldEnable("ruleScript")', receive)

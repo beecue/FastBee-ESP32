@@ -183,7 +183,7 @@ struct TestLease {
     MQTTClient* operator->() const { return client; }
     MQTTClient* get() const { return client; }
 };
-struct ExecAction { String actionValue = "script"; };
+ExecAction scriptAction() { ExecAction action; action.actionValue = "script"; return action; }
 static std::vector<ScriptCommand> parsedCommands;
 std::vector<ScriptCommand> ScriptEngine::parse(const String&) { return parsedCommands; }
 bool ScriptEngine::validate(const std::vector<ScriptCommand>&,String&) { return true; }
@@ -246,7 +246,7 @@ int main(int argc,char** argv) {
         PeriphExecExecutor executor;
         bool sourceRejected = true;
         FastBee::OrdinaryControlResult result;
-        assert(!executor.executeScriptAction(ExecAction{}, origin, &sourceRejected, nullptr, &result));
+        assert(!executor.executeScriptAction(scriptAction(), origin, &sourceRejected, nullptr, &result));
         assert(!sourceRejected && result.evaluated && !result.accepted);
         assert(!strcmp(result.reason, "CONTROL_CONTEXT_REQUIRED") && !strcmp(result.targetId, "led"));
         assert(pm.ordinaryCalls == 0 && pm.namedWriteCalls == 0 && tickerStops == 0);
@@ -272,7 +272,7 @@ int main(int argc,char** argv) {
         context.request.actor = {FastBee::OrdinaryControl::Source::Rule, 7};
         context.request.operation = 23; context.configEpoch = 7; context.uartOrigin = origin;
         FastBee::OrdinaryControlResult result;
-        const bool ok = executor.executeScriptAction(ExecAction{}, origin, &sourceRejected, &context, &result);
+        const bool ok = executor.executeScriptAction(scriptAction(), origin, &sourceRejected, &context, &result);
         assert(ok == accepted && !sourceRejected);
         // A rejected command is tried once. No following output, replay or
         // rollback of an already accepted prefix is allowed by the script.
@@ -310,7 +310,7 @@ int main(int argc,char** argv) {
         else if(scenario=="bind_disabled") {expected=false;expectedPublishes=expectedOutputs=0;}
         else assert(false);
         PeriphExecExecutor executor;bool sourceRejected=false;
-        const bool ok=executor.executeScriptAction(ExecAction{},origin,&sourceRejected);
+        const bool ok=executor.executeScriptAction(scriptAction(),origin,&sourceRejected);
         assert(ok==expected && sourceRejected==sourceFailed);
         assert(publications==expectedPublishes && writes==expectedOutputs && leases==0);
         if(scenario=="bind_no_mqtt" || scenario=="bind_disabled") assert(acquisitions==0);

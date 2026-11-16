@@ -5,8 +5,9 @@
 # PlatformIO build directories
 .pio/
 
-# Python bytecode
+# Python bytecode and test cache
 __pycache__/
+.pytest_cache/
 *.pyc
 *.pyo
 *.pyd

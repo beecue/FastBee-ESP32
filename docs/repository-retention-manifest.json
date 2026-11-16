@@ -55,6 +55,15 @@
       "retention": "manifest-controlled-never-generic-clean"
     },
     {
+      "path": "test/browser/artifacts/screen-panel",
+      "classification": "generated-test-screenshots",
+      "status": "removed",
+      "owner": "web-quality",
+      "tracked": false,
+      "removedAt": "2026-11-16",
+      "reason": "22 张历史屏幕面板截图属于浏览器测试输出，目录已由 .gitignore 排除且没有测试或文档引用"
+    },
+    {
       "path": "tmp",
       "classification": "mixed-run-output",
       "status": "needs-owner",
@@ -284,11 +293,12 @@
     {
       "path": "images/case-device-modbus.png",
       "classification": "duplicate",
-      "status": "quarantine-pending",
+      "status": "removed",
       "owner": "documentation",
-      "tracked": true,
+      "tracked": false,
       "canonical": "images/device.png",
-      "reviewAfter": "2026-11-13"
+      "removedAt": "2026-11-16",
+      "reason": "与 images/device.png 完全重复且无引用，隔离复核期已于 2026-11-13 到期"
     },
     {
       "path": "images/device.png",
@@ -393,74 +403,83 @@
     {
       "path": "images/device_02.png",
       "classification": "unreferenced-asset",
-      "status": "needs-owner",
+      "status": "removed",
       "owner": "documentation",
-      "tracked": true,
-      "reviewAfter": "2026-11-13"
+      "tracked": false,
+      "removedAt": "2026-11-16",
+      "reason": "全仓无引用，复核日期 2026-11-13 已到期"
     },
     {
       "path": "images/device_03.png",
       "classification": "unreferenced-asset",
-      "status": "needs-owner",
+      "status": "removed",
       "owner": "documentation",
-      "tracked": true,
-      "reviewAfter": "2026-11-13"
+      "tracked": false,
+      "removedAt": "2026-11-16",
+      "reason": "全仓无引用，复核日期 2026-11-13 已到期"
     },
     {
       "path": "images/device_04.png",
       "classification": "unreferenced-asset",
-      "status": "needs-owner",
+      "status": "removed",
       "owner": "documentation",
-      "tracked": true,
-      "reviewAfter": "2026-11-13"
+      "tracked": false,
+      "removedAt": "2026-11-16",
+      "reason": "全仓无引用，复核日期 2026-11-13 已到期"
     },
     {
       "path": "images/device_05.png",
       "classification": "unreferenced-asset",
-      "status": "needs-owner",
+      "status": "removed",
       "owner": "documentation",
-      "tracked": true,
-      "reviewAfter": "2026-11-13"
+      "tracked": false,
+      "removedAt": "2026-11-16",
+      "reason": "全仓无引用，复核日期 2026-11-13 已到期"
     },
     {
       "path": "images/device_06.png",
       "classification": "unreferenced-asset",
-      "status": "needs-owner",
+      "status": "removed",
       "owner": "documentation",
-      "tracked": true,
-      "reviewAfter": "2026-11-13"
+      "tracked": false,
+      "removedAt": "2026-11-16",
+      "reason": "全仓无引用，复核日期 2026-11-13 已到期"
     },
     {
       "path": "images/device_08.png",
       "classification": "unreferenced-asset",
-      "status": "needs-owner",
+      "status": "removed",
       "owner": "documentation",
-      "tracked": true,
-      "reviewAfter": "2026-11-13"
+      "tracked": false,
+      "removedAt": "2026-11-16",
+      "reason": "全仓无引用，复核日期 2026-11-13 已到期"
     },
     {
       "path": "images/device_09.png",
       "classification": "unreferenced-asset",
-      "status": "needs-owner",
+      "status": "removed",
       "owner": "documentation",
-      "tracked": true,
-      "reviewAfter": "2026-11-13"
+      "tracked": false,
+      "removedAt": "2026-11-16",
+      "reason": "全仓无引用，复核日期 2026-11-13 已到期"
     },
     {
       "path": "images/device_10.png",
       "classification": "unreferenced-asset",
-      "status": "needs-owner",
+      "status": "removed",
       "owner": "documentation",
-      "tracked": true,
-      "reviewAfter": "2026-11-13"
+      "tracked": false,
+      "removedAt": "2026-11-16",
+      "reason": "全仓无引用，复核日期 2026-11-13 已到期"
     },
     {
       "path": "images/qq.jpg",
       "classification": "unreferenced-asset",
-      "status": "needs-owner",
+      "status": "removed",
       "owner": "documentation",
-      "tracked": true,
-      "reviewAfter": "2026-11-13"
+      "tracked": false,
+      "removedAt": "2026-11-16",
+      "reason": "全仓无引用，复核日期 2026-11-13 已到期"
     },
     {
       "path": "dist/firmware/all-latest",

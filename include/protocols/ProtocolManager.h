@@ -281,6 +281,7 @@ private:
 
     struct FastBeeOtaReplyEvent {
         int32_t taskId;
+        MqttTopicType topicType;
         uint8_t status;
         uint8_t progress;
         char version[32];
@@ -310,7 +311,8 @@ private:
     void handleFastBeeOtaCommand(const String& message, MqttTopicType topicType);
     void queueFastBeeOtaReply(int32_t taskId, const String& version,
                               uint8_t status, uint8_t progress,
-                              const String& error = "");
+                              const String& error = "",
+                              MqttTopicType topicType = MqttTopicType::OTA_UPGRADE);
     void processFastBeeOtaReplies();
 #endif
 #if FASTBEE_ENABLE_MODBUS

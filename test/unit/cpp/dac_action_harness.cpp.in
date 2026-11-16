@@ -10,21 +10,10 @@
 #include <string>
 #include <thread>
 
-class String : public std::string {
-public:
-    using std::string::string;
-    String()=default;
-    String(const std::string& s):std::string(s){}
-    bool isEmpty() const { return empty(); }
-    char charAt(size_t index) const { return index < size() ? at(index) : '\0'; }
-    long toInt() const { return std::strtol(c_str(), nullptr, 10); }
-};
 enum class PeripheralType { DAC, UART, GPIO_PWM_OUTPUT, GPIO_ANALOG_OUTPUT, GPIO_DIGITAL_OUTPUT };
 enum class GPIOState { STATE_LOW, STATE_HIGH, STATE_UNDEFINED };
 enum class PeripheralStatus { PERIPHERAL_DISABLED, PERIPHERAL_ENABLED,
     PERIPHERAL_INITIALIZED, PERIPHERAL_RUNNING, PERIPHERAL_ERROR };
-enum class ExecActionType { ACTION_SET_DAC, ACTION_SET_PWM, ACTION_HIGH, ACTION_LOW,
-    ACTION_HIGH_INVERTED, ACTION_LOW_INVERTED, ACTION_BREATHE, ACTION_GPIO_TOGGLE, ACTION_BLINK };
 struct PeripheralConfig {
     String id="dac"; bool enabled=true; PeripheralType type=PeripheralType::DAC;
     uint8_t pin=25, pinCount=1; uint8_t getPrimaryPin() const { return pin; }
@@ -42,7 +31,7 @@ struct Runtime {
     bool memorySuspended=false, memoryCleanupPending=false;
     PeripheralStatus status=PeripheralStatus::PERIPHERAL_INITIALIZED;
 };
-struct ExecAction { String targetPeriphId="dac"; };
+ExecAction dacAction() { ExecAction action; action.targetPeriphId = "dac"; return action; }
 namespace FastBee {
 static bool adcBusy=false;
 bool adcPinUnavailable(uint8_t) { return adcBusy; }
@@ -67,7 +56,6 @@ struct Logger {
 #define LOG_WARNING(text) do {} while(0)
 static unsigned rawDacWrites=0;
 void dacWrite(uint8_t,uint8_t) { ++rawDacWrites; }
-static uint32_t millis() { return 50; }
 bool ledcWrite(uint8_t,uint32_t) { assert(false && "DAC fixture must never call LEDC"); return false; }
 // @scalar_mapping@
 namespace OC=FastBee::OrdinaryControl;
@@ -169,7 +157,7 @@ static bool executeManual(PeripheralManager& pm,const String& text) {
 }
 
 static bool execute(PeripheralManager& pm,const String& effectiveValue) {
-    const ExecAction action;
+    const ExecAction action = dacAction();
     const auto context=capturedContext(OC::Source::Rule);
     const auto* control=&context;
     FastBee::OrdinaryControlResult result;
@@ -238,7 +226,7 @@ int main(int argc,char** argv) {
         }
         assert(count(Op::DacNew)==1 && count(Op::DacWrite)==256 && rawDacWrites==0);
         assert(snapshot(pm).count==1 && !snapshot(pm).leases[0].fault);
-        assert(pm.runtimeStates["dac"].lastError.empty()); return 0;
+        assert(pm.runtimeStates["dac"].lastError.isEmpty()); return 0;
     }
     if(scenario=="legacy_bypass") {
         const uint8_t value=42;

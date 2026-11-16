@@ -26,7 +26,7 @@
     "logViewer": { "enabled": false },
     "fileLogging": { "enabled": false },
     "userAdmin": { "enabled": false },
-    "aiAssistant": { "enabled": false },
+    "aiAssistant": { "enabled": true },
     "ble": { "enabled": false },
     "ethernet": { "enabled": false },
     "cellular": { "enabled": false }

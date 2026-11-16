@@ -126,6 +126,7 @@ const save=()=>fs.writeFileSync(path.join(out,'report.json'),JSON.stringify(repo
             const files=new DataTransfer();files.items.add(new File(['{}'],'bundle.json',{type:'application/json'}));input.files=files.files;
             window.outcomeWrites=[];window.outcomeErrors=[];window.outcomeSuccess=[];window.outcomeInvalidations=0;
             window.Notification={error:value=>outcomeErrors.push(value),success:value=>outcomeSuccess.push(value),warning:()=>{}};
+            window.FBConfirm=async()=>true;
             window.apiInvalidateCache=()=>{outcomeInvalidations++;};
             window.runOutcome=scenario=>{
                 outcomeWrites=[];outcomeErrors=[];outcomeSuccess=[];outcomeInvalidations=0;

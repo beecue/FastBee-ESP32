@@ -2,7 +2,7 @@
  * FastBee AI MCP 浏览器连接器（Task 3）
  *
  * 在已登录的设备 Web 页面内运行，作为云端 MCP 服务与设备同源 API 之间的有界转发通道：
- * - 配对码/连接器 token 只存 sessionStorage，不写设备 Flash、URL、日志或模型上下文；
+ * - 公司授权码只随配对请求上报；连接器 token 只存 sessionStorage，均不写设备 Flash、URL、日志或模型上下文；
  * - 只执行固定类型白名单任务，拒绝任何携带 URL/方法的任务；
  * - 设备调用使用页面现有同源认证；写操作仅限 Task 4 固定配置预检/应用/回读/回滚事务；
  * - 长轮询等待上限 20 秒；页面离线/隐藏/离页时停止轮询并上报最后状态，bfcache 恢复（pageshow persisted）自动继续；
@@ -16,7 +16,7 @@
     var SCHEMA_VERSION = '1';
     var MAX_POLL_WAIT_MS = 20000;
     var MAX_RESULT_BYTES = 16384;
-    var MAX_SNAPSHOT_RESULT_BYTES = 49152;
+    var MAX_SNAPSHOT_RESULT_BYTES = 96 * 1024;
     // 配对能力载荷上限（云端注册存储上限 16 KiB，留 1 KiB 余量）；
     // 超限时放弃外设目录而不是截断伪造，云端外设工具保持失败关闭
     var MAX_CAPABILITIES_BYTES = 15360;
@@ -40,17 +40,27 @@
         'network': '/api/network/config',
         'screenPanel': '/api/screen-panel/config'
     };
-    var SNAPSHOT_SECTIONS = Object.assign({ aiKey: true }, Object.keys(SECTION_PATHS).filter(function (key) {
-        return key !== 'screenPanel';
-    }).reduce(function (rows, key) {
+    var SNAPSHOT_SECTIONS = Object.assign({ aiKey: true, weather: true, irKeys: true, rfKeys: true,
+        sdRecorder: true }, Object.keys(SECTION_PATHS).reduce(function (rows, key) {
         rows[key] = true;
         return rows;
     }, {}));
-    var ALLOWED_JOB_KEYS = ['jobId', 'type', 'section', 'idempotencyKey', 'deadlineAt', 'leaseExpiresAt',
+    var SECRET_REFS = ['protocol.mqtt.password', 'protocol.mqtt.mqttSecret', 'protocol.mqtt.authCode',
+        'network.staPassword', 'network.apPassword', 'network.networks.0.password', 'network.networks.1.password',
+        'network.networks.2.password', 'ai.apiKey', 'weather.sources.local.apiKey'];
+    var ALLOWED_JOB_KEYS = ['jobId', 'type', 'section', 'peripheralId', 'idempotencyKey', 'deadlineAt', 'leaseExpiresAt',
         'status', 'duplicate', 'draftId', 'baseRevision', 'currentRevision', 'approvalHash', 'deviceIdempotencyKey',
-        'operations', 'operationId'];
+        'operations', 'operationId', 'action', 'target', 'parameters', 'channel'];
     var FORBIDDEN_JOB_KEYS = ['url', 'method', 'headers', 'body', 'path'];
-    var UNCERTAIN_RESULT_JOB_TYPES = ['device.config.apply', 'device.config.rollback', 'device.config.readback'];
+    var UNCERTAIN_RESULT_JOB_TYPES = ['device.config.apply', 'device.config.rollback', 'device.config.readback',
+        'device.maintenance.execute'];
+    var maintenanceFirmware = null;
+    var maintenanceSecrets = null;
+    var maintenanceUploadController = null;
+
+    function isSecretRef(value) {
+        return SECRET_REFS.indexOf(value) >= 0 || /^weather\.sources\.[A-Za-z0-9_-]{1,40}\.apiKey$/.test(value);
+    }
 
     var session = null; // {cloudBase, token, tokenExpiresAt, sessionExpiresAt, deviceId}
     var running = false;
@@ -80,9 +90,13 @@
         return window.fetch(path, fetchOptions).finally(function () { clearTimeout(timer); });
     }
 
+    function _managedDevicePath(path) {
+        return path.indexOf('/api/mcp/config/') === 0 || path.indexOf('/api/mcp/maintenance/') === 0;
+    }
+
     function _deviceGet(path) {
         function unwrap(resp) {
-            if (path.indexOf('/api/mcp/config/') === 0) return _unwrapManaged(path, resp);
+            if (_managedDevicePath(path)) return _unwrapManaged(path, resp);
             if (!resp || resp.success !== true) throw new Error('DEVICE_API_FAILED');
             return resp.data;
         }
@@ -91,7 +105,7 @@
         }
         return _deviceFetch(path, { credentials: 'same-origin' }, _deviceTimeoutMs(path)).then(function (resp) {
             return resp.json().then(function (body) {
-                if (!resp.ok && path.indexOf('/api/mcp/config/') !== 0) throw new Error('DEVICE_API_FAILED');
+                if (!resp.ok && !_managedDevicePath(path)) throw new Error('DEVICE_API_FAILED');
                 return unwrap(body);
             }, function () { throw new Error('DEVICE_API_FAILED'); });
         });
@@ -123,7 +137,7 @@
 
     function _validOperationState(state) {
         return ['SUCCEEDED', 'FAILED', 'UNKNOWN', 'ROLLED_BACK', 'PARTIAL_APPLY', 'PARTIAL_ROLLBACK',
-            'APPLYING', 'ROLLING_BACK'].indexOf(state) >= 0;
+            'APPLYING', 'ROLLING_BACK', 'UPLOAD_REQUIRED'].indexOf(state) >= 0;
     }
 
     function _validStepState(state) {
@@ -164,12 +178,16 @@
             'PREFLIGHT_FAILED', 'CONFIRMATION_REQUIRED', 'CONFIRMATION_EXPIRED', 'SECRET_REQUIRED', 'DRAFT_CONFLICT',
             'DRAFT_NOT_FOUND', 'DEVICE_NOT_FOUND', 'DEVICE_IDENTITY_CONFLICT', 'OPERATION_IN_PROGRESS', 'QUOTA_EXCEEDED',
             'MANUAL_RECOVERY_REQUIRED', 'IDEMPOTENCY_CONFLICT', 'IDEMPOTENCY_KEY_CONFLICT', 'AUDIT_UNAVAILABLE',
-            'FORBIDDEN', 'UNAUTHENTICATED', 'SAVE_FAILED', 'PERSIST_FAILED', 'PARTIAL_APPLY', 'PARTIAL_ROLLBACK'].indexOf(code) >= 0;
+            'FORBIDDEN', 'UNAUTHENTICATED', 'SAVE_FAILED', 'PERSIST_FAILED', 'PARTIAL_APPLY', 'PARTIAL_ROLLBACK',
+            'CONFIG_IMPORT_BUSY_OR_PENDING_RESTART', 'CONFIG_PENDING_RESTART',
+            'DEVICE_BROWSER_REQUIRED', 'MAINTENANCE_REJECTED', 'ACCOUNT_UPDATE_REJECTED', 'FACTORY_RESET_FAILED',
+            'OTA_BEGIN_FAILED', 'OTA_OFFSET_CONFLICT', 'OTA_SIZE_EXCEEDED', 'OTA_SIZE_CONFLICT',
+            'OTA_SHA256_CONFLICT', 'OTA_OPERATION_CONFLICT', 'MAINTENANCE_UPLOAD_REQUIRED'].indexOf(code) >= 0;
     }
 
     function _unwrapManaged(path, resp) {
         if (!_isObject(resp)) throw new Error('OUTCOME_UNKNOWN');
-        var managedConfig = path.indexOf('/api/mcp/config/') === 0;
+        var managedConfig = _managedDevicePath(path);
         var secretRequest = path.indexOf('/api/mcp/secrets/') === 0;
         if (resp.success === true) {
             var data = managedConfig ? resp : resp.data;
@@ -199,6 +217,9 @@
         if (typeof window.apiPostJson === 'function') {
             return Promise.resolve(window.apiPostJson(path, payload, _deviceTimeoutMs(path))).then(function (resp) {
                 return _unwrapManaged(path, resp);
+            }, function (err) {
+                if (err && err.data) return _unwrapManaged(path, err.data);
+                throw err;
             });
         }
         return _deviceFetch(path, {
@@ -268,7 +289,7 @@
     var EXEC_EVENTS_PATH = '/api/periph-exec/events/static';
     var EXEC_ACTION_TYPES_PATH = '/api/periph-exec/action-types';
     var EXEC_CONTROLS_PATH = '/api/periph-exec/controls';
-    var EXEC_SNAPSHOT_PATH = '/api/mcp/config/snapshot';
+    var EXEC_REVISION_PATH = '/api/mcp/capabilities';
     var EXEC_CATALOG_SCHEMA_VERSION = 1;
     var EXEC_CONTROL_GROUPS = ['gpio', 'modbus', 'system', 'script', 'sensor', 'other'];
     // 执行目录的独立传输上界（独立于能力载荷预算）：
@@ -367,10 +388,10 @@
             _deviceGet(EXEC_EVENTS_PATH).catch(function () { return null; }),
             _deviceGet(EXEC_ACTION_TYPES_PATH).catch(function () { return null; }),
             _deviceGet(EXEC_CONTROLS_PATH).catch(function () { return null; }),
-            _deviceGet(EXEC_SNAPSHOT_PATH).catch(function () { return null; })
+            _deviceGetRaw(EXEC_REVISION_PATH).catch(function () { return null; })
         ]).then(function (results) {
-            var snapshot = results[4];
-            var configRevision = snapshot && _isNonBlankString(snapshot.revision, 128) ? snapshot.revision : null;
+            var capabilities = results[4];
+            var configRevision = capabilities && _isNonBlankString(capabilities.revision, 128) ? capabilities.revision : null;
             if (!configRevision || !_validTriggerTypes(results[0]) || !_validEvents(results[1])
                     || !_validActionTypes(results[2]) || !_validControls(results[3])) {
                 return { failed: true };
@@ -512,8 +533,9 @@
         return combined;
     }
 
-    function pair(cloudBase, code) {
-        if (!cloudBase || !code || typeof cloudBase !== 'string' || typeof code !== 'string') {
+    function pair(cloudBase, code, authorizationCode) {
+        if (!cloudBase || !code || !authorizationCode || typeof cloudBase !== 'string'
+                || typeof code !== 'string' || typeof authorizationCode !== 'string') {
             return Promise.resolve({ ok: false, error: 'INVALID_ARGUMENT' });
         }
         var base = cloudBase.replace(/\/+$/, '');
@@ -539,6 +561,7 @@
                 chipModel: chip.model || '',
                 firmwareVersion: (sys.device && sys.device.firmwareVersion) || '',
                 schemaVersion: SCHEMA_VERSION,
+                authorizationCode: authorizationCode,
                 capabilities: _buildCapabilities(results[1], results[3], results[4], results[5]),
                 // 执行目录独立有界传输（不占能力载荷预算；云端独立列存储）
                 executionCatalog: results[4] && results[4].failed === false ? results[4].catalog : null
@@ -571,6 +594,97 @@
 
     // ---------- 任务执行（固定白名单；写类型仅 Task 4 配置事务） ----------
 
+    function _clearMaintenanceLocal() {
+        if (maintenanceUploadController) {
+            maintenanceUploadController.abort();
+            maintenanceUploadController = null;
+        }
+        maintenanceFirmware = null;
+        maintenanceSecrets = null;
+    }
+
+    function prepareMaintenanceOta(file) {
+        if (!file || !/^[A-Za-z0-9_.:@-]{1,64}$/.test(file.name) || file.size <= 0
+                || file.size > 16 * 1024 * 1024 || !window.crypto || !window.crypto.subtle) {
+            return Promise.reject(new Error('INVALID_ARGUMENT'));
+        }
+        return file.arrayBuffer().then(function (bytes) {
+            return window.crypto.subtle.digest('SHA-256', bytes).then(function (digest) {
+                var hex = Array.from(new Uint8Array(digest), function (value) {
+                    return value.toString(16).padStart(2, '0');
+                }).join('');
+                maintenanceFirmware = { file: file, fileName: file.name, sizeBytes: file.size, sha256: hex };
+                return { fileName: file.name, sizeBytes: file.size, sha256: hex };
+            });
+        });
+    }
+
+    function setMaintenanceSecrets(values) {
+        maintenanceSecrets = values ? {
+            currentPassword: values.currentPassword || '', newPassword: values.newPassword || ''
+        } : null;
+    }
+
+    function _maintenancePayload(job) {
+        var payload = {
+            operationId: job.operationId, currentRevision: job.currentRevision, approvalHash: job.approvalHash,
+            deviceIdempotencyKey: job.deviceIdempotencyKey, action: job.action, target: job.target,
+            parameters: job.parameters, channel: job.channel
+        };
+        if (maintenanceSecrets && ['FACTORY_RESET', 'ACCOUNT_UPDATE'].indexOf(job.action) >= 0) {
+            payload.secretValues = {
+                currentPassword: maintenanceSecrets.currentPassword,
+                newPassword: maintenanceSecrets.newPassword
+            };
+        }
+        return payload;
+    }
+
+    function _deviceOtaChunk(operationId, index, bytes, final) {
+        maintenanceUploadController = new AbortController();
+        var path = '/api/mcp/maintenance/ota?operationId=' + encodeURIComponent(operationId)
+            + '&index=' + index + '&final=' + (final ? 'true' : 'false');
+        return window.fetch(path, {
+            method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/octet-stream' },
+            body: bytes, signal: maintenanceUploadController.signal
+        }).then(function (resp) {
+            return resp.json().then(function (body) {
+                if (!resp.ok && (!body || body.success !== false)) throw new Error('OUTCOME_UNKNOWN');
+                return _unwrapManaged(path, body);
+            }, function () { throw new Error('OUTCOME_UNKNOWN'); });
+        });
+    }
+
+    function _uploadMaintenanceOta(job) {
+        var local = maintenanceFirmware;
+        var parameters = job.parameters || {};
+        if (!local || local.fileName !== parameters.fileName || local.sizeBytes !== parameters.sizeBytes
+                || local.sha256 !== parameters.sha256) throw new Error('MAINTENANCE_UPLOAD_REQUIRED');
+        var index = 0;
+        var chain = Promise.resolve();
+        while (index < local.file.size) {
+            (function (offset) {
+                chain = chain.then(function () {
+                    var end = Math.min(offset + 65536, local.file.size);
+                    return local.file.slice(offset, end).arrayBuffer().then(function (bytes) {
+                        return _deviceOtaChunk(job.operationId, offset, bytes, end === local.file.size);
+                    });
+                });
+            })(index);
+            index += 65536;
+        }
+        return chain;
+    }
+
+    function _executeMaintenance(job) {
+        return _devicePost('/api/mcp/maintenance/execute', _maintenancePayload(job)).then(function (result) {
+            if (job.action === 'OTA_UPLOAD' && result.state === 'UPLOAD_REQUIRED') {
+                return _uploadMaintenanceOta(job);
+            }
+            return result;
+        }).finally(_clearMaintenanceLocal);
+    }
+
     var JOB_HANDLERS = {
         'device.info.read': function () {
             return _deviceGet('/api/device/info');
@@ -602,6 +716,9 @@
                 if (!result || result.failed) throw new Error('DEVICE_API_FAILED');
                 return result.catalog;
             });
+        },
+        'device.peripheral.read': function (job) {
+            return _deviceGet('/api/peripherals/read?id=' + encodeURIComponent(job.peripheralId));
         },
         'device.config.section.read': function (job) {
             var path = SECTION_PATHS[job.section];
@@ -651,6 +768,12 @@
             }).then(function (started) {
                 return _pollMqttTest(started.testId, job.deadlineAt, 0);
             });
+        },
+        'device.maintenance.execute': function (job) {
+            return _executeMaintenance(job);
+        },
+        'device.maintenance.read': function (job) {
+            return _deviceGet('/api/mcp/maintenance/operations/' + encodeURIComponent(job.operationId));
         }
     };
 
@@ -696,6 +819,9 @@
                 return 'INVALID_ARGUMENT';
             }
         }
+        if (job.type === 'device.peripheral.read'
+                && (typeof job.peripheralId !== 'string' || !/^[A-Za-z0-9_.:@-]{1,64}$/.test(job.peripheralId)
+                    || job.section !== undefined)) return 'INVALID_ARGUMENT';
         if (job.type === 'device.config.section.read' && !SECTION_PATHS[job.section]) return 'INVALID_ARGUMENT';
         if (job.type === 'device.config.snapshot.read' && job.section && !SNAPSHOT_SECTIONS[job.section]) {
             return 'INVALID_ARGUMENT';
@@ -710,6 +836,17 @@
         if (job.type === 'device.mqtt.test'
                 && (!_isNonBlankString(job.draftId, 40) || !_isNonBlankString(job.baseRevision, 128)
                         || !Array.isArray(job.operations))) return 'INVALID_ARGUMENT';
+        if (job.type === 'device.maintenance.execute') {
+            if (!_isNonBlankString(job.operationId, 64) || !_isNonBlankString(job.approvalHash, 64)
+                    || !_isNonBlankString(job.currentRevision, 128) || !_isNonBlankString(job.deviceIdempotencyKey, 128)
+                    || ['OTA_UPLOAD', 'RESTART', 'FACTORY_RESET', 'ACCOUNT_UPDATE', 'ACCOUNT_UNLOCK',
+                        'OUTPUT_COMMAND'].indexOf(job.action) < 0
+                    || !_isNonBlankString(job.target, 64) || !_isObject(job.parameters)
+                    || ['ADMIN', 'DEVICE_BROWSER'].indexOf(job.channel) < 0) return 'INVALID_ARGUMENT';
+        }
+        if (job.type === 'device.maintenance.read' && !_isNonBlankString(job.operationId, 64)) {
+            return 'INVALID_ARGUMENT';
+        }
         return null;
     }
 
@@ -1038,7 +1175,10 @@
     function _bindListeners() {
         if (listenersBound) return;
         listenersBound = true;
-        window.addEventListener('pagehide', function () { _pause('offline', true); });
+        window.addEventListener('pagehide', function () {
+            _clearMaintenanceLocal();
+            _pause('offline', true);
+        });
         // bfcache 恢复：页面从缓存回显时继续轮询（pagehide 时已记录 wantResume）
         window.addEventListener('pageshow', function (event) {
             if (event && event.persisted) _resume();
@@ -1073,6 +1213,7 @@
         running = false;
         wantResume = false;
         _clearAllTimers();
+        _clearMaintenanceLocal();
         if (pollController) {
             pollController.abort();
             pollController = null;
@@ -1106,8 +1247,33 @@
         };
     }
 
+    function requestMaintenanceConfirmation(request) {
+        _load();
+        if (!session) return Promise.reject(new Error('MCP_UNPAIRED'));
+        return _cloudPost(session.cloudBase + '/connector/v1/maintenance/confirmation', request,
+            session.token, null, false).then(function (resp) {
+                if (resp.status !== 200 || !resp.body || !resp.body.operationId) {
+                    throw new Error((resp.body && (resp.body.error || resp.body.message)) || 'CONFIRMATION_REQUIRED');
+                }
+                return resp.body;
+            });
+    }
+
+    function executeMaintenance(operationId, request, decision) {
+        _load();
+        if (!session) return Promise.reject(new Error('MCP_UNPAIRED'));
+        return _cloudPost(session.cloudBase + '/connector/v1/maintenance/operations/'
+            + encodeURIComponent(operationId) + '/execute', { request: request, decision: decision },
+            session.token, null, false).then(function (resp) {
+                if (resp.status !== 200 || !resp.body) {
+                    throw new Error((resp.body && (resp.body.error || resp.body.message)) || 'MAINTENANCE_REJECTED');
+                }
+                return resp.body;
+            });
+    }
+
     function submitSecret(secretRef, value, idempotencyKey) {
-        if (['protocol.mqtt.password', 'protocol.mqtt.mqttSecret', 'protocol.mqtt.authCode'].indexOf(secretRef) < 0 ||
+        if (!isSecretRef(secretRef) ||
             typeof value !== 'string' || value.length > 1024 || typeof idempotencyKey !== 'string' ||
             !idempotencyKey || idempotencyKey.length > 80) return Promise.reject(new Error('INVALID_ARGUMENT'));
         return _devicePost('/api/mcp/secrets/' + encodeURIComponent(secretRef), { value: value, idempotencyKey: idempotencyKey });
@@ -1122,6 +1288,11 @@
     window.FastBeeAiMcpConnector = {
         pair: pair,
         submitSecret: submitSecret,
+        prepareMaintenanceOta: prepareMaintenanceOta,
+        setMaintenanceSecrets: setMaintenanceSecrets,
+        clearMaintenanceLocal: _clearMaintenanceLocal,
+        requestMaintenanceConfirmation: requestMaintenanceConfirmation,
+        executeMaintenance: executeMaintenance,
         readGlobalRevision: readGlobalRevision,
         readResourceSample: _readResourceSample,
         start: start,

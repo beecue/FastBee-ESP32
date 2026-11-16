@@ -169,6 +169,15 @@ function Get-NativeToolchainBinCandidates {
 
 function Ensure-NativeToolchainPath {
     if ((Test-CommandAvailable "gcc") -and (Test-CommandAvailable "g++")) {
+        $gccBin = Split-Path -Parent (Get-Command "gcc").Source
+        $gppBin = Split-Path -Parent (Get-Command "g++").Source
+        if ($gccBin -eq $gppBin) {
+            $pathParts = $env:Path -split [System.IO.Path]::PathSeparator
+            if ($pathParts.Count -eq 0 -or $pathParts[0] -ne $gccBin) {
+                $env:Path = "$gccBin$([System.IO.Path]::PathSeparator)$env:Path"
+            }
+            Write-Host "Using native toolchain: $gccBin" -ForegroundColor DarkCyan
+        }
         return
     }
 

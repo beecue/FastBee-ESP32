@@ -13,9 +13,19 @@
     var pagehideHandler = null;
     var toolResultHandler = null;
     var latestConfig = { runtimeReason: 'not_loaded' };
+    var lifecycleGeneration = 0;
+    var emptyConversationHtml = '';
     var clientSessionId = 'ai-' + Date.now() + '-' + Math.random().toString(36).slice(2);
 
     function byId(id) { return document.getElementById(id); }
+    function errorMessage(error) {
+        var data = error && error.data;
+        return (error && error.message) || (data && (data.error || data.message)) ||
+            (error && error.error) || 'AI_REQUEST_FAILED';
+    }
+    function utf8Size(text) {
+        return typeof TextEncoder === 'function' ? new TextEncoder().encode(text).length : unescape(encodeURIComponent(text)).length;
+    }
     function setStatus(id, text, error) {
         var element = byId(id);
         if (!element) return;
@@ -37,6 +47,8 @@
         ['ai-document-file', 'ai-document-upload', 'ai-doc-search'].forEach(function (id) {
             if (byId(id)) byId(id).disabled = !mcpReady;
         });
+        var picker = byId('ai-document-picker');
+        if (picker) picker.classList.toggle('ai-disabled', !mcpReady);
     }
     function show(id, visible) {
         var element = byId(id);
@@ -44,7 +56,7 @@
     }
     function unwrap(response) {
         if (!response || response.success !== true) {
-            var error = new Error((response && (response.code || response.error)) || 'AI_REQUEST_FAILED');
+            var error = new Error((response && (response.error || response.code)) || 'AI_REQUEST_FAILED');
             error.status = response && response.status;
             throw error;
         }
@@ -53,12 +65,34 @@
     function appendMessage(role, text) {
         var list = byId('ai-messages');
         if (!list) return;
+        var empty = byId('ai-empty');
+        if (empty) empty.classList.add('ai-hidden');
         var row = document.createElement('div');
         row.className = 'ai-message';
         row.dataset.role = role;
-        row.textContent = (role === 'user' ? '我：' : 'AI：') + text;
+        var bubble = document.createElement('div');
+        bubble.className = 'ai-message-text';
+        bubble.textContent = text;
+        if (role === 'user') {
+            row.appendChild(bubble);
+        } else {
+            var avatar = document.createElement('div');
+            avatar.className = 'ai-message-avatar';
+            avatar.textContent = 'AI';
+            avatar.setAttribute('aria-hidden', 'true');
+            var body = document.createElement('div');
+            body.className = 'ai-message-body';
+            var meta = document.createElement('div');
+            meta.className = 'ai-message-meta';
+            meta.textContent = 'FastBee AI · 刚刚';
+            body.appendChild(meta);
+            body.appendChild(bubble);
+            row.appendChild(avatar);
+            row.appendChild(body);
+        }
         list.appendChild(row);
-        list.scrollTop = list.scrollHeight;
+        var conversation = byId('ai-chat-panel').querySelector('.ai-conversation');
+        if (conversation) conversation.scrollTop = conversation.scrollHeight;
     }
     function renderToolResult(detail) {
         var result = detail.result || {};
@@ -110,7 +144,7 @@
                     setStatus('ai-chat-status', '应用流程已返回；各阶段状态分别显示，物理结果仍未确认。');
                 }).catch(function (error) {
                     apply.disabled = false;
-                    setStatus('ai-chat-status', '应用未执行：' + error.message, true);
+                    setStatus('ai-chat-status', '应用未执行：' + errorMessage(error), true);
                 });
             });
             target.appendChild(apply);
@@ -122,6 +156,7 @@
         pollTimer = null;
     }
     function resetView() {
+        lifecycleGeneration++;
         stopPolling();
         activeJob = null;
         activeProposal = null;
@@ -129,15 +164,37 @@
         activeDraftId = '';
         setMcpReady(false);
         if (window.FastBeeAiMcpTools) FastBeeAiMcpTools.cancelAll();
+        clearMaintenanceSecrets();
         show('ai-proposal', false);
         show('ai-execution-result', false);
         if (byId('ai-cancel')) byId('ai-cancel').disabled = true;
     }
+    function syncComposer() {
+        var input = byId('ai-message');
+        if (!input) return;
+        input.style.height = 'auto';
+        input.style.height = Math.min(input.scrollHeight, 126) + 'px';
+        setStatus('ai-message-counter', utf8Size(input.value) + ' / 2000 字节', false);
+    }
+    function resetConversation() {
+        cancel();
+        activeProposal = null;
+        activeDraftId = '';
+        documentContext = '';
+        if (byId('ai-messages')) byId('ai-messages').innerHTML = emptyConversationHtml;
+        show('ai-tool-results', false);
+        show('ai-proposal', false);
+        show('ai-execution-result', false);
+        show('ai-issue-preview', false);
+        setStatus('ai-chat-status', '', false);
+        syncComposer();
+    }
     function selectTab(name) {
         document.querySelectorAll('[data-ai-tab]').forEach(function (button) {
             var selected = button.getAttribute('data-ai-tab') === name;
-            button.classList.toggle('fb-btn-primary', selected);
+            button.classList.toggle('ai-active', selected);
             button.setAttribute('aria-selected', selected ? 'true' : 'false');
+            button.tabIndex = selected ? 0 : -1;
         });
         byId('ai-chat-panel').classList.toggle('ai-active', name === 'chat');
         byId('ai-config-panel').classList.toggle('ai-active', name === 'config');
@@ -145,6 +202,8 @@
     function applyActiveState() {
         var active = latestConfig.active === true;
         ['ai-message', 'ai-send'].forEach(function (id) { if (byId(id)) byId(id).disabled = !active; });
+        var localState = document.querySelector('.ai-local-state');
+        if (localState) localState.textContent = active ? '本地 AI 可用' : '本地 AI 未启用';
         show('ai-feature-hint', !active);
         if (!active) setMcpState('AI_INACTIVE', '请先在功能配置中启用 AI 助手；MCP 配置会保留。');
         else if (latestConfig.apiKeyConfigured !== true) {
@@ -152,7 +211,15 @@
         }
     }
     function confirmMcpRequest(request) {
-        return Promise.resolve(window.confirm((request.message || '确认应用配置？') + '\n风险：' + (request.risk || '请核对差异')));
+        var highRisk = request.risk === 'HIGH';
+        if (typeof window.FBConfirm !== 'function') return Promise.resolve(false);
+        return window.FBConfirm({
+            title: '确认应用配置草案',
+            message: (request.message || '确认应用配置？') + '\n风险：' + (request.risk || '请核对差异'),
+            danger: highRisk,
+            requireCheck: highRisk,
+            checkLabel: '我已核对配置差异、目标设备和风险，确认应用此草案'
+        });
     }
     function resumeMcp(deviceId, cloudBase) {
         setMcpReady(false);
@@ -167,9 +234,9 @@
                 return true;
             }).catch(function (error) {
                 setMcpReady(false);
-                var expired = /UNAUTHENTICATED|EXPIRED|REVOKED/.test(error.message || '');
+                var expired = /UNAUTHENTICATED|EXPIRED|REVOKED/.test(errorMessage(error) || '');
                 setMcpState(expired ? 'SESSION_EXPIRED' : 'DEGRADED',
-                    'MCP 初始化未完成：' + error.message + '；本地 AI 不受影响。');
+                    'MCP 初始化未完成：' + errorMessage(error) + '；本地 AI 不受影响。');
                 throw error;
             });
     }
@@ -177,7 +244,7 @@
         if (!window.FastBeeAiMcpConnector || !window.FastBeeAiMcpTools) return Promise.resolve(false);
         var connector = FastBeeAiMcpConnector.status();
         if (!connector.paired || !connector.deviceId) {
-            setMcpState('MCP_UNPAIRED', '填写 MCP 地址、OAuth 令牌和一次性配对码后开始。');
+            setMcpState('MCP_UNPAIRED', '填写 MCP 地址、OAuth 令牌、公司授权码和一次性配对码后开始。');
             return Promise.resolve(false);
         }
         FastBeeAiMcpConnector.start();
@@ -196,7 +263,7 @@
         }).then(function (authorization) {
             window.location.assign(authorization.url);
         }).catch(function (error) {
-            setMcpState('DEGRADED', 'PKCE 授权无法启动：' + error.message + '；可改用短期 OAuth 令牌。');
+            setMcpState('DEGRADED', 'PKCE 授权无法启动：' + errorMessage(error) + '；可改用短期 OAuth 令牌。');
         });
     }
     function completeOAuthIfNeeded() {
@@ -213,7 +280,7 @@
         if (typeof ModuleLoader === 'undefined') return;
         ModuleLoader.loadModule('ai-mcp', function () {
             completeOAuthIfNeeded().catch(function (error) {
-                setMcpState('DEGRADED', 'OAuth 回调处理失败：' + error.message + '；已有连接器会话不受影响。');
+                setMcpState('DEGRADED', 'OAuth 回调处理失败：' + errorMessage(error) + '；已有连接器会话不受影响。');
             }).then(function () { restoreMcp(); });
         });
     }
@@ -221,6 +288,7 @@
         var url = byId('ai-mcp-url').value;
         var token = byId('ai-oauth-token').value;
         var code = byId('ai-pair-code').value;
+        var authorizationCode = byId('ai-license-code').value;
         if (!url || !token || !window.FastBeeAiMcpConnector || !window.FastBeeAiMcpTools) {
             setMcpState('MCP_UNPAIRED', '请填写 MCP 地址和 OAuth 令牌。');
             return;
@@ -233,28 +301,31 @@
             FastBeeAiMcpConnector.start();
             resumeMcp(connector.deviceId, url).then(function () {
                 byId('ai-pair-code').value = '';
+                byId('ai-license-code').value = '';
                 byId('ai-oauth-token').value = '';
             }).catch(function () {
                 setMcpReady(false);
             }).finally(function () { byId('ai-mcp-connect').disabled = false; });
             return;
         }
-        if (!code) {
-            setMcpState('MCP_UNPAIRED', '首次配对或变更 MCP 地址时需要一次性配对码。');
+        if (!code || !authorizationCode) {
+            setMcpState('MCP_UNPAIRED', '首次配对或变更 MCP 地址时需要一次性配对码和公司授权码。');
             return;
         }
         byId('ai-mcp-connect').disabled = true;
-        FastBeeAiMcpConnector.pair(url, code).then(function (paired) {
+        FastBeeAiMcpConnector.pair(url, code, authorizationCode).then(function (paired) {
             if (!paired || paired.ok !== true) throw new Error((paired && paired.error) || 'MCP_PAIR_FAILED');
             FastBeeAiMcpConnector.start();
             setMcpState('CONNECTOR_ONLINE', '设备配对已完成，正在验证 MCP 会话。');
             FastBeeAiMcpTools.configure({ cloudBase: url, oauthToken: token, deviceId: paired.deviceId,
                 getBaseRevision: FastBeeAiMcpConnector.readGlobalRevision, confirm: confirmMcpRequest });
             byId('ai-pair-code').value = '';
+            byId('ai-license-code').value = '';
             byId('ai-oauth-token').value = '';
             return resumeMcp(paired.deviceId, url);
-        }).catch(function () {
+        }).catch(function (error) {
             setMcpReady(false);
+            setMcpState('DEGRADED', 'MCP 配对或初始化失败：' + (errorMessage(error) || 'MCP_PAIR_FAILED') + '；本地 AI 不受影响。');
         }).finally(function () { byId('ai-mcp-connect').disabled = false; });
     }
     function disconnectMcp() {
@@ -264,7 +335,9 @@
         setMcpState('MCP_UNPAIRED', '会话已断开；重新配对后可再次连接。');
     }
     function loadConfig() {
+        var generation = lifecycleGeneration;
         return apiGet('/api/ai/config').then(unwrap).then(function (config) {
+            if (leaving || generation !== lifecycleGeneration) return;
             latestConfig = config;
             byId('ai-base-url').value = config.baseUrl || '';
             byId('ai-model').value = config.model || '';
@@ -272,9 +345,10 @@
             applyActiveState();
             prepareMcp();
         }).catch(function (error) {
+            if (leaving || generation !== lifecycleGeneration) return;
             latestConfig = { active: false, runtimeReason: 'config_unavailable' };
             applyActiveState();
-            setStatus('ai-config-status', '连接配置加载失败：' + error.message, true);
+            setStatus('ai-config-status', '连接配置加载失败：' + errorMessage(error), true);
         });
     }
     function renderExecution(result) {
@@ -310,7 +384,7 @@
                         activeToolJob = null;
                         activeJob = null;
                         byId('ai-send').disabled = latestConfig.active !== true;
-                        setStatus('ai-chat-status', '工具结果未接受：' + error.message, true);
+                        setStatus('ai-chat-status', '工具结果未接受：' + errorMessage(error), true);
                     });
                 }
                 return;
@@ -338,23 +412,31 @@
         }).catch(function (error) {
             activeJob = null;
             byId('ai-send').disabled = latestConfig.active !== true;
-            setStatus('ai-chat-status', '任务状态读取失败：' + error.message, true);
+            setStatus('ai-chat-status', '任务状态读取失败：' + errorMessage(error), true);
         });
     }
     function send() {
         var input = byId('ai-message');
         var message = input.value.trim();
         if (!message || activeJob || latestConfig.active !== true) return;
+        if (utf8Size(message) > 2000) {
+            setStatus('ai-chat-status', '发送失败：AI_MESSAGE_TOO_LARGE', true);
+            return;
+        }
         appendMessage('user', message);
         input.value = '';
         byId('ai-send').disabled = true;
         byId('ai-cancel').disabled = false;
         setStatus('ai-chat-status', '正在创建任务…');
-        var payload = { message: message, clientSessionId: clientSessionId, mcpEnabled: mcpReady };
+        var payload = { message: message, clientSessionId: clientSessionId, mcpEnabled: mcpReady,
+            channel: mcpReady ? 'DEVICE_AI_MCP' : 'DEVICE_AI_STANDALONE' };
         if (mcpReady && documentContext) payload.documentContext = documentContext;
-        apiPost('/api/ai/jobs', payload).then(unwrap).then(function (job) {
+        if (mcpReady && window.FastBeeAiMcpTools && typeof FastBeeAiMcpTools.providerCatalog === 'function') {
+            payload.mcpToolCatalog = FastBeeAiMcpTools.providerCatalog().tools;
+        }
+        apiPostJson('/api/ai/jobs', payload).then(unwrap).then(function (job) {
             if (leaving) {
-                apiPost('/api/ai/jobs/' + encodeURIComponent(job.jobId) + '/cancel', {}).catch(function () {});
+                apiPostJson('/api/ai/jobs/' + encodeURIComponent(job.jobId) + '/cancel', {}).catch(function () {});
                 return;
             }
             activeJob = job.jobId;
@@ -362,7 +444,7 @@
         }).catch(function (error) {
             byId('ai-send').disabled = false;
             byId('ai-cancel').disabled = true;
-            setStatus('ai-chat-status', '发送失败：' + error.message, true);
+            setStatus('ai-chat-status', '发送失败：' + errorMessage(error), true);
         });
     }
     function cancel() {
@@ -374,7 +456,7 @@
         activeToolJob = null;
         byId('ai-cancel').disabled = true;
         byId('ai-send').disabled = latestConfig.active !== true;
-        apiPost('/api/ai/jobs/' + encodeURIComponent(jobId) + '/cancel', {}).catch(function () {});
+        apiPostJson('/api/ai/jobs/' + encodeURIComponent(jobId) + '/cancel', {}).catch(function () {});
         setStatus('ai-chat-status', '已请求取消；网络请求可能仍需等待超时结束。');
     }
     function submitMqttSecret() {
@@ -387,7 +469,7 @@
             byId('ai-secret-value').value = '';
             setStatus('ai-config-status', '秘密已仅提交到设备接口；云端和模型未接收该值。');
         }).catch(function (error) {
-            setStatus('ai-config-status', '秘密提交失败：' + error.message, true);
+            setStatus('ai-config-status', '秘密提交失败：' + errorMessage(error), true);
         }).finally(function () { byId('ai-secret-submit').disabled = false; });
     }
     function testMqtt() {
@@ -399,13 +481,159 @@
         FastBeeAiMcpTools.testMqttConfiguration(activeDraftId, { humanConfirmed: true }).then(function (result) {
             setStatus('ai-config-status', result.connected === true ? 'MQTT 单次连接测试成功。' : 'MQTT 连接测试未连接；请核对状态。', result.connected !== true);
         }).catch(function (error) {
-            setStatus('ai-config-status', 'MQTT 测试失败：' + error.message, true);
+            setStatus('ai-config-status', 'MQTT 测试失败：' + errorMessage(error), true);
         }).finally(function () { byId('ai-mqtt-test').disabled = false; });
     }
+    var MAINTENANCE_ACTIONS = ['OTA_UPLOAD', 'RESTART', 'FACTORY_RESET', 'ACCOUNT_UPDATE', 'ACCOUNT_UNLOCK',
+        'OUTPUT_COMMAND'];
+    var MAINTENANCE_SECRET_ACTIONS = ['FACTORY_RESET', 'ACCOUNT_UPDATE'];
+    function clearMaintenanceSecrets() {
+        ['ai-maintenance-current-password', 'ai-maintenance-new-password'].forEach(function (id) {
+            var input = byId(id);
+            if (input) input.value = '';
+        });
+        if (window.FastBeeAiMcpConnector && typeof window.FastBeeAiMcpConnector.clearMaintenanceLocal === 'function') {
+            window.FastBeeAiMcpConnector.clearMaintenanceLocal();
+        }
+    }
+    function syncMaintenanceFields() {
+        var actionInput = byId('ai-maintenance-action');
+        if (!actionInput) return;
+        var action = actionInput.value;
+        var fileInput = byId('ai-maintenance-file');
+        var currentInput = byId('ai-maintenance-current-password');
+        var newInput = byId('ai-maintenance-new-password');
+        if (fileInput) fileInput.disabled = action !== 'OTA_UPLOAD';
+        if (currentInput) currentInput.disabled = MAINTENANCE_SECRET_ACTIONS.indexOf(action) < 0;
+        if (newInput) newInput.disabled = action !== 'ACCOUNT_UPDATE';
+    }
+    function renderMaintenanceResult(result) {
+        var step = result.steps && result.steps[0] ? result.steps[0] : result;
+        var flags = [
+            ['已接受', step.accepted === true],
+            ['已持久化', step.persisted === true],
+            ['回读一致', step.readback === true],
+            ['运行已观察', step.observed === true],
+            ['物理已确认', step.physicalConfirmed === true]
+        ].map(function (row) { return row[0] + '：' + (row[1] ? '是' : '否/待确认'); }).join('；');
+        var state = result.state || 'UNKNOWN';
+        var text = '操作 ' + (result.operationId || '') + ' 状态 ' + state + '；' + flags;
+        if (state === 'UNKNOWN') {
+            text += '；结果不明：仅做只读状态查询恢复，不会自动重放';
+        }
+        setStatus('ai-maintenance-status', text, state !== 'SUCCEEDED');
+    }
+    function runMaintenance() {
+        var connector = window.FastBeeAiMcpConnector;
+        var button = byId('ai-maintenance-execute');
+        if (!connector || !button) return;
+        var connectorStatus = typeof connector.status === 'function' ? connector.status() : null;
+        if (!connectorStatus || connectorStatus.paired !== true) {
+            setStatus('ai-maintenance-status', 'MCP 未配对；请先完成配对并连接。', true);
+            return;
+        }
+        var action = byId('ai-maintenance-action').value;
+        var target = (byId('ai-maintenance-target').value || '').trim();
+        if (MAINTENANCE_ACTIONS.indexOf(action) < 0 || !target) {
+            setStatus('ai-maintenance-status', '维护动作或目标无效。', true);
+            return;
+        }
+        var parametersPromise;
+        if (action === 'OTA_UPLOAD') {
+            var fileInput = byId('ai-maintenance-file');
+            var file = fileInput && fileInput.files ? fileInput.files[0] : null;
+            if (!file) {
+                setStatus('ai-maintenance-status', '请选择本地固件文件。', true);
+                return;
+            }
+            // OTA 文件只留在页面内存 File 中，经连接器分块直传设备，不进云端
+            parametersPromise = connector.prepareMaintenanceOta(file).then(function (meta) {
+                return { fileName: meta.fileName, sizeBytes: meta.sizeBytes, sha256: meta.sha256 };
+            });
+        } else if (action === 'OUTPUT_COMMAND') {
+            parametersPromise = Promise.resolve({ command: 'SET', value: 1 });
+        } else {
+            parametersPromise = Promise.resolve({});
+        }
+        if (MAINTENANCE_SECRET_ACTIONS.indexOf(action) >= 0) {
+            // 账号/恢复出厂密码仅经页面内存传递，结束后立即清理
+            connector.setMaintenanceSecrets({
+                currentPassword: byId('ai-maintenance-current-password').value,
+                newPassword: byId('ai-maintenance-new-password').value
+            });
+        }
+        button.disabled = true;
+        setStatus('ai-maintenance-status', '正在申请维护确认…');
+        parametersPromise.then(function (parameters) {
+            return connector.readGlobalRevision().then(function (revision) {
+                var request = { action: action, target: target, parameters: parameters,
+                    currentRevision: revision, channel: 'DEVICE_BROWSER' };
+                return connector.requestMaintenanceConfirmation(request).then(function (challenge) {
+                    var summary = '维护动作：' + action + '\n目标：' + target +
+                        '\n当前配置版本：' + revision + '\n参数摘要：' + JSON.stringify(parameters) +
+                        '\n确认后下发到设备执行；结果不明时不会自动重放。';
+                    if (typeof window.FBConfirm !== 'function') {
+                        setStatus('ai-maintenance-status', '确认组件不可用；未执行任何维护动作。', true);
+                        return null;
+                    }
+                    return window.FBConfirm({ title: '复核并执行维护', message: summary,
+                        danger: true, requireCheck: true,
+                        checkLabel: '我已核对设备、动作、目标、配置版本和参数摘要，确认执行'
+                    }).then(function (confirmed) {
+                        if (!confirmed) {
+                            setStatus('ai-maintenance-status', '已取消；未执行任何维护动作。');
+                            return null;
+                        }
+                        setStatus('ai-maintenance-status', '已确认，正在执行维护操作…');
+                        return connector.executeMaintenance(challenge.operationId, request, 'CONFIRM');
+                    });
+                });
+            });
+        }).then(function (result) {
+            if (result) renderMaintenanceResult(result);
+        }).catch(function (error) {
+            setStatus('ai-maintenance-status', '维护未执行或结果不明：' + ((error && errorMessage(error)) || 'MAINTENANCE_FAILED') +
+                '；不会自动重试，请先只读查询设备状态。', true);
+        }).finally(function () {
+            button.disabled = false;
+            clearMaintenanceSecrets();
+        });
+    }
     function bind() {
+        var page = byId('ai-page');
+        if (!page || page.dataset.aiBound === '1') return;
+        page.dataset.aiBound = '1';
+        emptyConversationHtml = byId('ai-messages').innerHTML;
         document.querySelectorAll('[data-ai-tab]').forEach(function (button) {
             button.addEventListener('click', function () { selectTab(button.getAttribute('data-ai-tab')); });
+            button.addEventListener('keydown', function (event) {
+                if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+                event.preventDefault();
+                selectTab(button.getAttribute('data-ai-tab') === 'chat' ? 'config' : 'chat');
+                document.querySelector('[data-ai-tab="' + (button.getAttribute('data-ai-tab') === 'chat' ? 'config' : 'chat') + '"]').focus();
+            });
         });
+        byId('ai-messages').addEventListener('click', function (event) {
+            var button = event.target.closest('[data-ai-prompt]');
+            if (!button || !this.contains(button)) return;
+            byId('ai-message').value = button.getAttribute('data-ai-prompt');
+            syncComposer();
+            byId('ai-message').focus();
+        });
+        byId('ai-message').addEventListener('input', syncComposer);
+        byId('ai-message').addEventListener('keydown', function (event) {
+            if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
+                event.preventDefault();
+                send();
+            }
+        });
+        byId('ai-new-chat').addEventListener('click', resetConversation);
+        byId('ai-doc-toggle').addEventListener('click', function () {
+            var row = byId('ai-document-search-row');
+            var open = row.classList.toggle('ai-hidden') === false;
+            byId('ai-doc-toggle').setAttribute('aria-expanded', open ? 'true' : 'false');
+        });
+        syncComposer();
         byId('ai-send').addEventListener('click', send);
         byId('ai-cancel').addEventListener('click', cancel);
         byId('ai-mcp-connect').addEventListener('click', connectMcp);
@@ -414,13 +642,19 @@
         byId('ai-mcp-disconnect').addEventListener('click', disconnectMcp);
         byId('ai-secret-submit').addEventListener('click', submitMqttSecret);
         byId('ai-mqtt-test').addEventListener('click', testMqtt);
+        byId('ai-maintenance-execute').addEventListener('click', runMaintenance);
+        byId('ai-maintenance-action').addEventListener('change', function () {
+            clearMaintenanceSecrets();
+            syncMaintenanceFields();
+        });
+        syncMaintenanceFields();
         byId('ai-document-upload').addEventListener('click', function () {
             var file = byId('ai-document-file').files[0];
             if (!mcpReady || !file) return;
             setStatus('ai-chat-status', '正在申请上传票据并直传云端…');
             FastBeeAiMcpDocuments.upload(file, { humanConfirmed: true }).then(function (status) {
                 setStatus('ai-chat-status', '文档状态：' + (status.state || '已上传，等待解析'));
-            }).catch(function (error) { setStatus('ai-chat-status', '上传失败：' + error.message, true); });
+            }).catch(function (error) { setStatus('ai-chat-status', '上传失败：' + errorMessage(error), true); });
         });
         byId('ai-doc-search').addEventListener('click', function () {
             if (!mcpReady) return;
@@ -429,7 +663,7 @@
                 documentContext = FastBeeAiMcpDocuments.buildDocumentContext(result);
                 renderToolResult({ name: 'search_documents', result: result });
                 setStatus('ai-chat-status', '已生成带引用的不可信文档上下文；不会自动应用配置。');
-            }).catch(function (error) { setStatus('ai-chat-status', '检索失败：' + error.message, true); });
+            }).catch(function (error) { setStatus('ai-chat-status', '检索失败：' + errorMessage(error), true); });
         });
         byId('ai-deepseek-preset').addEventListener('click', function () {
             byId('ai-base-url').value = 'https://api.deepseek.com';
@@ -447,26 +681,26 @@
                 byId('ai-api-key').value = '';
                 byId('ai-clear-key').checked = false;
                 setStatus('ai-config-status', '本地模型配置已保存。');
-            }).catch(function (error) { setStatus('ai-config-status', '保存失败：' + error.message, true); });
+            }).catch(function (error) { setStatus('ai-config-status', '保存失败：' + errorMessage(error), true); });
         });
         byId('ai-mcp-form').addEventListener('submit', function (event) {
             event.preventDefault();
             apiPut('/api/ai/mcp-config', { mcpBaseUrl: byId('ai-mcp-url').value }).then(unwrap).then(function () {
                 setStatus('ai-config-status', 'MCP 地址已独立保存；本地模型配置未改变。');
-            }).catch(function (error) { setStatus('ai-config-status', 'MCP 保存失败：' + error.message, true); });
+            }).catch(function (error) { setStatus('ai-config-status', 'MCP 保存失败：' + errorMessage(error), true); });
         });
         byId('ai-confirm-proposal').addEventListener('click', function () {
             if (!activeProposal) return;
             var proposalId = activeProposal;
             byId('ai-confirm-proposal').disabled = true;
-            apiPost('/api/ai/proposals/' + encodeURIComponent(proposalId) + '/execute', { confirmationText: '确认执行' })
+            apiPostJson('/api/ai/proposals/' + encodeURIComponent(proposalId) + '/execute', { confirmationText: '确认执行' })
                 .then(unwrap).then(function (result) {
                     activeProposal = null;
                     show('ai-proposal', false);
                     renderExecution(result);
                 }).catch(function (error) {
                     byId('ai-confirm-proposal').disabled = false;
-                    setStatus('ai-chat-status', '执行未获准或失败：' + error.message, true);
+                    setStatus('ai-chat-status', '执行未获准或失败：' + errorMessage(error), true);
                 });
         });
         byId('ai-issue-draft').addEventListener('click', function () {

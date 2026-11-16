@@ -19,8 +19,8 @@ ROOT = Path(os.environ.get("FASTBEE_TEST_ROOT", next(
     path for path in Path(__file__).resolve().parents if (path / "platformio.ini").is_file())))
 HERE = Path(__file__).resolve().parent
 CPP = HERE if (HERE / "mqtt_nested_write_manifest.json").is_file() else ROOT / "test/unit/cpp"
-MANIFEST_SHA256 = "8f9bc0eee322554f93cdcf127f74d3778148e95776c346f0b7053374c7db2ef3"
-BEFORE_SHA256 = "f01a68541ba43d42cdd60fbec162f91e07d6e8f106202edad5280b0b7dddc19a"
+MANIFEST_SHA256 = "424d65ecef831851f524988cc9ab024116a14254f1ac85197e1ab74a25378fb3"
+BEFORE_SHA256 = "2d61db383911c8058ba80f27467e3324d5916528d77c1f2c53181354b57ac3c7"
 
 
 class MqttNestedFixedJsonTests(unittest.TestCase):

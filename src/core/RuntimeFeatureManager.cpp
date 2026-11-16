@@ -43,6 +43,12 @@ namespace FastBee {
 
 // ── 注册与查找 ─────────────────────────────────────────────────────────
 
+bool factoryDefaultEnabled(const RuntimeFeatureManager::FeatureMeta& meta) {
+    // aiAssistant 随出厂镜像启用，但注册表仍保留 defaultEnabled=false，
+    // 避免旧稀疏配置在升级时被强制开启。只有无文件首启/恢复出厂/损坏重建使用此默认。
+    return meta.compiled && (meta.defaultEnabled || strcmp(meta.key, "aiAssistant") == 0);
+}
+
 void RuntimeFeatureManager::registerFeature(const FeatureMeta& meta) {
     if (count_ >= kMaxFeatures) return;
     FeatureState& st = features_[count_++];
@@ -113,6 +119,7 @@ void RuntimeFeatureManager::generateDefaults() {
     count_ = 0;
 
     // 出厂默认策略：webServer/mdns 默认启用（管理入口），其余功能 defaultEnabled=false，
+    // aiAssistant 仅在无文件首启/恢复出厂/损坏重建时默认启用；旧稀疏配置仍保留原选择。
     // 用户按实际需求在功能配置页手动启用，实现内存占用最小化与可控性。
     // webServer 在 STA 生产模式下禁用时跳过启动（AP 配置模式豁免，避免失去配置入口）；
     // mDNS 开关与网络模式无关，任何模式下均可启停；两者均支持通过外设执行规则
@@ -353,13 +360,12 @@ bool RuntimeFeatureManager::loadConfig() {
             latchBootFeatures();
             return false;
         }
-        // 首次运行: 生成默认配置并写入文件
+        // 首次运行: 与恢复出厂一致，生成完整出厂默认配置并写入文件
         LOGGER.info("[FeatureCfg] No config file, generating defaults");
-        loaded_ = true;
-        syncBudgetState();
-        applyDependencyRules();
+        if (!resetToDefaults()) {
+            LOGGER.error("[FeatureCfg] Initial config save failed; registered defaults remain active");
+        }
         latchBootFeatures();
-        saveCurrentConfig();
         return true;
     }
 
@@ -507,7 +513,7 @@ bool RuntimeFeatureManager::resetToDefaults() {
     JsonObject values = defaults["features"].to<JsonObject>();
     for (size_t i = 0; i < count_; ++i) {
         values[features_[i].meta.key]["enabled"] =
-            features_[i].meta.compiled && features_[i].meta.defaultEnabled;
+            factoryDefaultEnabled(features_[i].meta);
     }
     if (!saveConfig(defaults)) {
         LOGGER.warning("[FeatureCfg] Default config save failed, retrying once");
@@ -516,7 +522,7 @@ bool RuntimeFeatureManager::resetToDefaults() {
 
     for (size_t i = 0; i < count_; ++i) {
         features_[i].userEnabled =
-            features_[i].meta.compiled && features_[i].meta.defaultEnabled;
+            factoryDefaultEnabled(features_[i].meta);
         features_[i].explicitlyConfigured = true;
         features_[i].runtimeDisabled = false;
         features_[i].runtimeReason[0] = '\0';

@@ -29,7 +29,7 @@ class OtaReplyQueueLifetimeTests(unittest.TestCase):
         command = source.split('void ProtocolManager::handleFastBeeOtaCommand(', 1)[1].split(
             'void ProtocolManager::queueFastBeeOtaReply(', 1)[0]
         self.assertLess(command.index('getIsConnected()'), command.index('fastBeeOtaReplyQueues.ensureAndAcquire()'))
-        self.assertLess(command.index('hasUsableFastBeeOtaReplyTopic()'), command.index('fastBeeOtaReplyQueues.ensureAndAcquire()'))
+        self.assertLess(command.index('hasUsableFastBeeOtaReplyTopic(topicType)'), command.index('fastBeeOtaReplyQueues.ensureAndAcquire()'))
         self.assertLess(command.index('if (!replyStorage)'), command.index('fastBeeOtaActiveTaskId = command.taskId'))
         self.assertLess(command.index('if (!replyStorage)'), command.index('startOTAAsync('))
         process = source.split('void ProtocolManager::processFastBeeOtaReplies()', 1)[1].split('\n#endif', 1)[0]

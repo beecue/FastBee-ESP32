@@ -82,6 +82,7 @@ class OrdinaryControlTests(unittest.TestCase):
             '-DCONFIG_IDF_TARGET_ESP32=1',
             '-Wno-unused-parameter', '-I' + str(directory), '-I' + str(CPP / 'ordinary_control_mocks'),
             '-I' + str(ROOT / 'test/mocks'), '-I' + str(ROOT / 'include'),
+            '-I' + str(next((ROOT / '.pio/libdeps').glob('*/ArduinoJson/src/ArduinoJson.h')).parent),
             str(harness), str(ROOT / 'src/core/PeripheralControlArbitration.cpp'),
             str(ROOT / 'src/peripherals/IoExpander.cpp'), '-o', str(cls.binary)],
             capture_output=True, text=True, timeout=90)

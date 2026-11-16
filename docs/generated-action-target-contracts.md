@@ -143,7 +143,7 @@ unknown 保留未知；timeoutBudgetMs 为空表示没有该预算字段，不�
 | include/core/PeripheralTypes.h | 961b277d81260f165601e7df2d15e10baaf21a908fc8fefac9c9edb1862f8488 |
 | include/core/PeripheralExecution.h | 63b0682bc67bacc198b1168dfc223cd9c1b0cf0c7823777ac62b4fc749f91e46 |
 | include/core/ActionContractMetadata.h | b7bb50db5a05c9d2a7fecc65d19e4ddffda312d6e26dfa195573b941841c7989 |
-| include/core/ActionValueContract.h | 425de5fe97697cf6b45831f28ec3842f4952c756d91eec16a167e8c11e071416 |
+| include/core/ActionValueContract.h | 773c862a321cedeb5395756de1867fa3e35b1323a4af6707e75c81f7a83be5b4 |
 | include/core/SensorDriverMetadata.h | c4b8ba78ed299f9eff4d7f4fbbc558c89908fccadfb3323bc0abf5c8fd73a5cf |
 | include/peripherals/drivers/ADS1115Contract.h | 14b5e470b8a0aa1e1a11c28122c52afc5186b3ef9526a5e2b270631048cde8ab |
 | include/network/ActionContractJson.h | b9f9b2e46bd9887a5045b880404d1dc4c5c6fbf8e682336da74b4998605e5098 |
@@ -153,8 +153,8 @@ unknown 保留未知；timeoutBudgetMs 为空表示没有该预算字段，不�
 | include/core/H1ParameterJson.h | fbf2b97109f04df119640b0ca27bf631e997a09d9a69495c69426b2c6a78e57c |
 | src/core/H1ParameterJson.cpp | 3d3888d11d9087ef89932e979937213134a767872e6fc84778cfa308becab3fd |
 | include/peripherals/drivers/PCA9685Contract.h | c74b2c49f4abf542fea4a13b2659b8da52b78e6bb6e9c49e416a3777ef620e90 |
-| include/core/FeatureFlags.h | de0d0bd62623a0afef4ee9844e8cdaaaf0537605bb8347a039a8dafdc84ab146 |
+| include/core/FeatureFlags.h | 11d6007aa1c9c2bb26cdc934fb3c0ab931457ffa21a26606591873b242ec430d |
 | include/core/ChipConfig.h | 0321dac4a991ab434aa5e903ca6f0d4a7e35941cefff9cf4efa0fed5c7b3207e |
 | include/systems/GpioConfig.h | 80d5cc4c212cce0499e9d56365907bb4b34b4fc249088d2813ad9a30f967da1d |
-| test/mocks/Arduino.h | d1cba5a59d088df95393710a5144cf85e1b2d7d162ec0b9933469bfad925f930 |
+| test/mocks/Arduino.h | e135ede29188ded527b8b5cd9b157b6b568a6530663a5c961ed8dcbea88128ad |
 | scripts/generate-action-contracts.py | 0461f3ded9989139f6d5750f7b32f280adb38a53853027a07082834f28406447 |

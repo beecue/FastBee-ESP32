@@ -98,7 +98,7 @@ static void coverage() {
             "mdns", "fileLogging", "userAdmin", "commandScript",
             "webServer", "modbus", "ota", "logViewer", "ble", "cellular", "mqtts"})
         assert(std::string(missingFeatureInstanceReason(key, true)) == "observer_not_registered");
-    for (const auto* key : {"otaFs"})
+    for (const auto* key : {"otaFs", "aiAssistant"})
         assert(std::string(missingFeatureInstanceReason(key, true)) == "owner_snapshot_unavailable");
     for (const auto* key : {"lcdGb2312", "deviceControl"})
         assert(std::string(missingFeatureInstanceReason(key, true)) == "no_dedicated_instance");

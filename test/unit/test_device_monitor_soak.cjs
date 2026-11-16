@@ -219,13 +219,24 @@ async function simulate(mode, seconds = 300, reportIO) {
   const [evidence, sampler] = await modules;
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'fastbee-soak-offline-')), output = path.join(folder, 'run');
   let clock = 100000, evaluations = 0, peripheralClicks = 0, routeHandler;
+  let appVisible = true, loginVisible = false, loginClicks = 0;
+  const auth401At = {'401-recovery': n => n === 2, '401-recovery-twice': n => n === 2 || n === 5,
+    '401-recovery-fails': n => n === 2}[mode];
   const page = new EventEmitter();
   Object.assign(page, {setDefaultTimeout() {}, async goto() {}, async waitForFunction() {}, async screenshot() {},
-    locator(selector) { return {async fill() {}, async waitFor() {}, async click() {
+    locator(selector) { return {async fill() {}, async waitFor() {
+      if (selector === '#app-container' && !appVisible) throw Error('locator.waitFor: Timeout 45000ms exceeded.');
+    }, async click() {
       if (selector.includes('peripheral')) { peripheralClicks++; if (mode === 'navigation') throw Error('locator.click: Timeout 45000ms exceeded.'); }
-      if (selector === '#login-button') await routeHandler({request: () => ({method: () => 'POST', url: () => 'http://offline.invalid/api/auth/login', postData: () => '', headers: () => ({})}), async continue() {}, async abort() { throw Error('Initial login unexpectedly blocked'); }});
+      if (selector === '#login-button') {
+        loginClicks++;
+        await routeHandler({request: () => ({method: () => 'POST', url: () => 'http://offline.invalid/api/auth/login', postData: () => '', headers: () => ({})}), async continue() {}, async abort() { throw Error('Initial login unexpectedly blocked'); }});
+        if (mode === '401-recovery' || mode === '401-recovery-twice') { appVisible = true; loginVisible = false; }
+      }
     }}; },
-    async evaluate() {
+    async evaluate(fn) {
+      const source = typeof fn === 'function' ? String(fn) : '';
+      if (source.includes('#login-page') && !source.includes('loginButtonDisabled')) return loginVisible;
       evaluations++;
       if (mode === 'slow-first-sample' && evaluations === 2) clock += 17;
       const data = row(evidence.EXPECTED_CARDS);
@@ -239,6 +250,13 @@ async function simulate(mode, seconds = 300, reportIO) {
         if (mode === 'closed') throw Error('page.evaluate: Target page, context or browser has been closed');
         if (mode === 'failure') throw Error('locator.click: Timeout 45000ms exceeded.');
         if (mode === '401') page.emit('response', {url: () => 'http://offline.invalid/api/events', status: () => 401});
+        if (auth401At?.(evaluations)) {
+          appVisible = false; loginVisible = true;
+          page.emit('response', {url: () => 'http://offline.invalid/api/events', status: () => 401});
+        } else if ((mode === '401-recovery' || mode === '401-recovery-twice') && appVisible) {
+          // Ordinary 200 responses after a recovery must not re-trigger session loss.
+          page.emit('response', {url: () => 'http://offline.invalid/api/system/info', status: () => 200});
+        }
         if (mode === 'stale') data.sseAges = {'modbus-data': 0, 'sensor-data': 181};
       }
       return data;
@@ -250,6 +268,8 @@ async function simulate(mode, seconds = 300, reportIO) {
     const report = await sampler.runBrowserSoak({url: 'http://offline.invalid', 'expected-mac': '14:C1:9F:C1:52:D8', seconds, out: output},
       {chromium, reportIO, now: () => clock, sleep: async delay => {
         clock += delay;
+        // Consecutive 401 responses inside the same loss episode must not re-arm a login.
+        if (mode === '401-recovery-fails') page.emit('response', {url: () => 'http://offline.invalid/api/events', status: () => 401});
         if (mode === 'closed-idle') page.emit('close');
         if (mode === 'crashed-idle') page.emit('crash');
       }});
@@ -257,7 +277,7 @@ async function simulate(mode, seconds = 300, reportIO) {
     const eventsPath = path.join(output, 'events.jsonl');
     const events = fs.existsSync(eventsPath) ? fs.readFileSync(eventsPath, 'utf8').trim().split('\n').map(JSON.parse) : [];
     assert.deepEqual(JSON.parse(fs.readFileSync(path.join(output, 'report.json'), 'utf8')), report);
-    return {report, rows, events, peripheralClicks};
+    return {report, rows, events, peripheralClicks, loginClicks};
   } finally { fs.rmSync(folder, {recursive: true, force: true}); }
 }
 
@@ -277,10 +297,69 @@ test('runner waits a full successful-sample window after the first delayed snaps
 });
 
 test('runner rejects numeric cached DOM after 401 and does not re-login', async () => {
-  const {report, rows} = await simulate('401');
+  const {report, rows, loginClicks} = await simulate('401');
   assert.equal(report.httpStatusCounts['401'], 1); assert.equal(report.authenticationLost, true);
-  assert.equal(report.samples, 0); assert.equal(report.blockedWrites, 0);
+  assert.equal(report.samples, 0); assert.equal(report.blockedWrites, 0); assert.equal(loginClicks, 1);
   assert.ok(rows.every(r => !r.complete)); assert.match(rows[1].error, /Authentication lost/);
+});
+
+test('runner performs one controlled re-login after 401 and keeps the failure sticky', async () => {
+  const {report, rows, loginClicks} = await simulate('401-recovery');
+  assert.equal(report.authenticationRecoveryAttempts, 1);
+  assert.equal(report.authenticationRecoveries, 1);
+  assert.equal(report.authenticationLost, true);
+  assert.equal(report.httpStatusCounts['401'], 1);
+  assert.equal(report.blockedWrites, 0); assert.equal(loginClicks, 2);
+  assert.equal(rows.length, 7); assert.equal(rows[0].complete, false);
+  assert.equal(report.samples, 6); assert.equal(report.actualSampleSpanSeconds, 300);
+  assert.ok(rows.slice(1).every(r => r.complete && r.authenticated === true && r.fresh === true));
+  assert.equal(report.stabilityStatus, 'FAIL'); assert.equal(report.status, 'FAIL');
+});
+
+test('failed re-login and repeated 401s inside one episode never re-arm the login', async () => {
+  const {report, rows, events, loginClicks} = await simulate('401-recovery-fails');
+  assert.equal(report.authenticationRecoveryAttempts, 1);
+  assert.equal(report.authenticationRecoveries, 0);
+  assert.equal(report.authenticationLost, true);
+  assert.equal(report.httpStatusCounts['401'], 6); // first loss plus repeated 401s in the same episode
+  assert.equal(events.filter(event => event.kind === 'authenticationRecoveryAttempt').length, 1);
+  assert.equal(report.samples, 0);
+  assert.equal(report.blockedWrites, 0); assert.equal(loginClicks, 2);
+  assert.ok(rows.every(r => !r.complete));
+  assert.equal(report.stabilityStatus, 'FAIL'); assert.equal(report.status, 'FAIL');
+});
+
+test('runner re-logs in once per independent session-loss episode and keeps failures sticky', async () => {
+  const {report, rows, events, loginClicks} = await simulate('401-recovery-twice');
+  assert.equal(report.authenticationRecoveryAttempts, 2);
+  assert.equal(report.authenticationRecoveries, 2);
+  assert.equal(report.authenticationLost, true);
+  assert.equal(report.httpStatusCounts['401'], 2);
+  assert.equal(report.blockedWrites, 0); assert.equal(loginClicks, 3);
+  assert.equal(events.filter(event => event.kind === 'authenticationRecoveryAttempt').length, 2);
+  assert.equal(events.filter(event => event.kind === 'authenticationRecovered').length, 2);
+  assert.equal(rows.length, 7); assert.equal(report.samples, 5);
+  assert.equal(rows[0].complete, false); assert.equal(rows[0].authenticated, false);
+  assert.equal(rows[3].complete, false); assert.equal(rows[3].authenticated, false);
+  assert.ok(rows.filter((unused, index) => index !== 0 && index !== 3)
+    .every(r => r.complete && r.authenticated === true && r.fresh === true));
+  assert.equal(report.actualSampleSpanSeconds, 300);
+  assert.equal(report.stabilityStatus, 'FAIL'); assert.equal(report.status, 'FAIL');
+});
+
+test('host network errors classify as HOST_NETWORK without reducing transport counters', async () => {
+  const [m] = await modules, r = m.createReport(300);
+  for (const error of ['net::ERR_NETWORK_CHANGED', 'net::ERR_ADDRESS_UNREACHABLE'])
+    assert.equal(m.recordError(r, 'transport', {path: '/api/events', error}).errorType, 'HOST_NETWORK');
+  assert.equal(r.errorTypeCounts.HOST_NETWORK, 2);
+  assert.equal(r.transportErrors, 0); // classification neither consumes nor reduces existing counters
+  assert.equal(m.recordError(r, 'transport', 'net::ERR_CONNECTION_RESET').errorType, 'CONNECTION_RESET');
+  assert.equal(r.errorTypeCounts.HOST_NETWORK, 2); assert.equal(r.errorTypeCounts.CONNECTION_RESET, 1);
+  r.transportErrors = 3; r.stabilityStatus = 'FAIL';
+  m.recordError(r, 'transport', 'net::ERR_NETWORK_CHANGED');
+  assert.equal(r.errorTypeCounts.HOST_NETWORK, 3); assert.equal(r.transportErrors, 3);
+  m.finishReport(r, {completed: true});
+  assert.equal(r.stabilityStatus, 'FAIL'); assert.equal(r.status, 'FAIL');
 });
 
 test('runner rejects one stale measurement stream despite fresh Modbus traffic', async () => {

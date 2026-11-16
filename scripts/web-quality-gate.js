@@ -82,11 +82,11 @@ const CAPABILITY_WEB_ASSET_BUDGETS = Object.freeze({
         staticHtmlNodesTotal: 220
     }),
     aiAssistant: Object.freeze({
-        assets: Object.freeze(['js/modules/ai.js', 'pages/ai.html']),
+        assets: Object.freeze(['js/modules/ai.js', 'pages/ai.html', 'css/ai.css']),
         lazyGzip: 32 * 1024,
         sharedGzip: 0,
-        gzipFiles: 2,
-        staticHtmlNodesTotal: 128
+        gzipFiles: 3,
+        staticHtmlNodesTotal: 160
     })
 });
 

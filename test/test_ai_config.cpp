@@ -68,10 +68,44 @@ void test_provider_and_mcp_limits_are_bounded() {
     TEST_ASSERT_FALSE(AiConfigStore::validateMcpBaseUrl(String("https://") + String(std::string(300, 'a')), error));
 }
 
+void test_stored_json_defaults_and_explicit_local_mode_are_preserved() {
+    AiConfig config;
+    TEST_ASSERT_EQUAL_STRING("https://ca.fastbee.cn", config.mcpBaseUrl.c_str());
+
+    JsonDocument missing;
+    TEST_ASSERT_TRUE(AiConfigStore::readStoredJson(missing, config));
+    TEST_ASSERT_EQUAL_STRING("https://ca.fastbee.cn", config.mcpBaseUrl.c_str());
+
+    JsonDocument local;
+    local["mcpBaseUrl"] = "";
+    TEST_ASSERT_TRUE(AiConfigStore::readStoredJson(local, config));
+    TEST_ASSERT_EQUAL_STRING("", config.mcpBaseUrl.c_str());
+    JsonDocument localStored;
+    AiConfigStore::writeStoredJson(config, localStored);
+    TEST_ASSERT_EQUAL_STRING("", localStored["mcpBaseUrl"].as<const char*>());
+
+    JsonDocument custom;
+    custom["mcpBaseUrl"] = "https://mcp.example.test";
+    TEST_ASSERT_TRUE(AiConfigStore::readStoredJson(custom, config));
+    TEST_ASSERT_EQUAL_STRING("https://mcp.example.test", config.mcpBaseUrl.c_str());
+    JsonDocument customStored;
+    AiConfigStore::writeStoredJson(config, customStored);
+    TEST_ASSERT_EQUAL_STRING("https://mcp.example.test", customStored["mcpBaseUrl"].as<const char*>());
+
+    config.apiKey = "never-return-this";
+    JsonDocument publicDoc;
+    AiConfigStore::writePublicJson(config, publicDoc.to<JsonObject>(), true, true, "");
+    String publicJson;
+    serializeJson(publicDoc, publicJson);
+    TEST_ASSERT_TRUE(publicJson.indexOf("never-return-this") < 0);
+    TEST_ASSERT_TRUE(publicJson.indexOf("apiKey\"") < 0);
+}
+
 } // namespace
 
 void test_ai_config_group() {
     RUN_TEST(test_provider_url_and_model_validation);
     RUN_TEST(test_mcp_is_optional_and_provider_key_is_never_serialized);
     RUN_TEST(test_provider_and_mcp_limits_are_bounded);
+    RUN_TEST(test_stored_json_defaults_and_explicit_local_mode_are_preserved);
 }

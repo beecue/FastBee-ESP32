@@ -5000,6 +5000,8 @@ static bool mockRejectNoncanonicalFastBeeOtaTopic(
         const String& topicPath, int resolvedType, int matchedSubscriptionType,
         const String& deviceNum) {
     const bool otaTyped = resolvedType == 5 || matchedSubscriptionType == 5;
+    const bool binaryOtaTyped = resolvedType == 6 || matchedSubscriptionType == 6;
+    if (binaryOtaTyped) return topicPath != "/" + deviceNum + "/fetch/upgrade/set";
     return otaTyped && topicPath != "/" + deviceNum + "/http/upgrade/set";
 }
 
@@ -5012,6 +5014,10 @@ void test_mqtt_callback_rejects_noncanonical_ota_topic() {
         "/DEV001/upgrade/set", 5, 5, "DEV001"));
     TEST_ASSERT_TRUE(mockRejectNoncanonicalFastBeeOtaTopic(
         "/DEV001/http/upgrade/reply", 1, 5, "DEV001"));
+    TEST_ASSERT_FALSE(mockRejectNoncanonicalFastBeeOtaTopic(
+        "/DEV001/fetch/upgrade/set", 6, 6, "DEV001"));
+    TEST_ASSERT_TRUE(mockRejectNoncanonicalFastBeeOtaTopic(
+        "/DEV001/http/upgrade/set", 6, 6, "DEV001"));
     TEST_ASSERT_FALSE(mockRejectNoncanonicalFastBeeOtaTopic(
         "/1835/DEV001/function/get", 1, 1, "DEV001"));
 

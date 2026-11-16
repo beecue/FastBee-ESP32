@@ -45,7 +45,7 @@
 #if FASTBEE_ENABLE_MCP_CONFIG
 #include "./network/handlers/McpConfigRouteHandler.h"
 #endif
-#if FASTBEE_ENABLE_AI
+#if FASTBEE_ENABLE_AI || FASTBEE_ENABLE_MCP_CONFIG
 #include "./network/handlers/AiRouteHandler.h"
 #endif
 #if FASTBEE_ENABLE_SCREEN_PANEL || FASTBEE_ENABLE_POINT_HISTORY
@@ -1280,7 +1280,7 @@ void WebConfigManager::setupAllRoutes() {
     static McpConfigRouteHandler mcpConfigRouteHandler(ctx.get());
     mcpConfigRouteHandler.setupRoutes(server);                ROUTE_PROBE("McpConfig");
 #endif
-#if FASTBEE_ENABLE_AI
+#if FASTBEE_ENABLE_AI || FASTBEE_ENABLE_MCP_CONFIG
     static AiRouteHandler aiRouteHandler(ctx.get());
     aiRouteHandler.setupRoutes(server);                       ROUTE_PROBE("Ai");
 #endif

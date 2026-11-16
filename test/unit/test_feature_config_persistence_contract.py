@@ -35,14 +35,14 @@ class FeatureConfigPersistenceContractTests(unittest.TestCase):
         self.assertEqual(set(registered), set(source["features"]))
         self.assertEqual(source, fixture)
 
-    def test_factory_snapshot_has_only_management_services_enabled(self):
+    def test_factory_snapshot_has_management_services_and_ai_enabled(self):
         config = read_json("data/config/features.json")
         network = read_json("data/config/network.json")
         self.assertEqual(1, config["version"])
         enabled = {
             key for key, value in config["features"].items() if value.get("enabled") is True
         }
-        self.assertEqual({"webServer", "mdns"}, enabled)
+        self.assertEqual({"webServer", "mdns", "aiAssistant"}, enabled)
         self.assertIs(network["enableMDNS"], config["features"]["mdns"]["enabled"])
         for value in config["features"].values():
             self.assertIs(type(value.get("enabled")), bool)
@@ -78,9 +78,9 @@ class FeatureConfigPersistenceContractTests(unittest.TestCase):
         )
 
     def test_factory_reset_restores_feature_defaults(self):
-        # D2 重构后 factory-reset 业务下沉到 handleFactoryReset 方法体
+        # HTTP 包装与恢复出厂业务分离后，直接检查实际执行函数。
         reset_start = SYSTEM_ROUTE.index(
-            "void SystemRouteHandler::handleFactoryReset(AsyncWebServerRequest* request)"
+            "SystemRouteHandler::FactoryResetResult SystemRouteHandler::executeFactoryResetForMcp("
         )
         reset_end = SYSTEM_ROUTE.index("request->send(response);", reset_start)
         reset_body = SYSTEM_ROUTE[reset_start:reset_end]

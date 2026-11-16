@@ -376,6 +376,17 @@
                     if (e.key === 'Enter') { e.preventDefault(); done(field.value); }
                 });
             }
+            overlay.addEventListener('keydown', function(e) {
+                if (e.key !== 'Escape') return;
+                e.preventDefault();
+                e.stopImmediatePropagation();
+                done(input ? null : false);
+            });
+            overlay.addEventListener('click', function(e) {
+                if (e.target !== overlay) return;
+                e.stopImmediatePropagation();
+                done(input ? null : false);
+            });
             AppState.showModal(overlay);
             if (requireCheck && check) check.focus();
             else if (field) field.focus();

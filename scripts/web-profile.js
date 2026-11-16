@@ -106,13 +106,15 @@ const ASSET_CAPABILITY_REQUIREMENTS = Object.freeze({
     'js/modules/ir-remote.js': ['irRemote'],
     'js/modules/rf-remote.js': ['rfLearn'],
     'js/modules/ai.js': ['aiAssistant'],
-    'pages/ai.html': ['aiAssistant']
+    'pages/ai.html': ['aiAssistant'],
+    'css/ai.css': ['aiAssistant']
 });
 
 // Every sidebar item must be classified here. Keeping the base pages in the
 // same table makes a newly added menu fail tests until its compile rule is
 // deliberately chosen, instead of silently shipping a link to a missing page.
 const MENU_CAPABILITY_REQUIREMENTS = Object.freeze({
+    ai: ['aiAssistant'],
     dashboard: [],
     device: [],
     network: [],
@@ -124,7 +126,6 @@ const MENU_CAPABILITY_REQUIREMENTS = Object.freeze({
     'rule-script': ['ruleScript'],
     logs: ['logViewer'],
     users: ['userAdmin'],
-    ai: ['aiAssistant'],
     features: []
 });
 

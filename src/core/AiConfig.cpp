@@ -1,5 +1,5 @@
 #include "core/FeatureFlags.h"
-#if FASTBEE_ENABLE_AI || defined(UNIT_TEST)
+#if FASTBEE_ENABLE_AI || FASTBEE_ENABLE_MCP_CONFIG || defined(UNIT_TEST)
 #include "core/AiConfig.h"
 
 #include <cstring>
@@ -94,26 +94,37 @@ void AiConfigStore::writePublicJson(const AiConfig& config, JsonObject output,
     output["runtimeReason"] = runtimeReason;
 }
 
+bool AiConfigStore::readStoredJson(const JsonDocument& source, AiConfig& out) {
+    AiConfig loaded;
+    if (!source["baseUrl"].isNull()) loaded.baseUrl = String(source["baseUrl"].as<const char*>());
+    if (!source["apiKey"].isNull()) loaded.apiKey = String(source["apiKey"].as<const char*>());
+    if (!source["model"].isNull()) loaded.model = String(source["model"].as<const char*>());
+    if (!source["mcpBaseUrl"].isNull()) loaded.mcpBaseUrl = String(source["mcpBaseUrl"].as<const char*>());
+    String error;
+    if (!validateProvider(loaded, error) || !validateMcpBaseUrl(loaded.mcpBaseUrl, error)) return false;
+    out = loaded;
+    return true;
+}
+
+void AiConfigStore::writeStoredJson(const AiConfig& config, JsonDocument& output) {
+    output["version"] = 1;
+    output["baseUrl"] = config.baseUrl;
+    output["apiKey"] = config.apiKey;
+    output["model"] = config.model;
+    output["mcpBaseUrl"] = config.mcpBaseUrl;
+}
+
 bool AiConfigStore::load(AiConfig& out, String& error) {
 #ifdef UNIT_TEST
     (void)out;
     error = "AI_STORAGE_UNAVAILABLE";
     return false;
 #else
-    AiConfig loaded;
     JsonDocument doc;
-    if (ConfigStorage::getInstance().loadJSONConfig(kAiConfigPath, doc)) {
-        loaded.baseUrl = doc["baseUrl"] | loaded.baseUrl;
-        loaded.apiKey = doc["apiKey"] | "";
-        loaded.model = doc["model"] | loaded.model;
-        loaded.mcpBaseUrl = doc["mcpBaseUrl"] | "";
-    }
-    String validation;
-    if (!validateProvider(loaded, validation) || !validateMcpBaseUrl(loaded.mcpBaseUrl, validation)) {
-        error = validation;
+    if (ConfigStorage::getInstance().loadJSONConfig(kAiConfigPath, doc) && !readStoredJson(doc, out)) {
+        error = "AI_INVALID_URL";
         return false;
     }
-    out = loaded;
     error = "";
     return true;
 #endif
@@ -125,15 +136,8 @@ bool AiConfigStore::saveProvider(const AiConfig& next, String& error) {
     error = "AI_STORAGE_UNAVAILABLE";
     return false;
 #else
-    AiConfig current;
-    JsonDocument existing;
-    ConfigStorage::getInstance().loadJSONConfig(kAiConfigPath, existing);
     JsonDocument doc;
-    doc["version"] = 1;
-    doc["baseUrl"] = next.baseUrl;
-    doc["apiKey"] = next.apiKey;
-    doc["model"] = next.model;
-    doc["mcpBaseUrl"] = next.mcpBaseUrl.isEmpty() ? String(existing["mcpBaseUrl"] | "") : next.mcpBaseUrl;
+    writeStoredJson(next, doc);
     if (!ConfigStorage::getInstance().saveJSONConfig(kAiConfigPath, doc)) {
         error = "AI_CONFIG_SAVE_FAILED";
         return false;
@@ -149,20 +153,16 @@ bool AiConfigStore::saveMcpBaseUrl(const String& baseUrl, String& error) {
     error = "AI_STORAGE_UNAVAILABLE";
     return false;
 #else
-    JsonDocument existing;
-    ConfigStorage::getInstance().loadJSONConfig(kAiConfigPath, existing);
     AiConfig current;
-    current.baseUrl = existing["baseUrl"] | current.baseUrl;
-    current.apiKey = existing["apiKey"] | "";
-    current.model = existing["model"] | current.model;
+    JsonDocument existing;
+    if (ConfigStorage::getInstance().loadJSONConfig(kAiConfigPath, existing) && !readStoredJson(existing, current)) {
+        error = "AI_INVALID_URL";
+        return false;
+    }
     current.mcpBaseUrl = baseUrl;
     if (!validateProvider(current, error)) return false;
     JsonDocument doc;
-    doc["version"] = 1;
-    doc["baseUrl"] = current.baseUrl;
-    doc["apiKey"] = current.apiKey;
-    doc["model"] = current.model;
-    doc["mcpBaseUrl"] = current.mcpBaseUrl;
+    writeStoredJson(current, doc);
     if (!ConfigStorage::getInstance().saveJSONConfig(kAiConfigPath, doc)) {
         error = "AI_CONFIG_SAVE_FAILED";
         return false;

@@ -18,7 +18,7 @@ const path = require('path');
 const ROOT_DIR = path.resolve(__dirname, '..');
 
 const FIM_DEFAULT_DIR = process.env.FASTBEE_FIM_DIR ||
-    path.resolve(ROOT_DIR, '..', 'FastBee-doc', 'src', 'device', 'fim');
+    path.resolve(ROOT_DIR, '..', 'FastBee-doc', 'docs', 'device', 'fim');
 let FIM_DIR = process.argv.find(arg => arg.startsWith('--fim-dir='))?.split('=')[1] || FIM_DEFAULT_DIR;
 const REQUIRE_INPUT = process.argv.includes('--require');
 

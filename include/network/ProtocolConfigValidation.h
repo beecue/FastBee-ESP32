@@ -191,10 +191,16 @@ inline bool validateProtocolConfigDocument(JsonVariantConst document, String& er
     for (JsonPairConst field : root) {
         const String key = field.key().c_str();
         if (key != "version" && key != "mqtt" && key != "modbusRtu" && key != "coap" &&
-            key != "tcp" && key != "http" && key != "remote") return protocolError(error, "CONFIG_UNKNOWN_FIELD");
+            key != "tcp" && key != "http" && key != "remote" && key != "remoteChannels" &&
+            key != "weatherSources" && key != "screenWeatherVersion" && key != "screenWeatherRevision" &&
+            key != "screenWeatherMigration") return protocolError(error, "CONFIG_UNKNOWN_FIELD");
         if (key == "version" && !field.value().is<int32_t>()) return protocolError(error, "PROTOCOL_VERSION_INVALID");
-        if ((key == "coap" || key == "tcp" || key == "http" || key == "remote") &&
+        if ((key == "coap" || key == "tcp" || key == "http" || key == "remote" || key == "screenWeatherMigration") &&
             !field.value().is<JsonObjectConst>()) return protocolError(error, "PROTOCOL_SECTION_INVALID");
+        if ((key == "remoteChannels" || key == "weatherSources") &&
+            !field.value().is<JsonArrayConst>()) return protocolError(error, "PROTOCOL_SECTION_INVALID");
+        if ((key == "screenWeatherVersion" || key == "screenWeatherRevision") &&
+            !field.value().is<uint32_t>()) return protocolError(error, "PROTOCOL_SECTION_INVALID");
     }
     return validateMqttCandidate(root["mqtt"], error) && validateModbusCandidate(root["modbusRtu"], error);
 }

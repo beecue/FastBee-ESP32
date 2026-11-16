@@ -280,6 +280,15 @@ bool Storage::append(const char* session,uint32_t id,uint32_t offset,const uint8
     const size_t written=output.write(bytes,size);output.flush();const size_t stored=output.size();output.close();
     return (written==size&&stored==offset+size)||reject(error,"MIGRATION_STAGE_WRITE_FAILED");
 }
+bool Storage::appendText(const char* session,uint32_t id,const String& content,String& error){
+    size_t offset=0;
+    while(offset<content.length()){
+        const size_t size=std::min<size_t>(4096,content.length()-offset);
+        if(!append(session,id,offset,reinterpret_cast<const uint8_t*>(content.c_str()+offset),size,error))return false;
+        offset+=size;
+    }
+    return true;
+}
 bool Storage::inspect(const char* session,Manifest& manifest,String& error) const{
     if(phase()!=Phase::None||!readReceiving(manifest)||!valid(manifest)||!tokenValid(session)||
         strcmp(manifest.session,session)||!firmwareMatches(manifest.firmware))

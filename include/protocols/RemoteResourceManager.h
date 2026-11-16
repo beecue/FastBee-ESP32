@@ -28,6 +28,7 @@ public:
     // even before the first fetch populates runtime snapshots.
     bool knowsConfiguredSource(const String& ref);
     void getConfig(JsonObject out);
+    void getConfigPlain(JsonObject out);
     bool saveConfig(JsonVariantConst submitted, String& error);
     void getScreenWeather(JsonObject out);
     bool saveScreenWeather(JsonVariantConst submitted, String& error);

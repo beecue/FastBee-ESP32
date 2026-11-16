@@ -25,7 +25,7 @@ Release targets share the `unified_flags` feature baseline. Hardware-dependent c
 
 ## Release Environments
 
-Build environments are defined by [`platformio.ini`](platformio.ini); the merged-image list is maintained in FastBee-doc at `src/device/fim/manifest.json`:
+Build environments are defined by [`platformio.ini`](platformio.ini); the merged-image list is maintained in FastBee-doc at `docs/device/fim/manifest.json` (see the release-sync guidance in `AGENTS.md`):
 
 | Environment | Chip | Flash | PSRAM | OTA |
 | --- | --- | ---: | ---: | :---: |
@@ -66,6 +66,8 @@ powershell -ExecutionPolicy Bypass -File scripts\deploy.ps1 -Env <env> -BuildOnl
 
 Useful switches include `-Monitor`, `-SkipFs`, `-SkipFirmware`, and `-SkipWeb`. A release deployment must keep firmware and LittleFS assets in sync. Uploading LittleFS rewrites the entire filesystem partition; when upgrading a configured device, use `-SkipFs` to keep its configuration or export a backup from the Web console first.
 
+The MCP release layout on 4MB targets uses `app0=0x340000`, with LittleFS at `0x350000` and a size of `0x0B0000` (704 KiB). Upgrading from the old `app0=0x330000` layout changes the filesystem offset, so writing only the application partition cannot preserve the existing configuration. Back up the same device first, then follow the deployment tool's full firmware and filesystem workflow and verify the readback.
+
 ### First-Boot Configuration
 
 1. On first boot, the device starts an AP. When `apSSID` is empty, the SSID is `<device-name>-<first-6-chip-id>`; a factory reset uses `fastbee-ap`. The default AP password is `admin123`.
@@ -74,11 +76,21 @@ Useful switches include `-Monitor`, `-SkipFs`, `-SkipFirmware`, and `-SkipWeb`. 
 4. Enter local WiFi credentials on **Network Settings**, save, and reconnect through the assigned STA address or `http://fastbee.local`.
 5. Enable only the required features, then configure peripherals, MQTT/Modbus, and execution rules.
 
+### Optional: MCP and Device AI
+
+1. Use firmware that includes the MCP configuration bridge. The first local device-AI conversation target is `esp32s3-F16R8`; other boards can use the configuration bridge through the management backend or an external MCP client.
+2. The `aiAssistant` feature and factory MCP endpoint `https://ca.fastbee.cn` are enabled by default. Save the model endpoint, model, and API key under **AI Assistant → Connection Settings**. Local AI can still work independently without MCP; MCP availability on another board does not imply local AI support.
+3. Deploy the HTTPS MCP service and allow the device page Origin. Issue a company authorization code in **Service Settings**, create a one-time pairing code under **Device Access**, and prepare an OAuth token with the required FastBee scopes.
+4. Save the MCP endpoint on the device AI page, then enter the OAuth token, company authorization code, and pairing code. Pairing only means the connector is online; the page shows **MCP Ready** only after protocol initialization, tool discovery, and device-capability validation complete. Browser-injected `deviceId` is removed from tool schemas, and `create_config_draft` also removes browser-injected `baseRevision`; the `baseRevision` property and required constraint needed by recommendation tools must remain.
+5. OAuth credentials, connector tokens, company authorization codes, and pairing codes are used only in the current browser session and pairing flow and are not written to device Flash. Refreshing can restore a valid session; after expiration or revocation, authorize again without consuming another pairing code.
+
+The configuration bridge also covers screen panels, weather, IR/RF keys, SD recording, and non-secret network and AI fields. Passwords, API keys, and other secrets are entered only on same-origin device pages and sent directly to the device. Modbus mappings support 64-bit data types (uint64/int64/float64), and MQTT topic type 6 reuses the OTA command channel (`/fetch/upgrade/set|reply`). OTA, restart, factory reset, account changes, and high-risk outputs are separate maintenance operations requiring one-time human confirmation within 120 seconds; neither the model nor ordinary configuration flows can execute them. OTA images are uploaded directly from a local browser file and checked for size and SHA-256. Real-device, real-broker, and long-term stability validation of these capabilities remains pending.
+
 Do not commit real WiFi passwords, broker credentials, tokens, or production network settings. Inject local values during deployment.
 
 ## Feature Activation
 
-`features.json` stores the complete user-requested feature state. The Web service and local-domain service are enabled by default; all optional features start disabled. A legacy sparse file is preserved and expanded once on first load. A feature is active only when the relevant conditions remain true:
+`features.json` stores the complete user-requested feature state. The Web service, local-domain service, and AI assistant are enabled by default; other optional features start disabled. The factory MCP endpoint is `https://ca.fastbee.cn`, with no token, pairing code, model key, or device credential embedded. Targets without local AI keep using the MCP configuration bridge or an external MCP client and must not be reported as having local AI. A legacy sparse file is preserved and expanded once on first load. A feature is active only when the relevant conditions remain true:
 
 ```text
 compiled

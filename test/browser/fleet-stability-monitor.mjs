@@ -29,6 +29,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { safeObservationError, safeObservationEvents, safeObservationCaptureStats } from '../../scripts/lib/safe-observer-error.mjs';
 import { isReadOnlyBatch, isReadOnlyMotorStatus } from '../../scripts/lib/read-only-device-requests.mjs';
+import { isNavigatedAbortedRead } from '../../scripts/lib/menu-cancellation-evidence.mjs';
 import { waitForMainShellStyles } from '../../scripts/lib/browser-main-style-check.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -219,6 +220,7 @@ const MENU_PAGE_ORDER = Object.freeze([
   'rule-script',
   'logs',
   'users',
+  'ai',
   'features',
 ]);
 const CORE_MENU_PAGES = new Set([
@@ -236,6 +238,7 @@ const OPTIONAL_MENU_FEATURES = Object.freeze({
   'rule-script': 'ruleScript',
   logs: 'logViewer',
   users: 'userAdmin',
+  ai: 'aiAssistant',
 });
 
 function uniqueMenus(menus) {
@@ -396,6 +399,26 @@ function readJsonl(file) {
   return fs.readFileSync(file, 'utf8').split('\n')
     .filter(l => l.trim()).map(l => { try { return JSON.parse(l); } catch { return null; } })
     .filter(Boolean);
+}
+export function monitorProcessMetadata(reportOnly = false) {
+  return { pid: process.pid, startedAt: nowIso(), reportOnly: reportOnly === true };
+}
+
+export async function captureHttpError(resp, { maxBytes = 2048, privateDirectory } = {}) {
+  const status = resp.status();
+  const method = resp.request().method();
+  let publicPath = '/';
+  try { publicPath = new URL(resp.url()).pathname; } catch {}
+  const publicError = `${status} ${method} ${publicPath} HTTP_${status}`;
+  try {
+    const declared = Number(resp.headers()['content-length']);
+    const oversized = Number.isFinite(declared) && declared > maxBytes;
+    const body = oversized ? `[body omitted: ${declared} bytes]` : (await resp.text()).slice(0, maxBytes);
+    safeObservationError(new Error(`${method} ${publicPath} HTTP ${status}\n${body}`), 'http-body', { privateDirectory });
+  } catch (error) {
+    safeObservationError(error, 'http-body', { privateDirectory });
+  }
+  return publicError;
 }
 function pct(n, d) { return d > 0 ? (100 * n / d) : 0; }
 function percentile(arr, p) {
@@ -590,7 +613,11 @@ async function browserRound(
     });
     await route.abort('blockedbyclient');
   });
-  page.on('request', req => requestGenerations.set(req, pageGeneration));
+  const requestStartedAt = new WeakMap();
+  page.on('request', req => {
+    requestGenerations.set(req, pageGeneration);
+    requestStartedAt.set(req, Date.now());
+  });
   page.on('console', m => {
     if (m.type() === 'error') round.consoleErrors.push(safeObservationError(m.text(), 'console'));
   });
@@ -605,9 +632,9 @@ async function browserRound(
     // classify that old-generation close exactly like fetch/xhr navigation
     // cancellation. An EventSource failure in the current generation remains
     // a real error and is still recorded below.
-    const intentionalPageAbort = failure === 'net::ERR_ABORTED' &&
-      Date.now() <= navigationAbortUntil &&
-      Number.isInteger(requestGeneration) && requestGeneration < pageGeneration &&
+    const intentionalPageAbort = isNavigatedAbortedRead(req, failure, requestGeneration, pageGeneration,
+      { at: navigationAbortUntil - NAVIGATION_ABORT_WINDOW_MS, until: navigationAbortUntil,
+        generation: pageGeneration }, Date.now(), requestStartedAt.get(req)) &&
       ['fetch', 'xhr', 'eventsource'].includes(req.resourceType()) &&
       url.startsWith(`${base}/api/`);
     if (intentionalPageAbort) {
@@ -616,6 +643,7 @@ async function browserRound(
     }
     if (!url.includes('favicon')) round.httpErrors.push(safeObservationError(`failed ${req.method()} ${url} ${failure}`, 'request'));
   });
+  const pendingHttpErrors = new Set();
   page.on('response', resp => {
     const expectedSessionProbe = !authenticated && resp.status() === 401 &&
       resp.request().method() === 'GET' &&
@@ -624,11 +652,13 @@ async function browserRound(
       round.ignoredSession401++;
       return;
     }
-    if (resp.status() === 503) {
-      round.webguard503++;
-      round.httpErrors.push(`503 ${resp.request().method()} ${resp.url().slice(0, 120)}`);
-    } else if (resp.status() >= 400 && !resp.url().includes('favicon')) {
-      round.httpErrors.push(`${resp.status()} ${resp.request().method()} ${resp.url().slice(0, 120)}`);
+    if (resp.status() === 503) round.webguard503++;
+    if (resp.status() >= 400 && !resp.url().includes('favicon')) {
+      const pending = captureHttpError(resp).then(publicError => {
+        if (!closing) round.httpErrors.push(publicError);
+      });
+      pendingHttpErrors.add(pending);
+      pending.finally(() => pendingHttpErrors.delete(pending));
     }
   });
   page.on('dialog', d => d.accept().catch(() => {}));
@@ -783,6 +813,7 @@ async function browserRound(
   } catch (e) {
     round.login.error = safeObservationError(e, 'login');
   } finally {
+    await Promise.allSettled([...pendingHttpErrors]);
     closing = true;
     await page.close().catch(() => {});
   }
@@ -1028,7 +1059,7 @@ async function monitorDevice(dev, browserHolder, stopFlag) {
 }
 
 // ─── 报告生成 ─────────────────────────────────────────
-function generateReport(extraReasons = []) {
+function generateReport(extraReasons = [], { finalReport = false, snapshot = false } = {}) {
   const t = nowIso();
   const L = []; // 行缓冲
   L.push('# FastBee 舰队 Web 稳定性测试报告');
@@ -1057,10 +1088,13 @@ function generateReport(extraReasons = []) {
   const verdict = evaluateAcceptance(summaries);
   verdict.reasons.push(...extraReasons);
   verdict.ok = verdict.reasons.length === 0;
+  verdict.finalReport = finalReport;
+  verdict.snapshot = snapshot;
   L.push('## 自动验收判定');
   L.push('');
   L.push(`**${verdict.ok ? 'PASS' : 'FAIL'}**`);
   L.push('');
+  L.push(`- 报告类型：${verdict.finalReport ? '最终验收' : '期中快照'}`);
   L.push(`- 要求的最短监测窗口：${OPTS.minDurationHours || 0} 小时`);
   if (verdict.reasons.length) {
     for (const reason of verdict.reasons) L.push(`- ${reason}`);
@@ -1450,7 +1484,9 @@ export function finalizeMonitorRun({ stopRequested, workerErrors }) {
 async function main() {
   if (OPTS.reportOnly) {
     fs.mkdirSync(OUT_DIR, { recursive: true });
-    const result = generateReport();
+    fs.writeFileSync(path.join(OUT_DIR, 'report-only-metadata.json'),
+      JSON.stringify(monitorProcessMetadata(true), null, 2), 'utf8');
+    const result = generateReport([], { finalReport: false, snapshot: true });
     console.log(`报告已生成: ${result.reportPath}`);
     return;
   }
@@ -1458,7 +1494,7 @@ async function main() {
   assertFreshOutput();
   fs.mkdirSync(OUT_DIR, { recursive: true });
   fs.writeFileSync(path.join(OUT_DIR, 'run-metadata.json'), JSON.stringify({
-    startedAt: nowIso(),
+    ...monitorProcessMetadata(false),
     deviceConfig: OPTS.deviceConfig,
     devices: DEVICES_ACTIVE.map(d => ({
       label: d.label,
@@ -1495,7 +1531,7 @@ async function main() {
 
   // 报告周期生成器
   const reportTimer = setInterval(() => {
-    try { generateReport(); log('📄 定期报告已更新'); } catch (e) { log(`报告生成失败: ${safeObservationError(e, 'report')}`); }
+    try { generateReport([], { finalReport: false, snapshot: true }); log('📄 定期报告已更新'); } catch (e) { log(`报告生成失败: ${safeObservationError(e, 'report')}`); }
   }, OPTS.interval * OPTS.reportEvery * 1000);
 
   // 各设备错峰启动（30s 间隔，避免同时冲击各自设备的 Web 服务）
@@ -1509,7 +1545,7 @@ async function main() {
 
   clearInterval(reportTimer);
   await browserHolder.browser.close().catch(() => {});
-  const result = generateReport(workerErrors);
+  const result = generateReport(workerErrors, { finalReport: true, snapshot: false });
   log(`═══ 监测结束（${finished ? '完成' : '中断'}），验收=${result.verdict.ok ? 'PASS' : 'FAIL'}，最终报告: ${result.reportPath} ═══`);
   if (runState.exitCode !== 0 || !result.verdict.ok) process.exitCode = 2;
 }
@@ -1519,7 +1555,7 @@ const isMainModule = process.argv[1] &&
 if (isMainModule) {
   main().catch(e => {
     console.error('监测器致命错误:', safeObservationError(e, 'fatal'));
-    try { generateReport(); } catch {}
+    try { generateReport([], { finalReport: true, snapshot: false }); } catch {}
     process.exit(1);
   });
 }

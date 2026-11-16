@@ -5,10 +5,20 @@
 
 #include "core/FeatureFlags.h"
 #include "network/WebHandlerContext.h"
+#include "network/NetworkManager.h"
 #include "network/handlers/HandlerUtils.h"
+#include "network/JsonDocumentResponse.h"
 #include "network/SameOrigin.h"
 #include "protocols/ProtocolManager.h"
 #include "utils/PsramJsonDocument.h"
+#if !defined(UNIT_TEST) && FASTBEE_ENABLE_MCP_MAINTENANCE
+#include "core/PeripheralExecution.h"
+#include "core/PeriphExecExecutor.h"
+#include "core/PeriphExecManager.h"
+#include "network/OTAManager.h"
+#include "network/handlers/SystemRouteHandler.h"
+#include "systems/SystemRebooter.h"
+#endif
 #if FASTBEE_ENABLE_MQTT
 #include "network/handlers/MqttRouteHandler.h"
 #endif
@@ -48,11 +58,130 @@ int errorStatus(const String& code) {
 
 McpConfigRouteHandler::McpConfigRouteHandler(WebHandlerContext* ctx) : ctx_(ctx) {
     service_.reset(new (std::nothrow) FastBee::ManagedConfigApplyService());
+#if !defined(UNIT_TEST) && FASTBEE_ENABLE_MCP_MAINTENANCE
+    maintenanceService_.reset(new (std::nothrow) FastBee::ManagedMaintenanceService());
+    FastBee::ManagedMaintenanceHooks hooks;
+    hooks.currentRevision = [this] {
+        JsonDocument capabilities;
+        String error;
+        if (!service_ || !service_->capabilities(capabilities, error)) return String();
+        return capabilities["revision"].as<String>();
+    };
+    hooks.restart = [](String&) {
+        SystemRebooter::scheduleReboot("Trusted MCP maintenance restart", 2000, RestartReason::USER_COMMAND);
+        return true;
+    };
+    hooks.accountUpdate = [this](const String& username, const String& current, const String& next, String& error) {
+        if (!ctx_->userManager || !ctx_->userManager->changePassword(username, current, next)) {
+            error = "ACCOUNT_UPDATE_REJECTED";
+            return false;
+        }
+        return true;
+    };
+    hooks.accountUnlock = [this](const String& username, String& error) {
+        if (!ctx_->userManager) {
+            error = "ACCOUNT_UPDATE_REJECTED";
+            return false;
+        }
+        ctx_->userManager->unlockAccount(username);
+        return true;
+    };
+    hooks.factoryReset = [this](const String& password, String& error) {
+        SystemRouteHandler system(ctx_);
+        auto result = system.executeFactoryResetForMcp(
+            static_cast<AsyncWebServerRequest*>(maintenanceService_->requestContext()), password);
+        if (!result.success) error = result.partial ? String("OUTCOME_UNKNOWN")
+            : result.error.isEmpty() ? String("FACTORY_RESET_FAILED") : result.error;
+        if (result.success) {
+            SystemRebooter::scheduleReboot("Trusted MCP factory reset", 2000, RestartReason::FACTORY_RESET);
+        }
+        return result.success;
+    };
+    hooks.output = [this](const String& target, const String& command, const String& value, String& error) {
+        PeriphExecExecutor* executor = PeriphExecManager::getInstance().getExecutor();
+        if (!executor) {
+            error = "CAPABILITY_UNSUPPORTED";
+            return false;
+        }
+        auto* request = static_cast<AsyncWebServerRequest*>(maintenanceService_->requestContext());
+        const AuthResult auth = request ? ctx_->authenticateRequest(request) : AuthResult{};
+        if (!auth.success) {
+            error = "CONTROL_SESSION_UNCONFIRMED";
+            return false;
+        }
+        PeripheralManager& pm = PeripheralManager::getInstance();
+        FastBee::OrdinaryControlContext control;
+        if (!pm.beginOrdinaryControl(FastBee::OrdinaryControl::Source::Http, auth.outputActor,
+                FastBee::OrdinaryControl::DefaultManualHoldMs, false, 0, String(),
+                FastBee::SensorConfigEpoch::current(), {}, control)) {
+            error = "CONTROL_CONTEXT_UNCONFIRMED";
+            return false;
+        }
+        ExecAction action;
+        action.targetPeriphId = target;
+        action.actionValue = value;
+        if (command == "TOGGLE") action.actionType = static_cast<uint8_t>(ExecActionType::ACTION_GPIO_TOGGLE);
+        else if (command == "MODBUS_WRITE") {
+            action.actionType = static_cast<uint8_t>(ExecActionType::ACTION_MODBUS_REG_WRITE);
+        } else if (value == "0" || value == "0.0") {
+            action.actionType = static_cast<uint8_t>(ExecActionType::ACTION_LOW);
+        } else {
+            action.actionType = static_cast<uint8_t>(ExecActionType::ACTION_HIGH);
+        }
+        FastBee::OrdinaryControlResult result;
+        const bool accepted = executor->executeActionItem(action, value, String(), FastBee::UartEventOrigin{},
+            nullptr, &control, &result);
+        pm.finishOrdinaryControl(control, false);
+        if (!accepted && result.evaluated) error = result.reason;
+        else if (!accepted && error.isEmpty()) error = "CONTROL_TARGET_UNKNOWN";
+        return accepted;
+    };
+#if FASTBEE_ENABLE_OTA
+    hooks.otaBegin = [this](size_t size, String& error) {
+        if (!ctx_->otaManager || !ctx_->otaManager->beginOTA(size)) {
+            error = "OTA_BEGIN_FAILED";
+            return false;
+        }
+        return true;
+    };
+    hooks.otaWrite = [this](const uint8_t* data, size_t len, String& error) {
+        if (!ctx_->otaManager) {
+            error = "OUTCOME_UNKNOWN";
+            return static_cast<size_t>(0);
+        }
+        return ctx_->otaManager->writeData(data, len);
+    };
+    hooks.otaEnd = [this](String& error) {
+        if (!ctx_->otaManager || !ctx_->otaManager->endOTA()) {
+            error = "OUTCOME_UNKNOWN";
+            return false;
+        }
+        SystemRebooter::scheduleReboot("Trusted MCP local OTA completed", 3000, RestartReason::OTA_UPDATE);
+        return true;
+    };
+    hooks.otaCancel = [this] { if (ctx_->otaManager) ctx_->otaManager->cancelOTA(); };
+#else
+    hooks.otaBegin = [](size_t, String& error) {
+        error = "CAPABILITY_UNSUPPORTED";
+        return false;
+    };
+    hooks.otaWrite = [](const uint8_t*, size_t, String&) { return static_cast<size_t>(0); };
+    hooks.otaEnd = [](String& error) {
+        error = "CAPABILITY_UNSUPPORTED";
+        return false;
+    };
+    hooks.otaCancel = [] {};
+#endif
+    if (maintenanceService_) maintenanceService_->setHooks(hooks);
+#endif
 }
 
 void McpConfigRouteHandler::setupRoutes(AsyncWebServer* server) {
 #ifndef UNIT_TEST
     if (service_ && ctx_->protocolManager) service_->setProtocolManager(ctx_->protocolManager);
+    if (service_ && ctx_->networkManager) {
+        service_->setNetworkManager(static_cast<FBNetworkManager*>(ctx_->networkManager));
+    }
 #if FASTBEE_ENABLE_MQTT
     if (service_) {
         service_->setMqttTestHooks(&MqttRouteHandler::startMcpConnectionTest,
@@ -105,6 +234,24 @@ void McpConfigRouteHandler::setupRoutes(AsyncWebServer* server) {
                });
     server->on(AsyncURIMatcher::exact("/api/mcp/mqtt/test"), HTTP_GET,
                [this](AsyncWebServerRequest* request) { handleMqttTestStatus(request); });
+#if FASTBEE_ENABLE_MCP_MAINTENANCE
+    server->on(AsyncURIMatcher::exact("/api/mcp/maintenance/execute"), HTTP_POST,
+               [this](AsyncWebServerRequest* request) { handleMaintenanceExecute(request); }, nullptr,
+               [this](AsyncWebServerRequest* request, uint8_t* data, size_t len, size_t index, size_t total) {
+                   accumulateBody(request, data, len, index, total);
+               });
+    server->on(AsyncURIMatcher::prefix("/api/mcp/maintenance/operations/"), HTTP_GET,
+               [this](AsyncWebServerRequest* request) { handleMaintenanceOperation(request); });
+    server->on(AsyncURIMatcher::exact("/api/mcp/maintenance/ota"), HTTP_POST,
+               [](AsyncWebServerRequest* request) {
+                   if (!request->isSent() && !request->getResponse()) {
+                       request->send(400, "application/json", "{\"success\":false,\"error\":\"INVALID_ARGUMENT\"}");
+                   }
+               }, nullptr,
+               [this](AsyncWebServerRequest* request, uint8_t* data, size_t len, size_t index, size_t total) {
+                   handleMaintenanceOta(request, data, len, index, total);
+               });
+#endif
 }
 
 bool McpConfigRouteHandler::admit(AsyncWebServerRequest* request, bool heavy) {
@@ -164,15 +311,19 @@ void McpConfigRouteHandler::sendDocument(AsyncWebServerRequest* request,
         HandlerUtils::sendJsonError(request, 503, "JSON document allocation failed", 5);
         return;
     }
-    AsyncResponseStream* response = request->beginResponseStream("application/json");
+    auto* response = new (std::nothrow) FastBee::JsonDocumentResponse(std::move(document));
+    if (!response || !response->_sourceValid()) {
+        delete response;
+        HandlerUtils::sendJsonError(request, 503, "JSON response allocation failed", 5);
+        return;
+    }
     response->setCode(status);
     response->addHeader("Connection", "close");
-    serializeJson(document, *response);
     request->send(response);
 }
 
 void McpConfigRouteHandler::handleCapabilities(AsyncWebServerRequest* request) {
-    if (!admit(request)) return;
+    if (!admit(request, true)) return;
     if (!service_) {
         ctx_->sendError(request, 503, "MCP configuration service unavailable");
         return;
@@ -193,7 +344,7 @@ void McpConfigRouteHandler::handleSnapshot(AsyncWebServerRequest* request) {
         if (end < 0) end = selected.length();
         String section = selected.substring(start, end);
         section.trim();
-        if (section.isEmpty() || section.length() > 24 || sections.size() >= 10) {
+        if (section.isEmpty() || section.length() > 24 || sections.size() >= 16) {
             ctx_->sendBadRequest(request, "Invalid sections selection");
             return;
         }
@@ -223,6 +374,9 @@ void McpConfigRouteHandler::handleApply(AsyncWebServerRequest* request) {
     if (!parseBody(request, input)) return;
 #ifndef UNIT_TEST
     if (service_ && ctx_->protocolManager) service_->setProtocolManager(ctx_->protocolManager);
+    if (service_ && ctx_->networkManager) {
+        service_->setNetworkManager(static_cast<FBNetworkManager*>(ctx_->networkManager));
+    }
 #endif
     auto output = FastBee::makeJsonDocument();
     String error;
@@ -270,6 +424,9 @@ void McpConfigRouteHandler::handleRollback(AsyncWebServerRequest* request) {
     if (!parseBody(request, input)) return;
 #ifndef UNIT_TEST
     if (service_ && ctx_->protocolManager) service_->setProtocolManager(ctx_->protocolManager);
+    if (service_ && ctx_->networkManager) {
+        service_->setNetworkManager(static_cast<FBNetworkManager*>(ctx_->networkManager));
+    }
 #endif
     auto output = FastBee::makeJsonDocument();
     String error;
@@ -338,6 +495,9 @@ void McpConfigRouteHandler::handleSecret(AsyncWebServerRequest* request) {
     String error;
 #ifndef UNIT_TEST
     if (service_ && ctx_->protocolManager) service_->setProtocolManager(ctx_->protocolManager);
+    if (service_ && ctx_->networkManager) {
+        service_->setNetworkManager(static_cast<FBNetworkManager*>(ctx_->networkManager));
+    }
 #endif
     const bool stored = service_->storeSecret(secretRef, value, idempotencyKey, error);
     value = "";
@@ -352,5 +512,59 @@ void McpConfigRouteHandler::handleSecret(AsyncWebServerRequest* request) {
     }
     sendDocument(request, output, stored ? 200 : errorStatus(error));
 }
+
+#if FASTBEE_ENABLE_MCP_MAINTENANCE
+void McpConfigRouteHandler::handleMaintenanceExecute(AsyncWebServerRequest* request) {
+    if (!admit(request, true) || !maintenanceService_) return;
+    auto input = FastBee::makeJsonDocument();
+    if (!parseBody(request, input)) return;
+    auto output = FastBee::makeJsonDocument();
+    String error;
+    maintenanceService_->execute(input, output, error, request);
+    sendDocument(request, output, output["state"].as<String>() == "SUCCEEDED" ||
+        output["state"].as<String>() == "UPLOAD_REQUIRED" ? 200 : errorStatus(error));
+}
+
+void McpConfigRouteHandler::handleMaintenanceOperation(AsyncWebServerRequest* request) {
+    if (!admit(request) || !maintenanceService_) return;
+    const String prefix = "/api/mcp/maintenance/operations/";
+    const String path = request->url();
+    const String operationId = path.startsWith(prefix) ? path.substring(prefix.length()) : String();
+    if (operationId.isEmpty() || operationId.length() > 64 || operationId.indexOf('/') >= 0) {
+        ctx_->sendBadRequest(request, "Invalid maintenance operation");
+        return;
+    }
+    auto output = maintenanceService_->operation(operationId);
+    sendDocument(request, output, output["success"] | false ? 200 : 404);
+}
+
+void McpConfigRouteHandler::handleMaintenanceOta(AsyncWebServerRequest* request, uint8_t* data,
+        size_t len, size_t index, size_t total) {
+    if (!admit(request, true) || !maintenanceService_) return;
+    // 分片 body 只在本请求最后一片响应一次；中间片只写，避免对同一 request 重复 send
+    // 导致真实固件大小的上传最终结果不可达。
+    const bool lastChunk = index + len >= total;
+    const String operationId = ctx_->getParamValue(request, "operationId", "");
+    const String indexText = ctx_->getParamValue(request, "index", "");
+    const bool final = ctx_->getParamBool(request, "final", false);
+    if (operationId.isEmpty() || indexText.isEmpty()) {
+        if (lastChunk) ctx_->sendBadRequest(request, "Missing OTA operation or offset");
+        return;
+    }
+    char* end = nullptr;
+    const unsigned long offset = strtoul(indexText.c_str(), &end, 10);
+    if (!end || *end != 0 || end == indexText.c_str()) {
+        if (lastChunk) ctx_->sendBadRequest(request, "Invalid OTA offset");
+        return;
+    }
+    auto output = FastBee::makeJsonDocument();
+    String error;
+    maintenanceService_->writeOta(operationId, static_cast<size_t>(offset) + index, data, len,
+        final && lastChunk, output, error);
+    if (!lastChunk) return;
+    sendDocument(request, output, output["state"].as<String>() == "SUCCEEDED" ||
+        output["state"].as<String>() == "UPLOAD_REQUIRED" ? 200 : errorStatus(error));
+}
+#endif
 
 #endif // FASTBEE_ENABLE_MCP_CONFIG || UNIT_TEST

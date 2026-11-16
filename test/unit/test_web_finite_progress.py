@@ -59,6 +59,9 @@ class WebFiniteProgressTests(unittest.TestCase):
                 source = source.replace(anchor, "  if (len) _fastbeeLastProgressMs = millis();\n" + anchor, 1)
             elif mutation == "constant_space":
                 source = source.replace("drained > _fastbeeDrainedHighWater", "tcpSpace > 0", 1)
+            elif mutation == "early_complete":
+                source = source.replace("if (request->client()->space() == TCP_SND_BUF) _state = RESPONSE_END;",
+                    "if (_state == RESPONSE_WAIT_ACK) _state = RESPONSE_END;", 1)
             elif mutation == "writable_poll_only":
                 request = request.replace(PATCH_MODULE._FINITE_REQUEST_CHECK, "")
             source = unchanged_prefix + source
@@ -128,7 +131,7 @@ class WebFiniteProgressTests(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
 
     def test_original_and_false_progress_mutations_are_detected(self):
-        for mutation in ("disabled", "empty_send", "ack_length", "constant_space", "writable_poll_only", "release_slot"):
+        for mutation in ("disabled", "empty_send", "ack_length", "constant_space", "early_complete", "writable_poll_only", "release_slot"):
             with self.subTest(mutation=mutation):
                 result = self.run_harness(mutation)
                 self.assertNotEqual(0, result.returncode, result.stdout + result.stderr)

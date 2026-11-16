@@ -29,6 +29,7 @@ const EXPECTED_COMMANDS = [
     'node scripts/validate-feature-budgets.js',
     'node scripts/validate-project-hygiene.js',
     'node scripts/test-fim-manifest-validator.js',
+    'node scripts/test-sync-fim-to-docs.js',
     'node scripts/validate-generic-architecture.js',
     'node scripts/validate-network-ui.js',
     'npm run test:web-assets',

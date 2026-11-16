@@ -93,6 +93,35 @@
       "description": "不存在的操作只返回错误或不存在，不自动重试或回滚"
     },
     {
+      "name": "mcp-maintenance-execute",
+      "type": "expect-error",
+      "method": "POST",
+      "path": "/api/mcp/maintenance/execute",
+      "jsonBody": true,
+      "body": {},
+      "allowedStatuses": [400],
+      "skipSoak": true,
+      "skipReason": "高风险维护只由人工确认链路执行，冒烟只验证无效请求拒绝"
+    },
+    {
+      "name": "mcp-maintenance-operation",
+      "type": "expect-error",
+      "method": "GET",
+      "path": "/api/mcp/maintenance/operations/mcp-missing-operation",
+      "allowedStatuses": [404],
+      "skipSoak": true,
+      "skipReason": "只读查询不存在的维护操作，不重放维护动作"
+    },
+    {
+      "name": "mcp-maintenance-ota",
+      "type": "expect-error",
+      "method": "POST",
+      "path": "/api/mcp/maintenance/ota?operationId=mcp-missing-operation&index=0&final=true",
+      "allowedStatuses": [400],
+      "skipSoak": true,
+      "skipReason": "OTA 分片由浏览器本地 File 专用链路覆盖，普通浸泡不执行固件写入"
+    },
+    {
       "name": "system-metrics",
       "method": "GET",
       "path": "/api/system/metrics"

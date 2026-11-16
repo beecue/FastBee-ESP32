@@ -157,8 +157,8 @@ $script:elapsedAtSessionStart = 0.0
 $script:sessionStartedAt = Get-Date
 $script:resumeCount = 0
 
-$curl = Get-Command curl.exe -CommandType Application -ErrorAction SilentlyContinue
-if (-not $curl) { $curl = Get-Command curl -CommandType Application -ErrorAction Stop }
+$curl = Get-Command curl.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+if (-not $curl) { $curl = Get-Command curl -CommandType Application -ErrorAction Stop | Select-Object -First 1 }
 $curlPath = $curl.Source
 
 function Get-StateValue {
@@ -339,11 +339,17 @@ function Invoke-HttpProbe {
         # The long-run acceptance transport is intentionally constrained to an
         # explicit GET. Do not add authentication, mutation, reboot, or action
         # endpoints here; browser/login coverage belongs to the separate Web run.
-        $curlOutput = @(& $curlPath --noproxy "*" --silent --show-error --location `
-            --request "GET" --connect-timeout $HttpTimeoutSec --max-time $HttpTimeoutSec `
-            --output $bodyPath --write-out "__FASTBEE_HTTP__%{http_code}|%{time_total}" `
-            ($base + $Check.Path) 2>&1)
-        $curlExit = $LASTEXITCODE
+        $previousErrorActionPreference = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        try {
+            $curlOutput = @(& $curlPath --noproxy "*" --silent --show-error --location `
+                --request "GET" --connect-timeout $HttpTimeoutSec --max-time $HttpTimeoutSec `
+                --output $bodyPath --write-out "__FASTBEE_HTTP__%{http_code}|%{time_total}" `
+                ($base + $Check.Path) 2>&1)
+            $curlExit = $LASTEXITCODE
+        } finally {
+            $ErrorActionPreference = $previousErrorActionPreference
+        }
         $marker = ($curlOutput | Where-Object { [string]$_ -match '__FASTBEE_HTTP__([0-9]{3})\|([0-9.]+)' } | Select-Object -Last 1)
         if ([string]$marker -match '__FASTBEE_HTTP__([0-9]{3})\|([0-9.]+)') {
             [int]::TryParse($Matches[1], [ref]$status) | Out-Null
@@ -446,7 +452,14 @@ function Invoke-SerialSnapshot {
     $exitCode = $LASTEXITCODE
     if ($exitCode -ne 0) {
         $script:serialCaptureFailures++
-        Write-Event @{ t = (Get-Date).ToUniversalTime().ToString("o"); type = "serial-command-error"; cycle = $Cycle; exitCode = $exitCode; message = ($output.Trim() | Select-Object -Last 4) -join " " }
+        $commandErrorMessage = ($output.Trim() | Select-Object -Last 4) -join " "
+        if ($commandErrorMessage -match '系统找不到指定的文件|FileNotFoundError') {
+            Write-Event @{ t = (Get-Date).ToUniversalTime().ToString("o"); type = "serial-port-missing"; cycle = $Cycle; exitCode = $exitCode; message = $commandErrorMessage }
+        } elseif ($commandErrorMessage -match 'Access is denied|PermissionError') {
+            Write-Event @{ t = (Get-Date).ToUniversalTime().ToString("o"); type = "serial-port-busy"; cycle = $Cycle; exitCode = $exitCode; message = $commandErrorMessage }
+        } else {
+            Write-Event @{ t = (Get-Date).ToUniversalTime().ToString("o"); type = "serial-command-error"; cycle = $Cycle; exitCode = $exitCode; message = $commandErrorMessage }
+        }
     }
     $snapshot = $null
     if (Test-Path -LiteralPath $jsonPath) {
@@ -474,7 +487,11 @@ function Invoke-SerialSnapshot {
             # A short monitor window may legitimately receive no line. Track
             # that capture gap separately from an explicit health failure.
             $script:serialUnknown++
-            Write-Event @{ t = (Get-Date).ToUniversalTime().ToString("o"); type = "serial-capture-gap"; cycle = $Cycle; device = [string]$result.port; telemetry = $result.telemetry }
+            if ([string]::IsNullOrWhiteSpace([string]$result.bootLog)) {
+                Write-Event @{ t = (Get-Date).ToUniversalTime().ToString("o"); type = "serial-capture-silent"; cycle = $Cycle; device = [string]$result.port; telemetry = $result.telemetry }
+            } else {
+                Write-Event @{ t = (Get-Date).ToUniversalTime().ToString("o"); type = "serial-capture-gap"; cycle = $Cycle; device = [string]$result.port; telemetry = $result.telemetry }
+            }
         }
 
         $port = [string]$result.port
@@ -770,8 +787,13 @@ function Restore-ResumeArtifacts {
     }
     if ($eventRows.Count -gt 0) {
         $script:events = $eventRows.Count
-        $script:serialCaptureFailures = @($eventRows | Where-Object { [string]$_.type -in @("serial-command-error", "serial-capture-error") }).Count
-        $script:serialMissingPorts = @($eventRows | Where-Object { [string]$_.type -eq "serial-port-missing" }).Count
+        $script:serialCaptureFailures = @($eventRows | Where-Object {
+            [string]$_.type -in @("serial-command-error", "serial-capture-error", "serial-port-busy") -or
+            ([string]$_.type -eq "serial-port-missing" -and $_.PSObject.Properties.Name -contains "exitCode")
+        }).Count
+        $script:serialMissingPorts = @($eventRows | Where-Object {
+            [string]$_.type -eq "serial-port-missing" -and $_.PSObject.Properties.Name -notcontains "exitCode"
+        }).Count
         $script:uptimeResets = @($eventRows | Where-Object { [string]$_.type -eq "uptime-reset" }).Count
         $maxEventCycle = @($eventRows | ForEach-Object { [int]$_.cycle } | Measure-Object -Maximum).Maximum
         if ($null -ne $maxEventCycle) { $script:cycleCount = [Math]::Max($script:cycleCount, [int]$maxEventCycle) }

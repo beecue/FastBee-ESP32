@@ -724,35 +724,17 @@ test.describe('Suite-15: UI布局与视觉回归', () => {
     await expect(authPage.locator('#app-container')).toBeVisible();
   });
 
-  // ========== 主题切换 ==========
+  // ========== 固定浅色主题 ==========
 
-  test('UI-014: 暗色主题切换', async ({ authPage }) => {
-    const toggleBtn = authPage.locator('#user-dropdown-btn');
-    if (await toggleBtn.isVisible()) {
-      await toggleBtn.click();
-      await authPage.waitForTimeout(500);
-      const themeToggle = authPage.locator('#theme-toggle-item, [data-action="toggleTheme"]').first();
-      if (await themeToggle.isVisible()) {
-        await themeToggle.click();
-        await authPage.waitForTimeout(1000);
-        await authPage.screenshot({ path: uiScreenshotPath('UI-014-dark-theme.png') });
-      }
-    }
+  test('UI-014: 用户菜单无主题切换入口', async ({ authPage }) => {
+    await authPage.locator('#user-dropdown-btn').click();
+    await expect(authPage.locator('#theme-toggle-item, [data-action="toggleTheme"]')).toHaveCount(0);
   });
 
-  test('UI-015: 亮色主题切换', async ({ authPage }) => {
-    // 切回亮色
-    const toggleBtn = authPage.locator('#user-dropdown-btn');
-    if (await toggleBtn.isVisible()) {
-      await toggleBtn.click();
-      await authPage.waitForTimeout(500);
-      const themeToggle = authPage.locator('#theme-toggle-item, [data-action="toggleTheme"]').first();
-      if (await themeToggle.isVisible()) {
-        await themeToggle.click();
-        await authPage.waitForTimeout(1000);
-        await authPage.screenshot({ path: uiScreenshotPath('UI-015-light-theme.png') });
-      }
-    }
+  test('UI-015: 固定浅色主题', async ({ authPage }) => {
+    await expect(authPage.locator('html')).not.toHaveAttribute('data-theme', 'dark');
+    await expect(authPage.locator('body')).toHaveCSS('background-color', 'rgb(243, 245, 247)');
+    await authPage.screenshot({ path: uiScreenshotPath('UI-015-light-theme.png') });
   });
 
   // ========== 语言切换 ==========
@@ -1233,5 +1215,73 @@ test.describe('Suite-15: UI布局与视觉回归', () => {
     const focusRestored = await authPage.evaluate(() =>
       !!document.activeElement && document.activeElement.id === 'add-peripheral-btn');
     expect(focusRestored).toBe(true);
+  });
+
+  test('UI-032: 轻量白色导航图标与固定浅色主题 @quick', async ({ authPage }) => {
+    const menuIcons = authPage.locator('.sidebar-menu .menu-icon[class*="fb-icon-"]');
+    expect(await menuIcons.count()).toBe(13);
+    const images = await menuIcons.evaluateAll((icons: HTMLElement[]) => icons.map(icon =>
+      getComputedStyle(icon, '::before').backgroundImage));
+    expect(images.every(image => image.includes('data:image/svg+xml') && image.includes('%23fff'))).toBe(true);
+    await expect(authPage.locator('#theme-toggle-item')).toHaveCount(0);
+    expect(await authPage.locator('html').getAttribute('data-theme')).not.toBe('dark');
+    const mainCss = await authPage.evaluate(() => fetch('/css/main.css').then(response => response.text()));
+    expect(mainCss).not.toContain('[data-theme="dark"]');
+    expect(mainCss).not.toContain('.theme-toggle');
+    expect(mainCss).not.toContain('.fb-icon-moon');
+    const stateJs = await authPage.evaluate(() => fetch('/js/chunk-3-state.js').then(response => response.text()));
+    expect(stateJs).not.toContain('toggleTheme');
+    expect(stateJs).not.toContain('setupTheme');
+    const networkJs = await authPage.evaluate(() => fetch('/js/modules/network.js').then(response => response.text()));
+    expect(networkJs).not.toContain('网络配置已加载');
+    const fontFamily = await authPage.locator('body').evaluate((body: HTMLElement) => getComputedStyle(body).fontFamily);
+    expect(fontFamily).toContain('system-ui');
+  });
+
+  test('UI-034: 手机首屏保留可展开导航 @quick', async ({ authPage }) => {
+    await authPage.setViewportSize({ width: 390, height: 844 });
+    await expect(authPage.locator('.sidebar-menu .menu-item[data-page="dashboard"]')).toBeVisible();
+    await expect(authPage.locator('.sidebar-menu .menu-item[data-page="features"]')).toBeVisible();
+  });
+
+  test('UI-033: FBConfirm 所有关闭路径均可靠 settle 并恢复焦点 @quick', async ({ authPage }) => {
+    await authPage.evaluate(() => (window as any).__fbHookObserver?.disconnect());
+    const results = await authPage.evaluate(async () => {
+      const w = window as any;
+      const settle = (promise: Promise<any>) => Promise.race([
+        promise,
+        new Promise(resolve => setTimeout(() => resolve('PENDING'), 150)),
+      ]);
+      (document.getElementById('user-dropdown-btn') as HTMLElement).focus();
+      const escape = settle(w.FBConfirm({ message: 'Esc close' }));
+      await new Promise(resolve => setTimeout(resolve, 0));
+      document.getElementById('fb-confirm-modal').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      const escapeResult = await escape;
+      const overlay = settle(w.FBConfirm({ message: 'Overlay close' }));
+      await new Promise(resolve => setTimeout(resolve, 0));
+      document.getElementById('fb-confirm-modal').dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      const overlayResult = await overlay;
+      const cancel = settle(w.FBConfirm({ message: 'Cancel close' }));
+      await new Promise(resolve => setTimeout(resolve, 0));
+      (document.querySelector('#fb-confirm-modal .fb-btn[data-fbc-close]') as HTMLElement).click();
+      const cancelResult = await cancel;
+      const inputEscape = settle(w.FBConfirm({ input: { label: '值', value: 'x' } }));
+      await new Promise(resolve => setTimeout(resolve, 0));
+      document.getElementById('fb-confirm-modal').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      const inputResult = await inputEscape;
+      const focused = (document.activeElement as HTMLElement).id;
+      const danger = w.FBConfirm({ message: '危险操作', danger: true, requireCheck: true });
+      await new Promise(resolve => setTimeout(resolve, 0));
+      const initiallyDisabled = (document.getElementById('fb-confirm-ok') as HTMLButtonElement).disabled;
+      (document.getElementById('fb-confirm-check') as HTMLInputElement).click();
+      const enabledAfterCheck = !(document.getElementById('fb-confirm-ok') as HTMLButtonElement).disabled;
+      (document.getElementById('fb-confirm-ok') as HTMLButtonElement).click();
+      const dangerResult = await danger;
+      return { escapeResult, overlayResult, cancelResult, inputResult, focused,
+        initiallyDisabled, enabledAfterCheck, dangerResult };
+    });
+    expect(results).toEqual({ escapeResult: false, overlayResult: false, cancelResult: false,
+      inputResult: null, focused: 'user-dropdown-btn', initiallyDisabled: true,
+      enabledAfterCheck: true, dangerResult: true });
   });
 });

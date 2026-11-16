@@ -14,11 +14,11 @@
                 { value: 3, label: '实时监测' },
                 { value: 4, label: '设备事件' },
                 { value: 5, label: 'OTA升级' },
-                { value: 6, label: 'OTA二进制（暂不支持）', disabled: true },
+                { value: 6, label: 'OTA二进制' },
                 { value: 7, label: 'NTP时间同步' }
             ];
             return types.map(t =>
-                `<option value="${t.value}" ${Number(selected) === t.value ? 'selected' : ''} ${t.disabled ? 'disabled' : ''}>${t.label}</option>`
+                `<option value="${t.value}" ${Number(selected) === t.value ? 'selected' : ''}>${t.label}</option>`
             ).join('');
         },
 
@@ -95,11 +95,13 @@
                 const options = target.classList.contains('mqtt-sub-topic-type-input')
                     ? this._getMqttSubscribeTopicOptions({})
                     : this._getMqttPublishTopicOptions({});
-                if (Number(target.value) === 5) {
+                const topicType = Number(target.value);
+                if (topicType === 5 || topicType === 6) {
                     const topicInput = item.querySelector('.' + options.topicInputClass);
                     const autoPrefixInput = item.querySelector('.' + options.autoPrefixInputClass);
-                    if (topicInput) topicInput.value = options.fastBeeOtaTopic;
-                    if (autoPrefixInput) autoPrefixInput.checked = false;
+                    if (topicInput) topicInput.value = topicType === 6
+                        ? options.fastBeeBinaryOtaTopic : options.fastBeeOtaTopic;
+                    if (autoPrefixInput) autoPrefixInput.checked = topicType === 6;
                 }
                 this._syncMqttBinaryOtaTopicState(item, options);
             });
@@ -107,13 +109,10 @@
         },
 
         _syncMqttBinaryOtaTopicState(item, options) {
-            const typeInput = item?.querySelector('.' + options.topicTypeInputClass);
             const enabledInput = item?.querySelector('.' + options.enabledInputClass);
-            if (!typeInput || !enabledInput) return;
-            const unsupported = Number(typeInput.value) === 6;
-            if (unsupported) enabledInput.checked = false;
-            enabledInput.disabled = unsupported;
-            enabledInput.title = unsupported ? 'OTA二进制暂不支持' : '';
+            if (!enabledInput) return;
+            enabledInput.disabled = false;
+            enabledInput.title = '';
         },
 
         _reindexMqttTopicItems(container) {
@@ -141,9 +140,7 @@
                 const topic = {
                     topic: topicInput.value || '',
                     qos: parseInt(qosInput?.value || '0'),
-                    enabled: Number(topicTypeInput?.value) === 6
-                        ? false
-                        : enabledInput?.checked !== false,
+                    enabled: enabledInput?.checked !== false,
                     autoPrefix: autoPrefixInput?.checked || false,
                     topicType: parseInt(topicTypeInput?.value || String(options.defaultTopicType))
                 };
@@ -156,7 +153,6 @@
         },
 
         _getMqttPublishTopicOptions(topicData) {
-            const binaryOtaUnsupported = Number(topicData.topicType) === 6;
             return {
                 itemClass: 'mqtt-topic-item',
                 indexClass: 'mqtt-topic-index',
@@ -171,16 +167,16 @@
                 retainInputClass: 'mqtt-retain-input',
                 defaultTopicType: 0,
                 fastBeeOtaTopic: '/{deviceNum}/http/upgrade/reply',
+                fastBeeBinaryOtaTopic: '/{deviceNum}/fetch/upgrade/reply',
                 toggles: [
                     { inputClass: 'mqtt-retain-input', checked: topicData.retain === true, label: '保留消息' },
-                    { inputClass: 'mqtt-enabled-input', checked: !binaryOtaUnsupported && topicData.enabled !== false, disabled: binaryOtaUnsupported, label: '启用' },
+                    { inputClass: 'mqtt-enabled-input', checked: topicData.enabled !== false, disabled: false, label: '启用' },
                     { inputClass: 'mqtt-autoprefix-input', checked: topicData.autoPrefix === true, label: '自动前缀' }
                 ]
             };
         },
 
         _getMqttSubscribeTopicOptions(topicData) {
-            const binaryOtaUnsupported = Number(topicData.topicType) === 6;
             return {
                 itemClass: 'mqtt-topic-item mqtt-topic-item-sub',
                 indexClass: 'mqtt-topic-index mqtt-topic-index-sub',
@@ -194,8 +190,9 @@
                 autoPrefixInputClass: 'mqtt-sub-autoprefix-input',
                 defaultTopicType: 1,
                 fastBeeOtaTopic: '/{deviceNum}/http/upgrade/set',
+                fastBeeBinaryOtaTopic: '/{deviceNum}/fetch/upgrade/set',
                 toggles: [
-                    { inputClass: 'mqtt-sub-enabled-input', checked: !binaryOtaUnsupported && topicData.enabled !== false, disabled: binaryOtaUnsupported, label: '启用' },
+                    { inputClass: 'mqtt-sub-enabled-input', checked: topicData.enabled !== false, disabled: false, label: '启用' },
                     { inputClass: 'mqtt-sub-autoprefix-input', checked: topicData.autoPrefix === true, label: '自动前缀' }
                 ]
             };

@@ -121,6 +121,24 @@ void test_single_bounded_tool_call() {
     TEST_ASSERT_EQUAL(4, reply.toolArguments["pin"].as<int>());
 }
 
+void test_empty_content_with_single_tool_call_is_accepted() {
+    AiProviderReply reply;
+    String error;
+    const char* body = "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"id\":\"call-1\",\"type\":\"function\",\"function\":{\"name\":\"create_gpio_output\",\"arguments\":\"{\\\"name\\\":\\\"继电器\\\",\\\"pin\\\":4}\"}}]}}]}";
+    TEST_ASSERT_TRUE(AiProviderClient::parseResponse(body, localTools(), reply, error));
+    TEST_ASSERT_EQUAL_STRING("create_gpio_output", reply.toolName.c_str());
+    TEST_ASSERT_EQUAL_STRING("call-1", reply.toolCallId.c_str());
+}
+
+void test_text_with_single_tool_call_prefers_the_tool_call() {
+    AiProviderReply reply;
+    String error;
+    const char* body = "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"先查询设备\",\"tool_calls\":[{\"index\":0,\"id\":\"call-1\",\"type\":\"function\",\"function\":{\"name\":\"create_gpio_output\",\"arguments\":\"{\\\"name\\\":\\\"继电器\\\",\\\"pin\\\":4}\"}}]}}]}";
+    TEST_ASSERT_TRUE(AiProviderClient::parseResponse(body, localTools(), reply, error));
+    TEST_ASSERT_EQUAL_STRING("create_gpio_output", reply.toolName.c_str());
+    TEST_ASSERT_EQUAL_STRING("call-1", reply.toolCallId.c_str());
+}
+
 void test_rejects_malformed_unknown_multiple_and_extra_tool_fields() {
     const char* bodies[] = {
         "{\"choices\":[]}",
@@ -327,11 +345,68 @@ void test_malformed_and_truncated_chunks_are_rejected() {
         static_cast<int>(AiProviderClient::readResponse(truncated, -1, millis() + 1000, nullptr, response, true)));
 }
 
+class StatusPostHttpClient : public AiProviderHttpClient {
+public:
+    explicit StatusPostHttpClient(int status) : status_(status) {}
+    int post(const String&) override { return status_; }
+    int responseSize() override { return -1; }
+    AiProviderStream* responseStream() override { return &stream_; }
+    String responseHeader(const char*) override { return ""; }
+    void end() override {}
+private:
+    int status_;
+    BufferedStream stream_{""};
+};
+
+void test_provider_http_error_preserves_only_status_detail() {
+    StatusPostHttpClient http(402);
+    AiProviderRequest request;
+    request.deadlineAtMs = millis() + 1000;
+    AiProviderReply reply;
+    const AiProviderResult result = AiProviderClient::completePost(http, "{}", request, reply, request.deadlineAtMs);
+    TEST_ASSERT_EQUAL(static_cast<int>(AiProviderError::TRANSPORT), static_cast<int>(result.error));
+    TEST_ASSERT_EQUAL_STRING("402", result.detail.c_str());
+}
+
+void test_provider_ready_catalog_is_injected_without_schema_expansion() {
+    AiProviderRequest request;
+    request.userMessage = "read capabilities";
+    request.mcpToolCatalogJson = R"json([{"type":"function","function":{"name":"get_device_capabilities","description":"Read capabilities","parameters":{"type":"object"}}])json";
+    JsonDocument doc;
+    String error;
+    TEST_ASSERT_TRUE_MESSAGE(AiProviderClient::buildRequest(request, doc, error), error.c_str());
+    String toolsJson;
+    serializeJson(doc["tools"], toolsJson);
+    TEST_ASSERT_TRUE(toolsJson.indexOf("get_device_capabilities") >= 0);
+    TEST_ASSERT_TRUE(toolsJson.indexOf("\"type\":\"object\"") >= 0);
+}
+
+void test_catalog_rejects_invalid_shapes_unknown_tools_secrets_and_oversize() {
+    const char* invalid[] = {
+        R"json({})json",
+        R"json([{"type":"function","function":{"name":"get_device_capabilities"}},{"type":"function","function":{"name":"get_device_capabilities"}}])json",
+        R"json([{"type":"function","function":{"name":"unknown_tool"}}])json",
+        R"json([{"type":"function","function":{"name":"execute_device_maintenance"}}])json",
+        R"json([{"type":"function","function":{"name":"get_device_capabilities"},"unexpected":true}])json",
+        R"json([{"type":"function","function":{"name":"get_device_capabilities","parameters":{"password":"secret"}}])json"
+    };
+    for (const char* json : invalid) {
+        String error;
+        TEST_ASSERT_FALSE(AiProviderClient::validateToolCatalog(json, error));
+        TEST_ASSERT_FALSE(error.isEmpty());
+    }
+    String error;
+    const String oversized = String(std::string(32769, 'x'));
+    TEST_ASSERT_FALSE(AiProviderClient::validateToolCatalog(oversized, error));
+}
+
 } // namespace
 
 void test_ai_provider_group() {
     RUN_TEST(test_text_reply);
     RUN_TEST(test_single_bounded_tool_call);
+    RUN_TEST(test_empty_content_with_single_tool_call_is_accepted);
+    RUN_TEST(test_text_with_single_tool_call_prefers_the_tool_call);
     RUN_TEST(test_rejects_malformed_unknown_multiple_and_extra_tool_fields);
     RUN_TEST(test_request_is_bounded_and_key_only_belongs_to_transport);
     RUN_TEST(test_response_size_and_provider_errors_have_safe_messages);
@@ -340,6 +415,9 @@ void test_ai_provider_group() {
     RUN_TEST(test_actual_http_unknown_length_clean_eof_completes);
     RUN_TEST(test_actual_http_chunked_clean_eof_completes);
     RUN_TEST(test_cancellation_after_post_skips_response);
+    RUN_TEST(test_provider_http_error_preserves_only_status_detail);
+    RUN_TEST(test_provider_ready_catalog_is_injected_without_schema_expansion);
+    RUN_TEST(test_catalog_rejects_invalid_shapes_unknown_tools_secrets_and_oversize);
     RUN_TEST(test_cancellation_after_final_read_is_terminal);
     RUN_TEST(test_chunk_sizes_require_ascii_hex);
     RUN_TEST(test_chunk_trailers_are_bounded_and_validated);

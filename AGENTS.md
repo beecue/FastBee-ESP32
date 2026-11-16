@@ -21,7 +21,7 @@ FastBee-Arduino 是面向 ESP32 系列的零代码 Web 物联网固件，通过�
 
 固件使用 C++、Arduino 框架和 PlatformIO；Node.js 用于 Web 资源构建及主机测试，不是设备运行时。芯片、Flash、PSRAM、分区和功能裁剪以 `platformio.ini` 及对应板卡配置为准。
 
-AI 助手的 MCP 云服务在独立仓库 `D:\project\gitlab\fastbee-admin` 开发：该仓库的 `springboot/` 是后端（包含 MCP 服务及文档处理 worker），`vue/` 是配置与监测管理前端。本仓库负责设备配置契约、固件受控应用 API、设备端 AI 和浏览器 MCP 连接器，不在此实现 Java/Python 云端服务。跨仓库改动须先检查双方 `AGENTS.md` 与 `git status --short`，保留各自既有功能；整合实施计划见 `docs/superpowers/plans/2026-10-31-fastbee-admin-mcp-ai-configuration.md`。
+AI 助手的 MCP 云服务在独立仓库 `D:\project\gitlab\fastbee-admin` 开发：该仓库的 `springboot/` 是后端（包含 MCP 服务及文档处理 worker），`vue/` 是配置与监测管理前端。本仓库负责设备配置契约、固件受控应用 API、设备端 AI 和浏览器 MCP 连接器，不在此实现 Java/Python 云端服务。跨仓库改动须先检查双方 `AGENTS.md` 与 `git status --short`，保留各自既有功能；配置与工具边界见 [设备 AI MCP 工具与文档契约](docs/ai-mcp-tool-contract.md)。
 
 | 路径 | 职责与修改入口 |
 | --- | --- |
@@ -45,11 +45,29 @@ AI 助手的 MCP 云服务在独立仓库 `D:\project\gitlab\fastbee-admin` 开�
 | `tmp/` | 本地临时产物，不提交 |
 | `.pio/`、`node_modules/`、`dist/`、`artifacts/` | 构建缓存、npm 依赖、发布产物和本地验证证据，不作为业务源码编辑 |
 
+## 发布与在线烧录同步（2026-11-10）
+
+- 正式发布固件默认内置 `data/` 配置：`scripts/build-all-artifacts.ps1` 产出的 `dist/firmware/all-latest/fastbee-<env>.bin` 是合并固件（bootloader + 分区表 + 应用 + LittleFS），LittleFS 由 `pio run --target buildfs` 打包整个 `data/` 目录生成，因此烧录后设备即带 `data/config/` 默认配置（网络、外设、协议等）和 `data/www/` Web 资源；用户首次启动按 AP 配网流程使用，公开 `docs/` 样例不代表出厂配置。
+- 在线烧录页 https://www.fastbee.cn/doc/esp32-flasher.html 的固件来自 FastBee-doc 仓库 `docs/device/fim/`（本机 `D:\project\gitlab\FastBee-doc\docs\device\fim`）：该目录存放 9 个环境的合并固件和 `manifest.json`，FastBee-doc 的 `FastBeeArduinoFlasher.vue` 在 docs 构建期打包该目录，因此发布固件后必须把 `dist/firmware/all-latest/*.bin` 手动复制到该目录、保持 `manifest.json` 的环境清单与 `platformio.ini` 发布矩阵一致，再在 FastBee-doc 执行构建和部署才对新用户生效。
+- 自动同步：发布产物生成后执行 `node scripts/sync-fim-to-docs.js`（默认源 `dist/firmware/all-latest`、目标 `..\FastBee-doc\docs\device\fim`，可用 `--source=`/`--fim-dir=`/`FASTBEE_FIM_DIR` 覆盖，`--dry-run` 预演），脚本校验发布清单中的 size/sha256 与每个合并固件一致后复制 9 个镜像、重写 flasher 格式 `manifest.json`、清理目录中未被引用的 `.bin`，最后强制重跑 WP-95 校验，任一环失败即整体失败；构建入口可加 `-SyncFimDocs`（`scripts\build-all-artifacts.ps1 -SyncFimDocs`）在产物校验后自动接同步。脚本只写 fim 目录内的 `*.bin` 和 `manifest.json`，不代替 FastBee-doc 侧的提交、`pnpm docs:build` 和部署——这两步完成后线上烧录页才更新；同步后用 `node scripts/validate-fim-manifest.js --require` 复核（校验器默认取相邻 checkout `..\FastBee-doc\docs\device\fim`，也可用 `FASTBEE_FIM_DIR` 或 `--fim-dir=` 指定；目录或清单缺失时仅告警，`--require` 才判失败）。
+- FastBee-doc 侧约束以该仓库 `AGENTS.md` 为准：在线烧录页为 `docs/esp32-flasher.md` 与 en 镜像，`FastBeeArduinoFlasher` 依赖 `docs/device/fim/`，移动固件目录须同步改组件。
+
+## MCP 能力补全边界（2026-11-05）
+
+- 配置契约新增 `screenPanel`/`weather`/`irKeys`/`rfKeys`/`sdRecorder` 扩展分节及 network/ai 非秘密配置；秘密（WiFi/邮箱密码、模型 Key、设备账号密码等）只经设备同源接口写入设备，不进入云端、模型上下文、日志、审计或浏览器持久存储。
+- 本地 AI 复用 `AiConversationManager` 单任务 worker 和有界上下文，通过浏览器 MCP 使用 `recommend_device_configuration`/`adjust_device_configuration` 完整推荐草案；固定任务包裁剪工具目录，`channel` 区分 DEVICE_AI_MCP 与 DEVICE_AI_STANDALONE。工具目录移除由浏览器注入的 `deviceId`，仅 `create_config_draft` 额外移除由浏览器注入的 `baseRevision`；推荐工具的 `baseRevision` 属性及必填约束必须保留，否则目录校验会失败关闭。不得为完整能力在固件引入模型权重、视觉/PDF/OCR、向量数据库或第二套推荐器，附件原文只由浏览器直传云端。
+- Modbus 寄存器映射支持 dataType 5=uint64、6=int64、7=float64（四寄存器）；scale=1 时 64 位整数以精确十进制传输与上报，不得经 double 丢精度。
+- MQTT topicType 6 为 OTA 命令通道（`/fetch/upgrade/set|reply`，autoPrefix=true），复用既有 OTA 命令、去重与终态回执；不得经 MQTT 传输固件分片，普通发布与规则脚本不得挪用或重放其报文。
+- 设备维护（`ManagedMaintenanceService`）独立承载 OTA_UPLOAD/RESTART/FACTORY_RESET/ACCOUNT_UPDATE/ACCOUNT_UNLOCK/OUTPUT_COMMAND：120 秒一次性确认绑定 actor/device/action/target/参数/revision/channel；`AiMcpToolBridge` 的 `MODEL_TOOLS` 不含 `execute_device_maintenance`，模型直接调用只返回 `CONFIRMATION_REQUIRED`。设备 API：`/api/mcp/maintenance/execute`、`/api/mcp/maintenance/operations/{id}`、`/api/mcp/maintenance/ota`；OTA 仅浏览器本地 File 直传设备并校验大小/SHA-256。
+- UNKNOWN 只做只读恢复；`accepted/persisted/readback/observed/physicalConfirmed` 相互独立、不互相推导。
+- `FASTBEE_ENABLE_MCP_MAINTENANCE` 控制维护执行器的编译期裁剪；ESP32-F4R0、ESP32-C3-F4R0、S3-F8R0/F8R8 与 esp32c6-F4R0 因 app 分区预算默认关闭并保留既有 MCP 配置功能，`FASTBEE_ENABLE_OTA=0` 环境的本地 OTA 返回 `CAPABILITY_UNSUPPORTED`。ESP32-F4R0 与 esp32c6-F4R0 另外关闭 RF 学习模块；ESP32-F4R0、ESP32-C3-F4R0 与 esp32c6-F4R0 关闭 IR 并排除 `IRremoteESP8266`；S3-F8R0/F8R8 另外关闭远程资源包和 LCD GB2312 字库。这些目标不得宣称支持对应裁剪能力。修改维护代码必须覆盖这些受限构建，不能通过删除容量检查或伪造支持状态交付。
+- 验证边界：真实 broker OTA、MCP 本地 OTA_UPLOAD/RESTART、恢复出厂及现场恢复、账号变更/解锁、GPIO 逻辑输出已有单项实机证据；外部实物反馈仍待验证。按用户 2026-11-07 的要求，本轮不执行连续 8h/24h/72h 观察，不得据此宣称长期稳定通过。Native 构建须保持单一 MSYS2 工具链及其 DLL 路径一致，全量结果以本次命令输出为准，历史成功或失败日志均不作为当前通过证据。
+
 ## 修改原则
 
 - 固件修改沿用现有 manager/service/driver 分层，同时检查对应头文件、调用方和错误路径。外设访问、资源仲裁及电机动作通过既有服务处理，避免在 Web 路由或页面中绕开它们。
 - 区分“已编译”“用户已启用”和“运行时实际可用”。增加能力时同步检查编译宏、运行时开关、资源预算、API 和 Web 展示，不能只让页面显示为可用。
-- 对具有额外内存开销、且并非所有设备都必需的功能，优先纳入现有“功能配置”，复用 `RuntimeFeatureManager`、`features.json` 和资源预算机制，让用户按需启用。新增可选功能默认关闭，保留已有设备的用户选择，避免另建平行开关体系。
+- 对具有额外内存开销、且并非所有设备都必需的功能，优先纳入现有“功能配置”，复用 `RuntimeFeatureManager`、`features.json` 和资源预算机制，让用户按需启用。新增可选功能默认关闭，保留已有设备的用户选择，避免另建平行开关体系；按用户 2026-11-13 的明确要求，`aiAssistant` 是默认启用的例外，出厂预置 `https://ca.fastbee.cn`，但不内置 token、配对码、模型 Key 或设备凭据，不自动配对，裁剪环境仍按编译能力和资源准入降级。
 - 功能开关应控制实际资源生命周期：未启用时避免初始化专属资源或启动后台任务，关闭后停止相关任务并安全释放可回收的专属 RAM/PSRAM；需要重启才能生效或无法动态回收的资源应明确说明。资源节省区分估算与实测，运行时关闭不等于减少固件 Flash 体积，Flash 体积优化通过编译期裁剪处理。
 - 修改配置结构、逻辑 ID 或协议字段时保留旧配置兼容；迁移失败不能静默重置用户配置。新增 API 或改变裁剪行为时检查 `scripts/device-api-test-matrix.json` 及相应契约测试。
 - 修改 Web 页面只编辑 `web-src/`，再通过构建脚本生成发布资源。`data/www/assets/logo.png` 与 `data/www/assets/favicon.ico` 是受 Git 跟踪的源资产例外，隔离构建时必须保留。
@@ -188,7 +206,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/deploy.ps1 -Env esp3
 
 ## 按任务查阅的文档
 
-- 设备端文档维护在独立的 `FastBee-doc` 仓库，本机目录为 `D:\project\gitlab\FastBee-doc\src\device`。修改前先检查该仓库适用的 `AGENTS.md` 和 `git status --short`，保留已有改动；本机目录不存在时，查阅[在线设备端文档](https://fastbee.cn/doc/device/)。
+- 设备端文档维护在独立的 `FastBee-doc` 仓库，本机目录为 `D:\project\gitlab\FastBee-doc\docs\device`。修改前先检查该仓库适用的 `AGENTS.md` 和 `git status --short`，保留已有改动；本机目录不存在时，查阅[在线设备端文档](https://fastbee.cn/doc/device/)。
 - 项目能力与构建环境：[README.md](README.md)、[生成的能力矩阵](docs/generated-build-capabilities.md)。
 - 测试、部署和诊断脚本：[scripts/README.md](scripts/README.md)。
 - 公共资源、容量准入及恢复要求：[资源与稳定性验收约束](docs/generic-resource-stability-contract.md)；量化验收门槛：[设备稳定性阈值](scripts/device-stability-thresholds.json)。历史实施记录不作为本次通过证据。

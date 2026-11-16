@@ -5,6 +5,7 @@
 #include "utils/SharedJsonSerializer.h"
 #include "utils/SharedJsonDeserializer.h"
 #include "network/FixedJsonField.h"
+#include "systems/ConfigTransaction.h"
 #include <LittleFS.h>
 #include <set>
 #include <new>

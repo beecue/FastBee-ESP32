@@ -128,6 +128,8 @@ class SecP0SecurityContractTests(unittest.TestCase):
     def test_factory_reset_requires_auth_confirmation_and_password_before_mutation(self):
         route = route_block(
             SYSTEM_ROUTE, "/api/system/factory-reset", "HTTP_POST"
+        ) + braced_block(
+            SYSTEM_ROUTE, "SystemRouteHandler::executeFactoryResetForMcp("
         )
         auth_at = route.find("if (!ctx->requireAuth(request)) return;")
         confirmation_at = route.find(
@@ -174,14 +176,12 @@ class SecP0SecurityContractTests(unittest.TestCase):
             'ctx->sendError(request, 400, "Factory reset requires explicit RESET confirmation")',
             route,
         )
-        self.assertIn(
-            'ctx->sendError(request, 403, "Current password verification failed")',
-            route,
-        )
+        self.assertIn('result.status = 403;', route)
+        self.assertIn('result.error = "Current password verification failed";', route)
 
     def test_factory_defaults_disable_developer_mode(self):
-        factory_route = route_block(
-            SYSTEM_ROUTE, "/api/system/factory-reset", "HTTP_POST"
+        factory_route = braced_block(
+            SYSTEM_ROUTE, "SystemRouteHandler::executeFactoryResetForMcp("
         )
         self.assertIn(r'\"developerModeEnabled\":false', factory_route)
         device_defaults = json.loads(
