@@ -221,7 +221,7 @@ void RuntimeFeatureManager::generateDefaults() {
                      nullptr, nullptr, 0});
 
     registerFeature({"aiAssistant", "AI 助手", "system", 180, 16384,
-                     FASTBEE_ENABLE_AI != 0, false,
+                     FASTBEE_ENABLE_AI != 0 || FASTBEE_ENABLE_MCP_CONFIG != 0, false,
                      "Single bounded provider worker; 8KB stack and PSRAM response buffers", nullptr, 46, true});
 
     // ═══ D 类：网络扩展（出厂默认禁用，以太网/4G 需按硬件配置手动启用）═══

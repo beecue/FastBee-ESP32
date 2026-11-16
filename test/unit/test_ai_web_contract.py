@@ -63,6 +63,11 @@ class AiWebContractTests(unittest.TestCase):
         self.assertNotIn('"/api/ai/jobs"', routes.split("#if FASTBEE_ENABLE_AI", 1)[0])
         self.assertIn('"/api/ai/mcp-config"', routes.split("#if FASTBEE_ENABLE_AI", 1)[0])
 
+    def test_mcp_only_environments_can_enable_ai_assistant(self):
+        manager = (ROOT / "src/core/RuntimeFeatureManager.cpp").read_text(encoding="utf-8")
+        registration = manager.split('registerFeature({"aiAssistant"', 1)[1].split("});", 1)[0]
+        self.assertIn("FASTBEE_ENABLE_AI != 0 || FASTBEE_ENABLE_MCP_CONFIG != 0", registration)
+
     def test_local_ai_admission_uses_internal_dram(self):
         source = (ROOT / "src/core/AiConversationManager.cpp").read_text(encoding="utf-8")
         probe = source.split("resourceProbe_ = []()", 2)[2].split("};", 1)[0]
