@@ -671,7 +671,7 @@ function compiledModuleSequences(context = BUILD_CONTEXT) {
     if (capabilities.screenPanel) {
         sequences['screen-panel'] = ['screen-panel-model', 'screen-panel'];
     }
-    if (capabilities.aiAssistant) {
+    if (capabilities.aiAssistant || capabilities.mcpConfigBridge) {
         sequences['ai-mcp'] = [];
     }
     return sequences;

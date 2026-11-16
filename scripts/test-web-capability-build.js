@@ -23,6 +23,13 @@ const ROOT_DIR = path.resolve(__dirname, '..');
 const WWW_DIR = path.join(ROOT_DIR, 'data', 'www');
 const BUILD_SCRIPT = path.join(ROOT_DIR, 'scripts', 'build-web-assets.js');
 const SMOKE_SCRIPT = path.join(ROOT_DIR, 'scripts', 'web-smoke-test.js');
+assert.strictEqual(shouldIncludeAsset('pages/ai.html', {
+    compiledCapabilities: { aiAssistant: false, mcpConfigBridge: true }
+}), true, 'MCP-only firmware must include the AI connection page');
+assert.strictEqual(shouldIncludeMenu('ai', {
+    compiledCapabilities: { aiAssistant: false, mcpConfigBridge: true }
+}), true, 'MCP-only firmware must include the AI connection menu');
+
 const CASES = [
     {
         environment: 'esp32s3-F16R8',
@@ -320,7 +327,7 @@ function verifyCase({ environment, expected, buildFlags, expectedRequestConcurre
     assert.deepStrictEqual(moduleSequences['screen-panel'], manifest.compiledCapabilities.screenPanel
         ? ['screen-panel-model', 'screen-panel'] : undefined,
     `${environment}: screen panel must load its model first only when compiled`);
-    assert.deepStrictEqual(moduleSequences['ai-mcp'], manifest.compiledCapabilities.aiAssistant ? [] : undefined,
+    assert.deepStrictEqual(moduleSequences['ai-mcp'], manifest.compiledCapabilities.aiAssistant || manifest.compiledCapabilities.mcpConfigBridge ? [] : undefined,
         `${environment}: AI MCP must use the scripts already bundled with the AI page`);
     if (manifest.compiledCapabilities.periphExec) {
         const editorSequence = moduleSequences['periph-exec-editor'] || [];

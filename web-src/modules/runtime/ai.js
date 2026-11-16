@@ -201,12 +201,22 @@
     }
     function applyActiveState() {
         var active = latestConfig.active === true;
-        ['ai-message', 'ai-send'].forEach(function (id) { if (byId(id)) byId(id).disabled = !active; });
+        var localCompiled = latestConfig.localCompiled === true;
+        var localAvailable = active && localCompiled;
+        ['ai-message', 'ai-send'].forEach(function (id) { if (byId(id)) byId(id).disabled = !localAvailable; });
+        ['ai-base-url', 'ai-model', 'ai-api-key', 'ai-clear-key', 'ai-save-provider', 'ai-deepseek-preset'].forEach(function (id) {
+            if (byId(id)) byId(id).disabled = !localCompiled;
+        });
         var localState = document.querySelector('.ai-local-state');
-        if (localState) localState.textContent = active ? '本地 AI 可用' : '本地 AI 未启用';
-        show('ai-feature-hint', !active);
+        if (localState) localState.textContent = !localCompiled ? '本地 AI 未编译' : (active ? '本地 AI 可用' : '本地 AI 未启用');
+        show('ai-feature-hint', !localAvailable);
+        if (byId('ai-feature-hint')) {
+            byId('ai-feature-hint').textContent = !localCompiled
+                ? '此固件仅支持云端 MCP 配置与工具，不包含本地模型对话。'
+                : '请先到功能配置启用 AI 助手。';
+        }
         if (!active) setMcpState('AI_INACTIVE', '请先在功能配置中启用 AI 助手；MCP 配置会保留。');
-        else if (latestConfig.apiKeyConfigured !== true) {
+        else if (localCompiled && latestConfig.apiKeyConfigured !== true) {
             setMcpState('PROVIDER_REQUIRED', '请先保存模型地址、模型名称和 API Key。');
         }
     }

@@ -99,8 +99,10 @@ function resolveWebAssetBudgets(manifest, baseBudgets = DEFAULT_WEB_ASSET_BUDGET
         !manifest.environment || !manifest.capabilityFingerprint ||
         !Array.isArray(manifest.resources)) return budgets;
     Object.entries(CAPABILITY_WEB_ASSET_BUDGETS).forEach(([capability, allocation]) => {
-        if (!manifest.compiledCapabilities || manifest.compiledCapabilities[capability] !== true ||
-            !allocation.assets.every((asset) => manifest.resources.includes(asset))) return;
+        const compiled = manifest.compiledCapabilities && (capability === 'aiAssistant'
+            ? manifest.compiledCapabilities.aiAssistant === true || manifest.compiledCapabilities.mcpConfigBridge === true
+            : manifest.compiledCapabilities[capability] === true);
+        if (!compiled || !allocation.assets.every((asset) => manifest.resources.includes(asset))) return;
         budgets.capabilityAllocations.push({ capability, ...allocation });
         budgets.totalGzip += allocation.lazyGzip + allocation.sharedGzip - (allocation.reallocatedBaseGzip || 0);
         budgets.gzipFiles += allocation.gzipFiles;

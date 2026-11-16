@@ -67,6 +67,15 @@ class AiWebContractTests(unittest.TestCase):
         manager = (ROOT / "src/core/RuntimeFeatureManager.cpp").read_text(encoding="utf-8")
         registration = manager.split('registerFeature({"aiAssistant"', 1)[1].split("});", 1)[0]
         self.assertIn("FASTBEE_ENABLE_AI != 0 || FASTBEE_ENABLE_MCP_CONFIG != 0", registration)
+        self.assertIn("FASTBEE_ENABLE_AI != 0 ? 16384 : 0", registration)
+
+    def test_mcp_only_page_disables_unavailable_local_chat(self):
+        runtime = (ROOT / "web-src/modules/runtime/ai.js").read_text(encoding="utf-8")
+        state = runtime.split("function applyActiveState()", 1)[1].split("function confirmMcpRequest", 1)[0]
+        self.assertIn("latestConfig.localCompiled", state)
+        self.assertIn("本地 AI 未编译", state)
+        self.assertIn("ai-save-provider", state)
+        self.assertNotIn("var active = latestConfig.active === true;\n        ['ai-message', 'ai-send']", state)
 
     def test_local_ai_admission_uses_internal_dram(self):
         source = (ROOT / "src/core/AiConversationManager.cpp").read_text(encoding="utf-8")
