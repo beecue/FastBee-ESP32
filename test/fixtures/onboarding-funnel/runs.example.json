@@ -1,0 +1,62 @@
+{
+  "schemaVersion": 1,
+  "evidenceLevel": "SYNTHETIC_EXAMPLE",
+  "candidate": {
+    "firmwareSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "webSha256": "1111111111111111111111111111111111111111111111111111111111111111",
+    "backendSha256": "NOT_RUN"
+  },
+  "runs": [
+    {
+      "runId": "example-c3-001",
+      "profileId": "c3-dht11-oled",
+      "revision": "user-confirmed",
+      "developerIntervention": false,
+      "stages": [
+        { "name": "flash", "status": "SUCCESS", "at": "2026-11-24T00:00:00Z" },
+        { "name": "boot", "status": "SUCCESS", "at": "2026-11-24T00:00:03Z" },
+        { "name": "provision", "status": "SUCCESS", "at": "2026-11-24T00:00:10Z", "fallbackUsed": false },
+        { "name": "pair", "status": "SUCCESS", "at": "2026-11-24T00:00:20Z" },
+        { "name": "plan", "status": "SUCCESS", "at": "2026-11-24T00:00:30Z" },
+        { "name": "preflight", "status": "SUCCESS", "at": "2026-11-24T00:00:35Z" },
+        { "name": "apply", "status": "SUCCESS", "at": "2026-11-24T00:00:40Z", "persisted": true },
+        { "name": "readback", "status": "SUCCESS", "at": "2026-11-24T00:00:45Z", "readback": true },
+        { "name": "observed", "status": "SUCCESS", "at": "2026-11-24T00:00:50Z", "observed": true, "physicalConfirmed": false }
+      ]
+    },
+    {
+      "runId": "example-s3-002",
+      "profileId": "s3-ecm50-readonly",
+      "revision": "A1",
+      "developerIntervention": true,
+      "stages": [
+        { "name": "flash", "status": "SUCCESS", "at": "2026-11-24T01:00:00Z" },
+        { "name": "boot", "status": "SUCCESS", "at": "2026-11-24T01:00:03Z" },
+        { "name": "provision", "status": "SUCCESS", "at": "2026-11-24T01:00:10Z", "fallbackUsed": true },
+        { "name": "pair", "status": "SUCCESS", "at": "2026-11-24T01:00:20Z" },
+        { "name": "plan", "status": "SUCCESS", "at": "2026-11-24T01:00:30Z" },
+        { "name": "preflight", "status": "SUCCESS", "at": "2026-11-24T01:00:35Z" },
+        { "name": "apply", "status": "SUCCESS", "at": "2026-11-24T01:00:40Z", "persisted": true },
+        { "name": "readback", "status": "SUCCESS", "at": "2026-11-24T01:00:45Z", "readback": true },
+        { "name": "observed", "status": "SUCCESS", "at": "2026-11-24T01:00:50Z", "observed": true, "physicalConfirmed": false }
+      ]
+    },
+    {
+      "runId": "example-custom-003",
+      "profileId": "custom",
+      "revision": "user-confirmed",
+      "developerIntervention": false,
+      "stages": [
+        { "name": "flash", "status": "SUCCESS", "at": "2026-11-24T02:00:00Z" },
+        { "name": "boot", "status": "SUCCESS", "at": "2026-11-24T02:00:03Z" },
+        { "name": "provision", "status": "SUCCESS", "at": "2026-11-24T02:00:10Z", "fallbackUsed": false },
+        { "name": "pair", "status": "SUCCESS", "at": "2026-11-24T02:00:20Z" },
+        { "name": "plan", "status": "SUCCESS", "at": "2026-11-24T02:00:30Z" },
+        { "name": "preflight", "status": "SUCCESS", "at": "2026-11-24T02:00:35Z" },
+        { "name": "apply", "status": "SUCCESS", "at": "2026-11-24T02:00:40Z", "persisted": true },
+        { "name": "readback", "status": "SUCCESS", "at": "2026-11-24T02:00:45Z", "readback": true },
+        { "name": "observed", "status": "FAILED", "at": "2026-11-24T02:00:50Z", "observed": false, "physicalConfirmed": false, "errorCode": "SENSOR_TIMEOUT" }
+      ]
+    }
+  ]
+}

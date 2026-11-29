@@ -75,7 +75,8 @@
     }
     function uploadConfirmed(file, options, signal) {
         if (!file || !file.size || file.size > MAX_FILE_BYTES || !options || options.humanConfirmed !== true) {
-            return Promise.reject(new Error(file && file.size > MAX_FILE_BYTES ? 'DOCUMENT_TOO_LARGE' : 'AI_CONFIRMATION_REQUIRED'));
+            return Promise.reject(new Error(!file || !file.size ? 'DOCUMENT_EMPTY' :
+                file.size > MAX_FILE_BYTES ? 'DOCUMENT_TOO_LARGE' : 'AI_CONFIRMATION_REQUIRED'));
         }
         if (!/\.(pdf|doc|docx|png|jpe?g|txt|md|csv|json|ya?ml|xml|html|xlsx)$/i.test(file.name || '')) {
             return Promise.reject(new Error('DOCUMENT_TYPE_UNSUPPORTED'));
@@ -99,7 +100,15 @@
                 signal: signal
             }).then(function (response) {
                 return FastBeeAiMcpTools.readJson(response, 65536, signal).then(function (body) {
-                    return FastBeeAiMcpTools.callTrustedTool('get_document_status', { documentId: body.documentId }, signal);
+                    var documentId = body && body.documentId;
+                    if (typeof documentId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(documentId)) {
+                        throw new Error('MCP_INVALID_RESPONSE');
+                    }
+                    return FastBeeAiMcpTools.callTrustedTool('parse_document', { documentId: documentId }, signal)
+                        .then(function () {
+                            return FastBeeAiMcpTools.callTrustedTool('get_document_status',
+                                { documentId: documentId }, signal);
+                        });
                 });
             });
         });

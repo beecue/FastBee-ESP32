@@ -98,8 +98,8 @@ public:
     bool registerAdapter(ManagedConfigSectionAdapter* adapter);
     bool capabilities(JsonDocument& output, String& error);
     bool snapshot(const std::vector<String>& sections, JsonDocument& output, String& error);
-    bool preflight(JsonVariantConst request, JsonDocument& output, String& error);
-    String apply(JsonVariantConst request, JsonDocument& output, String& error);
+    bool preflight(JsonDocument& request, JsonDocument& output, String& error);
+    String apply(JsonDocument& request, JsonDocument& output, String& error);
     bool operation(const String& operationId, JsonDocument& output, String& error);
     bool recoverOperation(const String& operationId, JsonDocument& output, String& error);
     String rollback(JsonVariantConst request, JsonDocument& output, String& error);
@@ -195,8 +195,12 @@ private:
     bool checkCandidate(Candidate& candidate, JsonDocument& output, String& error);
     bool buildCandidateGraph(const std::vector<Candidate>& candidates, JsonDocument& graph,
                              String& error);
-    bool combinedPreflight(std::vector<Candidate>& candidates, JsonDocument& output,
-                           String& error);
+    bool reviewMigrationCandidates(JsonDocument& request, std::vector<Candidate>& candidates,
+                                   JsonDocument& protocolDocument, JsonDocument& output, String& error,
+                                   bool rebuildCandidates);
+    bool combinedPreflight(JsonDocument& request, std::vector<Candidate>& candidates,
+                           JsonDocument& protocolDocument, JsonDocument& output, String& error,
+                           bool rebuildCandidates);
     bool checkUnknownGate(JsonDocument& output, String& error) const;
     bool checkManualRecoveryGate(JsonDocument& output, String& error,
                                  const String& allowedOperationId = "") const;

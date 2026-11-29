@@ -363,6 +363,12 @@ bool Storage::discard(const char* session,String& error){
 }
 bool recoverAtBoot(){
     Guard guard;if(!guard)return false;
-    Storage storage;return recoverBeforeLoad(storage)!=Phase::Blocked;
+    Storage storage;
+    if(storage.phase()==Phase::None&&storage.occupied()){
+        Manifest manifest;String error;
+        if(!storage.readSession(manifest)||!valid(manifest))return false;
+        if(!storage.discard(manifest.session,error))return false;
+    }
+    return recoverBeforeLoad(storage)!=Phase::Blocked;
 }
 } }

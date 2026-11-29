@@ -1756,20 +1756,13 @@ void PeriphExecRouteHandler::handleGetTriggerTypes(AsyncWebServerRequest* reques
 
 void PeriphExecRouteHandler::handleGetActionTypes(AsyncWebServerRequest* request) {
     if (!ctx->requireAuth(request)) return;
-
-    // 内容只依赖编译期谓词与固件版本：首次构建后缓存，后续直接返回
-    static String cached;
-    if (cached.isEmpty()) {
-        JsonDocument doc;
-        FastBee::ActionTypeCatalog::writeActionTypeCatalog(doc.to<JsonObject>());
-        if (doc.overflowed() || !cached.reserve(measureJson(doc) + 1) ||
-            serializeJson(doc, cached) == 0) {
-            cached = String();
-            HandlerUtils::sendJsonError(request, 503, "Action type catalog unavailable", 5);
-            return;
-        }
+    JsonDocument doc;
+    FastBee::ActionTypeCatalog::writeActionTypeCatalog(doc.to<JsonObject>());
+    if (doc.overflowed()) {
+        HandlerUtils::sendJsonError(request, 503, "Action type catalog unavailable", 5);
+        return;
     }
-    HandlerUtils::sendJsonSuccess(request, cached);
+    HandlerUtils::sendJsonDocSuccess(request, doc);
 }
 
 // ========== JSON → PeriphExecRule 解析辅助 ==========

@@ -285,6 +285,14 @@ class ActionTypeCatalogContractTests(unittest.TestCase):
         self.assertIn('ActionTypeCatalog::writeActionTypeCatalog', handler.group(0))
         self.assertIn('handleGetActionTypes', ROUTE_H)
 
+    def test_action_types_route_streams_instead_of_allocating_cached_string(self):
+        handler = re.search(r'void PeriphExecRouteHandler::handleGetActionTypes.*?\n\}', ROUTE_CPP, re.S)
+        self.assertIsNotNone(handler)
+        body = handler.group(0)
+        self.assertIn('HandlerUtils::sendJsonDocSuccess(request, doc)', body)
+        self.assertNotIn('static String cached', body)
+        self.assertNotIn('HandlerUtils::sendJsonSuccess(request, cached)', body)
+
 
 if __name__ == '__main__':
     unittest.main()

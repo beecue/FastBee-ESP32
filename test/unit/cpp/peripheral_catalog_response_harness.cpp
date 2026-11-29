@@ -274,9 +274,20 @@ int main() {
         std::string reference; serializeJson(expected, reference);
         assert(actualBytes == reference);
         assert(actual["data"]["special"].size() == 22);
-        bool found55 = false, found56 = false, found57 = false;
+        bool found36 = false, found55 = false, found56 = false, found57 = false;
         const JsonArrayConst special = actual["data"]["special"].as<JsonArrayConst>();
         for (JsonObjectConst item : special) {
+            if (item["value"] == 36) {
+                found36 = true;
+                assert(item["pinCount"] == 8);
+                assert(item["pinCountVariants"][0]["when"]["interface"] == 2);
+                assert(item["pinCountVariants"][0]["pinCount"] == 2);
+                const std::string sda = item["pinCountVariants"][0]["pinRoles"][0].as<std::string>();
+                const std::string scl = item["pinCountVariants"][0]["pinRoles"][1].as<std::string>();
+                if (sda != "SDA" || scl != "SCL") std::cerr << "LCD roles: " << sda << "/" << scl << '\n';
+                assert(sda == "SDA");
+                assert(scl == "SCL");
+            }
             if (item["value"] == 55) { found55 = true; assert(item["driverDescriptors"].size() == 2); }
             if (item["value"] == 56) { found56 = true; assert(item["uiRuntimeCompiled"] == bool(FASTBEE_ENABLE_SCREEN_UI)); }
             if (item["value"] == 57) {
@@ -286,7 +297,7 @@ int main() {
                 assert(item["sharedFrequency"] == true);
             }
         }
-        assert(found55 && found56 && found57);
+        assert(found36 && found55 && found56 && found57);
     }
     const size_t boundedPeak = catalogAllocator.peak;
     const size_t boundedStringPeak = catalogStringPeak;

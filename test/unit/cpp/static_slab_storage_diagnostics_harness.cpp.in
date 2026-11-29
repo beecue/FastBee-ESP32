@@ -6,6 +6,9 @@
 #include <ArduinoJson.h>
 #include "network/FixedJsonField.h"
 #include "utils/StaticPoolAllocator.h"
+#ifndef FASTBEE_PERIPH_NODE_BLOCK_COUNT
+#define FASTBEE_PERIPH_NODE_BLOCK_COUNT 32
+#endif
 static const char* mode="external";
 static unsigned externalCalls=0, internalCalls=0;
 size_t heap_caps_get_total_size(uint32_t) {return std::strcmp(mode,"not-ready")==0?0:1024*1024;}
@@ -27,7 +30,7 @@ int main(int argc,char** argv) {
     serializePools(doc.to<JsonObject>());
     auto pools=doc["staticPools"].as<JsonObject>();
     const char* names[]={"periph256","rule192","small64","sensor160"};
-    const unsigned bytes[]={8192,6144,4096,3840};
+    const unsigned bytes[]={256*FASTBEE_PERIPH_NODE_BLOCK_COUNT,6144,64*FASTBEE_SMALL_NODE_BLOCK_COUNT,3840};
 #if defined(TEST_DYNAMIC)
     assert(pools.size()==4);
     const bool available=std::strcmp(mode,"unavailable")!=0;

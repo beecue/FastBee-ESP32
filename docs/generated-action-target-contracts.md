@@ -153,8 +153,8 @@ unknown 保留未知；timeoutBudgetMs 为空表示没有该预算字段，不�
 | include/core/H1ParameterJson.h | fbf2b97109f04df119640b0ca27bf631e997a09d9a69495c69426b2c6a78e57c |
 | src/core/H1ParameterJson.cpp | 3d3888d11d9087ef89932e979937213134a767872e6fc84778cfa308becab3fd |
 | include/peripherals/drivers/PCA9685Contract.h | c74b2c49f4abf542fea4a13b2659b8da52b78e6bb6e9c49e416a3777ef620e90 |
-| include/core/FeatureFlags.h | 11d6007aa1c9c2bb26cdc934fb3c0ab931457ffa21a26606591873b242ec430d |
+| include/core/FeatureFlags.h | a4769ff33892909ec73b679da0a53914a5563b42e2972090cfeb3ae12ac5a2db |
 | include/core/ChipConfig.h | 0321dac4a991ab434aa5e903ca6f0d4a7e35941cefff9cf4efa0fed5c7b3207e |
 | include/systems/GpioConfig.h | 80d5cc4c212cce0499e9d56365907bb4b34b4fc249088d2813ad9a30f967da1d |
-| test/mocks/Arduino.h | e135ede29188ded527b8b5cd9b157b6b568a6530663a5c961ed8dcbea88128ad |
+| test/mocks/Arduino.h | 84051ad4fce5f15c39106f82ca814eaf370bc5824475da56a917cf09bc7513ee |
 | scripts/generate-action-contracts.py | 0461f3ded9989139f6d5750f7b32f280adb38a53853027a07082834f28406447 |

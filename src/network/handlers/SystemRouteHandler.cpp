@@ -526,11 +526,7 @@ void SystemRouteHandler::handleSystemInfo(AsyncWebServerRequest* request) {
     JsonObject memory = doc["data"]["memory"].to<JsonObject>();
     fillMemorySummary(memory, true);
 
-    // 闈欐€佹睜鍒╃敤鐜囩洃鎺э紙T1+T2 纰庣墖娌荤悊鎴愭灉鍙娴嬬偣锛?
-    // 涓変釜姹狅細
-    //   - (256, 32): peripherals + runtimeStates 鑺傜偣姹?锛?KB DRAM锛?
-    //   - (192, 32): rules 鑺傜偣姹?锛?KB DRAM锛?
-    //   - (64, 64) : SmallNodePool 楂橀灏忓鍣ㄨ妭鐐规睜 锛?KB DRAM锛?
+    // Report configured pool instances without allocating diagnostic-only pools.
     JsonObject pools = memory["staticPools"].to<JsonObject>();
 #if defined(ARDUINO_ARCH_ESP32) && CHIP_IS_ESP32S3 && \
     defined(BOARD_HAS_PSRAM) && FASTBEE_USE_PSRAM
@@ -554,7 +550,7 @@ void SystemRouteHandler::handleSystemInfo(AsyncWebServerRequest* request) {
     FastBee::setFixedJsonField(_o, "totalBytes", (uint32_t)_p.totalBytes());                                 \
     FB_FILL_POOL_STORAGE_STATS(_p, _o);                                              \
 } while (0)
-    FB_FILL_POOL_STATS("periph256", 256, 32);
+    FB_FILL_POOL_STATS("periph256", 256, FASTBEE_PERIPH_NODE_BLOCK_COUNT);
     FB_FILL_POOL_STATS("rule192",   192, 32);
     FB_FILL_POOL_STATS("small64",   FastBee::SMALL_NODE_BLOCK_SIZE,
                                     FastBee::SMALL_NODE_BLOCK_COUNT);

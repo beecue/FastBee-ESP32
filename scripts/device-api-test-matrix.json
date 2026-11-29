@@ -1,6 +1,15 @@
 {
   "version": 3,
-  "description": "Device API smoke/soak checks shared by smoke-test-device.ps1 and soak-test-device.ps1.",
+  "description": "Device API smoke/soak checks shared by smoke-test-device.ps1 and soak-test-device.ps1. serialProtocolChecks are non-HTTP contract references and are not executed as API requests.",
+  "serialProtocolChecks": [
+    {
+      "name": "serial-wifi-provision",
+      "protocol": "serial-provision-v1",
+      "test": "test/unit/test_serial_provisioning.py",
+      "realDevice": "NOT_RUN",
+      "description": "AP 或未联网 APSTA 的有界串口配网；密码仅经浏览器与设备串口传输，不进入 HTTP API、URL、存储或日志"
+    }
+  ],
   "checks": [
     {
       "name": "auth-session",
@@ -122,6 +131,34 @@
       "skipReason": "OTA 分片由浏览器本地 File 专用链路覆盖，普通浸泡不执行固件写入"
     },
     {
+      "name": "ai-config",
+      "method": "GET",
+      "path": "/api/ai/config",
+      "description": "AI 非秘密配置：onlineAssistantUrl/useCloudAssistant 可见，不含 apiKey"
+    },
+    {
+      "name": "ai-assistant-mode",
+      "type": "expect-error",
+      "method": "POST",
+      "path": "/api/ai/assistant-mode",
+      "jsonBody": true,
+      "body": {},
+      "allowedStatuses": [400, 404, 405],
+      "skipSoak": true,
+      "skipReason": "对话模式写操作端点只接受正文恰为 {useCloudAssistant:boolean} 的 PUT；冒烟用错误方法验证端点登记与失败关闭，不修改设备模式偏好",
+      "description": "对话模式接口只接受 PUT /api/ai/assistant-mode；错误方法或空正文必须被拒绝且不改变设备状态"
+    },
+    {
+      "name": "ai-pairing-code",
+      "type": "expect-error",
+      "method": "GET",
+      "path": "/api/ai/pairing-code",
+      "allowedStatuses": [400, 404, 405],
+      "skipSoak": true,
+      "skipReason": "配对码只经已认证同源 POST /api/ai/pairing-code 生成；GET 必须失败关闭，冒烟不消耗一次性配对码",
+      "description": "配对码生成端点不提供免认证读取或 GET；错误方法被拒绝且不产生配对码"
+    },
+    {
       "name": "system-metrics",
       "method": "GET",
       "path": "/api/system/metrics"
@@ -150,6 +187,12 @@
       "name": "network-config",
       "method": "GET",
       "path": "/api/network/config?compact=1"
+    },
+    {
+      "name": "wifi-status",
+      "method": "GET",
+      "path": "/api/wifi/status",
+      "description": "WiFi 配网状态（provisioningState/provisioningError/mdnsDomain）；AP 配网态匿名，联网后需认证"
     },
     {
       "name": "mqtt-status",
@@ -266,6 +309,19 @@
       "path": "/api/peripherals/read",
       "allowedStatuses": [
         400,
+        429
+      ]
+    },
+    {
+      "name": "peripheral-read-i2c-scan",
+      "type": "expect-error",
+      "method": "GET",
+      "path": "/api/peripherals/read?id=panel_i2c&action=scan&startAddress=1",
+      "allowedStatuses": [
+        400,
+        401,
+        404,
+        409,
         429
       ]
     },

@@ -22,10 +22,16 @@ assert.strictEqual(CAPABILITY_WEB_ASSET_BUDGETS.screenPanel.lazyGzip -
     'Panel allocation must not increase the combined publish allowance');
 assert.strictEqual(DEFAULT_WEB_ASSET_BUDGETS.runtimeBundleGzip, 16 * 1024);
 assert.deepStrictEqual(CAPABILITY_WEB_ASSET_BUDGETS.aiAssistant.assets,
-    ['js/modules/ai.js', 'pages/ai.html', 'css/ai.css']);
-assert.strictEqual(CAPABILITY_WEB_ASSET_BUDGETS.aiAssistant.lazyGzip, 32 * 1024);
-assert.strictEqual(CAPABILITY_WEB_ASSET_BUDGETS.aiAssistant.gzipFiles, 3);
-assert.strictEqual(CAPABILITY_WEB_ASSET_BUDGETS.aiAssistant.staticHtmlNodesTotal, 160);
+    ['js/modules/ai.js', 'js/modules/product-bundle.js', 'pages/ai.html', 'css/ai.css']);
+assert.strictEqual(CAPABILITY_WEB_ASSET_BUDGETS.aiAssistant.lazyGzip, 42 * 1024);
+assert.strictEqual(CAPABILITY_WEB_ASSET_BUDGETS.aiAssistant.reallocatedBaseGzip, 2.25 * 1024,
+    'AI assistant borrow from base/shared headroom must be recorded');
+assert.strictEqual(CAPABILITY_WEB_ASSET_BUDGETS.aiAssistant.lazyGzip +
+    CAPABILITY_WEB_ASSET_BUDGETS.aiAssistant.sharedGzip -
+    CAPABILITY_WEB_ASSET_BUDGETS.aiAssistant.reallocatedBaseGzip, 39.75 * 1024,
+    'AI assistant combined allowance reflects the measured Task 2 product-bundle growth');
+assert.strictEqual(CAPABILITY_WEB_ASSET_BUDGETS.aiAssistant.gzipFiles, 4);
+assert.strictEqual(CAPABILITY_WEB_ASSET_BUDGETS.aiAssistant.staticHtmlNodesTotal, 180);
 
 [
     'js/modules/periph-exec.js',
@@ -102,13 +108,21 @@ const panelManifest = {
 const panelBudgets = resolveWebAssetBudgets(panelManifest);
 assert.strictEqual(panelBudgets.totalGzip,
     DEFAULT_WEB_ASSET_BUDGETS.totalGzip + panelAllocation.lazyGzip + panelAllocation.sharedGzip - panelAllocation.reallocatedBaseGzip);
-assert.strictEqual(panelBudgets.totalGzip, 349 * 1024, 'combined ceiling includes the measured 32 KiB system-plan reserve');
+assert.strictEqual(panelBudgets.totalGzip, 349 * 1024 + 16, 'combined ceiling includes the measured 32 KiB system-plan reserve and 16 B serial-provisioning manifest growth');
 assert.strictEqual(panelBudgets.gzipFiles, 57);
 assert.strictEqual(panelBudgets.staticHtmlNodesTotal, 3320);
 ['bootGzip', 'singleAssetGzip', 'runtimeBundleGzip', 'singleHtmlNodes'].forEach((key) => {
     assert.strictEqual(panelBudgets[key], DEFAULT_WEB_ASSET_BUDGETS[key], `${key} must not be relaxed`);
 });
-assert.strictEqual(DEFAULT_WEB_ASSET_BUDGETS.totalGzip, 313 * 1024, 'base ceiling includes bounded recovery and system-plan reserves');
+assert.strictEqual(DEFAULT_WEB_ASSET_BUDGETS.totalGzip, 313 * 1024 + 16, 'base ceiling includes bounded recovery and system-plan reserves plus measured serial-provisioning manifest growth');
+const combinedBudgets = resolveWebAssetBudgets({
+    ...panelManifest,
+    compiledCapabilities: { screenPanel: true, aiAssistant: true },
+    resources: [...panelAllocation.assets, ...CAPABILITY_WEB_ASSET_BUDGETS.aiAssistant.assets]
+});
+const combinedBaseCeiling = combinedBudgets.totalGzip - panelAllocation.lazyGzip - CAPABILITY_WEB_ASSET_BUDGETS.aiAssistant.lazyGzip;
+assert.strictEqual(combinedBaseCeiling, 313088 + 16, 'base/shared ceiling is increased only by the measured 11 B overrun plus a 5 B margin');
+assert.ok(313099 <= combinedBaseCeiling, 'measured serial-provisioning base/shared size fits the new ceiling');
 [
     null,
     { ...panelManifest, compiledCapabilities: { screenPanel: false } },

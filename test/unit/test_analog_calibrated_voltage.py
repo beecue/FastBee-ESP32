@@ -127,5 +127,52 @@ int main() {
         self.assertIn('sample.value = convertAnalogRaw(*config, sample.raw',manager)
         self.assertNotIn('analogRead(', manager)
 
+    def test_adc_http_read_uses_real_sample_time(self):
+        manager=(ROOT/'src/core/PeripheralManagerAnalog.cpp').read_text(encoding='utf8')
+        route=(ROOT/'src/network/handlers/PeripheralReadRoutes.cpp').read_text(encoding='utf8')
+        branch=route[route.index('    } else if (isAnalogInputConfigType(config.type))'):
+                     route.index('    } else if (config.isGPIOPeripheral())')]
+        self.assertIn('sample.sampledAtMs = millis()',manager)
+        self.assertIn('FastBee::setFixedJsonField(data, "sampledAtMs", sample.sampledAtMs)',branch)
+        self.assertIn('if (sample.sampled)',branch)
+    def test_digital_http_read_uses_real_sample_time_and_wraparound(self):
+        header=(ROOT/'include/core/PeripheralManager.h').read_text(encoding='utf8')
+        manager=(ROOT/'src/core/PeripheralManager.cpp').read_text(encoding='utf8')
+        route=(ROOT/'src/network/handlers/PeripheralReadRoutes.cpp').read_text(encoding='utf8')
+        self.assertIn('struct DigitalReadSample', header)
+        branch=route[route.index('    } else if (config.isGPIOPeripheral())'):
+                     route.index('    } else if (config.isCommunicationPeripheral())')]
+        self.assertIn('pm.readPin(id, &sampledAtMs)',branch)
+        self.assertIn('makeDigitalReadSample(state, sampledAtMs, static_cast<uint32_t>(millis()))',branch)
+        self.assertIn('FastBee::setFixedJsonField(data, "valueValid", sample.valueValid)',branch)
+        self.assertGreaterEqual(manager.count('*sampledAtMs = static_cast<uint32_t>(millis())'),2)
+        production=header[header.index('struct DigitalReadSample'):header.index('class PeripheralManager {')]
+        harness=r'''
+#include <cstdint>
+enum class GPIOState { STATE_UNDEFINED=-1, STATE_LOW=0, STATE_HIGH=1 };
+%s
+int main() {
+    const DigitalReadSample low=makeDigitalReadSample(GPIOState::STATE_LOW,0xfffffff0U,14U);
+    if(!low.valueValid||low.state!=GPIOState::STATE_LOW||low.sampledAtMs!=0xfffffff0U||low.ageMs!=30U)return 1;
+    const DigitalReadSample high=makeDigitalReadSample(GPIOState::STATE_HIGH,1234U,1234U);
+    if(!high.valueValid||high.state!=GPIOState::STATE_HIGH||high.ageMs!=0U)return 2;
+    const DigitalReadSample failed=makeDigitalReadSample(GPIOState::STATE_UNDEFINED,0U,1234U);
+    if(failed.valueValid||failed.sampledAtMs!=0U||failed.ageMs!=0U)return 3;
+    return 0;
+}
+''' % production
+        compiler=shutil.which('g++') or shutil.which('clang++')
+        self.assertIsNotNone(compiler)
+        with tempfile.TemporaryDirectory(prefix='fastbee-digital-sample-') as directory:
+            temp=Path(directory)
+            source=temp/'test.cpp'
+            source.write_text(harness,encoding='utf8')
+            binary=temp/('test.exe' if os.name=='nt' else 'test')
+            built=subprocess.run([compiler,'-std=c++17','-Wall','-Wextra','-Werror',str(source),'-o',str(binary)],
+                                 capture_output=True,text=True,timeout=30)
+            self.assertEqual(built.returncode,0,built.stdout+built.stderr)
+            result=subprocess.run([str(binary)],capture_output=True,text=True,timeout=10)
+            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+
 
 if __name__=='__main__':unittest.main()

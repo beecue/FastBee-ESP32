@@ -92,6 +92,7 @@ struct LCDManager {
     uint8_t _configuredWidth=128,_configuredHeight=64,_configuredContrast=91;
     uint8_t _width=128,_height=64,_currentFont=1,_currentSensorPage=0;
     std::vector<SensorDisplayEntry> _sensorEntries;
+    static constexpr uint8_t MAX_SENSOR_ENTRIES=16;
     bool updateDue=true;
     bool matchesConfig(const PeripheralConfig&) const;
     bool identityAdmission(const PeripheralConfig&);
@@ -102,8 +103,10 @@ struct LCDManager {
     bool printLine(const String&,uint8_t);
     bool printLines(const String[],uint8_t);
     bool showCustomText(const String&);
+    void updateSensorEntry(const String&, const String&, float, const String&, uint8_t=1, uint32_t=0);
     bool showSensorPage(int8_t);
     bool showSystemInfo();
+    void setDefaultFont();
     bool drawLine(uint8_t,uint8_t,uint8_t,uint8_t);
     bool setFont(uint8_t);
     uint8_t getFontHeight() const;
@@ -167,7 +170,17 @@ int main(int argc,char** argv) {
         CHECK(bus.release(&other)); return 0;
     }
     CHECK(lcd.admit());
-    if(mode.rfind("foreground_",0)==0) {
+    if(mode=="initial_content") {
+        CHECK(lcd.initializeCommands());
+        CHECK(lcd._initialized && lcd.display.draws==4 && !lcd._contentChanged);
+    } else if(mode=="sensor_entry") {
+        const unsigned before=Wire.transmissions;
+        lcd.updateSensorEntry("temperature","Temperature",23.5,"C",1);
+        CHECK(lcd._sensorEntries.size()==1 && lcd.display.draws==2);
+        CHECK(Wire.transmissions>before && !lcd._contentChanged);
+        lcd.updateSensorEntry("temperature","Temperature",24.0,"C",1);
+        CHECK(lcd._sensorEntries.size()==1 && lcd.display.draws==4 && !lcd._contentChanged);
+    } else if(mode.rfind("foreground_",0)==0) {
         using Command=FastBee::LcdOutputCommand;
         PeripheralConfig config;
         FastBee::LcdOutputRequest output;

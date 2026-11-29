@@ -28,7 +28,7 @@ class StaticSlabDiagnosticsTests(unittest.TestCase):
             ('s3_no_board', ['-DARDUINO_ARCH_ESP32','-DCONFIG_IDF_TARGET_ESP32S3','-DFASTBEE_USE_PSRAM=1'], ['inline']),
             ('c6', ['-DARDUINO_ARCH_ESP32','-DCONFIG_IDF_TARGET_ESP32C6','-DFASTBEE_USE_PSRAM=1'], ['inline']),
             ('classic', ['-DARDUINO_ARCH_ESP32','-DCONFIG_IDF_TARGET_ESP32','-DBOARD_HAS_PSRAM','-DFASTBEE_USE_PSRAM=1'], ['inline']),
-            ('c3', ['-DARDUINO_ARCH_ESP32','-DCONFIG_IDF_TARGET_ESP32C3','-DBOARD_HAS_PSRAM','-DFASTBEE_USE_PSRAM=1'], ['inline']),
+            ('c3', ['-DARDUINO_ARCH_ESP32','-DCONFIG_IDF_TARGET_ESP32C3','-DBOARD_HAS_PSRAM','-DFASTBEE_USE_PSRAM=1','-DFASTBEE_PERIPH_NODE_BLOCK_COUNT=16','-DFASTBEE_SMALL_NODE_BLOCK_COUNT=32'], ['inline']),
             ('native_with_flags', ['-DCONFIG_IDF_TARGET_ESP32S3','-DBOARD_HAS_PSRAM','-DFASTBEE_USE_PSRAM=1'], ['inline']),
             ('native', [], ['inline']),
         ]

@@ -20,6 +20,11 @@
         list_peripherals: ['cursor', 'limit'], read_peripheral: ['peripheralId'],
         list_execution_rules: ['cursor', 'limit'], list_rule_scripts: ['cursor', 'limit'], get_protocol_configuration: [],
         get_configuration_history: ['cursor', 'limit'], create_config_draft: [],
+        list_configuration_templates: ['query', 'cursor', 'limit'], get_configuration_template: ['templateId'],
+        copy_configuration_template: ['templateId', 'itemIds', 'pinMappings', 'addressMappings', 'hardwareBinding'],
+        list_hardware_profiles: ['kind', 'chipModel'],
+        plan_hardware_configuration: ['baseRevision', 'board', 'instances', 'intents'],
+        scan_i2c_bus: ['peripheralId', 'startAddress'],
         recommend_device_configuration: ['baseRevision', 'conversationId', 'recommendationSessionId', 'items'],
         adjust_device_configuration: ['recommendationId', 'items'],
         get_configuration_draft: ['draftId'], upsert_peripheral: ['draftId', 'expectedVersion', 'peripheral'],
@@ -44,7 +49,7 @@
         upsert_mqtt_topic: ['draftId', 'expectedVersion', 'list', 'topic'],
         remove_mqtt_topic: ['draftId', 'expectedVersion', 'list', 'topic'],
         validate_configuration_draft: ['draftId'], preview_configuration_draft: ['draftId'],
-        refresh_device_capabilities: [], get_configuration_operation: ['operationId'],
+        refresh_device_capabilities: [], get_configuration_operation: ['operationId'], recover_configuration_operation: ['operationId'],
         list_workflow_templates: [], start_configuration_workflow: ['templateId', 'input'],
         get_workflow_run: ['runId'], cancel_workflow_run: ['runId'],
         request_document_upload: ['fileName', 'sizeBytes', 'sha256'], list_documents: ['cursor', 'limit'],
@@ -56,8 +61,11 @@
     var REQUIRED = {
         get_device_config_section: ['section'], read_peripheral: ['peripheralId'],
         get_configuration_draft: ['draftId'], validate_configuration_draft: ['draftId'],
+        get_configuration_template: ['templateId'], copy_configuration_template: ['templateId'],
+        plan_hardware_configuration: ['baseRevision', 'board', 'instances', 'intents'],
+        scan_i2c_bus: ['peripheralId'],
         recommend_device_configuration: ['baseRevision', 'items'], adjust_device_configuration: ['recommendationId', 'items'],
-        preview_configuration_draft: ['draftId'], get_configuration_operation: ['operationId'],
+        preview_configuration_draft: ['draftId'], get_configuration_operation: ['operationId'], recover_configuration_operation: ['operationId'],
         upsert_peripheral: ['draftId', 'expectedVersion', 'peripheral'],
         remove_peripheral: ['draftId', 'expectedVersion', 'peripheralId'],
         set_peripheral_enabled: ['draftId', 'expectedVersion', 'peripheralId', 'enabled'],
@@ -86,7 +94,9 @@
     };
     var DEVICE_CONTEXT_TOOLS = ['get_device_capabilities', 'get_device_config_section', 'get_device_status',
         'list_peripherals', 'read_peripheral', 'list_execution_rules', 'list_rule_scripts', 'get_protocol_configuration',
-        'get_configuration_history', 'create_config_draft', 'recommend_device_configuration',
+        'get_configuration_history', 'create_config_draft', 'list_configuration_templates', 'get_configuration_template',
+        'copy_configuration_template', 'recommend_device_configuration',
+        'list_hardware_profiles', 'plan_hardware_configuration', 'scan_i2c_bus',
         'adjust_device_configuration', 'update_device_profile', 'configure_runtime_features',
         'upsert_execution_rule', 'remove_execution_rule', 'upsert_rule_script', 'remove_rule_script',
         'configure_modbus_rtu', 'upsert_modbus_device', 'remove_modbus_device', 'upsert_modbus_poll_task',
@@ -99,25 +109,25 @@
     var activeTaskPack = 'full';
     var TASK_PACKS = {
         query: ['get_device_capabilities', 'get_device_status', 'get_device_config_section', 'list_peripherals',
-            'read_peripheral', 'get_configuration_operation'],
+            'read_peripheral', 'get_configuration_operation', 'recover_configuration_operation'],
         sensor: ['get_device_capabilities', 'get_device_status', 'list_peripherals', 'read_peripheral',
             'create_config_draft', 'get_configuration_draft', 'upsert_peripheral', 'configure_runtime_features',
             'upsert_execution_rule', 'configure_mqtt', 'upsert_mqtt_topic', 'validate_configuration_draft',
-            'preview_configuration_draft', 'get_configuration_operation', 'request_document_upload', 'list_documents',
+            'preview_configuration_draft', 'get_configuration_operation', 'recover_configuration_operation', 'request_document_upload', 'list_documents',
             'get_document_status', 'search_documents', 'extract_configuration_facts'],
         modbus: ['get_device_capabilities', 'get_device_status', 'list_peripherals', 'read_peripheral',
             'create_config_draft', 'get_configuration_draft', 'configure_runtime_features', 'configure_modbus_rtu',
             'upsert_modbus_device', 'remove_modbus_device', 'upsert_modbus_poll_task', 'remove_modbus_poll_task',
             'upsert_execution_rule', 'configure_mqtt', 'upsert_mqtt_topic', 'validate_configuration_draft',
-            'preview_configuration_draft', 'get_configuration_operation'],
+            'preview_configuration_draft', 'get_configuration_operation', 'recover_configuration_operation'],
         mqtt: ['get_device_capabilities', 'get_device_status', 'create_config_draft', 'get_configuration_draft',
             'configure_mqtt', 'upsert_mqtt_topic', 'remove_mqtt_topic', 'upsert_execution_rule',
-            'validate_configuration_draft', 'preview_configuration_draft', 'get_configuration_operation'],
+            'validate_configuration_draft', 'preview_configuration_draft', 'get_configuration_operation', 'recover_configuration_operation'],
         output: ['get_device_capabilities', 'get_device_status', 'list_peripherals', 'read_peripheral',
             'create_config_draft', 'get_configuration_draft', 'upsert_peripheral', 'configure_runtime_features',
             'configure_modbus_rtu', 'upsert_modbus_device', 'upsert_modbus_poll_task', 'upsert_execution_rule',
             'configure_mqtt', 'upsert_mqtt_topic', 'validate_configuration_draft', 'preview_configuration_draft',
-            'get_configuration_operation'],
+            'get_configuration_operation', 'recover_configuration_operation'],
         full: null
     };
 
@@ -253,10 +263,11 @@
         return response.text().then(function (text) {
             if (utf8Size(text) > maxBytes) throw error('MCP_RESULT_TOO_LARGE');
             if (!isSse) {
-                try { return checkResponse(JSON.parse(text)); } catch (e) {
-                    if (e && e.message && e.message.indexOf('MCP_') === 0) throw e;
-                    throw error('MCP_INVALID_RESPONSE');
+                var body = null;
+                try { body = JSON.parse(text); } catch (e) {
+                    if (response.ok) throw error('MCP_INVALID_RESPONSE');
                 }
+                return checkResponse(body);
             }
             var messages = [];
             text.split(/\r?\n\r?\n/).forEach(function (eventText) {
@@ -444,7 +455,7 @@
             if (!pairedDeviceId) return Promise.reject(error('MCP_DEVICE_CONTEXT_REQUIRED'));
             prepared.deviceId = pairedDeviceId;
         }
-        if (name === 'create_config_draft') {
+        if (name === 'create_config_draft' || name === 'copy_configuration_template') {
             if (!baseRevisionProvider) return Promise.reject(error('MCP_DEVICE_CONTEXT_REQUIRED'));
             return Promise.resolve(baseRevisionProvider()).then(function (revision) {
                 if (typeof revision !== 'string' || !revision || revision.length > 128) {
@@ -519,6 +530,13 @@
                 throw e;
             });
     }
+    function executeModelCall(call, signal) {
+        try { validateModelCall(call); } catch (e) { return Promise.reject(e); }
+        return rpc(call.name, call.arguments, false, signal).then(function (result) {
+            if (utf8Size(JSON.stringify(result)) > 16384) throw error('MCP_RESULT_TOO_LARGE');
+            return result;
+        });
+    }
     function executeJob(job) {
         if (!job || typeof job.jobId !== 'string' || job.state !== 'awaiting_tool' || active[job.jobId]) {
             return Promise.reject(error('AI_INVALID_JOB'));
@@ -530,9 +548,8 @@
         active[job.jobId] = controller;
         var resultText = '';
         var resultError = '';
-        return rpc(call.name, call.arguments, false, controller.signal).then(function (result) {
+        return executeModelCall(call, controller.signal).then(function (result) {
             resultText = JSON.stringify(result);
-            if (utf8Size(resultText) > 16384) throw error('MCP_RESULT_TOO_LARGE');
         }).catch(function (e) {
             resultError = utf8Truncate(normalizeError(e, controller.signal), 128);
         }).then(function () {
@@ -753,14 +770,17 @@
                 !isObject(schema.properties)) throw error('MCP_TOOL_CATALOG_INVALID');
             schema = compactCatalogValue(schema);
             delete schema.properties.deviceId;
-            if (tool.name === 'create_config_draft') delete schema.properties.baseRevision;
+            if (tool.name === 'create_config_draft' || tool.name === 'copy_configuration_template') {
+                delete schema.properties.baseRevision;
+            }
             var allowed = MODEL_TOOLS[tool.name];
             var keys = Object.keys(schema.properties);
             if (keys.length !== allowed.length || allowed.some(function (key) { return !schema.properties[key]; })) {
                 throw error('MCP_TOOL_CATALOG_INVALID');
             }
             var required = Array.isArray(schema.required) ? schema.required.filter(function (key) {
-                return key !== 'deviceId' && (tool.name !== 'create_config_draft' || key !== 'baseRevision');
+                return key !== 'deviceId' && ((tool.name !== 'create_config_draft' &&
+                    tool.name !== 'copy_configuration_template') || key !== 'baseRevision');
             }) : [];
             var expected = REQUIRED[tool.name] || [];
             if (required.length !== expected.length || expected.some(function (key) { return required.indexOf(key) < 0; })) {
@@ -867,6 +887,7 @@
         selectTaskPack: selectTaskPack,
         disconnect: disconnect,
         decodeCallToolResult: decodeCallToolResult,
+        executeModelCall: executeModelCall,
         executeJob: executeJob,
         applyDraft: applyDraft,
         testMqttConfiguration: testMqttConfiguration,

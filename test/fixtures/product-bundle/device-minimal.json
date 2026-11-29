@@ -1,0 +1,25 @@
+{
+  "device": {
+    "deviceId": "FBE001122334455",
+    "deviceName": "Fastbee_温度计"
+  },
+  "system": {
+    "firmwareVersion": "1.0.0"
+  },
+  "network": {
+    "networkType": 0
+  },
+  "peripherals": [],
+  "rules": [],
+  "protocol": {
+    "mqtt": {
+      "enabled": true,
+      "deviceNum": "FBE001122334455",
+      "clientId": "S&FBE001122334455&1070&1",
+      "username": "admin",
+      "password": "********",
+      "mqttSecret": "********",
+      "authCode": "********"
+    }
+  }
+}

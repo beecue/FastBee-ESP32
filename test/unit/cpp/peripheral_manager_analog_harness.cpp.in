@@ -5,6 +5,7 @@
 bool managerBusy=false;
 unsigned managerHeld=0;
 static unsigned reads=0,conversions=0,releases=0;
+unsigned long millis(){return 123456;}
 static uint16_t values[16]{};
 static bool calibrationWorks=true;
 static FastBee::AdcStatus acquireStatus=FastBee::AdcStatus::Ok,
@@ -36,11 +37,13 @@ int main(int argc,char** argv) {
     using FastBee::AdcStatus;
     if(mode=="zero") {
         assert(pm.readAnalogSample("adc",sample) && sample.sampled && sample.raw==0 && sample.value==0);
+        assert(sample.sampledAtMs==123456);
         AnalogInputQuality quality;
         assert(formatAnalogReportValue(pm.config,pm,&quality)=="0" && quality==AnalogInputQuality::VALID);
     } else if(mode=="failure") {
         readStatus=AdcStatus::ReadFailed;
         assert(!pm.readAnalogSample("adc",sample) && !sample.sampled && isnan(sample.value));
+        assert(sample.sampledAtMs==0);
         assert(sample.quality==AnalogInputQuality::READ_FAILED);
         assert(isnan(pm.readAnalogValueByCStr("adc")));
         AnalogInputQuality quality=AnalogInputQuality::VALID;

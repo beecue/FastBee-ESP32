@@ -3,6 +3,7 @@
 
 #include <Arduino.h>
 #include <map>
+#include <memory>
 #include <vector>
 #include <functional>
 #include <LittleFS.h>
@@ -36,7 +37,7 @@ namespace FastBee { struct PreflightContext; struct PreflightResult; }
 //   - BlockCount 32: 覆盖 ~16 个外设×2 容器，冷启动预分配 8KB DRAM
 //   - 池耗尽会优雅回退 ::malloc（不限制外设上限）
 static constexpr size_t PERIPH_NODE_BLOCK_SIZE  = 256;
-static constexpr size_t PERIPH_NODE_BLOCK_COUNT = 32;
+static constexpr size_t PERIPH_NODE_BLOCK_COUNT = FASTBEE_PERIPH_NODE_BLOCK_COUNT;
 
 using PeripheralMapAllocator = FastBee::PooledAllocator<
     std::pair<const String, PeripheralConfig>,
@@ -68,8 +69,25 @@ struct AnalogReadSample {
     uint16_t raw = 0;
     uint8_t pin = 255, signalMode = 0, decimalPlaces = 0;
     float value = NAN, pinVoltage = NAN, calculatedCurrentMa = NAN;
+    uint64_t sampledAtMs = 0;
     AnalogInputQuality quality = AnalogInputQuality::READ_FAILED;
 };
+struct DigitalReadSample {
+    GPIOState state = GPIOState::STATE_UNDEFINED;
+    uint32_t sampledAtMs = 0;
+    uint32_t ageMs = 0;
+    bool valueValid = false;
+};
+inline DigitalReadSample makeDigitalReadSample(GPIOState state, uint32_t sampledAtMs, uint32_t capturedAtMs) {
+    DigitalReadSample sample;
+    sample.state = state;
+    sample.valueValid = state == GPIOState::STATE_LOW || state == GPIOState::STATE_HIGH;
+    if (sample.valueValid) {
+        sample.sampledAtMs = sampledAtMs;
+        sample.ageMs = capturedAtMs - sampledAtMs;
+    }
+    return sample;
+}
 class PeripheralManager {
 public:
     static PeripheralManager& getInstance();
@@ -208,9 +226,9 @@ public:
     bool configurePin(uint8_t pin, PeripheralType type);
     bool configurePin(const PeripheralConfig& config);
 
-    // 读取GPIO状态
+    // 读取GPIO状态；可选输出实际成功采样的设备 millis() 时间。
     GPIOState readPin(uint8_t pin);
-    GPIOState readPin(const String& peripheralId);
+    GPIOState readPin(const String& peripheralId, uint32_t* sampledAtMs = nullptr);
 
     // 写入GPIO状态
     bool writePin(uint8_t pin, GPIOState state);
@@ -220,7 +238,7 @@ public:
     // 避免 String(periphId) 临时对象反复堆分配。
     // 普通 GPIO DI/DO/AI 快路径完全无堆操作；Modbus/雷达/编码器等
     // 特例外设内部回退一次 String 构造后委托原实现。
-    GPIOState readPinByCStr(const char* peripheralId);
+    GPIOState readPinByCStr(const char* peripheralId, uint32_t* sampledAtMs = nullptr);
     bool writePinByCStr(const char* peripheralId, GPIOState state);
     uint16_t readAnalogByCStr(const char* peripheralId);
     bool readAnalogSample(const String& peripheralId, AnalogReadSample& sample);
@@ -280,6 +298,9 @@ public:
     bool prepareConfigurationImport(JsonDocument& document,
         std::vector<PeripheralConfig>& candidates, const FastBee::PreflightContext& context,
         FastBee::PreflightResult& result, String& error);
+    bool prepareConfigurationImportFile(const char* path,
+        std::vector<PeripheralConfig>& candidates, const FastBee::PreflightContext& context,
+        std::unique_ptr<FastBee::PreflightResult>& result, String& error);
     bool commitConfigurationImport(JsonDocument& document, uint64_t expectedVersion, String& error);
 
     // ========== 系统状态 ==========
@@ -636,6 +657,10 @@ private:
 
     // 内部方法
     bool validateConfig(const PeripheralConfig& config, String& errorMsg, bool checkRunningGraph = true) const;
+    bool appendConfigurationImportEntry(JsonVariant entry,
+        std::vector<PeripheralConfig>& candidates, String& error);
+    bool finalizeConfigurationImport(std::vector<PeripheralConfig>& candidates,
+        const FastBee::PreflightContext& context, FastBee::PreflightResult& result, String& error);
     bool setupHardware(const PeripheralConfig& config);
     bool setupSpiHardware(const PeripheralConfig& config);
     bool teardownSpiHardware(const PeripheralConfig& config);

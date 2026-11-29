@@ -68,6 +68,20 @@ class AiMcpConnectorContractTests(unittest.TestCase):
             self.assertIn(key, SOURCE)
         self.assertIn("INVALID_ARGUMENT", SOURCE)
 
+    def test_i2c_scan_is_read_only_bounded_and_does_not_guess_models(self):
+        handler = re.search(r"'device\.peripheral\.read':\s*function\s*\(job\)\s*\{(.*?)\n        \}", SOURCE,
+                            re.DOTALL)
+        self.assertIsNotNone(handler, "missing peripheral read handler")
+        body = handler.group(1)
+        self.assertIn("job.action === 'scan'", body)
+        self.assertIn("&action=scan&startAddress=", body)
+        self.assertIn("startAddress", SOURCE)
+        self.assertIn("job.startAddress < 1 || job.startAddress > 126", SOURCE)
+        self.assertIn("job.action !== 'scan'", SOURCE)
+        self.assertNotIn("writeRegister", body)
+        self.assertNotIn("setCoil", body)
+        self.assertNotIn("model", body.lower())
+
     def test_device_calls_are_same_origin_and_writes_are_fixed_config_jobs(self):
         self.assertIn("_deviceGet", SOURCE)
         self.assertIn("_devicePost", SOURCE)
@@ -187,6 +201,23 @@ class AiMcpConnectorContractTests(unittest.TestCase):
         self.assertIn("configRevision", SOURCE)
         self.assertIn("executionCatalogFailed", SOURCE)
 
+    def test_execution_catalog_reads_are_bounded_and_sequential(self):
+        block = re.search(r"function _fetchExecutionCatalog\(\) \{(.*?)// 控制目录裁剪", SOURCE, re.DOTALL)
+        self.assertIsNotNone(block)
+        self.assertNotIn("Promise.all", block.group(1))
+        self.assertIn("await _sequentialRequests", block.group(1))
+
+    def test_pairing_and_capability_refresh_use_sequential_requests(self):
+        self.assertIn("async function _sequentialRequests", SOURCE)
+        blocks = (
+            ("async function _collectDeviceInfo", "// 现有 pair 视图", "await _sequentialRequests"),
+            ("'device.capabilities.read': function", "'device.execution-catalog.read'", "return _sequentialRequests"),
+        )
+        for start, end, invocation in blocks:
+            section = SOURCE[SOURCE.index(start):SOURCE.index(end, SOURCE.index(start))]
+            self.assertNotIn("Promise.all", section)
+            self.assertIn(invocation, section)
+
     def test_snapshot_is_section_scoped_and_revision_has_a_bounded_channel(self):
         self.assertIn("'device.config.revision.read'", SOURCE)
         self.assertIn("readGlobalRevision", SOURCE)
@@ -223,6 +254,130 @@ class AiMcpConnectorContractTests(unittest.TestCase):
     def test_pending_restart_rejections_match_backend_contract(self):
         for code in ("CONFIG_IMPORT_BUSY_OR_PENDING_RESTART", "CONFIG_PENDING_RESTART"):
             self.assertIn(f"'{code}'", SOURCE)
+
+    def test_background_allowance_api_is_session_scoped_and_default_off(self):
+        # 显式后台运行授权（Task 8）：API 与 status 字段存在
+        self.assertIn("setBackgroundAllowed", SOURCE)
+        self.assertIn("setBackgroundAllowed: setBackgroundAllowed", SOURCE)
+        self.assertIn("backgroundAllowed:", SOURCE)
+        setter = re.search(r"function setBackgroundAllowed\(allowed\)\s*\{(.*?)\n    \}", SOURCE,
+                           re.DOTALL)
+        self.assertIsNotNone(setter, "missing setBackgroundAllowed")
+        body = setter.group(1)
+        # 只对当前配对会话生效：无会话拒绝设置，写入同一 sessionStorage 会话
+        self.assertIn("_load()", body)
+        self.assertIn("if (!session) return false", body)
+        self.assertIn("session.backgroundAllowed = allowed === true", body)
+        self.assertIn("_save()", body)
+        # 不是全局持久偏好：配对新建会话不得预置标记
+        pair_session = re.search(r"session = \{(.*?)\};", SOURCE, re.DOTALL)
+        self.assertIsNotNone(pair_session, "missing pair session literal")
+        self.assertNotIn("backgroundAllowed", pair_session.group(1))
+        self.assertNotIn("localStorage", SOURCE)
+
+    def test_hidden_bypass_only_bypasses_the_hidden_pause_branch(self):
+        # visibilitychange 只绕过 hidden 暂停分支；pagehide 不受授权影响
+        vis = re.search(r"addEventListener\('visibilitychange'.*?\n        \}\);", SOURCE, re.DOTALL)
+        self.assertIsNotNone(vis, "missing visibilitychange handler")
+        handler = vis.group(0)
+        self.assertIn("document.hidden", handler)
+        self.assertIn("backgroundAllowed === true", handler)
+        self.assertIn("_pause('hidden', false)", handler)
+        self.assertIn("_resume()", handler)
+        pagehide = re.search(r"addEventListener\('pagehide'.*?\n        \}\);", SOURCE, re.DOTALL)
+        self.assertIsNotNone(pagehide, "missing pagehide handler")
+        self.assertIn("_pause('offline', true)", pagehide.group(0))
+        self.assertNotIn("backgroundAllowed", pagehide.group(0))
+
+    def test_generated_pairing_endpoints_and_session_reuse(self):
+        # Task 13：设备自助配对码——首次登记与已有会话登记端点
+        self.assertIn("function pairDeviceGenerated(cloudBase, code)", SOURCE)
+        self.assertIn("function registerDevicePairingCode(code)", SOURCE)
+        self.assertIn("pairDeviceGenerated: pairDeviceGenerated", SOURCE)
+        self.assertIn("registerDevicePairingCode: registerDevicePairingCode", SOURCE)
+        self.assertIn("'/connector/v1/device-pair'", SOURCE)
+        self.assertIn("'/connector/v1/device-pairing-code'", SOURCE)
+
+    def test_generated_pairing_shares_device_info_without_license_code(self):
+        # pairDeviceGenerated 与 pair 采集完全相同的设备信息（共享 _collectDeviceInfo），
+        # 但自助配对码流程不携带公司授权码
+        pair_fn = re.search(r"function pair\(cloudBase, code, authorizationCode\)\s*\{(.*?)\n    \}",
+                            SOURCE, re.DOTALL)
+        generated_fn = re.search(r"function pairDeviceGenerated\(cloudBase, code\)\s*\{(.*?)\n    \}",
+                                 SOURCE, re.DOTALL)
+        self.assertIsNotNone(pair_fn)
+        self.assertIsNotNone(generated_fn)
+        self.assertIn("_collectDeviceInfo()", pair_fn.group(1))
+        self.assertIn("_collectDeviceInfo()", generated_fn.group(1))
+        self.assertIn("'/connector/v1/pair'", pair_fn.group(1))
+        self.assertIn("'/connector/v1/device-pair'", generated_fn.group(1))
+        self.assertNotIn("authorizationCode", generated_fn.group(1))
+        # 共享的配对请求段：配对码只进请求正文，成功响应沿用现有 pair 视图
+        # （connectorToken/tokenExpiresAt/sessionExpiresAt/deviceId）
+        self.assertIn("_pairRequest(base,", pair_fn.group(1))
+        self.assertIn("_pairRequest(base,", generated_fn.group(1))
+        request_fn = re.search(r"function _pairRequest\(base, path, code, device, selfService\)\s*\{(.*?)\n    \}",
+                               SOURCE, re.DOTALL)
+        self.assertIsNotNone(request_fn)
+        self.assertIn("origin: window.location.origin", request_fn.group(1))
+        self.assertIn("_openPairSession(base, resp.body", request_fn.group(1))
+
+    def test_register_device_pairing_code_uses_existing_bearer_session(self):
+        register_fn = re.search(r"function registerDevicePairingCode\(code\)\s*\{(.*?)\n    \}",
+                                SOURCE, re.DOTALL)
+        self.assertIsNotNone(register_fn)
+        body = register_fn.group(1)
+        self.assertIn("MCP_UNPAIRED", body)
+        self.assertIn("session.token", body)
+        self.assertIn("session.cloudBase", body)
+        self.assertIn("expiresAt", body)
+        # 配对码只进请求正文，不进 URL/持久存储
+        self.assertNotIn("sessionStorage.setItem", body)
+        self.assertNotIn("encodeURIComponent(code)", body)
+
+    def test_generated_pairing_never_persists_the_code(self):
+        # 配对码不得写入 sessionStorage 会话或其他持久位置
+        session_literal = re.search(r"session = \{(.*?)\};", SOURCE, re.DOTALL)
+        self.assertIsNotNone(session_literal)
+        self.assertNotIn("code", session_literal.group(1))
+        self.assertNotIn("pairingCode", SOURCE)
+
+    def test_self_service_sessions_are_marked_persisted_and_exposed(self):
+        # 自助配对会话标记：pairDeviceGenerated 置 true，旧管理员 pair 默认不标记
+        generated_fn = re.search(r"function pairDeviceGenerated\(cloudBase, code\)\s*\{(.*?)\n    \}",
+                                 SOURCE, re.DOTALL)
+        pair_fn = re.search(r"function pair\(cloudBase, code, authorizationCode\)\s*\{(.*?)\n    \}",
+                            SOURCE, re.DOTALL)
+        self.assertIn("_pairRequest(base, '/connector/v1/device-pair', code, device, true)",
+                      generated_fn.group(1))
+        self.assertIn("_pairRequest(base, '/connector/v1/pair', code, device)", pair_fn.group(1))
+        self.assertNotIn("true)", pair_fn.group(1).replace("=== true", ""))
+        open_session = re.search(r"function _openPairSession\(base, body, fallbackDeviceId, selfService\)\s*\{(.*?)\n    \}",
+                                 SOURCE, re.DOTALL)
+        self.assertIsNotNone(open_session, "missing selfService-aware _openPairSession")
+        body = open_session.group(1)
+        # 只在自助会话持久化标记，旧会话 JSON 形状不变
+        self.assertIn("selfService === true", body)
+        self.assertIn("session.selfService = true", body)
+        status_fn = re.search(r"function status\(\)\s*\{(.*?)\n    \}", SOURCE, re.DOTALL)
+        self.assertIn("selfService: session ? session.selfService === true : false", status_fn.group(1))
+
+    def test_poll_and_heartbeat_recheck_absolute_expiry_before_reusing_token(self):
+        # 后台定时器延迟后的绝对时间复核：轮询恢复时不得携带已到期 token
+        poll = re.search(r"function _pollLoop\(pollWaitMs\)\s*\{(.*?)\n    \}\n", SOURCE, re.DOTALL)
+        self.assertIsNotNone(poll, "missing _pollLoop")
+        poll_body = poll.group(1)
+        self.assertIn("Date.now()", poll_body)
+        self.assertIn("session.sessionExpiresAt", poll_body)
+        self.assertIn("session.tokenExpiresAt", poll_body)
+        heartbeat = re.search(r"function _scheduleHeartbeat\(\)\s*\{(.*?)\n    \}\n", SOURCE, re.DOTALL)
+        self.assertIsNotNone(heartbeat, "missing _scheduleHeartbeat")
+        self.assertIn("session.sessionExpiresAt", heartbeat.group(1))
+        self.assertIn("session.tokenExpiresAt", heartbeat.group(1))
+        # 单飞续期与失败上限保持不变
+        self.assertIn("_requestImmediateRefresh", SOURCE)
+        self.assertIn("refreshInFlight", SOURCE)
+        self.assertIn("_haltUnreachable", SOURCE)
 
 
 if __name__ == "__main__":

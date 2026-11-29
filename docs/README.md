@@ -21,6 +21,9 @@
 
 ### 指南与约束
 
+- [平台产品联合导入包使用说明](product-bundle-export.md)：设备/在线 AI“生成平台导入包”的使用方式、映射限制、deviceNum/identifier 冲突、firmware_version、秘密边界与导入后发布/MQTT 步骤
+- [可组合硬件档案与实例绑定契约](hardware-profile-contract.md)：电路 revision、子设备驱动、实例 bindings、自动识别边界及安全复用规则
+- [在线烧录与硬件 AI 初始化成功率验收](onboarding-success-acceptance.md)：首次/最终成功、AP 回退、逐阶段分母、observed/physicalConfirmed 证据和样本量门槛
 - [工业接口字段参考（AI / DI / DO / AO）](https://fastbee.cn/doc/device/peripherals/adc-input.html)：与源码实现相关的字段、公式和边界（已迁移至设备端文档站）
 - [设备屏幕使用说明](https://fastbee.cn/doc/device/system/screen-panel.html)：touch-editor-r2 编辑工作区使用说明（已迁移至设备端文档站）
 

@@ -303,6 +303,37 @@ void ProvisionRouteHandler::handleWiFiConnect(AsyncWebServerRequest* request) {
     // 通过 NetworkManager 保存配置并连接
     if (ctx->networkManager) {
         FBNetworkManager* netMgr = static_cast<FBNetworkManager*>(ctx->networkManager);
+
+        // AP 配网态：启动有界试连，保留 AP。HTTP 200 仅表示试连已受理，
+        // 最终联网结果以 /api/wifi/status 轮询为准。
+        if (allowAnonymousProvisioning()) {
+            String provError;
+            if (!netMgr->beginWifiProvisioning(ssid, password, provError)) {
+                LOG_WARNINGF("[Provision] WiFi trial rejected: %s", provError.c_str());
+                JsonDocument doc;
+                doc["success"] = false;
+                doc["error"] = provError;
+                doc["message"] = "WiFi provisioning rejected";
+                String output;
+                serializeJson(doc, output);
+                request->send(400, "application/json", output);
+                return;
+            }
+            // 单航班：重复提交时回报真实在连 SSID，而非本次提交但未生效的值
+            const String& trialSsid = netMgr->getWifiProvisioningSsid();
+            LOG_INFOF("[Provision] WiFi trial accepted: SSID=%s", trialSsid.c_str());
+            JsonDocument doc;
+            doc["success"] = true;
+            doc["message"] = "WiFi trial started, poll /api/wifi/status";
+            doc["data"]["ssid"] = trialSsid;
+            doc["data"]["provisioning"] = true;
+            String output;
+            serializeJson(doc, output);
+            request->send(200, "application/json", output);
+            return;
+        }
+
+        // 已连接 STA 的既有配置更新路径（保持不变）
         WiFiConfig cfg = netMgr->getConfig();
         
         // 更新 STA 配置
@@ -461,6 +492,51 @@ void ProvisionRouteHandler::handleWiFiStatus(AsyncWebServerRequest* request) {
     data["chipModel"] = ESP.getChipModel();
     data["chipRevision"] = ESP.getChipRevision();
     data["freeHeap"] = ESP.getFreeHeap();
+
+    // ---- 配网试连状态（安全字段，不含秘密） ----
+    {
+        FBNetworkManager* netMgr =
+            static_cast<FBNetworkManager*>(ctx->networkManager);
+        const char* provState = "idle";
+        String provError;
+        if (netMgr) {
+            switch (netMgr->getWifiProvisioningState()) {
+                case FBNetworkManager::WifiProvisioningState::CONNECTING:
+                    provState = "connecting";
+                    break;
+                case FBNetworkManager::WifiProvisioningState::CONNECTED:
+                    provState = "connected";
+                    break;
+                case FBNetworkManager::WifiProvisioningState::FAILED:
+                    provState = "failed";
+                    break;
+                default:
+                    break;
+            }
+            provError = netMgr->getWifiProvisioningError();
+        }
+        data["provisioningState"] = provState;
+        if (!provError.isEmpty()) {
+            data["provisioningError"] = provError;  // 安全错误码（timeout/auth_failed/...）
+        }
+
+        // 当前 mDNS hostname（不带 .local 后缀）
+        String mdnsDomain;
+        if (netMgr && netMgr->getDNSManager() &&
+            netMgr->getDNSManager()->isMDNSStarted()) {
+            mdnsDomain = netMgr->getDNSManager()->getActualHostname();
+            if (mdnsDomain.isEmpty()) {
+                mdnsDomain = netMgr->getDNSManager()->getCustomDomain();
+            }
+        }
+        if (mdnsDomain.isEmpty()) {
+            const char* hostname = WiFi.getHostname();
+            if (hostname && hostname[0] != '\0') {
+                mdnsDomain = hostname;
+            }
+        }
+        data["mdnsDomain"] = mdnsDomain;
+    }
 
     String output;
     serializeJson(doc, output);

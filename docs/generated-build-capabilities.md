@@ -66,11 +66,25 @@ otaFs 的旧宏保留分区/发布配置兼容；即使宏为 1，当前无文�
 | userAdmin / FASTBEE_ENABLE_USER_ADMIN | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 |
 | configTransfer / FASTBEE_ENABLE_CONFIG_TRANSFER | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 |
 | ble / FASTBEE_ENABLE_BLE | 裁剪 | 裁剪 | 裁剪 | 裁剪 | 裁剪 | 裁剪 | 裁剪 | 裁剪 | 裁剪 |
+| serialProvision / FASTBEE_ENABLE_SERIAL_PROVISION | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 |
 | ethernet / FASTBEE_ENABLE_ETHERNET | 裁剪 | 包含 | 包含 | 裁剪 | 包含 | 裁剪 | 裁剪 | 包含 | 包含 |
 | cellular / FASTBEE_ENABLE_CELLULAR | 裁剪 | 包含 | 包含 | 裁剪 | 包含 | 裁剪 | 裁剪 | 包含 | 包含 |
 | i18n / FASTBEE_ENABLE_I18N | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 |
 | aiAssistant / FASTBEE_ENABLE_AI | 未声明 | 未声明 | 未声明 | 未声明 | 裁剪 | 未声明 | 未声明 | 未声明 | 包含 |
 | mcpConfigBridge / FASTBEE_ENABLE_MCP_CONFIG | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 |
+
+## AI 助手能力语义
+
+以下派生状态由上方构建宏与 Web 资产规则显式计算，不是独立构建宏。
+FASTBEE_ENABLE_AI 显示“未声明”不得读作设备没有 AI 助手：该宏在 FeatureFlags.h 的固件默认值为 0（不编译本地模型对话 job），
+与 Web resolver 的按 false 处理一致；AI 助手入口与 MCP 配置桥由 FASTBEE_ENABLE_MCP_CONFIG 承载，unified_flags 已对全部正式环境显式声明 =1。
+AI 页面资产按 aiAssistant 或 mcpConfigBridge 任一包含即发布；出厂 ai.json 另预置在线助手地址与 MCP 基地址，运行时启用仍受功能配置与资源预算约束。
+
+| 派生能力 | esp32-F4R0 | esp32-F8R0 | esp32-F8R8 | esp32c3-F4R0 | esp32s3-F8R0 | esp32c6-F4R0 | esp32c6-F8R0 | esp32s3-F8R8 | esp32s3-F16R8 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| AI 助手入口与 MCP 配置桥（aiAssistant ∨ mcpConfigBridge） | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 |
+| AI 页面资产（pages/ai.html、js/modules/ai.js、css/ai.css，按 Web 资产规则解析） | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 |
+| 本地模型对话 job（FASTBEE_ENABLE_AI 编译值，未声明按固件默认 0） | 不含 | 不含 | 不含 | 不含 | 不含 | 不含 | 不含 | 不含 | 包含 |
 
 ## 可重现来源
 
@@ -78,20 +92,20 @@ otaFs 的旧宏保留分区/发布配置兼容；即使宏为 1，当前无文�
 
 | 来源 | 文本 SHA256 |
 | --- | --- |
-| platformio.ini | 3fa16469f84ee3ccd3290ad4026fafd5b2f6743c34989b7783444d81f054c7c0 |
-| scripts/web-profile.js | 0b18a159f21636edb0f0d6b6311966628edc40ed83a97ead6cce8f11862fbeef |
-| scripts/generate-build-capabilities.js | 2bbb9e1cc6337aac36e7fbe61dff28d8afa7d909f9c246110214845bd3019690 |
+| platformio.ini | 7d2753ebecaf0e3c7393a520bbc1aa7efbe8c1ee88522c79e1d1ecec31bd37d9 |
+| scripts/web-profile.js | 04072e3bd2e7312a7adbfd6ab69de161b6f4191316cfa7d769aa1f01909880d6 |
+| scripts/generate-build-capabilities.js | 19c0d8666431e8dc6d7d5eebdd43c14e483048466754b33ead4a2e66689137fb |
 
 每环境指纹沿用 Web 发布清单算法，包含解析后的构建定义；不能替代候选输入/源码/镜像哈希。
 
 | 环境 | Web capabilityFingerprint |
 | --- | --- |
-| esp32-F4R0 | baeeb108f38a04725602442f392385036f64fb7fdb70900fe59c3a233666e827 |
-| esp32-F8R0 | 0ef56a5cab2cbc4a20435a991e4a4e928f87c41103d1a7a4533568bb60aadee9 |
-| esp32-F8R8 | 97fb4c871d5ff13b3a754c0227a24df91df2dc0f12879631f9a59609648d3208 |
-| esp32c3-F4R0 | f2a3c71c4e5edede5f03f85c63e0c89617fca72950b5fd98cb942826770847ae |
-| esp32s3-F8R0 | 5382481324e61b172ff8437509589b96da6c9482aa78b7122232fce362e673bd |
-| esp32c6-F4R0 | 0019192f216cd781bb296f8720e0201aadf84abb18c6bbb45a757e0c50de95f5 |
-| esp32c6-F8R0 | 6e95607b908c7f9a141a066d62468398ac31ed96dd18995e6775b4e43f260ba1 |
-| esp32s3-F8R8 | 22f2d5f128b029609de83d3ae9a171cb256ca90277a13399137c53a3993faeb2 |
-| esp32s3-F16R8 | 627e1f1a25dcffdcc666b278cafd5b9cd956103dbd2f8d732e40361c2f971ccf |
+| esp32-F4R0 | 6a3064f67b77613d13afdbdcb7e06677551847f9a7ef11364ab4cd3bf400f996 |
+| esp32-F8R0 | 286373657b71a5729eeb02877c60d60f22709eff5157e039373098caa4158be8 |
+| esp32-F8R8 | 19ca81582cde90c0352eb650fe629b811ce9aec284aa2537adf867b03c68982f |
+| esp32c3-F4R0 | 5147c3d8fc581dd138c4a495dab3c8502553876df12f607b814beaeada418847 |
+| esp32s3-F8R0 | 815633988cd4daece9b552dfde745b57b0884633b0b04fb70d94ed03fd37df8c |
+| esp32c6-F4R0 | ad9ccad60fb8cd9c97b5acefd7f30526081940d07d02215130efbc5341a47500 |
+| esp32c6-F8R0 | 0016d6d0e8655d2be735b17dfee6e5e554d0ad2f1f6c5cd46fce05e2385ff9aa |
+| esp32s3-F8R8 | 8a4311e68ff436132afc097850cfe47dd32393cd978eceb3db1b5af858b2ba06 |
+| esp32s3-F16R8 | c87d2b6c4a70e1b7c5883bb03d9761399493e048b50197308731640e1836a17a |

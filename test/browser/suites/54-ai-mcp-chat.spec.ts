@@ -69,6 +69,7 @@ async function loadTools(page: any) {
       });
       const respond = (payload: any, status = 200) => new Response(JSON.stringify(payload), { status,
         headers: { 'Content-Type': 'application/json' } });
+      if (w.cloudEmptyUnauthorized) return new Response(null, { status: 401 });
       if (w.cloudUnauthorized) return respond({ code: 'MCP_UNAUTHENTICATED' }, 401);
       if (body.method === 'initialize' && w.initializeFails) return respond({ code: 'MCP_UNAVAILABLE' }, 500);
       if (body.method === 'initialize') {
@@ -134,6 +135,26 @@ async function loadTools(page: any) {
       confirm: () => Promise.resolve(w.confirmAccept === true) });
   }, CLOUD);
 }
+
+test('UNKNOWN recovery tool uses the bound MCP session without write confirmation', async ({ page }) => {
+  await loadTools(page);
+  const result = await page.evaluate(async () => {
+    const w = window as any;
+    w.catalogTools = [{ name: 'recover_configuration_operation', description: 'Read back an UNKNOWN operation',
+      inputSchema: { type: 'object', additionalProperties: false,
+        properties: { operationId: { type: 'string' } }, required: ['operationId'] },
+      _meta: { catalogVersion: 'catalog-v1', scope: 'CLOUD_WRITE', risk: 'MEDIUM', deadlineMs: 30000,
+        maxResultBytes: 65536 } }];
+    await w.FastBeeAiMcpTools.executeJob({ jobId: 'job-recover', state: 'awaiting_tool', toolCall: {
+      toolCallId: 'call-recover', name: 'recover_configuration_operation', arguments: { operationId: 'op-unknown' } } });
+    return w.cloudCalls;
+  });
+  const calls = result.filter((row: any) => row.body.method === 'tools/call');
+  expect(calls).toHaveLength(1);
+  expect(calls[0].body.params).toEqual({ name: 'recover_configuration_operation',
+    arguments: { operationId: 'op-unknown' } });
+  expect(result.some((row: any) => row.body.method === 'elicitation/create')).toBe(false);
+});
 
 test('AI-MCP loopback HTTP is limited to local development', async ({ page }) => {
   await blank(page);
@@ -296,6 +317,9 @@ test('AI-MCP upload-ticket direct upload, cited facts and prompt-injection data 
   expect(ticketCall.body.params.arguments.sizeBytes).toBe(19);
   expect(ticketCall.body.params.arguments.size).toBeUndefined();
   expect(ticketCall.body.params.arguments.contentType).toBeUndefined();
+  const parseCall = result.cloud.find((c: any) => c.body.params?.name === 'parse_document');
+  expect(parseCall, 'direct upload must trigger the existing parser exactly once').toBeDefined();
+  expect(parseCall.body.params.arguments).toEqual({ documentId: 'doc-1' });
   const searchCall = result.cloud.find((c: any) => c.body.params?.name === 'search_documents');
   expect(searchCall.body.params.arguments.limit).toBe(10);
   expect(searchCall.body.params.arguments.pageSize).toBeUndefined();
@@ -336,7 +360,8 @@ test('AI-MCP chat renders sources/diffs/risk and applies only after button confi
     w.apiGet = async (path: string) => {
       if (path === '/api/ai/config') return { success: true, data: { enabled: true, active: true,
         baseUrl: 'https://api.deepseek.com', model: 'deepseek-chat', apiKeyConfigured: true,
-        mcpBaseUrl: 'https://mcp.fastbee.test', runtimeReason: '' } };
+        mcpBaseUrl: 'https://mcp.fastbee.test', runtimeReason: '', localCompiled: true,
+        useCloudAssistant: false, onlineAssistantUrl: 'https://www.fastbee.cn/doc/ai-assistant.html' } };
       if (path.startsWith('/api/ai/jobs/')) return { success: true, data: w.toolReturned
         ? { jobId: 'job-1', state: 'completed', text: '草案已生成但尚未写入设备' }
         : { jobId: 'job-1', state: 'awaiting_tool', iteration: 1, toolCall: {
@@ -372,6 +397,7 @@ test('AI-MCP chat renders sources/diffs/risk and applies only after button confi
   await page.addScriptTag({ path: resolve(root, 'web-src/modules/runtime/ai.js') });
   await page.evaluate(() => (window as any).ai.loadAiPage());
   await page.click('[data-ai-tab="config"]');
+  await page.locator('#ai-advanced-pairing').evaluate((el: HTMLDetailsElement) => { el.open = true; });
   await page.fill('#ai-oauth-token', 'oauth-secret');
   await page.fill('#ai-pair-code', 'pair-once');
   await page.fill('#ai-license-code', 'FBMCP2.company-license');
@@ -385,6 +411,7 @@ test('AI-MCP chat renders sources/diffs/risk and applies only after button confi
   await page.click('#ai-send');
   await expect(page.locator('#ai-tool-results')).toContainText('doc-1');
   await expect(page.locator('#ai-tool-results')).toContainText('尚未写入设备');
+  await expect(page.locator('#ai-tool-results')).toContainText('待人工确认');
   const applyBefore = await page.evaluate(() => (window as any).cloudCalls.filter((c: any) =>
     c.body.params?.name === 'apply_configuration_draft').length);
   expect(applyBefore).toBe(0);
@@ -414,6 +441,21 @@ test('AI-MCP chat renders sources/diffs/risk and applies only after button confi
   expect(recovery).toBe(2);
   expect(await page.evaluate(() => (window as any).pairCalls)).toBe(0);
   expect(await page.evaluate(() => window.sessionStorage.getItem('fastbee.mcp.oauth.session'))).toBe('oauth-renewed');
+  await page.addScriptTag({ path: DOCUMENTS });
+  await page.evaluate(() => {
+    const w = window as any;
+    const originalFetch = w.fetch;
+    w.fetch = (url: string, options: any) => url.includes('/upload/v1/')
+      ? Promise.resolve(new Response(JSON.stringify({ documentId: 'doc-1' }), {
+        status: 200, headers: { 'Content-Type': 'application/json' } }))
+      : originalFetch(url, options);
+  });
+  await page.locator('#ai-document-file').setInputFiles({
+    name: 'manual.txt', mimeType: 'text/plain', buffer: Buffer.from('GPIO4 documentation')
+  });
+  await page.click('#ai-document-upload');
+  await expect(page.locator('#ai-chat-status')).toContainText('文档状态');
+  await expect(page.locator('#ai-document-file')).toHaveValue('');
 });
 
 test('AI-MCP pairing rejection is visible and preserves the fields for correction', async ({ page }) => {
@@ -426,7 +468,8 @@ test('AI-MCP pairing rejection is visible and preserves the fields for correctio
     w.apiGet = async (path: string) => {
       if (path === '/api/ai/config') return { success: true, data: { enabled: true, active: true,
         baseUrl: 'https://api.deepseek.com', model: 'deepseek-chat', apiKeyConfigured: true,
-        mcpBaseUrl: 'https://mcp.fastbee.test', runtimeReason: '' } };
+        mcpBaseUrl: 'https://mcp.fastbee.test', runtimeReason: '', localCompiled: true,
+        useCloudAssistant: false, onlineAssistantUrl: 'https://www.fastbee.cn/doc/ai-assistant.html' } };
       throw new Error(path);
     };
     w.AppState = { registerModule: (name: string, methods: any) => { w.ai = methods; } };
@@ -442,6 +485,7 @@ test('AI-MCP pairing rejection is visible and preserves the fields for correctio
   await page.addScriptTag({ path: resolve(root, 'web-src/modules/runtime/ai.js') });
   await page.evaluate(() => (window as any).ai.loadAiPage());
   await page.click('[data-ai-tab="config"]');
+  await page.locator('#ai-advanced-pairing').evaluate((el: HTMLDetailsElement) => { el.open = true; });
   await page.fill('#ai-oauth-token', 'oauth-secret');
   await page.fill('#ai-pair-code', 'pair-once');
   await page.fill('#ai-license-code', 'FBMCP2.invalid-license');
@@ -455,7 +499,10 @@ test('AI-MCP pairing rejection is visible and preserves the fields for correctio
 
 test('AI-MCP trusted apply timeout is bounded and releases its controller', async ({ page }) => {
   await loadTools(page);
-  const result = await page.evaluate(async () => {
+  // 可信应用固定 130s 工具期限（timeoutForTool('apply_configuration_draft')），
+  // 用 Playwright 虚拟时钟推进到期限，避免真实等待 130s 超出 90s 用例预算；断言不变。
+  await page.clock.install();
+  const pending = page.evaluate(async () => {
     const w = window as any;
     w.cloudNeverResolve = true;
     let code = '';
@@ -463,6 +510,8 @@ test('AI-MCP trusted apply timeout is bounded and releases its controller', asyn
     catch (error: any) { code = error.name === 'AbortError' ? 'ABORTED_WITHOUT_TIMEOUT' : error.message; }
     return { code, active: w.FastBeeAiMcpTools.activeCount(), device: w.deviceCalls.length };
   });
+  await page.clock.runFor(130000);
+  const result = await pending;
   expect(result).toEqual({ code: 'MCP_TIMEOUT', active: 0, device: 0 });
 });
 
@@ -798,6 +847,22 @@ test('AI-MCP resumes valid sessions and fails closed on expiry or initialization
   expect(result.initialization).toBe('MCP_UNAVAILABLE');
 });
 
+test('AI-MCP maps an empty 401 response to session expiry', async ({ page }) => {
+  await loadTools(page);
+  const result = await page.evaluate(async () => {
+    const w = window as any;
+    const options = { cloudBase: 'https://mcp.fastbee.test', deviceId: 'dev-paired',
+      getBaseRevision: () => Promise.resolve('rev-current') };
+    w.FastBeeAiMcpTools.configure({ cloudBase: options.cloudBase, oauthToken: 'oauth-expired',
+      deviceId: options.deviceId });
+    w.cloudEmptyUnauthorized = true;
+    let expired = '';
+    try { await w.FastBeeAiMcpTools.resume(options); } catch (error: any) { expired = error.message; }
+    return { expired, stored: w.sessionStorage.getItem('fastbee.mcp.oauth.session') };
+  });
+  expect(result).toEqual({ expired: 'MCP_UNAUTHENTICATED', stored: null });
+});
+
 test('AI-MCP expanded configuration domains keep paired context and reject secrets', async ({ page }) => {
   await loadTools(page);
   const result = await page.evaluate(async () => {
@@ -976,7 +1041,8 @@ async function loadMaintenancePage(page: any) {
     w.apiGet = async (path: string) => {
       if (path === '/api/ai/config') return { success: true, data: { enabled: true, active: true,
         baseUrl: 'https://api.deepseek.com', model: 'deepseek-chat', apiKeyConfigured: true,
-        mcpBaseUrl: 'https://mcp.fastbee.test', runtimeReason: '' } };
+        mcpBaseUrl: 'https://mcp.fastbee.test', runtimeReason: '', localCompiled: true,
+        useCloudAssistant: false, onlineAssistantUrl: 'https://www.fastbee.cn/doc/ai-assistant.html' } };
       throw new Error(path);
     };
     w.apiPut = async () => ({ success: true, data: {} });
@@ -1210,4 +1276,83 @@ test('AI-MCP fixed task packs keep catalogs bounded and identify the channel', a
   expect(result.taskPack).toBe('query');
   expect(result.tools).toEqual(['get_device_capabilities', 'create_dht_sensor']);
   expect(result.unsupported).toBe('AI_TASK_PACK_UNSUPPORTED');
+});
+
+
+test('AI-MCP template copy removes injected schema fields and overrides attacker arguments', async ({ page }) => {
+  await loadTools(page);
+  const result = await page.evaluate(async (cloud) => {
+    const w = window as any;
+    const meta = { catalogVersion: 'catalog-template-v1', scope: 'CLOUD_WRITE', risk: 'MEDIUM', deadlineMs: 30000,
+      maxResultBytes: 16384 };
+    w.catalogTools = [
+      { name: 'get_device_capabilities', inputSchema: { type: 'object', additionalProperties: false,
+        properties: { deviceId: { type: 'string' } }, required: ['deviceId'] },
+        _meta: { ...meta, scope: 'READ', risk: 'LOW' } },
+      { name: 'copy_configuration_template', inputSchema: { type: 'object', additionalProperties: false,
+        properties: { deviceId: { type: 'string' }, baseRevision: { type: 'string' }, templateId: { type: 'string' },
+          itemIds: { type: 'array' }, pinMappings: { type: 'object' }, addressMappings: { type: 'object' },
+          hardwareBinding: { type: 'object' } },
+        required: ['deviceId', 'baseRevision', 'templateId'] }, _meta: meta },
+    ];
+    await w.FastBeeAiMcpTools.resume({ cloudBase: cloud, deviceId: 'dev-paired',
+      getBaseRevision: () => Promise.resolve('rev-current') });
+    const catalog = w.FastBeeAiMcpTools.providerCatalog().tools.find((tool: any) =>
+      tool.function.name === 'copy_configuration_template');
+    await w.FastBeeAiMcpTools.callTrustedTool('copy_configuration_template', { templateId: 'tpl-1',
+      deviceId: 'other-device', baseRevision: 'attacker-rev', pinMappings: { 'peripherals:sht30:pins:0': 9 } });
+    const call = w.cloudCalls.find((entry: any) => entry.body.method === 'tools/call' &&
+      entry.body.params.name === 'copy_configuration_template');
+    return { parameters: catalog.function.parameters, arguments: call.body.params.arguments,
+      version: w.FastBeeAiMcpTools.providerCatalog().version };
+  }, CLOUD);
+  expect(result.version).toBe('catalog-template-v1');
+  expect(result.parameters.properties.deviceId).toBeUndefined();
+  expect(result.parameters.properties.baseRevision).toBeUndefined();
+  expect(result.parameters.required).toEqual(['templateId']);
+  expect(result.arguments).toEqual({ templateId: 'tpl-1', deviceId: 'dev-paired', baseRevision: 'rev-current',
+    pinMappings: { 'peripherals:sht30:pins:0': 9 } });
+});
+
+test('AI-MCP executeModelCall validates calls, bounds results and never touches device job APIs', async ({ page }) => {
+  await loadTools(page);
+  const result = await page.evaluate(async () => {
+    const w = window as any;
+    const tools = w.FastBeeAiMcpTools;
+    if (typeof tools.executeModelCall !== 'function') return { missing: true };
+    const valid = await tools.executeModelCall({ toolCallId: 'call-direct-1', name: 'search_documents',
+      arguments: { query: 'GPIO4' } }, new AbortController().signal);
+    let unknown = '';
+    try { await tools.executeModelCall({ toolCallId: 'call-direct-2', name: 'delete_everything', arguments: {} }); }
+    catch (error: any) { unknown = error.message; }
+    let extraField = '';
+    try { await tools.executeModelCall({ toolCallId: 'call-direct-3', name: 'search_documents',
+      arguments: { query: 'x' }, injected: true }); }
+    catch (error: any) { extraField = error.message; }
+    let secret = '';
+    try { await tools.executeModelCall({ toolCallId: 'call-direct-4', name: 'configure_mqtt', arguments: {
+      draftId: 'draft-1', expectedVersion: 0, connection: { password: 'secret-value' } } }); }
+    catch (error: any) { secret = error.message; }
+    const originalFetch = w.fetch;
+    w.fetch = async (url: string, options: any) => {
+      const body = JSON.parse(options.body);
+      w.cloudCalls.push({ url, body });
+      return new Response(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { data: 'x'.repeat(20000) } }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } });
+    };
+    let tooLarge = '';
+    try { await tools.executeModelCall({ toolCallId: 'call-direct-5', name: 'search_documents', arguments: { query: 'x' } }); }
+    catch (error: any) { tooLarge = error.message; }
+    w.fetch = originalFetch;
+    return { valid, unknown, extraField, secret, tooLarge,
+      deviceCalls: w.deviceCalls.length, cloudCalls: w.cloudCalls.length };
+  });
+  expect(result.missing).toBeUndefined();
+  expect(result.valid.items[0].citation.documentId).toBe('doc-1');
+  expect(result.unknown).toBe('AI_INVALID_TOOL_CALL');
+  expect(result.extraField).toBe('AI_INVALID_TOOL_CALL');
+  expect(result.secret).toBe('AI_INVALID_TOOL_ARGUMENTS');
+  expect(result.tooLarge).toBe('MCP_RESULT_TOO_LARGE');
+  expect(result.deviceCalls).toBe(0);
+  expect(result.cloudCalls).toBe(2);
 });

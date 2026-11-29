@@ -13,17 +13,81 @@
 #include "utils/FileUtils.h"
 #include "systems/LoggerSystem.h"
 #include "systems/ConfigTransaction.h"
+#include "systems/ConfigMigrationJsonDocument.h"
 #include "PeripheralManagerConfigHelpers.h"
 #include "core/PeripheralResourcePlanner.h"
 #include "utils/CheckedText.h"
 #include "network/FixedJsonField.h"
 #include <cmath>
 #include <cstring>
+#include <memory>
 
 using namespace FastBee::PeripheralManagerConfigDetail;
 // ========== 持久化 ==========
 
 namespace {
+class PeripheralImportValueReader {
+public:
+    explicit PeripheralImportValueReader(File& file) : file_(file) {}
+    int read() {
+        if (done_) return -1;
+        const int next = file_.peek();
+        if (next < 0) return -1;
+        const char c = static_cast<char>(file_.read());
+        started_ = true;
+        if (quote_) {
+            if (escaped_) escaped_ = false;
+            else if (c == '\\') escaped_ = true;
+            else if (c == quote_) quote_ = 0;
+        } else if (c == '"') quote_ = c;
+        else if (c == '{' || c == '[') ++depth_;
+        else if (c == '}' || c == ']') {
+            if (--depth_ <= 0) done_ = true;
+        }
+        return static_cast<unsigned char>(c);
+    }
+    size_t readBytes(char* buffer, size_t count) {
+        size_t copied = 0;
+        while (copied < count) {
+            const int c = read();
+            if (c < 0) break;
+            buffer[copied++] = static_cast<char>(c);
+        }
+        return copied;
+    }
+    bool completed() const { return started_ && done_ && depth_ == 0 && !quote_; }
+private:
+    File& file_;
+    int depth_ = 0;
+    char quote_ = 0;
+    bool started_ = false, escaped_ = false, done_ = false;
+};
+
+int nextImportByte(File& file) {
+    int c;
+    while ((c = file.peek()) >= 0 && isspace(c)) file.read();
+    return c;
+}
+
+bool consumeImportByte(File& file, char expected) {
+    if (nextImportByte(file) != expected) return false;
+    file.read();
+    return true;
+}
+
+bool consumePeripheralsKey(File& file) {
+    if (!consumeImportByte(file, '"')) return false;
+    constexpr const char* expected = "peripherals";
+    size_t index = 0;
+    while (file.available()) {
+        const int c = file.read();
+        if (c == '"') return index == std::strlen(expected) && !std::memcmp(expected, "peripherals", index);
+        if (c < 0 || index >= std::strlen(expected) || c != expected[index]) return false;
+        ++index;
+    }
+    return false;
+}
+
 void serializePersistedPeripheral(JsonObject obj, const PeripheralConfig& config) {
     FastBee::setFixedJsonField(obj, "id", config.id);
     FastBee::setFixedJsonField(obj, "name", config.name);
@@ -741,47 +805,30 @@ bool PeripheralManager::configurationImportPending() const {
     return !lock.isLocked() || _configurationImportPending;
 }
 
-bool PeripheralManager::prepareConfigurationImport(JsonDocument& document,
-        std::vector<PeripheralConfig>& candidates, const FastBee::PreflightContext& context,
-        FastBee::PreflightResult& result, String& error) {
-    std::lock_guard<std::recursive_mutex> transaction(FastBee::ConfigTransaction::mutex());
-    RecursiveMutexGuard lock(_mutex, pdMS_TO_TICKS(50));
-    candidates.clear(); result.reset(); error = "";
-    if (!lock.isLocked() || _configurationImportPending || !_configurationReviewVersion) {
-        error = "CONFIG_IMPORT_BUSY_OR_PENDING_RESTART"; return false;
+bool PeripheralManager::appendConfigurationImportEntry(JsonVariant entry,
+        std::vector<PeripheralConfig>& candidates, String& error) {
+    if (!entry.is<JsonObject>() || !entry["id"].is<const char*>() || !entry["name"].is<const char*>() ||
+        !entry["type"].is<uint8_t>() || !entry["enabled"].is<bool>() ||
+        !entry["pins"].is<JsonArray>() || entry["pins"].size() > 8 || !entry["params"].is<JsonObject>()) {
+        error = "CONFIG_IMPORT_ENTRY_SCHEMA"; return false;
     }
-    if (document.overflowed() || !document.is<JsonObject>() || document.size() != 1 ||
-        !document["peripherals"].is<JsonArray>() || measureJson(document) > 24 * 1024) {
-        error = "CONFIG_IMPORT_SCHEMA_OR_SIZE"; return false;
+    PeripheralConfig candidate;
+    if (!parsePersistedPeripheral(entry.as<JsonObject>(), candidate, error) || !error.isEmpty() ||
+        !isPeripheralTypeUserConfigurable(candidate.type) ||
+        !validateConfig(candidate, error, false)) {
+        error = "CONFIG_IMPORT_ENTRY_INVALID"; return false;
     }
-    JsonArray imported = document["peripherals"].as<JsonArray>();
-    size_t externalCount = 0;
-    for (const auto& item : peripherals) if (item.second.isModbusPeripheral()) ++externalCount;
-    if (imported.size() + externalCount > FastBee::ResourceProfile::MAX_PERIPHERALS) {
-        error = "CONFIG_IMPORT_PROFILE_CAPACITY"; return false;
+    JsonDocument normalized;
+    serializePersistedPeripheral(normalized.to<JsonObject>(), candidate);
+    if (normalized.overflowed() || !peripheralImportFieldsMatch(entry.as<JsonVariantConst>(), normalized.as<JsonVariantConst>())) {
+        error = "CONFIG_IMPORT_FIELDS_NOT_PRESERVED"; return false;
     }
-    candidates.reserve(imported.size() + externalCount);
-    for (JsonVariant entry : imported) {
-        if (!entry.is<JsonObject>() || !entry["id"].is<const char*>() || !entry["name"].is<const char*>() ||
-            !entry["type"].is<uint8_t>() || !entry["enabled"].is<bool>() ||
-            !entry["pins"].is<JsonArray>() || entry["pins"].size() > 8 || !entry["params"].is<JsonObject>()) {
-            error = "CONFIG_IMPORT_ENTRY_SCHEMA"; return false;
-        }
-        PeripheralConfig candidate;
-        if (!parsePersistedPeripheral(entry.as<JsonObject>(), candidate, error) || !error.isEmpty() ||
-            !isPeripheralTypeUserConfigurable(candidate.type) ||
-            !validateConfig(candidate, error, false)) {
-            error = "CONFIG_IMPORT_ENTRY_INVALID"; return false;
-        }
-        JsonDocument normalized;
-        serializePersistedPeripheral(normalized.to<JsonObject>(), candidate);
-        if (normalized.overflowed() || !peripheralImportFieldsMatch(entry.as<JsonVariantConst>(), normalized.as<JsonVariantConst>())) {
-            error = "CONFIG_IMPORT_FIELDS_NOT_PRESERVED"; return false;
-        }
-        candidates.push_back(std::move(candidate));
-    }
-    // Protocol-owned Modbus peripherals remain in the target graph but are not
-    // serialized into this file. Never let an import take over their IDs.
+    candidates.push_back(std::move(candidate));
+    return true;
+}
+
+bool PeripheralManager::finalizeConfigurationImport(std::vector<PeripheralConfig>& candidates,
+        const FastBee::PreflightContext& context, FastBee::PreflightResult& result, String& error) {
     for (const auto& item : peripherals) {
         if (!item.second.isModbusPeripheral()) continue;
         candidates.push_back(item.second);
@@ -805,7 +852,110 @@ bool PeripheralManager::prepareConfigurationImport(JsonDocument& document,
             error = "CONFIG_IMPORT_RESOURCE_CONFLICT"; return false;
         }
     }
-    return true; // Confirmation warnings are returned for explicit review.
+    return true;
+}
+
+bool PeripheralManager::prepareConfigurationImport(JsonDocument& document,
+        std::vector<PeripheralConfig>& candidates, const FastBee::PreflightContext& context,
+        FastBee::PreflightResult& result, String& error) {
+    std::lock_guard<std::recursive_mutex> transaction(FastBee::ConfigTransaction::mutex());
+    RecursiveMutexGuard lock(_mutex, pdMS_TO_TICKS(50));
+    candidates.clear(); result.reset(); error = "";
+    if (!lock.isLocked() || _configurationImportPending || !_configurationReviewVersion) {
+        error = "CONFIG_IMPORT_BUSY_OR_PENDING_RESTART"; return false;
+    }
+    if (document.overflowed() || !document.is<JsonObject>() || document.size() != 1 ||
+        !document["peripherals"].is<JsonArray>() || measureJson(document) > 24 * 1024) {
+        error = "CONFIG_IMPORT_SCHEMA_OR_SIZE"; return false;
+    }
+    JsonArray imported = document["peripherals"].as<JsonArray>();
+    size_t externalCount = 0;
+    for (const auto& item : peripherals) if (item.second.isModbusPeripheral()) ++externalCount;
+    if (imported.size() + externalCount > FastBee::ResourceProfile::MAX_PERIPHERALS) {
+        error = "CONFIG_IMPORT_PROFILE_CAPACITY"; return false;
+    }
+    candidates.reserve(imported.size() + externalCount);
+    for (JsonVariant entry : imported) {
+        if (!appendConfigurationImportEntry(entry, candidates, error)) return false;
+    }
+    return finalizeConfigurationImport(candidates, context, result, error);
+}
+
+bool PeripheralManager::prepareConfigurationImportFile(const char* path,
+        std::vector<PeripheralConfig>& candidates, const FastBee::PreflightContext& context,
+        std::unique_ptr<FastBee::PreflightResult>& result, String& error) {
+    std::lock_guard<std::recursive_mutex> transaction(FastBee::ConfigTransaction::mutex());
+    RecursiveMutexGuard lock(_mutex, pdMS_TO_TICKS(50));
+    candidates.clear(); result.reset(); error = "";
+    if (!lock.isLocked() || _configurationImportPending || !_configurationReviewVersion) {
+        error = "CONFIG_IMPORT_BUSY_OR_PENDING_RESTART"; return false;
+    }
+    File input = LittleFS.open(path, FILE_READ);
+    if (!input || !input.size() || input.size() > 24 * 1024) {
+        error = "CONFIG_IMPORT_SCHEMA_OR_SIZE"; return false;
+    }
+    size_t externalCount = 0;
+    for (const auto& item : peripherals) if (item.second.isModbusPeripheral()) ++externalCount;
+    if (!consumeImportByte(input, '{') || !consumePeripheralsKey(input) ||
+        !consumeImportByte(input, ':') || !consumeImportByte(input, '[')) {
+        error = "CONFIG_IMPORT_SCHEMA_OR_SIZE"; return false;
+    }
+    if (nextImportByte(input) == ']') input.read();
+    else {
+        while (true) {
+            if (candidates.size() + externalCount >= FastBee::ResourceProfile::MAX_PERIPHERALS) {
+                error = "CONFIG_IMPORT_PROFILE_CAPACITY"; return false;
+            }
+            const size_t entryStart = input.position();
+            PeripheralImportValueReader scanner(input);
+            while (scanner.read() >= 0) {}
+            const size_t entryBytes = input.position() - entryStart;
+            if (!scanner.completed() || !entryBytes || entryBytes > 24 * 1024 || !input.seek(entryStart)) {
+                error = "CONFIG_IMPORT_ENTRY_SCHEMA"; return false;
+            }
+            char rawLocal[512];
+            std::unique_ptr<char[]> rawHeap;
+            char* raw = rawLocal;
+            if (entryBytes + 1 > sizeof(rawLocal)) {
+                if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) < entryBytes + 1 + 32768 ||
+                    heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) < entryBytes + 1) {
+                    error = "MIGRATION_MEMORY_PRESSURE"; return false;
+                }
+                rawHeap.reset(new (std::nothrow) char[entryBytes + 1]);
+                raw = rawHeap.get();
+            }
+            if (!raw || input.readBytes(raw, entryBytes) != entryBytes) {
+                error = "MIGRATION_MEMORY_PRESSURE"; return false;
+            }
+            raw[entryBytes] = '\0';
+            FastBee::ConfigMigration::MigrationJsonDocument entry;
+            const auto parsed = deserializeJson(entry,raw,entryBytes);
+            if (parsed == DeserializationError::NoMemory) {
+                error = "MIGRATION_MEMORY_PRESSURE"; return false;
+            }
+            if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) < 32768) {
+                error = "MIGRATION_MEMORY_PRESSURE"; return false;
+            }
+            if (parsed || entry.overflowed()) {
+                error = "CONFIG_IMPORT_ENTRY_SCHEMA"; return false;
+            }
+            JsonVariant value = entry.as<JsonVariant>();
+            if (!appendConfigurationImportEntry(value, candidates, error)) return false;
+            const int delimiter = nextImportByte(input);
+            if (delimiter == ',') { input.read(); continue; }
+            if (delimiter == ']') { input.read(); break; }
+            error = "CONFIG_IMPORT_ENTRY_SCHEMA"; return false;
+        }
+    }
+    if (!consumeImportByte(input, '}') || nextImportByte(input) >= 0) {
+        error = "CONFIG_IMPORT_SCHEMA_OR_SIZE"; return false;
+    }
+    using FastBee::PreflightResult;
+    result.reset(new (std::nothrow) PreflightResult());
+    if (!result) {
+        error = "MIGRATION_MEMORY_PRESSURE"; return false;
+    }
+    return finalizeConfigurationImport(candidates, context, *result, error);
 }
 
 bool PeripheralManager::commitConfigurationImport(JsonDocument& document, uint64_t expectedVersion, String& error) {

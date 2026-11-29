@@ -21,7 +21,7 @@ private:
     std::unique_ptr<FastBee::ManagedConfigApplyService> service_;
     std::unique_ptr<FastBee::ManagedMaintenanceService> maintenanceService_;
 
-    bool admit(AsyncWebServerRequest* request, bool heavy = false);
+    bool admit(AsyncWebServerRequest* request, bool heavy = false, bool developerRequired = true);
     void accumulateBody(AsyncWebServerRequest* request, uint8_t* data,
                         size_t len, size_t index, size_t total);
     bool parseBody(AsyncWebServerRequest* request, JsonDocument& document);

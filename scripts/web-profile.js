@@ -52,6 +52,7 @@ const CAPABILITY_MACROS = Object.freeze({
     userAdmin: 'FASTBEE_ENABLE_USER_ADMIN',
     configTransfer: 'FASTBEE_ENABLE_CONFIG_TRANSFER',
     ble: 'FASTBEE_ENABLE_BLE',
+    serialProvision: 'FASTBEE_ENABLE_SERIAL_PROVISION',
     ethernet: 'FASTBEE_ENABLE_ETHERNET',
     cellular: 'FASTBEE_ENABLE_CELLULAR',
     i18n: 'FASTBEE_ENABLE_I18N',
@@ -106,6 +107,7 @@ const ASSET_CAPABILITY_REQUIREMENTS = Object.freeze({
     'js/modules/ir-remote.js': ['irRemote'],
     'js/modules/rf-remote.js': ['rfLearn'],
     'js/modules/ai.js': { anyOf: ['aiAssistant', 'mcpConfigBridge'] },
+    'js/modules/product-bundle.js': { anyOf: ['aiAssistant', 'mcpConfigBridge'] },
     'pages/ai.html': { anyOf: ['aiAssistant', 'mcpConfigBridge'] },
     'css/ai.css': { anyOf: ['aiAssistant', 'mcpConfigBridge'] }
 });

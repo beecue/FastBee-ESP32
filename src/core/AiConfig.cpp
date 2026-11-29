@@ -83,6 +83,11 @@ bool AiConfigStore::validateMcpBaseUrl(const String& baseUrl, String& error) {
     return validHttpsUrl(baseUrl, false, error) || validLoopbackHttpUrl(baseUrl);
 }
 
+bool AiConfigStore::validateOnlineAssistantUrl(const String& baseUrl, String& error) {
+    error = "";
+    return validHttpsUrl(baseUrl, false, error);
+}
+
 void AiConfigStore::writePublicJson(const AiConfig& config, JsonObject output,
                                     bool enabled, bool active, const String& runtimeReason) {
     output["enabled"] = enabled;
@@ -90,6 +95,8 @@ void AiConfigStore::writePublicJson(const AiConfig& config, JsonObject output,
     output["model"] = config.model;
     output["apiKeyConfigured"] = !config.apiKey.isEmpty();
     output["mcpBaseUrl"] = config.mcpBaseUrl;
+    output["onlineAssistantUrl"] = config.onlineAssistantUrl;
+    output["useCloudAssistant"] = config.useCloudAssistant;
     output["active"] = active;
     output["runtimeReason"] = runtimeReason;
 }
@@ -100,8 +107,15 @@ bool AiConfigStore::readStoredJson(const JsonDocument& source, AiConfig& out) {
     if (!source["apiKey"].isNull()) loaded.apiKey = String(source["apiKey"].as<const char*>());
     if (!source["model"].isNull()) loaded.model = String(source["model"].as<const char*>());
     if (!source["mcpBaseUrl"].isNull()) loaded.mcpBaseUrl = String(source["mcpBaseUrl"].as<const char*>());
+    if (!source["onlineAssistantUrl"].isNull()) {
+        loaded.onlineAssistantUrl = String(source["onlineAssistantUrl"].as<const char*>());
+    }
+    if (!source["useCloudAssistant"].isNull()) {
+        loaded.useCloudAssistant = source["useCloudAssistant"].as<bool>() == true;
+    }
     String error;
-    if (!validateProvider(loaded, error) || !validateMcpBaseUrl(loaded.mcpBaseUrl, error)) return false;
+    if (!validateProvider(loaded, error) || !validateMcpBaseUrl(loaded.mcpBaseUrl, error) ||
+        !validateOnlineAssistantUrl(loaded.onlineAssistantUrl, error)) return false;
     out = loaded;
     return true;
 }
@@ -112,7 +126,36 @@ void AiConfigStore::writeStoredJson(const AiConfig& config, JsonDocument& output
     output["apiKey"] = config.apiKey;
     output["model"] = config.model;
     output["mcpBaseUrl"] = config.mcpBaseUrl;
+    output["onlineAssistantUrl"] = config.onlineAssistantUrl;
+    output["useCloudAssistant"] = config.useCloudAssistant;
 }
+
+#ifndef UNIT_TEST
+namespace {
+bool updateStoredAiConfig(const String* mcpBaseUrl, bool useCloudAssistant, bool changeMode, String& error) {
+    AiConfig current;
+    JsonDocument existing;
+    if (ConfigStorage::getInstance().loadJSONConfig(kAiConfigPath, existing) &&
+        !AiConfigStore::readStoredJson(existing, current)) {
+        error = "AI_INVALID_URL";
+        return false;
+    }
+    if (mcpBaseUrl) current.mcpBaseUrl = *mcpBaseUrl;
+    if (changeMode) current.useCloudAssistant = useCloudAssistant;
+    if (!AiConfigStore::validateProvider(current, error) ||
+        !AiConfigStore::validateMcpBaseUrl(current.mcpBaseUrl, error) ||
+        !AiConfigStore::validateOnlineAssistantUrl(current.onlineAssistantUrl, error)) return false;
+    JsonDocument doc;
+    AiConfigStore::writeStoredJson(current, doc);
+    if (!ConfigStorage::getInstance().saveJSONConfig(kAiConfigPath, doc)) {
+        error = "AI_CONFIG_SAVE_FAILED";
+        return false;
+    }
+    error = "";
+    return true;
+}
+}
+#endif
 
 bool AiConfigStore::load(AiConfig& out, String& error) {
 #ifdef UNIT_TEST
@@ -132,6 +175,7 @@ bool AiConfigStore::load(AiConfig& out, String& error) {
 
 bool AiConfigStore::saveProvider(const AiConfig& next, String& error) {
     if (!validateProvider(next, error)) return false;
+    if (!validateOnlineAssistantUrl(next.onlineAssistantUrl, error)) return false;
 #ifdef UNIT_TEST
     error = "AI_STORAGE_UNAVAILABLE";
     return false;
@@ -153,22 +197,16 @@ bool AiConfigStore::saveMcpBaseUrl(const String& baseUrl, String& error) {
     error = "AI_STORAGE_UNAVAILABLE";
     return false;
 #else
-    AiConfig current;
-    JsonDocument existing;
-    if (ConfigStorage::getInstance().loadJSONConfig(kAiConfigPath, existing) && !readStoredJson(existing, current)) {
-        error = "AI_INVALID_URL";
-        return false;
-    }
-    current.mcpBaseUrl = baseUrl;
-    if (!validateProvider(current, error)) return false;
-    JsonDocument doc;
-    writeStoredJson(current, doc);
-    if (!ConfigStorage::getInstance().saveJSONConfig(kAiConfigPath, doc)) {
-        error = "AI_CONFIG_SAVE_FAILED";
-        return false;
-    }
-    error = "";
-    return true;
+    return updateStoredAiConfig(&baseUrl, false, false, error);
+#endif
+}
+
+bool AiConfigStore::saveAssistantMode(bool useCloudAssistant, String& error) {
+#ifdef UNIT_TEST
+    error = "AI_STORAGE_UNAVAILABLE";
+    return false;
+#else
+    return updateStoredAiConfig(nullptr, useCloudAssistant, true, error);
 #endif
 }
 #endif

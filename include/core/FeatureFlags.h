@@ -145,6 +145,10 @@
     #define FASTBEE_ENABLE_BLE 0
 #endif
 
+#ifndef FASTBEE_ENABLE_SERIAL_PROVISION
+    #define FASTBEE_ENABLE_SERIAL_PROVISION 1
+#endif
+
 // ============================================================================
 // Web 服务开关
 // ============================================================================

@@ -16,7 +16,10 @@
 // 5 个实例 map 共享同一池；池耗尽优雅回退 malloc，功能不降级。
 // 传感器实例增删仅发生在配置变更/首读，池化后运行期零 malloc 碎片贡献。
 static constexpr size_t SENSOR_NODE_BLOCK_SIZE  = 160;
-static constexpr size_t SENSOR_NODE_BLOCK_COUNT = 24;
+#ifndef FASTBEE_SENSOR_NODE_BLOCK_COUNT
+#define FASTBEE_SENSOR_NODE_BLOCK_COUNT 24
+#endif
+static constexpr size_t SENSOR_NODE_BLOCK_COUNT = FASTBEE_SENSOR_NODE_BLOCK_COUNT;
 
 template <typename T>
 using SensorNodeAllocator = FastBee::PooledAllocator<T, SENSOR_NODE_BLOCK_SIZE, SENSOR_NODE_BLOCK_COUNT>;

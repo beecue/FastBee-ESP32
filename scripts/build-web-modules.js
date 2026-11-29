@@ -158,6 +158,15 @@ const RUNTIME_BUNDLES = [
         siblings: ['../ai/ai-mcp-connector.js', '../ai/ai-mcp-documents.js', '../ai/ai-mcp-tools.js']
     },
     {
+        // 平台导入包：按需懒加载（ModuleLoader.loadModule('product-bundle')），
+        // 不进入 ai.js 常驻 bundle，避免抬高单资产上限与启动路径成本。
+        outName: 'product-bundle.js',
+        entry: null,
+        subDir: null,
+        order: [],
+        siblings: ['../ai/product-bundle-export.js', '../ai/product-bundle-panel.js']
+    },
+    {
         outName: 'periph-exec.js',
         entry: 'periph-exec.js',
         subDir: null
@@ -400,6 +409,9 @@ function getCssReferenceCorpus(context = BUILD_CONTEXT) {
 
     walkSourceFiles(path.join(WEB_SRC_DIR, 'js'), (name) => name.endsWith('.js')).forEach(pushFile);
     walkSourceFiles(path.join(WEB_SRC_DIR, 'modules', 'admin'), (name) => name.endsWith('.js')).forEach(pushFile);
+    // ai 目录下的 sibling 模块合并进 js/modules/ai.js / product-bundle.js 发布，
+    // 其动态创建的元素类名（如 ai-bundle-* 预览面板）同样是 CSS 引用。
+    walkSourceFiles(path.join(WEB_SRC_DIR, 'modules', 'ai'), (name) => name.endsWith('.js')).forEach(pushFile);
 
     if (fs.existsSync(RUNTIME_SOURCE_DIR)) {
         fs.readdirSync(RUNTIME_SOURCE_DIR, { withFileTypes: true }).forEach((entry) => {
@@ -994,11 +1006,9 @@ function buildSubdirBundles() {
 
         const header = `/* AUTO-GENERATED bundle: ${bundle.outName} (entry + sub-modules merged). DO NOT EDIT. */\n`;
         const raw = header + parts.join('\n\n') + '\n';
-        // The protocol entry bundles MQTT, Modbus tab orchestration and the
-        // optional remote-resource editor. Mangle only local bindings so the
-        // public AppState/API property names remain stable while the full S3
-        // profile stays inside its per-bundle Flash budget.
-        const content = noMinify ? raw : isPrivateRuntimeModule(bundle.outName) ? minifyPrivateRuntimeJS(bundle.outName, raw) : (['protocol.js', 'periph-exec.js'].includes(bundle.outName)
+        // Closed entry bundles mangle only local bindings so public
+        // AppState/API property names remain stable within their Flash budgets.
+        const content = noMinify ? raw : isPrivateRuntimeModule(bundle.outName) ? minifyPrivateRuntimeJS(bundle.outName, raw) : (['protocol.js', 'periph-exec.js', 'ai.js'].includes(bundle.outName)
             ? minify_sync(raw, { compress: { passes: 2 }, mangle: true }).code
             : minifyRuntimeJS(raw));
 

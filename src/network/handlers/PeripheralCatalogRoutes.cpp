@@ -541,6 +541,16 @@ void addPeripheralTypeDescriptorDetails(JsonObject typeObj,
         case PeripheralType::DS1302_RTC:
             addRoles({"CE", "IO", "SCLK"});
             break;
+        case PeripheralType::LCD: {
+            JsonArray variants = typeObj["pinCountVariants"].to<JsonArray>();
+            JsonObject variant = variants.add<JsonObject>();
+            FastBee::setFixedJsonField(variant["when"].to<JsonObject>(), "interface", 2);
+            FastBee::setFixedJsonField(variant, "pinCount", 2);
+            JsonArray roles = variant["pinRoles"].to<JsonArray>();
+            roles.add("SDA");
+            roles.add("SCL");
+            break;
+        }
         case PeripheralType::LCD1602: addRoles({"SDA", "SCL"}); break;
         case PeripheralType::RFID_MFRC522:
             addRoles({"SCK", "MOSI", "MISO", "SS", "RST"});

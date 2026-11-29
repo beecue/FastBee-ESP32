@@ -14,7 +14,24 @@
     var toolResultHandler = null;
     var latestConfig = { runtimeReason: 'not_loaded' };
     var lifecycleGeneration = 0;
+    var templateGeneration = 0;
+    var templateBusy = false;
+    var selectedTemplate = null;
     var emptyConversationHtml = '';
+    var PAIRING_CODE_TTL_MS = 5 * 60 * 1000;
+    // Task 1 固定交接契约：query 参数名与一次性配对消息形状
+    var ONBOARDING_QUERY_PARAM = 'onboarding';
+    var PAIRING_MESSAGE_TYPE = 'fastbee.device-ai.pairing.v1';
+    // 配对码只存页面内存：不写 URL，也不写任何浏览器持久存储
+    var pairingCode = '';
+    var pairingDeadline = 0;
+    var pairingBusy = false;
+    var pairingGeneration = 0;
+    var pairingTickTimer = null;
+    var pairingExpireTimer = null;
+    // 一次性交接状态只存页面内存：不写 URL，也不写任何浏览器持久存储
+    var handoffQueryId = '';
+    var pairingHandoff = null;
     var clientSessionId = 'ai-' + Date.now() + '-' + Math.random().toString(36).slice(2);
 
     function byId(id) { return document.getElementById(id); }
@@ -44,15 +61,514 @@
     }
     function setMcpReady(ready) {
         mcpReady = ready === true;
-        ['ai-document-file', 'ai-document-upload', 'ai-doc-search'].forEach(function (id) {
+        ['ai-document-file', 'ai-document-upload', 'ai-doc-search', 'ai-template-library'].forEach(function (id) {
             if (byId(id)) byId(id).disabled = !mcpReady;
         });
         var picker = byId('ai-document-picker');
         if (picker) picker.classList.toggle('ai-disabled', !mcpReady);
+        syncOnlineEntry();
+    }
+    var DEFAULT_MCP_CLOUD_URL = 'https://ca.fastbee.cn';
+    var DEFAULT_ONLINE_URL = 'https://www.fastbee.cn/doc/ai-assistant.html';
+    function cloudModeSelected() { return latestConfig.useCloudAssistant === true; }
+    function connectorStatusSnapshot() {
+        if (!window.FastBeeAiMcpConnector || typeof FastBeeAiMcpConnector.status !== 'function') return {};
+        return FastBeeAiMcpConnector.status() || {};
+    }
+    function trimUrl(value) { return String(value || '').replace(/\/+$/, ''); }
+    // 默认在线页固定连接默认云；自定义 MCP 地址而在线页未同步替换时不得静默连接默认云
+    function onlineDeploymentMismatch() {
+        var online = trimUrl(latestConfig.onlineAssistantUrl);
+        if (!online) return 'missing';
+        var mcp = trimUrl(latestConfig.mcpBaseUrl);
+        if (mcp && mcp !== DEFAULT_MCP_CLOUD_URL && online === DEFAULT_ONLINE_URL) return 'mismatch';
+        return '';
+    }
+    function syncOnlineEntry() {
+        var background = byId('ai-background-state');
+        if (background) {
+            background.textContent = '后台运行授权：' +
+                (connectorStatusSnapshot().backgroundAllowed === true ? '已允许' : '未允许');
+        }
+        var card = byId('ai-online-card');
+        if (!card) return;
+        var active = latestConfig.active === true;
+        var showCard = latestConfig.localCompiled !== true || cloudModeSelected();
+        show('ai-online-card', showCard);
+        var workspace = document.querySelector('#ai-chat-panel .ai-workspace');
+        if (workspace) workspace.classList.toggle('ai-hidden', showCard);
+        if (!showCard) return;
+        var status = connectorStatusSnapshot();
+        var paired = status.paired === true && !!status.deviceId;
+        var selfService = status.selfService === true;
+        var mismatch = onlineDeploymentMismatch();
+        var button = byId('ai-open-online');
+        // 自助配对码会话无需 OAuth mcpReady 即可打开；旧管理员会话仍要求 mcpReady
+        if (button) button.disabled = !(active && paired && !mismatch && (selfService || mcpReady));
+        var guide = byId('ai-online-guide');
+        if (guide) {
+            guide.classList.toggle('ai-error', mismatch === 'mismatch');
+            guide.textContent = !active ? '请先在功能配置启用 AI 助手。'
+                : !paired ? '未配对：请到“连接配置”配对后打开。'
+                : (!mcpReady && !selfService) ? 'MCP 未就绪，请到连接配置恢复会话。'
+                : mismatch ? 'onlineAssistantUrl 未同步替换，禁止打开。'
+                : '就绪：链接只带 deviceId。';
+        }
+    }
+    // 交接 ID 读取后立即从设备 URL 清理，不留在地址栏或历史记录；非法值直接丢弃
+    function readHandoffQuery() {
+        if (!window.location.search) return '';
+        var params = new URLSearchParams(window.location.search);
+        var value = params.get(ONBOARDING_QUERY_PARAM);
+        if (value === null) return '';
+        window.history.replaceState({}, document.title, window.location.href.split(/[?#]/)[0]);
+        return /^[0-9a-f]{32}$/.test(value) ? value : '';
+    }
+    // targetOrigin 只从固件已验证的 https onlineAssistantUrl 解析，不接受其他来源
+    function handoffTargetOrigin() {
+        var parsed;
+        try {
+            parsed = new URL(String(latestConfig.onlineAssistantUrl || ''));
+        } catch (error) {
+            return '';
+        }
+        if (parsed.protocol !== 'https:') return '';
+        return parsed.origin;
+    }
+    function preparePairingHandoff() {
+        pairingHandoff = null;
+        if (!handoffQueryId || leaving) return;
+        var origin = handoffTargetOrigin();
+        if (!origin) return;
+        pairingHandoff = { handoffId: handoffQueryId, targetOrigin: origin };
+    }
+    function sendPairingHandoff(deviceId) {
+        var handoff = pairingHandoff;
+        if (!handoff || leaving) return false;
+        // 只在配对码登记成功后发送；旧代际或过期码绝不投递给在线向导
+        if (!pairingCode || !pairingDeadline || Date.now() >= pairingDeadline) {
+            setPairingStatus('配对码尚未登记成功；请先更新配对码再打开在线助手。', true);
+            return false;
+        }
+        var opener = window.opener;
+        if (!opener || typeof opener.postMessage !== 'function') return false;
+        try {
+            opener.postMessage({
+                type: PAIRING_MESSAGE_TYPE,
+                handoffId: handoff.handoffId,
+                deviceId: deviceId,
+                code: pairingCode
+            }, handoff.targetOrigin);
+        } catch (error) {
+            // 发送失败保留手动配对：不重试其他 origin，配对码仍展示在页面上
+            setPairingStatus('在线交接发送失败；请手动复制配对码完成配对。', true);
+            return false;
+        }
+        // 一次性交接：发送后立即清除，再次点击走独立打开流程
+        pairingHandoff = null;
+        handoffQueryId = '';
+        // 发送成功后切断设备页保留的 opener：在线向导自身持有 deviceWindow 引用，
+        // 设备页保持打开且后台授权继续有效，但不再能访问向导窗口
+        try {
+            window.opener = null;
+        } catch (error) {
+            // opener 只读的环境忽略：投递已完成，不影响一次性清除
+        }
+        setPairingStatus('配对码已发送到在线助手页面；如未完成请手动复制。');
+        return true;
+    }
+    function openOnlineAssistant(button) {
+        if (button && button.disabled) return;
+        var status = connectorStatusSnapshot();
+        var deviceId = status.deviceId;
+        if (!(latestConfig.active === true && status.paired === true && deviceId &&
+            (status.selfService === true || mcpReady)) || onlineDeploymentMismatch()) {
+            syncOnlineEntry();
+            return;
+        }
+        // 交接上下文且存在 opener：沿用现有按钮授权先开启后台运行，
+        // 再只向已验证 origin 投递配对码，不新开页面
+        if (pairingHandoff && window.opener) {
+            if (window.FastBeeAiMcpConnector && FastBeeAiMcpConnector.setBackgroundAllowed) {
+                FastBeeAiMcpConnector.setBackgroundAllowed(true);
+            }
+            syncOnlineEntry();
+            sendPairingHandoff(deviceId);
+            return;
+        }
+        var target = String(latestConfig.onlineAssistantUrl || DEFAULT_ONLINE_URL).split(/[?#]/)[0];
+        if (window.FastBeeAiMcpConnector && FastBeeAiMcpConnector.setBackgroundAllowed) {
+            FastBeeAiMcpConnector.setBackgroundAllowed(true);
+        }
+        syncOnlineEntry();
+        window.open(target + '?deviceId=' + encodeURIComponent(deviceId), '_blank', 'noopener,noreferrer');
+    }
+    function setPairingStatus(text, error) {
+        setStatus('ai-pairing-status', text, error);
+    }
+    function pairingSupported() {
+        return !!(window.FastBeeAiMcpConnector &&
+            typeof FastBeeAiMcpConnector.pairDeviceGenerated === 'function' &&
+            typeof FastBeeAiMcpConnector.registerDevicePairingCode === 'function');
+    }
+    function updatePairingCountdown() {
+        var element = byId('ai-pairing-expiry');
+        if (!element) return;
+        if (!pairingCode || !pairingDeadline) { element.textContent = ''; return; }
+        var remain = pairingDeadline - Date.now();
+        if (remain <= 0) { element.textContent = '已过期'; return; }
+        var total = Math.ceil(remain / 1000);
+        var minutes = Math.floor(total / 60);
+        var seconds = total % 60;
+        element.textContent = '有效期 ' + (minutes < 10 ? '0' : '') + minutes + ':' +
+            (seconds < 10 ? '0' : '') + seconds;
+    }
+    function renderPairing() {
+        var codeElement = byId('ai-pairing-code');
+        if (!codeElement) return;
+        codeElement.textContent = pairingCode || '—';
+        var deviceElement = byId('ai-pairing-device');
+        if (deviceElement) {
+            deviceElement.textContent = connectorStatusSnapshot().deviceId || '—';
+        }
+        var copy = byId('ai-pairing-copy');
+        if (copy) copy.disabled = !pairingCode || pairingBusy;
+        updatePairingCountdown();
+    }
+    function clearPairingTimers() {
+        if (pairingTickTimer) clearInterval(pairingTickTimer);
+        if (pairingExpireTimer) clearTimeout(pairingExpireTimer);
+        pairingTickTimer = null;
+        pairingExpireTimer = null;
+    }
+    function schedulePairingTimers() {
+        clearPairingTimers();
+        if (!pairingCode || !pairingDeadline) return;
+        pairingTickTimer = setInterval(function () {
+            if (!leaving) updatePairingCountdown();
+        }, 1000);
+        pairingExpireTimer = setTimeout(function () {
+            pairingExpireTimer = null;
+            // 页面可见且到期才自动更新一次；隐藏页不周期刷新，回显时由 visibilitychange 补一次
+            if (leaving || document.hidden) return;
+            refreshPairingCode();
+        }, Math.max(0, pairingDeadline - Date.now()));
+    }
+    function refreshPairingCode() {
+        if (!byId('ai-pairing-code')) return Promise.resolve(false);
+        // 单航班：在途请求期间合并手动与自动触发，不产生并发请求
+        if (pairingBusy) return Promise.resolve(false);
+        if (!pairingSupported()) {
+            setPairingStatus('连接器模块未加载，无法登记配对码。', true);
+            return Promise.resolve(false);
+        }
+        var cloudBase = trimUrl(latestConfig.mcpBaseUrl);
+        if (!cloudBase) {
+            setPairingStatus('未配置 MCP 云端地址，配对码未登记。', true);
+            return Promise.resolve(false);
+        }
+        var generation = ++pairingGeneration;
+        pairingBusy = true;
+        // 手动或自动更新立即使旧码失效（展示层清空；云端登记由新码覆盖）
+        pairingCode = '';
+        pairingDeadline = 0;
+        clearPairingTimers();
+        renderPairing();
+        setPairingStatus('正在生成配对码…');
+        return apiPostJson('/api/ai/pairing-code', {}).then(unwrap).then(function (data) {
+            // 旧响应不得覆盖最新码：跨代响应直接丢弃，不登记不渲染
+            if (generation !== pairingGeneration || leaving) return false;
+            if (!data || typeof data.code !== 'string' || data.code.length !== 10) {
+                throw new Error('AI_INVALID_PAIRING_CODE');
+            }
+            var code = data.code;
+            var status = connectorStatusSnapshot();
+            var registration = status.paired === true && status.deviceId
+                ? FastBeeAiMcpConnector.registerDevicePairingCode(code).then(function (registered) {
+                    if (!registered || registered.ok !== true) {
+                        throw new Error((registered && registered.error) || 'PAIRING_CODE_REJECTED');
+                    }
+                    return true;
+                })
+                : FastBeeAiMcpConnector.pairDeviceGenerated(cloudBase, code).then(function (paired) {
+                    if (!paired || paired.ok !== true) {
+                        throw new Error((paired && paired.error) || 'MCP_PAIR_FAILED');
+                    }
+                    FastBeeAiMcpConnector.start();
+                    return resumeMcp(paired.deviceId, cloudBase).catch(function () { return false; });
+                });
+            return registration.then(function () {
+                if (generation !== pairingGeneration || leaving) return false;
+                pairingCode = code;
+                pairingDeadline = Date.now() + PAIRING_CODE_TTL_MS;
+                setPairingStatus('配对码已登记；5 分钟内有效，仅用于本次在线连接。');
+                renderPairing();
+                schedulePairingTimers();
+                syncOnlineEntry();
+                return true;
+            });
+        }).catch(function (error) {
+            if (generation !== pairingGeneration || leaving) return false;
+            pairingCode = '';
+            pairingDeadline = 0;
+            // 失败只提供手动重试，绝不自动循环请求或抢占其他页面的会话
+            if (errorMessage(error) === 'CONNECTOR_SESSION_ACTIVE') {
+                setPairingStatus('其他页面正在连接；90 秒后更新。', true);
+            } else {
+                setPairingStatus('配对失败：' + errorMessage(error) + '；请重试。', true);
+            }
+            renderPairing();
+            return false;
+        }).finally(function () {
+            if (generation === pairingGeneration) {
+                pairingBusy = false;
+                renderPairing();
+            }
+        });
+    }
+    // 进入已认证 AI 页面优先恢复同标签页有效会话；仅未配对或会话已过期时自动生成。
+    function autoPairingCode() {
+        if (leaving || latestConfig.active !== true || !pairingSupported()) return;
+        var status = connectorStatusSnapshot();
+        if (status.paired && status.sessionExpiresAt > Date.now()) {
+            renderPairing();
+            return;
+        }
+        refreshPairingCode();
+    }
+    function copyPairingCode() {
+        if (!pairingCode) return;
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+            navigator.clipboard.writeText(pairingCode).then(function () {
+                setPairingStatus('配对码已复制；仅本次在线连接有效。');
+            }, function () {
+                fallbackCopyPairingCode();
+            });
+            return;
+        }
+        fallbackCopyPairingCode();
+    }
+    // HTTP 设备页（非安全上下文）没有 navigator.clipboard：临时只读文本域 + execCommand 复制，用完即移除
+    function fallbackCopyPairingCode() {
+        var textarea = document.createElement('textarea');
+        textarea.value = pairingCode;
+        textarea.readOnly = true;
+        textarea.setAttribute('style', 'position:fixed;top:0;left:0;width:1px;height:1px;padding:0;border:0;opacity:0;');
+        document.body.appendChild(textarea);
+        var copied = false;
+        try {
+            textarea.focus();
+            textarea.select();
+            textarea.setSelectionRange(0, textarea.value.length);
+            copied = document.execCommand('copy');
+        } catch (error) {
+            copied = false;
+        }
+        textarea.remove();
+        if (copied) {
+            setPairingStatus('配对码已复制；仅本次在线连接有效。');
+        } else {
+            setPairingStatus('复制失败，请手动选择配对码复制。', true);
+        }
+    }
+    function onCloudModeToggle(input) {
+        var useCloud = input.checked === true;
+        setStatus('ai-config-status', '正在保存模式…');
+        apiPut('/api/ai/assistant-mode', { useCloudAssistant: useCloud }).then(unwrap).then(function () {
+            latestConfig.useCloudAssistant = useCloud;
+            applyActiveState();
+            setStatus('ai-config-status', useCloud ? '已切换到云 AI 对话。' : '已恢复本地 AI 对话。');
+        }).catch(function (error) {
+            input.checked = latestConfig.useCloudAssistant === true;
+            setStatus('ai-config-status', '模式保存失败：' + errorMessage(error), true);
+        });
     }
     function show(id, visible) {
         var element = byId(id);
         if (element) element.classList.toggle('ai-hidden', !visible);
+    }
+    function ensureOnlineEntryUi() {
+        var chatPanel = byId('ai-chat-panel');
+        var workspace = chatPanel ? chatPanel.querySelector('.ai-workspace') : null;
+        if (workspace && !byId('ai-online-card')) {
+            var card = document.createElement('section');
+            card.id = 'ai-online-card';
+            card.className = 'ai-detail-card ai-hidden';
+            card.innerHTML = '<h3>在线 AI 助手</h3><p id="ai-online-guide" class="ai-status-detail"></p>' +
+                '<button id="ai-open-online" type="button" class="fb-btn fb-btn-primary" disabled>打开在线 AI 助手</button>';
+            chatPanel.insertBefore(card, workspace);
+        }
+        var provider = byId('ai-provider-form');
+        var head = provider ? provider.querySelector('.settings-card-head') : null;
+        if (head && !byId('ai-cloud-mode')) {
+            head.insertAdjacentHTML('afterend',
+                '<label id="ai-cloud-mode-row" class="ai-checkbox"><input id="ai-cloud-mode" type="checkbox">使用云 AI 对话（即时生效）</label>');
+        }
+        var detail = byId('ai-mcp-state-detail');
+        if (detail && !byId('ai-background-state')) {
+            detail.insertAdjacentHTML('afterend',
+                '<div id="ai-background-state" class="ai-status-detail" role="status"></div>');
+        }
+    }
+    function ensureTemplateUi() {
+        if (byId('ai-template-library')) return;
+        var dock = document.querySelector('.ai-tool-dock .ai-dock-section');
+        if (!dock) return;
+        dock.insertAdjacentHTML('beforeend', '<button id="ai-template-library" type="button" class="ai-tool-button" disabled>配置模板</button>' +
+            '<button id="ai-template-help" type="button" class="ai-tool-button" aria-expanded="false" aria-controls="ai-template-help-text">使用说明</button>' +
+            '<p id="ai-template-help-text" class="ai-detail-note ai-hidden">完整复用要求所有依赖兼容；部分复用只复制明确勾选项及其依赖。引脚映射、重新预检和人工确认都不能省略。</p>' +
+            '<section id="ai-template-panel" class="ai-dock-section ai-hidden" aria-label="配置模板库">' +
+            '<input id="ai-template-query" class="ai-config-input" type="search" maxlength="128" placeholder="按名称或说明过滤" aria-label="过滤配置模板">' +
+            '<button id="ai-template-reload" type="button" class="ai-tool-button">刷新目录</button>' +
+            '<div id="ai-template-status" class="ai-status-detail" role="status">尚未加载</div>' +
+            '<div id="ai-template-list"></div><div id="ai-template-items"></div>' +
+            '<button id="ai-template-copy" type="button" class="fb-btn fb-btn-primary" disabled>生成配置草案</button></section>');
+    }
+    function currentTemplateDevice() {
+        var status = window.FastBeeAiMcpConnector ? FastBeeAiMcpConnector.status() : {};
+        return status.deviceId || '';
+    }
+    function templateRequestCurrent(generation, deviceId) {
+        return !leaving && generation === templateGeneration && deviceId === currentTemplateDevice();
+    }
+    function loadTemplateDetail(templateId, generation, deviceId) {
+        if (!templateRequestCurrent(generation, deviceId)) return;
+        setStatus('ai-template-status', '正在读取模板详情…');
+        FastBeeAiMcpTools.callTrustedTool('get_configuration_template', { templateId: templateId }).then(function (detail) {
+            if (!templateRequestCurrent(generation, deviceId)) return;
+            selectedTemplate = detail;
+            renderTemplateItems(detail);
+            setStatus('ai-template-status', '请选择完整复用或明确子集；重新预检和确认不可省略。');
+        }).catch(function (error) {
+            if (templateRequestCurrent(generation, deviceId)) {
+                setStatus('ai-template-status', '详情加载失败：' + errorMessage(error), true);
+            }
+        });
+    }
+    function loadTemplates() {
+        if (!mcpReady || leaving) return;
+        var generation = ++templateGeneration;
+        var deviceId = currentTemplateDevice();
+        selectedTemplate = null;
+        byId('ai-template-items').textContent = '';
+        byId('ai-template-copy').disabled = true;
+        byId('ai-template-reload').disabled = true;
+        setStatus('ai-template-status', '正在加载模板目录…');
+        FastBeeAiMcpTools.callTrustedTool('list_configuration_templates', {
+            query: byId('ai-template-query').value.trim(), limit: 10
+        }).then(function (result) {
+            if (!templateRequestCurrent(generation, deviceId)) return;
+            var templates = result.templates || [];
+            var list = byId('ai-template-list');
+            list.textContent = '';
+            templates.forEach(function (template) {
+                var button = document.createElement('button');
+                button.type = 'button';
+                button.className = 'ai-tool-button';
+                button.textContent = template.name + ' · ' + (template.compatibility || 'UNKNOWN') +
+                    (template.verificationStatus === 'VERIFIED' ? ' · 已验证' : ' · 未验证');
+                button.title = template.description || '';
+                button.addEventListener('click', function () {
+                    loadTemplateDetail(template.templateId, generation, deviceId);
+                });
+                list.appendChild(button);
+            });
+            setStatus('ai-template-status', templates.length ? '已加载 ' + templates.length + ' 份模板' : '当前部门暂无模板');
+        }).catch(function (error) {
+            if (templateRequestCurrent(generation, deviceId)) {
+                setStatus('ai-template-status', '目录加载失败：' + errorMessage(error), true);
+            }
+        }).finally(function () {
+            if (templateRequestCurrent(generation, deviceId)) byId('ai-template-reload').disabled = false;
+        });
+    }
+    function templatePinValue(template, slot) {
+        var operations = template.operations || [];
+        for (var i = 0; i < operations.length; i++) {
+            var patch = operations[i].patch || {};
+            var values = patch.peripherals || [];
+            for (var j = 0; j < values.length; j++) {
+                if (operations[i].section + ':' + values[j].id !== slot.itemId) continue;
+                if (slot.field === 'pins' && Array.isArray(values[j].pins)) return values[j].pins[slot.pinIndex];
+                if (slot.field === 'gpio') return values[j].gpio;
+            }
+        }
+        return '';
+    }
+    function renderTemplateItems(template) {
+        var container = byId('ai-template-items');
+        container.textContent = '';
+        (template.items || []).forEach(function (item) {
+            var label = document.createElement('label');
+            label.className = 'ai-checkbox';
+            var checkbox = document.createElement('input');
+            checkbox.type = 'checkbox';
+            checkbox.checked = true;
+            checkbox.dataset.templateItem = item.itemId;
+            label.appendChild(checkbox);
+            label.appendChild(document.createTextNode(item.itemId));
+            container.appendChild(label);
+            (item.pinSlots || []).forEach(function (slot) {
+                var input = document.createElement('input');
+                input.type = 'number';
+                input.min = '0';
+                input.max = '255';
+                input.className = 'ai-config-input';
+                input.dataset.pinSlot = slot.slotId;
+                input.value = templatePinValue(template, slot);
+                input.setAttribute('aria-label', '映射 ' + slot.slotId);
+                container.appendChild(input);
+            });
+        });
+        byId('ai-template-copy').disabled = !selectedTemplate || !(template.items || []).length;
+    }
+    function copySelectedTemplate() {
+        if (!selectedTemplate || templateBusy || !mcpReady) return;
+        var checkboxes = Array.from(document.querySelectorAll('[data-template-item]'));
+        var itemIds = checkboxes.filter(function (input) { return input.checked; })
+            .map(function (input) { return input.dataset.templateItem; });
+        if (!itemIds.length) {
+            setStatus('ai-template-status', '至少选择一个配置项', true);
+            return;
+        }
+        if (itemIds.length === checkboxes.length) itemIds = [];
+        var pinMappings = {};
+        document.querySelectorAll('[data-pin-slot]').forEach(function (input) {
+            if (input.value !== '') pinMappings[input.dataset.pinSlot] = Number(input.value);
+        });
+        var generation = templateGeneration;
+        var deviceId = currentTemplateDevice();
+        templateBusy = true;
+        byId('ai-template-copy').disabled = true;
+        setStatus('ai-template-status', '正在按实时能力生成新草案…');
+        FastBeeAiMcpTools.callTrustedTool('copy_configuration_template', {
+            templateId: selectedTemplate.templateId, itemIds: itemIds, pinMappings: pinMappings
+        }).then(function (result) {
+            if (!templateRequestCurrent(generation, deviceId)) return;
+            var plan = result.reusePlan || {};
+            if (!result.draftId || plan.level === 'BLOCKED') {
+                setStatus('ai-template-status', '复用受阻：' + (plan.blocked || []).map(function (item) {
+                    return item.itemId + '=' + item.reasonCode;
+                }).join('；'), true);
+                return;
+            }
+            setStatus('ai-template-status', plan.level + '：已生成新草案，尚未写入设备');
+            renderToolResult(result);
+        }).catch(function (error) {
+            if (templateRequestCurrent(generation, deviceId)) {
+                setStatus('ai-template-status', '生成草案失败：' + errorMessage(error), true);
+            }
+        }).finally(function () {
+            if (templateRequestCurrent(generation, deviceId)) {
+                templateBusy = false;
+                byId('ai-template-copy').disabled = !selectedTemplate;
+            }
+        });
+    }
+    function openTemplateLibrary() {
+        if (!mcpReady) return;
+        show('ai-template-panel', true);
+        loadTemplates();
     }
     function unwrap(response) {
         if (!response || response.success !== true) {
@@ -100,12 +616,19 @@
         if (!target) return;
         target.textContent = '';
         if (result.draftId) activeDraftId = result.draftId;
-        if (result.draftHash || result.baseRevision || result.pendingRestart === true) {
+        var resultState = result.code || result.error || result.state;
+        var stateLabel = '正在读取|正在读取|编辑中|待人工确认|保存成功|执行失败|结果不明|需刷新'.split('|')[
+            ['VALIDATING', 'APPLYING', 'EDITING', 'READY', 'SUCCEEDED', 'FAILED', 'UNKNOWN',
+                'CONFIG_REVISION_CONFLICT'].indexOf(resultState)] || '';
+        if (result.persisted && !result.readback) stateLabel = '回读失败';
+        if (result.pendingRestart) stateLabel = '待重启';
+        if (resultState || result.draftHash || result.baseRevision || result.pendingRestart) {
             var metadata = document.createElement('p');
             metadata.textContent = '草案：' + activeDraftId +
+                (stateLabel ? '；' + stateLabel : '') +
                 (result.draftHash ? '；draftHash=' + result.draftHash : '') +
                 (result.baseRevision ? '；baseRevision=' + result.baseRevision : '') +
-                (result.pendingRestart === true ? '；保存后需要重启，不会自动重启' : '');
+                (result.pendingRestart ? '；不会自动重启' : '');
             target.appendChild(metadata);
         }
         var citations = result.citations || (result.items || []).map(function (item) { return item.citation; }).filter(Boolean);
@@ -157,6 +680,10 @@
     }
     function resetView() {
         lifecycleGeneration++;
+        templateGeneration++;
+        selectedTemplate = null;
+        templateBusy = false;
+        show('ai-template-panel', false);
         stopPolling();
         activeJob = null;
         activeProposal = null;
@@ -165,9 +692,21 @@
         setMcpReady(false);
         if (window.FastBeeAiMcpTools) FastBeeAiMcpTools.cancelAll();
         clearMaintenanceSecrets();
+        pairingGeneration++;
+        pairingBusy = false;
+        pairingCode = '';
+        pairingDeadline = 0;
+        clearPairingTimers();
+        // 离页/视图重置同时清除一次性交接状态，旧代际不得再发送
+        handoffQueryId = '';
+        pairingHandoff = null;
+        renderPairing();
+        setPairingStatus('');
         show('ai-proposal', false);
         show('ai-execution-result', false);
         if (byId('ai-cancel')) byId('ai-cancel').disabled = true;
+        // 离页取消：关闭产品包预览并废弃在途采集，旧响应不得完成下载
+        if (window.FastBeeProductBundlePanel) window.FastBeeProductBundlePanel.close();
     }
     function syncComposer() {
         var input = byId('ai-message');
@@ -202,23 +741,36 @@
     function applyActiveState() {
         var active = latestConfig.active === true;
         var localCompiled = latestConfig.localCompiled === true;
-        var localAvailable = active && localCompiled;
+        var cloudMode = cloudModeSelected();
+        var localAvailable = active && localCompiled && !cloudMode;
         ['ai-message', 'ai-send'].forEach(function (id) { if (byId(id)) byId(id).disabled = !localAvailable; });
         ['ai-base-url', 'ai-model', 'ai-api-key', 'ai-clear-key', 'ai-save-provider', 'ai-deepseek-preset'].forEach(function (id) {
             if (byId(id)) byId(id).disabled = !localCompiled;
         });
+        var modeInput = byId('ai-cloud-mode');
+        if (modeInput) {
+            modeInput.disabled = !localCompiled;
+            modeInput.checked = cloudMode;
+        }
+        var modeRow = byId('ai-cloud-mode-row');
+        if (modeRow) modeRow.classList.toggle('ai-hidden', localCompiled !== true);
         var localState = document.querySelector('.ai-local-state');
-        if (localState) localState.textContent = !localCompiled ? '本地 AI 未编译' : (active ? '本地 AI 可用' : '本地 AI 未启用');
+        if (localState) {
+            localState.textContent = !localCompiled ? '本地 AI 未编译'
+                : (cloudMode ? '云 AI 对话' : (active ? '本地 AI 可用' : '本地 AI 未启用'));
+        }
         show('ai-feature-hint', !localAvailable);
         if (byId('ai-feature-hint')) {
             byId('ai-feature-hint').textContent = !localCompiled
                 ? '此固件仅支持云端 MCP 配置与工具，不包含本地模型对话。'
-                : '请先到功能配置启用 AI 助手。';
+                : (cloudMode ? '' : '请先到功能配置启用 AI 助手。');
         }
         if (!active) setMcpState('AI_INACTIVE', '请先在功能配置中启用 AI 助手；MCP 配置会保留。');
-        else if (localCompiled && latestConfig.apiKeyConfigured !== true) {
+        else if (localCompiled && !cloudMode && latestConfig.apiKeyConfigured !== true) {
             setMcpState('PROVIDER_REQUIRED', '请先保存模型地址、模型名称和 API Key。');
         }
+        renderPairing();
+        syncOnlineEntry();
     }
     function confirmMcpRequest(request) {
         var highRisk = request.risk === 'HIGH';
@@ -292,6 +844,7 @@
             completeOAuthIfNeeded().catch(function (error) {
                 setMcpState('DEGRADED', 'OAuth 回调处理失败：' + errorMessage(error) + '；已有连接器会话不受影响。');
             }).then(function () { restoreMcp(); });
+            autoPairingCode();
         });
     }
     function connectMcp() {
@@ -343,12 +896,14 @@
         if (window.FastBeeAiMcpTools) FastBeeAiMcpTools.disconnect();
         setMcpReady(false);
         setMcpState('MCP_UNPAIRED', '会话已断开；重新配对后可再次连接。');
+        syncOnlineEntry();
     }
     function loadConfig() {
         var generation = lifecycleGeneration;
         return apiGet('/api/ai/config').then(unwrap).then(function (config) {
             if (leaving || generation !== lifecycleGeneration) return;
             latestConfig = config;
+            preparePairingHandoff();
             byId('ai-base-url').value = config.baseUrl || '';
             byId('ai-model').value = config.model || '';
             byId('ai-mcp-url').value = config.mcpBaseUrl || '';
@@ -429,6 +984,10 @@
         var input = byId('ai-message');
         var message = input.value.trim();
         if (!message || activeJob || latestConfig.active !== true) return;
+        if (cloudModeSelected()) {
+            setStatus('ai-chat-status', '本地任务被拒绝：AI_CLOUD_ASSISTANT_SELECTED', true);
+            return;
+        }
         if (utf8Size(message) > 2000) {
             setStatus('ai-chat-status', '发送失败：AI_MESSAGE_TOO_LARGE', true);
             return;
@@ -609,10 +1168,33 @@
             clearMaintenanceSecrets();
         });
     }
+    function openProductBundle() {
+        if (leaving) return;
+        if (window.FastBeeProductBundlePanel) {
+            window.FastBeeProductBundlePanel.open();
+            return;
+        }
+        if (typeof ModuleLoader === 'undefined' || typeof ModuleLoader.loadModule !== 'function') {
+            setStatus('ai-chat-status', '产品包模块不可用，请刷新页面重试。', true);
+            return;
+        }
+        setStatus('ai-chat-status', '正在加载产品包模块…');
+        ModuleLoader.loadModule('product-bundle', function () {
+            if (leaving) return;
+            if (window.FastBeeProductBundlePanel) {
+                window.FastBeeProductBundlePanel.open();
+                setStatus('ai-chat-status', '');
+            } else {
+                setStatus('ai-chat-status', '产品包模块未加载，无法生成导入包。', true);
+            }
+        });
+    }
     function bind() {
         var page = byId('ai-page');
         if (!page || page.dataset.aiBound === '1') return;
         page.dataset.aiBound = '1';
+        ensureOnlineEntryUi();
+        ensureTemplateUi();
         emptyConversationHtml = byId('ai-messages').innerHTML;
         document.querySelectorAll('[data-ai-tab]').forEach(function (button) {
             button.addEventListener('click', function () { selectTab(button.getAttribute('data-ai-tab')); });
@@ -638,15 +1220,36 @@
             }
         });
         byId('ai-new-chat').addEventListener('click', resetConversation);
+        byId('ai-product-bundle').addEventListener('click', openProductBundle);
         byId('ai-doc-toggle').addEventListener('click', function () {
             var row = byId('ai-document-search-row');
             var open = row.classList.toggle('ai-hidden') === false;
             byId('ai-doc-toggle').setAttribute('aria-expanded', open ? 'true' : 'false');
         });
+        byId('ai-template-library').addEventListener('click', openTemplateLibrary);
+        byId('ai-template-reload').addEventListener('click', loadTemplates);
+        byId('ai-template-copy').addEventListener('click', copySelectedTemplate);
+        byId('ai-template-help').addEventListener('click', function () {
+            var text = byId('ai-template-help-text');
+            var open = text.classList.toggle('ai-hidden') === false;
+            byId('ai-template-help').setAttribute('aria-expanded', open ? 'true' : 'false');
+        });
         syncComposer();
         byId('ai-send').addEventListener('click', send);
         byId('ai-cancel').addEventListener('click', cancel);
         byId('ai-mcp-connect').addEventListener('click', connectMcp);
+        byId('ai-pairing-refresh').addEventListener('click', function () { refreshPairingCode(); });
+        byId('ai-pairing-copy').addEventListener('click', copyPairingCode);
+        document.addEventListener('visibilitychange', function () {
+            if (document.hidden) return;
+            updatePairingCountdown();
+            // 回显时若配对码已到期补一次更新；隐藏期间不刷新
+            if (!leaving && pairingCode && pairingDeadline && !pairingBusy && Date.now() >= pairingDeadline) {
+                refreshPairingCode();
+            }
+        });
+        byId('ai-cloud-mode').addEventListener('change', function () { onCloudModeToggle(this); });
+        byId('ai-open-online').addEventListener('click', function () { openOnlineAssistant(this); });
         byId('ai-oauth-begin').addEventListener('click', beginOAuthFlow);
         byId('ai-mcp-resume').addEventListener('click', function () { restoreMcp(); });
         byId('ai-mcp-disconnect').addEventListener('click', disconnectMcp);
@@ -664,7 +1267,8 @@
             setStatus('ai-chat-status', '正在申请上传票据并直传云端…');
             FastBeeAiMcpDocuments.upload(file, { humanConfirmed: true }).then(function (status) {
                 setStatus('ai-chat-status', '文档状态：' + (status.state || '已上传，等待解析'));
-            }).catch(function (error) { setStatus('ai-chat-status', '上传失败：' + errorMessage(error), true); });
+            }).catch(function (error) { setStatus('ai-chat-status', '上传失败：' + errorMessage(error), true); })
+                .finally(function () { byId('ai-document-file').value = ''; });
         });
         byId('ai-doc-search').addEventListener('click', function () {
             if (!mcpReady) return;
@@ -733,6 +1337,7 @@
         loadAiPage: function () {
             leaving = false;
             resetView();
+            handoffQueryId = readHandoffQuery();
             bind();
             return loadConfig();
         },

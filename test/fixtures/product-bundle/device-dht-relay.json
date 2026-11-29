@@ -1,0 +1,175 @@
+{
+  "device": {
+    "deviceId": "FBEDHT00001",
+    "deviceName": "温湿度继电器"
+  },
+  "system": {
+    "firmwareVersion": "2.1.0"
+  },
+  "network": {
+    "networkType": 0
+  },
+  "peripherals": [
+    { "id": "dht11", "name": "DHT11温湿度传感器", "type": 38, "enabled": true, "pins": [10], "params": {} },
+    { "id": "relay1", "name": "继电器 CH1", "type": 12, "enabled": true, "pins": [8], "params": { "initialState": 0 } },
+    { "id": "led", "name": "板载LED", "type": 12, "enabled": true, "pins": [9], "params": { "initialState": 1 } },
+    { "id": "oled", "name": "OLED显示屏", "type": 36, "enabled": true, "pins": [5, 6], "params": {} },
+    { "id": "uart1", "name": "调试串口", "type": 1, "enabled": true, "pins": [20, 21], "params": { "baudRate": 115200 } },
+    { "id": "alarm_event", "name": "报警事件", "type": 60, "enabled": true, "pins": [], "params": {} }
+  ],
+  "rules": [
+    {
+      "id": "exec_001",
+      "name": "温湿度采集上报",
+      "enabled": true,
+      "execMode": 0,
+      "triggers": [
+        { "triggerType": 5, "triggerPeriphId": "", "operatorType": 0, "compareValue": "", "intervalSec": 60 }
+      ],
+      "actions": [
+        {
+          "targetPeriphId": "dht11",
+          "actionType": 19,
+          "actionValue": "{\"periphId\":\"dht11\",\"sensorCategory\":\"dht11\",\"scaleFactor\":1,\"offset\":0,\"decimalPlaces\":1,\"sensorLabel\":\"temperature\",\"unit\":\"°C\",\"dataField\":\"temperature\"}",
+          "useReceivedValue": false,
+          "syncDelayMs": 0,
+          "execMode": 0
+        },
+        {
+          "targetPeriphId": "dht11",
+          "actionType": 19,
+          "actionValue": "{\"periphId\":\"dht11\",\"sensorCategory\":\"dht11\",\"scaleFactor\":1,\"offset\":0,\"decimalPlaces\":1,\"sensorLabel\":\"humidity\",\"unit\":\"%RH\",\"dataField\":\"humidity\"}",
+          "useReceivedValue": false,
+          "syncDelayMs": 0,
+          "execMode": 0
+        },
+        {
+          "targetPeriphId": "oled",
+          "actionType": 27,
+          "actionValue": "T: ${dht11.temperature}°C\nH: ${dht11.humidity}%RH",
+          "useReceivedValue": false,
+          "syncDelayMs": 200,
+          "execMode": 0
+        }
+      ],
+      "protocolType": 0,
+      "reportAfterExec": true
+    },
+    {
+      "id": "platform_relay1",
+      "name": "平台控制 CH1",
+      "enabled": true,
+      "execMode": 0,
+      "triggers": [
+        { "triggerType": 0, "triggerPeriphId": "relay1", "operatorType": 1, "compareValue": "" }
+      ],
+      "actions": [
+        {
+          "targetPeriphId": "relay1",
+          "actionType": 10,
+          "actionValue": "$value",
+          "useReceivedValue": false,
+          "syncDelayMs": 0,
+          "execMode": 0
+        }
+      ],
+      "protocolType": 0,
+      "reportAfterExec": true
+    },
+    {
+      "id": "exec_led_on",
+      "name": "打开LED",
+      "enabled": true,
+      "execMode": 0,
+      "triggers": [
+        { "triggerType": 0, "triggerPeriphId": "led", "operatorType": 0, "compareValue": "1" }
+      ],
+      "actions": [
+        {
+          "targetPeriphId": "led",
+          "actionType": 13,
+          "actionValue": "",
+          "useReceivedValue": false,
+          "syncDelayMs": 0,
+          "execMode": 0
+        }
+      ],
+      "protocolType": 0,
+      "reportAfterExec": true
+    },
+    {
+      "id": "exec_led_off",
+      "name": "关闭LED",
+      "enabled": true,
+      "execMode": 0,
+      "triggers": [
+        { "triggerType": 0, "triggerPeriphId": "led", "operatorType": 0, "compareValue": "0" }
+      ],
+      "actions": [
+        {
+          "targetPeriphId": "led",
+          "actionType": 14,
+          "actionValue": "",
+          "useReceivedValue": false,
+          "syncDelayMs": 0,
+          "execMode": 0
+        }
+      ],
+      "protocolType": 0,
+      "reportAfterExec": true
+    },
+    {
+      "id": "exec_uart_free",
+      "name": "自由串口命令",
+      "enabled": true,
+      "execMode": 0,
+      "triggers": [
+        { "triggerType": 1, "triggerPeriphId": "", "operatorType": 0, "compareValue": "", "intervalSec": 3600 }
+      ],
+      "actions": [
+        {
+          "targetPeriphId": "uart1",
+          "actionType": 29,
+          "actionValue": "AT+STATUS",
+          "useReceivedValue": false,
+          "syncDelayMs": 0,
+          "execMode": 0
+        }
+      ],
+      "protocolType": 0,
+      "reportAfterExec": false
+    },
+    {
+      "id": "exec_disabled",
+      "name": "停用规则",
+      "enabled": false,
+      "execMode": 0,
+      "triggers": [
+        { "triggerType": 0, "triggerPeriphId": "ghost", "operatorType": 1, "compareValue": "" }
+      ],
+      "actions": [
+        {
+          "targetPeriphId": "ghost",
+          "actionType": 10,
+          "actionValue": "$value",
+          "useReceivedValue": false,
+          "syncDelayMs": 0,
+          "execMode": 0
+        }
+      ],
+      "protocolType": 0,
+      "reportAfterExec": true
+    }
+  ],
+  "protocol": {
+    "mqtt": {
+      "enabled": true,
+      "deviceNum": "",
+      "clientId": "S&FBEDHT00001&1070&1",
+      "username": "admin",
+      "password": "********",
+      "mqttSecret": "********",
+      "authCode": "********"
+    }
+  }
+}

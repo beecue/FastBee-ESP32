@@ -11,6 +11,8 @@
     "get_configuration_history": { "required": [], "properties": ["cursor", "limit"] },
     "create_config_draft": { "required": [], "properties": [] },
     "recommend_device_configuration": { "required": ["baseRevision", "items"], "properties": ["baseRevision", "conversationId", "recommendationSessionId", "items"] },
+    "list_hardware_profiles": { "required": [], "properties": ["kind", "chipModel"] },
+    "plan_hardware_configuration": { "required": ["baseRevision", "board", "instances", "intents"], "properties": ["baseRevision", "board", "instances", "intents"] },
     "adjust_device_configuration": { "required": ["recommendationId", "items"], "properties": ["recommendationId", "items"] },
     "get_configuration_draft": { "required": ["draftId"], "properties": ["draftId"] },
     "upsert_peripheral": {
@@ -53,6 +55,8 @@
     "set_peripheral_enabled": { "required": ["draftId", "expectedVersion", "peripheralId", "enabled"], "properties": ["draftId", "expectedVersion", "peripheralId", "enabled"], "expectedVersionMinimum": 0 },
     "validate_configuration_draft": { "required": ["draftId"], "properties": ["draftId"] },
     "get_configuration_operation": { "required": ["operationId"], "properties": ["operationId"] },
+    "recover_configuration_operation": { "required": ["operationId"], "properties": ["operationId"] },
+    "scan_i2c_bus": { "required": ["peripheralId"], "properties": ["peripheralId", "startAddress"] },
     "request_document_upload": { "required": ["fileName", "sizeBytes", "sha256"], "properties": ["fileName", "sizeBytes", "sha256"], "sizeBytesMinimum": 1, "sizeBytesMaximum": 20971520 },
     "list_documents": { "required": [], "properties": ["cursor", "limit"] },
     "get_document_status": { "required": ["documentId"], "properties": ["documentId"] },
@@ -87,6 +91,9 @@
     "parse_document": { "required": ["documentId"], "properties": ["documentId"] },
     "retry_document_parsing": { "required": ["documentId"], "properties": ["documentId"] },
     "get_operation_audit": { "required": [], "properties": ["tool", "resultCode", "pageNum", "pageSize"] },
-    "submit_feedback": { "required": ["category", "message"], "properties": ["category", "message"] }
+    "submit_feedback": { "required": ["category", "message"], "properties": ["category", "message"] },
+    "list_configuration_templates": { "required": [], "properties": ["query", "cursor", "limit"] },
+    "get_configuration_template": { "required": ["templateId"], "properties": ["templateId"] },
+    "copy_configuration_template": { "required": ["templateId"], "properties": ["templateId", "itemIds", "pinMappings", "addressMappings", "hardwareBinding"] }
   }
 }

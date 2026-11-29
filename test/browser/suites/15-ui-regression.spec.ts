@@ -1284,4 +1284,230 @@ test.describe('Suite-15: UI布局与视觉回归', () => {
       inputResult: null, focused: 'user-dropdown-btn', initiallyDisabled: true,
       enabledAfterCheck: true, dangerResult: true });
   });
+
+  // ========== 配网页真实状态（Task 4） ==========
+
+  const SETUP_TEST_PASSWORD = 'setup-e2e-pass-9182';
+
+  /** 固定中文界面 + 缩短轮询节奏（不改生产默认值，仅测试提速） */
+  async function prepareSetupPage(page: import('@playwright/test').Page, overrides?: { intervalMs?: number; timeoutMs?: number }) {
+    await page.addInitScript((opts) => {
+      window.localStorage.setItem('language', 'zh');
+      (window as any).__fbi = opts.intervalMs;
+      (window as any).__fbt = opts.timeoutMs;
+    }, { intervalMs: overrides?.intervalMs ?? 120, timeoutMs: overrides?.timeoutMs ?? 0 });
+  }
+
+  test('UI-027J: 配网页提交后有界轮询，仅在 connected=true 与真实 IP 时显示成功入口 @quick', async ({ page }) => {
+    test.setTimeout(60_000);
+    await prepareSetupPage(page);
+    let connectCalls = 0;
+    let statusCalls = 0;
+    await page.route('**/api/wifi/connect', async route => {
+      connectCalls++;
+      await route.fulfill({ json: { success: true, data: { ssid: 'OfficeWiFi', provisioning: true } } });
+    });
+    await page.route('**/api/wifi/status', async route => {
+      statusCalls++;
+      const settled = statusCalls >= 4;
+      await route.fulfill({ json: { success: true, data: settled ? {
+        networkMode: 'apsta', connected: true, ipAddress: '10.52.122.2', ssid: 'OfficeWiFi',
+        provisioningState: 'connected', mdnsDomain: 'fastbee-a1b2',
+      } : {
+        networkMode: 'apsta', connected: false, ipAddress: '192.168.4.1',
+        provisioningState: 'connecting', mdnsDomain: 'fastbee-a1b2',
+      } } });
+    });
+
+    await page.goto('/setup.html');
+    await expect(page.locator('#pageTitle')).toBeVisible();
+    await page.fill('#ssid', 'OfficeWiFi');
+    await page.fill('#password', SETUP_TEST_PASSWORD);
+    await page.click('#connectBtn');
+
+    // HTTP 200 只是受理：受理后不得直接显示成功入口
+    await expect(page.locator('#connectBtn')).toBeDisabled();
+    expect(await page.locator('#message').textContent() || '').not.toContain('fastbee.local');
+
+    // 提交后进入轮询（约 1 秒间隔，测试中提速），真实成功才显示入口
+    await expect.poll(() => statusCalls, { timeout: 10_000 }).toBeGreaterThanOrEqual(4);
+    const message = page.locator('#message');
+    await expect(message).toContainText('http://fastbee.local', { timeout: 10_000 });
+    await expect(message).toContainText('http://fastbee-a1b2.local');
+    await expect(message).toContainText('http://10.52.122.2');
+    await expect(page.locator('#connStatus')).toHaveText('已连接');
+    await expect(page.locator('#ipAddr')).toHaveText('10.52.122.2');
+    // 成功后表单保持禁用（设备已联网，无需重复提交），轮询停止
+    await expect(page.locator('#connectBtn')).toBeDisabled();
+    const callsAtSuccess = statusCalls;
+    await page.waitForTimeout(800);
+    expect(statusCalls).toBe(callsAtSuccess);
+    expect(connectCalls).toBe(1);
+  });
+
+  test('UI-027K: 配网失败显示安全错误码并重启用表单 @quick', async ({ page }) => {
+    test.setTimeout(60_000);
+    await prepareSetupPage(page);
+    let statusCalls = 0;
+    await page.route('**/api/wifi/connect', async route => {
+      await route.fulfill({ json: { success: true, data: { ssid: 'OfficeWiFi', provisioning: true } } });
+    });
+    await page.route('**/api/wifi/status', async route => {
+      statusCalls++;
+      const failed = statusCalls >= 2;
+      await route.fulfill({ json: { success: true, data: failed ? {
+        networkMode: 'ap', connected: false, ipAddress: '192.168.4.1',
+        provisioningState: 'failed', provisioningError: 'auth_failed', mdnsDomain: 'fastbee',
+      } : {
+        networkMode: 'apsta', connected: false, ipAddress: '192.168.4.1',
+        provisioningState: 'connecting', mdnsDomain: 'fastbee',
+      } } });
+    });
+
+    await page.goto('/setup.html');
+    await page.fill('#ssid', 'OfficeWiFi');
+    await page.fill('#password', SETUP_TEST_PASSWORD);
+    await page.click('#connectBtn');
+
+    const message = page.locator('#message');
+    await expect(message).toContainText('连接失败', { timeout: 10_000 });
+    await expect(message).toContainText('auth_failed');
+    expect(await message.textContent() || '').not.toContain('fastbee.local');
+    // 失败重启用表单，轮询停止
+    await expect(page.locator('#connectBtn')).toBeEnabled();
+    const callsAtFailure = statusCalls;
+    await page.waitForTimeout(800);
+    expect(statusCalls).toBe(callsAtFailure);
+  });
+
+  test('UI-027F: mDNS 域名缺失时成功提示显示 IP 兜底 @quick', async ({ page }) => {
+    test.setTimeout(60_000);
+    await prepareSetupPage(page);
+    await page.route('**/api/wifi/connect', async route => {
+      await route.fulfill({ json: { success: true, data: { ssid: 'OfficeWiFi', provisioning: true } } });
+    });
+    let statusCalls = 0;
+    await page.route('**/api/wifi/status', async route => {
+      statusCalls++;
+      const settled = statusCalls >= 2;
+      // mdnsDomain 缺失（空字符串）
+      await route.fulfill({ json: { success: true, data: settled ? {
+        networkMode: 'apsta', connected: true, ipAddress: '172.20.10.5', ssid: 'OfficeWiFi',
+        provisioningState: 'connected', mdnsDomain: '',
+      } : {
+        networkMode: 'apsta', connected: false, ipAddress: '192.168.4.1',
+        provisioningState: 'connecting', mdnsDomain: '',
+      } } });
+    });
+
+    await page.goto('/setup.html');
+    await page.fill('#ssid', 'OfficeWiFi');
+    await page.fill('#password', SETUP_TEST_PASSWORD);
+    await page.click('#connectBtn');
+
+    const message = page.locator('#message');
+    await expect(message).toContainText('http://fastbee.local', { timeout: 10_000 });
+    await expect(message).toContainText('http://172.20.10.5');
+    const text = await message.textContent() || '';
+    expect(text).not.toContain('undefined');
+    expect(text).not.toContain('null');
+  });
+
+  test('UI-027G: 配网全流程密码不写入浏览器存储且页面无跨域请求 @quick', async ({ page }) => {
+    test.setTimeout(60_000);
+    await prepareSetupPage(page);
+    const requestUrls: string[] = [];
+    page.on('request', request => requestUrls.push(request.url()));
+    await page.route('**/api/wifi/connect', async route => {
+      await route.fulfill({ json: { success: true, data: { ssid: 'OfficeWiFi', provisioning: true } } });
+    });
+    let statusCalls = 0;
+    await page.route('**/api/wifi/status', async route => {
+      statusCalls++;
+      const settled = statusCalls >= 2;
+      await route.fulfill({ json: { success: true, data: settled ? {
+        networkMode: 'apsta', connected: true, ipAddress: '10.52.122.2', ssid: 'OfficeWiFi',
+        provisioningState: 'connected', mdnsDomain: 'fastbee',
+      } : {
+        networkMode: 'apsta', connected: false, ipAddress: '192.168.4.1',
+        provisioningState: 'connecting', mdnsDomain: 'fastbee',
+      } } });
+    });
+
+    await page.goto('/setup.html');
+    await page.fill('#ssid', 'OfficeWiFi');
+    await page.fill('#password', SETUP_TEST_PASSWORD);
+    await page.click('#connectBtn');
+    await expect(page.locator('#message')).toContainText('http://fastbee.local', { timeout: 10_000 });
+
+    // 密码绝不进入 localStorage/sessionStorage
+    const storageDump = await page.evaluate(() =>
+      JSON.stringify(window.localStorage) + '|' + JSON.stringify(window.sessionStorage));
+    expect(storageDump).not.toContain(SETUP_TEST_PASSWORD);
+    // 全部请求保持同源（离线 mock 源）
+    const origin = new URL(page.url()).origin;
+    for (const url of requestUrls) {
+      expect(url.startsWith(origin), `cross-origin request detected: ${url}`).toBe(true);
+    }
+  });
+
+  test('UI-027H: 离页（pagehide）停止配网状态轮询 @quick', async ({ page }) => {
+    test.setTimeout(60_000);
+    await prepareSetupPage(page);
+    await page.route('**/api/wifi/connect', async route => {
+      await route.fulfill({ json: { success: true, data: { ssid: 'OfficeWiFi', provisioning: true } } });
+    });
+    let statusCalls = 0;
+    await page.route('**/api/wifi/status', async route => {
+      statusCalls++;
+      await route.fulfill({ json: { success: true, data: {
+        networkMode: 'apsta', connected: false, ipAddress: '192.168.4.1',
+        provisioningState: 'connecting', mdnsDomain: 'fastbee',
+      } } });
+    });
+
+    await page.goto('/setup.html');
+    await page.fill('#ssid', 'OfficeWiFi');
+    await page.fill('#password', SETUP_TEST_PASSWORD);
+    await page.click('#connectBtn');
+    await expect.poll(() => statusCalls, { timeout: 10_000 }).toBeGreaterThanOrEqual(2);
+
+    await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
+    const callsAtLeave = statusCalls;
+    await page.waitForTimeout(800);
+    expect(statusCalls).toBe(callsAtLeave);
+  });
+
+  test('UI-027I: 轮询有界，超时显示真实失败并重启用表单 @quick', async ({ page }) => {
+    test.setTimeout(60_000);
+    await prepareSetupPage(page, { intervalMs: 100, timeoutMs: 1200 });
+    await page.route('**/api/wifi/connect', async route => {
+      await route.fulfill({ json: { success: true, data: { ssid: 'OfficeWiFi', provisioning: true } } });
+    });
+    let statusCalls = 0;
+    await page.route('**/api/wifi/status', async route => {
+      statusCalls++;
+      await route.fulfill({ json: { success: true, data: {
+        networkMode: 'apsta', connected: false, ipAddress: '192.168.4.1',
+        provisioningState: 'connecting', mdnsDomain: 'fastbee',
+      } } });
+    });
+
+    await page.goto('/setup.html');
+    await page.fill('#ssid', 'OfficeWiFi');
+    await page.fill('#password', SETUP_TEST_PASSWORD);
+    await page.click('#connectBtn');
+
+    // 200 受理 + 持续 connecting 不得假成功；超时后显示真实失败
+    const message = page.locator('#message');
+    await expect(message).toContainText('连接失败', { timeout: 15_000 });
+    await expect(message).toContainText('timeout');
+    expect(await message.textContent() || '').not.toContain('fastbee.local');
+    await expect(page.locator('#connectBtn')).toBeEnabled();
+    // 超时后停止轮询（有界）
+    await expect.poll(() => statusCalls, { timeout: 10_000 }).toBeGreaterThanOrEqual(3);
+    const callsAtTimeout = statusCalls;
+    await page.waitForTimeout(800);
+    expect(statusCalls).toBe(callsAtTimeout);
+  });
 });

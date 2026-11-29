@@ -5,6 +5,7 @@
 #include <new>
 
 #include "core/AiConfig.h"
+#include "core/AiPairingCode.h"
 #include "core/RuntimeFeatureManager.h"
 #include "network/WebHandlerContext.h"
 #if FASTBEE_ENABLE_AI
@@ -142,7 +143,8 @@ void AiRouteHandler::handleConfigPut(AsyncWebServerRequest* request) {
     if (!parseBody(request, input)) return;
     for (JsonPairConst field : input.as<JsonObjectConst>()) {
         const String key = field.key().c_str();
-        if (key != "baseUrl" && key != "model" && key != "apiKey" && key != "clearApiKey") {
+        if (key != "baseUrl" && key != "model" && key != "apiKey" && key != "clearApiKey" &&
+            key != "onlineAssistantUrl") {
             ctx_->sendBadRequest(request, "AI_UNKNOWN_CONFIG_FIELD");
             return;
         }
@@ -167,6 +169,10 @@ void AiRouteHandler::handleConfigPut(AsyncWebServerRequest* request) {
         if (!input["apiKey"].is<JsonString>()) { ctx_->sendBadRequest(request, "AI_INVALID_PROVIDER_CONFIG"); return; }
         const String key = input["apiKey"].as<const char*>();
         if (!key.isEmpty()) config.apiKey = key;
+    }
+    if (!input["onlineAssistantUrl"].isNull()) {
+        if (!input["onlineAssistantUrl"].is<JsonString>()) { ctx_->sendBadRequest(request, "AI_INVALID_URL"); return; }
+        config.onlineAssistantUrl = input["onlineAssistantUrl"].as<const char*>();
     }
     input.clear();
     if (!store.saveProvider(config, error)) {
@@ -199,6 +205,37 @@ void AiRouteHandler::handleMcpConfigPut(AsyncWebServerRequest* request) {
     JsonDocument data;
     data["mcpBaseUrl"] = url;
     data["saved"] = true;
+    ctx_->sendSuccess(request, data);
+}
+
+void AiRouteHandler::handleAssistantModePut(AsyncWebServerRequest* request) {
+    if (!admit(request, true)) return;
+    JsonDocument input;
+    if (!parseBody(request, input)) return;
+    if (input.size() != 1 || !input["useCloudAssistant"].is<bool>()) {
+        ctx_->sendBadRequest(request, "AI_INVALID_ASSISTANT_MODE");
+        return;
+    }
+    const bool useCloudAssistant = input["useCloudAssistant"].as<bool>() == true;
+    AiConfigStore store;
+    String error;
+    if (!store.saveAssistantMode(useCloudAssistant, error)) {
+        ctx_->sendError(request, error == "AI_CONFIG_SAVE_FAILED" ? 500 : 400, error);
+        return;
+    }
+    JsonDocument data;
+    data["useCloudAssistant"] = useCloudAssistant;
+    data["saved"] = true;
+    ctx_->sendSuccess(request, data);
+}
+
+void AiRouteHandler::handlePairingCodePost(AsyncWebServerRequest* request) {
+    if (!admit(request)) return;
+    JsonDocument data;
+    auto output = data.to<JsonObject>();
+    AiPairingCodeSnapshot snapshot = generateAiPairingCode(millis());
+    output["code"] = snapshot.code;
+    output["expiresAt"] = snapshot.expiresAt;
     ctx_->sendSuccess(request, data);
 }
 
@@ -235,6 +272,20 @@ void AiRouteHandler::handleJobSubmit(AsyncWebServerRequest* request) {
         serializeJson(input["mcpToolCatalog"], mcpToolCatalog);
     } else if (input["mcpToolCatalog"].is<JsonString>()) {
         mcpToolCatalog = input["mcpToolCatalog"].as<const char*>();
+    }
+    // 云对话模式下本地模型 worker 不得启动；直接调用本地 job API 以固定错误码失败关闭
+    {
+        AiConfigStore configStore;
+        AiConfig aiConfig;
+        String configError;
+        if (!configStore.load(aiConfig, configError)) {
+            ctx_->sendError(request, 500, "AI_CONFIG_LOAD_FAILED");
+            return;
+        }
+        if (aiConfig.useCloudAssistant) {
+            ctx_->sendError(request, 409, "AI_CLOUD_ASSISTANT_SELECTED");
+            return;
+        }
     }
     AiConversationManager* manager = FastBeeFramework::getInstance()->getAiConversationManager();
     if (!manager) { ctx_->sendError(request, 503, "AI_NOT_ACTIVE"); return; }
@@ -370,6 +421,13 @@ void AiRouteHandler::setupRoutes(AsyncWebServer* server) {
         [this](AsyncWebServerRequest* request, uint8_t* data, size_t len, size_t index, size_t total) {
             accumulateBody(request, data, len, index, total);
         });
+    server->on(AsyncURIMatcher::exact("/api/ai/assistant-mode"), HTTP_PUT,
+        [this](AsyncWebServerRequest* request) { handleAssistantModePut(request); }, nullptr,
+        [this](AsyncWebServerRequest* request, uint8_t* data, size_t len, size_t index, size_t total) {
+            accumulateBody(request, data, len, index, total);
+        });
+    server->on(AsyncURIMatcher::exact("/api/ai/pairing-code"), HTTP_POST,
+        [this](AsyncWebServerRequest* request) { handlePairingCodePost(request); });
 #if FASTBEE_ENABLE_AI
     server->on(AsyncURIMatcher::exact("/api/ai/config"), HTTP_PUT,
         [this](AsyncWebServerRequest* request) { handleConfigPut(request); }, nullptr,

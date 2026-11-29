@@ -161,6 +161,139 @@ class McpConfigRouteContractTests(unittest.TestCase):
         self.assertNotIn("SystemRebooter", source)
         self.assertNotIn("ESP.restart", source)
 
+    def test_migration_review_does_not_overlap_candidate_graph(self):
+        source = read(SERVICE_CPP)
+        body = function_body(source, r"bool ManagedConfigApplyService::combinedPreflight\(")
+        review = "reviewMigrationCandidates(request, candidates, protocolDocument, output, error, rebuildCandidates)"
+        self.assertIn(review, body)
+        self.assertLess(body.index(review), body.index("buildCandidateGraph"))
+        migration = function_body(source, r"bool ManagedConfigApplyService::reviewMigrationCandidates\(")
+        clear = migration.index('request.clear()')
+        validate = migration.index("ConfigMigration::validateGraph", clear)
+        self.assertIn("candidate.value.clear()", migration[:clear])
+        self.assertLess(migration.index("candidates.swap(retainedCandidates)"), clear)
+        self.assertIn("storage.discard", migration)
+
+    def test_migration_review_rebuilds_by_file_id_and_retains_other_sections(self):
+        source = read(SERVICE_CPP)
+        migration = function_body(source, r"bool ManagedConfigApplyService::reviewMigrationCandidates\(")
+        self.assertIn("slotPath(selected[i].fileId, ConfigMigration::Slot::Candidate)", migration)
+        self.assertNotIn("slotPath(i, ConfigMigration::Slot::Candidate)", migration)
+        self.assertIn("std::vector<Candidate> retainedCandidates", migration)
+        self.assertIn("retainedCandidates.push_back(std::move(candidate))", migration)
+        self.assertIn("candidates.swap(retainedCandidates)", migration)
+        rebuild = migration.index("if (valid && rebuildCandidates)")
+        self.assertIn("orderCandidates(candidates", migration[rebuild:])
+
+    def test_migration_review_temporarily_releases_worker_stack(self):
+        source = read(SERVICE_CPP)
+        self.assertIn("class MigrationWorkerBudget", source)
+        self.assertIn("suspendWorkersForMemory()", source)
+        self.assertIn("suspendOptionalForMemory()", source)
+        self.assertIn("restoreOptionalAfterMemory()", source)
+        self.assertIn("~MigrationWorkerBudget", source)
+        self.assertIn("resumeWorkersAfterMemory()", source)
+        migration = function_body(source, r"bool ManagedConfigApplyService::reviewMigrationCandidates\(")
+        budget = migration.index("MigrationWorkerBudget workerBudget;")
+        validate = migration.index("ConfigMigration::validateGraph")
+        self.assertLess(budget, validate)
+
+    def test_unselected_feature_baseline_uses_runtime_user_intent(self):
+        source = read(ROOT / "src/systems/ConfigMigrationValidation.cpp")
+        self.assertIn("selected(manifest,1)&&", source)
+        self.assertIn("!readJson(effectivePath(manifest,1),graph.features", source)
+        self.assertIn("manager.isUserEnabled(key)", source)
+
+    def test_peripheral_review_streams_entries_without_full_candidate_document(self):
+        header = read(ROOT / "include/systems/ConfigMigrationValidation.h")
+        service = read(SERVICE_CPP)
+        source = read(ROOT / "src/systems/ConfigMigrationValidation.cpp")
+        manager = read(ROOT / "include/core/PeripheralManager.h")
+        self.assertNotIn("peripheralCandidate", header)
+        self.assertNotIn("review.peripheralCandidate", service)
+        self.assertIn("prepareConfigurationImportFile", manager)
+        self.assertIn("prepareConfigurationImportFile(effectivePath(manifest,2).c_str()", source)
+        self.assertLess(source.index("graph.remote.clear()"), source.index("prepareConfigurationImportFile(effectivePath(manifest,2).c_str()"))
+        self.assertNotIn("if(selected(manifest,2)&&!readJson", source)
+        managerSource = read(ROOT / "src/core/PeripheralManagerPersistence.cpp")
+        fileBody = function_body(managerSource, r"PeripheralManager::prepareConfigurationImportFile\(")
+        self.assertNotIn("candidates.reserve(FastBee::ResourceProfile::MAX_PERIPHERALS)", managerSource)
+        self.assertNotIn("candidates.reserve(4 + externalCount)", fileBody)
+        self.assertIn("char rawLocal[512]", managerSource)
+        self.assertIn("deserializeJson(entry,raw,entryBytes)", managerSource)
+        self.assertIn("std::unique_ptr<FastBee::PreflightResult>& result", manager)
+        self.assertLess(fileBody.index("while (true)"), fileBody.index("result.reset(new (std::nothrow) PreflightResult())"))
+
+    def test_unselected_peripheral_baseline_reuses_runtime_graph(self):
+        source = read(ROOT / "src/systems/ConfigMigrationValidation.cpp")
+        self.assertNotIn("if(selected(manifest,2)&&!readJson", source)
+        self.assertIn("if(selected(manifest,2)){\n            std::unique_ptr<PreflightResult> result", source)
+        self.assertIn("graph.peripherals=PeripheralManager::getInstance().getAllPeripherals();", source)
+        self.assertIn("if(review.requireAcknowledgements&&result&&", source)
+
+    def test_sensor_action_review_uses_bounded_streaming_projection(self):
+        source = read(ROOT / "src/systems/ConfigMigrationValidation.cpp")
+        self.assertIn("MigrationSensorActionFields value", source)
+        self.assertIn("parseMigrationSensorAction(action.actionValue.c_str(),action.actionValue.length(),value)", source)
+        self.assertIn("MIGRATION_SENSOR_ACTION_INVALID", source)
+        self.assertNotIn("MigrationJsonDocument filter", source)
+        self.assertNotIn("DeserializationOption::Filter(filter)", source)
+        parser = read(ROOT / "include/systems/ConfigMigrationSensorAction.h")
+        self.assertNotIn("ArduinoJson", parser)
+        self.assertNotIn("malloc", parser)
+        self.assertIn("length > MigrationSensorActionMaxBytes", parser)
+
+    def test_peripheral_preflight_result_is_released_before_remaining_reviews(self):
+        source = read(ROOT / "src/systems/ConfigMigrationValidation.cpp")
+        result = source.index("std::unique_ptr<PreflightResult> result")
+        release = source.index("result.reset();", result)
+        acknowledgement = source.index("review.requireAcknowledgements", result)
+        panel = source.index("effectivePath(manifest,5)", result)
+        self.assertLess(acknowledgement, release)
+        self.assertLess(release, panel)
+
+    def test_protocol_document_is_released_before_peripheral_workspace(self):
+        source = read(ROOT / "src/systems/ConfigMigrationValidation.cpp")
+        protocol = source.index("readModbusReviewGraph")
+        release = source.index("document.clear();", protocol)
+        workspace = source.index("std::unique_ptr<PreflightResult> result")
+        uart = source.index("const auto* uart=graph.target", workspace)
+        self.assertLess(protocol, release)
+        self.assertLess(release, workspace)
+        self.assertLess(workspace, uart)
+
+    def test_protocol_baseline_uses_bounded_review_document_without_candidate_reuse(self):
+        header = read(ROOT / "include/systems/ConfigMigrationValidation.h")
+        service = read(SERVICE_CPP)
+        self.assertIn("ConfigMigration::MigrationJsonDocument protocolDocument", service)
+        self.assertNotIn("protocolCandidate", header)
+        self.assertNotIn("review.protocolCandidate", service)
+        validation = read(ROOT / "src/systems/ConfigMigrationValidation.cpp")
+        self.assertIn("readModbusReviewGraph", validation)
+        self.assertIn("document.clear();", validation)
+
+    def test_protocol_projection_is_loaded_only_when_required(self):
+        source = read(SERVICE_CPP)
+        self.assertNotIn("review.protocolCandidate", source)
+        validation = read(ROOT / "src/systems/ConfigMigrationValidation.cpp")
+        self.assertIn("selected(manifest,9)||RuntimeFeatureManager::instance().isUserEnabled(\"modbus\")", validation)
+
+    def test_disabled_modbus_baseline_does_not_require_protocol_document(self):
+        source = read(ROOT / "src/systems/ConfigMigrationValidation.cpp")
+        self.assertIn("selected(manifest,9)||RuntimeFeatureManager::instance().isUserEnabled(\"modbus\")", source)
+        self.assertIn("modbusEnabled=rtu[\"enabled\"]|false", source)
+
+    def test_issue_owner_is_copied_once_into_report(self):
+        source = read(ROOT / "src/systems/ConfigMigrationValidation.cpp")
+        self.assertIn("row[\"ownerId\"].set(owner);", source)
+        self.assertNotIn("String copied;if(!copyCheckedText(copied,owner", source)
+
+    def test_existing_rule_scripts_reuse_runtime_validated_map(self):
+        source = read(ROOT / "src/systems/ConfigMigrationValidation.cpp")
+        self.assertIn("RuleScriptManager::getInstance().getRulesRef()", source)
+        self.assertIn("if(selected(manifest,4))", source)
+        self.assertIn("#include \"core/RuleScriptManager.h\"", source)
+
     def test_device_matrix_contains_safe_capabilities_and_snapshot_checks(self):
         matrix = json.loads(read(ROOT / "scripts/device-api-test-matrix.json"))
         checks = {entry["name"]: entry for entry in matrix["checks"]}
@@ -229,11 +362,40 @@ class McpConfigRouteContractTests(unittest.TestCase):
         source = read(HANDLER_CPP)
         self.assertIn('#include "network/JsonDocumentResponse.h"', source)
         capabilities = function_body(source, r"McpConfigRouteHandler::handleCapabilities\s*\(")
-        self.assertIn("admit(request, true)", capabilities)
+        self.assertIn("admit(request, true, false)", capabilities)
         send = function_body(source, r"McpConfigRouteHandler::sendDocument\s*\(")
         self.assertIn("FastBee::JsonDocumentResponse(std::move(document))", send)
         self.assertIn("response->setCode(status)", send)
         self.assertNotIn("beginResponseStream", send)
+
+    def test_only_capabilities_skips_developer_mode_writes_and_snapshot_stay_gated(self):
+        header = read(HANDLER_H)
+        source = read(HANDLER_CPP)
+        # admit 第三个参数只允许用于 capabilities：非秘密元数据/revision
+        self.assertIn("bool developerRequired = true", header)
+        admit = function_body(source, r"McpConfigRouteHandler::admit\s*\(")
+        self.assertLess(admit.index("requireSameOrigin"), admit.index("requireAuth"))
+        self.assertLess(admit.index("requireAuth"), admit.index("developerRequired"))
+        self.assertIn("developerRequired && !ctx_->requireDeveloperMode(request)", admit)
+        # 同源、认证、service/heavy 守卫对 capabilities 同样生效
+        self.assertIn("if (!service_)", admit)
+        self.assertIn("rejectHeavyRequestOnPressure", admit)
+        capabilities = function_body(source, r"McpConfigRouteHandler::handleCapabilities\s*\(")
+        self.assertIn("admit(request, true, false)", capabilities)
+        # 快照、全部写入与维护路由保持开发者模式：不得出现第三个参数为 false 的其他调用
+        gated = (
+            "handleSnapshot", "handlePreflight", "handleApply", "handleRollback",
+            "handleRecovery", "handleOperation", "handleSecret", "handleMqttTest",
+            "handleMqttTestStatus", "handleMaintenanceExecute", "handleMaintenanceOperation",
+            "handleMaintenanceOta",
+        )
+        for handler in gated:
+            body = function_body(source, rf"McpConfigRouteHandler::{handler}\s*\(")
+            self.assertIn("admit(request", body)
+            self.assertNotRegex(body, r"admit\(request(?:, true)?, false\)",
+                                handler + " must keep developer-mode admission")
+        calls = re.findall(r"admit\(request(?:, true)?, false\)", source)
+        self.assertEqual(len(calls), 1, "only handleCapabilities may skip developer mode")
 
     def test_internal_uncompiled_feature_intent_does_not_block_unrelated_config(self):
         service = read(SERVICE_CPP)

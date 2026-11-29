@@ -46,5 +46,26 @@ class ConfigMigrationPreviewTests(unittest.TestCase):
 for _name in ('private','peripherals','rules','defaultEnabled','numericEnabled','features','root','malformed','oversized','xss','unknown','nonMutation','shape'):
     setattr(ConfigMigrationPreviewTests, 'test_' + _name, lambda self, name=_name: self.run_case(name))
 
+
+class ConfigMigrationMemoryLifecycleTests(unittest.TestCase):
+    def test_preflight_releases_request_and_candidate_doms_before_review(self):
+        header = (ROOT / 'include/systems/ConfigMigrationValidation.h').read_text(encoding='utf-8')
+        service = (ROOT / 'src/core/ManagedConfigApplyService.cpp').read_text(encoding='utf-8')
+        allocator = (ROOT / 'include/systems/ConfigMigrationJsonDocument.h').read_text(encoding='utf-8')
+        self.assertNotIn('peripheralCandidate', header)
+        self.assertNotIn('protocolCandidate', header)
+        self.assertNotIn('review.peripheralCandidate', service)
+        self.assertNotIn('review.protocolCandidate', service)
+        self.assertIn('request.clear()', service)
+        clear = service.index('request.clear()')
+        review = service.index('ConfigMigration::validateGraph', clear)
+        self.assertIn('candidates.swap(retainedCandidates)', service[:clear])
+        self.assertIn('candidate.value.clear()', service[:clear])
+        self.assertIn('parseCandidates', service[review:])
+        self.assertIn('rebuildCandidates', service)
+        self.assertIn('reserve = 32768', allocator)
+        self.assertIn('persisted', service)
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -305,9 +305,29 @@ void test_new_job_does_not_reuse_previous_catalog() {
     manager.stop();
 }
 
+void test_verified_template_tools_hide_injected_fields_and_validate_arguments() {
+    const char* names[] = {"list_configuration_templates", "get_configuration_template", "copy_configuration_template"};
+    for (const char* name : names) {
+        TEST_ASSERT_TRUE(AiMcpToolBridge::isAllowed(name));
+        JsonDocument schema;
+        TEST_ASSERT_TRUE(AiMcpToolBridge::writeToolSchema(name, schema.to<JsonObject>()));
+        TEST_ASSERT_FALSE(schema["properties"]["deviceId"].is<JsonObject>());
+        TEST_ASSERT_FALSE(schema["properties"]["baseRevision"].is<JsonObject>());
+    }
+    String error;
+    JsonDocument args;
+    deserializeJson(args, "{\"templateId\":\"tpl-1\",\"itemIds\":[\"peripherals:sht30\"],\"pinMappings\":{\"peripherals:sht30:pins:0\":9}}");
+    TEST_ASSERT_TRUE(AiMcpToolBridge::validateCall("copy_configuration_template", args.as<JsonVariantConst>(), error));
+    deserializeJson(args, "{\"templateId\":\"tpl-1\",\"deviceId\":\"other\",\"baseRevision\":\"attacker\"}");
+    TEST_ASSERT_FALSE(AiMcpToolBridge::validateCall("copy_configuration_template", args.as<JsonVariantConst>(), error));
+    deserializeJson(args, "{\"templateId\":\"tpl-1\",\"pinMappings\":{\"slot\":-1}}");
+    TEST_ASSERT_FALSE(AiMcpToolBridge::validateCall("copy_configuration_template", args.as<JsonVariantConst>(), error));
+}
+
 } // namespace
 
 void test_ai_mcp_tools_group() {
+    RUN_TEST(test_verified_template_tools_hide_injected_fields_and_validate_arguments);
     RUN_TEST(test_peripheral_schema_matches_shared_fixture);
     RUN_TEST(test_catalog_is_pruned_and_arguments_are_strict);
     RUN_TEST(test_cloud_schema_and_initial_draft_version_are_compatible);

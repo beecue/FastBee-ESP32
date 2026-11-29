@@ -36,7 +36,9 @@ class OledI2COwnershipTests(unittest.TestCase):
             'bool LCDManager::print(const String& text, uint8_t x, uint8_t y, TextAlign align)',
             'bool LCDManager::printLine(const String& text, uint8_t line)',
             'bool LCDManager::printLines(const String lines[], uint8_t lineCount)',
+            'void LCDManager::updateSensorEntry(const String& id, const String& label, float value,',
             'bool LCDManager::showSensorPage(int8_t page)', 'bool LCDManager::showSystemInfo()',
+            'void LCDManager::setDefaultFont()',
             'bool LCDManager::drawLine(uint8_t x1, uint8_t y1, uint8_t x2, uint8_t y2)',
             'bool LCDManager::setFont(uint8_t fontIndex)', 'uint8_t LCDManager::getFontHeight() const',
             'uint8_t LCDManager::getMaxLines() const', 'uint8_t LCDManager::getSensorPageCount() const'))
@@ -44,7 +46,7 @@ class OledI2COwnershipTests(unittest.TestCase):
         identity_body = identity_body[identity_body.index('{') + 1:identity_body.index('    // 如果已初始化')]
         identity = 'bool LCDManager::identityAdmission(const PeripheralConfig& config) {\n' + identity_body + 'return true;\n}'
         init_start = source.index('    // 初始化显示屏')
-        initialization = source[init_start:source.index('    // 设置默认字体', init_start)]
+        initialization = source[init_start:source.index('    LOG_INFOF("LCD Manager: Initialized successfully', init_start)]
         harness = cls.inputs[-1].read_text(encoding='utf-8').replace('CALLBACKS', callbacks).replace('IDENTITY_ADMISSION', identity).replace('ADMISSION', admission).replace('PROBE', probe).replace('HIGH_LEVEL_METHODS', methods).replace('INITIALIZATION', initialization).replace('FOREGROUND_METHODS', foreground)
         cls.temp = tempfile.TemporaryDirectory(prefix='fastbee-oled-owner-')
         cls.addClassCleanup(cls.temp.cleanup)
@@ -67,7 +69,7 @@ class OledI2COwnershipTests(unittest.TestCase):
         result = subprocess.run([str(self.exe), mode], capture_output=True, text=True, timeout=8)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
-for mode in ('foreground_identity', 'foreground_busy', 'foreground_font', 'foreground_throttle',
+for mode in ('initial_content', 'sensor_entry', 'foreground_identity', 'foreground_busy', 'foreground_font', 'foreground_throttle',
              'foreground_commands', 'foreground_short', 'foreground_nack', 'foreground_deadline', 'collision', 'reserved', 'normal', 'short', 'nack', 'wrong_address',
              'lost_lease', 'lost_during_transfer', 'null_payload', 'end_without_start', 'probe_lost',
              'refresh_error', 'contrast_error', 'power_error', 'initialization_error',

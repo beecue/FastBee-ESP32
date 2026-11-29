@@ -5,9 +5,16 @@
  * - 公司授权码只随配对请求上报；连接器 token 只存 sessionStorage，均不写设备 Flash、URL、日志或模型上下文；
  * - 只执行固定类型白名单任务，拒绝任何携带 URL/方法的任务；
  * - 设备调用使用页面现有同源认证；写操作仅限 Task 4 固定配置预检/应用/回读/回滚事务；
- * - 长轮询等待上限 20 秒；页面离线/隐藏/离页时停止轮询并上报最后状态，bfcache 恢复（pageshow persisted）自动继续；
+ * - 长轮询等待上限 20 秒；页面离线/离页时停止轮询并上报最后状态，页面 hidden 默认同样停止，
+ *   仅当用户对当前配对会话显式 setBackgroundAllowed(true) 时 hidden 继续工作（随同一 sessionStorage
+ *   会话保存，默认 false，不是全局持久偏好，不自动配对）；pagehide/offline/revoke/会话到期仍停止，
+ *   bfcache 恢复（pageshow persisted）自动继续；
  * - 连续失败达到上限后停机并上报最后状态，失效会话不会无限轮询/心跳；
- * - 令牌 15 分钟到期前自动续期，到达云端 8 小时总会话上限后停止并清除会话。
+ * - 令牌 15 分钟到期前自动续期，到达云端 8 小时总会话上限后停止并清除会话；
+ *   后台定时器延迟后轮询/心跳恢复时按绝对时间复核 token/会话到期，绝不携带已到期 token 继续。
+ * - Task 13 自助配对码：pairDeviceGenerated 经 /connector/v1/device-pair 首次登记（与 pair() 相同的
+ *   设备信息、不携带公司授权码），registerDevicePairingCode 经 /connector/v1/device-pairing-code
+ *   在既有 Bearer 会话上登记新码；配对码只进请求正文，绝不写 URL 或任何浏览器持久存储。
  */
 (function () {
     'use strict';
@@ -50,7 +57,7 @@
         'network.networks.2.password', 'ai.apiKey', 'weather.sources.local.apiKey'];
     var ALLOWED_JOB_KEYS = ['jobId', 'type', 'section', 'peripheralId', 'idempotencyKey', 'deadlineAt', 'leaseExpiresAt',
         'status', 'duplicate', 'draftId', 'baseRevision', 'currentRevision', 'approvalHash', 'deviceIdempotencyKey',
-        'operations', 'operationId', 'action', 'target', 'parameters', 'channel'];
+        'operations', 'operationId', 'action', 'target', 'parameters', 'channel', 'startAddress'];
     var FORBIDDEN_JOB_KEYS = ['url', 'method', 'headers', 'body', 'path'];
     var UNCERTAIN_RESULT_JOB_TYPES = ['device.config.apply', 'device.config.rollback', 'device.config.readback',
         'device.maintenance.execute'];
@@ -74,6 +81,9 @@
     var consecutiveErrors = 0;
     var refreshFailures = 0;
     var lastState = 'online';
+    var pollAwaitingRefresh = false;
+    var refreshInFlight = false;
+    var activePollWaitMs = MAX_POLL_WAIT_MS;
 
     // ---------- 设备同源只读调用（页面现有认证，不引入新凭据） ----------
 
@@ -375,6 +385,14 @@
         return total <= 96;
     }
 
+    async function _sequentialRequests(requests) {
+        var results = [];
+        for (var i = 0; i < requests.length; i++) {
+            try { results.push(await requests[i]()); } catch { results.push(null); }
+        }
+        return results;
+    }
+
     /**
      * 读取设备执行目录（触发类型 + 静态事件 + 生产动作类型目录 + 控制目录 + 当前配置 revision）。
      * 所有子目录都必须通过严格形状校验（类型化必填字段、唯一 ID）；任一端点失败或畸形即返回
@@ -382,14 +400,16 @@
      * 标记保留旧注册。传输只携带云端消费的语义字段（事件/触发类型的展示名、控制项的
      * 名称/计数等展示字段不随目录走），动作完整 valueSchema 不裁剪。
      */
-    function _fetchExecutionCatalog() {
-        return Promise.all([
-            _deviceGet(EXEC_TRIGGER_TYPES_PATH).catch(function () { return null; }),
-            _deviceGet(EXEC_EVENTS_PATH).catch(function () { return null; }),
-            _deviceGet(EXEC_ACTION_TYPES_PATH).catch(function () { return null; }),
-            _deviceGet(EXEC_CONTROLS_PATH).catch(function () { return null; }),
-            _deviceGetRaw(EXEC_REVISION_PATH).catch(function () { return null; })
-        ]).then(function (results) {
+    async function _fetchExecutionCatalog() {
+        var requests = [
+            () => _deviceGet(EXEC_TRIGGER_TYPES_PATH),
+            () => _deviceGet(EXEC_EVENTS_PATH),
+            () => _deviceGet(EXEC_ACTION_TYPES_PATH),
+            () => _deviceGet(EXEC_CONTROLS_PATH),
+            () => _deviceGetRaw(EXEC_REVISION_PATH)
+        ];
+        var results = await _sequentialRequests(requests);
+        {
             var capabilities = results[4];
             var configRevision = capabilities && _isNonBlankString(capabilities.revision, 128) ? capabilities.revision : null;
             if (!configRevision || !_validTriggerTypes(results[0]) || !_validEvents(results[1])
@@ -419,7 +439,7 @@
                 return { failed: true, oversize: true };
             }
             return { failed: false, catalog: catalog };
-        });
+        }
     }
 
     // 控制目录裁剪：只保留云端校验消费的字段（id/actionType/enabled/targetPeriphId/targets[].id）
@@ -472,7 +492,7 @@
             compact.data[group] = rows.map(function (row) {
                 if (!row || typeof row !== 'object') return row;
                 var output = {};
-                ['value', 'name', 'pinCount', 'implemented', 'configurable', 'outputCapable', 'requiredFeature']
+                ['value', 'name', 'pinCount', 'implemented', 'configurable', 'outputCapable', 'requiredFeature', 'pinCountVariants']
                     .forEach(function (key) {
                         if (Object.prototype.hasOwnProperty.call(row, key)) output[key] = row[key];
                     });
@@ -533,63 +553,114 @@
         return combined;
     }
 
-    function pair(cloudBase, code, authorizationCode) {
-        if (!cloudBase || !code || !authorizationCode || typeof cloudBase !== 'string'
-                || typeof code !== 'string' || typeof authorizationCode !== 'string') {
-            return Promise.resolve({ ok: false, error: 'INVALID_ARGUMENT' });
-        }
-        var base = cloudBase.replace(/\/+$/, '');
-        return Promise.all([
-            _deviceGet('/api/device/info'),
-            _deviceGet('/api/system/capabilities'),
-            _deviceGet('/api/system/info?brief=1').catch(function () { return null; }),
+    // 配对共享的设备信息采集：设备身份 + 系统能力 + 外设类型目录 + 执行目录 + MCP 能力
+    async function _collectDeviceInfo() {
+        var results = await _sequentialRequests([
+            () => _deviceGet('/api/device/info'),
+            () => _deviceGet('/api/system/capabilities'),
+            () => _deviceGet('/api/system/info?brief=1'),
             // 外设类型目录（/api/peripherals/types，原始 body 含 profile/hardware）：
             // 云端外设配置工具的 schema 来源；读取失败时继续配对但不携带目录，云端失败关闭
-            _deviceGetRaw('/api/peripherals/types').catch(function () { return null; }),
+            () => _deviceGetRaw('/api/peripherals/types'),
             // 执行目录（trigger-types + events/static）：云端外设执行规则工具的 schema 来源；
             // 读取失败时继续配对但不携带目录，云端规则工具失败关闭
-            _fetchExecutionCatalog(),
-            _deviceGetRaw('/api/mcp/capabilities').catch(function () { return null; })
-        ]).then(function (results) {
+            () => _fetchExecutionCatalog(),
+            () => _deviceGetRaw('/api/mcp/capabilities')
+        ]);
+        {
             var info = results[0] || {};
             var sys = results[2] || {};
             var chip = info.chip || {};
-            var device = {
+            return {
                 deviceId: info.deviceId || '',
                 deviceName: info.deviceName || '',
                 macAddress: chip.macAddress || '',
                 chipModel: chip.model || '',
                 firmwareVersion: (sys.device && sys.device.firmwareVersion) || '',
                 schemaVersion: SCHEMA_VERSION,
-                authorizationCode: authorizationCode,
                 capabilities: _buildCapabilities(results[1], results[3], results[4], results[5]),
                 // 执行目录独立有界传输（不占能力载荷预算；云端独立列存储）
                 executionCatalog: results[4] && results[4].failed === false ? results[4].catalog : null
             };
-            if (!device.deviceId || !device.macAddress) {
-                return { ok: false, error: 'DEVICE_API_FAILED' };
-            }
-            return _cloudPost(base + '/connector/v1/pair', {
-                code: code,
-                origin: window.location.origin,
-                device: device
-            }, null, null, false).then(function (resp) {
-                if (resp.status === 200 && resp.body && resp.body.connectorToken) {
-                    session = {
-                        cloudBase: base,
-                        token: resp.body.connectorToken,
-                        tokenExpiresAt: resp.body.tokenExpiresAt,
-                        sessionExpiresAt: resp.body.sessionExpiresAt,
-                        deviceId: resp.body.deviceId || device.deviceId
-                    };
-                    _save();
-                    return { ok: true, deviceId: session.deviceId };
-                }
+        }
+    }
+
+    // 现有 pair 视图（connectorToken/tokenExpiresAt/sessionExpiresAt/deviceId）建立连接器会话；
+    // 自助配对码建立的会话持久化 selfService 标记，旧管理员会话 JSON 形状不变
+    function _openPairSession(base, body, fallbackDeviceId, selfService) {
+        if (body && body.connectorToken) {
+            session = {
+                cloudBase: base,
+                token: body.connectorToken,
+                tokenExpiresAt: body.tokenExpiresAt,
+                sessionExpiresAt: body.sessionExpiresAt,
+                deviceId: body.deviceId || fallbackDeviceId
+            };
+            if (selfService === true) session.selfService = true;
+            _save();
+            return { ok: true, deviceId: session.deviceId };
+        }
+        return { ok: false, error: (body && body.code) || 'PAIR_FAILED' };
+    }
+
+    // 配对请求公共段：配对码只进请求正文，绝不进 URL
+    function _pairRequest(base, path, code, device, selfService) {
+        if (!device.deviceId || !device.macAddress) {
+            return Promise.resolve({ ok: false, error: 'DEVICE_API_FAILED' });
+        }
+        return _cloudPost(base + path, { code: code, origin: window.location.origin, device: device },
+            null, null, false).then(function (resp) {
+                if (resp.status === 200) return _openPairSession(base, resp.body, device.deviceId, selfService);
                 return { ok: false, error: (resp.body && resp.body.code) || 'PAIR_FAILED' };
             });
+    }
+
+    function pair(cloudBase, code, authorizationCode) {
+        if (!cloudBase || !code || !authorizationCode || typeof cloudBase !== 'string'
+                || typeof code !== 'string' || typeof authorizationCode !== 'string') {
+            return Promise.resolve({ ok: false, error: 'INVALID_ARGUMENT' });
+        }
+        var base = cloudBase.replace(/\/+$/, '');
+        return _collectDeviceInfo().then(function (device) {
+            device.authorizationCode = authorizationCode;
+            return _pairRequest(base, '/connector/v1/pair', code, device);
         }).catch(function () {
             return { ok: false, error: 'DEVICE_API_FAILED' };
         });
+    }
+
+    // 设备自助配对码首次登记（Task 13）：与 pair() 采集完全相同的设备信息，
+    // 走云端 /connector/v1/device-pair，不携带公司授权码
+    function pairDeviceGenerated(cloudBase, code) {
+        if (!cloudBase || !code || typeof cloudBase !== 'string' || typeof code !== 'string') {
+            return Promise.resolve({ ok: false, error: 'INVALID_ARGUMENT' });
+        }
+        var base = cloudBase.replace(/\/+$/, '');
+        return _collectDeviceInfo().then(function (device) {
+            return _pairRequest(base, '/connector/v1/device-pair', code, device, true);
+        }).catch(function () {
+            return { ok: false, error: 'DEVICE_API_FAILED' };
+        });
+    }
+
+    // 已有连接器会话登记新的设备配对码：沿用现有 Bearer 会话处理，响应携带 expiresAt
+    function registerDevicePairingCode(code) {
+        _load();
+        if (!code || typeof code !== 'string') {
+            return Promise.resolve({ ok: false, error: 'INVALID_ARGUMENT' });
+        }
+        if (!session || !session.token || !session.cloudBase) {
+            return Promise.resolve({ ok: false, error: 'MCP_UNPAIRED' });
+        }
+        return _cloudPost(session.cloudBase + '/connector/v1/device-pairing-code', { code: code },
+            session.token, null, false).then(function (resp) {
+                if (resp.status === 200 && resp.body && typeof resp.body.expiresAt === 'number') {
+                    return { ok: true, expiresAt: resp.body.expiresAt };
+                }
+                return { ok: false, error: (resp.body && resp.body.code) || 'PAIRING_CODE_REJECTED' };
+            }).catch(function () {
+                return { ok: false, error: 'CLOUD_UNREACHABLE' };
+            });
     }
 
     // ---------- 任务执行（固定白名单；写类型仅 Task 4 配置事务） ----------
@@ -693,12 +764,12 @@
             // 能力刷新携带外设类型目录（原始 body，有界）与执行目录状态标记；
             // 执行目录本体经独立的 execution-catalog 任务通道（见下）；
             // 顶层附带当前固件版本，云端据此把刷新结果写回注册并做目录新鲜度绑定
-            return Promise.all([
-                _deviceGet('/api/system/capabilities'),
-                _deviceGetRaw('/api/peripherals/types').catch(function () { return null; }),
-                _fetchExecutionCatalog(),
-                _deviceGet('/api/system/info?brief=1').catch(function () { return null; }),
-                _deviceGetRaw('/api/mcp/capabilities').catch(function () { return null; })
+            return _sequentialRequests([
+                () => _deviceGet('/api/system/capabilities'),
+                () => _deviceGetRaw('/api/peripherals/types'),
+                () => _fetchExecutionCatalog(),
+                () => _deviceGet('/api/system/info?brief=1'),
+                () => _deviceGetRaw('/api/mcp/capabilities')
             ]).then(function (results) {
                 var combined = _buildCapabilities(results[0], results[1], results[2], results[4]);
                 if (combined && typeof combined === 'object'
@@ -718,7 +789,8 @@
             });
         },
         'device.peripheral.read': function (job) {
-            return _deviceGet('/api/peripherals/read?id=' + encodeURIComponent(job.peripheralId));
+            var query = job.action === 'scan' ? '&action=scan&startAddress=' + job.startAddress : '';
+            return _deviceGet('/api/peripherals/read?id=' + encodeURIComponent(job.peripheralId) + query);
         },
         'device.config.section.read': function (job) {
             var path = SECTION_PATHS[job.section];
@@ -821,7 +893,11 @@
         }
         if (job.type === 'device.peripheral.read'
                 && (typeof job.peripheralId !== 'string' || !/^[A-Za-z0-9_.:@-]{1,64}$/.test(job.peripheralId)
-                    || job.section !== undefined)) return 'INVALID_ARGUMENT';
+                    || job.section !== undefined || (job.action !== undefined && job.action !== 'scan')
+                    || (job.startAddress !== undefined
+                        && (!Number.isInteger(job.startAddress) || job.startAddress < 1 || job.startAddress > 126)))) {
+            return 'INVALID_ARGUMENT';
+        }
         if (job.type === 'device.config.section.read' && !SECTION_PATHS[job.section]) return 'INVALID_ARGUMENT';
         if (job.type === 'device.config.snapshot.read' && job.section && !SNAPSHOT_SECTIONS[job.section]) {
             return 'INVALID_ARGUMENT';
@@ -909,10 +985,18 @@
 
     function _pollLoop(pollWaitMs) {
         if (!running || !session) return;
-        if (Date.now() >= session.sessionExpiresAt) {
+        var now = Date.now();
+        if (now >= session.sessionExpiresAt) {
             _expireSession();
             return;
         }
+        if (now >= session.tokenExpiresAt) {
+            // 后台定时器延迟后的绝对时间复核：先续期再轮询，绝不携带已到期 token
+            pollAwaitingRefresh = true;
+            _requestImmediateRefresh();
+            return;
+        }
+        activePollWaitMs = pollWaitMs;
         var waitMs = Math.min(MAX_POLL_WAIT_MS, pollWaitMs || MAX_POLL_WAIT_MS);
         pollController = new AbortController();
         var controller = pollController;
@@ -968,6 +1052,7 @@
         lastState = 'unreachable';
         running = false;
         wantResume = true;
+        pollAwaitingRefresh = false;
         _clearAllTimers();
         if (pollController) {
             pollController.abort();
@@ -1013,6 +1098,16 @@
         heartbeatTimer = setTimeout(function () {
             heartbeatTimer = null;
             if (!running || !session) return;
+            // 绝对时间复核：会话到期即清除；token 已到期先触发单飞续期，不携带过期 token 心跳
+            if (Date.now() >= session.sessionExpiresAt) {
+                _expireSession();
+                return;
+            }
+            if (Date.now() >= session.tokenExpiresAt) {
+                _requestImmediateRefresh();
+                _scheduleHeartbeat();
+                return;
+            }
             _readResourceSample().then(function (resources) {
                 return _cloudPost(session.cloudBase + '/connector/v1/heartbeat', { state: lastState, resources: resources },
                     session.token, null, false);
@@ -1044,6 +1139,12 @@
         _scheduleHeartbeat();
     }
 
+    // 单飞续期请求：已有续期在途或已排程（含退避）时不重复触发，保留失败上限
+    function _requestImmediateRefresh() {
+        if (refreshInFlight || refreshTimer) return;
+        _scheduleRefresh(0);
+    }
+
     function _scheduleRefresh(retryDelay) {
         _clearTimer('refresh');
         if (!session) return;
@@ -1057,8 +1158,10 @@
                 _expireSession();
                 return;
             }
+            refreshInFlight = true;
             _cloudPost(session.cloudBase + '/connector/v1/token/refresh', {}, session.token, null, false)
                 .then(function (resp) {
+                    refreshInFlight = false;
                     if (!session) return;
                     var body = resp && resp.status === 200 ? resp.body : null;
                     var validExpiry = body && typeof body.connectorToken === 'string' && body.connectorToken
@@ -1081,8 +1184,14 @@
                         return;
                     }
                     if (running) _scheduleRefresh();
+                    // 轮询因 token 到期挂起时，续期成功后按原轮询参数恢复
+                    if (pollAwaitingRefresh) {
+                        pollAwaitingRefresh = false;
+                        if (running) _pollLoop(activePollWaitMs);
+                    }
                 })
                 .catch(function () {
+                    refreshInFlight = false;
                     if (running) _registerRefreshFailure();
                 });
         }, delay);
@@ -1140,6 +1249,7 @@
     function _expireSession() {
         running = false;
         wantResume = false;
+        pollAwaitingRefresh = false;
         _clearAllTimers();
         if (pollController) {
             pollController.abort();
@@ -1153,6 +1263,7 @@
         lastState = state;
         running = false;
         wantResume = true;
+        pollAwaitingRefresh = false;
         _clearAllTimers();
         if (pollController) {
             pollController.abort();
@@ -1186,7 +1297,11 @@
         window.addEventListener('offline', function () { _pause('offline', false); });
         window.addEventListener('online', function () { _resume(); });
         document.addEventListener('visibilitychange', function () {
-            if (document.hidden) _pause('hidden', false);
+            if (document.hidden) {
+                // 显式后台授权（仅当前配对会话）：hidden 不暂停、不上报；pagehide/offline 不受影响
+                if (session && session.backgroundAllowed === true) return;
+                _pause('hidden', false);
+            }
             else _resume();
         });
     }
@@ -1197,6 +1312,7 @@
         if (running) return true;
         running = true;
         wantResume = false;
+        pollAwaitingRefresh = false;
         consecutiveErrors = 0;
         refreshFailures = 0;
         lastState = 'online';
@@ -1212,6 +1328,7 @@
     function stop() {
         running = false;
         wantResume = false;
+        pollAwaitingRefresh = false;
         _clearAllTimers();
         _clearMaintenanceLocal();
         if (pollController) {
@@ -1232,6 +1349,23 @@
             .catch(function () { return false; });
     }
 
+    // 显式后台运行授权：只对当前配对会话生效并随同一 sessionStorage 会话保存（默认 false，
+    // 不是全局持久偏好，不自动配对）；pagehide/offline/revoke/会话到期仍停止
+    function setBackgroundAllowed(allowed) {
+        _load();
+        if (!session) return false;
+        session.backgroundAllowed = allowed === true;
+        _save();
+        if (session.backgroundAllowed) {
+            // 已配对且当前因 hidden 暂停：立即恢复
+            if (lastState === 'hidden') _resume();
+        } else if (document.hidden) {
+            // 撤销授权且页面仍 hidden：按原逻辑暂停
+            _pause('hidden', false);
+        }
+        return true;
+    }
+
     function status() {
         _load();
         return {
@@ -1239,8 +1373,10 @@
             running: running,
             deviceId: session ? session.deviceId : null,
             cloudBase: session ? session.cloudBase : null,
+            selfService: session ? session.selfService === true : false,
             tokenExpiresAt: session ? session.tokenExpiresAt : null,
             sessionExpiresAt: session ? session.sessionExpiresAt : null,
+            backgroundAllowed: session ? session.backgroundAllowed === true : false,
             state: lastState,
             consecutiveErrors: consecutiveErrors,
             refreshFailures: refreshFailures
@@ -1287,6 +1423,8 @@
 
     window.FastBeeAiMcpConnector = {
         pair: pair,
+        pairDeviceGenerated: pairDeviceGenerated,
+        registerDevicePairingCode: registerDevicePairingCode,
         submitSecret: submitSecret,
         prepareMaintenanceOta: prepareMaintenanceOta,
         setMaintenanceSecrets: setMaintenanceSecrets,
@@ -1295,6 +1433,7 @@
         executeMaintenance: executeMaintenance,
         readGlobalRevision: readGlobalRevision,
         readResourceSample: _readResourceSample,
+        setBackgroundAllowed: setBackgroundAllowed,
         start: start,
         stop: stop,
         revoke: revoke,

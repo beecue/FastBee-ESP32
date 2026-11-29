@@ -22,6 +22,11 @@ enum WiFiMode_t {
     WIFI_AP = 2,
     WIFI_AP_STA = 3
 };
+using wifi_mode_t = WiFiMode_t;
+static constexpr wifi_mode_t WIFI_MODE_OFF = WIFI_OFF;
+static constexpr wifi_mode_t WIFI_MODE_STA = WIFI_STA;
+static constexpr wifi_mode_t WIFI_MODE_AP = WIFI_AP;
+static constexpr wifi_mode_t WIFI_MODE_APSTA = WIFI_AP_STA;
 
 // WiFi状态枚举
 enum wl_status_t {

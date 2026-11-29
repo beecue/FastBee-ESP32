@@ -87,13 +87,13 @@ powershell -ExecutionPolicy Bypass -File scripts\deploy.ps1 -Env esp32s3-F8R8 -B
 
 ### 4. 可选：接入 MCP 与设备 AI
 
-1. 使用包含 MCP 配置桥的固件；设备端 AI 对话首版使用 `esp32s3-F16R8`，其他板卡可通过管理后台或外部 MCP 客户端使用配置桥。
-2. 出厂默认启用 `aiAssistant` 并预置 MCP 地址 `https://ca.fastbee.cn`；在“AI 助手 → 连接配置”中保存模型地址、模型和 API Key。无 MCP 时本地 AI 仍可独立使用；其他板卡通过 MCP 配置桥或外部 MCP 客户端使用，不表示其本地 AI 可用。
-3. 部署 HTTPS MCP 服务并配置设备页面 Origin，在管理后台“服务设置”签发公司授权码，再到“设备接入”创建一次性配对码，准备包含所需 FastBee scope 的 OAuth 令牌。
-4. 在设备 AI 页面保存 MCP 地址，输入 OAuth 令牌、公司授权码和一次性配对码。配对成功仅表示连接器在线，页面完成协议初始化、工具目录和设备能力验证后才显示“MCP 已就绪”。工具目录移除浏览器注入的 `deviceId`，仅 `create_config_draft` 额外移除由浏览器注入的 `baseRevision`；完整推荐所需的 `baseRevision` 属性和必填约束必须保留。
-5. OAuth、连接器令牌、公司授权码和配对码仅用于当前浏览器会话及配对流程，不写入设备 Flash。刷新页面可恢复有效会话；过期或撤销后按提示重新授权，不需要重复消耗配对码。
+1. 九个正式发布环境均包含 AI 页面和 MCP 配置桥；本地模型对话只编入 `esp32s3-F16R8`，其他环境不能据此宣称支持本地 AI。出厂默认启用 `aiAssistant`，预置 MCP 地址 `https://ca.fastbee.cn` 和在线助手入口，不内置 token、配对码、模型 Key 或设备凭据。
+2. 普通设备推荐使用自助配对：登录设备根页面，进入“AI 助理 → 连接配置”，现场生成一次性配对码并保持连接器在线；在在线硬件 AI 页输入设备编号和本次配对码，兑换 30 分钟单设备会话。配对码只存在页面内存和 HTTPS 请求正文中，不进入 URL、浏览器存储或日志；短期令牌仅按设计保存在同一标签页 `sessionStorage`。
+3. 在线“硬件配置”按用户确认的电路、驱动版本、实例绑定和业务意图调用确定性规划器，不让模型猜测硬件。草案必须经过自动校验、设备预检、规范差异预览、草案卡片和云端弹窗两次人工确认；`accepted/persisted/readback` 不推导规则运行或实物显示。需要重启时单独重启，默认停用规则由用户在“外设执行”复核后启用，再分别检查采样时间、规则触发计数和实际画面。
+4. 企业授权码和管理员 OAuth/本地用户访问令牌配对保留在高级兼容区。工具目录移除浏览器注入的 `deviceId`；`create_config_draft` 与模板复制额外移除由浏览器注入的 `baseRevision`，完整推荐所需的 `baseRevision` 属性和必填约束必须保留。
+5. 页面关闭、离线、撤销或会话到期会停止连接器；只有用户显式允许当前配对会话后台运行，页面隐藏时才继续轮询。恢复时先只读查询状态，不重复消耗旧配对码或盲目重试写入。
 
-配置桥还覆盖屏幕面板、天气、红外/射频按键、SD 记录等扩展分节，以及网络与 AI 的非秘密字段；密码、API Key 等秘密只在设备同源页面输入并直送设备。Modbus 映射支持 64 位数据类型（uint64/int64/float64），MQTT topicType 6 复用既有 OTA 命令通道（`/fetch/upgrade/set|reply`）。OTA 升级、重启、恢复出厂、账号变更和高风险输出属于独立维护操作，需 120 秒内的一次性人工确认，不能由模型或普通配置流程执行；OTA 固件仅从浏览器本地文件直传设备并校验大小与 SHA-256。这些能力的真实设备、真实 broker 与长期稳定性验证仍为待验证。
+配置桥还覆盖屏幕面板、天气、红外/射频按键、SD 记录、配置模板与产品联合导入包，以及网络与 AI 的非秘密字段；密码、API Key 等秘密只在设备同源页面输入并直送设备。Modbus 映射支持 64 位数据类型（uint64/int64/float64），MQTT topicType 6 复用既有 OTA 命令通道（`/fetch/upgrade/set|reply`）。OTA 升级、重启、恢复出厂、账号变更和高风险输出属于独立维护操作，需 120 秒内的一次性人工确认，不能由模型或普通配置流程执行；受编译裁剪的环境返回 `CAPABILITY_UNSUPPORTED`。真实设备、真实 broker、其他硬件组合与长期稳定性仍须分别验收。
 
 详细协议与安全边界见 [设备 AI MCP 工具与文档契约](docs/ai-mcp-tool-contract.md)。
 
@@ -259,6 +259,7 @@ test/              native、设备 API 和浏览器测试
 | C++ native 回归 | `npm run test:regression` | 核心逻辑、内存治理、外设和协议改动 |
 | 指定固件环境 | `npm run test:firmware -- <环境>` | 芯片宏、库、分区或驱动改动 |
 | 浏览器用例收集 | `npm run test:e2e:collect` | 确认全部 Playwright 用例可解析，不连接设备 |
+| 离线浏览器回归 | `npm run test:e2e:offline` | 在本地模拟服务上覆盖 AI 配对、规则安全启用和关键 Web 交互，不代表实机通过 |
 
 GitHub Actions 会继续执行 native 回归、9 个发布环境的固件与 LittleFS 构建，以及 Web 发布资源检查；真机冒烟和浏览器测试必须显式提供设备 STA 地址。
 

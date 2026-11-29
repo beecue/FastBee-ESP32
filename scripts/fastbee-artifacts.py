@@ -264,10 +264,19 @@ def archive_web_assets(out_dir):
         raise RuntimeError("Missing staged Web assets for {}: {}".format(pio_env_name(), source_www))
 
     verifier = os.path.join(project_dir(), "scripts", "verify-web-release-assets.js")
-    subprocess.check_call(
-        ["node", verifier, "--env={}".format(pio_env_name()), "--www-dir={}".format(source_www)],
-        cwd=project_dir(),
-    )
+    capability_input = write_web_capability_input()
+    try:
+        subprocess.check_call(
+            ["node", verifier, "--env={}".format(pio_env_name()), "--www-dir={}".format(source_www),
+             "--capability-input={}".format(capability_input)],
+            cwd=project_dir(),
+            env=dict(os.environ, FASTBEE_WEB_CAPABILITY_INPUT=capability_input),
+        )
+    finally:
+        try:
+            os.remove(capability_input)
+        except OSError:
+            pass
 
     destination_www = os.path.join(out_dir, "www")
     temp_parent = tempfile.mkdtemp(prefix=".www-archive-", dir=out_dir)

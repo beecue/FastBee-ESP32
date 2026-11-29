@@ -54,6 +54,8 @@ struct PeripheralManager {
   assert(!running);return !config.id.isEmpty()&&!config.name.isEmpty();
  }
  bool configurationImportPending()const;
+ bool appendConfigurationImportEntry(JsonVariant,std::vector<PeripheralConfig>&,String&);
+ bool finalizeConfigurationImport(std::vector<PeripheralConfig>&,const FastBee::PreflightContext&,FastBee::PreflightResult&,String&);
  bool prepareConfigurationImport(JsonDocument&,std::vector<PeripheralConfig>&,const FastBee::PreflightContext&,
                                  FastBee::PreflightResult&,String&);
  bool commitConfigurationImport(JsonDocument&,uint64_t,String&);

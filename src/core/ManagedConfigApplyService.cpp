@@ -32,6 +32,7 @@
 #include "network/DeviceConfigValidation.h"
 #include "protocols/ProtocolManager.h"
 #include "systems/ConfigMigrationModbus.h"
+#include "systems/ConfigMigrationJsonDocument.h"
 #include "systems/ConfigMigrationValidation.h"
 #include "systems/ConfigStorage.h"
 #include "utils/PsramJsonDocument.h"
@@ -49,6 +50,30 @@ bool fail(JsonDocument& output, const char* code, String& error, const char* det
     output["error"] = error;
     return false;
 }
+
+#ifndef UNIT_TEST
+class MigrationWorkerBudget {
+    bool suspended_ = false;
+    bool optionalSuspended_ = false;
+public:
+    MigrationWorkerBudget() {
+#if FASTBEE_ENABLE_PERIPH_EXEC
+        if (MemoryBudget::dram8Free() < 40960) {
+            suspended_ = PeriphExecManager::getInstance().suspendWorkersForMemory();
+            optionalSuspended_ = PeripheralManager::getInstance().suspendOptionalForMemory() > 0;
+        }
+#endif
+    }
+    ~MigrationWorkerBudget() {
+#if FASTBEE_ENABLE_PERIPH_EXEC
+        if (optionalSuspended_) PeripheralManager::getInstance().restoreOptionalAfterMemory();
+        if (suspended_) PeriphExecManager::getInstance().resumeWorkersAfterMemory();
+#endif
+    }
+    MigrationWorkerBudget(const MigrationWorkerBudget&) = delete;
+    MigrationWorkerBudget& operator=(const MigrationWorkerBudget&) = delete;
+};
+#endif
 
 bool maskedSecret(JsonVariantConst value) {
     const char* text = value.as<const char*>();
@@ -1592,7 +1617,7 @@ void ManagedConfigApplyService::orderCandidates(std::vector<Candidate>& candidat
 bool ManagedConfigApplyService::buildCandidateGraph(const std::vector<Candidate>& candidates,
                                                      JsonDocument& graph, String& error) {
     std::vector<SnapshotValue> current;
-    if (!readConsistentValues(adapters_, {}, current, error)) return false;
+    if (!readConsistentValues(adapters_, {"features", "peripherals"}, current, error)) return false;
     graph.clear();
     graph["features"].to<JsonObject>();
     graph["peripherals"].to<JsonObject>();
@@ -1607,28 +1632,20 @@ bool ManagedConfigApplyService::buildCandidateGraph(const std::vector<Candidate>
     return !graph.overflowed();
 }
 
-bool ManagedConfigApplyService::combinedPreflight(std::vector<Candidate>& candidates,
-                                                  JsonDocument& output, String& error) {
-    JsonDocument graph;
-    if (!buildCandidateGraph(candidates, graph, error)) {
-        return fail(output, "DEVICE_CHANNEL_UNAVAILABLE", error, error.c_str());
-    }
-    for (auto& candidate : candidates) {
-        if (!checkCandidate(candidate, output, error)) return false;
-        ManagedPreflightResult result;
-        if (!candidate.adapter->preflightGraph(candidate.value, graph, result, error) || !result.allowed) {
-            output.clear();
-            output["success"] = false;
-            output["allowed"] = false;
-            output["code"] = "PREFLIGHT_FAILED";
-            output["error"] = result.error.isEmpty() ? error : result.error;
-            error = output["error"].as<const char*>();
-            return false;
-        }
-    }
+bool ManagedConfigApplyService::reviewMigrationCandidates(JsonDocument& request,
+                                                          std::vector<Candidate>& candidates,
+                                                          JsonDocument& protocolDocument,
+                                                          JsonDocument& output, String& error,
+                                                          bool rebuildCandidates) {
 #ifndef UNIT_TEST
     ConfigMigration::Selection selected[4]{};
     size_t selectedCount = 0;
+    struct StagedCandidate {
+        ManagedConfigSectionAdapter* adapter;
+        String sectionBaseRevision;
+        bool deletion;
+    };
+    std::vector<StagedCandidate> stagedCandidates;
     for (const auto& candidate : candidates) {
         const char* name = candidate.adapter->section();
         int file = -1;
@@ -1641,9 +1658,12 @@ bool ManagedConfigApplyService::combinedPreflight(std::vector<Candidate>& candid
         if (!bytes || bytes > ConfigMigration::MaxFileBytes) {
             return fail(output, "QUOTA_EXCEEDED", error, "MIGRATION_CONFIG_SIZE");
         }
-        selected[selectedCount++] = {static_cast<uint32_t>(file), static_cast<uint32_t>(bytes)};
+        selected[selectedCount] = {static_cast<uint32_t>(file), static_cast<uint32_t>(bytes)};
+        stagedCandidates.push_back({candidate.adapter, candidate.sectionBaseRevision, candidate.deletion});
+        ++selectedCount;
     }
     if (selectedCount) {
+        MigrationWorkerBudget workerBudget;
         ConfigMigration::Guard guard;
         if (!guard) return fail(output, "OPERATION_IN_PROGRESS", error, "MIGRATION_SLOT_OCCUPIED");
         ConfigMigration::Storage storage;
@@ -1673,9 +1693,52 @@ bool ManagedConfigApplyService::combinedPreflight(std::vector<Candidate>& candid
         JsonDocument report;
         bool valid = staged && storage.inspect(session.c_str(), manifest, error);
         if (valid) {
+            std::vector<Candidate> retainedCandidates;
+            for (auto& candidate : candidates) {
+                const char* name = candidate.adapter->section();
+                const bool staged = !std::strcmp(name, "features") || !std::strcmp(name, "peripherals") ||
+                    !std::strcmp(name, "periphExec") || !std::strcmp(name, "ruleScripts");
+                if (staged) candidate.value.clear();
+                else retainedCandidates.push_back(std::move(candidate));
+            }
+            candidates.swap(retainedCandidates);
+            request.clear();
+            protocolDocument.clear();
             ConfigMigration::ReviewContext review;
             review.report = &report;
             valid = ConfigMigration::validateGraph(manifest, &review, error);
+        }
+        if (valid && rebuildCandidates) {
+            for (size_t i = 0; i < selectedCount && valid; ++i) {
+                const String path = ConfigMigration::Storage::slotPath(selected[i].fileId, ConfigMigration::Slot::Candidate);
+                File input = LittleFS.open(path, FILE_READ);
+                if (!input) {
+                    valid = false;
+                    error = "MIGRATION_CONFIG_JSON";
+                    break;
+                }
+                JsonDocument document;
+                const auto parsed = deserializeJson(document, input);
+                if (parsed || document.overflowed()) {
+                    valid = false;
+                    error = "MIGRATION_CONFIG_JSON";
+                    break;
+                }
+                Candidate candidate;
+                candidate.adapter = stagedCandidates[i].adapter;
+                candidate.sectionBaseRevision = stagedCandidates[i].sectionBaseRevision;
+                candidate.deletion = stagedCandidates[i].deletion;
+                if (!buildCandidate(candidate, document, output, error)) {
+                    valid = false;
+                    break;
+                }
+                candidates.push_back(std::move(candidate));
+            }
+            if (valid) {
+                bool reverse = false;
+                for (const auto& candidate : candidates) reverse = reverse || candidate.deletion;
+                orderCandidates(candidates, reverse);
+            }
         }
         String discardError;
         const bool discarded = storage.discard(session.c_str(), discardError);
@@ -1692,19 +1755,53 @@ bool ManagedConfigApplyService::combinedPreflight(std::vector<Candidate>& candid
         if (!report.isNull()) output["report"].set(report);
     }
 #endif
+    return true;
+}
+
+bool ManagedConfigApplyService::combinedPreflight(JsonDocument& request,
+                                                  std::vector<Candidate>& candidates,
+                                                  JsonDocument& protocolDocument,
+                                                  JsonDocument& output, String& error,
+                                                  bool rebuildCandidates) {
+    const size_t operationCount = candidates.size();
+    if (!reviewMigrationCandidates(request, candidates, protocolDocument, output, error, rebuildCandidates)) {
+        return false;
+    }
+    JsonDocument graph;
+    if (!buildCandidateGraph(candidates, graph, error)) {
+        return fail(output, "DEVICE_CHANNEL_UNAVAILABLE", error, error.c_str());
+    }
+    for (auto& candidate : candidates) {
+        if (!checkCandidate(candidate, output, error)) return false;
+        ManagedPreflightResult result;
+        if (!candidate.adapter->preflightGraph(candidate.value, graph, result, error) || !result.allowed) {
+            output.clear();
+            output["success"] = false;
+            output["allowed"] = false;
+            output["code"] = "PREFLIGHT_FAILED";
+            output["error"] = result.error.isEmpty() ? error : result.error;
+            error = output["error"].as<const char*>();
+            return false;
+        }
+    }
     output["allowed"] = true;
-    output["operations"] = candidates.size();
+    output["operations"] = operationCount;
     output["activation"] = "managed";
     output["persisted"] = false;
     return true;
 }
 
-bool ManagedConfigApplyService::preflight(JsonVariantConst request, JsonDocument& output,
+bool ManagedConfigApplyService::preflight(JsonDocument& request, JsonDocument& output,
                                           String& error) {
     std::lock_guard<std::mutex> lock(mutex_);
     std::lock_guard<std::recursive_mutex> transaction(FastBee::ConfigTransaction::mutex());
     output.clear();
     if (!initialized_) return fail(output, "DEVICE_CHANNEL_UNAVAILABLE", error, "MCP adapter allocation failed");
+#ifdef UNIT_TEST
+    JsonDocument protocolDocument;
+#else
+    ConfigMigration::MigrationJsonDocument protocolDocument;
+#endif
     std::vector<Candidate> candidates;
     if (!parseCandidates(request["operations"], candidates, output, error)) return false;
     if (!request["baseRevision"].isNull()) {
@@ -1722,7 +1819,7 @@ bool ManagedConfigApplyService::preflight(JsonVariantConst request, JsonDocument
             return fail(output, "CONFIG_REVISION_CONFLICT", error, error.c_str());
         }
     }
-    const bool allowed = combinedPreflight(candidates, output, error);
+    const bool allowed = combinedPreflight(request, candidates, protocolDocument, output, error, false);
     if (allowed) output["success"] = true;
     clearCandidates(candidates);
     return allowed;
@@ -1786,7 +1883,7 @@ void ManagedConfigApplyService::serializeOperation(const OperationRecord& record
     }
 }
 
-String ManagedConfigApplyService::apply(JsonVariantConst request, JsonDocument& output,
+String ManagedConfigApplyService::apply(JsonDocument& request, JsonDocument& output,
                                         String& error) {
     std::lock_guard<std::mutex> lock(mutex_);
     std::lock_guard<std::recursive_mutex> transaction(FastBee::ConfigTransaction::mutex());
@@ -1857,7 +1954,12 @@ String ManagedConfigApplyService::apply(JsonVariantConst request, JsonDocument& 
         }
     }
     JsonDocument preflightResult;
-    if (!combinedPreflight(candidates, preflightResult, error)) {
+#ifdef UNIT_TEST
+    JsonDocument protocolDocument;
+#else
+    ConfigMigration::MigrationJsonDocument protocolDocument;
+#endif
+    if (!combinedPreflight(request, candidates, protocolDocument, preflightResult, error, true)) {
         const String code = preflightResult["code"].as<const char*>();
         output.clear();
         output.set(preflightResult);

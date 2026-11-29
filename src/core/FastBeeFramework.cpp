@@ -57,6 +57,9 @@
 #if FASTBEE_ENABLE_BLE
 #include "network/BLEProvisioner.h"
 #endif
+#if FASTBEE_ENABLE_SERIAL_PROVISION
+#include "network/SerialProvisioningService.h"
+#endif
 #include "systems/TaskManager.h"
 #include "systems/HealthMonitor.h"
 #include "systems/RestartDiagnostics.h"
@@ -638,6 +641,13 @@ bool FastBeeFramework::initialize() {
         }
     } else {
         Serial.println("[STEP7.6] BLE provisioning disabled by runtime feature config");
+    }
+#endif
+
+#if FASTBEE_ENABLE_SERIAL_PROVISION
+    serialProvisioner.reset(new SerialProvisioningService());
+    if (network) {
+        serialProvisioner->begin(*network);
     }
 #endif
 
@@ -1835,6 +1845,11 @@ void FastBeeFramework::run() {
     // BLE 配网轮询（载荷处理/结果通知排空/断连恢复广播，未启动时直接返回）
     if (bleProvisioner) {
         bleProvisioner->update();
+    }
+#endif
+#if FASTBEE_ENABLE_SERIAL_PROVISION
+    if (serialProvisioner) {
+        serialProvisioner->update();
     }
 #endif
 

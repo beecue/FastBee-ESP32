@@ -48,6 +48,10 @@
 #define FB_SLAB_S3_PSRAM_STORAGE 0
 #endif
 
+#ifndef FASTBEE_PERIPH_NODE_BLOCK_COUNT
+#define FASTBEE_PERIPH_NODE_BLOCK_COUNT 32
+#endif
+
 namespace FastBee {
 
 // ── 固定块 Slab Pool ────────────────────────────────────────────────────────
@@ -258,7 +262,10 @@ bool operator!=(const PooledAllocator<T1, B, N>& a, const PooledAllocator<T2, B,
 //   - 适用于：_failureBackoff / _runningRuleIds / _buttonEventCache /
 //             actionTickers / pinToPeripheral / _pollSourceLast* 等高频小容器
 static constexpr size_t SMALL_NODE_BLOCK_SIZE  = 64;
-static constexpr size_t SMALL_NODE_BLOCK_COUNT = 64;
+#ifndef FASTBEE_SMALL_NODE_BLOCK_COUNT
+#define FASTBEE_SMALL_NODE_BLOCK_COUNT 64
+#endif
+static constexpr size_t SMALL_NODE_BLOCK_COUNT = FASTBEE_SMALL_NODE_BLOCK_COUNT;
 
 template <typename T>
 using SmallNodeAllocator = PooledAllocator<T, SMALL_NODE_BLOCK_SIZE, SMALL_NODE_BLOCK_COUNT>;

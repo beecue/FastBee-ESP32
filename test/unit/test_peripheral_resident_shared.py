@@ -16,7 +16,7 @@ MANIFEST = CPP / 'peripheral_resident_shared_manifest.json'
 
 
 def manifest():
-    if hashlib.sha256(MANIFEST.read_bytes()).hexdigest() != '40cd1972629c22b566e2083d41d4fb0dd3fb08dc18700587335d476be7699124':
+    if hashlib.sha256(MANIFEST.read_bytes()).hexdigest() != '43dae47ef2f50cb5dead7880c0ae2ffe021b315d5d8bf763cd42bbbe110f436f':
         raise AssertionError('Frozen sharing manifest changed')
     return json.loads(MANIFEST.read_text(encoding='utf-8'))
 

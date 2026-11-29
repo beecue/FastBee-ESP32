@@ -391,6 +391,25 @@ void test_preflight_is_side_effect_free_and_reports_resource_failure() {
     TEST_ASSERT_EQUAL(0, fixture.features.applyCalls);
 }
 
+void test_preflight_graph_ignores_unrelated_section_read_failures() {
+    Fixture fixture;
+    for (FakeAdapter* adapter : {&fixture.protocol, &fixture.rules, &fixture.exec,
+                                 &fixture.network, &fixture.ai, &fixture.device}) {
+        adapter->failRead = true;
+    }
+    JsonDocument request;
+    request["operations"].set(parse("[{\"section\":\"features\",\"schemaVersion\":1,\"patch\":{\"enabled\":true}}]"));
+    JsonDocument result;
+    String error;
+    TEST_ASSERT_TRUE(fixture.service.preflight(request, result, error));
+    TEST_ASSERT_TRUE(result["allowed"]);
+    TEST_ASSERT_EQUAL(1, fixture.features.preflightCalls);
+    for (FakeAdapter* adapter : {&fixture.protocol, &fixture.rules, &fixture.exec,
+                                 &fixture.network, &fixture.ai, &fixture.device}) {
+        TEST_ASSERT_EQUAL(0, adapter->readCalls);
+    }
+}
+
 void test_global_and_section_revision_conflicts_block_all_writes() {
     Fixture fixture;
     JsonDocument body = applyBody(fixture, "[{\"section\":\"features\",\"schemaVersion\":1,\"patch\":{\"enabled\":true}}]");
@@ -1251,6 +1270,7 @@ void test_mcp_config_apply_group() {
     RUN_TEST(test_snapshot_is_redacted_and_read_only_sections_cannot_apply);
     RUN_TEST(test_unknown_section_field_and_schema_are_rejected_before_side_effects);
     RUN_TEST(test_preflight_is_side_effect_free_and_reports_resource_failure);
+    RUN_TEST(test_preflight_graph_ignores_unrelated_section_read_failures);
     RUN_TEST(test_global_and_section_revision_conflicts_block_all_writes);
     RUN_TEST(test_approval_hash_is_bound_to_draft_and_operations);
     RUN_TEST(test_duplicate_and_concurrent_idempotency_return_original_operation);

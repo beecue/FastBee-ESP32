@@ -80,6 +80,11 @@ int main(int argc,char** argv){
         assert(!storage.prepare(Session,revision.c_str(),[](const Manifest&,void*,String&){return false;},nullptr,error));
         assert(!storage.prepare(Session,revision.c_str(),[](const Manifest&,void*,String&){LittleFS.files[active(9)]="concurrent";return true;},nullptr,error));
         assert(storage.phase()==Phase::None);assert(LittleFS.files[active(9)]=="concurrent");
+    }else if(mode=="abandoned-preflight"){
+        upload(storage);assert(storage.phase()==Phase::None);
+        assert(recoverAtBoot());assert(!storage.occupied());verifyOld();
+    }else if(mode=="abandoned-preflight-firmware-mismatch"){
+        upload(storage);ESP.firmware="different";assert(recoverAtBoot());assert(!storage.occupied());verifyOld();
     }else if(mode=="commit"){
         ready(storage);verifyOld();assert(recoverAtBoot());assert(storage.phase()==Phase::Committed);
         for(bool backup:{false,true}){assert(LittleFS.files[active(2,backup)]=="new");assert(LittleFS.files[active(3,backup)]=="add");}

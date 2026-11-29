@@ -97,6 +97,34 @@ public:
      */
     void clearPendingRestart() { pendingRestart = false; }
 
+    /** @brief 配网试连状态（供 /api/wifi/status 上报真实配网进度） */
+    enum class WifiProvisioningState : uint8_t { IDLE, CONNECTING, CONNECTED, FAILED };
+
+    /**
+     * @brief AP 配网有界试连：仅用于 AP 或未联网 APSTA 的显式配网请求
+     * @details 保留 AP 的同时叠加 STA 试连，非阻塞；结果由 update() 推进，
+     *          经 getWifiProvisioningState()/getWifiProvisioningError() 上报。
+     *          CONNECTING 中的重复提交按单航班处理（受理但不重启试连）。
+     * @param ssid 目标 WiFi 名称
+     * @param password 目标 WiFi 密码（仅内存使用，不记录日志、不落盘直到成功）
+     * @param error 拒绝时的安全错误码（invalid_ssid/invalid_state/unsupported_network/no_memory）
+     * @return 试连已受理（或已在进行）为 true
+     */
+    bool beginWifiProvisioning(const String& ssid, const String& password, String& error);
+
+    /**
+     * @brief 非阻塞推进配网试连状态机（由现有 update() 调用）
+     * @param nowMs 当前 millis() 时间戳（无符号减法比较，回绕安全）
+     */
+    void updateWifiProvisioning(uint32_t nowMs);
+
+    /** @brief 当前配网试连状态 */
+    WifiProvisioningState getWifiProvisioningState() const { return _wifiProvState; }
+    /** @brief 失败时的安全错误码（timeout/auth_failed/...），不含秘密 */
+    const String& getWifiProvisioningError() const { return _wifiProvError; }
+    /** @brief 进行中/最近一次试连的实际 SSID（单航班重复提交时反映真实在连目标） */
+    const String& getWifiProvisioningSsid() const { return _wifiProvSsid; }
+
     /**
      * @brief 获取网络状态信息
      * @return 网络状态信息
@@ -239,7 +267,7 @@ public:
      * @brief 获取DNS管理器
      * @return DNS管理器指针
      */
-    DNSManager* getDNSManager();
+    DNSManager* getDNSManager() const;
 
     /**
      * @brief 获取当前活动的 Arduino Client 指针
@@ -422,6 +450,22 @@ private:
     static constexpr unsigned long AP_PROBE_AP_SETTLE_MS    = 200;
     // AP 有客户端连接时的探测顺延间隔：60s 后重试（不杀 AP，不计失败）
     static constexpr unsigned long AP_PROBE_DEFER_MS        = 60000;
+
+    // ── AP 配网有界试连状态机 ──────────────────────────────────────────
+    // 仅在 AP 或未联网 APSTA 的显式配网请求下启动；保留 AP 叠加 STA 试连，
+    // 以 max(connectTimeout, 45s) 为有界上限；成功后经 saveNetworkConfig() 持久化
+    // 最终 STA 配置并保留 AP 60s 供页面读取结果；失败恢复原 AP 与有效配置。
+    WifiProvisioningState _wifiProvState = WifiProvisioningState::IDLE;
+    String _wifiProvSsid;                  // 试连目标 SSID（成功前不写入持久化）
+    String _wifiProvPassword;              // 试连密码：仅内存，落定后立即清除，绝不记录日志
+    String _wifiProvError;                 // 安全错误码（timeout/auth_failed/...），不含秘密
+    unsigned long _wifiProvStartedAt = 0;  // 试连开始时间戳（回绕安全比较）
+    unsigned long _wifiProvFinishedAt = 0; // CONNECTED/FAILED 落定时间戳
+    bool _wifiProvApOnly = true;           // 试连前是纯 AP（失败时需恢复纯 AP）
+    static constexpr unsigned long WIFI_PROV_MIN_TIMEOUT_MS = 45000;
+    // 成功后 AP 额外保留时长：供配网结果页继续轮询，再结束临时状态
+    static constexpr unsigned long WIFI_PROV_AP_HOLD_MS = 60000;
+    void failWifiProvisioning(const char* safeCode, uint32_t nowMs);
 
     // ── 开机 STA 连接重试（所有 Web 启动模式共用）─────────────────────────
     // 背景：开机只发起一次 WiFi.begin()，单次 AUTH_EXPIRE（reason=2，

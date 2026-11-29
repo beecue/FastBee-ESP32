@@ -96,6 +96,7 @@ bool PeripheralManager::readAnalogSampleByCStr(const char* id, AnalogReadSample&
     if (status != FastBee::AdcStatus::Ok) return false;
     sample.raw = filterAnalogSamples(samples, count, config->params.adc.filterMode);
     sample.sampled = true;
+    sample.sampledAtMs = millis();
     sample.value = convertAnalogRaw(*config, sample.raw, &sample.quality, &sample.pinVoltage);
     if (sample.quality == AnalogInputQuality::READ_FAILED && state != runtimeStates.end())
         state->second.lastError = FastBee::adcStatusName(FastBee::AdcStatus::CalibrationFailed);

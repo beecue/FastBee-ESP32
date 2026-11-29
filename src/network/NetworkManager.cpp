@@ -801,6 +801,21 @@ void FBNetworkManager::update() {
         }
     }
 
+    // AP 配网试连状态机：非阻塞推进（成功后的 AP 保留计时也在此到期）。
+    // 试连进行中由状态机独占 WiFi 接口判定结果，常规 STA 重连/回退/探测
+    // 逻辑不介入，避免把试连中间态误判为运行时断连或抢占射频。
+    if (_wifiProvState != WifiProvisioningState::IDLE) {
+        updateWifiProvisioning(currentTime);
+        if (_wifiProvState == WifiProvisioningState::CONNECTING) {
+            if (currentTime - lastStatusUpdate >= 1000) {
+                updateStatusInfo();
+                lastStatusUpdate = currentTime;
+            }
+            return;
+        }
+        currentTime = millis();
+    }
+
     // 检测 WiFi 连接状态变化
     if (wifiConfig.networkType != NetworkType::NET_WIFI) {
 #if FASTBEE_ENABLE_ETHERNET
@@ -2046,6 +2061,200 @@ void FBNetworkManager::stopMDNS() {
     if (dnsManager) dnsManager->stopMDNS();
 }
 
+// ---------------------------------------------------------------------------
+// AP 配网有界试连（beginWifiProvisioning / updateWifiProvisioning）
+// 仅用于 AP、未联网 APSTA 或未联网 STA 的显式配网请求：保留 AP 叠加 STA 试连，以既有
+// max(connectTimeout, 45s) 为有界上限，非阻塞推进；成功后经现有 saveNetworkConfig()
+// 持久化最终 STA 配置并保留 AP 60s 供页面读取结果；失败恢复原 AP 与有效
+// 配置。试连密码只保存在内存成员中，落定后立即清除，绝不写入日志。
+// ---------------------------------------------------------------------------
+
+bool FBNetworkManager::beginWifiProvisioning(const String& ssid, const String& password,
+                                             String& error) {
+    error = "";
+    if (ssid.isEmpty() || !NetworkUtils::isValidSSID(ssid)) {
+        error = "invalid_ssid";
+        return false;
+    }
+    // 驱动状态快速查询（非阻塞），在锁外完成
+    const wifi_mode_t mode = WiFi.getMode();
+    const wl_status_t linkStatus = WiFi.status();
+    const bool provisioningContext =
+        (mode == WIFI_MODE_AP) ||
+        (mode == WIFI_MODE_APSTA && linkStatus != WL_CONNECTED) ||
+        (mode == WIFI_MODE_STA && linkStatus != WL_CONNECTED);
+
+    // 与 updateConfig 相同的资源互斥：试连状态检查与变更必须相对其他
+    // 配置写入（updateConfig）原子，避免试连中途被并发配置保存触发整网重启。
+    // 锁内只做状态检查与成员变更；WiFi.begin() 在锁外调用。
+    const auto resourceMutex = PeripheralManager::getInstance().getMutex();
+    {
+        RecursiveMutexGuard resourceLock(resourceMutex, pdMS_TO_TICKS(500));
+        if (resourceMutex && !resourceLock.isLocked()) {
+            error = "resource_busy";
+            return false;
+        }
+        if (wifiConfig.networkType != NetworkType::NET_WIFI) {
+            error = "unsupported_network";
+            return false;
+        }
+        if (!provisioningContext) {
+            error = "invalid_state";
+            return false;
+        }
+        if (_wifiProvState == WifiProvisioningState::CONNECTING) {
+            // 单航班：试连进行中，重复提交复用当前尝试，不重启连接
+            return true;
+        }
+        // WiFi.begin() 需要约 12-16KB DRAM，与开机连接入口保持一致的准入检查
+        if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL) < WIFI_CONNECT_MIN_DRAM) {
+            error = "no_memory";
+            return false;
+        }
+
+        // 暂停开机重试扫描与 AP 恢复探测两个协作状态机：试连期间由本状态机
+        // 独占 WiFi 接口，避免候选扫描/重连抢占射频干扰试连结果判定。
+        resetBootStaRetryScan();
+        resetApModeWifiProbe();
+        _bootConnectRetries = 0;
+        connecting = false;
+        connectingStartTime = 0;
+
+        _wifiProvSsid = ssid;
+        _wifiProvPassword = password;
+        _wifiProvError = "";
+        _wifiProvApOnly = (mode == WIFI_MODE_AP);
+        _wifiProvStartedAt = millis();
+        _wifiProvFinishedAt = 0;
+        _wifiProvState = WifiProvisioningState::CONNECTING;
+    }
+
+    // 纯 AP 下直接 WiFi.begin()：驱动内部 enableSTA(true) 叠加 STA 接口，
+    // AP 持续服务（与配网扫描任务同模式）。禁止显式模式切换调用——历史回归：
+    // 反复显式切模式的事件级联导致 arduino_events 栈溢出
+    // （见 test_source_code_no_apsta_mode_in_network_manager）。
+    if (wifiManager) {
+        wifiManager->clearLastDisconnectReason();
+    }
+    WiFi.begin(ssid.c_str(), password.c_str());
+    LOG_INFOF("[Provision] WiFi trial started: SSID=%s", ssid.c_str());
+    return true;
+}
+
+void FBNetworkManager::updateWifiProvisioning(uint32_t nowMs) {
+    if (_wifiProvState == WifiProvisioningState::CONNECTING) {
+        const uint32_t timeoutMs = wifiConfig.connectTimeout < WIFI_PROV_MIN_TIMEOUT_MS
+            ? WIFI_PROV_MIN_TIMEOUT_MS : wifiConfig.connectTimeout;
+        const wl_status_t linkStatus = WiFi.status();
+        if (linkStatus == WL_CONNECTED) {
+            const IPAddress ip = WiFi.localIP();
+            if (ip != IPAddress(0, 0, 0, 0)) {
+                // 与 updateConfig 同一资源互斥：wifiConfig 变更与 saveNetworkConfig()
+                // 必须相对其他配置写入原子，避免并发写覆盖或中途触发整网重启。
+                // 锁内不做任何 WiFi 调用；保存/回滚完成后再处理落定。
+                const auto resourceMutex = PeripheralManager::getInstance().getMutex();
+                bool saved = false;
+                {
+                    RecursiveMutexGuard resourceLock(resourceMutex, pdMS_TO_TICKS(500));
+                    if (resourceMutex && !resourceLock.isLocked()) {
+                        // 配置写入繁忙：下一 tick 重试；仍受同一有界超时约束
+                        if (nowMs - _wifiProvStartedAt >= timeoutMs) {
+                            failWifiProvisioning("timeout", nowMs);
+                        }
+                        return;
+                    }
+                    // 先持久化最终 STA 配置；保存失败不进入成功
+                    WiFiConfig finalConfig = wifiConfig;
+                    finalConfig.staSSID = _wifiProvSsid;
+                    finalConfig.staPassword = _wifiProvPassword;
+                    finalConfig.mode = NetworkMode::NETWORK_STA;
+                    const WiFiConfig previousConfig = wifiConfig;
+                    wifiConfig = finalConfig;
+                    saved = saveNetworkConfig();
+                    if (!saved) {
+                        wifiConfig = previousConfig;
+                    }
+                }
+                if (!saved) {
+                    LOG_ERROR("[Provision] WiFi trial connected but config persist failed");
+                    failWifiProvisioning("save_failed", nowMs);
+                    return;
+                }
+                _wifiProvPassword = "";  // 已落盘，立即清除内存副本
+                _wifiProvState = WifiProvisioningState::CONNECTED;
+                _wifiProvFinishedAt = nowMs;
+                statusInfo.status = NetworkStatus::CONNECTED;
+                statusInfo.ipAddress = ip.toString();
+                statusInfo.lastConnectionTime = nowMs;
+                resetStaAuthBackoff();
+                LOG_INFOF("[Provision] WiFi trial connected, IP: %s", ip.toString().c_str());
+                return;
+            }
+        } else {
+            if (linkStatus == WL_NO_SSID_AVAIL) {
+                failWifiProvisioning("ssid_not_found", nowMs);
+                return;
+            }
+            if (linkStatus == WL_CONNECT_FAILED) {
+                failWifiProvisioning("connect_failed", nowMs);
+                return;
+            }
+        }
+        // DHCP 等待与关联阶段使用同一有界上限；无符号减法保证 millis 回绕安全
+        if (nowMs - _wifiProvStartedAt >= timeoutMs) {
+            // 超时时按底层断开原因细分安全错误码（认证失败常见于密码错误）
+            const uint8_t reason = wifiManager ? wifiManager->getLastDisconnectReason() : 0;
+            if (reason == 2 || reason == 15 || reason == 205) {
+                failWifiProvisioning("auth_failed", nowMs);
+            } else if (reason == 201) {
+                failWifiProvisioning("ssid_not_found", nowMs);
+            } else {
+                failWifiProvisioning("timeout", nowMs);
+            }
+        }
+        return;
+    }
+
+    if (_wifiProvState == WifiProvisioningState::CONNECTED) {
+        // 成功后 AP 额外保留 60s 供配网页读取结果，再结束临时状态进入纯 STA
+        if (_wifiProvFinishedAt != 0 &&
+            nowMs - _wifiProvFinishedAt >= WIFI_PROV_AP_HOLD_MS) {
+            LOG_INFO("[Provision] Trial AP hold elapsed, switching to STA-only");
+            // 与 startAPMode() 同理：模式切换前停止 mDNS，避免 netif 解绑期崩溃
+            if (dnsManager && dnsManager->isMDNSStarted()) {
+                dnsManager->stopMDNS();
+            }
+            stopAPMode();
+            WiFi.mode(WIFI_MODE_STA);
+            if (shouldRunMDNS()) {
+                dnsManager->startMDNS(wifiConfig.customDomain);
+            }
+            _wifiProvState = WifiProvisioningState::IDLE;
+            _wifiProvSsid = "";
+        }
+        return;
+    }
+    // FAILED 状态保持到下一次 beginWifiProvisioning：AP 已恢复，
+    // provisioningError 可供 /api/wifi/status 轮询。
+}
+
+void FBNetworkManager::failWifiProvisioning(const char* safeCode, uint32_t nowMs) {
+    LOG_WARNINGF("[Provision] WiFi trial failed: %s", safeCode);
+    _wifiProvState = WifiProvisioningState::FAILED;
+    _wifiProvError = safeCode;
+    _wifiProvFinishedAt = nowMs;
+    _wifiProvPassword = "";  // 失败落定，立即清除内存中的试连密码
+    // 恢复原有效配置与 AP：wifiConfig 从未被试连修改，只需断开试连 STA；
+    // 试连前是纯 AP 时退回纯 AP 模式。
+    WiFi.disconnect(false);
+    if (_wifiProvApOnly && WiFi.getMode() == WIFI_MODE_APSTA) {
+        WiFi.mode(WIFI_MODE_AP);
+    }
+    if (statusInfo.status != NetworkStatus::CONNECTED) {
+        statusInfo.status = NetworkStatus::AP_MODE;
+    }
+}
+
 
 
 // handleWiFiEvent 方法已移至 WiFiManager 类
@@ -3279,7 +3488,7 @@ IPManager* FBNetworkManager::getIPManager() {
     return ipManager.get();
 }
 
-DNSManager* FBNetworkManager::getDNSManager() {
+DNSManager* FBNetworkManager::getDNSManager() const {
     return dnsManager.get();
 }
 

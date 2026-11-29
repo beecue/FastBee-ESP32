@@ -29,6 +29,9 @@ class SystemHealth;
 #if FASTBEE_ENABLE_BLE
 class BLEProvisioner;
 #endif
+#if FASTBEE_ENABLE_SERIAL_PROVISION
+class SerialProvisioningService;
+#endif
 struct NetworkStatusInfo;
 
 // 接口类包含
@@ -159,6 +162,9 @@ private:
     std::unique_ptr<ProtocolManager> protocolManager;
 #if FASTBEE_ENABLE_BLE
     std::unique_ptr<BLEProvisioner> bleProvisioner;   // BLE 蓝牙配网（按需启动，成功后自动释放）
+#endif
+#if FASTBEE_ENABLE_SERIAL_PROVISION
+    std::unique_ptr<SerialProvisioningService> serialProvisioner;
 #endif
 };
 

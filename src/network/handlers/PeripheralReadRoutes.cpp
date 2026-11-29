@@ -13,6 +13,7 @@
 #include "core/I2CBusManager.h"
 #include "core/SdAccess.h"
 #include "peripherals/SDCardManager.h"
+#include "peripherals/SensorDriver.h"
 #include "network/SDCardStatusJson.h"
 #if FASTBEE_ENABLE_DS1302
 #include "peripherals/drivers/DS1302Driver.h"
@@ -353,6 +354,12 @@ void PeripheralRouteHandler::handleReadPeripheral(AsyncWebServerRequest* request
         else FastBee::setFixedJsonField(data, "calculatedCurrentMa", nullptr);
         FastBee::setFixedJsonField(data, "quality", analogInputQualityName(quality));
         FastBee::setFixedJsonField(data, "qualityCode", static_cast<uint8_t>(quality));
+        if (sample.sampled) {
+            FastBee::setFixedJsonField(data, "sampledAtMs", sample.sampledAtMs);
+            const uint64_t capturedAtMs = millis();
+            FastBee::setFixedJsonField(data, "ageMs",
+                capturedAtMs >= sample.sampledAtMs ? capturedAtMs - sample.sampledAtMs : 0);
+        }
         if (isnan(converted) || isinf(converted)) {
             FastBee::setFixedJsonField(data, "value", nullptr);
             FastBee::setFixedJsonField(data, "valueValid", false);
@@ -361,9 +368,19 @@ void PeripheralRouteHandler::handleReadPeripheral(AsyncWebServerRequest* request
             FastBee::setFixedJsonField(data, "valueValid", true);
         }
     } else if (config.isGPIOPeripheral()) {
-        GPIOState state = pm.readPin(id);
+        uint32_t sampledAtMs = 0;
+        GPIOState state = pm.readPin(id, &sampledAtMs);
+        const DigitalReadSample sample = makeDigitalReadSample(state, sampledAtMs, static_cast<uint32_t>(millis()));
         FastBee::setFixedJsonField(data, "state", static_cast<int>(state));
         FastBee::setFixedJsonField(data, "stateName", (state == GPIOState::STATE_HIGH) ? "HIGH" : (state == GPIOState::STATE_LOW) ? "LOW" : "UNDEFINED");
+        FastBee::setFixedJsonField(data, "valueValid", sample.valueValid);
+        if (sample.valueValid) {
+            FastBee::setFixedJsonField(data, "value", state == GPIOState::STATE_HIGH ? 1 : 0);
+            FastBee::setFixedJsonField(data, "sampledAtMs", sample.sampledAtMs);
+            FastBee::setFixedJsonField(data, "ageMs", sample.ageMs);
+        } else {
+            FastBee::setFixedJsonField(data, "value", nullptr);
+        }
     } else if (config.isCommunicationPeripheral()) {
         uint8_t buffer[UART_API_MAX_BYTES];
         size_t len = sizeof(buffer);
@@ -436,6 +453,32 @@ void PeripheralRouteHandler::handleReadPeripheral(AsyncWebServerRequest* request
         if (doc.overflowed()) {
             ctx->sendError(request, 503, "COMM_RESPONSE_MEMORY_UNAVAILABLE: received bytes may have been consumed");
             return;
+        }
+    } else if (config.type == PeripheralType::ONE_WIRE) {
+        const auto sensorType = static_cast<SensorDriverType>(config.params.sensor.sensorType);
+        if (sensorType != SensorDriverType::DHT11 && sensorType != SensorDriverType::DHT22) {
+            FastBee::setFixedJsonField(data, "value", nullptr);
+            FastBee::setFixedJsonField(data, "humidity", nullptr);
+        } else {
+            FastBee::SensorSampleMetadata sample;
+            const float temperature = SensorDriver::getInstance().readDHT(
+                config.getPrimaryPin(), sensorType, "temperature", &sample);
+            const bool valid = !isnan(temperature) && sample.sampledAtMs != 0;
+            FastBee::setFixedJsonField(data, "valueValid", valid);
+            if (valid) {
+                FastBee::setFixedJsonField(data, "value", temperature);
+                FastBee::setFixedJsonField(data, "sampledAtMs", sample.sampledAtMs);
+                const uint64_t capturedAtMs = millis();
+                FastBee::setFixedJsonField(data, "ageMs",
+                    capturedAtMs >= sample.sampledAtMs ? capturedAtMs - sample.sampledAtMs : 0);
+                FastBee::setFixedJsonField(data, "maxAgeMs", sample.maxAgeMs);
+            } else {
+                FastBee::setFixedJsonField(data, "value", nullptr);
+            }
+            const float humidity = SensorDriver::getInstance().readDHT(
+                config.getPrimaryPin(), sensorType, "humidity");
+            if (isnan(humidity)) FastBee::setFixedJsonField(data, "humidity", nullptr);
+            else FastBee::setFixedJsonField(data, "humidity", humidity);
         }
     } else if (config.type == PeripheralType::RADAR_SENSOR) {
         bool detected = false;

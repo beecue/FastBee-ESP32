@@ -48,6 +48,11 @@ def assert_in_order(test_case, source, *fragments):
 
 
 class NetworkMdnsFeatureContractTests(unittest.TestCase):
+    def test_dns_accessor_supports_const_readers(self):
+        header = (ROOT / "include/network/NetworkManager.h").read_text(encoding="utf-8")
+        self.assertIn("DNSManager* getDNSManager() const;", header)
+        self.assertIn("DNSManager* FBNetworkManager::getDNSManager() const {", NETWORK)
+
     @classmethod
     def setUpClass(cls):
         cls.initialize = function_body(

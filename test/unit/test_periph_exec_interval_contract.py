@@ -115,6 +115,18 @@ class PeriphExecIntervalContractTests(unittest.TestCase):
         self.assertIn("trigger.intervalSec < PERIPH_EXEC_POLL_INTERVAL_MIN_SEC", preflight)
         self.assertEqual(preflight.count("trigger.intervalSec > PERIPH_EXEC_INTERVAL_MAX_SEC"), 2)
 
+    def test_single_rule_read_preserves_runtime_observation_fields(self):
+        full = function_body(ROUTE_CPP, r"\bPeriphExecRouteHandler::serializeRuleFull\s*\(")
+        self.assertIn('FastBee::setFixedJsonField(tObj, "lastTriggerTime", t.lastTriggerTime);', full)
+        self.assertIn('FastBee::setFixedJsonField(tObj, "triggerCount", t.triggerCount);', full)
+        self.assertIn("writeRuleActionFields(aObj, a);", full)
+
+        read = ROUTE_CPP.split("void PeriphExecRouteHandler::handleGetRules", 1)[1].split(
+            "void PeriphExecRouteHandler::handleAddRule(", 1)[0]
+        single = read.split('request->hasParam("id")', 1)[1].split("列表查询", 1)[0]
+        self.assertIn("serializeRuleFull(rule)", single)
+        self.assertNotIn("mgr.getRuleSnapshot(", single)
+
     def test_web_form_rejects_values_the_firmware_would_normalize(self):
         self.assertRegex(
             FORM_JS,

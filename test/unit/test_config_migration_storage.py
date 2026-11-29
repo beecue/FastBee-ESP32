@@ -30,7 +30,8 @@ class ConfigMigrationStorageTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
 
 
-for _mode in ('staging', 'chunked-upload', 'original-range', 'original-backup', 'review', 'commit', 'conflict', 'corrupt', 'capacity-hash-short-write',
+for _mode in ('staging', 'chunked-upload', 'original-range', 'original-backup', 'review', 'abandoned-preflight',
+              'abandoned-preflight-firmware-mismatch', 'commit', 'conflict', 'corrupt', 'capacity-hash-short-write',
               'install-failure', 'power-loss', 'discard-power-loss', 'discard-guards', 'orphan-preservation',
               'orphan-guards', 'orphan-rename-failure', 'orphan-power-loss', 'protected-paths'):
     setattr(ConfigMigrationStorageTests, 'test_'+_mode.replace('-', '_'),

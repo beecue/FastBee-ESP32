@@ -91,7 +91,10 @@ void test_rfm_first_run_generates_defaults() {
     // 统一镜像默认只保留管理入口；外设/协议由功能配置显式启用。
     TEST_ASSERT_TRUE(mgr.shouldEnable("webServer"));
     TEST_ASSERT_TRUE(mgr.shouldEnable("mdns"));
-    TEST_ASSERT_EQUAL(FASTBEE_ENABLE_AI != 0, mgr.isUserEnabled("aiAssistant"));
+    // aiAssistant 出厂默认启用（用户 2026-11-13 要求），但仅在编译支持
+    // （FASTBEE_ENABLE_AI 或 FASTBEE_ENABLE_MCP_CONFIG）时进入默认开启集合。
+    TEST_ASSERT_EQUAL(FASTBEE_ENABLE_AI != 0 || FASTBEE_ENABLE_MCP_CONFIG != 0,
+                      mgr.isUserEnabled("aiAssistant"));
     TEST_ASSERT_FALSE(mgr.shouldEnable("lcd"));
     TEST_ASSERT_FALSE(mgr.shouldEnable("neopixel"));
     TEST_ASSERT_FALSE(mgr.shouldEnable("modbus"));
@@ -190,7 +193,8 @@ void test_rfm_reset_restores_complete_defaults() {
     TEST_ASSERT_TRUE(mgr.resetToDefaults());
     TEST_ASSERT_TRUE(mgr.isUserEnabled("webServer"));
     TEST_ASSERT_TRUE(mgr.isUserEnabled("mdns"));
-    TEST_ASSERT_EQUAL(FASTBEE_ENABLE_AI != 0, mgr.isUserEnabled("aiAssistant"));
+    TEST_ASSERT_EQUAL(FASTBEE_ENABLE_AI != 0 || FASTBEE_ENABLE_MCP_CONFIG != 0,
+                      mgr.isUserEnabled("aiAssistant"));
     TEST_ASSERT_FALSE(mgr.isUserEnabled("lcd"));
     TEST_ASSERT_TRUE(mgr.hasExplicitSetting("mdns"));
 

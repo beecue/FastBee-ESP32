@@ -104,7 +104,8 @@ const std::vector<String>& AiMcpToolBridge::toolNames() {
     static const std::vector<String> names = {
         "get_device_capabilities", "list_peripherals", "read_peripheral",
         "list_execution_rules", "list_rule_scripts", "get_protocol_configuration",
-        "get_configuration_history", "create_config_draft", "recommend_device_configuration",
+        "get_configuration_history", "create_config_draft", "list_configuration_templates",
+        "get_configuration_template", "copy_configuration_template", "recommend_device_configuration",
         "adjust_device_configuration", "get_configuration_draft",
         "upsert_peripheral", "remove_peripheral", "set_peripheral_enabled",
         "validate_configuration_draft", "get_configuration_operation",
@@ -166,6 +167,14 @@ bool AiMcpToolBridge::writeToolSchema(const String& name, JsonObject output) {
         name == "list_rule_scripts" || name == "get_configuration_history" ||
         name == "list_documents") {
         pageProperties();
+    } else if (name == "list_configuration_templates") {
+        textProperty("query", 128);
+        pageProperties();
+    } else if (name == "get_configuration_template") {
+        textProperty("templateId", 128);
+        required({"templateId"});
+    } else if (name == "copy_configuration_template") {
+        return writeJsonSchema(output, R"json({"type":"object","additionalProperties":false,"properties":{"templateId":{"type":"string","maxLength":128},"itemIds":{"type":"array","maxItems":64,"items":{"type":"string","maxLength":96}},"pinMappings":{"type":"object","maxProperties":32,"additionalProperties":{"type":"integer","minimum":0,"maximum":255}}},"required":["templateId"]})json");
     } else if (name == "read_peripheral") {
         textProperty("peripheralId", 128);
         required({"peripheralId"});
@@ -314,6 +323,31 @@ bool AiMcpToolBridge::validateCall(const String& name, JsonVariantConst argument
     if (name == "get_device_capabilities" || name == "get_protocol_configuration" ||
         name == "create_config_draft") {
         if (!noArguments(arguments)) return false;
+    } else if (name == "list_configuration_templates") {
+        const char* keys[] = {"query", "cursor", "limit"};
+        if (!keysAre(arguments, keys, 3) || !text(arguments, "query", false, 128) || !validPage()) return false;
+    } else if (name == "get_configuration_template") {
+        if (!idOnly(arguments, "templateId")) return false;
+    } else if (name == "copy_configuration_template") {
+        const char* keys[] = {"templateId", "itemIds", "pinMappings"};
+        if (!keysAre(arguments, keys, 3) || !text(arguments, "templateId", true, 128)) return false;
+        if (!arguments["itemIds"].isNull()) {
+            if (!arguments["itemIds"].is<JsonArrayConst>()) return false;
+            JsonArrayConst items = arguments["itemIds"].as<JsonArrayConst>();
+            if (items.size() > 64) return false;
+            for (JsonVariantConst item : items) {
+                if (!item.is<const char*>() || String(item.as<const char*>()).length() > 96) return false;
+            }
+        }
+        if (!arguments["pinMappings"].isNull()) {
+            if (!arguments["pinMappings"].is<JsonObjectConst>()) return false;
+            JsonObjectConst mappings = arguments["pinMappings"].as<JsonObjectConst>();
+            if (mappings.size() > 32) return false;
+            for (JsonPairConst mapping : mappings) {
+                if (String(mapping.key().c_str()).length() > 160 || !mapping.value().is<int>() ||
+                    mapping.value().as<int>() < 0 || mapping.value().as<int>() > 255) return false;
+            }
+        }
     } else if (name == "recommend_device_configuration") {
         const char* keys[] = {"baseRevision", "conversationId", "recommendationSessionId", "items"};
         if (!keysAre(arguments, keys, 4) || !text(arguments, "baseRevision", true) ||

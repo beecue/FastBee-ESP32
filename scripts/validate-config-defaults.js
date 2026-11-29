@@ -166,6 +166,38 @@ function validateProtocolDefaults(issues) {
     }
 }
 
+function validateAiDefaults(issues) {
+    const aiPath = path.join(DATA_CONFIG_DIR, 'ai.json');
+    if (!fs.existsSync(aiPath)) {
+        issues.push('data/config/ai.json: default AI config is missing');
+        return;
+    }
+    const aiDoc = readJson(aiPath);
+    if (Object.prototype.hasOwnProperty.call(aiDoc, 'apiKey')) {
+        issues.push('data/config/ai.json: apiKey must not be present in factory defaults');
+    }
+    if (aiDoc.baseUrl !== 'https://api.deepseek.com') {
+        issues.push('data/config/ai.json: baseUrl must default to https://api.deepseek.com');
+    }
+    if (aiDoc.model !== 'deepseek-chat') {
+        issues.push('data/config/ai.json: model must default to deepseek-chat');
+    }
+    if (aiDoc.mcpBaseUrl !== 'https://ca.fastbee.cn') {
+        issues.push('data/config/ai.json: mcpBaseUrl must default to https://ca.fastbee.cn');
+    }
+    if (aiDoc.useCloudAssistant !== false) {
+        issues.push('data/config/ai.json: useCloudAssistant must default to false (local conversation first)');
+    }
+    if (aiDoc.onlineAssistantUrl !== 'https://www.fastbee.cn/doc/ai-assistant.html') {
+        issues.push('data/config/ai.json: onlineAssistantUrl must default to the FastBee online assistant page');
+    }
+    const header = readText(path.join(ROOT_DIR, 'include', 'core', 'AiConfig.h'));
+    if (!header.includes('useCloudAssistant = false') ||
+        !header.includes('onlineAssistantUrl = "https://www.fastbee.cn/doc/ai-assistant.html"')) {
+        issues.push('include/core/AiConfig.h: AiConfig defaults must match data/config/ai.json');
+    }
+}
+
 function readArgValue(prefix) {
     const direct = process.argv.find((arg) => arg.startsWith(`${prefix}=`));
     if (direct) return direct.slice(prefix.length + 1);
@@ -358,6 +390,7 @@ function main() {
     validateDefaultAdmin(issues);
     validateFeatureDefaults(issues);
     validateProtocolDefaults(issues);
+    validateAiDefaults(issues);
     const stageRootArg = null; // staging validation disabled - only single version now
     const latestOnly = false;
 

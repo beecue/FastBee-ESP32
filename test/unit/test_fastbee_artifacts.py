@@ -382,6 +382,10 @@ spiffs,   data, spiffs,  0x300000,0x100000,
             self.assertIn("--env=esp32-F4R0", command)
             self.assertIn("--www-dir={}".format(source_www), command)
             self.assertEqual(check_call.call_args.kwargs["cwd"], temp_dir)
+            capability_arg = next(item for item in command if item.startswith("--capability-input="))
+            capability_path = capability_arg.split("=", 1)[1]
+            self.assertEqual(check_call.call_args.kwargs["env"]["FASTBEE_WEB_CAPABILITY_INPUT"], capability_path)
+            self.assertFalse(os.path.exists(capability_path))
 
 
 class TestPartitionTableValidator(unittest.TestCase):

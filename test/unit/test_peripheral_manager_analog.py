@@ -85,6 +85,7 @@ public:
         (folder/'core/PeripheralManager.h').write_text(header, encoding='utf-8')
         (folder/'core/AsyncExecTypes.h').write_text(r'''
 #pragma once
+unsigned long millis();
 extern bool managerBusy;
 extern unsigned managerHeld;
 #define pdMS_TO_TICKS(value) (value)

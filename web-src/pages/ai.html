@@ -74,6 +74,7 @@
                         <div class="ai-dock-heading"><h3>会话操作</h3></div>
                         <button id="ai-new-chat" type="button" class="ai-tool-button">新建对话</button>
                         <button id="ai-issue-draft" type="button" class="ai-tool-button">生成脱敏 Issue</button>
+                        <button id="ai-product-bundle" type="button" class="ai-tool-button">生成平台导入包</button>
                     </section>
                     <section class="ai-dock-note">
                         <strong>配置写入保护</strong>
@@ -100,11 +101,26 @@
                     <div class="ai-form-actions"><button id="ai-mcp-resume" type="button" class="fb-btn">恢复当前会话</button><button id="ai-mcp-disconnect" type="button" class="fb-btn">断开并清除会话</button></div>
                     <div class="ai-form-grid">
                         <label class="ai-field ai-field-full" for="ai-mcp-url">MCP 云端 HTTPS 地址<input id="ai-mcp-url" class="ai-config-input" type="url" placeholder="留空使用本地模式"></label>
-                        <label class="ai-field" for="ai-pair-code">一次性配对码<input id="ai-pair-code" class="ai-config-input" type="password" placeholder="在管理后台创建" autocomplete="off"></label>
-                        <label class="ai-field" for="ai-license-code">公司授权码<input id="ai-license-code" class="ai-config-input" type="password" maxlength="128" placeholder="FBMCP2. 公司授权码" autocomplete="off"></label>
-                        <label class="ai-field ai-field-full" for="ai-oauth-token">OAuth 令牌<input id="ai-oauth-token" class="ai-config-input" type="password" placeholder="仅保留在当前浏览器会话" autocomplete="off"></label>
                     </div>
-                    <div class="ai-form-actions"><button id="ai-save-mcp" type="submit" class="fb-btn">保存 MCP 地址</button><button id="ai-mcp-connect" type="button" class="fb-btn fb-btn-primary">配对并连接</button></div>
+                    <div class="ai-form-actions"><button id="ai-save-mcp" type="submit" class="fb-btn">保存 MCP 地址</button></div>
+                    <div class="ai-pairing-card" aria-label="设备配对码">
+                        <div class="ai-pairing-row"><span class="ai-pairing-label">设备编号</span><code id="ai-pairing-device">—</code></div>
+                        <div class="ai-pairing-row"><span class="ai-pairing-label">配对码</span><code id="ai-pairing-code">—</code><span id="ai-pairing-expiry" class="ai-pairing-expiry"></span></div>
+                        <div class="ai-form-actions">
+                            <button id="ai-pairing-refresh" type="button" class="fb-btn fb-btn-primary">更新配对码</button>
+                            <button id="ai-pairing-copy" type="button" class="fb-btn" disabled>复制配对码</button>
+                        </div>
+                        <div id="ai-pairing-status" class="ai-status-detail" role="status"></div>
+                    </div>
+                    <details class="ai-advanced" id="ai-advanced-pairing"><summary>高级：管理员 OAuth 配对（旧流程）</summary>
+                        <div class="ai-form-grid">
+                            <label class="ai-field" for="ai-pair-code">一次性配对码<input id="ai-pair-code" class="ai-config-input" type="password" placeholder="在管理后台创建" autocomplete="off"></label>
+                            <label class="ai-field" for="ai-license-code">公司授权码<input id="ai-license-code" class="ai-config-input" type="password" maxlength="128" placeholder="FBMCP2. 公司授权码" autocomplete="off"></label>
+                            <label class="ai-field ai-field-full" for="ai-oauth-token">OAuth 令牌<input id="ai-oauth-token" class="ai-config-input" type="password" placeholder="仅保留在当前浏览器会话" autocomplete="off"></label>
+                        </div>
+                        <div class="ai-form-actions"><button id="ai-mcp-connect" type="button" class="fb-btn fb-btn-primary">配对并连接</button></div>
+                        <p class="ai-status-detail">旧的管理员配对流程保留用于兼容；日常使用上方的自动配对码即可。</p>
+                    </details>
                     <details class="ai-advanced"><summary>使用 OAuth Authorization Code + PKCE（可选）</summary>
                         <label class="ai-field" for="ai-oauth-authorize">OAuth 授权端点<input id="ai-oauth-authorize" class="ai-config-input" type="url" placeholder="https://issuer.example/oauth/authorize"></label>
                         <label class="ai-field" for="ai-oauth-token-endpoint">OAuth 令牌端点<input id="ai-oauth-token-endpoint" class="ai-config-input" type="url" placeholder="https://issuer.example/oauth/token"></label>

@@ -21,6 +21,8 @@ private:
     void handleConfigGet(AsyncWebServerRequest* request);
     void handleConfigPut(AsyncWebServerRequest* request);
     void handleMcpConfigPut(AsyncWebServerRequest* request);
+    void handleAssistantModePut(AsyncWebServerRequest* request);
+    void handlePairingCodePost(AsyncWebServerRequest* request);
     void handleJobSubmit(AsyncWebServerRequest* request);
     void handleJobGet(AsyncWebServerRequest* request);
     void handleJobCancel(AsyncWebServerRequest* request);

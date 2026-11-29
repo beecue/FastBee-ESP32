@@ -6,8 +6,8 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { CAPABILITY_MACROS, parseIni, resolveBuildFlagsFromIni,
-    resolveWebBuildContext } = require('./web-profile');
+const { ASSET_CAPABILITY_REQUIREMENTS, CAPABILITY_MACROS, capabilityRuleSatisfied,
+    parseIni, resolveBuildFlagsFromIni, resolveWebBuildContext } = require('./web-profile');
 
 const ROOT = path.resolve(__dirname, '..');
 const OUTPUT = 'docs/generated-build-capabilities.md';
@@ -83,6 +83,28 @@ function render(report) {
     const labels = { included: '包含', excluded: '裁剪', 'not-declared': '未声明', 'implementation-missing': '未实现（宏已声明启用）' };
     for (const [key, macro] of Object.entries(CAPABILITY_MACROS)) {
         lines.push('| ' + cell(key + ' / ' + macro) + ' | ' + report.environments.map((env) => labels[env.capabilityStates[key]]).join(' | ') + ' |');
+    }
+    lines.push('', '## AI 助手能力语义', '',
+        '以下派生状态由上方构建宏与 Web 资产规则显式计算，不是独立构建宏。',
+        'FASTBEE_ENABLE_AI 显示“未声明”不得读作设备没有 AI 助手：该宏在 FeatureFlags.h 的固件默认值为 0（不编译本地模型对话 job），',
+        '与 Web resolver 的按 false 处理一致；AI 助手入口与 MCP 配置桥由 FASTBEE_ENABLE_MCP_CONFIG 承载，unified_flags 已对全部正式环境显式声明 =1。',
+        'AI 页面资产按 aiAssistant 或 mcpConfigBridge 任一包含即发布；出厂 ai.json 另预置在线助手地址与 MCP 基地址，运行时启用仍受功能配置与资源预算约束。', '',
+        '| 派生能力 | ' + report.environments.map((env) => cell(env.environment)).join(' | ') + ' |',
+        '| --- | ' + report.environments.map(() => '---').join(' | ') + ' |');
+    const aiAssetNames = ['pages/ai.html', 'js/modules/ai.js', 'css/ai.css'];
+    const aiAssetContext = (env) => ({ compiledCapabilities: Object.fromEntries(
+        Object.entries(env.capabilityStates).map(([key, state]) => [key, state === 'included'])) });
+    const derivedRows = [
+        ['AI 助手入口与 MCP 配置桥（aiAssistant ∨ mcpConfigBridge）',
+            (env) => env.capabilityStates.aiAssistant === 'included' || env.capabilityStates.mcpConfigBridge === 'included'],
+        ['AI 页面资产（' + aiAssetNames.join('、') + '，按 Web 资产规则解析）',
+            (env) => aiAssetNames.every((asset) =>
+                capabilityRuleSatisfied(ASSET_CAPABILITY_REQUIREMENTS[asset] || [], aiAssetContext(env)))],
+        ['本地模型对话 job（FASTBEE_ENABLE_AI 编译值，未声明按固件默认 0）',
+            (env) => env.capabilityStates.aiAssistant === 'included']
+    ];
+    for (const [label, included] of derivedRows) {
+        lines.push('| ' + cell(label) + ' | ' + report.environments.map((env) => (included(env) ? '包含' : '不含')).join(' | ') + ' |');
     }
     lines.push('', '## 可重现来源', '',
         '以下是去 BOM、CRLF 归一为 LF 后的 UTF-8 文本 SHA256，避免 Git 换行策略导致误报；不是镜像或原始字节 SHA256。没有时间戳、绝对路径或设备信息。', '',

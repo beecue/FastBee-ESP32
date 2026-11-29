@@ -254,9 +254,12 @@ void McpConfigRouteHandler::setupRoutes(AsyncWebServer* server) {
 #endif
 }
 
-bool McpConfigRouteHandler::admit(AsyncWebServerRequest* request, bool heavy) {
+bool McpConfigRouteHandler::admit(AsyncWebServerRequest* request, bool heavy, bool developerRequired) {
     if (!ctx_->requireSameOrigin(request)) return false;
-    if (!ctx_->requireAuth(request) || !ctx_->requireDeveloperMode(request)) return false;
+    if (!ctx_->requireAuth(request)) return false;
+    // 仅 handleCapabilities 以 developerRequired=false 调用：非秘密元数据/revision
+    // 供设备页产品包预览等浏览器只读流程使用；快照、全部写入与维护路由保持开发者模式。
+    if (developerRequired && !ctx_->requireDeveloperMode(request)) return false;
     if (!service_) {
         ctx_->sendError(request, 503, "MCP configuration service unavailable");
         return false;
@@ -323,7 +326,9 @@ void McpConfigRouteHandler::sendDocument(AsyncWebServerRequest* request,
 }
 
 void McpConfigRouteHandler::handleCapabilities(AsyncWebServerRequest* request) {
-    if (!admit(request, true)) return;
+    // capabilities 只返回非秘密元数据（revision、有界限额、分节清单），
+    // 设备页产品包预览等只读流程不要求开发者模式；同源、认证与 heavy 守卫不变。
+    if (!admit(request, true, false)) return;
     if (!service_) {
         ctx_->sendError(request, 503, "MCP configuration service unavailable");
         return;

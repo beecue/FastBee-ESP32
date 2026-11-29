@@ -335,6 +335,7 @@ bool LCDManager::initialize(const PeripheralConfig& config)
     _lastUpdate = millis();
     _initTime = _lastUpdate;
     _lastReassert = _lastUpdate;
+    showSystemInfo();
     
     LOG_INFOF("LCD Manager: Initialized successfully (%dx%d, contrast=%d)", _width, _height, contrast);
     return true;
@@ -727,6 +728,7 @@ void LCDManager::updateSensorEntry(const String& id, const String& label, float 
             entry.timestamp = millis();
             entry.valid = true;
             entry.configVersion = configVersion;
+            showSensorPage(_currentSensorPage);
             return;
         }
     }
@@ -750,6 +752,7 @@ void LCDManager::updateSensorEntry(const String& id, const String& label, float 
     _sensorEntries.push_back(entry);
     
     LOG_INFOF("LCD Manager: Registered sensor entry '%s' (%s)", id.c_str(), label.c_str());
+    showSensorPage(_currentSensorPage);
 }
 
 void LCDManager::invalidateSensorEntry(const String& id)

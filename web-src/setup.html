@@ -15,7 +15,7 @@
                 <div class="setup-status-panel">
                     <div class="setup-status-row">
                         <span class="setup-status-label" id="lblStatus">Status:</span>
-                        <span id="connStatus" class="setup-status-value is-disconnected">Checking...</span>
+                        <span id="connStatus" class="setup-status-value is-disconnected">-</span>
                     </div>
                     <div class="setup-status-row">
                         <span class="setup-status-label" id="lblIp">IP Address:</span>
@@ -43,7 +43,7 @@
         </div>
     </div>
     <script>
-        var T={zh:{pageTitle:'FastBee WiFi 配网',pageSubtitle:'配置设备的 WiFi 连接',lblStatus:'状态：',lblIp:'IP 地址：',lblSsid:'WiFi 名称 (SSID)',lblPwd:'密码',scanBtn:'扫描 WiFi 网络',connectBtn:'连接',loginLink:'进入登录页',phSsid:'输入或选择 WiFi 名称',phPwd:'输入 WiFi 密码',scanning:'扫描中...',noNet:'未发现 WiFi 网络',scanFail:'扫描失败：',connecting:'正在连接 WiFi...',waitMsg:'正在连接，请等待 10 秒后刷新。',connOk:'已连接，可访问：http://',connYes:'已连接',connNo:'未连接',checking:'检测中...'},en:{pageTitle:'FastBee WiFi Setup',pageSubtitle:'Configure WiFi connection',lblStatus:'Status:',lblIp:'IP Address:',lblSsid:'WiFi Name (SSID)',lblPwd:'Password',scanBtn:'Scan WiFi Networks',connectBtn:'Connect',loginLink:'Go to Login Page',phSsid:'Enter or select WiFi name',phPwd:'Enter WiFi password',scanning:'Scanning...',noNet:'No WiFi networks found',scanFail:'Scan failed:',connecting:'Connecting to WiFi...',waitMsg:'Connecting, please wait 10s and refresh.',connOk:'Connected, access at: http://',connYes:'Connected',connNo:'Not connected',checking:'Checking...'}};
+        var T={zh:{pageTitle:'FastBee WiFi 配网',pageSubtitle:'配置设备的 WiFi 连接',lblStatus:'状态：',lblIp:'IP 地址：',lblSsid:'WiFi 名称 (SSID)',lblPwd:'密码',scanBtn:'扫描 WiFi 网络',connectBtn:'连接',loginLink:'进入登录页',phSsid:'输入或选择 WiFi 名称',phPwd:'输入 WiFi 密码',scanning:'扫描中...',noNet:'未发现 WiFi 网络',scanFail:'扫描失败：',connecting:'正在连接 WiFi...',provFailed:'连接失败：',connOk:'已连接，可访问：',connYes:'已连接'},en:{pageTitle:'FastBee WiFi Setup',pageSubtitle:'Configure WiFi connection',lblStatus:'Status:',lblIp:'IP Address:',lblSsid:'WiFi Name (SSID)',lblPwd:'Password',scanBtn:'Scan WiFi Networks',connectBtn:'Connect',loginLink:'Go to Login Page',phSsid:'Enter or select WiFi name',phPwd:'Enter WiFi password',scanning:'Scanning...',noNet:'No WiFi networks found',scanFail:'Scan failed:',connecting:'Connecting to WiFi...',provFailed:'Connection failed: ',connOk:'Connected, access at: ',connYes:'Connected'}};
         var lang=(localStorage.getItem('language')||navigator.language||'zh').indexOf('zh')>=0?'zh':'en';
         function applyLang(){var t=T[lang];['pageTitle','pageSubtitle','lblStatus','lblIp','lblSsid','lblPwd','scanBtn','connectBtn','loginLink'].forEach(function(k){var e=document.getElementById(k);if(e)e.textContent=t[k];});document.getElementById('ssid').placeholder=t.phSsid;document.getElementById('password').placeholder=t.phPwd;}
         applyLang();
@@ -97,44 +97,47 @@
             document.getElementById('ssid').value = ssid;
             document.getElementById('password').focus();
         }
+        var POLL_INTERVAL_MS = window.__fbi || 1000, POLL_TIMEOUT_MS = window.__fbt || 90000;
+        var pollTimer = null, pollDeadline = 0;
+        function stopPoll() { pollDeadline = 0; if (pollTimer !== null) { clearTimeout(pollTimer); pollTimer = null; } }
+        window.addEventListener('pagehide', stopPoll);
+        function realStaIp(ip) { return !!ip && ip !== '0.0.0.0' && ip !== '192.168.4.1'; }
+        function showSuccess(data) {
+            var text = T[lang].connOk + 'http://fastbee.local';
+            if (data.mdnsDomain && data.mdnsDomain !== 'fastbee') text += ' http://' + data.mdnsDomain + '.local';
+            text += ' http://' + data.ipAddress;
+            showMessage(text, 'success');
+            var status = document.getElementById('connStatus');
+            status.textContent = T[lang].connYes;
+            status.className = 'setup-status-value is-connected';
+            document.getElementById('ipAddr').textContent = data.ipAddress;
+        }
+        function endPoll(text) { stopPoll(); showMessage(T[lang].provFailed + text, 'error'); document.getElementById('connectBtn').disabled = false; }
         document.getElementById('wifiForm').addEventListener('submit', async function(e) {
             e.preventDefault();
-            var btn = document.getElementById('connectBtn');
-            btn.disabled = true;
-            btn.textContent = T[lang].connecting;
+            document.getElementById('connectBtn').disabled = true;
             showMessage(T[lang].connecting, 'info');
             var formData = new FormData(this);
-            try {
-                await fetch('/api/wifi/connect', { method: 'POST', body: formData });
-                showMessage(T[lang].waitMsg, 'success');
-                setTimeout(checkStatus, 10000);
-            } catch (e) {
-                showMessage(T[lang].waitMsg, 'info');
-                setTimeout(checkStatus, 10000);
-            }
-            btn.disabled = false;
-            btn.textContent = T[lang].connectBtn;
-        });
-        async function checkStatus() {
-            try {
-                var resp = await fetch('/api/network/config');
-                var data = await resp.json();
-                var status = document.getElementById('connStatus');
-                var ip = document.getElementById('ipAddr');
-                if (data.connected) {
-                    status.textContent = T[lang].connYes;
-                    status.className = 'setup-status-value is-connected';
-                    ip.textContent = data.ipAddress || '-';
-                    showMessage(T[lang].connOk + data.ipAddress, 'success');
-                } else {
-                    status.textContent = T[lang].connNo;
-                    status.className = 'setup-status-value is-disconnected';
-                    ip.textContent = '-';
+            try { await fetch('/api/wifi/connect', { method: 'POST', body: formData }); } catch (err) { }
+            pollDeadline = Date.now() + POLL_TIMEOUT_MS;
+            var tick = async function() {
+                pollTimer = null;
+                var data = null;
+                try {
+                    var resp = await fetch('/api/wifi/status');
+                    var json = await resp.json();
+                    data = json && json.data ? json.data : null;
+                } catch (err) { }
+                if (data) {
+                    if (data.provisioningState === 'failed') { endPoll(data.provisioningError || 'timeout'); return; }
+                    if (data.connected === true && realStaIp(data.ipAddress)) { stopPoll(); showSuccess(data); return; }
                 }
-            } catch (e) { console.error('Status check failed:', e); }
-        }
-        document.getElementById('connStatus').textContent = T[lang].checking;
-        checkStatus();
+                if (!pollDeadline) return;
+                if (Date.now() >= pollDeadline) { endPoll('timeout'); return; }
+                pollTimer = setTimeout(tick, POLL_INTERVAL_MS);
+            };
+            pollTimer = setTimeout(tick, POLL_INTERVAL_MS);
+        });
     </script>
 </body>
 </html>

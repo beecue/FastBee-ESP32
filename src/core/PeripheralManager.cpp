@@ -2802,7 +2802,7 @@ GPIOState PeripheralManager::readPin(uint8_t pin) {
     return readPin(id);
 }
 
-GPIOState PeripheralManager::readPin(const String& peripheralId) {
+GPIOState PeripheralManager::readPin(const String& peripheralId, uint32_t* sampledAtMs) {
     RecursiveMutexGuard lock(_mutex);
     auto config = getPeripheral(peripheralId);
     if (!config) return GPIOState::STATE_UNDEFINED;
@@ -2842,12 +2842,16 @@ GPIOState PeripheralManager::readPin(const String& peripheralId) {
         return level ? GPIOState::STATE_HIGH : GPIOState::STATE_LOW;
     }
 
-    return readGpioStateLocked(*config, &peripheralId, nullptr);
+    GPIOState state = readGpioStateLocked(*config, &peripheralId, nullptr);
+    if (sampledAtMs && (state == GPIOState::STATE_LOW || state == GPIOState::STATE_HIGH)) {
+        *sampledAtMs = static_cast<uint32_t>(millis());
+    }
+    return state;
 }
 
 // 热路径零分配版本：普通 GPIO 数字输入直接物理读取，全程无堆操作；
 // Modbus/雷达/编码器/RF 等依赖 String 接口的特例外设回退委托原实现
-GPIOState PeripheralManager::readPinByCStr(const char* peripheralId) {
+GPIOState PeripheralManager::readPinByCStr(const char* peripheralId, uint32_t* sampledAtMs) {
     RecursiveMutexGuard lock(_mutex);
     auto config = getPeripheralCStrLocked(peripheralId);
     if (!config) return GPIOState::STATE_UNDEFINED;
@@ -2858,10 +2862,14 @@ GPIOState PeripheralManager::readPinByCStr(const char* peripheralId) {
         config->type == PeripheralType::RADAR_SENSOR ||
         config->type == PeripheralType::ENCODER ||
         config->type == PeripheralType::RF_MODULE) {
-        return readPin(String(peripheralId));
+        return readPin(String(peripheralId), sampledAtMs);
     }
 
-    return readGpioStateLocked(*config, nullptr, peripheralId);
+    GPIOState state = readGpioStateLocked(*config, nullptr, peripheralId);
+    if (sampledAtMs && (state == GPIOState::STATE_LOW || state == GPIOState::STATE_HIGH)) {
+        *sampledAtMs = static_cast<uint32_t>(millis());
+    }
+    return state;
 }
 
 bool PeripheralManager::writePin(uint8_t pin, GPIOState state) {

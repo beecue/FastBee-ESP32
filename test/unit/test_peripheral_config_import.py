@@ -22,7 +22,8 @@ class PeripheralConfigImportTests(unittest.TestCase):
         source = (ROOT / 'src/core/PeripheralManagerPersistence.cpp').read_text(encoding='utf-8')
         helpers = source[source.index('namespace {'):source.index('} // namespace') + len('} // namespace')]
         methods = '\n'.join(cpp_function(source, 'bool PeripheralManager::' + name + '(') for name in
-                            ('configurationImportPending', 'prepareConfigurationImport', 'commitConfigurationImport', 'saveConfiguration'))
+                            ('configurationImportPending', 'appendConfigurationImportEntry', 'prepareConfigurationImport',
+                             'finalizeConfigurationImport', 'commitConfigurationImport', 'saveConfiguration'))
         template = (ROOT / 'test/unit/cpp/peripheral_config_import_harness.cpp.in').read_text(encoding='utf-8')
         path = Path(cls.temp.name) / 'import.cpp'
         path.write_text(template.replace('HELPERS', helpers).replace('METHODS', methods), encoding='utf-8')

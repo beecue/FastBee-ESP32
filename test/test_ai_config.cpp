@@ -101,6 +101,62 @@ void test_stored_json_defaults_and_explicit_local_mode_are_preserved() {
     TEST_ASSERT_TRUE(publicJson.indexOf("apiKey\"") < 0);
 }
 
+void test_online_entry_defaults_compatibility_and_mode_privacy() {
+    AiConfig config;
+    String error;
+    TEST_ASSERT_EQUAL_STRING("https://www.fastbee.cn/doc/ai-assistant.html", config.onlineAssistantUrl.c_str());
+    TEST_ASSERT_FALSE(config.useCloudAssistant);
+
+    // 旧 ai.json 缺少新字段仍按新默认兼容读取，秘密与其他配置原样保留
+    JsonDocument legacy;
+    legacy["version"] = 1;
+    legacy["baseUrl"] = "https://api.deepseek.com";
+    legacy["apiKey"] = "legacy-secret";
+    legacy["model"] = "deepseek-chat";
+    legacy["mcpBaseUrl"] = "https://mcp.example.test";
+    TEST_ASSERT_TRUE(AiConfigStore::readStoredJson(legacy, config));
+    TEST_ASSERT_EQUAL_STRING("https://www.fastbee.cn/doc/ai-assistant.html", config.onlineAssistantUrl.c_str());
+    TEST_ASSERT_FALSE(config.useCloudAssistant);
+    TEST_ASSERT_EQUAL_STRING("legacy-secret", config.apiKey.c_str());
+    TEST_ASSERT_EQUAL_STRING("https://mcp.example.test", config.mcpBaseUrl.c_str());
+
+    // 显式云模式与自定义在线页可以保存并原样回写，模式保存不丢秘密
+    JsonDocument cloud;
+    cloud["baseUrl"] = "https://api.deepseek.com";
+    cloud["apiKey"] = "legacy-secret";
+    cloud["model"] = "deepseek-chat";
+    cloud["mcpBaseUrl"] = "https://mcp.example.test";
+    cloud["useCloudAssistant"] = true;
+    cloud["onlineAssistantUrl"] = "https://ai.internal.example/assistant";
+    TEST_ASSERT_TRUE(AiConfigStore::readStoredJson(cloud, config));
+    TEST_ASSERT_TRUE(config.useCloudAssistant);
+    JsonDocument stored;
+    AiConfigStore::writeStoredJson(config, stored);
+    TEST_ASSERT_TRUE(stored["useCloudAssistant"].as<bool>());
+    TEST_ASSERT_EQUAL_STRING("https://ai.internal.example/assistant", stored["onlineAssistantUrl"].as<const char*>());
+    TEST_ASSERT_EQUAL_STRING("legacy-secret", stored["apiKey"].as<const char*>());
+    TEST_ASSERT_EQUAL_STRING("https://mcp.example.test", stored["mcpBaseUrl"].as<const char*>());
+
+    // 公开 JSON 暴露非秘密在线入口字段，绝不包含 apiKey
+    JsonDocument publicDoc;
+    AiConfigStore::writePublicJson(config, publicDoc.to<JsonObject>(), true, true, "");
+    String publicJson;
+    serializeJson(publicDoc, publicJson);
+    TEST_ASSERT_TRUE(publicDoc["useCloudAssistant"].as<bool>());
+    TEST_ASSERT_EQUAL_STRING("https://ai.internal.example/assistant", publicDoc["onlineAssistantUrl"].as<const char*>());
+    TEST_ASSERT_TRUE(publicJson.indexOf("legacy-secret") < 0);
+    TEST_ASSERT_TRUE(publicJson.indexOf("apiKey\"") < 0);
+
+    // 在线入口地址按既有 HTTPS 安全校验，非法值整体失败关闭
+    TEST_ASSERT_TRUE(AiConfigStore::validateOnlineAssistantUrl("https://www.fastbee.cn/doc/ai-assistant.html", error));
+    TEST_ASSERT_FALSE(AiConfigStore::validateOnlineAssistantUrl("", error));
+    TEST_ASSERT_FALSE(AiConfigStore::validateOnlineAssistantUrl("http://www.fastbee.cn/doc/ai-assistant.html", error));
+    TEST_ASSERT_FALSE(AiConfigStore::validateOnlineAssistantUrl("https://user:pass@fastbee.cn/doc/ai-assistant.html", error));
+    JsonDocument bad;
+    bad["onlineAssistantUrl"] = "http://evil.example/assistant";
+    TEST_ASSERT_FALSE(AiConfigStore::readStoredJson(bad, config));
+}
+
 } // namespace
 
 void test_ai_config_group() {
@@ -108,4 +164,5 @@ void test_ai_config_group() {
     RUN_TEST(test_mcp_is_optional_and_provider_key_is_never_serialized);
     RUN_TEST(test_provider_and_mcp_limits_are_bounded);
     RUN_TEST(test_stored_json_defaults_and_explicit_local_mode_are_preserved);
+    RUN_TEST(test_online_entry_defaults_compatibility_and_mode_privacy);
 }

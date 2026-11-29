@@ -103,6 +103,35 @@ const tests = {
     assert(!text.includes(process.cwd()));
     const matrix = fs.readFileSync('scripts/validate-build-matrix.js', 'utf8');
     assert(matrix.includes("require('./generate-build-capabilities').checkReport(ROOT_DIR)"));
+  },
+  serial_provision_capability() {
+    const value = report.collect(ini);
+    assert.equal(value.environments.length, 9);
+    for (const env of value.environments) {
+      assert.equal(env.capabilityStates.serialProvision, 'included', env.environment);
+      assert.equal(env.capabilityDeclarations.serialProvision, '1', env.environment);
+    }
+  },
+  ai_assistant_semantics() {
+    const value = report.collect(ini);
+    const text = report.render(value);
+    assert.equal(value.environments.length, 9);
+    const localJobEnvs = value.environments
+      .filter((env) => env.capabilityStates.aiAssistant === 'included')
+      .map((env) => env.environment);
+    assert.deepEqual(localJobEnvs, ['esp32s3-F16R8']);
+    for (const env of value.environments) {
+      assert.equal(env.capabilityStates.mcpConfigBridge, 'included',
+        env.environment + ' must keep the AI entry and MCP config bridge');
+    }
+    assert(text.includes('## AI 助手能力语义'));
+    assert(text.includes('不得读作设备没有 AI 助手'));
+    const section = text.split('## AI 助手能力语义')[1].split('## 可重现来源')[0];
+    assert(section.includes('本地模型对话 job'));
+    for (const env of value.environments) {
+      const entryRow = section.split('\n').find((line) => line.startsWith('| AI 助手入口与 MCP 配置桥'));
+      assert(entryRow && entryRow.includes('| 包含 |'), env.environment + ' entry/bridge must be included');
+    }
   }
 };
 tests[process.argv[1]]();
@@ -128,6 +157,7 @@ for _name in (
     'unsupported_expression_rejected', 'unsupported_extends_rejected',
     'unresolved_board_rejected', 'stale_check_never_writes', 'missing_check_never_creates',
     'write_refuses_user_document', 'refresh_updates_generated_only', 'diagnostic_limits_preserved',
+    'serial_provision_capability', 'ai_assistant_semantics',
 ):
     setattr(BuildCapabilityReportTests, 'test_' + _name,
             lambda self, name=_name: self.run_case(name))

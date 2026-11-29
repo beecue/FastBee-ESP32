@@ -181,11 +181,15 @@ function assertFourMbCompileBoundary(iniText) {
             assert.strictEqual(shouldIncludeAsset(asset, context), expected,
                 `${environment}: optional publish resource ${asset}`);
         });
-        const aiSupported = environment === 'esp32s3-F16R8';
-        ['js/modules/ai.js', 'pages/ai.html', 'css/ai.css'].forEach((asset) => {
-            assert.strictEqual(shouldIncludeAsset(asset, context), aiSupported,
+        // AI 助手入口与 MCP 配置桥覆盖全部九个正式环境（由 FASTBEE_ENABLE_MCP_CONFIG=1
+        // 承载，跨仓契约 tools/device-ai-cross-repo-contract.test.mjs 固定）；
+        // 仅本地模型对话 job 的编译保持 esp32s3-F16R8 独有。
+        ['js/modules/ai.js', 'js/modules/product-bundle.js', 'pages/ai.html', 'css/ai.css'].forEach((asset) => {
+            assert.strictEqual(shouldIncludeAsset(asset, context), true,
                 `${environment}: AI publish resource ${asset}`);
         });
+        assert.strictEqual(context.compiledCapabilities.aiAssistant, environment === 'esp32s3-F16R8',
+            `${environment}: local AI model job compile capability stays esp32s3-F16R8-only`);
         assert.strictEqual(shouldIncludeAsset('pages/protocol.html', context), true,
             `${environment}: MQTT/Modbus protocol page must remain available`);
         assert.strictEqual(shouldIncludeMenu('protocol', context), true,

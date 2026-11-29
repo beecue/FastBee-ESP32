@@ -956,6 +956,18 @@ const server = createServer(async (request, response) => {
     return;
   }
 
+  if ((url.pathname === '/api/periph-exec/enable' || url.pathname === '/api/periph-exec/disable') && method === 'POST') {
+    const body = await readPayload(request);
+    const rule = executionRules.find((item) => item.id === body.id);
+    if (!rule) {
+      sendJson(response, 404, { success: false, message: 'Rule not found' }, method);
+      return;
+    }
+    rule.enabled = url.pathname.endsWith('/enable');
+    sendJson(response, 200, { success: true, message: rule.enabled ? 'Rule enabled' : 'Rule disabled' }, method);
+    return;
+  }
+
   if ((url.pathname === '/api/periph-exec' || url.pathname === '/api/periph-exec/update') && method === 'POST') {
     const rule = await readPayload(request);
     const existing = executionRules.findIndex((item) => item.id === rule.id);
