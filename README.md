@@ -1,4 +1,4 @@
-# FastBee-Arduino
+# FastBee-ESP32
 
 > 面向 ESP32 系列的零代码 Web 物联网固件。烧录后通过浏览器完成配网、外设、协议和自动化规则配置。
 
@@ -44,21 +44,26 @@ flowchart LR
 | `esp32c6-F8R0` | ESP32-C6 | 8MB | 无 | 是 | WiFi 6 OTA 节点 |
 | `esp32s3-F8R0` | ESP32-S3 | 8MB | 无 | 是 | S3 无 PSRAM OTA 节点 |
 | `esp32s3-F8R8` | ESP32-S3 | 8MB | 8MB | 是 | S3 主力开发/控制器 |
+| `esp32s3-F16R0` | ESP32-S3 | 16MB | 无 | 是 | S3 16MB 无 PSRAM OTA 节点 |
 | `esp32s3-F16R8` | ESP32-S3 | 16MB | 8MB | 是 | 大容量网关/控制器 |
 
-以上 9 个环境均属于正式发布矩阵；环境名中的 `F` 表示 Flash 容量，`R` 表示 PSRAM 容量，`R0` 代表无 PSRAM。标准命名不再使用 `F8R4`，`R8` 统一表示 8MB PSRAM；4MB PSRAM 仅作为自定义厂商配置保留。
+以上 10 个环境均属于正式发布矩阵；环境名中的 `F` 表示 Flash 容量，`R` 表示 PSRAM 容量，`R0` 代表无 PSRAM。标准命名不再使用 `F8R4`，`R8` 统一表示 8MB PSRAM；4MB PSRAM 仅作为自定义厂商配置保留。
 
 4MB 环境使用单 app 分区，因此不提供 OTA；8MB/16MB 环境使用 `app0/app1` A/B 分区。`esp32-F4R0`、`esp32c3-F4R0`、`esp32c6-F4R0` 和 `esp32c6-F8R0` 不编译以太网与 4G；其他环境仍需对应硬件和运行时开关。编译/用户开关查看 `/api/features/status`，最终运行状态查看 `/api/system/status`。
 
 [自动生成的构建环境与 Web 能力矩阵](docs/generated-build-capabilities.md) 从当前配置生成，并由现有静态门禁检测过期；其中宏和资源选择不代表实物验证或运行时已初始化。
 
+选板时核对芯片、实际 Flash/PSRAM 容量、总线模式和分区。2MB/4MB PSRAM 模组不能按 R8 使用。RGB 触屏需专用构建，通用 S3 镜像不能代替。厂商自定义环境须单独验证驱动、接线、供电和 OTA 布局，不计入正式矩阵。详见[版本对比](https://www.fastbee.cn/doc/device/v2/getting-started/edition-comparison.html)。
+
 ## 快速开始
 
 ### 1. 在线烧录
 
-打开 [在线烧录工具](https://fastbee.cn/doc/device/deploy/esp32-flasher.html)，选择与芯片、Flash、PSRAM 完全匹配的合并固件，地址保持 `0x0`。如果自动复位失败，按一次 `EN/RST`；部分开发板需要按住 `BOOT` 后再开始烧录。
+打开 [在线烧录工具](https://www.fastbee.cn/doc/esp32-flasher.html)，选择与芯片、Flash、PSRAM 完全匹配的合并固件，地址保持 `0x0`。如果自动复位失败，按一次 `EN/RST`；部分开发板需要按住 `BOOT` 后再开始烧录。
 
 ### 2. 从源码编译和烧录
+
+正在迁移到 ESP-IDF 5.5.4 主导、Arduino ESP32 3.3.8 作为组件的混合构建。十个环境复用同一套业务代码。按[混合构建与同源对照](scripts/README.md#08g-esp-idf-混合构建与同源对照)准备依赖，使用 `npm run build:idf -- esp32-F4R0` 和 `npm run compare:idf -- esp32-F4R0` 离线验证。默认构建和部署仍走下方 PlatformIO 入口。候选出厂镜像不得用于保配置升级。
 
 前置依赖：Node.js 20+ 和 PlatformIO（VS Code 插件或 PlatformIO Core 命令行）。全新克隆不含生成好的 `data/www/*.gz`，构建时会用 `terser` 等本地依赖自动生成 Web 资源，因此先在项目根目录执行 `npm ci`：
 
@@ -66,16 +71,24 @@ flowchart LR
 # 首次克隆或 package-lock.json 变更后：安装 Web 构建依赖
 npm ci
 
-# 构建、生成 Web 资源、上传 LittleFS 和固件（连接开发板后执行）
-powershell -ExecutionPolicy Bypass -File scripts\deploy.ps1 -Env <env> -Port <serial-port>
-
 # 只构建，不烧录
 powershell -ExecutionPolicy Bypass -File scripts\deploy.ps1 -Env esp32s3-F8R8 -BuildOnly
 ```
 
-常用参数：`-Env` 选择环境，`-Port` 指定串口，`-Monitor` 烧录后打开串口，`-SkipFs`/`-SkipFirmware` 跳过某一部分，`-SkipWeb` 跳过 Web 资源生成。也可以直接使用 `pio run -e <环境>`，但发布时必须同时更新 LittleFS 与固件。注意上传 LittleFS 会重写整个文件系统分区；升级已配置的设备时使用 `-SkipFs` 保留配置，或先在 Web 控制台导出备份。
+**升级已配置设备前**，核对设备身份、实际分区表和活动 OTA 槽，备份同一设备的全部配置与非 Web 文件，确认新分区能容纳恢复内容。上传 LittleFS 会重写整个文件系统分区。`-SkipFs` 仅跳过该写入，不能保证保留配置。旧布局迁移不能只用 OTA 或 `-SkipFs`。
 
-4MB 环境的 MCP 发布布局为 `app0=0x340000`、LittleFS 偏移 `0x350000`、大小 `0x0B0000`（704 KiB）。从旧的 `app0=0x330000` 布局升级会改变文件系统偏移，不能只写应用分区来保留现场配置；必须先备份同一设备配置，再按部署工具的完整固件与文件系统流程升级并回读核验。
+| Flash | 需要识别的布局变化 |
+| --- | --- |
+| 4MB | app0 大小从 `0x330000` 改为 `0x340000`，LittleFS 起点变为 `0x350000`，容量 704 KiB |
+| 8MB | app1 起点从 `0x390000` 移至 `0x3B0000`，LittleFS 起点从 `0x710000` 移至 `0x750000`，容量从 960 KiB 减至 704 KiB |
+
+布局变化时按[分区说明](partitions/README.md)核对目标，执行完整固件和文件系统迁移，恢复同机备份并回读验证。以下为写入示例，先替换环境和端口占位符。发布时固件与 LittleFS 资源须匹配。
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\deploy.ps1 -Env <env> -Port <serial-port>
+```
+
+`-Monitor` 在烧录后打开串口，`-SkipFirmware` 跳过固件写入，`-SkipWeb` 跳过 Web 资源生成。仅编译应用也可使用 `pio run -e <环境>`。
 
 ### 3. 首次配置
 
@@ -261,10 +274,10 @@ test/              native、设备 API 和浏览器测试
 | 浏览器用例收集 | `npm run test:e2e:collect` | 确认全部 Playwright 用例可解析，不连接设备 |
 | 离线浏览器回归 | `npm run test:e2e:offline` | 在本地模拟服务上覆盖 AI 配对、规则安全启用和关键 Web 交互，不代表实机通过 |
 
-GitHub Actions 会继续执行 native 回归、9 个发布环境的固件与 LittleFS 构建，以及 Web 发布资源检查；真机冒烟和浏览器测试必须显式提供设备 STA 地址。
+GitHub Actions 会继续执行 native 回归、10 个发布环境的固件与 LittleFS 构建，以及 Web 发布资源检查；真机冒烟和浏览器测试必须显式提供设备 STA 地址。
 
 ```powershell
-# 静态、native、9 环境构建和合并产物校验
+# 静态、native、10 环境构建和合并产物校验
 powershell -ExecutionPolicy Bypass -Command ".\scripts\test-all.ps1 -Checks static,native,build,artifacts"
 
 # 设备 API 冒烟和完整 Web 页面巡检（将地址替换为设备 STA IP）
@@ -275,7 +288,7 @@ powershell -ExecutionPolicy Bypass -File scripts\device-web-smoke.ps1 -BaseUrl h
 powershell -ExecutionPolicy Bypass -File scripts\run-device-fleet-tests.ps1 -DeviceConfig <local-fleet-config.json> -BrowserTests:$false
 ```
 
-4MB 无 PSRAM 设备在高并发请求下可能触发 `503` 低内存保护；页面巡检应保留请求间隔并结合 `/api/system/metrics` 观察趋势。上述主机门禁验证源码、构建和固件产物，不代替设备上的 LittleFS 内容、配置迁移和重启恢复检查。详细步骤见 [测试与版本验证](https://fastbee.cn/doc/device/deploy/testing.html) 和 [发布检查清单](https://fastbee.cn/doc/device/deploy/stability-release-checklist.html)。
+4MB 无 PSRAM 设备在高并发请求下可能触发 `503` 低内存保护；页面巡检应保留请求间隔并结合 `/api/system/metrics` 观察趋势。上述主机门禁验证源码、构建和固件产物，不代替设备上的 LittleFS 内容、配置迁移和重启恢复检查。详细步骤见 [测试与版本验证](https://www.fastbee.cn/doc/device/v2/deploy/testing.html) 和 [发布检查清单](https://www.fastbee.cn/doc/device/v2/deploy/stability-release-checklist.html)。
 
 ## 许可证
 

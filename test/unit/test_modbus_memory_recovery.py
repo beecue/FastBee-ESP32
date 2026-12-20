@@ -37,10 +37,11 @@ class ModbusMemoryRecoveryTests(unittest.TestCase):
 #define pdMS_TO_TICKS(value) (value)
 #define LOG_INFO(...) ((void)0)
 #define LOG_WARNING(...) ((void)0)
-unsigned long nowMs=1000;
-unsigned long millis(){return nowMs;}
+// Model ESP32 millis() even where host unsigned long is 64 bits.
+uint32_t nowMs=1000;
+uint32_t millis(){return nowMs;}
 struct {void println(const char*){}} Serial __attribute__((unused));
-constexpr unsigned long MODBUS_MEMORY_RETRY_MS=30000;
+constexpr uint32_t MODBUS_MEMORY_RETRY_MS=30000;
 enum class ModbusRestartResult{Failed,Started,IdleNoEnabledTargets,DeferredBusy};
 struct ModbusLifecycleGuard{ModbusLifecycleGuard(bool,int){}bool isLocked()const{return true;}};
 struct Handler{bool running=false;bool isRunning()const{return running;}};
@@ -67,7 +68,7 @@ namespace FastBee{struct RuntimeFeatureManager{
 };}
 struct HealthMonitor{
  bool _modbusStoppedForMemory=true,_modbusRestorePendingForMemory=false;
- unsigned long _modbusRestoreRetryAtMs=0;
+ uint32_t _modbusRestoreRetryAtMs=0;
  void restore(){auto* pm=&protocol;
 RESTORE
  }
@@ -105,6 +106,30 @@ int main(){
  assert(protocol.queues==2&&protocol.modbusRestartPending&&h._modbusStoppedForMemory);
  // An active lease/deferred request is not replaced after its deadline.
  nowMs+=60000;h.healthSample();assert(protocol.queues==2&&h._modbusStoppedForMemory);
+ // A failed restart with a deadline just after rollover must not retry early.
+ reset();h=HealthMonitor{};nowMs=1000U-MODBUS_MEMORY_RETRY_MS;h.healthSample();
+ protocol.complete(ModbusRestartResult::Failed);
+ nowMs=UINT32_MAX;h.healthSample();
+ assert(protocol.queues==1&&h._modbusRestoreRetryAtMs==1000U);
+ nowMs=999;h.healthSample();assert(protocol.queues==1);
+ nowMs=1000;h.healthSample();h.healthSample();
+ assert(protocol.queues==2&&protocol.modbusRestartPending);
+ // A rejected queue can land exactly on tick zero. It still owes the full backoff.
+ reset();h=HealthMonitor{};protocol.modbusShutdownPending=true;
+ nowMs=0U-MODBUS_MEMORY_RETRY_MS;h.healthSample();
+ assert(protocol.queues==1&&h._modbusRestoreRetryAtMs==0&&h._modbusRestorePendingForMemory);
+ nowMs=UINT32_MAX;h.healthSample();assert(protocol.queues==1);
+ nowMs=0;h.healthSample();h.healthSample();
+ assert(protocol.queues==2&&h._modbusRestoreRetryAtMs==MODBUS_MEMORY_RETRY_MS);
+ assert(!protocol.modbusRestartPending&&h._modbusStoppedForMemory);
+ protocol.modbusShutdownPending=false;nowMs=MODBUS_MEMORY_RETRY_MS;h.healthSample();
+ assert(protocol.queues==3&&protocol.modbusRestartPending&&h._modbusStoppedForMemory);
+ protocol.complete(ModbusRestartResult::Started);h.healthSample();
+ assert(protocol.queues==3&&!h._modbusStoppedForMemory&&!h._modbusRestorePendingForMemory);
+ // A late sample just after rollover must honor a deadline just before it.
+ reset();h=HealthMonitor{};nowMs=UINT32_MAX-MODBUS_MEMORY_RETRY_MS;h.healthSample();
+ protocol.complete(ModbusRestartResult::Failed);
+ nowMs=1;h.healthSample();assert(protocol.queues==2&&protocol.modbusRestartPending);
 }
 '''.replace("DEFERRED", deferred).replace("CONSUME", consume).replace("RESTORE", restore).replace("RECONCILE", reconcile)
         compiler = shutil.which("g++") or shutil.which("clang++")
@@ -132,6 +157,18 @@ int main(){
             self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
             self.assertIn("check failed: protocol.queues==1&&h._modbusRestoreRetryAtMs==deadline",
                           result.stderr, "Original requeue bug must fail its specific assertion")
+            # A plain unsigned comparison used to requeue before rollover.
+            mutant = cpp.replace("static_cast<int32_t>(now - _modbusRestoreRetryAtMs) < 0",
+                                 "_modbusRestoreRetryAtMs != 0 && now < _modbusRestoreRetryAtMs")
+            self.assertNotEqual(mutant, cpp)
+            source.write_text(mutant, encoding="utf-8")
+            compiled = subprocess.run([compiler, "-std=c++17", str(source), "-o", str(executable)],
+                                      capture_output=True, text=True, timeout=40)
+            self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
+            result = subprocess.run([str(executable)], capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+            self.assertIn("check failed: protocol.queues==1&&h._modbusRestoreRetryAtMs==1000U",
+                          result.stderr)
 
 
 if __name__ == "__main__":

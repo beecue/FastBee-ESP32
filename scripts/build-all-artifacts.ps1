@@ -1,4 +1,4 @@
-﻿# FastBee-Arduino: Build All Artifacts Script
+﻿# FastBee-ESP32: Build All Artifacts Script
 # ==========================================
 # Unified Architecture v2.0 - Single Firmware Variant
 #
@@ -11,13 +11,14 @@
 #   • esp32c6-F8R0     → ESP32-C6, 8MB Flash, no PSRAM
 #   • esp32s3-F8R0     → ESP32-S3, 8MB Flash, no PSRAM
 #   • esp32s3-F8R8     → ESP32-S3, 8MB Flash + 8MB PSRAM
+#   • esp32s3-F16R0    → ESP32-S3, 16MB Flash, no PSRAM
 #   • esp32s3-F16R8    → ESP32-S3, 16MB Flash + 8MB PSRAM
 #
 # DEPRECATED: Product editions were removed; use the unified capability model.
 #              All features compile into single firmware; runtime budget control via FeatureBudget
 #
 # USAGE:
-#   powershell scripts\build-all-artifacts.ps1                    # Build all 9 variants
+#   powershell scripts\build-all-artifacts.ps1                    # Build all 10 variants
 #   powershell scripts\build-all-artifacts.ps1 -Env s3,F4R0       # Build specific env(s)
 #   powershell scripts\build-all-artifacts.ps1 -SyncFimDocs       # Build, then sync merged images
 #                                                                 # to the FastBee-doc fim directory
@@ -36,6 +37,7 @@
 #   fastbee-esp32c6-F8R0.bin
 #   fastbee-esp32s3-F8R0.bin
 #   fastbee-esp32s3-F8R8.bin
+#   fastbee-esp32s3-F16R0.bin
 #   fastbee-esp32s3-F16R8.bin
 #
 
@@ -50,6 +52,7 @@ param(
         "esp32c6-F8R0",
         "esp32s3-F8R0",
         "esp32s3-F8R8",
+        "esp32s3-F16R0",
         "esp32s3-F16R8"
     ),
     [string]$OutputDir = "dist\firmware\all-latest",
@@ -133,6 +136,7 @@ $OutputNameByEnv = @{
     "esp32c6-F8R0"   = "fastbee-esp32c6-F8R0.bin"
     "esp32s3-F8R0"   = "fastbee-esp32s3-F8R0.bin"
     "esp32s3-F8R8"   = "fastbee-esp32s3-F8R8.bin"
+    "esp32s3-F16R0"  = "fastbee-esp32s3-F16R0.bin"
     "esp32s3-F16R8"  = "fastbee-esp32s3-F16R8.bin"
 }
 $HardwareByEnv = @{
@@ -144,6 +148,7 @@ $HardwareByEnv = @{
     "esp32c6-F8R0"   = "ESP32-C6 8MB Flash"
     "esp32s3-F8R0"   = "ESP32-S3 8MB Flash"
     "esp32s3-F8R8"   = "ESP32-S3 8MB Flash + 8MB PSRAM"
+    "esp32s3-F16R0"  = "ESP32-S3 16MB Flash"
     "esp32s3-F16R8"  = "ESP32-S3 16MB Flash + 8MB PSRAM"
 }
 # 只收集完整固件文件(包含 bootloader + partitions + firmware + filesystem)
@@ -552,7 +557,7 @@ $thresholdFlashKB = 2048  # 2KB 红线
 $thresholdWarningKB = 512 # 500B 警告
 $appCapacityByFlashMB = @{
     4 = 0x340000  # partitions/4MB.csv app0 (3.25MB; single app)
-    8 = 0x380000  # partitions/8MB.csv app0/app1
+    8 = 0x3A0000  # partitions/8MB.csv app0/app1
     16 = 0x700000 # partitions/16MB.csv app0/app1
 }
 $capacityWarningPercent = 90

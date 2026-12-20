@@ -6,6 +6,7 @@
 #include <ArduinoJson.h>
 #include <Preferences.h>
 #include <LittleFS.h>
+#include <atomic>
 
 // 接口包含
 #include "core/interfaces/IAuthManager.h"
@@ -51,8 +52,9 @@ public:
     unsigned long scheduledRestartTime;
     uint32_t cacheDuration;  // 缓存时间(秒), 默认86400(24h), 0=no-cache
 
-    bool   webForegroundModeActive;
-    unsigned long webForegroundUntilMs;
+    std::atomic<bool> webForegroundModeActive;
+    std::atomic<bool> webForegroundDeadlineArmed{false};
+    std::atomic<uint32_t> webForegroundUntilMs;
 
     // 开发环境模式缓存（减少每次请求的文件IO）
     bool   devModeCacheValid;

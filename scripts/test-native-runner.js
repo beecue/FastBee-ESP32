@@ -34,7 +34,7 @@ assert.ok(testAll.includes('$nativeExitCode -eq 0 -or') &&
     testAll.includes('$nativeExitCode -eq 4294967295'),
     'native runner must accept signed and unsigned Windows all-passed exit statuses');
 
-assert.strictEqual(parseEnvironments([]).length, 9);
+assert.strictEqual(parseEnvironments([]).length, 10);
 assert.deepStrictEqual(parseEnvironments(['esp32c3-F4R0']), ['esp32c3-F4R0']);
 assert.deepStrictEqual(parseEnvironments(['esp32-F4R0,esp32c3-F4R0']), ['esp32-F4R0', 'esp32c3-F4R0']);
 assert.throws(() => parseEnvironments(['unknown']), /Unknown firmware environment/);

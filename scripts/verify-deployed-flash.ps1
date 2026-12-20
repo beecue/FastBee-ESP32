@@ -47,8 +47,8 @@ $knownTargets = @(
     },
     [pscustomobject]@{
         Device = "ESP32-S3-F8R0"; Environment = "esp32s3-F8R0"; Port = "COM7"; Chip = "esp32s3"
-        FlashSize = 0x800000; AppOffset = 0x10000; AppSize = 0x380000
-        FsOffset = 0x710000; FsSize = 0x0F0000; VariantPolicy = "canonical"
+        FlashSize = 0x800000; AppOffset = 0x10000; AppSize = 0x3A0000
+        FsOffset = 0x750000; FsSize = 0x0B0000; VariantPolicy = "canonical"
     }
 )
 

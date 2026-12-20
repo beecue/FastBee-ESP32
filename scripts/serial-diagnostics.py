@@ -7,6 +7,7 @@ This replaces the old one-off sniff/reset scripts with a single entry point:
 """
 
 import argparse
+import re
 import subprocess
 import sys
 import time
@@ -63,7 +64,8 @@ def reset_board(args):
 
 def open_serial(args, deadline):
     last_error = None
-    while time.time() < deadline:
+    while time.monotonic() < deadline:
+        stream = None
         try:
             # Configure modem-control lines before opening the handle. Creating
             # Serial(port=...) opens immediately with pyserial's default
@@ -82,35 +84,53 @@ def open_serial(args, deadline):
             stream.open()
             return stream
         except (SerialException, OSError) as exc:
+            if stream is not None:
+                stream.close()
+            # pyserial wraps both a failed device (31) and access denied (5)
+            # as PermissionError(13, ..., None, winerror). Do not guess from errno.
+            code = getattr(exc, "winerror", None)
+            if code is None:
+                match = re.search(r"(?:WinError |PermissionError\(13, .*?, None, )(31|5)\b", str(exc))
+                code = int(match[1]) if match else None
+            if code == 31:
+                raise SystemExit(
+                    f"{args.port}: WinError 31, USB device is not functioning. "
+                    "Check USB enumeration and the data cable before retrying."
+                ) from exc
+            if code == 5:
+                raise SystemExit(
+                    f"{args.port}: WinError 5, access denied. Check serial monitors and permissions."
+                ) from exc
             last_error = exc
             time.sleep(0.3)
     raise SystemExit(f"Could not open {args.port}: {last_error}")
 
 
 def capture_logs(args):
-    deadline = time.time() + args.open_timeout
+    deadline = time.monotonic() + args.open_timeout
     stream = open_serial(args, deadline)
     print(f"[capture] {args.port} @ {args.baud}, {args.duration}s", flush=True)
-    end_time = time.time() + args.duration
+    end_time = time.monotonic() + args.duration
     total = 0
-    while time.time() < end_time:
-        try:
-            data = stream.read(4096)
+    try:
+        while time.monotonic() < end_time:
+            try:
+                data = stream.read(4096)
+            except (SerialException, OSError):
+                stream.close()
+                stream = None
+                time.sleep(0.4)
+                stream = open_serial(args, min(end_time, time.monotonic() + args.open_timeout))
+                continue
             if data:
                 total += len(data)
                 sys.stdout.write(data.decode("utf-8", errors="replace"))
                 sys.stdout.flush()
-        except (SerialException, OSError):
-            try:
-                stream.close()
-            except Exception:
-                pass
-            time.sleep(0.4)
-            stream = open_serial(args, time.time() + args.open_timeout)
-    try:
-        stream.close()
-    except Exception:
-        pass
+    finally:
+        if stream is not None:
+            stream.close()
+    if total == 0:
+        raise SystemExit(f"{args.port}: port opened but no serial data. Boot status unknown.")
     print(f"\n[done] captured {total} byte(s)", flush=True)
 
 

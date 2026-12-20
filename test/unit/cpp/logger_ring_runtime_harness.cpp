@@ -68,9 +68,18 @@ static unsigned long clockMs = 100;
 unsigned long millis() { return clockMs; }
 void delay(int) {}
 struct Stream {
+    size_t writes = 0;
+    bool shortWrite = false;
+    bool rejectWrite = false;
+    std::string last;
     explicit operator bool() const { return true; }
     void begin(int) {}
     void println(const char*) {}
+    size_t write(const uint8_t* data, size_t size) {
+        ++writes;
+        last.assign(reinterpret_cast<const char*>(data), size);
+        return rejectWrite ? 0 : shortWrite ? size / 2 : size;
+    }
     int printf(const char*, ...) { return 0; }
 } Serial;
 bool getLocalTime(struct tm*, int) { return false; }
@@ -199,6 +208,54 @@ void verifyDeferredFileIO(LoggerSystem& logger, int producer) {
 }
 
 int main() {
+    {
+        LoggerSystem logger;
+        assert(logger.initialize());
+        logger.enableFileLogging(true);
+        logger.flushBuffer();
+        written.clear();
+        Stream port;
+        logger.setOutputStream(port);
+        const char* summary = "Health: full stack sample: 4/12 tasks <1KB, minHwm=628B took=20us";
+        uint8_t flags = 0;
+        logger.log(LOG_WARNING, summary, "", &flags);
+        const std::string framed = std::string("[1970-01-01 00:00:00] [WARN ] ") + summary;
+        assert(port.writes == 1 && port.last == framed + "\r\n" && flags == 0);
+        logger.flushBuffer();
+        assert(written == framed + "\n");
+        written.clear();
+        port.shortWrite = true;
+        logger.log(LOG_WARNING, std::string(512, 'x').c_str(), "module", &flags);
+        assert(port.writes == 2 && port.last.size() == LoggerSystem::LOG_BUF_SIZE + 1);
+        assert(flags == (4 | 8)); // Both the formatted line and the serial transfer were short.
+        assert(port.last.substr(port.last.size() - 2) == "\r\n");
+        logger.flushBuffer();
+        assert(written == port.last.substr(0, port.last.size() - 2) + "\n");
+        written.clear();
+        flags = 0;
+        logger.setLogLevel(LOG_ERROR);
+        logger.log(LOG_WARNING, summary, "", &flags);
+        assert(flags == 1 && port.writes == 2);
+        logger.enableSerialLogging(false);
+        logger.log(LOG_ERROR, summary, "", &flags);
+        assert(flags == (1 | 2) && port.writes == 2);
+        logger.enableSerialLogging(true);
+        port.shortWrite = false;
+        port.rejectWrite = true;
+        logger.log(LOG_ERROR, summary, "", &flags);
+        assert(flags == (1 | 2 | 4) && port.writes == 3);
+        port.rejectWrite = false;
+        logger.log(LOG_ERROR, summary, "", &flags);  // A later success cannot mask a prior short write.
+        assert(flags == 7 && port.writes == 4);
+        logger.flushBuffer();
+        const std::string fileLine = std::string("[1970-01-01 00:00:00] [ERROR] ") + summary + "\n";
+        assert(written == fileLine + fileLine + fileLine);
+        written.clear();
+        logger.enableFileLogging(false);
+        logger.setOutputStream(Serial);
+    }
+    assert(allocationCount == releaseCount);
+    allocationCount = releaseCount = 0;
     {
         LoggerSystem logger;
         assert(!logger._ringBuffer && !ringAllocation);

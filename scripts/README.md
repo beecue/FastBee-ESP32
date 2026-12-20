@@ -25,7 +25,7 @@ node scripts/audit-device-docs.mjs \
 |------|------|----------|
 | `doctor.ps1` | 检查 PlatformIO、Node、Git、串口和 native 工具链，部署或测试前优先运行 | `powershell -ExecutionPolicy Bypass -File scripts\doctor.ps1 -Port <serial-port>` |
 | `npm test` | 日常主机回归入口；运行静态门禁、Node/Python 单元测试、配置/UI/内存契约，与 CI 使用同一套清单 | `npm test` |
-| `test-all.ps1` | 发布前统一入口；默认在主机回归后继续运行 native 测试和九个固件环境编译，且与 CI 同口径：每个环境追加 LittleFS 构建（`pio run --target buildfs`）和 `test-build-artifacts.js --current-build` 产物校验；仅需固件快路径时传 `-SkipFs` | `powershell -ExecutionPolicy Bypass -File scripts\test-all.ps1` |
+| `test-all.ps1` | 发布前统一入口；默认在主机回归后继续运行 native 测试和十个固件环境编译，且与 CI 同口径：每个环境追加 LittleFS 构建（`pio run --target buildfs`）和 `test-build-artifacts.js --current-build` 产物校验；仅需固件快路径时传 `-SkipFs` | `powershell -ExecutionPolicy Bypass -File scripts\test-all.ps1` |
 | `deploy.ps1` | 构建并烧录指定 PlatformIO 环境的固件和 LittleFS 文件系统 | `powershell -ExecutionPolicy Bypass -File scripts\deploy.ps1 -Env <env> -Port <serial-port>` |
 | `build-all-artifacts.ps1` | 为所有版本生成发布固件包和 `manifest.json`；加 `-SyncFimDocs` 在产物校验后自动把合并镜像同步到 FastBee-doc 的 fim 目录（供在线烧录页使用） | `powershell -ExecutionPolicy Bypass -File scripts\build-all-artifacts.ps1 -CleanOutput` |
 | `sync-fim-to-docs.js` | 把 `dist\firmware\all-latest` 的合并发布镜像同步到 FastBee-doc `docs\device\fim`：校验 size/sha256、重写 flasher `manifest.json`、清理孤儿 `.bin`、强制 WP-95 复验；只写 fim 目录内 `*.bin`/`manifest.json`，提交与 docs 构建部署仍在 FastBee-doc 手动执行 | `node scripts/sync-fim-to-docs.js [--source=<dir>] [--fim-dir=<dir>] [--dry-run]` |
@@ -54,6 +54,8 @@ penv 的 PlatformIO core 版本钉在 `scripts/platformio-core-pin.json`（当�
 
 ### 8 小时 Web 功能验收
 
+Web 探针的 `headersMs` 记录收到响应头的时间，`rtt` 计至正文读完。状态请求重试、设备降级、活动末或冷却后内部 DRAM 缺样均阻断验收。只把 `dram8Free` 和 `dram8Largest` 用作内部内存指标。旧报告仍可查看墙钟跨度，设置 `--min-duration-hours` 时还要求同一进程、连续周期的状态采样单调时间跨度达标，且周期前、后和冷却阶段的状态字段齐全。首尾探针耗时不同会影响实际跨度，预留额外周期。
+
 每次使用新的输出目录；`--min-duration-hours 8` 会按每台设备首末样本的实际时间窗执行门禁，不能用较多但不足 8 小时的周期代替。命令完成后只有退出码为 0 且 `fleet-stability-verdict.json` 为 `PASS` 才算通过：
 
 ```powershell
@@ -69,7 +71,23 @@ node test/browser/fleet-stability-monitor.mjs `
 
 ### 24/72 小时严格只读验收
 
-该入口只发送公开 HTTP GET，并以 `--dtr 0 --rts 0` 读取串口，不登录、不注销、不执行外设动作、不重启、不修改配置。`summary.json` 按设备记录检查/周期成功率、P95/P99、HTTP 状态码、curl 18/28、HTTP 503、连续失败和恢复。中断后用原 live fleet 和运行目录续跑；停机间隔不计入要求的监控活跃时长。
+在 Windows 上用 `-FleetFile` 和 `-PinIdentity` 固定已独立核身的设备，每机提供唯一 `mac`。同时使用 `-NoMqtt` 时还需 `usbInstanceSha256`，即该串口的 Win32_PnPEntity.PNPDeviceID 按原大小写编码为 UTF-8 后的 SHA-256。仅用 `-PinIdentity` 的旧清单会在启动时冻结 USB 摘要。恢复时核对原摘要。采集前后及 HTTP 请求前核验 USB，至少两条完整 STA 与清单一致，再核实 SendARP、唯一可达邻居和公开状态 MAC。核身失败停止，不自动重绑。STA 每 30 秒输出一次时建议每板预留至少 75 秒，间隔须容纳各板串行采集与 HTTP。
+
+暂停消息实测时，HTTP 诊断使用 `-NoMqtt -PinIdentity`，仅串口使用 `-NoMqtt -NoHttp`。全菜单和全量压力入口不能保证排除消息页面与用例，传入 `--no-mqtt` 或 `-NoMqtt` 会在启动前拒绝。正式 Web 验收必须显式传设备清单并使用新目录。首末有效采样同时核对墙钟与单调时钟，编号中断、进程变化或超过调度与超时预算的间隔均不能计入连续时长。
+
+暂停采集 MQTT 时，加 `-NoMqtt` 和显式 `-FleetFile`。单板独立观察可在持主仓锁并重新核身后使用 `node scripts/test-device-health.js --no-mqtt --port COM7 --seconds 750 --json <新的报告路径>`。此模式使用 PlatformIO Python 流式提取白名单指标，省略 MQTT 统计。D6 低水位行的 `owner` 只代表当次启动确认的归属，旧格式无该字段，`unknown` 保持未知。最多保留 4096 个相对时间事件，其余计入 `eventsOmitted`。同时检查实际串口样本跨度、跳过原因及缺失间隔。短窗与中断续跑均不计入连续 24 小时 D6。
+
+独立 D6 连续诊断在持仓库锁后给 `long-term-device-monitor.ps1` 传入已核身的单机清单和 `-NoMqtt -NoHttp -PinIdentity -DurationHours 24 -SerialSeconds 87840 -MaxCycles 1`。额外时间用于覆盖首末完整组。父进程每 30 秒复核 USB，子进程从临时环境读取预期 STA，串口身份检查不会发送网络请求。短于 24 小时、未绑定或多次开口均不能合成有效窗口。历史 UART 和 HTTP 诊断目录可用 `python -B scripts/review-d6-window.py <窗口目录> --result-sha256 <独立留存的结果摘要>` 离线复核。缺失收据、样本不足或健康异常时退出非零。工具不跟随输入清单中的外部路径，原始输入仍需独立复核。
+
+每个 D6 采样周期的 `d6Flags` 位值 1、2、4、8、16 分别记录日志过滤、串口关闭、短写、格式化异常、采样跳过。同一次启动按 `d6Ms` 去重。零值只说明发送端未报告异常，仍须收到完整分组。旧固件缺字段时维持未知。损坏、跳过、重启或低于 512 B 的水位均会使诊断失败。
+
+串口记录中的 `telemetry.dramFree` 只采用内部 8 位 DRAM 指标，`psramFree` 只采用显式 PSRAM 指标。`heap8` 是协议日志的 MALLOC_CAP_8BIT 合计，`bootHeap` 是启动时 ESP.getFreeHeap()，两者都不能代替内部 DRAM。缺少内部指标时单独复核采样覆盖。
+
+`telemetry.taskStack` 对每次串口捕获保存完整 D6 汇总行数、最小水位（字节）、最后一条汇总、跳过原因计数、最多 48 条低水位明细和超额条数。明细与汇总可能分属不同周期，不能按任务编号跨启动推断归属。未捕获汇总时最小值为 null。每分钟 8 秒的短窗可能持续错过约 360 秒一次的 D6，须另取逐任务连续证据。`telemetry.mqtt` 按连接状态、有符号失败码和前台延迟分别计数，不能替代平台送达或规则执行结果。
+
+使用支持 gzip 的 curl。监测器不跟随重定向，要求 HTTP 200、传输完成和有效 UTF-8。首页须有登录标题和 HTML 结束标签。健康和状态接口须返回成功的 JSON、对应时间字段及健康状态或匹配的 STA 地址。正文无效、设备报告降级或内存危急均记为失败。受控 503 单独统计，仍阻止严格通过。首页检查不能替代清单摘要、页面交互或业务验收。
+
+该入口只发送公开 HTTP GET，并以 `--dtr 0 --rts 0` 读取串口，不登录、不注销、不执行外设动作、不重启、不修改配置。使用 curl 7.84 或更新版本读取声明长度。`summary.json` 按设备记录检查/周期成功率、宿主总时延 P95/P99、HTTP 状态码、curl 18/28、HTTP 503、连续失败和恢复。传输分段见 HTTP 明细。每台设备的各通道均须有双时钟覆盖的有效首末样本。休眠时间不能补足首末跨度。中断后可用原 live fleet 和运行目录续跑诊断，但续跑不能通过连续验收。正式结论还须核查业务和资源证据。
 
 ```powershell
 $fleetConfig = "artifacts/current-device-fleet-20260920.json"
@@ -163,7 +181,7 @@ node test/browser/node_modules/@playwright/test/cli.js test -c test/browser/play
 | `name` | 检查项名称，出现在测试报告中 |
 | `method` | HTTP 方法 |
 | `path` | API 路径 |
-| `profiles` | 检查适用的 API 矩阵；9 个正式发布环境使用 `unified`，旧 profile 值只保留给有针对性的兼容测试 |
+| `profiles` | 检查适用的 API 矩阵；10 个正式发布环境使用 `unified`，旧 profile 值只保留给有针对性的兼容测试 |
 | `auth` | 是否需要登录态；设备默认使用 HttpOnly `sessionId` Cookie，同时兼容 `session` 和 Authorization Bearer |
 | `type` | 特殊检查类型：`multi-session`、`bearer-over-cookie`、`expect-unavailable`、`expect-error`、`capability-optional` 等 |
 | `jsonBody` | POST/PUT 请求体 |
@@ -175,6 +193,135 @@ node test/browser/node_modules/@playwright/test/cli.js test -c test/browser/play
 - **基础可用性**: 登录、系统健康、系统指标、设备配置、网络状态、MQTT 状态、协议配置、外设、外设执行、批量请求。
 - **运行时开关功能**: Modbus、RuleScript、用户权限等功能在功能配置页按需启用。
 - **API 行为一致性**: 功能未启用时接口返回 404/405/501，缺少必要参数时返回 400。
+
+<a id="08f可选-esp-idf-混合构建与同源对照"></a>
+
+## 08g ESP-IDF 混合构建与同源对照
+
+ESP-IDF 编译 SDK，Arduino 作为组件提供 `setup()/loop()` 和外设库。候选入口与 PlatformIO 共用十个环境和业务源码，按[库版本锁](idf/libraries.json)与配置逐项核对。以下命令只做离线编译与校验。验证期间默认 CI、部署与回退构建继续使用 PlatformIO，单目标运行 `npm run test:firmware -- <环境名>`。
+
+比较报告的 `images.{pio,idf}.revisionAdmission` 给出镜像头和 SDK 共同接受的芯片、eFuse 块修订范围。现场写入前须核对实际修订、保留引导及当前启动槽。C3 混合候选最低为 v0.3。经典 ESP32 和 S3 的双核混合构建只对锁定的 IDF 5.5.4 `esp_ipc.c` 透传任务创建调用，用同次启动的两个永久句柄与本次快照匹配。缺失或冲突时归属未知。比较阶段核对编译命令、源码摘要、ELF 和 map。SDK 或配置变化须重新审核。
+
+经典 ESP32 按板卡以 40 MHz 构建，C3、C6、S3 为 80 MHz。C6 的镜像编码按芯片解释。ESP32-F8R8 和 S3-F8R8 使用现有 QSPI 配置，S3-F16R8 使用 OPI，并校验同版本 SDK 的 TinyUSB 驱动。核实板卡总线、PSRAM 实际初始化和可用连续块后才能判断运行能力。双核 Idle 和 IPC 各配置为每核 1536 B。相对原 1024 B 配置，两类栈合计多预留 2048 B。实机还需测量启动低点和最大连续块。单核保留 SDK 默认值。
+
+### 安装普通 PlatformIO 平台与 SDK
+
+在仓库根目录用 PowerShell 执行。准备 Git、Node.js 20+、Python 3.11 和足够的磁盘空间，首次检出用 `npm ci` 恢复 Node 依赖。建议使用较短的检出路径。先用 `Get-PSDrive -PSProvider FileSystem` 查看可用空间，每个目标均需保留独立的两份构建及归档。依赖安装阶段需要访问 PyPI、GitHub、PlatformIO 和乐鑫组件仓库。
+
+已有匹配安装可跳过 SDK 安装。入口默认从当前用户的 `.platformio` 查找 `penv` 和 `packages`，也可用 `PLATFORMIO_CORE_DIR` 指向独立的普通 PlatformIO 安装。不要指向专用板卡的冻结目录。版本以 [PlatformIO Core 锁](platformio-core-pin.json)、[项目平台声明](../platformio.ini) 和 [入口检查](idf/entry.py) 为准。
+
+| 用途 | 包及版本 | 安装来源 |
+| --- | --- | --- |
+| 平台 | PlatformIO Core 6.1.19、pioarduino 55.03.38 | PyPI 的 `platformio` 和 [platform-espressif32 55.03.38](https://github.com/pioarduino/platform-espressif32/releases/tag/55.03.38) |
+| Arduino 基线 | `framework-arduinoespressif32` 3.3.8、`framework-arduinoespressif32-libs` 5.5.4+sha.735507283d | [Espressif Arduino 3.3.8](https://github.com/espressif/arduino-esp32/releases/tag/3.3.8) 的 core 和 libs |
+| IDF 源码 | `framework-espidf` 的 `version.txt` 为 5.5.4 | [pioarduino ESP-IDF v5.5.4](https://github.com/pioarduino/esp-idf/releases/tag/v5.5.4) |
+| 编译器 | `toolchain-xtensa-esp-elf` 和 `toolchain-riscv32-esp` 均为 14.2.0+20260121 | 平台包的 `platform.json`，由 pioarduino 安装器按主机选择 |
+| 构建工具 | `tool-cmake` 4.0.3、`tool-ninja` 1.13.1、`tool-esp-rom-elfs` 2024.10.11 | 同一平台的 ESP-IDF 工具清单 |
+
+下面在新目录准备常规 SDK。仅执行 `pkg install`。临时配置分别触发 Arduino、ESP-IDF 和两种编译器的安装，不改仓库 `platformio.ini`。已有不同版本时保留原安装，选择新的空目录。后续命令在同一个终端执行，换终端时恢复 `PLATFORMIO_CORE_DIR`。
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$env:PLATFORMIO_CORE_DIR = Join-Path $PWD '.pio/idf-core'
+$pioPython = Join-Path $env:PLATFORMIO_CORE_DIR 'penv/Scripts/python.exe'
+$pin = (Get-Content -Raw -Encoding UTF8 scripts/platformio-core-pin.json | ConvertFrom-Json).platformioCore
+$setup = Join-Path $PWD ('tmp/fastbee-idf-setup-' + [guid]::NewGuid().ToString('N'))
+. ./scripts/firmware-build-lock.ps1
+$handle = Enter-FastBeeFirmwareBuildLock -ProjectRoot $PWD.Path -Label 'idf-sdk-install'
+try {
+    if (!(Test-Path -LiteralPath $pioPython)) {
+        py -3.11 -m venv (Join-Path $env:PLATFORMIO_CORE_DIR 'penv')
+        if ($LASTEXITCODE) { throw 'PlatformIO venv' }
+    }
+    & $pioPython -m pip install "platformio==$pin"
+    if ($LASTEXITCODE) { throw 'PlatformIO Core' }
+    New-Item -ItemType Directory -Path $setup -Force | Out-Null
+    @'
+[env]
+platform = https://github.com/pioarduino/platform-espressif32/releases/download/55.03.38/platform-espressif32.zip
+[env:arduino-tools]
+board = esp32dev
+framework = arduino
+[env:idf-tools]
+board = esp32-c3-devkitm-1
+framework = espidf
+'@ | Set-Content -Encoding ASCII -LiteralPath (Join-Path $setup 'platformio.ini')
+    & $pioPython -m platformio pkg install --project-dir $setup --no-save
+    if ($LASTEXITCODE) { throw 'PlatformIO SDK packages' }
+} finally {
+    Exit-FastBeeFirmwareBuildLock -Handle $handle
+}
+```
+
+### 独立的 IDF Python 与组件
+
+IDF 使用单独的虚拟环境。以下命令在首次安装时执行。已有独立环境可将 `FASTBEE_IDF_PYTHON` 指向其 Python 3.11+ 解释器，保持 [Python 依赖版本](idf/requirements.txt) 一致，不使用 `-O`。不要把这些依赖装进 PlatformIO 的 `penv`。
+
+```powershell
+py -3.11 -m venv .pio/idf-venv
+if ($LASTEXITCODE) { throw 'IDF venv' }
+& ./.pio/idf-venv/Scripts/python.exe -m pip install -r scripts/idf/requirements.txt
+if ($LASTEXITCODE) { throw 'IDF Python dependencies' }
+npm run prepare:idf
+if ($LASTEXITCODE) { throw 'IDF components' }
+```
+
+`prepare:idf` 按 [组件锁](idf/components.json) 从乐鑫组件仓库获取 `espressif/mdns` 1.11.0、`joltwallet/littlefs` 1.20.4，校验源码树后存入 `.pio/idf-components/`。已有目录会重新校验。编译时再次对照目标 Arduino 包的版本和组件摘要，关闭 IDF 联网解析，不依赖根目录的 `managed_components/`。可选的 `FASTBEE_IDF_LIBDEPS` 指向含各环境子目录的普通 `.pio/libdeps`，例如 `$env:FASTBEE_IDF_LIBDEPS = (Resolve-Path .pio/libdeps).Path`。不设置时由基线入口按 [库版本锁](idf/libraries.json) 从 PlatformIO 注册表安装。
+
+### 构建、对照与复验
+
+三个 npm 入口都使用主仓共享锁。锁忙时等待，不删锁。运行前确认出厂配置无现场凭据，构建和比较之间保持源文件、脚本、平台配置及依赖不变。单目标依次执行 `npm run build:idf -- esp32-F4R0` 和 `npm run compare:idf -- esp32-F4R0`。先复建四个芯片代表目标，再验证其他六个环境。
+
+若主机的 `cc1plus` 报内存不足，可在本次 PowerShell 进程中设置 `$env:PLATFORMIO_RUN_JOBS='4'` 再重新冷建失败目标。隔离的 PlatformIO 对照接受该正整数，混合工程的 Ninja 编译和链接共享同一容量的任务池。未设置时沿用工具默认值。核对 `baseline.json` 和 `built.json` 中的 `jobLimit`，保留失败记录。该设置只限制主机构建并发，设备内存及任务栈另行测量。
+
+```powershell
+$targets = 'esp32-F4R0','esp32c3-F4R0','esp32s3-F16R0','esp32c6-F8R0',
+    'esp32-F8R0','esp32-F8R8','esp32c6-F4R0','esp32s3-F8R0','esp32s3-F8R8','esp32s3-F16R8'
+foreach ($target in $targets) {
+    npm run build:idf -- $target
+    if ($LASTEXITCODE) { throw "build:idf $target" }
+    npm run compare:idf -- $target
+    if ($LASTEXITCODE) { throw "compare:idf $target" }
+}
+```
+
+- `build:idf` 冻结当前输入。`tmp/fastbee-idf/<chip>/<runhash>/p` 保存隔离 PIO 工程，`c` 保存 IDF 工程。C0 以同轮 PIO 实际编译对象、已打补丁的库、能力宏、分区和 SDK 模板生成 CMake 配置。首次构建后立即执行无改动增量构建，记录两次耗时，核对 ELF、应用、引导、分区、OTA 选择区和 SDK 配置。
+- 每次调用使用新的 `artifacts/idf/<环境名>/<UTC 时间戳>/`。先查 `status.json` 的 `exit`。构建轮的 `inputs.json`、`baseline.json`、`built.json` 和 `receipt.json` 用于追踪输入和产物。`pio/`、`idf/` 分别存放两侧证据，IDF 的 `commands.json`、`build.log`、`incremental.log` 和 `outputs.json` 可复查命令、退出码与摘要。
+- `compare:idf` 根据该环境 `latest.json` 定位成功的构建轮，复核摘要，在新轮输出 `compare.md`、`compare.json` 与 `idf-factory-with-fs.bin`。差值为混合候选减 Arduino。校验实际框架、静态 DRAM、IRAM、槽位、链接库、原子调用、启动头、OTA 以及复用的出厂 LittleFS 和 Web。冷建和增量摘要必须一致。静态差值不能推算运行期堆、任务栈或同机稳定性。
+- 出厂选择区按分区表定位，16 MiB 为 `0xD000`。工厂初始槽位不能证明现场活动槽。严禁用出厂整包覆盖现场。回退前核对同机完整备份、布局、活动应用和非 Web 文件，离线演练正反向恢复，再按授权写入和核验。4 MiB 单槽必须保留独立恢复路径。
+
+### 常见失败与恢复
+
+| 提示或现象 | 处理 |
+| --- | --- |
+| `IDF Python unavailable`、`Python dependency mismatch` | 核实 `FASTBEE_IDF_PYTHON` 和独立虚拟环境，在该解释器下按锁文件补装依赖。 |
+| `missing dependency`、版本不匹配 | 检查 `PLATFORMIO_CORE_DIR` 与 `packages` 下各包的 `package.json` 和 IDF 的 `version.txt`。仅安装 Arduino 可能缺少 IDF、CMake、Ninja 和 ROM ELF。按上面的两环境配置补装。 |
+| 组件摘要不符 | 保留异常目录供排查，移到仓内独立临时目录后重新执行 `npm run prepare:idf`。不要手改组件或降低校验要求。 |
+| 缺基线、`source mismatch`、`artifact mismatch` | 查构建轮的 `failure.txt`、`status.json` 和对应日志。保留失败轮次与原工作目录，修复后对相同目标重新执行构建和对照。不要手改 `latest.json` 或摘要。 |
+| 编译、链接、分区或原子校验失败 | 核对 `idf/commands.json` 中的失败步骤、对应日志和有效配置。检查路径长度、空间、LTO 选项、单文件原子操作编译选项和目标分区。比较阶段独立出错时，若构建输入和产物均未变化，可仅重跑 `compare:idf`。 |
+| Windows 上 IDF 阶段出现 `cc1plus.exe: out of memory` | 检查主机可用内存和提交余量。保留失败轮，在同一冻结输入下限制 Ninja 并发后重新冷建。该错误不能用来判定 ESP32 的运行时堆。 |
+
+Windows 的 Ninja 1.13.1 可通过 GNU Make jobserver 限制并发。下面的独立 PowerShell 会话为本轮创建三个令牌，连同本地任务最多四个。确认未在其他 jobserver 中运行。检查 `idf/build.log` 的 `active`，成功后仍须执行同目标的 `compare:idf`。该设置不控制 PIO 基线的并发。
+
+```powershell
+if ($env:MAKEFLAGS) { throw '请在独立 PowerShell 会话中运行' }
+$target = 'esp32-F8R0'
+$name = 'fastbee_' + [Guid]::NewGuid().ToString('N')
+$oldStatus = $env:NINJA_STATUS
+$pool = [Threading.Semaphore]::new(3, 3, $name)
+try {
+    $env:MAKEFLAGS = "-j --jobserver-auth=$name"
+    $env:NINJA_STATUS = '[%f/%t] active=%r '
+    npm run build:idf -- $target
+    if ($LASTEXITCODE) { throw "build:idf $target" }
+} finally {
+    $env:MAKEFLAGS = $null
+    $env:NINJA_STATUS = $oldStatus
+    $pool.Dispose()
+}
+npm run compare:idf -- $target
+if ($LASTEXITCODE) { throw "compare:idf $target" }
+```
 
 ## 构建与发布
 
@@ -216,6 +363,26 @@ node test/browser/node_modules/@playwright/test/cli.js test -c test/browser/play
 | `extract-device-flash.py` | 从完整备份验证分区并提取 LittleFS，保留原配置用于部署；不会格式化备份或覆盖已有提取目录 |
 
 面板实测脚本从 `FASTBEE_USERNAME` / `FASTBEE_PASSWORD` 读取凭据，默认沿用开发测试账号。显式传入 `--exercise-config` 才写入相同布局并检查持久化、无效配置拒绝及过期版本 `409`；该模式要求设备已开启开发者模式。报告不保存密码、登录令牌或配置内容。Flash 备份和提取文件可能含有真实网络/API 密钥，应仅保存在私有的 `artifacts` 目录。
+
+### 历史构建归档与清理
+
+用 PowerShell 7.2 或更高版本在仓库根目录运行 [maintain-build-storage.ps1](maintain-build-storage.ps1)。默认预览只读，输出候选路径、文件数和逻辑字节。压缩、硬链接和同时进行的构建都会影响磁盘实际可用量。
+
+```powershell
+pwsh -NoProfile -File scripts/maintain-build-storage.ps1
+pwsh -NoProfile -File scripts/maintain-build-storage.ps1 -Apply
+```
+
+完整执行会等候仓库构建锁，默认最多 120 秒。锁忙时保持现场并改期重试。只处理已退役的独立历史目录可加 `-HistoryOnly`，该模式不访问打包暂存内容。两种执行模式共用独占维护锁，均保留 JSON 报告到 `artifacts/storage-maintenance/`。
+
+| 范围 | 自动处理条件 |
+| --- | --- |
+| `.pio/fs-staging/` | 仅处理匹配构建编号、至少 14 天未动的独立打包目录。要求有压缩首页、配置与当前出厂文件相同，日志至多含空的 system.log。跳过链接、未知文件及自定义内容。 |
+| 2026-10-01 的 R4 迁移缓存 | 原工作区入口已失效且原清单与文件 SHA-256 一致时，按环境归档至少 30 天的 .o、.d 和 SCons 索引。ZIP 写完后读回每个条目并再次核对原文件，确认后删除对应缓存。 |
+| 同日 R6 及 2026-10-06 两项 C6 测试 | R6 仅清理已退役构建目录的 SCons 索引。C6 仅清理已核对配置的 build-cache 内匹配散列路径的缓存及索引。保留期均为 30 天。 |
+| Windows 上的 `artifacts/*-release/` | 目录和文件均冷置 30 天后，仅对 firmware.elf、firmware.map 尝试 NTFS 原位无损压缩，复核 SHA-256，保留原始路径。 |
+
+R4 的 ZIP 与报告按同一次 UTC 时间戳关联。恢复时先解压到仓库内独立的 `tmp/` 子目录，按原目录的 `<环境>-manifest.json` 逐项核对相对路径和 SHA-256，按需取回，勿覆盖当前构建。中断留下的 `.partial` 文件不可作为已验证归档。索引和散列缓存由后续构建重新生成。脚本不会按年龄删除整个 `artifacts/`、`fastbee-*` 工作区、固件、测试报告或设备备份。
 
 ## 已合并的旧脚本
 

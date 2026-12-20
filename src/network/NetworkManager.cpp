@@ -1630,7 +1630,7 @@ bool FBNetworkManager::loadNetworkConfig() {
 
         // 域名配置
         wifiConfig.customDomain = preferences.getString("custom_domain", NetConst::DEFAULT_MDNS_HOSTNAME);
-        wifiConfig.enableMDNS = preferences.getBool("enable_mdns", true);
+        wifiConfig.enableMDNS = preferences.getBool("enable_mdns", FASTBEE_USE_PSRAM != 0);
 
         LOG_INFO("NetworkManager: Configuration loaded successfully");
     return true;

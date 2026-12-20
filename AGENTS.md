@@ -1,4 +1,4 @@
-# FastBee-Arduino 项目协作说明
+# FastBee-ESP32 项目协作说明
 
 本文件供在本仓库工作的 AI 编程助手使用，也供维护者审核和调整协作约定。适用于仓库根目录及子目录；子目录如有更具体的 `AGENTS.md`，在该目录范围内遵循其补充要求。用户当前任务中的明确要求优先于本文的默认约定。
 
@@ -48,8 +48,8 @@ AI 助手的 MCP 云服务在独立仓库 `D:\project\gitlab\fastbee-admin` 开�
 ## 发布与在线烧录同步（2026-11-10）
 
 - 正式发布固件默认内置 `data/` 配置：`scripts/build-all-artifacts.ps1` 产出的 `dist/firmware/all-latest/fastbee-<env>.bin` 是合并固件（bootloader + 分区表 + 应用 + LittleFS），LittleFS 由 `pio run --target buildfs` 打包整个 `data/` 目录生成，因此烧录后设备即带 `data/config/` 默认配置（网络、外设、协议等）和 `data/www/` Web 资源；用户首次启动按 AP 配网流程使用，公开 `docs/` 样例不代表出厂配置。
-- 在线烧录页 https://www.fastbee.cn/doc/esp32-flasher.html 的固件来自 FastBee-doc 仓库 `docs/device/fim/`（本机 `D:\project\gitlab\FastBee-doc\docs\device\fim`）：该目录存放 9 个环境的合并固件和 `manifest.json`，FastBee-doc 的 `FastBeeArduinoFlasher.vue` 在 docs 构建期打包该目录，因此发布固件后必须把 `dist/firmware/all-latest/*.bin` 手动复制到该目录、保持 `manifest.json` 的环境清单与 `platformio.ini` 发布矩阵一致，再在 FastBee-doc 执行构建和部署才对新用户生效。
-- 自动同步：发布产物生成后必须执行 `node scripts/sync-fim-to-docs.js`（默认源 `dist/firmware/all-latest`、目标 `..\FastBee-doc\docs\device\fim`，可用 `--source=`/`--fim-dir=`/`FASTBEE_FIM_DIR` 覆盖，`--dry-run` 预演），脚本校验发布清单中的 size/sha256 与每个合并固件一致后复制 9 个镜像、重写 flasher 格式 `manifest.json`、清理目录中未被引用的 `.bin`，最后强制重跑 WP-95 校验，任一环失败即整体失败；构建入口可加 `-SyncFimDocs`（`scripts\build-all-artifacts.ps1 -SyncFimDocs`）在产物校验后自动接同步。**所有正式环境的合并固件缺一不可，禁止只上传应用 bin 或漏同步某个环境。**脚本只写 fim 目录内的 `*.bin` 和 `manifest.json`，不代替 FastBee-doc 侧的提交、`pnpm docs:build` 和部署——这两步完成后线上烧录页才更新；同步后用 `node scripts/validate-fim-manifest.js --require` 复核（校验器默认取相邻 checkout `..\FastBee-doc\docs\device\fim`，也可用 `FASTBEE_FIM_DIR` 或 `--fim-dir=` 指定；目录或清单缺失时仅告警，`--require` 才判失败）。
+- 在线烧录页 https://www.fastbee.cn/doc/esp32-flasher.html 的固件来自 FastBee-doc 仓库 `docs/device/fim/`（本机 `D:\project\gitlab\FastBee-doc\docs\device\fim`）：该目录存放 10 个环境的合并固件和 `manifest.json`，FastBee-doc 的 `FastBeeArduinoFlasher.vue` 在 docs 构建期打包该目录，因此发布固件后必须把 `dist/firmware/all-latest/*.bin` 手动复制到该目录、保持 `manifest.json` 的环境清单与 `platformio.ini` 发布矩阵一致，再在 FastBee-doc 执行构建和部署才对新用户生效。
+- 自动同步：发布产物生成后必须执行 `node scripts/sync-fim-to-docs.js`（默认源 `dist/firmware/all-latest`、目标 `..\FastBee-doc\docs\device\fim`，可用 `--source=`/`--fim-dir=`/`FASTBEE_FIM_DIR` 覆盖，`--dry-run` 预演），脚本校验发布清单中的 size/sha256 与每个合并固件一致后复制 10 个镜像、重写 flasher 格式 `manifest.json`、清理目录中未被引用的 `.bin`，最后强制重跑 WP-95 校验，任一环失败即整体失败；构建入口可加 `-SyncFimDocs`（`scripts\build-all-artifacts.ps1 -SyncFimDocs`）在产物校验后自动接同步。**所有正式环境的合并固件缺一不可，禁止只上传应用 bin 或漏同步某个环境。**脚本只写 fim 目录内的 `*.bin` 和 `manifest.json`，不代替 FastBee-doc 侧的提交、`pnpm docs:build` 和部署——这两步完成后线上烧录页才更新；同步后用 `node scripts/validate-fim-manifest.js --require` 复核（校验器默认取相邻 checkout `..\FastBee-doc\docs\device\fim`，也可用 `FASTBEE_FIM_DIR` 或 `--fim-dir=` 指定；目录或清单缺失时仅告警，`--require` 才判失败）。
 - **发布配置与烧录验收（2026-11-19）**：合并固件的 LittleFS 固定从仓库根目录 `data/` 打包，使用基本为空的出厂默认配置，不包含现场备份、用户启用项、WiFi/MQTT/模型 Key、设备账号或配对码；不得用 `docs/` 示例或现场提取配置替代。每次发布还必须完成 FastBee-doc 在线烧录页构建与部署，并核对环境选择、manifest 下载地址、浏览器实际下载、烧录后启动、AP 配网和 AI 助手入口可用；未执行真实浏览器下载或设备烧录时明确标 NOT_RUN，不能只以 manifest 通过宣称用户可烧录使用。
 - FastBee-doc 侧约束以该仓库 `AGENTS.md` 为准：在线烧录页为 `docs/esp32-flasher.md` 与 en 镜像，`FastBeeArduinoFlasher` 依赖 `docs/device/fim/`，移动固件目录须同步改组件。
 
@@ -66,7 +66,7 @@ AI 助手的 MCP 云服务在独立仓库 `D:\project\gitlab\fastbee-admin` 开�
 - 设备自助配对码链路（2026-11-17，Task 13/14/15）：设备经已认证同源的 `POST /api/ai/pairing-code` 按需生成配对码（10 字符，字符表 `ABCDEFGHJKMNPQRSTUVWXYZ23456789` 排除 0/1/I/L/O，5 分钟有效，`esp_fill_random`，不写 Flash，无免认证读取或 GET 接口）。打开已认证设备 AI 页面时优先恢复同标签页有效会话，未配对或会话已过期才自动生成并登记一次：未配对走连接器 `POST {mcpBaseUrl}/connector/v1/device-pair`（`{code, origin, device}`，设备信息与既有 `pair()` 一致但不携带公司授权码，自助命名空间 dept/user 0），已配对走 `POST /connector/v1/device-pairing-code`（既有 Bearer 会话）；页面可见且到期自动更新一次，隐藏页不周期刷新，手动“更新配对码”复用同一单航班管线并立即使旧码失效，旧异步响应不得覆盖最新码，失败只提供手动重试。文档站设备助手以设备编号（非秘密标识）+ 配对码经 `POST {mcpBaseUrl}/device-ai/v1/exchange` 兑换 30 分钟单设备 RS256 token（`device_id` 声明、scope 恰为 `fastbee.read fastbee.configure`、云端显式工具白名单强制单设备范围）。配对码只作为 HTTPS 请求正文与页面内存变量，不进入 URL、任何浏览器存储、日志、Git 或默认固件配置；打开在线助手的链接仍只携带 `deviceId`。旧的管理员 OAuth/公司授权码配对移入设备 AI 页高级兼容区，企业授权流程保持可用。
 - 设备 AI 页一次性自动配对交接（2026-11-22，onboarding handoff）：文档站向导以 `?onboarding=<32 位小写十六进制交接 ID>` 打开设备 AI 页；页面读取后立即用 `history.replaceState` 从设备 URL 清理该 ID，非法 ID 直接丢弃，交接状态（`{handoffId, targetOrigin}`）只存页面内存。`targetOrigin` 只从固件已验证的 `onlineAssistantUrl`（https）解析；仅当用户显式点击既有“打开在线 AI 助手”按钮、存在合法交接上下文且 `window.opener` 可用时，才在该次点击内先执行现有 `setBackgroundAllowed(true)`，再向该 origin `postMessage` 一次 `{type:'fastbee.device-ai.pairing.v1',handoffId,deviceId,code}`，不新开页面、不尝试其他 origin；无交接上下文时保持原 `window.open(..., 'noopener,noreferrer')` 独立打开。点击前不得隐式开启后台授权；配对码未登记成功、未配对、部署不匹配、无 opener、非法 query、旧代际或已过期码一律不投递；发送为一次性，发送成功后立即清除交接状态并 `window.opener = null` 切断设备页保留的 opener（在线向导自持 `deviceWindow` 引用，设备页保持打开与后台授权；独立打开分支不切断），pagehide/视图重置同样清除交接状态；在线向导不接受或发送失败时保留手动复制配对码路径。交接不新增任何设备或云端 API，复用既有配对码生成/登记管线。
 - `FASTBEE_ENABLE_MCP_MAINTENANCE` 控制维护执行器的编译期裁剪；ESP32-F4R0、ESP32-C3-F4R0、S3-F8R0/F8R8 与 esp32c6-F4R0 因 app 分区预算默认关闭并保留既有 MCP 配置功能，`FASTBEE_ENABLE_OTA=0` 环境的本地 OTA 返回 `CAPABILITY_UNSUPPORTED`。ESP32-F4R0 与 esp32c6-F4R0 另外关闭 RF 学习模块；ESP32-F4R0、ESP32-C3-F4R0 与 esp32c6-F4R0 关闭 IR 并排除 `IRremoteESP8266`；S3-F8R0/F8R8 另外关闭远程资源包和 LCD GB2312 字库。这些目标不得宣称支持对应裁剪能力。修改维护代码必须覆盖这些受限构建，不能通过删除容量检查或伪造支持状态交付。
-- 串口配网（2026-11-24）：`FASTBEE_ENABLE_SERIAL_PROVISION=1` 覆盖九个正式构建环境，使用换行 JSON `fastbee=serial-provision-v1`，仅在匿名纯 AP 或未联网 APSTA 下受理，启动 10 分钟后停止；它是编译能力，不是用户运行时开关，不增加 BLE 资源。WiFi 密码只在浏览器与设备串口之间传输并复用既有 `beginWifiProvisioning` 试连，不进入 URL、浏览器存储、云端、模型上下文或日志；临时串口与载荷缓冲区用后覆盖，同 `requestId` 不重复触发试连。普通串口日志必须忽略，真实串口 hello、错误密码、断线重试和 AP 回退未验收时标记 `NOT_RUN`。
+- 串口配网（2026-11-24）：`FASTBEE_ENABLE_SERIAL_PROVISION=1` 覆盖十个正式构建环境，使用换行 JSON `fastbee=serial-provision-v1`，仅在匿名纯 AP 或未联网 APSTA 下受理，启动 10 分钟后停止；它是编译能力，不是用户运行时开关，不增加 BLE 资源。WiFi 密码只在浏览器与设备串口之间传输并复用既有 `beginWifiProvisioning` 试连，不进入 URL、浏览器存储、云端、模型上下文或日志；临时串口与载荷缓冲区用后覆盖，同 `requestId` 不重复触发试连。普通串口日志必须忽略，真实串口 hello、错误密码、断线重试和 AP 回退未验收时标记 `NOT_RUN`。
 - 验证边界：真实 broker OTA、MCP 本地 OTA_UPLOAD/RESTART、恢复出厂及现场恢复、账号变更/解锁、GPIO 逻辑输出已有单项实机证据；外部实物反馈仍待验证。按用户 2026-11-07 的要求，本轮不执行连续 8h/24h/72h 观察，不得据此宣称长期稳定通过。Native 构建须保持单一 MSYS2 工具链及其 DLL 路径一致，全量结果以本次命令输出为准，历史成功或失败日志均不作为当前通过证据。
 - 平台产品联合导入包（2026-11-18）：设备端 AI 与文档站在线硬件 AI 的“生成平台导入包”共用确定性生成器 `web-src/modules/ai/product-bundle-export.js`（`build`/`validate`/`download`，不调用模型/网络、不读秘密；FastBee-doc 侧为同一 manifest 钉 SHA-256 的 vendor 同步副本，只经其同步脚本生成）。设备页面板 `web-src/modules/ai/product-bundle-panel.js` 只读采集 `/api/mcp/capabilities`（revision 首尾比对）及 device/system/network/peripherals/periph-exec/protocol 只读接口，不要求开发者模式、不调用写接口；包内绝不包含秘密、脱敏值（`********`/`[REDACTED]`）与受控字段，传感器 identifier 取固件实际上报 `dataField`，改名不静默替换（须与固件实际上报 ID 一致），deviceNum 冲突显式警告，`firmware_version` 数值化且 minor≥10 警告不塌缩。使用说明与导入后发布/MQTT 步骤见 [平台产品联合导入包使用说明](docs/product-bundle-export.md)；真实平台 dryRun/导入/发布/MQTT 闭环属另行授权验收，未执行时保持 NOT_RUN。
 
@@ -74,7 +74,7 @@ AI 助手的 MCP 云服务在独立仓库 `D:\project\gitlab\fastbee-admin` 开�
 
 - 固件修改沿用现有 manager/service/driver 分层，同时检查对应头文件、调用方和错误路径。外设访问、资源仲裁及电机动作通过既有服务处理，避免在 Web 路由或页面中绕开它们。
 - 区分“已编译”“用户已启用”和“运行时实际可用”。增加能力时同步检查编译宏、运行时开关、资源预算、API 和 Web 展示，不能只让页面显示为可用。
-- 对具有额外内存开销、且并非所有设备都必需的功能，优先纳入现有“功能配置”，复用 `RuntimeFeatureManager`、`features.json` 和资源预算机制，让用户按需启用。新增可选功能默认关闭，保留已有设备的用户选择，避免另建平行开关体系；按用户 2026-11-13 的明确要求，`aiAssistant` 是默认启用的例外，出厂预置 `https://ca.fastbee.cn`，但不内置 token、配对码、模型 Key 或设备凭据，配对码不预置于出厂配置或 Git，裁剪环境仍按编译能力和资源准入降级。出厂 `data/config/ai.json` 只含非秘密默认（`baseUrl=https://api.deepseek.com`、`model=deepseek-chat`、`mcpBaseUrl`、`onlineAssistantUrl=https://www.fastbee.cn/doc/ai-assistant.html`、`useCloudAssistant=false`，无 `apiKey`），旧配置缺字段按默认兼容；`PUT /api/ai/assistant-mode` 正文恰为 `{useCloudAssistant:boolean}`，沿用认证/同源/开发者模式有界写入且只改模式偏好，云模式下直接本地 job 以 `409 AI_CLOUD_ASSISTANT_SELECTED` 拒绝、不启动本地模型 worker，在线入口仅在 `active && 已配对 deviceId && (selfService || mcpReady)` 时先 `setBackgroundAllowed(true)` 再携带 `deviceId` 打开（自助配对码会话无需 OAuth `mcpReady`，旧管理员会话仍要求 `mcpReady`），自定义 MCP 部署与默认在线页不匹配时禁用并提示。生成的能力矩阵（`docs/generated-build-capabilities.md`）含派生的“AI 助手能力语义”小节：AI 助手入口与 MCP 配置桥及 AI 页面资产覆盖九个正式环境（由 `FASTBEE_ENABLE_MCP_CONFIG=1` 承载），本地模型对话 job 仅 `esp32s3-F16R8` 编译；`FASTBEE_ENABLE_AI` 未声明按固件默认 0 处理，不得读作设备没有 AI 助手。
+- 对具有额外内存开销、且并非所有设备都必需的功能，优先纳入现有“功能配置”，复用 `RuntimeFeatureManager`、`features.json` 和资源预算机制，让用户按需启用。新增可选功能默认关闭，保留已有设备的用户选择，避免另建平行开关体系；按用户 2026-11-13 的明确要求，`aiAssistant` 是默认启用的例外，出厂预置 `https://ca.fastbee.cn`，但不内置 token、配对码、模型 Key 或设备凭据，配对码不预置于出厂配置或 Git，裁剪环境仍按编译能力和资源准入降级。出厂 `data/config/ai.json` 只含非秘密默认（`baseUrl=https://api.deepseek.com`、`model=deepseek-chat`、`mcpBaseUrl`、`onlineAssistantUrl=https://www.fastbee.cn/doc/ai-assistant.html`、`useCloudAssistant=false`，无 `apiKey`），旧配置缺字段按默认兼容；`PUT /api/ai/assistant-mode` 正文恰为 `{useCloudAssistant:boolean}`，沿用认证/同源/开发者模式有界写入且只改模式偏好，云模式下直接本地 job 以 `409 AI_CLOUD_ASSISTANT_SELECTED` 拒绝、不启动本地模型 worker，在线入口仅在 `active && 已配对 deviceId && (selfService || mcpReady)` 时先 `setBackgroundAllowed(true)` 再携带 `deviceId` 打开（自助配对码会话无需 OAuth `mcpReady`，旧管理员会话仍要求 `mcpReady`），自定义 MCP 部署与默认在线页不匹配时禁用并提示。生成的能力矩阵（`docs/generated-build-capabilities.md`）含派生的“AI 助手能力语义”小节：AI 助手入口与 MCP 配置桥及 AI 页面资产覆盖十个正式环境（由 `FASTBEE_ENABLE_MCP_CONFIG=1` 承载），本地模型对话 job 仅 `esp32s3-F16R8` 编译；`FASTBEE_ENABLE_AI` 未声明按固件默认 0 处理，不得读作设备没有 AI 助手。
 - 功能开关应控制实际资源生命周期：未启用时避免初始化专属资源或启动后台任务，关闭后停止相关任务并安全释放可回收的专属 RAM/PSRAM；需要重启才能生效或无法动态回收的资源应明确说明。资源节省区分估算与实测，运行时关闭不等于减少固件 Flash 体积，Flash 体积优化通过编译期裁剪处理。
 - 修改配置结构、逻辑 ID 或协议字段时保留旧配置兼容；迁移失败不能静默重置用户配置。新增 API 或改变裁剪行为时检查 `scripts/device-api-test-matrix.json` 及相应契约测试。
 - 修改 Web 页面只编辑 `web-src/`，再通过构建脚本生成发布资源。`data/www/assets/logo.png` 与 `data/www/assets/favicon.ico` 是受 Git 跟踪的源资产例外，隔离构建时必须保留。
@@ -96,7 +96,7 @@ AI 助手的 MCP 云服务在独立仓库 `D:\project\gitlab\fastbee-admin` 开�
 | ESP32 | `esp32-F4R0`、`esp32-F8R0`、`esp32-F8R8` |
 | ESP32-C3 | `esp32c3-F4R0` |
 | ESP32-C6 | `esp32c6-F4R0`、`esp32c6-F8R0` |
-| ESP32-S3 | `esp32s3-F8R0`、`esp32s3-F8R8`、`esp32s3-F16R8` |
+| ESP32-S3 | `esp32s3-F8R0`、`esp32s3-F8R8`、`esp32s3-F16R0`、`esp32s3-F16R8` |
 
 - 环境名中的 `F` 表示 Flash，`R` 表示 PSRAM；内部 RAM 还需按芯片和运行时实际可用量评估。部署时核实实际容量、总线模式及初始化结果，不能只按环境名推断内存可用。
 - 跨芯片公共逻辑、内存管理、调度、协议或构建配置变更，应覆盖全部正式构建环境，并按芯片、PSRAM 有无及容量、板卡和业务负载分别记录实机结果。缺少对应硬件或证据时标记“待验证”，不以一台 S3 的结果代表其他组合。
@@ -148,7 +148,7 @@ npx --prefix test/browser playwright install chromium
 | Web 发布资源 | `node scripts/build-web-assets.js --env=esp32s3-F16R8` | 生成目标环境的 `data/www/`，不上传 |
 | 浏览器用例收集 | `npm run test:e2e:collect` | 检查用例能否解析，不证明界面功能通过 |
 | 离线浏览器回归 | `npm run test:e2e:offline` | 本地模拟服务上的交互及布局，不代表实机结果 |
-| 默认构建回归 | `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-all.ps1` | 默认启用 `static/native/build`：主机回归、Native 和九个正式固件环境构建；不含独立 `artifacts` 阶段及完整离线浏览器矩阵 |
+| 默认构建回归 | `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-all.ps1` | 默认启用 `static/native/build`：主机回归、Native 和十个正式固件环境构建；不含独立 `artifacts` 阶段及完整离线浏览器矩阵 |
 
 表中的 `esp32s3-F16R8` 只是示例，必须按实际改动选择目标环境。`npm run test:firmware` 不带环境参数会运行全部正式环境。`npm run test:e2e`、`test:e2e:device` 属于设备测试入口，不能当作默认离线测试执行。
 
@@ -186,6 +186,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/deploy.ps1 -Env esp3
 `deploy.ps1` 不带 `-BuildOnly` 会进入设备写入流程；执行前必须满足下节的目标核验和配置保留要求。RGB 触屏等专用板卡还需对应板级配置，不能仅凭同为 ESP32-S3 就使用通用构建替代。
 
 ## 设备操作与配置保护
+
+- ESP32-C3 原生 USB 需保留 GPIO18/19。Windows 设备管理器显示 COM 口后，分开确认 USB 枚举、串口开口、启动日志与 STA 身份。设备管理器代码 43 先查线材和 USB 接口，开口 WinError 31 查设备状态，WinError 5 查串口占用与权限。用 `scripts/serial-diagnostics.py` 默认无复位方式检查，零字节表示启动状态未知。重枚举后重新核对身份，禁止凭旧端口或旧 IP 直接写入。
+- C3 下载失败时先核对同一 USB 父设备是否当前在场、最近到达和移除时间。历史 COM 号或驱动状态正常不能证明设备仍在线。区分未枚举、自动进下载失败、已在 ROM 等待、应用启动后 USB 消失。仅在授权范围内做启动对照，保留原应用和配置。
+- C3 手动下载要求复位采样时 GPIO9 低、GPIO8 高。核对 BOOT、外接负载和上下拉，尤其是将 GPIO8 配为输出的板卡。应用配置不能证明复位瞬间电平。按住 BOOT，短按并松开 RESET，再松开 BOOT，重新核实身份及 ROM 响应。若仅应用启动后掉线，再查 GPIO18/19 复用、USB 控制器和睡眠。不要强驱绑带引脚或凭串口错误清空 Flash。见[乐鑫启动模式](https://docs.espressif.com/projects/esptool/en/latest/esp32c3/advanced-topics/boot-mode-selection.html)及[原生 USB 限制](https://docs.espressif.com/projects/esp-idf/en/v5.5.4/esp32c3/api-guides/usb-serial-jtag-console.html)。
+- 本项目已核对的 ESP32-C3FH4 OLED 板图中，RST2 接 GPIO9（BOOT），RST1 接 EN（复位）。GPIO8 有 R1 10 kΩ 上拉，板载 LED2 低电平点亮。OLED 的 SDA/SCL 分别接 GPIO5/6。板载 LED 亮灭不能证明下载状态，其他 C3 板按各自图纸核对。
+- C3 的 `reset run` 可能仍停在 ROM 下载等待。先核对启动模式、固件计时和联网状态。只有确认仍在下载等待、BOOT 已释放且有重启授权，才尝试一次整芯片复位并复查。不能仅凭 CPU running 断定应用启动，不能因串口静默反复重烧。
 
 - 设备测试、烧录、配置导入、重启和外设动作必须处于用户已授权范围。代码修改本身不代表要操作任何已连接设备；已有明确部署授权时，不重复询问相同授权。
 - 每次访问设备前核对连接目标与预期 MAC/芯片身份；网络访问核对当前 STA 地址，串口访问核对当前端口。历史 IP、串口编号和相同构建环境都不能单独证明是同一台设备。

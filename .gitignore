@@ -2,8 +2,17 @@
 # FastBee-Arduino - Git Ignore Rules
 # ==============================================================================
 
-# PlatformIO build directories
+# PlatformIO and local ESP-IDF/CMake build trees
 .pio/
+/build/
+/build-*/
+/cmake-build-*/
+/CMakeFiles/
+/CMakeCache.txt
+/cmake_install.cmake
+/build.ninja
+/.ninja_deps
+/.ninja_log
 
 # Python bytecode and test cache
 __pycache__/
@@ -16,6 +25,22 @@ __pycache__/
 # Build artifacts and distribution files
 dist/
 .archive-docs/
+*.o
+*.obj
+*.elf
+*.map
+*.bin
+*.hex
+*.uf2
+
+# Local release bundles (keep archives in source fixtures visible)
+/*.zip
+/*.7z
+/*.rar
+/*.tar
+/*.tar.gz
+/*.tar.xz
+/*.tgz
 
 # IDE/Editor configurations
 .vscode/
@@ -30,8 +55,13 @@ dist/
 *.swo
 *~
 
-# Node.js dependencies
+# Node.js dependencies and local environment overrides
 node_modules/
+.env
+.env.*
+!.env.example
+!.env.sample
+!.env.template
 
 # Python logging and configuration
 *.log
@@ -56,9 +86,9 @@ test/browser/artifacts/
 test/browser/test-regression-output.txt
 test/reports/
 playwright-report/
-tmp/test-results/
 /test-results/
 /artifacts/
+/ads1115-form-host-*/
 body*.txt
 docs/soak-report-*.html
 docs/soak-summary-*.json
@@ -82,19 +112,18 @@ sdkconfig.*.local
 # ESP-IDF component manager output (restorable via dependencies.lock; E1 2026-10-15 停止跟踪)
 managed_components/
 
-# Web frontend: source lives in web-src/, build artifacts are generated per-profile (lite/standard/full).
-# Run `node scripts/gzip-www.js` or use `deploy.ps1` (auto-generates if missing).
-# All files in data/www are dynamically generated except assets directory
-data/www/
-!data/www/assets/
-!data/www/assets/**
+# Generated from web-src/ by scripts/build-web-assets.js. Keep only the two source assets.
+/data/www/*
+!/data/www/assets/
+/data/www/assets/*
+!/data/www/assets/logo.png
+!/data/www/assets/favicon.ico
 
 # Temporary files
 /tmp/
 
 # Workspace snapshots and isolated build directories (repo-root only, never committed)
 /fastbee-*/
-temp-web-update.zip
 tmp-file-list.csv
 *.tmp
 *.temp

@@ -24,13 +24,15 @@ static unsigned taskCount = 3;
 static uint32_t scenarioHwm[TaskStackSnapshot::CAPACITY] = {0};
 static unsigned sdkCalls = 0;
 static std::vector<std::string> logs;
+static bool sdkOwners = false;
+static IpcTaskOwnerAttribution observedIpc;
 
 // The periodic sampler is observe-only: this stub must never be asked to
 // submit an IPC identity request.
 namespace FastBee {
 IpcTaskOwnerAttribution sampleIpcTaskOwners(int64_t, bool explicitRequest) {
     assert(!explicitRequest);
-    return IpcTaskOwnerAttribution{};
+    return observedIpc;
 }
 }
 
@@ -60,30 +62,81 @@ unsigned uxTaskGetSystemState(TaskStatus_t* entries, unsigned capacity, unsigned
             reinterpret_cast<const char*>(1), 100 + i, i % 5, i + 2, 0, 0,
             reinterpret_cast<void*>(1), scenarioHwm[i]};
     }
+    if (sdkOwners) {
+        entries[0].xHandle = xTaskGetIdleTaskHandleForCore(0);
+        entries[1].xHandle = xTaskGetIdleTaskHandleForCore(1);
+        entries[2].xHandle = xTimerGetTimerDaemonTaskHandle();
+        entries[2].xTaskNumber = UINT32_MAX;
+        entries[2].uxCurrentPriority = UINT32_MAX;
+    }
     nowUs += 240;
     return taskCount;
 }
 
-struct LoggerMock {
-    void warning(const char* line) { logs.emplace_back("W:").append(line); }
-    void error(const char* line) { logs.emplace_back("E:").append(line); }
-    void debug(const char* line) { logs.emplace_back("D:").append(line); }
+// @LEVELS@
+struct LoggerSystem {
+    LogLevel threshold = LOG_INFO;
+    uint8_t nextFailure = 0;
+private:
+    friend class HealthMonitor;
+    // @FLAGS@
+    void log(LogLevel level, const char* line, const char* module, uint8_t* flags) {
+        assert(flags && module && !*module && std::strlen(line) < 128);
+        if (level < threshold) {
+            *flags |= OutputFiltered;
+            return;
+        }
+        *flags |= nextFailure;
+        nextFailure = 0;
+        logs.emplace_back(level == LOG_INFO ? "I:" : level == LOG_ERROR ? "E:" : "W:").append(line);
+    }
 } LOGGER;
 #define LOG_WARNING(line) LOGGER.warning(line)
 #define LOG_ERROR(line) LOGGER.error(line)
-#define LOG_DEBUG(line) LOGGER.debug(line)
+// Production strips both low-level logging macros.
+#define LOG_DEBUG(line) ((void)0)
+#define LOG_INFO(line) ((void)0)
 
-struct HealthMonitor {
+struct SerialMock {
+    std::string latest;
+    size_t writes = 0;
+    size_t write(const uint8_t* data, size_t length) {
+        assert(length < 192 && data[length - 1] == '\n');
+        latest.assign(reinterpret_cast<const char*>(data), length);
+        ++writes;
+        return length;
+    }
+} Serial;
+namespace FastBee {
+struct FeatureBudgetRegistry {
+    static FeatureBudgetRegistry& instance() { static FeatureBudgetRegistry registry; return registry; }
+    void recheck() {}
+};
+}
+class HealthMonitor {
+public:
     bool severe = false, critical = false;
     unsigned long lastFullStackLogTime = 0;
+    uint8_t lastFullStackLogFlags = 0;
+    struct {
+        uint32_t freeHeap = UINT32_MAX, minFreeHeap = UINT32_MAX;
+        uint32_t dramFreeHeap = UINT32_MAX, dramLargestBlock = UINT32_MAX;
+        uint8_t heapFragmentation = UINT8_MAX;
+    } currentHealth;
+    uint8_t mqttQueueDepth = UINT8_MAX, sseClientCount = UINT8_MAX;
+    uint32_t pollDurationMs = UINT32_MAX;
     // @INTERVAL@
     // @THRESHOLD@
+    // @SKIPPED@
     bool isMemorySevere() const { return severe; }
     bool isMemoryCritical() const { return critical; }
     void logFullTaskStackWatermarks();
+    void logMetricsSummary();
+    void logPoolStats() {}
 };
 
 // @sampler@
+// @metrics@
 
 static size_t countPrefix(const char* prefix) {
     size_t n = 0;
@@ -106,6 +159,47 @@ int main(int argc, char** argv) {
     const unsigned long INTERVAL = HealthMonitor::FULL_STACK_SAMPLE_INTERVAL_MS;
     assert(INTERVAL >= 300000UL && INTERVAL <= 600000UL);
 
+    if (mode == "output_flags") {
+        nowMs = INTERVAL;
+        monitor.severe = true;
+        LOGGER.threshold = LOG_WARNING;
+        monitor.logFullTaskStackWatermarks();
+        assert(logs.empty() && monitor.lastFullStackLogFlags == (16 | 1));
+        monitor.logMetricsSummary();
+        const std::string previous = Serial.latest;
+        assert(previous.find(" d6Flags=17\n") != std::string::npos);
+        monitor.logFullTaskStackWatermarks();
+        monitor.logMetricsSummary();
+        assert(Serial.latest == previous && Serial.writes == 2 && sdkCalls == 0);
+        monitor.severe = false;
+        nowMs += INTERVAL;
+        LOGGER.threshold = LOG_ERROR;
+        LOGGER.nextFailure = 4;
+        taskCount = 2;
+        scenarioHwm[0] = 511; scenarioHwm[1] = 512;
+        monitor.logFullTaskStackWatermarks();
+        assert(logs.size() == 1 && countPrefix("E:") == 1 && monitor.lastFullStackLogFlags == (4 | 1));
+        nowMs += INTERVAL;
+        LOGGER.threshold = LOG_INFO;
+        LOGGER.nextFailure = 2;
+        monitor.logFullTaskStackWatermarks();
+        assert(monitor.lastFullStackLogFlags == 2);
+        nowMs += INTERVAL;
+        monitor.logFullTaskStackWatermarks();
+        monitor.logMetricsSummary();
+        assert(monitor.lastFullStackLogFlags == 0 && Serial.latest.find(" d6Flags=0\n") != std::string::npos);
+        return 0;
+    }
+    if (mode == "metrics_bound") {
+        monitor.lastFullStackLogTime = UINT32_MAX;
+        monitor.lastFullStackLogFlags = 31;
+        nowUs = int64_t{UINT32_MAX} * 1000000;
+        monitor.logMetricsSummary();
+        assert(Serial.writes == 1 && Serial.latest ==
+            "[METRICS] heap=4294967295 min=4294967295 dram8=4294967295 blk8=4294967295 "
+            "frag=255% mqtt_q=255 sse=255 poll=4294967295ms up=4294967295s d6Ms=4294967295 d6Flags=31\n");
+        return 0;
+    }
     if (mode == "interval_gate") {
         nowMs = 0;
         monitor.logFullTaskStackWatermarks();
@@ -149,6 +243,30 @@ int main(int argc, char** argv) {
         assert(logs.back().find("2/3 tasks <1KB, minHwm=100B took=") != std::string::npos);
         return 0;
     }
+    if (mode == "owners") {
+        nowMs = INTERVAL;
+        sdkOwners = true;
+        taskCount = 6;
+        for (unsigned i = 0; i < taskCount; ++i) scenarioHwm[i] = 1023;
+        monitor.logFullTaskStackWatermarks();
+        assert(sdkCalls == 1 && logs.size() == 7);
+        assert(anyContains("num=100 prio=2 state=0 hwm=1023B owner=idle-core0"));
+        assert(anyContains("num=101 prio=3 state=1 hwm=1023B owner=idle-core1"));
+        assert(anyContains("num=4294967295 prio=4294967295 state=2 hwm=1023B owner=timer-daemon"));
+        assert(anyContains("num=103 prio=5 state=3 hwm=1023B owner=unknown"));
+        assert(!anyContains("owner=ipc-") && !anyContains("0x"));
+        logs.clear();
+        nowMs += INTERVAL;
+        observedIpc.status = IpcOwnerStatus::Observed;
+        observedIpc.cores[0].taskNumber = 104;
+        observedIpc.cores[1].taskNumber = 103;
+        monitor.logFullTaskStackWatermarks();
+        assert(sdkCalls == 2 && logs.size() == 7);
+        assert(anyContains("num=103 prio=5 state=3 hwm=1023B owner=ipc-core1"));
+        assert(anyContains("num=104 prio=6 state=4 hwm=1023B owner=ipc-core0"));
+        assert(anyContains("num=105 prio=7 state=0 hwm=1023B owner=unknown"));
+        return 0;
+    }
     if (mode == "boundary") {
         nowMs = INTERVAL;
         taskCount = 2;
@@ -169,7 +287,7 @@ int main(int argc, char** argv) {
         assert(sdkCalls == 1);
         assert(countPrefix("E:Health: task stack low:") == 0);
         assert(countPrefix("W:Health: task stack low:") == 0);
-        assert(logs.back().find("D:Health: full stack sample ok: tasks=2 minHwm=2048B took=240us")
+        assert(logs.back().find("I:Health: full stack sample ok: tasks=2 minHwm=2048B took=240us")
                != std::string::npos);
         return 0;
     }
@@ -178,7 +296,7 @@ int main(int argc, char** argv) {
         monitor.severe = true;
         monitor.logFullTaskStackWatermarks();
         assert(sdkCalls == 0);  // memory gate refuses before any SDK scan
-        assert(logs.back() == "D:Health: full stack sample skipped: INTERNAL_MEMORY_BUDGET");
+        assert(logs.back() == "I:Health: full stack sample skipped: INTERNAL_MEMORY_BUDGET");
         assert(monitor.lastFullStackLogTime == INTERVAL);  // gate still advances
         monitor.severe = false;
         monitor.logFullTaskStackWatermarks();  // same tick: no retry storm
@@ -193,7 +311,7 @@ int main(int argc, char** argv) {
         freeBytes = TaskStackSnapshot::MIN_FREE_INTERNAL8 - 1;
         monitor.logFullTaskStackWatermarks();
         assert(sdkCalls == 0);
-        assert(logs.back() == "D:Health: full stack sample skipped: INTERNAL_MEMORY_BUDGET");
+        assert(logs.back() == "I:Health: full stack sample skipped: INTERNAL_MEMORY_BUDGET");
         return 0;
     }
     if (mode == "skip_small_block") {
@@ -201,7 +319,7 @@ int main(int argc, char** argv) {
         largestBytes = TaskStackSnapshot::MIN_LARGEST_INTERNAL8 - 1;
         monitor.logFullTaskStackWatermarks();
         assert(sdkCalls == 0);
-        assert(logs.back() == "D:Health: full stack sample skipped: INTERNAL_MEMORY_BUDGET");
+        assert(logs.back() == "I:Health: full stack sample skipped: INTERNAL_MEMORY_BUDGET");
         return 0;
     }
     if (mode == "unavailable") {
@@ -211,7 +329,7 @@ int main(int argc, char** argv) {
 #if defined(ESP_PLATFORM)
         assert(false && "sdk variant must observe");
 #else
-        assert(logs.back() == "D:Health: full stack sample skipped: SDK_TRACE_UNAVAILABLE");
+        assert(logs.back() == "I:Health: full stack sample skipped: SDK_TRACE_UNAVAILABLE");
 #endif
         return 0;
     }

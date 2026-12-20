@@ -15,6 +15,7 @@ const SUPPORTED_ENVIRONMENTS = [
     'esp32c6-F8R0',
     'esp32s3-F8R0',
     'esp32s3-F8R8',
+    'esp32s3-F16R0',
     'esp32s3-F16R8'
 ];
 const REQUIRED_DEPLOY_FILES = [
@@ -34,7 +35,8 @@ const ESP_FLASH_SIZE_NIBBLES = new Map([
 ]);
 const BUILD_INPUT_PATHS = [
     'platformio.ini', 'partitions', 'include', 'src', 'lib', 'data', 'web-src', 'patches',
-    'scripts/fastbee-artifacts.py', 'scripts/gzip-www.js'
+    'scripts/fastbee-artifacts.py', 'scripts/gzip-www.js', 'scripts/idf', 'scripts/optional-idf.js',
+    'CMakeLists.txt', 'dependencies.lock', 'vendor', 'package.json', 'package-lock.json'
 ];
 
 function sha256(filePath) {

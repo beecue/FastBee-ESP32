@@ -23,6 +23,7 @@ class LoggerRingRuntimeTests(unittest.TestCase):
         signatures = (
             "LoggerSystem::LoggerSystem(", "LoggerSystem::~LoggerSystem(",
             "bool LoggerSystem::initialize(", "void LoggerSystem::enableFileLogging(",
+            "void LoggerSystem::enableSerialLogging(",
             "void LoggerSystem::cancelFileLoggingRequest(",
             "void LoggerSystem::enableLogViewer(", "void LoggerSystem::appendRecentLine(",
             "size_t LoggerSystem::recentLogLineCount(",

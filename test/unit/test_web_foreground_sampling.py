@@ -15,7 +15,11 @@ class WebForegroundSamplingTests(unittest.TestCase):
         source = (ROOT / "src/network/WebHandlerContext.cpp").read_text(encoding="utf-8")
         note = braced_block(source, "void WebHandlerContext::noteWebRequestActivity(")
         maintain = braced_block(source, "void WebHandlerContext::maintainWebForegroundTaskBudget()")
+        manager = (ROOT / "src/network/WebConfigManager.cpp").read_text(encoding="utf-8")
+        active = braced_block(manager, "bool WebConfigManager::isForegroundRequestActive() const")
+        busy = braced_block(manager, "bool WebConfigManager::isWebBusy() const")
         cpp = r'''
+#include <atomic>
 #include <cassert>
 #include <cstdint>
 #include <cstring>
@@ -57,13 +61,24 @@ struct FastBeeFramework {
 };
 struct WebConfigManager {unsigned requests=0;void trackWebRequest(){++requests;}};
 struct WebHandlerContext {
- unsigned long webForegroundUntilMs=0;bool webForegroundModeActive=false;
+ std::atomic<uint32_t> webForegroundUntilMs{0};
+ std::atomic<bool> webForegroundModeActive{false},webForegroundDeadlineArmed{false};
+ bool transfer=false;
+ bool isStaticTransferActive()const{return transfer;}
  WebConfigManager config;WebConfigManager* webConfigManager=&config;
  void noteWebRequestActivity(unsigned long holdMs=3500){NOTE}
  void maintainWebForegroundTaskBudget(){MAINTAIN}
 };
+struct Observer {
+ WebHandlerContext* ctx;
+ bool isForegroundRequestActive()const{ACTIVE_BODY}
+ bool isWebBusy()const{BUSY_BODY}
+};
 int main(){
  auto& fw=*FastBeeFramework::getInstance();WebHandlerContext context;
+ Observer observer{&context};
+ nowMs=0x90000000U;
+ assert(!observer.isForegroundRequestActive() && !observer.isWebBusy());
  // Every 3 seconds a preview poll extends the 3.5 second hold. Acquisition
  // remains schedulable; repeated requests must not reset enabled task time.
  unsigned timerTicks=0;
@@ -88,8 +103,27 @@ int main(){
  // When initially pressured, a capable target recovers during the next poll.
  psram=true;freeBytes=10000;context.noteWebRequestActivity();assert(!fw.task.timer);
  nowMs+=1000;freeBytes=39000;context.noteWebRequestActivity();assert(fw.task.timer);
+ nowMs+=3500;context.maintainWebForegroundTaskBudget();
+ // Renew a pre-wrap hold past zero, then reject a shorter overlapping hold.
+ nowMs=0xfffff000U;context.noteWebRequestActivity(3000);
+ nowMs=0xffffff00U;context.noteWebRequestActivity(5000);
+ assert(context.webForegroundUntilMs==4744);
+ context.noteWebRequestActivity(50);
+ context.maintainWebForegroundTaskBudget();assert(!fw.task.network);
+ nowMs=4743;context.maintainWebForegroundTaskBudget();assert(!fw.task.network);
+ nowMs=4744;context.maintainWebForegroundTaskBudget();assert(fw.task.network);
+ // A stale inactive timestamp must not reactivate a long-expired hold.
+ nowMs=0xffffff00U;context.noteWebRequestActivity(256);
+ assert(observer.isForegroundRequestActive() && observer.isWebBusy());
+ nowMs=0;context.maintainWebForegroundTaskBudget();assert(fw.task.network);
+ nowMs=4;context.noteWebRequestActivity(500);
+ nowMs=504;context.maintainWebForegroundTaskBudget();assert(fw.task.network);
+ nowMs=0x90000000U;
+ assert(!observer.isForegroundRequestActive() && !observer.isWebBusy());
+ context.transfer=true;
+ assert(!observer.isForegroundRequestActive() && observer.isWebBusy());
 }
-'''.replace("NOTE", note).replace("MAINTAIN", maintain)
+'''.replace("NOTE", note).replace("MAINTAIN", maintain).replace("ACTIVE_BODY", active).replace("BUSY_BODY", busy)
         compiler = shutil.which("g++") or shutil.which("clang++")
         self.assertIsNotNone(compiler, "C++17 compiler required")
         with tempfile.TemporaryDirectory(prefix="fastbee-web-sampling-") as directory:

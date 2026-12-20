@@ -3,7 +3,7 @@
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
-const { auditRepository } = require('./audit-repository-retention');
+const { auditRepository, validateManifest } = require('./audit-repository-retention');
 
 const REMOVED_LEGACY_SCRIPTS = Object.freeze([
     'scripts/web-test-lightweight.js',
@@ -38,6 +38,20 @@ const REMOVED_UNUSED_ASSETS = Object.freeze([
     'images/device_10.png',
     'images/qq.jpg'
 ]);
+
+function checkOutputInventory(status, files) {
+    const issues = [];
+    validateManifest({ schemaVersion: 1, entries: [{
+        path: 'dist', owner: 'release-engineering', classification: 'generated-release',
+        status, tracked: false
+    }] }, files, issues, path.join(__dirname, 'absent-checkout'));
+    return issues;
+}
+
+assert.deepStrictEqual(checkOutputInventory('retain-generated', ['dist-tools/build.js']), []);
+assert.deepStrictEqual(checkOutputInventory('retain', []), ['dist: manifest target is missing']);
+assert.deepStrictEqual(checkOutputInventory('retain-generated', ['dist/firmware/app.bin']),
+    ['dist: tracked=false does not match Git inventory (true)']);
 
 const report = auditRepository();
 

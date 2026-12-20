@@ -149,24 +149,23 @@ def partition_table_path():
     return normalize_path(env.subst("$PARTITIONS_TABLE_CSV"))
 
 
+def partition_rows():
+    with open(partition_table_path(), "r", encoding="utf-8-sig") as fp:
+        lines = (raw.split("#", 1)[0].strip() for raw in fp)
+        return [[cell.strip() for cell in row[:5]] for row in csv.reader(line for line in lines if line)
+                if len(row) >= 5]
+
+
+def partition_size(text):
+    text = text.upper()
+    multiplier = {"K": 1024, "M": 1024 * 1024}.get(text[-1:], 1)
+    return parse_int(text[:-1] if multiplier != 1 else text) * multiplier
+
+
 def find_partition_offset(*subtypes):
-    csv_path = partition_table_path()
-    if not os.path.exists(csv_path):
+    if not os.path.exists(partition_table_path()):
         return None
-
-    with open(csv_path, "r", encoding="utf-8") as fp:
-        rows = []
-        for raw in fp:
-            line = raw.split("#", 1)[0].strip()
-            if not line:
-                continue
-            rows.append(line)
-
-    for row in csv.reader(rows):
-        cells = [cell.strip() for cell in row]
-        if len(cells) < 5:
-            continue
-        name, part_type, subtype, offset, _size = cells[:5]
+    for name, part_type, subtype, offset, _size in partition_rows():
         if part_type == "data" and subtype in subtypes:
             return offset
         if name in subtypes:
@@ -174,24 +173,35 @@ def find_partition_offset(*subtypes):
     return None
 
 
+def boot_selection_offset(image_path):
+    # The SDK default 0xe000 overlaps phy_init on the 16 MB layout.
+    entries = [row for row in partition_rows() if row[1].lower() in ("data", "1", "0x1", "0x01")
+               and row[2].lower() in ("ota", "0", "0x0", "0x00")]
+    if len(entries) != 1:
+        raise ValueError("Expected one otadata partition for boot selection")
+    offset = parse_int(entries[0][3])
+    capacity = partition_size(entries[0][4])
+    actual = os.path.getsize(image_path)
+    if pio_env_name() == "esp32s3-F16R8-osptek4pro" and (offset != 0xd000 or actual != 0x2000):
+        raise ValueError("OSPTEK boot selection image does not fit otadata")
+    if offset <= 0 or offset % 0x1000 or actual != 0x2000 or actual > capacity:
+        raise ValueError("Boot selection image does not fit otadata")
+    return offset
+
+
 def validate_firmware_capacity(firmware_path):
     """Check the final BIN, including image headers/digest, before publishing it."""
     slots = []
-    with open(partition_table_path(), "r", encoding="utf-8-sig") as fp:
-        lines = (raw.split("#", 1)[0].strip() for raw in fp)
-        for row in csv.reader(line for line in lines if line):
-            cells = [cell.strip() for cell in row]
-            if len(cells) < 5 or cells[1].lower() not in ("app", "0", "0x00", "0x0"):
-                continue
-            # A dedicated test image is not a factory/OTA destination.
-            if cells[2].lower() in ("test", "0x20", "32"):
-                continue
-            size_text = cells[4].upper()
-            multiplier = {"K": 1024, "M": 1024 * 1024}.get(size_text[-1:], 1)
-            size = parse_int(size_text[:-1] if multiplier != 1 else size_text) * multiplier
-            if size <= 0:
-                raise RuntimeError("Invalid application partition size: {}".format(cells[0]))
-            slots.append((cells[0], size))
+    for name, part_type, subtype, _, size_text in partition_rows():
+        if part_type.lower() not in ("app", "0", "0x00", "0x0"):
+            continue
+        # A dedicated test image is not a factory/OTA destination.
+        if subtype.lower() in ("test", "0x20", "32"):
+            continue
+        size = partition_size(size_text)
+        if size <= 0:
+            raise RuntimeError("Invalid application partition size: {}".format(name))
+        slots.append((name, size))
     if not slots:
         raise RuntimeError("No factory/OTA application partition found")
     name, capacity = min(slots, key=lambda slot: slot[1])
@@ -301,6 +311,8 @@ def collect_flash_images(firmware_path, include_fs=False, out_dir=None):
         offset, image_path = item
         image_path = resolve_image_path(image_path, out_dir=out_dir)
         if image_path:
+            if os.path.basename(image_path) == "boot_app0.bin":
+                offset = boot_selection_offset(image_path)
             images.append((parse_int(offset), image_path))
 
     firmware_path = resolve_image_path(firmware_path, out_dir=out_dir, dest_name="firmware.bin")

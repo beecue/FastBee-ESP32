@@ -56,7 +56,12 @@ function compilerRuntimeDir() {
 const runtimeDir = compilerRuntimeDir();
 const env = { ...process.env, PYTHONDONTWRITEBYTECODE: '1' };
 if (runtimeDir) {
-    env.PATH = runtimeDir + path.delimiter + (env.PATH || '');
+    // Copying process.env loses Windows' case-insensitive lookup. Reuse the
+    // existing key so spawn never receives both Path and PATH.
+    const key = process.platform === 'win32'
+        ? Object.keys(env).find((name) => name.toUpperCase() === 'PATH') || 'PATH'
+        : 'PATH';
+    env[key] = runtimeDir + path.delimiter + (env[key] || '');
 }
 
 const result = spawnSync(python, ['-m', 'unittest', 'discover', '-s', 'test/unit', '-p', 'test_*.py', '-v'], {

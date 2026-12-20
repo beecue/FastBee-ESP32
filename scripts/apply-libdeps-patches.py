@@ -852,9 +852,11 @@ def _patch_finite_progress_response(text: str) -> Tuple[str, bool]:
     body = text[start:end]
     marker = "bool AsyncAbstractResponse::_fastbeeCheckProgress("
     if marker in text:
-        if text.count(_FINITE_PROGRESS_METHOD) != 1 or any(body.count(a + b) != 1 for a, b in additions):
+        if any(body.count(a + b) != 1 for a, b in additions):
             raise PatchError("finite progress: partial response method/observations")
-        return text, False
+        if text.count(_FINITE_PROGRESS_METHOD) == 1:
+            return text, False
+        raise PatchError("finite progress: partial response method/observations")
     if "_fastbeeCheckProgress(request)" in body:
         raise PatchError("finite progress: observations without method")
     for anchor, addition in additions:
@@ -909,14 +911,34 @@ def _patch_basic_finite_progress_response(text: str) -> Tuple[str, bool]:
     )
     body = text[start:end]
     if "bool AsyncBasicResponse::_fastbeeCheckProgress(" in text:
-        if text.count(_BASIC_FINITE_PROGRESS_METHOD) != 1 or any(body.count(a + b) != 1 for a, b in additions):
+        if any(body.count(a + b) != 1 for a, b in additions):
             raise PatchError("finite progress: partial Basic method/observations")
-        return text, False
+        if text.count(_BASIC_FINITE_PROGRESS_METHOD) == 1:
+            return text, False
+        raise PatchError("finite progress: partial Basic method/observations")
     if "_fastbeeCheckProgress(request)" in body:
         raise PatchError("finite progress Basic: observations without method")
     for anchor, addition in additions:
         body, _ = _replace_once(body, anchor, anchor + addition, "finite Basic observation")
     return text[:start] + _BASIC_FINITE_PROGRESS_METHOD + body + text[end:], True
+
+
+# Serialize directly into the Basic response so that it owns just one body.
+# Keep the original send, ACK, disconnect and bounded progress handling.
+_BASIC_JSON_FACTORY = """  template <typename Writer>
+  static AsyncBasicResponse *fastbeeJson(size_t length, Writer writer) {
+    auto *response = new (std::nothrow) AsyncBasicResponse(200, "application/json", "");
+    if (!response) return nullptr;
+    if (response->_contentType.length() != sizeof("application/json") - 1 ||
+        !response->_content.reserve(length) || writer(response->_content) != length ||
+        response->_content.length() != length) {
+      delete response;
+      return nullptr;
+    }
+    response->_contentLength = length;
+    return response;
+  }
+"""
 
 
 def _patch_web_response_impl_text(text: str) -> Tuple[str, bool]:
@@ -944,6 +966,13 @@ def _patch_web_response_impl_text(text: str) -> Tuple[str, bool]:
     changed = changed or finite_changed
     text, basic_changed = _patch_basic_finite_progress_impl(text)
     changed = changed or basic_changed
+    constructor = ("  explicit AsyncBasicResponse(int code, const char *contentType = asyncsrv::empty, "
+                   "const char *content = asyncsrv::empty);\n")
+    if "fastbeeJson" in text:
+        if text.count("fastbeeJson") != 1 or constructor + _BASIC_JSON_FACTORY not in text:
+            raise PatchError("WebResponseImpl.h unexpected Basic JSON factory")
+    else:
+        text, changed = _replace_once(text, constructor, constructor + _BASIC_JSON_FACTORY, "Basic JSON factory")
     return text, changed
 
 
@@ -1307,11 +1336,50 @@ def _patch_bounded_basic_response(text: str) -> Tuple[str, bool]:
     return text, True
 
 
+_OUTSTANDING_RESPONSE_BUDGET = """  if (responseBatchLimit) {
+    const size_t tcpSpace = request->client()->space();
+    const size_t outstanding = TCP_SND_BUF - std::min<size_t>(TCP_SND_BUF, tcpSpace);
+    if (outstanding >= responseBatchLimit) return 0;
+    responseBatchLimit -= outstanding;
+  }
+"""
+
+_OUTSTANDING_RESPONSE_BUDGET_V2 = """  if (responseBatchLimit) {
+    const size_t tcpSpace = request->client()->space();
+    const size_t outstanding = TCP_SND_BUF - std::min<size_t>(TCP_SND_BUF, tcpSpace);
+    const size_t maxOutstanding = 2U * CONFIG_LWIP_TCP_MSS;
+    if (outstanding >= maxOutstanding) return 0;
+    responseBatchLimit = std::min(responseBatchLimit, maxOutstanding - outstanding);
+  }
+"""
+
+
+_OUTSTANDING_RESPONSE_BUDGET_V3 = """  if (responseBatchLimit) {
+    const size_t tcpSpace = request->client()->space();
+    const size_t outstanding = TCP_SND_BUF - std::min<size_t>(TCP_SND_BUF, tcpSpace);
+    const size_t maxOutstanding = 2U * CONFIG_LWIP_TCP_MSS;
+    if (outstanding >= maxOutstanding) {
+      if (!tcpSpace || static_cast<uint32_t>(millis() - _fastbeeLastProgressMs) < 1000U) return 0;
+      responseBatchLimit = std::min(responseBatchLimit, tcpSpace);
+    } else {
+      responseBatchLimit = std::min(responseBatchLimit, maxOutstanding - outstanding);
+    }
+  }
+"""
+
+
 def _patch_outstanding_response_budget(text: str) -> Tuple[str, bool]:
     """Upgrade both existing per-callback limits to actual TCP in-flight limits."""
     marker = "FastBee patch: account outstanding TCP bytes across polls"
     if text.count(marker) == 2:
-        return text, False
+        if (text.count(_OUTSTANDING_RESPONSE_BUDGET_V3) == 2 and
+                _OUTSTANDING_RESPONSE_BUDGET not in text and _OUTSTANDING_RESPONSE_BUDGET_V2 not in text):
+            return text, False
+        if text.count(_OUTSTANDING_RESPONSE_BUDGET_V2) == 2:
+            return text.replace(_OUTSTANDING_RESPONSE_BUDGET_V2, _OUTSTANDING_RESPONSE_BUDGET_V3), True
+        if text.count(_OUTSTANDING_RESPONSE_BUDGET) == 2:
+            return text.replace(_OUTSTANDING_RESPONSE_BUDGET, _OUTSTANDING_RESPONSE_BUDGET_V3), True
+        raise PatchError("WebResponses.cpp has an unknown outstanding response budget")
     if marker in text:
         raise PatchError("WebResponses.cpp has a partial outstanding response budget")
     if text.count("  _ackedLength += len;") != 2:
@@ -1333,8 +1401,13 @@ def _patch_outstanding_response_budget(text: str) -> Tuple[str, bool]:
   if (responseBatchLimit) {
     const size_t tcpSpace = request->client()->space();
     const size_t outstanding = TCP_SND_BUF - std::min<size_t>(TCP_SND_BUF, tcpSpace);
-    if (outstanding >= responseBatchLimit) return 0;
-    responseBatchLimit -= outstanding;
+    const size_t maxOutstanding = 2U * CONFIG_LWIP_TCP_MSS;
+    if (outstanding >= maxOutstanding) {
+      if (!tcpSpace || static_cast<uint32_t>(millis() - _fastbeeLastProgressMs) < 1000U) return 0;
+      responseBatchLimit = std::min(responseBatchLimit, tcpSpace);
+    } else {
+      responseBatchLimit = std::min(responseBatchLimit, maxOutstanding - outstanding);
+    }
   }
   size_t payloadlen{0};"""),
         ("request->client()->add(_assembled_headers.c_str() + _writtenHeadersLength, _assembled_headers.length() - _writtenHeadersLength);",
@@ -1510,7 +1583,6 @@ def _patch_async_tcp_header_text(text: str) -> Tuple[str, bool]:
 def _patch_async_tcp_source_text(text: str) -> Tuple[str, bool]:
     """Install the 8-bit DRAM and inbound-connection admission gate."""
     changed = False
-
     # Upgrade the first field-test revision in place. PSRAM-capable targets
     # must measure internal DMA-capable DRAM rather than aggregate 8-bit heap.
     if "FastBee patch: reject a connection before allocating AsyncClient" in text:

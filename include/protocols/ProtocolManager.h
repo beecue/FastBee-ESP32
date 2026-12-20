@@ -161,9 +161,11 @@ public:
     /**
      * @brief 非阻塞重启MQTT（重新加载配置，由loop自动重连）
      * 用于HTTP handler中避免阻塞Web服务器
+     * queueOnBusy=false 时由调用方退避重试，不提交或消费配置热重启请求。
      */
     bool restartMQTTDeferred(bool forceRebuild = false,
-                             FastBee::MqttRestartResult* result = nullptr);
+                             FastBee::MqttRestartResult* result = nullptr,
+                             bool queueOnBusy = true);
 
     /**
      * @brief 异步请求重启MQTT（仅置标志，由 handle() 在 loopTask 中执行）
@@ -177,6 +179,8 @@ public:
      */
     // true: local stop completed; false: retained for loopTask after leases drain.
     bool stopMQTT();
+    bool suspendMQTTForMigration();
+    void resumeMQTTAfterMigration();
 
     // Empty lease: do not change/destroy adapters. On success the caller must
     // hold this exclusive lease through adapter recreation and all fallbacks.

@@ -600,6 +600,19 @@
       ]
     },
     {
+      "path": "dist/firmware/esp32s3-F16R0",
+      "classification": "release-evidence",
+      "status": "retain-generated",
+      "owner": "release-engineering",
+      "tracked": false,
+      "retention": "current-release-chain-evidence",
+      "consumers": [
+        ".github/workflows/ci.yml",
+        "scripts/build-all-artifacts.ps1",
+        "scripts/collect-artifacts.ps1"
+      ]
+    },
+    {
       "path": "dist/firmware/esp32s3-F16R8",
       "classification": "release-evidence",
       "status": "retain-generated",

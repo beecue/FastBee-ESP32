@@ -123,6 +123,19 @@ const ENV_EXPECTATIONS = {
         adapterSourceFilter: 'all-adapters',
         requiredAdapterLibs: ['TinyGSM', 'SSLClient']
     },
+    'esp32s3-F16R0': {
+        board: 'esp32-s3-devkitc-1',
+        partition: 'partitions/16MB.csv',
+        flashSize: '16MB',
+        uploadFlashSize: '16MB',
+        psram: false,
+        ds18b20: true,
+        ota: true,
+        libIgnore: ['IRremoteESP8266', 'NimBLE-Arduino'],
+        networkAdapters: { ethernet: true, cellular: true },
+        adapterSourceFilter: 'all-adapters',
+        requiredAdapterLibs: ['TinyGSM', 'SSLClient']
+    },
     'esp32s3-F16R8': {
         board: 'esp32-s3-devkitc1-n16r8',
         partition: 'partitions/16MB.csv',
@@ -138,7 +151,7 @@ const ENV_EXPECTATIONS = {
     }
 };
 
-// All nine memory-qualified environments are formal release targets. Extra
+// All ten memory-qualified environments are formal release targets. Extra
 // vendor-specific board definitions should be kept outside the release set
 // or added here with their own partition and runtime expectations.
 const SPECIAL_PURPOSE_ENVS = [];

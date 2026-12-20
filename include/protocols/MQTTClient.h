@@ -249,7 +249,19 @@ public:
     String getReportTopic() const;
 
 private:
-    WiFiClient wifiClient;
+    // PubSubClient 2.8 polls available() continuously while waiting for CONNACK.
+    // Yield only on an empty handshake poll on the built-in plain transport.
+    class PlainClient final : public WiFiClient {
+    public:
+        bool connecting = false;
+        int available() override {
+            const int ready = WiFiClient::available();
+            if (ready != 0 || !connecting) return ready;
+            vTaskDelay(1);
+            return WiFiClient::available();
+        }
+    };
+    PlainClient wifiClient;
     FastBee::TlsTransportObservation _tlsOwner;
     WiFiClientSecure* _wifiClientSecure = nullptr;  // MQTTS (TLS) 传输层（动态分配，失败时销毁释放 ~20KB TLS 内存）
     std::atomic<bool> _tlsTransportAllocated{false}; // Status never reads a concurrently deleted pointer.

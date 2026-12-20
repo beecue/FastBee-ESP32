@@ -77,9 +77,10 @@ public:
     bool ruleScriptEnabled = true;
 };
 }
+unsigned loggerInfoCount=0;
 struct Logger {
-    template<class... Args> void infof(Args...) { assert(criticalDepth==0); }
-    void info(const char*) { assert(criticalDepth==0); }
+    template<class... Args> void infof(Args...) { assert(criticalDepth==0);++loggerInfoCount; }
+    void info(const char*) { assert(criticalDepth==0);++loggerInfoCount; }
     void warning(const char*) { assert(criticalDepth==0); }
 } LOGGER;
 #define LOG_WARNINGF(...) LOGGER.infof(__VA_ARGS__)
@@ -157,6 +158,10 @@ public:
 int main(int argc,char** argv) {
     assert(argc==2);const std::string mode=argv[1];MQTTClient q;
     using Reason=FastBee::MqttRetirementReason;
+    if(mode=="interval_log_once") {
+        q.setMinReportInterval(1000);q.setMinReportInterval(1000);assert(loggerInfoCount==1);
+        q.setMinReportInterval(0);q.setMinReportInterval(0);assert(loggerInfoCount==2);return 0;
+    }
     if(mode=="topic_route_retain") {
         q.config.publishTopics[1].topic="custom/sensor"; q.config.publishTopics[1].retain=true;
         assert(q.queueTopicMessage(1,"raw")); q.processQueuedReports();

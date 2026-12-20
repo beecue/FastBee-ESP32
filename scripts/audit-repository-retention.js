@@ -91,8 +91,13 @@ function validateManifest(manifest, files, issues, root = ROOT, warnings = []) {
             issues.push(`${label}: owner, classification, and a supported status are required`);
         }
         const fullPath = path.join(root, relativePath);
-        if (entry.status !== 'removed' && !fs.existsSync(fullPath)) issues.push(`${relativePath}: manifest target is missing`);
-        const isTracked = files.includes(relativePath);
+        // A fresh checkout has no local builds. Still reject any committable files under their roots.
+        const localOutput = entry.status === 'retain-generated' && entry.tracked === false;
+        if (!localOutput && entry.status !== 'removed' && !fs.existsSync(fullPath)) {
+            issues.push(`${relativePath}: manifest target is missing`);
+        }
+        const isTracked = files.includes(relativePath) ||
+            (localOutput && files.some((file) => file.startsWith(`${relativePath}/`)));
         if (typeof entry.tracked === 'boolean' && entry.tracked !== isTracked) {
             issues.push(`${relativePath}: tracked=${entry.tracked} does not match Git inventory (${isTracked})`);
         }

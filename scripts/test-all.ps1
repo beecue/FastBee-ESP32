@@ -17,6 +17,7 @@ param(
         "esp32c6-F8R0",
         "esp32s3-F8R0",
         "esp32s3-F8R8",
+        "esp32s3-F16R0",
         "esp32s3-F16R8"
     ),
 

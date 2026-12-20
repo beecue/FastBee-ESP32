@@ -40,6 +40,11 @@ class WebFiniteProgressTests(unittest.TestCase):
             self.assertFalse(PATCH_MODULE.apply_to_library(copy, log=lambda _: None))
             self.assertEqual(snapshot, {p.relative_to(copy): p.read_bytes() for p in copy.rglob("*") if p.is_file()})
             source = (copy / "src/WebResponses.cpp").read_text(encoding="utf-8")
+            if legacy_basic:
+                source = source.replace(
+                    PATCH_MODULE._OUTSTANDING_RESPONSE_BUDGET_V3,
+                    PATCH_MODULE._OUTSTANDING_RESPONSE_BUDGET_V2,
+                )
             request = (copy / "src/WebRequest.cpp").read_text(encoding="utf-8")
             tcp = inputs.tcp_source.read_text(encoding="utf-8")
             impl = (copy / "src/WebResponseImpl.h").read_text(encoding="utf-8")

@@ -61,6 +61,12 @@ assert.match(packageJson.scripts['test:regression'], /npm run test:host/,
     'test:regression must include host regression');
 assert.match(packageJson.scripts['test:regression'], /npm run test:native/,
     'test:regression must include native regression');
+assert.match(packageJson.scripts['test:web-assets'],
+    /--env=esp32-F4R0 --stage-dir=\.pio\/test-fs-stage-no-psram/,
+    'Web asset regression must stage a no-PSRAM factory image');
+assert.match(packageJson.scripts['test:web-assets'],
+    /test-gzip-www-contract\.js --stage-dir=\.pio\/test-fs-stage-no-psram/,
+    'Web asset regression must verify no-PSRAM factory defaults');
 
 const documentedReleaseCommand =
     'powershell -ExecutionPolicy Bypass -Command ".\\scripts\\test-all.ps1 -Checks static,native,build,artifacts"';

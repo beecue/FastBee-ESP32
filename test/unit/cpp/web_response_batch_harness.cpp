@@ -220,11 +220,11 @@ template<typename Response> void verifyOutstanding(bool longHeaders, bool lostAc
         const size_t before=request.tcp.accepted.size();
         response.write_send_buffs(&request,0,0);
         unacked+=request.tcp.accepted.size()-before;
-        assert(unacked<=CONFIG_LWIP_TCP_MSS);
+        assert(unacked<=2*CONFIG_LWIP_TCP_MSS);
         const size_t queued=request.tcp.accepted.size();
         for(int poll=0;poll<12;++poll) response.write_send_buffs(&request,0,0);
         unacked+=request.tcp.accepted.size()-queued;
-        assert(unacked<=CONFIG_LWIP_TCP_MSS);
+        assert(unacked<=2*CONFIG_LWIP_TCP_MSS);
         // Include short ACKs and swallowed/coalesced ACK notifications. Real
         // lwIP space recovers in both cases, so the next poll must make progress.
         const size_t acked=std::min<size_t>(unacked,step%3==0?211:CONFIG_LWIP_TCP_MSS);
@@ -233,11 +233,40 @@ template<typename Response> void verifyOutstanding(bool longHeaders, bool lostAc
         const size_t prior=request.tcp.accepted.size();
         response.write_send_buffs(&request,lostAck?0:acked,0);
         unacked+=request.tcp.accepted.size()-prior;
-        assert(unacked<=CONFIG_LWIP_TCP_MSS);
+        assert(unacked<=2*CONFIG_LWIP_TCP_MSS);
     }
     assert(response._state==RESPONSE_END&&!request.tcp.closed);
     assert(request.tcp.accepted==headers+payload);
     assert(response._writtenLength==request.tcp.accepted.size());
+}
+template<typename Response> void verifyDelayedAckProgress() {
+    fakeMillis=0;
+    freeInternal=28000;largestInternal=24000;
+    Response response;
+    const std::string headers=response._assembled_headers;
+    const std::string payload(6001,'D');
+    if constexpr(std::is_same_v<Response,AsyncBasicResponse>) response._content=payload;
+    else {response.body=payload;response._contentLength=payload.size();}
+    AsyncWebServerRequest request;
+    response.write_send_buffs(&request,0,0);
+    assert(request.tcp.accepted.size()==CONFIG_LWIP_TCP_MSS);
+    assert(response.write_send_buffs(&request,0,0)>0);
+    assert(request.tcp.accepted.size()==2*CONFIG_LWIP_TCP_MSS);
+    assert(request.tcp.maxBatch<=CONFIG_LWIP_TCP_MSS);
+    const size_t capped=request.tcp.accepted.size();
+    assert(response.write_send_buffs(&request,0,0)==0);
+    assert(request.tcp.accepted.size()==capped);
+    fakeMillis=1000;
+    assert(response.write_send_buffs(&request,0,0)>0);
+    assert(request.tcp.accepted.size()==3*CONFIG_LWIP_TCP_MSS);
+    assert(request.tcp.maxBatch<=CONFIG_LWIP_TCP_MSS);
+    for(int step=0;response._state!=RESPONSE_END&&step<100;++step) {
+        const size_t acked=TCP_SND_BUF-request.tcp.window;
+        request.tcp.window+=acked;
+        response.write_send_buffs(&request,acked,0);
+    }
+    assert(response._state==RESPONSE_END&&!request.tcp.closed);
+    assert(request.tcp.accepted==headers+payload);
 }
 template<typename Response> void verifyAckCompletion() {
     freeInternal=28000;largestInternal=24000;
@@ -252,6 +281,8 @@ template<typename Response> void verifyAckCompletion() {
     response._state=RESPONSE_CONTENT;
     response._in_flight_credit=0;
     response._sentLength=CONFIG_LWIP_TCP_WND_DEFAULT+1;
+    if constexpr(std::is_same_v<Response,AsyncBasicResponse>) response._content=std::string(response._sentLength+32,'A');
+    else {response.body=std::string(response._sentLength+32,'A');response._contentLength=response.body.size();response.sourcePosition=response._sentLength;}
     response._writtenLength+=17;
     response.write_send_buffs(&request,17,0);
     assert(response._ackedLength==140); // even a flow-control early return records ACK
@@ -300,9 +331,9 @@ template<typename Response> void verifyQueuedOutputRecovery(bool longHeaders) {
     request.tcp.failOutput=false;
     response.write_send_buffs(&request,0,0);
     assert(request.tcp.sends==sends+2 && request.tcp.accepted==first);
-    // Successful output without ACK must not repeatedly refresh the timeout.
+    // A successful retry may queue one new bounded segment without an ACK.
     response.write_send_buffs(&request,0,0);
-    assert(request.tcp.sends==sends+2 && request.tcp.accepted==first);
+    assert(request.tcp.sends==sends+3 && request.tcp.accepted.size()==2*CONFIG_LWIP_TCP_MSS);
     for(int step=0;response._state!=RESPONSE_END&&step<100;++step) {
         const auto acked=TCP_SND_BUF-request.tcp.window;
         request.tcp.window+=acked;
@@ -415,6 +446,8 @@ int main() {
     verifyOutstanding<AsyncBasicResponse>(true,false);
     verifyOutstanding<AsyncBasicResponse>(false,true);
     verifyOutstanding<AsyncBasicResponse>(true,true);
+    verifyDelayedAckProgress<AsyncAbstractResponse>();
+    verifyDelayedAckProgress<AsyncBasicResponse>();
     verifyAckCompletion<AsyncAbstractResponse>();
     verifyAckCompletion<AsyncBasicResponse>();
     verifyBasicOutputFailure();

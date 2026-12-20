@@ -372,21 +372,18 @@ void LoggerSystem::verbosef(const char* format, ...) {
 
 // ── 内部实现 ─────────────────────────────────────────────────────────────
 
-void LoggerSystem::log(LogLevel level, const char* message, const char* module) {
+void LoggerSystem::log(LogLevel level, const char* message, const char* module, uint8_t* outputFlags) {
     // 日志级别：LOG_DEBUG(0) < LOG_INFO(1) < LOG_WARNING(2) < LOG_ERROR(3)
     // 只输出 >= currentLevel 的日志（数值越大越重要）
-    if (level < currentLevel || !message) {
-        return;
-    }
-
-    // 检查模块是否被过滤
-    if (isModuleFiltered(module)) {
+    if (level < currentLevel || !message || isModuleFiltered(module)) {
+        if (outputFlags) *outputFlags |= OutputFiltered;
         return;
     }
 
     // 使用栈缓冲区拼接日志条目，避免 String 堆碎片
     // 格式：[YYYY-MM-DD HH:MM:SS] [LEVEL] [MODULE] message
-    char entry[LOG_BUF_SIZE];
+    // 正文仍至多 LOG_BUF_SIZE - 1 字节。串口写入时复用结尾的 NUL 和额外一字节。
+    char entry[LOG_BUF_SIZE + 1];
     const char* levelStr = getLevelString(level);
 
     // 获取当前时间
@@ -396,21 +393,34 @@ void LoggerSystem::log(LogLevel level, const char* message, const char* module) 
         strftime(timeStr, sizeof(timeStr), "%Y-%m-%d %H:%M:%S", &timeinfo);
     }
 
+    int formatted;
     if (module && module[0] != '\0') {
-        snprintf(entry, sizeof(entry), "[%s] [%s] [%s] %s",
+        formatted = snprintf(entry, LOG_BUF_SIZE, "[%s] [%s] [%s] %s",
                  timeStr, levelStr, module, message);
     } else {
-        snprintf(entry, sizeof(entry), "[%s] [%s] %s",
+        formatted = snprintf(entry, LOG_BUF_SIZE, "[%s] [%s] %s",
                  timeStr, levelStr, message);
+    }
+    if (formatted < 0 || formatted >= LOG_BUF_SIZE) {
+        if (outputFlags) *outputFlags |= OutputFormatFailed;
+        if (formatted < 0) return;
     }
 
     // Only warning/error lines consume the resident diagnostic ring. The
     // optional recent ring retains all admitted levels while logViewer runs.
     captureRecentLine(entry, level >= LOG_WARNING);
 
-    // 输出到串口
+    // Arduino Print::println 分两次 write，另一任务可以在正文和 CRLF 之间插入日志。
+    // 让 UART / HWCDC 在一次写锁内提交整行。短写也不重发，避免拼接出伪完整记录。
     if (serialEnabled && outputStream) {
-        outputStream->println(entry);
+        const size_t length = strlen(entry);
+        entry[length] = '\r';
+        entry[length + 1] = '\n';
+        const size_t sent = outputStream->write(reinterpret_cast<const uint8_t*>(entry), length + 2);
+        entry[length] = '\0';
+        if (outputFlags && sent != length + 2) *outputFlags |= OutputShort;
+    } else if (outputFlags) {
+        *outputFlags |= OutputDisabled;
     }
 
     // 写入环形缓冲而非直接写文件

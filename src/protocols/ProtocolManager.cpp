@@ -1254,27 +1254,30 @@ bool ProtocolManager::restartMQTT() {
     return ok;
 }
 
-bool ProtocolManager::restartMQTTDeferred(bool forceRebuild, FastBee::MqttRestartResult* result) {
+bool ProtocolManager::restartMQTTDeferred(bool forceRebuild, FastBee::MqttRestartResult* result,
+                                         bool queueOnBusy) {
     if (result) *result = FastBee::MqttRestartResult::NotStarted;
     if (!mqttLifetime.available()) {
         mqttRestartPending = false;
         if (result) *result = FastBee::MqttRestartResult::StorageUnavailable;
         return false;
     }
+    // Only configuration restarts can fall back to reboot in handle().
+    // Memory recovery has its own timer and must leave queued saves intact.
+    const auto deferBusy = [&]() {
+        if (queueOnBusy) {
+            mqttRestartPending = true;
+            if (result) *result = FastBee::MqttRestartResult::Deferred;
+        }
+        return false;
+    };
     if (mqttShutdownPending) return false;
     FastBee::MqttClientLifetime::Write lifecycle(mqttLifetime);
-    if (!lifecycle) {
-        mqttRestartPending = true;
-        if (result) *result = FastBee::MqttRestartResult::Deferred;
-        return false;
-    }
+    if (!lifecycle) return deferBusy();
     if (mqttShutdownPending) return false;
-    if (mqttStopPending) {
-        mqttRestartPending = true;
-        if (result) *result = FastBee::MqttRestartResult::Deferred;
-        return false;
-    }
-    mqttRestartPending.exchange(false); // Requests arriving during rebuild stay pending.
+    if (mqttStopPending) return deferBusy();
+    if (queueOnBusy) mqttRestartPending.exchange(false); // Keep later requests pending.
+    else if (mqttRestartPending) return false;
     // 统一入口守卫：禁用配置时停止并清理客户端，不创建或连接 MQTT。
     {
         JsonDocument enabledDoc;
@@ -1291,11 +1294,7 @@ bool ProtocolManager::restartMQTTDeferred(bool forceRebuild, FastBee::MqttRestar
             mqttDisabledByConfig = true;
             // 如果已有运行中的客户端，停止它
             if (mqttClient) {
-                if (!mqttClient->stop()) {
-                    mqttRestartPending = true;
-                    if (result) *result = FastBee::MqttRestartResult::Deferred;
-                    return false;
-                }
+                if (!mqttClient->stop()) return deferBusy();
                 mqttClient->setReportRetirementReason(FastBee::MqttRetirementReason::ConfigurationDisabled);
                 mqttClient.reset();
             }
@@ -1321,11 +1320,7 @@ bool ProtocolManager::restartMQTTDeferred(bool forceRebuild, FastBee::MqttRestar
     // 先释放旧客户端，然后再检查堆内存
     // 之前在释放前检查导致误判（旧客户端占用 ~12KB，释放后堆足够）
     if (mqttClient) {
-        if (!mqttClient->stop()) {
-            mqttRestartPending = true;
-            if (result) *result = FastBee::MqttRestartResult::Deferred;
-            return false;
-        }
+        if (!mqttClient->stop()) return deferBusy();
         mqttClient->setReportRetirementReason(FastBee::MqttRetirementReason::Rebuild);
         mqttClient.reset();
     }
@@ -1483,6 +1478,17 @@ bool ProtocolManager::stopMQTT() {
     return finishMqttStop();
 }
 
+bool ProtocolManager::suspendMQTTForMigration() {
+    if (!mqttLifetime.available()) return false;
+    FastBee::MqttClientLifetime::Write lifecycle(mqttLifetime);
+    if (!lifecycle) return false;
+    if (!mqttClient || mqttClient->isStopped() || mqttStopPending) return false;
+    if (!mqttClient->stop()) return false;
+    mqttClient->setReportRetirementReason(FastBee::MqttRetirementReason::Rebuild);
+    mqttClient.reset();
+    return true;
+}
+
 bool ProtocolManager::finishMqttStop() {
     if (!mqttLifetime.available()) {
         mqttStopPending = false;
@@ -1496,6 +1502,11 @@ bool ProtocolManager::finishMqttStop() {
     }
     mqttStopPending = false;
     return true;
+}
+
+void ProtocolManager::resumeMQTTAfterMigration() {
+    if (mqttStopPending || mqttShutdownPending) return;
+    requestMqttRestartAsync();
 }
 
 void ProtocolManager::requestMqttRestartAsync() {
@@ -1637,6 +1648,12 @@ ModbusRestartResult ProtocolManager::restartModbus() {
 
     // dePin 保留从 protocol.json 读取（RS485 方向控制是 Modbus 特有配置）
     int dePin = rtu["dePin"] | -1;
+#if FASTBEE_BOARD_OSPTEK_4PRO
+    if (dePin != -1 || modbusConfig.rxPin != 45 || modbusConfig.txPin != 13) {
+        LOG_ERROR("Modbus RTU: OSPTEK requires RX45/TX13 with automatic direction");
+        return completeRestart(ModbusRestartResult::Failed);
+    }
+#endif
     modbusConfig.dePin = (dePin < 0) ? 255 : (uint8_t)dePin;
     modbusConfig.slaveAddress = rtu["slaveAddress"] | (uint8_t)1;
     modbusConfig.responseTimeout = 1000;  // 固定默认值，实际由 master.responseTimeout 控制

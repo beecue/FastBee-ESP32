@@ -1,4 +1,5 @@
 // main.cpp
+#include "systems/A0Measurement.h"
 #include "core/FastBeeFramework.h"
 #include "core/ChipConfig.h"
 #include "core/MemoryBudget.h"
@@ -102,17 +103,19 @@ void setup() {
     Serial.printf("[BOOT] Free heap: %lu bytes\n", (unsigned long)ESP.getFreeHeap());
     Serial.printf("[BOOT] Max alloc: %lu bytes\n", (unsigned long)ESP.getMaxAllocHeap());
 #ifdef BOARD_HAS_PSRAM
-    Serial.printf("[BOOT] PSRAM size: %lu bytes\n", (unsigned long)ESP.getPsramSize());
-    Serial.printf("[BOOT] Free PSRAM: %lu bytes\n", (unsigned long)ESP.getFreePsram());
-    // 启用 PSRAM 分配策略：≥ 256字节的分配优先使用 PSRAM
-    // 为什么 256 而不是 512？
-    // - ESP32-S3 内部 DRAM 仅 ~320KB，WiFi+MQTT+WebServer 后只剩 ~18KB
-    // - AsyncWebServer 每个 HTTP 请求缓冲区 ~1-2KB，4096 阈值太高无法卸载到 PSRAM
-    // - lwIP TCP PCB (~200B) 和 FreeRTOS 栈必须在内部 DRAM，其它大部分分配可用 PSRAM
-    // - PSRAM 延迟比 DRAM 高 ~3x，但对 HTTP/JSON 响应构建无感知影响
-    // - 256 比 512 更积极地将中等分配卸载到 PSRAM，为 MQTT/TLS 释放更多 DRAM
-    heap_caps_malloc_extmem_enable(256);  // ≥ 256B 的分配请求优先用 PSRAM
-    Serial.println("[BOOT] PSRAM malloc enabled (threshold=256)");
+    const uint32_t psramSize = ESP.getPsramSize();
+    const uint32_t psramFree = ESP.getFreePsram();
+    const uint32_t psramBlock = ESP.getMaxAllocPsram();
+    Serial.printf("[BOOT] PSRAM size: %lu bytes\n", (unsigned long)psramSize);
+    Serial.printf("[BOOT] Free PSRAM: %lu bytes\n", (unsigned long)psramFree);
+    // 总线或初始化异常时，板卡宏甚至 psramFound() 均不能证明外部堆已注册。
+    // IDF 将大于 256 B 的默认分配优先放在 PSRAM，保留内部 DRAM 给任务栈和 DMA。
+    if (psramFound() && psramSize > 0 && psramFree > 256 && psramBlock > 256) {
+        heap_caps_malloc_extmem_enable(256);
+        Serial.println("[BOOT] PSRAM malloc enabled (threshold=256)");
+    } else {
+        Serial.printf("[BOOT] PSRAM unavailable for threshold=256, largest=%lu\n", (unsigned long)psramBlock);
+    }
 #else
     Serial.println("[BOOT] PSRAM: disabled (no-PSRAM build)");
 #endif

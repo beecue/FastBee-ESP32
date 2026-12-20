@@ -9,11 +9,17 @@
 #include <string>
 using String = std::string;
 #define LOG_INFO(...) ((void)0)
+#define LOG_ERRORF(...) ((void)0)
+#define ets_printf(...) ((void)0)
 #define LOG_WARNING(...) ((void)0)
 #define LOG_WARNINGF(...) ((void)0)
 static uint32_t clockMs = 10000;
 static bool beginAllocationFails = false;
 static unsigned initializationFailures = 0;
+static unsigned scheduledReboots = 0;
+struct SystemRebooter {
+    static void scheduleConfigReboot(const char*) { ++scheduledReboots; }
+};
 unsigned long millis() { return clockMs; }
 struct SerialMock { template<class... T> void printf(const char*, T...) {} void println(const char*) {} };
 [[maybe_unused]] SerialMock Serial;
@@ -42,24 +48,34 @@ struct RuntimeFeatureManager {
 };
 }
 struct MQTTClient {
-    struct Config { String scheme = "mqtts"; uint16_t port = 9883; } config;
+    struct Config {
+        String scheme = "mqtts";
+        uint16_t port = 9883;
+        struct Server { bool isEmpty() const { return false; } } server;
+    } config;
     bool stopped = false, stoppedByMemory = false, disabledByMemory = false, canStop = true;
     unsigned stopCalls = 0;
     bool isStopped() const { return stopped; }
+    bool isStoppedByMemory() const { return stoppedByMemory; }
+    bool getIsConnected() const { return false; }
     const Config& getConfig() const { return config; }
     void setStoppedByMemory(bool value) { stoppedByMemory = value; }
     void setDisabledByMemory(bool value) { disabledByMemory = value; }
     bool stop() { ++stopCalls; if (!canStop) return false; stopped = true; return true; }
     bool begin(uint32_t) { stopped = beginAllocationFails; return !beginAllocationFails; }
     void setReportRetirementReason(FastBee::MqttRetirementReason reason) {
-        assert(reason == FastBee::MqttRetirementReason::InitializationFailed); ++initializationFailures;
+        if (reason == FastBee::MqttRetirementReason::InitializationFailed) ++initializationFailures;
+        else assert(reason == FastBee::MqttRetirementReason::ConfigurationDisabled ||
+                    reason == FastBee::MqttRetirementReason::Rebuild);
     }
 };
+using MQTTConfig = MQTTClient::Config;
 struct ProtocolManager {
     mutable FastBee::MqttClientLifetime mqttLifetime;
     std::atomic<bool> mqttShutdownPending{false}, mqttStopPending{false}, mqttRestartPending{false};
     std::unique_ptr<MQTTClient> mqttClient{new MQTTClient};
     bool admission = true;
+    bool exerciseOwner = false, mqttDisabledByConfig = false;
     unsigned restarts = 0;
     String nextScheme = "mqtts";
     uint16_t nextPort = 9883;
@@ -67,20 +83,30 @@ struct ProtocolManager {
     FastBee::MqttClientLease acquireMQTTClient(bool* absent = nullptr) const;
     bool stopMQTT();
     bool finishMqttStop();
+    void requestMqttRestartAsync();
+    void pollLifecycle();
+    @RESTART_DECL@
     bool mqttLifetimeAvailable() const { return admission; }
     bool initializeReplacement();
     bool finishDeferred() {
         assert(!FastBee::RuntimeFeatureManager::instance().disabled);
         FastBee::MqttClientLifetime::Write write(mqttLifetime);
         assert(write);
+        return installReplacement();
+    }
+    bool installReplacement() {
         mqttClient.reset(new MQTTClient);
         mqttClient->config.scheme = nextScheme;
         mqttClient->config.port = nextPort;
         mqttRestartPending = mqttStopPending = false;
         return initializeReplacement();
     }
-    bool restartMQTTDeferred(bool forceRebuild, FastBee::MqttRestartResult* result) {
-        assert(forceRebuild && !FastBee::RuntimeFeatureManager::instance().disabled);
+    bool fixtureRestart(bool forceRebuild, FastBee::MqttRestartResult* result) {
+        assert(!FastBee::RuntimeFeatureManager::instance().disabled);
+        assert(exerciseOwner || forceRebuild == (result != nullptr));
+        assert(forceRebuild || nextScheme == "mqtt");
+        FastBee::MqttRestartResult ignored;
+        if (!result) result = &ignored;
         ++restarts;
         *result = outcome;
         if (outcome == FastBee::MqttRestartResult::Deferred) {
@@ -88,7 +114,7 @@ struct ProtocolManager {
             return false; // Production API returns false even when deferred.
         }
         if (outcome != FastBee::MqttRestartResult::Ready) return false;
-        const bool started = finishDeferred();
+        const bool started = exerciseOwner ? installReplacement() : finishDeferred();
         if (!started) *result = FastBee::MqttRestartResult::NotStarted;
         return started;
     }
@@ -113,14 +139,21 @@ struct HealthMonitor {
     uint16_t _mqttsOriginalPort = 0;
     static constexpr unsigned long MQTT_MEMORY_CONFIG_RETRY_MS = 30000;
     MemoryGuardLevel _currentLevel = MemoryGuardLevel::NORMAL;
-    bool isMemoryDegraded() const { return _mqttsMemoryDowngrade || _mqttStoppedForMemory || _mqttDisabledForMemory; }
+    unsigned restoreCalls = 0;
+    bool arePeriphExecWorkersSuspendedForMemory() const { return false; }
+    bool isPeriphExecWorkerSuspensionPending() const { return false; }
+    bool isMemoryDegraded() const;
     void loadPersistedMqttsDowngrade();
     void clearMqttMemoryOverrideState();
     void downgradeMqttsToMqtt();
     void disableMqttForMemory();
     void restoreMqttsAfterMemory();
     void pollNormalMqttRecovery();
-    void restoreMemoryRecovery() { restoreMqttsAfterMemory(); }
+    @CRITICAL_DELAY@
+    void pollCriticalMqtt(unsigned long criticalDuration);
+    void pollSevereMqtt();
+    void reconcilePendingMemoryRecovery();
+    void restoreMemoryRecovery();
     bool refreshMqttRecoveryAdmission();
     void fillDegradationJson(JsonObject) const;
 };
@@ -136,6 +169,7 @@ int main(int argc, char** argv) {
     auto& features = FastBee::RuntimeFeatureManager::instance();
     if (mode == "compiled_out") {
         health.loadPersistedMqttsDowngrade(); health.downgradeMqttsToMqtt();
+        health.pollCriticalMqtt(30000); health.restoreMemoryRecovery();
         health.disableMqttForMemory(); health.restoreMqttsAfterMemory();
         assert(storage.reads == 0 && pm.restarts == 0 && pm.mqttClient->stopCalls == 0);
         assert(!health._mqttsMemoryDowngrade && !health._mqttStoppedForMemory && !features.disabled);
@@ -160,8 +194,166 @@ int main(int argc, char** argv) {
     if (mode == "disabled_intent") {
         storage.contents = R"({"mqtt":{"enabled":false,"scheme":"mqtts","port":9883}})";
     }
+    if (mode == "timed_plain" || mode == "timed_retry" || mode == "timed_reentry" ||
+        mode == "pending_normal" || mode == "zero_deadline") {
+        storage.contents = R"({"mqtt":{"enabled":true,"scheme":"mqtt","port":1883}})";
+        pm.mqttClient->config.scheme = pm.nextScheme = "mqtt";
+        pm.mqttClient->config.port = pm.nextPort = 1883;
+    } else if (mode == "timed_legacy") {
+        storage.contents = R"({"mqtt":{"enabled":false,"disabled_by_memory":true}})";
+        pm.mqttClient.reset();
+    }
     const auto original = storage.contents;
-    if (mode == "severe_preserves") {
+    if (mode.rfind("owner_", 0) == 0) {
+        pm.exerciseOwner = true;
+        const bool tls = mode == "owner_disabled_tls" || mode == "owner_busy_tls";
+        const bool disabled = mode == "owner_disabled" || mode == "owner_disabled_tls";
+        JsonDocument cfg;
+        assert(!deserializeJson(cfg, original));
+        auto section = cfg["mqtt"];
+        section["enabled"] = !disabled;
+        section["scheme"] = tls ? "mqtts" : "mqtt";
+        section["port"] = tls ? 9883 : 1883;
+        pm.mqttClient->config.scheme = pm.nextScheme = section["scheme"].as<String>();
+        pm.mqttClient->config.port = pm.nextPort = section["port"].as<uint16_t>();
+        storage.contents.clear(); serializeJson(cfg, storage.contents);
+        const auto before = storage.contents;
+        if (disabled) {
+            pm.mqttClient.reset();
+            health.pollSevereMqtt();
+            health.pollCriticalMqtt(30000);
+            assert(!health.isMemoryDegraded() && !features.disabled && !pm.mqttStopPending);
+            health.restoreMemoryRecovery();
+            clockMs += 30000;
+            health.reconcilePendingMemoryRecovery();
+            health.pollNormalMqttRecovery();
+            assert(!health._mqttRestorePendingForMemory && !pm.mqttClient && !pm.restarts);
+        } else if (mode == "owner_config_reboot" || mode == "owner_config_off" || mode == "owner_config_off_busy") {
+            pm.requestMqttRestartAsync();
+            if (mode != "owner_config_reboot") {
+                section["enabled"] = false;
+                storage.contents.clear(); serializeJson(cfg, storage.contents);
+            }
+            const auto changed = storage.contents;
+            pm.outcome = FastBee::MqttRestartResult::NotStarted;
+            if (mode == "owner_config_off_busy") {
+                pm.mqttClient->canStop = false;
+                pm.pollLifecycle();
+                assert(pm.mqttRestartPending && pm.mqttClient && !scheduledReboots && !pm.restarts);
+                assert(storage.contents == changed);
+                pm.mqttClient->canStop = true;
+            }
+            pm.pollLifecycle();
+            assert(!pm.mqttRestartPending && !pm.mqttClient && storage.contents == changed);
+            assert(scheduledReboots == (mode == "owner_config_reboot" ? 1U : 0U));
+            return 0;
+        } else if (mode == "owner_config_pending") {
+            health.pollCriticalMqtt(30000);
+            pm.requestMqttRestartAsync();
+            health.restoreMemoryRecovery();
+            assert(pm.mqttRestartPending && !pm.restarts);
+            pm.pollLifecycle();
+            assert(!pm.mqttRestartPending && pm.restarts == 1);
+            clockMs += 30000;
+            health.reconcilePendingMemoryRecovery();
+            assert(!health.isMemoryDegraded() && !health._mqttRestorePendingForMemory);
+        } else {
+            assert(mode == "owner_busy" || mode == "owner_busy_tls" || mode == "owner_stop_busy");
+            auto lease = pm.acquireMQTTClient();
+            if (mode == "owner_stop_busy") lease = {};
+            if (tls) health.pollSevereMqtt();
+            health.pollCriticalMqtt(30000);
+            assert(health._mqttStoppedForMemory && !health._mqttDisabledForMemory);
+            if (mode == "owner_stop_busy") pm.mqttClient->canStop = false;
+            pm.outcome = FastBee::MqttRestartResult::NotStarted;
+            health.restoreMemoryRecovery();
+            lease = {};
+            pm.mqttClient->canStop = true;
+            pm.pollLifecycle();
+            assert(!scheduledReboots && !pm.mqttRestartPending && !pm.restarts);
+            assert(health.isMemoryDegraded());
+            clockMs += 30000;
+            health.pollNormalMqttRecovery();
+            assert(pm.restarts == 1 && !pm.mqttClient && health.isMemoryDegraded());
+            pm.outcome = FastBee::MqttRestartResult::Ready;
+            clockMs += 30000;
+            health.pollNormalMqttRecovery();
+            assert(pm.restarts == 2 && pm.mqttClient && !pm.mqttClient->stopped);
+            assert(!health.isMemoryDegraded() && !features.disabled);
+            assert(pm.mqttClient->config.scheme == (tls ? "mqtts" : "mqtt"));
+        }
+        assert(!scheduledReboots && storage.contents == before);
+        return 0;
+    }
+    if (mode == "normal_degraded") {
+        // The public NORMAL level describes current pressure. It does not
+        // clear any previously paused service or identify its cause.
+        assert(!health.isMemoryDegraded());
+        for (auto* flag : {&health._mqttsMemoryDowngrade, &health._mqttStoppedForMemory,
+                           &health._mqttDisabledForMemory, &health._mqttRestorePendingForMemory}) {
+            *flag = true;
+            JsonDocument doc;
+            health.fillDegradationJson(doc.to<JsonObject>());
+            assert(doc["active"].as<bool>() && doc["level"].as<String>() == "NORMAL");
+            assert(!doc["periphExecPaused"].as<bool>() && !doc["periphExecWorkerSuspended"].as<bool>());
+            assert(!doc["modbusStopped"].as<bool>() && !doc["optionalPeripheralsSuspended"].as<bool>());
+            *flag = false;
+            assert(!health.isMemoryDegraded());
+        }
+    } else if (mode == "pending_normal") {
+        health.disableMqttForMemory();
+        assert(health._mqttStoppedForMemory && !health._mqttRestorePendingForMemory);
+        health.pollNormalMqttRecovery();
+        assert(pm.restarts == 1 && !health.isMemoryDegraded());
+        health.pollNormalMqttRecovery();
+        assert(pm.restarts == 1 && health.restoreCalls == 1);
+    } else if (mode == "independent_recovery") {
+        health._mqttDisabledForMemory = health._mqttStoppedForMemory = true;
+        health.pollNormalMqttRecovery();
+        assert(!health.restoreCalls && !pm.restarts);
+        health._optionalPeripheralsSuspendedForMemory = true;
+        health.pollNormalMqttRecovery();
+        assert(health.restoreCalls == 1 && !pm.restarts && health._mqttDisabledForMemory);
+        health._mqttDisabledForMemory = false;
+        health._mqttRestoreRetryAtMs = clockMs + 30000;
+        health.pollNormalMqttRecovery();
+        assert(health.restoreCalls == 2 && !pm.restarts && health.isMemoryDegraded());
+    } else if (mode == "zero_deadline") {
+        clockMs = 0U - static_cast<uint32_t>(HealthMonitor::MQTT_MEMORY_CONFIG_RETRY_MS);
+        health.disableMqttForMemory();
+        pm.outcome = FastBee::MqttRestartResult::NotStarted;
+        health.pollNormalMqttRecovery();
+        assert(health._mqttDisableRetryAtMs == 1 && health._mqttRestoreRetryAtMs == 1);
+        pm.outcome = FastBee::MqttRestartResult::Ready;
+        for (uint32_t tick : {uint32_t(UINT32_MAX), uint32_t(0)}) {
+            clockMs = tick;
+            health.pollNormalMqttRecovery();
+            health.reconcilePendingMemoryRecovery();
+            assert(pm.restarts == 1 && health.isMemoryDegraded());
+        }
+        clockMs = 1;
+        health.pollNormalMqttRecovery();
+        assert(pm.restarts == 2 && !health.isMemoryDegraded());
+    } else if (mode == "expired_cooldown") {
+        clockMs = UINT32_MAX - 5000;
+        health.downgradeMqttsToMqtt();
+        health.pollNormalMqttRecovery();
+        assert(health.restoreCalls == 1 && pm.restarts == 1 && !health.isMemoryDegraded());
+        health.downgradeMqttsToMqtt();
+        clockMs += 86400000U - 1;
+        health.pollNormalMqttRecovery();
+        assert(health.restoreCalls == 1 && pm.restarts == 1 && health.isMemoryDegraded());
+        ++clockMs;
+        health.pollNormalMqttRecovery();
+        assert(health.restoreCalls == 2 && pm.restarts == 2 && !health.isMemoryDegraded());
+        clockMs += 86400000U;
+        health.pollNormalMqttRecovery();
+        assert(health._mqttsRestoreCooldownMs == 0);
+        clockMs += 0x80000001U;
+        health.downgradeMqttsToMqtt();
+        health.pollNormalMqttRecovery();
+        assert(health.restoreCalls == 3 && pm.restarts == 3 && !health.isMemoryDegraded());
+    } else if (mode == "severe_preserves") {
         health.downgradeMqttsToMqtt();
         assert(health._mqttsMemoryDowngrade && health._mqttStoppedForMemory && !health._mqttDisabledForMemory);
         assert(pm.mqttClient->stopped && pm.mqttClient->stoppedByMemory && features.disabled);
@@ -174,6 +366,55 @@ int main(int argc, char** argv) {
         assert(health._mqttStoppedForMemory && !health._mqttDisabledForMemory);
         assert(pm.mqttClient->stopped && pm.mqttClient->stoppedByMemory && storage.reads == 0);
         assert(health._mqttDisableRetryAtMs == clockMs + HealthMonitor::MQTT_MEMORY_CONFIG_RETRY_MS);
+    } else if (mode == "timed_plain" || mode == "timed_retry" || mode == "timed_reentry") {
+        health.pollCriticalMqtt(29999);
+        assert(!health._mqttStoppedForMemory && !health._mqttDisabledForMemory && !pm.mqttClient->stopCalls);
+        ++clockMs;
+        health.pollCriticalMqtt(30000);
+        assert(health._mqttStoppedForMemory && !health._mqttDisabledForMemory);
+        assert(pm.mqttClient->stopped && pm.mqttClient->stoppedByMemory && pm.mqttClient->stopCalls == 1);
+        clockMs += 30000;
+        health.pollCriticalMqtt(60000);
+        assert(pm.mqttClient->stopCalls == 1 && !health._mqttDisabledForMemory && !storage.reads);
+        if (mode == "timed_plain") {
+            health.restoreMemoryRecovery();
+            health.pollNormalMqttRecovery();
+            assert(pm.restarts == 1);
+        } else {
+            pm.outcome = mode == "timed_retry" ? FastBee::MqttRestartResult::NotStarted
+                                               : FastBee::MqttRestartResult::Deferred;
+            health.restoreMemoryRecovery();
+            assert(health._mqttStoppedForMemory && health._mqttRestorePendingForMemory && pm.restarts == 1);
+            pm.outcome = FastBee::MqttRestartResult::Ready;
+            if (mode == "timed_retry") {
+                clockMs += 29999;
+                health.pollNormalMqttRecovery(); assert(pm.restarts == 1);
+                ++clockMs;
+                health.pollNormalMqttRecovery();
+            } else {
+                assert(pm.mqttRestartPending);
+                clockMs += 30000;
+                health.pollCriticalMqtt(30000);
+                assert(!pm.mqttRestartPending && !health._mqttRestorePendingForMemory);
+                assert(!health._mqttDisabledForMemory && health._mqttStoppedForMemory);
+                health.restoreMemoryRecovery();
+            }
+            assert(pm.restarts == 2);
+        }
+        assert(!health.isMemoryDegraded() && !health._mqttRestorePendingForMemory);
+        assert(pm.mqttClient && !pm.mqttClient->stopped && !pm.mqttClient->stoppedByMemory);
+    } else if (mode == "timed_legacy") {
+        health.loadPersistedMqttsDowngrade();
+        health.pollCriticalMqtt(30000); health.restoreMemoryRecovery(); health.pollNormalMqttRecovery();
+        assert(health._mqttDisabledForMemory && health._mqttStoppedForMemory && !health._mqttDisableRetryAtMs);
+        assert(!pm.restarts && !pm.mqttClient);
+    } else if (mode == "timed_tls") {
+        health.downgradeMqttsToMqtt();
+        health.pollCriticalMqtt(30000);
+        assert(pm.mqttClient->stopCalls == 1 && !health._mqttDisabledForMemory && features.disabled);
+        health.restoreMemoryRecovery();
+        assert(pm.restarts == 1 && !features.disabled && !health.isMemoryDegraded());
+        assert(pm.mqttClient->config.scheme == "mqtts" && pm.mqttClient->config.port == 9883);
     } else if (mode == "stop_contention") {
         auto active = pm.acquireMQTTClient();
         health.downgradeMqttsToMqtt();

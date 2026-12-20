@@ -219,8 +219,14 @@
   static const uint8_t CHIP_INPUT_ONLY_PIN_COUNT = 0;
 #elif defined(CONFIG_IDF_TARGET_ESP32C3)
   // ESP32-C3: GPIO 11 = Flash VDD, GPIO 12-17 = Flash SPI (部分封装)
-  static const uint8_t CHIP_RESERVED_PINS[] = { 11, 12, 13, 14, 15, 16, 17 };
-  static const uint8_t CHIP_RESERVED_PIN_COUNT = 7;
+  // 原生 CDC 占用 D-/D+。旧配置在启动时也必须先拦截，避免 pinMode 解绑 HWCDC。
+  static const uint8_t CHIP_RESERVED_PINS[] = {
+      11, 12, 13, 14, 15, 16, 17,
+  #if ARDUINO_USB_MODE && ARDUINO_USB_CDC_ON_BOOT
+      18, 19,
+  #endif
+  };
+  static const uint8_t CHIP_RESERVED_PIN_COUNT = sizeof(CHIP_RESERVED_PINS) / sizeof(CHIP_RESERVED_PINS[0]);
   static const uint8_t CHIP_INPUT_ONLY_PINS[] = {};
   static const uint8_t CHIP_INPUT_ONLY_PIN_COUNT = 0;
 #elif defined(CONFIG_IDF_TARGET_ESP32C6)
@@ -256,6 +262,9 @@ static inline bool chipIsAbsoluteForbiddenPin(uint8_t pin) {
   #endif
 #elif defined(CONFIG_IDF_TARGET_ESP32C3)
     // GPIO 12-17 = Flash SPI（内嵌 Flash 封装）
+  #if ARDUINO_USB_MODE && ARDUINO_USB_CDC_ON_BOOT
+    if (pin == 18 || pin == 19) return true;
+  #endif
     return (pin >= 12 && pin <= 17);
 #elif defined(CONFIG_IDF_TARGET_ESP32C6)
     // GPIO 12-17：内嵌 Flash 变体（FH4）的 Flash SPI；16/17 同时是 UART0 TX/RX；

@@ -1,6 +1,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
+#include <memory>
 #include "network/WebMemoryGuard.h"
 
 #define CHECK(condition) do { if (!(condition)) { std::cerr << "check failed at " << __LINE__ << ": " << #condition << "\n"; std::exit(1); } } while (0)
@@ -10,7 +11,7 @@
 #define ARDUINOJSON_ASSERT(condition) CHECK(condition)
 namespace json_writer_test {template<class, class> class Writer;}
 #include <ArduinoJson/Serialization/Writers/ArduinoStringWriter.hpp>
-struct StatusCache {String json;};
+struct StatusCache {std::shared_ptr<String> json;};
 static bool statusRejected(size_t written, size_t expectedSize, const StatusCache& _statusCache) {
 #include "production_status_rejected.inc"
 }
@@ -31,20 +32,21 @@ int main() {
     // destination.concat fails. The production predicate must reject that.
     const std::string payload(100, 'x');
     StatusCache cache;
-    cache.json.capacity=31;
+    cache.json = std::make_shared<String>();
+    cache.json->capacity=31;
     size_t written=0;
     {
-        json_writer_test::Writer<String, void> writer(cache.json);
+        json_writer_test::Writer<String, void> writer(*cache.json);
         written=writer.write(reinterpret_cast<const uint8_t*>(payload.data()),payload.size());
     }
-    CHECK(written==payload.size()); CHECK(cache.json.length()<payload.size());
+    CHECK(written==payload.size()); CHECK(cache.json->length()<payload.size());
     CHECK(statusRejected(written,payload.size(),cache));
-    cache.json.capacity=1000;
+    cache.json->capacity=1000;
     {
-        json_writer_test::Writer<String, void> writer(cache.json);
+        json_writer_test::Writer<String, void> writer(*cache.json);
         written=writer.write(reinterpret_cast<const uint8_t*>(payload.data()),payload.size());
     }
-    CHECK(cache.json.length()==payload.size());
+    CHECK(cache.json->length()==payload.size());
     CHECK(!statusRejected(written,payload.size(),cache));
     CHECK(statusRejected(written-1,payload.size(),cache));
     CHECK(MemoryBudget::WEB_GUARD_MIN_DRAM_FREE==20480);

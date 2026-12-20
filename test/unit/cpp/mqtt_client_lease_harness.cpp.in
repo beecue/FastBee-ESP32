@@ -40,9 +40,12 @@ public:
     bool stopMQTT();
     bool finishMqttStop();
     FastBee::MqttClientLifetime::Write prepareMqttNetworkSwitch();
+    bool suspendMQTTForMigration();
+    void resumeMQTTAfterMigration();
     void requestMqttRestartAsync();
     bool restartMQTT();
-    bool restartMQTTDeferred(bool forceRebuild=false, FastBee::MqttRestartResult* result=nullptr);
+    bool restartMQTTDeferred(bool forceRebuild=false, FastBee::MqttRestartResult* result=nullptr,
+                             bool queueOnBusy=true);
 };
 // Only external status-helper dependencies are replaced. Lifetime admission,
 // stop completion and helper control flow come from production sources.
@@ -75,6 +78,35 @@ int main(int argc,char** argv) {
     pm.mqttClient.reset(new MQTTClient);
     using Read=FastBee::MqttClientLifetime::Read;
     using Write=FastBee::MqttClientLifetime::Write;
+    if(mode=="migration_absent_preserves_stop") {
+        pm.mqttClient.reset();pm.mqttStopPending=true;
+        assert(!pm.suspendMQTTForMigration() && pm.mqttStopPending && !pm.mqttRestartPending);
+        pm.resumeMQTTAfterMigration();assert(!pm.mqttRestartPending && pm.mqttStopPending);return 0;
+    }
+    if(mode=="migration_stopped_client_not_owned") {
+        pm.mqttClient->stopped=true;
+        assert(!pm.suspendMQTTForMigration() && pm.mqttClient && MQTTClient::totalStops==0);
+        assert(!pm.mqttRestartPending);return 0;
+    }
+    if(mode=="migration_pending_stop_not_cleared") {
+        pm.mqttStopPending=true;assert(pm.mqttClient->stop());
+        assert(!pm.suspendMQTTForMigration() && pm.mqttClient && pm.mqttStopPending);
+        pm.resumeMQTTAfterMigration();assert(!pm.mqttRestartPending);
+        assert(pm.finishMqttStop() && !pm.mqttStopPending);return 0;
+    }
+    if(mode=="migration_active_resume_async") {
+        assert(pm.suspendMQTTForMigration() && !pm.mqttClient);
+        assert(!pm.mqttStopPending && !pm.mqttRestartPending && MQTTClient::totalStops==1);
+        pm.resumeMQTTAfterMigration();assert(pm.mqttRestartPending && pm.rebuilds==0);return 0;
+    }
+    if(mode=="migration_pending_stop_allows_new_restart_request") {
+        pm.mqttStopPending=true;pm.requestMqttRestartAsync();
+        assert(pm.mqttStopPending && pm.mqttRestartPending);return 0;
+    }
+    if(mode=="migration_resume_preserves_pending_stop") {
+        assert(pm.suspendMQTTForMigration());pm.mqttStopPending=true;
+        pm.resumeMQTTAfterMigration();assert(!pm.mqttRestartPending && pm.mqttStopPending);return 0;
+    }
     if(mode=="worker_stop_pending") {
         pm.mqttClient->workerActive=true;
         assert(!pm.stopMQTT() && pm.mqttStopPending && MQTTClient::destructions==0);

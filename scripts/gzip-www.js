@@ -24,7 +24,7 @@ const { gzipWebAsset } = require('./web-gzip');
 const { spawn } = require('child_process');
 const { buildWebModules } = require('./build-web-modules');
 const { generateManifest } = require('./generate-sw-manifest');
-const { getWebProfile } = require('./web-profile');
+const { getWebProfile, resolveRequestGovernorLimits, resolveWebBuildContext } = require('./web-profile');
 const { runWebQualityGate } = require('./web-quality-gate');
 const { withWebPublishLock } = require('./web-publish-lock');
 const { runNodeScriptUnderFirmwareLock } = require('./firmware-build-lock-runner');
@@ -255,8 +255,27 @@ function scriptPeripheralRefsAreKept(action, profilePeripheralIds) {
 }
 
 function transformProdConfigFile(sourcePath, normalizedRel) {
-    // 统一架构：不转换配置文件，直接返回 null（保持原文件）
-    return null;
+    // 仅转换仓库出厂配置；自定义部署数据中的用户显式选择必须原样保留。
+    if (DATA_DIR !== REPO_DATA_DIR ||
+        !['config/features.json', 'config/network.json'].includes(normalizedRel)) {
+        return null;
+    }
+    const context = resolveWebBuildContext();
+    if (resolveRequestGovernorLimits(context).memoryProfile === 'psram') return null;
+
+    const document = JSON.parse(fs.readFileSync(sourcePath, 'utf8').replace(/^\uFEFF/, ''));
+    if (normalizedRel === 'config/features.json') {
+        if (typeof document.features?.mdns?.enabled !== 'boolean') {
+            throw new Error('Factory features.json is missing boolean features.mdns.enabled');
+        }
+        document.features.mdns.enabled = false;
+    } else {
+        if (typeof document.enableMDNS !== 'boolean') {
+            throw new Error('Factory network.json is missing boolean enableMDNS');
+        }
+        document.enableMDNS = false;
+    }
+    return `${JSON.stringify(document, null, 2)}\n`;
 }
 
 function collectStageWhitelist(buildResult) {

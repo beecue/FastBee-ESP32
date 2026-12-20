@@ -28,7 +28,7 @@ class PartitionTableValidator {
         console.log(`Found ${files.length} partition tables:`);
         files.forEach(f => console.log(`  - ${f}`));
         
-        let allValid = true;
+        let allValid = this.validateEightMegabyteLayout();
         files.forEach(file => {
             const fullPath = path.join(PARTITIONS_DIR, file);
             const isValid = this.validateTable(fullPath, file);
@@ -149,6 +149,26 @@ class PartitionTableValidator {
         console.log(`  ✅ Offset format: ${invalidOffsets ? 'INVALID' : 'Valid'}`);
         
         return this.errors.filter(error => error.startsWith(`[${fileName}`)).length === 0;
+    }
+
+    validateEightMegabyteLayout() {
+        const content = fs.readFileSync(path.join(PARTITIONS_DIR, '8MB.csv'), 'utf8');
+        const actual = content.split(/\r?\n/).map(line => line.trim())
+            .filter(line => line && !line.startsWith('#'))
+            .map(line => line.split(',').map(part => part.trim()))
+            .map(parts => [parts[0], parseInt(parts[3], 16), parseInt(parts[4], 16)]);
+        const expected = [
+            ['nvs', 0x9000, 0x5000],
+            ['otadata', 0xE000, 0x2000],
+            ['app0', 0x10000, 0x3A0000],
+            ['app1', 0x3B0000, 0x3A0000],
+            ['spiffs', 0x750000, 0xB0000]
+        ];
+        if (JSON.stringify(actual) !== JSON.stringify(expected)) {
+            this.errors.push(`[8MB.csv] Layout mismatch: ${JSON.stringify(actual)}`);
+            return false;
+        }
+        return true;
     }
 }
 

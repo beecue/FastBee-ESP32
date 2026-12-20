@@ -3,6 +3,7 @@
 
 #include <ESPAsyncWebServer.h>
 #include <Arduino.h>
+#include <memory>
 #include "core/FeatureFlags.h"
 
 class WebHandlerContext;
@@ -36,7 +37,7 @@ private:
 
     // 状态响应缓存
     struct ResponseCache {
-        String json;
+        std::shared_ptr<String> json;
         unsigned long timestamp;
         bool valid;
         ResponseCache() : timestamp(0), valid(false) {}

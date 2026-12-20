@@ -118,9 +118,8 @@ const RuntimeFeatureManager::FeatureState* RuntimeFeatureManager::findFeature(co
 void RuntimeFeatureManager::generateDefaults() {
     count_ = 0;
 
-    // 出厂默认策略：webServer/mdns 默认启用（管理入口），其余功能 defaultEnabled=false，
-    // aiAssistant 仅在无文件首启/恢复出厂/损坏重建时默认启用；旧稀疏配置仍保留原选择。
-    // 用户按实际需求在功能配置页手动启用，实现内存占用最小化与可控性。
+    // 出厂默认策略：webServer 默认启用（管理入口），mDNS 仅在 PSRAM 构建默认启用，
+    // 其余功能 defaultEnabled=false。用户可按需在功能配置页调整，已有显式配置不受影响。
     // webServer 在 STA 生产模式下禁用时跳过启动（AP 配置模式豁免，避免失去配置入口）；
     // mDNS 开关与网络模式无关，任何模式下均可启停；两者均支持通过外设执行规则
     // （ACTION_FEATURE_ENABLE/DISABLE，MQTT/GPIO 触发）动态切换并自动重启生效。
@@ -130,7 +129,7 @@ void RuntimeFeatureManager::generateDefaults() {
                      FASTBEE_ENABLE_WEB_SERVER != 0, true,
                      "AsyncWebServer + routes (~35KB DRAM)", nullptr, 30});
     registerFeature({"mdns", "mDNS 发现 (.local)", "network", 5, 8192,
-                     FASTBEE_ENABLE_MDNS != 0, true,
+                     FASTBEE_ENABLE_MDNS != 0, FASTBEE_USE_PSRAM != 0,
                      "mode-independent switch", nullptr, 8});
 
     // ═══ B 类：常用外设（出厂默认禁用，按需启用）═══

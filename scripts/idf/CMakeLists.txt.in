@@ -1,0 +1,70 @@
+cmake_minimum_required(VERSION 3.16)
+if(@JOB_LIMIT@ GREATER 0)
+    set_property(GLOBAL APPEND PROPERTY JOB_POOLS fastbee_build=@JOB_LIMIT@)
+    set(CMAKE_JOB_POOL_COMPILE fastbee_build)
+    set(CMAKE_JOB_POOL_LINK fastbee_build)
+endif()
+set(EXTRA_COMPONENT_DIRS
+@COMPONENTS@
+)
+set(PROJECT_VER "1")
+include("$ENV{IDF_PATH}/tools/cmake/project.cmake")
+project(firmware)
+
+# IDF 5.5.4 creates both permanent dual-core IPC tasks in one startup constructor.
+# Redirect only that translation unit's public creation call, never FreeRTOS
+# or another task creator. No installed SDK file or prebuilt archive is edited.
+if(IDF_TARGET STREQUAL "esp32s3" OR IDF_TARGET STREQUAL "esp32")
+    idf_component_get_property(system_dir esp_system COMPONENT_DIR)
+    idf_component_get_property(system_lib esp_system COMPONENT_LIB)
+    idf_component_get_property(main_lib main COMPONENT_LIB)
+    set(ipc_source "${system_dir}/esp_ipc.c")
+    file(SHA256 "${ipc_source}" ipc_sha)
+    if(CMAKE_VERSION VERSION_LESS "3.18" OR NOT CONFIG_FREERTOS_NUMBER_OF_CORES EQUAL 2
+       OR NOT CONFIG_ESP_IPC_ENABLE OR NOT CONFIG_FREERTOS_USE_TRACE_FACILITY
+       OR CONFIG_FREERTOS_SMP OR NOT CONFIG_ESP_IPC_TASK_STACK_SIZE EQUAL 1536
+       OR NOT ipc_sha STREQUAL "1429b6843566356758c9e4c80ecfcdc4c01c1bf3ad20dc4bfe534d41ece7414f")
+        message(FATAL_ERROR "Review dual-core IPC task creation before using this SDK or configuration")
+    endif()
+    set_property(SOURCE "${ipc_source}" TARGET_DIRECTORY ${system_lib} APPEND PROPERTY
+        COMPILE_DEFINITIONS xTaskCreatePinnedToCore=fastbeeCreateIpcTask)
+    target_compile_definitions(${main_lib} PRIVATE FB_IDF_IPC_CREATION=1)
+endif()
+
+idf_component_get_property(core framework-arduinoespressif32 COMPONENT_LIB)
+idf_component_get_property(mdns espressif__mdns COMPONENT_LIB)
+target_link_libraries(${core} PUBLIC ${mdns})
+
+# Native USB CDC needs the Arduino TinyUSB driver from this same S3 SDK.
+# Only pass the driver's two include directories, never the stock SDK headers.
+set(tinyusb_archive @TINYUSB_ARCHIVE@)
+if(tinyusb_archive)
+    if(NOT IDF_TARGET STREQUAL "esp32s3" OR NOT CONFIG_TINYUSB_CDC_ENABLED)
+        message(FATAL_ERROR "Unexpected Arduino TinyUSB target or CDC configuration")
+    endif()
+    add_prebuilt_library(fastbee_arduino_tinyusb "${tinyusb_archive}")
+    # USB.cpp defaults to ARDUINO_BOARD, which CMake sets to a generic ID.
+    target_compile_definitions(${core} PRIVATE "USB_PRODUCT=\"@USB_PRODUCT@\"")
+    target_include_directories(${core} PUBLIC
+@TINYUSB_INCLUDES@
+    )
+    target_link_libraries(${core} PUBLIC fastbee_arduino_tinyusb)
+endif()
+
+# PIO project flags must never override per-file newlib atomic instructions.
+foreach(comp main framework-arduinoespressif32)
+    idf_component_get_property(lib ${comp} COMPONENT_LIB)
+    target_compile_options(${lib} PRIVATE @FLAGS@)
+endforeach()
+foreach(comp main framework-arduinoespressif32 cxx nvs_flash)
+    idf_component_get_property(lib ${comp} COMPONENT_LIB)
+    target_compile_options(${lib} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:-std=gnu++20>")
+endforeach()
+
+# Match scripts/enable-project-lto.py without changing the installed SDK.
+get_target_property(app_link_options firmware.elf LINK_OPTIONS)
+list(REMOVE_ITEM app_link_options "-fno-lto")
+set_property(TARGET firmware.elf PROPERTY LINK_OPTIONS "${app_link_options}")
+target_link_options(firmware.elf PRIVATE
+    -Wl,--wrap=dns_clear_cache -Wl,-u,__wrap_dns_clear_cache
+    -flto=2 -fuse-linker-plugin -Werror=lto-type-mismatch)

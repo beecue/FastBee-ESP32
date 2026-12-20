@@ -19,6 +19,9 @@
 .PARAMETER AutoReset
     启用崩溃自动串口复位
 
+.PARAMETER NoMqtt
+    暂停消息实测期间拒绝启动全量浏览器套件，避免页面或用例触发消息连接。
+
 .PARAMETER StopOnFailure
     任一轮失败率超过阈值时停止后续轮次
 
@@ -44,7 +47,7 @@
 param(
     [hashtable[]]$Devices = @(),
 
-    [int]$Rounds = 5,
+    [ValidateRange(1, 2147483647)][int]$Rounds = 5,
 
     [int]$Workers = 2,
 
@@ -56,6 +59,8 @@ param(
 
     [switch]$AutoReset,
 
+    [switch]$NoMqtt,
+
     [switch]$StopOnFailure,
 
     [double]$MaxFailureRatePercent = 0,
@@ -64,6 +69,10 @@ param(
 
     [string]$ConfigFile = "playwright.stability.config.ts"
 )
+
+if ($NoMqtt) {
+    throw "NoMqtt: 浏览器全量压力套件包含消息测试。暂停期间请使用 long-term-device-monitor.ps1 -NoMqtt 做独立诊断。"
+}
 
 $ErrorActionPreference = "Continue"
 $ProjectDir = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot ".."))
@@ -127,27 +136,71 @@ function Test-DeviceHealth {
     }
 }
 
+function ConvertTo-StabilityCounter {
+    param($Value)
+
+    # The firmware reports unsigned byte counts and millis(). Keep a genuine
+    # zero, but never coerce null, booleans or blank text to a measurement.
+    if (($Value -is [int] -or $Value -is [int64]) -and
+        $Value -ge 0 -and $Value -le [uint32]::MaxValue) {
+        return [int64]$Value
+    }
+    return $null
+}
+
 function Get-DeviceInfo {
     param([string]$BaseUrl, [int]$TimeoutSec = 10)
 
     try {
         $resp = Invoke-RestMethod -Uri "$BaseUrl/api/system/status" -TimeoutSec $TimeoutSec -ErrorAction Stop
+        if ($resp.success -eq $false) { return $null }
         $data = if ($resp.data) { $resp.data } else { $resp }
         $memory = $data.memory
-        $heapFree = if ($memory -and $null -ne $memory.dram8Free) {
-            [int64]$memory.dram8Free
-        } elseif ($null -ne $data.freeHeap) {
-            [int64]$data.freeHeap
-        } else { $null }
-        $uptime = if ($data.uptime -and $data.uptime.PSObject.Properties.Name -contains "ms") {
-            [int64]$data.uptime.ms
-        } elseif ($null -ne $data.uptime) {
-            [int64]$data.uptime
-        } else { $null }
-        return @{ heapFree = $heapFree; uptime = $uptime }
+        $uptime = if ($data.uptime.PSObject.Properties.Name -contains "ms") {
+            $data.uptime.ms
+        } else { $data.uptime }
+        return @{
+            dram8Free = ConvertTo-StabilityCounter $memory.dram8Free
+            dram8Largest = ConvertTo-StabilityCounter $memory.dram8Largest
+            uptime = ConvertTo-StabilityCounter $uptime
+        }
     } catch {
         return $null
     }
+}
+
+function Update-StabilityHealthLog {
+    param([hashtable]$Log, $Info)
+
+    $Log.Attempts++
+    if ($null -ne $Info.dram8Free) {
+        $Log.FreeSamples++
+        if ($null -eq $Log.InitialFree) { $Log.InitialFree = $Info.dram8Free }
+        if ($null -eq $Log.MinFree -or $Info.dram8Free -lt $Log.MinFree) {
+            $Log.MinFree = $Info.dram8Free
+        }
+    }
+    if ($null -ne $Info.dram8Largest) {
+        $Log.LargestSamples++
+        if ($null -eq $Log.MinLargest -or $Info.dram8Largest -lt $Log.MinLargest) {
+            $Log.MinLargest = $Info.dram8Largest
+        }
+    }
+    if ($null -ne $Info.uptime) {
+        $Log.UptimeSamples++
+        # A falling millis() can also be a wrap. An HTTP failure alone is
+        # neither a reboot nor an uptime sample.
+        if ($null -ne $Log.LastUptime -and $Info.uptime -lt $Log.LastUptime) {
+            $Log.UptimeDrops++
+        }
+        $Log.LastUptime = $Info.uptime
+    }
+}
+
+function Format-StabilityCounter {
+    param($Value)
+    if ($null -eq $Value) { return "N/A" }
+    return [string]$Value
 }
 
 function Reset-DeviceSerial {
@@ -393,44 +446,23 @@ for ($round = 1; $round -le $Rounds; $round++) {
             $baseUrl = "http://$($dev.IP)"
             $health = Test-DeviceHealth $baseUrl 10
 
-            if ($health.Ok) {
-                $info = Get-DeviceInfo $baseUrl 10
-                if ($info) {
-                    $heapFree = [int](if ($info.heapFree) { $info.heapFree } else { 0 })
-                    $uptime = [int](if ($info.uptime) { $info.uptime } else { 0 })
-
-                    # 初始化该设备的健康日志
-                    if (-not $deviceHealthLog.ContainsKey($dev.Label)) {
-                        $deviceHealthLog[$dev.Label] = @{
-                            InitialHeap = $heapFree
-                            MinHeap = $heapFree
-                            CrashCount = 0
-                            LastUptime = $uptime
-                        }
-                    }
-
-                    $log = $deviceHealthLog[$dev.Label]
-
-                    # 检测崩溃（uptime 重置）
-                    if ($uptime -lt $log.LastUptime -and $log.LastUptime -gt 10000) {
-                        $log.CrashCount++
-                        Write-Host "  [$($dev.Label)] ⚠ 检测到设备重启! 崩溃次数: $($log.CrashCount)" -ForegroundColor Red
-                    }
-                    $log.LastUptime = $uptime
-
-                    # 追踪最低内存
-                    if ($heapFree -lt $log.MinHeap) {
-                        $log.MinHeap = $heapFree
-                    }
-
-                    $heapDrop = $log.InitialHeap - $heapFree
-                    $heapDropKB = [Math]::Round($heapDrop / 1024, 1)
-                    Write-Host "  [$($dev.Label)] ✓ 在线  DRAM空闲: $([Math]::Round($heapFree/1024, 1))KB  下降: ${heapDropKB}KB  uptime: $([Math]::Round($uptime/1000))s" -ForegroundColor Green
-                } else {
-                    Write-Host "  [$($dev.Label)] ✓ 在线 (信息获取失败)" -ForegroundColor Yellow
+            if (-not $deviceHealthLog.ContainsKey($dev.Label)) {
+                $deviceHealthLog[$dev.Label] = @{
+                    Attempts = 0
+                    FreeSamples = 0
+                    LargestSamples = 0
+                    UptimeSamples = 0
+                    UptimeDrops = 0
                 }
+            }
+            $log = $deviceHealthLog[$dev.Label]
+            $info = if ($health.Ok) { Get-DeviceInfo $baseUrl 10 } else { $null }
+            Update-StabilityHealthLog -Log $log -Info $info
+            if ($health.Ok) {
+                $color = if ($null -in @($info.dram8Free, $info.dram8Largest, $info.uptime)) { "Yellow" } else { "Green" }
+                Write-Host "  [$($dev.Label)] DRAM 空闲(B) $(Format-StabilityCounter $info.dram8Free)  最大块(B) $(Format-StabilityCounter $info.dram8Largest)  uptime(ms) $(Format-StabilityCounter $info.uptime)" -ForegroundColor $color
             } else {
-                Write-Host "  [$($dev.Label)] ✗ 离线!" -ForegroundColor Red
+                Write-Host "  [$($dev.Label)] ✗ 健康探测失败" -ForegroundColor Red
 
                 if ($AutoReset -and $dev.Serial) {
                     Write-Host "  [$($dev.Label)] 尝试串口复位..." -ForegroundColor Yellow
@@ -452,10 +484,6 @@ for ($round = 1; $round -le $Rounds; $round++) {
                     }
                 }
 
-                # 记录崩溃
-                if ($deviceHealthLog.ContainsKey($dev.Label)) {
-                    $deviceHealthLog[$dev.Label].CrashCount++
-                }
             }
         }
 
@@ -503,8 +531,10 @@ foreach ($dev in $Devices) {
     $healthInfo = ""
     if ($deviceHealthLog.ContainsKey($dev.Label)) {
         $log = $deviceHealthLog[$dev.Label]
-        $heapDrop = $log.InitialHeap - $log.MinHeap
-        $healthInfo = "  崩溃次数: $($log.CrashCount)  DRAM最大下降: $([Math]::Round($heapDrop/1024, 1))KB"
+        $drop = if ($log.FreeSamples -ge 2) { $log.InitialFree - $log.MinFree } else { $null }
+        $healthInfo = "轮间 DRAM 最低(B) $(Format-StabilityCounter $log.MinFree) ($($log.FreeSamples)/$($log.Attempts))  最大下降(B) $(Format-StabilityCounter $drop)"
+        $healthInfo += "  最大块最低(B) $(Format-StabilityCounter $log.MinLargest) ($($log.LargestSamples)/$($log.Attempts))"
+        $healthInfo += "  uptime 回退 $($log.UptimeDrops) 次 (有效 $($log.UptimeSamples)/$($log.Attempts))"
     }
 
     $failRate = if ($totalTests -gt 0) { [Math]::Round(($failedTests / $totalTests) * 100, 1) } else { 0 }
@@ -554,5 +584,5 @@ if ($failedAll.Count -gt 0) {
 }
 
 Write-Host ""
-Write-Host "  ✓ 稳定性测试通过" -ForegroundColor Green
+Write-Host "  ✓ 浏览器轮次通过，轮间采样仅供诊断" -ForegroundColor Green
 exit 0

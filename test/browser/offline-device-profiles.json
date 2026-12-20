@@ -1,6 +1,15 @@
 {
   "schemaVersion": 1,
   "profiles": {
+    "esp32s3-F16R0": {
+      "chipModel": "ESP32-S3",
+      "flashBytes": 16777216,
+      "psramBytes": 0,
+      "memoryProfile": "none",
+      "enabledFeatures": ["webServer", "mdns", "i2cSensors", "modbus", "ethernet", "cellular"],
+      "protocol": { "mqttEnabled": false, "modbusEnabled": true },
+      "evidence": "platformio.ini source-only S3 16MB no-PSRAM fixture; not hardware acceptance"
+    },
     "esp32s3-F16R8": {
       "chipModel": "ESP32-S3",
       "flashBytes": 16777216,

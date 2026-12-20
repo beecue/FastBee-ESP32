@@ -1,6 +1,6 @@
 [Simplified Chinese](./README.md) | [English](./README.en.md)
 
-# FastBee-Arduino
+# FastBee-ESP32
 
 > Zero-code Web IoT firmware for the ESP32 family. After flashing, configure networking, peripherals, protocols, and automation rules from a browser.
 
@@ -37,9 +37,10 @@ Build environments are defined by [`platformio.ini`](platformio.ini); the merged
 | `esp32c6-F8R0` | ESP32-C6 | 8MB | None | Yes |
 | `esp32s3-F8R0` | ESP32-S3 | 8MB | None | Yes |
 | `esp32s3-F8R8` | ESP32-S3 | 8MB | 8MB | Yes |
+| `esp32s3-F16R0` | ESP32-S3 | 16MB | None | Yes |
 | `esp32s3-F16R8` | ESP32-S3 | 16MB | 8MB | Yes |
 
-`F` and `R` identify Flash and PSRAM capacity. `R0` means no PSRAM. The standard release matrix has nine environments and no longer uses `F8R4`.
+`F` and `R` identify Flash and PSRAM capacity. `R0` means no PSRAM. The standard release matrix has ten environments and no longer uses `F8R4`.
 
 The 4MB environments use a single application partition and cannot perform OTA. The 8MB and 16MB environments use A/B application partitions. Ethernet and cellular are compiled out of `esp32-F4R0`, `esp32c3-F4R0`, `esp32c6-F4R0`, and `esp32c6-F8R0`; other targets still require compatible hardware and runtime activation.
 
@@ -47,9 +48,11 @@ The 4MB environments use a single application partition and cannot perform OTA. 
 
 ### Online Flashing
 
-Open the [online flasher](https://fastbee.cn/doc/device/deploy/esp32-flasher.html), select a merged image that exactly matches the chip, Flash, and PSRAM, and flash it at address `0x0`.
+Open the [online flasher](https://www.fastbee.cn/doc/en/esp32-flasher.html), select a merged image that exactly matches the chip, Flash, and PSRAM, and flash it at address `0x0`.
 
 ### Build and Flash from Source
+
+The migration uses ESP-IDF 5.5.4 with Arduino ESP32 3.3.8 as a component. All ten environments share the same application sources. Follow the [hybrid build guide](scripts/README.md#08g-esp-idf-混合构建与同源对照) to prepare dependencies, then run `npm run build:idf -- esp32-F4R0` and `npm run compare:idf -- esp32-F4R0` offline. PlatformIO remains the default build and deployment path during validation. A candidate factory image must never be used for an upgrade that preserves device settings.
 
 Prerequisites: Node.js 20+ and PlatformIO (the VS Code extension or the PlatformIO Core CLI). A fresh clone does not contain the generated `data/www/*.gz` assets; the build regenerates them with local dependencies such as `terser`, so run `npm ci` in the repository root first:
 
@@ -57,16 +60,24 @@ Prerequisites: Node.js 20+ and PlatformIO (the VS Code extension or the Platform
 # After the first clone or any package-lock.json change: install web build dependencies
 npm ci
 
-# Build Web assets, upload LittleFS, and flash firmware (with the board connected)
-powershell -ExecutionPolicy Bypass -File scripts\deploy.ps1 -Env <env> -Port <serial-port>
-
 # Build only
-powershell -ExecutionPolicy Bypass -File scripts\deploy.ps1 -Env <env> -BuildOnly
+powershell -ExecutionPolicy Bypass -File scripts\deploy.ps1 -Env esp32s3-F8R8 -BuildOnly
 ```
 
-Useful switches include `-Monitor`, `-SkipFs`, `-SkipFirmware`, and `-SkipWeb`. A release deployment must keep firmware and LittleFS assets in sync. Uploading LittleFS rewrites the entire filesystem partition; when upgrading a configured device, use `-SkipFs` to keep its configuration or export a backup from the Web console first.
+**Before upgrading a configured device**, verify its identity, partition table and active OTA slot. Back up all configuration and non-Web files from that device and check that the restored data will fit. Uploading LittleFS rewrites the entire filesystem partition. `-SkipFs` only skips that write. Neither OTA alone nor `-SkipFs` migrates an old layout.
 
-The MCP release layout on 4MB targets uses `app0=0x340000`, with LittleFS at `0x350000` and a size of `0x0B0000` (704 KiB). Upgrading from the old `app0=0x330000` layout changes the filesystem offset, so writing only the application partition cannot preserve the existing configuration. Back up the same device first, then follow the deployment tool's full firmware and filesystem workflow and verify the readback.
+| Flash | Layout changes to check |
+| --- | --- |
+| 4MB | The app0 size changes from `0x330000` to `0x340000`. LittleFS starts at `0x350000` and holds 704 KiB. |
+| 8MB | The app1 offset moves from `0x390000` to `0x3B0000`. LittleFS moves from `0x710000` to `0x750000` and shrinks from 960 KiB to 704 KiB. |
+
+For layout changes, check the [partition tables](partitions/README.md), migrate the complete firmware and filesystem, restore the same device's backup and verify readback. Replace both placeholders before flashing. Keep firmware and LittleFS assets in sync for releases.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\deploy.ps1 -Env <env> -Port <serial-port>
+```
+
+Use `-Monitor` to open the serial monitor, `-SkipFirmware` to skip the firmware write and `-SkipWeb` to skip Web asset generation.
 
 ### First-Boot Configuration
 
@@ -135,10 +146,10 @@ Choose the test layer that matches the change. `npm test` is the fast daily gate
 | One firmware target | `npm run test:firmware -- <environment>` | Chip flags, libraries, partitions, or drivers change |
 | Browser test collection | `npm run test:e2e:collect` | Parse every Playwright test without contacting a device |
 
-GitHub Actions additionally builds firmware and LittleFS for all nine release environments. Live smoke and browser tests require an explicit device STA address.
+GitHub Actions additionally builds firmware and LittleFS for all ten release environments. Live smoke and browser tests require an explicit device STA address.
 
 ```powershell
-# Static checks, native tests, all 9 environments, and firmware artifacts
+# Static checks, native tests, all 10 environments, and firmware artifacts
 powershell -ExecutionPolicy Bypass -Command ".\scripts\test-all.ps1 -Checks static,native,build,artifacts"
 
 # Device API smoke and paced checks of 16 public pages plus 4 critical scripts
@@ -149,7 +160,7 @@ powershell -ExecutionPolicy Bypass -File scripts\device-web-smoke.ps1 -BaseUrl h
 powershell -ExecutionPolicy Bypass -File scripts\run-device-fleet-tests.ps1 -DeviceConfig <local-fleet-config.json> -BrowserTests:$false
 ```
 
-The default `test-all.ps1` run performs static/host checks, native tests, and all nine firmware builds; each environment also builds the LittleFS image and runs the current-build artifact validation, matching the CI firmware matrix (`-SkipFs` keeps the fast firmware-only path). Device checks require an explicit STA URL and the `unified` profile. Host and artifact validation does not prove the LittleFS/configuration content installed on hardware, so verify filesystem data, migration, and reboot recovery separately.
+The default `test-all.ps1` run performs static/host checks, native tests, and all ten firmware builds; each environment also builds the LittleFS image and runs the current-build artifact validation, matching the CI firmware matrix (`-SkipFs` keeps the fast firmware-only path). Device checks require an explicit STA URL and the `unified` profile. Host and artifact validation does not prove the LittleFS/configuration content installed on hardware, so verify filesystem data, migration, and reboot recovery separately.
 
 ## Project Structure
 

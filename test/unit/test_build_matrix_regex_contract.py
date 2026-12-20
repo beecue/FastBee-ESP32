@@ -47,7 +47,7 @@ const direct=check(fixture('-UASYNCWEBSERVER_REGEX','-DASYNCWEBSERVER_REGEX=0'))
 assert.equal(direct.length,1); assert.match(direct[0],/esp32-F4R0/);
 assert.equal(check(fixture('-DUNRELATED=1')).length,2);
 const actual=fs.readFileSync('platformio.ini','utf8');
-assert.equal(envs(actual).filter(env=>env!=='native').length,9);
+assert.equal(envs(actual).filter(env=>env!=='native').length,10);
 assert.deepEqual(check(actual),[]);
 console.log('AsyncWebServer regex flag regression passed: inherited, direct, zero-valued and missing undef cases');
 '''

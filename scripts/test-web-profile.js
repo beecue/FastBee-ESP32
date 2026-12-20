@@ -28,6 +28,7 @@ const FIRMWARE_ENVIRONMENTS = [
     'esp32c6-F8R0',
     'esp32s3-F8R0',
     'esp32s3-F8R8',
+    'esp32s3-F16R0',
     'esp32s3-F16R8'
 ];
 
@@ -111,7 +112,8 @@ const CONSTRAINED_4MB_ENVIRONMENTS = new Set(['esp32-F4R0', 'esp32c3-F4R0', 'esp
 const REMOTE_RESOURCE_DISABLED_ENVIRONMENTS = new Set([
     ...CONSTRAINED_4MB_ENVIRONMENTS,
     'esp32s3-F8R0',
-    'esp32s3-F8R8'
+    'esp32s3-F8R8',
+    'esp32s3-F16R0'
 ]);
 const FOUR_MB_OPTIONAL_MACROS = [
     'FASTBEE_ENABLE_SCREEN_PANEL',
@@ -119,15 +121,15 @@ const FOUR_MB_OPTIONAL_MACROS = [
     'FASTBEE_ENABLE_REMOTE_RESOURCES'
 ];
 const RF_LEARN_DISABLED_ENVIRONMENTS = new Set([
-    'esp32-F4R0', 'esp32c6-F4R0', 'esp32s3-F8R0', 'esp32s3-F8R8'
+    'esp32-F4R0', 'esp32c6-F4R0', 'esp32s3-F8R0', 'esp32s3-F8R8', 'esp32s3-F16R0'
 ]);
 const OPTIONAL_FEATURE_DISABLED_ENVIRONMENTS = {
     FASTBEE_ENABLE_IR_REMOTE: new Set([
-        'esp32-F4R0', 'esp32c3-F4R0', 'esp32c6-F4R0', 'esp32s3-F8R0', 'esp32s3-F8R8'
+        'esp32-F4R0', 'esp32c3-F4R0', 'esp32c6-F4R0', 'esp32s3-F8R0', 'esp32s3-F8R8', 'esp32s3-F16R0'
     ]),
-    FASTBEE_ENABLE_LCD_GB2312: new Set(['esp32s3-F8R0', 'esp32s3-F8R8']),
+    FASTBEE_ENABLE_LCD_GB2312: new Set(['esp32s3-F8R0', 'esp32s3-F8R8', 'esp32s3-F16R0']),
     FASTBEE_ENABLE_MCP_MAINTENANCE: new Set([
-        'esp32-F4R0', 'esp32c3-F4R0', 'esp32c6-F4R0', 'esp32s3-F8R0', 'esp32s3-F8R8'
+        'esp32-F4R0', 'esp32c3-F4R0', 'esp32c6-F4R0', 'esp32s3-F8R0', 'esp32s3-F8R8', 'esp32s3-F16R0'
     ])
 };
 function assertFourMbCompileBoundary(iniText) {
@@ -284,6 +286,12 @@ assert.strictEqual(contexts['esp32s3-F8R8'].compiledCapabilities.irRemote, false
 assert.strictEqual(contexts['esp32s3-F8R8'].compiledCapabilities.rfLearn, false);
 ['ota', 'modbus', 'deviceControl', 'irRemote', 'rfLearn', 'ethernet', 'cellular'].forEach((name) => {
     assert.strictEqual(contexts['esp32s3-F16R8'].compiledCapabilities[name], true, `F16R8: ${name}`);
+});
+['ota', 'modbus', 'deviceControl', 'ethernet', 'cellular'].forEach((name) => {
+    assert.strictEqual(contexts['esp32s3-F16R0'].compiledCapabilities[name], true, `F16R0: ${name}`);
+});
+['irRemote', 'rfLearn', 'remoteResources', 'aiAssistant'].forEach((name) => {
+    assert.strictEqual(contexts['esp32s3-F16R0'].compiledCapabilities[name], false, `F16R0: ${name}`);
 });
 
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fastbee-web-profile-'));

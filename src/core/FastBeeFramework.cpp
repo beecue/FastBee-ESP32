@@ -6,6 +6,7 @@
  * @date 2025-12-02
  */
 
+#include "systems/A0Measurement.h"
 #include "core/FastBeeFramework.h"
 #include "network/LiteralStringMatch.h"
 #include "core/SystemConstants.h"
@@ -82,6 +83,7 @@
 #include <esp_sntp.h>
 #include <esp_heap_caps.h>
 #include <esp_task_wdt.h>
+#include <esp_timer.h>
 
 // 启动期 heap 采样：定位哪个 STEP 吞掉了堆（OOM 排查辅助）
 // tag 仅作日志标记，与上一行 LOGGER.infof("[Boot] xxx: ms") 配合使用
@@ -341,6 +343,9 @@ bool FastBeeFramework::initialize() {
     // D5 白名单：以下 [STEPn]/[Boot] 启动进度与计时日志保留 Serial 直出——
     // 它们是发布构建中唯一的启动可见轨迹（LOG_INFO 被 FASTBEE_STRIP_INFO_LOGS
     // 编译期剔除），迁移后将无法在发布固件中定位启动卡死位置。
+#if defined(FASTBEE_A0_MEASURE) && FASTBEE_A0_MEASURE
+    FastBee::A0::boot("init");
+#endif
     // 步骤1: 初始化配置存储（Logger 之前，只能用 Serial）
     stepStart = millis();
     Serial.println("[STEP1] Initializing Config Storage...");
@@ -419,6 +424,9 @@ bool FastBeeFramework::initialize() {
     LOGGER.infof("[Boot] Logger: %lu ms", loggerMs);
     LOG_INFO("Logger system initialized and file logging enabled");
 
+#if defined(FASTBEE_A0_MEASURE) && FASTBEE_A0_MEASURE
+    FastBee::A0::boot("config");
+#endif
     // 步骤2.2: 功能内存预算校验（PeripheralManager/WiFi/MQTT 之前，尽早确定功能降级集合）
     Serial.println("[STEP2.2] Checking feature memory budgets...");
     FastBee::FeatureBudgetRegistry::instance().runChecks();
@@ -449,6 +457,9 @@ bool FastBeeFramework::initialize() {
     Serial.printf("[Boot] PeripheralManager: %lu ms\n", millis() - stepStart);
     LOG_BOOT_HEAP("PeripheralManager");
 
+#if defined(FASTBEE_A0_MEASURE) && FASTBEE_A0_MEASURE
+    FastBee::A0::boot("peripherals");
+#endif
     // 步骤3: 创建HTTP服务器
     stepStart = millis();
     Serial.println("[STEP3] Creating HTTP server...");
@@ -497,6 +508,9 @@ bool FastBeeFramework::initialize() {
     Serial.printf("[Boot] WebConfigManager routes: %lu ms\n", millis() - stepStart);
     LOG_BOOT_HEAP("WebConfigManager-routes");
 
+#if defined(FASTBEE_A0_MEASURE) && FASTBEE_A0_MEASURE
+    FastBee::A0::boot("web-init");
+#endif
     // 步骤7-E: 初始化网络管理器（启动 WiFi，带起 LwIP TCP/IP 栈）
     stepStart = millis();
     Serial.println("[STEP7-E] Creating NetworkManager...");
@@ -615,6 +629,9 @@ bool FastBeeFramework::initialize() {
 
 #endif  // FASTBEE_WEB_START_EARLY
 
+#if defined(FASTBEE_A0_MEASURE) && FASTBEE_A0_MEASURE
+    FastBee::A0::boot("net-web");
+#endif
     // 步骤7.8: 延迟初始化解锁 —— 标记网络子系统已就绪（两条启动路径均已过 network->initialize()）
     // requiresNetwork 功能（modbus/ruleScript/i2cSensors/rfid/irRemote）在启动
     // 早期被 shouldEnable() 门控为 false，此处解锁后激活；把重型外设/协议的内存分配
@@ -699,6 +716,9 @@ bool FastBeeFramework::initialize() {
     ensureDeviceIdentity();
     Serial.printf("[Boot] ensureDeviceIdentity: %lu ms\n", millis() - stepStart);
 
+#if defined(FASTBEE_A0_MEASURE) && FASTBEE_A0_MEASURE
+    FastBee::A0::boot("services");
+#endif
     // 步骤11: 初始化协议管理器
     stepStart = millis();
     Serial.println("[STEP11] Initializing ProtocolManager...");
@@ -761,6 +781,9 @@ bool FastBeeFramework::initialize() {
 #endif
     }
 
+#if defined(FASTBEE_A0_MEASURE) && FASTBEE_A0_MEASURE
+    FastBee::A0::boot("protocols");
+#endif
     // 步骤11.5: 初始化外设执行管理器
 #if FASTBEE_ENABLE_REMOTE_RESOURCES
     FastBee::RemoteResourceManager::instance().initialize();
@@ -1214,6 +1237,9 @@ bool FastBeeFramework::initialize() {
     }
 #endif
 
+#if defined(FASTBEE_A0_MEASURE) && FASTBEE_A0_MEASURE
+    FastBee::A0::boot("rules");
+#endif
     // 步骤12: 添加系统任务
     stepStart = millis();
     Serial.println("[STEP12] Adding system tasks...");
@@ -1223,6 +1249,9 @@ bool FastBeeFramework::initialize() {
     Serial.printf("[Boot] addSystemTasks: %lu ms\n", millis() - stepStart);
     LOG_BOOT_HEAP("addSystemTasks");
 
+#if defined(FASTBEE_A0_MEASURE) && FASTBEE_A0_MEASURE
+    FastBee::A0::boot("ready");
+#endif
     // 步骤13: 检查系统健康状态
     Serial.println("[STEP13] Checking system health...");
     if (!healthMonitor->isSystemHealthy()) {
@@ -1539,7 +1568,13 @@ bool FastBeeFramework::addSystemTasks() {
             framework->ntpSyncPending = false;
             LOG_INFO("[NTP] Starting NTP sync...");
             framework->ntpStartSequence = FastBee::SystemTimeQuality::sequence();
+#if defined(FASTBEE_A0_MEASURE) && FASTBEE_A0_MEASURE
+            FastBee::A0::event("ntp-in");
+#endif
             framework->ntpAttemptConfigured = framework->syncTimeFromConfig();
+#if defined(FASTBEE_A0_MEASURE) && FASTBEE_A0_MEASURE
+            FastBee::A0::event("ntp-out");
+#endif
             framework->ntpSyncStarted = true;  // Track accepted/rejected attempt through bounded retry policy.
             return;  // 等待下一次任务检查结果
         }
@@ -1760,7 +1795,8 @@ void FastBeeFramework::run() {
     unsigned long nowMs = millis();
     if (nowMs - lastStatusPrint > 30000) {
         lastStatusPrint = nowMs;
-        unsigned long uptimeSec = nowMs / 1000;
+        // Match HealthMonitor's serial uptime beyond the 32-bit millis wrap.
+        unsigned long uptimeSec = static_cast<unsigned long>(esp_timer_get_time() / 1000000);
         unsigned long hours = uptimeSec / 3600;
         unsigned long mins = (uptimeSec % 3600) / 60;
         unsigned long secs = uptimeSec % 60;
@@ -1771,8 +1807,8 @@ void FastBeeFramework::run() {
         uint32_t maxBlock = FastBee::MemoryBudget::dram8Largest();
         ets_printf("[STATUS] uptime=%luh%lum%lus free8=%lu blk8=%lu",
                       hours, mins, secs, (unsigned long)freeHeap, (unsigned long)maxBlock);
-        // 停摆取证：TCP 连接积压数与距上次 HTTP 请求时长。
-        // 停摆时若 tcp 高 → 连接层积压；若 noReq 持续增长但 tcp=0 → 请求未到达设备
+        // 停摆取证：全端口 TCP 瞬时计数与 Web 空闲时长。
+        // 首次请求前从服务启动计时。单次快照不能判断端口 80 是否收到请求或送达正文。
         if (webConfig) {
             uint16_t tcpTotal = 0;
             uint8_t tcpTw = 0;

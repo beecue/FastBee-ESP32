@@ -4,6 +4,7 @@ Purpose: Validate filesystem detection and artifact merging logic
 """
 
 import unittest
+import configparser
 import csv
 import json
 import os
@@ -67,6 +68,51 @@ littlefs, data, littlefs,0x2f0000,0x100000,
         
         self.assertIsNotNone(littlefs_offset, "LittleFS partition should be found")
         self.assertEqual(littlefs_offset, 0x2f0000, "LittleFS offset should match")
+
+    def test_boot_selection_follows_partition_table_and_never_crosses_into_phy_init(self):
+        hook = self.load_hook()
+        project = configparser.RawConfigParser(strict=False)
+        project.read(os.path.join(os.path.dirname(hook.__file__), '..', 'platformio.ini'), encoding='utf-8-sig')
+        hook.env = MagicMock()
+        hook.env.subst.side_effect = str
+        with tempfile.TemporaryDirectory() as directory:
+            boot = os.path.join(directory, 'boot_app0.bin')
+            with open(boot, 'wb') as image:
+                image.truncate(0x2000)
+            hook.env.get.return_value = [('0xe000', boot)]
+            missing_app = os.path.join(directory, 'missing.bin')
+            for env, table, offset in (
+                ('esp32-F4R0', '4MB.csv', 0xe000), ('esp32s3-F8R0', '8MB.csv', 0xe000),
+                ('esp32s3-F16R0', '16MB.csv', 0xd000), ('esp32s3-F16R8', '16MB.csv', 0xd000),
+                ('esp32s3-F16R8-osptek4pro', '16MB.csv', 0xd000)
+            ):
+                with self.subTest(env=env):
+                    if env != 'esp32s3-F16R8-osptek4pro':
+                        upload_offset = project['env:' + env].get('board_upload.arduino.boot_app0', '0xe000')
+                        self.assertEqual(int(upload_offset, 0), offset)
+                    hook.pio_env_name = lambda: env
+                    hook.partition_table_path = lambda: os.path.join(
+                        os.path.dirname(hook.__file__), '..', 'partitions', table)
+                    self.assertEqual(hook.collect_flash_images(missing_app), [(offset, boot)])
+            custom = os.path.join(directory, 'partitions.csv')
+            hook.partition_table_path = lambda: custom
+            with open(custom, 'w', encoding='utf-8') as fp:
+                fp.write('otadata,data,ota,0xe000,8K\n')
+            with self.assertRaisesRegex(ValueError, 'OSPTEK'):
+                hook.collect_flash_images(missing_app)
+            hook.pio_env_name = lambda: 'esp32s3-F16R0'
+            for layout in ('', 'otadata,data,phy,0xd000,8K\n', 'otadata,data,ota,0xd000,4K\n',
+                           'otadata,data,ota,0xd000,8K\n' * 2):
+                with open(custom, 'w', encoding='utf-8') as fp:
+                    fp.write(layout)
+                with self.assertRaisesRegex(ValueError, 'otadata'):
+                    hook.collect_flash_images(missing_app)
+            with open(custom, 'w', encoding='utf-8') as fp:
+                fp.write('otadata,data,ota,0xd000,8K\n')
+            with open(boot, 'wb') as image:
+                image.truncate(0x2001)
+            with self.assertRaisesRegex(ValueError, 'otadata'):
+                hook.collect_flash_images(missing_app)
 
     def test_final_binary_capacity_checks_smallest_ota_slot(self):
         hook = self.load_hook()

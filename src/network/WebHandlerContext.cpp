@@ -1075,11 +1075,14 @@ void WebHandlerContext::loadCacheDuration() {
 }
 
 void WebHandlerContext::noteWebRequestActivity(unsigned long holdMs) {
-    unsigned long now = millis();
-    unsigned long nextUntil = now + holdMs;
-    if (nextUntil > webForegroundUntilMs) {
-        webForegroundUntilMs = nextUntil;
+    const uint32_t now = millis();
+    // Compare durations, not absolute timestamps. A longer hold may end
+    // just after millis() wraps, and an inactive deadline can be stale.
+    const int32_t remaining = static_cast<int32_t>(webForegroundUntilMs - now);
+    if (!webForegroundDeadlineArmed || remaining <= 0 || holdMs > static_cast<uint32_t>(remaining)) {
+        webForegroundUntilMs = static_cast<uint32_t>(now + holdMs);
     }
+    webForegroundDeadlineArmed = true;
 
     // 请求突增跟踪
     if (webConfigManager) {
@@ -1138,14 +1141,22 @@ void WebHandlerContext::noteWebRequestActivity(unsigned long holdMs) {
 }
 
 void WebHandlerContext::maintainWebForegroundTaskBudget() {
-    if (!webForegroundModeActive) {
+    if (!webForegroundDeadlineArmed && !webForegroundModeActive) {
         return;
     }
 
     unsigned long now = millis();
-    if ((long)(webForegroundUntilMs - now) > 0) {
+    if (static_cast<int32_t>(webForegroundUntilMs - now) > 0) {
         return;
     }
+    // Never let an expired timestamp become a future deadline again after
+    // half of the 32-bit clock range. Zero itself is a valid wrap deadline.
+    webForegroundDeadlineArmed = false;
+    if (static_cast<int32_t>(webForegroundUntilMs - now) > 0) {
+        webForegroundDeadlineArmed = true;
+        return;
+    }
+    if (!webForegroundModeActive) return;
 
     FastBeeFramework* framework = FastBeeFramework::getInstance();
     TaskManager* taskManager = framework ? framework->getTaskManager() : nullptr;

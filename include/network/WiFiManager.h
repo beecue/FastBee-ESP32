@@ -6,6 +6,7 @@
 #include <vector>
 #include <algorithm>
 #include "core/SystemConstants.h"
+#include "core/FeatureFlags.h"
 
 /**
  * @brief 联网方式类型（决定物理层通道）
@@ -160,7 +161,10 @@ struct WiFiConfig {
     
     // 域名配置
     String customDomain = "fastbee";
-    bool enableMDNS = true;
+#ifndef FASTBEE_USE_PSRAM
+#define FASTBEE_USE_PSRAM 1
+#endif
+    bool enableMDNS = FASTBEE_USE_PSRAM != 0;
     
     // 以太网配置 (W5500)
     EthernetConfig ethernet;

@@ -21,9 +21,9 @@ const fixture = (run) => {
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 };
 const tests = {
-  nine_environments_and_existing_resolver() {
+  ten_environments_and_existing_resolver() {
     const value = report.collect(ini);
-    assert.equal(value.environments.length, 9);
+    assert.equal(value.environments.length, 10);
     assert.equal(value.runtimeVerified, false); assert.equal(value.hardwareVerified, false);
     for (const env of value.environments) {
       const flags = web.resolveBuildFlagsFromIni(ini, env.environment).buildFlags;
@@ -106,7 +106,7 @@ const tests = {
   },
   serial_provision_capability() {
     const value = report.collect(ini);
-    assert.equal(value.environments.length, 9);
+    assert.equal(value.environments.length, 10);
     for (const env of value.environments) {
       assert.equal(env.capabilityStates.serialProvision, 'included', env.environment);
       assert.equal(env.capabilityDeclarations.serialProvision, '1', env.environment);
@@ -115,7 +115,7 @@ const tests = {
   ai_assistant_semantics() {
     const value = report.collect(ini);
     const text = report.render(value);
-    assert.equal(value.environments.length, 9);
+    assert.equal(value.environments.length, 10);
     const localJobEnvs = value.environments
       .filter((env) => env.capabilityStates.aiAssistant === 'included')
       .map((env) => env.environment);
@@ -150,7 +150,7 @@ class BuildCapabilityReportTests(unittest.TestCase):
 
 
 for _name in (
-    'nine_environments_and_existing_resolver', 'default_check_is_current',
+    'ten_environments_and_existing_resolver', 'default_check_is_current',
     'deterministic_and_line_endings', 'undefined_is_not_firmware_disabled', 'filesystem_ota_declaration_is_not_implementation',
     'inherited_flags_and_unflags', 'external_process_overrides_ignored',
     'duplicate_environment_rejected', 'unknown_environment_rejected',

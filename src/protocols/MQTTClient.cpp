@@ -11,6 +11,7 @@
  *  4. getStatus() 返回 const char*，避免 String 临时对象
  */
 
+#include "systems/A0Measurement.h"
 #include "protocols/MQTTClient.h"
 #include "protocols/MqttDiagnosticJson.h"
 #include "protocols/MqttReportQueueStatus.h"
@@ -2172,8 +2173,10 @@ void MQTTClient::processQueuedReports() {
 
 void MQTTClient::setMinReportInterval(uint32_t ms) {
     portENTER_CRITICAL(&_slotMux);
+    const bool changed = _minReportInterval != ms;
     _minReportInterval = ms;
     portEXIT_CRITICAL(&_slotMux);
+    if (!changed) return;
     if (ms > 0) {
         LOGGER.infof("[MQTT] Report interval limited to %lu ms", (unsigned long)ms);
     } else {
@@ -2968,6 +2971,10 @@ bool MQTTClient::reconnect() {
         tlsBeforeDram = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
         tlsBeforeLargest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
     }
+#if defined(FASTBEE_A0_MEASURE) && FASTBEE_A0_MEASURE
+    FastBee::A0::event("mqtt-io-in");
+#endif
+    wifiClient.connecting = !isMqtts && !_externalClient;
     if (!isConnectionTestOnly() && !config.willTopic.isEmpty()) {
         ok = mqttClient.connect(
             connClientId.c_str(),
@@ -2983,6 +2990,10 @@ bool MQTTClient::reconnect() {
             config.username.c_str(),
             connPassword.c_str());
     }
+    wifiClient.connecting = false;
+#if defined(FASTBEE_A0_MEASURE) && FASTBEE_A0_MEASURE
+    FastBee::A0::event("mqtt-io-out");
+#endif
     // Cancellation can arrive during the blocking socket/TLS handshake. Do not
     // announce connection or start subscriptions/business bursts afterwards.
     if (stopped || _reconnectLifetime.stopping()) return false;
@@ -3198,6 +3209,9 @@ void MQTTClient::resumeWebServices() {
 // ============ 后台重连任务 ============
 
 void MQTTClient::reconnectTaskEntry(void* param) {
+#if defined(FASTBEE_A0_MEASURE) && FASTBEE_A0_MEASURE
+    FastBee::A0::event("mqtt-start");
+#endif
     MQTTClient* client = (MQTTClient*)param;
     // 启动期延迟：让 Web 路由注册完成即可。
     LOG_INFOF("[MQTT] Reconnect task armed, holding %lums for web boot",
@@ -3232,6 +3246,9 @@ void MQTTClient::reconnectTaskEntry(void* param) {
     client->_reconnectRunning = false;
     client->_reconnectScheduledMs = 0;
     LOG_INFO("[MQTT] Reconnect task exiting");
+#if defined(FASTBEE_A0_MEASURE) && FASTBEE_A0_MEASURE
+    FastBee::A0::event("mqtt-exit");
+#endif
     // LAST object access. A manager may destroy client immediately afterwards.
     // RTOS self-delete only reclaims this task, with no MQTTClient access.
     client->_reconnectLifetime.finish();

@@ -11,7 +11,9 @@ import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 NETWORK = (ROOT / "src/network/NetworkManager.cpp").read_text(encoding="utf-8")
+WIFI_HEADER = (ROOT / "include/network/WiFiManager.h").read_text(encoding="utf-8")
 FEATURES = (ROOT / "src/core/RuntimeFeatureManager.cpp").read_text(encoding="utf-8")
+SYSTEM_ROUTE = (ROOT / "src/network/handlers/SystemRouteHandler.cpp").read_text(encoding="utf-8")
 
 
 def function_body(source, signature, next_signature):
@@ -160,6 +162,24 @@ class NetworkMdnsFeatureContractTests(unittest.TestCase):
             "runtimeFeatures.saveCurrentConfig()",
             "return false;",
         )
+
+    def test_no_psram_factory_and_reset_defaults_disable_mdns(self):
+        mdns_at = FEATURES.index('registerFeature({"mdns",')
+        mdns_entry = FEATURES[mdns_at : mdns_at + 300]
+        self.assertIn("FASTBEE_USE_PSRAM != 0", mdns_entry)
+
+        default_network = function_body(
+            SYSTEM_ROUTE,
+            "static const char DEFAULT_NETWORK[] PROGMEM =",
+            'writeDefault("/config/network.json"',
+        )
+        self.assertIn("#if FASTBEE_USE_PSRAM", default_network)
+        self.assertIn('#else', default_network)
+        self.assertIn('#endif', default_network)
+        self.assertIn('\\"enableMDNS\\":true', default_network)
+        self.assertIn('\\"enableMDNS\\":false', default_network)
+        self.assertIn("bool enableMDNS = FASTBEE_USE_PSRAM != 0;", WIFI_HEADER)
+        self.assertIn('preferences.getBool("enable_mdns", FASTBEE_USE_PSRAM != 0)', NETWORK)
 
     def test_uncompiled_mdns_enable_is_rejected_and_runtime_gate_stays_closed(self):
         # The label is localized in production; anchor the registration by key.

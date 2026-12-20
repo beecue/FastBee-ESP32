@@ -1,4 +1,4 @@
-﻿# FastBee-Arduino 浏览器自动化测试运行脚本
+﻿# FastBee-ESP32 浏览器自动化测试运行脚本
 # 用法:
 #   .\run-browser-tests.ps1 -DeviceIP 192.168.1.100
 #   .\run-browser-tests.ps1 -SerialPort COM4 -Project smoke
@@ -105,7 +105,7 @@ New-Item -ItemType Directory -Path $resolvedOutputDir -Force | Out-Null
 
 Write-Host ""
 Write-Host "============================================" -ForegroundColor Cyan
-Write-Host " FastBee-Arduino 浏览器自动化测试" -ForegroundColor Cyan
+Write-Host " FastBee-ESP32 浏览器自动化测试" -ForegroundColor Cyan
 Write-Host "============================================" -ForegroundColor Cyan
 Write-Host ""
 Write-Host "设备地址: http://${DeviceIP}:${DevicePort}" -ForegroundColor Yellow

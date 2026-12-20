@@ -77,10 +77,11 @@ virtual void run(AsyncWebServerRequest*, ArMiddlewareNext)=0;};
         self.assertEqual(1, body.count("FastBee::makeJsonDocument("))
         self.assertIn('JsonObject doc = wrapper["data"].to<JsonObject>()', body)
         self.assertNotIn('wrapper["data"] = doc', body)
-        serialization = body.index("serializeJson(wrapper, _statusCache.json)")
+        serialization = body.index("serializeJson(wrapper, *_statusCache.json)")
         release = body.index("wrapper.clear()", serialization)
-        response = body.index("request->beginResponse", serialization)
+        response = body.index("sendCachedStatus();", release)
         self.assertLess(release, response)
+        self.assertNotIn('beginResponse(200, "application/json", _statusCache.json)', body)
         self.assertIn("wrapper.overflowed()", body)
         self.assertIn("written != expectedSize", body)
 

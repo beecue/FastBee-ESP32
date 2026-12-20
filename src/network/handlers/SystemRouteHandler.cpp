@@ -1,3 +1,4 @@
+#include "systems/A0Measurement.h"
 #include "./network/handlers/SystemRouteHandler.h"
 #include "network/handlers/TaskStackSnapshotRoute.h"
 #include "network/FixedJsonField.h"
@@ -8,6 +9,7 @@
 #include "core/FeatureBudget.h"
 #include "core/RuntimeFeatureManager.h"
 #include "./network/handlers/HandlerUtils.h"
+#include "network/JsonFragmentsResponse.h"
 #include "./network/WebHandlerContext.h"
 #include "./network/NetworkManager.h"
 #include "network/NetworkResourcePins.h"
@@ -55,6 +57,25 @@ static void getCachedFsStats(size_t& total, size_t& used) {
 // #include "core/MemoryProfile.h"  // Not needed - MemoryProfile feature disabled
 
 namespace {
+class CachedStatusReader final : public FastBee::JsonFragmentsResponse::Reader {
+public:
+    explicit CachedStatusReader(std::shared_ptr<String> json) : json_(std::move(json)) {}
+    size_t length() const override { return json_ ? json_->length() : 0; }
+    size_t read(uint8_t* destination, size_t capacity) override {
+        if (!json_ || offset_ >= json_->length() || capacity == 0) return 0;
+        const size_t count = std::min(capacity, json_->length() - offset_);
+        memcpy(destination, json_->c_str() + offset_, count);
+#if defined(FASTBEE_A0_MEASURE) && FASTBEE_A0_MEASURE
+        if (offset_ + count == json_->length()) FastBee::A0::event("status-copy", offset_ + count);
+#endif
+        offset_ += count;
+        return count;
+    }
+private:
+    std::shared_ptr<String> json_;
+    size_t offset_ = 0;
+};
+
 // Keep inline imports small because form parsing already holds the body in RAM.
 // Larger config files are transferred through /api/config/transfer/import-chunk.
 constexpr size_t kMaxConfigTransferBytes = 128 * 1024;
@@ -602,6 +623,20 @@ void SystemRouteHandler::handleSystemStatus(AsyncWebServerRequest* request) {
     // This public route bypasses requireAuth and the shared response helpers.
     // Count cached, freshly built and rejected responses as request activity.
     ctx->noteWebRequestActivity();
+#if defined(FASTBEE_A0_MEASURE) && FASTBEE_A0_MEASURE
+    FastBee::A0::event("status-in");
+#endif
+    auto sendCachedStatus = [this, request]() {
+        auto* response = new (std::nothrow) FastBee::JsonFragmentsResponse(
+            1, FastBee::JsonFragmentsResponse::Storage::OwnedStrings);
+        if (!response || !response->setReader(0, std::make_unique<CachedStatusReader>(_statusCache.json))) {
+            delete response;
+            HandlerUtils::sendJsonError(request, 503, "System status response allocation failed", 5);
+            return;
+        }
+        response->addHeader("Connection", "close");
+        request->send(response);
+    };
     unsigned long now = millis();
     // Stability: invalidate the cache when memory pressure has escalated to CRITICAL
     // since the last build. Without this, the dashboard could see a stale "running"
@@ -616,11 +651,14 @@ void SystemRouteHandler::handleSystemStatus(AsyncWebServerRequest* request) {
         }
     }
     if (_statusCache.valid && (now - _statusCache.timestamp) < STATUS_CACHE_TTL) {
-        AsyncWebServerResponse* response = request->beginResponse(200, "application/json", _statusCache.json);
-        response->addHeader("Connection", "close");
-        request->send(response);
+        sendCachedStatus();
         return;
     }
+
+    // Drop only the cache's ownership before allocating the next document.
+    // In-flight readers keep the previous body alive until they finish.
+    _statusCache.valid = false;
+    _statusCache.json.reset();
 
     // Build in the response envelope: copying a separate document into data
     // doubled the JSON pool at exactly the point low-DRAM clients need status.
@@ -692,23 +730,38 @@ void SystemRouteHandler::handleSystemStatus(AsyncWebServerRequest* request) {
         HandlerUtils::sendJsonError(request, 503, "System status temporarily unavailable");
         return;
     }
+#if defined(FASTBEE_A0_MEASURE) && FASTBEE_A0_MEASURE
+    FastBee::A0::event("status-dom");
+#endif
+    _statusCache.json = std::shared_ptr<String>(new (std::nothrow) String());
+    if (!_statusCache.json) {
+        wrapper.clear();
+        HandlerUtils::sendJsonError(request, 503, "System status temporarily unavailable");
+        return;
+    }
     const size_t expectedSize = measureJson(wrapper);
-    const size_t written = serializeJson(wrapper, _statusCache.json);
-    // The cached String owns the serialized bytes; release the document before
-    // beginResponse copies that String and allocates the TCP response buffers.
+    if (!_statusCache.json->reserve(expectedSize + 1)) {
+        wrapper.clear();
+        _statusCache.json.reset();
+        _statusCache.valid = false;
+        HandlerUtils::sendJsonError(request, 503, "System status temporarily unavailable");
+        return;
+    }
+    const size_t written = serializeJson(wrapper, *_statusCache.json);
+    // The shared immutable String owns the serialized bytes; release the DOM
+    // before the response reader starts serving TCP ranges without a body copy.
     wrapper.clear();
     // ArduinoStringWriter can report attempted bytes even when concat/flush
     // failed, so check the actual cached bytes as well as the write count.
-    if (written != expectedSize || _statusCache.json.length() != expectedSize) {
-        _statusCache.json = String();
+    if (written != expectedSize || !_statusCache.json || _statusCache.json->length() != expectedSize) {
+        _statusCache.json.reset();
+        _statusCache.valid = false;
         HandlerUtils::sendJsonError(request, 503, "System status temporarily unavailable");
         return;
     }
     _statusCache.timestamp = millis();
     _statusCache.valid = true;
-    AsyncWebServerResponse* response = request->beginResponse(200, "application/json", _statusCache.json);
-    response->addHeader("Connection", "close");
-    request->send(response);
+    sendCachedStatus();
 }
 
 void SystemRouteHandler::handleSystemRestart(AsyncWebServerRequest* request) {
@@ -2183,7 +2236,12 @@ SystemRouteHandler::FactoryResetResult SystemRouteHandler::executeFactoryResetFo
         "\"ipConfigType\":0,\"staticIP\":\"\",\"gateway\":\"\",\"subnet\":\"\","
         "\"dns1\":\"8.8.8.8\",\"dns2\":\"8.8.4.4\",\"connectTimeout\":20000,"
         "\"reconnectInterval\":5000,\"maxReconnectAttempts\":5,"
-        "\"customDomain\":\"fastbee\",\"enableMDNS\":true,"
+        "\"customDomain\":\"fastbee\","
+#if FASTBEE_USE_PSRAM
+        "\"enableMDNS\":true,"
+#else
+        "\"enableMDNS\":false,"
+#endif
         "\"conflictDetection\":2,\"failoverStrategy\":2,\"autoFailover\":true,"
         "\"conflictCheckInterval\":30000,\"maxFailoverAttempts\":3,"
         "\"conflictThreshold\":2,\"fallbackToDHCP\":true,"

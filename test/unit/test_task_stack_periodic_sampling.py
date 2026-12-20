@@ -35,6 +35,7 @@ class TaskStackPeriodicSamplingTests(unittest.TestCase):
             'include/systems/HealthMonitor.h', 'src/systems/HealthMonitor.cpp',
             'include/systems/TaskStackSnapshot.h', 'src/systems/TaskStackSnapshot.cpp',
             'include/systems/TaskStackIpcOwners.h', 'include/systems/TaskStackPermanentOwner.h',
+            'include/core/interfaces/ILoggerSystem.h', 'include/systems/LoggerSystem.h',
             'test/unit/cpp/task_stack_periodic_sampling_harness.cpp.in')]
         cls.hashes = [hashlib.sha256(path.read_bytes()).hexdigest() for path in cls.inputs]
         cls.temp = tempfile.TemporaryDirectory(prefix='fastbee-periodic-stacks-')
@@ -74,6 +75,7 @@ using TaskHandle_t=void*;
             'freertos/task.h': '''#pragma once
 #include "FreeRTOS.h"
 #include <cstdint>
+constexpr unsigned eInvalid = 5;
 struct TaskStatus_t {
     void* xHandle; const char* pcTaskName; unsigned xTaskNumber;
     unsigned eCurrentState, uxCurrentPriority, uxBasePriority, ulRunTimeCounter;
@@ -99,7 +101,12 @@ int xTaskGetSchedulerState();
         code = cls.inputs[-1].read_text(encoding='utf-8')
         code = code.replace('// @INTERVAL@', interval.group(0))
         code = code.replace('// @THRESHOLD@', threshold.group(0))
+        code = code.replace('// @SKIPPED@', next(line.strip() for line in header.splitlines()
+                                                 if 'FULL_STACK_SKIPPED =' in line))
+        code = code.replace('// @LEVELS@', definition(cls.inputs[6].read_text(encoding='utf-8'), 'enum LogLevel') + ';')
+        code = code.replace('// @FLAGS@', definition(cls.inputs[7].read_text(encoding='utf-8'), 'enum OutputFlag') + ';')
         code = code.replace('// @sampler@', definition(health, 'void HealthMonitor::logFullTaskStackWatermarks()'))
+        code = code.replace('// @metrics@', definition(health, 'void HealthMonitor::logMetricsSummary()'))
         cpp = folder / 'periodic_stacks.cpp'
         cpp.write_text(code, encoding='utf-8')
         cls.binaries = {}
@@ -132,10 +139,19 @@ int xTaskGetSchedulerState();
     def test_low_watermark_tasks_reported_with_severity(self):
         self.check('low_report')
 
+    def test_output_failures_accumulate_per_gate_and_survive_metrics_repeats(self):
+        self.check('output_flags')
+
+    def test_largest_metrics_values_keep_legacy_prefix_and_fit_one_bounded_write(self):
+        self.check('metrics_bound')
+
     def test_threshold_boundary_is_strictly_below_1kb(self):
         self.check('boundary')
 
-    def test_all_tasks_above_threshold_logs_debug_summary(self):
+    def test_low_rows_only_identify_confirmed_sdk_owners_and_preserve_prefix(self):
+        self.check('owners')
+
+    def test_all_tasks_above_threshold_logs_production_summary(self):
         self.check('ok_report')
 
     def test_memory_pressure_skips_scan_and_advances_gate(self):

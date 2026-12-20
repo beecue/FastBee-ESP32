@@ -656,6 +656,7 @@ const CRITICAL_REGRESSION_CONTRACTS = [
         name: 'static resource transport integrity',
         files: {
             'test/unit/test_libdeps_patch_contract.py': [
+                'def test_basic_json_single_buffer_and_fail_closed',
                 'def test_zero_read_fix_installs_upgrades_and_is_idempotent',
                 'def test_send_progress_accounting_installs_and_is_idempotent',
                 'def test_installed_312_copies_are_patched_when_available',

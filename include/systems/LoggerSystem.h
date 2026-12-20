@@ -157,7 +157,13 @@ private:
     static FastBee::FeatureInstanceSnapshot observeFeatureInstance(const void* context);
 
     // 内部实现：使用栈缓冲区格式化，零堆分配
-    void log(LogLevel level, const char* message, const char* module);
+    // Only the periodic stack sampler requests serial outcomes. The accumulator
+    // belongs to the caller, so unrelated producers cannot affect its sample.
+    friend class HealthMonitor;
+    enum OutputFlag : uint8_t {
+        OutputFiltered = 1, OutputDisabled = 2, OutputShort = 4, OutputFormatFailed = 8
+    };
+    void log(LogLevel level, const char* message, const char* module, uint8_t* outputFlags = nullptr);
     void logFormatted(LogLevel level, const char* format, va_list args);
     void cleanupOldLogFiles();  // 清理多余的旧日志文件
 
