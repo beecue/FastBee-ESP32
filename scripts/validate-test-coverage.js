@@ -14,6 +14,16 @@ const TEST_ALL_FILE = path.join(ROOT_DIR, 'scripts', 'test-all.ps1');
 const EXCLUDED_TEST_DIRS = new Set(['browser', 'e2e', 'fixtures', 'mocks', 'test_embedded', 'unit']);
 const CRITICAL_REGRESSION_CONTRACTS = [
     {
+        name: 'OSPTEK local speech, cancellation and text fallback preserve one turn',
+        files: {
+            'test/unit/test_voice_local_speech.py': ['def test_local_results_and_trimmed_profiles'],
+            'test/unit/test_voice_audio_worker.py': ['def test_single_owner_and_local_voice_isolation'],
+            'test/unit/cpp/voice_audio_worker_harness.cpp': ['stats.synthesisMs == 731', 'networkWrites == httpWrites',
+                'audio.voiceDiagnostics().local == previous + 1', 'cancelFeedback'],
+            'test/unit/test_screen_renderer_raster.py': ['renderer.voiceAnswerTap', 'assert(pages>2)']
+        }
+    },
+    {
         name: 'panel navigation cancellation excludes genuine device request failures',
         files: {
             'test/unit/test_device_menu_read_only.py': [
@@ -399,12 +409,12 @@ const CRITICAL_REGRESSION_CONTRACTS = [
         name: 'S3 fixed slab actual storage diagnostics',
         files: {
             'test/unit/test_static_slab_storage_diagnostics.py': [
-                'def test_actual_serializer_external_fallback_absence_and_inline_profiles',
+                'def test_actual_serializer_external_fallback_absence_and_storage_profiles',
                 'src/network/handlers/SystemRouteHandler.cpp'
             ],
             'test/unit/cpp/static_slab_storage_diagnostics_harness.cpp.in': [
                 '@PRODUCTION_POOL_SERIALIZER@', 'ACTUAL_POOL_SERIALIZER_PASS',
-                'pools.size()==3', 'pool["externalStorage"]==external'
+                'pools.size()==poolCount', 'pool["externalStorage"]==external'
             ]
         }
     },
@@ -437,7 +447,7 @@ const CRITICAL_REGRESSION_CONTRACTS = [
         files: {
             'test/unit/test_static_slab_storage.py': [
                 'def test_external_storage_fallback_ownership_and_lifetime',
-                'def test_inline_profiles_and_missing_board_support'
+                'def test_internal_dynamic_profiles_and_native_inline_storage'
             ],
             'test/unit/cpp/static_slab_storage_harness.cpp': [
                 '#include "utils/StaticPoolAllocator.h"',
@@ -494,6 +504,10 @@ const CRITICAL_REGRESSION_CONTRACTS = [
             'test/unit/cpp/modbus_fixed_format_harness.cpp': ['formatModbusFixed'],
             'test/unit/cpp/observation_direct_dispatch_harness.cpp': ['production_direct_dispatch.inc'],
             'test/unit/test_worker_online_admission.py': ['def test_real_gate_preserves_online_web_budget_and_profile_behavior'],
+            'test/unit/test_periph_exec_lazy_results.py': [
+                'def test_context_pool_reclaims_payload_before_reuse_without_holding_pool_lock',
+                'def test_deadline_wrap_rejects_expired_worker_jobs_and_preserves_unbounded_calls'
+            ],
             'test/unit/test_worker_demand_lifecycle.py': [
                 'def test_production_demand_suspend_recovery_and_concurrent_creation',
                 'def test_dispatch_checks_worker_admission_before_operation_or_reservation'

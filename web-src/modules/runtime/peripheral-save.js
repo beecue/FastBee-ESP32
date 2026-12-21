@@ -250,6 +250,8 @@
             }
             if (data.busPeripheralId) data.pins = '';
             else if (!/^\d+\s*,\s*\d+$/.test(data.pins || '')) return '请按 SDA、SCL 填写两个引脚，或选择已配置的 I2C 总线';
+            if (type === 55 && meta.name === 'PCA9557' && !/^5\s*,\s*4$/.test(data.pins || ''))
+                return '板载 PCA9557 固定使用 SDA 5、SCL 4';
             const text = document.getElementById(prefix + '-address')?.value.trim() || '';
             const address = /^(?:0x[0-9a-f]+|\d+)$/i.test(text) ? Number(text) : NaN;
             if (type === 55) {
@@ -313,7 +315,7 @@
             if (this._periphSaveBusy) return;
             const session = this._periphFormSession;
             const active = () => session && this._periphFormSession === session && this.currentPage === 'peripheral';
-            if (!active()) return;
+            if (!active() || session.loading) return;
             const originalId = document.getElementById('peripheral-original-id').value;
             const id = document.getElementById('peripheral-id-input').value.trim();
             const name = document.getElementById('peripheral-name-input').value.trim();
@@ -332,7 +334,7 @@
                 return;
             }
             if (!name || !type || (!pinsStr && !pinsInput.disabled && typeNum !== 60 && typeNum !== 51 && typeNum !== 38 && typeNum !== 55 && typeNum !== 56)) {
-                this.showInlineError(errEl, t('peri-validate-empty', '请填写外设ID和名称'));
+                this.showInlineError(errEl, !name ? '请填写外设名称' : '请填写外设引脚');
                 return;
             }
             this.clearInlineError(errEl);
@@ -472,6 +474,8 @@
                 data.displayDriver = document.getElementById('display-driver')?.value || 'st7789';
                 data.touchBackend = document.getElementById('display-touch-backend')?.value || 'none';
                 const isRgb = data.displayBackend === 'rgb';
+                const osptek = isRgb && displayDescriptor.driverOptions?.some(d => d.rgbInitProfile === 'osptek_395_st7701s');
+                const hasTouch = data.touchBackend === 'gt911' || (osptek && data.touchBackend === 'ft6336u');
                 data.width = readDisplayInteger('display-width', 320, isRgb ? 480 : 128, isRgb ? 480 : 320);
                 data.height = readDisplayInteger('display-height', 240, isRgb ? 480 : 128, isRgb ? 480 : 320);
                 data.rotation = readDisplayInteger('display-rotation', 0, displayLimits.rotationMin ?? 0, displayLimits.rotationMax ?? 3);
@@ -486,16 +490,16 @@
                 data.dc = readDisplayInteger('display-dc', -1, -1, 63);
                 data.rst = readDisplayInteger('display-rst', -1, -1, 63);
                 data.backlight = readDisplayInteger('display-backlight', -1, -1, 63);
-                data.touchSda = data.touchBackend === 'gt911' ? readDisplayInteger('display-touch-sda', -1, -1, 63) : -1;
-                data.touchScl = data.touchBackend === 'gt911' ? readDisplayInteger('display-touch-scl', -1, -1, 63) : -1;
-                data.touchInt = data.touchBackend === 'gt911' ? readDisplayInteger('display-touch-int', -1, -1, 63) : -1;
-                data.touchRst = data.touchBackend === 'gt911' ? readDisplayInteger('display-touch-rst', -1, -1, 63) : -1;
-                if (data.mosi < 0 || data.sclk < 0 || data.cs < 0 || (!isRgb && data.dc < 0)) {
+                data.touchSda = hasTouch ? readDisplayInteger('display-touch-sda', -1, -1, 63) : -1;
+                data.touchScl = hasTouch ? readDisplayInteger('display-touch-scl', -1, -1, 63) : -1;
+                data.touchInt = hasTouch ? readDisplayInteger('display-touch-int', -1, -1, 63) : -1;
+                data.touchRst = hasTouch ? readDisplayInteger('display-touch-rst', -1, -1, 63) : -1;
+                if (data.mosi < 0 || data.sclk < 0 || (!osptek && data.cs < 0) || (!isRgb && data.dc < 0)) {
                     this.showInlineError(errEl, '必须配置 MOSI、SCLK、CS；SPI TFT 还需 DC');
                     return;
                 }
-                if (data.touchBackend === 'gt911' && (data.touchSda < 0 || data.touchScl < 0)) {
-                    this.showInlineError(errEl, 'GT911 必须配置 SDA 和 SCL 引脚');
+                if (hasTouch && (data.touchSda < 0 || data.touchScl < 0)) {
+                    this.showInlineError(errEl, '触摸驱动必须配置 SDA 和 SCL 引脚');
                     return;
                 }
                 if (data.backlight >= 0) {
@@ -503,10 +507,17 @@
                     data.backlightActiveHigh = document.getElementById('display-backlight-active-high')?.checked !== false;
                 }
                 if (isRgb) {
+                    if (osptek) data.backlightActiveHigh = true;
                     const inputs = document.querySelectorAll('#display-rgb-inputs input, #display-rgb-inputs select');
                     for (const input of inputs) {
                         const key = input.id.slice(8);
-                        if (key === 'touchBuzzerDurationMs') {
+                        if (osptek && key === 'rgbFrequency') {
+                            data.rgbFrequency = Number(input.value);
+                            if (![12000000, 16000000, 21000000].includes(data.rgbFrequency)) {
+                                this.showInlineError(errEl, '请选择板卡支持的像素时钟');
+                                return;
+                            }
+                        } else if (key === 'touchBuzzerDurationMs') {
                             const value = Number(input.value);
                             if (!Number.isInteger(value) || value < 20 || value > 150) {
                                 this.showInlineError(errEl, '触摸提示音时长必须为 20-150 ms');
@@ -532,7 +543,7 @@
                         return;
                     }
                     const controlMasks = ['controlResetMask', 'controlEnableMask', 'controlBacklightMask',
-                        'controlBuzzerMask', 'controlInactiveMask', 'controlTouchIntMask'];
+                        'controlBuzzerMask', 'controlInactiveMask', 'controlTouchIntMask', 'controlCsMask'];
                     const masksOverlap = controlMasks.some((key, index) => controlMasks.slice(index + 1).some(other => data[key] & data[other]));
                     if (masksOverlap) {
                         this.showInlineError(errEl, '复位、使能、背光、蜂鸣器、低电平和触摸 INT 掩码必须互不重叠');

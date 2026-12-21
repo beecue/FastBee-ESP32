@@ -1,5 +1,9 @@
 // main.cpp
 #include "systems/A0Measurement.h"
+#if FASTBEE_BOARD_OSPTEK_4PRO && FASTBEE_OSPTEK_ACCEPTANCE
+#include "core/AudioService.h"
+#include "screen/ScreenRuntime.h"
+#endif
 #include "core/FastBeeFramework.h"
 #include "core/ChipConfig.h"
 #include "core/MemoryBudget.h"
@@ -183,6 +187,43 @@ void loop() {
     // 运行框架主循环（异常保护：捕获非致命异常避免整个设备重启）
     try {
         framework->run();
+#if FASTBEE_BOARD_OSPTEK_4PRO && FASTBEE_OSPTEK_ACCEPTANCE
+        // Local bring-up only. No credentials, user content, or raw samples.
+        static uint32_t checkedAt = 0;
+        static unsigned checks = 0;
+        static uint32_t sampledAt = 0;
+        static const char* lastAudioState = nullptr;
+        const uint32_t now = millis();
+        if (checks < 90 && now - sampledAt >= 100U) {
+            sampledAt = now;
+            auto& audio = FastBee::AudioService::instance();
+            const char* state = audio.toneState();
+            if (state != lastAudioState) {
+                lastAudioState = state;
+                Serial.printf("[OSPTEST] up=%lu state=%s permit=%u\n",
+                              (unsigned long)now, state, audio.micPermitRemainingMs() != 0);
+            }
+        }
+        if (checks < 90 && now - checkedAt >= 4000U) {
+            checkedAt = now;
+            ++checks;
+            auto& screen = FastBee::Screen::ScreenRuntime::instance();
+            auto& audio = FastBee::AudioService::instance();
+            const auto caps = screen.systemActionCapabilities();
+            String reason;
+            screen.getLastError(reason);
+            const char* error = audio.error();
+            Serial.printf("[OSPTEST] up=%lu screen=%u display=%u touch=%u sleep=%u audio=%u state=%s err=%s panel=%.48s internal=%u largest=%u psram=%u\n",
+                          (unsigned long)now, screen.running(), caps.displayReady, caps.touchReady, screen.sleeping(),
+                          audio.enabled(), audio.toneState(), error ? error : "-", reason.c_str(),
+                          (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+                          (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+                          (unsigned)ESP.getFreePsram());
+        }
+#endif
+#if defined(FASTBEE_A0_MEASURE) && FASTBEE_A0_MEASURE
+        FastBee::A0::poll();
+#endif
     } catch (const std::bad_alloc& e) {
         // 内存分配失败：跳过本周期，让 MemGuard 处理内存恢复
         static unsigned long _badAllocWarn = 0;

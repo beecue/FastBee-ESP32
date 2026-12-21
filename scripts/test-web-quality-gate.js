@@ -21,17 +21,17 @@ assert.strictEqual(CAPABILITY_WEB_ASSET_BUDGETS.screenPanel.lazyGzip -
     CAPABILITY_WEB_ASSET_BUDGETS.screenPanel.reallocatedBaseGzip, 35.5 * 1024,
     'Panel allocation must not increase the combined publish allowance');
 assert.strictEqual(DEFAULT_WEB_ASSET_BUDGETS.runtimeBundleGzip, 16 * 1024);
-assert.deepStrictEqual(CAPABILITY_WEB_ASSET_BUDGETS.aiAssistant.assets,
-    ['js/modules/ai.js', 'js/modules/product-bundle.js', 'pages/ai.html', 'css/ai.css']);
-assert.strictEqual(CAPABILITY_WEB_ASSET_BUDGETS.aiAssistant.lazyGzip, 42 * 1024);
-assert.strictEqual(CAPABILITY_WEB_ASSET_BUDGETS.aiAssistant.reallocatedBaseGzip, 2.25 * 1024,
-    'AI assistant borrow from base/shared headroom must be recorded');
-assert.strictEqual(CAPABILITY_WEB_ASSET_BUDGETS.aiAssistant.lazyGzip +
-    CAPABILITY_WEB_ASSET_BUDGETS.aiAssistant.sharedGzip -
-    CAPABILITY_WEB_ASSET_BUDGETS.aiAssistant.reallocatedBaseGzip, 39.75 * 1024,
-    'AI assistant combined allowance reflects the measured Task 2 product-bundle growth');
-assert.strictEqual(CAPABILITY_WEB_ASSET_BUDGETS.aiAssistant.gzipFiles, 4);
-assert.strictEqual(CAPABILITY_WEB_ASSET_BUDGETS.aiAssistant.staticHtmlNodesTotal, 180);
+assert.deepStrictEqual(CAPABILITY_WEB_ASSET_BUDGETS.mcpConfigBridge.assets,
+    ['js/modules/device-mcp.js', 'pages/fragments/device-mcp.html']);
+assert.strictEqual(CAPABILITY_WEB_ASSET_BUDGETS.mcpConfigBridge.lazyGzip, 42 * 1024 - 128);
+assert.strictEqual(CAPABILITY_WEB_ASSET_BUDGETS.mcpConfigBridge.reallocatedBaseGzip, 2.25 * 1024 - 128,
+    'MCP callback navigation reallocates 128 B without increasing the combined allowance');
+assert.strictEqual(CAPABILITY_WEB_ASSET_BUDGETS.mcpConfigBridge.lazyGzip +
+    CAPABILITY_WEB_ASSET_BUDGETS.mcpConfigBridge.sharedGzip -
+    CAPABILITY_WEB_ASSET_BUDGETS.mcpConfigBridge.reallocatedBaseGzip, 39.75 * 1024,
+    'MCP configuration keeps the existing combined allowance');
+assert.strictEqual(CAPABILITY_WEB_ASSET_BUDGETS.mcpConfigBridge.gzipFiles, 2);
+assert.strictEqual(CAPABILITY_WEB_ASSET_BUDGETS.mcpConfigBridge.staticHtmlNodesTotal, 180);
 
 [
     'js/modules/periph-exec.js',
@@ -109,7 +109,7 @@ const panelBudgets = resolveWebAssetBudgets(panelManifest);
 assert.strictEqual(panelBudgets.totalGzip,
     DEFAULT_WEB_ASSET_BUDGETS.totalGzip + panelAllocation.lazyGzip + panelAllocation.sharedGzip - panelAllocation.reallocatedBaseGzip);
 assert.strictEqual(panelBudgets.totalGzip, 349 * 1024 + 16, 'combined ceiling includes the measured 32 KiB system-plan reserve and 16 B serial-provisioning manifest growth');
-assert.strictEqual(panelBudgets.gzipFiles, 57);
+assert.strictEqual(panelBudgets.gzipFiles, 58);
 assert.strictEqual(panelBudgets.staticHtmlNodesTotal, 3320);
 ['bootGzip', 'singleAssetGzip', 'runtimeBundleGzip', 'singleHtmlNodes'].forEach((key) => {
     assert.strictEqual(panelBudgets[key], DEFAULT_WEB_ASSET_BUDGETS[key], `${key} must not be relaxed`);
@@ -117,12 +117,18 @@ assert.strictEqual(panelBudgets.staticHtmlNodesTotal, 3320);
 assert.strictEqual(DEFAULT_WEB_ASSET_BUDGETS.totalGzip, 313 * 1024 + 16, 'base ceiling includes bounded recovery and system-plan reserves plus measured serial-provisioning manifest growth');
 const combinedBudgets = resolveWebAssetBudgets({
     ...panelManifest,
-    compiledCapabilities: { screenPanel: true, aiAssistant: true },
-    resources: [...panelAllocation.assets, ...CAPABILITY_WEB_ASSET_BUDGETS.aiAssistant.assets]
+    compiledCapabilities: { screenPanel: true, mcpConfigBridge: true },
+    resources: [...panelAllocation.assets, ...CAPABILITY_WEB_ASSET_BUDGETS.mcpConfigBridge.assets]
 });
-const combinedBaseCeiling = combinedBudgets.totalGzip - panelAllocation.lazyGzip - CAPABILITY_WEB_ASSET_BUDGETS.aiAssistant.lazyGzip;
-assert.strictEqual(combinedBaseCeiling, 313088 + 16, 'base/shared ceiling is increased only by the measured 11 B overrun plus a 5 B margin');
-assert.ok(313099 <= combinedBaseCeiling, 'measured serial-provisioning base/shared size fits the new ceiling');
+assert.strictEqual(combinedBudgets.totalGzip, 388.75 * 1024 + 16);
+assert.strictEqual(combinedBudgets.capabilityAllocations.find(a => a.capability === 'screenPanel').lazyGzip, 47 * 1024);
+assert.strictEqual(combinedBudgets.capabilityAllocations.find(a => a.capability === 'mcpConfigBridge').lazyGzip, 35.5 * 1024 - 128);
+assert.strictEqual(panelBudgets.capabilityAllocations[0].lazyGzip, 47 * 1024);
+assert.strictEqual(combinedBudgets.staticHtmlNodesTotal, 3500);
+assert.strictEqual(combinedBudgets.capabilityAllocations.reduce((n, a) => n - a.staticHtmlNodesTotal, 3500), 3100);
+const combinedBaseCeiling = combinedBudgets.capabilityAllocations.reduce((n, a) => n - a.lazyGzip, combinedBudgets.totalGzip);
+assert.strictEqual(combinedBaseCeiling, 313088 + 16 + 128 + 512, 'base/shared includes the editor loader and manifest');
+assert.ok(313259 <= combinedBaseCeiling, 'measured combined base/shared size fits');
 [
     null,
     { ...panelManifest, compiledCapabilities: { screenPanel: false } },
@@ -140,9 +146,10 @@ assert.ok(313099 <= combinedBaseCeiling, 'measured serial-provisioning base/shar
     assert.deepStrictEqual(budgets.capabilityAllocations, []);
 });
 
-function panelReport({ baseGzip = DEFAULT_WEB_ASSET_BUDGETS.totalGzip - panelAllocation.reallocatedBaseGzip,
+const panelBase = panelBudgets.totalGzip - panelBudgets.capabilityAllocations[0].lazyGzip;
+function panelReport({ baseGzip = panelBase,
     baseFiles = DEFAULT_WEB_ASSET_BUDGETS.gzipFiles,
-    sizes = [16 * 1024, 4 * 1024, 4 * 1024, 4 * 1024] } = {}) {
+    sizes = [16 * 1024, 4 * 1024, 4 * 1024, 4 * 1024, 4 * 1024] } = {}) {
     const base = Array.from({ length: baseFiles }, (_, index) => ({
         path: index === 0 ? 'index.html' : `base-${index}.js`,
         gzip: Math.floor(baseGzip / baseFiles) + (index < baseGzip % baseFiles ? 1 : 0),
@@ -158,19 +165,19 @@ function panelReport({ baseGzip = DEFAULT_WEB_ASSET_BUDGETS.totalGzip - panelAll
     });
 }
 const boundaryReport = panelReport({
-    baseGzip: DEFAULT_WEB_ASSET_BUDGETS.totalGzip + panelAllocation.sharedGzip - panelAllocation.reallocatedBaseGzip
+    baseGzip: panelBase
 });
 assert.deepStrictEqual(evaluateWebAssetReport(boundaryReport, panelBudgets), []);
 assert.ok(evaluateWebAssetReport(boundaryReport).some((issue) => issue.includes('total gzip')),
     'the same published size must fail without a compiled capability allocation');
 assert.ok(evaluateWebAssetReport(panelReport({
     baseGzip: 1000,
-    sizes: [16 * 1024, 4 * 1024, 4 * 1024, panelAllocation.lazyGzip - 24 * 1024 + 1]
+    sizes: [16 * 1024, 13 * 1024, 8 * 1024, 5 * 1024, 5 * 1024 + 1]
 }), panelBudgets).some((issue) => issue.includes('screenPanel lazy gzip')),
     'lazy resources cannot spend unused base space');
 assert.ok(evaluateWebAssetReport(panelReport({
-    baseGzip: DEFAULT_WEB_ASSET_BUDGETS.totalGzip + panelAllocation.sharedGzip - panelAllocation.reallocatedBaseGzip + 1,
-    sizes: [1000, 1000, 1000, 1000]
+    baseGzip: panelBase + 1,
+    sizes: [1000, 1000, 1000, 1000, 1000]
 }), panelBudgets).some((issue) => issue.includes('base/shared gzip')),
     'base growth cannot spend unused lazy-page space');
 assert.ok(evaluateWebAssetReport(panelReport({ baseFiles: 54 }), panelBudgets)
@@ -213,12 +220,12 @@ function panelDom(baseNodes, panelNodes) {
         { path: 'pages/screen-panel.html', nodes: panelNodes }
     ] };
 }
-assert.deepStrictEqual(evaluateStaticHtmlDomStats(panelDom(3100, 220), panelBudgets), []);
+assert.deepStrictEqual(evaluateStaticHtmlDomStats(panelDom(3068, 252), panelBudgets), []);
 assert.ok(evaluateStaticHtmlDomStats(panelDom(3100, 220))
     .some((issue) => issue.includes('static HTML DOM nodes')));
-assert.ok(evaluateStaticHtmlDomStats(panelDom(100, 221), panelBudgets)
+assert.ok(evaluateStaticHtmlDomStats(panelDom(100, 253), panelBudgets)
     .some((issue) => issue.includes('screenPanel static HTML DOM nodes')));
-assert.ok(evaluateStaticHtmlDomStats(panelDom(3101, 100), panelBudgets)
+assert.ok(evaluateStaticHtmlDomStats(panelDom(3069, 100), panelBudgets)
     .some((issue) => issue.includes('base static HTML DOM nodes')));
 const oversizedPage = panelDom(100, 200);
 oversizedPage.files[0].nodes = DEFAULT_WEB_ASSET_BUDGETS.singleHtmlNodes + 1;

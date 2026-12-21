@@ -32,10 +32,36 @@ class ScreenBacklightTests(unittest.TestCase):
 #include <cassert>
 #include <cstdint>
 #include "screen/ScreenBacklight.h"
+#include "screen/ScreenInteraction.h"
 using FastBee::Screen::backlightDuty;
 using FastBee::Screen::normalizeBrightnessPercent;
+using FastBee::Screen::scalePictureBrightness;
 struct PwmCase { uint8_t percent; bool sleeping; bool activeHigh; uint8_t duty; };
 int main() {
+    struct Capabilities { bool brightness,brightnessContinuous; };
+    assert(!FastBee::Screen::screenBrightnessAdjustable(Capabilities{true,false}));
+    assert(FastBee::Screen::screenBrightnessAdjustable(Capabilities{true,true}));
+    // Preserve guard pixels and every channel separately. The minimum must
+    // leave white/primary controls legible even on a full-black background.
+    uint16_t prior[5]{};
+    for (unsigned level=0; level<=100; ++level) {
+        uint16_t frame[]={0xCAFE,0,0xFFFF,0xF800,0x07E0,0x001F,0xBEEF};
+        scalePictureBrightness(frame+1,5,level);
+        assert(frame[0]==0xCAFE && frame[6]==0xBEEF && frame[1]==0);
+        assert(!(frame[3] & ~0xF800) && !(frame[4] & ~0x07E0) && !(frame[5] & ~0x001F));
+        assert(frame[2]==(frame[3]|frame[4]|frame[5]));
+        for (unsigned i=0;i<5;++i) {
+            assert(frame[i+1]>=prior[i]);
+            prior[i]=frame[i+1];
+        }
+        if (level==0) assert(frame[3]==(12<<11) && frame[4]==(25<<5) && frame[5]==12);
+        if (level==100) assert(frame[2]==0xFFFF);
+    }
+    for (uint32_t original=0; original<=0xFFFF; ++original) {
+        uint16_t pixel=original;
+        scalePictureBrightness(&pixel,1,100);
+        assert(pixel==original);
+    }
     assert(normalizeBrightnessPercent(0) == 0);
     assert(normalizeBrightnessPercent(1) == 1);
     assert(normalizeBrightnessPercent(10) == 10);

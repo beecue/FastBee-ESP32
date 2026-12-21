@@ -44,6 +44,8 @@ const CAPABILITY_MACROS = Object.freeze({
     ruleScript: 'FASTBEE_ENABLE_RULE_SCRIPT',
     deviceControl: 'FASTBEE_ENABLE_DEVICE_CONTROL',
     screenPanel: 'FASTBEE_ENABLE_SCREEN_PANEL',
+    audio: 'FASTBEE_ENABLE_AUDIO',
+    voiceChat: 'FASTBEE_ENABLE_VOICE_CHAT',
     remoteResources: 'FASTBEE_ENABLE_REMOTE_RESOURCES',
     ota: 'FASTBEE_ENABLE_OTA',
     otaFs: 'FASTBEE_ENABLE_OTA_FS',
@@ -84,6 +86,7 @@ const ASSET_CAPABILITY_REQUIREMENTS = Object.freeze({
     'pages/fragments/protocol-mqtt.html': ['mqtt'],
 
     'js/modules/screen-panel-model.js': ['screenPanel'],
+    'js/modules/screen-panel-geometry.js': ['screenPanel'],
     'js/modules/screen-panel.js': ['screenPanel'],
     'pages/screen-panel.html': ['screenPanel'],
     'css/screen-panel.css': ['screenPanel'],
@@ -106,17 +109,14 @@ const ASSET_CAPABILITY_REQUIREMENTS = Object.freeze({
 
     'js/modules/ir-remote.js': ['irRemote'],
     'js/modules/rf-remote.js': ['rfLearn'],
-    'js/modules/ai.js': { anyOf: ['aiAssistant', 'mcpConfigBridge'] },
-    'js/modules/product-bundle.js': { anyOf: ['aiAssistant', 'mcpConfigBridge'] },
-    'pages/ai.html': { anyOf: ['aiAssistant', 'mcpConfigBridge'] },
-    'css/ai.css': { anyOf: ['aiAssistant', 'mcpConfigBridge'] }
+    'js/modules/device-mcp.js': ['mcpConfigBridge'],
+    'pages/fragments/device-mcp.html': ['mcpConfigBridge']
 });
 
 // Every sidebar item must be classified here. Keeping the base pages in the
 // same table makes a newly added menu fail tests until its compile rule is
 // deliberately chosen, instead of silently shipping a link to a missing page.
 const MENU_CAPABILITY_REQUIREMENTS = Object.freeze({
-    ai: { anyOf: ['aiAssistant', 'mcpConfigBridge'] },
     dashboard: [],
     device: [],
     network: [],
@@ -351,6 +351,7 @@ function capabilityRuleSatisfied(rule, context = resolveWebBuildContext()) {
 function shouldIncludeAsset(relPath, context = resolveWebBuildContext()) {
     const normalized = String(relPath || '').replace(/\\/g, '/').replace(/^\.\//, '');
     if (normalized === 'pages/fragments/protocol-remote-resources.html' || normalized === 'js/modules/protocol/remote-resources.js') return false;
+    if (['pages/ai.html', 'css/ai.css', 'js/modules/ai.js', 'js/modules/product-bundle.js'].includes(normalized)) return false;
     const requirements = ASSET_CAPABILITY_REQUIREMENTS[normalized] || [];
     return capabilityRuleSatisfied(requirements, context);
 }

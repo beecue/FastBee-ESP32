@@ -59,6 +59,11 @@
             return sha256Fallback(new Uint8Array(buffer));
         });
     }
+    function isLoopbackHttpBase(value) {
+        var match = /^http:\/\/(127\.0\.0\.1|localhost)(?::(\d+))?(?:\/)?$/.exec(value);
+        if (!match) return false;
+        return !match[2] || (Number(match[2]) >= 1 && Number(match[2]) <= 65535);
+    }
     function upload(file, options) {
         var controller = new AbortController();
         var timeoutMs = options && Number.isInteger(options.timeoutMs) ?
@@ -78,7 +83,7 @@
             return Promise.reject(new Error(!file || !file.size ? 'DOCUMENT_EMPTY' :
                 file.size > MAX_FILE_BYTES ? 'DOCUMENT_TOO_LARGE' : 'AI_CONFIRMATION_REQUIRED'));
         }
-        if (!/\.(pdf|doc|docx|png|jpe?g|txt|md|csv|json|ya?ml|xml|html|xlsx)$/i.test(file.name || '')) {
+        if (!/\.(pdf|doc|docx|xls|xlsx|png|jpe?g|txt|md|csv|json|ya?ml|xml|html|mhtml)$/i.test(file.name || '')) {
             return Promise.reject(new Error('DOCUMENT_TYPE_UNSUPPORTED'));
         }
         return sha256(file).then(function (digest) {
@@ -94,7 +99,9 @@
         }).then(function (pending) {
             FastBeeAiMcpTools.checkSignal(signal);
             var uploadBase = pending.tools.baseUrl();
-            if (!/^https:\/\//.test(uploadBase || '')) throw new Error('AI_INVALID_MCP_CONFIG');
+            if (!/^https:\/\//.test(uploadBase || '') && !isLoopbackHttpBase(uploadBase || '')) {
+                throw new Error('AI_INVALID_MCP_CONFIG');
+            }
             return window.fetch(uploadBase.replace(/\/+$/, '') + '/upload/v1/' + encodeURIComponent(pending.ticket), {
                 method: 'POST', credentials: 'omit', headers: { 'Content-Type': 'application/octet-stream' }, body: file,
                 signal: signal

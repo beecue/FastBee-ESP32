@@ -148,6 +148,98 @@ save();
                 assert.equal(roundtrip.after[2].execMode,1);assert.equal(roundtrip.after[2].syncDelayMs,125);
                 checked('mixed-action-rebuild-preserves-'+device.deviceType);
             }
+            await page.evaluate(async()=>{
+                const a=AppState;
+                window.apiGetSilent=async url=>{
+                    if (url!=='/api/system/capabilities') throw new Error('Unexpected endpoint');
+                    return {success:true,data:{audioRuleActions:true,screenUi:true,remoteResources:false,
+                        voiceDraft:window.supportsDraft}};
+                };
+                await a._loadPeriphExecRemoteChoices();
+                a._resetPeriphExecTemplateWizard(true);
+            });
+            assert.equal(await page.locator('#pe-template-voice-option').isDisabled(),true);
+            checked('voice-unsupported-on-older-firmware');
+            await page.evaluate(async()=>{
+                const a=AppState;
+                window.supportsDraft=true;
+                await a._loadPeriphExecRemoteChoices();
+                a._peEventCategories=[];
+                a._peEventCategoriesFetchedAt=Date.now();
+                a._peSensorSources=[];
+                a._peDataSources=[];
+                a._pePeripherals.push({id:'other',name:'客厅灯',type:12,enabled:true});
+                a._pePeripherals.find(p=>p.id==='relay').name='客厅灯';
+                window.voiceCalls=[];
+                window.apiPost=async(url,data)=>{
+                    window.voiceCalls.push([url,data]);
+                    return {success:true,data:{draft:{id:101,value:30,above:true,enable:false,name:'客厅灯',remainingMs:260000}}};
+                };
+                a._resetPeriphExecTemplateWizard(true);
+                document.getElementById('pe-template-wizard').open=true;
+            });
+            page.setDefaultTimeout(4500);
+            await page.locator('#pe-template-kind').selectOption('voice');
+            assert.match(await page.locator('#pe-template-channel').textContent(),/请先配置/);
+            checked('voice-missing-temperature-source');
+            await page.evaluate(()=>{
+                AppState._peSensorSources=[{id:'sensor_temperature',periphId:'sensor',field:'temperature',unit:'℃',label:'客厅温度',ruleEnabled:true}];
+            });
+            await page.locator('#pe-template-read').click();
+            assert((await page.locator('#pe-template-intent').textContent()).includes('关闭客厅灯'));
+            for(const key of ['channel','target','level']) assert.equal(await page.locator('#pe-template-'+key).inputValue(),'');
+            for (const id of ['relay','other']) {
+                assert.ok((await page.locator('#pe-template-target option[value="'+id+'"]').textContent()).includes(id));
+            }
+            checked('voice-no-inferred-electrical-output');
+            await page.locator('#pe-template-channel').selectOption('sensor_temperature');
+            await page.locator('#pe-template-target').selectOption('relay');
+            await page.locator('#pe-template-level').selectOption('0');
+            await page.locator('#pe-template-review').click();
+            await page.locator('#pe-template-confirm').check();
+            const voiceOverflow=await page.locator('.modal-content').evaluate(el=>el.scrollWidth>el.clientWidth+1);
+            assert.equal(voiceOverflow,false);checked('voice-responsive-no-horizontal-overflow');
+            await page.screenshot({path:path.join(out,'voice-'+viewport.width+'.png')});
+            // Hold only the second read. The main editor stays usable while the wizard is busy.
+            const actionsBefore=await page.evaluate(()=>{
+                const post=window.apiPost;
+                window.apiPost=async(...args)=>{
+                    window.apiPost=post;
+                    const reply=await post(...args);
+                    return new Promise(resolve=>{window.completeRecheck=()=>resolve(reply);});
+                };
+                return AppState._collectPeriphExecActions();
+            });
+            await page.locator('#pe-template-apply').click();
+            await page.waitForFunction(()=>typeof window.completeRecheck==='function');
+            await page.locator('#periph-exec-name').fill('正在编辑的规则');
+            await page.evaluate(()=>window.completeRecheck());
+            await page.waitForFunction(()=>!document.getElementById('pe-template-read').disabled);
+            assert.equal(await page.locator('#periph-exec-name').inputValue(),'正在编辑的规则');
+            assert.deepEqual(await page.evaluate(()=>AppState._collectPeriphExecActions()),actionsBefore);
+            assert.equal(await page.locator('#pe-template-confirm').isChecked(),false);
+            assert.equal(await page.locator('#pe-template-apply').isDisabled(),true);
+            checked('voice-late-recheck-preserves-unsaved-edits');
+            await page.locator('#pe-template-review').click();
+            await page.locator('#pe-template-confirm').check();
+            await page.locator('#pe-template-apply').click();
+            result=await page.evaluate(()=>({actions:AppState._collectPeriphExecActions(),triggers:AppState._collectPeriphExecTriggers(),calls:window.voiceCalls}));
+            report.collected=result;save();
+            assert.deepEqual(result.calls,Array(3).fill(['/api/features/voice',{command:'draft'}]));
+            assert.equal(result.actions.length,1);
+            assert.equal(result.actions[0].actionType,0);
+            assert.equal(result.actions[0].targetPeriphId,'relay');
+            assert.equal(result.actions[0].useReceivedValue,false);
+            assert.equal(result.actions[0].actionValue,'');
+            assert.equal(result.triggers.length,1);
+            assert.equal(result.triggers[0].triggerType,4);
+            assert.equal(result.triggers[0].eventId,'ds:sensor_temperature');
+            assert.equal(result.triggers[0].operatorType,2);
+            assert.equal(String(result.triggers[0].compareValue),'30');
+            for (const key of ['enabled','report','record-history','panel-control']) {
+                assert.equal(await page.locator('#periph-exec-'+key).isChecked(),false);
+            }
+            checked('voice-readback-real-form-collector');
             await page.evaluate(()=>{AppState._resetPeriphExecTemplateWizard(false);});
             assert.equal(await page.locator('#pe-template-wizard').isVisible(),false);checked('hidden-when-editing-saved-rule');
             assert.deepEqual(errors,[]);assert.deepEqual(requests,[]);

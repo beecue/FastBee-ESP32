@@ -22,6 +22,9 @@ from test_periph_exec_fixed_json import definition, local_includes
 
 SIGNATURES = ("bool FBNetworkManager::saveNetworkConfig(", "String FBNetworkManager::scanNetworks(")
 COUNTS = (40, 6)
+# Whole extracted scan method after replacing the shared 2 KiB array with a
+# checked writer. Only this reviewed variant may reject truncated A0 output.
+OWNED_SCAN_SHA256 = "8e48e8aaf71b7760baa26f828ce62a6ab9934399b82db440c99ba1020f69ee2f"
 
 
 def scalar_draft(source, expected):
@@ -37,7 +40,28 @@ def renamed(functions, suffix):
                       for body in functions)
 
 
-class NetworkManagerFixedJsonTests(unittest.TestCase):
+def scan_fault_header(mock):
+    """Instrument only the fixture copy. Fail one reserve or one mid-body append."""
+    reserve = "bool reserve(size_t size) {"
+    append = "bool concat(const char* value, unsigned int length) {"
+    if mock.count(reserve) != 1 or mock.count(append) != 1:
+        raise AssertionError("String scan fault seams changed")
+    # Inject into the existing inline method without changing indentation of
+    # the original statements on the rest of the line.
+    return mock.replace(reserve, """
+    inline static bool rejectReserve = false, rejectAppend = false, rejected = false;
+    bool reserve(size_t size) {
+        if (rejectReserve && !rejected) { rejected = true; return false; }
+    """).replace(append, """
+    bool concat(const char* value, unsigned int length) {
+        if (rejectAppend && !rejected && _value.size() >= 64) { rejected = true; return false; }
+    """).replace("if (!value && length) return false; if (length) _value.append(value, length); return true;",
+                 "if (!value && length) { return false; }\n"
+                 "        if (length) { _value.append(value, length); }\n"
+                 "        return true;")
+
+
+class NetworkManagerFixture(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         compiler = shutil.which("g++") or "D:/msys64/ucrt64/bin/g++.exe"
@@ -57,9 +81,11 @@ class NetworkManagerFixedJsonTests(unittest.TestCase):
         old = [definition(oracle, signature) for signature in SIGNATURES]
         proposed = [scalar_draft(body, count) for body, count in zip(old, COUNTS)]
         current = [definition(source, signature) for signature in SIGNATURES]
-        for actual, baseline, draft in zip(current, old, proposed):
-            if actual not in (baseline, draft):
-                raise AssertionError("NetworkManager changed beyond the reviewed 46 fixed writes")
+        if current[0] not in (old[0], proposed[0]):
+            raise AssertionError("NetworkManager save changed beyond the reviewed 40 fixed writes")
+        owned_scan = current[1] not in (old[1], proposed[1])
+        if owned_scan and hashlib.sha256(current[1].encode("utf-8")).hexdigest() != OWNED_SCAN_SHA256:
+            raise AssertionError("Unexpected change to reviewed scan method")
         types = types_path.read_text(encoding="utf-8")
         type_signatures = (
             "enum class NetworkType", "enum class NetworkMode", "enum class IPConfigType",
@@ -93,7 +119,9 @@ class NetworkManagerFixedJsonTests(unittest.TestCase):
         cls.directory = tempfile.TemporaryDirectory(prefix="fastbee-network-manager-json-")
         cls.addClassCleanup(cls.directory.cleanup)
         temporary = Path(cls.directory.name)
-        (temporary / "Arduino.h").write_text(mock.read_text(encoding="utf-8"), encoding="utf-8")
+        (temporary / "Arduino.h").write_text(scan_fault_header(mock.read_text(encoding="utf-8")), encoding="utf-8")
+        if owned_scan:
+            program = "#define OWNED_SCAN_OUTPUT 1\n" + program
         cpp = temporary / "network-manager-fixed-json.cpp"
         cpp.write_text(program, encoding="utf-8")
         cls.binary = temporary / ("network-manager-fixed-json.exe" if os.name == "nt" else "network-manager-fixed-json")
@@ -119,6 +147,10 @@ class NetworkManagerFixedJsonTests(unittest.TestCase):
                              encoding="utf-8", errors="replace", timeout=180, env=self.environment)
         self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
         self.assertIn("PASS " + mode, ran.stdout)
+
+
+class NetworkManagerFixedJsonTests(NetworkManagerFixture):
+    pass
 
 
 for _mode in ("save-values", "save-oom", "scan-values", "scan-oom"):

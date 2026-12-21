@@ -9,6 +9,12 @@
 Source repository: [gitee.com/beecue/fastbee-arduino](https://gitee.com/beecue/fastbee-arduino)
 Automated checks: [`.github/workflows/ci.yml`](.github/workflows/ci.yml)
 
+## Onboarding and AI-assisted configuration
+
+Start with the [onboarding wizard](https://www.fastbee.cn/doc/en/device-onboarding.html) for a new board. Serial WiFi provisioning requires a ready response during the startup window. Before upgrading a configured board, back up its settings and check the chip, memory, partitions and active application slot.
+
+All ten standard builds include **Device Configuration → MCP Configuration**. Keep device management open while pairing with the [Hardware AI Assistant](https://www.fastbee.cn/doc/en/ai-assistant.html). Check the device number, preview changes and verify the readback. Only `esp32s3-F16R8` compiles the device-side model chat worker. Never paste pairing codes or passwords into a chat.
+
 ## Capabilities
 
 - **Browser management**: local Web console for device status, networking, peripherals, protocols, logs, and configuration backup.
@@ -89,11 +95,10 @@ Use `-Monitor` to open the serial monitor, `-SkipFirmware` to skip the firmware 
 
 ### Optional: MCP and Device AI
 
-1. Use firmware that includes the MCP configuration bridge. The first local device-AI conversation target is `esp32s3-F16R8`; other boards can use the configuration bridge through the management backend or an external MCP client.
-2. The `aiAssistant` feature and factory MCP endpoint `https://ca.fastbee.cn` are enabled by default. Save the model endpoint, model, and API key under **AI Assistant → Connection Settings**. Local AI can still work independently without MCP; MCP availability on another board does not imply local AI support.
-3. Deploy the HTTPS MCP service and allow the device page Origin. Issue a company authorization code in **Service Settings**, create a one-time pairing code under **Device Access**, and prepare an OAuth token with the required FastBee scopes.
-4. Save the MCP endpoint on the device AI page, then enter the OAuth token, company authorization code, and pairing code. Pairing only means the connector is online; the page shows **MCP Ready** only after protocol initialization, tool discovery, and device-capability validation complete. Browser-injected `deviceId` is removed from tool schemas, and `create_config_draft` also removes browser-injected `baseRevision`; the `baseRevision` property and required constraint needed by recommendation tools must remain.
-5. OAuth credentials, connector tokens, company authorization codes, and pairing codes are used only in the current browser session and pairing flow and are not written to device Flash. Refreshing can restore a valid session; after expiration or revocation, authorize again without consuming another pairing code.
+1. All ten release targets provide **Device Configuration → MCP Configuration** through the compiled `mcpConfigBridge`. The old AI workspace and the `aiAssistant` runtime switch have been removed.
+2. For self-service access, sign in to the device, open that tab and keep the connector online. Enter the device ID and the one-time pairing code in the online hardware assistant. Keep pairing codes out of URLs, logs and browser storage. Company pairing and administrator access remain separate advanced workflows.
+3. Review and confirm configuration changes before applying them. Readback alone cannot establish a physical result. The browser provides `deviceId` and injects `baseRevision` for draft creation and template copying. Recommendation tools retain their required revision field.
+4. Only `esp32s3-F16R8` compiles the local conversation API for compatibility. The current startup path leaves the local worker inactive. Selecting local mode retains settings but does not start a conversation. See the [device AI contract](docs/ai-mcp-tool-contract.md).
 
 The configuration bridge also covers screen panels, weather, IR/RF keys, SD recording, and non-secret network and AI fields. Passwords, API keys, and other secrets are entered only on same-origin device pages and sent directly to the device. Modbus mappings support 64-bit data types (uint64/int64/float64), and MQTT topic type 6 reuses the OTA command channel (`/fetch/upgrade/set|reply`). OTA, restart, factory reset, account changes, and high-risk outputs are separate maintenance operations requiring one-time human confirmation within 120 seconds; neither the model nor ordinary configuration flows can execute them. OTA images are uploaded directly from a local browser file and checked for size and SHA-256. Real-device, real-broker, and long-term stability validation of these capabilities remains pending.
 
@@ -101,7 +106,7 @@ Do not commit real WiFi passwords, broker credentials, tokens, or production net
 
 ## Feature Activation
 
-`features.json` stores the complete user-requested feature state. The Web service, local-domain service, and AI assistant are enabled by default; other optional features start disabled. The factory MCP endpoint is `https://ca.fastbee.cn`, with no token, pairing code, model key, or device credential embedded. Targets without local AI keep using the MCP configuration bridge or an external MCP client and must not be reported as having local AI. A legacy sparse file is preserved and expanded once on first load. A feature is active only when the relevant conditions remain true:
+`features.json` stores the complete user-requested feature state. The Web and local-domain services are enabled by default. Other optional runtime features start disabled. The MCP tab depends on compile-time support. The factory MCP endpoint is `https://ca.fastbee.cn`, with no token, pairing code, model key, or device credential embedded. Targets without local AI keep using the MCP configuration bridge or an external MCP client and must not be reported as having local AI. A legacy sparse file is preserved and expanded once on first load. A feature is active only when the relevant conditions remain true:
 
 ```text
 compiled
@@ -120,7 +125,7 @@ Runtime configuration lives under LittleFS `/config/`:
 
 | File | Purpose |
 | --- | --- |
-| `device.json` | Device identity, NTP, timezone, and log level |
+| `device.json` | Device identity, NTP, timezone, log level and the nested `ai` configuration |
 | `network.json` | WiFi AP/STA, static IP, a custom local domain, Ethernet, and cellular settings |
 | `protocol.json` | MQTT, MQTTS, and Modbus RTU settings |
 | `peripherals.json` | Peripheral types, pins, and parameters |
@@ -131,12 +136,13 @@ Runtime configuration lives under LittleFS `/config/`:
 
 Prefer the Web configuration export/import workflow for backups.
 
-The five sanitized bench examples, supported source formats, and deployment rules are maintained in [`docs/README.md`](docs/README.md) (Chinese). Do not interchange device configurations or publish the Git-ignored private backups.
+The seven sanitized device examples, supported source formats, and deployment rules are maintained in [`docs/README.md`](docs/README.md) (Chinese). Do not interchange device configurations or publish the Git-ignored private backups.
 
 `data/config/` is reserved for the factory template: no device identity, no STA/MQTT credentials, and no peripherals or rules enabled by default. It must not be used as a live-device backup; `npm test` enforces this boundary.
 
 ## Validation
 
+For browser tests, run `npm ci --prefix test/browser` and `npx --prefix test/browser playwright install chromium` once. Serialize host tests, Web builds and firmware builds with the [shared build lock](AGENTS.md#构建与共享资源). Acquire the lock before running `npm test` directly and release it afterwards.
 Choose the test layer that matches the change. `npm test` is the fast daily gate; C++, build flags, dependencies, partitions, and drivers also require the deeper layers below.
 
 | Scope | Command | Use when |
@@ -145,6 +151,7 @@ Choose the test layer that matches the change. `npm test` is the fast daily gate
 | Native C++ regression | `npm run test:regression` | Core logic, memory policy, peripheral, or protocol changes |
 | One firmware target | `npm run test:firmware -- <environment>` | Chip flags, libraries, partitions, or drivers change |
 | Browser test collection | `npm run test:e2e:collect` | Parse every Playwright test without contacting a device |
+| Offline browser regression | `npm run test:e2e:offline` | Exercise key flows on a local simulator. Hardware validation is separate. |
 
 GitHub Actions additionally builds firmware and LittleFS for all ten release environments. Live smoke and browser tests require an explicit device STA address.
 
@@ -176,15 +183,15 @@ test/             Native, device API, and browser tests
 
 ## Documentation
 
-- [Device documentation](https://fastbee.cn/doc/device/)
-- [Quick start](https://fastbee.cn/doc/device/getting-started/quick-start.html)
-- [User manual](https://fastbee.cn/doc/device/getting-started/user-manual.html)
-- [Peripheral reference](https://fastbee.cn/doc/device/peripherals/)
-- [MQTT and Modbus](https://fastbee.cn/doc/device/protocols/)
-- [OTA upgrades](https://fastbee.cn/doc/device/deploy/ota-upgrade.html)
-- [Build configuration](https://fastbee.cn/doc/device/dev/build-config.html)
-- [Testing and release validation](https://fastbee.cn/doc/device/deploy/testing.html)
+- [FastBee-ESP32 documentation](https://www.fastbee.cn/doc/en/device/)
+- [Quick start](https://www.fastbee.cn/doc/en/device/v2/getting-started/quick-start.html)
+- [User manual](https://www.fastbee.cn/doc/en/device/v2/getting-started/user-manual.html)
+- [Peripheral reference](https://www.fastbee.cn/doc/en/device/v2/peripherals/)
+- [MQTT and Modbus](https://www.fastbee.cn/doc/en/device/v2/protocols/)
+- [OTA upgrades](https://www.fastbee.cn/doc/en/device/v2/deploy/ota-upgrade.html)
+- [Build configuration](https://www.fastbee.cn/doc/en/device/v2/dev/build-config.html)
+- [Testing and release validation](https://www.fastbee.cn/doc/en/device/v2/deploy/testing.html)
 
 ## License
 
-FastBee-Arduino is licensed under [AGPL-3.0](LICENSE).
+FastBee-ESP32 is licensed under [AGPL-3.0](LICENSE).

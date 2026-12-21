@@ -18,7 +18,7 @@
 #include "utils/NetworkUtils.h"
 #include "core/FeatureFlags.h"
 #include "core/RuntimeFeatureManager.h"  // 以太网/4G 运行时功能门控
-#include <esp_heap_caps.h>  // heap_caps_get_free_size(MALLOC_CAP_INTERNAL)
+#include <esp_heap_caps.h>
 #include "systems/HealthMonitor.h"  // WIFI_CONNECT_MIN_DRAM
 #if FASTBEE_ENABLE_PERIPH_EXEC
 #include "core/PeriphExecManager.h"
@@ -190,6 +190,7 @@ bool FBNetworkManager::initialize() {
 
     // 重置 AP 回退探测状态（每次重新初始化都从干净状态开始）
     _apFallbackAuto = false;
+    _apStartFailed = false;
     _apProbeFailCount = 0;
     resetApModeWifiProbe();
     _bootConnectRetries = 0;
@@ -1111,6 +1112,7 @@ void FBNetworkManager::update() {
         statusInfo.status = NetworkStatus::CONNECTED;
         statusInfo.lastConnectionTime = millis();
         _staDisconnectedSince = 0;  // 重连成功，清零长时间失联看门狗计时
+        _apStartFailed = false;
         resetGatewayWatchdog();     // 重连成功，清零数据面连通性看门狗
         _bootConnectRetries = 0;    // 连接成功，清零开机重试计数
         resetStaAuthBackoff();      // successful association clears auth cooldown
@@ -1275,6 +1277,11 @@ void FBNetworkManager::update() {
                 LOG_ERROR("[NET] AP start FAILED!");
                 statusInfo.status = NetworkStatus::CONNECTION_FAILED;
                 triggerEvent(NetworkStatus::CONNECTION_FAILED, "Connection timeout");
+                // startAPMode() may have taken time. Use the same fresh clock
+                // for the retry anchor and this update's elapsed-time check.
+                currentTime = millis();
+                lastReconnectAttempt = currentTime;
+                _apStartFailed = true;
             }
         }
 #else
@@ -1313,8 +1320,12 @@ void FBNetworkManager::update() {
             if (_authRetryCooldownMs > 0) {
                 backoffInterval = max(backoffInterval, _authRetryCooldownMs);
             }
-            if (currentTime - lastReconnectAttempt >= backoffInterval) {
+            if (staRetryDue(currentTime, backoffInterval)) {
+                _apStartFailed = false;
                 attemptReconnect();
+                // Successful fallback records _lastApProbeTime inside the
+                // call. A stale timestamp here could trigger an immediate scan.
+                currentTime = millis();
             }
         }
 
@@ -1538,9 +1549,15 @@ bool FBNetworkManager::loadNetworkConfig() {
                     count++;
                 }
             }
-            // 按 priority 升序排序
-            std::sort(wifiConfig.networks.begin(), wifiConfig.networks.end(),
-                [](const WiFiNetwork& a, const WiFiNetwork& b) { return a.priority < b.priority; });
+            // 最多 3 个网络，使用稳定插入排序避免通用排序模板开销
+            for (auto current = wifiConfig.networks.begin();
+                 current != wifiConfig.networks.end(); ++current) {
+                for (auto position = current; position != wifiConfig.networks.begin(); --position) {
+                    auto previous = position - 1;
+                    if (previous->priority <= position->priority) break;
+                    std::iter_swap(position, previous);
+                }
+            }
             LOG_INFO("NetworkManager: Loaded " + String(wifiConfig.networks.size()) + " WiFi networks");
         }
         LOGGER.infof("NetworkManager: Config loaded from %s", path);
@@ -1969,7 +1986,7 @@ bool FBNetworkManager::connectToWiFiBlocking() {
 
     // ── DRAM 内存保护：WiFi.begin() 需要约 12-16KB DRAM ──────────────────
     {
-        uint32_t dramFree = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+        uint32_t dramFree = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
         if (dramFree < WIFI_CONNECT_MIN_DRAM) {
             LOG_WARNINGF("[NET] connectToWiFiBlocking: DRAM too low (dram=%lu < %lu), skipping",
                           (unsigned long)dramFree, (unsigned long)WIFI_CONNECT_MIN_DRAM);
@@ -2107,7 +2124,7 @@ bool FBNetworkManager::beginWifiProvisioning(const String& ssid, const String& p
             return true;
         }
         // WiFi.begin() 需要约 12-16KB DRAM，与开机连接入口保持一致的准入检查
-        if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL) < WIFI_CONNECT_MIN_DRAM) {
+        if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) < WIFI_CONNECT_MIN_DRAM) {
             error = "no_memory";
             return false;
         }
@@ -2133,6 +2150,12 @@ bool FBNetworkManager::beginWifiProvisioning(const String& ssid, const String& p
     // AP 持续服务（与配网扫描任务同模式）。禁止显式模式切换调用——历史回归：
     // 反复显式切模式的事件级联导致 arduino_events 栈溢出
     // （见 test_source_code_no_apsta_mode_in_network_manager）。
+    // STA.connect() 不会清除上一轮 NO_SSID/CONNECT_FAILED；先按常规联网入口
+    // 断开并等待驱动退出旧状态，避免 update 在新一轮首个事件前误判失败。
+    if (linkStatus != WL_DISCONNECTED) {
+        WiFi.disconnect(false);
+        delay(100);
+    }
     if (wifiManager) {
         wifiManager->clearLastDisconnectReason();
     }
@@ -2325,6 +2348,13 @@ void FBNetworkManager::updateStatusInfo() {
 
 // IP 冲突检测和故障转移方法已移至 IPManager 类
 
+bool FBNetworkManager::staRetryDue(uint32_t now, uint32_t intervalMs) const {
+    // Keep a longer authentication cooldown, including across millis() wrap.
+    const uint32_t elapsed = static_cast<uint32_t>(now - lastReconnectAttempt);
+    return elapsed >= intervalMs &&
+           (!_apStartFailed || elapsed >= WiFiConfig::RECONNECT_MAX_INTERVAL_MS);
+}
+
 void FBNetworkManager::attemptReconnect() {
     // 重连次数限制：达到最大次数后回退到纯 AP 模式供用户配置
     if (statusInfo.reconnectAttempts >= wifiConfig.maxReconnectAttempts) {
@@ -2367,7 +2397,8 @@ void FBNetworkManager::attemptReconnect() {
         } else {
             LOG_ERROR("NetworkManager: Failed to start AP mode after STA failure");
             statusInfo.reconnectAttempts = 0;
-            lastReconnectAttempt = millis() + 55000;  // 等待 60 秒
+            lastReconnectAttempt = millis();
+            _apStartFailed = true;
         }
         return;
     }
@@ -2411,7 +2442,7 @@ void FBNetworkManager::handleApModeWifiProbe() {
     const unsigned long now = millis();
 
     if (_apProbeState == ApProbeState::IDLE) {
-        const uint32_t dramFree = heap_caps_get_free_size(MALLOC_CAP_8BIT);
+        const uint32_t dramFree = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
         if (dramFree < WIFI_CONNECT_MIN_DRAM) {
             LOG_WARNINGF("[WiFi-AP] Probe skipped: DRAM too low (free8=%lu < %lu)",
                           (unsigned long)dramFree, (unsigned long)WIFI_CONNECT_MIN_DRAM);
@@ -2747,8 +2778,6 @@ String FBNetworkManager::scanNetworks() {
 
     if (numNetworks < 0) numNetworks = 0;
 
-    // 使用静态JSON文档减少内存碎片
-    static char buffer[2048];
     StaticJsonDocument<2048> doc;
     JsonArray networks = doc.to<JsonArray>();
     
@@ -2777,11 +2806,23 @@ String FBNetworkManager::scanNetworks() {
         FastBee::setFixedJsonField(network, "bssid", WiFi.BSSIDstr(i));
     }
     WiFi.scanDelete();  // 释放扫描结果内存
-    
-    // 序列化到静态缓冲区（审计 P2-6：预留 '\0' 位，截断时不越界写）
-    size_t len = serializeJson(doc, buffer, sizeof(buffer) - 1);
-    buffer[len] = '\0';
-    return String(buffer);
+
+    // The returned String owns the only output buffer. A failed scan encoding
+    // must not be confused with a valid, empty list of networks.
+    if (doc.overflowed()) return String();
+    const size_t expected = measureJson(doc);
+    String result;
+    if (expected > 2047 || !result.reserve(expected)) return String();
+    struct ScanWriter {
+        String& value;
+        size_t write(uint8_t byte) { return write(&byte, 1); }
+        size_t write(const uint8_t* bytes, size_t count) {
+            return value.concat(reinterpret_cast<const char*>(bytes), count) ? count : 0;
+        }
+    } writer{result};
+    const size_t written = serializeJson(doc, writer);
+    if (written != expected || result.length() != expected) return String();
+    return result;
 }
 
 bool FBNetworkManager::connectToNetwork(const String& ssid, const String& password) {

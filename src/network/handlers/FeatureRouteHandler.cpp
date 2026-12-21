@@ -17,6 +17,9 @@
 
 #include "core/FeatureFlags.h"
 #include "core/RuntimeFeatureManager.h"
+#if FASTBEE_ENABLE_AUDIO
+#include "core/AudioService.h"
+#endif
 #if FASTBEE_ENABLE_RULE_SCRIPT
 #include "core/RuleScriptManager.h"
 #endif
@@ -87,6 +90,169 @@ void appendRuleScriptApplyState(JsonObject data) {
 FeatureRouteHandler::FeatureRouteHandler(WebHandlerContext* ctx) : ctx(ctx) {}
 
 void FeatureRouteHandler::setupRoutes(AsyncWebServer* server) {
+#if FASTBEE_ENABLE_AUDIO
+    // Playback only. A remote caller cannot set a microphone permit, retrieve a
+    // clip or simulate a physical contact. No output is retried after failure.
+    server->on("/api/features/audio", HTTP_POST, [this](AsyncWebServerRequest* request) {
+        if (!ctx->requireAuth(request) || !ctx->requireSameOrigin(request) ||
+            !ctx->requireDeveloperMode(request)) return;
+        if (!request->hasHeader("Origin") || request->header("Origin").isEmpty()) {
+            ctx->sendForbidden(request); return;
+        }
+        if (request->contentLength() > 96 || request->params() != 1 ||
+            !request->hasParam("command", true)) {
+            ctx->sendBadRequest(request, "AUDIO_COMMAND_INVALID"); return;
+        }
+        const String command = request->getParam("command", true)->value();
+        auto& audio = FastBee::AudioService::instance();
+        bool accepted = true;
+        if (command == "stop") {
+            audio.stopAndRevoke();
+        } else if (command != "status") {
+            if (!audio.enabled()) { ctx->sendError(request, 409, "AUDIO_DISABLED"); return; }
+            if (command == "tone") accepted = audio.requestTone();
+            else if (command == "alert") accepted = audio.requestAlert();
+            else if (command == "mute" || command == "unmute") audio.setMuted(command == "mute");
+            else if (command.startsWith("volume=")) {
+                uint32_t value;
+                if (!HandlerUtils::parseUnsignedRangeParam(command.substring(7), 0, 100, value)) {
+                    ctx->sendBadRequest(request, "AUDIO_VOLUME_INVALID"); return;
+                }
+                accepted = audio.setVolume(static_cast<uint8_t>(value));
+            } else { ctx->sendBadRequest(request, "AUDIO_COMMAND_INVALID"); return; }
+        }
+        if (!accepted) { ctx->sendError(request, 409, "AUDIO_NOT_ACCEPTED"); return; }
+        JsonDocument data;
+        data["enabled"] = audio.enabled();
+        data["volume"] = audio.volume();
+        data["muted"] = audio.muted();
+        data["state"] = audio.toneState();
+        data["micPermitMs"] = audio.micPermitRemainingMs();
+        if (const char* error = audio.error()) data["lastError"] = error;
+        ctx->sendSuccess(request, data);
+    });
+#endif
+#if FASTBEE_ENABLE_VOICE_CHAT
+    // The browser transports only a public challenge. Proof and voice session
+    // credentials never leave the device-to-server TLS connection.
+    server->on("/api/features/voice", HTTP_POST, [this](AsyncWebServerRequest* request) {
+        if (!ctx->requireAuth(request) || !ctx->requireSameOrigin(request) ||
+            !ctx->requireDeveloperMode(request)) return;
+        if (!request->hasHeader("Origin") || request->header("Origin").isEmpty()) {
+            ctx->sendForbidden(request); return;
+        }
+        if (request->contentLength() > 128 || !request->hasParam("command", true)) {
+            ctx->sendBadRequest(request, "VOICE_INVALID_COMMAND"); return;
+        }
+        const String command = request->getParam("command", true)->value();
+        auto& audio = FastBee::AudioService::instance();
+        auto& mgr = FastBee::RuntimeFeatureManager::instance();
+        JsonDocument data;
+        if (command == "draft" && request->params() == 1) {
+            FastBee::VoiceLocalAction draft;
+            uint32_t id = 0, remaining = 0;
+            const bool active = mgr.shouldEnable("voiceChat") && mgr.shouldEnable("audio") && audio.enabled();
+            if (active && audio.voiceDraft(draft, id, remaining)) {
+                auto item = data["draft"].to<JsonObject>();
+                item["id"] = id;
+                item["above"] = draft.above;
+                item["value"] = draft.value;
+                item["enable"] = draft.enable;
+                item["name"] = String(draft.name);
+                item["remainingMs"] = remaining;
+            } else {
+                data["draft"] = nullptr;
+                data["reason"] = !active ? "disabled" : !audio.voiceBindingStatus().bound ? "unbound" : "missing";
+            }
+            ctx->sendSuccess(request, data);
+            return;
+        }
+        if ((command == "wakeHandsFree" && request->params() == 2 && request->hasParam("enabled", true)) ||
+            (command == "wakeLearn" && request->params() == 2 && request->hasParam("word", true)) ||
+            ((command == "status" || command == "forget" || command == "wakeClear") && request->params() == 1)) {
+            if (command == "wakeHandsFree") {
+                const String enabled = request->getParam("enabled", true)->value();
+                if (enabled.length() != 1 || (enabled != "0" && enabled != "1")) {
+                    ctx->sendBadRequest(request, "VOICE_INVALID_COMMAND"); return;
+                }
+                const bool allow = enabled == "1";
+                if ((allow && (!mgr.shouldEnable("voiceChat") || !mgr.shouldEnable("audio") ||
+                               !audio.enabled() || !audio.voiceBindingStatus().bound)) ||
+                    !audio.setWakeHandsFree(allow)) {
+                    ctx->sendError(request, 409, "WAKE_NOT_READY"); return;
+                }
+            }
+            if (command == "wakeLearn") {
+                const String word = request->getParam("word", true)->value();
+                if (word.length() != strlen(word.c_str()) ||
+                    !mgr.shouldEnable("voiceChat") || !mgr.shouldEnable("audio") ||
+                    !audio.learnWakeWord(word.c_str())) {
+                    ctx->sendError(request, 409, "WAKE_NOT_READY"); return;
+                }
+            }
+            if (command == "wakeClear" && !audio.clearWakeWord()) {
+                ctx->sendError(request, 500, "WAKE_CLEAR_FAILED"); return;
+            }
+            if (command == "forget" && !audio.forgetVoiceBinding()) {
+                ctx->sendError(request, 500, "VOICE_FORGET_FAILED"); return;
+            }
+            const auto status = audio.voiceBindingStatus();
+            data["bound"] = status.bound;
+            data["pending"] = status.pending;
+            data["failed"] = status.failed;
+            const auto wake = audio.wakeStatus(true);
+            auto info = data["wake"].to<JsonObject>();
+            info["word"] = String(wake.word);
+            info["state"] = wake.state;
+            info["enabled"] = wake.enabled;
+            info["handsFree"] = wake.handsFree;
+            info["count"] = wake.count;
+            info["remainingMs"] = wake.remainingMs;
+            const auto stats = audio.voiceDiagnostics();
+            auto speech = data["speech"].to<JsonObject>();
+            speech["turns"] = stats.turns;
+            speech["cloud"] = stats.cloud;
+            speech["local"] = stats.local;
+            speech["degraded"] = stats.degraded;
+            speech["reason"] = stats.reason;
+            speech["playback"] = stats.playback;
+            speech["synthesisMs"] = stats.synthesisMs;
+            speech["playbackMs"] = stats.playbackMs;
+            speech["released"] = stats.released;
+            ctx->sendSuccess(request, data);
+            return;
+        }
+        if (command != "cancel" && (!mgr.shouldEnable("voiceChat") ||
+            !mgr.shouldEnable("audio") || !audio.enabled())) {
+            ctx->sendError(request, 409, "VOICE_DISABLED"); return;
+        }
+        const bool persistent = request->hasParam("persistent", true);
+        if (persistent && (request->getParam("persistent", true)->value() != "true" ||
+            (command != "prepare" && command != "open"))) {
+            ctx->sendBadRequest(request, "VOICE_INVALID_COMMAND"); return;
+        }
+        const size_t fields = persistent ? 2 : 1;
+        if (command == "prepare" && request->params() == fields) {
+            char challenge[65]{};
+            if (!audio.prepareVoice(challenge, persistent)) {
+                ctx->sendError(request, 409, "VOICE_NOT_READY"); return;
+            }
+            data["challenge"] = String(challenge);
+            data["origin"] = "https://" FASTBEE_VOICE_SERVER_HOST;
+        } else if ((command == "open" || command == "cancel") && request->params() == fields + 1 &&
+                   request->hasParam("challenge", true)) {
+            const String challenge = request->getParam("challenge", true)->value();
+            if (challenge.length() != 64 || strspn(challenge.c_str(), "0123456789abcdef") != 64) {
+                ctx->sendBadRequest(request, "VOICE_INVALID_CHALLENGE"); return;
+            }
+            const bool ok = command == "open" ? audio.openVoice(challenge.c_str(), persistent) :
+                                                audio.cancelVoice(challenge.c_str());
+            if (!ok) { ctx->sendError(request, 409, "VOICE_NOT_ACCEPTED"); return; }
+            data["accepted"] = true;
+        } else { ctx->sendBadRequest(request, "VOICE_INVALID_COMMAND"); return; }
+        ctx->sendSuccess(request, data);
+    });
+#endif
     server->on("/api/features/status", HTTP_GET,
                [this](AsyncWebServerRequest* request) { handleStatus(request); });
 
@@ -170,6 +336,12 @@ FeatureRouteHandler::PersistResult FeatureRouteHandler::persistFeatureUpdate(
         // when screenPanel did not change. shouldEnable retains memory guards.
         LOGGER.enableLogViewer(mgr.shouldEnable("logViewer"));
         LOGGER.enableFileLogging(mgr.shouldEnable("fileLogging"));
+#if FASTBEE_ENABLE_AUDIO
+        FastBee::AudioService::instance().configure(mgr.isUserEnabled("audio"));
+#if FASTBEE_ENABLE_VOICE_CHAT
+        FastBee::AudioService::instance().configureVoice(mgr.shouldEnable("voiceChat"));
+#endif
+#endif
 #if FASTBEE_ENABLE_RULE_SCRIPT
         auto& scripts = RuleScriptManager::getInstance();
         if (mgr.shouldEnable("ruleScript")) {

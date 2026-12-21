@@ -36,7 +36,9 @@
 
 namespace FastBee { namespace ConfigMigration { namespace {
 static_assert(ResourceProfile::MAX_ACTION_VALUE_LEN==MigrationSensorActionMaxBytes,"sensor action limit drift");
-bool fail(String& error,const char* code){error=code;return false;}
+bool fail(String& error,const char* code){
+    error=code;return false;
+}
 size_t indexOf(const Manifest& manifest,uint32_t id){
     for(size_t i=0;i<manifest.count;++i)if(manifest.entries[i].fileId==id)return i;
     return MaxFiles;
@@ -59,7 +61,6 @@ bool readJson(const String& path,MigrationJsonDocument& doc,size_t maxBytes,Stri
     const auto parsed=deserializeJson(doc,input);
     if(parsed==DeserializationError::NoMemory)return fail(error,"MIGRATION_MEMORY_PRESSURE");
     if(parsed||doc.overflowed())return fail(error,"MIGRATION_CONFIG_JSON");
-    if(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)<32768)return fail(error,"MIGRATION_MEMORY_PRESSURE");
     return true;
 }
 bool text(JsonVariantConst value,size_t max,bool empty=false){
@@ -77,13 +78,17 @@ struct Graph {
     MigrationJsonDocument panel;
     MigrationJsonDocument features;
     MigrationJsonDocument remote;
+    bool featureStates[RuntimeFeatureManager::kMaxFeatures] = {};
+    uint32_t featureStateKnown = 0;
     const PeripheralConfig* target(const String& id)const{
         for(const auto& p:peripherals)if(p.id==id)return &p;return nullptr;
     }
     bool feature(const char* key)const{
         auto& manager=RuntimeFeatureManager::instance();
         for(size_t i=0;i<manager.featureCount();++i){const auto* item=manager.getFeatureAt(i);
-            if(!strcmp(item->key,key))return item->compiled&&
+            if(strcmp(item->key,key))continue;
+            if(featureStateKnown&(uint32_t(1)<<i))return item->compiled&&featureStates[i];
+            return item->compiled&&
                 (features["features"][key]["enabled"].is<bool>()?
                  features["features"][key]["enabled"].as<bool>():manager.isUserEnabled(key));
         }return false;
@@ -114,12 +119,19 @@ bool validateFeatures(Graph& graph,String& error){
         if(row.key().size()!=strlen(row.key().c_str())||!row.value().is<JsonObjectConst>()||
            row.value().size()!=1||!row.value()["enabled"].is<bool>())return fail(error,"MIGRATION_FEATURE_SCHEMA");
         const RuntimeFeatureManager::FeatureMeta* feature=nullptr;
-        for(size_t i=0;i<manager.featureCount();++i)if(!strcmp(manager.getFeatureAt(i)->key,row.key().c_str()))feature=manager.getFeatureAt(i);
+        size_t featureIndex=RuntimeFeatureManager::kMaxFeatures;
+        for(size_t i=0;i<manager.featureCount();++i)if(!strcmp(manager.getFeatureAt(i)->key,row.key().c_str())){
+            feature=manager.getFeatureAt(i);featureIndex=i;
+        }
         if(!feature)return fail(error,"MIGRATION_FEATURE_UNKNOWN");
-        if(row.value()["enabled"].as<bool>()&&((feature->displayName && !feature->compiled)||
+        const bool enabled = row.value()["enabled"].as<bool>();
+        if(enabled&&((feature->displayName && !feature->compiled)||
            (feature->dependsOn&&*feature->dependsOn&&!graph.feature(feature->dependsOn))))
             return fail(error,"MIGRATION_FEATURE_UNAVAILABLE");
+        graph.featureStates[featureIndex]=enabled;
+        graph.featureStateKnown|=uint32_t(1)<<featureIndex;
     }
+    graph.features.clear();
     return true;
 }
 bool validateDevice(const Manifest& manifest,String& error){

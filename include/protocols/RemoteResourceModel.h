@@ -174,13 +174,22 @@ inline bool conditionValid(const char* s) {
     return false;
 }
 
-// The only active product source is Seniverse current weather. Legacy fields are
-// accepted only by migration, never by active configuration validation.
+inline bool supportedWeather(JsonObjectConst source) {
+    return source["provider"] == "open-meteo" || source["provider"] == "seniverse";
+}
+
+inline void setWeatherProvider(JsonObject out, bool open) {
+    out["provider"] = open ? "open-meteo" : "seniverse";
+    out["label"] = open ? "Open-Meteo" : "心知天气";
+    out["url"] = open ? "https://api.open-meteo.com/v1/forecast" :
+                        "https://api.seniverse.com/v3/weather/now.json";
+}
+
 inline void fixedWeather(JsonObject out, JsonObjectConst old) {
     out["id"] = identifier(old["id"] | "") ? old["id"].as<const char*>() : "local";
-    out["label"] = "心知天气"; out["provider"] = "seniverse";
+    setWeatherProvider(out, old["provider"] == "open-meteo" ||
+        (!(old["enabled"] | false) && !*(old["apiKey"] | "")));
     out["enabled"] = old["enabled"] | false;
-    out["url"] = "https://api.seniverse.com/v3/weather/now.json";
     out["apiKey"] = old["apiKey"] | ""; out["location"] = old["location"] | "beijing";
     const uint32_t interval = old["intervalSeconds"] | 1800U;
     out["intervalSeconds"] = interval == 900 || interval == 3600 ? interval : 1800;
@@ -198,7 +207,7 @@ inline void migrateWeather(JsonVariantConst legacy, JsonObject active, JsonObjec
         JsonObject item = retired.add<JsonObject>();
         item["id"] = channel["id"]; item["label"] = channel["label"];
     }
-    const bool single = old.size() == 1 && old[0]["provider"] == "seniverse";
+    const bool single = old.size() == 1 && supportedWeather(old[0]);
     report["required"] = old.size() && !single;
     if (single) {
         fixedWeather(weather.add<JsonObject>(), old[0]);
@@ -216,7 +225,7 @@ inline void migrateWeather(JsonVariantConst legacy, JsonObject active, JsonObjec
             JsonObject item = candidates.add<JsonObject>();
             item["id"] = source["id"]; item["label"] = source["label"];
             item["location"] = source["location"];
-            item["compatible"] = source["provider"] == "seniverse";
+            item["compatible"] = supportedWeather(source);
         }
     }
 }
@@ -227,11 +236,13 @@ inline bool validate(JsonVariantConst config, std::string& error) {
     if (!config["remoteChannels"].is<JsonArrayConst>() || config["remoteChannels"].size())
         return fail("Remote channels are retired");
     if (!config["weatherSources"].is<JsonArrayConst>() || config["weatherSources"].size() > MAX_WEATHER)
-        return fail("Only one Seniverse weather source is supported");
+        return fail("Only one weather source is supported");
     for (JsonObjectConst w : config["weatherSources"].as<JsonArrayConst>()) {
-        if (!identifier(w["id"] | "") || w["provider"] != "seniverse" || !w["enabled"].is<bool>() || !boundedText(w["label"],64,true))
-            return fail("Invalid Seniverse source");
-        if (w["url"] != "https://api.seniverse.com/v3/weather/now.json" || !boundedText(w["apiKey"],256) || !boundedText(w["location"],80,true))
+        if (!identifier(w["id"] | "") || !supportedWeather(w) || !w["enabled"].is<bool>() || !boundedText(w["label"],64,true))
+            return fail("Invalid weather source");
+        const bool open = w["provider"] == "open-meteo";
+        if (w["url"] != (open ? "https://api.open-meteo.com/v1/forecast" : "https://api.seniverse.com/v3/weather/now.json") ||
+            !boundedText(w["apiKey"],256) || !boundedText(w["location"],80,true))
             return fail("Invalid weather location or credential");
         for (const char* retired : {"authHeader","apiKeyParam","fields","codeMap","forecastUrl","forecastIntervalSeconds","forecastEnabled"})
             if (!w[retired].isNull()) return fail("Custom mapping, authentication and forecast are retired");
@@ -241,21 +252,22 @@ inline bool validate(JsonVariantConst config, std::string& error) {
             return fail("Weather interval is out of bounds");
         const char* key = w["apiKey"] | "";
         for (const char* p = key; *p; ++p) if (static_cast<unsigned char>(*p) < 32 || static_cast<unsigned char>(*p) == 127) return fail("Invalid credential");
-        if ((w["enabled"] | false) && !*key) return fail("Seniverse API key is required");
+        if (!open && (w["enabled"] | false) && !*key) return fail("Seniverse API key is required");
     }
     if (measureJson(config) > MAX_BODY) return fail("Weather settings are too large");
     error.clear(); return true;
 }
 
-// Binding admission may run before the first fetch populates runtime
-// snapshots (cold start after reboot). Accept references declared by the
-// active configuration so a weather card never blocks the whole layout.
+// The screen may retain a weather card before the first fetch or while its
+// service is disabled. Numeric channels still require an enabled source.
 inline bool knowsWeatherSource(JsonVariantConst config, const String& ref) {
     if (!ref.startsWith("weather.")) return false;
     for (JsonObjectConst w : config["weatherSources"].as<JsonArrayConst>()) {
-        if (!(w["enabled"] | false)) continue;
-        const String base = String("weather.") + (w["id"] | "");
+        const char* id = w["id"] | "";
+        if (!*id || !w["enabled"].is<bool>()) continue;
+        const String base = String("weather.") + id;
         if (ref == base) return true;
+        if (!(w["enabled"] | false)) continue;
         if (ref.startsWith(base + ".")) {
             const String field = ref.substring(base.length() + 1);
             if (field == "temperature" || field == "humidity") return true;
@@ -275,9 +287,10 @@ inline bool prepareScreenWeather(JsonVariantConst submitted, JsonObjectConst cur
     for (JsonPairConst entry : submitted.as<JsonObjectConst>()) {
         const char* key=entry.key().c_str();
         bool allowed=false;
-        for (const char* candidate : {"expectedRevision","enabled","location","intervalSeconds","apiKey","clearApiKey","legacySourceId"})
+        for (const char* candidate : {"expectedRevision","enabled","location","intervalSeconds","apiKey","clearApiKey","legacySourceId","provider"})
             if (!strcmp(key,candidate)) { allowed=true; break; }
         if (!allowed) return fail("Unsupported weather setting");
+        if (!strcmp(key,"provider") && !supportedWeather(submitted.as<JsonObjectConst>())) return fail("Invalid weather provider");
     }
     if (!submitted["enabled"].is<bool>() || !boundedText(submitted["location"],80,true) ||
         !boundedText(submitted["apiKey"],256) || !submitted["intervalSeconds"].is<uint32_t>() ||
@@ -287,12 +300,12 @@ inline bool prepareScreenWeather(JsonVariantConst submitted, JsonObjectConst cur
     fixedWeather(weather,current);
     if (migrationRequired) {
         const char* selected=submitted["legacySourceId"] | "";
-        if (!*selected) return fail("Choose an existing Seniverse source or create a new source");
+        if (!*selected) return fail("Choose an existing weather source or create a new source");
         if (!strcmp(selected,"new")) fixedWeather(weather,JsonObjectConst());
         else {
             bool found=false;
             for (JsonObjectConst source : legacy["weatherSources"].as<JsonArrayConst>())
-                if (!strcmp(selected,source["id"] | "") && source["provider"] == "seniverse") {
+                if (!strcmp(selected,source["id"] | "") && supportedWeather(source)) {
                     fixedWeather(weather,source); found=true; break;
                 }
             if (!found) return fail("Selected weather source is unavailable");
@@ -302,6 +315,10 @@ inline bool prepareScreenWeather(JsonVariantConst submitted, JsonObjectConst cur
     weather["intervalSeconds"]=submitted["intervalSeconds"];
     weather["staleAfterSeconds"]=std::max<uint32_t>(3600,submitted["intervalSeconds"].as<uint32_t>()*2);
     const char* key=submitted["apiKey"] | "";
+    // Legacy clients supplied a Seniverse key and did not send a provider.
+    if (!submitted["provider"].isNull()) setWeatherProvider(weather,submitted["provider"]=="open-meteo");
+    else if (*key) setWeatherProvider(weather,false);
+    if (weather["provider"]=="open-meteo" && *key) return fail("Open-Meteo does not accept an API key");
     if (*key) weather["apiKey"]=key;
     if (submitted["clearApiKey"] == true) weather["apiKey"]="";
     return validate(next,error);
@@ -344,6 +361,53 @@ inline WeatherSchedule::Reason providerFailure(JsonVariantConst body) {
     if (!strcmp(code,"AP010013") || !strcmp(code,"AP010014")) return Reason::RateLimit;
     // Never echo the provider's error body: it may contain request credentials.
     return Reason::Provider;
+}
+
+// Open-Meteo current conditions use WMO codes, not Seniverse's code table.
+// The caller requests Unix seconds and Celsius, with no timezone adjustment.
+inline bool parseOpenMeteo(JsonVariantConst body, const char* city, int64_t now, JsonObject out) {
+    const auto current = body["current"].as<JsonObjectConst>();
+    if (!body["error"].isNull() || !city || !*city || strlen(city) > 80 ||
+        !current["time"].is<uint32_t>() || !current["weather_code"].is<int>() ||
+        !current["temperature_2m"].is<double>() || body["current_units"]["temperature_2m"] != "°C")
+        return false;
+    const uint32_t sampled = current["time"].as<uint32_t>();
+    const double temp = current["temperature_2m"].as<double>();
+    if (now < 1577836800 || sampled > now + 300 || sampled < now - 3600 ||
+        !std::isfinite(temp) || temp < -100 || temp > 100) return false;
+    const bool night = current["is_day"] == 0;
+    const int code = current["weather_code"].as<int>();
+    const char* condition;
+    const char* description;
+    switch (code) {
+        case 0: case 1:
+            condition = night ? "clear-night" : "sunny"; description = code ? "大致晴朗" : "晴"; break;
+        case 2: condition = "cloudy"; description = "多云"; break;
+        case 3: condition = "overcast"; description = "阴"; break;
+        case 45: case 48: condition = "fog"; description = "雾"; break;
+        case 51: case 53: case 55: condition = "rain"; description = "毛毛雨"; break;
+        case 56: case 57: case 66: case 67: condition = "rain"; description = "冻雨"; break;
+        case 61: case 63: case 65:
+            condition = "rain"; description = code == 61 ? "小雨" : code == 63 ? "中雨" : "大雨"; break;
+        case 71: case 73: case 75: case 77: condition = "snow"; description = "降雪"; break;
+        case 80: case 81: case 82: condition = "rain"; description = "阵雨"; break;
+        case 85: case 86: condition = "snow"; description = "阵雪"; break;
+        case 95: case 96: case 97: case 99: condition = "thunder"; description = "雷暴"; break;
+        default: return false;
+    }
+    out["city"] = city;
+    out["temperature"] = temp;
+    out["unit"] = "°C";
+    out["weatherCode"] = code;
+    out["condition"] = condition;
+    out["description"] = description;
+    out["isNight"] = night;
+    out["sampleEpoch"] = sampled;
+    if (current["relative_humidity_2m"].is<double>()) {
+        const double humidity = current["relative_humidity_2m"].as<double>();
+        if (humidity >= 0 && humidity <= 100) out["humidity"] = humidity;
+    }
+    return true;
 }
 
 inline bool parseWeather(JsonObjectConst source, JsonVariantConst body, JsonObject out, std::string& error, bool forecast = false) {

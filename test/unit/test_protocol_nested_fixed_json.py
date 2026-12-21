@@ -1,8 +1,8 @@
 """Source-preservation check for the 44 nested fixed-field call sites.
 
 The real AJ proxy/OOM behavior is covered by the shared-helper suite. This
-test freezes the complete two production methods and proves that only the
-reviewed writes changed. It is not a full HTTP/FS/lifecycle behavior fixture.
+test freezes both methods, including the board-specific RS485 direction
+guard added after the original writes. It is not a full HTTP/FS fixture.
 """
 import hashlib
 import os
@@ -38,6 +38,18 @@ class ProtocolNestedFixedJsonTests(unittest.TestCase):
 
     def check_method(self, signature, expected_count):
         before = definition(self.oracle, signature)
+        if signature == "void ProtocolRouteHandler::handleSaveProtocolConfig(":
+            # Keep the hashed reference intact. The automatic-direction board
+            # rejects manual DE before writing the Modbus direction pin.
+            pin = '    int currentDePin = doc["modbusRtu"]["dePin"] | -1;'
+            self.assertEqual(before.count(pin), 1)
+            before = before.replace(pin, pin + '''
+#if FASTBEE_BOARD_OSPTEK_4PRO
+    if (GP("modbusRtu_dePin", String(currentDePin)) != "-1") {
+        ctx->sendError(request, 400, "OSPTEK_RS485_AUTO_DIRECTION_REQUIRED");
+        return;
+    }
+#endif''')
         current = definition(self.source, signature)
         assignments = list(ASSIGNMENT.finditer(before))
         calls = list(CALL.finditer(current))

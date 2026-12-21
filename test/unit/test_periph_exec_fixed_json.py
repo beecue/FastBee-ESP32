@@ -47,6 +47,34 @@ def scalar_draft(source, expected):
     return transformed
 
 
+def with_current_action_admission(source):
+    # Apply only the reviewed admission change to each frozen preflight.
+    # Differential tests still compare every writer and all emitted fields.
+    previous = '''        if (action.actionType > 39 || action.actionType == 20) {
+            addIssue("INVALID_ACTION_TYPE", "error", path + ".actionType",
+                     "actionType must be 0-39 and cannot use reserved slot 20");
+            continue;
+        }'''
+    current = '''        if (action.actionType > FastBee::COMPILED_RULE_ACTION_MAX || action.actionType == 20) {
+            addIssue("INVALID_ACTION_TYPE", "error", path + ".actionType",
+                     "Action is not compiled into this firmware or uses reserved slot 20");
+            continue;
+        }
+#if FASTBEE_ENABLE_AUDIO
+        if (FastBee::isAudioRuleAction(action.actionType)) {
+            if (!action.targetPeriphId.isEmpty())
+                addIssue("AUDIO_TARGET_NOT_ALLOWED", "error", path + ".targetPeriphId",
+                         "Board audio actions do not use a peripheral target");
+            if (candidate.allowPanelControl)
+                addIssue("PANEL_ACTION_NOT_ALLOWED", "error", path,
+                         "Audio actions are not panel-control actions");
+        }
+#endif'''
+    if source.count(previous) != 1:
+        raise AssertionError("Frozen action admission changed")
+    return source.replace(previous, current)
+
+
 def shared_route_draft(source):
     # A quoted semicolon is part of the RHS, not its statement terminator.
     source = re.sub(r'\b(ruleDoc|response|result|doc)\["([^"\n]+)"\][ \t]*=\s*'
@@ -123,6 +151,7 @@ class PeriphExecFixedJsonTests(unittest.TestCase):
         source = source_path.read_text(encoding="utf-8")
         oracle = oracle_path.read_text(encoding="utf-8")
         old = [definition(oracle, signature) for signature in SIGNATURES]
+        old[1] = with_current_action_admission(old[1])
         draft = [shared_route_draft(scalar_draft(function, count)) for function, count in zip(old, (26, 13, 22))]
         current = [definition(source, signature) for signature in SIGNATURES]
         for actual, baseline, proposed in zip(current, old, draft):

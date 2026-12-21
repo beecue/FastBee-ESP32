@@ -99,6 +99,17 @@ FeatureStatusCatalog::FeatureStatusCatalog(const RuntimeFeatureManager& manager)
         snapshot.group = meta->group;
         snapshot.hwDep = meta->hwDep;
         snapshot.dependsOn = meta->dependsOn;
+#if FASTBEE_ENABLE_AUDIO
+        if (!strcmp(snapshot.key, "audio")) {
+            const char* state = object["toneState"].as<const char*>();
+            const char* error = object["lastError"].as<const char*>();
+            if (!state || strlen(state) >= sizeof(toneState_) ||
+                (error && strlen(error) >= sizeof(lastAudioError_))) return;
+            strcpy(toneState_, state);
+            if (error) strcpy(lastAudioError_, error);
+            busyDrops_ = object["busyDrops"].as<uint32_t>();
+        }
+#endif
         snapshot.admission = canonical(object["admissionState"].as<const char*>());
         snapshot.instanceState = canonical(object["instanceState"].as<const char*>());
         snapshot.instanceScope = canonical(object["instanceScope"].as<const char*>());
@@ -168,8 +179,16 @@ bool FeatureStatusCatalog::nextFragment() {
             writer.flagField("requiresRestart", true);
             writer.flagField("bootEnabled", snapshot.flags & BootEnabled);
             writer.flagField("pendingRestart", snapshot.flags & PendingRestart);
-            writer.flagField("onDemand", snapshot.flags & OnDemand);
         }
+        if (snapshot.flags & (OnDemand | RequiresRestart))
+            writer.flagField("onDemand", snapshot.flags & OnDemand);
+#if FASTBEE_ENABLE_AUDIO
+        if (!strcmp(snapshot.key, "audio")) {
+            writer.textField("toneState", toneState_);
+            writer.numberField("busyDrops", busyDrops_);
+            if (lastAudioError_[0]) writer.textField("lastError", lastAudioError_);
+        }
+#endif
         writer.flagField("active", snapshot.flags & Active);
         writer.textField("activeMeaning", "admission_only");
         writer.textField("admissionState", snapshot.admission);

@@ -26,7 +26,7 @@ const context=vm.createContext({AppState:{},location:{host:'offline'},console,
  addEventListener(name,fn){events.set(name,fn);},
  localStorage:{getItem:k=>store.get(k)||null,setItem:(k,v)=>store.set(k,v),removeItem:k=>store.delete(k)}});
 context.window=context;
-for(const name of ['screen-panel-model','screen-panel'])vm.runInContext(fs.readFileSync('web-src/modules/runtime/'+name+'.js','utf8'),context);
+for(const name of ['screen-panel-model','screen-panel-geometry','screen-panel'])vm.runInContext(fs.readFileSync('web-src/modules/runtime/'+name+'.js','utf8'),context);
 const app=context.AppState,m=app._spEnsureModel();
 m.deviceMac='A';m.config=app._screenPanelModelHelpers.defaultConfig();m.savedConfig=structuredClone(m.config);
 m.revision=3;m.dirty=true;
@@ -58,7 +58,7 @@ const context=vm.createContext({AppState:{},location:{host:'192.168.5.26'},conso
  setTimeout(fn){timers.set(++next,fn);return next;},clearTimeout(id){timers.delete(id);},
  localStorage:{getItem:k=>store.get(k)||null,setItem:(k,v)=>store.set(k,v),removeItem:k=>store.delete(k)}});
 context.window=context;
-for(const name of ['screen-panel-model','screen-panel'])vm.runInContext(fs.readFileSync('web-src/modules/runtime/'+name+'.js','utf8'),context);
+for(const name of ['screen-panel-model','screen-panel-geometry','screen-panel'])vm.runInContext(fs.readFileSync('web-src/modules/runtime/'+name+'.js','utf8'),context);
 const app=context.AppState,m=app._spEnsureModel(), config=app._screenPanelModelHelpers.defaultConfig();
 m.config=config;m.revision=7;m.dirty=true;m.deviceMac='E8:3D:C1:F7:65:44';
 function flush(){for(const fn of timers.values())fn();timers.clear();}

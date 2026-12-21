@@ -28,6 +28,11 @@ inline bool deviceConfigBoolean(JsonVariantConst value) {
     return !strcmp(text, "true") || !strcmp(text, "false") || !strcmp(text, "1") || !strcmp(text, "0");
 }
 
+inline void redactDeviceConfigSecrets(JsonObject root) {
+    JsonObject ai = root["ai"].as<JsonObject>();
+    if (!ai.isNull()) ai.remove("apiKey");
+}
+
 inline const char* validateDeviceConfigPatch(JsonObjectConst obj) {
     if (obj.isNull() || obj.size() == 0) return "Configuration patch must be a nonempty object";
     bool security = false, device = false;
@@ -70,7 +75,8 @@ inline const char* validateDeviceConfigPatch(JsonObjectConst obj) {
  * 身份、产品、账号绑定、开发者模式与任何未知键必须与当前值完全一致；允许列表字段
  * （deviceName/location/description/enableNTP/ntpServer1/ntpServer2/timezone/syncInterval/
  * logLevel/cacheDuration）的差异部分走 validateDeviceConfigPatch 的生产边界
- * （location 按迁移契约单独校验 ≤128 字符）。网络配置与 AI Key 不属于本分节。
+ * （location 按迁移契约单独校验 ≤128 字符）。网络配置不属于本分节；嵌套 AI 配置
+ * （含 Key）与其他非白名单字段一样必须与当前值完全一致，普通设备补丁不得修改。
  */
 inline const char* validateDeviceSectionCandidate(JsonObjectConst candidate, JsonObjectConst current) {
     if (candidate.isNull() || current.isNull()) return "MIGRATION_DEVICE_SCHEMA";

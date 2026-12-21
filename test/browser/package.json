@@ -1,7 +1,7 @@
 {
   "name": "fastbee-browser-tests",
   "version": "1.0.0",
-  "description": "FastBee-Arduino 浏览器自动化测试 (Playwright)",
+  "description": "FastBee-ESP32 浏览器自动化测试 (Playwright)",
   "private": true,
   "scripts": {
     "test": "npx playwright test",

@@ -577,6 +577,12 @@ bool PeripheralResourcePlanner::claimConflicts(
             }
             return true;
         case ResourceKind::I2C_ADDRESS:
+#if FASTBEE_BOARD_OSPTEK_4PRO
+            // Only the fixed screen and one IO parent may share this address.
+            compatibleShare = candidate.index == 0x19 &&
+                ((existing.parameterA == 1 && candidate.parameterA == 2) ||
+                 (existing.parameterA == 2 && candidate.parameterA == 1));
+#endif
             code = PreflightIssueCode::I2C_ADDRESS_CONFLICT;
             return true;
         case ResourceKind::IO_CHANNEL:
@@ -698,6 +704,13 @@ bool PeripheralResourcePlanner::addPeripheral(
         const PeripheralConfig& config, ClaimState state,
         const char* overrideId) {
     const char* ownerId = ownerFor(config, overrideId);
+#if FASTBEE_BOARD_OSPTEK_4PRO
+    if (!config.osptekPeripheralAllowed()) {
+        addIssue(PreflightSeverity::ERROR, PreflightIssueCode::PIN_HARD_FORBIDDEN,
+                 ResourceKind::GPIO, 0, 0, ownerId, nullptr, "OSPTEK_BOARD_RESOURCE_CONFLICT");
+        return false;
+    }
+#endif
 
     if (config.isExpanderChannel()) {
         const PeripheralConfig* parent = nullptr;
@@ -712,6 +725,9 @@ bool PeripheralResourcePlanner::addPeripheral(
         if (!parent || parentIndex > UINT8_MAX || parent->type != PeripheralType::IO_EXPANDER ||
             (state == ClaimState::ACTIVE && !parent->enabled) || config.pinCount != 0 ||
             config.params.gpio.channel >= (mcp ? 16 : 8) ||
+#if FASTBEE_BOARD_OSPTEK_4PRO
+            !parent->osptekIoChannelAllowed(config) ||
+#endif
             (config.type != PeripheralType::GPIO_DIGITAL_INPUT && config.type != PeripheralType::GPIO_DIGITAL_OUTPUT) ||
             (mcp && config.type == PeripheralType::GPIO_DIGITAL_INPUT &&
              (config.params.gpio.channel == 7 || config.params.gpio.channel == 15))) {
@@ -771,7 +787,7 @@ bool PeripheralResourcePlanner::addPeripheral(
         const auto& display = config.params.display;
         const bool rgb = strcasecmp(display.backend, "rgb") == 0;
         const bool hasControl = rgb && strcasecmp(display.controlBackend, "none") != 0;
-        if (hasControl && !display.controlMasksDisjoint()) {
+        if (!display.boardWiringValid() || (hasControl && !display.controlMasksDisjoint())) {
             addIssue(PreflightSeverity::ERROR, PreflightIssueCode::DISPLAY_CONTROL_INVALID,
                      ResourceKind::I2C_ADDRESS, display.controlAddress, 0, ownerId, nullptr,
                      "Display reset, enable, backlight, buzzer, inactive and touch INT masks must be disjoint");
@@ -813,7 +829,8 @@ bool PeripheralResourcePlanner::addPeripheral(
 
         const int8_t requiredPins[] = {
             config.params.display.mosi, config.params.display.sclk,
-            config.params.display.cs, rgb ? static_cast<int8_t>(0) : config.params.display.dc,
+            display.matchesOsptekBoard() ? static_cast<int8_t>(0) : config.params.display.cs,
+            rgb ? static_cast<int8_t>(0) : config.params.display.dc,
             hasTouch ? config.params.display.touchSda : static_cast<int8_t>(0),
             hasTouch ? config.params.display.touchScl : static_cast<int8_t>(0)
         };
@@ -946,7 +963,8 @@ bool PeripheralResourcePlanner::addPeripheral(
                 // GT911 commonly uses 0x5D. The driver can probe 0x14 as a
                 // fallback, so conservatively reserve both possible addresses.
                 if (hasTouch) for (uint8_t addressValue : {static_cast<uint8_t>(0x5D),
-                                             static_cast<uint8_t>(0x14)}) {
+                                             static_cast<uint8_t>(0x14), static_cast<uint8_t>(0x38)}) {
+                    if (!display.claimsTouchAddress(addressValue)) continue;
                     ResourceClaim address;
                     address.kind = ResourceKind::I2C_ADDRESS;
                     address.state = state;
@@ -961,6 +979,9 @@ bool PeripheralResourcePlanner::addPeripheral(
                     address.state = state;
                     address.unit = 0;
                     address.index = display.controlAddress;
+#if FASTBEE_BOARD_OSPTEK_4PRO
+                    if (display.matchesOsptekBoard()) address.parameterA = 1;
+#endif
                     address.ownerId = ownerId;
                     addClaim(address);
                 }
@@ -1101,6 +1122,9 @@ bool PeripheralResourcePlanner::addPeripheral(
                 address.unit = 0;
                 address.index = addressValue;
                 address.ownerId = ownerId;
+#if FASTBEE_BOARD_OSPTEK_4PRO
+                if (config.osptekBoardIo()) address.parameterA = 2;
+#endif
                 addClaim(address);
             }
         }

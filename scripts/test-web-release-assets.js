@@ -7,11 +7,34 @@ const path = require('path');
 const zlib = require('zlib');
 const vm = require('vm');
 const { minifyRuntimeJS } = require('./minify-js');
+const { transformStaticAssetContent } = require('./build-web-modules');
 const { verifyWebReleaseAssets } = require('./verify-web-release-assets');
 
 const ROOT = path.resolve(__dirname, '..');
 const platformioText = fs.readFileSync(path.join(ROOT, 'platformio.ini'), 'utf8');
 const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'fastbee-web-release-'));
+
+// Verify the two entry pages through the real writer, including the version
+// hook used after minification and the globals shared by classic scripts.
+const scripts = html => [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(match => match[1]);
+for (const [name, count] of [['index.html', 4], ['setup.html', 1]]) {
+    const source = fs.readFileSync(path.join(ROOT, 'web-src', name), 'utf8');
+    const published = transformStaticAssetContent(name, source);
+    const blocks = scripts(published);
+    assert.strictEqual(blocks.length, count);
+    assert.ok(blocks.join('').length < scripts(source).join('').length, name);
+    blocks.forEach(code => new vm.Script(code));
+    if (name === 'index.html') {
+        const context = {window: {}, document: {currentScript: {nonce: 'fixture'}}};
+        vm.runInNewContext(blocks[0].replace(/window\.__fastbeeAssetVersion\s*=\s*'[^']*';/,
+            "window.__fastbeeAssetVersion = 'test-build';"), context);
+        assert.strictEqual(context.window.__fastbeeResolveAssetUrl('/app.js'), '/app.js?v=test-build');
+        assert.strictEqual(context.window.__fastbeeResolveAssetUrl('/a?b'), '/a?b&v=test-build');
+        assert.strictEqual(context.fastbeeBootNonce, 'fixture');
+        for (const key of ['QueueStaticAsset','FetchAssetBody','FetchBootScript','LoadImageAsset'])
+            assert.strictEqual(typeof context.window['__fastbee' + key], 'function');
+    }
+}
 
 // Exercise published runtime semantics, not merely the minifier's byte count.
 const runtimeFixture = [

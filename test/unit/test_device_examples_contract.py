@@ -6,12 +6,13 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[2]
-DOC_ROOT = Path(r"D:/project/gitlab/FastBee-doc/src/device")
+DOC_ROOT = Path(os.environ.get("FASTBEE_DOC_ROOT", "D:/project/gitlab/FastBee-doc/docs/device/v2"))
 EXAMPLES = DOC_ROOT / "examples"
 AUDIT = ROOT / "artifacts/device-doc-audit-20261011/examples-review.json"
 
@@ -36,7 +37,9 @@ def test_all_device_examples_are_audited_and_json_is_parseable():
     assert len(files) == 64, "examples inventory changed; update the audit deliberately"
     report = json.loads(AUDIT.read_text(encoding="utf-8"))
     reviewed = {item["path"] for item in report["files"]}
-    expected = {f"examples/{p.name}" for p in files}
+    # The review batch also includes the screen panel guide checked below.
+    expected = {f"examples/{p.name}" for p in files} | {"system/screen-panel.md"}
+    assert len(report["files"]) == len(expected)
     assert reviewed == expected
     for path in files:
         list(_fenced_json(path.read_text(encoding="utf-8")))

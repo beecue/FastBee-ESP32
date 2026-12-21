@@ -60,7 +60,8 @@ struct ProtocolManager {
     void handleLifecycleForTest();
     unsigned rebuilds = 0;
     bool restartMQTT();
-    bool restartMQTTDeferred(bool forceRebuild = false, FastBee::MqttRestartResult* result = nullptr);
+    bool restartMQTTDeferred(bool forceRebuild = false, FastBee::MqttRestartResult* result = nullptr,
+                             bool queueOnBusy = true);
     bool stopMQTT();
     bool finishMqttStop();
     void requestMqttRestartAsync();

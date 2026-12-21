@@ -1336,7 +1336,6 @@ test.describe('Suite-06: 外设执行', () => {
         return;
       }
       // 轮询模式下 GPIO 低电平动作(1)应原样保留，不被强制为 Modbus 轮询(18)
-      // （_collectPeriphExecActions 仅对 actionType 0/18 做强制转换）
       expect(savedActionType).toBe(1);
       console.log(`[EXEC-098] 保存后 actionType=${savedActionType}（预期 1，未被强制为 18）`);
     } finally {
@@ -1727,10 +1726,8 @@ test.describe('Suite-06: 外设执行', () => {
     await block.locator('.pe-action-type').selectOption('6');
     await authPage.waitForTimeout(300);
     expect(await block.locator('.pe-target-group').isVisible().catch(() => false)).toBeFalsy();
-    // 恢复出厂 (7)
-    await block.locator('.pe-action-type').selectOption('7');
-    await authPage.waitForTimeout(300);
-    expect(await block.locator('.pe-target-group').isVisible().catch(() => false)).toBeFalsy();
+    // 恢复出厂只能通过受控维护入口操作。
+    await expect(block.locator('.pe-action-type option[value="7"]')).toHaveCount(0);
     // NTP同步 (8)
     await block.locator('.pe-action-type').selectOption('8');
     await authPage.waitForTimeout(300);

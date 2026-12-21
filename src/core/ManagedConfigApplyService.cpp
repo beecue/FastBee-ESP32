@@ -12,6 +12,7 @@
 
 #ifndef UNIT_TEST
 #include "core/MemoryBudget.h"
+#include "core/FastBeeFramework.h"
 #include "core/PeripheralManager.h"
 #include "core/PeriphExecManager.h"
 #include "core/PeriphExecConfigValidation.h"
@@ -55,12 +56,18 @@ bool fail(JsonDocument& output, const char* code, String& error, const char* det
 class MigrationWorkerBudget {
     bool suspended_ = false;
     bool optionalSuspended_ = false;
+    bool mqttStopped_ = false;
 public:
     MigrationWorkerBudget() {
 #if FASTBEE_ENABLE_PERIPH_EXEC
         if (MemoryBudget::dram8Free() < 40960) {
             suspended_ = PeriphExecManager::getInstance().suspendWorkersForMemory();
             optionalSuspended_ = PeripheralManager::getInstance().suspendOptionalForMemory() > 0;
+#if FASTBEE_ENABLE_MQTT
+            FastBeeFramework* fw = FastBeeFramework::getInstance();
+            ProtocolManager* protocols = fw ? fw->getProtocolManager() : nullptr;
+            if (protocols) mqttStopped_ = protocols->suspendMQTTForMigration();
+#endif
         }
 #endif
     }
@@ -68,6 +75,13 @@ public:
 #if FASTBEE_ENABLE_PERIPH_EXEC
         if (optionalSuspended_) PeripheralManager::getInstance().restoreOptionalAfterMemory();
         if (suspended_) PeriphExecManager::getInstance().resumeWorkersAfterMemory();
+#if FASTBEE_ENABLE_MQTT
+        if (mqttStopped_) {
+            FastBeeFramework* fw = FastBeeFramework::getInstance();
+            ProtocolManager* protocols = fw ? fw->getProtocolManager() : nullptr;
+            if (protocols) protocols->resumeMQTTAfterMigration();
+        }
+#endif
 #endif
     }
     MigrationWorkerBudget(const MigrationWorkerBudget&) = delete;
@@ -1235,17 +1249,23 @@ using AiKeyAdapter = UnavailableExtendedAdapter;
 /**
  * 设备信息分节（可写）：只允许展示/时间/日志字段经 MCP 草案变更；身份、产品、
  * 账号绑定与开发者模式必须与当前值一致（生产 DeviceConfigValidation 契约）。
- * 网络与 AI Key 保持只读适配器，不在此开放。
+ * 嵌套 AI Key 在快照中移除，应用设备字段时保留目标 AI 子对象。
  */
 class DeviceAdapter final : public StorageSectionAdapter {
 public:
     DeviceAdapter() : StorageSectionAdapter("device", FileSystem::DEVICE_CONFIG_FILE, false, {}, {}) {}
+    bool readRedacted(JsonDocument& output, String& error) override {
+        if (!readRaw(output, error)) return false;
+        FastBee::redactDeviceConfigSecrets(output.as<JsonObject>());
+        return !output.overflowed();
+    }
 protected:
     void setDefault(JsonDocument& output) override { output.to<JsonObject>(); }
 
     bool validateSection(JsonVariantConst candidate, String& error) override {
         JsonDocument current;
         if (!readRaw(current, error)) return false;
+        FastBee::redactDeviceConfigSecrets(current.as<JsonObject>());
         const char* validation = FastBee::validateDeviceSectionCandidate(
             candidate.as<JsonObjectConst>(), current.as<JsonObjectConst>());
         if (validation) {
@@ -1253,6 +1273,23 @@ protected:
             return false;
         }
         return true;
+    }
+
+    ManagedAdapterApplyResult applySection(JsonVariantConst candidate, String& error) override {
+        JsonDocument document;
+        JsonDocument current;
+        if (!document.set(candidate) || !readRaw(current, error)) {
+            if (error.isEmpty()) error = "SAVE_FAILED";
+            return {ManagedAdapterApplyStatus::SaveFailed, false, error};
+        }
+        if (current["ai"].is<JsonObject>()) document["ai"].set(current["ai"]);
+        else FastBee::redactDeviceConfigSecrets(document.as<JsonObject>());
+        if (document.overflowed() ||
+            !ConfigStorage::getInstance().saveImportedJSONConfig(path_, document)) {
+            error = "SAVE_FAILED";
+            return {ManagedAdapterApplyStatus::SaveFailed, false, error};
+        }
+        return {ManagedAdapterApplyStatus::Persisted, false, ""};
     }
 };
 
@@ -1366,7 +1403,7 @@ String ManagedConfigApplyService::currentRevision(String* error) {
     return ManagedConfigRevision::globalRevision(hashes);
 }
 
-bool ManagedConfigApplyService::capabilities(JsonDocument& output, String& error) {
+bool ManagedConfigApplyService::capabilities(JsonDocument& output, String& error, bool metadataOnly) {
     std::lock_guard<std::mutex> lock(mutex_);
     std::lock_guard<std::recursive_mutex> transaction(FastBee::ConfigTransaction::mutex());
     output.clear();
@@ -1395,6 +1432,7 @@ bool ManagedConfigApplyService::capabilities(JsonDocument& output, String& error
     limits["maxApplyBodyBytes"] = kMaxRequestBodyBytes;
     limits["maxSnapshotResultBytes"] = kMaxSnapshotResultBytes;
     limits["maxOperations"] = kMaxOperations;
+    if (metadataOnly) return !output.overflowed() || fail(output, "QUOTA_EXCEEDED", error, "CAPACITY");
     JsonObject sections = output["sections"].to<JsonObject>();
     for (size_t index = 0; index < adapters_.size(); ++index) {
         auto* adapterValue = adapters_[index];
@@ -1480,7 +1518,7 @@ bool ManagedConfigApplyService::snapshot(const std::vector<String>& selected,
     output["success"] = true;
     output["revision"] = revision;
     JsonObject sections = output["sections"].to<JsonObject>();
-    for (const auto& entry : values) {
+    for (auto& entry : values) {
         auto* adapterValue = entry.adapter;
         if (!selected.empty() && std::find(selected.begin(), selected.end(),
                                           String(adapterValue->section())) == selected.end()) continue;
@@ -1489,9 +1527,13 @@ bool ManagedConfigApplyService::snapshot(const std::vector<String>& selected,
         row["readOnly"] = adapterValue->readOnly();
         row["preflightAdapter"] = String(adapterValue->section()) + ".preflight.v1";
         row["readbackAdapter"] = String(adapterValue->section()) + ".readback.v1";
-        row["value"].set(entry.value);
+        const bool copied = row["value"].set(entry.value);
         row["hash"] = entry.hash;
         row["revision"] = entry.hash;
+        if (copied && !output.overflowed()) {
+            entry.value.clear();
+            entry.hash.clear();
+        }
         size_t count = 0;
         const char* const* dependencies = adapterValue->dependencies(count);
         JsonArray dependencyRows = row["dependencies"].to<JsonArray>();
@@ -1500,6 +1542,7 @@ bool ManagedConfigApplyService::snapshot(const std::vector<String>& selected,
         JsonArray secretRows = row["secretFields"].to<JsonArray>();
         for (size_t i = 0; i < count; ++i) secretRows.add(secrets[i]);
     }
+    values.clear();
     return !output.overflowed() || fail(output, "QUOTA_EXCEEDED", error, "CAPACITY");
 }
 
@@ -1606,12 +1649,17 @@ bool ManagedConfigApplyService::parseCandidates(JsonVariantConst operations,
 
 void ManagedConfigApplyService::orderCandidates(std::vector<Candidate>& candidates,
                                                 bool reverse) const {
-    std::stable_sort(candidates.begin(), candidates.end(), [reverse](const Candidate& left,
-                                                                     const Candidate& right) {
-        const int leftRank = sectionRank(left.adapter->section());
-        const int rightRank = sectionRank(right.adapter->section());
-        return reverse ? leftRank > rightRank : leftRank < rightRank;
-    });
+    for(size_t i=1;i<candidates.size();++i){
+        Candidate candidate=std::move(candidates[i]);
+        const int rank=sectionRank(candidate.adapter->section());
+        size_t position=i;
+        while(position>0){
+            const int previousRank=sectionRank(candidates[position-1].adapter->section());
+            if(reverse?rank<=previousRank:rank>=previousRank)break;
+            candidates[position]=std::move(candidates[position-1]);--position;
+        }
+        candidates[position]=std::move(candidate);
+    }
 }
 
 bool ManagedConfigApplyService::buildCandidateGraph(const std::vector<Candidate>& candidates,
@@ -1883,6 +1931,40 @@ void ManagedConfigApplyService::serializeOperation(const OperationRecord& record
     }
 }
 
+void ManagedConfigApplyService::pruneOperationHistory() {
+    int latestSuccessfulApply = -1;
+    for (size_t i = 0; i < operations_.size(); ++i) {
+        if (!operations_[i].rollback && operations_[i].state == "SUCCEEDED") {
+            latestSuccessfulApply = static_cast<int>(i);
+        }
+    }
+    for (size_t i = 0; i < operations_.size(); ++i) {
+        OperationRecord& record = operations_[i];
+        if (static_cast<int>(i) == latestSuccessfulApply || record.snapshotsRetired ||
+            record.state == "APPLYING" || record.state == "ROLLING_BACK" ||
+            record.state == "UNKNOWN" || record.manualRecoveryRequired || record.readbackRequired) {
+            continue;
+        }
+        bool hasPersistedSteps = false;
+        for (size_t step = 0; step < record.stepCount; ++step) {
+            hasPersistedSteps = hasPersistedSteps || record.steps[step].persisted;
+        }
+        if (hasPersistedSteps && record.state != "SUCCEEDED" && record.state != "ROLLED_BACK") {
+            continue;
+        }
+        if (record.state != "SUCCEEDED" && record.state != "FAILED" && record.state != "ROLLED_BACK") {
+            continue;
+        }
+        for (size_t step = 0; step < record.stepCount; ++step) {
+            record.steps[step].previous.clear();
+            record.steps[step].expected.clear();
+        }
+        record.snapshotsRetired = true;
+        historyBytes_ = record.recoveryBytes >= historyBytes_ ? 0 : historyBytes_ - record.recoveryBytes;
+        record.recoveryBytes = 0;
+    }
+}
+
 String ManagedConfigApplyService::apply(JsonDocument& request, JsonDocument& output,
                                         String& error) {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -1979,6 +2061,7 @@ String ManagedConfigApplyService::apply(JsonDocument& request, JsonDocument& out
     record.idempotencyKey = key;
     record.requestHash = requestHash;
     record.state = "APPLYING";
+    record.recoveryBytes = operationBytes;
     record.stepCount = candidates.size();
     if (record.id.isEmpty()) {
         clearCandidates(candidates);
@@ -2081,6 +2164,7 @@ String ManagedConfigApplyService::apply(JsonDocument& request, JsonDocument& out
     } else if (stored->manualRecoveryRequired) {
         manualRecoveryOperationId_ = stored->id;
     }
+    pruneOperationHistory();
     serializeOperation(*stored, output);
     clearCandidates(candidates);
     error = resultCode;
@@ -2172,6 +2256,7 @@ bool ManagedConfigApplyService::recoverOperation(const String& operationId,
         manualRecoveryOperationId_ = record->id;
         error = record->error;
     }
+    pruneOperationHistory();
     serializeOperation(*record, output);
     return proven;
 }
@@ -2207,6 +2292,10 @@ String ManagedConfigApplyService::rollback(JsonVariantConst request, JsonDocumen
     OperationRecord* original = findOperation(id);
     if (!original) {
         fail(output, "OPERATION_NOT_FOUND", error, "Operation is unavailable in this boot");
+        return output["code"].as<const char*>();
+    }
+    if (original->snapshotsRetired) {
+        fail(output, "CAPABILITY_UNSUPPORTED", error, "ROLLBACK_SNAPSHOT_RETIRED");
         return output["code"].as<const char*>();
     }
     if (original->state == "UNKNOWN" || original->state == "APPLYING" || original->state == "ROLLING_BACK") {
@@ -2271,6 +2360,7 @@ String ManagedConfigApplyService::rollback(JsonVariantConst request, JsonDocumen
     rollbackRecord.parentOperationId = id;
     rollbackRecord.state = "ROLLING_BACK";
     rollbackRecord.rollback = true;
+    rollbackRecord.recoveryBytes = rollbackBytes;
     rollbackRecord.stepCount = restore.size();
     for (size_t i = 0; i < restore.size(); ++i) {
         rollbackRecord.steps[i].section = restore[i].adapter->section();
@@ -2349,6 +2439,7 @@ String ManagedConfigApplyService::rollback(JsonVariantConst request, JsonDocumen
     } else if (rollback->manualRecoveryRequired) {
         manualRecoveryOperationId_ = rollback->id;
     }
+    pruneOperationHistory();
     serializeOperation(*rollback, output);
     error = resultCode;
     return resultCode;

@@ -13,7 +13,7 @@ function fixture(minified) {
   document:{getElementById:id=>fields[id] ||= {value:'',textContent:'',classList:{toggle(){}}}}};
  sandbox.window = sandbox;
  const context = vm.createContext(sandbox);
- for (const file of ['screen-panel-model','screen-panel']) {
+ for (const file of ['screen-panel-model','screen-panel-geometry','screen-panel']) {
   const src = fs.readFileSync('web-src/modules/runtime/'+file+'.js','utf8');
   vm.runInContext(minified ? minifyJS(src) : src, context);
  }

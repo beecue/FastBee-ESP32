@@ -15,6 +15,27 @@
 #define FASTBEE_ENABLE_AI 0
 #endif
 
+// Only the dedicated panel build supplies a codec, amplifier and reserved pins.
+// A voice trial additionally requires a live enterprise pairing handoff.
+#ifndef FASTBEE_ENABLE_AUDIO
+#define FASTBEE_ENABLE_AUDIO 0
+#endif
+#ifndef FASTBEE_ENABLE_VOICE_CHAT
+#define FASTBEE_ENABLE_VOICE_CHAT 0
+#endif
+#if FASTBEE_ENABLE_VOICE_CHAT && !FASTBEE_ENABLE_AUDIO
+#error "FASTBEE_ENABLE_VOICE_CHAT requires FASTBEE_ENABLE_AUDIO"
+#endif
+#if FASTBEE_ENABLE_VOICE_CHAT && !defined(UNIT_TEST) && !defined(FASTBEE_VOICE_SERVER_HOST)
+#define FASTBEE_VOICE_SERVER_HOST "ca.fastbee.cn"
+#endif
+#if FASTBEE_ENABLE_AUDIO && !defined(UNIT_TEST)
+#include "core/ChipConfig.h"
+#if !FASTBEE_BOARD_OSPTEK_4PRO || !CHIP_IS_ESP32S3
+#error "Audio requires the ESP32-S3 OSPTEK 4 Pro board profile"
+#endif
+#endif
+
 #ifndef FASTBEE_ENABLE_MCP_CONFIG
 #define FASTBEE_ENABLE_MCP_CONFIG 1
 #endif

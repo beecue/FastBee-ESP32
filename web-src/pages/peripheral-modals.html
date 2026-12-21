@@ -3,7 +3,7 @@
     <div class="modal-content modal-content-wide">
         <div class="modal-header">
             <h2 class="modal-title" id="peripheral-modal-title">新增外设</h2>
-            <button id="close-peripheral-modal" class="modal-close-btn">×</button>
+            <button id="close-peripheral-modal" class="modal-close-btn" aria-label="关闭">×</button>
         </div>
         <div class="modal-body">
             <form id="peripheral-form" class="fb-form">
@@ -32,7 +32,7 @@
                                         <option value="2">I2C</option>
                                         <option value="3">SPI</option>
                                     </optgroup>
-                                    <optgroup label="GPIO接口">
+                                    <optgroup label="常用 GPIO">
                                         <option value="11">数字输入</option>
                                         <option value="12">数字输出</option>
                                         <option value="13">数字输入(上拉)</option>
@@ -49,30 +49,35 @@
                                         <option value="26">ADC</option>
                                         <option value="27">DAC</option>
                                     </optgroup>
-                                    <!-- 调试接口分类已隐藏（JTAG/SWD未实现驱动） -->
-                                    <optgroup label="专用外设">
-                                        <option value="36">LCD/OLED 显示屏</option>
-                                        <option value="37">SDIO</option>
+                                    <optgroup label="传感器">
                                         <option value="38">通用传感器</option>
+                                        <option value="44">单总线</option>
+                                        <option value="49">雷达感应模块</option>
+                                    </optgroup>
+                                    <optgroup label="显示与灯光">
+                                        <option value="36">LCD/OLED 显示屏</option>
+                                        <option value="45">WS2812B 灯珠</option>
+                                        <option value="47">TM1637 数码管</option>
+                                        <option value="52" disabled data-implemented="false">LCD1602 字符液晶</option>
+                                        <option value="56" disabled data-implemented="false">彩色显示与触摸</option>
+                                    </optgroup>
+                                    <optgroup label="电机与控制">
                                         <option value="41">舵机</option>
                                         <option value="42">步进电机</option>
                                         <option value="43">编码器</option>
-                                        <option value="44">单总线</option>
-                                        <option value="45">WS2812B 灯珠</option>
-                                        <option value="47">TM1637 数码管</option>
+                                    </optgroup>
+                                    <optgroup label="扩展模块与事件">
+                                        <option value="37">SDIO</option>
                                         <option value="48">433MHz 射频模块</option>
-                                        <option value="49">雷达感应模块</option>
-                                        <option value="50" disabled data-implemented="false">DS1302 实时时钟（待驱动）</option>
-                                        <option value="52" disabled data-implemented="false">LCD1602 字符液晶（待驱动）</option>
+                                        <option value="50" disabled data-implemented="false">DS1302 实时时钟</option>
                                         <option value="53">红外接收头</option>
-                                        <option value="54" disabled data-implemented="false">MFRC522 RFID（待驱动）</option>
+                                        <option value="54" disabled data-implemented="false">MFRC522 RFID</option>
                                         <option value="55" disabled data-implemented="false">通用 IO 扩展器</option>
-                                        <option value="56" disabled data-implemented="false">彩色显示与触摸</option>
                                         <option value="57" disabled data-implemented="false">PCA9685 PWM</option>
                                         <option value="60">设备事件</option>
                                     </optgroup>
                                 </select>
-                                <small id="peripheral-type-status" class="field-hint u-text-warning">正在加载设备外设能力，请稍后重试</small>
+                                <small id="peripheral-type-status" class="field-hint u-text-warning" role="status">正在加载设备外设能力</small>
                             </div>
                             <div class="fb-form-group">
                                 <label for="peripheral-enabled-input">启用</label>
@@ -475,7 +480,12 @@
                                             <small>通道在外设执行或诊断中选择。MPU6050 会保存此处对应的加速度或陀螺仪模式。</small>
                                         </div>
                                     </div>
-                                    <div id="generic-sensor-driver-params" class="fb-grid-2"></div>
+                                    <div id="generic-sensor-driver-params" class="fb-grid-2"
+                                        data-label-shunt-resistance="分流电阻" data-label-max-current="预期最大电流"
+                                        data-label-conversion-time-us="转换时间" data-label-averaging="平均次数"
+                                        data-label-mux="单路输入组合" data-label-scan-mask="轮询输入组合（最多 4 路）"
+                                        data-label-full-scale-mv="ADC 满量程" data-label-data-rate="转换速率"
+                                        data-label-calibration-gain="电压校准增益" data-label-calibration-offset="电压校准偏移"></div>
                                     <div class="fb-form-group">
                                         <label for="generic-sensor-type">传感器类型 ID</label>
                                         <input type="number" id="generic-sensor-type" value="0" min="0" max="255">
@@ -522,8 +532,11 @@
                                 </div>
                                 <div id="display-params" class="peripheral-params-group is-hidden">
                                     <h4 class="u-mb-10">彩色显示与触摸</h4>
+                                    <div id="display-board-hint" class="u-hint-bar u-hint-bar-info is-hidden">
+                                        OSPTEK 4 寸 Pro 专版使用固定接线。PCA9557 的 P7 控制片选、P6 仅支持背光开关，息屏时关闭，不支持调光。关闭触摸前请确认其他唤醒方式。
+                                    </div>
                                     <div class="u-hint-bar u-hint-bar-info">
-                                        仅列出当前固件支持的通用后端。显示与触摸接线会参与保存前资源预检；页面内容在“设备屏幕”中配置。
+                                        仅列出当前固件支持的显示后端。显示与触摸接线会参与保存前资源预检；页面内容在“设备屏幕”中配置。
                                     </div>
                                     <div class="fb-grid-2">
                                         <div class="fb-form-group">
@@ -570,7 +583,7 @@
                                         <div id="display-rgb-inputs" class="fb-grid-2"></div>
                                     </details>
                                     <details id="display-touch-fields" class="adc-advanced-params is-hidden">
-                                        <summary>GT911 触摸接线</summary>
+                                        <summary>触摸接线</summary>
                                         <div class="fb-grid-2">
                                             <div class="fb-form-group"><label for="display-i2c-frequency">I2C 频率（Hz）</label><select id="display-i2c-frequency"><option value="100000">100 kHz</option><option value="400000" selected>400 kHz</option></select></div>
                                             <div class="fb-form-group"><label for="display-touch-sda">SDA</label><input id="display-touch-sda" type="number" min="-1" max="63" value="7"></div>
@@ -1010,7 +1023,7 @@
                     </div>
 
                     <div id="peripheral-preflight-result" class="u-hint-bar u-hint-bar-info is-hidden" role="status"></div>
-                    <div id="peripheral-error" class="message message-error is-hidden"></div>
+                    <div id="peripheral-error" class="message message-error is-hidden" role="alert"></div>
                 </fieldset>
             </form>
         </div>

@@ -13,7 +13,7 @@ for(const minified of [false,true]) {
   setTimeout:fn=>{timers.set(++timer,fn);return timer;},clearTimeout:id=>timers.delete(id),
   localStorage:{getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)}};
  box.window=box;vm.createContext(box);
- for(const n of ['screen-panel-model','screen-panel']) {
+ for(const n of ['screen-panel-model','screen-panel-geometry','screen-panel']) {
   const s=fs.readFileSync('web-src/modules/runtime/'+n+'.js','utf8');vm.runInContext(minified?minifyJS(s):s,box);
  }
  const app=box.AppState,h=app._screenPanelModelHelpers,m=app._spEnsureModel();

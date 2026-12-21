@@ -118,6 +118,7 @@ struct ScreenPanelCardSnapshot {
     char error[97]{};
     char historyError[97]{};
     char weatherCondition[25]{};
+    char weatherDescription[32]{};
     char weatherReason[32]{};
     char weatherCity[49]{};
     ScreenCardKind kind = ScreenCardKind::DATA;
@@ -187,6 +188,7 @@ public:
     ScreenPanelManager(const ScreenPanelManager&) = delete;
     ScreenPanelManager& operator=(const ScreenPanelManager&) = delete;
 
+    static void makeDefaultConfig(JsonDocument& out);
     bool initialize();
     bool copyConfig(JsonDocument& out, uint32_t& revision,
                     bool& persisted) const;
@@ -212,7 +214,11 @@ public:
     bool dispatchAction(const char* cardId, ScreenActionKind kind,
                         const String& value, uint32_t& operationId,
                         String& error, const char* expectedControlRef = nullptr,
-                        uint32_t expectedRevision = 0);
+                        uint32_t expectedRevision = 0, bool voiceConfirmed = false, uint32_t voiceEpoch = 0,
+                        const char* voiceTarget = nullptr);
+#if FASTBEE_ENABLE_VOICE_CHAT
+    bool voiceRuleTarget(const char* ref, char (&binding)[97]) const;
+#endif
     bool queueSetting(const String& key, uint32_t value, String& error);
     void notifyRestartSaveFailure();
     bool consumeRestartWithoutHistorySave();
@@ -231,7 +237,6 @@ private:
                         uint32_t& revision, bool* needsMigration = nullptr) const;
     bool validateAndBindReferences(JsonDocument& normalized, String& error) const;
     bool writeEnvelope(JsonVariantConst config, uint32_t revision) const;
-    static void makeDefaultConfig(JsonDocument& out);
     static String ruleFingerprint(const struct PeriphExecRule& rule);
     bool getSnapshotImpl(ScreenPanelSnapshot& out, ScreenPanelSnapshotCache& cache,
                          bool activeOnly) const;

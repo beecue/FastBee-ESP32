@@ -16,6 +16,46 @@ DEVICE_MATRIX = json.loads(
 
 
 class DeviceSmokeSemanticsTests(unittest.TestCase):
+    def test_voice_draft_probe_is_read_only_and_checks_no_private_values(self):
+        check = next(item for item in DEVICE_MATRIX["checks"] if item["name"] == "voice-rule-draft")
+        self.assertEqual(("POST", "/api/features/voice", "command=draft"),
+                         (check["method"], check["path"], check["body"]))
+        self.assertTrue(check["skipSoak"])
+        self.assertEqual(("voiceDraft", True), (check["capability"], check["capabilityEnabled"]))
+        executable = shutil.which("pwsh") or shutil.which("powershell")
+        if not executable:
+            self.skipTest("PowerShell unavailable")
+        command = r'''
+$ErrorActionPreference='Stop'
+. ./scripts/device-capability-checks.ps1
+$tokens=$null;$errors=$null
+$ast=[System.Management.Automation.Language.Parser]::ParseFile('scripts/smoke-test-device.ps1',[ref]$tokens,[ref]$errors)
+if($errors.Count){throw 'PowerShell AST parse failed'}
+foreach($name in @('Get-ObjectValue','Get-CheckValue','Test-ReadOnlySafeMatrixCheck','Test-CheckSemantics')){
+ $definition=$ast.Find({param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name},$true)
+ . ([scriptblock]::Create($definition.Extent.Text))
+}
+$check=(Get-Content -Raw -Encoding UTF8 ./scripts/device-api-test-matrix.json|ConvertFrom-Json).checks | Where-Object name -eq 'voice-rule-draft'
+if(Test-MatrixCapability $check ([pscustomobject]@{screenUi=$true;audioRuleActions=$true})){throw 'legacy'}
+if(!(Test-MatrixCapability $check ([pscustomobject]@{voiceDraft=$true}))){throw 'available'}
+if(!(Test-ReadOnlySafeMatrixCheck $check)){throw 'read-only'}
+foreach($body in @('command=forget','command=draft&command=forget','command=open','command=cancel')){
+ $check.body=$body
+ if(Test-ReadOnlySafeMatrixCheck $check){throw 'unexpected command'}
+}
+foreach($json in @('{"draft":null,"reason":"missing"}','{"draft":{"id":1,"above":true,"value":0,"enable":false,"name":"Fan","remainingMs":1}}')){
+ if(Test-CheckSemantics 'voice-rule-draft' ([pscustomobject]@{success=$true;data=($json|ConvertFrom-Json)})){throw 'valid draft'}
+}
+foreach($json in @('{}','{"draft":null}','{"draft":{"id":0}}','{"draft":{"id":1,"above":true,"value":0,"enable":false,"name":"Fan","remainingMs":300001}}')){
+ if(!(Test-CheckSemantics 'voice-rule-draft' ([pscustomobject]@{success=$true;data=($json|ConvertFrom-Json)}))){throw 'invalid draft'}
+}
+Write-Output 'DRAFT_CONTRACT_PASS'
+'''
+        result = subprocess.run([executable, '-NoProfile', '-Command', command], cwd=ROOT,
+                                capture_output=True, text=True, encoding='utf-8', timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('DRAFT_CONTRACT_PASS', result.stdout)
+
     def test_rule_script_empty_array_and_invalid_shapes_in_powershell(self):
         executable = shutil.which("pwsh") or shutil.which("powershell")
         if executable is None:

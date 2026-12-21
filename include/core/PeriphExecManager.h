@@ -287,7 +287,8 @@ public:
     bool runOnce(const String& id, const String& receivedValue = "",
                  String* rejectionReason = nullptr,
                  AsyncExecResult* admittedOperation = nullptr,
-                 const FastBee::OrdinaryControlContext* control = nullptr);
+                 const FastBee::OrdinaryControlContext* control = nullptr,
+                 uint64_t expectedRevision = 0);
 
     // ========== 动作执行后数据上报（委托给 Scheduler） ==========
 
@@ -349,7 +350,7 @@ public:
 
     // 获取规则列表（需在持有 rulesMutex 时访问）
     // 使用 RuleMap typedef 指向封装了自定义 Allocator 的 map 类型
-    using RuleMapAllocator = FastBee::PooledAllocator<std::pair<const String, PeriphExecRule>, 192, 32>;
+    using RuleMapAllocator = FastBee::PooledAllocator<std::pair<const String, PeriphExecRule>, 192, FASTBEE_RULE_NODE_BLOCK_COUNT>;
     using RuleMap = std::map<String, PeriphExecRule, std::less<String>, RuleMapAllocator>;
     RuleMap& getRules() { return rules; }
 
@@ -656,6 +657,7 @@ private:
 
     // ========== 常驻 Worker 任务池（D 方案：消除运行期 xTaskCreate 碎片）==========
     std::unique_ptr<PeriphExecWorkerPool> _workerPool;
+    SemaphoreHandle_t _workerLifecycleMutex = nullptr;
     bool _workersSuspendedForMemory = false;
     bool _workerSuspensionPending = false;
     bool _workerPoolDemandPending = false; // Also retains a rejected manual heavy-rule request.

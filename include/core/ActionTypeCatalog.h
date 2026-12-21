@@ -64,13 +64,17 @@ inline const char* actionTypeName(uint8_t value) {
         case ExecActionType::ACTION_SD_STATUS: return "ACTION_SD_STATUS";
         case ExecActionType::ACTION_THERMOSTAT: return "ACTION_THERMOSTAT";
         case ExecActionType::ACTION_SD_RECORD: return "ACTION_SD_RECORD";
+        case ExecActionType::ACTION_AUDIO_TONE: return "ACTION_AUDIO_TONE";
+        case ExecActionType::ACTION_AUDIO_STOP: return "ACTION_AUDIO_STOP";
+        case ExecActionType::ACTION_AUDIO_VOLUME: return "ACTION_AUDIO_VOLUME";
+        case ExecActionType::ACTION_AUDIO_MUTE: return "ACTION_AUDIO_MUTE";
     }
     return "UNKNOWN";
 }
 
-// 动作值范围：ExecActionType 当前定义 0..40（含保留/退役号；是否允许进入
+// 动作值范围：0..40，编入音频的固件扩展至 44（含保留/退役号；是否允许进入
 // AI 配置由云端安全策略决定，目录只描述生产语义）
-constexpr uint8_t ACTION_TYPE_MAX = static_cast<uint8_t>(ExecActionType::ACTION_SD_RECORD);
+constexpr uint8_t ACTION_TYPE_MAX = COMPILED_RULE_ACTION_MAX;
 
 // PeripheralType 的枚举值清单（与 PeripheralTypes.h 一致；
 // test_action_type_catalog_contract 解析源码核对，禁止漂移）
@@ -80,6 +84,46 @@ constexpr uint8_t PERIPHERAL_TYPE_VALUES[] = {
 };
 constexpr size_t PERIPHERAL_TYPE_COUNT = sizeof(PERIPHERAL_TYPE_VALUES) / sizeof(PERIPHERAL_TYPE_VALUES[0]);
 
+// Serialize one action independently so streaming responses can retain only
+// the current record instead of a catalog-sized JSON tree.
+inline void writeActionType(JsonObject item, uint8_t value) {
+    item["value"] = value;
+    item["name"] = actionTypeName(value);
+    const bool required = PeripheralActionContract::requiresPeripheralTarget(value);
+    item["requiresPeripheralTarget"] = required;
+    // 生产动作值 schema（与规则 preflight 的逐动作校验同一语义来源）
+    const ActionValueSchema schema = describeActionValueSchema(value);
+    JsonObject valueSchema = item["valueSchema"].to<JsonObject>();
+    valueSchema["kind"] = schema.kind;
+    if (std::strcmp(schema.kind, "integer") == 0) {
+        valueSchema["min"] = schema.minimum;
+        valueSchema["max"] = schema.maximum;
+    }
+    if (schema.allowedValues != nullptr) {
+        valueSchema["values"] = schema.allowedValues;
+    }
+    valueSchema["relaxedByReceivedValue"] = schema.relaxedByReceivedValue;
+    valueSchema["receivedValueAllowed"] = schema.receivedValueAllowed;
+    if (!required || value == static_cast<uint8_t>(ExecActionType::ACTION_CALL_PERIPHERAL)) {
+        return;
+    }
+    JsonArray types = item["targetTypes"].to<JsonArray>();
+    for (size_t i = 0; i < PERIPHERAL_TYPE_COUNT; ++i) {
+        PeripheralConfig target;  // 默认零值 = 普通模式
+        target.type = static_cast<PeripheralType>(PERIPHERAL_TYPE_VALUES[i]);
+        if (value == static_cast<uint8_t>(ExecActionType::ACTION_THERMOSTAT)) {
+            // 与 scripts/generate-action-contracts.py 一致：枚举声明的可行目标，
+            // 而不是默认零值（pinCount=0/初始 LOW 不支持任何温控器）
+            target.pinCount = 1;
+            target.params.gpio.invertLogic = false;
+            target.params.gpio.initialState = GPIOState::STATE_HIGH;
+        }
+        if (PeripheralActionContract::matchesPeripheralTarget(value, target)) {
+            types.add(PERIPHERAL_TYPE_VALUES[i]);
+        }
+    }
+}
+
 // 写入动作类型目录。targetTypes 为普通模式（ioSource=0、非 passive）下
 // 生产谓词放行的外设类型；ACTION_CALL_PERIPHERAL 的目标匹配是命令相关的，
 // 目录不展开为类型清单（省略 targetTypes 键）。
@@ -88,42 +132,7 @@ inline void writeActionTypeCatalog(JsonObject out) {
     out["firmwareVersion"] = SystemInfo::VERSION;
     JsonArray actions = out["actions"].to<JsonArray>();
     for (uint8_t value = 0; value <= ACTION_TYPE_MAX; ++value) {
-        JsonObject item = actions.add<JsonObject>();
-        item["value"] = value;
-        item["name"] = actionTypeName(value);
-        const bool required = PeripheralActionContract::requiresPeripheralTarget(value);
-        item["requiresPeripheralTarget"] = required;
-        // 生产动作值 schema（与规则 preflight 的逐动作校验同一语义来源）
-        const ActionValueSchema schema = describeActionValueSchema(value);
-        JsonObject valueSchema = item["valueSchema"].to<JsonObject>();
-        valueSchema["kind"] = schema.kind;
-        if (std::strcmp(schema.kind, "integer") == 0) {
-            valueSchema["min"] = schema.minimum;
-            valueSchema["max"] = schema.maximum;
-        }
-        if (schema.allowedValues != nullptr) {
-            valueSchema["values"] = schema.allowedValues;
-        }
-        valueSchema["relaxedByReceivedValue"] = schema.relaxedByReceivedValue;
-        valueSchema["receivedValueAllowed"] = schema.receivedValueAllowed;
-        if (!required || value == static_cast<uint8_t>(ExecActionType::ACTION_CALL_PERIPHERAL)) {
-            continue;
-        }
-        JsonArray types = item["targetTypes"].to<JsonArray>();
-        for (size_t i = 0; i < PERIPHERAL_TYPE_COUNT; ++i) {
-            PeripheralConfig target;  // 默认零值 = 普通模式
-            target.type = static_cast<PeripheralType>(PERIPHERAL_TYPE_VALUES[i]);
-            if (value == static_cast<uint8_t>(ExecActionType::ACTION_THERMOSTAT)) {
-                // 与 scripts/generate-action-contracts.py 一致：枚举声明的可行目标，
-                // 而不是默认零值（pinCount=0/初始 LOW 不支持任何温控器）
-                target.pinCount = 1;
-                target.params.gpio.invertLogic = false;
-                target.params.gpio.initialState = GPIOState::STATE_HIGH;
-            }
-            if (PeripheralActionContract::matchesPeripheralTarget(value, target)) {
-                types.add(PERIPHERAL_TYPE_VALUES[i]);
-            }
-        }
+        writeActionType(actions.add<JsonObject>(), value);
     }
 }
 

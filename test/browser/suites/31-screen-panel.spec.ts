@@ -21,7 +21,13 @@ async function resetPanel(page: Page): Promise<void> {
 async function openPanel(page: Page): Promise<void> {
   if (process.env.FASTBEE_PANEL_SOURCE === '1') {
     const root = path.resolve(__dirname, '../../..');
-    const assets = { 'pages/screen-panel.html': 'web-src/pages/screen-panel.html', 'css/screen-panel.css': 'web-src/css/screen-panel.css', 'js/modules/screen-panel.js': 'web-src/modules/runtime/screen-panel.js', 'js/modules/screen-panel-model.js': 'web-src/modules/runtime/screen-panel-model.js' };
+    const assets = {
+      'pages/screen-panel.html': 'web-src/pages/screen-panel.html',
+      'css/screen-panel.css': 'web-src/css/screen-panel.css',
+      'js/modules/screen-panel.js': 'web-src/modules/runtime/screen-panel.js',
+      'js/modules/screen-panel-model.js': 'web-src/modules/runtime/screen-panel-model.js',
+      'js/modules/screen-panel-geometry.js': 'web-src/modules/runtime/screen-panel-geometry.js',
+    };
     for (const [url, file] of Object.entries(assets)) await page.route('**/' + url + '*', route => route.fulfill({ body: readFileSync(path.join(root, file)), contentType: file.endsWith('.js') ? 'application/javascript' : file.endsWith('.css') ? 'text/css' : 'text/html' }));
   }
   await page.evaluate(() => { Object.keys(localStorage).filter(key => key.startsWith('fastbee.screenPanel.draft.')).forEach(key => localStorage.removeItem(key)); });
@@ -163,6 +169,10 @@ test.describe('Device screen offline workflow', () => {
   test('WEB-PANEL-ORDER-004: mobile touch handle changes page order without scrolling the canvas', async ({ authPage: page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await resetPanel(page); await openPanel(page); await generateThreeScreens(page);
+    await page.locator('[data-sp-section="sp-page-tools"]').click();
+    await page.locator('#sp-page-tabs').scrollIntoViewIfNeeded();
+    await expect(page.locator('#sp-page-tabs .sp-sort-handle').first()).toBeInViewport();
+    await expect(page.locator('#sp-page-tabs .sp-sort-handle').nth(2)).toBeInViewport();
     const before = await page.evaluate(() => (window as any).AppState._spModel.config.pages.map((p: any) => p.id));
     const a = await page.locator('#sp-page-tabs .sp-sort-handle').first().boundingBox();
     const b = await page.locator('#sp-page-tabs .sp-sort-handle').nth(2).boundingBox();
@@ -175,6 +185,45 @@ test.describe('Device screen offline workflow', () => {
     const expected = before.slice(); expected.splice(2, 0, expected.splice(0, 1)[0]);
     await expect.poll(() => page.evaluate(() => (window as any).AppState._spModel.config.pages.map((p: any) => p.id))).toEqual(expected);
     await cdp.detach(); await expectDraftOnly(page);
+  });
+
+  test('WEB-PANEL-ORDER-005: vertical touch reorders template cards without scrolling or pointercancel', async ({ authPage: page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await resetPanel(page); await openPanel(page); await generateThreeScreens(page);
+    await page.locator('#sp-page-tabs [data-page-id="system"]').click();
+    const canvas = page.locator('#sp-editor-canvas'), cards = canvas.locator('[data-card-id]');
+    await expect(page.locator('[data-sp-layout-mode="template"]')).toHaveClass(/is-active/);
+    const order = () => cards.evaluateAll(nodes => nodes.map(node => node.getAttribute('data-card-id')));
+    const original = await order();
+    expect(original.length).toBeGreaterThan(1);
+    await canvas.evaluate(el => {
+      el.scrollIntoView({ block: 'center' });
+      el.addEventListener('pointercancel', () => el.setAttribute('data-cancelled', 'true'), true);
+    });
+    await expect(canvas).toBeInViewport({ ratio: 0.99 });
+    const cdp = await page.context().newCDPSession(page);
+    try {
+      await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
+      for (const upward of [true, false]) {
+        const from = (await (upward ? cards.last() : cards.first()).boundingBox())!;
+        const to = (await (upward ? cards.first() : cards.last()).boundingBox())!;
+        const x = from.x + from.width / 2, y = from.y + from.height / 2;
+        const delta = to.y + to.height / 2 - y;
+        expect(Math.abs(delta)).toBeGreaterThan(60);
+        const top = (await canvas.boundingBox())!.y;
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+        for (let step = 1; step <= 8; step++) {
+          await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y: y + delta * step / 8 }] });
+        }
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+        await expect(canvas).not.toHaveAttribute('data-cancelled', 'true');
+        await expect.poll(order).toEqual(upward ? original.slice(-1).concat(original.slice(0, -1)) : original);
+        expect((await canvas.boundingBox())!.y).toBeCloseTo(top, 0);
+      }
+    } finally {
+      await cdp.detach();
+    }
+    await expectDraftOnly(page);
   });
 
   test('WEB-PANEL-SLEEP-001: explicit switch persists off, restores delay and never executes sleep', async ({ authPage: page }, testInfo) => {
@@ -201,9 +250,17 @@ test.describe('Device screen offline workflow', () => {
   });
 
   for (const kind of ['data', 'status', 'gauge', 'bar', 'line', 'clock', 'weather', 'page-link', 'motor',
-      'control', 'execute', 'brightness', 'sleep-time', 'sleep', 'buzzer', 'touch-beep', 'confirm-idle', 'restart']) {
+      'control', 'execute', 'brightness', 'volume', 'sleep-time', 'sleep', 'buzzer', 'touch-beep', 'confirm-idle', 'restart']) {
     test('WEB-PANEL-033: ' + kind + ' drag configure save reload without actuation', async ({ authPage: page }) => {
-      await resetPanel(page); await openPanel(page);
+      await resetPanel(page);
+      if (kind === 'volume') {
+        await page.route('**/api/screen-panel/state*', async route => {
+          const response = await route.fetch(), body = await response.json();
+          body.data.capabilities = { ...body.data.capabilities, touchReady: true, systemActions: ['volume'] };
+          await route.fulfill({ response, json: body });
+        });
+      }
+      await openPanel(page);
       const errors: string[] = []; page.on('pageerror', error => errors.push(error.message));
       if (kind === 'restart') {
         await page.locator('#sp-global-settings').click(); await page.locator('#sp-allow-restart').check();
@@ -223,9 +280,17 @@ test.describe('Device screen offline workflow', () => {
         await page.locator('#sp-card-control').selectOption(kind === 'control' ? 'rule.living-light' : 'rule.away-scene');
         await page.locator('#sp-card-confirm').uncheck();
       }
+      if (kind === 'motor') {
+        await expect(page.locator('#sp-card-control')).toHaveValue('');
+        await page.locator('#sp-card-control').selectOption('motor.1.12345678');
+      }
       await expectDraftOnly(page); await savePanel(page);
       const saved = (await smartState(page)).screenPanelConfig.pages[0].cards[0];
       expect(saved.title).toBe('Configured ' + kind);
+      if (kind === 'volume') {
+        expect(saved).toMatchObject({kind: 'system', systemActionId: 'volume', visualType: 'slider'});
+        expect(saved).not.toHaveProperty('actionValue');
+      }
       if (['gauge', 'bar'].includes(kind)) expect(saved).toMatchObject({rangeMin: -12.5, rangeMax: 82.5});
       await page.evaluate(async () => (window as any).AppState.loadScreenPanelPage({ noCache: true, preserveDraft: false }));
       await page.locator('#sp-editor-canvas .sp-panel-card').click();
@@ -353,15 +418,17 @@ test.describe('Device screen offline workflow', () => {
     await expectDraftOnly(page);
   });
 
-  test('WEB-PANEL-028: mobile property drawer remains clickable and preserves live geometry', async ({ authPage: page }, testInfo) => {
+  test('WEB-PANEL-028: mobile inline properties remain clickable and preserve live geometry', async ({ authPage: page }, testInfo) => {
     await resetPanel(page); await openPanel(page);
     await page.locator('[data-sp-add="clock"]').click();
     for (const width of [390, 360]) {
       await page.setViewportSize({ width, height: 844 });
       if (await page.locator('#sp-properties-close').isVisible()) await page.locator('#sp-properties-close').click();
-      await page.locator('#sp-component-properties').click();
+      await page.locator('#sp-mobile-properties').click();
+      await expect(page.locator('.sp-toolbox-content')).toBeHidden();
+      await expect(page.locator('#sp-inspector')).toHaveCSS('position', 'static');
       await page.locator('#sp-card-w').fill('220');
-      await page.locator('#sp-card-h').fill('100');
+      await page.locator('#sp-card-h').fill('152');
       const rect = await page.locator('#sp-editor-canvas [data-kind="clock"]').evaluate(el => {
         const canvas = el.parentElement as HTMLElement;
         const canvasBox = canvas.getBoundingClientRect();
@@ -371,7 +438,7 @@ test.describe('Device screen offline workflow', () => {
           scaleY: (canvasBox.height - footerHeight) / Number(canvas.dataset.outputHeight) };
       });
       expect(rect.width).toBeCloseTo(220 * rect.scaleX, 1);
-      expect(rect.height).toBeCloseTo(100 * rect.scaleY, 1);
+      expect(rect.height).toBeCloseTo(152 * rect.scaleY, 1);
       const close = page.locator('#sp-properties-close');
       await close.scrollIntoViewIfNeeded();
       await expect.poll(() => close.evaluate(el => {
@@ -386,8 +453,11 @@ test.describe('Device screen offline workflow', () => {
       await close.click();
       await page.locator('#sp-component-properties').click();
       await expect(page.locator('#sp-card-w')).toHaveValue('220');
-      await expect(page.locator('#sp-card-h')).toHaveValue('100');
-      await close.click();
+      await expect(page.locator('#sp-card-h')).toHaveValue('152');
+      await page.locator('[data-sp-section="sp-component-tools"]').click();
+      await expect(page.locator('#sp-inspector')).toBeHidden();
+      await expect(page.locator('[data-sp-section="sp-component-tools"]')).toHaveClass(/active/);
+      await expect(page.locator('.sp-toolbox-content')).toBeVisible();
       await page.locator('#sp-save-config').scrollIntoViewIfNeeded();
       await expect(page.locator('#sp-save-config')).toBeInViewport();
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
@@ -443,6 +513,13 @@ test.describe('Device screen offline workflow', () => {
           overflow: document.documentElement.scrollWidth > innerWidth + 1 };
       });
       expect(sizes.overflow).toBeFalsy();
+      const groups = await page.locator('.sp-component-library').evaluateAll(libraries =>
+        libraries.map(library => {
+          const heading = library.querySelector('h3')!.getBoundingClientRect();
+          const button = library.querySelector('button')!.getBoundingClientRect();
+          return heading.width > button.width && heading.bottom <= button.top && library.scrollWidth <= library.clientWidth + 1;
+        }));
+      expect(groups).toEqual([true, true, true]);
       expect(sizes.canvas.width).toBeGreaterThan(190);
       expect(sizes.canvas.x).toBeGreaterThanOrEqual(sizes.stage.x);
       expect(sizes.canvas.right).toBeLessThanOrEqual(sizes.stage.right + 1);
@@ -494,9 +571,11 @@ test.describe('Device screen offline workflow', () => {
     await expect(authPage.locator('#sp-apply-summary')).not.toContainText('设备已应用版本');
     const before = await authPage.evaluate(() => JSON.stringify((window as any).AppState._spModel.config));
     let recovered = false;
+    let audioReady = false;
     await authPage.route('**/api/screen-panel/state*', async route => {
       const response = await route.fetch(); const body = await response.json();
       body.data.capabilities = { brightnessContinuous: recovered, buzzer: recovered, sleep: recovered, systemRestart: recovered,
+        systemActions: audioReady ? ['local-audio', 'voice-chat', 'volume'] : [],
         controlConfirmIdle: true, touchConfigured: true, touchReady: recovered,
         disabledReasons: recovered ? {} : { brightnessContinuous: '触摸控制器未就绪，正在重试', buzzer: '触摸控制器未就绪，正在重试', sleep: '触摸控制器未就绪，正在重试', systemRestart: '触摸控制器未就绪，正在重试' } };
       await route.fulfill({ response, json: body });
@@ -504,7 +583,9 @@ test.describe('Device screen offline workflow', () => {
     await authPage.locator('#sp-preview-refresh-btn').dispatchEvent('click');
     await expect(authPage.locator('[data-sp-add="buzzer"]')).toBeDisabled();
     await expect(authPage.locator('[data-sp-add="restart"]')).toBeDisabled();
-    await expect(authPage.locator('#sp-system-capabilities')).toHaveText('触摸控制器未就绪，正在重试');
+    // The two reasons follow toolbox group order. Each must occur exactly once.
+    await expect.poll(async () => (await authPage.locator('#sp-system-capabilities').innerText()).split('；').sort())
+      .toEqual(['触摸控制器未就绪，正在重试', '请检查触屏和音频功能配置'].sort());
     for (const width of [1440, 390]) {
       await authPage.setViewportSize({ width, height: 900 });
       if (await authPage.locator('#sp-properties-close').isVisible()) {
@@ -520,8 +601,348 @@ test.describe('Device screen offline workflow', () => {
     await authPage.locator('#sp-preview-refresh-btn').dispatchEvent('click');
     await expect(authPage.locator('[data-sp-add="buzzer"]')).toBeEnabled();
     await expect(authPage.locator('[data-sp-add="restart"]')).toBeEnabled();
+    await expect(authPage.locator('#sp-system-capabilities')).toHaveText('请检查触屏和音频功能配置');
+    await expect(authPage.locator('[data-sp-add="voice-chat"]')).toBeDisabled();
+    await expect(authPage.locator('#sp-voice-hint')).toContainText('AI 语音助手');
+    await expect(authPage.locator('[data-sp-add="local-audio"]')).toBeDisabled();
+    const volume = authPage.locator('[data-sp-add="volume"]');
+    await expect(volume).toBeDisabled();
+    await expect(volume).toBeHidden();
+    audioReady = true;
+    await authPage.locator('#sp-preview-refresh-btn').dispatchEvent('click');
+    await expect(authPage.locator('[data-sp-add="voice-chat"]')).toBeEnabled();
+    await expect(authPage.locator('#sp-voice-hint')).toContainText('拖入画布');
+    await expect(authPage.locator('[data-sp-add="local-audio"]')).toBeEnabled();
+    await expect(volume).toBeEnabled();
+    await expect(volume).not.toHaveClass(/fb-hidden/);
+    await expect(volume.locator('svg')).toHaveAttribute('aria-hidden', 'true');
     await expect(authPage.locator('#sp-system-capabilities')).toBeHidden();
     expect(await authPage.evaluate(() => JSON.stringify((window as any).AppState._spModel.config))).toBe(before);
+  });
+
+  for (const preset of ['voice', 'status']) {
+    test('WEB-PANEL-FOUR-' + preset + ': board template previews, cancels, undoes and never binds an available motor', async ({ authPage: page }, info) => {
+      await resetPanel(page);
+      const titles = ['首页', preset === 'voice' ? '语音' : '状态', '电机', '设置'];
+      await page.route('**/api/screen-panel/config*', async route => {
+        if (new URL(route.request().url()).searchParams.get('preset') !== '1') return route.continue();
+        const ids = ['overview', preset, 'motor', 'home'];
+        const card = (id: string, title: string, kind: string, visualType: string, [x,y,w,h]: number[], extra = {}) =>
+          ({ id, title, kind, visualType, rect: { x,y,w,h }, ...extra });
+        const voice = preset === 'voice';
+        const cards = [[
+          card('overview-clock','本地时间','clock','clock',[16,16,216,320]),
+          card('overview-weather','天气','weather','weather',[248,16,216,320],{ sourceRef:'weather.local' }),
+          card('overview-network','网络状态','data','status',[16,352,216,112],{ sourceRef:'system.network' }),
+          card('overview-rssi','无线信号','data','value',[248,352,216,112],{ sourceRef:'system.wifiRssi', unit:'dBm' }),
+        ],voice ? [
+          card('voice-chat','AI 语音','system','action',[8,8,464,464],{ systemActionId:'voice-chat' }),
+        ] : [
+          card('status-uptime','运行时间','data','value',[16,16,216,168],{ sourceRef:'system.uptime',unit:'s' }),
+          card('status-memory','可用内存','data','value',[248,16,216,168],{ sourceRef:'system.freeHeap',unit:'B' }),
+          card('status-trend','信号趋势','chart','line',[16,200,448,264],{ sourceRef:'system.wifiRssi',unit:'dBm',historyMode:'recent10' }),
+        ],[
+          card('motor-control','步进电机','control','motor',[8,8,464,464],{ controlRef:'motor.1.12345678' }),
+        ],[
+          ...(voice ? [
+            card('local-audio','本地录放 · 不上传','system','action',[16,16,448,168],{ systemActionId:'local-audio' }),
+            card('brightness','屏幕亮度','system','slider',[16,200,448,112],{ systemActionId:'brightness' }),
+          ] : [
+            card('brightness','屏幕亮度','system','slider',[16,16,448,144],{ systemActionId:'brightness' }),
+            card('sleep-time','自动息屏','system','select',[16,176,448,136],{ systemActionId:'sleep-time' }),
+          ]),
+          card('touch-beep','触摸提示音','system','switch',[16,328,216,136],{ systemActionId:'touch-beep' }),
+          card('sleep','轻触息屏','system','action',[248,328,216,136],{ systemActionId:'sleep' }),
+        ]];
+        const config = { schemaVersion: 1, settings: { homePageId:'overview', bottomNavPageIds:ids },
+          pages:ids.map((id,index)=>({ id,title:titles[index],layoutMode:'canvas',cards:cards[index] })) };
+        await route.fulfill({ json:{success:true,data:{ config }} });
+      });
+      await page.route('**/api/screen-panel/state*', async route => {
+        const response = await route.fetch(), body = await response.json();
+        body.data.capabilities = { fourPageTemplate: preset, motorControls: true, touchReady: true };
+        await route.fulfill({ response, json: body });
+      });
+      await page.route('**/api/screen-panel/choices*', async route => {
+        const response = await route.fetch(), body = await response.json();
+        for (const ref of ['system.network', 'system.wifiRssi', 'system.uptime', 'system.freeHeap']) {
+          body.data.items.push({ sourceRef: ref, label: ref, kind: 'data', type: ref === 'system.network' ? 'status' : 'number', available: true });
+        }
+        body.data.total = body.data.items.length;
+        await route.fulfill({ response, json: body });
+      });
+      await page.setViewportSize({ width: 1440, height: 960 });
+      await openPanel(page);
+      await generateThreeScreens(page);
+      await page.evaluate(() => (window as any).__fbHookObserver?.disconnect());
+      const button = page.locator('#sp-generate-four-screen'), modal = page.locator('#fb-confirm-modal');
+      const draft = () => page.evaluate(() => (window as any).AppState._spModel.config);
+      const before = await draft();
+      await button.click();
+      await expect(modal).toContainText('替换当前布局草稿');
+      await expect(modal).toContainText('电机需重新绑定');
+      await modal.getByRole('button', { name: '取消' }).click();
+      expect(await draft()).toEqual(before);
+      await button.click();
+      await modal.locator('#fb-confirm-ok').click();
+      const canvas = page.locator('#sp-editor-canvas'), nav = canvas.locator('.sp-device-footer button');
+      await expect(nav).toHaveText(titles);
+      const generated = await draft();
+      expect(generated.displayRef).toBe('display_main');
+      expect(generated.pages[0].cards[1]).toMatchObject({ title: '天气', sourceRef: 'weather.main' });
+      expect(generated.pages[2].cards[0]).toMatchObject({ kind: 'motor', controlRef: '', confirm: true });
+      expect(generated.pages.every((item: any) => item.layoutMode === 'canvas')).toBe(true);
+      await page.locator('#sp-undo').click();
+      expect(await draft()).toEqual(before);
+      await page.locator('#sp-redo').click();
+      await expect(nav).toHaveText(titles);
+      for (const width of [1440, 390]) {
+        await page.setViewportSize({ width, height: 960 });
+        for (const [index, title] of titles.entries()) {
+          await nav.nth(index).click();
+          await expect(page.locator('#sp-editor-title')).toHaveText(title);
+          await expect(canvas.locator('.sp-motor-actions button:enabled, .sp-system-preview button:enabled')).toHaveCount(0);
+          await canvas.screenshot({ path: info.outputPath('preset-' + preset + '-' + index + '-' + width + '.png') });
+        }
+      }
+      await expectDraftOnly(page);
+    });
+  }
+
+  test('WEB-PANEL-OSPTEK-001: firmware starter layout preserves all four pages without binding or enabling history', async ({ authPage: page }, info) => {
+    await resetPanel(page);
+    // Simulate the wire response, including a real choice that must stay unbound.
+    const ids = ['overview', 'voice', 'motor', 'home'];
+    const titles = ['设备概览', '语音对话', '步进电机', '本地录放'];
+    const card = (id: string, title: string, kind: string, visualType: string, [x, y, w, h]: number[], extra = {}) => ({
+      id, title, kind, visualType, rect: { x, y, w, h }, precision: 0, historyMode: 'none', requireConfirmation: false, ...extra,
+    });
+    const signal = { sourceRef: 'system.wifiRssi', unit: 'dBm' };
+    const cards = [[
+      card('overview-clock', '本地时间', 'clock', 'clock', [16,16,248,160]),
+      card('overview-rssi', '无线信号', 'data', 'value', [280,16,184,160], signal),
+      card('overview-trend', '信号趋势', 'chart', 'line', [16,192,448,184], { ...signal, historyMode: 'recent10' }),
+      card('overview-network', '网络状态', 'data', 'status', [16,392,448,72], { sourceRef: 'system.network' }),
+    ], [
+      card('voice-chat', 'AI 语音', 'system', 'action', [8,8,464,464], { systemActionId: 'voice-chat' }),
+    ], [
+      card('motor-control', '步进电机', 'control', 'motor', [8,8,464,464], { controlRef: '', requireConfirmation: true,
+        motorSpeed: 10, motorPulse: 100, motorSpeedStep: 1, motorPulseStep: 100 }),
+    ], [
+      card('local-audio', '本地录放 · 不上传', 'system', 'action', [10,10,460,180], { systemActionId: 'local-audio' }),
+      card('touch-beep', '触摸提示音', 'system', 'switch', [10,200,225,148], { systemActionId: 'touch-beep' }),
+      card('sleep', '轻触息屏', 'system', 'action', [245,200,225,148], { systemActionId: 'sleep' }),
+    ]];
+    let config = { schemaVersion: 1, displayRef: null, settings: { homePageId: 'overview', bottomNavPageIds: ids, themeId: 'dark' },
+      pages: ids.map((id, i) => ({ id, title: titles[i], cards: cards[i], layoutId: 'mixed-grid',
+        layoutMode: 'canvas', logicalWidth: 480, logicalHeight: 480, rotation: 0 })) };
+    let saves = 0, sample = 1;
+    const historyRequests: string[] = [];
+    page.on('request', req => {
+      const path = new URL(req.url()).pathname;
+      if (path === '/api/periph-exec/history' || (path === '/api/periph-exec/history/config' && req.method() !== 'GET')) historyRequests.push(path);
+    });
+    await page.route('**/api/screen-panel/config*', async route => {
+      if (route.request().method() === 'POST') {
+        config = route.request().postDataJSON().config;
+        saves++;
+      }
+      await route.fulfill({ json: { success: true, data: { config, revision: 1 + saves, persisted: saves > 0 } } });
+    });
+    await page.route('**/api/screen-panel/choices*', route => route.fulfill({ json: { success: true, data: { items: [
+      { ...signal, label: 'Wi-Fi RSSI', type: 'number', kind: 'data', group: 'system', available: true },
+      { sourceRef: 'system.network', label: 'Network status', type: 'status', kind: 'data', group: 'system', available: true },
+      { controlRef: 'motor.1.12345678', type: 'motor', kind: 'control', label: '已配置电机', available: true },
+    ] } } }));
+    await page.route('**/api/screen-panel/state*', route => route.fulfill({ json: { success: true, data: {
+      capabilities: { motorControls: true, touchReady: true, systemActions: ['voice-chat', 'local-audio', 'touch-beep', 'sleep'] },
+      clock: { valid: true, time: '09:41', date: '2026-12-16' }, items: {
+        'system.wifiRssi': { quality: sample ? 'good' : 'offline', updatedMs: sample * 8000, value: sample ? String(-55 + sample) : '' },
+        'system.network': { quality: 'good', value: sample ? 'connected' : 'disconnected' },
+      },
+    } } }));
+    await page.setViewportSize({ width: 1440, height: 960 });
+    await openPanel(page);
+    const canvas = page.locator('#sp-editor-canvas'), nav = canvas.locator('.sp-device-footer button');
+    await expect(page.locator('#sp-dirty-state')).toHaveText('默认布局');
+    await expect(page.locator('#sp-display-ref')).toHaveValue('');
+    await expect(nav).toHaveText(titles);
+    await expect(canvas.locator('[data-kind="status"]')).toContainText('已连接');
+    await expect(canvas.locator('[data-kind="line"]')).toContainText('临时采样');
+    await expect(canvas.locator('.sp-line-chart circle')).toHaveCount(1);
+    for (sample = 2; sample <= 4; sample++) {
+      await page.locator('#sp-preview-refresh-btn').click();
+      await expect(canvas.locator('.sp-line-chart circle')).toHaveCount(sample);
+    }
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ width, height: 960 });
+      for (const [index, id] of ids.entries()) {
+        await nav.nth(index).click();
+        await expect(nav.nth(index)).toHaveAttribute('aria-current', 'page');
+        await expect(page.locator('#sp-editor-title')).toHaveText(titles[index]);
+        await expect(canvas.locator('.sp-panel-card')).toHaveCount(cards[index].length);
+        if (id === 'overview') {
+          const note = canvas.locator('[data-kind="line"] .sp-card-meta').last();
+          expect(await note.evaluate(el => el.clientHeight >= el.scrollHeight - 1)).toBe(true);
+          const networkIcons = await canvas.locator('[data-kind="data"] .sp-card-title path, [data-kind="status"] .sp-card-title path')
+            .evaluateAll(paths => paths.map(path => path.getAttribute('d')));
+          expect(networkIcons).toHaveLength(2);
+          expect(networkIcons[0]).toEqual(networkIcons[1]);
+        }
+        if (id === 'home') {
+          await expect(canvas.locator('.sp-card-title svg')).toHaveCount(3);
+          for (const button of await canvas.locator('.sp-system-preview button').all()) {
+            expect(await button.evaluate(el => {
+              const card = el.closest('.sp-panel-card')!.getBoundingClientRect();
+              const title = el.closest('.sp-panel-card')!.querySelector('.sp-card-title')!.getBoundingClientRect();
+              const rect = el.getBoundingClientRect();
+              return rect.top >= title.bottom && rect.bottom < card.bottom && rect.right < card.right &&
+                rect.left > card.left && el.scrollWidth <= el.clientWidth + 1;
+            })).toBe(true);
+          }
+        }
+        await expect(canvas.locator('.sp-motor-actions button:enabled, .sp-system-preview button:enabled')).toHaveCount(0);
+        await canvas.screenshot({ path: info.outputPath('four-pages-' + id + '-' + width + '.png') });
+      }
+    }
+    await page.setViewportSize({ width: 1440, height: 960 });
+    await nav.first().click();
+    sample = 0;
+    await page.locator('#sp-preview-refresh-btn').click();
+    await expect(canvas.locator('[data-kind="status"]')).toContainText('未连接');
+    await expect(canvas.locator('[data-kind="data"] .sp-card-value')).toHaveText('--');
+    await expect(canvas.locator('.sp-line-chart circle')).toHaveCount(0);
+    await nav.nth(2).click();
+    await canvas.locator('[data-kind="motor"]').click();
+    await expect(page.locator('#sp-card-control')).toHaveValue('');
+    await expect(page.locator('#sp-card-control option[value="motor.1.12345678"]')).toHaveCount(1);
+    await page.locator('#sp-motor-speed').fill('18');
+    await expectDraftOnly(page); expect(saves).toBe(0);
+    await savePanel(page);
+    expect(saves).toBe(1);
+    expect(config.displayRef).toBeNull();
+    expect(config.settings.bottomNavPageIds).toEqual(ids);
+    expect(config.pages[0].cards[2]).toMatchObject({ ...signal, historyMode: 'recent10' });
+    expect(config.pages[2].cards[0]).toMatchObject({ motorSpeed: 18, requireConfirmation: true });
+    expect((config.pages[2].cards[0] as any).controlRef || '').toBe('');
+    await page.reload(); await openPanel(page);
+    await expect(nav).toHaveText(titles);
+    await expect(page.locator('#sp-display-ref')).toHaveValue('');
+    await expect(page.locator('#sp-dirty-state')).toHaveText('已保存');
+    await expectDraftOnly(page);
+    expect(historyRequests).toEqual([]);
+  });
+
+  test('WEB-PANEL-DESIGN-001: common tools and device navigation share legible icons without changing the layout', async ({ authPage: page }, info) => {
+    await resetPanel(page); await openPanel(page); await generateThreeScreens(page);
+    const canvas = page.locator('#sp-editor-canvas'), library = page.locator('#sp-component-tools');
+    const before = await page.evaluate(() => (window as any).AppState._spModel.config);
+    const kinds = await library.locator('[data-sp-add]').evaluateAll(nodes => nodes.map(el => (el as HTMLElement).dataset.spAdd));
+    expect(kinds).toEqual(['data', 'clock', 'line', 'status', 'voice-chat', 'motor', 'page-link', 'local-audio']);
+    const nav = canvas.locator('.sp-device-footer button');
+    await expect(nav).toHaveCount(5);
+    for (const [id, kind] of [['motor', 'motor'], ['trend', 'line']]) {
+      const path = await library.locator('[data-sp-add="' + kind + '"] path').getAttribute('d');
+      expect(path).toBeTruthy();
+      await expect(canvas.locator('[data-sp-editor-page="' + id + '"] path')).toHaveAttribute('d', path!);
+      await expect(page.locator('#sp-page-tabs [data-page-id="' + id + '"] path')).toHaveAttribute('d', path!);
+    }
+    for (const width of [1440, 390, 320]) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.locator('[data-sp-section="sp-component-tools"]').click();
+      await expect(library.locator('[data-sp-add="voice-chat"]')).toBeInViewport();
+      const readable = await page.locator('.sp-component-library [data-sp-add]').evaluateAll(nodes => nodes.every(el => {
+        if (el.getAttribute('data-sp-add') === 'volume') {
+          return el.hasAttribute('disabled') && getComputedStyle(el).display === 'none';
+        }
+        const icon = el.querySelector('svg');
+        return icon && icon.getBoundingClientRect().width >= 18 && getComputedStyle(icon).stroke !== 'none' &&
+          icon.getAttribute('aria-hidden') === 'true' && el.scrollWidth <= el.clientWidth + 1;
+      }));
+      expect(readable).toBe(true);
+      expect(await nav.evaluateAll(nodes => nodes.every(el => {
+        const icon = el.querySelector('svg')!.getBoundingClientRect();
+        const label = el.querySelector('span')!.getBoundingClientRect();
+        const rect = el.getBoundingClientRect();
+        return icon.height >= 8 && icon.bottom <= label.top + 1 && label.bottom <= rect.bottom + 1;
+      }))).toBe(true);
+      await expect(canvas.locator('[data-kind="clock"] .sp-card-title svg')).toBeVisible();
+      await page.locator('#sp-layout-editor').screenshot({ path: info.outputPath('common-tools-' + width + '.png') });
+    }
+    expect(await page.evaluate(() => (window as any).AppState._spModel.config)).toEqual(before);
+    await expectDraftOnly(page);
+  });
+
+  test('WEB-PANEL-VOICE: drag, resize and move a 480px voice card, save and reload on mobile', async ({ authPage: page }, testInfo) => {
+    await resetPanel(page);
+    await page.setViewportSize({ width: 1440, height: 960 });
+    await page.route('**/api/screen-panel/state*', async route => {
+      const response = await route.fetch();
+      const body = await response.json();
+      body.data.capabilities = { ...body.data.capabilities, touchReady: true, systemActions: ['voice-chat', 'local-audio'] };
+      await route.fulfill({ response, json: body });
+    });
+    await openPanel(page);
+    const button = page.locator('[data-sp-add="voice-chat"]'), canvas = page.locator('#sp-editor-canvas');
+    const card = canvas.locator('[data-kind="voice-chat"]');
+    await page.locator('#sp-preview-refresh-btn').dispatchEvent('click');
+    await expect(canvas).toHaveAttribute('data-output-width', '480');
+    await expect(canvas).toHaveAttribute('data-output-height', '480');
+    await expect(button).toBeEnabled();
+    await button.dragTo(canvas, { targetPosition: { x: 100, y: 100 } });
+    await expect(card).toHaveClass(/is-voice-dialog/);
+    await expect(card.locator('.sp-card-title svg')).toBeVisible();
+    await expect(canvas.locator('.sp-device-footer .is-active path')).toHaveAttribute('d',
+      (await button.locator('path').getAttribute('d'))!);
+    await expect(card.locator('.sp-voice-preview b')).toHaveText('在触屏说话');
+    await expect(card.locator('.sp-voice-preview small')).toHaveText('就绪示意');
+    await expect(card.locator('svg').last()).toBeVisible();
+    await expect(card).toContainText('松开上传');
+    await canvas.screenshot({ path: testInfo.outputPath('voice-dialog-desktop.png') });
+    const rect = () => page.evaluate(() => (window as any).AppState._spModel.config.pages[0].cards[0].rect);
+    const original = await rect();
+    expect(original.w).toBeGreaterThan(400);
+    const drag = async (x: number, y: number, dx: number, dy: number) => {
+      await page.mouse.move(x, y); await page.mouse.down();
+      await page.mouse.move(x + dx, y + dy, { steps: 5 }); await page.mouse.up();
+    };
+    const handle = (await card.locator('.sp-resize-handle').boundingBox())!;
+    await drag(handle.x + 8, handle.y + 8, -90, -90);
+    const resized = await rect();
+    expect(resized.w).toBeLessThan(original.w); expect(resized.h).toBeLessThan(original.h);
+    const box = (await card.boundingBox())!;
+    await drag(box.x + 25, box.y + 30, 28, 28);
+    const moved = await rect();
+    expect(moved.x).toBeGreaterThan(resized.x); expect(moved.y).toBeGreaterThan(resized.y);
+    await expectDraftOnly(page);
+    await savePanel(page);
+    const saved = (await smartState(page)).screenPanelConfig.pages[0];
+    expect(saved.layoutMode).toBe('canvas');
+    expect(saved.cards[0]).toMatchObject({ kind: 'system', systemActionId: 'voice-chat', visualType: 'action',
+      requireConfirmation: false, rect: moved });
+    await page.reload(); await openPanel(page);
+    await page.setViewportSize({ width: 390, height: 844 });
+    expect(await rect()).toEqual(moved);
+    await expect(card.locator('.sp-voice-preview strong')).toHaveText('按住说话');
+    expect(await card.evaluate(el => getComputedStyle(el.querySelector('.sp-voice-preview small')!).color
+      === getComputedStyle(el.querySelector('.sp-card-title')!).color)).toBeTruthy();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBeTruthy();
+    await canvas.screenshot({ path: testInfo.outputPath('voice-dialog-390.png') });
+    const mobile = (await card.boundingBox())!;
+    const x = mobile.x + mobile.width / 2, y = mobile.y + mobile.height / 2;
+    const cdp = await page.context().newCDPSession(page);
+    try {
+      await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+      for (let step = 1; step <= 5; step++) {
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x - 4 * step, y }] });
+      }
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    } finally {
+      await cdp.detach();
+    }
+    expect((await rect()).x).toBeLessThan(moved.x);
+    expect((await smartState(page)).screenPanelConfig.pages[0].cards[0].rect).toEqual(moved);
   });
 
   test('WEB-PANEL-020: live geometry, size presets and explicit property modes', async ({ authPage }) => {
@@ -533,10 +954,10 @@ test.describe('Device screen offline workflow', () => {
     await authPage.locator('#sp-card-size').selectOption('wide');
     expect((await card.boundingBox())!.width).toBeGreaterThan(small!.width + 50);
     await authPage.locator('#sp-card-w').fill('280');
-    await authPage.locator('#sp-card-h').fill('120');
+    await authPage.locator('#sp-card-h').fill('160');
     await authPage.locator('#sp-card-x').fill('40');
     const rect = Object.fromEntries(await Promise.all(['x', 'y', 'w', 'h'].map(async key => [key, Number(await authPage.locator('#sp-card-' + key).inputValue())])));
-    expect(rect).toMatchObject({ x: 40, w: 280, h: 120 });
+    expect(rect).toMatchObject({ x: 40, w: 280, h: 160 });
     const rendered = await card.evaluate(el => ({ width: el.getBoundingClientRect().width,
       canvasWidth: el.parentElement!.getBoundingClientRect().width, logicalWidth: Number((el.parentElement as HTMLElement).dataset.outputWidth) }));
     expect(rendered.width).toBeCloseTo(280 * rendered.canvasWidth / rendered.logicalWidth, 1);
@@ -548,6 +969,149 @@ test.describe('Device screen offline workflow', () => {
     await savePanel(authPage);
     await authPage.reload(); await openPanel(authPage);
     expect((await smartState(authPage)).screenPanelConfig.pages[0].cards[0].rect).toMatchObject(rect);
+  });
+
+  test('WEB-PANEL-GEOMETRY-001: safety margin, minimums, alignment, lock and history stay local', async ({ authPage: page }, info) => {
+    await page.setViewportSize({ width: 1440, height: 950 });
+    await resetPanel(page); await openPanel(page);
+    await page.locator('[data-sp-layout-mode="canvas"]').click();
+    await page.locator('[data-sp-add="clock"]').click();
+    const card = page.locator('#sp-editor-canvas [data-kind="clock"]');
+    const rect = () => page.evaluate(() => (window as any).AppState._spModel.config.pages[0].cards[0].rect);
+    await expect(page.locator('#sp-minimum')).toContainText('208 × 144');
+    expect(await rect()).toEqual({ x: 8, y: 8, w: 208, h: 144 });
+    for (const [index, x, y] of [[2,264,8], [5,264,328], [1,136,328], [4,136,168], [0,8,168], [3,8,8]]) {
+      await page.locator('[data-sp-align="' + index + '"]').click();
+      expect(await rect()).toMatchObject({ x, y });
+    }
+    for (const [key, value, clamped] of [['w','121','208'], ['h','81','144'], ['x','-5','8'], ['y','999','328']]) {
+      const input = page.locator('#sp-card-' + key);
+      await input.fill(value); await input.blur();
+      await expect(input).toHaveValue(clamped);
+    }
+    const bottom = await rect();
+    await page.locator('#sp-undo').click(); expect(await rect()).toMatchObject({ y: 8 });
+    await page.locator('#sp-redo').click(); expect(await rect()).toEqual(bottom);
+    await page.locator('#sp-lock-position').click();
+    await expect(card).toHaveClass(/is-locked/);
+    await expect(card.locator('.sp-resize-handle')).toHaveCount(0);
+    for (const selector of ['#sp-card-delete', '#sp-card-x', '#sp-card-size', '[data-sp-align="1"]']) {
+      await expect(page.locator(selector)).toBeDisabled();
+    }
+    await card.press('ArrowRight');
+    await page.locator('[data-sp-layout-mode="template"]').click();
+    await expect(page.locator('#sp-layout-error')).toContainText('锁定');
+    expect(await rect()).toEqual(bottom);
+    await page.screenshot({ path: info.outputPath('geometry-locked.png'), fullPage: true });
+    await page.locator('#sp-undo').click(); await expect(card).not.toHaveClass(/is-locked/);
+    await page.locator('#sp-redo').click(); await expect(card).toHaveClass(/is-locked/);
+    await page.locator('#sp-global-settings').click();
+    await page.locator('#sp-display-ref').selectOption('');
+    await page.locator('#sp-display-ref').selectOption('display_main');
+    expect(await rect()).toEqual(bottom);
+    await expect(card).toHaveClass(/is-locked/);
+    await expectDraftOnly(page);
+    await savePanel(page);
+    const saved = (await smartState(page)).screenPanelConfig;
+    expect(saved.pages[0].cards[0].rect).toEqual(bottom);
+    expect(JSON.stringify(saved)).not.toMatch(/editorLocked|freePixels|preview/);
+  });
+
+  test('WEB-PANEL-GEOMETRY-002: rejected drops and collisions preserve valid geometry and redo history', async ({ authPage: page }) => {
+    await page.setViewportSize({ width: 1440, height: 950 });
+    await resetPanel(page); await openPanel(page);
+    await page.locator('[data-sp-layout-mode="canvas"]').click();
+    await page.locator('[data-sp-add="clock"]').click();
+    const canvas = page.locator('#sp-editor-canvas'), clock = canvas.locator('[data-kind="clock"]');
+    const config = () => page.evaluate(() => {
+      const m = (window as any).AppState._spModel;
+      return { rects: m.config.pages[0].cards.map((card: any) => card.rect),
+        redo: !(document.getElementById('sp-redo') as HTMLButtonElement).disabled };
+    });
+    const initial = await config();
+    const status = page.locator('[data-sp-add="status"]');
+    await status.dragTo(clock);
+    await expect(page.locator('#sp-layout-error')).toContainText('空间不足');
+    await status.dragTo(canvas.locator('.sp-device-footer'));
+    await expect(page.locator('#sp-layout-error')).toContainText('导航栏');
+    expect(await config()).toEqual(initial);
+    await status.click();
+    const two = await config();
+    expect(two.rects[1]).toEqual({ x: 224, y: 8, w: 176, h: 72 });
+    await page.locator('[data-sp-align="5"]').click();
+    await page.locator('#sp-undo').click();
+    const before = await config(); expect(before.redo).toBe(true);
+    await page.locator('[data-sp-align="0"]').click();
+    await expect(page.locator('#sp-layout-error')).toContainText('间距');
+    await page.locator('#sp-card-x').fill('223'); await page.locator('#sp-card-x').blur();
+    await expect(page.locator('#sp-card-x')).toHaveValue('224');
+    const box = (await clock.boundingBox())!;
+    await page.mouse.move(box.x + 20, box.y + 20); await page.mouse.down();
+    await page.mouse.move(box.x + 90, box.y + 20, { steps: 6 });
+    await expect(clock).toHaveClass(/is-invalid/);
+    await page.mouse.up();
+    expect(await config()).toEqual(before);
+    await page.locator('#sp-redo').click(); expect((await config()).rects[1].y).toBe(400);
+    await expectDraftOnly(page);
+  });
+
+  test('WEB-PANEL-GEOMETRY-003: snap, keyboard nudging, drag cancellation and preview cannot execute', async ({ authPage: page }, info) => {
+    await page.setViewportSize({ width: 1440, height: 950 });
+    await resetPanel(page); await openPanel(page);
+    await page.locator('[data-sp-layout-mode="canvas"]').click();
+    await page.locator('[data-sp-add="clock"]').click();
+    const canvas = page.locator('#sp-editor-canvas'), clock = canvas.locator('[data-kind="clock"]');
+    const state = () => page.evaluate(() => (window as any).AppState._spModel.config);
+    await expect(canvas).toHaveClass(/is-grid-snapped/);
+    await clock.press('ArrowRight'); await expect(page.locator('#sp-card-x')).toHaveValue('16');
+    await page.locator('#sp-grid-switch').click();
+    await expect(page.locator('#sp-grid-snap')).toHaveAttribute('aria-pressed', 'false');
+    await clock.press('ArrowRight'); await expect(page.locator('#sp-card-x')).toHaveValue('17');
+    await page.locator('#sp-grid-snap').click();
+    await expect(page.locator('#sp-grid-switch')).toHaveAttribute('aria-pressed', 'true');
+    const box = (await clock.boundingBox())!;
+    const drag = async () => {
+      await page.mouse.move(box.x + 30, box.y + 30); await page.mouse.down();
+      await page.mouse.move(box.x + 90, box.y + 90, { steps: 5 });
+    };
+    const before = await state();
+    await drag(); await expect(canvas).toHaveClass(/is-dragging/);
+    await page.keyboard.press('Escape'); await page.mouse.up();
+    await expect(canvas).not.toHaveClass(/is-dragging/);
+    expect(await state()).toEqual(before);
+    await drag(); await page.mouse.up();
+    const moved = await state(), rect = moved.pages[0].cards[0].rect;
+    expect(rect.x % 8).toBe(0); expect(rect.y % 8).toBe(0); expect(rect.x).toBeGreaterThan(17);
+    await page.locator('#sp-undo').click(); expect(await state()).toEqual(before);
+    await page.locator('#sp-redo').click(); expect(await state()).toEqual(moved);
+    await page.locator('#sp-page-motor').click();
+    await expect(canvas.locator('.sp-motor-actions button')).toHaveCount(3);
+    const original = await state();
+    await page.locator('#sp-preview-toggle').click();
+    await expect(page.locator('#sp-preview-toggle')).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.locator('#sp-save-config')).toBeHidden();
+    await expect(page.locator('#sp-inspector')).toBeHidden();
+    await expect(page.locator('.sp-toolbox')).toBeHidden();
+    await expect(canvas.locator('.sp-resize-handle')).toHaveCount(0);
+    const actions = canvas.locator('.sp-motor-actions button');
+    await expect(actions).toHaveCount(3);
+    for (const button of await actions.all()) {
+      await expect(button).toBeDisabled();
+      const box = (await button.boundingBox())!;
+      await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    }
+    await page.locator('#sp-save-config').dispatchEvent('click');
+    await canvas.press('Control+z');
+    await canvas.locator('.sp-device-footer button').first().click();
+    await expect(clock).toBeVisible();
+    await expect(clock).not.toHaveAttribute('tabindex', '0');
+    await page.screenshot({ path: info.outputPath('geometry-preview.png'), fullPage: true });
+    await page.locator('#sp-preview-toggle').click();
+    await clock.click();
+    await expect(clock).toHaveClass(/is-selected/);
+    await expect(clock.locator('.sp-resize-handle')).toBeVisible();
+    expect(await state()).toEqual(original);
+    await expectDraftOnly(page);
   });
 
   test('WEB-PANEL-021: free canvas additions preserve neighbors and cancelled drag rolls back', async ({ authPage }) => {
@@ -574,12 +1138,25 @@ test.describe('Device screen offline workflow', () => {
   test('WEB-PANEL-022: chart connects interleaved sources and preserves actual time gaps', async ({ authPage }) => {
     await resetPanel(authPage); await openPanel(authPage);
     let points = [0, 1, 2, 3].map(i => ({ seq: 1 + i * 7, uptimeMs: 1000 + i * 1000, value: 10 + i, restored: false }));
-    await authPage.route('**/api/periph-exec/history?*', route => route.fulfill({ json: { success: true, data: { points } } }));
+    let release!: () => void;
+    const delayed = new Promise<void>(resolve => { release = resolve; });
+    await authPage.route('**/api/periph-exec/history?*', async route => {
+      await delayed;
+      await route.fulfill({ json: { success: true, data: { points } } });
+    });
     await generateThreeScreens(authPage);
+    const request = authPage.waitForRequest('**/api/periph-exec/history?*');
     await authPage.locator('#sp-page-tabs [data-page-id="trend"]').click();
+    await request;
+    await authPage.locator('[data-sp-layout-mode="canvas"]').click();
+    await authPage.locator('#sp-preview-toggle').click();
+    release();
     const chart = authPage.locator('#sp-editor-canvas .sp-line-chart').first();
     await expect(chart.locator('polyline')).toHaveCount(3);
     await expect(chart.locator('circle')).toHaveCount(4);
+    await expect(authPage.locator('#sp-editor-canvas .sp-panel-card[tabindex], #sp-editor-canvas .sp-resize-handle')).toHaveCount(0);
+    await authPage.locator('#sp-preview-toggle').click();
+    await expect(authPage.locator('#sp-editor-canvas .sp-panel-card[tabindex]').first()).toBeVisible();
     points[2].uptimeMs = 100000; points[3].uptimeMs = 101000;
     await authPage.locator('#sp-preview-refresh-btn').click();
     await expect(chart.locator('polyline')).toHaveCount(2);
@@ -689,7 +1266,23 @@ test.describe('Device screen offline workflow', () => {
     await authPage.locator('#sp-global-settings').click();
     await authPage.locator('#sp-theme-id').selectOption('light');
     await expect(authPage.locator('#sp-editor-canvas')).toHaveAttribute('data-theme', 'light');
-    await authPage.locator('#sp-brightness').evaluate((input: HTMLInputElement)=>{input.value='0';input.dispatchEvent(new Event('input',{bubbles:true}));input.dispatchEvent(new Event('change',{bubbles:true}));});
+    await expect(authPage.locator('#sp-editor-canvas .sp-device-footer .is-active .sp-icon')).toHaveCSS('stroke', 'rgb(0, 122, 116)');
+    const brightness = authPage.locator('#sp-brightness');
+    const before = await brightness.inputValue();
+    await brightness.evaluate((input: HTMLInputElement) => {
+      for (const value of ['50', '23', '0']) {
+        input.value = value;
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await expect(authPage.locator('#sp-brightness-output')).toHaveText('最低亮度');
+    await authPage.locator('#sp-undo').click();
+    await expect(brightness).toHaveValue(before);
+    await expect(authPage.locator('#sp-brightness-output')).toHaveText(before + '%');
+    await expect(authPage.locator('#sp-theme-id')).toHaveValue('light');
+    await authPage.locator('#sp-redo').click();
+    await expect(brightness).toHaveValue('0');
     await authPage.locator('#sp-touch-beep').uncheck();
     await authPage.locator('#sp-confirm-idle').fill('120'); await authPage.locator('#sp-confirm-idle').dispatchEvent('change');
     await authPage.locator('#sp-idle-sleep').selectOption('0');
@@ -766,15 +1359,254 @@ test.describe('Device screen offline workflow', () => {
     await expect(authPage.locator('#sp-weather-key')).toHaveValue('never-persist-this-key');
   });
 
-  test('WEB-PANEL-010: weather update uses saved configuration and respects manual cooldown', async ({ authPage }) => {
+  test('WEB-PANEL-WEATHER-001: keyless city and explicit save fit a narrow inspector and retain the disabled weather binding', async ({ authPage: page }, info) => {
+    await resetPanel(page);
+    expect((await page.request.post('/api/test/smart-panel-reset?weather=open-meteo')).ok()).toBeTruthy();
+    const remote: string[] = [];
+    page.on('request', request => {
+      if (/open-meteo\.com|geonames\.org|creativecommons\.org/.test(new URL(request.url()).hostname)) remote.push(request.url());
+    });
+    await openPanel(page);
+    await expect(page.locator('#sp-generate-four-screen')).toBeHidden();
+    await generateThreeScreens(page);
+    await page.setViewportSize({ width: 360, height: 820 });
+    await selectComponent(page, 'home', 'weather');
+    await expect(page.locator('#sp-card-title')).toHaveValue('天气');
+    await expect(page.locator('#sp-weather-enabled')).toBeChecked();
+    await expect(page.locator('#sp-weather-key')).toBeHidden();
+    await expect(page.locator('#sp-weather-interval')).toBeHidden();
+    await expect(page.locator('#sp-weather-provider')).toHaveValue('open-meteo');
+    await expect(page.locator('#sp-weather-interval')).toHaveValue('1800');
+    await expect(page.locator('#sp-weather-credits a')).toHaveText(['Open-Meteo', 'GeoNames', 'CC BY 4.0']);
+    await page.locator('#sp-weather-location').fill('杭州');
+    const write = page.waitForRequest(r => r.method() === 'POST' && new URL(r.url()).pathname === '/api/screen-panel/weather');
+    await page.locator('#sp-weather-save').click();
+    const payload = (await write).postDataJSON();
+    expect(payload).toMatchObject({ location: '杭州', enabled: true, provider: 'open-meteo', intervalSeconds: 1800 });
+    expect(payload).not.toHaveProperty('apiKey');
+    expect(payload).not.toHaveProperty('clearApiKey');
+    await expect(page.locator('#sp-weather-status')).toContainText('杭州');
+    await expect(page.locator('#sp-dirty-state')).toHaveText('已保存');
+    expect((await smartState(page)).requestCounts['POST /api/screen-panel/config']).toBe(1);
+    await page.locator('#sp-weather-credits').scrollIntoViewIfNeeded();
+    expect(await page.locator('#sp-weather-properties').evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
+    await page.screenshot({ path: info.outputPath('weather-360.png') });
+    await page.locator('#sp-weather-enabled').uncheck();
+    await page.locator('#sp-weather-save').click();
+    await expect(page.locator('#sp-weather-status')).toHaveText('天气已停用');
+    await expect(page.locator('#sp-weather-refresh')).toBeDisabled();
+    await expect(page.locator('#sp-editor-canvas [data-kind="weather"]')).toContainText('天气未开启');
+    expect((await smartState(page)).screenPanelConfig.pages[0].cards.find((card: any) => card.kind === 'weather').sourceRef).toBe('weather.local');
+    expect(remote).toEqual([]);
+  });
+
+  test('WEB-PANEL-WEATHER-002: switching providers keeps the stored key, drops unsaved credentials and preserves English cities', async ({ authPage: page }) => {
+    await resetPanel(page); await openPanel(page); await generateThreeScreens(page);
+    await selectComponent(page, 'home', 'weather');
+    await page.locator('#sp-weather-key').fill('must-not-be-forwarded');
+    await page.locator('#sp-weather-options summary').click();
+    await page.locator('#sp-weather-provider').selectOption('open-meteo');
+    await expect(page.locator('#sp-weather-key')).toHaveValue('');
+    await expect(page.locator('#sp-weather-key')).toBeHidden();
+    await page.locator('#sp-weather-location').fill('New York');
+    const write = page.waitForRequest(r => r.method() === 'POST' && new URL(r.url()).pathname === '/api/screen-panel/weather');
+    await page.locator('#sp-weather-save').click();
+    const payload = (await write).postDataJSON();
+    expect(payload).not.toHaveProperty('apiKey');
+    expect(payload).not.toHaveProperty('clearApiKey');
+    await expect(page.locator('#sp-weather-status')).toContainText('New York');
+    expect((await smartState(page)).screenWeather).toMatchObject({ provider: 'open-meteo', hasApiKey: true });
+    await page.locator('#sp-weather-provider').selectOption('seniverse');
+    await expect(page.locator('#sp-weather-key')).toHaveAttribute('placeholder', '已设置，留空保留');
+    await page.locator('#sp-weather-location').fill('beijing');
+    await page.locator('#sp-weather-save').click();
+    await expect(page.locator('#sp-weather-status')).toContainText('beijing');
+    expect((await smartState(page)).screenWeather).toMatchObject({ provider: 'seniverse', hasApiKey: true, location: 'beijing' });
+  });
+
+  test('WEB-PANEL-WEATHER-003: a saved city starts idle and the inspector and home card catch up without triggering another weather job', async ({ authPage: page }) => {
+    await resetPanel(page);
+    expect((await page.request.post('/api/test/smart-panel-reset?weather=open-meteo')).ok()).toBeTruthy();
+    await openPanel(page);
+    await generateThreeScreens(page);
+    await savePanel(page);
+    await selectComponent(page, 'home', 'weather');
+    const before = (await smartState(page)).requestCounts['POST /api/screen-panel/config'];
+    const reading = { city: '曲靖市', description: '雾', temperature: 7.9, condition: 'fog' };
+    let saved = false, reads = 0, writes = 0;
+    await page.route('**/api/screen-panel/weather*', async route => {
+      const response = await route.fetch();
+      const body = await response.json();
+      if (route.request().method() === 'POST') {
+        expect(route.request().postDataJSON()).toMatchObject({ location: 'qujing', provider: 'open-meteo' });
+        writes++;
+        body.data.status = { status: 'idle', pending: false, preview: {} };
+        saved = true;
+      } else if (saved) {
+        reads++;
+        body.data.status = { status: 'ready', preview: reading, automaticRetryAfterMs: 1800000 };
+      }
+      await route.fulfill({ response, json: body });
+    });
+    await page.route('**/api/screen-panel/state*', async route => {
+      const response = await route.fetch();
+      const body = await response.json();
+      if (saved) body.data.items['weather.local'] = { ...reading, value: 7.9, unit: '°C', quality: 'good' };
+      await route.fulfill({ response, json: body });
+    });
+    await page.locator('#sp-weather-location').fill('qujing');
+    await page.locator('#sp-weather-save').click();
+    await expect(page.locator('#sp-dirty-state')).toHaveText('已保存');
+    await expect(page.locator('#sp-weather-status')).toContainText('曲靖市 · 雾 · 7.9℃', { timeout: 20000 });
+    await expect(page.locator('#sp-editor-canvas [data-kind="weather"]')).toContainText('雾');
+    await expect(page.locator('#sp-weather-location')).toHaveValue('qujing');
+    expect(reads).toBe(1);
+    expect(writes).toBe(1);
+    const state = await smartState(page);
+    expect(state.requestCounts['POST /api/screen-panel/weather/refresh'] || 0).toBe(0);
+    expect(state.requestCounts['POST /api/screen-panel/config']).toBe(before);
+  });
+
+  test('WEB-PANEL-WEATHER-004: picture brightness and a speaker touch tone do not require a hardware buzzer', async ({ authPage: page }) => {
+    await resetPanel(page); await openPanel(page);
+    await page.locator('#sp-global-settings').click();
+    await page.route('**/api/screen-panel/state*', async route => {
+      const response = await route.fetch();
+      const body = await response.json();
+      body.data.capabilities = { brightnessContinuous: true, brightnessSoftware: true, touchBeep: true, buzzer: false, touchReady: true };
+      await route.fulfill({ response, json: body });
+    });
+    await page.locator('#sp-preview-refresh-btn').dispatchEvent('click');
+    await expect(page.locator('#sp-brightness-output')).toContainText('画面');
+    await expect(page.locator('#sp-brightness')).toBeEnabled();
+    await expect(page.locator('#sp-touch-beep')).toBeEnabled();
+    await expect(page.locator('[data-sp-add="touch-beep"]')).toBeEnabled();
+    await expect(page.locator('[data-sp-add="buzzer"]')).toBeDisabled();
+    await expect(page.locator('[data-sp-add="buzzer"]')).toHaveText('蜂鸣器');
+  });
+
+  test('WEB-PANEL-010: weather update completes before a city edit blocks further requests', async ({ authPage }) => {
     await resetPanel(authPage); await openPanel(authPage); await generateThreeScreens(authPage); await selectComponent(authPage,'home','weather');
+    // The initial preview already shows 26.5°C. Wait for the current job's readback.
+    const readback = authPage.waitForResponse(response =>
+      response.request().method() === 'GET' && new URL(response.url()).pathname === '/api/screen-panel/weather/refresh');
     await authPage.locator('#sp-weather-refresh').click();
+    expect((await readback).ok()).toBeTruthy();
+    await expect(authPage.locator('#sp-weather-refresh')).toBeEnabled();
     await expect(authPage.locator('#sp-weather-status')).toContainText('26.5℃');
     await authPage.locator('#sp-weather-location').fill('beijing');
     await authPage.locator('#sp-weather-refresh').click();
     await expect(authPage.locator('#sp-page-message')).toContainText('请先保存天气配置');
     expect((await smartState(authPage)).requestCounts['POST /api/screen-panel/weather/refresh']).toBe(1);
+  });
 
+  test('WEB-PANEL-010A: manual cooldown keeps the latest weather visible and blocks duplicate refreshes', async ({ authPage: page }) => {
+    await resetPanel(page); await openPanel(page); await generateThreeScreens(page); await selectComponent(page,'home','weather');
+    await page.route('**/api/screen-panel/weather/refresh*', async route => {
+      if (route.request().method() !== 'GET') return route.continue();
+      const response = await route.fetch();
+      const body = await response.json();
+      body.data.preview.temperature = 12.3;
+      body.data.manualRetryAfterMs = 300000;
+      body.data.automaticRetryAfterMs = 1800000;
+      await route.fulfill({ response, json: body });
+    });
+    const button = page.locator('#sp-weather-refresh');
+    await button.click();
+    await expect(page.locator('#sp-weather-status')).toContainText('12.3℃');
+    await expect(button).toBeDisabled();
+    await button.evaluate((element: HTMLButtonElement) => element.click());
+    const state = await smartState(page);
+    expect(state.requestCounts['POST /api/screen-panel/weather/refresh']).toBe(1);
+    expect(state.requestCounts['GET /api/screen-panel/weather/refresh']).toBe(1);
+  });
+
+  test('WEB-PANEL-STEPPER-EMPTY: direct stepper tab saves without a controller and stays unbound when one appears', async ({ authPage: page }, testInfo) => {
+    await resetPanel(page);
+    const choices = '**/api/screen-panel/choices*';
+    await page.route(choices, async route => {
+      const response = await route.fetch();
+      const body = await response.json();
+      body.data.items = body.data.items.filter((item: any) => item.type !== 'motor');
+      body.data.total = body.data.items.length;
+      await route.fulfill({ response, json: body });
+    });
+    await openPanel(page);
+    const button = page.getByRole('button', { name: '＋步进电机', exact: true });
+    await expect(button).toBeVisible();
+    await button.click();
+    const card = page.locator('#sp-editor-canvas [data-kind="motor"]');
+    await expect(card).toContainText('未绑定');
+    await expect(page.locator('#sp-card-control option')).toHaveText(['请先配置 Modbus 电机']);
+    await expect(card.locator('.sp-motor-preview button:enabled')).toHaveCount(0);
+    await expectDraftOnly(page);
+    await savePanel(page);
+    const saved = (await smartState(page)).screenPanelConfig;
+    expect(saved.settings.homePageId).toBe('home');
+    expect(saved.pages[1].cards[0]).toMatchObject({ kind: 'control', visualType: 'motor', requireConfirmation: true });
+    expect(saved.pages[1].cards[0]).not.toHaveProperty('controlRef');
+    await page.unroute(choices);
+    await page.reload(); await openPanel(page);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(button).toBeVisible();
+    await page.locator('#sp-editor-canvas .sp-device-footer button').filter({ hasText: '步进电机' }).click();
+    await expect(card).toContainText('未绑定');
+    await page.screenshot({ path: testInfo.outputPath('stepper-unbound-390.png'), fullPage: true });
+    await card.click();
+    await expect(page.locator('#sp-card-control')).toHaveValue('');
+    await expect(page.locator('#sp-card-control option[value="motor.1.12345678"]')).toHaveCount(1);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBeTruthy();
+    const counts = (await smartState(page)).requestCounts;
+    expect(Object.keys(counts).filter(key => key.startsWith('POST ') && /\/run|\/action|\/command|\/execute/.test(key) && counts[key])).toEqual([]);
+  });
+
+  test('WEB-PANEL-STEPPER: append draggable stepper tab, bind explicitly, save and reload without commands', async ({ authPage: page }, testInfo) => {
+    await resetPanel(page);
+    await page.setViewportSize({ width: 1440, height: 960 });
+    await openPanel(page);
+    await page.locator('[data-sp-add="clock"]').click();
+    await page.locator('#sp-card-title').fill('保留首页');
+    await page.locator('#sp-page-preset').selectOption({ label: '步进电机' });
+    await page.locator('#sp-page-add').click();
+    const canvas = page.locator('#sp-editor-canvas');
+    const card = canvas.locator('[data-kind="motor"]');
+    await expect(card).toHaveCount(1);
+    await expect(card.locator('.sp-motor-actions button')).toHaveText(['正转', '停止', '反转']);
+    await expect(card.locator('.sp-motor-preview button:enabled')).toHaveCount(0);
+    // The management page's light theme must not override the simulated panel.
+    await expect(card.locator('.sp-motor-preview small').first()).toHaveCSS('color', 'rgb(157, 180, 198)');
+    await expect(page.locator('#sp-card-control')).toHaveValue('');
+    await expect(page.locator('#sp-card-confirm')).toBeChecked();
+    await expect(card).toContainText('未绑定');
+    await page.locator('#sp-card-control').selectOption('motor.1.12345678');
+    const rect = () => page.evaluate(() => (window as any).AppState._spModel.config.pages[1].cards[0].rect);
+    const initial = await rect();
+    const handle = (await card.locator('.sp-resize-handle').boundingBox())!;
+    await page.mouse.move(handle.x + 8, handle.y + 8);
+    await page.mouse.down();
+    await page.mouse.move(handle.x - 32, handle.y - 16, { steps: 5 });
+    await page.mouse.up();
+    const resized = await rect();
+    expect(resized.w).toBeLessThan(initial.w);
+    expect(resized.h).toBeLessThan(initial.h);
+    await canvas.screenshot({ path: testInfo.outputPath('stepper-tab.png') });
+    await expectDraftOnly(page);
+    await savePanel(page);
+    const saved = (await smartState(page)).screenPanelConfig;
+    expect(saved.settings.homePageId).toBe('home');
+    expect(saved.pages[0].cards[0].title).toBe('保留首页');
+    expect(saved.pages[1]).toMatchObject({ title: '步进电机', layoutMode: 'canvas' });
+    expect(saved.pages[1].cards[0]).toMatchObject({ kind: 'control', visualType: 'motor', controlRef: 'motor.1.12345678',
+      requireConfirmation: true, motorSpeed: 10, motorPulse: 100, motorSpeedStep: 1, motorPulseStep: 100, rect: resized });
+    await page.reload(); await openPanel(page);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await canvas.locator('.sp-device-footer button').filter({ hasText: '步进电机' }).click();
+    await expect(card).toBeVisible();
+    expect(await rect()).toEqual(resized);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBeTruthy();
+    await canvas.screenshot({ path: testInfo.outputPath('stepper-tab-390.png') });
+    const counts = (await smartState(page)).requestCounts;
+    expect(Object.keys(counts).filter(key => key.startsWith('POST ') && /\/run|\/action|\/command|\/execute/.test(key) && counts[key])).toEqual([]);
   });
 
   test('WEB-PANEL-MOTOR-ROW: forward stop reverse share one row without executing commands', async ({ authPage }, testInfo) => {
@@ -790,8 +1622,21 @@ test.describe('Device screen offline workflow', () => {
       await expect(buttons.nth(0)).toHaveClass('sp-motor-forward');
       await expect(buttons.nth(1)).toHaveClass('sp-motor-stop');
       await expect(buttons.nth(2)).toHaveClass('sp-motor-reverse');
-      const colors = await buttons.evaluateAll(elements => elements.map(element => getComputedStyle(element).backgroundColor));
-      expect(colors).toEqual(['rgba(90, 207, 155, 0.18)', 'rgba(240, 112, 117, 0.18)', 'rgba(69, 201, 218, 0.16)']);
+      const colors = await buttons.evaluateAll(elements => elements.map((element, index) => {
+        const swatch = document.createElement('span');
+        swatch.style.color = ['var(--success)', 'var(--danger)', 'var(--sp-accent)'][index];
+        element.appendChild(swatch);
+        const expected = getComputedStyle(swatch).color;
+        swatch.remove();
+        const style = getComputedStyle(element);
+        return { color: style.color, border: style.borderTopColor, background: style.backgroundColor, expected };
+      }));
+      for (const item of colors) {
+        expect(item.color).toBe(item.expected);
+        expect(item.border).toBe(item.expected);
+      }
+      expect(new Set(colors.map(item => item.color)).size).toBe(3);
+      expect(new Set(colors.map(item => item.background)).size).toBe(3);
       const boxes = await buttons.evaluateAll(elements => elements.map(element => {
         const box = element.getBoundingClientRect();
         return { x: box.x, y: box.y, width: box.width, height: box.height, fits: element.scrollWidth <= element.clientWidth && element.scrollHeight <= element.clientHeight };
@@ -859,15 +1704,52 @@ test.describe('Device screen offline workflow', () => {
 
   test('WEB-PANEL-017: unified editor has no toolbar overlap', async ({ authPage }, testInfo) => {
     await resetPanel(authPage); await openPanel(authPage); await generateThreeScreens(authPage); await savePanel(authPage);
-    for(const width of [1440,390]) {
+    for(const width of [1440,1280,1201,1024,768,390,360,320]) {
       await authPage.setViewportSize({width,height:900}); await openEditor(authPage);
-      const bounds = await authPage.evaluate(()=>{const canvas=document.getElementById('sp-editor-frame')!.getBoundingClientRect(),save=document.querySelector('.sp-save-bar')!.getBoundingClientRect();return {canvasBottom:canvas.bottom,saveTop:save.top};});
-      expect(bounds.saveTop).toBeGreaterThanOrEqual(bounds.canvasBottom);
+      const bounds = await authPage.evaluate(() => {
+        const canvas = document.getElementById('sp-editor-frame')!.getBoundingClientRect();
+        const save = document.querySelector('.sp-save-bar')!.getBoundingClientRect();
+        const controls = [...document.querySelectorAll<HTMLElement>(
+          '.sp-save-bar button,.sp-canvas-toolbar button,.sp-toolbox-nav button,#sp-canvas-size'
+        )].filter(el => el.getBoundingClientRect().width);
+        const issues: string[] = [];
+        controls.forEach((el, i) => {
+          const rect = el.getBoundingClientRect();
+          const parent = el.closest('.sp-save-bar,.sp-canvas-toolbar,.sp-toolbox-nav')!.getBoundingClientRect();
+          const label = el.id || el.innerText;
+          if (rect.left < Math.max(0, parent.left) - 1 || rect.right > Math.min(innerWidth, parent.right) + 1 ||
+            rect.top < parent.top - 1 || rect.bottom > parent.bottom + 1 ||
+            el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1) issues.push(label);
+          for (const sibling of controls.slice(0, i)) {
+            const other = sibling.getBoundingClientRect();
+            if (Math.min(rect.right, other.right) - Math.max(rect.left, other.left) > 1 &&
+              Math.min(rect.bottom, other.bottom) - Math.max(rect.top, other.top) > 1) {
+              issues.push(label + ' overlaps ' + sibling.id);
+            }
+          }
+        });
+        return { canvasTop: canvas.top, saveBottom: save.bottom, issues };
+      });
+      await expect(authPage.locator('.sp-save-bar')).toBeVisible();
+      expect(bounds.saveBottom).toBeLessThanOrEqual(bounds.canvasTop);
+      expect(bounds.issues, `toolbar at ${width}px`).toEqual([]);
       await authPage.locator('#sp-runtime-badge').scrollIntoViewIfNeeded();
+      await expect(authPage.locator('#sp-save-config')).toBeVisible();
+      if (![1440, 1280, 390, 320].includes(width)) continue;
       await authPage.screenshot({path:testInfo.outputPath(`normal-editor-${width}.png`),fullPage:true});
-        await expect(authPage.locator('#sp-save-config')).toBeVisible();
+      await authPage.locator('#sp-preview-toggle').click();
+      await expect(authPage.locator('#sp-save-config')).toBeHidden();
       await authPage.screenshot({path:testInfo.outputPath(`normal-preview-${width}.png`),fullPage:true});
+      await authPage.locator('#sp-preview-toggle').click();
     }
+    // Verify that editor chrome follows a changed host palette, independently
+    // of the configured display theme inside the device preview.
+    await authPage.locator('#screen-panel-page').evaluate(el => {
+      el.style.setProperty('--primary', '#00815b');
+      el.style.setProperty('--primary-light', '#e6fff7');
+    });
+    await expect(authPage.locator('#sp-grid-snap')).toHaveCSS('color', 'rgb(0, 129, 91)');
+    await expect(authPage.locator('#sp-grid-snap')).toHaveCSS('background-color', 'rgb(230, 255, 247)');
   });
 
   test('WEB-PANEL-006: production DISPLAY descriptors support SPI selection and RGB roundtrip', async ({ authPage, navigateTo }) => {

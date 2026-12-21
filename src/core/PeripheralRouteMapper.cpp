@@ -274,6 +274,7 @@ void addDisplayParams(JsonObject params, const PeripheralConfig& config) {
     FastBee::setFixedJsonField(params, "touchBuzzerDurationMs", display.touchBuzzerDurationMs);
     FastBee::setFixedJsonField(params, "controlInactiveMask", display.controlInactiveMask);
     FastBee::setFixedJsonField(params, "controlTouchIntMask", display.controlTouchIntMask);
+    if (display.controlCsMask) FastBee::setFixedJsonField(params, "controlCsMask", display.controlCsMask);
     JsonObject pins = params["pins"].to<JsonObject>();
     FastBee::setFixedJsonField(pins, "mosi", display.mosi);
     FastBee::setFixedJsonField(pins, "sclk", display.sclk);

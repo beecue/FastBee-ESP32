@@ -233,7 +233,7 @@
         var models = [];
         var rules = Array.isArray(input.rules) ? input.rules : [];
         rules.forEach(function (rule) {
-            if (!isObject(rule) || rule.enabled !== true) return;
+            if (!isObject(rule)) return;
             var actions = Array.isArray(rule.actions) ? rule.actions : [];
             var triggers = Array.isArray(rule.triggers) ? rule.triggers : [];
             var platformTrigger = null;
@@ -243,6 +243,14 @@
                     break;
                 }
             }
+            if (rule.enabled !== true) {
+                if (actions.some(function (action) {
+                    return isObject(action) && (Number(action.actionType) === SENSOR_READ_ACTION ||
+                        (platformTrigger && isValueReceivingControl(action)));
+                })) warn(warnings, 'PENDING_RULE', '规则 ' + (rule.id || '') + ' 尚未启用，未导出候选映射');
+                return;
+            }
+            var controlIds = Object.create(null);
             var mappable = 0;
             if (typeof rule.scriptContent === 'string' && rule.scriptContent.trim() !== '') {
                 warn(warnings, 'UNMAPPED_RULE',
@@ -257,7 +265,11 @@
                     return;
                 }
                 if (platformTrigger && isValueReceivingControl(action)) {
-                    models.push(functionModel(rule, platformTrigger, action));
+                    // One platform command may fan out to several outputs in the same rule.
+                    var control = functionModel(rule, platformTrigger, action);
+                    if (hasKey(controlIds, control.identifier)) return;
+                    controlIds[control.identifier] = true;
+                    models.push(control);
                     mappable++;
                     return;
                 }
@@ -325,6 +337,9 @@
         if (!hasKey(bundle, 'targetProductId')) bundle.product = buildProduct(input);
         var device = isObject(input.device) ? input.device : {};
         bundle.thingsModels = buildThingsModels(input, warnings);
+        if (!bundle.thingsModels.length) {
+            warn(warnings, 'NO_MODELS', '未找到可映射的上报、控制或事件，仅包含设备及产品关联');
+        }
         bundle.devices = [{
             deviceName: usable(device.deviceName) || usable(device.deviceId) || 'fastbee',
             serialNumber: resolveSerialNumber(input, warnings),

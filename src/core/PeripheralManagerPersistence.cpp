@@ -295,6 +295,7 @@ void serializePersistedPeripheral(JsonObject obj, const PeripheralConfig& config
         FastBee::setFixedJsonField(params, "touchBuzzerDurationMs", display.touchBuzzerDurationMs);
         FastBee::setFixedJsonField(params, "controlInactiveMask", display.controlInactiveMask);
         FastBee::setFixedJsonField(params, "controlTouchIntMask", display.controlTouchIntMask);
+        if (display.controlCsMask) FastBee::setFixedJsonField(params, "controlCsMask", display.controlCsMask);
         JsonObject namedPins = params["pins"].to<JsonObject>();
         FastBee::setFixedJsonField(namedPins, "mosi", display.mosi);
         FastBee::setFixedJsonField(namedPins, "sclk", display.sclk);
@@ -622,12 +623,20 @@ bool parsePersistedPeripheral(JsonObject obj, PeripheralConfig& config, String& 
 #define LOAD_DISPLAY_EXTRA(field, minimum, maximum) \
             config.params.display.field = static_cast<decltype(config.params.display.field)>( \
                 readDisplayExtra(params[#field], config.params.display.field, minimum, maximum))
-            LOAD_DISPLAY_EXTRA(rgbFrequency, 1000000, 16000000);
+            // The writer includes zero-valued, unused timings on old SPI screens.
+            const bool spi = strcmp(backend, "spi_tft") == 0;
+            const int32_t minClock = spi && params["rgbFrequency"].is<int32_t>() &&
+                params["rgbFrequency"].as<int32_t>() == 0 ? 0 : 1000000;
+#if FASTBEE_BOARD_OSPTEK_4PRO
+            LOAD_DISPLAY_EXTRA(rgbFrequency, minClock, 21000000);
+#else
+            LOAD_DISPLAY_EXTRA(rgbFrequency, minClock, 16000000);
+#endif
             LOAD_DISPLAY_EXTRA(hsyncFrontPorch, 0, 1023);
-            LOAD_DISPLAY_EXTRA(hsyncPulseWidth, 1, 1023);
+            LOAD_DISPLAY_EXTRA(hsyncPulseWidth, spi ? 0 : 1, 1023);
             LOAD_DISPLAY_EXTRA(hsyncBackPorch, 0, 1023);
             LOAD_DISPLAY_EXTRA(vsyncFrontPorch, 0, 1023);
-            LOAD_DISPLAY_EXTRA(vsyncPulseWidth, 1, 1023);
+            LOAD_DISPLAY_EXTRA(vsyncPulseWidth, spi ? 0 : 1, 1023);
             LOAD_DISPLAY_EXTRA(vsyncBackPorch, 0, 1023);
             LOAD_DISPLAY_EXTRA(controlAddress, 0, 127);
             LOAD_DISPLAY_EXTRA(controlResetMask, 0, 255);
@@ -637,6 +646,7 @@ bool parsePersistedPeripheral(JsonObject obj, PeripheralConfig& config, String& 
             LOAD_DISPLAY_EXTRA(touchBuzzerDurationMs, 20, 150);
             LOAD_DISPLAY_EXTRA(controlInactiveMask, 0, 255);
             LOAD_DISPLAY_EXTRA(controlTouchIntMask, 0, 255);
+            LOAD_DISPLAY_EXTRA(controlCsMask, 0, 255);
 #undef LOAD_DISPLAY_EXTRA
             if (!config.params.display.controlMasksDisjoint()) {
                 parseError = "DISPLAY_CONTROL_INVALID: control masks must be disjoint";
@@ -676,6 +686,9 @@ bool parsePersistedPeripheral(JsonObject obj, PeripheralConfig& config, String& 
                     config.params.display.rgbDataPins[i] = static_cast<int8_t>(
                         readDisplayExtra(rgbPins[i], -1, -1, 127));
                 }
+            }
+            if (!config.params.display.boardWiringValid()) {
+                parseError = "DISPLAY_BOARD_WIRING_INVALID";
             }
             if (!config.params.display.controlTouchSyncValid()) {
                 parseError = "DISPLAY_CONTROL_INVALID: invalid touch INT reset control";
@@ -722,7 +735,9 @@ bool peripheralImportFieldsMatch(JsonVariantConst supplied, JsonVariantConst nor
     if (supplied.is<JsonObjectConst>()) {
         if (!normalized.is<JsonObjectConst>()) return false;
         for (JsonPairConst field : supplied.as<JsonObjectConst>()) {
-            if (!peripheralImportFieldsMatch(field.value(), normalized[field.key()], depth + 1)) return false;
+            if (!peripheralImportFieldsMatch(field.value(), normalized[field.key()], depth + 1)) {
+                return false;
+            }
         }
         return true;
     }
@@ -785,6 +800,17 @@ bool validateImportedPeripheralRelations(const std::vector<PeripheralConfig>& ca
                 config.params.gpio.channel == other.params.gpio.channel) {
                 error = "CONFIG_IMPORT_CHANNEL_CONFLICT"; return false;
             }
+#if FASTBEE_BOARD_OSPTEK_4PRO
+            if (config.isExpanderChannel() && other.osptekBoardIo() &&
+                other.id == config.params.gpio.providerId) {
+                if (!other.osptekIoChannelAllowed(config)) {
+                    error = "CONFIG_IMPORT_OSPTEK_IO_CHANNEL_INVALID"; return false;
+                }
+                if (config.type == PeripheralType::GPIO_DIGITAL_OUTPUT && config.enabled) {
+                    error = "CONFIG_IMPORT_OSPTEK_OUTPUT_SAVE_DISABLED_FIRST"; return false;
+                }
+            }
+#endif
         }
         if (importedDigitalInput(config) && config.params.gpio.pairedInputId[0]) {
             bool found = false;
@@ -931,9 +957,6 @@ bool PeripheralManager::prepareConfigurationImportFile(const char* path,
             FastBee::ConfigMigration::MigrationJsonDocument entry;
             const auto parsed = deserializeJson(entry,raw,entryBytes);
             if (parsed == DeserializationError::NoMemory) {
-                error = "MIGRATION_MEMORY_PRESSURE"; return false;
-            }
-            if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) < 32768) {
                 error = "MIGRATION_MEMORY_PRESSURE"; return false;
             }
             if (parsed || entry.overflowed()) {

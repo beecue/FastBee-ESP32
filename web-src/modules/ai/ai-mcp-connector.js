@@ -5,10 +5,10 @@
  * - 公司授权码只随配对请求上报；连接器 token 只存 sessionStorage，均不写设备 Flash、URL、日志或模型上下文；
  * - 只执行固定类型白名单任务，拒绝任何携带 URL/方法的任务；
  * - 设备调用使用页面现有同源认证；写操作仅限 Task 4 固定配置预检/应用/回读/回滚事务；
- * - 长轮询等待上限 20 秒；页面离线/离页时停止轮询并上报最后状态，页面 hidden 默认同样停止，
- *   仅当用户对当前配对会话显式 setBackgroundAllowed(true) 时 hidden 继续工作（随同一 sessionStorage
- *   会话保存，默认 false，不是全局持久偏好，不自动配对）；pagehide/offline/revoke/会话到期仍停止，
- *   bfcache 恢复（pageshow persisted）自动继续；
+ * - 长轮询等待上限 20 秒；页面离线/离页时停止轮询并上报最后状态。自助配对会话在页面仍打开时
+ *   hidden 继续工作，无需后台配置；其他会话仅当用户显式 setBackgroundAllowed(true) 时 hidden 继续工作
+ *   （随同一 sessionStorage 会话保存，默认 false，不是全局持久偏好，不自动配对）；
+ *   pagehide/offline/revoke/会话到期仍停止，bfcache 恢复（pageshow persisted）自动继续；
  * - 连续失败达到上限后停机并上报最后状态，失效会话不会无限轮询/心跳；
  * - 令牌 15 分钟到期前自动续期，到达云端 8 小时总会话上限后停止并清除会话；
  *   后台定时器延迟后轮询/心跳恢复时按绝对时间复核 token/会话到期，绝不携带已到期 token 继续。
@@ -29,6 +29,7 @@
     var MAX_CAPABILITIES_BYTES = 15360;
     var TOKEN_REFRESH_MARGIN_MS = 60000;
     var HEARTBEAT_INTERVAL_MS = 60000;
+    var HEARTBEAT_REQUEST_TIMEOUT_MS = 30000;
     var POLL_RETRY_BASE_MS = 2000;
     var POLL_RETRY_MAX_MS = 30000;
     var REFRESH_RETRY_BASE_MS = 2000;
@@ -39,13 +40,17 @@
     // 固定任务类型白名单；云端任务不允许携带 URL/任意方法，只允许下列类型与字段
     var SECTION_PATHS = {
         'device': '/api/device/config',
-        'features': '/api/features/config',
-        'peripherals': '/api/peripherals',
+        'features': '/api/features/status',
+        'peripherals': '/api/peripherals/config',
         'periphExec': '/api/periph-exec',
         'ruleScripts': '/api/rule-script',
         'protocol': '/api/protocol/config',
         'network': '/api/network/config',
         'screenPanel': '/api/screen-panel/config'
+    };
+    var LIGHT_SNAPSHOT_PATHS = {
+        'peripherals': SECTION_PATHS.peripherals,
+        'periphExec': SECTION_PATHS.periphExec
     };
     var SNAPSHOT_SECTIONS = Object.assign({ aiKey: true, weather: true, irKeys: true, rfKeys: true,
         sdRecorder: true }, Object.keys(SECTION_PATHS).reduce(function (rows, key) {
@@ -81,9 +86,17 @@
     var consecutiveErrors = 0;
     var refreshFailures = 0;
     var lastState = 'online';
+    var sampleTimer = null;
+    var resourceSample = null;
+    var resourceSamplePending = false;
+    var sessionGeneration = 0;
+    var lastHeartbeatAt = 0;
+    var lastHeartbeatError = '';
     var pollAwaitingRefresh = false;
     var refreshInFlight = false;
     var activePollWaitMs = MAX_POLL_WAIT_MS;
+    var enterpriseController = null;
+    var voicePending = null;
 
     // ---------- 设备同源只读调用（页面现有认证，不引入新凭据） ----------
 
@@ -106,6 +119,8 @@
 
     function _deviceGet(path) {
         function unwrap(resp) {
+            // /metrics is a raw JSON object. Older builds use the regular envelope.
+            if (path === '/api/system/metrics' && resp && resp.heap && resp.success === undefined) return resp;
             if (_managedDevicePath(path)) return _unwrapManaged(path, resp);
             if (!resp || resp.success !== true) throw new Error('DEVICE_API_FAILED');
             return resp.data;
@@ -141,8 +156,38 @@
         });
     }
 
+    function _deviceGetPeripheralConfig() {
+        return _deviceFetch('/api/peripherals/config', { credentials: 'same-origin' },
+            _deviceTimeoutMs('/api/peripherals/config')).then(function (resp) {
+            return resp.json().then(function (body) {
+                if (!resp.ok || !body || !Array.isArray(body.peripherals)) throw new Error('DEVICE_API_FAILED');
+                return body;
+            });
+        });
+    }
+
     function _isObject(value) {
         return !!value && typeof value === 'object' && !Array.isArray(value);
+    }
+
+    function _persistedExecutionRules(rows) {
+        return rows.map(function (row) {
+            var normalized = Object.assign({}, row);
+            if (Array.isArray(normalized.triggers)) normalized.triggers = normalized.triggers.map(function (trigger) {
+                var item = Object.assign({}, trigger);
+                delete item.lastTriggerTime;
+                delete item.triggerCount;
+                delete item.triggerPeriphName;
+                return item;
+            });
+            if (Array.isArray(normalized.actions)) normalized.actions = normalized.actions.map(function (action) {
+                var item = Object.assign({}, action);
+                delete item.targetPeriphName;
+                delete item.targetPeriphType;
+                return item;
+            });
+            return normalized;
+        });
     }
 
     function _validOperationState(state) {
@@ -245,17 +290,22 @@
 
     // ---------- 云端调用（token 只在 Authorization 头，绝不进 URL） ----------
 
-    function _cloudPost(url, body, token, signal, keepalive) {
+    function _cloudPost(url, body, token, signal, keepalive, timeoutMs) {
         var headers = { 'Content-Type': 'application/json' };
         if (token) {
             headers['Authorization'] = 'Bearer ' + token;
         }
+        var controller = timeoutMs ? new AbortController() : null;
+        var timer = controller ? setTimeout(function () { controller.abort(); }, timeoutMs) : null;
+        var abort = controller ? function () { controller.abort(); } : null;
+        if (signal && controller) signal.addEventListener('abort', abort, { once: true });
         return window.fetch(url, {
             method: 'POST',
             headers: headers,
             body: JSON.stringify(body || {}),
             credentials: 'omit',
-            signal: signal,
+            redirect: /\/connector\/v1\/(pair|voice\/authorize)$/.test(url) ? 'error' : 'follow',
+            signal: controller ? controller.signal : signal,
             keepalive: !!keepalive
         }).then(function (resp) {
             return resp.json().then(function (data) {
@@ -263,6 +313,9 @@
             }, function () {
                 return { status: resp.status, body: {} };
             });
+        }).finally(function () {
+            if (timer) clearTimeout(timer);
+            if (signal && controller) signal.removeEventListener('abort', abort);
         });
     }
 
@@ -298,8 +351,8 @@
     var EXEC_TRIGGER_TYPES_PATH = '/api/periph-exec/trigger-types';
     var EXEC_EVENTS_PATH = '/api/periph-exec/events/static';
     var EXEC_ACTION_TYPES_PATH = '/api/periph-exec/action-types';
-    var EXEC_CONTROLS_PATH = '/api/periph-exec/controls';
-    var EXEC_REVISION_PATH = '/api/mcp/capabilities';
+    var EXEC_CONTROLS_PATH = '/api/periph-exec/controls?catalog=1';
+    var EXEC_REVISION_PATH = '/api/mcp/capabilities?metadata=1';
     var EXEC_CATALOG_SCHEMA_VERSION = 1;
     var EXEC_CONTROL_GROUPS = ['gpio', 'modbus', 'system', 'script', 'sensor', 'other'];
     // 执行目录的独立传输上界（独立于能力载荷预算）：
@@ -511,13 +564,23 @@
         return compact;
     }
 
-    function _buildCapabilities(sysCaps, catalog, execution, mcpCapabilities) {
+    function _buildCapabilities(sysCaps, catalog, execution, mcpCapabilities, summary) {
         if (!sysCaps && !catalog && !execution && !mcpCapabilities) return null;
         var combined = {};
         if (sysCaps && typeof sysCaps === 'object') {
             for (var key in sysCaps) {
                 if (Object.prototype.hasOwnProperty.call(sysCaps, key)) combined[key] = sysCaps[key];
             }
+        }
+        // Whitelist measurements only. Never forward network identifiers or the raw summary.
+        if (summary && summary.device && Number.isSafeInteger(summary.device.flashSize)) {
+            combined.flashBytes = summary.device.flashSize;
+        }
+        if (summary && summary.memory && Number.isSafeInteger(summary.memory.psramTotal)) {
+            combined.psramBytes = summary.memory.psramTotal;
+        }
+        if (summary && summary.network && typeof summary.network.connected === 'boolean') {
+            combined.networkAtRegistration = summary.network.connected;
         }
         if (mcpCapabilities && typeof mcpCapabilities === 'object') {
             if (mcpCapabilities.limits && typeof mcpCapabilities.limits === 'object') {
@@ -565,7 +628,7 @@
             // 执行目录（trigger-types + events/static）：云端外设执行规则工具的 schema 来源；
             // 读取失败时继续配对但不携带目录，云端规则工具失败关闭
             () => _fetchExecutionCatalog(),
-            () => _deviceGetRaw('/api/mcp/capabilities')
+            () => _deviceGetRaw(EXEC_REVISION_PATH)
         ]);
         {
             var info = results[0] || {};
@@ -578,7 +641,7 @@
                 chipModel: chip.model || '',
                 firmwareVersion: (sys.device && sys.device.firmwareVersion) || '',
                 schemaVersion: SCHEMA_VERSION,
-                capabilities: _buildCapabilities(results[1], results[3], results[4], results[5]),
+                capabilities: _buildCapabilities(results[1], results[3], results[4], results[5], sys),
                 // 执行目录独立有界传输（不占能力载荷预算；云端独立列存储）
                 executionCatalog: results[4] && results[4].failed === false ? results[4].catalog : null
             };
@@ -589,6 +652,15 @@
     // 自助配对码建立的会话持久化 selfService 标记，旧管理员会话 JSON 形状不变
     function _openPairSession(base, body, fallbackDeviceId, selfService) {
         if (body && body.connectorToken) {
+            cancelVoiceTrial();
+            sessionGeneration++;
+            // The pending heartbeat may remain scheduled, but its sample belongs to the previous pairing.
+            clearTimeout(sampleTimer);
+            sampleTimer = null;
+            resourceSample = null;
+            resourceSamplePending = false;
+            lastHeartbeatAt = 0;
+            lastHeartbeatError = '';
             session = {
                 cloudBase: base,
                 token: body.connectorToken,
@@ -598,6 +670,8 @@
             };
             if (selfService === true) session.selfService = true;
             _save();
+            // 在新会话首次心跳前清除上一个会话的试用选择和待确认请求。
+            _notifyStatus();
             return { ok: true, deviceId: session.deviceId };
         }
         return { ok: false, error: (body && body.code) || 'PAIR_FAILED' };
@@ -608,11 +682,18 @@
         if (!device.deviceId || !device.macAddress) {
             return Promise.resolve({ ok: false, error: 'DEVICE_API_FAILED' });
         }
+        var controller = selfService ? null : enterpriseController;
         return _cloudPost(base + path, { code: code, origin: window.location.origin, device: device },
-            null, null, false).then(function (resp) {
+            null, controller && controller.signal, false).then(function (resp) {
+                if (controller && controller.signal.aborted) return { ok: false };
                 if (resp.status === 200) return _openPairSession(base, resp.body, device.deviceId, selfService);
                 return { ok: false, error: (resp.body && resp.body.code) || 'PAIR_FAILED' };
             });
+    }
+
+    function cancelEnterprisePair() {
+        if (enterpriseController) enterpriseController.abort();
+        enterpriseController = null;
     }
 
     function pair(cloudBase, code, authorizationCode) {
@@ -621,11 +702,23 @@
             return Promise.resolve({ ok: false, error: 'INVALID_ARGUMENT' });
         }
         var base = cloudBase.replace(/\/+$/, '');
-        return _collectDeviceInfo().then(function (device) {
+        cancelEnterprisePair();
+        var controller = enterpriseController = new AbortController();
+        var timeout = setTimeout(function () { controller.abort(); }, 90000);
+        var cancelled = new Promise(function (resolve) {
+            controller.signal.addEventListener('abort', function () { resolve({ ok: false }); }, { once: true });
+        });
+        var request = _collectDeviceInfo().then(function (device) {
+            if (controller.signal.aborted) return { ok: false };
             device.authorizationCode = authorizationCode;
             return _pairRequest(base, '/connector/v1/pair', code, device);
         }).catch(function () {
             return { ok: false, error: 'DEVICE_API_FAILED' };
+        });
+        return Promise.race([request, cancelled]).finally(function () {
+            clearTimeout(timeout);
+            code = authorizationCode = '';
+            if (enterpriseController === controller) enterpriseController = null;
         });
     }
 
@@ -661,6 +754,75 @@
             }).catch(function () {
                 return { ok: false, error: 'CLOUD_UNREACHABLE' };
             });
+    }
+
+    // 仅供页面显式确认后的单次交接，不注册为云端任务，不将挑战写入会话。
+    function canStartVoiceTrial(base) {
+        var now = Date.now();
+        try {
+            return !!(running && session && session.token && session.deviceId && !session.selfService &&
+                !document.hidden && session.cloudBase === base && new URL(base).origin === base &&
+                base.startsWith('https://') && session.tokenExpiresAt > now && session.sessionExpiresAt > now &&
+                !lastHeartbeatError && lastHeartbeatAt > 0 && now >= lastHeartbeatAt && now - lastHeartbeatAt <= 90000);
+        } catch (_) { return false; }
+    }
+
+    function cancelVoiceTrial() {
+        if (voicePending) voicePending.abort();
+    }
+
+    async function startVoiceTrial(base, consent, readStatus, persistent) {
+        if (voicePending || consent !== true || !canStartVoiceTrial(base)) return false;
+        persistent = persistent === true;
+        var controller = voicePending = new AbortController();
+        var timeout = setTimeout(function () { controller.abort(); }, 16000);
+        var cancelled = new Promise(function (resolve) {
+            controller.signal.addEventListener('abort', function () { resolve(false); }, { once: true });
+        });
+        var challenge = '';
+        function current() {
+            return !controller.signal.aborted && canStartVoiceTrial(base);
+        }
+        function discard() {
+            if (!challenge) return;
+            apiPost('/api/features/voice', { command: 'cancel', challenge: challenge }, 4000).catch(function () {});
+            challenge = '';
+        }
+        async function exchange() {
+            var prepare = { command: 'prepare' };
+            if (persistent) prepare.persistent = 'true';
+            var prepared = await apiPost('/api/features/voice', prepare, 4000);
+            var data = prepared && prepared.success === true && prepared.data;
+            if (!data || typeof data.challenge !== 'string' || !/^[0-9a-f]{64}$/.test(data.challenge)) return false;
+            challenge = data.challenge;
+            if (!current() || data.origin !== base) {
+                discard(); // 撤销后才收到 prepare，也只清理这次挑战。
+                return false;
+            }
+            var auth = { challenge: challenge, consent: true, readStatus: !persistent && readStatus === true };
+            if (persistent) auth.persistent = true;
+            var response = await _cloudPost(base + '/connector/v1/voice/authorize', auth,
+                session.token, controller.signal, false, 7000);
+            var grant = response.body;
+            if (!current() || response.status !== 200 || !grant || grant.authorized !== true ||
+                (grant.persistent === true) !== persistent ||
+                !Number.isSafeInteger(grant.expiresAt) || grant.expiresAt <= Math.floor(Date.now() / 1000)) return false;
+            var open = { command: 'open', challenge: challenge };
+            if (persistent) open.persistent = 'true';
+            var opened = await apiPost('/api/features/voice', open, 4000);
+            if (!current() || !opened || opened.success !== true) return false;
+            challenge = '';
+            return true;
+        }
+        try {
+            return await Promise.race([exchange(), cancelled]);
+        } catch (_) {
+            return false;
+        } finally {
+            clearTimeout(timeout);
+            voicePending = null;
+            discard();
+        }
     }
 
     // ---------- 任务执行（固定白名单；写类型仅 Task 4 配置事务） ----------
@@ -769,9 +931,9 @@
                 () => _deviceGetRaw('/api/peripherals/types'),
                 () => _fetchExecutionCatalog(),
                 () => _deviceGet('/api/system/info?brief=1'),
-                () => _deviceGetRaw('/api/mcp/capabilities')
+                () => _deviceGetRaw(EXEC_REVISION_PATH)
             ]).then(function (results) {
-                var combined = _buildCapabilities(results[0], results[1], results[2], results[4]);
+                var combined = _buildCapabilities(results[0], results[1], results[2], results[4], results[3]);
                 if (combined && typeof combined === 'object'
                         && !Object.prototype.hasOwnProperty.call(combined, 'firmwareVersion')) {
                     var fw = results[3] && results[3].device && results[3].device.firmwareVersion;
@@ -795,14 +957,67 @@
         'device.config.section.read': function (job) {
             var path = SECTION_PATHS[job.section];
             if (!path) return Promise.reject(new Error('INVALID_ARGUMENT'));
-            return _deviceGet(path);
+            return job.section === 'peripherals' ? _deviceGetPeripheralConfig() : _deviceGet(path);
         },
         'device.config.snapshot.read': function (job) {
             var query = job.section ? '?sections=' + encodeURIComponent(job.section) : '';
-            return _deviceGet('/api/mcp/config/snapshot' + query);
+            var attempts = 0;
+            // 只读快照在瞬时内存压力下最多读取三次；离页立即停止，写任务不重试。
+            function readSnapshot() {
+                if (!running) return Promise.reject(new Error('DEVICE_API_FAILED'));
+                attempts++;
+                var lightPath = LIGHT_SNAPSHOT_PATHS[job.section];
+                var request;
+                if (lightPath) {
+                    var revision = '';
+                    request = _deviceGetRaw(EXEC_REVISION_PATH).then(function (before) {
+                        revision = before && before.revision;
+                        if (typeof revision !== 'string' || !revision) throw new Error('DEVICE_API_FAILED');
+                        if (job.section === 'peripherals') return _deviceGetPeripheralConfig();
+                        if (job.section !== 'periphExec') return _deviceGet(lightPath);
+                        return _deviceGet(lightPath).then(function (rows) {
+                            if (!Array.isArray(rows)) return rows;
+                            if (rows.length > 32) throw new Error('DEVICE_API_FAILED');
+                            var complete = [];
+                            return rows.reduce(function (chain, row) {
+                                if (Array.isArray(row.triggers) && Array.isArray(row.actions)) {
+                                    complete.push(row);
+                                    return chain;
+                                }
+                                return chain.then(function () {
+                                    return _deviceGet('/api/periph-exec?id=' + encodeURIComponent(row.id)).then(function (detail) {
+                                        complete.push(detail);
+                                    });
+                                });
+                            }, Promise.resolve()).then(function () { return { rules: _persistedExecutionRules(complete) }; });
+                        });
+                    }).then(function (value) {
+                        return _deviceGetRaw(EXEC_REVISION_PATH).then(function (after) {
+                            if (!after || after.revision !== revision) throw new Error('DEVICE_API_FAILED');
+                            var normalized = value;
+                            if (Array.isArray(value) && job.section === 'peripherals') normalized = { peripherals: value };
+                            else if (Array.isArray(value) && job.section === 'periphExec') normalized = { rules: value };
+                            else if (Array.isArray(value) && job.section === 'ruleScripts') normalized = { scripts: value };
+                            var sections = {};
+                            sections[job.section] = { revision: revision, value: normalized };
+                            return { success: true, revision: revision, sections: sections };
+                        });
+                    });
+                } else {
+                    request = _deviceGet('/api/mcp/config/snapshot' + query);
+                }
+                return request.catch(function (err) {
+                    var retryable = err && (err.message === 'DEVICE_API_FAILED' || err.status === 503 || err.status === 429);
+                    if (attempts >= 3 || !running || !retryable) throw err;
+                    return new Promise(function (resolve) {
+                        setTimeout(resolve, attempts * 1000);
+                    }).then(readSnapshot);
+                });
+            }
+            return readSnapshot();
         },
         'device.config.revision.read': function () {
-            return _deviceGetRaw('/api/mcp/capabilities').then(function (capabilities) {
+            return _deviceGetRaw(EXEC_REVISION_PATH).then(function (capabilities) {
                 if (!capabilities || typeof capabilities.revision !== 'string' || !capabilities.revision) {
                     throw new Error('DEVICE_API_FAILED');
                 }
@@ -1068,65 +1283,105 @@
     // ---------- 心跳与续期 ----------
 
     function _readResourceSample() {
+        var started = Date.now();
         return Promise.all([
             _deviceGet('/api/system/metrics').catch(function () { return null; }),
             _deviceGet('/api/mqtt/status').catch(function () { return null; }),
             _deviceGet('/api/modbus/status').catch(function () { return null; }),
-            _deviceGetRaw('/api/mcp/capabilities').catch(function () { return null; })
+            _deviceGetRaw(EXEC_REVISION_PATH).catch(function () { return null; })
         ]).then(function (results) {
             var metrics = results[0] || {};
             var memory = metrics.memory || metrics;
             var mqtt = results[1] || {};
             var modbus = results[2] || {};
             var capabilities = results[3] || {};
-            var sample = { sampledAt: Date.now(), online: running };
-            if (typeof memory.freeHeap === 'number') sample.dramFree = memory.freeHeap;
-            if (typeof memory.maxAlloc === 'number') sample.dramMaxBlock = memory.maxAlloc;
-            if (typeof memory.psramFree === 'number') sample.psramFree = memory.psramFree;
+            var sample = { sampledAt: started, online: results.some(function (result) { return !!result; }) };
+            var heap = metrics.heap || {};
+            if (typeof heap.dram_free === 'number') sample.dramFree = heap.dram_free;
+            if (typeof heap.dram_largest === 'number') sample.dramMaxBlock = heap.dram_largest;
+            if (typeof heap.psram_free === 'number') sample.psramFree = heap.psram_free * 1024;
+            if (!metrics.heap && typeof memory.freeHeap === 'number') sample.dramFree = memory.freeHeap;
+            if (!metrics.heap && typeof memory.maxAlloc === 'number') sample.dramMaxBlock = memory.maxAlloc;
+            if (!metrics.heap && typeof memory.psramFree === 'number') sample.psramFree = memory.psramFree;
             if (typeof metrics.taskStackMinFree === 'number') sample.taskStackMinFree = metrics.taskStackMinFree;
             if (typeof mqtt.state === 'string') sample.mqttState = mqtt.state;
             else if (typeof mqtt.connected === 'boolean') sample.mqttState = mqtt.connected ? 'CONNECTED' : 'DISCONNECTED';
-            if (typeof modbus.state === 'string') sample.modbusState = modbus.state;
+            if (typeof modbus.status === 'string') sample.modbusState = modbus.status;
+            else if (typeof modbus.state === 'string') sample.modbusState = modbus.state;
             else if (typeof modbus.connected === 'boolean') sample.modbusState = modbus.connected ? 'CONNECTED' : 'DISCONNECTED';
             if (typeof capabilities.revision === 'string' && capabilities.revision) sample.configRevision = capabilities.revision;
             return sample;
         });
     }
 
+    function _notifyStatus() {
+        window.dispatchEvent(new CustomEvent('fastbee:mcp-connector-status'));
+    }
+
+    function _refreshResourceSample() {
+        if (resourceSamplePending) return;
+        resourceSamplePending = true;
+        var generation = sessionGeneration;
+        _readResourceSample().then(function (sample) {
+            if (generation === sessionGeneration) resourceSample = sample;
+        }).catch(function () { /* 单项采样失败已在读取时降级，下一周期继续 */ })
+            .finally(function () {
+                if (generation === sessionGeneration) resourceSamplePending = false;
+            });
+    }
+
+    function _sendHeartbeat() {
+        heartbeatTimer = null;
+        if (!running || !session) return;
+        // 绝对时间复核：会话到期即清除；token 已到期先触发单飞续期，不携带过期 token 心跳
+        if (Date.now() >= session.sessionExpiresAt) {
+            _expireSession();
+            return;
+        }
+        if (Date.now() >= session.tokenExpiresAt) {
+            _requestImmediateRefresh();
+            _scheduleHeartbeat();
+            return;
+        }
+        var body = { state: lastState };
+        if (resourceSample && Date.now() - resourceSample.sampledAt <= HEARTBEAT_INTERVAL_MS) {
+            body.resources = resourceSample;
+        }
+        resourceSample = null;
+        var generation = sessionGeneration;
+        _cloudPost(session.cloudBase + '/connector/v1/heartbeat', body, session.token, null, false,
+            HEARTBEAT_REQUEST_TIMEOUT_MS)
+            .then(function (resp) {
+                if (generation !== sessionGeneration) return;
+                if (resp && resp.status === 401) {
+                    _expireSession();
+                    return;
+                }
+                if (!running) return;
+                if (!resp || resp.status !== 200) {
+                    lastHeartbeatError = 'HEARTBEAT_FAILED';
+                    _notifyStatus();
+                    _registerHeartbeatFailure();
+                    return;
+                }
+                lastHeartbeatAt = Date.now();
+                lastHeartbeatError = '';
+                _notifyStatus();
+                _scheduleHeartbeat();
+            })
+            .catch(function () {
+                if (generation !== sessionGeneration) return;
+                lastHeartbeatError = 'CLOUD_UNREACHABLE';
+                _notifyStatus();
+                if (running) _registerHeartbeatFailure();
+            });
+    }
+
     function _scheduleHeartbeat() {
         _clearTimer('heartbeat');
-        heartbeatTimer = setTimeout(function () {
-            heartbeatTimer = null;
-            if (!running || !session) return;
-            // 绝对时间复核：会话到期即清除；token 已到期先触发单飞续期，不携带过期 token 心跳
-            if (Date.now() >= session.sessionExpiresAt) {
-                _expireSession();
-                return;
-            }
-            if (Date.now() >= session.tokenExpiresAt) {
-                _requestImmediateRefresh();
-                _scheduleHeartbeat();
-                return;
-            }
-            _readResourceSample().then(function (resources) {
-                return _cloudPost(session.cloudBase + '/connector/v1/heartbeat', { state: lastState, resources: resources },
-                    session.token, null, false);
-            }).then(function (resp) {
-                    if (resp && resp.status === 401) {
-                        _expireSession();
-                        return;
-                    }
-                    if (!running) return;
-                    if (!resp || resp.status !== 200) {
-                        _registerHeartbeatFailure();
-                        return;
-                    }
-                    _scheduleHeartbeat();
-                })
-                .catch(function () {
-                    if (running) _registerHeartbeatFailure();
-                });
-        }, HEARTBEAT_INTERVAL_MS);
+        // Start the next sample early. Slow device APIs must never delay a heartbeat.
+        sampleTimer = setTimeout(_refreshResourceSample, HEARTBEAT_INTERVAL_MS - 5000);
+        heartbeatTimer = setTimeout(_sendHeartbeat, HEARTBEAT_INTERVAL_MS);
     }
 
     // 心跳失败计入同一有界上限（只有轮询成功才清零），失效会话不得无限心跳
@@ -1220,6 +1475,10 @@
     }
 
     function _clearTimer(which) {
+        if (which === 'heartbeat' && sampleTimer) {
+            clearTimeout(sampleTimer);
+            sampleTimer = null;
+        }
         if (which === 'heartbeat' && heartbeatTimer) {
             clearTimeout(heartbeatTimer);
             heartbeatTimer = null;
@@ -1235,6 +1494,8 @@
     }
 
     function _clearAllTimers() {
+        cancelVoiceTrial();
+        cancelEnterprisePair();
         _clearTimer('heartbeat');
         _clearTimer('refresh');
         _clearTimer('cap');
@@ -1298,8 +1559,9 @@
         window.addEventListener('online', function () { _resume(); });
         document.addEventListener('visibilitychange', function () {
             if (document.hidden) {
-                // 显式后台授权（仅当前配对会话）：hidden 不暂停、不上报；pagehide/offline 不受影响
-                if (session && session.backgroundAllowed === true) return;
+                cancelVoiceTrial();
+                // 自助会话在页面打开期间自动后台运行；其他会话需显式授权
+                if (_sessionBackgroundAllowed()) return;
                 _pause('hidden', false);
             }
             else _resume();
@@ -1317,7 +1579,7 @@
         refreshFailures = 0;
         lastState = 'online';
         _bindListeners();
-        _scheduleHeartbeat();
+        _sendHeartbeat();
         _scheduleRefresh();
         _scheduleSessionCap();
         var pollWaitMs = options && typeof options.pollWaitMs === 'number' ? options.pollWaitMs : MAX_POLL_WAIT_MS;
@@ -1349,11 +1611,15 @@
             .catch(function () { return false; });
     }
 
-    // 显式后台运行授权：只对当前配对会话生效并随同一 sessionStorage 会话保存（默认 false，
-    // 不是全局持久偏好，不自动配对）；pagehide/offline/revoke/会话到期仍停止
+    function _sessionBackgroundAllowed() {
+        return !!session && (session.selfService === true || session.backgroundAllowed === true);
+    }
+
+    // 自助会话页面打开期间自动后台运行；其他会话只对当前配对显式授权，pagehide/offline/revoke/到期仍停止
     function setBackgroundAllowed(allowed) {
         _load();
         if (!session) return false;
+        if (session.selfService === true) return true;
         session.backgroundAllowed = allowed === true;
         _save();
         if (session.backgroundAllowed) {
@@ -1376,8 +1642,10 @@
             selfService: session ? session.selfService === true : false,
             tokenExpiresAt: session ? session.tokenExpiresAt : null,
             sessionExpiresAt: session ? session.sessionExpiresAt : null,
-            backgroundAllowed: session ? session.backgroundAllowed === true : false,
+            backgroundAllowed: _sessionBackgroundAllowed(),
             state: lastState,
+            lastHeartbeatAt: lastHeartbeatAt,
+            lastHeartbeatError: lastHeartbeatError,
             consecutiveErrors: consecutiveErrors,
             refreshFailures: refreshFailures
         };
@@ -1423,6 +1691,11 @@
 
     window.FastBeeAiMcpConnector = {
         pair: pair,
+        cancelEnterprisePair: cancelEnterprisePair,
+        canStartVoiceTrial: canStartVoiceTrial,
+        startVoiceTrial: startVoiceTrial,
+        bindVoice: function (base, consent) { return startVoiceTrial(base, consent, false, true); },
+        cancelVoiceTrial: cancelVoiceTrial,
         pairDeviceGenerated: pairDeviceGenerated,
         registerDevicePairingCode: registerDevicePairingCode,
         submitSecret: submitSecret,

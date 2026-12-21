@@ -787,6 +787,7 @@
          * 保存以太网配置
          */
         saveEthernetConfig() {
+            if (typeof FASTBEE_WEB_ETHERNET !== 'undefined' && !FASTBEE_WEB_ETHERNET) return false;
             if (!this._networkCanSave('ethernet-form')) return;
             const saveSeq = this._networkConfigSeq;
             const config = {
@@ -840,6 +841,7 @@
          * 保存4G配置
          */
         saveCellularConfig() {
+            if (typeof FASTBEE_WEB_CELLULAR !== 'undefined' && !FASTBEE_WEB_CELLULAR) return false;
             if (!this._networkCanSave('cellular-form')) return;
             const saveSeq = this._networkConfigSeq;
             const config = {
@@ -1221,6 +1223,7 @@
          * 更新以太网状态显示
          */
         _updateEthernetStatus(data) {
+            if (typeof FASTBEE_WEB_ETHERNET !== 'undefined' && !FASTBEE_WEB_ETHERNET) return false;
             const statusBadge = document.getElementById('eth-status-badge');
             if (statusBadge) {
                 statusBadge.className = 'status-badge';
@@ -1257,6 +1260,7 @@
          * 更新4G蜂窝状态显示
          */
         _updateCellularStatus(data) {
+            if (typeof FASTBEE_WEB_CELLULAR !== 'undefined' && !FASTBEE_WEB_CELLULAR) return false;
             const statusBadge = document.getElementById('cell-status-badge');
             if (statusBadge) {
                 statusBadge.className = 'status-badge';

@@ -110,11 +110,6 @@
             }
         }
 
-        if (this._featureActive && this._featureActive.aiAssistant === true &&
-            bootNavSeq === (this._pageNavSeq || 0) && this.currentPage === 'dashboard') {
-            await this.changePage('ai');
-        }
-
         if (dashboardReady && bootNavSeq === (this._pageNavSeq || 0) && this.currentPage === 'dashboard') {
             this._loadModule('dashboard', () => {
                 if (bootNavSeq !== (this._pageNavSeq || 0) || this.currentPage !== 'dashboard') return;

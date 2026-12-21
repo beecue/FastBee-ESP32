@@ -4,20 +4,43 @@
 
 > **跨平台提示**：以下 PowerShell 脚本支持 Windows / Linux / macOS，后两者需安装 [PowerShell Core](https://learn.microsoft.com/powershell/scripting/install/installing-powershell) 并使用 `pwsh` 替代 `powershell`。
 
+## 三仓协作与文档检查
 
-
-### 设备端文档逐文件审计
-
-设备端文档位于独立的 `FastBee-doc/src/device` 仓库。文档修改后可从本仓库根目录执行：
+下列 PowerShell 示例从 FastBee-ESP32 根目录执行，路径按本机检出位置调整。先检查三个仓库的分支、工作区和适用的协作说明。Arduino 用 Node.js 20+，FastBee-doc 用 Node.js ≥22.12 和 pnpm。主机测试与构建按 [共享锁约定](../AGENTS.md#构建与共享资源)串行执行。逐条检查退出码，失败时停止。
 
 ```powershell
-node scripts/audit-device-docs.mjs \
-  --docs-root D:\\project\\gitlab\\FastBee-doc\\src\\device \
-  --review-dir artifacts\\device-doc-audit-YYYYMMDD \
-  --output artifacts\\device-doc-audit-YYYYMMDD\\report.json
+$docRepo = 'D:\project\gitlab\FastBee-doc'
+$env:FASTBEE_ARDUINO_REPO = (Get-Location).Path
+$env:FASTBEE_ADMIN_REPO = 'D:\project\gitlab\fastbee-admin'
+$env:FASTBEE_FIM_DIR = Join-Path $docRepo 'docs\device\fim'
 ```
 
-该审计检查 UTF-8、闭合代码围栏、标记为 `json` 的完整 JSON、本地 Markdown/HTML/图片链接以及逐文件审核清单。审核清单的每个 `*-review.json` 使用顶层 `{"files":[{"path","sources","findings","changed"}]}`；`sources` 必须指向固件仓库中实际存在的文件，报告同时保存输入 SHA-256。设备端实机验证不由此命令执行，报告中的 `deviceValidation` 仍应为 `not-performed`，除非另有当前设备证据。
+**设备手册。** 静态扫描覆盖 UTF-8、代码围栏、完整 JSON 和本地链接。未传审核单时 `reviewed=0`。逐页审核另需指定已有的审核目录，其中的 `*-review.json` 必须完整覆盖所选文档根目录，每条包含 `path`、`sources`、`findings`、`changed`，源码路径须在固件仓库中存在。审核范围仅为 v2 时选择 `docs\device\v2`。报告保存输入 SHA-256，实机验证保持 `not-performed`。
+
+```powershell
+node scripts/audit-device-docs.mjs --docs-root (Join-Path $docRepo 'docs\device')
+# 逐页审核示例，先将两个占位路径换成本次审核单目录和新的报告路径
+node scripts/audit-device-docs.mjs --docs-root (Join-Path $docRepo 'docs\device\v2') --review-dir '<review-dir>' --output '<new-report.json>'
+```
+
+**在线烧录。** 默认位置为相邻检出的 `../FastBee-doc/docs/device/fim`。非相邻检出使用上面的会话环境变量，或为两个 Node 命令分别传 `--fim-dir=<绝对路径>`。发布入口 `build-all-artifacts.ps1 -SyncFimDocs` 继承该变量。先预演并校验现有目标。正式发布时复核要移除的孤立 bin，再去掉 `--dry-run` 执行同步并再次校验。Doc 的构建和部署独立进行。
+
+```powershell
+node scripts/sync-fim-to-docs.js --dry-run
+node scripts/validate-fim-manifest.js --require
+```
+
+**在线助手。** 共享脚本以 Arduino 的 `web-src/modules/ai/` 为上游。Doc 的 `--check` 校验站内副本与摘要，跨仓测试还需上面两个仓库路径，核对实际上游和 Admin 工具注册表。需要更新副本时按 Doc 的 `tools/AGENTS.md` 操作。
+
+```powershell
+Push-Location $docRepo
+try {
+    node tools/sync-device-ai-tools.mjs --check
+    if ($LASTEXITCODE -ne 0) { throw 'Device AI vendor check failed' }
+    node --test tools/device-ai-cross-repo-contract.test.mjs
+    if ($LASTEXITCODE -ne 0) { throw 'Device AI contract failed' }
+} finally { Pop-Location }
+```
 
 ## 推荐入口
 
@@ -122,6 +145,7 @@ python scripts/make-candidate-binding.py `
 
 ## 测试矩阵
 
+**离线浏览器证据。** `npm run test:e2e:offline` 和设备控制回归默认将 Playwright 报告、运行记录与 UI 截图隔离到 `artifacts/offline-runs/<时间戳>-<进程号>/`。由 `scripts/test-web-configuration.js` 启动时，默认写入该脚本创建的本次证据目录。自定义 `FASTBEE_TEST_ARTIFACT_ROOT` 时使用全新的绝对路径，避免 Playwright 重建已有输出目录。
 ### COM15 大屏与观察器离线回归
 
 运行 npm run test:com15-recovery，集中验证本会话中的 PM/土壤数据有效性、继电器首轮读回、SSE恢复、独立执行卡片布局及观察报告。测试使用本地 fixture、模拟请求和虚拟时钟，不连接设备、不打开串口、不部署，也不启动真实长时观察。

@@ -29,6 +29,7 @@ struct TouchPoint {
     uint8_t contactId = 0;
     bool pressed = false;
     uint32_t timestampMs = 0;
+    bool cancelled = false;  // Discard an interrupted gesture without executing a tap.
 };
 
 class IDisplayBackend {
@@ -74,6 +75,9 @@ std::unique_ptr<IDisplayBackend> createRgbDisplayBackend(
     const DisplayConfigParams& config, String& error);
 std::unique_ptr<ITouchBackend> createTouchBackend(
     const DisplayConfigParams& config, String& error);
+#if FASTBEE_BOARD_OSPTEK_4PRO
+std::unique_ptr<ITouchBackend> createFt6336TouchBackend(String& error);
+#endif
 
 }  // namespace Screen
 }  // namespace FastBee

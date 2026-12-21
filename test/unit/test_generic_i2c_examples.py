@@ -167,7 +167,7 @@ class GenericI2cExamplesTests(unittest.TestCase):
         index = (ROOT / "docs/README.md").read_text(encoding="utf-8")
         ini = (ROOT / "platformio.ini").read_text(encoding="utf-8")
         expected = set(re.findall(r"^\[env:(esp32(?:c3|c6|s3)?-F\d+R\d+)\]$", ini, re.M))
-        self.assertEqual(len(expected), 9)
+        self.assertEqual(len(expected), 10)
         for name in ("peripherals.json", "periph_exec.json"):
             self.assertIn(f"]({name})", readme)
         self.assertIn("](generic-i2c-peripherals/README.md)", index)

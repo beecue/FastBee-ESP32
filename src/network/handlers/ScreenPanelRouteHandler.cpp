@@ -168,6 +168,24 @@ void ScreenPanelRouteHandler::handleGetConfig(
     JsonDocument config;
     uint32_t revision = 0;
     bool persisted = false;
+    const String preset = _ctx->getParamValue(request, "preset", "");
+    if (!preset.isEmpty()) {
+        if (preset != "1") {
+            _ctx->sendBadRequest(request, "Invalid panel preset");
+            return;
+        }
+        // This read-only preview is never the saved configuration. The
+        // editor keeps its original revision and must still save explicitly.
+        ScreenPanelManager::makeDefaultConfig(config);
+        JsonDocument preview;
+        if (config.overflowed() || config["pages"].size() != 4 ||
+            !preview["config"].set(config.as<JsonVariantConst>()) || preview.overflowed()) {
+            _ctx->sendError(request, 503, "Four-page preset unavailable");
+            return;
+        }
+        _ctx->sendSuccess(request, preview);
+        return;
+    }
     if (!manager.copyConfig(config, revision, persisted)) {
         _ctx->sendError(request, 503, "Screen panel configuration is busy");
         return;

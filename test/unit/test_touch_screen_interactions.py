@@ -8,6 +8,12 @@ block = helpers.block
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def slider_handler(runtime):
+    marker = 'const auto applySlider ='
+    start = runtime.index(marker)
+    return runtime[start:runtime.index('{', start)] + block(runtime, marker) + ';\n'
+
+
 class TouchScreenInteractionTests(unittest.TestCase):
     compile_run = helpers.PanelRuntimeRegressionTests.compile_run
     def test_pending_motor_refreshes_promptly_without_interrupting_a_held_touch(self):
@@ -107,6 +113,50 @@ int main(){
 }
 '''.replace('PRODUCTION', production))
 
+    def test_touch_beep_uses_speaker_without_buzzer_and_recovers_after_busy(self):
+        runtime = (ROOT / 'src/screen/ScreenRuntime.cpp').read_text(encoding='utf-8')
+        production = 'const auto touchFeedback = [&](uint32_t now)' + block(runtime, 'const auto touchFeedback =') + ';'
+        self.compile_run(r'''
+#include <cassert>
+#include <cstdint>
+#include <algorithm>
+#define FASTBEE_ENABLE_AUDIO 1
+struct AudioService {
+    static AudioService& instance(){static AudioService service;return service;}
+    int requests=0;
+    bool busy=false;
+    bool requestTone(){++requests;return !busy;}
+};
+struct Display {
+    struct Caps{bool buzzer=false;} caps;
+    int pulses=0;
+    Caps capabilities(){return caps;}
+    bool setBuzzer(bool on){assert(on && caps.buzzer);++pulses;return true;}
+};
+int main(){
+    struct Device{Display d;Display* display(){return &d;}} device;
+    struct Snapshot{bool touchBeepEnabled=false;} s;
+    struct Config{uint8_t touchBuzzerDurationMs=30;} c;
+    auto* snapshot=&s;auto* config=&c;auto& audio=AudioService::instance();
+    bool touchBeepStarted=false,buzzerNeedsOff=false;
+    uint32_t lastTouchBeepMs=0,buzzerOffAtMs=0;
+    PRODUCTION
+    touchFeedback(0);assert(!audio.requests);
+    s.touchBeepEnabled=true;audio.busy=true;
+    touchFeedback(1);assert(audio.requests==1 && !touchBeepStarted && !buzzerNeedsOff);
+    audio.busy=false;
+    touchFeedback(2);assert(audio.requests==2 && lastTouchBeepMs==2 && touchBeepStarted);
+    touchFeedback(101);assert(audio.requests==2);
+    touchFeedback(102);assert(audio.requests==3);
+    s.touchBeepEnabled=false;touchFeedback(300);assert(audio.requests==3);
+    s.touchBeepEnabled=true;touchFeedback(0xfffffff0U);
+    touchFeedback(83);assert(audio.requests==4);
+    touchFeedback(84);assert(audio.requests==5 && !device.d.pulses && !buzzerNeedsOff);
+    device.d.caps.buzzer=true;touchFeedback(184);
+    assert(audio.requests==5 && device.d.pulses==1 && buzzerNeedsOff);
+}
+'''.replace('PRODUCTION', production))
+
     def test_sleep_time_switch_toggles_keep_awake_and_preserves_failures(self):
         runtime = (ROOT / 'src/screen/ScreenRuntime.cpp').read_text(encoding='utf-8')
         header = (ROOT / 'include/core/ScreenPanelManager.h').read_text(encoding='utf-8')
@@ -172,13 +222,22 @@ int main(){
 #include "screen/PanelStatusText.h"
 using namespace FastBee::Screen;
 TYPES
-using PixelRect=ScreenPixelRect;struct Palette{int muted=0,text=0,backgroundAlt=0,cardBorder=0,warning=0,accent=0,card=0,success=0,danger=0;};
+using PixelRect=ScreenPixelRect;struct Palette{int muted=0,text=0,background=0,backgroundAlt=0,cardBorder=0,warning=0,accent=0,card=0,success=0,danger=0;};
 constexpr uint16_t rgb565(uint8_t r,uint8_t g,uint8_t b){return ((r&0xf8U)<<8U)|((g&0xfcU)<<3U)|(b>>3U);}
 uint16_t blend565(uint16_t color,uint16_t,uint8_t){return color;}
 uint16_t textOn565(uint16_t){return 0xffff;}
-struct StripeCanvas{std::vector<std::string> labels;void text(int,int,const char* s,int,int,int){labels.push_back(s);}void roundedRect(int,int,int,int,int,int,int){}};
+struct StripeCanvas{
+    std::vector<std::string> labels;
+    static int renderedTier(int tier){return tier;}
+    void text(int,int,const char* s,int,int,int){labels.push_back(s);}
+    void roundedRect(int,int,int,int,int,int,int){}
+    void fillRect(int,int,int,int,int){}
+};
 struct Renderer{bool controlPressed(const ScreenPanelCardSnapshot&,const PixelRect&)const{return false;} DRAW};
 int main(){Renderer r;StripeCanvas c;ScreenPanelCardSnapshot s;s.motorKnown=true;s.motorSpeed=500;s.motorSpeedInput=501;s.motorPulse=1600;s.motorPrecision=1;
+r.drawMotor(c,s,{0,0,448,400},{});
+assert(!c.labels.empty()&&c.labels[0]=="尚未绑定电机");
+c.labels.clear();strcpy(s.controlRef,"motor.8.fixture");
 r.drawMotor(c,s,{0,0,448,400},{});bool speed=false,pulse=false,input=false;for(const auto& l:c.labels){speed|=l=="读回 50.0";pulse|=l=="读回 1600";input|=l=="50.1";}assert(speed&&pulse&&input);
 auto has=[&](const char* text){for(const auto& label:c.labels)if(label.find(text)!=std::string::npos)return true;return false;};
 s.motorCommandKnown=true;s.motorCommandSuccess=true;s.motorKnown=false;strcpy(s.value,"stop");
@@ -256,7 +315,7 @@ int main(){
         refresh = touch[touch.index('const bool requestedRefresh'):]
         chain += '\n' + refresh[:refresh.index('#if FASTBEE_SCREEN_WORKER_ISOLATION')]
         gesture = 'struct TouchGesture' + block(runtime, 'struct TouchGesture') + ';'
-        self.compile_run(r'''
+        cpp = r'''
 #include <Arduino.h>
 #include <array>
 #include <atomic>
@@ -274,26 +333,37 @@ constexpr unsigned REPEAT_START_MS=600,REPEAT_INTERVAL_MS=150,REPEAT_FAST_AFTER_
 enum class ScreenVisualType{SLIDER,ACTION,MOTOR_CONTROL,NUMBER_CONTROL};
 enum class NumericControlHit : uint8_t { NONE = 0, DECREMENT, INCREMENT, EXECUTE };
 struct Card {ScreenVisualType visualType=ScreenVisualType::SLIDER;float numericValue=70;char id[41]="brightness",error[97]{};
+ const char* systemActionId="brightness";bool interactive=true;
  bool pending=false,motorSpeedDirty=false,motorPulseDirty=false;uint16_t motorSpeedInput=10,motorPulseInput=100,motorSpeedStep=1,motorPulseStep=100;
  char motorUiFeedback[97]{},controlRef[97]{};float rangeMin=0,rangeMax=100,numericStep=1;uint8_t precision=1;};
 struct Snapshot{std::array<Card,1> cards;unsigned revision=1;uint8_t brightnessPercent=70,activePageIndex=0;};
 struct TouchPoint{uint16_t x,y;bool pressed;};
 GESTURE
-struct Display{struct Caps{bool brightnessContinuous=true;}caps;int calls=0,sleepCalls=0;bool brightnessOk=true,wakeOk=true;uint8_t brightness=70;Caps capabilities(){return caps;}bool setBrightness(uint8_t v){++calls;if(!brightnessOk)return false;brightness=v;return true;}bool setSleep(bool){++sleepCalls;return wakeOk;}};
+struct Display{struct Caps{bool brightnessContinuous=true,brightness=true;}caps;int calls=0,sleepCalls=0;bool brightnessOk=true,wakeOk=true;uint8_t brightness=70;Caps capabilities(){return caps;}bool setBrightness(uint8_t v){++calls;if(!brightnessOk)return false;brightness=v;return true;}bool setSleep(bool){++sleepCalls;return wakeOk;}};
 struct Device{Display d;Display* display(){return &d;}};
-struct Renderer{using Rect=ScreenPixelRect;String pressed;int hit=0,invalidations=0;void invalidate(){++invalidations;}bool feedbackAllowed=true,actionAllowed=true;Rect cardBounds(Snapshot&,Card&){return Rect{0,0,240,100};}int hitTest(Snapshot&,int x,int y){return x>=20&&x<221&&y>=50&&y<100?hit:-1;}int tapTarget(Snapshot& s,int x,int y,const char*){return hitTest(s,x,y)<0?0:(s.cards[0].visualType==ScreenVisualType::SLIDER?1:(x<120?1:2));}int width(){return 480;}int bufferBytes(){return 100;}void closeNavigation(){} void setPressed(const char* id,int=0,int=0){pressed=id?id:"";}bool feedbackHitTest(Snapshot&,int,int){return feedbackAllowed;}NumericControlHit numericControlHitTest(Snapshot&,Card&,int,int){return NumericControlHit::NONE;}template<class S,class C>bool actionHitTest(const S&,const C&,int,int){return actionAllowed;}};
-int taps=0,pages=0;
-void handleTap(Renderer&,Snapshot&,int,int,char*,size_t,ScreenControlSession*,unsigned){++taps;}
+struct Renderer{using Rect=ScreenPixelRect;String pressed;int hit=0,invalidations=0;void invalidate(){++invalidations;}bool feedbackAllowed=true,actionAllowed=true;Rect cardBounds(const Snapshot&,const Card&) const{return Rect{0,0,240,100};}int hitTest(Snapshot&,int x,int y){return x>=20&&x<221&&y>=50&&y<100?hit:-1;}int tapTarget(Snapshot& s,int x,int y,const char*){return hitTest(s,x,y)<0?0:(s.cards[0].visualType==ScreenVisualType::SLIDER?1:(x<120?1:2));}int width(){return 480;}int bufferBytes(){return 100;}void closeNavigation(){} void setPressed(const char* id,int=0,int=0){pressed=id?id:"";}bool feedbackHitTest(Snapshot&,int,int){return feedbackAllowed;}NumericControlHit numericControlHitTest(Snapshot&,Card&,int,int){return NumericControlHit::NONE;}template<class S,class C>bool actionHitTest(const S&,const C&,int,int){return actionAllowed;}};
+int taps=0,pages=0,displayedChoices=0;
+void handleTap(Renderer&,Snapshot&,int,int,char*,size_t,ScreenControlSession*,unsigned,bool visible){++taps;if(visible)++displayedChoices;}
 void changePage(Snapshot&,int){++pages;}
 struct ScreenPanelManager{int writes=0;unsigned value=0;bool fail=false;static ScreenPanelManager& instance(){static ScreenPanelManager m;return m;}bool queueSetting(const String& k,unsigned v,String& e){assert(k=="brightnessPercent");++writes;value=v;e="storage unavailable";return !fail;}void reportApplication(bool,bool,const String&){};};
 struct Harness{
 Device device;Renderer renderer;Snapshot s;Snapshot* snapshot=&s;TouchGesture gesture;
+struct Audio {
+    bool on=true,cleanup=false,muted=true;uint8_t level=0;int changes=0;
+    unsigned micPermitRemainingMs(){return 0;}
+    bool enabled(){return on;}
+    const char* toneState(){return cleanup?"cleanup_pending":"idle";}
+    uint8_t volume(){return level;}
+    bool setVolume(uint8_t n){assert(n>=1&&n<=100);level=n;++changes;return true;}
+} localAudio;
+struct MicButton {bool down(){return false;}void reset(Audio&){assert(false);}} micButton;
 ScreenControlSession controlSession;int updates=0,feedback=0;
 struct State{std::atomic<bool> refreshRequested{false};}state;
 bool sleeping=false,brightnessOverridden=false,forceRender=false;uint8_t appliedBrightness=70;
 bool touchWakePending=false,touchWakeContactDown=false;uint8_t touchWakeAttempts=0;
 uint32_t touchWakeNextAttemptMs=0,lastInteractionMs=0;
 unsigned brightnessOverrideRevision=0;char confirmationCardId[41]{};size_t snapshotBytes=100,framebufferBytes=100;
+bool confirmationDisplayed=false;
 void updateRuntimeState(bool,bool,size_t){++updates;}
 void touchFeedback(unsigned){++feedback;}
 void process(TouchPoint point,unsigned now){CHAIN}
@@ -351,8 +421,53 @@ capture.process({80,70,true},4000);capture.process({94,84,true},4010);capture.pr
 // A prolonged hold never dispatches on release, including across uptime wrap.
 before=taps;capture.process({80,70,true},4100);capture.process({80,70,false},5001);assert(taps==before);
 capture.process({80,70,true},0xffffff00U);capture.process({80,70,false},700U);assert(taps==before);
+// Both edges must see the same prompt. Rendering it midway through a
+// contact, or losing a frame after press, does not authorize the action.
+strcpy(capture.confirmationCardId,"restart");
+for(unsigned mask=0;mask<4;++mask){
+ const unsigned now=1000+mask*100;
+ capture.confirmationDisplayed=mask&1;capture.process({80,70,true},now);
+ capture.confirmationDisplayed=mask&2;capture.process({80,70,false},now+30);
+ assert(displayedChoices==(mask==3?1:0)&&!capture.confirmationDisplayed);
 }
-'''.replace('GESTURE', gesture).replace('CHAIN', chain), [ROOT / 'test/mocks', ROOT / 'include'])
+Harness volume;
+volume.s.cards[0].systemActionId="volume";
+volume.device.d.caps.brightness=volume.device.d.caps.brightnessContinuous=false;
+auto& audio=volume.localAudio;
+int previousPages=pages,previousTaps=taps;
+volume.process({20,80,true},5100);
+volume.process({120,80,true},5110);
+volume.process({120,80,false},5130);
+#if FASTBEE_BOARD_OSPTEK_4PRO && FASTBEE_ENABLE_AUDIO
+assert(audio.changes==2&&audio.volume()==50&&volume.s.cards[0].numericValue==50);
+volume.process({20,80,true},5200);volume.process({20,80,false},5210);
+assert(audio.volume()==1&&audio.changes==3);
+volume.process({220,80,true},5300);volume.process({220,80,false},5310);
+assert(audio.volume()==100&&audio.changes==4);
+for(int reason=0;reason<5;++reason){
+    const unsigned now=5400+reason*200;
+    volume.process({220,80,true},now);
+    volume.process({20,80,true},now+10);
+    if(reason==0)audio.on=false;
+    if(reason==1)audio.cleanup=true;
+    if(reason==2)++volume.s.revision;
+    if(reason==3)++volume.s.activePageIndex;
+    if(reason==4)volume.state.refreshRequested=true;
+    volume.process({20,80,false},now+20);
+    assert(audio.volume()==100&&audio.changes==4);
+    audio.on=true;audio.cleanup=false;
+}
+#else
+assert(audio.changes==0&&audio.volume()==0);
+#endif
+assert(audio.muted&&volume.device.d.calls==0&&!volume.brightnessOverridden&&volume.appliedBrightness==70);
+assert(!volume.feedback&&m.writes==writes&&pages==previousPages&&taps==previousTaps);
+}
+'''.replace('GESTURE', gesture).replace('CHAIN', slider_handler(runtime) + chain)
+        for board, audio in ((1, 1), (1, 0), (0, 1), (0, 0)):
+            with self.subTest(osptek=board, audio=audio):
+                flags = f'#define FASTBEE_BOARD_OSPTEK_4PRO {board}\n#define FASTBEE_ENABLE_AUDIO {audio}\n'
+                self.compile_run(flags + cpp, [ROOT / 'test/mocks', ROOT / 'include'])
 
 
     def test_card_blank_areas_and_read_only_cards_are_not_action_targets(self):
@@ -398,6 +513,9 @@ int main(){
  r.fixed={16,16,448,448}; card.visualType=ScreenVisualType::MOTOR_CONTROL;
  assert(!r.actionHitTest(snapshot,card,240,72));
  ScreenMotorLayout layout{r.fixed};
+ for(const auto& button:{layout.direction(0),layout.stop(),layout.direction(1),layout.adjust(0,2)})
+  assert(!r.actionHitTest(snapshot,card,button.x+button.w/2,button.y+button.h/2));
+ std::strcpy(card.controlRef,"motor.8.fixture");
  for(const auto& button:{layout.direction(0),layout.stop(),layout.direction(1)})
   assert(r.actionHitTest(snapshot,card,button.x+button.w/2,button.y+button.h/2));
  const auto forward=layout.direction(0);
@@ -456,7 +574,7 @@ int main() {
         types = header[header.index('enum class ScreenCardKind'):header.index('class ScreenPanelManager')]
         content = block(runtime, 'bool handleContentTap(')
         motor = block(content, 'if (card.visualType == ScreenVisualType::MOTOR_CONTROL)')
-        confirm = block(block(runtime, 'bool dispatchCardAction('), 'if (card.visualType == ScreenVisualType::MOTOR_CONTROL)')
+        confirm = runtime[runtime.index('bool dispatchCardAction('):runtime.index('bool handleContentTap(')]
         self.compile_run(r'''
 #include <Arduino.h>
 #include <array>
@@ -464,6 +582,12 @@ int main() {
 #include "screen/ScreenInteraction.h"
 using namespace FastBee::Screen;
 __TYPES__
+#define LOG_WARNINGF(...) ((void)0)
+#if defined(_WIN32)
+#define strcasecmp _stricmp
+#else
+#include <strings.h>
+#endif
 size_t strlcpy(char* target,const char* source,size_t size){
  const size_t length=std::strlen(source);
  if(size){const auto count=std::min(length,size-1);std::memcpy(target,source,count);target[count]=0;}
@@ -472,25 +596,39 @@ size_t strlcpy(char* target,const char* source,size_t size){
 struct ScreenPanelManager {
  std::vector<std::string> commands;bool ok=true;
  static ScreenPanelManager& instance(){static ScreenPanelManager manager;return manager;}
- bool dispatchAction(const char*,ScreenActionKind kind,const String& action,uint32_t& operation,String& error,const char*){
-  assert(kind==ScreenActionKind::MOTOR_COMMAND);commands.emplace_back(action.c_str());
+ bool dispatchAction(const char*,ScreenActionKind kind,const String& action,uint32_t& operation,String& error,const char* binding,uint32_t revision){
+  if(kind==ScreenActionKind::MOTOR_COMMAND){
+   assert(!strcmp(binding,"motor.8")&&revision==(action=="stop"?0:17));
+  } else {
+   assert(kind==ScreenActionKind::SYSTEM_RESTART&&revision==17);
+  }
+  commands.emplace_back(action.c_str());
   if(!ok){error="TEST_REJECTED";return false;}operation=commands.size();return true;
  }
 };
+struct {uint32_t revision=17;} snapshot;
 bool tap(ScreenPanelCardSnapshot& card,const ScreenPixelRect& bounds,uint16_t x,uint16_t y,
          char* confirmationCardId,size_t confirmationCapacity,ScreenControlSession* controlSession,uint32_t now)
 __MOTOR__
-bool confirm(ScreenPanelCardSnapshot& card)
 __CONFIRM__
+bool confirm(ScreenPanelCardSnapshot& card){return dispatchCardAction(card,false,snapshot.revision,true);}
 int main(){
  const ScreenPixelRect bounds{16,16,448,400};const ScreenMotorLayout layout{bounds};
  ScreenPanelCardSnapshot ready;ready.motorKnown=true;ready.motorPulse=1600;
  ready.motorSoftLimitEnabled=ready.motorReferenceKnown=ready.motorStationaryConfirmed=true;
  ready.motorForwardReady=ready.motorReverseReady=true;
  ready.motorPulseInput=1600;ready.motorSpeedInput=50;ready.pending=false;
- ready.requiresConfirmation=true;
+ ready.kind=ScreenCardKind::CONTROL;ready.visualType=ScreenVisualType::MOTOR_CONTROL;ready.requiresConfirmation=true;
  std::strcpy(ready.id,"motor");std::strcpy(ready.controlRef,"motor.8");
  auto& manager=ScreenPanelManager::instance();ScreenControlSession session;session.approve(ready.controlRef,100);
+ ScreenPanelCardSnapshot restart;restart.kind=ScreenCardKind::SYSTEM;restart.visualType=ScreenVisualType::ACTION;
+ strcpy(restart.systemActionId,"restart");
+ assert(!dispatchCardAction(restart,false,17,true));
+ restart.requiresConfirmation=true;
+ assert(!dispatchCardAction(restart,false,17)&&!dispatchCardAction(restart,false,0,true));
+ assert(manager.commands.empty());
+ assert(dispatchCardAction(restart,false,17,true)&&manager.commands.back()=="false");
+ assert(dispatchCardAction(restart,true,17,true)&&manager.commands.back()=="true");
  auto invoke=[&](ScreenPanelCardSnapshot& card,ScreenPixelRect button,char* confirmation,ScreenControlSession* active){
   assert(tap(card,bounds,button.x+button.w/2,button.y+button.h/2,confirmation,41,active,101));
  };
@@ -648,7 +786,7 @@ int main(){auto& m=ScreenPanelManager::instance();String error;
         touch = runtime[runtime.rindex('ITouchBackend* touch = device.touch();'):]
         chain = touch[touch.index('if (sleeping) {'):touch.index('\n        }\n\n        // Retry a touch wake')]
         retry = touch[touch.index('if (touchWakePending && sleeping &&'):touch.index('const bool requestedRefresh')]
-        chain += '\n' + retry
+        chain = slider_handler(runtime) + chain + '\n' + retry
         refresh = touch[touch.index('const bool requestedRefresh'):]
         chain += '\n' + refresh[:refresh.index('#if FASTBEE_SCREEN_WORKER_ISOLATION')]
         gesture = 'struct TouchGesture' + block(runtime, 'struct TouchGesture') + ';'
@@ -670,6 +808,7 @@ constexpr unsigned REPEAT_START_MS=600,REPEAT_INTERVAL_MS=150,REPEAT_FAST_AFTER_
 enum class ScreenVisualType{SLIDER,ACTION,MOTOR_CONTROL,NUMBER_CONTROL};
 enum class NumericControlHit : uint8_t { NONE = 0, DECREMENT, INCREMENT, EXECUTE };
 struct Card {ScreenVisualType visualType=ScreenVisualType::MOTOR_CONTROL;float numericValue=5;char id[41]="card",error[97]{};
+ const char* systemActionId="";
  bool pending=false,motorSpeedDirty=false,motorPulseDirty=false;uint16_t motorSpeedInput=10,motorPulseInput=100,motorSpeedStep=1,motorPulseStep=100;
  char motorUiFeedback[97]{},controlRef[97]{};float rangeMin=0,rangeMax=9,numericStep=1;uint8_t precision=0;};
 struct Snapshot{std::array<Card,2> cards;unsigned revision=1;uint8_t brightnessPercent=70,activePageIndex=0;};
@@ -678,7 +817,7 @@ GESTURE
 struct Display{struct Caps{bool brightnessContinuous=true;}caps;Caps capabilities(){return caps;}bool setBrightness(uint8_t){return true;}bool setSleep(bool){return true;}};
 struct Device{Display d;Display* display(){return &d;}};
 struct Renderer{using Rect=ScreenPixelRect;String pressed;int invalidations=0;void invalidate(){++invalidations;}
- Rect cardBounds(Snapshot&,Card&){return Rect{0,0,448,400};}
+ Rect cardBounds(const Snapshot&,const Card&) const{return Rect{0,0,448,400};}
  int hitTest(Snapshot&,int,int y){return y<350?0:1;}
  int tapTarget(Snapshot&,int,int,const char*){return 1;}
  int width(){return 480;}int bufferBytes(){return 100;}
@@ -687,7 +826,7 @@ struct Renderer{using Rect=ScreenPixelRect;String pressed;int invalidations=0;vo
  NumericControlHit numericControlHitTest(Snapshot&,Card&,int x,int y){return y>=420?NumericControlHit::NONE:(x>=224?NumericControlHit::INCREMENT:NumericControlHit::DECREMENT);}
  template<class S,class C>bool actionHitTest(const S&,const C&,int,int){return true;}};
 int taps=0,pages=0;
-void handleTap(Renderer&,Snapshot&,int,int,char*,size_t,ScreenControlSession*,unsigned){++taps;}
+void handleTap(Renderer&,Snapshot&,int,int,char*,size_t,ScreenControlSession*,unsigned,bool){++taps;}
 void changePage(Snapshot&,int){++pages;}
 struct ScreenPanelManager{static ScreenPanelManager& instance(){static ScreenPanelManager m;return m;}bool queueSetting(const String&,unsigned,String&){return true;}void reportApplication(bool,bool,const String&){}};
 struct Harness{
@@ -698,9 +837,10 @@ struct Harness{
  bool touchWakePending=false,touchWakeContactDown=false;uint8_t touchWakeAttempts=0;
  uint32_t touchWakeNextAttemptMs=0,lastInteractionMs=0;
  unsigned brightnessOverrideRevision=0;char confirmationCardId[41]{};size_t snapshotBytes=100,framebufferBytes=100;
+ bool confirmationDisplayed=false;
  void updateRuntimeState(bool,bool,size_t){++updates;}
  void touchFeedback(unsigned){++feedback;}
- Harness(){s.cards[1].visualType=ScreenVisualType::NUMBER_CONTROL;}
+ Harness(){strcpy(s.cards[0].controlRef,"motor.8.fixture");s.cards[1].visualType=ScreenVisualType::NUMBER_CONTROL;}
  void process(TouchPoint point,unsigned now){CHAIN}
 };
 TouchPoint tp(unsigned x,unsigned y,bool pressed){return TouchPoint{static_cast<uint16_t>(x),static_cast<uint16_t>(y),pressed};}
@@ -712,6 +852,9 @@ void hold(Harness& h,unsigned x,unsigned y,unsigned from,unsigned to){
  for(unsigned t=from+10;t-from<to-from;t+=10)h.process(tp(x,y,true),t);
 }
 int main(){
+ {Harness h;auto& c=h.s.cards[0];c.controlRef[0]=0;
+  h.process(tp(PX,PY,true),0);hold(h,PX,PY,0,980);h.process(tp(PX,PY,false),980);
+  assert(c.motorPulseInput==100&&!c.motorPulseDirty);}
  // A short press still dispatches exactly one tap and arms no repeat.
  {Harness h;taps=0;h.process(tp(PX,PY,true),1000);hold(h,PX,PY,1000,1290);h.process(tp(PX,PY,false),1290);
   assert(taps==1&&h.s.cards[0].motorPulseInput==100&&!h.s.cards[0].motorPulseDirty);}

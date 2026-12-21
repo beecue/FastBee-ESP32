@@ -117,8 +117,8 @@ public:
             (temporary / "catalog_under_test.inc").write_text(source, encoding="utf-8")
             environment = dict(os.environ)
             environment["PATH"] = str(Path(compiler).parent) + os.pathsep + environment.get("PATH", "")
-            for screen in (0, 1):
-                executable = temporary / f"catalog-{screen}.exe"
+            for screen, board in ((1, 1), (0, 0), (1, 0)):
+                executable = temporary / f"catalog-{screen}-{board}.exe"
                 command = [compiler, "-std=c++17", "-Wall", "-Wextra", "-Werror",
                     "-DARDUINOJSON_ENABLE_ARDUINO_STRING=0", "-DARDUINOJSON_ENABLE_STD_STRING=1",
                     "-DFASTBEE_ENABLE_IO_EXPANDER=1",
@@ -131,6 +131,9 @@ public:
                     str(ROOT / "src/utils/SharedJsonSerializer.cpp"),
                     "-o", str(executable)]
                 if screen: command.insert(1, "-DCONFIG_IDF_TARGET_ESP32S3=1")
+                if board:
+                    command.insert(1, "-DFASTBEE_BOARD_OSPTEK_4PRO=1")
+                    command.extend([f"-I{ROOT / 'test/unit/cpp/mocks'}", f"-I{ROOT / 'test/mocks'}"])
                 built = subprocess.run(command, capture_output=True, text=True, env=environment, timeout=90)
                 self.assertEqual(0, built.returncode, built.stdout + built.stderr)
                 run = subprocess.run([str(executable)], capture_output=True, text=True, env=environment, timeout=20)

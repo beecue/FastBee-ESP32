@@ -19,8 +19,10 @@ public:
     bool saveProvider(const AiConfig& next, String& error);
     bool saveMcpBaseUrl(const String& baseUrl, String& error);
     bool saveAssistantMode(bool useCloudAssistant, String& error);
-    static bool readStoredJson(const JsonDocument& source, AiConfig& out);
-    static void writeStoredJson(const AiConfig& config, JsonDocument& output);
+    static bool readStoredJson(JsonVariantConst source, AiConfig& out);
+    static void writeStoredJson(const AiConfig& config, JsonObject output);
+    static bool readDeviceJson(const JsonDocument& source, AiConfig& out);
+    static void writeDeviceJson(const AiConfig& config, JsonDocument& output);
     static bool validateProvider(const AiConfig& config, String& error);
     static bool validateMcpBaseUrl(const String& baseUrl, String& error);
     static bool validateOnlineAssistantUrl(const String& baseUrl, String& error);

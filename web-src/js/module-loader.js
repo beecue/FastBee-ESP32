@@ -37,6 +37,7 @@ var ModuleLoader = {
         ],
         'screen-panel': [
             'screen-panel-model',
+            'screen-panel-geometry',
             'screen-panel'
         ],
         'periph-exec-editor': [

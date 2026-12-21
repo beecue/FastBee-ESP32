@@ -279,7 +279,7 @@ test.describe('Offline target capability and runtime matrix', () => {
       expect(snapshot.protocol.mqtt.enabled).toBe(profile.protocol.mqttEnabled);
       expect(snapshot.protocol.modbusRtu.enabled).toBe(profile.protocol.modbusEnabled);
 
-      const expectS3Network = key === 'esp32s3-F16R8';
+      const expectS3Network = key === 'esp32s3-F16R8' || key === 'esp32s3-F16R0';
       const expectOta = expectS3Network || key === 'esp32c6-F8R0';
       expect(snapshot.capabilities.ota).toBe(expectOta);
       expect(snapshot.capabilities.ethernet).toBe(expectS3Network);

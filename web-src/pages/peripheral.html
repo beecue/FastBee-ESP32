@@ -55,14 +55,14 @@
     <div class="fb-card">
         <div class="fb-card-header fb-card-header-toolbar fb-data-toolbar">
             <div class="fb-data-toolbar-leading">
-                <select id="periph-exec-filter-periph" class="u-select-auto"
+                <select id="periph-exec-filter-periph" class="u-select-auto" aria-label="按触发方式或执行外设筛选规则"
                     data-change-action="loadPeriphExecPage">
                     <option value="">全部规则</option>
                     <option value="trigger:1">定时触发</option>
                     <option value="trigger:4">事件触发</option>
                     <option value="trigger:5">轮询触发</option>
                     <option value="trigger:0">平台触发</option>
-                    <option value="trigger:6">规则联动</option>
+                    <option value="trigger:6">规则联动（执行完成）</option>
                 </select>
                 <span id="periph-exec-list-summary" class="fb-data-toolbar-summary" role="status" aria-live="polite">加载中...</span>
             </div>

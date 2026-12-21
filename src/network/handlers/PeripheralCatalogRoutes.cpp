@@ -115,6 +115,27 @@ void addIoExpanderDriverDescriptors(JsonObject typeObj) {
     mcp["addresses"].to<JsonArray>();
     mcp["channels"].to<JsonArray>();
     mcp["params"].to<JsonArray>();
+#if FASTBEE_BOARD_OSPTEK_4PRO
+    names.add("PCA9557");
+    JsonObject boardIo = descriptors.add<JsonObject>();
+    FastBee::setFixedJsonField(boardIo, "name", "PCA9557");
+    FastBee::setFixedJsonField(boardIo, "busType", "i2c");
+    FastBee::setFixedJsonField(boardIo, "compiled", true);
+    FastBee::serializeIoProviderFields(boardIo, false, FastBee::H1Parameter::osptekIoAddress);
+    FastBee::setFixedJsonField(boardIo, "channelCount", 8);
+    FastBee::setFixedJsonField(boardIo, "featureKey", "ioExpander");
+    FastBee::setFixedJsonField(boardIo, "featureActive", active);
+    boardIo["addresses"].to<JsonArray>().add(0x19);
+    boardIo["channels"].to<JsonArray>();
+    boardIo["params"].to<JsonArray>();
+    JsonArray din = boardIo["inputChannels"].to<JsonArray>();
+    din.add(2); din.add(1);
+    JsonArray dout = boardIo["outputChannels"].to<JsonArray>();
+    if (PeripheralConfig::osptekSafeOutputs != 0xff) {
+        dout.add(3); dout.add(4);
+        FastBee::setFixedJsonField(boardIo, "safeHighMask", PeripheralConfig::osptekSafeOutputs);
+    }
+#endif
 #else
     (void)names;
     (void)descriptors;
@@ -137,10 +158,14 @@ void addScreenDisplayDescriptor(JsonObject typeObj) {
         const char* rgbInitProfile;
     };
     static const ScreenDriver options[] = {
+#if FASTBEE_BOARD_OSPTEK_4PRO
+        {"rgb", "st7701", "OSPTEK 4 Pro · ST7701S", 480, 480, "osptek_395_st7701s"},
+#else
         {"spi_tft", "st7789", "ST7789 SPI TFT", 128, 320, nullptr},
         {"spi_tft", "ili9341", "ILI9341 SPI TFT", 128, 320, nullptr},
 #if CHIP_IS_ESP32S3
         {"rgb", "st7701", "ST7701 RGB565 (type1)", 480, 480, "st7701_type1"},
+#endif
 #endif
     };
     for (const auto& option : options) {
@@ -161,17 +186,26 @@ void addScreenDisplayDescriptor(JsonObject typeObj) {
     JsonObject noTouch = touchOptions.add<JsonObject>();
     FastBee::setFixedJsonField(noTouch, "backend", "none");
     FastBee::setFixedJsonField(noTouch, "label", "No touch");
+#if FASTBEE_BOARD_OSPTEK_4PRO
+    JsonObject ft = touchOptions.add<JsonObject>();
+    FastBee::setFixedJsonField(ft, "backend", "ft6336u");
+    FastBee::setFixedJsonField(ft, "label", "FT6336U I2C");
+    ft["addresses"].to<JsonArray>().add(0x38);
+#else
     JsonObject gt911 = touchOptions.add<JsonObject>();
     FastBee::setFixedJsonField(gt911, "backend", "gt911");
     FastBee::setFixedJsonField(gt911, "label", "GT911 I2C");
     JsonArray addresses = gt911["addresses"].to<JsonArray>();
     addresses.add(0x5D);
     addresses.add(0x14);
+#endif
     JsonArray requiredPins = typeObj["requiredNamedPins"].to<JsonArray>();
     requiredPins.add("mosi");
     requiredPins.add("sclk");
+#if !FASTBEE_BOARD_OSPTEK_4PRO
     requiredPins.add("cs");
     requiredPins.add("dc");
+#endif
     JsonArray optionalPins = typeObj["optionalNamedPins"].to<JsonArray>();
     optionalPins.add("rst");
     optionalPins.add("backlight");
@@ -188,12 +222,20 @@ void addScreenDisplayDescriptor(JsonObject typeObj) {
     FastBee::setFixedJsonField(capabilities, "singleActiveDisplay", true);
     JsonObject limits = typeObj["configLimits"].to<JsonObject>();
     static const struct { const char* key; int value; } limitFields[] = {
+#if FASTBEE_BOARD_OSPTEK_4PRO
+        {"widthMin", 480}, {"widthMax", 480}, {"heightMin", 480}, {"heightMax", 480},
+#else
         {"widthMin", 128}, {"widthMax", 320}, {"heightMin", 128}, {"heightMax", 320},
+#endif
         {"rotationMin", 0}, {"rotationMax", 3}, {"colorDepth", 16},
         {"bufferLinesMin", 1}, {"bufferLinesMax", 64},
         {"brightnessMin", 0}, {"brightnessMax", 100},
         {"spiFrequencyMin", 1000000}, {"spiFrequencyMax", 80000000},
+#if FASTBEE_BOARD_OSPTEK_4PRO
+        {"rgbFrequencyMin", 12000000}, {"rgbFrequencyMax", 21000000},
+#else
         {"rgbFrequencyMin", 1000000}, {"rgbFrequencyMax", 16000000},
+#endif
     };
     for (const auto& field : limitFields) {
         // These table keys also have static lifetime; preserve integer types.
@@ -201,7 +243,9 @@ void addScreenDisplayDescriptor(JsonObject typeObj) {
     }
     JsonArray i2cFrequencies = limits["i2cFrequencies"].to<JsonArray>();
     i2cFrequencies.add(100000);
+#if !FASTBEE_BOARD_OSPTEK_4PRO
     i2cFrequencies.add(400000);
+#endif
 }
 
 #if defined(__clang__)

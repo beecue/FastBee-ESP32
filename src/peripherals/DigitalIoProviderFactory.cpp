@@ -3,6 +3,9 @@
 #include "core/H1ParameterContract.h"
 #include "peripherals/IoExpanderProvider.h"
 #include "peripherals/MCP23017Provider.h"
+#if FASTBEE_BOARD_OSPTEK_4PRO
+#include "peripherals/OsptekIoProvider.h"
+#endif
 #include "peripherals/drivers/H1ControlOutputs.h"
 #include <cstring>
 #include <new>
@@ -12,6 +15,17 @@ std::unique_ptr<DigitalIoProvider> createDigitalIoProvider(
     const PeripheralConfig& config, uint8_t sda, uint8_t scl,
     uint32_t frequency, String& error) {
     const auto& params = config.params.ioExpander;
+#if FASTBEE_BOARD_OSPTEK_4PRO
+    if (config.osptekBoardIo()) {
+        if (sda != 5 || scl != 4 || frequency != 100000 || !config.osptekPeripheralAllowed()) {
+            error = "IO_PROVIDER_INVALID: PCA9557 board wiring"; return nullptr;
+        }
+        std::unique_ptr<DigitalIoProvider> provider(new (std::nothrow)
+            OsptekIoProvider(PeripheralConfig::osptekSafeOutputs));
+        if (!provider) error = "IO_ALLOCATION_FAILED";
+        return provider;
+    }
+#endif
     if (config.type != PeripheralType::IO_EXPANDER ||
         !std::memchr(params.driver, '\0', sizeof(params.driver)) ||
         !std::memchr(params.resetPeripheralId, '\0', sizeof(params.resetPeripheralId)) ||

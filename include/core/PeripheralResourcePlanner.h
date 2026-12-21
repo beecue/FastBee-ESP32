@@ -151,7 +151,12 @@ struct CellularResourceConfig {
 struct PreflightContext {
     bool wifiActive = true;
     bool uart0ConsoleActive = true;
+#if FASTBEE_BOARD_OSPTEK_4PRO
+    // The dedicated build uses UART0. RGB startup verifies the released USB pads.
+    bool usbSerialJtagActive = false;
+#else
     bool usbSerialJtagActive = true;
+#endif
     bool jtagActive = false;
     uint32_t acknowledgements = ACK_NONE;
     EthernetResourceConfig ethernet;

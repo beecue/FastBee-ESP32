@@ -177,18 +177,22 @@ function assertFourMbCompileBoundary(iniText) {
         [
             'pages/screen-panel.html', 'css/screen-panel.css',
             'js/modules/screen-panel.js', 'js/modules/screen-panel-model.js',
+            'js/modules/screen-panel-geometry.js',
             'pages/fragments/protocol-remote-resources.html'
         ].forEach((asset) => {
             const expected = asset.includes('protocol-remote-resources') ? false : screenSupported;
             assert.strictEqual(shouldIncludeAsset(asset, context), expected,
                 `${environment}: optional publish resource ${asset}`);
         });
-        // AI 助手入口与 MCP 配置桥覆盖全部九个正式环境（由 FASTBEE_ENABLE_MCP_CONFIG=1
-        // 承载，跨仓契约 tools/device-ai-cross-repo-contract.test.mjs 固定）；
-        // 仅本地模型对话 job 的编译保持 esp32s3-F16R8 独有。
-        ['js/modules/ai.js', 'js/modules/product-bundle.js', 'pages/ai.html', 'css/ai.css'].forEach((asset) => {
+        // 设备配置中的 MCP 页签覆盖全部十个正式环境；本地模型 job 编译保持不变，
+        // 但旧 AI 工作台不再作为设备 Web 发布入口。
+        ['js/modules/device-mcp.js', 'pages/fragments/device-mcp.html'].forEach((asset) => {
             assert.strictEqual(shouldIncludeAsset(asset, context), true,
-                `${environment}: AI publish resource ${asset}`);
+                `${environment}: MCP publish resource ${asset}`);
+        });
+        ['js/modules/ai.js', 'js/modules/product-bundle.js', 'pages/ai.html', 'css/ai.css'].forEach((asset) => {
+            assert.strictEqual(shouldIncludeAsset(asset, context), false,
+                `${environment}: retired AI workspace resource ${asset}`);
         });
         assert.strictEqual(context.compiledCapabilities.aiAssistant, environment === 'esp32s3-F16R8',
             `${environment}: local AI model job compile capability stays esp32s3-F16R8-only`);
@@ -276,6 +280,7 @@ assert.strictEqual(shouldIncludeAsset('pages/screen-panel.html', remoteResources
     'remote resources must not pull in the optional screen panel');
 assert.strictEqual(shouldIncludeAsset('js/modules/screen-panel-model.js', remoteResourcesOnlyContext), false,
     'the screen panel model follows the same compiled capability as the editor');
+assert.strictEqual(shouldIncludeAsset('js/modules/screen-panel-geometry.js', remoteResourcesOnlyContext), false);
 
 ['esp32-F4R0', 'esp32c3-F4R0', 'esp32c6-F4R0'].forEach((environment) => {
     assert.strictEqual(contexts[environment].compiledCapabilities.ota, false, `${environment}: OTA`);

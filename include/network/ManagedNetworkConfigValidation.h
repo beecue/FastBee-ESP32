@@ -2,6 +2,7 @@
 
 #include <Arduino.h>
 #include <ArduinoJson.h>
+#include <algorithm>
 
 #include "network/WiFiManager.h"
 #include "network/NetworkResourceConfig.h"
@@ -83,8 +84,13 @@ inline bool parseManagedNetworkConfig(JsonVariantConst candidate, WiFiConfig& co
             network.priority = item["priority"] | static_cast<uint8_t>(config.networks.size());
             config.networks.push_back(network);
         }
-        std::sort(config.networks.begin(), config.networks.end(),
-            [](const WiFiNetwork& a, const WiFiNetwork& b) { return a.priority < b.priority; });
+        for (auto current = config.networks.begin(); current != config.networks.end(); ++current) {
+            for (auto position = current; position != config.networks.begin(); --position) {
+                auto previous = position - 1;
+                if (previous->priority <= position->priority) break;
+                std::iter_swap(position, previous);
+            }
+        }
     }
     if (!candidate["ethernet"].isNull() &&
         !parseEthernetResourcePins(candidate["ethernet"].as<JsonObjectConst>(), config.ethernet, error)) {

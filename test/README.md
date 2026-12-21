@@ -46,7 +46,7 @@ npm run test:regression
 npm ci --prefix test/browser
 npm run test:e2e:collect
 
-# 发布前：静态检查 + native + 9 个环境构建 + 固件产物校验
+# 发布前：静态检查 + native + 10 个环境构建 + 固件产物校验
 powershell -ExecutionPolicy Bypass -Command ".\scripts\test-all.ps1 -Checks static,native,build,artifacts"
 
 # 已有真实设备在线时，使用明确的 STA 地址追加设备冒烟测试
@@ -96,4 +96,4 @@ powershell -ExecutionPolicy Bypass -File scripts\smoke-test-device.ps1 -BaseUrl 
 powershell -ExecutionPolicy Bypass -File scripts\soak-test-device.ps1 -BaseUrl http://<device-sta-ip> -Profile unified -Rounds 100 -RequireNetworkConnected
 ```
 
-9 个正式发布环境统一使用 `-Profile unified`，不要再按芯片选择 `lite/standard/full`。主机/产物门禁不能证明设备实际烧录的 LittleFS 和配置内容；发布验证还应检查配置迁移、重启恢复和目标硬件能力。
+10 个正式发布环境统一使用 `-Profile unified`，不要再按芯片选择 `lite/standard/full`。主机/产物门禁不能证明设备实际烧录的 LittleFS 和配置内容；发布验证还应检查配置迁移、重启恢复和目标硬件能力。

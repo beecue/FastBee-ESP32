@@ -36,6 +36,12 @@ private:
     size_t measuredLength_ = 0;
     uint32_t totalFlashKB_ = 0, activeFlashKB_ = 0, activeRamB_ = 0;
     uint32_t free8KB_ = 0, largest8KB_ = 0;
+#if FASTBEE_ENABLE_AUDIO
+    // Exactly one audio feature per catalog. Keep immutable bounded copies
+    // here instead of growing every Snapshot or borrowing ArduinoJson memory.
+    char toneState_[24]{}, lastAudioError_[40]{};
+    uint32_t busyDrops_ = 0;
+#endif
     bool runtimeDegraded_ = false, hasHeap_ = false, valid_ = false;
     bool measured_ = false;
     uint8_t phase_ = 0;

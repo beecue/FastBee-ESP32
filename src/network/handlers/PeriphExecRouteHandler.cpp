@@ -61,6 +61,28 @@ uint32_t intervalSecondsFromInput(int value) {
     return value < 0 ? 0U : static_cast<uint32_t>(value);
 }
 
+// Validate the full value before narrowing. A malformed command must never
+// become GPIO action 0 via toInt(), or an audio action via uint8_t wraparound.
+uint8_t actionTypeFromText(const String& text) {
+    uint32_t value;
+    if (!HandlerUtils::parseUnsignedRangeParam(text, 0, FastBee::COMPILED_RULE_ACTION_MAX, value) ||
+        value == static_cast<uint8_t>(ExecActionType::ACTION_RESERVED_20)) return UINT8_MAX;
+    return static_cast<uint8_t>(value);
+}
+
+uint8_t actionTypeFromJson(JsonVariantConst raw) {
+    if (raw.isUnbound()) return 0;  // Legacy default only for an omitted field.
+    if (raw.is<uint8_t>()) {
+        const uint8_t value = raw.as<uint8_t>();
+        return value <= FastBee::COMPILED_RULE_ACTION_MAX &&
+               value != static_cast<uint8_t>(ExecActionType::ACTION_RESERVED_20) ? value : UINT8_MAX;
+    }
+    if (!raw.is<const char*>()) return UINT8_MAX;
+    const JsonString text = raw.as<JsonString>();
+    if (text.size() > 5 || text.size() != strlen(text.c_str())) return UINT8_MAX;
+    return actionTypeFromText(String(text.c_str()));
+}
+
 const char* const CONTROL_GROUP_HEADERS[CONTROL_GROUP_COUNT] = {
     "\"gpio\":[",
     "\"modbus\":[",
@@ -942,7 +964,7 @@ void PeriphExecRouteHandler::handleGetRules(AsyncWebServerRequest* request) {
             ptrs.push_back(&pair.second);
         }
 
-        auto addSensorSource = [&](const ExecAction& action) {
+        auto addSensorSource = [&](const ExecAction& action, bool ruleEnabled) {
             if (action.actionType != static_cast<uint8_t>(ExecActionType::ACTION_SENSOR_READ)) return;
             if (action.actionValue.isEmpty()) return;
 
@@ -986,37 +1008,71 @@ void PeriphExecRouteHandler::handleGetRules(AsyncWebServerRequest* request) {
             sensorSources += ",\"label\":\"" + escapePeriphExecJsonString(displayLabel) + "\"";
             sensorSources += ",\"periphId\":\"" + escapePeriphExecJsonString(periphId) + "\"";
             sensorSources += ",\"field\":\"" + escapePeriphExecJsonString(dataField) + "\"";
+            if (FASTBEE_ENABLE_VOICE_CHAT && !ruleEnabled) sensorSources += F(",\"ruleEnabled\":false");
             if (!unit.isEmpty()) sensorSources += ",\"unit\":\"" + escapePeriphExecJsonString(unit) + "\"";
             sensorSources += "}";
         };
 
-        for (const auto* rule : ptrs) {
-            if (!rule) continue;
-            for (const auto& action : rule->actions) {
-                addSensorSource(action);
+        // A disabled template may share a source ID with a live acquisition.
+        // Prefer the enabled definition on voice builds, retaining disabled-only
+        // sources for the regular editor and legacy ordering on other boards.
+        for (int pass = 0; pass < (FASTBEE_ENABLE_VOICE_CHAT ? 2 : 1); ++pass) {
+            for (const auto* rule : ptrs) {
+                if (!rule || (FASTBEE_ENABLE_VOICE_CHAT && rule->enabled != (pass == 0))) continue;
+                for (const auto& action : rule->actions) {
+                    addSensorSource(action, rule->enabled);
+                }
             }
         }
 
-        // Filter the entire collection before counting/paging, not just the
-        // selected page. Match the summaries used by the list selector.
+        // Keep the legacy name filter (including duplicate names). Match a
+        // rule once even when several of its triggers or actions qualify.
         if (!listFilter.isEmpty()) {
-            ptrs.erase(std::remove_if(ptrs.begin(), ptrs.end(), [&](const PeriphExecRule* rule) {
-                if (listFilter.startsWith("trigger:")) {
-                    return rule->triggers.empty() ||
-                        rule->triggers[0].triggerType != listFilter.substring(8).toInt();
+            const bool byTrigger = listFilter.length() == 9 && listFilter.startsWith("trigger:") &&
+                listFilter[8] >= '0' && listFilter[8] <= '9';
+            const int type = byTrigger ? listFilter[8] - '0' : -1;
+            if (byTrigger) {
+                ptrs.erase(std::remove_if(ptrs.begin(), ptrs.end(), [&](const PeriphExecRule* rule) {
+                    for (const auto& trigger : rule->triggers) {
+                        // 6 is a list alias only. Completion listeners use an
+                        // event trigger bound to the completed rule's ID.
+                        if (type == 6) {
+                            if (trigger.triggerType == static_cast<uint8_t>(ExecTriggerType::EVENT_TRIGGER) &&
+                                (trigger.eventId == "periph_exec_completed" ||
+                                 ruleMap.find(trigger.eventId) != ruleMap.end())) return false;
+                        } else if (trigger.triggerType == type) return false;
+                    }
+                    return true;
+                }), ptrs.end());
+            } else {
+                // Bound the wait once for the entire filter. Borrowed targets
+                // never leave the recursive guard or cross a Web callback.
+                RecursiveMutexGuard targets(pm.getMutex(), pdMS_TO_TICKS(50));
+                if (!targets.isLocked()) {
+                    HandlerUtils::sendJsonError(request, 503, "Peripherals busy, retry in 2s", 2);
+                    return;
                 }
-                PeripheralConfig target;
-                return rule->actions.empty() ||
-                    !pm.getPeripheralSnapshot(rule->actions[0].targetPeriphId, target) ||
-                    target.name != listFilter;
-            }), ptrs.end());
+                ptrs.erase(std::remove_if(ptrs.begin(), ptrs.end(), [&](const PeriphExecRule* rule) {
+                    for (const auto& action : rule->actions) {
+                        if (action.targetPeriphId.isEmpty()) continue;
+                        const PeripheralConfig* target = pm.getPeripheral(action.targetPeriphId);
+                        if (target && target->name == listFilter) return false;
+                    }
+                    return true;
+                }), ptrs.end());
+            }
         }
 
-        // 排序：启用的排前面，然后按名称排序
-        std::sort(ptrs.begin(), ptrs.end(), [](const PeriphExecRule* a, const PeriphExecRule* b) {
-            if (a->enabled != b->enabled) return a->enabled > b->enabled;
-            return strcmp(a->name.c_str(), b->name.c_str()) < 0;
-        });
+        // 排序：启用的排前面，然后按名称排序；规则数量有界，使用稳定插入排序
+        for (auto current = ptrs.begin(); current != ptrs.end(); ++current) {
+            for (auto position = current; position != ptrs.begin(); --position) {
+                auto previous = position - 1;
+                if ((*previous)->enabled > (*position)->enabled ||
+                    ((*previous)->enabled == (*position)->enabled &&
+                     strcmp((*previous)->name.c_str(), (*position)->name.c_str()) <= 0)) break;
+                std::iter_swap(position, previous);
+            }
+        }
 
         total = static_cast<int>(ptrs.size());
         page = std::min(page, std::max(1, (total + effectivePageSize - 1) / effectivePageSize));
@@ -1245,7 +1301,11 @@ void PeriphExecRouteHandler::handleAddRule(AsyncWebServerRequest* request) {
 
     ExecAction a;
     a.targetPeriphId = ctx->getParamValue(request, "targetPeriphId", "");
-    a.actionType = ctx->getParamInt(request, "actionType", 0);
+    a.actionType = actionTypeFromText(ctx->getParamValue(request, "actionType", "0"));
+    if (a.actionType == UINT8_MAX) {
+        ctx->sendError(request, 400, "Invalid actionType");
+        return;
+    }
     a.actionValue = ctx->getParamValue(request, "actionValue", "");
     a.useReceivedValue = ctx->getParamBool(request, "useReceivedValue", false);
     a.syncDelayMs = ctx->getParamInt(request, "syncDelayMs", 0);
@@ -1321,7 +1381,11 @@ void PeriphExecRouteHandler::handleUpdateRule(AsyncWebServerRequest* request) {
         a = existing.actions[0]; // 复制现有 action 作为默认
     }
     a.targetPeriphId = ctx->getParamValue(request, "targetPeriphId", a.targetPeriphId);
-    a.actionType = ctx->getParamInt(request, "actionType", a.actionType);
+    a.actionType = actionTypeFromText(ctx->getParamValue(request, "actionType", String(a.actionType)));
+    if (a.actionType == UINT8_MAX) {
+        ctx->sendError(request, 400, "Invalid actionType");
+        return;
+    }
     a.actionValue = ctx->getParamValue(request, "actionValue", a.actionValue);
     a.useReceivedValue = ctx->getParamBool(request, "useReceivedValue", a.useReceivedValue);
     a.syncDelayMs = ctx->getParamInt(request, "syncDelayMs", a.syncDelayMs);
@@ -1754,15 +1818,101 @@ void PeriphExecRouteHandler::handleGetTriggerTypes(AsyncWebServerRequest* reques
 
 // ========== 获取生产动作类型目录 ==========
 
+namespace {
+class ActionTypeCatalogFragment final : public FastBee::JsonFragmentsResponse::Reader {
+public:
+    ActionTypeCatalogFragment() {
+        for (uint8_t value = 0; value <= FastBee::ActionTypeCatalog::ACTION_TYPE_MAX; ++value) {
+            JsonDocument document;
+            FastBee::ActionTypeCatalog::writeActionType(document.to<JsonObject>(), value);
+            if (document.overflowed()) { length_ = 0; return; }
+            lengths_[value] = measureJson(document);
+            length_ += lengths_[value] + (value ? 1U : 0U);
+        }
+    }
+
+    size_t length() const override { return length_; }
+
+    size_t read(uint8_t* destination, size_t capacity) override {
+        size_t written = 0;
+        while (written < capacity && action_ <= FastBee::ActionTypeCatalog::ACTION_TYPE_MAX) {
+            const size_t comma = action_ ? 1U : 0U;
+            if (comma && !offset_) {
+                destination[written++] = ',';
+                ++offset_;
+                if (written == capacity) break;
+            }
+            if (!actionReady_) {
+                FastBee::ActionTypeCatalog::writeActionType(document_.to<JsonObject>(), action_);
+                if (!document_.overflowed()) actionReady_ = true;
+            }
+            if (document_.overflowed()) {
+                document_.clear();
+                return written ? written : FastBee::JsonFragmentsResponse::Reader::TryAgain;
+            }
+            RangeWriter writer(destination + written, offset_ - comma, capacity - written);
+            FastBee::serializeJsonShared(document_, writer);
+            if (!writer.written) return written ? written : FastBee::JsonFragmentsResponse::Reader::TryAgain;
+            written += writer.written;
+            offset_ += writer.written;
+            if (offset_ == lengths_[action_] + comma) {
+                document_.clear();
+                actionReady_ = false;
+                ++action_;
+                offset_ = 0;
+            }
+        }
+        return written;
+    }
+
+private:
+    struct RangeWriter {
+        uint8_t* destination;
+        size_t skip, capacity, written = 0;
+        RangeWriter(uint8_t* destination, size_t skip, size_t capacity)
+            : destination(destination), skip(skip), capacity(capacity) {}
+        size_t write(uint8_t byte) { return write(&byte, 1); }
+        size_t write(const uint8_t* bytes, size_t length) {
+            const size_t skipped = std::min(skip, length);
+            skip -= skipped;
+            const size_t copied = std::min(length - skipped, capacity - written);
+            if (copied) memcpy(destination + written, bytes + skipped, copied);
+            written += copied;
+            return length;
+        }
+    };
+    JsonDocument document_;
+    size_t lengths_[FastBee::ActionTypeCatalog::ACTION_TYPE_MAX + 1] = {};
+    size_t length_ = 0;
+    size_t offset_ = 0;
+    uint8_t action_ = 0;
+    bool actionReady_ = false;
+};
+} // namespace
+
 void PeriphExecRouteHandler::handleGetActionTypes(AsyncWebServerRequest* request) {
     if (!ctx->requireAuth(request)) return;
-    JsonDocument doc;
-    FastBee::ActionTypeCatalog::writeActionTypeCatalog(doc.to<JsonObject>());
-    if (doc.overflowed()) {
+    char prefix[160];
+    const int prefixBytes = snprintf(prefix, sizeof(prefix),
+        "{\"success\":true,\"data\":{\"schemaVersion\":%u,\"firmwareVersion\":\"%s\",\"actions\":[",
+        unsigned(FastBee::ActionTypeCatalog::SCHEMA_VERSION), SystemInfo::VERSION);
+    String head(prefix);
+    String footer(F("]}}"));
+    std::unique_ptr<ActionTypeCatalogFragment> fragment(new (std::nothrow) ActionTypeCatalogFragment());
+    std::unique_ptr<FastBee::JsonFragmentsResponse> response(
+        new (std::nothrow) FastBee::JsonFragmentsResponse(
+            3, FastBee::JsonFragmentsResponse::Storage::OwnedStrings));
+    if (prefixBytes <= 0 || static_cast<size_t>(prefixBytes) >= sizeof(prefix) ||
+        head.length() != static_cast<size_t>(prefixBytes) ||
+        !fragment || !response ||
+        !response->set(0, std::move(head)) || !response->setReader(1, std::move(fragment)) ||
+        !response->set(2, std::move(footer)) || !response->_sourceValid()) {
+        response.reset();
+        fragment.reset();
         HandlerUtils::sendJsonError(request, 503, "Action type catalog unavailable", 5);
         return;
     }
-    HandlerUtils::sendJsonDocSuccess(request, doc);
+    HandlerUtils::sendWithClose(request, response.release());
 }
 
 // ========== JSON → PeriphExecRule 解析辅助 ==========
@@ -1825,7 +1975,24 @@ void PeriphExecRouteHandler::parseRuleFromJson(JsonObject& obj, PeriphExecRule& 
         for (JsonObject aObj : actArr) {
             ExecAction a;
             a.targetPeriphId = aObj["targetPeriphId"] | "";
-            a.actionType = jsonInt(aObj["actionType"], 0);
+            a.actionType = actionTypeFromJson(aObj["actionType"]);
+#if FASTBEE_ENABLE_AUDIO
+            if (FastBee::isAudioRuleAction(a.actionType)) {
+                // The legacy defaults below are lossy for wrong JSON types
+                // and embedded NUL. Reject before projecting to String.
+                const auto text = [](JsonVariant value) {
+                    if (value.isNull()) return true;
+                    if (!value.is<const char*>()) return false;
+                    const JsonString s = value.as<JsonString>();
+                    return s.size() == strlen(s.c_str());
+                };
+                if ((!aObj["actionType"].is<uint8_t>() &&
+                     (!text(aObj["actionType"]) || String(a.actionType) != aObj["actionType"].as<const char*>())) ||
+                    !text(aObj["targetPeriphId"]) || !text(aObj["actionValue"]) ||
+                    (!aObj["useReceivedValue"].isNull() && !aObj["useReceivedValue"].is<bool>()))
+                    a.actionType = UINT8_MAX;
+            }
+#endif
             a.actionValue = aObj["actionValue"] | "";
             a.useReceivedValue = aObj["useReceivedValue"] | false;
             a.syncDelayMs = jsonInt(aObj["syncDelayMs"], 0);
@@ -2085,11 +2252,21 @@ void PeriphExecRouteHandler::handlePreflightRuleJson(AsyncWebServerRequest* requ
     for (size_t index = 0; index < candidate.actions.size(); ++index) {
         const ExecAction& action = candidate.actions[index];
         const String path = String("rule.actions[") + index + "]";
-        if (action.actionType > 39 || action.actionType == 20) {
+        if (action.actionType > FastBee::COMPILED_RULE_ACTION_MAX || action.actionType == 20) {
             addIssue("INVALID_ACTION_TYPE", "error", path + ".actionType",
-                     "actionType must be 0-39 and cannot use reserved slot 20");
+                     "Action is not compiled into this firmware or uses reserved slot 20");
             continue;
         }
+#if FASTBEE_ENABLE_AUDIO
+        if (FastBee::isAudioRuleAction(action.actionType)) {
+            if (!action.targetPeriphId.isEmpty())
+                addIssue("AUDIO_TARGET_NOT_ALLOWED", "error", path + ".targetPeriphId",
+                         "Board audio actions do not use a peripheral target");
+            if (candidate.allowPanelControl)
+                addIssue("PANEL_ACTION_NOT_ALLOWED", "error", path,
+                         "Audio actions are not panel-control actions");
+        }
+#endif
         if (action.execMode > 1) {
             addIssue("INVALID_ACTION_EXEC_MODE", "error", path + ".execMode",
                      "Action execMode must be 0 or 1");
@@ -2272,7 +2449,8 @@ void PeriphExecRouteHandler::handleGetControls(AsyncWebServerRequest* request) {
     // This is the device-control dashboard's aggregate read model. Keep the
     // execution-rule CRUD and run endpoints available when the optional page
     // is disabled, but do not spend RAM building its dedicated payload.
-    if (!FastBee::RuntimeFeatureManager::instance().shouldEnable("deviceControl")) {
+    const bool catalogOnly = ctx->getParamBool(request, "catalog", false);
+    if (!catalogOnly && !FastBee::RuntimeFeatureManager::instance().shouldEnable("deviceControl")) {
         ctx->sendError(request, 503, "Device control disabled by runtime feature config");
         return;
     }

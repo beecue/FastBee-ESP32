@@ -406,6 +406,7 @@ bool PeriphExecManager::initialize() {
     _runningRulesMutex = xSemaphoreCreateMutex();
     _pollIngressMutex = xSemaphoreCreateMutex();
     _sensorCacheMutex = xSemaphoreCreateMutex();
+    _workerLifecycleMutex = xSemaphoreCreateMutex();
     if (!_pendingReports.begin()) LOGGER.warning("[PeriphExec] Pending report queue unavailable");
 #if FASTBEE_ENABLE_POINT_HISTORY
     FastBee::PointHistory::instance().initialize();
@@ -752,8 +753,7 @@ bool PeriphExecManager::validateRuleActionsLocked(
         const ExecAction& action = rule.actions[index];
         const String actionPath = String("Action ") + String(index + 1U);
 
-        if (action.actionType >
-                static_cast<uint8_t>(ExecActionType::ACTION_SD_RECORD) ||
+        if (action.actionType > FastBee::COMPILED_RULE_ACTION_MAX ||
             action.actionType ==
                 static_cast<uint8_t>(ExecActionType::ACTION_RESERVED_20)) {
             errorMsg = "ACTION_TYPE_UNSUPPORTED: " + actionPath;
@@ -764,6 +764,14 @@ bool PeriphExecManager::validateRuleActionsLocked(
             errorMsg = "PANEL_ACTION_NOT_ALLOWED: " + actionPath;
             return false;
         }
+#if FASTBEE_ENABLE_AUDIO
+        if (FastBee::isAudioRuleAction(action.actionType)) {
+            if (const char* error = FastBee::validateAudioRuleAction(action)) {
+                errorMsg = error; return false;
+            }
+            continue;
+        }
+#endif
         if (action.actionType == static_cast<uint8_t>(ExecActionType::ACTION_SD_STATUS)) {
             if (const char* error = FastBee::validateSdStatusAction(action)) {
                 errorMsg = error; return false;
@@ -2244,6 +2252,12 @@ String PeriphExecManager::getValidActionTypes(const String& periphId) {
         }
     } else {
         // 未指定外设，返回所有动作类型
+#if FASTBEE_ENABLE_AUDIO
+        addAction(static_cast<uint8_t>(ExecActionType::ACTION_AUDIO_TONE), "播放音效或语音", "音频");
+        addAction(static_cast<uint8_t>(ExecActionType::ACTION_AUDIO_STOP), "停止音频", "音频");
+        addAction(static_cast<uint8_t>(ExecActionType::ACTION_AUDIO_VOLUME), "设置音量", "音频");
+        addAction(static_cast<uint8_t>(ExecActionType::ACTION_AUDIO_MUTE), "设置静音", "音频");
+#endif
         addAction(static_cast<uint8_t>(ExecActionType::ACTION_SD_RECORD), "SD 持续记录（执行只读状态）", "存储");
         addAction(static_cast<uint8_t>(ExecActionType::ACTION_THERMOSTAT), "温控继电器（低电平吸合）", "持续控制");
         addAction(static_cast<uint8_t>(ExecActionType::ACTION_HIGH), "设置高电平", "GPIO");
@@ -2382,7 +2396,10 @@ bool PeriphExecManager::beginOperation(const PeriphExecRule& rule,
         operation.ruleName = rule.name;
         operation.status = AsyncExecStatus::PENDING;
         operation.queuedAt = now;
-        operation.deadlineAt = now + ASYNC_EXEC_OPERATION_TIMEOUT_MS;
+        // Zero means unbounded to the worker and downstream output drivers.
+        // On that one wrap tick expire 1 ms early, never after the budget.
+        const uint32_t deadline = static_cast<uint32_t>(now + ASYNC_EXEC_OPERATION_TIMEOUT_MS);
+        operation.deadlineAt = deadline ? deadline : UINT32_MAX;
         operation.queuePosition = queuePosition;
         operation.asyncExecution = asyncExecution;
         operation.actionCount = static_cast<uint8_t>(
@@ -2404,7 +2421,8 @@ std::vector<AsyncExecResult> PeriphExecManager::getRecentResults() {
 bool PeriphExecManager::runOnce(const String& id, const String& receivedValue,
                                 String* rejectionReason,
                                 AsyncExecResult* admittedOperation,
-                                const FastBee::OrdinaryControlContext* control) {
+                                const FastBee::OrdinaryControlContext* control,
+                                uint64_t expectedRevision) {
     // A direct-target review cannot authorize all outputs in a multi-action rule.
     if (control && control->request.overrideConfirmed) {
         if (rejectionReason) *rejectionReason = "control_rule_override_not_supported";
@@ -2414,6 +2432,13 @@ bool PeriphExecManager::runOnce(const String& id, const String& receivedValue,
     if (!getRuleSnapshot(id, ruleCopy)) {
         LOGGER.warning("[PeriphExec] Rule not found for runOnce: " + id);
         if (rejectionReason) *rejectionReason = "rule_not_found";
+        return false;
+    }
+    // A saved panel may have checked a different rule with the same id.
+    // Never substitute a newer action graph after that authorization.
+    if (expectedRevision && ruleCopy.runtimeRevision != expectedRevision) {
+        if (rejectionReason) *rejectionReason = "rule_revision_unconfirmed";
+        if (admittedOperation) *admittedOperation = {};
         return false;
     }
 
@@ -2436,6 +2461,8 @@ bool PeriphExecManager::runOnce(const String& id, const String& receivedValue,
 // ========== 异步调度 ==========
 
 bool PeriphExecManager::shouldRunAsync() const {
+    MutexGuard lifecycleLock(_workerLifecycleMutex, pdMS_TO_TICKS(50));
+    if (!lifecycleLock.isLocked()) return false;
     if (_workersSuspendedForMemory || _workerSuspensionPending ||
         !_workerPool || !_workerPool->isStarted()) {
         return false;
@@ -2635,6 +2662,14 @@ bool PeriphExecManager::dispatchAsync(const PeriphExecRule& rule,
     ctx->mqtt = nullptr;  // Will be set by executor if needed
     ctx->taskSlot = _taskSlotSemaphore;
 
+    MutexGuard lifecycleLock(_workerLifecycleMutex, pdMS_TO_TICKS(50));
+    if (!lifecycleLock.isLocked()) {
+        _contextPool.release(ctx);
+        xSemaphoreGive(_taskSlotSemaphore);
+        releaseReservation(true);
+        if (rejectionReason) *rejectionReason = "worker_memory_pending";
+        return false;
+    }
     const size_t pendingBeforeEnqueue = _workerPool
         ? _workerPool->pendingCount() : 0;
     const uint8_t queuePosition = static_cast<uint8_t>(

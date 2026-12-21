@@ -147,6 +147,7 @@ void DeviceRouteHandler::setupRoutes(AsyncWebServer* server) {
 
 void DeviceRouteHandler::handleSaveDeviceConfigJson(AsyncWebServerRequest* request, JsonVariant& json) {
     if (!ctx->requireAuth(request)) return;
+    std::lock_guard<std::recursive_mutex> transaction(ConfigStorage::transactionMutex());
     JsonObject obj = json.as<JsonObject>();
     if (const char* error = FastBee::validateDeviceConfigPatch(obj)) {
         ctx->sendError(request, 400, error);
@@ -277,6 +278,7 @@ void DeviceRouteHandler::handleGetDeviceConfig(AsyncWebServerRequest* request) {
             DeserializationError err = deserializeJson(fileCfg, f);
             f.close();
             if (!err) {
+                FastBee::redactDeviceConfigSecrets(fileCfg.as<JsonObject>());
                 if (!fileCfg["developerModeEnabled"].is<bool>()) {
                     FastBee::setFixedJsonField(fileCfg, "developerModeEnabled", false);
                 }
@@ -326,6 +328,7 @@ void DeviceRouteHandler::handleGetDeviceConfig(AsyncWebServerRequest* request) {
 
 void DeviceRouteHandler::handleSetDeveloperMode(AsyncWebServerRequest* request) {
     if (!ctx->requireAuth(request)) return;
+    std::lock_guard<std::recursive_mutex> transaction(ConfigStorage::transactionMutex());
 
     String password = ctx->getParamValue(request, "password", "");
     if (!ctx->verifyCurrentUserPassword(request, password)) {
@@ -347,13 +350,10 @@ void DeviceRouteHandler::handleSetDeveloperMode(AsyncWebServerRequest* request) 
     if (!doc["deviceId"].is<String>()) FastBee::setFixedJsonField(doc, "deviceId", String((uint32_t)ESP.getEfuseMac(), HEX));
     FastBee::setFixedJsonField(doc, "developerModeEnabled", enabled);
 
-    File f = LittleFS.open(DEVICE_CONFIG_FILE, "w");
-    if (!f) {
+    if (!ConfigStorage::getInstance().saveJSONConfig(DEVICE_CONFIG_FILE, doc)) {
         ctx->sendError(request, 500, "Failed to save device config");
         return;
     }
-    serializeJsonPretty(doc, f);
-    f.close();
 
     // 开发环境模式变更后失效缓存，下次请求重新读取
     ctx->devModeCacheValid = false;

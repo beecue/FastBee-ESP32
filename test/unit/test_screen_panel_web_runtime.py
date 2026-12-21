@@ -89,6 +89,25 @@ async function probe(minified) {
   const controlPage = helpers.buildPageTemplate('control', draft, [], { width: 480, height: 480 }, 0, 'control');
   const pendingLayout = app._spValidateConfig(helpers.normalizeConfig({ pages: [weatherPage, controlPage] }));
   const originalModelPage = app._spCurrentPage().id;
+  // Exercise the lazy modules together before replacing the editor's message hook.
+  const assert = require('assert/strict');
+  const notices = {};
+  sandbox.document.getElementById = id => notices[id] || null;
+  app._spSetMessage('before mount', 'error');
+  app._spSetLayoutError('before mount');
+  for (const id of ['sp-page-message', 'sp-layout-error']) {
+    const flags = new Set();
+    notices[id] = { flags, classList: { toggle(key, on) { on ? flags.add(key) : flags.delete(key); } } };
+  }
+  app._spSetMessage('failed', 'error');
+  app._spSetLayoutError('invalid');
+  assert(notices['sp-page-message'].flags.has('is-error'));
+  assert.equal(notices['sp-layout-error'].textContent, 'invalid');
+  app._spSetMessage('saved', 'success');
+  app._spSetLayoutError('');
+  assert(!notices['sp-page-message'].flags.has('is-error'));
+  assert(notices['sp-page-message'].flags.has('is-success'));
+  assert(notices['sp-layout-error'].flags.has('fb-hidden'));
   const editor = app;
   editor._spModel = null;
   const editorModel = editor._spEnsureModel();
@@ -118,6 +137,105 @@ async function probe(minified) {
   editorModel.selectedPageId = editorModel.config.pages[editorModel.config.pages.length - 1].id;
   editor._spAddCard('execute');
   const executeCard = editor._spCurrentCard();
+  // Adding a voice card must preserve both existing geometry and the physical-only wire action.
+  // ModuleLoader binds methods to AppState. A prototype clone still mutates
+  // AppState, so swap the fixture on the actual receiver, then restore it.
+  const voiceEditor = editor;
+  const priorEditor = {
+    _spModel: editor._spModel, _spSetMessage: editor._spSetMessage,
+    _spSetLayoutError: editor._spSetLayoutError, _spMutate: editor._spMutate
+  };
+  voiceEditor._spModel = null;
+  const voiceModel = voiceEditor._spEnsureModel();
+  const voiceMessages = [], voiceErrors = [];
+  voiceEditor._spSetMessage = (message, tone) => voiceMessages.push({ message, tone });
+  voiceEditor._spSetLayoutError = message => voiceErrors.push(message);
+  voiceEditor._spMutate = fn => fn(voiceModel.config);
+  voiceModel.capabilities.systemActions = ['voice-chat'];
+  voiceModel.config = helpers.normalizeConfig({ pages:[{ id:'voice', layoutMode:'template',
+    logicalWidth:480, logicalHeight:480, cards:[] }] });
+  voiceModel.selectedPageId = 'voice';
+  const voicePage = voiceEditor._spCurrentPage();
+  voiceEditor._spAddCard('voice-chat');
+  assert.equal(voicePage.layoutMode, 'canvas');
+  assert.equal(voicePage.cards.length, 1);
+  const voiceWire = helpers.sanitizeConfig(voiceModel.config, []).pages[0].cards[0];
+  assert.equal(helpers.normalizeConfig({pages:[{cards:[{...voiceWire, editorLocked:true}]}]}).pages[0].cards[0].editorLocked, undefined);
+  assert.equal(voiceWire.systemActionId, 'voice-chat');
+  assert.equal(voiceWire.visualType, 'action');
+  assert.equal(voiceWire.requireConfirmation, false);
+  assert.equal(voiceWire.rect.w, 464);
+  assert.equal(voiceWire.rect.h, 464);
+  const untouched = JSON.stringify(voicePage);
+  voiceEditor._spAddCard('voice-chat');
+  assert.equal(JSON.stringify(voicePage), untouched);
+  assert.match(voiceErrors.at(-1), /空间不足/);
+  voicePage.cards[0] = { id:'clock', kind:'clock', rect:{x:8,y:8,w:464,h:320} };
+  const clock = JSON.stringify(voicePage.cards[0]);
+  voiceEditor._spAddCard('voice-chat');
+  assert.equal(JSON.stringify(voicePage.cards[0]), clock);
+  assert.equal(voicePage.cards[1].size, 'small');
+  assert.ok(voicePage.cards[1].rect.y >= 328);
+  assert.deepEqual(voiceMessages.map(item => item.tone), ['success', 'success']);
+  // An unconfigured panel must still be editable without importing the reference board's binding.
+  editor._spModel = null;
+  const motorModel = editor._spEnsureModel();
+  editor._spMutate = fn => fn(motorModel.config);
+  pagePreset = 'motor';
+  const initialHome = JSON.stringify(motorModel.config.pages[0]);
+  motorModel.capabilities.motorControls = false;
+  await editor._spAddPage();
+  editor._spAddCard('motor', true);
+  assert.equal(motorModel.config.pages.length, 1);
+  assert.equal(JSON.stringify(motorModel.config.pages[0]), initialHome);
+  motorModel.capabilities.motorControls = true;
+  pagePreset = 'blank';
+  await editor._spAddPage('motor');
+  assert.equal(motorModel.config.settings.homePageId, 'home');
+  assert.equal(JSON.stringify(motorModel.config.pages[0]), initialHome);
+  assert.equal(editor._spCurrentPage().layoutMode, 'canvas');
+  const stepper = editor._spCurrentCard();
+  assert.equal(stepper.kind, 'motor');
+  assert.equal(stepper.controlRef, '');
+  assert.equal(stepper.confirm, true);
+  assert.ok(stepper.rect.w >= 280 && stepper.rect.h >= 320);
+  const errors = () => editor._spValidateConfig(motorModel.config).errors;
+  assert.equal(errors().length, 0);
+  const unbound = helpers.sanitizeConfig(motorModel.config, []);
+  assert.equal(unbound.pages[1].cards[0].visualType, 'motor');
+  assert.ok(!Object.hasOwn(unbound.pages[1].cards[0], 'controlRef'));
+  assert.equal(helpers.normalizeConfig(unbound).pages[1].cards[0].controlRef, '');
+  assert.match(app._spMotorPreview(stepper, {}, 0), /未绑定.*Modbus/);
+  const candidate = { type:'motor', kind:'control', available:true, controlRef:'motor.local' };
+  const denied = { ...candidate, controlRef:'denied', allowPanelControl:false };
+  const missing = { ...candidate, controlRef:'missing', available:false };
+  motorModel.choices = [denied, missing, candidate, {...candidate, controlRef:'another'}];
+  const starter = helpers.buildThreeScreenTemplate(draft, [candidate], {width:480,height:480}, 0);
+  assert.equal(starter.pages.find(p => p.id === 'motor').cards[0].controlRef, '');
+  assert.equal(errors().length, 0);
+  pagePreset = 'motor';
+  await editor._spAddPage();
+  assert.equal(editor._spCurrentCard().controlRef, '');
+  motorModel.config.pages.pop();
+  for (const ref of ['denied', 'missing', 'old-board']) {
+    stepper.controlRef = ref;
+    assert.ok(errors().some(message => message.includes('Modbus')));
+  }
+  stepper.controlRef = candidate.controlRef;
+  assert.equal(errors().length, 0);
+  const stepperWire = helpers.sanitizeConfig(motorModel.config, motorModel.choices).pages[1].cards[0];
+  assert.equal(stepperWire.kind, 'control');
+  assert.equal(stepperWire.visualType, 'motor');
+  assert.equal(stepperWire.requireConfirmation, true);
+  assert.equal(stepperWire.controlRef, candidate.controlRef);
+  const legacy = { ...stepperWire };
+  delete legacy.requireConfirmation;
+  assert.equal(helpers.normalizeConfig({pages:[{cards:[legacy]}]}).pages[0].cards[0].confirm, false);
+  assert.deepEqual([stepperWire.motorSpeed, stepperWire.motorPulse, stepperWire.motorSpeedStep, stepperWire.motorPulseStep],
+    [10,100,1,100]);
+  assert.match(app._spMotorPreview(stepper, {motorSoftLimitEnabled:true,motorReferenceKnown:false}, 0), /参考位置未确认/);
+  assert.match(app._spMotorPreview(stepper, {motorReadError:'timeout',motorCommandSuccess:true}, 0), /读取失败/);
+  Object.assign(editor, priorEditor);
   const interactionConfig = helpers.normalizeConfig({ settings: { brightnessPercent: 0, touchBeepEnabled: false, controlConfirmIdleSeconds: 15 } });
   const systemPage = helpers.buildPageTemplate('system', interactionConfig, [], { width: 480, height: 480 }, 0, 'system');
   interactionConfig.pages = [systemPage]; interactionConfig.settings.homePageId = 'system'; interactionConfig.settings.bottomNavPageIds = ['system'];
@@ -153,6 +271,60 @@ async function probe(minified) {
 """
 
 
+class ScreenPanelCacheTests(unittest.TestCase):
+    def test_service_worker_never_serves_old_config_or_state(self):
+        probe = r"""
+const fs = require('fs'), vm = require('vm'), assert = require('assert/strict');
+const source = fs.readFileSync('web-src/sw.js.template', 'utf8')
+    .replace('/*CACHE_VERSION*/', 'fixture').replace('/*PRECACHE_URLS*/', '["/"]');
+const origin = 'https://device.invalid', handlers = {}, deleted = [], entries = new Map();
+let reads = 0, claimed = false;
+const cache = {
+    match: async key => entries.get(key.url || key),
+    put: async (req, res) => entries.set(req.url, res)
+};
+vm.runInNewContext(source, {
+    URL, Headers, Response,
+    self: {location: {origin}, addEventListener(type, fn) {handlers[type] = fn;},
+           clients: {claim() {claimed = true;}}},
+    caches: {keys: async () => ['fastbee-v1','fastbee-static-fixture','another-app'],
+        delete: async name => deleted.push(name),
+        open: async name => {assert.equal(name, 'fastbee-static-fixture'); return cache;}},
+    fetch: async request => {
+        reads++;
+        return new Response('fresh', {headers: {'cache-control': request.url.endsWith('private.js') ? 'private' : 'public'}});
+    }
+});
+function dispatch(path, options) {
+    let answer;
+    const request = new Request(new URL(path, origin), options);
+    handlers.fetch({request, respondWith(p) {answer = p;}});
+    return answer;
+}
+(async () => {
+    let ready;
+    handlers.activate({waitUntil(p) {ready = p;}});
+    await ready;
+    assert.deepEqual(deleted, ['fastbee-v1']);
+    assert(claimed);
+    for (const path of ['/api/screen-panel/config','/api/screen-panel/state','/api/auth/session',
+        '/api/other.js','/api/screen-panel/choices?v=1','/js/app.js?q=1','https://other.invalid/js/app.js'])
+        assert.equal(dispatch(path), undefined);
+    assert.equal(dispatch('/js/app.js', {method:'POST'}), undefined);
+    assert.equal(dispatch('/js/app.js', {headers:{authorization:'fixture'}}), undefined);
+    assert.equal(reads, 0);
+    const script = '/js/modules/screen-panel.js?v=1';
+    await dispatch(script); await dispatch(script);
+    assert.equal(reads, 1);
+    await dispatch('/js/private.js'); await dispatch('/js/private.js');
+    assert.equal(reads, 3);
+    await dispatch('/'); await dispatch('/');
+    assert.equal(reads, 5);
+})().catch(e => {console.error(e); process.exitCode = 1;});
+"""
+        subprocess.run(["node", "-e", probe], cwd=ROOT, check=True, timeout=20)
+
+
 class ScreenPanelWebRuntimeTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -186,7 +358,7 @@ class ScreenPanelWebRuntimeTests(unittest.TestCase):
         for build, result in self.results.items():
             with self.subTest(build=build):
                 self.assertEqual([], result["beforeNavigation"])
-                self.assertEqual(["screen-panel-model", "screen-panel"], result["requests"])
+                self.assertEqual(["screen-panel-model", "screen-panel-geometry", "screen-panel"], result["requests"])
                 self.assertTrue(result["helpersRegistered"])
                 self.assertTrue(result["editorRegistered"])
                 self.assertEqual("home", result["modelPage"])
@@ -244,7 +416,8 @@ class ScreenPanelWebRuntimeTests(unittest.TestCase):
                 self.assertEqual("action", templates["executeCard"]["display"])
                 self.assertEqual("", templates["executeCard"]["controlRef"])
                 self.assertTrue(templates["executeCard"]["confirm"])
-                self.assertFalse(any(card["kind"] == "weather" for card in templates["weatherPage"]["cards"]))
+                self.assertEqual([("天气", "")], [(card["title"], card["sourceRef"])
+                                                 for card in templates["weatherPage"]["cards"] if card["kind"] == "weather"])
                 self.assertTrue(all(card["controlRef"] == "" for card in templates["controlPage"]["cards"]))
                 self.assertEqual([], templates["pendingLayout"]["errors"])
 

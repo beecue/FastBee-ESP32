@@ -87,19 +87,19 @@ function render(report) {
     lines.push('', '## AI 助手能力语义', '',
         '以下派生状态由上方构建宏与 Web 资产规则显式计算，不是独立构建宏。',
         'FASTBEE_ENABLE_AI 显示“未声明”不得读作设备没有 AI 助手：该宏在 FeatureFlags.h 的固件默认值为 0（不编译本地模型对话 job），',
-        '与 Web resolver 的按 false 处理一致；AI 助手入口与 MCP 配置桥由 FASTBEE_ENABLE_MCP_CONFIG 承载，unified_flags 已对全部正式环境显式声明 =1。',
-        'AI 页面资产按 aiAssistant 或 mcpConfigBridge 任一包含即发布；出厂 ai.json 另预置在线助手地址与 MCP 基地址，运行时启用仍受功能配置与资源预算约束。', '',
+        '与 Web resolver 的按 false 处理一致；设备配置中的 MCP 页签由 FASTBEE_ENABLE_MCP_CONFIG 承载，unified_flags 已对全部正式环境显式声明 =1。',
+        '旧 AI 工作台菜单和页面不再发布；MCP 分片与运行时只按 mcpConfigBridge 发布。出厂 device.json 的 ai 子对象预置在线助手地址与 MCP 基地址。', '',
         '| 派生能力 | ' + report.environments.map((env) => cell(env.environment)).join(' | ') + ' |',
         '| --- | ' + report.environments.map(() => '---').join(' | ') + ' |');
-    const aiAssetNames = ['pages/ai.html', 'js/modules/ai.js', 'css/ai.css'];
-    const aiAssetContext = (env) => ({ compiledCapabilities: Object.fromEntries(
+    const mcpAssetNames = ['pages/fragments/device-mcp.html', 'js/modules/device-mcp.js'];
+    const mcpAssetContext = (env) => ({ compiledCapabilities: Object.fromEntries(
         Object.entries(env.capabilityStates).map(([key, state]) => [key, state === 'included'])) });
     const derivedRows = [
-        ['AI 助手入口与 MCP 配置桥（aiAssistant ∨ mcpConfigBridge）',
-            (env) => env.capabilityStates.aiAssistant === 'included' || env.capabilityStates.mcpConfigBridge === 'included'],
-        ['AI 页面资产（' + aiAssetNames.join('、') + '，按 Web 资产规则解析）',
-            (env) => aiAssetNames.every((asset) =>
-                capabilityRuleSatisfied(ASSET_CAPABILITY_REQUIREMENTS[asset] || [], aiAssetContext(env)))],
+        ['设备配置 MCP 页签与配置桥（mcpConfigBridge）',
+            (env) => env.capabilityStates.mcpConfigBridge === 'included'],
+        ['MCP 配置资产（' + mcpAssetNames.join('、') + '，按 Web 资产规则解析）',
+            (env) => mcpAssetNames.every((asset) =>
+                capabilityRuleSatisfied(ASSET_CAPABILITY_REQUIREMENTS[asset] || [], mcpAssetContext(env)))],
         ['本地模型对话 job（FASTBEE_ENABLE_AI 编译值，未声明按固件默认 0）',
             (env) => env.capabilityStates.aiAssistant === 'included']
     ];

@@ -1,5 +1,6 @@
 """Contracts for durable and fail-safe factory reset behavior."""
 
+import json
 import pathlib
 import re
 import unittest
@@ -57,6 +58,23 @@ class FactoryResetPersistenceContractTests(unittest.TestCase):
         cls.exec_reset = braced_block(
             EXECUTOR, "case ExecActionType::ACTION_SYS_FACTORY_RESET:"
         )
+
+    def test_factory_description_matches_project_and_preserves_device_name(self):
+        config = json.loads((ROOT / "data/config/device.json").read_text(encoding="utf-8"))
+        declaration = function_body(
+            self.web_reset, "static const char DEFAULT_DEVICE[] PROGMEM =", "writeDefault("
+        )
+        literals = re.findall(r'"(?:\\.|[^"\\])*"', declaration)
+        reset = json.loads("".join(json.loads(part) for part in literals))
+        for source in (config, reset):
+            self.assertEqual(source["description"], "FastBee-ESP32")
+        self.assertEqual(config["deviceName"], "fastbee")
+        self.assertEqual(reset["deviceName"], "FastBee")
+        for name in ("package.json", "package-lock.json"):
+            package = json.loads((ROOT / name).read_text(encoding="utf-8"))
+            self.assertEqual(package["name"], "fastbee-esp32")
+        self.assertEqual(package["packages"][""]["name"], "fastbee-esp32")
+        self.assertIn("project(FastBee-ESP32)", (ROOT / "CMakeLists.txt").read_text(encoding="utf-8"))
 
     def test_factory_write_validates_and_removes_older_generations(self):
         body = self.save_factory

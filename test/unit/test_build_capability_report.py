@@ -122,15 +122,15 @@ const tests = {
     assert.deepEqual(localJobEnvs, ['esp32s3-F16R8']);
     for (const env of value.environments) {
       assert.equal(env.capabilityStates.mcpConfigBridge, 'included',
-        env.environment + ' must keep the AI entry and MCP config bridge');
+        env.environment + ' must keep the device MCP configuration bridge');
     }
     assert(text.includes('## AI 助手能力语义'));
     assert(text.includes('不得读作设备没有 AI 助手'));
     const section = text.split('## AI 助手能力语义')[1].split('## 可重现来源')[0];
     assert(section.includes('本地模型对话 job'));
     for (const env of value.environments) {
-      const entryRow = section.split('\n').find((line) => line.startsWith('| AI 助手入口与 MCP 配置桥'));
-      assert(entryRow && entryRow.includes('| 包含 |'), env.environment + ' entry/bridge must be included');
+      const entryRow = section.split('\n').find((line) => line.startsWith('| 设备配置 MCP 页签与配置桥'));
+      assert(entryRow && entryRow.includes('| 包含 |'), env.environment + ' MCP tab/bridge must be included');
     }
   }
 };

@@ -3,6 +3,9 @@
 #include "network/JsonFragmentsResponse.h"
 #include "network/FixedJsonField.h"
 #include "core/PeripheralTypes.h"
+#if FASTBEE_BOARD_OSPTEK_4PRO
+#include "core/PeripheralConfig.h"
+#endif
 #include "core/DriverRegistry.h"
 #include "core/H1ParameterJson.h"
 #include "network/ThermostatConfigJson.h"
@@ -193,6 +196,28 @@ void checkScreenDescriptor() {
 }
 
 int main() {
+#if FASTBEE_BOARD_OSPTEK_4PRO
+    JsonDocument panel, io;
+    addScreenDisplayDescriptor(panel.to<JsonObject>());
+    addIoExpanderDriverDescriptors(io.to<JsonObject>());
+    assert(!panel.overflowed() && !io.overflowed());
+    assert(panel["driverOptions"].size() == 1);
+    assert(panel["driverOptions"][0]["rgbInitProfile"] == "osptek_395_st7701s");
+    assert(panel["touchOptions"].size() == 2 && panel["touchOptions"][0]["backend"] == "none");
+    assert(panel["touchOptions"][1]["backend"] == "ft6336u");
+    assert(panel["touchOptions"][1]["addresses"][0] == 0x38);
+    assert(panel["requiredNamedPins"].size() == 2);
+    assert(panel["configLimits"]["widthMin"] == 480 && panel["configLimits"]["widthMax"] == 480);
+    assert(panel["configLimits"]["i2cFrequencies"].size() == 1);
+    assert(panel["configLimits"]["i2cFrequencies"][0] == 100000);
+    assert(panel["configLimits"]["rgbFrequencyMax"] == 21000000);
+    auto onboard = io["driverDescriptors"][2].as<JsonObjectConst>();
+    assert(onboard["name"] == "PCA9557" && onboard["addresses"][0] == 0x19);
+    assert(onboard["inputChannels"][0] == 2 && onboard["inputChannels"][1] == 1);
+    assert(onboard["outputChannels"].is<JsonArrayConst>() && onboard["outputChannels"].size() == 0);
+    std::cout << "OSPTEK screen and input-only board IO descriptors passed" << std::endl;
+    return 0;
+#endif
     checkScreenDescriptor();
     for (const char* name : {"SHT30", "SHT31", "BMP280", "MPU6050", "BH1750", "INA226", "AHT20", "ADS1115"}) {
         FastBee::DriverRegistry::getInstance().registerDriver(name, []() -> ISensorDriver* { return nullptr; });

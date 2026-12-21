@@ -7,6 +7,20 @@
 const t = (typeof window.t === 'function') ? window.t : (key, defaultValue) => defaultValue;
 /* eslint-enable */
 (function() {
+    const on = (id, event, handler) => document.getElementById(id)?.addEventListener(event, handler);
+
+    function restoreSelection(select, selected, label, disabled = true) {
+        if (!selected) return;
+        if (!Array.from(select.options).some(option => option.value === selected)) {
+            const option = document.createElement('option');
+            option.value = selected;
+            option.textContent = label;
+            option.disabled = disabled;
+            select.appendChild(option);
+        }
+        select.value = selected;
+    }
+
     AppState.registerModule('peripherals', {
         _restoreRtcBootSeed(params) {
             const seed = document.getElementById('ds1302-boot-seed');
@@ -40,23 +54,13 @@ const t = (typeof window.t === 'function') ? window.t : (key, defaultValue) => d
         setupPeripheralsEvents() {
             if (this._periphEventsBound) return;
             // 新增外设按钮（页面元素，非模态窗内）
-            var addPeripheralBtn = document.getElementById('add-peripheral-btn');
-            if (addPeripheralBtn) addPeripheralBtn.addEventListener('click', () => this.openPeripheralModal());
+            ['add-peripheral-btn', 'add-gpio-btn'].forEach(id => on(id, 'click', () => this.openPeripheralModal()));
             // 外设过滤器
-            var peripheralFilter = document.getElementById('peripheral-filter-type');
-            if (peripheralFilter) peripheralFilter.addEventListener('change', (e) => { this._periphCurrentPage = 1; this.loadPeripherals(e.target.value); });
-            // 兼容旧版：GPIO 新增按钮
-            var addGpioBtn = document.getElementById('add-gpio-btn');
-            if (addGpioBtn) addGpioBtn.addEventListener('click', () => this.openPeripheralModal());
-            var tableBody = document.getElementById('peripheral-table-body');
-            if (tableBody) {
-                tableBody.addEventListener('click', (event) => this._handlePeripheralTableClick(event));
-            }
+            on('peripheral-filter-type', 'change', (e) => { this._periphCurrentPage = 1; this.loadPeripherals(e.target.value); });
+            on('peripheral-table-body', 'click', event => this._handlePeripheralTableClick(event));
             // 刷新按钮
-            var refreshBtn = document.getElementById('peripheral-refresh-btn');
-            if (refreshBtn) refreshBtn.addEventListener('click', () => this._refreshPeripheralList());
-            var resourcesBtn = document.getElementById('peripheral-resources-btn');
-            if (resourcesBtn) resourcesBtn.addEventListener('click', () => this._openPeripheralResources());
+            on('peripheral-refresh-btn', 'click', () => this._refreshPeripheralList());
+            on('peripheral-resources-btn', 'click', () => this._openPeripheralResources());
             // 注册模态窗事件绑定器（模态窗 DOM 加载后由 _loadModals 触发）
             if (typeof this._registerModalBinder === 'function') {
                 this._registerModalBinder('peripherals', () => this._bindPeripheralModalEvents());
@@ -83,41 +87,28 @@ const t = (typeof window.t === 'function') ? window.t : (key, defaultValue) => d
             if (this._periphModalBound) return;
             // 外设模态框
             ['close-peripheral-modal', 'cancel-peripheral-btn', 'close-gpio-modal', 'cancel-gpio-btn'].forEach(id => {
-                document.getElementById(id)?.addEventListener('click', () => this.closePeripheralModal());
+                on(id, 'click', () => this.closePeripheralModal());
             });
-            var savePeripheralBtn = document.getElementById('save-peripheral-btn');
-            if (savePeripheralBtn) savePeripheralBtn.addEventListener('click', () => this._savePeripheralConfigWithModule());
-            var peripheralTypeInput = document.getElementById('peripheral-type-input');
-            if (peripheralTypeInput) peripheralTypeInput.addEventListener('change', (e) => this.onPeripheralTypeChange(e.target.value));
-            var adcSignalMode = document.getElementById('adc-signal-mode');
-            if (adcSignalMode) adcSignalMode.addEventListener('change', (e) => this._applyAnalogSignalDefaults(e.target.value));
-            var pinsInput = document.getElementById('peripheral-pins-input');
-            if (pinsInput) pinsInput.addEventListener('blur', () => {
-                this._loadPeripheralSaveModule(function() { this._validatePinsInline(); });
+            ['save-peripheral-btn', 'save-gpio-btn'].forEach(id => on(id, 'click', e => this._savePeripheralConfigWithModule(e.currentTarget)));
+            on('peripheral-type-input', 'change', (e) => this.onPeripheralTypeChange(e.target.value));
+            on('adc-signal-mode', 'change', (e) => this._applyAnalogSignalDefaults(e.target.value));
+            on('peripheral-pins-input', 'blur', () => {
+                this._loadPeripheralSaveModule(() => this._validatePinsInline());
             });
-            var peripheralForm = document.getElementById('peripheral-form');
-            if (peripheralForm) {
-                peripheralForm.addEventListener('input', () => this._resetPeripheralPreflight());
-                peripheralForm.addEventListener('change', () => this._resetPeripheralPreflight());
-            }
-            var genericSensorDriver = document.getElementById('generic-sensor-driver');
-            if (genericSensorDriver) genericSensorDriver.addEventListener('change', () => this._updateGenericSensorDriverFields(true));
+            ['input', 'change'].forEach(event => on('peripheral-form', event, () => this._resetPeripheralPreflight()));
+            on('generic-sensor-driver', 'change', () => this._updateGenericSensorDriverFields(true));
             ['generic-sensor-bus-id', 'io-expander-bus-id'].forEach((id) => {
-                document.getElementById(id)?.addEventListener('change', () => this._updatePeripheralPinRoleHint(document.getElementById('peripheral-type-input')?.value));
+                on(id, 'change', () => this._updatePeripheralPinRoleHint(document.getElementById('peripheral-type-input')?.value));
             });
-            document.getElementById('io-expander-driver')?.addEventListener('change', () => this._updateIoExpanderFields(true));
+            on('io-expander-driver', 'change', () => this._updateIoExpanderFields(true));
             ['gpio-io-source', 'gpio-provider-id'].forEach((id) => {
-                document.getElementById(id)?.addEventListener('change', () => this._updateGpioSourceFields());
+                on(id, 'change', () => this._updateGpioSourceFields());
             });
-            var sdcardInterface = document.getElementById('sdcard-interface');
-            if (sdcardInterface) sdcardInterface.addEventListener('change', () => this._updateSdcardPinHints());
+            on('sdcard-interface', 'change', () => this._updateSdcardPinHints());
             ['display-touch-backend', 'display-backend', 'display-driver'].forEach(id => {
                 document.getElementById(id)?.addEventListener('change', () => this._updateDisplayFields());
             });
             document.getElementById('display-backlight')?.addEventListener('input', () => this._updateDisplayFields());
-            // 兼容旧版 GPIO 模态框
-            var saveGpioBtn = document.getElementById('save-gpio-btn');
-            if (saveGpioBtn) saveGpioBtn.addEventListener('click', () => this._savePeripheralConfigWithModule());
             this._syncPeripheralTypeSelect(this._periphTypeCatalog);
             this._periphModalBound = true;
         },
@@ -218,20 +209,6 @@ const t = (typeof window.t === 'function') ? window.t : (key, defaultValue) => d
             return implemented && !!this._getPeripheralDiagnosticKind(peripheral);
         },
 
-        _getPeripheralDiagnosticBlockReason(peripheral) {
-            // A stopped/disabled PWM session must retain read-only status and
-            // explicit disable/stop access; server admission guards new output.
-            if (Number(peripheral?.type) === 57) return '';
-            if (peripheral?.diagnosticBlockedReason === 'protocol.modbus') {
-                return '此串口由 Modbus 协议管理，请到通信协议页面调试；终端收发已禁用，避免干扰总线';
-            }
-            if (peripheral?.enabled === false || peripheral?.diagnosticBlockedReason === 'disabled') {
-                return '外设已禁用，请先在外设配置中启用后再使用诊断';
-            }
-            if (peripheral?.memorySuspended || peripheral?.status?.memorySuspended) return '外设因内存保护暂停，请恢复后重试';
-            return '';
-        },
-
         _diagnosticButtonLabel(kind) {
             // 诊断入口保留给接线调试，但在列表中统一成一个低优先级入口，
             // 避免“终端/探测/读数”等按钮挤占主操作区。
@@ -239,17 +216,9 @@ const t = (typeof window.t === 'function') ? window.t : (key, defaultValue) => d
         },
 
         _diagnosticButtonTitle(kind) {
-            var labels = {
-                uart: '打开串口终端进行收发测试',
-                encoder: '查看编码器实时读数',
-                sd: '管理存储卡文件',
-                rfid: '执行 RFID 读卡操作',
-                ds1302: '查看并设置时钟',
-                lcd1602: '测试字符屏显示',
-                pca9685: '配置 PWM 通道并管理输出会话',
-                'i2c-sensor': '扫描并读取 I2C 设备'
-            };
-            return labels[kind] || '打开外设诊断工具';
+            return {uart: '串口终端', encoder: '编码器读数', sd: '存储卡文件', rfid: 'RFID 读卡',
+                ds1302: '时钟设置', lcd1602: '字符屏测试', pca9685: 'PWM 输出管理',
+                'i2c-sensor': 'I2C 扫描与读取'}[kind] || '外设诊断';
         },
 
         _setPeripheralCapacity(profile) {
@@ -272,8 +241,8 @@ const t = (typeof window.t === 'function') ? window.t : (key, defaultValue) => d
 
         _formatPeripheralCapacitySummary(total) {
             var summary = '共 ' + total + ' 项';
-            var profile = this._periphProfile;
-            var max = profile && (profile.max !== undefined ? profile.max : profile.maxItems);
+            const profile = this._periphProfile;
+            const max = profile?.max ?? profile?.maxItems;
             if (profile && max !== undefined) {
                 summary += ' · 容量 ' + (profile.used || 0) + ' / ' + max;
             }
@@ -281,58 +250,44 @@ const t = (typeof window.t === 'function') ? window.t : (key, defaultValue) => d
         },
 
         _loadPeripheralSaveModule(callback) {
-            var self = this;
-            var run = function() {
-                if (typeof callback === 'function') callback.call(self);
+            const session = this._periphFormSession;
+            const run = () => {
+                if (session === this._periphFormSession) callback?.();
             };
-            if (typeof this.savePeripheralConfig === 'function') {
-                run();
-                return;
-            }
-            if (typeof ModuleLoader !== 'undefined' && typeof ModuleLoader.loadModule === 'function') {
-                ModuleLoader.loadModule('peripheral-save', run);
-            }
+            if (this.savePeripheralConfig) run();
+            else if (typeof ModuleLoader !== 'undefined') ModuleLoader.loadModule('peripheral-save', run);
         },
 
-        _savePeripheralConfigWithModule() {
-            if (typeof this.savePeripheralConfig === 'function') {
+        _savePeripheralConfigWithModule(button) {
+            if (this.savePeripheralConfig) return this.savePeripheralConfig();
+            const session = this._periphFormSession;
+            if (!session) return;
+            // 仅执行最后一次点击，表单修改或关闭后取消，加载失败仍可重试。
+            const token = session.pendingSave = {};
+            button.textContent = '加载校验...';
+            this._loadPeripheralSaveModule(() => {
+                if (!button.isConnected || session.pendingSave !== token) return;
+                this._resetPeripheralPreflight();
                 this.savePeripheralConfig();
-                return;
-            }
-            var saveBtn = document.getElementById('save-peripheral-btn');
-            var originalText = saveBtn?.textContent || '保存';
-            if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = '加载校验...'; }
-            this._loadPeripheralSaveModule(function() {
-                if (saveBtn) saveBtn.textContent = originalText;
-                if (typeof this.savePeripheralConfig === 'function') this.savePeripheralConfig();
             });
         },
 
         _openPeripheralResources() {
-            const page = this.currentPage;
-            const token = this._periphResourceOpen = {};
-            const run = () => {
-                if (this._periphResourceOpen === token && this.currentPage === page && typeof this.openPeripheralResources === 'function')
-                    this.openPeripheralResources();
-            };
-            if (typeof this.openPeripheralResources === 'function') run();
-            else if (typeof ModuleLoader !== 'undefined') ModuleLoader.loadModule('peripheral-io', run);
+            this._openPeripheralIoWorkspace();
         },
 
         _openPeripheralIoWorkspace(id) {
-            var self = this;
-            var run = function() {
-                if (typeof self.openPeripheralIoModal === 'function') self.openPeripheralIoModal(id);
+            const resources = id === undefined;
+            const page = this.currentPage;
+            const token = this._periphResourceOpen = {};
+            const run = () => {
+                if (this._periphResourceOpen !== token || this.currentPage !== page) return;
+                if (resources) this.openPeripheralResources?.();
+                else this.openPeripheralIoModal?.(id);
             };
-            if (typeof this.openPeripheralIoModal === 'function') {
-                run();
-                return;
-            }
-            if (typeof ModuleLoader === 'undefined' || typeof ModuleLoader.loadModule !== 'function') {
-                if (typeof Notification !== 'undefined') Notification.error('外设诊断模块加载失败，请刷新页面重试');
-                return;
-            }
-            ModuleLoader.loadModule('peripheral-io', run);
+            if (resources ? this.openPeripheralResources : this.openPeripheralIoModal) run();
+            else if (typeof ModuleLoader !== 'undefined') ModuleLoader.loadModule('peripheral-io', run);
+            else if (typeof Notification !== 'undefined') Notification.error('外设诊断模块加载失败，请刷新页面重试');
         },
 
         // ============ 外设列表 ============
@@ -341,11 +296,8 @@ const t = (typeof window.t === 'function') ? window.t : (key, defaultValue) => d
             var btn = document.getElementById('peripheral-refresh-btn');
             if (btn && btn.disabled) return;
             if (btn) { btn.disabled = true; btn.textContent = '加载中...'; }
-            if (typeof window.apiInvalidateCache === 'function') {
-                window.apiInvalidateCache('/api/peripherals');
-            }
-            var filter = document.getElementById('peripheral-filter-type');
-            this.loadPeripherals((filter && filter.value) || '', { noCache: true });
+            window.apiInvalidateCache?.('/api/peripherals');
+            this.loadPeripherals(document.getElementById('peripheral-filter-type')?.value || '', { noCache: true });
             setTimeout(function() {
                 if (btn) { btn.disabled = false; btn.innerHTML = '&#x21bb; 刷新'; }
             }, 2000);
@@ -380,12 +332,7 @@ const t = (typeof window.t === 'function') ? window.t : (key, defaultValue) => d
                     if (typeof apiReportRuntimePressure === 'function') {
                         apiReportRuntimePressure(res, 'peripherals');
                     }
-                    if (!res || !res.success) {
-                        var detail = (res && res.message) ? ' (' + res.message + ')' : '';
-                        this.renderEmptyTableRow(tbody, 6, '加载失败' + detail, 'u-empty-cell u-text-danger');
-                        this._renderPeriphPagination(0, 1, 10);
-                        return;
-                    }
+                    if (!res?.success) throw new Error(res?.message || '');
                     const total = res.total || 0;
                     const page = res.page || 1;
                     const pageSize = res.pageSize || 10;
@@ -401,19 +348,16 @@ const t = (typeof window.t === 'function') ? window.t : (key, defaultValue) => d
                         return;
                     }
                     let html = '';
+                    const statuses = [['已禁用', 'badge-info'], ['已启用', 'badge-warning'], ['已初始化', 'badge-success'],
+                        ['运行中', 'badge-primary'], ['外设异常', 'badge-danger']];
                     peripherals.forEach(periph => {
-                        const statusBadgeClasses = { 0: 'badge-info', 1: 'badge-warning', 2: 'badge-success', 3: 'badge-primary', 4: 'badge-danger' };
-                        const statusNames = {
-                            0: '已禁用', 1: '已启用',
-                            2: '已初始化', 3: '运行中',
-                            4: '错误'
-                        };
-                        const statusName = periph.featureActive === false ? '功能未启用' : (statusNames[periph.status] || '未知');
-                        const statusBadgeClass = statusBadgeClasses[periph.status] || 'badge-info';
+                        const [statusName, color] = periph.implemented === false ? ['固件不支持', 'badge-warning']
+                            : periph.memorySuspended ? ['内存保护暂停', 'badge-warning']
+                            : periph.featureActive === false ? ['功能未生效', 'badge-warning']
+                            : statuses[Number(periph.status ?? -1)] || ['未知', 'badge-info'];
                         const safeId = escapeHtml(periph.id);
                         const safeName = escapeHtml(periph.name);
                         const safeType = escapeHtml(periph.typeName || periph.type || '--');
-                        const typeTag = periph.implemented === false ? ' <span class="badge badge-info" style="font-size:10px">待驱动</span>' : '';
                         const ioParams = periph.params || periph;
                         const logicalIo = ioParams.ioSource === 'expander' || Number(ioParams.ioSource) === 1;
                         const pinsStr = escapeHtml(logicalIo
@@ -426,9 +370,9 @@ const t = (typeof window.t === 'function') ? window.t : (key, defaultValue) => d
                         html += '<tr>' +
                             '<td>' + safeId + '</td>' +
                             '<td>' + safeName + '</td>' +
-                            '<td>' + safeType + typeTag + '</td>' +
+                            '<td>' + safeType + '</td>' +
                             '<td>' + pinsStr + '</td>' +
-                            '<td><span class="badge ' + statusBadgeClass + '">' + escapeHtml(statusName) + '</span></td>' +
+                            '<td><span class="badge ' + color + '">' + statusName + '</span></td>' +
                             '<td class="u-cell-nowrap"><div class="u-table-action-row">' +
                                 this._renderPeripheralActionButton('edit', periph.id, '编辑', 'fb-btn-primary') +
                                 this._renderPeripheralActionButton('toggle', periph.id, periph.enabled ? '禁用' : '启用', periph.enabled ? 'fb-btn-warning' : 'fb-btn-success') +
@@ -443,11 +387,10 @@ const t = (typeof window.t === 'function') ? window.t : (key, defaultValue) => d
                 .catch(err => {
                     if (requestSequence !== this._periphListSequence) return;
                     // 页面切换导致的请求中止属预期行为，静默返回不渲染错误行
-                    if (typeof window.isPageAbortError === 'function' && window.isPageAbortError(err)) return;
+                    if (window.isPageAbortError?.(err)) return;
                     var msg = '加载失败';
-                    if (err && err.status) msg += ' (HTTP ' + err.status + ')';
-                    else if (err && err.message) msg += ' (' + err.message + ')';
-                    console.error('Load peripherals failed:', err);
+                    if (err?.status) msg += ' (HTTP ' + err.status + ')';
+                    else if (err?.message) msg += ' (' + err.message + ')';
                     this.renderEmptyTableRow(tbody, 6, msg, 'u-empty-cell u-text-danger');
                     this._renderPeriphPagination(0, 1, 10);
                 });
@@ -487,17 +430,19 @@ const t = (typeof window.t === 'function') ? window.t : (key, defaultValue) => d
                 Notification.warning(t('peri-capacity-full', '当前资源档位外设数量已达上限'), '外设配置');
                 return;
             }
-            const session = {};
+            const session = { loading: !!(isEdit && peripheralId) };
             this._periphFormSession = session;
             this._loadPeripheralSaveModule();
             const modal = await this._ensureModalForAction('peripheral-modal');
             if (this._periphFormSession !== session) return;
             const title = document.getElementById('peripheral-modal-title');
             const form = document.getElementById('peripheral-form');
-            if (!modal) {
+            if (!modal || !form) {
                 return;
             }
             form?.reset();
+            const fields = form.querySelector?.('fieldset');
+            if (fields) fields.disabled = session.loading;
             this._restoreRtcBootSeed({});
             this._periphFormConfig = null;
             this._pendingSensorDriverParams = null;
@@ -509,9 +454,18 @@ const t = (typeof window.t === 'function') ? window.t : (key, defaultValue) => d
                 this._loadPeripheralHardwareCapabilities();
             }
             this._syncPeripheralTypeSelect(this._periphTypeCatalog);
-            if (isEdit && peripheralId) {
+            if (session.loading) {
                 title.textContent = t('peri-modal-title-edit', '编辑外设');
-                this.loadPeripheralForEdit(peripheralId);
+                this.loadPeripheralForEdit(peripheralId).then(loaded => {
+                    if (this._periphFormSession !== session || !form.isConnected) return;
+                    if (!loaded) {
+                        this.showInlineError('peripheral-error', '外设详情加载失败，请关闭后重试');
+                        return;
+                    }
+                    session.loading = false;
+                    if (fields) fields.disabled = false;
+                    this._updatePeripheralTypeAvailability(form.querySelector('#peripheral-type-input').value);
+                });
             } else {
                 title.textContent = t('peri-modal-title-add', '新增外设');
                 document.getElementById('peripheral-original-id').value = '';
@@ -529,9 +483,9 @@ const t = (typeof window.t === 'function') ? window.t : (key, defaultValue) => d
         closePeripheralModal() {
             this._periphFormSession = null;
             // 关闭时销毁红外管理面板（停止学习轮询）
-            if (typeof this.teardownIrManage === 'function') this.teardownIrManage();
+            this.teardownIrManage?.();
             // 关闭时销毁 RF 管理面板
-            if (typeof this.teardownRfManage === 'function') this.teardownRfManage();
+            this.teardownRfManage?.();
             this._resetPeripheralPreflight();
             this.hideModal('peripheral-modal');
             this.hideModal('gpio-modal');
@@ -542,9 +496,9 @@ const t = (typeof window.t === 'function') ? window.t : (key, defaultValue) => d
             this._updatePeripheralTypeAvailability(type);
             document.querySelectorAll('.peripheral-params-group').forEach(el => this.hideElement(el));
             // 类型切离 53 时销毁红外管理面板（停止学习轮询）
-            if (type !== 53 && typeof this.teardownIrManage === 'function') this.teardownIrManage();
+            if (type !== 53) this.teardownIrManage?.();
             // 类型切离 48 时销毁 RF 管理面板
-            if (type !== 48 && typeof this.teardownRfManage === 'function') this.teardownRfManage();
+            if (type !== 48) this.teardownRfManage?.();
             const pinHint = document.getElementById('uart-pin-direction-hint');
             this.hideElement(pinHint);
 
@@ -627,23 +581,24 @@ const t = (typeof window.t === 'function') ? window.t : (key, defaultValue) => d
                     if (this._periphFormSession !== session) return;
                     if (res && res.success && res.data) {
                         const data = res.data;
+                        if (data.id !== id || data.type == null) return false;
                         this._periphFormConfig = data;
-                        const safeValue = (val, def = '') => (val !== undefined && val !== null) ? val : def;
-                        document.getElementById('peripheral-original-id').value = safeValue(data.id);
-                        document.getElementById('peripheral-id-input').value = safeValue(data.id);
+                        document.getElementById('peripheral-original-id').value = data.id;
+                        document.getElementById('peripheral-id-input').value = data.id;
                         document.getElementById('peripheral-id-input').disabled = true;
-                        document.getElementById('peripheral-name-input').value = safeValue(data.name);
-                        document.getElementById('peripheral-type-input').value = safeValue(data.type, '11');
+                        document.getElementById('peripheral-name-input').value = data.name ?? '';
+                        document.getElementById('peripheral-type-input').value = data.type;
                         this._syncPeripheralTypeSelect(this._periphTypeCatalog);
-                        document.getElementById('peripheral-enabled-input').checked = data.enabled ? true : false;
-                        if (data.pins && Array.isArray(data.pins)) {
-                            const validPins = data.pins.filter(p => p !== 255 && p !== undefined && p !== null);
-                            document.getElementById('peripheral-pins-input').value = validPins.join(',');
-                        } else {
-                            document.getElementById('peripheral-pins-input').value = '';
-                        }
+                        document.getElementById('peripheral-enabled-input').checked = !!data.enabled;
+                        document.getElementById('peripheral-pins-input').value = Array.isArray(data.pins)
+                            ? data.pins.filter(p => p !== 255 && p != null).join(',') : '';
                         this.onPeripheralTypeChange(data.type);
                         if (data.params) {
+                            // Only restore supplied fields so older records retain the form defaults.
+                            const restore = ([id, key]) => {
+                                const input = document.getElementById(id);
+                                if (input && data.params[key] !== undefined) input.value = data.params[key];
+                            };
                             [
                                 ['gpio-initial-state', 'initialState'],
                                 ['gpio-pwm-freq', 'pwmFrequency'],
@@ -655,18 +610,35 @@ const t = (typeof window.t === 'function') ? window.t : (key, defaultValue) => d
                                 ['i2c-address', 'address'],
                                 ['spi-mode', 'mode'],
                                 ['adc-resolution', 'resolution'],
-                                ['adc-attenuation', 'attenuation']
-                            ].forEach(([id, key]) => {
-                                if (data.params[key] !== undefined)
-                                    document.getElementById(id).value = data.params[key];
-                            });
-                            if (data.params.frequency !== undefined) {
-                                var i2cFreq = document.getElementById('i2c-frequency');
-                                if (i2cFreq) i2cFreq.value = data.params.frequency;
-                                var spiFreq = document.getElementById('spi-frequency');
-                                if (spiFreq) spiFreq.value = data.params.frequency;
-                            }
-                            // Scalar text fields preserve defaults when older configurations omit them.
+                                ['adc-attenuation', 'attenuation'],
+                                ['segment-brightness', 'brightness'],
+                                ['stepper-steps-per-rev', 'stepsPerRevolution'],
+                                ['stepper-speed', 'speed'],
+                                ['neopixel-count', 'count'],
+                                ['neopixel-brightness', 'brightness'],
+                                ['rf-mode', 'mode'],
+                                ['rf-bit-length', 'bitLength'],
+                                ['rf-pulse-width', 'pulseWidth'],
+                                ['rf-repeat', 'repeat'],
+                                ['radar-debounce-ms', 'debounceMs'],
+                                ['radar-hold-ms', 'holdMs'],
+                                ['lcd-width', 'width'],
+                                ['lcd-height', 'height'],
+                                ['lcd-interface', 'interface'],
+                                ['lcd-contrast', 'contrast'],
+                                ['encoder-resolution', 'resolution'],
+                                ['i2c-frequency', 'frequency'],
+                                ['spi-frequency', 'frequency'],
+                                ['gpio-ao-min-pct', 'aoMinPct'],
+                                ['gpio-ao-max-pct', 'aoMaxPct'],
+                                ['gpio-default-duty', 'defaultDuty'],
+                                ['gpio-debounce-ms', 'debounceMs'],
+                                ['gpio-input-mode', 'inputMode'],
+                                ['gpio-report-mode', 'reportMode'],
+                                ['gpio-paired-input-id', 'pairedInputId'],
+                                ['gpio-pair-debounce-ms', 'pairDebounceMs'],
+                                ['dac-default-value', 'defaultValue']
+                            ].forEach(restore);
                             [
                                 ['adc-sample-rate', 'sampleRate'],
                                 ['adc-sample-count', 'sampleCount'],
@@ -692,9 +664,19 @@ const t = (typeof window.t === 'function') ? window.t : (key, defaultValue) => d
                                 const el = document.getElementById(mapping[0]);
                                 if (el && data.params[mapping[1]] !== undefined) el.value = String(data.params[mapping[1]]);
                             });
-                            { const el = document.getElementById('adc-conversion-enabled'); if (el && data.params.conversionEnabled !== undefined) el.checked = !!data.params.conversionEnabled; }
-                            { const el = document.getElementById('adc-clamp-enabled'); if (el && data.params.clampEnabled !== undefined) el.checked = !!data.params.clampEnabled; }
-                            { const el = document.getElementById('adc-calibrated-voltage'); if (el) el.checked = !!data.params.calibratedVoltage; }
+                            [
+                                ['adc-conversion-enabled', 'conversionEnabled'],
+                                ['adc-clamp-enabled', 'clampEnabled'],
+                                ['adc-calibrated-voltage', 'calibratedVoltage'],
+                                ['gpio-ao-mode', 'aoMode'],
+                                ['gpio-invert-logic', 'invertLogic'],
+                                ['rf-active-high', 'activeHigh'],
+                                ['radar-active-high', 'activeHigh'],
+                                ['encoder-use-interrupt', 'useInterrupt']
+                            ].forEach(([id, key]) => {
+                                const input = document.getElementById(id);
+                                if (input && data.params[key] !== undefined) input.checked = !!data.params[key];
+                            });
                             // 通用传感器参数
                             {
                                 const el = document.getElementById('generic-sensor-driver');
@@ -706,18 +688,6 @@ const t = (typeof window.t === 'function') ? window.t : (key, defaultValue) => d
                                 const address = data.params.i2cAddress ?? data.params.address;
                                 if (el && address !== undefined) el.value = this._formatI2cAddress(address);
                             }
-                            // AO 模拟量输出模式回显
-                            { const el = document.getElementById('gpio-ao-mode'); if (el) el.checked = !!data.params.aoMode; }
-                            { const el = document.getElementById('gpio-ao-min-pct'); if (el && data.params.aoMinPct !== undefined) el.value = data.params.aoMinPct; }
-                            { const el = document.getElementById('gpio-ao-max-pct'); if (el && data.params.aoMaxPct !== undefined) el.value = data.params.aoMaxPct; }
-                            if (data.params.defaultDuty !== undefined) { const el = document.getElementById('gpio-default-duty'); if (el) el.value = data.params.defaultDuty; }
-                            if (data.params.debounceMs !== undefined) { const el = document.getElementById('gpio-debounce-ms'); if (el) el.value = data.params.debounceMs; }
-                            if (data.params.inputMode !== undefined) { const el = document.getElementById('gpio-input-mode'); if (el) el.value = String(data.params.inputMode); }
-                            { const el = document.getElementById('gpio-invert-logic'); if (el && data.params.invertLogic !== undefined) el.checked = !!data.params.invertLogic; }
-                            if (data.params.reportMode !== undefined) { const el = document.getElementById('gpio-report-mode'); if (el) el.value = String(data.params.reportMode); }
-                            { const el = document.getElementById('gpio-paired-input-id'); if (el) el.value = data.params.pairedInputId || ''; }
-                            { const el = document.getElementById('gpio-pair-debounce-ms'); if (el) el.value = data.params.pairDebounceMs || 200; }
-                            if (data.params.defaultValue !== undefined) { const el = document.getElementById('dac-default-value'); if (el) el.value = data.params.defaultValue; }
                             if (Number(data.type) === 41) {
                                 [
                                     ['servo-frequency', 'frequency'],
@@ -726,48 +696,10 @@ const t = (typeof window.t === 'function') ? window.t : (key, defaultValue) => d
                                     ['servo-min-angle', 'minAngle'],
                                     ['servo-max-angle', 'maxAngle'],
                                     ['servo-initial-angle', 'initialAngle']
-                                ].forEach(function (mapping) {
-                                    const el = document.getElementById(mapping[0]);
-                                    if (el && data.params[mapping[1]] !== undefined) el.value = String(data.params[mapping[1]]);
-                                });
+                                ].forEach(restore);
                                 { const el = document.getElementById('servo-inverted'); if (el) el.checked = !!data.params.inverted; }
                                 { const el = document.getElementById('servo-release-after-move'); if (el) el.checked = !!data.params.releaseAfterMove; }
                             }
-                            // All fields retain an existing/default value when an old
-                            // configuration omits the parameter. DOM value coercion is unchanged.
-                            [
-                                ['segment-brightness', 'brightness'],
-                                ['stepper-steps-per-rev', 'stepsPerRevolution'],
-                                ['stepper-speed', 'speed'],
-                                ['neopixel-count', 'count'],
-                                ['neopixel-brightness', 'brightness'],
-                                ['rf-mode', 'mode'],
-                                ['rf-bit-length', 'bitLength'],
-                                ['rf-pulse-width', 'pulseWidth'],
-                                ['rf-repeat', 'repeat']
-                            ].forEach(([id, key]) => {
-                                const input = document.getElementById(id);
-                                if (input && data.params[key] !== undefined) input.value = data.params[key];
-                            });
-                            if (data.params.activeHigh !== undefined) {
-                                const rfActive = document.getElementById('rf-active-high');
-                                const radarActive = document.getElementById('radar-active-high');
-                                if (rfActive) rfActive.checked = !!data.params.activeHigh;
-                                if (radarActive) radarActive.checked = !!data.params.activeHigh;
-                            }
-                            [
-                                ['radar-debounce-ms', 'debounceMs'],
-                                ['radar-hold-ms', 'holdMs'],
-                                ['lcd-width', 'width'],
-                                ['lcd-height', 'height'],
-                                ['lcd-interface', 'interface'],
-                                ['lcd-contrast', 'contrast'],
-                                ['encoder-resolution', 'resolution']
-                            ].forEach(([id, key]) => {
-                                const input = document.getElementById(id);
-                                if (input && data.params[key] !== undefined) input.value = data.params[key];
-                            });
-                            if (data.params.useInterrupt !== undefined) { const el = document.getElementById('encoder-use-interrupt'); if (el) el.checked = !!data.params.useInterrupt; }
                             // SD卡参数回填
                             {
                                 const params = data.params.sdcard || data.params;
@@ -807,15 +739,10 @@ const t = (typeof window.t === 'function') ? window.t : (key, defaultValue) => d
                             }
                             this._updateSdcardPinHints();
                         }
-                    } else {
-                        Notification.error(t('peri-load-fail', '加载失败'), '外设配置');
+                        return true;
                     }
                 })
-                .catch(err => {
-                    if (this._periphFormSession !== session) return;
-                    console.error('Load peripheral for edit failed:', err);
-                    Notification.error(t('peri-load-fail', '加载失败'), '外设配置');
-                });
+                .catch(() => false);
         },
 
         _loadPeripheralHardwareCapabilities() {
@@ -825,13 +752,7 @@ const t = (typeof window.t === 'function') ? window.t : (key, defaultValue) => d
             this._periphTypeCatalog = null;
             this._syncPeripheralTypeSelect(null);
             apiGet('/api/peripherals/types').then((res) => {
-                const groups = (res && res.success && res.data && typeof res.data === 'object') ? res.data : null;
-                const catalog = groups ? Object.keys(groups).reduce(function (items, key) {
-                    var group = Array.isArray(groups[key]) ? groups[key].map(function(item) {
-                        return Object.assign({ _category: key }, item);
-                    }) : [];
-                    return items.concat(group);
-                }, []) : [];
+                const catalog = Object.values(res?.data || {}).filter(Array.isArray).flat();
                 if (!res || !res.success || !res.hardware || catalog.length === 0) {
                     throw new Error('Invalid peripheral capability response');
                 }
@@ -842,16 +763,13 @@ const t = (typeof window.t === 'function') ? window.t : (key, defaultValue) => d
                 this._periphHardware = null;
                 this._periphTypeCatalog = null;
                 this._syncPeripheralTypeSelect(null);
-                console.warn('Load peripheral hardware capabilities failed:', err);
             }).finally(() => {
                 this._periphTypeCatalogLoading = false;
             });
         },
 
         _isPeripheralTypeAvailable(typeValue) {
-            const type = Number(typeValue);
-            if (!Array.isArray(this._periphTypeCatalog) || !Number.isFinite(type)) return false;
-            const item = this._periphTypeCatalog.find(entry => Number(entry && (entry.value ?? entry.type)) === type);
+            const item = this._getPeripheralTypeDescriptor(typeValue);
             return !!item && item.configurable !== false && item.implemented !== false;
         },
 
@@ -862,7 +780,7 @@ const t = (typeof window.t === 'function') ? window.t : (key, defaultValue) => d
             const saveBtn = document.getElementById('save-peripheral-btn');
             const status = document.getElementById('peripheral-type-status');
             if (typeSelect) typeSelect.disabled = !ready;
-            if (saveBtn) saveBtn.disabled = !available;
+            if (saveBtn) saveBtn.disabled = !available || !!this._periphFormSession?.loading;
             if (status) {
                 status.textContent = !ready
                     ? t('peri-types-unavailable', '设备外设能力尚未加载，请稍后重试')
@@ -879,46 +797,28 @@ const t = (typeof window.t === 'function') ? window.t : (key, defaultValue) => d
             const ready = Array.isArray(catalog) && catalog.length > 0;
             const byValue = Object.create(null);
             if (ready) {
-                catalog.forEach(function (item) {
-                    var value = item && (item.value ?? item.type);
-                    if (value !== undefined) byValue[String(value)] = item;
-                });
-                var dynamicGroup = typeSelect.querySelector('optgroup[data-descriptor-types="true"]');
-                if (dynamicGroup) {
-                    dynamicGroup.remove();
-                    dynamicGroup = null;
-                }
-                catalog.forEach(function(item) {
-                    var value = item && (item.value ?? item.type);
-                    if (value === undefined || !Number.isFinite(Number(value)) || item.configurable === false) return;
-                    var existing = Array.from(typeSelect.options).find(function(option) {
-                        return String(option.value) === String(value);
-                    });
-                    if (existing) return;
+                typeSelect.querySelector('optgroup[data-descriptor-types="true"]')?.remove();
+                const existing = new Set(Array.from(typeSelect.options, option => option.value));
+                let dynamicGroup;
+                for (const item of catalog) {
+                    const value = String(item?.value ?? item?.type);
+                    if (!Number.isFinite(Number(value))) continue;
+                    byValue[value] = item;
+                    if (item.configurable === false || existing.has(value)) continue;
                     if (!dynamicGroup) {
                         dynamicGroup = document.createElement('optgroup');
                         dynamicGroup.label = '设备声明';
                         dynamicGroup.dataset.descriptorTypes = 'true';
                         typeSelect.appendChild(dynamicGroup);
                     }
-                    var option = document.createElement('option');
-                    option.value = String(value);
+                    const option = document.createElement('option');
+                    option.value = value;
                     option.dataset.dynamicDescriptor = 'true';
                     dynamicGroup.appendChild(option);
-                });
-                if (selectedValue && Array.from(typeSelect.options).some(function(option) {
-                    return option.value === selectedValue;
-                })) {
-                    typeSelect.value = selectedValue;
+                    existing.add(value);
                 }
+                if (selectedValue && existing.has(selectedValue)) typeSelect.value = selectedValue;
             }
-            var localNames = {
-                50: 'DS1302 实时时钟',
-                52: 'LCD1602 字符液晶',
-                54: 'MFRC522 RFID',
-                56: '彩色显示与触摸',
-                57: 'PCA9685 PWM'
-            };
             Array.from(typeSelect.options).forEach(function (option) {
                 const item = ready ? byValue[String(option.value)] : null;
                 const configurable = !!item && item.configurable !== false;
@@ -926,8 +826,8 @@ const t = (typeof window.t === 'function') ? window.t : (key, defaultValue) => d
                 option.disabled = !implemented;
                 option.hidden = !!item && !configurable;
                 option.dataset.implemented = implemented ? 'true' : (item ? 'false' : 'unknown');
-                if (item && (option.dataset.dynamicDescriptor === 'true' || localNames[Number(option.value)])) {
-                    option.textContent = item.displayName || item.label || localNames[Number(option.value)] || item.name || ('类型 ' + option.value);
+                if (item && (option.dataset.dynamicDescriptor || [50, 52, 54, 56, 57].includes(Number(option.value)))) {
+                    option.textContent = item.displayName || item.label || option.textContent || item.name || ('类型 ' + option.value);
                 }
                 option.title = item && !configurable
                     ? '该类型由其他功能页面管理'
@@ -938,7 +838,10 @@ const t = (typeof window.t === 'function') ? window.t : (key, defaultValue) => d
             const selected = typeSelect.options[typeSelect.selectedIndex];
             if (ready && !originalId && (!selected || selected.disabled)) {
                 const firstAvailable = Array.from(typeSelect.options).find(option => !option.disabled && !option.hidden);
-                if (firstAvailable) typeSelect.value = firstAvailable.value;
+                if (firstAvailable) {
+                    typeSelect.value = firstAvailable.value;
+                    return this.onPeripheralTypeChange(typeSelect.value);
+                }
             }
             this._updatePeripheralTypeAvailability(typeSelect.value);
             if (Number(typeSelect.value) === 38) this._updateGenericSensorDriverFields(false);
@@ -1001,12 +904,9 @@ const t = (typeof window.t === 'function') ? window.t : (key, defaultValue) => d
             input.required = !logical && !bus && !namedPins && type !== 38 && type !== 60 && type !== 51;
             const group = document.getElementById('peripheral-pins-group');
             if (group) group.classList.toggle('is-hidden', logical || !!bus || namedPins || type === 60 || type === 51);
-            if (namedPins) {
-                hint.textContent = type === 57 ? '使用所选总线和 OE 输出外设的接线。' : '显示与触摸引脚在下方按角色配置。';
-                return;
-            }
-            if (logical || bus) {
-                hint.textContent = logical ? '逻辑通道使用父扩展器的接线。' : '使用所选 I2C 总线的接线。';
+            // This hint sits inside the hidden pins group for logical, shared and named pins.
+            if (input.disabled) {
+                hint.textContent = '';
                 return;
             }
             if (type === 38 && !(document.getElementById('generic-sensor-driver')?.value || '')) {
@@ -1082,14 +982,7 @@ const t = (typeof window.t === 'function') ? window.t : (key, defaultValue) => d
                 option.disabled = !descriptor || descriptor.implemented !== true || driver.compiled === false;
                 select.appendChild(option);
             });
-            if (selected && !Array.from(select.options).some((o) => o.value === selected)) {
-                const unavailable = document.createElement('option');
-                unavailable.value = selected;
-                unavailable.textContent = selected.toUpperCase() + '（当前固件未提供）';
-                unavailable.disabled = true;
-                select.appendChild(unavailable);
-            }
-            if (selected) select.value = selected;
+            restoreSelection(select, selected, selected.toUpperCase() + '（当前固件未提供）');
         },
 
         _setFeatureAvailabilityHint(id, descriptor, featureName) {
@@ -1097,8 +990,8 @@ const t = (typeof window.t === 'function') ? window.t : (key, defaultValue) => d
             if (!element) return;
             if (!descriptor) element.textContent = '设备能力尚未加载，请重试。';
             else if (!featureName) element.textContent = '逻辑数据源无需本地驱动。';
-            else if (descriptor.featureActive === false) element.textContent = (descriptor.featureReason || '功能尚未启用') + '；可保留配置，请在“功能配置”启用“' + featureName + '”并重启。';
-            else element.textContent = '按已配置外设初始化；读取状态以设备诊断结果为准。';
+            else if (descriptor.featureActive === false) element.textContent = (descriptor.featureReason || '功能尚未启用或受限') + '。可保留配置，请查看功能配置中的“' + featureName + '”。';
+            else element.textContent = '实际运行状态请查看外设诊断。';
         },
 
         _renderDriverParams(meta, saved, reset) {
@@ -1107,16 +1000,18 @@ const t = (typeof window.t === 'function') ? window.t : (key, defaultValue) => d
             const previous = {};
             host.querySelectorAll('[data-driver-param]').forEach((input) => { previous[input.dataset.driverParam] = input.value; });
             host.textContent = '';
+            const driver = String(meta?.name).toUpperCase();
+            const muxInputs = ['AIN0 - AIN1', 'AIN0 - AIN3', 'AIN1 - AIN3', 'AIN2 - AIN3', 'AIN0 - GND', 'AIN1 - GND', 'AIN2 - GND', 'AIN3 - GND'];
             const refreshScan = () => this._refreshAdsScanFields(meta);
-            const labels = { shuntResistance: '分流电阻', maxCurrent: '预期最大电流', conversionTimeUs: '转换时间', averaging: '平均次数', mux: '单路输入组合', scanMask: '轮询输入组合（最多 4 路）', fullScaleMv: 'ADC 满量程', dataRate: '转换速率', calibrationGain: '电压校准增益', calibrationOffset: '电压校准偏移' };
+            const labels = host.dataset || {};
             (meta?.params || []).forEach(function(param) {
-                if (param.key === 'mode' && String(meta.name).toUpperCase() === 'MPU6050') return;
+                if (param.key === 'mode' && driver === 'MPU6050') return;
                 if (!/^[A-Za-z][A-Za-z0-9_]{0,39}$/.test(param.key)) return;
                 const group = document.createElement('div');
                 group.className = 'fb-form-group';
                 const label = document.createElement('label');
                 label.htmlFor = 'generic-driver-' + param.key;
-                label.textContent = (param.label || labels[param.key] || param.key) + (param.unit ? ' (' + param.unit + ')' : '');
+                label.textContent = (param.label || labels['label' + param.key[0].toUpperCase() + param.key.slice(1)] || param.key) + (param.unit ? ' (' + param.unit + ')' : '');
                 const choices = param.choices || param.values;
                 const input = document.createElement(Array.isArray(choices) ? 'select' : 'input');
                 input.id = label.htmlFor;
@@ -1126,9 +1021,8 @@ const t = (typeof window.t === 'function') ? window.t : (key, defaultValue) => d
                         const option = document.createElement('option');
                         option.value = String(typeof choice === 'object' ? choice.value : choice);
                         option.textContent = String(typeof choice === 'object' ? (choice.label || choice.value) : choice);
-                        if (String(meta.name).toUpperCase() === 'ADS1115' && param.key === 'mux') {
-                            const inputs = ['AIN0 - AIN1', 'AIN0 - AIN3', 'AIN1 - AIN3', 'AIN2 - AIN3', 'AIN0 - GND', 'AIN1 - GND', 'AIN2 - GND', 'AIN3 - GND'];
-                            option.textContent = inputs[Number(option.value)] || option.textContent;
+                        if (driver === 'ADS1115' && param.key === 'mux') {
+                            option.textContent = muxInputs[Number(option.value)] || option.textContent;
                         }
                         input.appendChild(option);
                     });
@@ -1141,11 +1035,10 @@ const t = (typeof window.t === 'function') ? window.t : (key, defaultValue) => d
                 }
                 input.value = String(saved?.[param.key] ?? (!reset ? previous[param.key] : undefined) ?? param.default ?? '');
                 group.append(label, input);
-                if (String(meta.name).toUpperCase() === 'ADS1115') {
+                if (driver === 'ADS1115') {
                     if (param.key === 'scanMask') {
                         input.type = 'hidden';
-                        const names = ['AIN0 - AIN1', 'AIN0 - AIN3', 'AIN1 - AIN3', 'AIN2 - AIN3', 'AIN0 - GND', 'AIN1 - GND', 'AIN2 - GND', 'AIN3 - GND'];
-                        names.forEach(function(name, mux) {
+                        muxInputs.forEach(function(name, mux) {
                             const choice = document.createElement('label');
                             const check = document.createElement('input');
                             check.type = 'checkbox';
@@ -1163,11 +1056,11 @@ const t = (typeof window.t === 'function') ? window.t : (key, defaultValue) => d
                 }
                 host.appendChild(group);
             });
-            if (String(meta?.name).toUpperCase() === 'ADS1115') {
+            if (driver === 'ADS1115') {
                 const note = document.createElement('p');
                 note.className = 'form-help';
                 note.style.gridColumn = '1 / -1';
-                note.textContent = '不勾选时保留单路电压/原始码；勾选 1～4 路时按输入编号依次转换，全部成功后发布各路电压。任一路失败整轮无效；各路并非同时采样。满量程仅用于换算，不代表允许输入电压。接线须符合供电和输入额定范围；增益/偏移为共用 ADC 校准，各路工程换算在采集动作设置。';
+                note.textContent = '留空为单路电压/原始码。选 1～4 路按序采样，任一路失败整轮无效。满量程不代表允许输入电压，接线须遵守供电和输入额定值。共用 ADC 校准，工程换算按采集动作设置。';
                 host.appendChild(note);
                 refreshScan();
             }
@@ -1185,13 +1078,8 @@ const t = (typeof window.t === 'function') ? window.t : (key, defaultValue) => d
                 option.textContent = (periph.name || periph.id) + ' (' + periph.id + ')' + (!periph.enabled ? ' · 已禁用' : (periph.featureActive === false ? ' · 功能未启用' : ''));
                 select.appendChild(option);
             });
-            if (selected && !Array.from(select.options).some((o) => o.value === selected)) {
-                const missing = document.createElement('option');
-                missing.value = selected;
-                missing.textContent = selected + '（引用待校验）';
-                select.appendChild(missing);
-            }
-            select.value = selected || '';
+            if (selected) restoreSelection(select, selected, selected + '（引用待校验）', false);
+            else select.value = '';
         },
 
         async _loadPeripheralProviders() {
@@ -1225,6 +1113,30 @@ const t = (typeof window.t === 'function') ? window.t : (key, defaultValue) => d
             var pins = params && params.pins && typeof params.pins === 'object' ? params.pins : {};
             var descriptor = this._getPeripheralTypeDescriptor(56) || {};
             var limits = descriptor.configLimits || {};
+            var osptek = descriptor.driverOptions?.some(function(d) { return d.rgbInitProfile === 'osptek_395_st7701s'; });
+            document.getElementById('display-board-hint')?.classList.toggle('is-hidden', !osptek);
+            if (osptek) {
+                // Only the dedicated firmware advertises this fixed wiring.
+                var touchSelect = document.getElementById('display-touch-backend');
+                var initial = !touchSelect?.querySelector('option[value="ft6336u"]');
+                params = {
+                    backend: 'rgb', driver: 'st7701', rgbInitProfile: 'osptek_395_st7701s',
+                    touchBackend: params?.touchBackend || (initial ? 'ft6336u' : touchSelect.value),
+                    rotation: params?.rotation, bufferLines: params?.bufferLines, brightness: params?.brightness,
+                    width: 480, height: 480, colorDepth: 16, i2cFrequency: 100000, backlightActiveHigh: true,
+                    rgbFrequency: params?.rgbFrequency ?? (initial ? 12000000 : undefined),
+                    hsyncFrontPorch: 20, hsyncPulseWidth: 10, hsyncBackPorch: 10,
+                    vsyncFrontPorch: 10, vsyncPulseWidth: 10, vsyncBackPorch: 10,
+                    hsyncIdleLow: false, vsyncIdleLow: false, pclkActiveNeg: false,
+                    controlBackend: 'pca9557', controlAddress: 25, controlCsMask: 128,
+                    controlBacklightMask: 64, controlResetMask: 0, controlEnableMask: 0,
+                    controlBuzzerMask: 0, controlTouchIntMask: 0, controlInactiveMask: 0
+                };
+                pins = { mosi: 39, sclk: 38, cs: -1, dc: -1, rst: -1, backlight: -1,
+                    touchSda: 5, touchScl: 4, touchInt: -1, touchRst: -1, controlSda: 5, controlScl: 4,
+                    rgbDe: 47, rgbVsync: 21, rgbHsync: 14, rgbPclk: 48,
+                    rgbDataPins: [0,12,11,10,9,46,3,20,19,8,18,17,16,15,7,6] };
+            }
             var setBounds = function(id, min, max) {
                 var input = document.getElementById(id);
                 if (!input) return;
@@ -1310,24 +1222,33 @@ const t = (typeof window.t === 'function') ? window.t : (key, defaultValue) => d
                     ['controlSda', '控制 SDA', -1], ['controlScl', '控制 SCL', -1],
                     ['rgbDe', 'DE', -1], ['rgbVsync', 'VSYNC', -1], ['rgbHsync', 'HSYNC', -1], ['rgbPclk', 'PCLK', -1]
                 ];
+                if (osptek) fields.push(['controlCsMask', '屏幕片选掩码', 128]);
                 for (var index = 0; index < 16; index++) fields.push(['rgbData' + index, 'D' + index, -1]);
                 rgbInputs.innerHTML = fields.map(function(field) {
                     var name = field[0], label = field[1], value = field[2], id = 'display-' + name;
                     var input = name === 'controlBackend' ? '<select id="' + id + '"><option value="none">无</option><option value="tca9554">TCA9554</option><option value="ch32v003">CH32V003</option></select>' :
                         '<input id="' + id + '" type="' + (typeof value === 'boolean' ? 'checkbox' : (typeof value === 'number' ? 'number' : 'text')) +
                         '" value="' + value + '"' + (name === 'rgbInitProfile' ? ' readonly' : '') + '>';
+                    if (osptek && name === 'controlBackend') input = '<select id="' + id + '"><option value="pca9557">PCA9557</option></select>';
+                    if (osptek && name === 'rgbFrequency') {
+                        label = '像素时钟（试验值）';
+                        input = '<select id="' + id + '">' + [12, 16, 21].map(function(mhz) {
+                            return '<option value="' + (mhz * 1000000) + '">' + mhz + ' MHz</option>';
+                        }).join('') + '</select>';
+                    }
                     if (name === 'touchBuzzerDurationMs') {
                         input = '<select id="' + id + '">' + [20, 30, 60, 100, 150].map(function(ms) {
                             return '<option value="' + ms + '"' + (ms === 30 ? ' selected' : '') + '>' + ms + ' ms</option>';
                         }).join('') + '</select><small class="fb-text-muted">板载蜂鸣器为固定音量；缩短提示音可减少打扰。仅用于触摸反馈。</small>';
                     }
-                    return '<div class="fb-form-group"><label for="' + id + '">' + label + '</label>' + input + '</div>';
+                    var hidden = osptek && ['controlBuzzerMask', 'touchBuzzerDurationMs', 'controlTouchIntMask'].includes(name);
+                    return '<div class="fb-form-group' + (hidden ? ' is-hidden' : '') + '"><label for="' + id + '">' + label + '</label>' + input + '</div>';
                 }).join('');
             }
             if (rgbFields) {
                 rgbFields.classList.toggle('is-hidden', backend !== 'rgb');
                 rgbFields.querySelectorAll('input,select').forEach(function(input) {
-                    input.disabled = backend !== 'rgb';
+                    input.disabled = backend !== 'rgb' || (osptek && input.id !== 'display-rgbFrequency');
                     var key = input.id.slice(8);
                     var dataIndex = key.match(/^rgbData(\d+)$/);
                     var value = dataIndex ? pins.rgbDataPins?.[Number(dataIndex[1])] : (params?.[key] ?? pins[key]);
@@ -1353,6 +1274,15 @@ const t = (typeof window.t === 'function') ? window.t : (key, defaultValue) => d
             if (touchFields) {
                 touchFields.classList.toggle('is-hidden', touchBackend === 'none');
                 touchFields.querySelectorAll('input, select').forEach(function(input) { input.disabled = touchBackend === 'none'; });
+            }
+            if (osptek) {
+                ['backend', 'driver', 'width', 'height', 'i2c-frequency', 'mosi', 'sclk', 'cs', 'dc', 'rst',
+                    'backlight', 'touch-sda', 'touch-scl', 'touch-int', 'touch-rst', 'spi-frequency'].forEach(function(key) {
+                    var field = document.getElementById('display-' + key);
+                    if (field) field.disabled = true;
+                });
+                if (touchFields) touchFields.classList.add('is-hidden');
+                document.getElementById('display-brightness')?.closest('.fb-form-group')?.classList.add('is-hidden');
             }
             var backlight = Number(document.getElementById('display-backlight')?.value ?? -1);
             var backlightFields = document.getElementById('display-backlight-fields');
@@ -1404,11 +1334,20 @@ const t = (typeof window.t === 'function') ? window.t : (key, defaultValue) => d
             if (!select) return;
             this._fillDriverSelect(select, 55, saved?.driverName || saved?.driver || select.value, false);
             const meta = this._getPeripheralDriverMeta(55, select.value);
+            const boardIo = meta?.name === 'PCA9557';
             this._setPeripheralReferenceOptions('io-expander-bus-id', 2, saved?.busPeripheralId);
+            const bus = document.getElementById('io-expander-bus-id');
+            if (bus) {
+                bus.disabled = boardIo;
+                if (boardIo) bus.value = '';
+            }
+            const pinInput = document.getElementById('peripheral-pins-input');
+            if (pinInput && boardIo && (applyDefaults || !saved)) pinInput.value = '5,4';
             this._setPeripheralReferenceOptions('io-expander-reset-id', 12, saved?.resetPeripheralId);
             document.getElementById('io-expander-reset-fields')?.classList.toggle('is-hidden', !meta?.requiresResetReference);
             document.getElementById('io-expander-group-hint')?.classList.toggle('is-hidden', !meta?.groupActivation);
             const address = document.getElementById('io-expander-address');
+            if (address) address.readOnly = boardIo;
             if (address && saved) address.value = this._formatI2cAddress(saved.i2cAddress ?? saved.address);
             else if (address && meta && (applyDefaults || address._h1ConfigSession !== this._periphFormSession))
                 address.value = this._formatI2cAddress(meta.defaultAddress);
@@ -1420,6 +1359,12 @@ const t = (typeof window.t === 'function') ? window.t : (key, defaultValue) => d
                 !!saved || applyDefaults || interval._h1ConfigSession !== this._periphFormSession);
             if (interval && intervalField) interval._h1ConfigSession = this._periphFormSession;
             this._setFeatureAvailabilityHint('io-expander-feature-status', this._getPeripheralTypeDescriptor(55), '通用 IO 扩展器');
+            const info = document.getElementById('io-expander-feature-status');
+            if (boardIo && info) {
+                info.classList.remove('is-hidden');
+                info.textContent += ' 板载 PCA9557 固定使用 SDA 5、SCL 4，100 kHz。' +
+                    (meta.outputChannels?.length ? '输出初始电平必须符合板卡安全设置。' : '输出安全电平尚未核实，仅开放两路输入。');
+            }
             this._updatePeripheralPinRoleHint(55);
         },
 
@@ -1445,10 +1390,14 @@ const t = (typeof window.t === 'function') ? window.t : (key, defaultValue) => d
             const parent = (this._periphProviders || []).find((p) => p.id === parentId);
             const meta = this._getPeripheralDriverMeta(55, parent?.params?.driverName || parent?.params?.driver || 'PCF8574');
             const count = Number(meta?.channelCount || descriptor?.channelCount || meta?.channels?.length || 8);
+            const boardIo = meta?.name === 'PCA9557';
+            const boardChannels = boardIo ? (type === 11 ? meta.inputChannels : meta.outputChannels) : null;
             if (channels) {
+                const labels = ['', 'DIN2', 'DIN1', 'DOUT1', 'DOUT2'];
                 channels.innerHTML = Array.from({ length: Math.min(32, count) }, (_, i) => i)
+                    .filter((i) => !boardIo || (Array.isArray(boardChannels) && boardChannels.includes(i)))
                     .filter((i) => type !== 11 || !(meta?.outputOnlyChannels || []).includes(i))
-                    .map((i) => '<option value="' + i + '">P' + i + '</option>').join('');
+                    .map((i) => '<option value="' + i + '">P' + i + (boardIo ? ' · ' + labels[i] : '') + '</option>').join('');
                 if (!Array.from(channels.options).some((option) => option.value === selected)) {
                     const unavailable = document.createElement('option');
                     unavailable.value = selected;
@@ -1459,7 +1408,10 @@ const t = (typeof window.t === 'function') ? window.t : (key, defaultValue) => d
                 channels.value = selected;
             }
             const status = document.getElementById('gpio-source-status');
-            if (status) status.textContent = expanded
+            if (status && boardIo && expanded) {
+                status.textContent = type === 11 ? 'P2 对应 DIN1，P1 对应 DIN2。请按实际输入设置反相和去抖。'
+                    : (boardChannels?.length ? 'P3 对应 DOUT1，P4 对应 DOUT2。核对初始电平后启用。' : '尚未核实板卡输出安全电平，无法启用输出。');
+            } else if (status) status.textContent = expanded
                 ? (descriptor?.featureActive === false ? 'IO 扩展功能未启用；配置保留，启用并重启后执行。' : (!parentId ? '先配置父扩展器，再绑定逻辑通道。' : (meta?.groupActivation ? 'MCP 通道先保持禁用保存，从父设备整组启用。7、15 只允许输出；输入没有上拉，输出初始逻辑值受反相设置影响。' : (type === 12 ? '初始状态按逻辑值处理；勾选反相后输出电平相反。' : '使用父设备采样；输入为释放高电平，不使用 MCU 内部上下拉。'))))
                 : '';
             this._updatePeripheralPinRoleHint(type);
@@ -1521,14 +1473,7 @@ const t = (typeof window.t === 'function') ? window.t : (key, defaultValue) => d
                     ? (meta?.channels || []).find((item) => !item.mode || Number(item.mode) === Number(savedParams.mode || 0) + 1)?.name || ''
                     : (!applyDefaults ? channel.value : '');
                 channel.innerHTML = (meta?.channels || []).map((item) => '<option value="' + escapeHtml(item.name) + '">' + escapeHtml((item.label || item.name) + (item.unit ? ' (' + item.unit + ')' : '')) + '</option>').join('');
-                if (selected && !Array.from(channel.options).some((o) => o.value === selected)) {
-                    const unavailable = document.createElement('option');
-                    unavailable.value = selected;
-                    unavailable.textContent = selected + '（通道不可用）';
-                    unavailable.disabled = true;
-                    channel.appendChild(unavailable);
-                }
-                if (selected) channel.value = selected;
+                restoreSelection(channel, selected, selected + '（通道不可用）');
             }
             this._renderDriverParams(meta, savedParams, applyDefaults);
             const interval = document.getElementById('generic-sensor-interval');
@@ -1562,6 +1507,7 @@ const t = (typeof window.t === 'function') ? window.t : (key, defaultValue) => d
         },
 
         _resetPeripheralPreflight() {
+            if (this._periphFormSession) this._periphFormSession.pendingSave = null;
             this._periphPreflightFingerprint = '';
             this._periphPreflightAcknowledgements = 0;
             var result = document.getElementById('peripheral-preflight-result');
@@ -1576,29 +1522,23 @@ const t = (typeof window.t === 'function') ? window.t : (key, defaultValue) => d
         },
 
         _getPinRecommendation(type) {
-            var hw = this._periphHardware;
+            const hw = this._periphHardware;
             if (!hw) return '';
-            var pick = function(list, count) {
-                return Array.isArray(list) ? list.slice(0, count || 8).join(',') : '';
-            };
-            var input = pick(hw.inputPins);
-            var output = pick(hw.outputPins);
-            var adc = pick(hw.adcPins);
-            var dac = pick(hw.dacPins);
-            var touch = pick(hw.touchPins);
-            var chip = hw.chip || 'ESP32';
-
-            if (type === 26 || type === 15) return adc ? chip + ' ADC 可用: ' + adc : chip + ' 不支持该 ADC 引脚配置';
-            if (type === 27) return dac ? chip + ' DAC 可用: ' + dac : chip + ' 不支持 DAC';
-            if (type === 21) return touch ? chip + ' Touch 可用: ' + touch : chip + ' 不支持 Touch';
-            if ([11, 13, 14, 18, 19, 20, 44, 49, 53].indexOf(type) >= 0) {
-                return input ? chip + ' 输入候选: ' + input : '';
-            }
-            if ([12, 16, 17, 41, 42, 45, 47, 48].indexOf(type) >= 0) {
-                return output ? chip + ' 输出候选: ' + output : '';
-            }
-            if ([1, 2, 3, 36, 37, 43, 50, 52].indexOf(type) >= 0) {
-                return output ? chip + ' 可用 GPIO 候选: ' + output : '';
+            const chip = hw.chip || 'ESP32';
+            const pins = list => Array.isArray(list) ? list.slice(0, 8).join(',') : '';
+            for (const [label, types, list] of [
+                ['ADC', [15, 26], hw.adcPins],
+                ['DAC', [27], hw.dacPins],
+                ['Touch', [21], hw.touchPins],
+                ['输入', [11, 13, 14, 18, 19, 20, 44, 49, 53], hw.inputPins],
+                ['输出', [12, 16, 17, 41, 42, 45, 47, 48], hw.outputPins],
+                ['GPIO', [1, 2, 3, 36, 37, 43, 50, 52], hw.outputPins]
+            ]) {
+                if (types.includes(type)) {
+                    const values = pins(list);
+                    return values ? chip + ' ' + label + '候选: ' + values
+                        : [15, 21, 26, 27].includes(type) ? chip + ' 不支持' + label : '';
+                }
             }
             return '';
         },
@@ -1611,22 +1551,15 @@ const t = (typeof window.t === 'function') ? window.t : (key, defaultValue) => d
         async deletePeripheral(id) {
             if (!this.guardDeveloperModeAction()) return;
             if (!await FBConfirm({ message: t('peri-delete-confirm', '确定要删除外设') + ' ' + id + ' 吗？', danger: true })) return;
-            apiDelete('/api/peripherals/', { id: id })
-                .then(res => {
-                    if (res && res.success) {
-                        Notification.success(t('peri-delete-success', '外设已删除'), '外设配置');
-                        if (typeof window.apiInvalidateCache === 'function') {
-                            window.apiInvalidateCache('/api/peripherals');
-                        }
-                        this.loadPeripherals(document.getElementById('peripheral-filter-type')?.value || '', { noCache: true });
-                    } else {
-                        Notification.error(res?.error || t('peri-delete-fail', '删除失败，请检查连接'), '外设配置');
-                    }
-                })
-                .catch(err => {
-                    console.error('Delete peripheral failed:', err);
-                    Notification.error(t('peri-delete-fail', '删除失败，请检查连接'), '外设配置');
-                });
+            try {
+                const result = await apiDelete('/api/peripherals/', {id});
+                if (!result?.success) throw new Error(result?.error || '');
+                Notification.success(t('peri-delete-success', '外设已删除'), '外设配置');
+                window.apiInvalidateCache?.('/api/peripherals');
+                this.loadPeripherals(document.getElementById('peripheral-filter-type')?.value || '', { noCache: true });
+            } catch (err) {
+                Notification.error(err?.message || t('peri-delete-fail', '删除失败，请检查连接'), '外设配置');
+            }
         },
 
         _selectMcpGroupChannels(id, getter) {
@@ -1728,15 +1661,12 @@ const t = (typeof window.t === 'function') ? window.t : (key, defaultValue) => d
                     isEnabled ? t('peri-toggle-disabled', '外设已禁用') : t('peri-toggle-enabled', '外设已启用'),
                     '外设配置'
                 );
-                if (typeof window.apiInvalidateCache === 'function') {
-                    window.apiInvalidateCache('/api/peripherals');
-                }
+                window.apiInvalidateCache?.('/api/peripherals');
                 await this.loadPeripherals(
                     document.getElementById('peripheral-filter-type')?.value || '',
                     { noCache: true }
                 );
             } catch (err) {
-                console.error('Toggle peripheral failed:', err);
                 Notification.error(
                     err?.data?.message || err?.data?.error || err?.message || t('peri-toggle-fail', '状态切换失败'),
                     '外设配置'

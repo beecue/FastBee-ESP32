@@ -55,7 +55,7 @@ void fillModbusResult(const Slot& slot, uint64_t now, Result& result) {
         slot.lease.holdMs - static_cast<uint32_t>(now - slot.lease.acquiredMs) : 0;
 }
 void retireModbus(Slot& slot, uint64_t cutoff) {
-    slot.gate.fetch_or(3U, std::memory_order_acq_rel);
+    slot.gateWord().fetch_or(3U, std::memory_order_acq_rel);
     if (slot.pendingStopOperation && cutoff >= slot.pendingStopOperation) cutoff = slot.pendingStopOperation - 1;
     if (cutoff > slot.lease.retiredThrough) slot.lease.retiredThrough = cutoff;
     slot.lease.phase = OC::Phase::Retiring;
@@ -251,7 +251,7 @@ OneShotResult PeripheralManager::submitOrdinaryModbusRelay(ModbusHandler& handle
         ticket.target = target; ticket.context = context;
         ticket.function = function; ticket.address = address; ticket.value = value;
         ticket.toggle = toggle;
-        ticket.gate = &slot.gate; ticket.armed = (++slot.sequence << 2U) | 1U;
+        ticket.gate = &slot.gateWord(); ticket.armed = (++slot.sequence << 2U) | 1U;
         ticket.acquiredMs = slot.lease.acquiredMs; ticket.holdMs = slot.lease.holdMs;
         if (context.uartOrigin.required) {
             for (const auto& entry : uartPortById) {
@@ -264,7 +264,7 @@ OneShotResult PeripheralManager::submitOrdinaryModbusRelay(ModbusHandler& handle
             if (!ticket.uartGeneration) { retireModbus(slot, request.operation); return fail("CONTROL_SOURCE_STALE"); }
         }
         slot.inFlight = true;
-        slot.gate.store(ticket.armed, std::memory_order_release);
+        slot.gateWord().store(ticket.armed, std::memory_order_release);
         fillModbusResult(slot, now, result);
     }
     // ProtocolManager lease held by caller pins handler; PM is NOT held while
@@ -285,7 +285,7 @@ OneShotResult PeripheralManager::submitOrdinaryModbusRelay(ModbusHandler& handle
             return output;
         }
         auto& slot = *reservation;
-        slot.gate.fetch_or(3U, std::memory_order_acq_rel);
+        slot.gateWord().fetch_or(3U, std::memory_order_acq_rel);
         slot.inFlight = false;
         result.attempted = output.outputAttempted;
         result.accepted = output.error == ONESHOT_SUCCESS;
@@ -340,7 +340,7 @@ OneShotResult PeripheralManager::submitOrdinaryModbusFrame(ModbusHandler& handle
         if(!reservation)return fail(result.reason);
         auto& slot=*reservation;
         if(slot.workerEmergencyStop)return fail("CONTROL_STOP_ENDPOINT_MISMATCH");
-        ticket.gate=&slot.gate;ticket.armed=(++slot.sequence<<2U)|1U;
+        ticket.gate=&slot.gateWord();ticket.armed=(++slot.sequence<<2U)|1U;
         ticket.acquiredMs=slot.lease.acquiredMs;ticket.holdMs=slot.lease.holdMs;
         if(context.uartOrigin.required) {
             for(const auto& entry:uartPortById) {
@@ -354,7 +354,7 @@ OneShotResult PeripheralManager::submitOrdinaryModbusFrame(ModbusHandler& handle
         }
         previousHardwareUntil=slot.hardwareUntilMs;hardwareStartedAt=now;
         if(frame.hardwareWindowMs) slot.hardwareUntilMs=UINT64_MAX;
-        slot.inFlight=true;slot.gate.store(ticket.armed,std::memory_order_release);
+        slot.inFlight=true;slot.gateWord().store(ticket.armed,std::memory_order_release);
         fillModbusResult(slot,now,result);
     }
     // Never retain the PM lock through a potentially blocking bus transaction.
@@ -368,7 +368,7 @@ OneShotResult PeripheralManager::submitOrdinaryModbusFrame(ModbusHandler& handle
             output.controlReason=result.reason;return output;
         }
         auto& slot=*reservation;
-        slot.gate.fetch_or(3U,std::memory_order_acq_rel);slot.inFlight=false;
+        slot.gateWord().fetch_or(3U,std::memory_order_acq_rel);slot.inFlight=false;
         if(frame.hardwareWindowMs) {
             uint64_t completedAt=0;
             if(!output.outputAttempted)slot.hardwareUntilMs=previousHardwareUntil;

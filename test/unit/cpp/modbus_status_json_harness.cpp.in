@@ -80,8 +80,14 @@ struct AsyncWebServerRequest {
     AsyncWebServerResponse response;
     bool hasParam(const char* name) const { return params.count(name)!=0; }
     Parameter* getParam(const char* name) { return &params.at(name); }
-    AsyncWebServerResponse* beginResponse(int value,const char*,const String& text) {
-        response={value,text}; return &response;
+};
+struct AsyncBasicResponse {
+    template<class Writer>
+    static AsyncWebServerResponse* fastbeeJson(size_t length, Writer write) {
+        static AsyncWebServerResponse response;
+        response = {200, {}};
+        assert(write(response.body) == length && response.body.size() == length);
+        return &response;
     }
 };
 struct Esp { size_t getMaxAllocHeap() const { return 100000; } } ESP;
@@ -109,6 +115,11 @@ bool checkLowMemory(AsyncWebServerRequest*,size_t) { return false; }
 bool checkResponseMemory(AsyncWebServerRequest*,size_t) { return false; }
 void sendWithClose(AsyncWebServerRequest* request,AsyncWebServerResponse* response) {
     request->code=response->code; request->body=response->body; ++responseCount;
+}
+void finishSmallJson(AsyncWebServerRequest* request, AsyncWebServerResponse* response,
+                     bool documentFailed = false) {
+    if (documentFailed) sendJsonError(request, 503, "JSON document allocation failed", 5);
+    else sendWithClose(request, response);
 }
 @SEND@
 void sendJsonStream(AsyncWebServerRequest* request,JsonDocument& doc) {

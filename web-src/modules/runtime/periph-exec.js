@@ -16,6 +16,8 @@
         _peRemoteChannels: [],
         _peWeatherSources: [],
         _peRemoteResourcesAvailable: false,
+        _peAudioRuleActions: false,
+        _peVoiceDraftAvailable: false,
         _peCurrentPage: 1,
         _pePageSize: 10,
         _peTotalRules: 0,
@@ -356,6 +358,7 @@
             this._peEditorDataReady = false;
             // Invalidate any in-flight edit chain before removing its DOM.
             this._peEditLoadSeq++;
+            this._resetPeriphExecTemplateWizard?.(false);
             this.hideModal('periph-exec-modal');
             this._pePeripherals = [];
             this._peDataSources = [];
@@ -393,14 +396,22 @@
             this._peRemoteChannels = [];
             this._peWeatherSources = [];
             this._peRemoteResourcesAvailable = false;
-            return apiGet('/api/screen-panel/weather').then(function(response) {
+            this._peAudioRuleActions = false;
+            this._peVoiceDraftAvailable = false;
+            return (typeof apiGetSilent === 'function' ? apiGetSilent : apiGet)('/api/system/capabilities').then(function(res) {
                 if (ensureActive) ensureActive();
-                var data = response && response.success && response.data ? response.data : {};
-                self._peWeatherSources = data.enabled && data.id ? [{ id: data.id, label: '心知天气', enabled: true }] : [];
-                self._peRemoteResourcesAvailable = true;
+                self._peAudioRuleActions = res?.success === true && res.data?.audioRuleActions === true;
+                self._peVoiceDraftAvailable = res?.success === true && res.data?.voiceDraft === true;
+                if (res?.data?.remoteResources === false) return;
+                return apiGet('/api/screen-panel/weather').then(function(response) {
+                    if (ensureActive) ensureActive();
+                    var data = response?.data || {};
+                    self._peWeatherSources = data.enabled && data.id ? [{ id: data.id, label: data.provider === 'open-meteo' ? '天气' : '心知天气', enabled: true }] : [];
+                    self._peRemoteResourcesAvailable = true;
+                });
             }).catch(function(error) {
                 if (error && error._pageAborted) throw error;
-                console.warn('Remote resource choices unavailable:', error && error.message);
+                console.warn(error);
             });
         },
 
@@ -638,6 +649,9 @@
                 } else if (actionType === 40) {
                     actionValue = item.querySelector('.pe-sd-record-sourceRef') && typeof this._collectSdRecorderConfig === 'function'
                         ? JSON.stringify(this._collectSdRecorderConfig(item)) : item._peSdRecorderData?.actionValue || '';
+                    useReceivedValue = false;
+                } else if (actionType >= 41 && actionType <= 44) {
+                    actionValue = item.querySelector('.pe-audio-value')?.value || '';
                     useReceivedValue = false;
                 } else {
                     actionValue = item.querySelector('.pe-action-value')?.value || '';
@@ -1092,7 +1106,7 @@
             this._peThermostats = null;
             this._peSdRecorder = undefined;
 
-            this.renderEmptyTableRow(tbody, 7, '加载中...');
+            this.renderEmptyTableRow(tbody, 5, '加载中...');
 
             const apiUrl = '/api/periph-exec?page=' + this._peCurrentPage + '&pageSize=' + this._pePageSize + (filterVal ? '&filter=' + encodeURIComponent(filterVal) : '');
 
@@ -1124,8 +1138,9 @@
                         if (currentPage > lastPage) return this.loadPeriphExecPage();
                     }
                     
-                    if (!execRes || !execRes.success || !execRes.data || execRes.data.length === 0) {
-                        this.renderEmptyTableRow(tbody, 5, '暂无外设执行');
+                    if (!execRes?.success || !Array.isArray(execRes.data)) throw new Error();
+                    if (!execRes.data.length) {
+                        this.renderEmptyTableRow(tbody, 5, filterVal ? '没有符合筛选条件的规则' : '暂无外设执行');
                         this._renderPeriphExecPagination(this._peTotalRules, currentPage, currentPageSize);
                         return;
                     }
@@ -1134,17 +1149,12 @@
                         if (a.enabled !== b.enabled) return a.enabled ? -1 : 1;
                         return (a.name || '').localeCompare(b.name || '', 'zh');
                     });
-                    if (rules.length === 0) {
-                        this.renderEmptyTableRow(tbody, 5, '暂无外设执行');
-                        this._renderPeriphExecPagination(this._peTotalRules, currentPage, currentPageSize);
-                        return;
-                    }
                     const triggerLabels = {
                         0: '平台触发 (MQTT)',
                         1: '定时触发',
                         4: '事件触发',
                         5: '轮询触发 (本地数据)',
-                        6: '规则链触发'
+                        6: '旧联动触发（未支持）'
                     };
                     const actionLabels = {
                         0: '设置高电平', 1: '设置低电平',
@@ -1171,7 +1181,8 @@
                         29: '串口发送',
                         30: '电平翻转',
                         31: '启用功能',
-                        32: '禁用功能', 39: '温控继电器', 40: 'SD 持续数值记录'
+                        32: '禁用功能', 39: '温控继电器', 40: 'SD 持续数值记录',
+                        41: '播放音效或语音', 42: '停止音频', 43: '设置音量', 44: '设置静音'
                     };
                     let html = '';
                     rules.forEach(r => {
@@ -1183,7 +1194,7 @@
                 })
                 .catch(() => {
                     if (requestSequence !== this._peListSequence) return;
-                    this.renderEmptyTableRow(tbody, 5, '暂无外设执行');
+                    this.renderEmptyTableRow(tbody, 5, '规则加载失败，请刷新重试');
                     this._renderPeriphExecPagination(0, 1, 10);
                 });
         },
@@ -1242,19 +1253,14 @@
             if (!sel || sel._populated) return Promise.resolve();
             if (sel._populatePromise) return sel._populatePromise;
             sel._populatePromise = apiGet('/api/peripherals', { pageSize: 100, compact: 1, enabledOnly: 1 }).then(res => {
-                if (!res || !res.success || !res.data || res.data.length === 0) {
-                    sel._populated = true;
-                    return;
+                if (!sel.isConnected || !res?.success || !Array.isArray(res.data)) return;
+                // The device matches all target IDs with the same name.
+                const group = document.createElement('optgroup');
+                group.label = '按执行外设筛选';
+                for (const name of new Set(res.data.map(p => p.name))) {
+                    if (name) group.appendChild(new Option(name, name));
                 }
-                const currentVal = sel.value;
-                // 在静态触发类型选项之后追加外设名称分组
-                const separator = '<option disabled>' + '─── 按外设筛选 ───' + '</option>';
-                let periphOpts = '';
-                res.data.forEach(p => {
-                    periphOpts += '<option value="' + p.name + '">' + p.name + '</option>';
-                });
-                sel.insertAdjacentHTML('beforeend', separator + periphOpts);
-                if (currentVal) sel.value = currentVal;
+                if (group.children.length) sel.appendChild(group);
                 sel._populated = true;
             }).catch(() => {
                 // 静默处理：ESP32 OOM 时 RST/超时会抛出 rejection，不能变成 unhandled；
@@ -1274,6 +1280,8 @@
         });
         AppState.onPageHide('periph-exec-editor', function() {
             this._peEditLoadSeq++;
+            this._peVoiceDraftAvailable = false;
+            this._resetPeriphExecTemplateWizard?.(false);
         });
     }
 

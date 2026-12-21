@@ -4,6 +4,7 @@ const assert = require('assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const vm = require('vm');
 const zlib = require('zlib');
 const { spawnSync } = require('child_process');
 const {
@@ -23,12 +24,15 @@ const ROOT_DIR = path.resolve(__dirname, '..');
 const WWW_DIR = path.join(ROOT_DIR, 'data', 'www');
 const BUILD_SCRIPT = path.join(ROOT_DIR, 'scripts', 'build-web-assets.js');
 const SMOKE_SCRIPT = path.join(ROOT_DIR, 'scripts', 'web-smoke-test.js');
-assert.strictEqual(shouldIncludeAsset('pages/ai.html', {
+assert.strictEqual(shouldIncludeAsset('pages/fragments/device-mcp.html', {
     compiledCapabilities: { aiAssistant: false, mcpConfigBridge: true }
-}), true, 'MCP-only firmware must include the AI connection page');
+}), true, 'MCP-only firmware must include the device MCP configuration fragment');
+assert.strictEqual(shouldIncludeAsset('js/modules/device-mcp.js', {
+    compiledCapabilities: { aiAssistant: false, mcpConfigBridge: true }
+}), true, 'MCP-only firmware must include the device MCP configuration runtime');
 assert.strictEqual(shouldIncludeMenu('ai', {
     compiledCapabilities: { aiAssistant: false, mcpConfigBridge: true }
-}), true, 'MCP-only firmware must include the AI connection menu');
+}), false, 'The retired AI workspace must not expose a sidebar menu');
 
 const CASES = [
     {
@@ -325,10 +329,31 @@ function verifyCase({ environment, expected, buildFlags, expectedRequestConcurre
     assert.deepStrictEqual(parseBuiltSequenceMap(chunk2), moduleSequences,
         `${environment}: runtime module sequences must not reference omitted assets`);
     assert.deepStrictEqual(moduleSequences['screen-panel'], manifest.compiledCapabilities.screenPanel
-        ? ['screen-panel-model', 'screen-panel'] : undefined,
+        ? ['screen-panel-model', 'screen-panel-geometry', 'screen-panel'] : undefined,
     `${environment}: screen panel must load its model first only when compiled`);
-    assert.deepStrictEqual(moduleSequences['ai-mcp'], manifest.compiledCapabilities.aiAssistant || manifest.compiledCapabilities.mcpConfigBridge ? [] : undefined,
-        `${environment}: AI MCP must use the scripts already bundled with the AI page`);
+    if (manifest.compiledCapabilities.screenPanel) {
+        // Run all three editor modules with the production property mapping before DOM or API access.
+        const app = {};
+        const context = vm.createContext({ AppState: app });
+        for (const name of moduleSequences['screen-panel']) {
+            vm.runInContext(readGzipText(`js/modules/${name}.js`), context, { filename: name });
+            if (name === 'screen-panel-model') {
+                app._screenPanelModelHelpers = new Proxy(app._screenPanelModelHelpers, {
+                    get(target, key) {
+                        assert.ok(Object.hasOwn(target, key), `${environment}: missing editor helper ${String(key)}`);
+                        return target[key];
+                    }
+                });
+            }
+        }
+        const stop = new Error('reached event setup');
+        assert.strictEqual(typeof app._spSetupEvents, 'function');
+        app._spSetupEvents = () => { throw stop; };
+        assert.throws(() => app.loadScreenPanelPage(), error => error === stop);
+        assert.ok(app._spModel.config.pages.length > 0);
+    }
+    assert.deepStrictEqual(moduleSequences['ai-mcp'], manifest.compiledCapabilities.mcpConfigBridge ? [] : undefined,
+        `${environment}: MCP initialization must use the scripts already bundled with device-mcp.js`);
     if (manifest.compiledCapabilities.periphExec) {
         const editorSequence = moduleSequences['periph-exec-editor'] || [];
         assert.ok(editorSequence.includes('periph-exec-form'),
@@ -337,6 +362,8 @@ function verifyCase({ environment, expected, buildFlags, expectedRequestConcurre
             `${environment}: periph exec editor must load the read-only draft wizard`);
         assert.ok(readGzipText('js/modules/periph-exec-templates.js').includes('applyPeriphExecTemplate'),
             `${environment}: draft wizard must be packaged, not only referenced`);
+        assert.strictEqual(readGzipText('js/modules/periph-exec-templates.js').includes('/api/features/voice'),
+            manifest.compiledCapabilities.voiceChat === true, `${environment}: voice draft capability mismatch`);
         assert.ok(!editorSequence.includes('periph-exec-sensor') && !editorSequence.includes('periph-exec-effects'),
             `${environment}: sensor/effects modules must remain on demand`);
         const periphExecCore = readGzipText('js/modules/periph-exec.js');

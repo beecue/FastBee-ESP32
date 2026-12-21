@@ -186,7 +186,7 @@ uint8_t managedI2cAddress(const PeripheralConfig& config) {
     if (config.type == PeripheralType::LCD1602) return config.params.lcd1602.address;
     if (config.type == PeripheralType::SCREEN_DISPLAY)
         return strcasecmp(config.params.display.touchBackend, "none") != 0
-            ? 0x5D : config.params.display.controlAddress;
+            ? (config.params.display.claimsTouchAddress(0x38) ? 0x38 : 0x5D) : config.params.display.controlAddress;
     return 0x3c;
 }
 bool managedI2cClaimsAddress(const PeripheralConfig& config, uint8_t address) {
@@ -194,8 +194,7 @@ bool managedI2cClaimsAddress(const PeripheralConfig& config, uint8_t address) {
     if (config.type == PeripheralType::PCA9685_PWM && address == 0x70) return true;
     if (config.type == PeripheralType::SCREEN_DISPLAY) {
         const auto& display = config.params.display;
-        if (strcasecmp(display.touchBackend, "none") != 0 &&
-            (address == 0x5D || address == 0x14)) return true;
+        if (display.claimsTouchAddress(address)) return true;
         return strcasecmp(display.backend, "rgb") == 0 &&
                strcasecmp(display.controlBackend, "none") != 0 &&
                address == display.controlAddress;
@@ -206,7 +205,13 @@ bool managedI2cClaimsAddress(const PeripheralConfig& config, uint8_t address) {
     return address == configuredAddress;
 }
 bool managedI2cAddressesOverlap(const PeripheralConfig& left, const PeripheralConfig& right) {
-    // A display claims its control chip plus both GT911 probe addresses. This
+#if FASTBEE_BOARD_OSPTEK_4PRO
+    // Both clients lease distinct bits from the same board-level owner.
+    if ((left.osptekBoardIo() && right.type == PeripheralType::SCREEN_DISPLAY) ||
+        (right.osptekBoardIo() && left.type == PeripheralType::SCREEN_DISPLAY))
+        return !(left.osptekPeripheralAllowed() && right.osptekPeripheralAllowed());
+#endif
+    // A display claims its control chip plus the selected touch controller addresses. This
     // check also runs for persisted configurations, independently of Web preflight.
     for (uint8_t address = 8; address <= 0x77; ++address)
         if (managedI2cClaimsAddress(left, address) && managedI2cClaimsAddress(right, address)) return true;
@@ -1680,12 +1685,21 @@ bool PeripheralManager::initHardware(const String& id) {
         return false;
     }
 
+#if FASTBEE_BOARD_OSPTEK_4PRO
+    if (!config->osptekPeripheralAllowed()) {
+        LOG_ERROR("Peripheral Manager: OSPTEK_BOARD_RESOURCE_CONFLICT");
+        return false;
+    }
+#endif
     // 2026-08-13: 保留引脚安全网。启动时从 peripherals.json 加载的配置不经过
     // validateConfig，若含芯片保留引脚（如 S3 Octal PSRAM 的 GPIO25/33-37），
     // pinMode/digitalRead 会踩坏 PSRAM 总线导致 TG1WDT 复位循环（实测）。
     // 此处统一拦截并标记 ERROR，后续轮询循环也不再触碰该外设。
     for (uint8_t i = 0; i < config->configuredPinCount(); i++) {
         const uint8_t configuredPin = config->configuredPinAt(i);
+#if FASTBEE_BOARD_OSPTEK_4PRO
+        if (config->osptekRgbPin(configuredPin)) continue;
+#endif
         if (configuredPin != 255 && isReservedPin(configuredPin)) {
             LOG_ERRORF("Peripheral Manager: '%s' rejected, GPIO%d is reserved on %s",
                        id.c_str(), configuredPin, CHIP_NAME);
@@ -2085,6 +2099,12 @@ bool PeripheralManager::validateIoDependencies(const PeripheralConfig& config,
             errorMsg = "IO_PROVIDER_UNAVAILABLE: select an enabled IO expander";
             return false;
         }
+#if FASTBEE_BOARD_OSPTEK_4PRO
+        if (!parent->second.osptekIoChannelAllowed(config)) {
+            errorMsg = "IO_CHANNEL_INVALID: PCA9557 pin role or unverified output safe level";
+            return false;
+        }
+#endif
         if (config.params.gpio.channel >= (isMcp23017(parent->second) ? 16 : 8) ||
             (isMcp23017(parent->second) && config.type == PeripheralType::GPIO_DIGITAL_INPUT &&
              (config.params.gpio.channel == 7 || config.params.gpio.channel == 15))) {
@@ -3044,6 +3064,11 @@ bool PeripheralManager::setupHardware(const PeripheralConfig& config) {
     for (uint8_t i = 0; i < config.configuredPinCount(); i++) {
         uint8_t p = config.configuredPinAt(i);
         if (p == 255) continue;  // 未使用位
+#if FASTBEE_BOARD_OSPTEK_4PRO
+        // The dedicated UART-console profile routes the S3 USB pads to RGB.
+        // Match the complete wiring here just as in initHardware and validation.
+        if (config.osptekRgbPin(p)) continue;
+#endif
         if (!isValidPin(p)) {
             LOG_ERRORF("Peripheral Manager: '%s' pin %u invalid on %s (max GPIO=%d) - skipping hardware init",
                        config.id.c_str(), (unsigned)p, CHIP_NAME, (int)CHIP_MAX_GPIO);

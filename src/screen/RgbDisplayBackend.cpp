@@ -11,6 +11,13 @@
 #include "core/I2CBusManager.h"
 #include "systems/LoggerSystem.h"
 #include "St7701Type1Init.h"
+#if FASTBEE_BOARD_OSPTEK_4PRO
+#include "OsptekSt7701Init.h"
+#include "peripherals/OsptekPca9557.h"
+#if defined(ESP_PLATFORM)
+#include <hal/usb_serial_jtag_ll.h>
+#endif
+#endif
 #include <esp_heap_caps.h>
 #include <esp_rom_sys.h>
 #include <esp_lcd_panel_ops.h>
@@ -74,14 +81,21 @@ public:
 
     bool begin(const DisplayConfigParams& config, String& error) override {
         if ((_panel || _controlLease || _backlightAttached || _commandPinsActive) && !stop(error)) return false;
-        if (strcasecmp(config.backend, "rgb") || strcasecmp(config.driver, "st7701") ||
-            strcasecmp(config.rgbInitProfile, "st7701_type1")) {
+#if FASTBEE_BOARD_OSPTEK_4PRO
+        const bool supported = config.matchesOsptekBoard();
+        constexpr uint32_t maxFrequency = 21000000;
+#else
+        const bool supported = !strcasecmp(config.backend, "rgb") && !strcasecmp(config.driver, "st7701") &&
+            !strcasecmp(config.rgbInitProfile, "st7701_type1");
+        constexpr uint32_t maxFrequency = 16000000;
+#endif
+        if (!supported) {
             error = "SCREEN_RGB_PROFILE_UNSUPPORTED";
             return false;
         }
         if (config.width != 480 || config.height != 480 || config.rotation > 3 ||
             config.colorDepth != 16 || config.rgbFrequency < 1000000 ||
-            config.rgbFrequency > 16000000 || !config.hsyncPulseWidth || !config.vsyncPulseWidth) {
+            config.rgbFrequency > maxFrequency || !config.hsyncPulseWidth || !config.vsyncPulseWidth) {
             error = "SCREEN_RGB_TIMING_INVALID";
             return false;
         }
@@ -89,6 +103,28 @@ public:
         _config = config;
         _width = (config.rotation & 1) ? config.height : config.width;
         _height = (config.rotation & 1) ? config.width : config.height;
+#if FASTBEE_BOARD_OSPTEK_4PRO
+#if defined(ESP_PLATFORM)
+#if ARDUINO_USB_CDC_ON_BOOT
+        error = "SCREEN_RGB_USB_CDC_ACTIVE";
+        return false;
+#else
+        // Only this board profiles GPIO19/20 as fixed RGB data lines.
+        // CH340K remains connected to UART0 for the console and download.
+        usb_serial_jtag_ll_phy_enable_pad(false);
+        if (usb_serial_jtag_ll_phy_is_pad_enabled()) {
+            error = "SCREEN_RGB_USB_PADS_ACTIVE"; return false;
+        }
+#endif
+#endif
+        const int8_t commandPins[] = {config.sclk, config.mosi};
+        auto& control = OsptekPca9557::instance();
+        if (!control.acquire(this, OsptekPca9557::Role::Display, error)) return false;
+        _controlLease = true;
+        if (!control.initialize(this)) {
+            error = "SCREEN_RGB_CONTROL_INIT_FAILED"; end(); return false;
+        }
+#else
         _ch32 = strcasecmp(config.controlBackend, "ch32v003") == 0;
         const bool tca = strcasecmp(config.controlBackend, "tca9554") == 0;
         if (!_ch32 && !tca && config.controlBackend[0] && strcasecmp(config.controlBackend, "none")) {
@@ -160,6 +196,7 @@ public:
             }
             delay(200);
         }
+#endif
         // Clear the external output latch even when framebuffer admission
         // fails after an MCU-only reset. Cleanup retains the configured bus
         // long enough to retry OFF before relinquishing it.
@@ -167,7 +204,7 @@ public:
             error = "SCREEN_RGB_PSRAM_REQUIRED"; end(); return false;
         }
         for (int8_t pin : commandPins) pinMode(pin, OUTPUT);
-        digitalWrite(config.cs, HIGH);
+        if (config.cs >= 0) digitalWrite(config.cs, HIGH);
         digitalWrite(config.sclk, HIGH);
         _commandPinsActive = true;
         if (config.rst >= 0) {
@@ -182,8 +219,9 @@ public:
             }
             _backlightAttached = true;
         }
-        for (const auto& command : kSt7701Type1Init) sendCommand(command.command, command.data, command.count);
-        sendCommand(0x11); delay(120); sendCommand(0x29);
+        if (!initializeController()) {
+            error = "SCREEN_RGB_COMMAND_FAILED"; end(); return false;
+        }
 
         esp_lcd_rgb_panel_config_t panel{};
         panel.clk_src = LCD_CLK_SRC_DEFAULT;
@@ -317,7 +355,11 @@ public:
             end(); return false;
         }
         _ready = true;
-        if (!fill(0) || !setBrightness(config.brightness)) {
+        if (!fill(0) || !setBrightness(config.brightness)
+#if FASTBEE_BOARD_OSPTEK_4PRO
+            || !setSleep(false)
+#endif
+        ) {
             error = "SCREEN_RGB_FIRST_FRAME_FAILED"; end(); return false;
         }
         error = "";
@@ -339,7 +381,20 @@ public:
                 delay(2);
             }
         }
+#if FASTBEE_BOARD_OSPTEK_4PRO
+        if (_controlLease) {
+            _ready = false;
+            if (!OsptekPca9557::instance().release(this)) {
+                _backlightCleanupFailed = true;
+                error = "SCREEN_RGB_CONTROL_RELEASE_FAILED";
+                return false;
+            }
+            _backlightCleanupFailed = false;
+            _controlLease = false;
+        }
+#else
         if (_ready || _controlLease || _backlightAttached) applyBrightness(_brightness, true);
+#endif
         _ready = false;
         if (_backlightAttached) {
             if (!ledcDetach(_config.backlight)) {
@@ -369,7 +424,7 @@ public:
             _panel = nullptr;
         }
         if (_commandPinsActive) {
-            digitalWrite(_config.cs, HIGH);
+            if (_config.cs >= 0) digitalWrite(_config.cs, HIGH);
             for (int8_t pin : {_config.cs, _config.sclk, _config.mosi, _config.rst, _config.backlight})
                 if (pin >= 0) pinMode(pin, INPUT);
             _commandPinsActive = false;
@@ -419,12 +474,18 @@ public:
     }
     bool setBrightness(uint8_t percent) override {
         percent = normalizeBrightnessPercent(percent);
+#if FASTBEE_BOARD_OSPTEK_4PRO
+        // Only startup, sleep/wake and shutdown write P6. The renderer
+        // applies the logical level while the backlight stays on.
+        if (!_ready || !_controlLease) return false;
+#else
         // Cache only when the sleeping backlight is CH32 PWM.
         if (_ch32 && !_backlightAttached && _sleeping) {
             _brightness = percent;
             return true;
         }
         if (!applyBrightness(percent, _sleeping)) return false;
+#endif
         _brightness = percent;
         return true;
     }
@@ -468,6 +529,11 @@ public:
     }
 private:
     bool applyBrightness(uint8_t percent, bool sleeping) {
+#if FASTBEE_BOARD_OSPTEK_4PRO
+        (void)percent;
+        return _controlLease && OsptekPca9557::instance().write(this,
+            OsptekPca9557::BACKLIGHT, sleeping ? 0 : OsptekPca9557::BACKLIGHT);
+#else
         const uint8_t duty = backlightDuty(percent, sleeping, _config.backlightActiveHigh);
         if (_backlightAttached) return ledcWrite(_config.backlight, duty);
         if (_controlLease && _ch32) return writeRegister(0x05, duty);
@@ -475,6 +541,7 @@ private:
             return updateRegister(outputRegister(), _config.controlBacklightMask,
                 (!sleeping) == _config.backlightActiveHigh ? _config.controlBacklightMask : 0);
         return true;
+#endif
     }
 
     bool initializeCh32(uint8_t outputMask, uint8_t initialOutput) {
@@ -549,10 +616,40 @@ private:
             delayMicroseconds(1); digitalWrite(_config.sclk, HIGH); delayMicroseconds(1);
         }
     }
-    void sendCommand(uint8_t command, const uint8_t* data = nullptr, uint8_t count = 0) {
-        digitalWrite(_config.cs, LOW); sendWord(false, command);
+    bool selectPanel(bool selected) {
+#if FASTBEE_BOARD_OSPTEK_4PRO
+        return _controlLease && OsptekPca9557::instance().write(
+            this, OsptekPca9557::CS, selected ? 0 : OsptekPca9557::CS);
+#else
+        digitalWrite(_config.cs, selected ? LOW : HIGH);
+        return true;
+#endif
+    }
+    bool sendCommand(uint8_t command, const uint8_t* data = nullptr, uint8_t count = 0) {
+        if (!selectPanel(true)) return false;
+        sendWord(false, command);
         for (uint8_t i = 0; i < count; ++i) sendWord(true, data[i]);
-        digitalWrite(_config.cs, HIGH);
+        return selectPanel(false);
+    }
+    bool initializeController() {
+#if FASTBEE_BOARD_OSPTEK_4PRO
+        // Match esp_lcd_st7701's software reset and RGB666 panel preamble.
+        // The board routes only sixteen of those data bits from RGB565.
+        if (!sendCommand(0x01)) return false;
+        delay(120);
+        constexpr uint8_t bank[] = {0x77, 0x01, 0, 0, 0};
+        constexpr uint8_t madctl = 0, colmod = 0x60;
+        if (!sendCommand(0xFF, bank, sizeof(bank)) || !sendCommand(0x36, &madctl, 1) ||
+            !sendCommand(0x3A, &colmod, 1)) return false;
+        const auto& commands = kOsptekSt7701Init;
+#else
+        const auto& commands = kSt7701Type1Init;
+#endif
+        for (const auto& command : commands)
+            if (!sendCommand(command.command, command.data, command.count)) return false;
+        if (!sendCommand(0x11)) return false;
+        delay(120);
+        return sendCommand(0x29);
     }
     DisplayConfigParams _config{};
     esp_lcd_panel_handle_t _panel = nullptr;

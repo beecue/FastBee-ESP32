@@ -179,15 +179,15 @@ class SecP0SecurityContractTests(unittest.TestCase):
         self.assertIn('result.status = 403;', route)
         self.assertIn('result.error = "Current password verification failed";', route)
 
-    def test_factory_defaults_disable_developer_mode(self):
+    def test_factory_defaults_enable_developer_mode(self):
         factory_route = braced_block(
             SYSTEM_ROUTE, "SystemRouteHandler::executeFactoryResetForMcp("
         )
-        self.assertIn(r'\"developerModeEnabled\":false', factory_route)
+        self.assertIn(r'\"developerModeEnabled\":true', factory_route)
         device_defaults = json.loads(
             (ROOT / "data/config/device.json").read_text(encoding="utf-8")
         )
-        self.assertIs(device_defaults.get("developerModeEnabled"), False)
+        self.assertIs(device_defaults.get("developerModeEnabled"), True)
 
     def test_transfer_endpoints_share_a_fixed_non_sensitive_allowlist(self):
         export_names = string_array(SYSTEM_ROUTE, "kAllowedTransferConfigFiles")

@@ -13,6 +13,7 @@
 #include "./network/WebHandlerContext.h"
 #include "./network/NetworkManager.h"
 #include "network/NetworkResourcePins.h"
+#include "network/DeviceConfigValidation.h"
 #include "systems/LoggerSystem.h"
 #include "systems/ConfigStorage.h"
 #include "systems/HealthMonitor.h"
@@ -23,6 +24,9 @@
 #include "utils/NetworkUtils.h"
 #include "utils/StaticPoolAllocator.h"
 #include "core/FeatureFlags.h"
+#if FASTBEE_ENABLE_VOICE_CHAT
+#include "core/AudioService.h"
+#endif
 #include "core/ConfigImportSession.h"
 #include "systems/ConfigMigrationStorage.h"
 #if FASTBEE_ENABLE_POINT_HISTORY
@@ -110,9 +114,9 @@ bool isSafeConfigFileName(const String& name) {
     return true;
 }
 
-// Browser config transfer is intentionally limited to documents that never
-// contain credentials.  Network, protocol and authentication state have
-// dedicated APIs and must never be streamed as raw files.
+// Browser config transfer excludes network, protocol and authentication files.
+// Device configuration may contain nested AI credentials, so its export is
+// parsed and redacted instead of streamed as a raw file.
 static const char* const kAllowedTransferConfigFiles[] = {
     "device.json",
     "features.json",
@@ -135,6 +139,16 @@ bool isAllowedConfigTransferFileName(const String& name) {
         if (name == kAllowedTransferConfigFiles[i]) return true;
     }
     return false;
+}
+
+bool prepareDeviceConfigImport(const String& path, JsonDocument& imported) {
+    if (!imported["ai"].isNull() && !imported["ai"].is<JsonObject>()) return false;
+    JsonDocument current;
+    if (LittleFS.exists(path) &&
+        (!ConfigStorage::getInstance().loadJSONConfig(path, current) || !current.is<JsonObject>())) return false;
+    if (current["ai"].is<JsonObject>()) imported["ai"].set(current["ai"]);
+    else FastBee::redactDeviceConfigSecrets(imported.as<JsonObject>());
+    return !imported.overflowed();
 }
 
 bool isIgnoredConfigImportFileName(const String& name) {
@@ -549,8 +563,7 @@ void SystemRouteHandler::handleSystemInfo(AsyncWebServerRequest* request) {
 
     // Report configured pool instances without allocating diagnostic-only pools.
     JsonObject pools = memory["staticPools"].to<JsonObject>();
-#if defined(ARDUINO_ARCH_ESP32) && CHIP_IS_ESP32S3 && \
-    defined(BOARD_HAS_PSRAM) && FASTBEE_USE_PSRAM
+#if defined(ARDUINO_ARCH_ESP32)
 #define FB_FILL_POOL_STORAGE_STATS(P, O) do {                                        \
     FastBee::setFixedJsonField((O), "storageAvailable", (P).storageAvailable());       \
     FastBee::setFixedJsonField((O), "externalStorage", (P).externalStorage());         \
@@ -571,16 +584,22 @@ void SystemRouteHandler::handleSystemInfo(AsyncWebServerRequest* request) {
     FastBee::setFixedJsonField(_o, "totalBytes", (uint32_t)_p.totalBytes());                                 \
     FB_FILL_POOL_STORAGE_STATS(_p, _o);                                              \
 } while (0)
-    FB_FILL_POOL_STATS("periph256", 256, FASTBEE_PERIPH_NODE_BLOCK_COUNT);
-    FB_FILL_POOL_STATS("rule192",   192, 32);
-    FB_FILL_POOL_STATS("small64",   FastBee::SMALL_NODE_BLOCK_SIZE,
-                                    FastBee::SMALL_NODE_BLOCK_COUNT);
-#if defined(ARDUINO_ARCH_ESP32) && CHIP_IS_ESP32S3 && \
-    defined(BOARD_HAS_PSRAM) && FASTBEE_USE_PSRAM
-    // Diagnostic access initializes an unused shared pool once. The fixed
-    // backing then remains reserved for the device lifetime, like map access.
-    FB_FILL_POOL_STATS("sensor160", 160, 24);
-#endif
+    if (FastBee::sharedSlabPoolExists<256, FASTBEE_PERIPH_NODE_BLOCK_COUNT>()) {
+        FB_FILL_POOL_STATS("periph256", 256, FASTBEE_PERIPH_NODE_BLOCK_COUNT);
+    }
+    if (FastBee::sharedSlabPoolExists<192, FASTBEE_RULE_NODE_BLOCK_COUNT>()) {
+        FB_FILL_POOL_STATS("rule192",   192, FASTBEE_RULE_NODE_BLOCK_COUNT);
+    }
+    if (FastBee::sharedSlabPoolExists<FastBee::SMALL_NODE_BLOCK_SIZE,
+                                      FastBee::SMALL_NODE_BLOCK_COUNT>()) {
+        FB_FILL_POOL_STATS("small64",   FastBee::SMALL_NODE_BLOCK_SIZE,
+                                        FastBee::SMALL_NODE_BLOCK_COUNT);
+    }
+    // Report the sensor pool only after business use creates it; diagnostics
+    // must not reserve an otherwise unused backing on no-PSRAM targets.
+    if (FastBee::sharedSlabPoolExists<160, FASTBEE_SENSOR_NODE_BLOCK_COUNT>()) {
+        FB_FILL_POOL_STATS("sensor160", 160, FASTBEE_SENSOR_NODE_BLOCK_COUNT);
+    }
 #undef FB_FILL_POOL_STORAGE_STATS
 #undef FB_FILL_POOL_STATS
 
@@ -1315,6 +1334,12 @@ void SystemRouteHandler::handleGetCapabilities(AsyncWebServerRequest* request) {
     FastBee::setFixedJsonField(doc, "data", "screenUi", (bool)FASTBEE_ENABLE_SCREEN_UI);
     FastBee::setFixedJsonField(doc, "data", "pointHistory", (bool)FASTBEE_ENABLE_POINT_HISTORY);
     FastBee::setFixedJsonField(doc, "data", "remoteResources", (bool)FASTBEE_ENABLE_REMOTE_RESOURCES);
+#if FASTBEE_ENABLE_AUDIO && FASTBEE_ENABLE_PERIPH_EXEC
+    FastBee::setFixedJsonField(doc, "data", "audioRuleActions", true);
+#endif
+#if FASTBEE_ENABLE_VOICE_CHAT && FASTBEE_ENABLE_SCREEN_UI && FASTBEE_ENABLE_PERIPH_EXEC
+    FastBee::setFixedJsonField(doc, "data", "voiceDraft", true);
+#endif
     FastBee::setFixedJsonField(doc, "data", "ruleScript", (bool)FASTBEE_ENABLE_RULE_SCRIPT);
     FastBee::setFixedJsonField(doc, "data", "lcd", (bool)FASTBEE_ENABLE_LCD);
     FastBee::setFixedJsonField(doc, "data", "ethernet", (bool)FASTBEE_ENABLE_ETHERNET);
@@ -1600,6 +1625,18 @@ void SystemRouteHandler::handleConfigTransferExport(AsyncWebServerRequest* reque
         ctx->sendError(request, 413, "Config file too large");
         return;
     }
+    if (name == "device.json") {
+        JsonDocument device;
+        const DeserializationError error = deserializeJson(device, file);
+        file.close();
+        if (error || !device.is<JsonObject>()) {
+            ctx->sendError(request, 500, "Device configuration is unreadable");
+            return;
+        }
+        FastBee::redactDeviceConfigSecrets(device.as<JsonObject>());
+        HandlerUtils::sendJsonStream(request, device);
+        return;
+    }
 
     auto state = std::make_shared<File>(file);
     AsyncWebServerResponse* resp = request->beginChunkedResponse(
@@ -1674,6 +1711,12 @@ void SystemRouteHandler::handleConfigTransferImport(AsyncWebServerRequest* reque
         ctx->sendError(request, 422, "配置文件内容不是有效的 JSON 对象，请检查文件内容");
         return;
     }
+    String path = configPathForName(name);
+    std::lock_guard<std::recursive_mutex> transaction(ConfigStorage::transactionMutex());
+    if (name == "device.json" && !prepareDeviceConfigImport(path, importedConfig)) {
+        ctx->sendError(request, 500, "设备现有配置无法保留，未开始导入");
+        return;
+    }
 
     // Flash 空间检查：确保有足够空间写入，防止存储空间耗尽
     size_t _fsTotal, _fsUsed;
@@ -1690,7 +1733,6 @@ void SystemRouteHandler::handleConfigTransferImport(AsyncWebServerRequest* reque
         return;
     }
 
-    String path = configPathForName(name);
     ConfigStorage& configStorage = ConfigStorage::getInstance();
     if (!configStorage.saveImportedJSONConfig(path, importedConfig)) {
         ctx->sendError(request, 500, "配置文件原子提交失败，已保留原配置");
@@ -1876,6 +1918,12 @@ void SystemRouteHandler::handleConfigTransferImportChunk(AsyncWebServerRequest* 
         if (importError || (!importedConfig.is<JsonObject>() && name != "ir_keys.json")) {
             ordinaryImport.failed();
             ctx->sendError(request, 422, "完整配置不是有效的 JSON 对象，原配置未修改");
+            return;
+        }
+        std::lock_guard<std::recursive_mutex> transaction(ConfigStorage::transactionMutex());
+        if (name == "device.json" && !prepareDeviceConfigImport(path, importedConfig)) {
+            ordinaryImport.failed();
+            ctx->sendError(request, 500, "设备现有配置无法保留，未开始导入");
             return;
         }
 
@@ -2218,13 +2266,17 @@ SystemRouteHandler::FactoryResetResult SystemRouteHandler::executeFactoryResetFo
     };
 
     // ── 核心配置文件：写入默认 JSON ──────────────────────────────────────
-    // device.json - 设备基本信息（清除个性化配置，保留合理默认值）
+    // device.json - 设备基本信息与非秘密 AI 默认值（清除个性化配置和凭据）
     static const char DEFAULT_DEVICE[] PROGMEM =
         "{\"deviceId\":\"\",\"productNumber\":0,\"userId\":\"1\","
-        "\"deviceName\":\"FastBee\",\"location\":\"\",\"description\":\"FastBee-Arduino\","
+        "\"deviceName\":\"FastBee\",\"location\":\"\",\"description\":\"FastBee-ESP32\","
         "\"enableNTP\":true,\"ntpServer1\":\"http://iot.fastbee.cn/prod-api/iot/tool/ntp\",\"ntpServer2\":\"cn.pool.ntp.org\","
         "\"timezone\":\"CST-8\",\"syncInterval\":3600,\"logLevel\":\"INFO\","
-        "\"developerModeEnabled\":false}";
+        "\"developerModeEnabled\":true,\"ai\":{"
+        "\"version\":1,\"baseUrl\":\"https://api.deepseek.com\",\"model\":\"deepseek-chat\","
+        "\"mcpBaseUrl\":\"https://ca.fastbee.cn\","
+        "\"onlineAssistantUrl\":\"https://www.fastbee.cn/doc/ai-assistant.html\","
+        "\"useCloudAssistant\":false}}";
     writeDefault("/config/device.json", DEFAULT_DEVICE);
 
     // network.json - 网络配置（清除WiFi凭据，恢复AP模式以便用户重新配网）
@@ -2295,7 +2347,12 @@ SystemRouteHandler::FactoryResetResult SystemRouteHandler::executeFactoryResetFo
     static const char DEFAULT_PERIPH_EXEC[] PROGMEM = "{\"rules\":[]}";
     writeDefault("/config/periph_exec.json", DEFAULT_PERIPH_EXEC);
 
-    // features.json - 恢复完整功能快照：Web、mDNS 与 aiAssistant 默认启用，其余按需启用。
+#if FASTBEE_ENABLE_VOICE_CHAT
+    FastBee::AudioService::instance().configureVoice(false);
+    if (!FastBee::AudioService::instance().forgetVoiceBinding()) recordFailure("voice binding");
+#endif
+
+    // features.json - 恢复完整功能快照：Web 默认启用，mDNS 随 PSRAM，其余按需启用。
     // 通过管理器生成，避免这里维护第二份容易漂移的功能注册表。
     if (FastBee::RuntimeFeatureManager::instance().resetToDefaults()) {
         resetCount++;

@@ -325,6 +325,32 @@ test('AI-MCP upload-ticket direct upload, cited facts and prompt-injection data 
   expect(searchCall.body.params.arguments.pageSize).toBeUndefined();
 });
 
+test('AI-MCP document upload supports the loopback HTTP development proxy', async ({ page }) => {
+  await loadTools(page);
+  await page.addScriptTag({ path: DOCUMENTS });
+  const result = await page.evaluate(async () => {
+    const w = window as any;
+    w.FastBeeAiMcpTools.configure({ cloudBase: 'http://127.0.0.1:5173', oauthToken: 'oauth-secret',
+      deviceId: 'dev-paired' });
+    const originalFetch = w.fetch;
+    w.fetch = async (url: string, options: any) => {
+      if (url.includes('/upload/v1/')) {
+        w.uploadCalls.push({ url, auth: options.headers.Authorization || null });
+        return new Response('{"documentId":"doc-loopback","state":"READY"}', { status: 200 });
+      }
+      return originalFetch(url, options);
+    };
+    const uploaded = await w.FastBeeAiMcpDocuments.upload(
+      new File(['loopback document'], 'loopback.txt', { type: 'text/plain' }),
+      { humanConfirmed: true });
+    return { uploaded, uploads: w.uploadCalls };
+  });
+  expect(result.uploaded.documentId).toBe('doc-1');
+  expect(result.uploads).toEqual([
+    { url: 'http://127.0.0.1:5173/upload/v1/ticket-1', auth: null }
+  ]);
+});
+
 test('AI-MCP cloud timeout and pagehide abort are bounded and cleaned up', async ({ page }) => {
   await loadTools(page);
   const result = await page.evaluate(async () => {

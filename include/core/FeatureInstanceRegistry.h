@@ -88,7 +88,7 @@ inline const char* missingFeatureInstanceReason(const char* key, bool compiled) 
     static constexpr const char* observedKeys[] = {"ds1302", "rfid", "ethernet", "ioExpander",
         "i2cSensors", "lcd", "lcd1602", "irRemote", "rfLearn", "ruleScript", "screenPanel",
         "ds18b20", "neopixel", "sevenSegment", "fileLogging", "userAdmin", "mdns", "commandScript",
-        "webServer", "logViewer", "modbus", "ble", "cellular", "ota", "mqtts"};
+        "webServer", "logViewer", "modbus", "ble", "cellular", "ota", "mqtts", "audio"};
     for (const auto* observedKey : observedKeys)
         if (!std::strcmp(key, observedKey)) return "observer_not_registered";
     return "owner_snapshot_unavailable";
@@ -99,6 +99,7 @@ inline FeatureInstanceScope missingFeatureInstanceScope(const char* key) {
         return FeatureInstanceScope::StaticResource;
     if (key && !std::strcmp(key, "commandScript")) return FeatureInstanceScope::ExecutionActivity;
     if (key && !std::strcmp(key, "mqtts")) return FeatureInstanceScope::TransportAllocation;
+    if (key && !std::strcmp(key, "audio")) return FeatureInstanceScope::ServiceLifecycle;
     static constexpr const char* ownerKeys[] = {"webServer", "logViewer", "modbus", "ble", "cellular", "ota"};
     for (const auto* ownerKey : ownerKeys)
         if (key && !std::strcmp(key, ownerKey)) return FeatureInstanceScope::OwnerLifetime;

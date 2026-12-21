@@ -34,7 +34,7 @@ namespace FastBee { struct PreflightContext; struct PreflightResult; }
 // 外设容器静态池参数（T1：根治 std::map 节点堆碎片）
 //   - BlockSize 256: 容纳 _Rb_tree_node<pair<const String, PeripheralConfig>>(~200B) 与
 //                     _Rb_tree_node<pair<const String, PeripheralRuntimeState>>(~120B)
-//   - BlockCount 32: 覆盖 ~16 个外设×2 容器，冷启动预分配 8KB DRAM
+//   - BlockCount 32: 覆盖 ~16 个外设×2 容器，首次业务分配时创建 8KB backing
 //   - 池耗尽会优雅回退 ::malloc（不限制外设上限）
 static constexpr size_t PERIPH_NODE_BLOCK_SIZE  = 256;
 static constexpr size_t PERIPH_NODE_BLOCK_COUNT = FASTBEE_PERIPH_NODE_BLOCK_COUNT;

@@ -1219,7 +1219,7 @@ test.describe('Suite-15: UI布局与视觉回归', () => {
 
   test('UI-032: 轻量白色导航图标与固定浅色主题 @quick', async ({ authPage }) => {
     const menuIcons = authPage.locator('.sidebar-menu .menu-icon[class*="fb-icon-"]');
-    expect(await menuIcons.count()).toBe(13);
+    expect(await menuIcons.count()).toBe(12);
     const images = await menuIcons.evaluateAll((icons: HTMLElement[]) => icons.map(icon =>
       getComputedStyle(icon, '::before').backgroundImage));
     expect(images.every(image => image.includes('data:image/svg+xml') && image.includes('%23fff'))).toBe(true);

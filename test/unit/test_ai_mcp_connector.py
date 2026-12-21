@@ -20,8 +20,8 @@ SOURCE = SOURCE_PATH.read_text(encoding="utf-8")
 # 与 Task 1 设备契约清单一致的只读分节路由
 SECTION_PATHS = {
     "device": "/api/device/config",
-    "features": "/api/features/config",
-    "peripherals": "/api/peripherals",
+    "features": "/api/features/status",
+    "peripherals": "/api/peripherals/config",
     "periphExec": "/api/periph-exec",
     "ruleScripts": "/api/rule-script",
     "protocol": "/api/protocol/config",
@@ -166,6 +166,11 @@ class AiMcpConnectorContractTests(unittest.TestCase):
         self.assertIn("idempotencyKey", SOURCE)
         self.assertIn("leaseExpiresAt", SOURCE)
 
+    def test_peripheral_section_uses_persisted_config_view(self):
+        self.assertIn("'/api/peripherals/config'", SOURCE)
+        self.assertIn('_deviceGetPeripheralConfig', SOURCE)
+        self.assertIn('body.peripherals', SOURCE)
+
     def test_pairing_and_capability_refresh_carry_peripheral_catalog(self):
         # 配对与能力刷新都必须读取真实外设类型目录（云端外设工具的 schema 来源）
         self.assertEqual(SOURCE.count("'/api/peripherals/types'"), 2)
@@ -187,8 +192,8 @@ class AiMcpConnectorContractTests(unittest.TestCase):
         self.assertIn("'/api/periph-exec/trigger-types'", SOURCE)
         self.assertIn("'/api/periph-exec/events/static'", SOURCE)
         self.assertIn("'/api/periph-exec/action-types'", SOURCE)
-        self.assertIn("'/api/periph-exec/controls'", SOURCE)
-        self.assertIn("EXEC_REVISION_PATH = '/api/mcp/capabilities'", SOURCE)
+        self.assertIn("EXEC_CONTROLS_PATH = '/api/periph-exec/controls?catalog=1'", SOURCE)
+        self.assertIn("EXEC_REVISION_PATH = '/api/mcp/capabilities?metadata=1'", SOURCE)
         self.assertIn("_fetchExecutionCatalog", SOURCE)
         self.assertIn("executionCatalog", SOURCE)
         # 目录缺失/越界显式标记，云端失败关闭；超限时先放弃执行目录
@@ -221,7 +226,7 @@ class AiMcpConnectorContractTests(unittest.TestCase):
     def test_snapshot_is_section_scoped_and_revision_has_a_bounded_channel(self):
         self.assertIn("'device.config.revision.read'", SOURCE)
         self.assertIn("readGlobalRevision", SOURCE)
-        self.assertIn("'/api/mcp/capabilities'", SOURCE)
+        self.assertIn("'/api/mcp/capabilities?metadata=1'", SOURCE)
         snapshot = re.search(r"'device\.config\.snapshot\.read':\s*function\s*\(job\)\s*\{(.*?)\n        \}", SOURCE,
                              re.DOTALL)
         self.assertIsNotNone(snapshot)
@@ -281,13 +286,18 @@ class AiMcpConnectorContractTests(unittest.TestCase):
         self.assertIsNotNone(vis, "missing visibilitychange handler")
         handler = vis.group(0)
         self.assertIn("document.hidden", handler)
-        self.assertIn("backgroundAllowed === true", handler)
+        self.assertIn("if (_sessionBackgroundAllowed()) return;", handler)
+        policy = re.search(r"function _sessionBackgroundAllowed\(\)\s*\{(.*?)\n    \}", SOURCE, re.DOTALL)
+        self.assertIsNotNone(policy)
+        self.assertIn("return !!session && (session.selfService === true || session.backgroundAllowed === true);",
+                      policy.group(1))
         self.assertIn("_pause('hidden', false)", handler)
         self.assertIn("_resume()", handler)
         pagehide = re.search(r"addEventListener\('pagehide'.*?\n        \}\);", SOURCE, re.DOTALL)
         self.assertIsNotNone(pagehide, "missing pagehide handler")
         self.assertIn("_pause('offline', true)", pagehide.group(0))
         self.assertNotIn("backgroundAllowed", pagehide.group(0))
+        self.assertNotIn("_sessionBackgroundAllowed", pagehide.group(0))
 
     def test_generated_pairing_endpoints_and_session_reuse(self):
         # Task 13：设备自助配对码——首次登记与已有会话登记端点
@@ -370,8 +380,8 @@ class AiMcpConnectorContractTests(unittest.TestCase):
         self.assertIn("Date.now()", poll_body)
         self.assertIn("session.sessionExpiresAt", poll_body)
         self.assertIn("session.tokenExpiresAt", poll_body)
-        heartbeat = re.search(r"function _scheduleHeartbeat\(\)\s*\{(.*?)\n    \}\n", SOURCE, re.DOTALL)
-        self.assertIsNotNone(heartbeat, "missing _scheduleHeartbeat")
+        heartbeat = re.search(r"function _sendHeartbeat\(\)\s*\{(.*?)\n    \}\n", SOURCE, re.DOTALL)
+        self.assertIsNotNone(heartbeat, "missing _sendHeartbeat")
         self.assertIn("session.sessionExpiresAt", heartbeat.group(1))
         self.assertIn("session.tokenExpiresAt", heartbeat.group(1))
         # 单飞续期与失败上限保持不变

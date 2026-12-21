@@ -76,6 +76,7 @@ const CAPABILITY_WEB_ASSET_BUDGETS = Object.freeze({
         assets: Object.freeze([
             'js/modules/screen-panel.js',
             'js/modules/screen-panel-model.js',
+            'js/modules/screen-panel-geometry.js',
             'pages/screen-panel.html',
             'css/screen-panel.css'
         ]),
@@ -86,47 +87,17 @@ const CAPABILITY_WEB_ASSET_BUDGETS = Object.freeze({
         lazyGzip: 41 * 1024,
         sharedGzip: 0.5 * 1024,
         reallocatedBaseGzip: 5.5 * 1024,
-        gzipFiles: 4,
+        gzipFiles: 5,
         staticHtmlNodesTotal: 220
     }),
-    // 2026-11-17 esp32s3-F16R8 measured after the device AI assistant plan
-    // (Task 8 bundles the MCP connector/tools/documents siblings into
-    // js/modules/ai.js; Task 9 adds the online-entry card and cloud-mode
-    // toggle): ai.js.gz 25844 B + ai.html.gz 3567 B + ai.css.gz 3633 B =
-    // 33003 B lazy, 235 B over the previous 32 KiB allowance. Terser+zopfli
-    // are already applied and the static DOM budget is exactly met (160/160),
-    // so no behavior-preserving slimming remains; per the screenPanel
-    // precedent, 1 KiB is borrowed from base/shared headroom (measured total
-    // 387068 B vs the unchanged 390144 B ceiling). Combined publish, boot,
-    // per-asset and DOM ceilings remain unchanged.
-    // 2026-11-17 Task 13 (self-service pairing code): pairing card, advanced
-    // legacy-pairing details, connector pairDeviceGenerated/registerDevicePairingCode
-    // and the auto-refresh pipeline measure ai.js.gz 26955 B + ai.html.gz
-    // 3806 B + ai.css.gz 3728 B = 34489 B lazy and 177 static DOM nodes on
-    // esp32-F4R0. A further 1.25 KiB is borrowed from base/shared headroom
-    // (esp32s3-F16R8 base/shared measured 312841 B vs the resulting 313088 B
-    // base ceiling), so the combined publish allowance stays 32 KiB; boot and
-    // runtime-bundle ceilings remain unchanged. The 26->27 KiB single-asset
-    // ceiling change is recorded on DEFAULT_WEB_ASSET_BUDGETS above.
-    // 2026-11-18 Task 2 (product bundle preview/download): the deterministic
-    // generator and the preview panel ship as a lazily loaded
-    // js/modules/product-bundle.js (ModuleLoader on demand) so the resident
-    // ai.js bundle and the 27 KiB single-asset ceiling stay unchanged.
-    // esp32s3-F16R8 measures ai.js.gz 27176 B + ai.html.gz 3835 B (178 static
-    // DOM nodes) + ai.css.gz 3979 B + product-bundle.js.gz 7587 B = 42577 B
-    // lazy; measured total 396043 B and base/shared 312872 B. Base/shared has
-    // only 216 B headroom below the existing 313088 B base ceiling, so the
-    // 32 KiB combined allowance cannot absorb this round: the allocation
-    // grows by the measured 7.75 KiB to 39.75 KiB combined (lazy 42 KiB,
-    // borrow unchanged at 2.25 KiB), which keeps the base/shared ceiling at
-    // 313088 B and raises only the total publish ceiling to 388.75 KiB.
-    // Boot, per-asset, runtime-bundle and DOM ceilings remain unchanged.
-    aiAssistant: Object.freeze({
-        assets: Object.freeze(['js/modules/ai.js', 'js/modules/product-bundle.js', 'pages/ai.html', 'css/ai.css']),
-        lazyGzip: 42 * 1024,
+    // MCP 配置沿用 42 KiB 上限；回调导航额外划转 128 B，总资源额度不增加。
+    // 旧 AI 工作台、模型表单与产品包资源不再发布，gzip 文件额度降为两个。
+    mcpConfigBridge: Object.freeze({
+        assets: Object.freeze(['js/modules/device-mcp.js', 'pages/fragments/device-mcp.html']),
+        lazyGzip: 42 * 1024 - 128,
         sharedGzip: 0,
-        reallocatedBaseGzip: 2.25 * 1024,
-        gzipFiles: 4,
+        reallocatedBaseGzip: 2.25 * 1024 - 128,
+        gzipFiles: 2,
         staticHtmlNodesTotal: 180
     })
 });
@@ -140,15 +111,27 @@ function resolveWebAssetBudgets(manifest, baseBudgets = DEFAULT_WEB_ASSET_BUDGET
         !manifest.environment || !manifest.capabilityFingerprint ||
         !Array.isArray(manifest.resources)) return budgets;
     Object.entries(CAPABILITY_WEB_ASSET_BUDGETS).forEach(([capability, allocation]) => {
-        const compiled = manifest.compiledCapabilities && (capability === 'aiAssistant'
-            ? manifest.compiledCapabilities.aiAssistant === true || manifest.compiledCapabilities.mcpConfigBridge === true
-            : manifest.compiledCapabilities[capability] === true);
+        const compiled = manifest.compiledCapabilities && manifest.compiledCapabilities[capability] === true;
         if (!compiled || !allocation.assets.every((asset) => manifest.resources.includes(asset))) return;
         budgets.capabilityAllocations.push({ capability, ...allocation });
         budgets.totalGzip += allocation.lazyGzip + allocation.sharedGzip - (allocation.reallocatedBaseGzip || 0);
         budgets.gzipFiles += allocation.gzipFiles;
         budgets.staticHtmlNodesTotal += allocation.staticHtmlNodesTotal;
     });
+    // The 3-part editor measures 45630 B / 238 nodes. Reserve 6 KiB and
+    // 32 nodes inside the existing total. With MCP present (19123 B / 97
+    // nodes), take those from its lazy budget plus 512 B for the shared
+    // loader/manifest. Total, boot and per-asset limits stay unchanged.
+    const panel = budgets.capabilityAllocations.find(item => item.capability === 'screenPanel');
+    const bridge = budgets.capabilityAllocations.find(item => item.capability === 'mcpConfigBridge');
+    if (panel) {
+        panel.lazyGzip += 6 * 1024;
+        panel.staticHtmlNodesTotal += 32;
+        if (bridge) {
+            bridge.lazyGzip -= 6 * 1024 + 512;
+            bridge.staticHtmlNodesTotal -= 32;
+        }
+    }
     return budgets;
 }
 

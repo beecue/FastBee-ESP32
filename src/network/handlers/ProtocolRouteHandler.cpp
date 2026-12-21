@@ -869,6 +869,12 @@ void ProtocolRouteHandler::handleSaveProtocolConfig(AsyncWebServerRequest* reque
     String currentPeripheralId = doc["modbusRtu"]["peripheralId"] | "";
     String currentMode = doc["modbusRtu"]["mode"] | "master";
     int currentDePin = doc["modbusRtu"]["dePin"] | -1;
+#if FASTBEE_BOARD_OSPTEK_4PRO
+    if (GP("modbusRtu_dePin", String(currentDePin)) != "-1") {
+        ctx->sendError(request, 400, "OSPTEK_RS485_AUTO_DIRECTION_REQUIRED");
+        return;
+    }
+#endif
     int currentTransferType = doc["modbusRtu"]["transferType"] | 0;
 
     if (hasProtocolParam(request, "modbusRtu_transferType")) {

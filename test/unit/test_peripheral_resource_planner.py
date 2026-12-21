@@ -43,7 +43,7 @@ class PeripheralResourcePlannerTests(unittest.TestCase):
         self.assertIn('"pz-esp32-v1.2"', board)
         self.assertIn('"Espressif ESP32-C6-DevKitC-1 User Guide', board)
 
-    def compile_and_run(self, target=None):
+    def compile_and_run(self, target=None, *, native_cdc=False):
         compiler = shutil.which("g++") or shutil.which("clang++")
         if compiler is None:
             self.skipTest("A C++17 compiler is required for the focused planner harness")
@@ -62,6 +62,7 @@ class PeripheralResourcePlannerTests(unittest.TestCase):
                 f"-I{ROOT / 'test/mocks'}",
                 f"-I{ROOT / 'include'}",
                 *(["-D" + target + "=1"] if target else []),
+                *(["-DARDUINO_USB_MODE=1", "-DARDUINO_USB_CDC_ON_BOOT=1"] if native_cdc else []),
                 str(HARNESS),
                 str(BOARD_SOURCE),
                 str(SOURCE),
@@ -101,6 +102,9 @@ class PeripheralResourcePlannerTests(unittest.TestCase):
 
     def test_c3_compiled_profile_and_resource_limits(self):
         self.compile_and_run("CONFIG_IDF_TARGET_ESP32C3")
+
+    def test_c3_native_usb_pins_remain_reserved_on_boot(self):
+        self.compile_and_run("CONFIG_IDF_TARGET_ESP32C3", native_cdc=True)
 
 
 if __name__ == "__main__":

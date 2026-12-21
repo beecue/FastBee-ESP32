@@ -279,6 +279,17 @@ void test_source_auth_failure_cooldown_is_nonblocking_and_resettable() {
         network.find("backoffInterval = max(backoffInterval, _authRetryCooldownMs)") != std::string::npos,
         "STA-only recovery must retain the bounded auth cooldown after boot retries");
     TEST_ASSERT_TRUE_MESSAGE(
+        network.find("lastReconnectAttempt = millis() +") == std::string::npos &&
+        network.find("if (staRetryDue(currentTime, backoffInterval))") != std::string::npos &&
+        std::regex_search(network, std::regex(R"(lastReconnectAttempt = currentTime;\s*_apStartFailed = true;)")) &&
+        std::regex_search(network, std::regex(R"(lastReconnectAttempt = millis\(\);\s*_apStartFailed = true;)")),
+        "Both AP fallback failures must start a cooldown anchored at the current time");
+    const auto attempt = network.find("attemptReconnect();");
+    const auto refresh = network.find("currentTime = millis();", attempt);
+    const auto probe = network.find("currentTime - _lastApProbeTime >= probeInterval", attempt);
+    TEST_ASSERT_TRUE_MESSAGE(attempt < refresh && refresh < probe && probe != std::string::npos,
+        "A successful fallback must not compare its fresh probe timestamp against a stale clock");
+    TEST_ASSERT_TRUE_MESSAGE(
         network.find("resetStaAuthBackoff();      // successful association clears auth cooldown") != std::string::npos,
         "A successful connection must restore the normal fast retry policy");
     TEST_ASSERT_TRUE_MESSAGE(
@@ -321,9 +332,8 @@ void test_source_connect_blocking_has_dram_check() {
         "connectToWiFiBlocking must check WIFI_CONNECT_MIN_DRAM at entry");
 
     TEST_ASSERT_TRUE_MESSAGE(
-        fnEntry.find("heap_caps_get_free_size") != std::string::npos ||
-        fnEntry.find("MALLOC_CAP_INTERNAL") != std::string::npos,
-        "connectToWiFiBlocking must check DRAM (MALLOC_CAP_INTERNAL)");
+        fnEntry.find("heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)") != std::string::npos,
+        "connectToWiFiBlocking must check internal byte-addressable DRAM");
 }
 
 /**
@@ -344,6 +354,9 @@ void test_source_ap_probe_has_dram_guard() {
     TEST_ASSERT_TRUE_MESSAGE(
         fnBody.find("WIFI_CONNECT_MIN_DRAM") != std::string::npos,
         "handleApModeWifiProbe must check WIFI_CONNECT_MIN_DRAM before probing");
+    TEST_ASSERT_TRUE_MESSAGE(
+        fnBody.find("heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)") != std::string::npos,
+        "AP recovery must exclude PSRAM and non-byte-addressable heap");
 
     TEST_ASSERT_TRUE_MESSAGE(
         fnBody.find("Probe skipped") != std::string::npos ||

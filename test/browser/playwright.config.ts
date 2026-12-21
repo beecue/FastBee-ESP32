@@ -2,7 +2,7 @@ import { defineConfig, devices, type ReporterDescription } from '@playwright/tes
 import path from 'node:path';
 
 /**
- * FastBee-Arduino 浏览器自动化测试配置
+ * FastBee-ESP32 浏览器自动化测试配置
  *
  * 用法:
  *   DEVICE_IP=192.168.1.100 npx playwright test          # 全部测试
@@ -67,7 +67,7 @@ export default defineConfig({
   projects: [
     {
       name: 'mcp',
-      testMatch: /51-ai-chat|52-ai-mcp-connector|53-mcp-config-lifecycle|54-ai-mcp-chat/,
+      testMatch: /51-ai-chat|52-ai-mcp-connector|53-mcp-config-lifecycle|54-ai-mcp-chat|56-device-mcp-live/,
       use: { ...devices['Desktop Chrome'] },
     },
 

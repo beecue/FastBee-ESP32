@@ -1,17 +1,104 @@
 import { test, expect } from '../fixtures/base.fixture';
+import type { Page } from '@playwright/test';
 import { enableOptionalUiFeatures } from '../fixtures/optional-features.fixture';
 const { MAPPING: privateNames } = require('../../../scripts/web-private-properties');
+
+async function holdPeripheralSaveModule(page: Page) {
+  // Cache both modal packages first, since scripts use the same static asset queue.
+  await page.evaluate(async () => {
+    await (window as any).AppState._loadModals();
+    await (window as any).PageLoader.loadPeripheralModals();
+  });
+  let release!: () => void;
+  const ready = new Promise<void>(resolve => { release = resolve; });
+  let requests = 0;
+  await page.route('**/js/modules/peripheral-save.js*', async route => {
+    requests++;
+    await ready;
+    await route.continue();
+  });
+  return { release, requests: () => requests };
+}
 
 // This suite loads published gzip assets through PageLoader/ModuleLoader and
 // the offline API. Suite 28 separately exercises source-level failure cases.
 test.describe('Generic peripheral published Web integration', () => {
+  test('WEB-GENERIC-006: a delayed save cannot validate a reopened form', async ({ authPage, navigateTo }) => {
+    await navigateTo('peripheral');
+    const pending = await holdPeripheralSaveModule(authPage);
+    const modal = authPage.locator('#peripheral-modal');
+    const type = modal.locator('#peripheral-type-input');
+    const save = modal.locator('#save-peripheral-btn');
+    try {
+      await authPage.locator('#add-peripheral-btn').click();
+      await type.selectOption('12');
+      await save.click();
+      await expect(save).toContainText('加载校验');
+      await modal.locator('#cancel-peripheral-btn').click();
+      await expect(modal).toHaveCount(0);
+      await authPage.locator('#add-peripheral-btn').click();
+      await type.selectOption('12');
+      await expect(save).toBeEnabled();
+    } finally {
+      pending.release();
+    }
+    await authPage.waitForFunction(() => typeof (window as any).AppState.savePeripheralConfig === 'function');
+    expect(pending.requests()).toBe(1);
+    const error = modal.locator('#peripheral-error');
+    await expect(error).toBeHidden();
+    await save.click();
+    await expect(error).toContainText('请填写外设名称');
+  });
+
+  test('WEB-GENERIC-005: an incomplete edit cannot become a new peripheral', async ({ authPage, navigateTo }) => {
+    await navigateTo('peripheral');
+    let release!: () => void;
+    const ready = new Promise<void>(resolve => { release = resolve; });
+    const writes: string[] = [];
+    await authPage.route('**/api/peripherals**', async route => {
+      const url = new URL(route.request().url());
+      if (route.request().method() !== 'GET') {
+        writes.push(url.pathname);
+        return route.fulfill({ json: { success: false } });
+      }
+      if (url.searchParams.get('id') !== 'offline_ina') return route.continue();
+      await ready;
+      await route.fulfill({ json: { success: false } });
+    });
+    const modal = authPage.locator('#peripheral-modal');
+    const save = modal.locator('#save-peripheral-btn');
+    const type = modal.locator('#peripheral-type-input');
+    try {
+      await authPage.locator('#peripheral-table-body [data-peripheral-action="edit"][data-id="offline_ina"]').click();
+      await expect(modal).toBeVisible();
+      // Let the catalog finish first. Availability alone cannot unlock an edit.
+      await expect(type.locator('option[value="12"]')).toHaveAttribute('data-implemented', 'true');
+      await expect(save).toBeDisabled();
+      await expect(modal.locator('#peripheral-name-input')).toBeDisabled();
+    } finally {
+      release();
+    }
+    await expect(modal.locator('#peripheral-error')).toContainText('外设详情加载失败');
+    await expect(save).toBeDisabled();
+    await modal.locator('#cancel-peripheral-btn').click();
+    await authPage.locator('#add-peripheral-btn').click();
+    await type.selectOption('12');
+    await expect(save).toBeEnabled();
+    await save.click();
+    await expect(modal.locator('#peripheral-error')).toContainText('请填写外设名称');
+    await modal.locator('#peripheral-name-input').fill('继电器');
+    await save.click();
+    await expect(modal.locator('#peripheral-error')).toContainText('请填写外设引脚');
+    expect(writes).toEqual([]);
+  });
+
   test('WEB-GENERIC-004: screen panel lazy modules preserve the saved rectangular layout', async ({ authPage, navigateTo }, info) => {
     const errors: string[] = [];
     const modules: string[] = [];
     authPage.on('pageerror', error => errors.push(error.message));
     authPage.on('request', request => {
       const pathname = new URL(request.url()).pathname;
-      if (/\/js\/modules\/screen-panel(?:-model)?\.js$/.test(pathname)) modules.push(pathname);
+      if (/\/js\/modules\/screen-panel(?:-model|-geometry)?\.js$/.test(pathname)) modules.push(pathname);
     });
     await enableOptionalUiFeatures(authPage, ['screenPanel']);
     await authPage.route('**/api/screen-panel/*', async route => {
@@ -32,7 +119,7 @@ test.describe('Generic peripheral published Web integration', () => {
     await expect(authPage.locator('#sp-runtime-badge')).toHaveText('运行中');
     await expect(authPage.locator('#sp-canvas-size')).toHaveText('逻辑尺寸 320 × 240');
     await expect(authPage.locator('.page-feature-fallback')).toHaveCount(0);
-    expect(modules).toEqual(['/js/modules/screen-panel-model.js', '/js/modules/screen-panel.js']);
+    expect(modules).toEqual(['/js/modules/screen-panel-model.js', '/js/modules/screen-panel-geometry.js', '/js/modules/screen-panel.js']);
     await expect(authPage.locator('#sp-config')).toBeVisible();
     await expect(authPage.locator('#sp-save-config')).toBeVisible();
     await expect(authPage.locator('#sp-editor-canvas')).toHaveAttribute('data-output-width', '320');
@@ -52,7 +139,7 @@ test.describe('Generic peripheral published Web integration', () => {
     }
     await navigateTo('dashboard');
     await navigateTo('screen-panel');
-    expect(modules).toHaveLength(2);
+    expect(modules).toHaveLength(3);
     expect(errors).toEqual([]);
   });
 
@@ -60,23 +147,8 @@ test.describe('Generic peripheral published Web integration', () => {
     const errors: string[] = [];
     authPage.on('pageerror', error => errors.push(error.message));
     await navigateTo('peripheral');
-    // Modal templates share the serialized static asset queue with modules.
-    // Cache them before holding the save script so the test can open the form.
-    // B6 two-package split: cache both the base package and the peripheral
-    // editor package, otherwise the form open queues behind the held script.
-    await authPage.evaluate(async () => {
-      await (window as any).AppState._loadModals();
-      await (window as any).PageLoader.loadPeripheralModals();
-    });
-    let releaseSaveModule: () => void = () => {};
-    const saveModuleReady = new Promise<void>(resolve => { releaseSaveModule = resolve; });
-    let moduleRequests = 0;
+    const pending = await holdPeripheralSaveModule(authPage);
     let validationRequests = 0;
-    await authPage.route('**/js/modules/peripheral-save.js*', async route => {
-      moduleRequests++;
-      await saveModuleReady;
-      await route.continue();
-    });
     await authPage.route('**/api/peripherals/validate-pins*', async route => {
       validationRequests++;
       expect(new URL(route.request().url()).searchParams.get('pins')).toBe('4');
@@ -93,13 +165,19 @@ test.describe('Generic peripheral published Web integration', () => {
       await modal.locator('#peripheral-pins-input').fill('4');
       await modal.locator('#peripheral-name-input').focus();
       expect(validationRequests).toBe(0);
-      releaseSaveModule();
+      const save = modal.locator('#save-peripheral-btn');
+      await save.click();
+      await expect(save).toContainText('加载校验');
+      pending.release();
       await expect(modal.locator('#peripheral-pins-validation-hint')).toHaveText('GPIO4: 引脚冲突测试');
-      expect(moduleRequests).toBe(1);
+      await expect(modal.locator('#peripheral-error')).toContainText('请填写外设名称');
+      await expect(save).toBeEnabled();
+      await expect(save).toHaveText('保存');
+      expect(pending.requests()).toBe(1);
       expect(validationRequests).toBe(1);
       expect(errors).toEqual([]);
     } finally {
-      releaseSaveModule();
+      pending.release();
     }
   });
 
@@ -122,6 +200,8 @@ test.describe('Generic peripheral published Web integration', () => {
       await expect(modal.locator('#generic-sensor-driver option')).toHaveCount(8);
       await modal.locator('#generic-sensor-bus-id').selectOption('offline_i2c');
       await modal.locator('#generic-sensor-channel').selectOption('power');
+      await expect(modal.locator('label[for="generic-driver-shuntResistance"]')).toContainText('分流电阻');
+      await expect(modal.locator('label[for="generic-driver-maxCurrent"]')).toContainText('预期最大电流');
       await modal.locator('#generic-driver-shuntResistance').fill('0.02');
       await modal.locator('#generic-driver-maxCurrent').fill('3');
       await modal.locator('#generic-driver-averaging').selectOption('4');

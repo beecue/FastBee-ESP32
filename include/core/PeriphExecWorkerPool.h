@@ -21,10 +21,10 @@
 //      运行期不断申请 ~20KB 连续栈，碰到 largestFreeBlock < 8KB
 //      就随机失败，按键/定时事件被无声丢弃。
 //
-// 方案：启动期一次性预创建 WORKER_COUNT 个常驻 worker 任务，
-//      运行期只投递 AsyncExecContext* 到队列，消除栈分配抖动。
+// 方案：没有启用规则时推迟到首次派发再创建，后续投递复用已有任务和队列。
 //
 // 参数：C3/经典 ESP32 使用一个 worker，C6/S3 使用两个 worker。
+// 无 PSRAM C6/S3 若第二个 worker 创建失败，保留第一个继续消费队列，避免回收后重复准入。
 // 每个栈仍由 SDK 在内部 8BIT DRAM 中分配，PSRAM 不能代替该预算。
 // 2026-10-07 实机：COM4 在 6144 字节栈上自然采集仅余 164 字节；
 // COM15 在 7168 字节栈上出现 pexec_w0/w1 canary。提高本次候选下限，
@@ -55,11 +55,11 @@ public:
     PeriphExecWorkerPool(const PeriphExecWorkerPool&) = delete;
     PeriphExecWorkerPool& operator=(const PeriphExecWorkerPool&) = delete;
 
-    // 启动 worker 任务池（在 PeriphExecManager::initialize() 内调用）
+    // 启动、首次派发和内存恢复均按准入结果建池。
     // false 时调用方须确认 shutdown()，未退出 worker 的 pool 必须保活。
     bool begin(size_t initialCount = WORKER_COUNT);
 #if FASTBEE_WORKER_BUDGETED
-    // Caller serializes management via the existing rules mutex. One added
+    // Caller serializes management via the worker lifecycle mutex. One added
     // worker stays resident until ordinary pool shutdown; no temporary tasks.
     bool tryGrow(bool concurrencyDemand, bool baselineReady);
 #endif

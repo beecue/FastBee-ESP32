@@ -52,6 +52,13 @@ class NetworkFieldValidationTests(unittest.TestCase):
             ran = subprocess.run([str(binary)], capture_output=True, text=True, env=env, timeout=10)
             self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
 
+    def test_small_wifi_candidate_lists_use_insertion_sort(self):
+        for relative in ("src/network/NetworkManager.cpp", "src/network/WiFiManager.cpp",
+                         "include/network/ManagedNetworkConfigValidation.h"):
+            source = (SUPPORT / relative).read_text(encoding="utf8")
+            self.assertNotIn("std::sort", source, relative)
+            self.assertIn("std::iter_swap", source, relative)
+
     def test_update_config_rejects_invalid_fields_before_mutation(self):
         source = (SUPPORT / "src/network/NetworkManager.cpp").read_text(encoding="utf8")
         start = source.index(

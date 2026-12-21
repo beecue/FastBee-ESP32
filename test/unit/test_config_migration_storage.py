@@ -9,6 +9,12 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class ConfigMigrationStorageTests(unittest.TestCase):
+    def test_discard_uses_bounded_stack_paths_for_fixed_names(self):
+        source = (ROOT / 'src/systems/ConfigMigrationStorage.cpp').read_text(encoding='utf-8')
+        discard = source[source.index('bool Storage::discard('):source.index('bool recoverAtBoot()')]
+        self.assertNotIn('const String path=String(Discarded)+"/"+name', discard)
+        self.assertIn('char path[96]', discard)
+
     @classmethod
     def setUpClass(cls):
         compiler = shutil.which('g++') or shutil.which('clang++')

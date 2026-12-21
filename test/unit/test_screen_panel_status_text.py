@@ -69,6 +69,7 @@ HARNESS = r'''
 #include "screen/PanelStatusText.h"
 
 using FastBee::Screen::panelErrorText;
+using FastBee::Screen::panelMotorErrorText;
 using FastBee::Screen::panelNetworkStatusText;
 
 int failures = 0;
@@ -89,6 +90,15 @@ int main() {
     expect(panelErrorText("worker_queue_full"), "队列已满", "worker_queue_full");
     expect(panelErrorText("uart_source_unconfirmed"), "UART 未确认", "uart_source_unconfirmed");
     expect(panelErrorText("rule_revision_unconfirmed"), "规则版本未确认", "rule_revision_unconfirmed");
+    expect(panelMotorErrorText("speed s8 FC03 r5 OK; pulse s8 FC03 r7 CRC_ERROR"),
+           "脉冲读取校验失败，请检查 RS485 接线", "pulse-crc");
+    expect(panelMotorErrorText("speed s8 FC03 r5 CRC_ERROR; pulse s8 FC03 r7 OK", true),
+           "速度读取校验失败，请检查 RS485 接线", "speed-crc");
+    expect(panelMotorErrorText("speed s8 FC03 r5 CRC_ERROR; pulse s8 FC03 r7 CRC_ERROR"),
+           "电机参数校验失败，请检查 RS485 接线", "both-crc");
+    expect(panelMotorErrorText("forward s8 FC06 r0 CRC_ERROR; unconfirmed, no retry"),
+           "应答校验失败，请核实电机状态，勿重复操作", "output-unknown");
+    expect(panelMotorErrorText("TRAVEL_REFERENCE_REQUIRED"), "请先确认电机参考位置", "reference");
     expect(panelErrorText("binding_unconfigured"), "未绑定数据源", "binding_unconfigured");
     std::printf("async-exec-codes ok\n");
 

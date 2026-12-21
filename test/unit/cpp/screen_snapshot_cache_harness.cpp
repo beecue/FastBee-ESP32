@@ -59,7 +59,12 @@ struct FastBeeFramework {
     FBNetworkManager* getNetworkManager() { static FBNetworkManager value; return &value; }
 };
 constexpr int WL_CONNECTED = 3;
-struct SnapshotWifi { int status() const { return WL_CONNECTED; } int RSSI() const { return -42; } } WiFi;
+struct SnapshotWifi {
+    bool online = true;
+    int signal = -42;
+    int status() const { return online ? WL_CONNECTED : WL_CONNECTED + 1; }
+    int RSSI() const { return signal; }
+} WiFi;
 struct SystemRebooter {
     static bool scheduled;
     static bool isScheduled() { return scheduled; }
@@ -223,6 +228,10 @@ static void weather() {
     Fixture f; f.hidden(); auto& manager = FastBee::RemoteResourceManager::instance();
     assert(f.out->cards[2].hasWeatherTemperature);
     assert(strcmp(f.out->cards[2].weatherCity, "Shanghai") == 0);
+    manager.values["weather.city"]["weather"]["description"] = "sunny"; f.refresh();
+    assert(strcmp(f.out->cards[2].weatherDescription, "sunny") == 0);
+    manager.values["weather.city"]["weather"]["description"] = u8"大致晴朗"; f.refresh();
+    assert(strcmp(f.out->cards[2].weatherDescription, u8"大致晴朗") == 0);
     manager.values["weather.city"]["reason"] = "memory_unavailable"; f.refresh();
     assert(strcmp(f.out->cards[2].weatherReason, "memory_unavailable") == 0);
     assert(f.out->cards[2].hasWeatherTemperature);
@@ -235,13 +244,13 @@ static void weather() {
     manager.values["weather.city"]["reason"] = "transport_failed";
     manager.values["remote.lamp"]["pending"] = false; f.refresh();
     const auto& out = f.out->cards[2];
-    assert(!out.hasWeatherTemperature && !out.weatherCity[0] && !out.value[0]);
+    assert(!out.hasWeatherTemperature && !out.weatherCity[0] && !out.weatherDescription[0] && !out.value[0]);
     assert(strcmp(out.weatherReason, "transport_failed") == 0);
     assert(out.quality == ScreenValueQuality::ERROR);
     assert(!f.out->cards[4].pending);
     manager.values.erase("weather.city"); f.refresh();
     assert(f.out->cards[2].quality == ScreenValueQuality::UNKNOWN && !f.out->cards[2].error[0]);
-    assert(!f.out->cards[2].weatherReason[0]);
+    assert(strcmp(f.out->cards[2].weatherReason, "disabled") == 0);
 }
 
 static void history() {
@@ -255,6 +264,29 @@ static void history() {
     FastBee::histories.clear(); PeriphExecManager::getInstance().observations.clear(); f.refresh();
     assert(!output.historyCount && !output.historyStale && !output.historyError[0]);
     assert(!output.series[0].value[0] && output.series[0].quality == ScreenValueQuality::UNKNOWN);
+
+    auto trend = f.layout["pages"][1]["cards"][1];
+    trend["sourceRef"] = "system.wifiRssi";
+    trend.remove("sourceRefs");
+    f.publish();
+    const auto reads = FastBee::historyReads;
+    f.refresh(); f.refresh();
+    assert(output.historyCount == 1 && output.history[0].value == -42);
+    for (int n = 1; n <= 12; ++n) {
+        __fastbeeMockStartTime -= std::chrono::milliseconds(2100);
+        WiFi.signal = -42 - n;
+        f.refresh();
+    }
+    assert(output.historyCount == 10 && output.history[0].value == -45);
+    assert(output.history[9].value == -54 && output.history[9].sequence == 13);
+    __fastbeeMockStartTime -= std::chrono::seconds(12);
+    f.refresh();
+    assert(output.historyCount == 1 && output.history[0].value == -54);
+    WiFi.online = false; f.refresh();
+    assert(!output.historyCount && output.quality == ScreenValueQuality::OFFLINE);
+    WiFi.online = true; WiFi.signal = -61; f.refresh();
+    assert(output.historyCount == 1 && output.history[0].value == -61);
+    assert(FastBee::historyReads == reads);
 }
 
 static void operations() {
@@ -326,6 +358,11 @@ static void motor() {
     f.layout["pages"][0]["cards"][0]["controlRef"] = "motor.19.changed";
     f.publish(); f.refresh();
     assert(!out.motorUiFeedback[0] && out.motorUiFeedbackAt == 0);
+    service.available = true;
+    f.layout["pages"][0]["cards"][0]["controlRef"] = "";
+    f.publish(); f.refresh();
+    assert(!out.interactive && !out.motorKnown && !out.operationId && !out.pending);
+    assert(!strcmp(out.error, "binding_unconfigured"));
 }
 
 static void revision() {

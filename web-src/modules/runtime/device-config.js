@@ -198,6 +198,33 @@
 
         },
 
+        _loadDeviceMcpFragment() {
+            if (typeof PageLoader === 'undefined') return Promise.resolve(false);
+            const container = document.getElementById('device-mcp-container');
+            if (!container) return Promise.resolve(false);
+            if (this._mcpFragmentLoading) return Promise.resolve(false);
+            const epoch = this._deviceConfigEpoch || 0;
+            if (document.getElementById('ai-mcp-form')) {
+                if (typeof this.loadDeviceMcpConfig === 'function') return this.loadDeviceMcpConfig();
+                this._loadModule('device-mcp', () => {
+                    if (this._deviceConfigActive(epoch) && typeof this.loadDeviceMcpConfig === 'function') {
+                        this.loadDeviceMcpConfig();
+                    }
+                });
+                return Promise.resolve(false);
+            }
+            this._mcpFragmentLoading = true;
+            return Promise.resolve(PageLoader.loadFragment('device-mcp-container', 'device-mcp', () => {
+                this._loadModule('device-mcp', () => {
+                    if (this._deviceConfigActive(epoch) && typeof this.loadDeviceMcpConfig === 'function') {
+                        this.loadDeviceMcpConfig();
+                    }
+                });
+            })).catch(() => false).finally(() => {
+                this._mcpFragmentLoading = false;
+            });
+        },
+
         // ============ 设备配置 ============
 
         loadDeviceConfig(options) {

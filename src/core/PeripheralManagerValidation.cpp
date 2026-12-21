@@ -46,6 +46,12 @@ bool PeripheralManager::validateConfig(const PeripheralConfig& config, String& e
         return false;
     }
 
+#if FASTBEE_BOARD_OSPTEK_4PRO
+    if (!config.osptekPeripheralAllowed()) {
+        errorMsg = "OSPTEK_BOARD_RESOURCE_CONFLICT";
+        return false;
+    }
+#endif
     if (config.type == PeripheralType::RESERVED_46) {
         errorMsg = "该外设类型已移除";
         return false;
@@ -129,6 +135,16 @@ bool PeripheralManager::validateConfig(const PeripheralConfig& config, String& e
         return true;
     }
     if (config.type == PeripheralType::IO_EXPANDER) {
+#if FASTBEE_BOARD_OSPTEK_4PRO
+        if (config.osptekBoardIo()) {
+            if (!config.osptekPeripheralAllowed() ||
+                !FastBee::H1Parameter::acceptsIoInterval(config.params.ioExpander.sampleInterval, true)) {
+                errorMsg = "IO_PROVIDER_INVALID: PCA9557 requires SDA5 SCL4 address 0x19 and 20..1000ms";
+                return false;
+            }
+            return true;
+        }
+#endif
         if (!memchr(config.params.ioExpander.driver, '\0', sizeof(config.params.ioExpander.driver)) ||
             (strcasecmp(config.params.ioExpander.driver, "PCF8574") != 0 && !isMcp23017(config)) ||
             !memchr(config.params.ioExpander.resetPeripheralId, '\0', sizeof(config.params.ioExpander.resetPeripheralId)) ||
@@ -165,6 +181,11 @@ bool PeripheralManager::validateConfig(const PeripheralConfig& config, String& e
         const auto& display = config.params.display;
         const bool rgb = memchr(display.backend, '\0', sizeof(display.backend)) &&
                          strcasecmp(display.backend, "rgb") == 0;
+        if (!display.boardWiringValid()) {
+            errorMsg = "DISPLAY_BOARD_WIRING_INVALID";
+            return false;
+        }
+        const bool osptek = display.matchesOsptekBoard();
         if (config.pinCount != 0) {
             errorMsg = "DISPLAY_PINS_INVALID: use params.pins named display pins";
             return false;
@@ -177,7 +198,7 @@ bool PeripheralManager::validateConfig(const PeripheralConfig& config, String& e
                 (strcasecmp(display.driver, "st7789") != 0 &&
                  strcasecmp(display.driver, "ili9341") != 0)) ||
             (strcasecmp(display.touchBackend, "none") != 0 &&
-             strcasecmp(display.touchBackend, "gt911") != 0)) {
+             strcasecmp(display.touchBackend, "gt911") != 0 && !osptek)) {
             errorMsg = "DISPLAY_BACKEND_UNSUPPORTED: supported spi_tft with st7789/ili9341 and none/gt911 touch";
             return false;
         }
@@ -208,14 +229,14 @@ bool PeripheralManager::validateConfig(const PeripheralConfig& config, String& e
             return false;
 #endif
             if (!memchr(display.rgbInitProfile, '\0', sizeof(display.rgbInitProfile)) ||
-                strcmp(display.rgbInitProfile, "st7701_type1") != 0 ||
+                (!osptek && strcmp(display.rgbInitProfile, "st7701_type1") != 0) ||
                 display.width != 480 || display.height != 480 ||
-                display.rgbFrequency < 1000000UL || display.rgbFrequency > 16000000UL ||
+                display.rgbFrequency < 1000000UL || (!osptek && display.rgbFrequency > 16000000UL) ||
                 !display.hsyncPulseWidth || !display.vsyncPulseWidth ||
                 display.hsyncFrontPorch > 255 || display.hsyncPulseWidth > 255 || display.hsyncBackPorch > 255 ||
                 display.vsyncFrontPorch > 255 || display.vsyncPulseWidth > 255 || display.vsyncBackPorch > 255 ||
                 !memchr(display.controlBackend, '\0', sizeof(display.controlBackend)) ||
-                (controlEnabled && strcasecmp(display.controlBackend, "tca9554") != 0 &&
+                (controlEnabled && !osptek && strcasecmp(display.controlBackend, "tca9554") != 0 &&
                                    strcasecmp(display.controlBackend, "ch32v003") != 0)) {
                 errorMsg = "DISPLAY_RGB_PARAMS_INVALID: supported profile, 480x480 and bounded timings required";
                 return false;
@@ -228,7 +249,7 @@ bool PeripheralManager::validateConfig(const PeripheralConfig& config, String& e
             }
             if (controlEnabled && (display.controlSda < 0 || display.controlScl < 0 ||
                 display.controlAddress < 8 || display.controlAddress > 0x77 ||
-                (touchEnabled && (display.controlAddress == 0x5D || display.controlAddress == 0x14)) ||
+                display.claimsTouchAddress(display.controlAddress) ||
                 (touchEnabled && (display.controlSda != display.touchSda ||
                                   display.controlScl != display.touchScl)) ||
                 !display.controlMasksDisjoint() ||
@@ -243,7 +264,7 @@ bool PeripheralManager::validateConfig(const PeripheralConfig& config, String& e
                 return false;
             }
         }
-        if (display.mosi < 0 || display.sclk < 0 || display.cs < 0 || (!rgb && display.dc < 0) ||
+        if (display.mosi < 0 || display.sclk < 0 || (!osptek && display.cs < 0) || (!rgb && display.dc < 0) ||
             (touchEnabled && (display.touchSda < 0 || display.touchScl < 0)) ||
             (!touchEnabled && (display.touchSda >= 0 || display.touchScl >= 0 ||
                                display.touchInt >= 0 || display.touchRst >= 0))) {
@@ -253,7 +274,8 @@ bool PeripheralManager::validateConfig(const PeripheralConfig& config, String& e
         for (uint8_t i = 0; i < 32; ++i) {
             if (display.pinAt(i) < 0) continue;
             const uint8_t pin = static_cast<uint8_t>(display.pinAt(i));
-            if (!isValidPin(pin) || isReservedPin(pin) ||
+            const bool fixedRgbPin = osptek && (pin == 0 || pin == 19 || pin == 20);
+            if ((!fixedRgbPin && (!isValidPin(pin) || isReservedPin(pin))) ||
                 (i != 8 && isInputOnlyPin(pin))) {
                 errorMsg = String("DISPLAY_PIN_UNUSABLE: GPIO") + String(pin);
                 return false;

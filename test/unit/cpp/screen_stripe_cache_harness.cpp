@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cassert>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -50,7 +51,7 @@ struct ScreenPanelCardSnapshot {
     ScreenValueQuality quality = ScreenValueQuality::UNKNOWN;
     char systemActionId[17] = {}, title[65] = {};
     char controlRef[32] = {}, sourceRef[32] = {}, value[16] = {}, unit[8] = {},
-         weatherCondition[16] = {}, weatherReason[32] = {}, weatherCity[16] = {}, error[32] = {};
+         weatherCondition[16] = {}, weatherReason[32] = {}, weatherCity[16] = {}, weatherDescription[32] = {}, error[32] = {};
     bool pending = false, hasWeatherTemperature = false;
     float weatherTemperature = 0;
 };
@@ -76,6 +77,18 @@ struct StripeCanvas {
     void paint() { std::copy_n(desired.data()+row*width, width*height, pixels); }
     void roundedRect(int,int,int,int,int,uint16_t color,uint16_t border) { buttonColor=color; buttonBorder=border; }
     void circle(int,int,int,uint16_t,bool) {}
+    static int renderedTier(int tier) { return tier; }
+    int lineWidth(const char*& text, int limit, int tier) {
+        int used = 0;
+        while (*text) {
+            const int bytes = static_cast<unsigned char>(*text) >= 0x80 ? 3 : 1;
+            const int advance = (tier == 4 ? 8 : 6) * (bytes == 1 ? 1 : 2);
+            if (used + advance > limit) break;
+            text += bytes;
+            used += advance;
+        }
+        return used;
+    }
     void text(int,int,const char* s,uint16_t,int,int) { labels.emplace_back(s); }
 };
 struct StripeRenderer {
@@ -167,10 +180,22 @@ int main() {
     assert(canvas.labels.back()==u8"执行中"); card.pending=false;
     canvas.labels.clear(); card.hasWeatherTemperature=true; card.weatherTemperature=23.5;
     renderer.drawWeather(canvas,card,rect,palette);
-    assert(canvas.weatherIcon=="cloudy" && canvas.labels.front()==u8"待配置");
+    assert(canvas.weatherIcon.empty() && canvas.labels.front()==u8"待配置");
     for (const auto& label : canvas.labels) assert(label.find("23.5")==std::string::npos);
     std::strcpy(card.sourceRef,"weather.main"); canvas.labels.clear();
+    card.quality=ScreenValueQuality::GOOD;
+    std::strcpy(card.weatherCity,u8"北京"); std::strcpy(card.weatherDescription,u8"多云");
+    std::strcpy(card.weatherCondition,"cloudy");
     renderer.drawWeather(canvas,card,rect,palette);
-    assert(canvas.labels.front()=="23.5 C");
+    assert(canvas.labels.front()==u8"23.5 °C" && canvas.weatherIcon=="cloudy");
+    assert(canvas.labels[1]==u8"北京" && canvas.labels[2]==u8"多云");
+    for (auto reason : {"network_offline", "none", "disabled"}) {
+        canvas.labels.clear(); canvas.weatherIcon.clear();
+        card.quality=ScreenValueQuality::STALE;
+        std::strcpy(card.weatherReason,reason);
+        renderer.drawWeather(canvas,card,rect,palette);
+        assert(canvas.labels.size()==1 && canvas.labels[0]==weatherStatusText(reason,false,true));
+        assert(canvas.weatherIcon.empty());
+    }
     std::puts("Stripe renderer scenarios passed");
 }

@@ -463,7 +463,7 @@ function createPrivateRuntimeMinifier(rootDir = ROOT, records = readAuditSources
     // The same predetermined cache serves direct and bundled runtime writers.
     const nameCache = {props: {props: Object.fromEntries(Object.entries(MAPPING).map(([key, value]) => ['$' + key, value]))}};
     return {
-        minify(fileName, source) {
+        minify(fileName, source, capabilities) {
             const family = FILE_FAMILY[fileName];
             if (!family) throw new Error('No reviewed private runtime family: ' + fileName);
             const original = inputs.get(fileName);
@@ -471,7 +471,8 @@ function createPrivateRuntimeMinifier(rootDir = ROOT, records = readAuditSources
                 throw new Error('Runtime input changed after private-member audit: ' + fileName);
             const ordinary = ['periph-exec.js', 'periph-exec-form.js', 'peripherals.js', 'peripheral-io.js'].includes(fileName);
             return minify_sync(source, {
-                compress: {passes: 2},
+                compress: {passes: 2, global_defs: fileName === 'periph-exec-templates.js' && capabilities
+                    ? {FASTBEE_WEB_VOICE_DRAFT: capabilities.voiceChat === true} : {}},
                 // Reviewed printer-only choices. They change literal delimiters,
                 // never values, public keys, compression safety or function names.
                 format: {quote_style: ({'periph-exec.js': 2, 'periph-exec-form.js': 1,
@@ -485,9 +486,9 @@ function createPrivateRuntimeMinifier(rootDir = ROOT, records = readAuditSources
 }
 
 let sharedMinifier;
-function minifyPrivateRuntimeJS(fileName, source) {
+function minifyPrivateRuntimeJS(fileName, source, capabilities) {
     if (!sharedMinifier) sharedMinifier = createPrivateRuntimeMinifier();
-    return sharedMinifier.minify(fileName, source);
+    return sharedMinifier.minify(fileName, source, capabilities);
 }
 function isPrivateRuntimeModule(fileName) { return Object.prototype.hasOwnProperty.call(FILE_FAMILY, fileName); }
 

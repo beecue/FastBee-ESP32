@@ -2,6 +2,7 @@
 #include <ArduinoJson.h>
 #include <esp_heap_caps.h>
 #include <algorithm>
+#include <cstdio>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -16,6 +17,9 @@ class MigrationJsonAllocator final : public ArduinoJson::Allocator {
         const size_t required = bytes + sizeof(Header);
         const bool ok = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) >= required + reserve &&
                heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) >= required;
+        if (!ok) std::printf("[Migration] JSON allocation rejected: required=%u free=%u largest=%u\n",
+            (unsigned)(required + reserve), (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+            (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
         return ok;
     }
 public:

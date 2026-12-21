@@ -3,6 +3,7 @@
 #include "./network/WebHandlerContext.h"
 #include "./network/NetworkManager.h"
 #include "./systems/LoggerSystem.h"
+#include "./systems/ConfigStorage.h"
 #include "./core/FeatureFlags.h"
 #include "./core/RuntimeFeatureManager.h"
 #if FASTBEE_ENABLE_PERIPH_EXEC
@@ -374,6 +375,7 @@ void ProvisionRouteHandler::handleWiFiConnect(AsyncWebServerRequest* request) {
 void ProvisionRouteHandler::_updateDeviceConfig(const String& userId,
                                                  const String& deviceNum,
                                                  const String& extra) {
+    std::lock_guard<std::recursive_mutex> transaction(ConfigStorage::transactionMutex());
     JsonDocument doc;
 
     // 读取现有 device.json
@@ -414,10 +416,7 @@ void ProvisionRouteHandler::_updateDeviceConfig(const String& userId,
     }
 
     if (changed) {
-        File f = LittleFS.open(DEVICE_CONFIG_FILE, "w");
-        if (f) {
-            serializeJsonPretty(doc, f);
-            f.close();
+        if (ConfigStorage::getInstance().saveJSONConfig(DEVICE_CONFIG_FILE, doc)) {
             LOG_INFO("[Provision] device.json updated");
         } else {
             LOG_ERROR("[Provision] Failed to write device.json");

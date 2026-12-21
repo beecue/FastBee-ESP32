@@ -71,6 +71,11 @@ bool PeripheralResourcePlanner::addEthernet(const EthernetResourceConfig& config
 bool PeripheralResourcePlanner::addCellular(const CellularResourceConfig& config) {
     if (!config.enabled) return _result.allowed;
     constexpr const char* owner = "runtime:cellular";
+#if FASTBEE_BOARD_OSPTEK_4PRO
+    addIssue(PreflightSeverity::ERROR, PreflightIssueCode::PIN_HARD_FORBIDDEN,
+             ResourceKind::GPIO, 0, 0, owner, nullptr, "OSPTEK_BOARD_RESOURCE_CONFLICT");
+    return false;
+#endif
     const uint8_t port = cellularUartPort(
         _profile.resources.firstGenericUartPort + _profile.resources.genericUartCount);
     if (!_profile.resources.genericUartCount || port == UINT8_MAX ||

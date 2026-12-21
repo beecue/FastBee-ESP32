@@ -10,10 +10,10 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class StaticSlabStorageTests(unittest.TestCase):
-    def run_profiles(self, profiles):
+    def run_profiles(self, profiles, harness='static_slab_storage_harness.cpp'):
         compiler = os.environ.get('CXX') or shutil.which('g++') or shutil.which('clang++')
         self.assertIsNotNone(compiler, 'A C++17 compiler is required')
-        cpp = ROOT / 'test/unit/cpp/static_slab_storage_harness.cpp'
+        cpp = ROOT / 'test/unit/cpp' / harness
         with tempfile.TemporaryDirectory(prefix='fastbee-static-slab-') as directory:
             temp = Path(directory)
             (temp / 'ArduinoJson.h').write_text('#pragma once\nclass JsonDocument {};\n', encoding='utf-8')
@@ -23,6 +23,8 @@ class StaticSlabStorageTests(unittest.TestCase):
                 'size_t heap_caps_get_total_size(uint32_t);\n'
                 'void* heap_caps_aligned_alloc(size_t, size_t, uint32_t);\n'
                 'void heap_caps_free(void*);\n', encoding='utf-8')
+            (temp / 'esp_memory_utils.h').write_text(
+                '#pragma once\nstatic inline bool esp_ptr_in_dram(const void*) { return true; }\n', encoding='utf-8')
             for name, flags, dynamic in profiles:
                 with self.subTest(profile=name):
                     binary = temp / (name + ('.exe' if os.name == 'nt' else ''))
@@ -45,13 +47,13 @@ class StaticSlabStorageTests(unittest.TestCase):
                 '-DBOARD_HAS_PSRAM', '-DTEST_DYNAMIC'], True),
         ])
 
-    def test_inline_profiles_and_missing_board_support(self):
+    def test_internal_dynamic_profiles_and_native_inline_storage(self):
         self.run_profiles([
-            ('s3_disabled', ['-DARDUINO_ARCH_ESP32', '-DCONFIG_IDF_TARGET_ESP32S3', '-DFASTBEE_USE_PSRAM=0'], False),
-            ('s3_without_board', ['-DARDUINO_ARCH_ESP32', '-DCONFIG_IDF_TARGET_ESP32S3', '-DFASTBEE_USE_PSRAM=1'], False),
-            ('c6', ['-DARDUINO_ARCH_ESP32', '-DCONFIG_IDF_TARGET_ESP32C6', '-DFASTBEE_USE_PSRAM=1'], False),
-            ('classic', ['-DARDUINO_ARCH_ESP32', '-DCONFIG_IDF_TARGET_ESP32', '-DFASTBEE_USE_PSRAM=1'], False),
-            ('c3', ['-DARDUINO_ARCH_ESP32', '-DCONFIG_IDF_TARGET_ESP32C3', '-DBOARD_HAS_PSRAM', '-DFASTBEE_USE_PSRAM=1'], False),
+            ('s3_disabled', ['-DARDUINO_ARCH_ESP32', '-DCONFIG_IDF_TARGET_ESP32S3', '-DFASTBEE_USE_PSRAM=0', '-DTEST_DYNAMIC_INTERNAL'], True),
+            ('s3_without_board', ['-DARDUINO_ARCH_ESP32', '-DCONFIG_IDF_TARGET_ESP32S3', '-DFASTBEE_USE_PSRAM=1', '-DTEST_DYNAMIC_INTERNAL'], True),
+            ('c6', ['-DARDUINO_ARCH_ESP32', '-DCONFIG_IDF_TARGET_ESP32C6', '-DFASTBEE_USE_PSRAM=1', '-DTEST_DYNAMIC_INTERNAL'], True),
+            ('classic', ['-DARDUINO_ARCH_ESP32', '-DCONFIG_IDF_TARGET_ESP32', '-DFASTBEE_USE_PSRAM=1', '-DTEST_DYNAMIC_INTERNAL'], True),
+            ('c3', ['-DARDUINO_ARCH_ESP32', '-DCONFIG_IDF_TARGET_ESP32C3', '-DBOARD_HAS_PSRAM', '-DFASTBEE_USE_PSRAM=1', '-DTEST_DYNAMIC_INTERNAL'], True),
             ('native_with_flags', ['-DCONFIG_IDF_TARGET_ESP32S3', '-DBOARD_HAS_PSRAM', '-DFASTBEE_USE_PSRAM=1'], False),
             ('native', [], False),
         ])

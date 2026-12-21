@@ -276,6 +276,14 @@ inline ActionValueSchema describeActionValueSchema(uint8_t actionType) {
         // SD 状态：只读，值为空、禁止接收值替换
         case ExecActionType::ACTION_SD_STATUS:
             return {"empty-only", 0, 0, nullptr, false, false, "SD_STATUS_ACTION_INVALID"};
+        case ExecActionType::ACTION_AUDIO_TONE:
+            return {"enum", 0, 0, "tone,alert,notice,warning,restored,done", false, false, "AUDIO_TONE_INVALID"};
+        case ExecActionType::ACTION_AUDIO_STOP:
+            return {"empty-only", 0, 0, nullptr, false, false, "AUDIO_STOP_INVALID"};
+        case ExecActionType::ACTION_AUDIO_VOLUME:
+            return {"integer", 0, 100, nullptr, false, false, "AUDIO_VOLUME_INVALID"};
+        case ExecActionType::ACTION_AUDIO_MUTE:
+            return {"enum", 0, 0, "on,off", false, false, "AUDIO_MUTE_INVALID"};
         // 触发设备事件：值为可选的事件附加数据（有界自由文本）
         case ExecActionType::ACTION_TRIGGER_EVENT:
             return {"any", 0, 0, nullptr, false, true, "INVALID_ACTION_VALUE"};
@@ -287,4 +295,20 @@ inline ActionValueSchema describeActionValueSchema(uint8_t actionType) {
 inline const char* validateRuleActionValue(uint8_t actionType, const char* value, bool useReceivedValue) {
     return validateActionValueBySchema(describeActionValueSchema(actionType), value, useReceivedValue);
 }
+
+#if FASTBEE_ENABLE_AUDIO
+inline const char* validateAudioRuleAction(uint8_t type, const char* target,
+                                          const char* value, bool useReceivedValue) {
+    if (!isAudioRuleAction(type)) return "AUDIO_ACTION_INVALID";
+    if (target && *target) return "AUDIO_TARGET_NOT_ALLOWED";
+    return validateRuleActionValue(type, value, useReceivedValue);
+}
+
+inline const char* validateAudioRuleAction(const ExecAction& action) {
+    if (action.targetPeriphId.length()) return "AUDIO_TARGET_NOT_ALLOWED";
+    if (action.actionValue.length() != std::strlen(action.actionValue.c_str()))
+        return "AUDIO_ACTION_INVALID";
+    return validateAudioRuleAction(action.actionType, nullptr, action.actionValue.c_str(), action.useReceivedValue);
+}
+#endif
 } // namespace FastBee

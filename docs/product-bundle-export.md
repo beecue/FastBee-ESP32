@@ -1,24 +1,17 @@
 # 平台产品联合导入包使用说明
 
-本文说明“生成平台导入包”功能：根据当前设备真实配置，在浏览器本地生成可直接导入 FastBee 物联网云平台的产品、物模型和设备联合 JSON。设备端 AI 页面与文档站在线硬件 AI 使用同一份确定性生成器（`web-src/modules/ai/product-bundle-export.js`，挂出 `window.FastBeeProductBundle` 的 `build`/`validate`/`download`），映射规则显式编码，不调用模型、不访问网络、不读取秘密值。
+本文说明“生成平台导入包”功能：根据当前设备真实配置，在浏览器本地生成可直接导入 FastBee 物联网云平台的产品、物模型和设备联合 JSON。文档站在线硬件 AI 使用确定性生成器（`web-src/modules/ai/product-bundle-export.js`，挂出 `window.FastBeeProductBundle` 的 `build`/`validate`/`download`），映射规则显式编码，不调用模型、不读取秘密值；设备端旧 AI 工作台入口已不再发布。
 
 ## 使用方式
 
-### 设备端 AI 页面
+1. 打开 https://www.fastbee.cn/doc/ai-assistant.html，用设备编号 + “设备配置 → MCP配置”生成的一次性配对码登录。
+2. 在对话头部点击“生成平台导入包”。采集复用既有 MCP 只读工具（device 和 network 分节、capabilities、`list_peripherals`、`list_execution_rules`、`get_protocol_configuration` 脱敏快照），无新 MCP 工具、无后端端点、无模型调用、无写入通道。
+3. 配置 revision 首尾比对；采集期间变化会整轮重读（有界重试），持续变化以 `REVISION_CHANGED` 放弃，请稍后重新生成。
+4. 预览展示产品名称、序列号、固件版本、物模型明细、配置版本、警告和可编辑 JSON。修改 JSON 后先点“应用 JSON 修改”。有警告、采集提示或物模型为空时，核对标识符、单位、量程和遗漏项后勾选确认。
+5. 点击“下载导入包”前再次复核 revision：不一致时以 `REVISION_STALE` 拒绝下载，需重新生成；`validate()` 有错误时同样拒绝下载。离页、切换标签或刷新后旧响应不会完成下载。
+6. 根据 network 分节中的 `networkType` 映射联网方式。无法确定时回退为 4（其他），显示 `NETWORK_METHOD_DEFAULT`，可在 JSON 中调整。外设、规则或协议配置缺失时仍可查看预览，`SNAPSHOT_INCOMPLETE` 会阻止下载，请恢复连接后重新生成。
 
-1. 登录设备 Web，打开“AI 助手”页，点击会话操作区的“生成平台导入包”。
-2. 页面串行只读采集配置：`/api/mcp/capabilities`（配置 revision 首尾各读一次比对）、`/api/device/info`、`/api/system/info`、`/api/network/status`、`/api/peripherals`、`/api/periph-exec`、`/api/protocol/config`。只要求登录认证，不要求开发者模式，不调用任何写接口。
-3. 采集期间配置 revision 变化会整轮重读（有界重试）；持续变化以 `REVISION_CHANGED` 放弃，请稍后重新生成。
-4. 预览展示产品名称（可编辑）、序列号、固件版本、物模型数量、配置 revision、全部警告和可编辑 JSON。修改 JSON 后先点“应用 JSON 修改”。
-5. 点击“下载导入包”前会再次复核 revision：不一致时以 `REVISION_STALE` 拒绝下载，需重新生成；`validate()` 有错误时同样拒绝下载。离页、切换标签或刷新后旧响应不会完成下载。
-
-### 在线硬件 AI（文档站）
-
-1. 打开 https://www.fastbee.cn/doc/ai-assistant.html，用设备编号 + 设备 AI 页面生成的一次性配对码登录。
-2. 在对话头部点击“生成平台导入包”。采集复用既有 MCP 只读工具（device 分节、capabilities、`list_peripherals`、`list_execution_rules`、`get_protocol_configuration` 脱敏快照），revision 首尾比对与下载前复核，行为与设备页一致；无新 MCP 工具、无后端端点、无模型调用、无写入通道。
-3. 云端快照没有联网方式来源，`networkMethod` 回退为 4（其他），页面以 `NETWORK_METHOD_DEFAULT` 显式提示，可在 JSON 中调整；快照分节缺失时按空配置生成并提示 `SNAPSHOT_INCOMPLETE`，不会调用模型补全。
-
-两处生成的文件名均为 `fastbee-product-bundle-<deviceId>.json`（UTF-8 无 BOM），内容只含 `product` 或 `targetProductId`、`thingsModels`、`devices`，不含 warnings、受控字段或脱敏值。
+生成的文件名为 `fastbee-product-bundle-<deviceId>.json`（UTF-8 无 BOM），内容只含 `product` 或 `targetProductId`、`thingsModels`、`devices`，不含 warnings、受控字段或脱敏值。
 
 ## 包结构与导入目标
 
@@ -38,7 +31,7 @@
 | 设备事件外设（type=60，启用） | 事件 `type=3`，datatype=string（maxLength=1024） | 载荷结构无法确定，固定输出 `EVENT_PAYLOAD_GENERIC` 警告 |
 | 数值范围 | 仅设备元数据显式给出合法 `min/max[/step]` 时填充 | 否则使用可编辑默认 `0..100/step=1` 并输出 `RANGE_CONFIRM_REQUIRED`，不声称来自设备 |
 
-不映射项显式警告：含规则脚本的规则（`UNMAPPED_RULE`）、其他动作类型（`UNMAPPED_ACTION`）、数组/对象/自由命令语义。停用的规则、任务和外设不参与生成。`isChart` 只允许只读 integer/decimal 属性；`isMonitor` 还必须 `isChart=1`，`validate()` 以 `CHART_NOT_ALLOWED`/`MONITOR_REQUIRES_CHART` 拦截非法组合。datatype 仅支持 bool/enum/integer/decimal/string，specs 结构（数值范围与步长、bool 0/1、enumList、string maxLength）由 `validate()` 校验。
+不映射项显式警告：含规则脚本的规则（`UNMAPPED_RULE`）、其他动作类型（`UNMAPPED_ACTION`）、数组/对象/自由命令语义。停用的规则、任务和外设不参与生成。可映射的停用规则以 `PENDING_RULE` 提示，生成器不会自动启用它们。同一规则内一个平台标识符联动多路输出时共用一个功能，跨规则冲突仍按重复标识符拦截。没有可映射项时显示 `NO_MODELS`，仅需创建设备或产品时可核对后下载。`isChart` 只允许只读 integer/decimal 属性；`isMonitor` 还必须 `isChart=1`，`validate()` 以 `CHART_NOT_ALLOWED`/`MONITOR_REQUIRES_CHART` 拦截非法组合。datatype 仅支持 bool/enum/integer/decimal/string，specs 结构（数值范围与步长、bool 0/1、enumList、string maxLength）由 `validate()` 校验。
 
 ## deviceNum 与 identifier 冲突处理
 

@@ -521,12 +521,17 @@ std::unique_ptr<ITouchBackend> createTouchBackend(
         error = "";
         return nullptr;
     }
+#if FASTBEE_BOARD_OSPTEK_4PRO
+    if (!strcasecmp(config.touchBackend, "ft6336u") && config.matchesOsptekBoard())
+        return createFt6336TouchBackend(error);
+#else
     if (strcasecmp(config.touchBackend, "gt911") == 0) {
         std::unique_ptr<ITouchBackend> backend(
             new (std::nothrow) Gt911TouchBackend());
         if (!backend) error = "SCREEN_TOUCH_ALLOCATION_FAILED";
         return backend;
     }
+#endif
     error = "SCREEN_TOUCH_BACKEND_UNSUPPORTED";
 #else
     (void)config;

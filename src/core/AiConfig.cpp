@@ -9,7 +9,8 @@
 #endif
 
 namespace {
-constexpr const char* kAiConfigPath = "/config/ai.json";
+constexpr const char* kDeviceConfigPath = "/config/device.json";
+constexpr const char* kLegacyAiConfigPath = "/config/ai.json";
 
 bool validHttpsUrl(const String& value, bool provider, String& error) {
     if (value.isEmpty() || value.length() > 256 || !value.startsWith("https://") ||
@@ -101,7 +102,7 @@ void AiConfigStore::writePublicJson(const AiConfig& config, JsonObject output,
     output["runtimeReason"] = runtimeReason;
 }
 
-bool AiConfigStore::readStoredJson(const JsonDocument& source, AiConfig& out) {
+bool AiConfigStore::readStoredJson(JsonVariantConst source, AiConfig& out) {
     AiConfig loaded;
     if (!source["baseUrl"].isNull()) loaded.baseUrl = String(source["baseUrl"].as<const char*>());
     if (!source["apiKey"].isNull()) loaded.apiKey = String(source["apiKey"].as<const char*>());
@@ -120,7 +121,7 @@ bool AiConfigStore::readStoredJson(const JsonDocument& source, AiConfig& out) {
     return true;
 }
 
-void AiConfigStore::writeStoredJson(const AiConfig& config, JsonDocument& output) {
+void AiConfigStore::writeStoredJson(const AiConfig& config, JsonObject output) {
     output["version"] = 1;
     output["baseUrl"] = config.baseUrl;
     output["apiKey"] = config.apiKey;
@@ -130,29 +131,46 @@ void AiConfigStore::writeStoredJson(const AiConfig& config, JsonDocument& output
     output["useCloudAssistant"] = config.useCloudAssistant;
 }
 
+bool AiConfigStore::readDeviceJson(const JsonDocument& source, AiConfig& out) {
+    return readStoredJson(source["ai"].as<JsonVariantConst>(), out);
+}
+
+void AiConfigStore::writeDeviceJson(const AiConfig& config, JsonDocument& output) {
+    writeStoredJson(config, output["ai"].to<JsonObject>());
+}
+
 #ifndef UNIT_TEST
 namespace {
-bool updateStoredAiConfig(const String* mcpBaseUrl, bool useCloudAssistant, bool changeMode, String& error) {
-    AiConfig current;
-    JsonDocument existing;
-    if (ConfigStorage::getInstance().loadJSONConfig(kAiConfigPath, existing) &&
-        !AiConfigStore::readStoredJson(existing, current)) {
-        error = "AI_INVALID_URL";
+bool saveMergedAiConfig(const AiConfig& config, String& error) {
+    std::lock_guard<std::recursive_mutex> transaction(ConfigStorage::transactionMutex());
+    JsonDocument device;
+    if (LittleFS.exists(kDeviceConfigPath) &&
+        (!ConfigStorage::getInstance().loadJSONConfig(kDeviceConfigPath, device) ||
+         !device.is<JsonObject>())) {
+        error = "AI_CONFIG_SAVE_FAILED";
         return false;
     }
+    AiConfigStore::writeDeviceJson(config, device);
+    if (!ConfigStorage::getInstance().saveJSONConfig(kDeviceConfigPath, device)) {
+        error = "AI_CONFIG_SAVE_FAILED";
+        return false;
+    }
+    ConfigStorage::getInstance().deleteJSONConfigGenerations(kLegacyAiConfigPath);
+    error = "";
+    return true;
+}
+
+bool updateStoredAiConfig(const String* mcpBaseUrl, bool useCloudAssistant, bool changeMode, String& error) {
+    std::lock_guard<std::recursive_mutex> transaction(ConfigStorage::transactionMutex());
+    AiConfigStore store;
+    AiConfig current;
+    if (!store.load(current, error)) return false;
     if (mcpBaseUrl) current.mcpBaseUrl = *mcpBaseUrl;
     if (changeMode) current.useCloudAssistant = useCloudAssistant;
     if (!AiConfigStore::validateProvider(current, error) ||
         !AiConfigStore::validateMcpBaseUrl(current.mcpBaseUrl, error) ||
         !AiConfigStore::validateOnlineAssistantUrl(current.onlineAssistantUrl, error)) return false;
-    JsonDocument doc;
-    AiConfigStore::writeStoredJson(current, doc);
-    if (!ConfigStorage::getInstance().saveJSONConfig(kAiConfigPath, doc)) {
-        error = "AI_CONFIG_SAVE_FAILED";
-        return false;
-    }
-    error = "";
-    return true;
+    return saveMergedAiConfig(current, error);
 }
 }
 #endif
@@ -163,8 +181,20 @@ bool AiConfigStore::load(AiConfig& out, String& error) {
     error = "AI_STORAGE_UNAVAILABLE";
     return false;
 #else
-    JsonDocument doc;
-    if (ConfigStorage::getInstance().loadJSONConfig(kAiConfigPath, doc) && !readStoredJson(doc, out)) {
+    std::lock_guard<std::recursive_mutex> transaction(ConfigStorage::transactionMutex());
+    JsonDocument device;
+    if (ConfigStorage::getInstance().loadJSONConfig(kDeviceConfigPath, device) &&
+        device["ai"].is<JsonObject>()) {
+        if (!readDeviceJson(device, out)) {
+            error = "AI_INVALID_URL";
+            return false;
+        }
+        error = "";
+        return true;
+    }
+    JsonDocument legacy;
+    if (ConfigStorage::getInstance().loadJSONConfig(kLegacyAiConfigPath, legacy) &&
+        !readStoredJson(legacy, out)) {
         error = "AI_INVALID_URL";
         return false;
     }
@@ -175,19 +205,13 @@ bool AiConfigStore::load(AiConfig& out, String& error) {
 
 bool AiConfigStore::saveProvider(const AiConfig& next, String& error) {
     if (!validateProvider(next, error)) return false;
+    if (!validateMcpBaseUrl(next.mcpBaseUrl, error)) return false;
     if (!validateOnlineAssistantUrl(next.onlineAssistantUrl, error)) return false;
 #ifdef UNIT_TEST
     error = "AI_STORAGE_UNAVAILABLE";
     return false;
 #else
-    JsonDocument doc;
-    writeStoredJson(next, doc);
-    if (!ConfigStorage::getInstance().saveJSONConfig(kAiConfigPath, doc)) {
-        error = "AI_CONFIG_SAVE_FAILED";
-        return false;
-    }
-    error = "";
-    return true;
+    return saveMergedAiConfig(next, error);
 #endif
 }
 

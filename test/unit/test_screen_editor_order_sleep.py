@@ -18,7 +18,7 @@ function run(minified) {
   document:{getElementById:id=>fields[id]||null,createElement:()=>box()}};
  sandbox.window=sandbox;
  const context=vm.createContext(sandbox);
- for(const name of ['screen-panel-model','screen-panel']) {
+ for(const name of ['screen-panel-model','screen-panel-geometry','screen-panel']) {
   const source=fs.readFileSync('web-src/modules/runtime/'+name+'.js','utf8');
   vm.runInContext(minified?minifyJS(source):source,context);
  }

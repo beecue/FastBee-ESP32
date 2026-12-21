@@ -51,6 +51,193 @@ def braced_block(source: str, marker: str) -> str:
 
 
 class ScreenRuntimeLifecycleTests(unittest.TestCase):
+    def test_feedback_recovery_and_global_picture_brightness(self):
+        from test.unit.test_panel_runtime_regressions import PanelRuntimeRegressionTests
+        runtime = RUNTIME_SOURCE.read_text(encoding="utf-8")
+        # Keep the production availability logic, omitting unrelated mic and voice cards.
+        start = runtime.index('const bool feedback = !strcmp(card.systemActionId, "touch-beep")')
+        audio = runtime.index('if (!strcmp(card.systemActionId, "local-audio"))', start)
+        sleep = runtime.index("const bool sleepControl =", audio)
+        slider = runtime.index("if (card.visualType == ScreenVisualType::SLIDER)", sleep)
+        availability = runtime[start:audio] + "\n#endif\n" + runtime[sleep:runtime.rindex("}", sleep, slider)]
+        marker = "if (card.visualType == ScreenVisualType::SLIDER)"
+        brightness = marker + "{" + braced_block(runtime[slider:], marker) + "}"
+        update = runtime.index("if (renderer.setPictureBrightness(")
+        final = runtime[update:runtime.index("#endif", update)]
+        voice = braced_block(runtime, "else if (action.kind == VoiceLocalAction::Light)")
+        cpp = r'''
+#include <cassert>
+#include <cstdio>
+#include <cstring>
+#define FASTBEE_BOARD_OSPTEK_4PRO 1
+#define FASTBEE_ENABLE_AUDIO 1
+#include "screen/ScreenInteraction.h"
+using namespace FastBee::Screen;
+void strlcpy(char* dest,const char* source,size_t n){std::snprintf(dest,n,"%s",source);}
+struct Audio {
+    bool on=true,mute=false,cleaning=false; int level=50;
+    bool enabled()const{return on;}
+    bool muted()const{return mute;}
+    int volume()const{return level;}
+    bool acceptsTones()const{return on && !mute && level;}
+    const char* toneState()const{return cleaning?"cleanup_pending":"idle";}
+} localAudio;
+struct Caps {bool buzzer=false,sleep=true,brightness=true,brightnessContinuous=false; unsigned minVisibleBrightnessPercent=10;} caps;
+struct Device {
+    bool connected=true; unsigned last=0;
+    Device* touch(){return this;} bool ready(){return connected;}
+    Device* display(){return this;} Caps capabilities(){return caps;}
+    bool setBrightness(unsigned n){last=n;return true;}
+} device;
+struct Snapshot {unsigned revision=1,brightnessPercent=70;} state,*snapshot=&state;
+struct Renderer {
+    unsigned level=100;
+    bool setPictureBrightness(unsigned n){bool changed=level!=n;level=n;return changed;}
+} renderer;
+enum class ScreenVisualType { SWITCH, SLIDER };
+struct Card {
+    const char* systemActionId="touch-beep"; bool interactive=true;
+    char error[96]{}; ScreenVisualType visualType=ScreenVisualType::SWITCH; unsigned numericValue=0;
+} card;
+bool brightnessOverridden=false,forceRender=false,accepted=false;
+unsigned appliedBrightness=255,brightnessOverrideRevision=0;
+void refresh(){
+    card.error[0]=0; // The active snapshot clears errors but reuses interactive.
+    @AVAILABILITY@
+    @SLIDER@
+}
+void render(){
+    forceRender=false;
+    @UPDATE@
+}
+void byVoice(){
+    struct {unsigned value=7;} action;
+    char response[96]{};
+    @VOICE@
+}
+int main(){
+    for (unsigned type=0;type<3;++type) {
+        localAudio.on=type!=0;localAudio.mute=type==1;localAudio.level=type==2?0:50;
+        refresh();assert(!card.interactive && card.error[0]);
+        localAudio=Audio{};refresh();assert(card.interactive && !card.error[0]);
+    }
+    caps.buzzer=true;localAudio.on=false;refresh();assert(card.interactive && !card.error[0]);
+    card.systemActionId="sleep-time";
+    device.connected=false;refresh();assert(!card.interactive && card.error[0]);
+    device.connected=true;refresh();assert(card.interactive && !card.error[0]);
+    render();assert(forceRender && renderer.level==70);
+    render();assert(!forceRender);
+    byVoice();assert(accepted && forceRender && device.last==7 && brightnessOverrideRevision==state.revision);
+    render();assert(forceRender && renderer.level==7);
+    card.systemActionId="brightness";card.visualType=ScreenVisualType::SLIDER;
+    refresh();assert(card.interactive && card.numericValue==7);
+    card.systemActionId="volume";localAudio=Audio{};
+    refresh();assert(card.interactive && card.numericValue==50 && device.last==7);
+    localAudio.level=0;localAudio.mute=true;
+    refresh();assert(card.interactive && card.numericValue==0 && localAudio.mute && !card.error[0]);
+    localAudio.on=false;refresh();assert(!card.interactive && card.error[0]);
+    localAudio.on=true;localAudio.cleaning=true;refresh();assert(!card.interactive && card.error[0]);
+    localAudio.cleaning=false;localAudio.level=82;refresh();
+    assert(card.interactive && card.numericValue==82 && !card.error[0] && appliedBrightness==7);
+    card.systemActionId="brightness";
+    brightnessOverridden=false;state.brightnessPercent=0;refresh();render();
+    assert(forceRender && renderer.level==0 && card.numericValue==0);
+}
+'''
+        PanelRuntimeRegressionTests.compile_run(
+            self, cpp.replace("@AVAILABILITY@", availability).replace("@SLIDER@", brightness)
+            .replace("@UPDATE@", final).replace("@VOICE@", voice), [ROOT / "include"])
+
+    def test_wake_routes_only_to_a_visible_full_voice_card_after_render(self):
+        runtime = RUNTIME_SOURCE.read_text(encoding="utf-8")
+        compiler = shutil.which("g++") or shutil.which("clang++")
+        if compiler is None:
+            self.skipTest("A C++17 compiler is required")
+        cpp = r'''
+#include <cassert>
+#include <cstdint>
+#include <cstring>
+enum class ScreenCardKind { SYSTEM, CONTROL };
+enum class ScreenVisualType { ACTION, SWITCH };
+struct Card {
+    ScreenCardKind kind = ScreenCardKind::SYSTEM;
+    ScreenVisualType visualType = ScreenVisualType::ACTION;
+    const char* systemActionId = "voice-chat";
+};
+struct Page { size_t firstCard, cardCount; bool large = true; };
+struct ScreenPanelSnapshot {
+    uint8_t activePageIndex = 0, pageCount = 4, cardCount = 5;
+    Page pages[4]{{0,1},{1,1},{2,1},{3,2}};
+    Card cards[5]{};
+};
+struct StripeRenderer {
+    bool canWakeOnCard(const Card&, const Page& page) const { return page.large; }
+};
+int voiceWakePage(const ScreenPanelSnapshot& panel, const StripeRenderer& renderer) {
+''' + braced_block(runtime, "int voiceWakePage(") + r'''
+}
+int main() {
+    ScreenPanelSnapshot panel;
+    StripeRenderer renderer;
+    panel.cards[0].systemActionId = "clock";
+    panel.cards[2].kind = ScreenCardKind::CONTROL;
+    panel.cards[3].systemActionId = "local-audio";
+    panel.cards[4].visualType = ScreenVisualType::SWITCH;
+    for (unsigned i = 0; i < panel.pageCount; ++i) {
+        panel.activePageIndex = i;
+        assert(voiceWakePage(panel, renderer) == 1);
+    }
+    panel.cards[4].visualType = ScreenVisualType::ACTION;
+    assert(voiceWakePage(panel, renderer) == 3);
+    panel.activePageIndex = 2;
+    assert(voiceWakePage(panel, renderer) == 1);
+    panel.pages[1].large = false;
+    assert(voiceWakePage(panel, renderer) == 3);
+    panel.cardCount = 4;
+    assert(voiceWakePage(panel, renderer) == -1);
+    panel.pageCount = 0;
+    assert(voiceWakePage(panel, renderer) == -1);
+}
+'''
+        with tempfile.TemporaryDirectory(prefix="fastbee-screen-wake-") as tmp:
+            path = pathlib.Path(tmp) / "wake.cpp"
+            binary = path.with_suffix(".exe")
+            path.write_text(cpp, encoding="utf-8")
+            subprocess.run([compiler, "-std=c++17", "-Wall", "-Werror", str(path),
+                            "-o", str(binary)], check=True, timeout=45)
+            subprocess.run([str(binary)], check=True, timeout=10)
+        route = braced_block(runtime, "if (localAudio.serviceWakePage(wakeEligible))")
+        self.assertLess(route.index("controlSession.reset()"), route.index("setActivePage("))
+        self.assertIn("localAudio.cancelHandsFree()", route)
+        self.assertIn("wakePage != snapshot->activePageIndex) continue", route)
+        self.assertNotIn("beginHandsFreeCapture", route)
+        gate = runtime[runtime.index("const bool wakeEligible"):runtime.index("if (localAudio.serviceWakePage")]
+        for key in ("destination >= 0", "!gesture.down", "!renderer.navigationOpen()", "!confirmationCardId[0]",
+                    "wakeRevision != snapshot->revision", "destination != wakePage", "now - wakeRoutedAt",
+                    "requestedRefresh", "localAudio.cancelHandsFree()"):
+            self.assertIn(key, gate)
+        start = runtime.index("if (!renderer.render(*snapshot, confirmationCardId")
+        admit = runtime.index("localAudio.beginHandsFreeCapture()")
+        self.assertEqual(runtime.count("localAudio.beginHandsFreeCapture()"), 1)
+        self.assertLess(start, admit)
+        self.assertIn("wakeRevision && !sleeping", runtime[start:admit])
+        self.assertIn("!voiceVisible || faultFlags || renderRetryPending", runtime[start:admit])
+        self.assertIn("wakeRevision && point.pressed) gesture.suppressUntilRelease", runtime)
+
+    def test_wake_consent_needs_a_second_visible_tap_on_the_same_page(self):
+        source = RUNTIME_SOURCE.read_text(encoding="utf-8")
+        consent = braced_block(source, "if (gesture.handsChoice ||")
+        for check in ("handsHit != gesture.handsChoice", "gesture.tapTarget != audioHit",
+                      "gesture.pageIndex != snapshot->activePageIndex", "gesture.tapCancelled",
+                      "state.refreshRequested.load", "handsRevision && handsDisplayed",
+                      "now - handsAt < 15000U", "handsHit == 2 && confirm && !wake.handsFree",
+                      "handsHit == 4 && wake.handsFree", "localAudio.setWakeHandsFree(enable)"):
+            self.assertIn(check, consent)
+        self.assertNotIn("beginVoiceCapture", consent)
+        self.assertIn("handsDisplayed = !faultFlags && handsRevision && !displayedTicket", source)
+        self.assertIn("localAudio.wakePending()", source)
+        self.assertNotIn("我在，请按住说话", source)
+
     def test_task_handle_survives_cleanup_and_state_lock_contention(self):
         compiler = shutil.which("g++") or shutil.which("clang++")
         if compiler is None:

@@ -1081,6 +1081,14 @@ static void test_wifi_provisioning_manager_api_guard() {
         "Both must use the same PeripheralManager resource mutex as updateConfig");
     TestLog::step("updateConfig-consistent mutex guard present in both functions");
 
+    size_t disconnectPos = beginBody.find("WiFi.disconnect(false)");
+    size_t wifiBeginPos = beginBody.find("WiFi.begin(ssid.c_str(), password.c_str())");
+    TEST_ASSERT_TRUE_MESSAGE(
+        disconnectPos != std::string::npos && wifiBeginPos != std::string::npos &&
+        disconnectPos < wifiBeginPos && beginBody.find("delay(100)") != std::string::npos,
+        "A new trial must clear and settle stale STA state before WiFi.begin");
+    TestLog::step("New trials reset stale STA state before starting the driver connection");
+
     // 试连密码绝不写入日志：所有引用 _wifiProvPassword 的行不得含 LOG
     TEST_ASSERT_TRUE_MESSAGE(
         src.find("_wifiProvPassword") != std::string::npos,

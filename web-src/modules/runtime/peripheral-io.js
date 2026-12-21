@@ -3,6 +3,20 @@
  */
 (function() {
     AppState.registerModule('peripheral-io', {
+        _getPeripheralDiagnosticBlockReason(peripheral) {
+            // A stopped/disabled PWM session must retain read-only status and
+            // explicit disable/stop access; server admission guards new output.
+            if (Number(peripheral?.type) === 57) return '';
+            if (peripheral?.diagnosticBlockedReason === 'protocol.modbus') {
+                return '此串口由 Modbus 协议管理，请到通信协议页面调试；终端收发已禁用，避免干扰总线';
+            }
+            if (peripheral?.enabled === false || peripheral?.diagnosticBlockedReason === 'disabled') {
+                return '外设已禁用，请先在外设配置中启用后再使用诊断';
+            }
+            if (peripheral?.memorySuspended || peripheral?.status?.memorySuspended) return '外设因内存保护暂停，请恢复后重试';
+            return '';
+        },
+
         _periphIoModalBound: false,
         _periphIoSession: null,
 

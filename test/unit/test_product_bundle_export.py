@@ -88,7 +88,7 @@ tests.minimal_structure_and_template_keys = () => {
   assert.strictEqual(bundle.devices[0].serialNumber, 'FBE001122334455');
   assert.strictEqual(bundle.devices[0].firmware_version, 1.0);
   assert.strictEqual(typeof bundle.devices[0].firmware_version, 'number');
-  assert.deepStrictEqual(result.warnings, []);
+  assert.deepStrictEqual(result.warnings.map(w => w.code), ['NO_MODELS']);
   assert.deepStrictEqual(api.validate(bundle), []);
   // 序列化结果不得携带脱敏占位或受控字段
   const text = JSON.stringify(bundle);
@@ -206,7 +206,7 @@ tests.existing_product_uses_target_id = () => {
   const result = api.build(input);
   assert.strictEqual(result.bundle.targetProductId, 1070);
   assert(!Object.prototype.hasOwnProperty.call(result.bundle, 'product'), 'product must be omitted');
-  assert.deepStrictEqual(result.warnings, []);
+  assert.deepStrictEqual(result.warnings.map(w => w.code), ['NO_MODELS']);
   assert.deepStrictEqual(api.validate(result.bundle), []);
   for (const invalid of [0, -3, 1.5, '1070', true]) {
     const bad = fixture('device-minimal.json');
@@ -621,6 +621,18 @@ tests.event_model_requires_string_specs_shape = () => {
   assert(withEvent((m) => { m.specs = { type: 'string', maxLength: 64, extra: 1 }; }).includes('SPECS_FIELD_INVALID'));
 };
 
+tests.command_fanout = () => {
+  const api = loadModule();
+  const rule = { id: 'lights', enabled: true, triggers: [{triggerType: 0, triggerPeriphId: 'group'}],
+    actions: ['a', 'b'].map(targetPeriphId => ({targetPeriphId, actionType: 10, useReceivedValue: true})) };
+  const result = api.build({rules:[rule]});
+  assert.deepStrictEqual(result.bundle.thingsModels.map(m => m.identifier), ['group']);
+  assert.ok(api.build({rules:[rule, {...rule, id:'other'}]}).warnings.some(w => w.code === 'DUPLICATE_IDENTIFIER'));
+  const pending = api.build({rules:[{...rule, enabled:false}]});
+  assert.strictEqual(pending.bundle.thingsModels.length, 0);
+  assert.ok(pending.warnings.some(w => w.code === 'PENDING_RULE'));
+};
+
 tests.bundle_root_key_whitelist = () => {
   const api = loadModule();
   const bundle = api.build(fixture('device-minimal.json')).bundle;
@@ -741,6 +753,7 @@ for _name in (
     'controlled_fields_and_secret_mask_rejected',
     'redacted_cloud_mask_treated_as_masked',
     'event_model_requires_string_specs_shape',
+    'command_fanout',
     'bundle_root_key_whitelist',
     'specs_inner_key_whitelist_by_datatype',
     'product_and_device_field_type_gates',

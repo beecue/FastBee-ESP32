@@ -221,7 +221,6 @@ const MENU_PAGE_ORDER = Object.freeze([
   'rule-script',
   'logs',
   'users',
-  'ai',
   'features',
 ]);
 const CORE_MENU_PAGES = new Set([
@@ -239,7 +238,6 @@ const OPTIONAL_MENU_FEATURES = Object.freeze({
   'rule-script': 'ruleScript',
   logs: 'logViewer',
   users: 'userAdmin',
-  ai: 'aiAssistant',
 });
 
 function uniqueMenus(menus) {

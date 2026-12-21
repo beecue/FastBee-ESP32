@@ -456,9 +456,11 @@ bool ConfigStorage::loadJSONConfigImpl(const String& filename, JsonDocument& con
         LOG_WARNINGF("ConfigStorage: Recovered %s from backup slot", filename.c_str());
     }
 
+#if FASTBEE_ENABLE_STORAGE_CACHE
     File metadataFile = LittleFS.open(loadPath, FILE_READ);
     time_t modTime = metadataFile ? metadataFile.getLastWrite() : 0;
     if (metadataFile) metadataFile.close();
+#endif
 
     // Restore the recovered generation as primary so the next save cannot
     // rotate a corrupt primary over the last known-good backup.

@@ -2,7 +2,7 @@ import { defineConfig } from '@playwright/test';
 import { constrainedDevicePolicy } from './constrained-device-policy';
 
 /**
- * FastBee-Arduino 快速浏览器测试配置
+ * FastBee-ESP32 快速浏览器测试配置
  *
  * 只运行带 @quick 标签的核心测试用例，适用于：
  *   - 开发阶段快速验证

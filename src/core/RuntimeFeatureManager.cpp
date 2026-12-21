@@ -16,6 +16,9 @@
 
 #include "core/FeatureBudget.h"
 #include "core/FeatureFlags.h"
+#if FASTBEE_ENABLE_AUDIO
+#include "core/AudioService.h"
+#endif
 #include "systems/ConfigStorage.h"
 #include "systems/ConfigTransaction.h"
 #include "systems/LoggerSystem.h"
@@ -44,9 +47,7 @@ namespace FastBee {
 // ── 注册与查找 ─────────────────────────────────────────────────────────
 
 bool factoryDefaultEnabled(const RuntimeFeatureManager::FeatureMeta& meta) {
-    // aiAssistant 随出厂镜像启用，但注册表仍保留 defaultEnabled=false，
-    // 避免旧稀疏配置在升级时被强制开启。只有无文件首启/恢复出厂/损坏重建使用此默认。
-    return meta.compiled && (meta.defaultEnabled || strcmp(meta.key, "aiAssistant") == 0);
+    return meta.compiled && meta.defaultEnabled;
 }
 
 void RuntimeFeatureManager::registerFeature(const FeatureMeta& meta) {
@@ -73,6 +74,12 @@ void RuntimeFeatureManager::setRuntimeDisabled(const char* key, const char* reas
     auto* feature = findFeature(key);
     if (!feature) return;
     feature->runtimeDisabled = true;
+#if FASTBEE_ENABLE_AUDIO
+    if (!strcmp(key, "audio")) AudioService::instance().setSuspended(true);
+#if FASTBEE_ENABLE_VOICE_CHAT
+    if (!strcmp(key, "voiceChat")) AudioService::instance().configureVoice(false);
+#endif
+#endif
     feature->runtimeReason[0] = '\0';
     if (reason && reason[0] != '\0') {
         strncpy(feature->runtimeReason, reason, sizeof(feature->runtimeReason) - 1);
@@ -85,6 +92,12 @@ void RuntimeFeatureManager::clearRuntimeDisabled(const char* key) {
     auto* feature = findFeature(key);
     if (!feature) return;
     feature->runtimeDisabled = false;
+#if FASTBEE_ENABLE_AUDIO
+    if (!strcmp(key, "audio")) AudioService::instance().setSuspended(!feature->budgetPassed);
+#if FASTBEE_ENABLE_VOICE_CHAT
+    if (!strcmp(key, "voiceChat")) AudioService::instance().configureVoice(shouldEnable(key));
+#endif
+#endif
     feature->runtimeReason[0] = '\0';
     runtimeDegraded_ = false;
     for (size_t i = 0; i < count_; ++i) {
@@ -191,7 +204,7 @@ void RuntimeFeatureManager::generateDefaults() {
     registerFeature({"mqtts", "MQTTS (加密传输)", "protocol", 0, 43008,
                      FASTBEE_ENABLE_MQTT != 0, false,
                      "TLS handshake ~42KB DRAM (~52KB without PSRAM)", nullptr, 45});
-    registerFeature({"deviceControl", "设备控制面板", "system", 27, 0,
+    registerFeature({"deviceControl", "设备大屏", "system", 27, 0,
                      FASTBEE_ENABLE_DEVICE_CONTROL != 0, false,
                      "No resident device RAM; browser assets streamed; API heap is transient/on-demand", nullptr, 0});
     registerFeature({"screenPanel", "设备屏幕", "peripheral", 80, 69632,
@@ -219,14 +232,6 @@ void RuntimeFeatureManager::generateDefaults() {
                      FASTBEE_ENABLE_USER_ADMIN != 0, false,
                      nullptr, nullptr, 0});
 
-    registerFeature({"aiAssistant", "AI 助手", "system", 180,
-                     FASTBEE_ENABLE_AI != 0 ? 16384 : 0,
-                     FASTBEE_ENABLE_AI != 0 || FASTBEE_ENABLE_MCP_CONFIG != 0, false,
-                     FASTBEE_ENABLE_AI != 0
-                         ? "Single bounded provider worker; 8KB stack and PSRAM response buffers"
-                         : "Browser-hosted MCP connector; no resident device worker",
-                     nullptr, 46, true});
-
     // ═══ D 类：网络扩展（出厂默认禁用，以太网/4G 需按硬件配置手动启用）═══
     registerFeature({"ble", "BLE Bluetooth", "network", 80, 10240,
                      FASTBEE_ENABLE_BLE != 0, false,
@@ -237,6 +242,13 @@ void RuntimeFeatureManager::generateDefaults() {
     registerFeature({"cellular", "4G Cellular", "network", 15, 4096,
                      FASTBEE_ENABLE_CELLULAR != 0, false,
                      "UART2 EC801E-CN", nullptr, 30});
+    // Append options so existing snapshot bit positions remain stable.
+    registerFeature({"audio", "音频播放与采集", "peripheral", 0, 16384,
+                     FASTBEE_ENABLE_AUDIO != 0, false,
+                     "ES8311 本地录放，麦克风仅由屏幕短时授权", nullptr, 32, false});
+    registerFeature({"voiceChat", "AI 语音助手", "system", 0, 16384,
+                     FASTBEE_ENABLE_VOICE_CHAT != 0, false,
+                     "复用企业配对，实屏按住说话、松开发送", "audio", 0, true});
 }
 
 bool RuntimeFeatureManager::mergeLegacyFeatureBundles() {
@@ -289,6 +301,14 @@ void RuntimeFeatureManager::syncBudgetState() {
     for (size_t i = 0; i < count_; ++i) {
         features_[i].budgetPassed = !budgetReg.isDenied(features_[i].meta.key);
     }
+#if FASTBEE_ENABLE_AUDIO
+    const auto* audio = findFeature("audio");
+    AudioService::instance().setSuspended(!audio || !audio->meta.compiled ||
+                                           !audio->budgetPassed || audio->runtimeDisabled);
+#if FASTBEE_ENABLE_VOICE_CHAT
+    if (loaded_) AudioService::instance().configureVoice(shouldEnable("voiceChat") && shouldEnable("audio"));
+#endif
+#endif
 }
 
 // ── 配置加载 / 保存 ────────────────────────────────────────────────────
@@ -497,6 +517,8 @@ bool RuntimeFeatureManager::setUserEnabled(const char* key, bool enabled, bool* 
     auto* feature = findFeature(key);
     if (!feature) return false;
     if (enabled && !feature->meta.compiled) return false;
+    if (enabled && feature->meta.displayName && feature->meta.dependsOn &&
+        !isUserEnabled(feature->meta.dependsOn)) return false;
 
     const bool didChange = feature->userEnabled != enabled;
     feature->userEnabled = enabled;
@@ -532,6 +554,9 @@ bool RuntimeFeatureManager::resetToDefaults() {
     }
     loaded_ = true;
     runtimeDegraded_ = false;
+#if FASTBEE_ENABLE_AUDIO
+    AudioService::instance().configure(false);
+#endif
     syncBudgetState();
     applyDependencyRules();
 
@@ -551,6 +576,13 @@ bool RuntimeFeatureManager::resetToDefaults() {
 bool RuntimeFeatureManager::updateFromJson(const JsonDocument& doc) {
     JsonObjectConst features = doc["features"];
     if (features.isNull()) return false;
+    // Check both entries before applying any changes, independent of JSON order.
+    if (features["voiceChat"]["enabled"].is<bool>() && features["voiceChat"]["enabled"].as<bool>()) {
+        const auto* voice = findFeature("voiceChat");
+        const bool audioRequested = features["audio"]["enabled"].is<bool>()
+            ? features["audio"]["enabled"].as<bool>() : isUserEnabled("audio");
+        if (!voice || !voice->meta.compiled || !audioRequested) return false;
+    }
     bool changed = false;
     for (JsonPairConst kv : features) {
         auto* f = findFeature(kv.key().c_str());
@@ -687,6 +719,11 @@ void RuntimeFeatureManager::estimateFromJson(const JsonDocument& doc, uint32_t& 
                 }
             }
         }
+        if (enabled && st.meta.displayName && st.meta.dependsOn) {
+            JsonObjectConst parent = features[st.meta.dependsOn];
+            enabled = parent["enabled"].is<bool>()
+                ? parent["enabled"].as<bool>() : isUserEnabled(st.meta.dependsOn);
+        }
         if (enabled) {
             flashKB += st.meta.flashKB;
             ramB += st.meta.ramB;
@@ -704,6 +741,19 @@ bool RuntimeFeatureManager::getFeatureStatusJson(size_t index, JsonObject obj) c
     FastBee::setFixedJsonField(obj, "compiled", st.meta.compiled);
     FastBee::setFixedJsonField(obj, "userEnabled", st.userEnabled);
     FastBee::setFixedJsonField(obj, "budgetPassed", st.budgetPassed);
+#if FASTBEE_ENABLE_AUDIO
+    obj.remove("toneState");
+    obj.remove("busyDrops");
+    obj.remove("lastError");
+    if (!strcmp(st.meta.key, "audio")) {
+        const auto& audio = AudioService::instance();
+        FastBee::setFixedJsonField(obj, "onDemand", true);
+        FastBee::setFixedJsonField(obj, "toneState", audio.toneState());
+        FastBee::setFixedJsonField(obj, "busyDrops", audio.busyDrops());
+        if (const char* lastError = audio.error())
+            FastBee::setFixedJsonField(obj, "lastError", lastError);
+    }
+#endif
     if (strcmp(st.meta.key, "ioExpander") == 0 || strcmp(st.meta.key, "i2cSensors") == 0) {
         const bool bootEnabled = strcmp(st.meta.key, "ioExpander") == 0
             ? ioExpanderBootEnabled_ : i2cSensorsBootEnabled_;

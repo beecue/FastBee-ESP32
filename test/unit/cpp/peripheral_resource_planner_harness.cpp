@@ -7,6 +7,7 @@
 #include "core/PeripheralConfig.h"
 #include "core/BoardProfile.h"
 #include "core/PeripheralResourcePlanner.h"
+#include "core/ChipConfig.h"
 
 using namespace FastBee;
 
@@ -260,8 +261,20 @@ void testC3ProfileAndPreflight() {
     PreflightContext acknowledged;
     acknowledged.acknowledgements = ACK_STRAPPING_PIN;
     assert(run(c3, nullptr, 0, makeGpio("strap", 8), PreflightOperation::ADD, acknowledged).allowed);
-    result = run(c3, nullptr, 0, makeGpio("usb", 18));
-    assert(!result.allowed && result.hasIssue(PreflightIssueCode::PIN_USB_SERIAL_JTAG_ACTIVE));
+    for (uint8_t pin : {18, 19}) {
+        result = run(c3, nullptr, 0, makeGpio("usb", pin));
+        assert(!result.allowed && result.hasIssue(PreflightIssueCode::PIN_USB_SERIAL_JTAG_ACTIVE));
+#if defined(CONFIG_IDF_TARGET_ESP32C3)
+        // Restored peripherals hit both chip-level gates without a Web preflight.
+        const bool reserved = memchr(CHIP_RESERVED_PINS, pin, CHIP_RESERVED_PIN_COUNT) != nullptr;
+#if ARDUINO_USB_MODE && ARDUINO_USB_CDC_ON_BOOT
+        assert(reserved && chipIsAbsoluteForbiddenPin(pin));
+#else
+        assert(!reserved && !chipIsAbsoluteForbiddenPin(pin));
+#endif
+        assert(!chipIsAbsoluteForbiddenPin(10) && !chipIsAbsoluteForbiddenPin(20));
+#endif
+    }
     result = run(c3, nullptr, 0, makeGpio("console", 21));
     assert(!result.allowed && result.hasIssue(PreflightIssueCode::PIN_UART0_ACTIVE));
     assert(run(c3, nullptr, 0, makeAdc("adc1", 0)).allowed);

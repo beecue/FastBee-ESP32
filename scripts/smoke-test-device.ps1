@@ -97,6 +97,11 @@ function Test-ReadOnlySafeMatrixCheck {
     if ($method.ToUpperInvariant() -eq "GET") {
         return $true
     }
+    if ($method -ceq "POST" -and $path -ceq "/api/features/voice") {
+        $command = Get-CheckValue -Check $Check -Name "body"
+        return ($command -is [string] -and $command -ceq "command=draft" -and
+                -not (Get-CheckValue -Check $Check -Name "jsonBody"))
+    }
     if ($method.ToUpperInvariant() -ne "POST" -or $path -ne "/api/batch") {
         return $false
     }
@@ -157,6 +162,7 @@ function Test-CheckSemantics {
     $data = Get-ObjectValue -Object $Response -Name "data"
 
     switch ($Name) {
+        "voice-rule-draft" { return (Test-VoiceDraftResponse -Data $data) }
         "system-status" {
             if ($null -eq $data) { return "missing data" }
             if ([string]::IsNullOrWhiteSpace([string](Get-ObjectValue -Object $data -Name "status"))) {
@@ -476,6 +482,9 @@ function Invoke-FastBeeApi {
 
     $headers = @{}
     $headers["X-FastBee-Api-Client"] = "smoke-test"
+    if ($Method -ceq "POST" -and $Path -ceq "/api/features/voice" -and $Body -ceq "command=draft") {
+        $headers["Origin"] = ([uri]$BaseUrl).GetLeftPart([UriPartial]::Authority)
+    }
     if ($script:SessionId) {
         $headers["Authorization"] = "Bearer $script:SessionId"
     }

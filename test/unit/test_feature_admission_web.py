@@ -55,6 +55,10 @@ const cases = {
     assert(!row({active:false, admissionState:'constructor'}).includes('function Object'));
   },
   preview() {
+    elements['features-filter'] = {value:'limited'};
+    assert.equal(moduleApi.renderGroupTables([{...base, savedUserEnabled:false, active:false}]), '');
+    assert(moduleApi.renderGroupTables([{...base, savedUserEnabled:true, active:false}]).includes('Sample'));
+    delete elements['features-filter'];
     assert(row({userEnabled:true, savedUserEnabled:false, active:false}).includes('待保存 · 启用'));
     assert(row({userEnabled:false, savedUserEnabled:true}).includes('待保存 · 停用'));
     assert(row({userEnabled:true, savedUserEnabled:true, requiresRestart:true, bootEnabled:false}).includes('重启后启用'));
@@ -82,6 +86,9 @@ const cases = {
     assert.equal(elements['ram-largest8'].textContent, '32KB');
     assert.equal(elements['ram-active'].textContent, '4.0KB');
     assert(elements['ram-active'].title.includes('静态 RAM 估算'));
+    moduleApi.updateRamMonitor();
+    for (const id of ['ram-free8', 'ram-largest8', 'ram-active'])
+      assert.equal(elements[id].textContent, '--');
     moduleApi._featureState = [{...base}];
     const html = moduleApi.renderGroupTables(moduleApi._featureState);
     assert(html.includes('Flash 估算') && html.includes('RAM 估算'));
@@ -91,6 +98,7 @@ const cases = {
     const known = {instanceScope:'driver_initialization', instanceObserved:true,
       instanceState:'initialized', initializedInstances:2};
     let html = row(known);
+    assert(html.includes('已初始化 2 个实例'));
     assert(html.includes('已准入') && !html.includes('实例状态未确认'));
     assert(!html.includes('驱动已初始化') && !html.includes('实例已停止'));
     assert(!html.includes('不等于物理工作正常'));
@@ -106,6 +114,7 @@ const cases = {
       instanceState:'initialized', initializedInstances:2};
     for (const count of [undefined,null,0,-1,1.5,65536,'2','<img src=x>',NaN,Infinity]) {
       const html = row({...known, initializedInstances:count});
+      assert(!html.includes(' 个实例'));
       assert(html.includes('已准入') && !html.includes('实例状态未确认'));
       assert(!html.includes('<img'));
     }
@@ -209,6 +218,39 @@ const cases = {
     assert(!row({...scope,instanceState:'running'}).includes('实例运行中'));
     assert(!row({...scope,instanceState:'allocated',instanceObserved:false}).includes('TLS 对象已分配'));
   },
+  async stale() {
+    moduleApi.renderFeatureList = () => {};
+    let finish;
+    response = new Promise(resolve => { finish = resolve; });
+    const old = moduleApi.loadFeatureStatus();
+    response = {success:true,data:{features:[{...base,name:'new'}]}};
+    await moduleApi.loadFeatureStatus();
+    finish({success:true,data:{features:[]}});
+    await old;
+    assert.equal(moduleApi._featureState[0].name, 'new');
+    moduleApi.onFeatureToggle('sample', false);
+    assert(moduleApi._featureDirty);
+    moduleApi.onFeatureToggle('sample', true);
+    assert(!moduleApi._featureDirty);
+  },
+  async font() {
+    moduleApi.renderFeatureList = () => {};
+    const lcd = {...base, key:'lcd', savedUserEnabled:true, userEnabled:true};
+    const font = {...lcd, key:'lcdGb2312', name:'GB2312', dependsOn:'lcd'};
+    moduleApi._featureState = [lcd, font];
+    await moduleApi.onFeatureToggle('lcd', false);
+    assert.equal(font.userEnabled, false);
+    assert.equal(font.savedUserEnabled, true);
+    assert(moduleApi.buildFeatureRow(font).includes('待保存 · 停用'));
+    await moduleApi.onFeatureToggle('lcd', true);
+    assert.equal(font.userEnabled, true);
+    assert(!moduleApi._featureDirty);
+    await moduleApi.onFeatureToggle('lcdGb2312', false);
+    await moduleApi.onFeatureToggle('lcd', false);
+    await moduleApi.onFeatureToggle('lcd', true);
+    assert.equal(font.userEnabled, false);
+    assert(moduleApi._featureDirty);
+  },
   async load() {
     response = {success:true, data:{features:[{...base, userEnabled:false}], summary:{activeRamB:0}}};
     moduleApi.renderFeatureList = () => {};
@@ -258,6 +300,12 @@ class FeatureAdmissionWebTests(unittest.TestCase):
 
     def test_status_load_captures_saved_intent_before_editing(self):
         self.run_case('load')
+
+    def test_refresh_race_and_reverting_an_edit(self):
+        self.run_case('stale')
+
+    def test_lcd_dependency_preview_and_undo_preserve_the_font_draft(self):
+        self.run_case('font')
 
     def test_instance_observation_remains_separate_from_intent_and_admission(self):
         self.run_case('instances')

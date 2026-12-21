@@ -18,7 +18,6 @@
     var clone = helpers.clone;
     var finiteNumber = helpers.finiteNumber;
     var clamp = helpers.clamp;
-    var snap = helpers.snap;
     var safeId = helpers.safeId;
     var defaultConfig = helpers.defaultConfig;
     var normalizeConfig = helpers.normalizeConfig;
@@ -31,14 +30,11 @@
     }
     var isControlChoice = helpers.isControlChoice;
     var isWeatherChoice = helpers.isWeatherChoice;
-    var rectsOverlap = helpers.rectsOverlap;
     var displayStateMeta = helpers.displayStateMeta;
-    var weatherIconMarkup = helpers.weatherIconMarkup;
-    var cardIconMarkup = helpers.cardIconMarkup;
+    var capabilityKey = { motor: 'motorControls', 'sleep-time': 'sleep', 'touch-beep': 'buzzer', 'confirm-idle': 'controlConfirmIdle', brightness: 'brightnessContinuous', restart: 'systemRestart' };
     var rotationDegrees = helpers.rotationDegrees;
     var rotatedSize = helpers.rotatedSize;
     var rotateRect = helpers.rotateRect;
-    var unrotateRect = helpers.unrotateRect;
     var methods = {
         _spModel: null,
         _screenPanelEventsBound: false,
@@ -80,37 +76,6 @@
                 maxCards: finiteNumber(raw && (raw.maxCards || raw.cardLimit), DEFAULT_LIMITS.maxCards),
                 maxCardsPerPage: finiteNumber(raw && (raw.maxCardsPerPage || raw.pageCardLimit), DEFAULT_LIMITS.maxCardsPerPage)
             };
-        },
-
-        _spCurrentPage() {
-            var model = this._spEnsureModel();
-            return model.config.pages.find(function(page) { return page.id === model.selectedPageId; }) || model.config.pages[0];
-        },
-
-        _spCurrentCard() {
-            var model = this._spEnsureModel();
-            var page = this._spCurrentPage();
-            return page && page.cards.find(function(card) { return card.id === model.selectedCardId; }) || null;
-        },
-
-        _spReferenceSize(page, config) {
-            return helpers.referenceSize(page, config, this);
-        },
-
-        _spSetMessage(message, tone) {
-            var element = screenElement('sp-page-message');
-            if (!element) return;
-            element.textContent = message || '';
-            element.classList.toggle('fb-hidden', !message);
-            element.classList.toggle('is-error', tone === 'error');
-            element.classList.toggle('is-success', tone === 'success');
-        },
-
-        _spSetLayoutError(message) {
-            var element = screenElement('sp-layout-error');
-            if (!element) return;
-            element.textContent = message || '';
-            element.classList.toggle('fb-hidden', !message);
         },
 
         _spPersistDraftSoon() {
@@ -168,7 +133,7 @@
                 model.historyDraft = draft.historyDraft; model.historyDirty = !helpers.configEqual(model.historyDraft, model.historyConfig);
             }
             this._spMarkDirty();
-            if (draft.conflict) this._spSetMessage('草稿已恢复，但与设备配置有冲突。请先导出草稿，再核对设备配置。', 'error');
+            if (draft.conflict) this._spConflictMessage();
         },
 
         _spRestoreDraft(serverConfig, revision) {
@@ -196,9 +161,14 @@
             }
         },
 
-        _spPushUndo() {
+        _spSnapshot(config) {
             var model = this._spEnsureModel();
-            model.undo.push(clone(model.config));
+            return { config: config || clone(model.config), page: model.selectedPageId, card: model.selectedCardId, mode: model.propertyMode };
+        },
+
+        _spPushUndo(config) {
+            var model = this._spEnsureModel();
+            model.undo.push(this._spSnapshot(config));
             if (model.undo.length > HISTORY_LIMIT) model.undo.shift();
             model.redo = [];
         },
@@ -222,7 +192,8 @@
             var model = this._spEnsureModel();
             var dirty = screenElement('sp-dirty-state');
             if (dirty) {
-                dirty.textContent = (model.dirty || model.weatherDirty || model.historyDirty) ? '有未保存修改' : '已保存';
+                dirty.textContent = (model.dirty || model.weatherDirty || model.historyDirty) ? '有未保存修改' :
+                    model.persisted === false ? '默认布局' : '已保存';
                 dirty.classList.toggle('is-dirty', model.dirty || model.weatherDirty || model.historyDirty);
             }
             var undo = screenElement('sp-undo');
@@ -290,7 +261,7 @@
             if (card.kind === 'bar' && card.sourceRefs && card.sourceRefs.length) {
                 var match = (state.cards || []).find(function(item) {
                     return item.id === card.id && item.sourceRef === card.sourceRef &&
-                        JSON.stringify((item.series || []).map(function(series) { return series.sourceRef; })) === JSON.stringify(card.sourceRefs);
+                        JSON.stringify((item.series || []).map(series => series.sourceRef)) === JSON.stringify(card.sourceRefs);
                 });
                 if (match) return match;
                 return { series: card.sourceRefs.map(function(sourceRef) {
@@ -318,6 +289,9 @@
             element.style.top = (rect.y * heightScale * 100 / output.height) + '%';
             element.style.width = (rect.w * 100 / output.width) + '%';
             element.style.height = (rect.h * heightScale * 100 / output.height) + '%';
+            if (card.kind === 'voice-chat') {
+                element.classList.toggle('is-voice-dialog', rect.w >= 180 && Math.round(rect.h * heightScale) >= 148);
+            }
         },
 
         _spRenderSurface(surface, page, editing, config) {
@@ -333,17 +307,17 @@
             {
                 var footer = document.createElement('nav'); footer.className = 'sp-device-footer';
                 footer.style.height = (footerRatio * 100) + '%';
-                var index = config.pages.indexOf(page);
-                var ids = [config.settings.homePageId].concat(config.settings.bottomNavPageIds || []).concat(config.pages.map(function(item) { return item.id; }));
-                var navPages = ids.filter(function(id, index) { return ids.indexOf(id) === index; }).map(function(id) { return config.pages.find(function(item) { return item.id === id; }); }).filter(Boolean);
+                var ids = [config.settings.homePageId].concat(config.settings.bottomNavPageIds || []).concat(config.pages.map(item => item.id));
+                var navPages = ids.filter(function(id, index) { return ids.indexOf(id) === index; }).map(function(id) { return config.pages.find(item => item.id === id); }).filter(Boolean);
                 var more = config.pages.length > 5;
                 navPages = navPages.slice(0, more ? 4 : 5);
                 if (more) navPages.push({ id: '__more__', title: '更多' });
                 footer.style.gridTemplateColumns = 'repeat(' + Math.max(1, navPages.length) + ', minmax(0, 1fr))';
-                footer.innerHTML = navPages.map(function(item) {
+                footer.innerHTML = navPages.map(item => {
                     var active = item.id === page.id;
                     return '<button type="button"' + (active ? ' class="is-active" aria-current="page"' : '') +
-                        ' data-sp-editor-page="' + escapeHtml(item.id) + '">' + escapeHtml(item.title) + '</button>';
+                        ' data-sp-editor-page="' + escapeHtml(item.id) + '">' + this._spPageIcon(item, config) +
+                        '<span>' + escapeHtml(item.title) + '</span></button>';
                 }).join('');
                 surface.appendChild(footer);
             }
@@ -365,7 +339,8 @@
                 if (editing) {
                     element.setAttribute('tabindex', '0');
                     element.setAttribute('aria-label', (card.title || CARD_LABELS[card.kind]) + '，' + CARD_LABELS[card.kind]);
-                    if (page.layoutMode === 'canvas') {
+                    element.classList.toggle('is-locked', !!card.editorLocked);
+                    if (page.layoutMode === 'canvas' && !card.editorLocked) {
                         var handle = document.createElement('button');
                         handle.type = 'button';
                         handle.className = 'sp-resize-handle';
@@ -383,13 +358,14 @@
             var model = this._spEnsureModel();
             var container = screenElement('sp-page-tabs');
             if (!container || model.orderPointer) return;
-            container.innerHTML = model.config.pages.map(function(page) {
+            container.innerHTML = model.config.pages.map(page => {
                 var active = page.id === model.selectedPageId;
                 return '<button type="button" class="sp-page-tab' + (active ? ' is-active' : '') + '" data-page-id="' + escapeHtml(page.id) +
-                    '" role="tab" aria-selected="' + active + '" title="拖动调整页面顺序"><span class="sp-sort-handle" aria-hidden="true">↕</span>' + escapeHtml(page.title) +
-                    (page.id === model.config.settings.homePageId ? '<span class="sp-home-mark">首页</span>' : '') + '</button>';
+                    '" role="tab" aria-selected="' + active + '" title="拖动调整页面顺序"><span class="sp-sort-handle" aria-hidden="true">' +
+                    this._spPageIcon(page, model.config) + '</span>' + escapeHtml(page.title) +
+                    (page.id === model.config.settings.homePageId && page.title !== '首页' ? '<span class="sp-home-mark">首页</span>' : '') + '</button>';
             }).join('');
-            var currentIndex = model.config.pages.findIndex(function(page) { return page.id === model.selectedPageId; });
+            var currentIndex = model.config.pages.findIndex(page => page.id === model.selectedPageId);
             var moveUp = screenElement('sp-page-up');
             var moveDown = screenElement('sp-page-down');
             if (moveUp) moveUp.disabled = currentIndex <= 0;
@@ -400,7 +376,7 @@
             var model = this._spEnsureModel();
             var page = this._spCurrentPage();
             if (!page || model.pointer || model.orderPointer) return;
-            this._spRenderSurface(screenElement('sp-editor-canvas'), page, true);
+            this._spRenderSurface(screenElement('sp-editor-canvas'), page, !model.preview);
             this._spLoadVisibleHistories(page);
         },
 
@@ -411,16 +387,11 @@
             setValue('sp-theme-id', settings.themeId || 'dark');
             setValue('sp-background-id', settings.background && settings.background.presetId || 'solid');
             setValue('sp-brightness', finiteNumber(settings.brightnessPercent, 70));
-            var output = screenElement('sp-brightness-output');
-            var continuous = model.capabilities.brightnessContinuous !== false;
-            var brightness = screenElement('sp-brightness'); if (brightness) brightness.disabled = !continuous;
-            if (output) output.textContent = continuous ? (Number(settings.brightnessPercent) === 0 ? '最低亮度' : finiteNumber(settings.brightnessPercent, 70) + '%') : this._spSystemActionReason('brightness');
             setValue('sp-confirm-idle', finiteNumber(settings.controlConfirmIdleSeconds, 60));
-            var beep = screenElement('sp-touch-beep'); if (beep) { beep.checked = settings.touchBeepEnabled !== false; beep.disabled = this._spSystemActionSupport('buzzer') === false; }
-            var beepInfo = screenElement('sp-beep-capability');
-            if (beepInfo) beepInfo.textContent = this._spSystemActionSupport('buzzer') === false ? this._spSystemActionReason('buzzer') : '触摸时播放短提示音';
+            var beep = screenElement('sp-touch-beep');
+            if (beep) beep.checked = settings.touchBeepEnabled !== false;
             var nav = screenElement('sp-bottom-nav');
-            if (nav) nav.innerHTML = model.config.pages.map(function(page) { return '<option value="' + escapeHtml(page.id) + '"' + ((settings.bottomNavPageIds || []).indexOf(page.id) >= 0 ? ' selected' : '') + '>' + escapeHtml(page.title) + '</option>'; }).join('');
+            if (nav) nav.innerHTML = model.config.pages.map(page => '<option value="' + escapeHtml(page.id) + '"' + ((settings.bottomNavPageIds || []).indexOf(page.id) >= 0 ? ' selected' : '') + '>' + escapeHtml(page.title) + '</option>').join('');
             var allowRestart = screenElement('sp-allow-restart');
             if (allowRestart) allowRestart.checked = settings.allowSystemRestart === true;
             this._spRenderSystemCapabilities();
@@ -441,8 +412,11 @@
 
         _spSystemActionSupport(kind) {
             var capabilities = this._spEnsureModel().capabilities || {};
-            var direct = { 'sleep-time': 'sleep', 'touch-beep': 'buzzer', 'confirm-idle': 'controlConfirmIdle', brightness: 'brightnessContinuous', sleep: 'sleep', buzzer: 'buzzer', restart: 'systemRestart' };
-            if (Object.prototype.hasOwnProperty.call(capabilities, direct[kind])) return capabilities[direct[kind]] !== false;
+            if (kind === 'motor') return capabilities.motorControls !== false;
+            if (kind === 'local-audio' || kind === 'voice-chat' || kind === 'volume') return Array.isArray(capabilities.systemActions) && capabilities.systemActions.includes(kind);
+            if (kind === 'touch-beep' && typeof capabilities.touchBeep === 'boolean') return capabilities.touchBeep;
+            var direct = capabilities[capabilityKey[kind] || kind];
+            if (direct !== undefined) return direct !== false;
             var actions = capabilities.systemActions || capabilities.displayActions || {};
             if (kind === 'sleep-time') kind = 'sleep';
             if (kind === 'touch-beep') kind = 'buzzer';
@@ -453,42 +427,58 @@
         _spSystemActionReason(kind) {
             var model = this._spEnsureModel();
             var caps = model.capabilities || {};
-            var key = { 'sleep-time': 'sleep', 'touch-beep': 'buzzer', 'confirm-idle': 'controlConfirmIdle', brightness: 'brightnessContinuous', restart: 'systemRestart' }[kind] || kind;
-            var reason = (caps.disabledReasons || {})[key];
+            if (kind === 'voice-chat' || kind === 'local-audio') return '请检查触屏和音频功能配置';
+            if (kind === 'touch-beep' && caps.disabledReasons?.touchBeep) return caps.disabledReasons.touchBeep;
+            var reason = caps.disabledReasons?.[capabilityKey[kind] || kind];
             if (reason) return reason;
-            if (caps.touchReady === false && caps.touchConfigured) return '触摸控制器未就绪，正在重试';
-            if (caps.touchWake === false && model.application.runtime && model.application.runtime.running) return '触摸输入不可用，请检查显示外设的触摸配置';
-            return '当前显示设备未提供“' + CARD_LABELS[kind] + '”功能';
+            if (caps.touchReady === false && caps.touchConfigured) return '触摸未就绪，正在重试';
+            if (caps.touchWake === false && model.application.runtime?.running) return '请检查触摸配置';
+            return CARD_LABELS[kind] + '不可用';
+        },
+
+        _spBrightness(value) {
+            var output = screenElement('sp-brightness-output');
+            if (output) output.textContent = this._spSystemActionSupport('brightness') === false ? this._spSystemActionReason('brightness') :
+                (this._spEnsureModel().capabilities.brightnessSoftware === true ? '画面' : '') + (Number(value) ? value + '%' : '最低亮度');
         },
 
         _spRenderSystemCapabilities() {
             var model = this._spEnsureModel();
+            screenElement('sp-generate-four-screen')?.classList.toggle('fb-hidden', !model.capabilities?.fourPageTemplate);
             var container = screenElement('sp-system-capabilities');
             var reasons = [];
             document.querySelectorAll('[data-sp-add]').forEach((button) => {
                 var kind = button.dataset.spAdd;
-                if (SYSTEM_ACTION_KINDS.indexOf(kind) < 0) return;
+                if (kind !== 'motor' && SYSTEM_ACTION_KINDS.indexOf(kind) < 0) return;
                 var unavailable = this._spSystemActionSupport(kind) === false;
                 button.disabled = unavailable;
                 button.draggable = !unavailable;
+                if (kind === 'volume') {
+                    button.classList.toggle('fb-hidden', unavailable);
+                    button.title = '触屏调节 1–100%，重启后恢复';
+                    return;
+                }
                 button.title = unavailable ? this._spSystemActionReason(kind) : CARD_LABELS[kind];
                 if (unavailable && reasons.indexOf(button.title) < 0) reasons.push(button.title);
+                if (kind === 'voice-chat') {
+                    var hint = screenElement('sp-voice-hint');
+                    button.title = unavailable ? button.dataset.disabledHint : button.dataset.readyHint;
+                    if (hint) hint.textContent = button.title;
+                }
             });
             if (container) {
                 container.textContent = reasons.join('；');
                 container.classList.toggle('fb-hidden', !reasons.length);
             }
-            [['sp-brightness', 'brightness'], ['sp-touch-beep', 'buzzer']].forEach(([id, kind]) => {
+            [['sp-brightness', 'brightness'], ['sp-touch-beep', 'touch-beep']].forEach(([id, kind]) => {
                 var input = screenElement(id);
                 if (!input) return;
                 input.disabled = this._spSystemActionSupport(kind) === false;
                 input.title = input.disabled ? this._spSystemActionReason(kind) : '';
             });
-            var output = screenElement('sp-brightness-output');
-            if (output) output.textContent = this._spSystemActionSupport('brightness') === false ? this._spSystemActionReason('brightness') :
-                (Number(model.config.settings.brightnessPercent) === 0 ? '最低亮度' : finiteNumber(model.config.settings.brightnessPercent, 70) + '%');
+            this._spBrightness(model.config.settings.brightnessPercent);
             var beepInfo = screenElement('sp-beep-capability');
-            if (beepInfo) beepInfo.textContent = this._spSystemActionSupport('buzzer') === false ? this._spSystemActionReason('buzzer') : '触摸时播放短提示音';
+            if (beepInfo) beepInfo.textContent = this._spSystemActionSupport('touch-beep') === false ? this._spSystemActionReason('touch-beep') : '触摸时播放短提示音';
             this._spRenderAutoSleep();
         },
 
@@ -503,9 +493,9 @@
             var config = model.historyDraft || model.historyConfig || { enabled: false, sourceAllowlist: [] };
             var allowlist = config.sourceAllowlist || [];
             var choices = [{ ref: '__all__', label: '全部已开启记录的数值来源' }].concat(model.choices.filter(function(choice) {
-                return !isControlChoice(choice) && String(choice.type || '').toLowerCase() === 'number';
+                return choiceRef(choice) !== 'system.wifiRssi' && helpers.isNumericChoice(choice);
             }));
-            allowlist.forEach(function(ref) { if (!choices.some(function(item) { return choiceRef(item) === ref; })) choices.push({ ref: ref, label: ref + '（不可用，保留）', preserve: true }); });
+            allowlist.forEach(function(ref) { if (!choices.some(item => choiceRef(item) === ref)) choices.push({ ref: ref, label: ref + '（不可用，保留）', preserve: true }); });
             sourceSelect.innerHTML = choices.map(function(choice) { var ref = choiceRef(choice); return '<option value="' + escapeHtml(ref) + '"' +
                 (allowlist.indexOf(ref) >= 0 || ref === '__all__' && !allowlist.length ? ' selected' : '') + (choice.preserve ? ' disabled data-preserve="true"' : '') + '>' + escapeHtml(choiceLabel(choice)) + '</option>'; }).join('');
 
@@ -530,7 +520,7 @@
             if (!model.historyConfig) return;
             var selected = Array.from(screenElement('sp-history-sources').options).filter(function(option) {
                 return option.selected || option.dataset.preserve === 'true';
-            }).map(function(option) { return option.value; });
+            }).map(option => option.value);
             model.historyDraft = Object.assign({}, model.historyConfig, { enabled: screenElement('sp-history-enabled').checked,
                 sourceAllowlist: selected.indexOf('__all__') >= 0 ? [] : selected });
             model.historyDirty = JSON.stringify(model.historyDraft) !== JSON.stringify(model.historyConfig);
@@ -541,7 +531,7 @@
             var model = this._spEnsureModel();
             model.propertyMode = typeof mode === 'string' ? mode : mode === true ? 'global' : this._spCurrentCard() ? 'component' : 'page';
             model.globalProperties = model.propertyMode === 'global';
-            var inspector = screenElement('sp-inspector'); if (inspector) inspector.classList.add('is-open');
+            this._spShowInspector(true);
             this._spRenderInspector();
         },
 
@@ -556,6 +546,7 @@
             var toggle = function(id, show) { var el = screenElement(id); if (el) el.classList.toggle('fb-hidden', !show); };
             toggle('sp-global-properties', mode === 'global');
             toggle('sp-component-inspector', component);
+            this._spRenderGeometry(component && card);
             toggle('sp-weather-properties', mode === 'weather' || component && card && card.kind === 'weather');
             toggle('sp-history-properties', mode === 'history' || component && card && card.kind === 'line');
             toggle('sp-page-properties', mode === 'page');
@@ -595,16 +586,19 @@
                 this._spChoiceOptions(screenElement('sp-card-source-' + seriesIndex), dataChoices,
                     card.sourceRefs && card.sourceRefs[seriesIndex] || '', '不添加对比来源');
             }
-            this._spChoiceOptions(screenElement('sp-card-control'), model.choices.filter(function(choice) { return card.kind === 'motor' ? choice.type === 'motor' : isControlChoice(choice) && choice.type !== 'motor'; }), card.controlRef, '请选择控制项');
+            var motor = card.kind === 'motor';
+            var controls = model.choices.filter(motor ? helpers.isMotorChoice : choice => isControlChoice(choice) && choice.type !== 'motor');
+            this._spChoiceOptions(screenElement('sp-card-control'), controls, card.controlRef,
+                motor ? (controls.length ? '选择电机' : '请先配置 Modbus 电机') : '请选择控制项');
 
             this._spChoiceOptions(screenElement('sp-card-target-page'), model.config.pages, card.targetPageId, '选择目标页');
 
             var display = screenElement('sp-card-display');
             if (display) {
                 var displayOptions = card.kind === 'control' ? [['switch', '开关'], ['action', '执行一次'], ['number', '数值调节']] : [[card.display || CARD_DEFAULTS[card.kind].display, CARD_LABELS[card.kind]]];
-                display.innerHTML = displayOptions.map(function(option) { return '<option value="' + option[0] + '">' + option[1] + '</option>'; }).join('');
+                display.innerHTML = displayOptions.map(option => '<option value="' + option[0] + '">' + option[1] + '</option>').join('');
                 display.value = card.display || '';
-                display.disabled = card.kind === 'control' && model.choices.some(function(choice) { return choiceRef(choice) === card.controlRef; });
+                display.disabled = card.kind === 'control' && model.choices.some(choice => choiceRef(choice) === card.controlRef);
             }
             var values = {
                 'sp-card-unit': card.unit || '', 'sp-card-precision': finiteNumber(card.precision, 1),
@@ -623,12 +617,13 @@
         _spRenderAll() {
             var model = this._spEnsureModel();
             if (!screenElement('screen-panel-page')) return;
-            if (!model.config.pages.some(function(page) { return page.id === model.selectedPageId; })) model.selectedPageId = model.config.pages[0].id;
+            if (!model.config.pages.some(page => page.id === model.selectedPageId)) model.selectedPageId = model.config.pages[0].id;
             var page = this._spCurrentPage();
             this._spEnsurePageRects(page);
             this._spRenderSettings();
             this._spRenderPageTabs();
             this._spMountInspector();
+            this._spRenderCanvasTools();
             this._spRenderPreview();
             var title = screenElement('sp-editor-title'); if (title) title.textContent = page.title;
             this._spRenderDirtyState();
@@ -646,12 +641,13 @@
             var root = screenElement('screen-panel-page');
             if (!root || this._screenPanelEventsRoot === root) return;
             this._screenPanelEventsRoot = root;
+            root.querySelectorAll('[data-sp-add]').forEach(button =>
+                button.insertAdjacentHTML('afterbegin', this._spIcon(button.dataset.spAdd)));
 
             root.addEventListener('click', (event) => {
                 if (Date.now() < (this._spEnsureModel().suppressClickUntil || 0) && event.target.closest('.sp-page-tab, .sp-panel-card')) { event.preventDefault(); return; }
                 if (!event.target.closest('.sp-more summary')) root.querySelector('.sp-more')?.removeAttribute('open');
-                var section = event.target.closest('[data-sp-section]');
-                if (section) { root.querySelector('.sp-toolbox-content').scrollTop = screenElement(section.dataset.spSection).offsetTop; return; }
+                if (this._spCanvasClick(event)) return;
                 var nav = event.target.closest('[data-sp-nav]');
                 if (nav) { this._spNavigate(nav.dataset.spNav, nav.dataset.spTargetTab); return; }
                 var pageTab = event.target.closest('.sp-page-tab[data-page-id]');
@@ -692,6 +688,8 @@
                     case 'sp-refresh-btn': this.loadScreenPanelPage({ noCache: true, preserveDraft: true }); break;
                     case 'sp-preview-refresh-btn': this._spRefreshState(true); break;
                     case 'sp-generate-three-screen': this._spGenerateThreeScreenTemplate(); break;
+                    case 'sp-generate-four-screen': this._spGenerateThreeScreenTemplate(true); break;
+                    case 'sp-page-motor': this._spAddPage('motor'); break;
                     case 'sp-page-add': this._spAddPage(); break;
                     case 'sp-page-rename': this._spRenamePage(); break;
                     case 'sp-page-up': this._spMovePage(-1); break;
@@ -715,18 +713,20 @@
                     case 'sp-component-properties': this._spOpenProperties('component'); break;
                     case 'sp-history-settings': this._spOpenProperties('history'); break;
                     case 'sp-weather-settings': this._spOpenProperties('weather'); break;
-                    case 'sp-properties-close': screenElement('sp-inspector').classList.remove('is-open'); screenElement('sp-properties-toggle').focus(); break;
+                    case 'sp-properties-close': this._spShowInspector(false); screenElement('sp-properties-toggle').focus({ preventScroll: true }); break;
+                    case 'sp-weather-save':
                     case 'sp-save-config': this._spSaveAll(); break;
                     case 'sp-weather-refresh': this._spRefreshWeather(); break;
                 }
             });
 
             root.addEventListener('change', (event) => {
+                if (this._spEditCoordinate(event)) return;
                 if (event.target.id === 'sp-auto-sleep-enabled') { this._spSetAutoSleepEnabled(event.target.checked); return; }
                 if (event.target.id === 'sp-idle-sleep' && Number(event.target.value) > 0 && this._spSystemActionSupport('sleep-time') === false) { this._spRenderAutoSleep(); return; }
                 if (event.target.id.startsWith('sp-history-')) { this._spChangeHistoryDraft(); return; }
                 if (event.target.id === 'sp-bottom-nav') {
-                    this._spMutate(function(config) { config.settings.bottomNavPageIds = Array.from(event.target.selectedOptions).map(function(option) { return option.value; }).slice(0, 5); }); return;
+                    this._spMutate(function(config) { config.settings.bottomNavPageIds = Array.from(event.target.selectedOptions).map(option => option.value).slice(0, 5); }); return;
                 }
                 if (event.target.id === 'sp-page-theme' || event.target.id === 'sp-page-background') {
                     this._spMutate(() => { var page = this._spCurrentPage(); if (event.target.id === 'sp-page-theme') { if (event.target.value) page.themeId = event.target.value; else delete page.themeId; }
@@ -734,11 +734,15 @@
                 }
                 if (event.target.closest('#sp-inspector-form')) { this._spApplyInspector(true, event.target); if (event.target.tagName === 'SELECT') this._spRenderInspector(); return; }
                 if (event.target.id.startsWith('sp-weather-')) {
+                    if (event.target.id === 'sp-weather-provider') this._spWeatherProviderChanged();
                     if (event.target.id === 'sp-weather-clear-key' && event.target.checked) screenElement('sp-weather-enabled').checked = false;
+                    if (event.target.id === 'sp-weather-enabled' && event.target.checked) screenElement('sp-weather-clear-key').checked = false;
                     this._spEnsureModel().weatherDirty = true;
+                    this._spWeatherStatus(this._spEnsureModel().weatherStatus);
                     this._spRenderDirtyState(); return;
                 }
                 if (event.target.id === 'sp-layout-template') {
+                    if (this._spPageLocked()) { this._spRenderSettings(); return; }
                     this._spMutate(() => { var page = this._spCurrentPage(); page.layoutId = event.target.value; this._spLayoutTemplatePage(page); });
                     return;
                 }
@@ -772,39 +776,44 @@
                             }
                         }
                         else config.settings[key] = value;
-                        if (key === 'displayRef') config.pages.forEach((page) => { this._spLayoutTemplatePage(page); });
+                        if (key === 'displayRef') config.pages.forEach((page) => {
+                            if (page.layoutMode === 'template') this._spLayoutTemplatePage(page);
+                        });
                     });
                 }
             });
 
             root.addEventListener('input', (event) => {
+                if (this._spEditCoordinate(event)) return;
                 if (event.target.id.startsWith('sp-weather-')) { this._spEnsureModel().weatherDirty = true; this._spRenderDirtyState(); }
                 if (event.target.closest('#sp-inspector-form') && event.target.tagName === 'INPUT') this._spApplyInspector(true, event.target);
-                if (event.target.id === 'sp-brightness') {
-                    this._spEnsureModel().config.settings.brightnessPercent = finiteNumber(event.target.value, 70);
-                    this._spMarkDirty({ render: false });
-                }
-                var outputMap = { 'sp-brightness': 'sp-brightness-output' };
-                var output = screenElement(outputMap[event.target.id]);
-                if (output) output.textContent = Number(event.target.value) === 0 ? '最低亮度' : event.target.value + '%';
+                if (event.target.id === 'sp-brightness') this._spBrightness(event.target.value);
             });
             root.addEventListener('focusin', (event) => {
                 if (event.target.closest('#sp-inspector-form')) this._spEnsureModel().inspectorEdit = { element: event.target, saved: false };
             });
             var brightness = screenElement('sp-brightness');
             if (brightness) brightness.addEventListener('change', (event) => {
-                this._spMutate(function(config) { config.settings.brightnessPercent = finiteNumber(event.target.value, 70); });
+                var model = this._spEnsureModel(), value = finiteNumber(event.target.value, 70);
+                if (model.preview || model.config.settings.brightnessPercent === value) return;
+                this._spMutate(function(config) { config.settings.brightnessPercent = value; });
             });
             root.addEventListener('submit', (event) => {
-                if (event.target.id === 'sp-inspector-form') { event.preventDefault(); this._spApplyInspector(); }
+                if (event.target.id === 'sp-inspector-form') {
+                    event.preventDefault();
+                    if (!this._spEnsureModel().preview) this._spApplyInspector();
+                }
             });
             var importFile = screenElement('sp-import-file');
-            if (importFile) importFile.addEventListener('change', (event) => this._spImportConfig(event.target.files && event.target.files[0]));
+            if (importFile) importFile.addEventListener('change', (event) => {
+                if (!this._spEnsureModel().preview) this._spImportConfig(event.target.files && event.target.files[0]);
+            });
             root.addEventListener('dragstart', (event) => {
                 var button = event.target.closest('[data-sp-add]');
                 if (button && event.dataTransfer) { event.dataTransfer.setData('application/x-fastbee-component', button.dataset.spAdd); event.dataTransfer.effectAllowed = 'copy'; }
             });
             root.addEventListener('pointerdown', (event) => {
+                if (this._spEnsureModel().preview || this._spEnsureModel().pointer) return;
                 var pageTab = event.target.closest('.sp-page-tab[data-page-id]');
                 if (pageTab) this._spOrderPointerDown(event, 'page', pageTab);
             });
@@ -818,6 +827,7 @@
                     event.preventDefault(); this._spDropComponent(kind, event.clientX, event.clientY);
                 });
                 canvas.addEventListener('pointerdown', (event) => {
+                    if (this._spEnsureModel().preview || this._spEnsureModel().orderPointer) return;
                     var card = event.target.closest('.sp-panel-card[data-card-id]');
                     if (card && this._spCurrentPage().layoutMode === 'template') this._spOrderPointerDown(event, 'card', card);
                     else this._spPointerDown(event);
@@ -825,8 +835,12 @@
                 canvas.addEventListener('keydown', (event) => this._spCanvasKeydown(event));
             }
             root.addEventListener('keydown', (event) => {
+                if (this._spEnsureModel().preview || this._spEnsureModel().pointer) {
+                    if (event.key === 'Escape') this._spCancelInteraction();
+                    return;
+                }
                 if (event.key === 'Escape' && this._spEnsureModel().orderPointer) { event.preventDefault(); this._spOrderPointerUp({ type: 'pointercancel' }); return; }
-                if (event.key === 'Escape') { screenElement('sp-inspector')?.classList.remove('is-open'); root.querySelector('.sp-more')?.removeAttribute('open'); }
+                if (event.key === 'Escape') { this._spShowInspector(false); root.querySelector('.sp-more')?.removeAttribute('open'); }
                 if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') {
                     if (event.target.matches('input, textarea, select')) return;
                     event.preventDefault();
@@ -850,35 +864,60 @@
             return page;
         },
 
-        async _spGenerateThreeScreenTemplate() {
-            var model = this._spEnsureModel();
-            var limits = this._spLimits();
-            if (limits.maxPages < 4 || limits.maxCards < 5) {
-                this._spSetMessage('资源不足，请单独添加页面', 'error');
-                return;
+        async _spGenerateThreeScreenTemplate(four = false) {
+            var model = this._spEnsureModel(), baseline = model.config, loadId = model.loadId;
+            var limits = this._spLimits(), current = this._spCurrentPage(), config;
+            if (limits.maxPages < 4 || limits.maxCards < 5) return this._spSetMessage('资源不足，请单独添加页面', 'error');
+            if (four) {
+                if (!model.capabilities.fourPageTemplate || model.saving) return;
+                try {
+                    var response = await apiGet('/api/screen-panel/config', { preset: 1 });
+                    if (!response?.success || response.data?.config?.pages?.length !== 4) throw new Error();
+                    config = normalizeConfig(response.data.config);
+                } catch (_) {
+                    if (loadId === model.loadId) this._spSetMessage('读取四页模板失败', 'error');
+                    return;
+                }
+                config.displayRef = baseline.displayRef;
+                config.settings = Object.assign({}, baseline.settings, { homePageId: config.settings.homePageId, bottomNavPageIds: config.settings.bottomNavPageIds });
+                var source = baseline.pages.flatMap(page => page.cards).find(card => card.kind === 'weather' && card.sourceRef);
+                config.pages.forEach(page => {
+                    page.rotation = current.rotation;
+                    // Loading a preset must not grant a previously disabled maintenance permission.
+                    if (config.settings.allowSystemRestart !== true) {
+                        page.cards = page.cards.filter(card => card.kind !== 'restart');
+                    }
+                    page.cards.forEach(card => {
+                        if (card.kind === 'weather' && source) card.sourceRef = source.sourceRef;
+                        if (card.kind === 'motor') { card.controlRef = ''; card.bindingFingerprint = ''; card.confirm = true; }
+                    });
+                });
+            } else {
+                config = helpers.buildThreeScreenTemplate(baseline, model.choices, this._spReferenceSize(current), current.rotation || 0);
+                config.pages.forEach(page => this._spLayoutTemplatePage(this._spSupportedTemplate(page), config));
             }
-            var hasContent = model.config.pages.length > 1 || model.config.pages.some(function(page) { return page.cards.length > 0; });
-            if (hasContent && !await FBConfirm({ message: '替换当前草稿？保存后生效。' })) return;
-
-            var current = this._spCurrentPage();
-            var size = this._spReferenceSize(current);
-            var rotation = current && current.rotation || 0;
-            var config = helpers.buildThreeScreenTemplate(model.config, model.choices, size, rotation);
-            config.pages.forEach((page) => this._spLayoutTemplatePage(this._spSupportedTemplate(page), config));
+            var active = () => loadId === model.loadId && baseline === model.config && !model.saving && this.currentPage === 'screen-panel';
+            if (!active()) return;
+            if ((four || baseline.pages.length > 1 || baseline.pages[0].cards.length) && !await FBConfirm({
+                message: config.pages.map(page => page.title).join(' · ') + '\n替换当前布局草稿，可撤销。电机需重新绑定。保存后生效。',
+                confirmText: '生成草稿'
+            })) return;
+            if (!active()) return;
             this._spPushUndo();
             model.config = config;
-            model.selectedPageId = 'home';
+            model.selectedPageId = config.settings.homePageId;
             model.selectedCardId = '';
+            model.propertyMode = 'page';
             this._spMarkDirty();
             this._spSetMessage('起始界面已生成', 'success');
         },
 
-        async _spAddPage() {
+        async _spAddPage(template = screenElement('sp-page-preset')?.value || 'blank') {
             var model = this._spEnsureModel();
             var limits = this._spLimits();
             if (model.config.pages.length >= limits.maxPages) { this._spSetMessage('页面数量已达上限', 'error'); return; }
-            var preset = screenElement('sp-page-preset');
-            var template = preset && preset.value || 'blank';
+            var motor = template === 'motor';
+            if (motor && !this._spSystemActionSupport(template)) return this._spSetMessage(this._spSystemActionReason(template), 'error');
             var id = safeId('page');
             var currentPage = this._spCurrentPage();
             var newPage = helpers.buildPageTemplate(template, model.config, model.choices,
@@ -886,18 +925,20 @@
             this._spSupportedTemplate(newPage);
             var existingCards = model.config.pages.reduce(function(total, page) { return total + page.cards.length; }, 0);
             if (newPage.cards.length > limits.maxCardsPerPage || existingCards + newPage.cards.length > limits.maxCards) {
-                this._spSetMessage('组件超限，请删除组件或添加空白页', 'error');
+                this._spSetMessage('组件超限，请添加空白页', 'error');
                 return;
             }
+            var baseline = model.config;
             var title = await FBConfirm({ input: { label: '页面名称', value: newPage.title } });
-            if (title === null) return;
+            if (title === null || model.config !== baseline || currentPage !== this._spCurrentPage()) return;
             newPage.title = title.trim().slice(0, 64) || newPage.title;
             this._spLayoutTemplatePage(newPage, model.config);
             this._spMutate(function(config) {
                 config.pages.push(newPage);
                 model.selectedPageId = id;
-                model.selectedCardId = '';
+                model.selectedCardId = motor ? newPage.cards[0].id : '';
             });
+            if (motor) this._spOpenProperties(false);
         },
 
         async _spRenamePage() {
@@ -965,9 +1006,9 @@
                 this._spSetMessage('至少保留一个页面', 'error');
                 return;
             }
-            if (!await FBConfirm({ message: '删除“' + page.title + '”？其中组件会一并移除。', danger: true })) return;
+            if (!await FBConfirm({ message: '删除“' + page.title + '”及其组件？', danger: true })) return;
             this._spMutate(function(config) {
-                config.pages = config.pages.filter(function(item) { return item.id !== page.id; });
+                config.pages = config.pages.filter(item => item.id !== page.id);
                 config.pages.forEach(function(item) {
                     item.cards.forEach(function(card) { if (card.targetPageId === page.id) card.targetPageId = ''; });
                 });
@@ -985,17 +1026,16 @@
             var limits = this._spLimits();
             var total = model.config.pages.reduce(function(sum, item) { return sum + item.cards.length; }, 0);
             if (total >= limits.maxCards || page.cards.length >= limits.maxCardsPerPage) {
-                this._spSetMessage('当前容量已满，请删除组件或添加页面', 'error');
+                this._spSetMessage('组件超限，请添加空白页', 'error');
                 return;
             }
-            if (!CARD_DEFAULTS[kind]) return;
-            if (kind === 'motor' && !model.choices.some(function(choice) { return choice.type === 'motor'; })) { this._spSetMessage('请先配置电机', 'error'); return; }
+            if (!Object.prototype.hasOwnProperty.call(CARD_DEFAULTS, kind)) return;
             if (kind === 'restart' && model.config.settings.allowSystemRestart !== true) {
                 this._spOpenProperties('global');
                 this._spSetMessage('请先在全局属性中开启“允许从屏幕重启设备”', 'error');
                 return;
             }
-            var systemSupport = SYSTEM_ACTION_KINDS.indexOf(kind) >= 0 ? this._spSystemActionSupport(kind) : null;
+            var systemSupport = kind === 'motor' || SYSTEM_ACTION_KINDS.indexOf(kind) >= 0 ? this._spSystemActionSupport(kind) : null;
             if (systemSupport === false) {
                 this._spSetMessage(this._spSystemActionReason(kind), 'error');
                 return;
@@ -1008,46 +1048,40 @@
             }, clone(CARD_DEFAULTS[kind]));
             if (kind === 'weather') {
                 var source = model.choices.find(isWeatherChoice); card.sourceRef = source ? choiceRef(source) : '';
-                var enabled = screenElement('sp-weather-enabled');
-                if (enabled && !enabled.checked) { enabled.checked = true; model.weatherDirty = true; }
             }
-            if (kind === 'motor') card.controlRef = choiceRef(model.choices.find(function(choice) { return choice.type === 'motor'; }));
             if (executeOnce) { card.title = '执行一次'; card.display = 'action'; }
             if (kind === 'brightness') card.actionValue = clamp(Math.round(finiteNumber(model.config.settings.brightnessPercent, 70)), 0, 100);
-            if (kind === 'page-link') card.targetPageId = model.config.pages.find(function(item) { return item.id !== page.id; })?.id || page.id;
-            if (page.layoutMode === 'canvas' || dropped) {
-                card.rect = this._spPresetRect(card, page);
-                if (!this._spPlaceCard(page, card)) { this._spSetLayoutError('没有足够空间，请缩小组件或新增页面'); return; }
+            if (kind === 'page-link') card.targetPageId = model.config.pages.find(item => item.id !== page.id)?.id || page.id;
+            // A voice card starts in canvas mode so adding it never reflows existing widgets.
+            var voice = kind === 'voice-chat';
+            if (voice || page.layoutMode === 'canvas' || dropped) {
+                if (!this._spPlaceCard(page, card, dropped)) {
+                    this._spSetLayoutError('空间不足，请换位置或缩小组件');
+                    return;
+                }
             }
+            this._spSetLayoutError('');
             this._spMutate(() => {
-                if (dropped) page.layoutMode = 'canvas';
+                if (voice || dropped) page.layoutMode = 'canvas';
                 page.cards.push(card);
                 if (page.layoutMode === 'template') this._spLayoutTemplatePage(page);
                 model.selectedCardId = card.id; model.globalProperties = false; model.propertyMode = 'component';
             });
             this._spOpenProperties(false);
-            this._spSetMessage(historyRequired ?
-                '保存时启用所选来源记录。' :
-                ('已添加“' + card.title + '”，请设置属性。'), historyRequired ? 'error' : 'success');
+            this._spSetMessage(voice ? '保存后在触屏按住说话' : historyRequired ?
+                '保存时启用记录，无线信号仅临时显示' : '已添加“' + card.title + '”', historyRequired ? 'error' : 'success');
         },
 
         _spDeleteCard() {
             var model = this._spEnsureModel();
             var page = this._spCurrentPage();
             var card = this._spCurrentCard();
-            if (!card) return;
+            if (!card || card.editorLocked) return;
             this._spMutate(() => {
-                page.cards = page.cards.filter(function(item) { return item.id !== card.id; });
+                page.cards = page.cards.filter(item => item.id !== card.id);
                 if (page.layoutMode === 'template') this._spLayoutTemplatePage(page);
                 model.selectedCardId = '';
             });
-        },
-
-        _spPresetRect(card, page) {
-            var size = this._spReferenceSize(page), min = this._spMinimumSize(card);
-            var w = card.size === 'small' ? Math.floor((size.width - 32) / 2) : size.width - 24;
-            var h = card.size === 'large' ? Math.floor(size.height * .55) : card.size === 'wide' ? 144 : 104;
-            return { x: card.rect ? card.rect.x : 8, y: card.rect ? card.rect.y : 8, w: Math.min(size.width, Math.max(min.w, w)), h: Math.min(size.height, Math.max(min.h, h)) };
         },
 
         _spMinimumSize(card) {
@@ -1062,32 +1096,21 @@
             select.value = card.size || CARD_DEFAULTS[card.kind].size;
         },
 
-        _spPlaceCard(page, card) {
-            var size = this._spReferenceSize(page);
-            for (var y = 8; y + card.rect.h <= size.height; y += 8) {
-                for (var x = 8; x + card.rect.w <= size.width; x += 8) {
-                    card.rect.x = x; card.rect.y = y;
-                    if (!this._spRectCollision(page, card)) return true;
-                }
-            }
-            return false;
-        },
-
         _spApplyInspector(live, input) {
             var card = this._spCurrentCard();
             var page = this._spCurrentPage();
             if (!card) return;
             if (input && input.type === 'number' && (input.value === '' || !input.validity.valid)) return;
             var model = this._spEnsureModel(), before = clone(model.config), oldSize = card.size;
-            var get = function(id) { return screenElement(id); };
+            var get = id => screenElement(id);
             var barRefs = [];
             if (card.kind === 'bar') {
                 barRefs = [get('sp-card-source')?.value || '', get('sp-card-source-1')?.value || '',
                     get('sp-card-source-2')?.value || '', get('sp-card-source-3')?.value || ''].filter(Boolean);
-                var selectedChoices = barRefs.map((ref) => this._spEnsureModel().choices.find(function(choice) { return choiceRef(choice) === ref; }));
+                var selectedChoices = barRefs.map((ref) => this._spEnsureModel().choices.find(choice => choiceRef(choice) === ref));
                 if ((barRefs.length && !get('sp-card-source')?.value) || new Set(barRefs).size !== barRefs.length ||
-                    selectedChoices.some(function(choice) { return choice && !helpers.isNumericChoice(choice); }) ||
-                    selectedChoices.some(function(choice) { return choice && selectedChoices[0] && String(choice.unit || '') !== String(selectedChoices[0].unit || ''); })) {
+                    selectedChoices.some(choice => choice && !helpers.isNumericChoice(choice)) ||
+                    selectedChoices.some(choice => choice && selectedChoices[0] && String(choice.unit || '') !== String(selectedChoices[0].unit || ''))) {
                     this._spSetMessage('请选择不重复的同单位数值来源', 'error');
                     return;
                 }
@@ -1116,29 +1139,25 @@
                 card.size = get('sp-card-size')?.value || card.size || CARD_DEFAULTS[card.kind].size;
                 if (card.kind === 'control' && card.display === 'number' && card.size === 'small') card.size = 'large';
                 card.confirm = get('sp-card-confirm')?.checked === true;
-                var geometry = input && ['sp-card-x', 'sp-card-y', 'sp-card-w', 'sp-card-h'].indexOf(input.id) >= 0;
-                if (geometry || card.size !== oldSize) {
-                    var rect = geometry ? clone(card.rect) : this._spPresetRect(card, page);
-                    if (geometry) rect[input.id.slice(-1)] = Number(input.value);
-                    var size = this._spReferenceSize(page), minimum = this._spMinimumSize(card);
-                    if (!geometry) { rect.x = clamp(rect.x, 0, size.width - rect.w); rect.y = clamp(rect.y, 0, size.height - rect.h); }
-                    if (rect.w < minimum.w || rect.h < minimum.h || rect.x < 0 || rect.y < 0 || rect.x + rect.w > size.width || rect.y + rect.h > size.height) {
+                if (card.size !== oldSize) {
+                    var rect = this._spPresetRect(card, page);
+                    if (card.editorLocked || !this._spCanPlace(page, card, rect)) {
                         model.config = before;
-                        this._spSetLayoutError('尺寸至少 ' + minimum.w + ' × ' + minimum.h + '，位置和尺寸不能超出画布'); return;
+                        this._spSetLayoutError('无法调整尺寸，请检查位置锁和周围空间'); return;
                     }
                     card.rect = rect; page.layoutMode = 'canvas';
-                    if (geometry) { card.size = 'custom'; this._spRenderCardSize(card); }
                 }
             }
             if (JSON.stringify(before) === JSON.stringify(model.config)) return;
             var edit = model.inspectorEdit;
             if (!input || input.tagName === 'SELECT' || !edit || edit.element !== input || !edit.saved) {
-                model.undo.push(before); if (model.undo.length > HISTORY_LIMIT) model.undo.shift(); model.redo = [];
+                this._spPushUndo(before);
                 if (edit && edit.element === input) edit.saved = true;
             }
-            this._spSetLayoutError(this._spRectCollision(page, card) ? '组件重叠，请调整位置或尺寸后保存' : '');
+            this._spSetLayoutError('');
             this._spMarkDirty({ render: !live });
             if (live) {
+                if (oldSize !== card.size) this._spRenderCanvasTools();
                 this._spRenderSurface(screenElement('sp-editor-canvas'), page, true);
                 document.querySelectorAll('[data-sp-layout-mode]').forEach(function(button) { button.classList.toggle('is-active', button.dataset.spLayoutMode === page.layoutMode); });
                 this._spLoadVisibleHistories(page);
@@ -1150,7 +1169,7 @@
         _spChangeLayoutMode(mode) {
             var page = this._spCurrentPage();
             if (mode !== 'template' && mode !== 'canvas') return;
-            if (page.layoutMode === mode) return;
+            if (page.layoutMode === mode || this._spPageLocked()) return;
             this._spMutate(() => {
                 page.layoutMode = mode;
                 if (mode === 'template') this._spLayoutTemplatePage(page);
@@ -1158,6 +1177,7 @@
         },
 
         async _spApplyTemplate() {
+            if (this._spPageLocked()) return;
             var page = this._spCurrentPage();
             if (page.cards.length > 0 && !await FBConfirm({ message: '按模板重新排版？绑定保留。' })) return;
             this._spMutate(() => { page.layoutMode = 'template'; this._spLayoutTemplatePage(page); });
@@ -1169,10 +1189,15 @@
             var model = this._spEnsureModel();
             var source = forward ? model.redo : model.undo, target = forward ? model.undo : model.redo;
             if (!source.length) return;
-            target.push(clone(model.config));
-            model.config = normalizeConfig(source.pop());
-            if (!model.config.pages.some(function(page) { return page.id === model.selectedPageId; })) model.selectedPageId = model.config.pages[0].id;
-            model.selectedCardId = '';
+            target.push(this._spSnapshot());
+            var previous = source.pop();
+            model.config = previous.config;
+            model.selectedPageId = previous.page;
+            model.selectedCardId = previous.card;
+            model.propertyMode = previous.mode || (previous.card ? 'component' : 'page');
+            model.globalProperties = model.propertyMode === 'global';
+            model.inspectorEdit = null;
+            this._spSetLayoutError('');
             this._spMarkDirty();
         },
 
@@ -1196,179 +1221,9 @@
             this._spRenderAll();
         },
 
-        _spCanvasKeydown(event) {
-            var cardElement = event.target.closest('.sp-panel-card[data-card-id]');
-            if (!cardElement || ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].indexOf(event.key) < 0) return;
-            var model = this._spEnsureModel();
-            var page = this._spCurrentPage();
-            if (page.layoutMode !== 'canvas') return;
-            var card = page.cards.find(function(item) { return item.id === cardElement.dataset.cardId; });
-            if (!card) return;
-            event.preventDefault();
-            var size = this._spReferenceSize(page);
-            var output = rotatedSize(size, page.rotation);
-            var displayRect = rotateRect(card.rect, size, page.rotation);
-            var step = event.shiftKey ? 16 : 8;
-            this._spPushUndo();
-            if (event.key === 'ArrowLeft') displayRect.x = clamp(displayRect.x - step, 0, output.width - displayRect.w);
-            if (event.key === 'ArrowRight') displayRect.x = clamp(displayRect.x + step, 0, output.width - displayRect.w);
-            if (event.key === 'ArrowUp') displayRect.y = clamp(displayRect.y - step, 0, output.height - displayRect.h);
-            if (event.key === 'ArrowDown') displayRect.y = clamp(displayRect.y + step, 0, output.height - displayRect.h);
-            var logicalRect = unrotateRect(displayRect, size, page.rotation);
-            card.rect = {
-                x: Math.round(logicalRect.x), y: Math.round(logicalRect.y),
-                w: Math.round(logicalRect.w), h: Math.round(logicalRect.h)
-            };
-            if (this._spRectCollision(page, card)) {
-                model.config = normalizeConfig(model.undo.pop());
-                this._spSetLayoutError('组件重叠，已恢复原位置');
-            } else {
-                this._spSetLayoutError('');
-            }
-            this._spMarkDirty();
-            var moved = screenElement('sp-editor-canvas')?.querySelector('[data-card-id="' + card.id + '"]');
-            moved?.focus({ preventScroll: true });
-        },
-
-        _spDropComponent(kind, clientX, clientY) {
-            var model = this._spEnsureModel(), page = this._spCurrentPage(), count = page.cards.length;
-            this._spAddCard(kind, true);
-            if (page.cards.length === count) return;
-            var card = this._spCurrentCard(), canvas = screenElement('sp-editor-canvas');
-            var bounds = canvas.getBoundingClientRect(), size = this._spReferenceSize(page), output = rotatedSize(size, page.rotation);
-            var rect = rotateRect(card.rect, size, page.rotation), before = clone(card.rect);
-            rect.x = clamp(snap((clientX - bounds.left) / Math.max(1, bounds.width) * output.width - rect.w / 2, 8), 0, output.width - rect.w);
-            rect.y = clamp(snap((clientY - bounds.top) / Math.max(1, bounds.height * (1 - Math.min(0.3, 72 / output.height))) * output.height - rect.h / 2, 8), 0, output.height - rect.h);
-            card.rect = unrotateRect(rect, size, page.rotation);
-            if (this._spRectCollision(page, card)) { card.rect = before; this._spSetLayoutError('组件重叠，已添加到可用位置'); }
-            else { page.layoutMode = 'canvas'; this._spSetLayoutError(''); }
-            this._spMarkDirty();
-        },
-
-        _spPointerDown(event) {
-            var element = event.target.closest('.sp-panel-card[data-card-id]');
-            var page = this._spCurrentPage();
-            if (!element || !page || page.layoutMode !== 'canvas' || event.button !== 0) return;
-            var card = page.cards.find(function(item) { return item.id === element.dataset.cardId; });
-            if (!card || !card.rect) return;
-            event.preventDefault();
-            var model = this._spEnsureModel();
-            if (model.pointer || event.isPrimary === false) return;
-            var logicalSize = this._spReferenceSize(page);
-            model.selectedCardId = card.id;
-            model.propertyMode = 'component';
-            screenElement('sp-editor-canvas').querySelectorAll('.sp-panel-card').forEach(function(item) { item.classList.toggle('is-selected', item === element); });
-            model.pointer = {
-                pointerId: event.pointerId,
-                mode: event.target.closest('[data-sp-resize]') ? 'resize' : 'move',
-                cardId: card.id,
-                startX: event.clientX,
-                startY: event.clientY,
-                startRect: clone(card.rect),
-                startDisplayRect: rotateRect(card.rect, logicalSize, page.rotation),
-                snapshot: clone(model.config),
-                moved: false
-            };
-            element.setPointerCapture?.(event.pointerId);
-            var canvas = screenElement('sp-editor-canvas');
-            canvas?.classList.add('is-dragging');
-            var move = (moveEvent) => this._spPointerMove(moveEvent);
-            var up = (upEvent) => {
-                if (upEvent.pointerId !== event.pointerId) return;
-                document.removeEventListener('pointermove', move);
-                document.removeEventListener('pointerup', up);
-                document.removeEventListener('pointercancel', up);
-                this._spPointerUp(upEvent);
-            };
-            document.addEventListener('pointermove', move);
-            document.addEventListener('pointerup', up);
-            document.addEventListener('pointercancel', up);
-        },
-
-        _spPointerMove(event) {
-            var model = this._spEnsureModel();
-            var pointer = model.pointer;
-            if (!pointer || event.pointerId !== pointer.pointerId) return;
-            var page = this._spCurrentPage();
-            var card = page.cards.find(function(item) { return item.id === pointer.cardId; });
-            var canvas = screenElement('sp-editor-canvas');
-            var element = canvas && Array.prototype.find.call(canvas.querySelectorAll('.sp-panel-card[data-card-id]'), function(candidate) {
-                return candidate.dataset.cardId === pointer.cardId;
-            });
-            if (!card || !canvas || !element) return;
-            var bounds = canvas.getBoundingClientRect();
-            var size = this._spReferenceSize(page);
-            var output = rotatedSize(size, page.rotation);
-            var dx = (event.clientX - pointer.startX) * output.width / Math.max(bounds.width, 1);
-            var dy = (event.clientY - pointer.startY) * output.height / Math.max(bounds.height * (1 - Math.min(0.3, 72 / output.height)), 1);
-            if (Math.abs(dx) + Math.abs(dy) < 2) return;
-            pointer.moved = true;
-            var displayRect = clone(pointer.startDisplayRect || rotateRect(pointer.startRect, size, page.rotation));
-            if (pointer.mode === 'resize') {
-                var minimum = this._spMinimumSize(card), rotated = page.rotation === 90 || page.rotation === 270;
-                displayRect.w = clamp(snap(displayRect.w + dx, 8), rotated ? minimum.h : minimum.w, output.width - displayRect.x);
-                displayRect.h = clamp(snap(displayRect.h + dy, 8), rotated ? minimum.w : minimum.h, output.height - displayRect.y);
-            } else {
-                displayRect.x = clamp(snap(displayRect.x + dx, 8), 0, output.width - displayRect.w);
-                displayRect.y = clamp(snap(displayRect.y + dy, 8), 0, output.height - displayRect.h);
-            }
-            var logicalRect = unrotateRect(displayRect, size, page.rotation);
-            card.rect = {
-                x: Math.round(logicalRect.x), y: Math.round(logicalRect.y),
-                w: Math.round(logicalRect.w), h: Math.round(logicalRect.h)
-            };
-            if (pointer.mode === 'resize') { card.size = 'custom'; this._spRenderCardSize(card); }
-            var aligning = this._spNearAlignment(page, card);
-            element.classList.toggle('is-aligning', aligning);
-            element.classList.toggle('is-invalid', this._spRectCollision(page, card));
-            this._spApplyCardRect(element, card, page, undefined, 1 - Math.min(0.3, 72 / output.height));
-            ['x', 'y', 'w', 'h'].forEach(function(key) { var input = screenElement('sp-card-' + key); if (input) input.value = card.rect[key]; });
-        },
-
-        _spPointerUp(event) {
-            var model = this._spEnsureModel();
-            var pointer = model.pointer;
-            if (!pointer || (event.pointerId !== undefined && event.pointerId !== pointer.pointerId)) return;
-            model.pointer = null;
-            screenElement('sp-editor-canvas')?.classList.remove('is-dragging');
-            var page = this._spCurrentPage();
-            var card = page.cards.find(function(item) { return item.id === pointer.cardId; });
-            if (!pointer.moved || !card) { this._spRenderAll(); return; }
-            model.suppressClickUntil = Date.now() + 250;
-            if (event.type === 'pointercancel') {
-                model.config = normalizeConfig(pointer.snapshot);
-            } else if (this._spRectCollision(page, card)) {
-                model.config = normalizeConfig(pointer.snapshot);
-                this._spSetLayoutError('组件重叠，已恢复原位置');
-            } else {
-                model.undo.push(pointer.snapshot);
-                if (model.undo.length > HISTORY_LIMIT) model.undo.shift();
-                model.redo = [];
-                this._spSetLayoutError('');
-            }
-            this._spMarkDirty();
-        },
-
-        _spRectCollision(page, card) {
-            return page.cards.some(function(other) { return other.id !== card.id && rectsOverlap(card.rect, other.rect); });
-        },
-
-        _spNearAlignment(page, card) {
-            return page.cards.some(function(other) {
-                if (other.id === card.id || !other.rect) return false;
-                var edges = [
-                    Math.abs(card.rect.x - other.rect.x),
-                    Math.abs(card.rect.y - other.rect.y),
-                    Math.abs(card.rect.x + card.rect.w - other.rect.x - other.rect.w),
-                    Math.abs(card.rect.y + card.rect.h - other.rect.y - other.rect.h)
-                ];
-                return edges.some(function(distance) { return distance <= 5; });
-            });
-        },
-
         _spLoadVisibleHistories(page) {
             var model = this._spEnsureModel();
-            page.cards.filter(function(card) { return card.kind === 'line' && card.sourceRef; }).forEach((card) => {
+            page.cards.filter(card => card.kind === 'line' && card.sourceRef && card.sourceRef !== 'system.wifiRssi').forEach((card) => {
                 var ref = card.sourceRef, previous = model.histories[ref];
                 if (previous && (previous.loading || Date.now() - previous.loadedAt < 8000)) return;
                 var request = Object.assign({}, previous || { points: [] }, { loading: true });
@@ -1379,12 +1234,31 @@
                     if (model.histories[ref] === request) model.histories[ref] = Object.assign({}, response.data, { loadedAt: Date.now() });
                 }).catch(() => {
                     if (model.histories[ref] === request) model.histories[ref] = Object.assign({}, previous || { points: [] }, { loading: false, loadedAt: Date.now(), stale: true });
-                }).finally(() => { if (this.currentPage === 'screen-panel' && !model.pointer) this._spRenderSurface(screenElement('sp-editor-canvas'), this._spCurrentPage(), true); });
+                }).finally(() => {
+                    if (this.currentPage !== 'screen-panel' || model !== this._spModel || model.pointer || model.orderPointer) return;
+                    var current = this._spCurrentPage();
+                    if (current?.cards.some(item => item.kind === 'line' && item.sourceRef === ref)) {
+                        this._spRenderSurface(screenElement('sp-editor-canvas'), current, !model.preview);
+                    }
+                });
             });
+        },
+
+        _spConflictMessage(revision) {
+            var version = revision === undefined ? '' : '（版本 ' + revision + '）';
+            this._spSetMessage('设备配置已更新' + version + '，草稿冲突。请先导出草稿，再刷新核对。', 'error');
         },
 
         _spReadApplication(state) {
             var model = this._spEnsureModel();
+            // The signal chart uses only this device's current, volatile samples.
+            var ref = 'system.wifiRssi', signal = state.items?.[ref];
+            var points = model.histories[ref]?.points || [], last = points[points.length - 1]?.uptimeMs;
+            if (signal?.quality === 'good' && Number.isFinite(signal.updatedMs) && Number(signal.value) < 0) {
+                if (signal.updatedMs < last) points = [];
+                if (signal.updatedMs !== last) points.push({ uptimeMs: signal.updatedMs, value: signal.value });
+                model.histories[ref] = { points: points.slice(-10) };
+            } else delete model.histories[ref];
             model.application = Object.assign({}, state.application || state.panel || {});
             if (state.appliedRevision !== undefined) model.application.appliedRevision = state.appliedRevision;
             if (state.capabilities) model.capabilities = state.capabilities;
@@ -1392,7 +1266,10 @@
 
         _spRefreshState(notify) {
             var model = this._spEnsureModel();
-            if (model.weatherStatus) this._spWeatherStatus(model.weatherStatus);
+            if (model.weatherStatus) {
+                this._spWeatherStatus(model.weatherStatus);
+                this._spRefreshWeather(true);
+            }
             if (notify) Object.keys(model.histories).forEach(function(ref) { model.histories[ref].loadedAt = 0; });
             var getter = typeof apiGetFresh === 'function' ? apiGetFresh : apiGet;
             return getter('/api/screen-panel/state').then((response) => {
@@ -1451,9 +1328,9 @@
                 if (parsed.storageVersion !== undefined && Number(parsed.storageVersion) !== 1) throw new Error('不支持的存储版本');
                 var rawConfig = parsed.config && typeof parsed.config === 'object' ? parsed.config : parsed;
                 if (Number(rawConfig.schemaVersion || 1) !== 1) throw new Error('不支持的布局 schemaVersion');
-                if (!Array.isArray(rawConfig.pages) || rawConfig.pages.length === 0) throw new Error('布局必须至少包含一个页面');
+                if (!Array.isArray(rawConfig.pages) || rawConfig.pages.length === 0) throw new Error('布局至少需要一页');
                 rawConfig.pages.forEach(function(page) {
-                    if (!page || !Array.isArray(page.cards)) throw new Error('页面 cards 格式无效');
+                    if (!page || !Array.isArray(page.cards)) throw new Error('页面组件格式无效');
                     page.cards.forEach(function(card) {
                         if (!isSupportedCardInput(card)) throw new Error('包含不支持的组件类型');
                     });
@@ -1491,8 +1368,11 @@
         },
 
         _spStopStatePolling() {
+            this._spCancelInteraction();
             this._spOrderPointerUp({ type: 'pointercancel' });
             var model = this._spEnsureModel();
+            model.loadId++;
+            model.weatherDirty = false;
             if (model.stateTimer) clearInterval(model.stateTimer);
             model.stateTimer = null;
         },
@@ -1523,19 +1403,19 @@
             if (model.layoutSaving) return false;
             var validation = this._spValidateConfig(model.config);
             if (validation.errors.length) {
-                this._spSetMessage(validation.errors[0] + (validation.errors.length > 1 ? ('；另有 ' + (validation.errors.length - 1) + ' 项') : ''), 'error');
+                this._spSetMessage(validation.errors[0], 'error');
                 this._spSetLayoutError(validation.errors.join('；'));
-                return Promise.resolve(false);
+                return false;
             }
             var cleanConfig = sanitizeConfig(model.config, model.choices);
             var serialized = JSON.stringify(cleanConfig);
             var payloadBytes = typeof TextEncoder === 'function' ? new TextEncoder().encode(serialized).length : serialized.length;
             if (payloadBytes > 20 * 1024) {
                 this._spSetMessage('布局超过 20 KiB，请减少组件', 'error');
-                return Promise.resolve(false);
+                return false;
             }
             var button = screenElement('sp-save-config');
-            if (button) { button.disabled = true; button.textContent = '正在保存...'; }
+            if (button) { button.disabled = true; button.textContent = '保存中…'; }
             model.layoutSaving = true;
             var submittedConfig = clone(cleanConfig), baseConfig = sanitizeConfig(model.savedConfig, model.choices);
             var expectedRevision = model.revision, deviceMac = model.deviceMac;
@@ -1567,7 +1447,7 @@
                     var mergedValidation = this._spValidateConfig(normalizeConfig(cleanConfig));
                     if (mergedValidation.errors.length) throw new Error(mergedValidation.errors.join('；'));
                     serialized = JSON.stringify(cleanConfig);
-                    if ((typeof TextEncoder === 'function' ? new TextEncoder().encode(serialized).length : serialized.length) > 20 * 1024) throw new Error('合并后的布局超过 20 KiB，请减少组件');
+                    if ((typeof TextEncoder === 'function' ? new TextEncoder().encode(serialized).length : serialized.length) > 20 * 1024) throw new Error('布局超过 20 KiB，请减少组件');
                     expectedRevision = current.revision;
                     // A lost response may be retried even though the first save succeeded.
                     response = helpers.configEqual(cleanConfig, remoteConfig) ? latest : checked(await apiPostJson('/api/screen-panel/config', {
@@ -1587,15 +1467,14 @@
                 model.undo = [];
                 model.redo = [];
                 if (model.dirty) this._spPersistDraftSoon(); else this._spClearDraft();
-                this._spSetMessage(model.dirty ? '配置已保存，保存期间的新修改仍保留在草稿' : data.application && data.application.pendingRestart ? '已保存，重启后应用到物理屏' : '配置已保存', 'success');
+                this._spSetMessage(model.dirty ? '已保存，新修改仍在草稿' : data.application?.pendingRestart ? '已保存，重启后生效' : '已保存', 'success');
                 this._spRenderAll();
                 return true;
             } catch (error) {
-                if (error && error.status === 409) {
-                    var currentRevision = error.data && (error.data.currentRevision || error.data.data && error.data.data.currentRevision);
-                    this._spSetMessage('设备配置已更新' + (currentRevision !== undefined ? ('（版本 ' + currentRevision + '）') : '') + '，存在冲突，草稿已保留。请先导出草稿，再刷新核对或撤销草稿读取设备配置。', 'error');
-                } else if (!(error && error._pageAborted)) {
-                    this._spSetMessage(error && error.data && (error.data.error || error.data.message) || error.message || '保存失败，请稍后重试', 'error');
+                if (error?.status === 409) {
+                    this._spConflictMessage(error.data?.currentRevision || error.data?.data?.currentRevision);
+                } else if (!error?._pageAborted) {
+                    this._spSetMessage(error?.data?.error || error?.data?.message || error?.message || '保存失败', 'error');
                 }
                 return false;
             } finally {
@@ -1622,7 +1501,7 @@
             ];
             return Promise.allSettled(requests).then((results) => {
                 if (loadId !== model.loadId) return null;
-                var responses = results.map(function(result) { return result.status === 'fulfilled' ? result.value : null; });
+                var responses = results.map(result => result.status === 'fulfilled' ? result.value : null);
                 var configResponse = responses[0];
                 if (!configResponse || configResponse.success === false || !configResponse.data) {
                     throw results[0].reason || new Error('屏幕配置不可用');
@@ -1635,6 +1514,7 @@
                 var sameDevice = !!mac && model.deviceMac === mac;
                 var keepSelection = sameDevice && options.preserveDraft !== false && model.loaded;
                 if (!sameDevice) {
+                    model.histories = {};
                     if (model.draftTimer) clearTimeout(model.draftTimer);
                     model.draftTimer = null;
                     model.flushDraft = null;
@@ -1644,7 +1524,7 @@
                 model.deviceMac = mac;
                 var keepDraft = sameDevice && options.preserveDraft !== false && model.loaded && model.dirty;
                 if (!keepDraft) model.revision = finiteNumber(payload.revision, 0);
-                model.persisted = !!payload.config && model.revision > 0;
+                model.persisted = payload.persisted !== false && !!payload.config && model.revision > 0;
                 model.capabilities = payload.capabilities || {};
                 model.application = payload.application || {};
                 if (!keepDraft) {
@@ -1663,7 +1543,7 @@
                 if (!keepDraft) model.config = serverConfig;
                 model.recoverableDraft = restored;
                 model.dirty = !helpers.configEqual(sanitizeConfig(model.config, model.choices), sanitizeConfig(serverConfig, model.choices));
-                if (!keepDraft && !keepSelection) model.selectedPageId = restored && model.config.pages.some(function(page) { return page.id === restored.selectedPageId; }) ? restored.selectedPageId :
+                if (!keepDraft && !keepSelection) model.selectedPageId = restored && model.config.pages.some(page => page.id === restored.selectedPageId) ? restored.selectedPageId :
                     (model.config.settings.homePageId || model.config.pages[0].id);
                 if (!keepDraft && !keepSelection) model.selectedCardId = restored ? restored.selectedCardId || '' : '';
                 var choicePayload = responses[1] || {};
@@ -1672,7 +1552,7 @@
                 var peripherals = unwrapList(responses[2]);
                 var capabilityDisplays = Array.isArray(model.capabilities.displays) ? model.capabilities.displays : [];
                 model.displays = peripherals.filter(isDisplayPeripheral).concat(capabilityDisplays.filter(function(candidate) {
-                    return !peripherals.some(function(item) { return String(item.id) === String(candidate.id || candidate.ref); });
+                    return !peripherals.some(item => String(item.id) === String(candidate.id || candidate.ref));
                 }));
                 if (responses[3] && responses[3].success) {
                     model.state = responses[3].data || { items: {} };
@@ -1685,10 +1565,15 @@
                     model.historyConfig = null;
                     model.historyStatus = null;
                 }
-                if (responses[5] && responses[5].success) {
-                    if (!model.weatherDirty || options.preserveDraft === false) { model.weather = responses[5].data; model.weatherDirty = false; this._spRenderWeather(); }
-                } else { screenElement('sp-weather-status').textContent = '天气配置暂不可用'; }
-                if (!model.config.displayRef && model.displays.length === 1) { model.config.displayRef = String(model.displays[0].id || model.displays[0].ref); model.dirty = true; }
+                if (!model.weatherDirty || options.preserveDraft === false) {
+                    model.weather = responses[5]?.success ? responses[5].data : null;
+                    model.weatherDirty = false;
+                    this._spRenderWeather();
+                }
+                // Auto-select a display only for the original blank setup.
+                if (!model.config.displayRef && model.displays.length === 1 && !model.config.pages.some(page => page.cards.length)) {
+                    model.config.displayRef = String(model.displays[0].id || model.displays[0].ref); model.dirty = true;
+                }
                 model.loaded = true;
                 model.undo = [];
                 model.redo = [];
@@ -1699,7 +1584,7 @@
                 this._spStartStatePolling();
                 if (keepDraft) {
                     this._spPersistDraftSoon();
-                    if (model.configConflict) this._spSetMessage('设备配置已更新（版本 ' + payload.revision + '），与草稿有冲突。草稿已保留；可先导出草稿，再撤销草稿以读取设备配置。', 'error');
+                    if (model.configConflict) this._spConflictMessage(payload.revision);
                 }
                 var recovery = screenElement('sp-draft-recovery'); if (recovery) recovery.classList.toggle('fb-hidden', !restored);
                 return payload;

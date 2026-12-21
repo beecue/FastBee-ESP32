@@ -2967,8 +2967,8 @@ struct MirrorProvisioningTrial {
         configSaved = false;
         lastDisconnectReason = 0;
         if (apOnlyBefore) wifi.mode = WIFI_AP_STA;  // 保留 AP，叠加 STA 试连
+        if (wifi.status != WL_DISCONNECTED) wifi.status = WL_DISCONNECTED;
         wifi.beginCount++;
-        wifi.status = WL_IDLE_STATUS;
         return true;
     }
 
@@ -3036,6 +3036,32 @@ struct MirrorProvisioningTrial {
 };
 
 } // namespace
+
+/**
+ * @brief 新一轮试连前清理旧失败状态，避免首个驱动事件前误判
+ */
+void test_wifi_provisioning_begin_clears_stale_failure() {
+    TestLog::testStart("WiFi Provisioning: Begin Clears Stale Driver Failure");
+
+    MirrorProvisioningTrial trial;
+    trial.wifi.status = WL_NO_SSID_AVAIL;
+    String err;
+    TEST_ASSERT_TRUE(trial.beginTrial("HomeWiFi", "secret-pass", err, 1000));
+    TEST_ASSERT_EQUAL(WL_DISCONNECTED, trial.wifi.status);
+
+    trial.update(1100);
+    TEST_ASSERT_EQUAL((int)MirrorProvisioningTrial::State::CONNECTING, (int)trial.state);
+    TEST_ASSERT_EQUAL_STRING("", trial.errorCode.c_str());
+
+    trial.wifi.status = WL_CONNECTED;
+    trial.wifi.staIpValid = true;
+    trial.update(1200);
+    TEST_ASSERT_EQUAL((int)MirrorProvisioningTrial::State::CONNECTED, (int)trial.state);
+    TEST_ASSERT_EQUAL_STRING("HomeWiFi", trial.savedSsid.c_str());
+    TestLog::step("A stale terminal status cannot fail a new trial before its first driver event");
+
+    TestLog::testEnd(true);
+}
 
 /**
  * @brief 初始 AP 保持可用：试连启动后 AP 不中断，STA 叠加为 APSTA
@@ -3445,6 +3471,7 @@ void test_network_config_additional_group() {
     RUN_TEST(test_power_loss_recovery_network_config);  // Power loss preserves LittleFS config
 
     // AP+STA 有界试连生命周期测试（镜像 beginWifiProvisioning/updateWifiProvisioning 契约）
+    RUN_TEST(test_wifi_provisioning_begin_clears_stale_failure);
     RUN_TEST(test_wifi_provisioning_begin_keeps_ap);
     RUN_TEST(test_wifi_provisioning_connecting_no_full_restart);
     RUN_TEST(test_wifi_provisioning_connected_requires_valid_ip);

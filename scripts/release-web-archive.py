@@ -13,7 +13,7 @@ import zipfile
 from io import BytesIO
 
 ENVIRONMENTS=frozenset(('esp32-F4R0','esp32-F8R0','esp32-F8R8','esp32c3-F4R0',
-    'esp32c6-F4R0','esp32c6-F8R0','esp32s3-F8R0','esp32s3-F8R8','esp32s3-F16R8'))
+    'esp32c6-F4R0','esp32c6-F8R0','esp32s3-F8R0','esp32s3-F8R8','esp32s3-F16R0','esp32s3-F16R8'))
 
 def require(condition,message):
     if not condition: raise ValueError(message)

@@ -5,6 +5,9 @@
 #include <memory>
 #include <new>
 #include "core/PeripheralExecution.h"
+#if FASTBEE_ENABLE_AUDIO
+#include "core/ActionValueContract.h"
+#endif
 #include "core/ResourceProfile.h"
 #include "core/RuleCompletionGraph.h"
 
@@ -148,10 +151,18 @@ inline const char* validateRule(JsonObjectConst rule) {
     }
     for (JsonVariantConst value : actions) {
         const JsonObjectConst a = value.as<JsonObjectConst>();
-        if (a.isNull() || !uintFits(a["actionType"], 40) || !uintFits(a["syncDelayMs"], UINT16_MAX) ||
+        if (a.isNull() || !uintFits(a["actionType"], COMPILED_RULE_ACTION_MAX) || !uintFits(a["syncDelayMs"], UINT16_MAX) ||
             !uintFits(a["execMode"], 1) || !boolFits(a["useReceivedValue"])) return "CONFIG_ACTION_TYPE";
         if (!textFits(a["targetPeriphId"], kMaxBytes) ||
             !textFits(a["actionValue"], ResourceProfile::MAX_ACTION_VALUE_LEN)) return "CONFIG_ACTION_TEXT";
+#if FASTBEE_ENABLE_AUDIO
+        const uint8_t type = a["actionType"].as<uint8_t>();
+        if (isAudioRuleAction(type)) {
+            if (rule["allowPanelControl"].as<bool>()) return "PANEL_ACTION_NOT_ALLOWED";
+            if (const char* issue = validateAudioRuleAction(type, a["targetPeriphId"] | "",
+                    a["actionValue"] | "", a["useReceivedValue"].as<bool>())) return issue;
+        }
+#endif
     }
     return nullptr;
 }
@@ -169,8 +180,14 @@ inline const char* validateRule(const PeriphExecRule& rule) {
         if (t.triggerType > 5 || t.operatorType > 9 || t.timerMode > 1) return "CONFIG_TRIGGER_TYPE";
     }
     for (const auto& a : rule.actions) {
-        if (a.actionType > 40 || a.execMode > 1) return "CONFIG_ACTION_TYPE";
+        if (a.actionType > COMPILED_RULE_ACTION_MAX || a.execMode > 1) return "CONFIG_ACTION_TYPE";
         if (a.actionValue.length() > ResourceProfile::MAX_ACTION_VALUE_LEN) return "CONFIG_ACTION_TEXT";
+#if FASTBEE_ENABLE_AUDIO
+        if (isAudioRuleAction(a.actionType)) {
+            if (rule.allowPanelControl) return "PANEL_ACTION_NOT_ALLOWED";
+            if (const char* issue = validateAudioRuleAction(a)) return issue;
+        }
+#endif
     }
     return nullptr;
 }

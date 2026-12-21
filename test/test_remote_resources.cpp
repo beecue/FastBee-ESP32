@@ -244,7 +244,8 @@ void test_ambiguous_migration_requires_explicit_selection() {
 }
 void test_weather_save_conflict_blank_key_clear_and_retired_fields() {
     JsonDocument current,next;
-    fixedWeather(current.to<JsonObject>(),JsonObjectConst()); current["apiKey"]="keep-key";
+    fixedWeather(current.to<JsonObject>(),JsonObjectConst());
+    setWeatherProvider(current.as<JsonObject>(),false); current["apiKey"]="keep-key";
     auto submitted=parse(R"({"expectedRevision":2,"enabled":true,"location":"beijing","intervalSeconds":1800,"apiKey":""})");
     std::string error;
     auto prepare=[&]() { return prepareScreenWeather(submitted.as<JsonVariantConst>(),current.as<JsonObjectConst>(),JsonVariantConst(),false,2,next.to<JsonObject>(),error); };
@@ -259,11 +260,48 @@ void test_weather_save_conflict_blank_key_clear_and_retired_fields() {
     submitted["apiKey"]=""; submitted["intervalSeconds"]=1; TEST_ASSERT_FALSE(prepare());
 }
 
+void test_open_meteo_migration_and_explicit_switch_keep_the_existing_secret() {
+    JsonDocument current,next;
+    fixedWeather(current.to<JsonObject>(),JsonObjectConst());
+    TEST_ASSERT_EQUAL_STRING("open-meteo",current["provider"].as<const char*>());
+    auto request=parse(R"({"expectedRevision":7,"enabled":true,"location":"北京","intervalSeconds":900})");
+    std::string error;
+    auto save=[&]() {
+        return prepareScreenWeather(request.as<JsonVariantConst>(),current.as<JsonObjectConst>(),
+            JsonVariantConst(),false,7,next.to<JsonObject>(),error);
+    };
+    TEST_ASSERT_TRUE(save());
+    TEST_ASSERT_EQUAL_STRING("local",next["weatherSources"][0]["id"].as<const char*>());
+    TEST_ASSERT_EQUAL_STRING("open-meteo",next["weatherSources"][0]["provider"].as<const char*>());
+    next["weatherSources"][0]["url"]="https://attacker.example";
+    TEST_ASSERT_FALSE(validate(next.as<JsonVariantConst>(),error));
+    request["provider"]="other"; TEST_ASSERT_FALSE(save());
+    request["provider"]="seniverse"; TEST_ASSERT_FALSE(save());
+    request.remove("provider"); request["apiKey"]="keep-key";
+    TEST_ASSERT_TRUE(save());
+    TEST_ASSERT_EQUAL_STRING("seniverse",next["weatherSources"][0]["provider"].as<const char*>());
+    current.set(next["weatherSources"][0].as<JsonVariantConst>());
+    request["provider"]="open-meteo"; TEST_ASSERT_FALSE(save());
+    request.remove("apiKey"); TEST_ASSERT_TRUE(save());
+    TEST_ASSERT_EQUAL_STRING("keep-key",next["weatherSources"][0]["apiKey"].as<const char*>());
+    TEST_ASSERT_EQUAL_STRING("https://api.open-meteo.com/v1/forecast",next["weatherSources"][0]["url"].as<const char*>());
+    JsonDocument migrated,report;
+    migrateWeather(next.as<JsonVariantConst>(),migrated.to<JsonObject>(),report.to<JsonObject>());
+    TEST_ASSERT_FALSE(report["required"].as<bool>());
+    current.set(migrated["weatherSources"][0].as<JsonVariantConst>());
+    TEST_ASSERT_EQUAL_STRING("open-meteo",current["provider"].as<const char*>());
+    request["provider"]="seniverse"; TEST_ASSERT_TRUE(save());
+    TEST_ASSERT_EQUAL_STRING("keep-key",next["weatherSources"][0]["apiKey"].as<const char*>());
+    request["provider"]="open-meteo"; request["clearApiKey"]=true; TEST_ASSERT_TRUE(save());
+    TEST_ASSERT_EQUAL_STRING("",next["weatherSources"][0]["apiKey"].as<const char*>());
+}
+
 }
 void test_remote_resources_group() {
     RUN_TEST(test_migration_preserves_binding_and_secret_without_public_leak);
     RUN_TEST(test_ambiguous_migration_requires_explicit_selection);
     RUN_TEST(test_weather_save_conflict_blank_key_clear_and_retired_fields);
+    RUN_TEST(test_open_meteo_migration_and_explicit_switch_keep_the_existing_secret);
     RUN_TEST(test_valid_config);
     RUN_TEST(test_invalid_configuration_types_and_limits);
     RUN_TEST(test_strict_numeric_values);

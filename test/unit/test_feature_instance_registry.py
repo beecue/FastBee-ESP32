@@ -39,7 +39,7 @@ class FeatureInstanceRegistryTests(unittest.TestCase):
         expected = set('webServer mdns lcd neopixel sevenSegment ds18b20 modbus ruleScript '
                        'lcdGb2312 irRemote rfid ioExpander i2cSensors rfLearn ds1302 lcd1602 '
                        'commandScript mqtts deviceControl screenPanel ota otaFs logViewer '
-                       'fileLogging userAdmin ble ethernet cellular aiAssistant'.split())
+                       'fileLogging userAdmin ble ethernet cellular audio voiceChat'.split())
         self.assertEqual(set(re.findall(r'registerFeature\((?:FeatureMeta)?\s*\{\s*"([^"]+)"', source)), expected)
 
 if __name__ == '__main__':

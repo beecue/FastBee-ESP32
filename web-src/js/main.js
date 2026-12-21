@@ -58,7 +58,6 @@ function _ensureMainStylesheet(onReady) {
             };
             applyCssHref();
             document.head.appendChild(link);
-            resolve();
         });
     }
 

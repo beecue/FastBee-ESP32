@@ -326,16 +326,20 @@ void McpConfigRouteHandler::sendDocument(AsyncWebServerRequest* request,
 }
 
 void McpConfigRouteHandler::handleCapabilities(AsyncWebServerRequest* request) {
-    // capabilities 只返回非秘密元数据（revision、有界限额、分节清单），
-    // 设备页产品包预览等只读流程不要求开发者模式；同源、认证与 heavy 守卫不变。
-    if (!admit(request, true, false)) return;
+    // 完整 sections 视图保留重请求准入；连接器只需要 revision/limits 时，
+    // metadata 视图避免构造全部 sections 文档，并使用小响应的 CRITICAL 准入。
+    const bool metadataOnly = ctx_->getParamBool(request, "metadata", false);
+    if (!admit(request, !metadataOnly, false)) return;
+    if (metadataOnly && (HandlerUtils::rejectHeavyRequestOnPressure(
+            request, "MCP metadata", MemoryGuardLevel::CRITICAL, 5) ||
+        HandlerUtils::checkLowMemory(request, 4096))) return;
     if (!service_) {
         ctx_->sendError(request, 503, "MCP configuration service unavailable");
         return;
     }
     auto output = FastBee::makeJsonDocument();
     String error;
-    service_->capabilities(output, error);
+    service_->capabilities(output, error, metadataOnly);
     sendDocument(request, output, output["success"] | false ? 200 : 503);
 }
 

@@ -1,8 +1,0 @@
-{
-  "version": 1,
-  "baseUrl": "https://api.deepseek.com",
-  "model": "deepseek-chat",
-  "mcpBaseUrl": "https://ca.fastbee.cn",
-  "onlineAssistantUrl": "https://www.fastbee.cn/doc/ai-assistant.html",
-  "useCloudAssistant": false
-}

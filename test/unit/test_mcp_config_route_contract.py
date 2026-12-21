@@ -55,6 +55,7 @@ class McpConfigRouteContractTests(unittest.TestCase):
         self.assertIn("sha256", revision.lower())
         self.assertNotIn("millis()", revision)
         self.assertNotIn("time(nullptr)", revision)
+        self.assertNotIn("std::sort", revision)
 
     def test_capabilities_and_protocol_revision_avoid_unbounded_dom_reads(self):
         source = read(SERVICE_CPP)
@@ -185,6 +186,20 @@ class McpConfigRouteContractTests(unittest.TestCase):
         rebuild = migration.index("if (valid && rebuildCandidates)")
         self.assertIn("orderCandidates(candidates", migration[rebuild:])
 
+    def test_device_adapter_redacts_nested_ai_key_and_preserves_it_on_apply(self):
+        source = read(SERVICE_CPP)
+        adapter = source.split("class DeviceAdapter", 1)[1].split("\n};", 1)[0]
+        self.assertIn("readRedacted", adapter)
+        self.assertIn("redactDeviceConfigSecrets", adapter)
+        self.assertIn("applySection", adapter)
+        self.assertIn('document["ai"].set(current["ai"])', adapter)
+
+    def test_candidate_order_uses_bounded_insertion_sort(self):
+        source = read(SERVICE_CPP)
+        order = function_body(source, r"void ManagedConfigApplyService::orderCandidates\(")
+        self.assertNotIn("std::stable_sort", order)
+        self.assertIn("for(size_t i=1;i<candidates.size();++i)", order)
+
     def test_migration_review_temporarily_releases_worker_stack(self):
         source = read(SERVICE_CPP)
         self.assertIn("class MigrationWorkerBudget", source)
@@ -193,6 +208,12 @@ class McpConfigRouteContractTests(unittest.TestCase):
         self.assertIn("restoreOptionalAfterMemory()", source)
         self.assertIn("~MigrationWorkerBudget", source)
         self.assertIn("resumeWorkersAfterMemory()", source)
+        self.assertIn("suspendMQTTForMigration()", source)
+        self.assertIn("resumeMQTTAfterMigration()", source)
+        budget_start = source.index("~MigrationWorkerBudget()")
+        budget = source[budget_start:source.index("MigrationWorkerBudget(const", budget_start)]
+        self.assertIn("resumeMQTTAfterMigration()", budget)
+        self.assertNotIn("restartMQTTDeferred()", budget)
         migration = function_body(source, r"bool ManagedConfigApplyService::reviewMigrationCandidates\(")
         budget = migration.index("MigrationWorkerBudget workerBudget;")
         validate = migration.index("ConfigMigration::validateGraph")
@@ -203,6 +224,14 @@ class McpConfigRouteContractTests(unittest.TestCase):
         self.assertIn("selected(manifest,1)&&", source)
         self.assertIn("!readJson(effectivePath(manifest,1),graph.features", source)
         self.assertIn("manager.isUserEnabled(key)", source)
+
+    def test_feature_review_releases_feature_document_before_peripheral_workspace(self):
+        source = read(ROOT / "src/systems/ConfigMigrationValidation.cpp")
+        self.assertIn("featureStates", source)
+        self.assertIn("graph.features.clear()", source)
+        self.assertIn("bool featureStates[RuntimeFeatureManager::kMaxFeatures]", source)
+        self.assertNotIn("std::map<String, bool>", source)
+        self.assertIn("return item->compiled&&featureStates[i]", source)
 
     def test_peripheral_review_streams_entries_without_full_candidate_document(self):
         header = read(ROOT / "include/systems/ConfigMigrationValidation.h")
@@ -358,11 +387,15 @@ class McpConfigRouteContractTests(unittest.TestCase):
         self.assertIn("maxOperations", capabilities)
         self.assertIn("kMaxRequestBodyBytes", read(SERVICE_H))
 
-    def test_capabilities_use_bounded_streaming_and_heavy_request_admission(self):
+    def test_capabilities_use_bounded_streaming_and_admission(self):
         source = read(HANDLER_CPP)
         self.assertIn('#include "network/JsonDocumentResponse.h"', source)
         capabilities = function_body(source, r"McpConfigRouteHandler::handleCapabilities\s*\(")
-        self.assertIn("admit(request, true, false)", capabilities)
+        self.assertIn('getParamBool(request, "metadata", false)', capabilities)
+        self.assertIn("admit(request, !metadataOnly, false)", capabilities)
+        self.assertIn("MemoryGuardLevel::CRITICAL", capabilities)
+        self.assertIn("checkLowMemory(request, 4096)", capabilities)
+        self.assertIn("service_->capabilities(output, error, metadataOnly)", capabilities)
         send = function_body(source, r"McpConfigRouteHandler::sendDocument\s*\(")
         self.assertIn("FastBee::JsonDocumentResponse(std::move(document))", send)
         self.assertIn("response->setCode(status)", send)
@@ -377,11 +410,11 @@ class McpConfigRouteContractTests(unittest.TestCase):
         self.assertLess(admit.index("requireSameOrigin"), admit.index("requireAuth"))
         self.assertLess(admit.index("requireAuth"), admit.index("developerRequired"))
         self.assertIn("developerRequired && !ctx_->requireDeveloperMode(request)", admit)
-        # 同源、认证、service/heavy 守卫对 capabilities 同样生效
+        # 同源、认证和 service 守卫不变；完整视图沿用 heavy 守卫，metadata 使用轻量准入。
         self.assertIn("if (!service_)", admit)
         self.assertIn("rejectHeavyRequestOnPressure", admit)
         capabilities = function_body(source, r"McpConfigRouteHandler::handleCapabilities\s*\(")
-        self.assertIn("admit(request, true, false)", capabilities)
+        self.assertIn("admit(request, !metadataOnly, false)", capabilities)
         # 快照、全部写入与维护路由保持开发者模式：不得出现第三个参数为 false 的其他调用
         gated = (
             "handleSnapshot", "handlePreflight", "handleApply", "handleRollback",
@@ -392,9 +425,9 @@ class McpConfigRouteContractTests(unittest.TestCase):
         for handler in gated:
             body = function_body(source, rf"McpConfigRouteHandler::{handler}\s*\(")
             self.assertIn("admit(request", body)
-            self.assertNotRegex(body, r"admit\(request(?:, true)?, false\)",
+            self.assertNotRegex(body, r"admit\(request(?:, true|, !metadataOnly)?, false\)",
                                 handler + " must keep developer-mode admission")
-        calls = re.findall(r"admit\(request(?:, true)?, false\)", source)
+        calls = re.findall(r"admit\(request(?:, true|, !metadataOnly)?, false\)", source)
         self.assertEqual(len(calls), 1, "only handleCapabilities may skip developer mode")
 
     def test_internal_uncompiled_feature_intent_does_not_block_unrelated_config(self):
@@ -496,6 +529,17 @@ class McpConfigRouteContractTests(unittest.TestCase):
         for method in ("updateConfig", "saveProvider", "restoreMaskedSecrets", "writeSecret"):
             self.assertIn(method, source)
         self.assertIn("parseManagedNetworkConfig", source)
+
+    def test_snapshot_releases_each_section_after_copy(self):
+        source = read(SERVICE_CPP)
+        snapshot = function_body(source, r"ManagedConfigApplyService::snapshot\s*\(")
+        self.assertIn("for (auto& entry : values)", snapshot)
+        self.assertRegex(
+            snapshot,
+            r'row\["value"\]\.set\(entry\.value\);[\s\S]{0,500}?entry\.value\.clear\(\);',
+        )
+        self.assertIn("entry.hash.clear();", snapshot)
+        self.assertIn("values.clear();", snapshot)
 
 
 if __name__ == "__main__":

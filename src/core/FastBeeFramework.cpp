@@ -15,6 +15,9 @@
 #include "core/MemoryBudget.h"
 #include "core/FeatureBudget.h"
 #include "core/RuntimeFeatureManager.h"
+#if FASTBEE_ENABLE_AUDIO
+#include "core/AudioService.h"
+#endif
 #if FASTBEE_ENABLE_AI
 #include "core/AiConversationManager.h"
 #include "core/AiFeatureLifecycle.h"
@@ -144,8 +147,8 @@ const FastBee::FeatureBudget kFeatureBudgets[] = {
     // internal allocation on targets without usable PSRAM.
     {"screenPanel", 20},
 #endif
-#if FASTBEE_ENABLE_AI
-    {"aiAssistant", 46},
+#if FASTBEE_ENABLE_AUDIO
+    {"audio", 32},          // Worker + I2S DMA. Recheck contiguous internal RAM per request.
 #endif
 #if FASTBEE_ENABLE_MQTT
     {"mqtts", 45},           // TLS 握手 ~42KB DRAM（无 PSRAM 准入需 ~52KB 空闲）
@@ -637,6 +640,14 @@ bool FastBeeFramework::initialize() {
     // 早期被 shouldEnable() 门控为 false，此处解锁后激活；把重型外设/协议的内存分配
     // 错峰到 WiFi 启动之后，抬高启动期可用 DRAM（见内存优化方向 4）。
     FastBee::RuntimeFeatureManager::instance().setNetworkReady(true);
+#if FASTBEE_ENABLE_AUDIO
+    FastBee::AudioService::instance().configure(
+        FastBee::RuntimeFeatureManager::instance().isUserEnabled("audio"));
+#if FASTBEE_ENABLE_VOICE_CHAT
+    FastBee::AudioService::instance().configureVoice(
+        FastBee::RuntimeFeatureManager::instance().shouldEnable("voiceChat"));
+#endif
+#endif
     // 重试因门控在早期被跳过的 eager 外设（如 IR 接收头），惰性外设无需处理
     PeripheralManager::getInstance().retryDeferredPeripherals();
 #if FASTBEE_ENABLE_AI
@@ -1872,6 +1883,9 @@ void FastBeeFramework::run() {
     syncAiFeature();
 #endif
 
+#if FASTBEE_ENABLE_AUDIO
+    FastBee::AudioService::instance().poll();
+#endif
     // 执行任务调度
     if (taskManager) {
         taskManager->run();

@@ -66,6 +66,31 @@ int main(){
  JsonDocument stored;saveDisplay(stored.to<JsonObject>(),c);
  stored.remove("touchBuzzerDurationMs");PeripheralConfig legacy;legacy.type=PeripheralType::SCREEN_DISPLAY;initializeDisplayDefaults(legacy);
  loadDisplay(stored.as<JsonObject>(),legacy,error);assert(error.isEmpty()&&legacy.params.display.touchBuzzerDurationMs==30);
+ // A legacy SPI screen may have no RGB timings. Saving unrelated settings
+ // must keep both the request and the next boot readable.
+ for (const char* key:{"rgbFrequency","hsyncPulseWidth","vsyncPulseWidth"}) stored.remove(key);
+ initializeDisplayDefaults(legacy);error="";
+ loadDisplay(stored.as<JsonObject>(),legacy,error);assert(error.isEmpty());
+ assert(applyDisplayRequestParameters(emptyForm,legacy,false,error));
+ stored.clear();saveDisplay(stored.to<JsonObject>(),legacy);
+ initializeDisplayDefaults(legacy);error="";
+ loadDisplay(stored.as<JsonObject>(),legacy,error);assert(error.isEmpty());
+ assert(!strcmp(legacy.params.display.backend,"spi_tft"));
+ assert(legacy.params.display.rgbFrequency==0 && legacy.params.display.hsyncPulseWidth==0 &&
+        legacy.params.display.vsyncPulseWidth==0);
+ AsyncWebServerRequest zero;zero.fields["rgbFrequency"]="0";HarnessFormFields zeroForm(&zero);
+ assert(applyDisplayRequestParameters(zeroForm,legacy,false,error));
+ zero.fields["rgbFrequency"]="999999";error="";
+ assert(!applyDisplayRequestParameters(zeroForm,legacy,false,error));
+ stored["rgbFrequency"]=999999;error="";
+ loadDisplay(stored.as<JsonObject>(),legacy,error);assert(!error.isEmpty());
+ stored["backend"]="rgb";stored["driver"]="st7701";
+ for(const char* invalid:{"rgbFrequency","hsyncPulseWidth","vsyncPulseWidth"}){
+  stored["rgbFrequency"]=12000000;stored["hsyncPulseWidth"]=8;stored["vsyncPulseWidth"]=8;
+  stored[invalid]=0;initializeDisplayDefaults(legacy);error="";
+  loadDisplay(stored.as<JsonObject>(),legacy,error);assert(!error.isEmpty());
+ }
+ error="";
  for(unsigned value:{20,30,45,60,100,150}){
   AsyncWebServerRequest request;request.fields["touchBuzzerDurationMs"]=String(value);
   HarnessFormFields form(&request);

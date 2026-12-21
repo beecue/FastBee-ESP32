@@ -12,6 +12,36 @@
   ],
   "checks": [
     {
+      "name": "voice-reject-invalid-command",
+      "type": "capability-optional",
+      "method": "POST",
+      "path": "/api/features/voice",
+      "body": "command=invalid",
+      "allowedStatuses": [400, 403, 404, 409],
+      "skipSoak": true,
+      "skipReason": "仅检查未授权或无效命令，禁止创建语音会话或录音"
+    },
+    {
+      "name": "voice-binding-status",
+      "type": "capability-optional",
+      "method": "POST",
+      "path": "/api/features/voice",
+      "body": "command=status",
+      "allowedStatuses": [403, 404],
+      "skipSoak": true,
+      "skipReason": "专版开发模式下只读查询独立语音绑定、唤醒、免提状态及无正文的播报诊断，不切换免提、不申请授权、不录音、不录入或清除唤醒词"
+    },
+    {
+      "name": "audio-local-status",
+      "type": "capability-optional",
+      "method": "POST",
+      "path": "/api/features/audio",
+      "body": "command=status",
+      "allowedStatuses": [403, 404],
+      "skipSoak": true,
+      "skipReason": "专版开发模式下的同源只读状态，常规浸泡不触发音频或录音"
+    },
+    {
       "name": "auth-session",
       "method": "GET",
       "path": "/api/auth/session"
@@ -59,6 +89,18 @@
       "name": "system-capabilities",
       "method": "GET",
       "path": "/api/system/capabilities"
+    },
+    {
+      "name": "voice-rule-draft",
+      "capability": "voiceDraft",
+      "capabilityEnabled": true,
+      "type": "capability-optional",
+      "method": "POST",
+      "path": "/api/features/voice",
+      "body": "command=draft",
+      "allowedStatuses": [403],
+      "skipSoak": true,
+      "skipReason": "只在支持语音草案的开发模式设备只读核对结构，不打印草案、不生成或执行规则"
     },
     {
       "name": "mcp-capabilities",
@@ -286,6 +328,11 @@
       "name": "peripherals",
       "method": "GET",
       "path": "/api/peripherals?page=1&pageSize=5&compact=1"
+    },
+    {
+      "name": "peripherals-config",
+      "method": "GET",
+      "path": "/api/peripherals/config"
     },
     {
       "name": "peripheral-types",

@@ -933,11 +933,15 @@ bool WiFiManager::selectBestNetwork(String& outSSID, String& outPassword) {
         return false;
     }
 
-    // 排序：先按 priority 升序，同 priority 按 RSSI 降序
-    std::sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) {
-        if (a.priority != b.priority) return a.priority < b.priority;
-        return a.rssi > b.rssi;
-    });
+    // 最多 3 个配置网络，使用稳定插入排序避免通用排序模板开销
+    for (auto current = candidates.begin(); current != candidates.end(); ++current) {
+        for (auto position = current; position != candidates.begin(); --position) {
+            auto previous = position - 1;
+            if (previous->priority < position->priority ||
+                (previous->priority == position->priority && previous->rssi >= position->rssi)) break;
+            std::iter_swap(position, previous);
+        }
+    }
 
     outSSID = candidates[0].ssid;
     outPassword = candidates[0].password;

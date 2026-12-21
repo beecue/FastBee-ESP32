@@ -6,10 +6,98 @@
 (function() {
     // The editor can be opened before the peripheral configuration module.
     var t = typeof window.t === 'function' ? window.t : function(key, fallback) { return fallback || key; };
+
+    function eventCategoryLabel(name) {
+        return escapeHtml({'modbus-acquisition':'采集设备','local-sensor':'本地传感器','modbus-control':'控制设备'}[name] || name);
+    }
+
+    // Existing catalog readers expect an empty list on an unsuccessful response.
+    // The editor must distinguish that from a successful empty catalog.
+    const unavailableCatalog = Object.freeze([]);
+
+    function isAudioAction(type) {
+        return type >= 41 && type <= 44;
+    }
+
+    const localAudioChoices = {
+        tone: '提示音', alert: '告警音', notice: '语音 · 请注意', warning: '语音 · 检测到异常',
+        restored: '语音 · 已恢复正常', done: '语音 · 操作完成'
+    };
+
+    // The service has one board output. A previously selected GPIO/Modbus
+    // target and a platform-supplied value must never follow a type change.
+    function renderAudioFields(block, type, value) {
+        const panel = block.querySelector('.pe-audio-fields');
+        if (!panel) return;
+        panel.classList.toggle('is-hidden', !isAudioAction(type));
+        panel.innerHTML = '';
+        if (!isAudioAction(type)) return;
+        block.querySelector('.pe-target-periph').value = '';
+        if (type === 41) {
+            const options = Object.entries(localAudioChoices).map(([key, label]) =>
+                '<option value="' + key + '">' + label + '</option>').join('');
+            panel.innerHTML = '<label>播放内容</label><select class="pe-audio-value">' + options + '</select>' +
+                '<small class="pe-help-text">请在功能配置启用音频。内置语音可离线播放，无需麦克风或配对。' +
+                '静音或音量为零时无法播放。仅告警音会打断录放或对话。成功表示请求已入队。</small>';
+        } else if (type === 42) {
+            panel.innerHTML = '<small class="pe-help-text">取消待播放的音效或语音，并请求停止当前播放和录放测试。</small>';
+        } else if (type === 43) {
+            panel.innerHTML = '<label>音量（0–100）</label><input type="number" class="pe-audio-value" min="0" max="100" step="1" required>' +
+                '<small class="pe-help-text">仅调整本次运行的音量。设为零会停止当前音频。</small>';
+        } else {
+            panel.innerHTML = '<label>静音</label><select class="pe-audio-value"><option value="on">开启静音</option><option value="off">取消静音</option></select>' +
+                '<small class="pe-help-text">仅调整本次运行的静音状态。开启静音会停止当前音频。</small>';
+        }
+        const input = panel.querySelector('.pe-audio-value');
+        if (input && value != null) input.value = value;
+    }
+
+    // A category change supersedes pending event requests for this trigger only.
+    function beginEventLoad(block) {
+        const seq = AppState._peEditLoadSeq;
+        const token = block.eventLoad = {};
+        return () => block.isConnected && token === block.eventLoad && seq === AppState._peEditLoadSeq;
+    }
+
+    function setEventOptions(select, html, id) {
+        select.innerHTML = html;
+        if (id) {
+            select.value = id;
+            // The dynamic catalog omits disabled source rules. Keep their exact IDs.
+            if (select.value !== id) {
+                const saved = new Option(id + '（来源未列出）', id, true, true);
+                saved.disabled = true;
+                select.add(saved);
+            }
+        }
+        select.closest('.periph-exec-config-item').eventLoad = null;
+    }
+
+    // Preserve a saved code while loading keys, even if it has since been removed.
+    function loadKeyOptions(block, kind, want) {
+        const sel = block.querySelector('.pe-' + kind + '-key');
+        if (!sel) return;
+        const seq = AppState._peEditLoadSeq;
+        const getter = typeof apiGetFresh === 'function' ? apiGetFresh : apiGet;
+        const version = sel.keyRequest = (sel.keyRequest || 0) + 1;
+        sel.options.length = 1;
+        if (want) sel.add(new Option(want, want, true, true));
+        getter('/api/' + kind + '/keys').then(res => {
+            if (!sel.isConnected || version !== sel.keyRequest || seq !== AppState._peEditLoadSeq) return;
+            if (!res?.success || !Array.isArray(res.data?.keys)) return;
+            const current = sel.value;
+            sel.options.length = 1;
+            for (const k of res.data.keys) {
+                if (k?.name) sel.add(new Option(k.name + (k.code ? ' (' + k.code + ')' : ''), 'key:' + k.name));
+            }
+            sel.value = current;
+            if (sel.value !== current) sel.add(new Option(current, current, true, true));
+        }).catch(() => {
+            // The original option remains usable if the request fails.
+        });
+    }
+
     Object.assign(AppState, {
-
-
-
         // ============ Trigger/action element creation ============
 
         _createPeriphExecTriggerElement(data, index) {
@@ -116,8 +204,6 @@
                 this._populateButtonPeriphSelect(periphSel, data.triggerPeriphId || '');
             }
             if (showEvent) this._populateEventCategoriesInBlock(div, data.eventId, data.compareValue || '');
-            if (isIrEvent) this._populateIrKeySelect(div, data.compareValue || '');
-            if (isRfEvent) this._populateRfKeySelect(div, data.compareValue || '');
             this._updatePeriphExecAddButtons();
         },
 
@@ -228,10 +314,10 @@
             // 编辑已有规则时必须保留原始 actionType（如 19=传感器读取, 27=OLED显示）
             const hasExistingActionType = data.actionType !== undefined && data.actionType !== null && data.actionType !== '';
             let actionType = String((isPollMode && !hasExistingActionType) ? 18 : (data.actionType ?? 0));
-            if (!isPollMode && actionType === '9') {
-                actionType = '0';
-            }
-            const isModbusTarget = !['35', '36', '37', '38', '39', '40'].includes(actionType) && data.targetPeriphId && data.targetPeriphId.indexOf('modbus:') === 0;
+            // Never silently replace a legacy system action with a GPIO output.
+            const legacy = {7:'恢复出厂', 9:'OTA 升级', 20:'预留动作'}[actionType];
+            const isAudio = isAudioAction(Number(actionType));
+            const isModbusTarget = !legacy && !isAudio && !['33', '35', '36', '37', '38', '39', '40'].includes(actionType) && data.targetPeriphId && data.targetPeriphId.indexOf('modbus:') === 0;
             if (isModbusTarget && !['16', '17', '18'].includes(actionType)) actionType = '18';
             const actionTypeInt = parseInt(actionType);
             const isModbusWrite = actionTypeInt === 16 || actionTypeInt === 17;
@@ -249,7 +335,7 @@
             const isRemoteAction = isRemoteChannel || isRemoteRead;
             const isDisplayAction = (actionTypeInt === 24 || actionTypeInt === 25 || actionTypeInt === 26);
             const isOledDisplay = (actionTypeInt === 27);
-            const showPeriphGroup = isRuleCtrlAction || (isModbusTarget || !((actionTypeInt >= 6 && actionTypeInt <= 9) || isModbusPoll || isTriggerEvent));
+            const showPeriphGroup = !isAudio && (isRuleCtrlAction || isModbusTarget || !((actionTypeInt >= 6 && actionTypeInt <= 9) || isModbusPoll || isTriggerEvent));
             const needsValue = isModbusWrite || (!isModbusTarget && !isRuleCtrlAction && ((actionTypeInt >= 2 && actionTypeInt <= 5) || actionTypeInt === 10 || actionTypeInt === 11 || actionTypeInt === 12 || actionTypeInt === 24 || actionTypeInt === 25 || actionTypeInt === 28 || actionTypeInt === 29 || isOledDisplay || isScriptAction || isTriggerEvent || isRemoteChannel));
             const showRecv = (!isModbusTarget || isModbusWrite) && !isRuleCtrlAction && this._hasSetModeTrigger() && needsValue && !isOledDisplay && !isScriptAction && !isTriggerEvent;
             const showActionType = true;
@@ -257,13 +343,19 @@
             const showExecRow = true;
             const execMode = parseInt(data.execMode ?? 0);
             const sel = (v) => actionType === String(v) ? 'selected' : '';
+            const audioOptions = this._peAudioRuleActions ? '<optgroup label="板载音频">' +
+                '<option value="41" ' + sel(41) + '>播放音效或语音</option>' +
+                '<option value="42" ' + sel(42) + '>停止音频</option>' +
+                '<option value="43" ' + sel(43) + '>设置音量</option>' +
+                '<option value="44" ' + sel(44) + '>设置静音</option></optgroup>' :
+                (isAudio ? '<option value="' + actionTypeInt + '" selected disabled>未确认音频能力，请重新加载</option>' : '');
             const showScalarValue = needsValue && !isScriptAction && !isOledDisplay && !isTriggerEvent && !isRemoteChannel;
             const scalarActionValue = (isScriptAction || isOledDisplay || isTriggerEvent || isSensorRead || isModbusPoll) ? '' : (data.actionValue || '');
             const remoteValue = ['on', 'off', 'trigger'].indexOf(data.actionValue) >= 0 ? data.actionValue : 'on';
             const remoteOptions = (this._peRemoteResourcesAvailable || isRemoteAction) ?
-                '<optgroup label="心知天气">' +
+                '<optgroup label="天气">' +
                 (isRemoteChannel ? '<option value="33" selected disabled>远程通道已停用，请删除或替换此动作</option>' : '') +
-                '<option value="34" ' + sel(34) + '>更新心知天气</option></optgroup>' : '';
+                '<option value="34" ' + sel(34) + '>更新天气</option></optgroup>' : '';
             const targetLabel = isRuleCtrlAction ? t('pef-target-rule', '目标执行规则') :
                 (isRemoteChannel ? t('pef-target-remote-channel', '远程通道') :
                     (isRemoteRead ? t('pef-target-weather-source', '天气来源') : t('pef-target-periph', '执行外设')));
@@ -302,7 +394,7 @@
                         '<option value="5" ' + sel(5) + '>' + t('pef-action-dac', '设置DAC') + '</option></optgroup>' +
                         '<optgroup label="' + t('pef-action-system', '系统功能') + '">' +
                         '<option value="6" ' + sel(6) + '>' + t('pef-action-reboot', '系统重启') + '</option>' +
-                        '<option value="7" ' + sel(7) + '>' + t('pef-action-factory-reset', '恢复出厂') + '</option>' +
+                        (legacy ? '<option value="' + actionTypeInt + '" selected disabled>' + legacy + '（请删除或替换）</option>' : '') +
                         '<option value="8" ' + sel(8) + '>' + t('pef-action-ntp', 'NTP同步') + '</option>' +
                         '<option value="31" ' + sel(31) + '>' + t('pef-action-enable-feature', '启用功能(webServer/mdns)') + '</option>' +
                         '<option value="32" ' + sel(32) + '>' + t('pef-action-disable-feature', '禁用功能(webServer/mdns)') + '</option></optgroup>' +
@@ -315,7 +407,7 @@
                         '<option value="19" ' + sel(19) + '>' + t('pef-action-sensor-read', '传感器数据读取') + '</option>' +
                         '<option value="21" ' + sel(21) + '>' + t('pef-action-trigger-event', '触发设备事件') + '</option>' +
                         '<option value="15" ' + sel(15) + '>' + t('pef-action-script', '命令脚本') + '</option></optgroup>' +
-                        remoteOptions +
+                        remoteOptions + audioOptions +
                         '<optgroup label="RTC"><option value="35" ' + sel(35) + '>RTC 计时启停</option>' +
                         '<option value="36" ' + sel(36) + '>RTC 日历读取（无时区）</option>' +
                         '<option value="37" ' + sel(37) + '>RTC 复制系统本地时间</option></optgroup>' +
@@ -356,6 +448,7 @@
                     '<input type="text" class="pe-action-value" value="' + escapeHtml(scalarActionValue) + '" placeholder="' + escapeHtml(actionTypeInt === 17 && receiveChecked ? '可选：地址:$value' : isDisplayAction ? '支持 ${periphId.field} 模板（例如 ${dht_01.temperature} / ${adc.voltage}），将从传感器缓存取最新值' : '如: PWM值、闪烁间隔ms') + '"' + (receiveChecked && actionTypeInt !== 17 ? ' readonly' : '') + '>' +
                     '<small class="pe-help-text">' + (actionTypeInt === 17 && receiveChecked ? 'FC06 可留空、填 $value 或固定寄存器地址:$value' : actionTypeInt === 10 ? t('pef-help-send-cmd', '支持 JSON 格式或纯文本发送指令。支持 $value 占位符接收平台下发的值') : actionTypeInt === 11 ? t('pef-help-led', '选择预设灯效或输入自定义颜色，支持 $value 占位符接收平台下发的值') : actionTypeInt === 12 ? t('pef-help-motor', '输入电机指令: forward(正转)、reverse(反转)、stop(停止)、数字(步数)') : actionTypeInt === 28 ? t('pef-help-rf', '输入射频编码，如十六进制编码字符串') : actionTypeInt === 29 ? t('pef-help-uart', '输入要发送的文本，支持 $value 占位符') : (isScriptAction ? t('pef-help-script', '可用: GPIO pin HIGH/LOW, DELAY ms, PWM pin duty, DAC pin val, LOG msg, PERIPH id 动作') : (isOledDisplay ? t('pef-help-oled', '最多 6 行、可自动适配 OLED 显示。\n 换行。首行 # 开头为居中标题带分隔线。支持变量：${外设id.字段} 从传感器缓存取值，$value 取 MQTT/规则下发的原始值') : (isDisplayAction ? t('pef-help-template', '支持 ${periphId.field} 模板（例如 ${dht_01.temperature} / ${adc.voltage}），将从传感器缓存取最新值') : t('pef-help-default', '闪烁/呼吸灯填间隔ms, PWM填占空比, DAC填0-255'))))) + '</small>' +
                     '</div>' +
+                    '<div class="fb-form-group pe-span-all pe-audio-fields is-hidden"></div>' +
                     '<div class="pe-action-lazy-host pe-span-all"></div>' +
                     '<div class="fb-form-group pe-use-received-value-group' + this._hiddenClass(showRecv) + '">' +
                     '<label class="pe-checkbox-label pe-check-align"><input type="checkbox" class="pe-use-received-value"' + (receiveChecked ? ' checked' : '') + '>' +
@@ -373,7 +466,8 @@
             }
             // 先恢复目标，再挂载依赖目标类型的动态面板（如 NeoPixel 与传感器）。
             var effectivePollOnly = isPollMode && isModbusPoll && !isModbusTarget;
-            if (isRtcControl || isRtcRead || isRtcSet) this._populateRtcTargetSelect(div.querySelector('.pe-target-periph'), data.targetPeriphId || '');
+            if (isAudio) renderAudioFields(div, actionTypeInt, data.actionValue);
+            else if (isRtcControl || isRtcRead || isRtcSet) this._populateRtcTargetSelect(div.querySelector('.pe-target-periph'), data.targetPeriphId || '');
             else if (actionTypeInt === 39) this._populateThermostatTargetSelect(div.querySelector('.pe-target-periph'), data.targetPeriphId || '');
             else if (isSdStatus || actionTypeInt === 40) this._populateSdTargetSelect(div.querySelector('.pe-target-periph'), data.targetPeriphId || '', actionTypeInt === 40);
             else if (isRemoteAction) this._populateRemoteResourceSelect(div.querySelector('.pe-target-periph'), initActType, data.targetPeriphId || '');
@@ -696,9 +790,10 @@
             var params = target?.params || {};
             var logical = params.ioSource === 'expander' || Number(params.ioSource) === 1;
             var parentOnly = Number(target?.type) === 55;
-            var allowed = [6, 7, 8, 9, 15, 21, 22, 23, 31, 32];
+            var allowed = [6, 8, 15, 21, 22, 23, 31, 32, 41, 42, 43, 44];
             if (logical) allowed = allowed.concat(Number(target.type) === 12 ? [0, 1, 2, 10, 13, 14, 30] : [19]);
             block.querySelectorAll('.pe-action-type option').forEach(function(option) {
+                if (['7', '9', '20', '33'].includes(option.value)) return;
                 if (option.dataset.ioUnsupported) { option.disabled = false; delete option.dataset.ioUnsupported; option.removeAttribute('title'); }
                 if ((logical || parentOnly) && allowed.indexOf(Number(option.value)) < 0) {
                     option.disabled = true;
@@ -727,6 +822,7 @@
             const isRtcRead = actionType === 36;
             const isRtcSet = actionType === 37;
             const isSdStatus = actionType === 38;
+            renderAudioFields(block, actionType);
             this._setSectionVisible(block.querySelector('.pe-sd-status-group'), isSdStatus);
             this._setSectionVisible(block.querySelector('.pe-rtc-control-group'), isRtcControl);
             this._setSectionVisible(block.querySelector('.pe-rtc-read-group'), isRtcRead);
@@ -734,7 +830,7 @@
             const isRemoteAction = isRemoteChannel || isRemoteRead;
             // 检查当前目标是否为 Modbus 设备（与创建路径保持一致）
             const isModbusTarget = actionType !== 39 && actionType !== 40 && !isRtcControl && !isRtcRead && !isRtcSet && !isSdStatus && (block.querySelector('.pe-target-periph')?.value || '').indexOf('modbus:') === 0;
-            const showTargetGroup = isModbusTarget || isRuleCtrlAction || !((actionType >= 6 && actionType <= 9) || isModbusPoll || isTriggerEvent);
+            const showTargetGroup = !isAudioAction(actionType) && (isModbusTarget || isRuleCtrlAction || !((actionType >= 6 && actionType <= 9) || isModbusPoll || isTriggerEvent));
             this._setSectionVisible(targetGroup, showTargetGroup);
             // 切换目标分组的 label 和空选项提示（规则 vs 外设）
             if (targetGroup) {
@@ -854,19 +950,23 @@
             if (!forceFresh && this[pending]) return this[pending];
 
             var getter = (forceFresh && typeof apiGetFresh === 'function') ? apiGetFresh : apiGet;
-            this[pending] = getter('/api/periph-exec/events/' + endpoint)
+            const request = getter('/api/periph-exec/events/' + endpoint)
                 .then(function(res) {
-                    var list = (res && res.success && Array.isArray(res.data)) ? res.data.slice() : [];
-                    self[key] = list;
-                    self[fetchedAt] = Date.now();
+                    if (!res?.success || !Array.isArray(res.data)) return unavailableCatalog;
+                    var list = res.data.slice();
+                    if (self[pending] === request) {
+                        self[key] = list;
+                        self[fetchedAt] = Date.now();
+                    }
                     return list;
                 })
                 .catch(function(err) {
                     if (Array.isArray(self[key]) && self[key].length > 0) return self[key];
                     throw err;
                 })
-                .finally(function() { self[pending] = null; });
-            return this[pending];
+                .finally(function() { if (self[pending] === request) self[pending] = null; });
+            this[pending] = request;
+            return request;
         },
 
         _getPeriphExecEventCategories(forceFresh) {
@@ -884,6 +984,7 @@
         _populateEventCategoriesInBlock(blockEl, eventIdToSet, compareValue) {
             const sel = blockEl.querySelector('.pe-event-category');
             if (!sel) return;
+            const current = beginEventLoad(blockEl);
             var eventId = eventIdToSet ? String(eventIdToSet) : '';
             var isDs = eventId && eventId.indexOf('ds:') === 0;
             var isMc = eventId && eventId.indexOf('mc:') === 0;
@@ -898,6 +999,8 @@
                 (isDs || isMc || isBtn || !eventId) ? Promise.resolve([]) : this._getPeriphExecStaticEvents(false),
                 (isDs || isMc || isBtn || !eventId) ? Promise.resolve([]) : this._getPeriphExecDynamicEvents(false)
             ]).then(function(results) {
+                if (!current()) return;
+                if (results.includes(unavailableCatalog)) throw new Error('事件目录加载失败');
                 var categoryList = Array.isArray(results[0]) ? results[0] : [];
                 var staticEvents = Array.isArray(results[1]) ? results[1] : [];
                 var dynamicEvents = Array.isArray(results[2]) ? results[2] : [];
@@ -906,9 +1009,7 @@
                 function addCategoryOption(categoryName) {
                     if (!categoryName || seenCategories[categoryName]) return;
                     seenCategories[categoryName] = true;
-                var _eventCatMap = {'WiFi':'WiFi','MQTT':'MQTT','网络':'网络','协议':'协议','系统':'系统','规则':'规则','Modbus子设备':'Modbus子设备','按键':'按键','外设执行':'外设执行','数据':'数据','数据源':'数据源','modbus-acquisition':'采集设备','local-sensor':'本地传感器','modbus-control':'控制设备'};
-                    var translatedCat = _eventCatMap[categoryName] || categoryName;
-                    opts += '<option value="' + categoryName + '">' + translatedCat + '</option>';
+                    opts += '<option value="' + escapeHtml(categoryName) + '">' + eventCategoryLabel(categoryName) + '</option>';
                 }
                 categoryList.forEach(function(cat) {
                     addCategoryOption(cat && cat.name ? cat.name : '');
@@ -944,6 +1045,7 @@
                     self._populateEventSelectInBlock(blockEl, '', eventId, compareValue);
                 }
             }).catch(function(err) {
+                if (!current()) return;
                 console.warn('Failed to load periph exec event categories:', err);
                 sel.innerHTML = '<option value="">' + '-- 选择分类 --' + '</option>';
                 self._populateEventSelectInBlock(blockEl, '', eventId, compareValue);
@@ -953,6 +1055,7 @@
         _populateEventSelectInBlock(blockEl, categoryFilter, eventIdToSet, compareValue) {
             const sel = blockEl.querySelector('.pe-event');
             if (!sel) return;
+            const current = beginEventLoad(blockEl);
             var localSources = (typeof this._getPeriphExecLocalSensorSources === 'function')
                 ? this._getPeriphExecLocalSensorSources() : (this._peSensorSources || []);
             var modbusSources = this._peDataSources || [];
@@ -972,8 +1075,7 @@
                     });
                     dataOpts += '</optgroup>';
                 }
-                sel.innerHTML = dataOpts;
-                if (eventIdToSet) sel.value = eventIdToSet;
+                setEventOptions(sel, dataOpts, eventIdToSet);
                 var isDataSource = sel.value && sel.value.indexOf('ds:') === 0;
                 this._setSectionVisible(blockEl.querySelector('.pe-event-condition-group'), isDataSource);
                 this._setSectionVisible(blockEl.querySelector('.pe-event-compare-group'), isDataSource);
@@ -1006,8 +1108,7 @@
                     });
                     opts += '</optgroup>';
                 }
-                sel.innerHTML = opts;
-                if (eventIdToSet) sel.value = eventIdToSet;
+                setEventOptions(sel, opts, eventIdToSet);
                 var isDs = sel.value && sel.value.indexOf('ds:') === 0;
                 var isMc = sel.value && sel.value.indexOf('mc:') === 0;
                 this._setSectionVisible(blockEl.querySelector('.pe-event-condition-group'), isDs);
@@ -1027,6 +1128,8 @@
                 this._getPeriphExecStaticEvents(false),
                 this._getPeriphExecDynamicEvents(false)
             ]).then(([staticEvents, dynamicEvents]) => {
+                    if (!current()) return;
+                    if (staticEvents === unavailableCatalog || dynamicEvents === unavailableCatalog) throw new Error('事件目录加载失败');
                     let allEvents = [];
                     if (Array.isArray(staticEvents)) allEvents = allEvents.concat(staticEvents);
                     if (Array.isArray(dynamicEvents)) allEvents = allEvents.concat(dynamicEvents);
@@ -1039,13 +1142,9 @@
                     });
                     let opts = '<option value="">' + '-- 选择事件 --' + '</option>';
                     for (const cat in categories) {
-                        var _evCatMap2 = {'WiFi':'WiFi','MQTT':'MQTT','网络':'网络','协议':'协议','系统':'系统','规则':'规则','Modbus子设备':'Modbus子设备','按键':'按键','外设执行':'外设执行','数据':'数据','数据源':'数据源','modbus-acquisition':'采集设备','local-sensor':'本地传感器','modbus-control':'控制设备'};
-                        const translatedCat = _evCatMap2[cat] || cat;
-                        opts += '<optgroup label="' + translatedCat + '">';
+                        opts += '<optgroup label="' + eventCategoryLabel(cat) + '">';
                         categories[cat].forEach(e => {
-                            var _evNameMap = {'wifi_connected':'WiFi连接成功','wifi_disconnected':'WiFi断开连接','wifi_conn_failed':'WiFi连接失败','mqtt_connected':'MQTT连接成功','mqtt_disconnected':'MQTT断开连接','mqtt_conn_failed':'MQTT连接失败','mqtt_enabled':'MQTT协议启用','net_mode_ap':'网络模式切换为AP','net_mode_sta':'网络模式切换为STA','modbus_rtu_enabled':'Modbus RTU启用','tcp_enabled':'TCP协议启用','http_enabled':'HTTP协议启用','coap_enabled':'CoAP协议启用','ntp_synced':'NTP时间同步完成','ota_start':'OTA升级开始','ota_success':'OTA升级成功','ota_failed':'OTA升级失败','rule_exec_time':'规则脚本执行时间','rule_exec_error':'规则脚本执行错误','system_boot':'系统启动','system_ready':'系统就绪','system_error':'系统错误','factory_reset':'恢复出厂设置','button_click':'按键单击','button_double_click':'按键双击','button_long_press_2s':'按键长按2秒','button_long_press_5s':'按键长按5秒','button_long_press_10s':'按键长按10秒','button_press':'按键按下','button_release':'按键释放','periph_exec_completed':'外设执行完成','data_receive':'数据接收','data_report':'数据上报'};
-                            const translatedName = e.isDynamic ? e.name : (_evNameMap[e.id] || e.name);
-                            opts += '<option value="' + e.id + '">' + translatedName + '</option>';
+                            opts += '<option value="' + escapeHtml(e.id) + '">' + escapeHtml(e.name || e.id) + '</option>';
                         });
                         opts += '</optgroup>';
                     }
@@ -1076,8 +1175,7 @@
                             opts += '</optgroup>';
                         }
                     }
-                    sel.innerHTML = opts;
-                    if (eventIdToSet) sel.value = eventIdToSet;
+                    setEventOptions(sel, opts, eventIdToSet);
                     var isDs = sel.value && sel.value.indexOf('ds:') === 0;
                     var isMc = sel.value && sel.value.indexOf('mc:') === 0;
                     var isIr = sel.value === 'ir_code_received';
@@ -1105,83 +1203,18 @@
                         this._setSectionVisible(ctrlPanel, isMc);
                     }
             }).catch((err) => {
+                if (!current()) return;
                 console.warn('Failed to load periph exec events:', err);
-                sel.innerHTML = '<option value="">' + '-- 选择事件 --' + '</option>';
+                sel.replaceChildren(new Option((eventIdToSet || '') + '（事件加载失败，请重试）', eventIdToSet || ''));
             });
         },
 
-        // 填充红外按键下拉（来自 /api/ir/keys），选中值形如 "key:名称"
-        _populateIrKeySelect(blockEl, selectedCompareValue) {
-            const sel = blockEl.querySelector('.pe-ir-key');
-            if (!sel) return;
-            var want = selectedCompareValue || '';
-            var getter = (typeof apiGetFresh === 'function') ? apiGetFresh : apiGet;
-            getter('/api/ir/keys')
-                .then(function(res) {
-                    var keys = (res && res.success && res.data && res.data.keys) ? res.data.keys : [];
-                    var opts = '<option value="">' + '-- 任意红外按键 --' + '</option>';
-                    keys.forEach(function(k) {
-                        if (!k || !k.name) return;
-                        var v = 'key:' + k.name;
-                        var label = k.name + (k.code ? (' (' + k.code + ')') : '');
-                        opts += '<option value="' + escapeHtml(v) + '">' + escapeHtml(label) + '</option>';
-                    });
-                    sel.innerHTML = opts;
-                    if (want) {
-                        sel.value = want;
-                        // 回填值未在列表中（如原始编码或已删除按键），补充自定义选项以保留
-                        if (sel.value !== want) {
-                            var extra = document.createElement('option');
-                            extra.value = want;
-                            extra.textContent = want;
-                            sel.appendChild(extra);
-                            sel.value = want;
-                        }
-                    }
-                })
-                .catch(function() {
-                    // 加载失败时保留已选值，避免丢失配置
-                    if (want) {
-                        sel.innerHTML = '<option value="">' + '-- 任意红外按键 --' + '</option>' +
-                            '<option value="' + escapeHtml(want) + '" selected>' + escapeHtml(want) + '</option>';
-                    }
-                });
+        _populateIrKeySelect(block, value) {
+            loadKeyOptions(block, 'ir', value);
         },
 
-        // 填充RF按键下拉（来自 /api/rf/keys），选中值形如 "key:名称"
-        _populateRfKeySelect(blockEl, selectedCompareValue) {
-            const sel = blockEl.querySelector('.pe-rf-key');
-            if (!sel) return;
-            var want = selectedCompareValue || '';
-            var getter = (typeof apiGetFresh === 'function') ? apiGetFresh : apiGet;
-            getter('/api/rf/keys')
-                .then(function(res) {
-                    var keys = (res && res.success && res.data && res.data.keys) ? res.data.keys : [];
-                    var opts = '<option value="">' + '-- 任意RF按键 --' + '</option>';
-                    keys.forEach(function(k) {
-                        if (!k || !k.name) return;
-                        var v = 'key:' + k.name;
-                        var label = k.name + (k.code ? (' (' + k.code + ')') : '');
-                        opts += '<option value="' + escapeHtml(v) + '">' + escapeHtml(label) + '</option>';
-                    });
-                    sel.innerHTML = opts;
-                    if (want) {
-                        sel.value = want;
-                        if (sel.value !== want) {
-                            var extra = document.createElement('option');
-                            extra.value = want;
-                            extra.textContent = want;
-                            sel.appendChild(extra);
-                            sel.value = want;
-                        }
-                    }
-                })
-                .catch(function() {
-                    if (want) {
-                        sel.innerHTML = '<option value="">' + '-- 任意RF按键 --' + '</option>' +
-                            '<option value="' + escapeHtml(want) + '" selected>' + escapeHtml(want) + '</option>';
-                    }
-                });
+        _populateRfKeySelect(block, value) {
+            loadKeyOptions(block, 'rf', value);
         },
 
         // ============ Data collection ============
@@ -1251,6 +1284,20 @@
             return triggers;
         },
 
+        _audioRuleActionError(action, allowPanelControl) {
+            if (!this._peAudioRuleActions) return '未确认当前固件支持板载音频动作，请重新加载或替换动作';
+            if (allowPanelControl) return '含音频动作的规则不支持屏幕直接控制，请取消该选项';
+            if (action.targetPeriphId || action.useReceivedValue) return '板载音频无需目标外设或平台下发值';
+            const value = action.actionValue;
+            switch (action.actionType) {
+                case 41: return Object.keys(localAudioChoices).includes(value) ? '' : '请选择内置音效或语音';
+                case 42: return value === '' ? '' : '停止音频不接受参数';
+                case 43: return /^[0-9]+$/.test(value) && Number(value) <= 100 ? '' : '音量须为 0 到 100 的整数';
+                case 44: return ['on', 'off'].includes(value) ? '' : '请选择静音状态';
+                default: return '未知音频动作';
+            }
+        },
+
         _collectPeriphExecActions() {
             const container = document.getElementById('periph-exec-actions');
             if (!container) return [];
@@ -1260,10 +1307,9 @@
             const actions = [];
             const isPollMode = this._isPollTriggerActive();
             container.querySelectorAll('.periph-exec-config-item').forEach(item => {
-                // 轮询触发模式下仅 Modbus 轮询(18)或默认动作强制为 actionType=18
-                // 传感器读取(19)、OLED(27)等保留其原始 actionType 和采集逻辑
+                // 新动作的默认类型在创建时确定。0 是明确选择的 GPIO 高电平。
                 var curActType = parseInt(item.querySelector('.pe-action-type')?.value || '0');
-                if (isPollMode && (curActType === 18 || curActType === 0) &&
+                if (isPollMode && curActType === 18 &&
                     !(item.querySelector('.pe-target-periph')?.value || '').startsWith('modbus:')) {
                     var periphVal = item.querySelector('.pe-target-periph')?.value || '';
                     var jsonObj = {};
@@ -1290,7 +1336,10 @@
                     actionType: parseInt(actionType, 10) || 0
                 };
                 const useReceivedValue = item.querySelector('.pe-use-received-value')?.checked === true;
-                if (isModbusTarget && actionType === '18') {
+                if (isAudioAction(curActType)) {
+                    action.targetPeriphId = '';
+                    action.actionValue = item.querySelector('.pe-audio-value')?.value || '';
+                } else if (isModbusTarget && actionType === '18') {
                     var dIdx = parseInt(targetPeriphId.substring(7));
                     var ctrl = {d: dIdx};
                     var chSel = item.querySelector('.pe-modbus-channel-select');
@@ -1378,7 +1427,7 @@
                             ? rawValue : rawValue.trim();
                     }
                 }
-                action.useReceivedValue = [34, 35, 36, 37, 38, 39, 40].includes(action.actionType) ? false : useReceivedValue;
+                action.useReceivedValue = isAudioAction(action.actionType) || [34, 35, 36, 37, 38, 39, 40].includes(action.actionType) ? false : useReceivedValue;
                 action.syncDelayMs = parseInt(item.querySelector('.pe-sync-delay')?.value || '0', 10) || 0;
                 action.execMode = parseInt(item.querySelector('.pe-exec-mode')?.value || '0', 10) || 0;
                 actions.push(action);
@@ -1497,6 +1546,11 @@
             for (let i = 0; i < triggers.length; i++) {
                 var trigger = triggers[i];
                 var triggerBlock = triggerBlocks[i];
+                if (trigger.triggerType === 4 && (triggerBlock?.eventLoad || !trigger.eventId)) {
+                    this._highlightFieldError(triggerBlock?.querySelector('.pe-event'),
+                        triggerBlock?.eventLoad ? '事件尚未加载成功，请稍后重试' : '请选择事件', errEl);
+                    return;
+                }
                 if (trigger.triggerType === 1 && trigger.timerMode === 0 &&
                     (!Number.isInteger(trigger.intervalSec) || trigger.intervalSec < 1 || trigger.intervalSec > 86400)) {
                     this._highlightFieldError(
@@ -1520,6 +1574,18 @@
             for (let i = 0; i < actions.length; i++) {
                 var at = actions[i].actionType;
                 var blk = actionBlocks[i];
+                if (isAudioAction(at)) {
+                    const audioError = this._audioRuleActionError(actions[i], ruleData.allowPanelControl);
+                    if (audioError) {
+                        this._highlightFieldError(blk?.querySelector('.pe-audio-value') || blk?.querySelector('.pe-action-type'), audioError, errEl);
+                        return;
+                    }
+                    continue;
+                }
+                if (at === 7 || at === 9 || at === 20) {
+                    this._highlightFieldError(blk?.querySelector('.pe-action-type'), '当前编辑器不支持此动作，请删除或替换后保存', errEl);
+                    return;
+                }
                 const pcaError = this._pca9685CommandError(actions[i]);
                 if (pcaError) {
                     this._highlightFieldError(blk?.querySelector('.pe-pca-command') || blk?.querySelector('.pe-action-value'), pcaError, errEl);

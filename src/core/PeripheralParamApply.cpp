@@ -289,8 +289,8 @@ bool applyDisplayRequestParameters(const PeripheralFormFields& form,
     const bool rgb = backend == "rgb" && driver == "st7701";
     if ((!rgb && (backend != "spi_tft" ||
         (driver != "st7789" && driver != "ili9341"))) ||
-        (touch != "none" && touch != "gt911")) {
-        error = "DISPLAY_BACKEND_UNSUPPORTED: expected spi_tft st7789/ili9341 or rgb st7701 and none/gt911";
+        (touch != "none" && touch != "gt911" && touch != "ft6336u")) {
+        error = "DISPLAY_BACKEND_UNSUPPORTED: unknown driver or touch controller";
         return false;
     }
 
@@ -372,8 +372,13 @@ bool applyDisplayRequestParameters(const PeripheralFormFields& form,
     String control = form.value("controlBackend", params.controlBackend);
     String profile = form.value("rgbInitProfile", params.rgbInitProfile);
     control.trim(); profile.trim();
-    if ((control != "none" && control != "tca9554" && control != "ch32v003") ||
-        profile != "st7701_type1") {
+#if FASTBEE_BOARD_OSPTEK_4PRO
+    const bool invalidProfile = !rgb || control != "pca9557" || profile != "osptek_395_st7701s";
+#else
+    const bool invalidProfile = (control != "none" && control != "tca9554" && control != "ch32v003") ||
+        profile != "st7701_type1";
+#endif
+    if (invalidProfile) {
         error = "DISPLAY_PARAMS_INVALID: unsupported controlBackend or rgbInitProfile";
         return false;
     }
@@ -383,12 +388,21 @@ bool applyDisplayRequestParameters(const PeripheralFormFields& form,
 #define READ_DISPLAY_EXTRA(field, minimum, maximum) \
     if (!readDisplayRequestInteger(form, #field, params.field, minimum, maximum, extra, error)) return false; \
     params.field = static_cast<decltype(params.field)>(extra)
-    READ_DISPLAY_EXTRA(rgbFrequency, 1000000, 16000000);
+    // Legacy SPI displays leave unused RGB timings at zero. Accept that
+    // sentinel only for SPI, keeping the full range check for nonzero clocks.
+    const bool unusedClock = !rgb && (form.has("rgbFrequency")
+        ? form.value("rgbFrequency", "") == "0" : params.rgbFrequency == 0);
+    const int32_t minClock = unusedClock ? 0 : 1000000;
+#if FASTBEE_BOARD_OSPTEK_4PRO
+    READ_DISPLAY_EXTRA(rgbFrequency, minClock, 21000000);
+#else
+    READ_DISPLAY_EXTRA(rgbFrequency, minClock, 16000000);
+#endif
     READ_DISPLAY_EXTRA(hsyncFrontPorch, 0, 1023);
-    READ_DISPLAY_EXTRA(hsyncPulseWidth, 1, 1023);
+    READ_DISPLAY_EXTRA(hsyncPulseWidth, rgb ? 1 : 0, 1023);
     READ_DISPLAY_EXTRA(hsyncBackPorch, 0, 1023);
     READ_DISPLAY_EXTRA(vsyncFrontPorch, 0, 1023);
-    READ_DISPLAY_EXTRA(vsyncPulseWidth, 1, 1023);
+    READ_DISPLAY_EXTRA(vsyncPulseWidth, rgb ? 1 : 0, 1023);
     READ_DISPLAY_EXTRA(vsyncBackPorch, 0, 1023);
     READ_DISPLAY_EXTRA(rgbDe, -1, 127);
     READ_DISPLAY_EXTRA(rgbVsync, -1, 127);
@@ -404,6 +418,7 @@ bool applyDisplayRequestParameters(const PeripheralFormFields& form,
     READ_DISPLAY_EXTRA(touchBuzzerDurationMs, 20, 150);
     READ_DISPLAY_EXTRA(controlInactiveMask, 0, 255);
     READ_DISPLAY_EXTRA(controlTouchIntMask, 0, 255);
+    READ_DISPLAY_EXTRA(controlCsMask, 0, 255);
 #undef READ_DISPLAY_EXTRA
     if (!params.controlMasksDisjoint()) {
         error = "DISPLAY_CONTROL_INVALID: control masks must be disjoint";
@@ -425,6 +440,10 @@ bool applyDisplayRequestParameters(const PeripheralFormFields& form,
         if (!readDisplayRequestInteger(form, field.c_str(), params.rgbDataPins[i],
                                        -1, 127, extra, error)) return false;
         params.rgbDataPins[i] = static_cast<int8_t>(extra);
+    }
+    if (!params.boardWiringValid()) {
+        error = "DISPLAY_BOARD_WIRING_INVALID";
+        return false;
     }
     config.params.display = params;
     return true;
@@ -485,7 +504,16 @@ bool applyIoPeripheralRequestParameters(const PeripheralFormFields& form,
             !resetDefaults && params.driver[0] ? params.driver : "PCF8574");
         driver.trim();
         driver.toUpperCase();
-        if (driver != "PCF8574" && driver != "MCP23017") {
+        const auto& addressField =
+#if FASTBEE_BOARD_OSPTEK_4PRO
+            driver == "PCA9557" ? FastBee::H1Parameter::osptekIoAddress :
+#endif
+            FastBee::H1Parameter::ioAddress;
+        if (driver != "PCF8574" && driver != "MCP23017"
+#if FASTBEE_BOARD_OSPTEK_4PRO
+            && driver != "PCA9557"
+#endif
+        ) {
             error = "IO_PROVIDER_INVALID: unsupported driver"; return false;
         }
         String reference = form.value("busPeripheralId",
@@ -505,8 +533,8 @@ bool applyIoPeripheralRequestParameters(const PeripheralFormFields& form,
         uint32_t address = 0, interval = 0;
         if (!readIoFormInteger(form,
                 form.has("address") ? "address" : "i2cAddress",
-                !resetDefaults && params.address ? params.address : FastBee::H1Parameter::ioAddress.defaultValue,
-                FastBee::H1Parameter::ioAddress.minimum, FastBee::H1Parameter::ioAddress.maximum, address, error, true) ||
+                !resetDefaults && params.address ? params.address : addressField.defaultValue,
+                addressField.minimum, addressField.maximum, address, error, true) ||
             !readIoFormInteger(form, "sampleInterval",
                 !resetDefaults && params.sampleInterval ? params.sampleInterval : FastBee::H1Parameter::ioInterval.defaultValue,
                 FastBee::H1Parameter::ioInterval.minimum, FastBee::H1Parameter::ioInterval.maximum, interval, error)) return false;

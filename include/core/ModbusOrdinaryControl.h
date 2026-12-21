@@ -116,7 +116,17 @@ struct ModbusOrdinarySlot {
     ModbusControlTarget target;
     OrdinaryControl::Lease lease;
     OrdinaryControlContext context;
+#if FASTBEE_BOARD_OSPTEK_4PRO && (defined(ARDUINO_ARCH_ESP32) || defined(ESP_PLATFORM))
+    // Metadata lives in PSRAM. Only the internal word crosses the bus boundary.
+    ModbusOrdinarySlot() = default;
+    ModbusOrdinarySlot(const ModbusOrdinarySlot&) = delete;
+    ModbusOrdinarySlot& operator=(const ModbusOrdinarySlot&) = delete;
+    std::atomic<uint32_t>* gate = nullptr;
+    std::atomic<uint32_t>& gateWord() noexcept { return *gate; }
+#else
     std::atomic<uint32_t> gate{0};
+    std::atomic<uint32_t>& gateWord() noexcept { return gate; }
+#endif
     uint32_t sequence = 0, failures = 0;
     uint64_t firstFailureOperation = 0;
     const char* firstFailure = nullptr;
@@ -142,15 +152,33 @@ public:
     ModbusOrdinarySlots& operator=(const ModbusOrdinarySlots&) = delete;
     bool ensureAllocated() noexcept {
         if (slots_) return true;
-#if defined(ARDUINO_ARCH_ESP32) || defined(ESP_PLATFORM)
-        // Gate atomics must stay in internal DRAM even on PSRAM targets.
+#if FASTBEE_BOARD_OSPTEK_4PRO && (defined(ARDUINO_ARCH_ESP32) || defined(ESP_PLATFORM))
+        // Do not pin a large internal block behind the transient motor and
+        // voice stacks. Publish both allocations together under the PM mutex.
+        void* memory = heap_caps_malloc(sizeof(Storage), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!memory) return false;
+        struct Gates { std::atomic<uint32_t> words[CAPACITY]; };
+        void* internal = heap_caps_malloc(sizeof(Gates), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        if (!internal) {
+            heap_caps_free(memory);
+            return false;
+        }
+        auto* gates = new (internal) Gates;
+#elif defined(ARDUINO_ARCH_ESP32) || defined(ESP_PLATFORM)
         void* memory = heap_caps_malloc(sizeof(Storage),
             MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        if (!memory) return false;
 #else
         void* memory = ::operator new(sizeof(Storage), std::nothrow);
-#endif
         if (!memory) return false;
+#endif
         auto* candidate = new (memory) Storage{};
+#if FASTBEE_BOARD_OSPTEK_4PRO && (defined(ARDUINO_ARCH_ESP32) || defined(ESP_PLATFORM))
+        for (size_t i = 0; i < CAPACITY; ++i) {
+            std::atomic_init(&gates->words[i], uint32_t{0});
+            candidate->slots[i].gate = &gates->words[i];
+        }
+#endif
         slots_ = candidate->slots;
         return true;
     }

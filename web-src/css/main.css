@@ -1,5 +1,5 @@
 /* ============================================
-   FastBee-Arduino CSS - Tailwind Style Design System
+   FastBee-ESP32 CSS - Tailwind Style Design System
    ============================================ */
 
 /* ============================================
@@ -154,16 +154,13 @@ button.dev-mode-locked,
 }
 /* 按钮变体 — 渐变背景（合并 Section 5 + Section 24） */
 .fb-btn-primary { background: var(--primary) !important; color: #fff !important; border-color: var(--primary); }
-.fb-btn-primary:hover { filter: brightness(1.03); }
+.fb-btn-primary:hover, .fb-btn-success:hover, .fb-btn-danger:hover, .fb-btn-warning:hover { filter: brightness(1.03); }
 .fb-btn-primary:active { background: var(--primary-active) !important; }
 .fb-btn-success { background: var(--success) !important; color: #fff !important; border-color: var(--success); }
-.fb-btn-success:hover { filter: brightness(1.03); }
 .fb-btn-success:active { background: var(--success-active) !important; }
 .fb-btn-danger { background: var(--danger) !important; color: #fff !important; border-color: var(--danger); }
-.fb-btn-danger:hover { filter: brightness(1.03); }
 .fb-btn-danger:active { background: var(--danger-active) !important; }
 .fb-btn-warning { background: var(--warning) !important; color: #fff !important; border-color: var(--warning); }
-.fb-btn-warning:hover { filter: brightness(1.03); }
 .fb-btn-warning:active { background: var(--warning-active) !important; }
 .fb-btn-secondary { background: var(--bg-card); color: var(--text-primary); border-color: var(--border); }
 .fb-btn-secondary:hover { background: var(--slate-200); border-color: var(--slate-300); color: var(--primary); }
@@ -171,7 +168,6 @@ button.dev-mode-locked,
 .fb-btn-outline-primary:hover { background: var(--primary); color: #fff; }
 /* 语义按钮禁用状态 — 统一低对比度灰色背景 */
 .fb-btn-primary:disabled, .fb-btn-success:disabled, .fb-btn-danger:disabled, .fb-btn-warning:disabled { background: var(--slate-100) !important; border-color: var(--border) !important; color: var(--text-quaternary) !important; cursor: not-allowed; opacity: 1; transform: none; box-shadow: none; filter: none; }
-.fb-btn-secondary:disabled { background: var(--slate-50) !important; border-color: var(--border-secondary) !important; color: var(--text-quaternary) !important; cursor: not-allowed; opacity: 1; }
 /* 链接样式按钮（保留边框） */
 .fb-btn-link { background: none; border: 1px solid var(--slate-300); color: var(--text-muted); font-size: 13px; padding: 4px 8px; }
 .fb-btn-link:hover { color: var(--primary); background: var(--primary-light); border-color: var(--primary); }
@@ -187,10 +183,9 @@ button.dev-mode-locked,
 /* 刷新按钮 — 统一视觉规范（继承secondary语义色） */
 .fb-btn-refresh { background: var(--slate-100); color: var(--text-primary); border-color: var(--border); }
 .fb-btn-refresh:hover { background: var(--slate-200); border-color: var(--slate-300); }
-.fb-btn-refresh:disabled { background: var(--slate-50) !important; border-color: var(--border-secondary) !important; color: var(--text-quaternary) !important; cursor: not-allowed; opacity: 1; }
+.fb-btn-secondary:disabled, .fb-btn-refresh:disabled { background: var(--slate-50) !important; border-color: var(--border-secondary) !important; color: var(--text-quaternary) !important; cursor: not-allowed; opacity: 1; }
 
 /* ========== Form System (fb-form) ========== */
-.fb-form {}
 .fb-form-group { margin-bottom: 1em; }
 .fb-form-group label { display: block; margin-bottom: 0.3em; font-weight: 500; color: var(--text-secondary); }
 .fb-form-group input[type="text"],
@@ -226,6 +221,8 @@ label:not(.toggle-switch):has(> input[type="checkbox"]) {
   cursor: pointer;
   vertical-align: middle;
 }
+#ai-background-control[hidden] { display: none !important; }
+
 .fb-checkbox input[type="checkbox"],
 .pe-checkbox-label input[type="checkbox"],
 label:not(.toggle-switch):has(> input[type="checkbox"]) > input[type="checkbox"] {
@@ -400,7 +397,7 @@ select:hover, .form-select:hover { border-color: var(--slate-400); }
 .form-textarea { min-height: 100px; padding: var(--space-3); resize: vertical; }
 .form-hint { font-size: 12px; color: var(--text-muted); margin-top: var(--space-1); }
 .modal-body .form-hint, .modal-body .field-hint, .modal-body .field-error { max-width: 100%; white-space: normal; overflow-wrap: anywhere; word-break: break-word; }
-.form-readonly { background: var(--slate-50) !important; color: var(--text-secondary) !important; cursor: not-allowed; border-color: var(--border-secondary) !important; }
+.form-readonly,
 input[readonly], textarea[readonly] { background: var(--slate-50) !important; color: var(--text-secondary) !important; cursor: not-allowed; border-color: var(--border-secondary) !important; }
 input[disabled], textarea[disabled], select[disabled] { background: var(--slate-50) !important; color: var(--text-quaternary) !important; cursor: not-allowed; border-color: var(--border-secondary) !important; opacity: 0.75; }
 input[readonly]:focus, input[disabled]:focus, textarea[readonly]:focus, textarea[disabled]:focus, select[disabled]:focus { outline: none !important; box-shadow: none !important; border-color: var(--border-secondary) !important; }
@@ -437,7 +434,7 @@ input[readonly]:focus, input[disabled]:focus, textarea[readonly]:focus, textarea
 .fb-table td:first-child { min-width: 100px; }
 .fb-table tr:last-child td { border-bottom: none; }
 .fb-table tr:hover td { background: var(--slate-50); }
-.fb-table-bordered { border: 1px solid var(--border); }
+.fb-table-bordered,
 .fb-table-bordered th, .fb-table-bordered td { border: 1px solid var(--border); }
 
 /* Shared responsive management tables. ui-components.js supplies data-label. */
@@ -605,6 +602,7 @@ input[readonly]:focus, input[disabled]:focus, textarea[readonly]:focus, textarea
    ============================================ */
 .toggle-switch { position: relative; display: inline-block; width: 46px; height: 24px; vertical-align: middle; }
 .toggle-switch input { opacity: 0; width: 0; height: 0; }
+.toggle-switch input:focus-visible + .toggle-slider { outline: 2px solid var(--primary); outline-offset: 2px; }
 .toggle-slider { position: absolute; cursor: pointer; top: 0; left: 0; right: 0; bottom: 0; background: var(--slate-300); transition: 0.3s; border-radius: 12px; }
 .toggle-slider::before { content: ""; position: absolute; height: 18px; width: 18px; left: 3px; bottom: 3px; background: white; transition: 0.3s; border-radius: 50%; }
 .toggle-switch input:checked + .toggle-slider { background: var(--success); }
@@ -693,11 +691,10 @@ input[readonly]:focus, input[disabled]:focus, textarea[readonly]:focus, textarea
 .pe-base-grid { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-5); align-items: end; margin-bottom: var(--space-5); }
 .pe-base-grid .pe-base-name { margin-bottom: 0; }
 .pe-rule-enabled { min-height: 38px; margin: 0; }
-.pe-rule-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 18px; margin-bottom: var(--space-5); padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--rounded-md); background: color-mix(in srgb, var(--bg-card) 94%, var(--primary-light) 6%); }
-.pe-rule-options .fb-checkbox, .pe-rule-options > .fb-btn { min-width: 0; min-height: 44px; margin: 0; align-self: center; }
-.pe-rule-options > .fb-btn { justify-self: start; }
+.pe-rule-options { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 16px; margin-bottom: var(--space-4); padding: 10px 14px; border: 1px solid var(--border); border-radius: var(--rounded-md); background: color-mix(in srgb, var(--bg-card) 94%, var(--primary-light) 6%); }
+.pe-rule-options .fb-checkbox { min-width: 0; min-height: 36px; margin: 0; align-self: center; }
 .pe-rule-options .is-disabled { color: var(--text-muted); cursor: not-allowed; }
-@media (max-width: 600px) { .pe-rule-options { grid-template-columns: 1fr; gap: var(--space-3); } }
+@media (max-width: 600px) { .pe-rule-options { grid-template-columns: 1fr; gap: 4px; } .pe-rule-options .fb-checkbox { min-height: 40px; } }
 .pe-action-grid { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-3) var(--space-5); align-items: start; margin-top: var(--space-2); }
 .pe-action-grid > .fb-form-group { margin-bottom: 0; }
 .pe-exec-row { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-3) var(--space-5); }
@@ -707,14 +704,14 @@ input[readonly]:focus, input[disabled]:focus, textarea[readonly]:focus, textarea
 .add-device-menu-item { padding: 8px 14px; cursor: pointer; font-size: 13px; white-space: nowrap; color: var(--text-primary); }
 .add-device-menu-item:hover { background: var(--gray-2, #f1f5f9); }
 .pe-sensor-config-grid { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-3) var(--space-5); border: 1px solid var(--border); border-radius: var(--rounded-md); padding: var(--space-3); background: var(--bg-card); }
+.pe-sensor-calibration-grid .fb-form-group,
 .pe-sensor-config-grid .fb-form-group { margin-bottom: 0; }
+.pe-sensor-calibration-grid label,
 .pe-sensor-config-grid label { font-size: inherit; font-weight: 500; display: block; margin-bottom: var(--space-2); color: var(--text-secondary); }
+.pe-sensor-calibration-grid input,
 .pe-sensor-config-grid input,
 .pe-sensor-config-grid select { font-size: 0.875em; width: 100%; padding: 0.5em 0.75em; border: 1px solid var(--border); border-radius: var(--rounded-md); background: var(--bg-input, #fff); color: var(--text-primary); box-sizing: border-box; }
 .pe-sensor-calibration-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-3); margin-bottom: var(--space-3); }
-.pe-sensor-calibration-grid .fb-form-group { margin-bottom: 0; }
-.pe-sensor-calibration-grid label { font-size: inherit; font-weight: 500; display: block; margin-bottom: var(--space-2); color: var(--text-secondary); }
-.pe-sensor-calibration-grid input { font-size: 0.875em; width: 100%; padding: 0.5em 0.75em; border: 1px solid var(--border); border-radius: var(--rounded-md); background: var(--bg-input, #fff); color: var(--text-primary); box-sizing: border-box; }
 .pe-action-value[readonly] { background: var(--bg-tertiary, #f5f5f5); cursor: not-allowed; opacity: 0.7; }
 .pe-compare-value-group { transition: opacity 0.2s; }
 
@@ -1215,7 +1212,7 @@ body.fullscreen-page .fullscreen-toolbar-actions { display: flex; align-items: c
 .feature-ram-label { color: var(--text-secondary); font-size: 12px; }
 .feature-ram-value { color: var(--text-primary); font-size: 15px; font-variant-numeric: tabular-nums; }
 .feature-group-title { margin: var(--space-3) 0 var(--space-2); font-size: 14px; }
-.feature-row-locked { opacity: 0.55; }
+.feature-row-locked { opacity: 0.75; }
 .feature-state { white-space: nowrap; }
 .feature-resource { white-space: nowrap; font-size: 12px; }
 .feature-dependency { font-size: 12px; overflow-wrap: anywhere; }
@@ -1629,8 +1626,8 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 
 /* ===== Sensor (模拟量传感器) ===== */
 .sensor-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: var(--space-3); }
-.sensor-card { background: var(--gray-2); border: 1px solid var(--border); border-radius: var(--rounded-lg); padding: var(--space-4); text-align: center; transition: border-color 0.2s; }
-.sensor-card:hover { border-color: var(--primary); }
+.sensor-card, .pid-card { background: var(--gray-2); border: 1px solid var(--border); border-radius: var(--rounded-lg); padding: var(--space-4); text-align: center; transition: border-color 0.2s; }
+.sensor-card:hover, .pid-card:hover { border-color: var(--primary); }
 .sensor-card-name { font-size: 12px; color: var(--text-muted); margin-bottom: var(--space-2); }
 .sensor-card-value { font-size: 28px; font-weight: 700; color: var(--text-primary); }
 .sensor-card-unit { font-size: 13px; color: var(--text-muted); margin-left: 4px; font-weight: 400; }
@@ -1669,8 +1666,6 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 
 /* ===== PID 控制器 ===== */
 .pid-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: var(--space-3); }
-.pid-card { background: var(--gray-2); border: 1px solid var(--border); border-radius: var(--rounded-lg); padding: var(--space-4); text-align: center; transition: border-color 0.2s; }
-.pid-card:hover { border-color: var(--primary); }
 .pid-card-label { font-size: 11px; color: var(--text-muted); text-transform: uppercase; margin-bottom: var(--space-1); letter-spacing: 0; }
 .pid-card-value { font-size: 24px; font-weight: 700; color: var(--text-primary); margin-bottom: var(--space-1); }
 .pid-card.pid-pv-card { grid-column: span 2; }
@@ -1737,10 +1732,10 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .dc-control-flow { position: relative; width: 100%; min-height: 200px; }
 .dc-control-flow > .dc-control-group,
 .dc-control-flow > .dc-modbus-device-panel { position: absolute; width: 340px; max-width: 100%; overflow: auto; box-sizing: border-box; }
-.dc-control-flow > .dc-risk-banner { position: absolute; width: 695px; max-width: 100%; overflow: hidden; box-sizing: border-box; }
-.dc-control-flow > .dc-monitor-grid[data-dc-sort-key] { position: absolute; width: 695px; max-width: 100%; overflow: auto; box-sizing: border-box; }
+.dc-control-flow > .dc-risk-banner,
 .dc-control-flow > .dc-modbus-device-inventory { position: absolute; width: 695px; max-width: 100%; overflow: hidden; box-sizing: border-box; }
-.dc-control-flow > .dc-risk-banner[data-dc-sort-key] { background: var(--bg-card); border-radius: 10px; padding: 12px; }
+.dc-control-flow > .dc-monitor-grid[data-dc-sort-key] { position: absolute; width: 695px; max-width: 100%; overflow: auto; box-sizing: border-box; }
+.dc-control-flow > .dc-risk-banner[data-dc-sort-key],
 .dc-control-flow > .dc-monitor-grid[data-dc-sort-key] { background: var(--bg-card); border-radius: 10px; padding: 12px; }
 
 /* Free drag positioning */

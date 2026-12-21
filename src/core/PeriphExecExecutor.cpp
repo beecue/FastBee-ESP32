@@ -18,6 +18,10 @@
 #include "core/Pca9685ConfigSupport.h"
 #include "core/RfOutputAction.h"
 #include "core/ActionValueContract.h"
+#if FASTBEE_ENABLE_AUDIO
+#include "core/AudioRuleAction.h"
+#include "core/AudioService.h"
+#endif
 #include "core/ReportInstanceBinding.h"
 #include "core/SensorConfigEpoch.h"
 #include "core/MotorControlService.h"
@@ -826,6 +830,13 @@ std::vector<ActionExecResult> PeriphExecExecutor::executeAllActions(
             ActionExecResult ar;
             ok = _manager->getSdRecorderStatus(rule, ar);
             actionResults.push_back(ar); // Passive status only; never arm, recover or replay.
+#if FASTBEE_ENABLE_AUDIO
+        } else if (FastBee::isAudioRuleAction(action.actionType)) {
+            // Non-reportable: a queued tone does not confirm physical sound.
+            const auto result = FastBee::submitAudioRuleAction(action, FastBee::AudioService::instance());
+            ok = result.accepted;
+            appendActionResult(actionResults, String(), String(), ok, result.remark);
+#endif
         } else if (action.actionType == static_cast<uint8_t>(ExecActionType::ACTION_THERMOSTAT)) {
             ActionExecResult ar;
             ok = _manager->getThermostatStatus(rule, ar);
@@ -2385,23 +2396,8 @@ bool PeriphExecExecutor::executeSensorReadAction(const ExecAction& action, Actio
         }
 #if FASTBEE_ENABLE_SENSOR_DRIVER
     } else if (strcmp(category, "dht11") == 0 || strcmp(category, "dht22") == 0) {
-        // DHT11/DHT22 温湿度传感器
-        // Web 忙让位：DHT 位时序读取需关中断忙等（InterruptLock），
-        // WiFi 高负载下时序被拉伸会触发 "Interrupt wdt timeout on CPU1"
-        // panic（2026-08-10 现场：Web 响应期间 worker 读 DHT → 整机复位）。
-        // 前台窗口/静态传输在途时跳过物理读取，等下个轮询周期再读。
-        {
-            FastBeeFramework* fw = FastBeeFramework::getInstance();
-            WebConfigManager* wcm = fw ? fw->getWebConfigManager() : nullptr;
-            if (wcm && wcm->isWebBusy()) {
-                static unsigned long s_lastSkipLog = 0;
-                if (millis() - s_lastSkipLog > 30000UL) {
-                    LOGGER.info("[PeriphExec] Sensor read deferred: web busy (DHT timing-sensitive)");
-                    s_lastSkipLog = millis();
-                }
-                return false;
-            }
-        }
+        // DHT11/DHT22 温湿度传感器。当前驱动使用有界 RMT/脉冲捕获，
+        // 不关闭全局中断；Web 活动期间仍可读取，失败由超时、校验和及范围检查拒绝。
         PeripheralConfig cfg;
         if (!loadSensorReadSnapshot(pm, periphId, cfg)) return false;
         uint8_t pin = cfg.getPrimaryPin();
@@ -2409,7 +2405,7 @@ bool PeriphExecExecutor::executeSensorReadAction(const ExecAction& action, Actio
             LOGGER.warningf("[PeriphExec] Sensor read: peripheral '%s' has no valid pin", periphId);
             return false;
         }
-        // 保留引脚拦截：DHT 位时序读取会关中断忙等，若引脚落在芯片保留区
+        // 保留引脚拦截：即使读取有界，也不得把 DHT 启动信号输出到芯片保留总线
         // （如 S3 Octal Flash/PSRAM 总线 GPIO26-37）直接踩坏总线触发
         // TG1WDT/INT_WDT 复位循环（2026-08-13 实测）
         if (pm.isReservedPin(pin)) {

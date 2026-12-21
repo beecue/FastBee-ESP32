@@ -45,8 +45,6 @@ void RuntimeFeatureManager::generateDefaults() {
                      true, false, nullptr, nullptr, 23, true});
     registerFeature({"mdns", "mDNS", "network", 3, 100,
                      true, true, nullptr, nullptr, 0, false});
-    registerFeature({"aiAssistant", "AI", "system", 180, 16384,
-                     true, false, nullptr, nullptr, 46, true});
 }
 void RuntimeFeatureManager::syncBudgetState() {}
 bool RuntimeFeatureManager::applyDependencyRules() { return false; }
@@ -140,7 +138,7 @@ static void missingAndInvalidInitialConfigLatchSafeDefaults() {
         storage.exists = fileExists; storage.readable = false;
         Manager manager; manager.setNetworkReady(true);
         assert(manager.loadConfig() == !fileExists); status(manager, false, false);
-        assert(manager.isUserEnabled("aiAssistant"));
+        assert(!manager.isUserEnabled("aiAssistant"));
         assert(toggle(manager, true) == Manager::ConfigUpdateResult::SAVED);
         assert(manager.loadConfig()); status(manager, true, false);
     }

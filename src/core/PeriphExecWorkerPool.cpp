@@ -1,3 +1,4 @@
+#include "systems/A0Measurement.h"
 #include "core/PeriphExecWorkerPool.h"
 #include "core/PeriphExecManager.h"
 #include "systems/LoggerSystem.h"
@@ -44,6 +45,16 @@ bool PeriphExecWorkerPool::begin(size_t initialCount) {
 
     for (size_t i = 0; i < initialCount; ++i) {
         if (!createWorker(i)) {
+#if (CHIP_IS_ESP32S3 || CHIP_IS_ESP32C6) && !FASTBEE_USE_PSRAM
+            // A cold dispatch must not wait for worker exit when the second
+            // stack cannot be allocated. The first worker owns the same queue.
+            if (_workersCreated > 0) {
+                _started = true;
+                LOGGER.warningf("[WorkerPool] no-PSRAM pool degraded to %u worker; keeping admitted worker",
+                                (unsigned)_workersCreated);
+                return true;
+            }
+#endif
             // shutdown uses actual created/exited counts. A timeout leaves
             // ownership intact; manager must retain this candidate for retry.
             shutdown(2000);
@@ -238,6 +249,9 @@ void PeriphExecWorkerPool::workerLoop() {
         }
         // 执行业务体
         executeOneJob(ctx);
+#if defined(FASTBEE_A0_MEASURE) && FASTBEE_A0_MEASURE
+        FastBee::A0::event("worker");
+#endif
         ctx = nullptr;
     }
 }

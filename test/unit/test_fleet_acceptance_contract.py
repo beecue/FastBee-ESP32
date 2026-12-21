@@ -120,9 +120,11 @@ for (const change of [{sampleMs:1101},{sampleWallMs:1501},{sampleWallMs:null},
         )
         self.assertIn("-Username $AuthUsername -Password $AuthPassword", FLEET)
 
-    def test_monitor_menu_contract_includes_ai_assistant(self):
-        self.assertRegex(MONITOR, r"OPTIONAL_MENU_FEATURES\s*=\s*Object\.freeze\(\{[\s\S]*ai:\s*'aiAssistant'")
-        self.assertRegex(MONITOR, r"MENU_PAGE_ORDER\s*=\s*Object\.freeze\(\[[\s\S]*'ai'")
+    def test_monitor_menu_contract_excludes_retired_ai_assistant(self):
+        optional = MONITOR.split("const OPTIONAL_MENU_FEATURES", 1)[1].split("});", 1)[0]
+        order = MONITOR.split("const MENU_PAGE_ORDER", 1)[1].split("]);", 1)[0]
+        self.assertNotIn("aiAssistant", optional)
+        self.assertNotIn("'ai'", order)
 
     def test_monitor_falls_back_to_ip_when_mdns_is_not_configured(self):
         self.assertIn(

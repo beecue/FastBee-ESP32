@@ -143,6 +143,12 @@ class FeatureStatusCatalogTests(FeatureStatusSerializerTests):
     def test_snapshot_matches_existing_schema_and_never_rereads_live_state(self):
         self.check(self.catalog, "snapshot")
 
+    def test_audio_diagnostics_survive_streaming_without_live_rereads(self):
+        audio = self.compile("feature_status_catalog_harness.cpp", "feature-catalog-audio",
+            ["-DARDUINOJSON_ENABLE_ARDUINO_STRING=0", "-DESP_PLATFORM=1", "-DFASTBEE_TEST_ARDUINO_HEX_MACRO=1",
+             "-DFASTBEE_ENABLE_AUDIO=1", "-DUNIT_TEST=1"], ("src/network/FeatureStatusCatalog.cpp",))
+        self.check(audio, "audio")
+
     def test_small_slices_disconnect_and_preflight_reject_oversize_or_oom(self):
         self.check(self.catalog, "failure")
 

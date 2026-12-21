@@ -113,7 +113,8 @@ inline std::vector<ObservationSnapshot> PeriphExecManager::getObservationSnapsho
 inline std::vector<AsyncExecResult> PeriphExecManager::getRecentResults() {
     unexpectedPanelRuntimeDependency();
 }
-inline bool PeriphExecManager::runOnce(const String&, const String&, String*, AsyncExecResult*, const FastBee::OrdinaryControlContext*) {
+inline bool PeriphExecManager::runOnce(const String&, const String&, String*, AsyncExecResult*,
+                                       const FastBee::OrdinaryControlContext*, uint64_t) {
     unexpectedPanelRuntimeDependency();
 }
 inline PeripheralManager& PeripheralManager::getInstance() {

@@ -11,7 +11,7 @@ async function run(minified) {
  const box={AppState:{},structuredClone,console,URLSearchParams,location:{host:'device.test',search:''},
   document:{getElementById:()=>({classList:{toggle(){}},textContent:''})}};
  box.window=box;vm.createContext(box);
- for(const name of ['screen-panel-model','screen-panel']) {
+ for(const name of ['screen-panel-model','screen-panel-geometry','screen-panel']) {
   const source=fs.readFileSync('web-src/modules/runtime/'+name+'.js','utf8');vm.runInContext(minified?minifyJS(source):source,box);
  }
  const app=box.AppState,h=app._screenPanelModelHelpers,m=app._spEnsureModel(),reads=[];

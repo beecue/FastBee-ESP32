@@ -12,6 +12,13 @@ from test.unit.test_screen_snapshot_cache import definition
 
 ROOT = Path(__file__).resolve().parents[2]
 
+def include_weather_fetch(source, temp):
+    (temp / "fetch.inc").write_text(
+        definition(source, "String escaped(") + "\n" +
+        definition(source, "class BoundedResponse") + ";\n" +
+        definition(source, "bool fetchWeather("), encoding="utf-8")
+
+
 class RemoteWeatherSchedulerTests(unittest.TestCase):
     def test_production_manager_admission_recovery_status_cache_and_generation(self):
         compiler = shutil.which("g++") or shutil.which("clang++")
@@ -19,13 +26,18 @@ class RemoteWeatherSchedulerTests(unittest.TestCase):
         if not compiler and fallback.exists(): compiler = str(fallback)
         if not compiler: raise RuntimeError("C++17 compiler required")
         source = (ROOT / "src/protocols/RemoteResourceManager.cpp").read_text(encoding="utf-8")
-        names = ["bool weatherNetworkConnected()", "class Guard", "void RemoteResourceManager::applyConfig(", "bool RemoteResourceManager::getValue(",
+        names = ["bool weatherNetworkConnected()", "class Guard", "bool RemoteResourceManager::initialize()",
+                 "bool RemoteResourceManager::saveScreenWeather(", "bool RemoteResourceManager::saveConfig(",
+                 "void RemoteResourceManager::getScreenWeather(", "void RemoteResourceManager::appendChoices(",
+                 "void RemoteResourceManager::applyConfig(", "bool RemoteResourceManager::getValue(",
                  "bool RemoteResourceManager::requestRead(", "bool RemoteResourceManager::getWeatherTestStatus(",
+                 "void RemoteResourceManager::describeCurrentWeather(",
                  "void RemoteResourceManager::tick()", "void RemoteResourceManager::weatherTask(",
                  "void RemoteResourceManager::collectWeather()"]
         definitions = [definition(source, name) + (";" if name == "class Guard" else "") for name in names]
         with tempfile.TemporaryDirectory(prefix="fastbee-weather-manager-") as folder:
             temp = Path(folder)
+            include_weather_fetch(source, temp)
             (temp / "manager.inc").write_text("\n".join(definitions), encoding="utf-8")
             binary = temp / ("weather.exe" if os.name == "nt" else "weather")
             headers = next((ROOT / ".pio/libdeps").glob("*/ArduinoJson/src/ArduinoJson.h"))
@@ -50,6 +62,13 @@ class RemoteWeatherSchedulerTests(unittest.TestCase):
         self.assertNotIn("setInsecure",fetch)
         self.assertNotIn('source["url"]',fetch)
         self.assertIn("15000U",definition(source,"class BoundedResponse"))
+        gate=definition(source, "bool automaticWeatherEnabled()")
+        self.assertIn("#if FASTBEE_ENABLE_SCREEN_UI", gate)
+        self.assertIn('shouldEnable("screenPanel")', gate)
+        diagnostics=[line for line in source.splitlines() if "Serial.printf" in line]
+        self.assertIn("#if defined(ARDUINO_ARCH_ESP32) && FASTBEE_RGB_SCAN_TELEMETRY == 1", source)
+        self.assertEqual(2,len(diagnostics))
+        self.assertTrue(all('[WEATHER] source=open-meteo ok=' in line and "%s" not in line for line in diagnostics))
 
     def test_production_fetch_tls_bounds_and_provider_errors(self):
         compiler=shutil.which("g++") or shutil.which("clang++")
@@ -65,8 +84,7 @@ class RemoteWeatherSchedulerTests(unittest.TestCase):
                 "    bool concat(const char* text, size_t len) { _value.append(text,len); return true; }\n"
                 "    void clear() { _value.clear(); }")
             (temp/"Arduino.h").write_text(arduino,encoding="utf-8")
-            (temp/"fetch.inc").write_text(definition(source,"String escaped(")+"\n"+
-                definition(source,"class BoundedResponse")+";\n"+definition(source,"bool fetchWeather("),encoding="utf-8")
+            include_weather_fetch(source, temp)
             headers=next((ROOT/".pio/libdeps").glob("*/ArduinoJson/src/ArduinoJson.h"))
             binary=temp/("fetch.exe" if os.name=="nt" else "fetch")
             env=dict(os.environ); env["PATH"]=str(Path(compiler).parent)+os.pathsep+env.get("PATH","")

@@ -210,6 +210,43 @@ test.describe('Suite-22: 功能配置页', () => {
     await expect(firstRow.locator('[data-feature-resource="dependency"]')).toBeVisible();
   });
 
+  test('FCFG-004A-1: 筛选保留待保存选择，撤销后禁用保存按钮', async ({ authPage }) => {
+    const filter = authPage.locator('#features-filter');
+    const row = authPage.locator('tr[data-feature-key="mdns"]');
+    const input = row.locator('input[data-feature-toggle]');
+    test.skip(await input.isDisabled(), '当前环境不能编辑 mDNS');
+    const before = await input.isChecked();
+    const initial = await authPage.locator('#features-list tr[data-feature-key]').count();
+    for (const width of [320, 375, 768, 1280]) {
+      await authPage.setViewportSize({ width, height: 820 });
+      await expect(authPage.locator('#features-page')).toBeVisible();
+      // The sidebar animates when the viewport crosses the desktop breakpoint.
+      await authPage.evaluate(async () => {
+        await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+        await Promise.allSettled(document.getAnimations()
+          .filter(a => a instanceof CSSTransition).map(a => a.finished));
+      });
+      expect(await authPage.locator('#features-page').evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    }
+    await row.locator('.toggle-switch').click();
+    await filter.selectOption('pending');
+    await expect(authPage.locator('#features-list tr[data-feature-key]')).toHaveCount(1);
+    await expect(authPage.locator('#features-changes')).toContainText(before ? '停用' : '启用');
+    await expect(input).toBeChecked({ checked: !before });
+    await row.locator('.toggle-switch').click();
+    await expect(authPage.locator('#features-save-btn')).toBeDisabled();
+    await expect(authPage.locator('#features-list')).toContainText('没有符合条件的功能');
+    await filter.selectOption('');
+    await expect(authPage.locator('#features-list tr[data-feature-key]')).toHaveCount(initial);
+  });
+
+  test('FCFG-013: 设备大屏名称一致且不包含已退役 AI 系统项', async ({ authPage }) => {
+    const panelRow = authPage.locator('tr[data-feature-key="deviceControl"]');
+    await expect(panelRow).toHaveCount(1);
+    await expect(panelRow).toContainText('设备大屏');
+    await expect(authPage.locator('tr[data-feature-key="aiAssistant"]')).toHaveCount(0);
+  });
+
   test('FCFG-006: 页面底部无冗余功能说明', async ({ authPage }) => {
     await expect(authPage.locator('#features-unified-hint')).toHaveCount(0);
     await expect(authPage.locator('#features-page .fb-card-body > p')).toHaveCount(0);

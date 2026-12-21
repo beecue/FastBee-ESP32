@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "mode": 0,
+  "networkType": 0,
+  "apChannel": 1,
+  "apHidden": false,
+  "apMaxConnections": 4,
+  "ipConfigType": 0,
+  "connectTimeout": 20000,
+  "reconnectInterval": 5000,
+  "maxReconnectAttempts": 5,
+  "enableMDNS": true,
+  "apSSID": "",
+  "apPassword": "",
+  "staSSID": "",
+  "staPassword": "",
+  "staticIP": "",
+  "gateway": "",
+  "subnet": "",
+  "dns1": "",
+  "dns2": "",
+  "customDomain": ""
+}

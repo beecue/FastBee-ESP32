@@ -12,7 +12,7 @@ import subprocess
 import tempfile
 import unittest
 
-from test_periph_exec_fixed_json import definition, local_includes, shared_route_draft
+from test_periph_exec_fixed_json import definition, local_includes, shared_route_draft, with_current_action_admission
 
 HERE = Path(__file__).resolve().parent
 ROOT = Path(os.environ["FASTBEE_TEST_ROOT"]) if os.environ.get("FASTBEE_TEST_ROOT") else next(
@@ -45,10 +45,12 @@ def shared_writers(source, old):
     return "\n\n".join(helpers)
 
 
-def route_program(source, old, current, shared, harness, ordinary):
+def route_program(source, old, current, shared, harness, ordinary, utils):
     support = "\n".join(line for line in source.splitlines() if line.startswith("constexpr ") and
                         "PERIPH_EXEC_" in line)
+    support += "\nnamespace HandlerUtils {\n" + definition(utils, "inline bool parseUnsignedRangeParam(") + "\n}"
     support += "\n\n" + "\n\n".join(definition(source, signature) for signature in (
+        "uint8_t actionTypeFromText(", "uint8_t actionTypeFromJson(",
         "uint32_t intervalSecondsFromInput(", "static int jsonInt(",
         "bool parseClockTime(", "bool actionNeedsPeripheral(", "bool actionTargetMatches(",
         "const char* asyncExecStatusName(", "bool asyncExecStatusIsTerminal(", "int runOnceRejectionStatus("))
@@ -57,6 +59,9 @@ def route_program(source, old, current, shared, harness, ordinary):
     control = "\n\n".join(definition(ordinary, signature) for signature in (
         "const char* sourceName(", "const char* phaseName(", "void writeOrdinaryControlJson("))
     copies = []
+    for operation in ("Add", "Update"):
+        method = definition(source, "void PeriphExecRouteHandler::handle" + operation + "Rule(")
+        copies.append(method.replace("PeriphExecRouteHandler::", "PeriphExecRouteHandlerCurrent::", 1))
     for methods, suffix in ((old, "Oracle"), (current, "Current")):
         for index in (0, 2, 4):
             method = methods[index].replace("PeriphExecRouteHandler::", "PeriphExecRouteHandler" + suffix + "::", 1)
@@ -118,6 +123,7 @@ class PeriphRouteSharedJsonTests(unittest.TestCase):
         source_path = ROOT / "src/network/handlers/PeriphExecRouteHandler.cpp"
         header_path = ROOT / "include/network/handlers/PeriphExecRouteHandler.h"
         ordinary_path = ROOT / "src/network/HttpOutputControl.cpp"
+        utils_path = ROOT / "include/network/handlers/HandlerUtils.h"
         oracle_path = HERE / "cpp/periph_route_shared_json_before.inc"
         route_harness = HERE / "cpp/periph_route_shared_json_harness.cpp.in"
         import_harness = HERE / "cpp/periph_import_shared_json_harness.cpp.in"
@@ -134,6 +140,7 @@ class PeriphRouteSharedJsonTests(unittest.TestCase):
         if hashlib.sha256(oracle.encode("utf-8")).hexdigest() != ORACLE_SHA256:
             raise AssertionError("Frozen complete route methods changed")
         old = [definition(oracle, signature) for signature in SIGNATURES]
+        old[2] = with_current_action_admission(old[2])
         current = [definition(source, signature) for signature in SIGNATURES]
         if current != [shared_route_draft(method) for method in old]:
             raise AssertionError("Routes changed beyond the reviewed 30 writes/common field extraction")
@@ -143,12 +150,12 @@ class PeriphRouteSharedJsonTests(unittest.TestCase):
             "struct Shape", "struct JsonShape", 1).replace("CHECK(false);", "assert(false);") + ";"
         programs = {
             "routes": route_program(source, old, current, shared, route_harness.read_text(encoding="utf-8"),
-                                     ordinary_path.read_text(encoding="utf-8")),
+                                     ordinary_path.read_text(encoding="utf-8"), utils_path.read_text(encoding="utf-8")),
             "import": import_program(import_fixture.read_text(encoding="utf-8"),
                                      import_harness.read_text(encoding="utf-8"), old[3], allocator, visitor),
         }
         roots = (HERE / "cpp", ROOT / "include", SUPPORT / "include", SUPPORT / "test/mocks", library)
-        seeds = (Path(__file__), source_path, header_path, ordinary_path, oracle_path, route_harness,
+        seeds = (Path(__file__), source_path, header_path, ordinary_path, utils_path, oracle_path, route_harness,
                  import_harness, import_fixture, probe_path, old_harness, support_path,
                  helper, helper_header, prelude, mock)
         cls.inputs = sorted(local_includes(seeds, roots) |
@@ -205,7 +212,7 @@ class PeriphRouteSharedJsonTests(unittest.TestCase):
         self.assertIn("PASS " + mode, result.stdout)
 
 
-for _mode in ("preflight", "preflight-oom", "runonce", "runonce-oom", "import", "import-oom"):
+for _mode in ("action-type", "preflight", "preflight-oom", "runonce", "runonce-oom", "import", "import-oom"):
     setattr(PeriphRouteSharedJsonTests, "test_" + _mode.replace("-", "_"),
             lambda self, mode=_mode: self.check(mode))
 

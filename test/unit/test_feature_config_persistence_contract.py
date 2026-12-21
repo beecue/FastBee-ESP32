@@ -35,14 +35,14 @@ class FeatureConfigPersistenceContractTests(unittest.TestCase):
         self.assertEqual(set(registered), set(source["features"]))
         self.assertEqual(source, fixture)
 
-    def test_factory_snapshot_has_management_services_and_ai_enabled(self):
+    def test_factory_snapshot_enables_only_management_services(self):
         config = read_json("data/config/features.json")
         network = read_json("data/config/network.json")
         self.assertEqual(1, config["version"])
         enabled = {
             key for key, value in config["features"].items() if value.get("enabled") is True
         }
-        self.assertEqual({"webServer", "mdns", "aiAssistant"}, enabled)
+        self.assertEqual({"webServer", "mdns"}, enabled)
         self.assertIs(network["enableMDNS"], config["features"]["mdns"]["enabled"])
         for value in config["features"].values():
             self.assertIs(type(value.get("enabled")), bool)

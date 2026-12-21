@@ -109,10 +109,10 @@ inline const char* message(Reason reason) {
     case Reason::WorkerUnavailable: return "天气任务暂不可用，将自动重试";
     case Reason::Transport: return "天气连接失败，请检查网络，将自动重试";
     case Reason::TlsConfiguration: return "天气证书配置不可用，请检查固件";
-    case Reason::Authentication: return "心知天气 Key 无效或账号无实况权限";
-    case Reason::Location: return "心知天气城市无效，请检查城市名称或坐标";
-    case Reason::RateLimit: return "心知天气请求额度受限，请稍后再试";
-    case Reason::Provider: return "心知天气服务暂不可用，将自动重试";
+    case Reason::Authentication: return "天气服务拒绝访问，请检查权限或密钥";
+    case Reason::Location: return "未找到城市，请检查城市名称或拼音";
+    case Reason::RateLimit: return "天气请求额度受限，请稍后再试";
+    case Reason::Provider: return "天气服务暂不可用，将自动重试";
     case Reason::Response: return "天气响应不完整、无效或超过 8 KiB，将自动重试";
     }
     return "天气暂不可用";

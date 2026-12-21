@@ -400,6 +400,7 @@ private:
     bool saveNetworkConfig();
     bool shouldRunMDNS() const;
     void syncIPManagerConfig();
+    bool staRetryDue(uint32_t now, uint32_t intervalMs) const;
     void attemptReconnect();
     void triggerEvent(NetworkStatus status, const String& message);
 
@@ -427,6 +428,7 @@ private:
     unsigned long _lastApProbeTime;   // 上次探测时间戳
     bool _apProbeInProgress;          // 当前是否正在探测
     bool _apFallbackAuto;             // true = STA 失败自动回退的 AP；false = 用户主动设置的 AP
+    bool _apStartFailed = false;      // 自动回退未能启动 AP，下一次 STA 重试至少等待 60 秒
     int  _apProbeFailCount;           // 连续探测失败次数（用于退避）
     ApProbeState _apProbeState;
     ApProbeCandidate _apProbeCandidates[2];

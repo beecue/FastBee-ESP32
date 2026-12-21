@@ -30,8 +30,7 @@ var AppState = typeof AppState !== 'undefined' ? AppState : {
         'logs-page': 'logs',
         'users-page': 'admin',
         'rule-script-page': 'rule-script',
-        'features-page': 'features',
-        'ai-page': 'ai'
+        'features-page': 'features'
     },
 
     // ============ 委托给 PageLoader ============
@@ -311,15 +310,19 @@ var AppState = typeof AppState !== 'undefined' ? AppState : {
     // ============ URL 参数处理 ============
     _handleUrlParams() {
         var params = new URLSearchParams(window.location.search);
-        var targetPage = params.get('page');
-        this._pendingHistoryTab = targetPage === 'screen-panel' && params.get('tab') === 'history';
+        var mcpCallback = params.has('onboarding');
+        var targetPage = params.get('page') || (mcpCallback ? 'device' : '');
+        this._pendingUrlTab = mcpCallback && targetPage === 'device' ? 'dev-mcp' :
+            (targetPage === 'screen-panel' && params.get('tab') === 'history' ? 'history' : '');
         var goFullscreen = params.get('fullscreen') === '1';
         if (targetPage) {
             this._pendingUrlPage = targetPage;
             this._pendingUrlFullscreen = goFullscreen;
-            // 清除 URL 参数，避免刷新时重复触发
-            var cleanUrl = window.location.pathname;
-            window.history.replaceState({}, '', cleanUrl);
+            // MCP 交接参数由对应运行时一次性消费，其他页面参数仍立即清理。
+            if (!mcpCallback || targetPage !== 'device') {
+                var cleanUrl = window.location.pathname;
+                window.history.replaceState({}, '', cleanUrl);
+            }
         }
     },
 
@@ -332,14 +335,17 @@ var AppState = typeof AppState !== 'undefined' ? AppState : {
         delete this._pendingUrlFullscreen;
         // 跳转到指定页面
         var navigation = this.changePage(page);
-        if (this._pendingHistoryTab) {
-            delete this._pendingHistoryTab;
-            Promise.resolve(navigation).then(() => {
-                if (this.currentPage !== 'screen-panel' || !this._spSwitchTopTab) return;
-                this._spSwitchTopTab('sp-config');
-                document.querySelector('.sp-history-settings')?.scrollIntoView({ block: 'center' });
-            });
-        }
+        var tab = this._pendingUrlTab;
+        delete this._pendingUrlTab;
+        if (tab) Promise.resolve(navigation).then(() => {
+            if (tab === 'dev-mcp') {
+                if (this.currentPage === 'device') this.showConfigTab('device-page', tab);
+                return;
+            }
+            if (this.currentPage !== 'screen-panel' || !this._spSwitchTopTab) return;
+            this._spSwitchTopTab('sp-config');
+            document.querySelector('.sp-history-settings')?.scrollIntoView({ block: 'center' });
+        });
         // 页面和功能门控完成后再进入全屏，避免禁用直达页的旧定时器误触发。
         if (goFullscreen && page === 'device-control') {
             var urlNavSeq = this._pageNavSeq;
@@ -511,8 +517,7 @@ var AppState = typeof AppState !== 'undefined' ? AppState : {
             logs: 'logs',
             users: 'users',
             'rule-script': 'rule-script',
-            features: 'feature-config',
-            ai: 'ai'
+            features: 'feature-config'
         };
     },
 
@@ -546,7 +551,6 @@ var AppState = typeof AppState !== 'undefined' ? AppState : {
             users: () => { this.loadUsers({ noCache: true }); },
             'rule-script': () => { this.loadRuleScriptPage({ noCache: true }); },
             features: () => { this.loadFeaturesPage(); },
-            ai: () => { this.loadAiPage(); },
             'device-control': () => {
                 if (typeof this.loadDeviceControlPage === 'function') {
                     this.loadDeviceControlPage();
@@ -635,6 +639,16 @@ var AppState = typeof AppState !== 'undefined' ? AppState : {
                 this._loadModule('device-config', syncNtp);
             }
         }
+        if (pageId === 'device-page' && tabId !== 'dev-mcp' && typeof this.cancelDeviceVoiceTrial === 'function') {
+            this.cancelDeviceVoiceTrial();
+        }
+        if (pageId === 'device-page' && tabId === 'dev-mcp') {
+            const loadMcp = () => {
+                if (typeof this._loadDeviceMcpFragment === 'function') this._loadDeviceMcpFragment();
+            };
+            if (typeof this._loadDeviceMcpFragment === 'function') loadMcp();
+            else if (typeof this._loadModule === 'function') this._loadModule('device-config', loadMcp);
+        }
         // 切换到基本信息tab时自动加载硬件信息
         if (pageId === 'device-page' && tabId === 'dev-basic') {
             const loadHardware = () => {
@@ -704,8 +718,7 @@ var AppState = typeof AppState !== 'undefined' ? AppState : {
         deviceControl: 'device-control',   // 设备大屏
         screenPanel: 'screen-panel',       // 运行降级或缺屏时仍按用户启用意图保留入口
         logViewer: 'logs',                 // 设备日志
-        userAdmin: 'users',                // 用户管理
-        aiAssistant: 'ai'
+        userAdmin: 'users'                 // 用户管理
     },
 
     // 最近一次功能菜单状态缓存（key → active）
@@ -972,7 +985,6 @@ var AppState = typeof AppState !== 'undefined' ? AppState : {
             'page-title-users': '用户管理',
             'page-title-device-control': '设备大屏',
             'page-title-rule-script': '规则脚本',
-            'page-title-ai': 'AI 助理',
             'page-title-admin': '用户管理',
             'page-title-features': '功能配置'
         };

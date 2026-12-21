@@ -91,7 +91,7 @@ int main() {
         populate = snapshot_body[begin:end]
         parse_kind = 'bool parseKind(const String& value, ScreenCardKind& out)' + block(manager, 'bool parseKind(')
         parse_visual = 'bool parseVisual(const String& value, ScreenVisualType& out)' + block(manager, 'bool parseVisual(')
-        handle = 'void handleTap(StripeRenderer& renderer, ScreenPanelSnapshot& snapshot, uint16_t x, uint16_t y, char* confirmationCardId, size_t confirmationCapacity, ScreenControlSession* controlSession=nullptr, uint32_t now=0)' + block(runtime, 'void handleTap(')
+        handle = runtime[runtime.index('void handleTap('):runtime.index('void changePage(')]
         # The preserved layout uses the four-tab footer. Navigation is
         # deliberately independent from page cards, so there are no nested
         # page-link controls to dispatch.
@@ -141,7 +141,11 @@ public:
 };
 bool handleContentTap(StripeRenderer&,ScreenPanelSnapshot&,ScreenPanelCardSnapshot&,uint16_t,uint16_t,char*,size_t,ScreenControlSession*,uint32_t){return false;}
 unsigned dispatched=0; bool dispatchSucceeds=true;
-bool dispatchCardAction(ScreenPanelCardSnapshot&,bool=false,uint32_t=0){++dispatched;return dispatchSucceeds;}
+bool dispatchCardAction(ScreenPanelCardSnapshot& card,bool=false,uint32_t revision=0,bool confirmed=false){
+ assert(confirmed==card.requiresConfirmation);
+ if (card.kind==ScreenCardKind::SYSTEM) assert(revision==12);
+ ++dispatched;return dispatchSucceeds;
+}
 HANDLE
 int main(){
  JsonDocument doc;
@@ -212,23 +216,35 @@ int main(){
  renderer.confirmVisible=true;renderer.confirmAnswer=false;
  handleTap(renderer,snapshot,30,100,confirmation,sizeof(confirmation));assert(!confirmation[0]&&dispatched==1);
  handleTap(renderer,snapshot,30,100,confirmation,sizeof(confirmation));renderer.confirmAnswer=true;
- handleTap(renderer,snapshot,30,100,confirmation,sizeof(confirmation));
+ handleTap(renderer,snapshot,30,100,confirmation,sizeof(confirmation),nullptr,0,true);
  assert(!confirmation[0]&&dispatched==2&&!renderer.lastWasMotor);
  // A motor session is approved only after accepted dispatch; stop remains direct in a modal.
  auto& motor=snapshot.cards[0];motor={};strcpy(motor.id,"motor");strcpy(motor.controlRef,"modbus.motor");
- motor.kind=ScreenCardKind::CONTROL;motor.visualType=ScreenVisualType::MOTOR_CONTROL;
+ motor.kind=ScreenCardKind::CONTROL;motor.visualType=ScreenVisualType::MOTOR_CONTROL;motor.requiresConfirmation=true;
  ScreenControlSession session;session.observe(snapshot.revision,100,60);
  strcpy(confirmation,"motor");dispatchSucceeds=false;
- handleTap(renderer,snapshot,30,100,confirmation,sizeof(confirmation),&session,100);
+ handleTap(renderer,snapshot,30,100,confirmation,sizeof(confirmation),&session,100,true);
  assert(!session.allows(motor.controlRef)&&renderer.lastWasMotor&&dispatched==3);
  strcpy(confirmation,"motor");dispatchSucceeds=true;
- handleTap(renderer,snapshot,30,100,confirmation,sizeof(confirmation),&session,200);
+ handleTap(renderer,snapshot,30,100,confirmation,sizeof(confirmation),&session,200,true);
  assert(session.allows(motor.controlRef)&&dispatched==4);
  strcpy(confirmation,"motor");motor.motorConfirmAction=2;renderer.stopHit=true;
  handleTap(renderer,snapshot,30,100,confirmation,sizeof(confirmation),&session,300);
  assert(manager.stopCount==1&&manager.lastCommand=="stop"&&dispatched==4);
  assert(!confirmation[0]&&motor.motorConfirmAction==0&&motor.pending);
  session.observe(snapshot.revision,60200,60);assert(!session.allows(motor.controlRef));
+ // A failed frame, or touching the future confirmation area before the prompt
+ // was visible, cannot approve a restart. A new pair of taps is required.
+ auto& restart=snapshot.cards[0];restart={};snapshot.revision=12;
+ restart.kind=ScreenCardKind::SYSTEM;restart.visualType=ScreenVisualType::ACTION;
+ strcpy(restart.id,"reboot");strcpy(restart.systemActionId,"restart");restart.requiresConfirmation=true;
+ handleTap(renderer,snapshot,30,100,confirmation,sizeof(confirmation));
+ assert(!strcmp(confirmation,"reboot")&&dispatched==4);
+ handleTap(renderer,snapshot,30,100,confirmation,sizeof(confirmation),nullptr,0,false);
+ assert(!confirmation[0]&&dispatched==4);
+ handleTap(renderer,snapshot,30,100,confirmation,sizeof(confirmation));
+ handleTap(renderer,snapshot,30,100,confirmation,sizeof(confirmation),nullptr,0,true);
+ assert(!confirmation[0]&&dispatched==5);
 }
 '''.replace('TYPES', types).replace('PARSE_KIND', parse_kind).replace('PARSE_VISUAL', parse_visual).replace('POPULATE', populate).replace('HANDLE', handle).replace('LAYOUT', layout)
         json = ROOT / '.pio/libdeps/esp32s3-F16R8/ArduinoJson/src'

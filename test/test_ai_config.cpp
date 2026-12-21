@@ -81,7 +81,7 @@ void test_stored_json_defaults_and_explicit_local_mode_are_preserved() {
     TEST_ASSERT_TRUE(AiConfigStore::readStoredJson(local, config));
     TEST_ASSERT_EQUAL_STRING("", config.mcpBaseUrl.c_str());
     JsonDocument localStored;
-    AiConfigStore::writeStoredJson(config, localStored);
+    AiConfigStore::writeStoredJson(config, localStored.to<JsonObject>());
     TEST_ASSERT_EQUAL_STRING("", localStored["mcpBaseUrl"].as<const char*>());
 
     JsonDocument custom;
@@ -89,7 +89,7 @@ void test_stored_json_defaults_and_explicit_local_mode_are_preserved() {
     TEST_ASSERT_TRUE(AiConfigStore::readStoredJson(custom, config));
     TEST_ASSERT_EQUAL_STRING("https://mcp.example.test", config.mcpBaseUrl.c_str());
     JsonDocument customStored;
-    AiConfigStore::writeStoredJson(config, customStored);
+    AiConfigStore::writeStoredJson(config, customStored.to<JsonObject>());
     TEST_ASSERT_EQUAL_STRING("https://mcp.example.test", customStored["mcpBaseUrl"].as<const char*>());
 
     config.apiKey = "never-return-this";
@@ -99,6 +99,33 @@ void test_stored_json_defaults_and_explicit_local_mode_are_preserved() {
     serializeJson(publicDoc, publicJson);
     TEST_ASSERT_TRUE(publicJson.indexOf("never-return-this") < 0);
     TEST_ASSERT_TRUE(publicJson.indexOf("apiKey\"") < 0);
+}
+
+void test_device_json_round_trip_preserves_ai_and_device_fields() {
+    JsonDocument device;
+    device["deviceId"] = "device-preserved";
+    device["ai"]["baseUrl"] = "https://ai.nested.example";
+    device["ai"]["apiKey"] = "nested-secret";
+    device["ai"]["model"] = "nested-model";
+    device["ai"]["mcpBaseUrl"] = "https://mcp.nested.example";
+    device["ai"]["onlineAssistantUrl"] = "https://www.fastbee.cn/doc/ai-assistant.html";
+    device["ai"]["useCloudAssistant"] = true;
+
+    AiConfig loaded;
+    TEST_ASSERT_TRUE(AiConfigStore::readDeviceJson(device, loaded));
+    TEST_ASSERT_EQUAL_STRING("https://ai.nested.example", loaded.baseUrl.c_str());
+    TEST_ASSERT_EQUAL_STRING("nested-secret", loaded.apiKey.c_str());
+    TEST_ASSERT_EQUAL_STRING("nested-model", loaded.model.c_str());
+    TEST_ASSERT_TRUE(loaded.useCloudAssistant);
+
+    JsonDocument saved;
+    saved["deviceName"] = "device-name-preserved";
+    saved["developerModeEnabled"] = true;
+    AiConfigStore::writeDeviceJson(loaded, saved);
+    TEST_ASSERT_EQUAL_STRING("device-name-preserved", saved["deviceName"].as<const char*>());
+    TEST_ASSERT_TRUE(saved["developerModeEnabled"].as<bool>());
+    TEST_ASSERT_EQUAL_STRING("nested-secret", saved["ai"]["apiKey"].as<const char*>());
+    TEST_ASSERT_EQUAL_STRING("https://mcp.nested.example", saved["ai"]["mcpBaseUrl"].as<const char*>());
 }
 
 void test_online_entry_defaults_compatibility_and_mode_privacy() {
@@ -131,7 +158,7 @@ void test_online_entry_defaults_compatibility_and_mode_privacy() {
     TEST_ASSERT_TRUE(AiConfigStore::readStoredJson(cloud, config));
     TEST_ASSERT_TRUE(config.useCloudAssistant);
     JsonDocument stored;
-    AiConfigStore::writeStoredJson(config, stored);
+    AiConfigStore::writeStoredJson(config, stored.to<JsonObject>());
     TEST_ASSERT_TRUE(stored["useCloudAssistant"].as<bool>());
     TEST_ASSERT_EQUAL_STRING("https://ai.internal.example/assistant", stored["onlineAssistantUrl"].as<const char*>());
     TEST_ASSERT_EQUAL_STRING("legacy-secret", stored["apiKey"].as<const char*>());
@@ -164,5 +191,6 @@ void test_ai_config_group() {
     RUN_TEST(test_mcp_is_optional_and_provider_key_is_never_serialized);
     RUN_TEST(test_provider_and_mcp_limits_are_bounded);
     RUN_TEST(test_stored_json_defaults_and_explicit_local_mode_are_preserved);
+    RUN_TEST(test_device_json_round_trip_preserves_ai_and_device_fields);
     RUN_TEST(test_online_entry_defaults_compatibility_and_mode_privacy);
 }

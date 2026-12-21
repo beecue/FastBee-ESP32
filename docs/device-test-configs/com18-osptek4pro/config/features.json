@@ -1,0 +1,95 @@
+{
+  "version": 1,
+  "features": {
+    "webServer": {
+      "enabled": true
+    },
+    "mdns": {
+      "enabled": true
+    },
+    "lcd": {
+      "enabled": false
+    },
+    "neopixel": {
+      "enabled": false
+    },
+    "sevenSegment": {
+      "enabled": false
+    },
+    "ds18b20": {
+      "enabled": false
+    },
+    "modbus": {
+      "enabled": true
+    },
+    "ruleScript": {
+      "enabled": false
+    },
+    "lcdGb2312": {
+      "enabled": false
+    },
+    "irRemote": {
+      "enabled": false
+    },
+    "rfid": {
+      "enabled": false
+    },
+    "i2cSensors": {
+      "enabled": false
+    },
+    "ioExpander": {
+      "enabled": false
+    },
+    "rfLearn": {
+      "enabled": false
+    },
+    "ds1302": {
+      "enabled": false
+    },
+    "lcd1602": {
+      "enabled": false
+    },
+    "commandScript": {
+      "enabled": false
+    },
+    "mqtts": {
+      "enabled": false
+    },
+    "deviceControl": {
+      "enabled": false
+    },
+    "screenPanel": {
+      "enabled": true
+    },
+    "ota": {
+      "enabled": false
+    },
+    "otaFs": {
+      "enabled": false
+    },
+    "logViewer": {
+      "enabled": false
+    },
+    "fileLogging": {
+      "enabled": false
+    },
+    "userAdmin": {
+      "enabled": false
+    },
+    "ble": {
+      "enabled": false
+    },
+    "ethernet": {
+      "enabled": false
+    },
+    "cellular": {
+      "enabled": false
+    },
+    "audio": {
+      "enabled": true
+    },
+    "voiceChat": {
+      "enabled": true
+    }
+  }
+}

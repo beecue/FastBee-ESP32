@@ -1,4 +1,5 @@
 import json
+import os
 import pathlib
 import shutil
 import subprocess
@@ -34,6 +35,10 @@ function Set-StagedState {
 }
 
 switch ($Mode) {
+    "junction" {
+        $root = Join-Path $ProjectRoot ".pio\config-backups"
+        New-Item -ItemType Junction -Path $root -Target $SignalPath -ErrorAction Stop | Out-Null
+    }
     "normal" {
         $journal = New-FastBeeConfigStagingJournal `
             -ProjectRoot $ProjectRoot -ConfigDir $configDir -FirmwareLockToken "normal-lock"
@@ -310,7 +315,7 @@ class ConfigStagingJournalTests(unittest.TestCase):
         self.assertEqual((nested / "secret.json").read_bytes(), b"must-not-be-packaged")
         self.assertEqual(self.journal_directories(), [])
 
-    def test_reparse_backup_and_journal_root_are_rejected_when_supported(self):
+    def test_reparse_backup_is_rejected_when_supported(self):
         (self.config / "guard.json").write_bytes(b"guard-original")
         self.run_mode("abandon")
         journal = self.journal_directories()[0]
@@ -337,27 +342,51 @@ class ConfigStagingJournalTests(unittest.TestCase):
         self.assertTrue(journal.exists(), "unsafe journal must remain available for manual recovery")
         self.assert_config({"staged.json": b'{"staged":true}'})
 
-        # Use a separate project because the intentionally unsafe journal above
-        # must remain untouched.
-        root_project = pathlib.Path(self.temp.name) / "root-reparse-project"
-        root_config = root_project / "data" / "config"
-        root_config.mkdir(parents=True)
-        (root_config / "root.json").write_bytes(b"root-original")
+    @unittest.skipUnless(os.name == "nt", "Windows junctions only")
+    def test_redirected_backup_directory_cannot_supply_valid_backup_bytes(self):
+        # Junctions exercise a real directory redirect even without SeCreateSymbolicLinkPrivilege.
+        (self.config / "guard.json").write_bytes(b"guard-original")
+        self.run_mode("abandon")
+        journal = self.journal_directories()[0]
+        files = journal / "files"
+        outside = pathlib.Path(self.temp.name) / "outside-backups"
+        self.assertEqual(files.resolve().parents[3], self.project.resolve())
+        self.assertEqual(outside.parent.resolve(), self.project.resolve().parent)
+        files.rename(outside)
+        subprocess.run(
+            [POWERSHELL, "-NoProfile", "-Command",
+             "New-Item -ItemType Junction -ErrorAction Stop -Path $env:JOURNAL_FILES "
+             "-Target $env:JOURNAL_TARGET | Out-Null"],
+            env=dict(os.environ, JOURNAL_FILES=str(files), JOURNAL_TARGET=str(outside)),
+            check=True, capture_output=True, timeout=10,
+        )
+        self.assertTrue(files.samefile(outside))
+        result = subprocess.run(self.command("recover"), cwd=self.project, capture_output=True,
+                                text=True, encoding="utf-8", errors="replace", timeout=10)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("backup directory must not be a reparse point", result.stdout + result.stderr)
+        self.assertEqual((outside / "0000.bin").read_bytes(), b"guard-original")
+        self.assertTrue(files.samefile(outside))
+        self.assert_config({"staged.json": b'{"staged":true}'})
+
+    def test_reparse_journal_root_is_rejected_when_supported(self):
+        # Independent of file symlink privileges. A Windows junction exercises
+        # the same directory reparse guard when symlink creation is denied.
+        (self.config / "root.json").write_bytes(b"root-original")
         outside_directory = pathlib.Path(self.temp.name) / "outside-journals"
         outside_directory.mkdir()
-        journal_root = root_project / ".pio" / "config-backups"
+        journal_root = self.project / ".pio" / "config-backups"
         journal_root.parent.mkdir(parents=True)
         try:
             journal_root.symlink_to(outside_directory, target_is_directory=True)
         except OSError as error:
-            self.skipTest(f"directory symlinks are unavailable: {error}")
+            if getattr(error, "winerror", None) != 1314:
+                self.skipTest(f"directory symlinks are unavailable: {error}")
+            self.run_mode("junction", signal=outside_directory)
+        self.assertTrue(journal_root.samefile(outside_directory))
         result = subprocess.run(
-            [
-                POWERSHELL, "-NoProfile", "-ExecutionPolicy", "Bypass",
-                "-File", str(self.harness), "-Helper", str(HELPER),
-                "-ProjectRoot", str(root_project), "-Mode", "normal",
-            ],
-            cwd=root_project,
+            self.command("normal"),
+            cwd=self.project,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -366,7 +395,9 @@ class ConfigStagingJournalTests(unittest.TestCase):
         )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("staging root must not be a reparse point", result.stdout + result.stderr)
-        self.assertEqual((root_config / "root.json").read_bytes(), b"root-original")
+        self.assert_config({"root.json": b"root-original"})
+        self.assertTrue(journal_root.samefile(outside_directory))
+        self.assertEqual(list(outside_directory.iterdir()), [])
 
     def test_deploy_orders_recovery_and_journal_inside_firmware_lock(self):
         source = DEPLOY.read_text(encoding="utf-8")

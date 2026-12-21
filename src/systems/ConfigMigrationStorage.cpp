@@ -21,7 +21,9 @@ constexpr const char* Orphan="/.config-migration-orphan";
 #define migrationShaUpdate mbedtls_sha256_update
 #define migrationShaFinish mbedtls_sha256_finish
 #endif
-bool reject(String& error,const char* reason){error=reason;return false;}
+bool reject(String& error,const char* reason){
+    error=reason;return false;
+}
 String activePath(uint32_t id,bool backup){
     const char* name=fileName(id);if(!name)return {};
     char path[72];const int length=snprintf(path,sizeof(path),"/config/%s%s",name,backup?".bak":"");
@@ -355,8 +357,7 @@ bool Storage::discard(const char* session,String& error){
         if(LittleFS.exists(path)&&!LittleFS.remove(path))return reject(error,"MIGRATION_DISCARD_FAILED");
     }
     for(const char* name:{"applying","committed","rolled-back","conflict","invalid","ready.bin.tmp","receiving.bin.tmp","ready.bin","receiving.bin"}){
-        const String path=String(Discarded)+"/"+name;
-        if(path.length()!=strlen(Discarded)+1+strlen(name))return reject(error,"MIGRATION_MEMORY_PRESSURE");
+        char path[96];snprintf(path,sizeof(path),"%s/%s",Discarded,name);
         if(LittleFS.exists(path)&&!LittleFS.remove(path))return reject(error,"MIGRATION_DISCARD_FAILED");
     }
     return LittleFS.rmdir(Discarded)||reject(error,"MIGRATION_DISCARD_FAILED");

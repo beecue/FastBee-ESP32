@@ -3,6 +3,8 @@
 Only hardware allocation/display and wall time are substituted. Snapshot,
 geometry, cache, palette, glyph, primitive and widget code come from production.
 """
+import json
+import math
 import os
 from pathlib import Path
 import re
@@ -29,7 +31,6 @@ class ScreenRendererRasterTests(unittest.TestCase):
         if library is None or compiler is None:
             raise unittest.SkipTest("Requires g++ and installed U8g2 (or FASTBEE_U8G2_CLIB)")
 
-        renderer_header = (ROOT / "src/screen/StripeRenderer.h").read_text(encoding="utf-8")
         renderer_header = (ROOT / "src/screen/StripeRenderer.h").read_text(encoding="utf-8")
         renderer_impl = (ROOT / "src/screen/StripeRenderer.cpp").read_text(encoding="utf-8")
         header_span = renderer_header[renderer_header.index("constexpr uint16_t rgb565"):renderer_header.index("} // namespace Screen")].rstrip()
@@ -62,6 +63,8 @@ class ScreenRendererRasterTests(unittest.TestCase):
             raise AssertionError("Card culling sensitivity mutation was not applied")
         manager = (ROOT / "include/core/ScreenPanelManager.h").read_text(encoding="utf-8")
         snapshots = manager[manager.index("enum class ScreenCardKind"):manager.index("class ScreenPanelManager")]
+        audio = (ROOT / "include/core/AudioService.h").read_text(encoding="utf-8")
+        phase = audio[audio.index("enum class VoicePhase"):audio.index("};", audio.index("enum class VoicePhase")) + 2]
         config = (ROOT / "include/core/PeripheralConfig.h").read_text(encoding="utf-8")
         config = config[config.index("struct DisplayConfigParams"):config.index("// 外设配置结构体")]
         backend = (ROOT / "include/screen/ScreenBackend.h").read_text(encoding="utf-8")
@@ -71,6 +74,8 @@ class ScreenRendererRasterTests(unittest.TestCase):
             "#define FASTBEE_SCREEN_WORKER_ISOLATION " + ("1" if name == "diagnostic" else "0") + "\n"
             "#undef FASTBEE_SCREEN_LARGE_FONT\n"
             "#define FASTBEE_SCREEN_LARGE_FONT " + ("1" if name == "largefont" else "0") + "\n"
+            "#undef FASTBEE_BOARD_OSPTEK_4PRO\n"
+            "#define FASTBEE_BOARD_OSPTEK_4PRO " + ("1" if name == "largefont" else "0") + "\n"
             "namespace " + name + " {\n"
             "time_t time(time_t* p) { return fixedTime(p); }\n"
             "tm* localtime_r(const time_t* p, tm* out) { return fixedLocaltime(p, out); }\n"
@@ -78,7 +83,19 @@ class ScreenRendererRasterTests(unittest.TestCase):
             for name, code in (("optimized", production), ("unculled", reference),
                                ("overculled", mutant), ("diagnostic", production), ("largefont", production)))
         harness = (HARNESS.replace("@CONFIG@", config).replace("@SNAPSHOTS@", snapshots)
-                   .replace("@BACKEND@", backend).replace("@PRODUCTION@", sources))
+                   .replace("@BACKEND@", backend).replace("@VOICE_PHASE@", phase).replace("@PRODUCTION@", sources))
+        # Optional non-secret preview only. Pass a four-field sample, never a device backup.
+        weather = json.loads(os.getenv("FASTBEE_SCREEN_WEATHER_JSON") or
+                             '{"city":"北京","condition":"cloudy","description":"多云","temperature":18.5}')
+        temp = weather["temperature"]
+        if not isinstance(temp, (float, int)) or not math.isfinite(temp) or not -100 <= temp <= 100:
+            raise ValueError("Invalid weather preview temperature")
+        harness = harness.replace("@WEATHER_TEMP@", str(float(temp)))
+        for key, limit in (("city", 48), ("condition", 24), ("description", 31)):
+            value = weather[key]
+            if not isinstance(value, str) or not value.isprintable() or not 0 < len(value.encode("utf-8")) <= limit:
+                raise ValueError("Invalid weather preview " + key)
+            harness = harness.replace("@WEATHER_" + key.upper() + "@", json.dumps(value, ensure_ascii=False))
         cls.temporary = tempfile.TemporaryDirectory(prefix="fastbee-renderer-raster-", dir=ROOT / "tmp")
         cls.addClassCleanup(cls.temporary.cleanup)
         directory = Path(cls.temporary.name)
@@ -133,6 +150,37 @@ class ScreenRendererRasterTests(unittest.TestCase):
     def test_refined_home_and_motor_composition(self):
         self.run_group("preview")
 
+    def test_osptek_layout(self):
+        self.run_group("osptek")
+        directory = os.environ.get("FASTBEE_SCREEN_PREVIEW_DIR")
+        if not directory:
+            return
+        import struct
+        import zlib
+
+        def chunk(tag, data):
+            return (struct.pack(">I", len(data)) + tag + data
+                    + struct.pack(">I", zlib.crc32(tag + data)))
+
+        names = [page + "-" + theme for page in ("overview", "voice", "motor", "home")
+                 for theme in ("dark", "light", "high-contrast")]
+        names.extend(("handsfree-dark", "listening-dark", "consent-dark", "confirmation-dark", "legacy-voice-dark",
+                      "legacy-home-dark", "legacy-motor-dark", "waveshare-dark", "status-dark", "settings-dark",
+                      "weather-loading-dark", "weather-offline-dark", "weather-stale-dark", "unbound-dark",
+                      "brightness-min-dark", "brightness-70-dark"))
+        for name in names:
+            path = Path(directory) / ("r24-" + name + ".ppm")
+            header = b"P6\n480 480\n255\n"
+            frame = path.read_bytes()
+            self.assertTrue(frame.startswith(header))
+            rgb = frame[len(header):]
+            self.assertEqual(len(rgb), 480 * 480 * 3)
+            rows = b"".join(b"\0" + rgb[i:i + 1440] for i in range(0, len(rgb), 1440))
+            path.with_suffix(".png").write_bytes(
+                b"\x89PNG\r\n\x1a\n"
+                + chunk(b"IHDR", struct.pack(">IIBBBBB", 480, 480, 8, 2, 0, 0, 0))
+                + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
     def test_navigation_menu_and_history_discontinuities(self):
         self.run_group("navigation-history")
 
@@ -151,6 +199,9 @@ class ScreenRendererRasterTests(unittest.TestCase):
     def test_large_font_tiers_thresholds_and_stripe_compatibility(self):
         self.run_group("large-font")
 
+    def test_voice_phases_wrapping_and_hold_area(self):
+        self.run_group("voice")
+
 
 HARNESS = r'''
 #include <algorithm>
@@ -164,6 +215,7 @@ HARNESS = r'''
 #include <ctime>
 #include <map>
 #include <string>
+#include <type_traits>
 #include <vector>
 #include "screen/ScreenBacklight.h"
 #include "core/RuntimeResourceSnapshot.h"
@@ -237,7 +289,45 @@ void heap_caps_free(void* pointer) {
     allocations.erase(item);
 }
 
+#undef FASTBEE_ENABLE_VOICE_CHAT
+#define FASTBEE_ENABLE_VOICE_CHAT 1
+struct AudioService {
+    @VOICE_PHASE@
+    VoicePhase state;
+    const char* answer;
+    uint32_t remaining = 4800;
+    const char* address = "192.168.1.128";
+    bool textOnly = false;
+    uint32_t ticket = 0;
+    const char* wakeWord = nullptr;
+    bool handsFree = false;
+    bool consent = false;
+    const char* notice = nullptr;
+    VoicePhase voicePresentation(char* out, size_t capacity, uint32_t* ms, bool* only, uint32_t* id, size_t offset, size_t* total) const {
+        *total = strlen(answer);
+        *only = textOnly;
+        *id = ticket;
+        *ms = state == VoicePhase::Recording || state == VoicePhase::Confirm ||
+              state == VoicePhase::Listening || state == VoicePhase::HandsFreeRecording ? remaining : 0;
+        std::snprintf(out, capacity, "%s", answer + (offset < *total ? offset : 0));
+        return state;
+    }
+};
+
+struct WeatherTrace {
+    unsigned messages = 0;
+    int temperature10 = 0;
+    void printf(const char* format, int value) {
+        assert(!std::strcmp(format, "[WEATHER] rendered=1 temp10=%d\n"));
+        ++messages;
+        temperature10 = value;
+    }
+} trace;
+#define Serial trace
+#define FASTBEE_RGB_SCAN_TELEMETRY 1
+#define FASTBEE_RGB_REQUIRE_BOUNCE 1
 @PRODUCTION@
+#undef Serial
 
 class MemoryDisplay final : public IDisplayBackend {
 public:
@@ -245,6 +335,7 @@ public:
     std::vector<uint16_t> pixels = std::vector<uint16_t>(Width * Height + 2, 0xBEEF);
     std::vector<uint8_t> rows = std::vector<uint8_t>(Height, 0);
     size_t pushes = 0;
+    int failRow = -1;
     bool begin(const DisplayConfigParams&, String&) override { return true; }
     void end() override {}
     bool ready() const override { return true; }
@@ -253,6 +344,7 @@ public:
                     const uint16_t* source, size_t count) override {
         assert(x == 0 && width == Width && y + height <= Height && height > 0);
         assert(count == size_t(width) * height);
+        if (y == failRow) return false;
         for (size_t row = y; row < y + height; ++row) ++rows[row];
         std::copy(source, source + count, pixels.begin() + 1 + y * Width);
         ++pushes;
@@ -268,7 +360,8 @@ public:
 
 template<class Renderer>
 std::vector<uint16_t> raster(const ScreenPanelSnapshot& snapshot, int lines,
-                             const char* confirmation = "", bool menu = false) {
+                             const char* confirmation = "", bool menu = false, AudioService* audio = nullptr,
+                             uint8_t brightness = 100) {
     const size_t allocationsBefore = allocations.size();
     MemoryDisplay display;
     {
@@ -278,6 +371,16 @@ std::vector<uint16_t> raster(const ScreenPanelSnapshot& snapshot, int lines,
         Renderer renderer;
         String error;
         assert(renderer.begin(&display, config, error));
+        if constexpr (std::is_same_v<Renderer,largefont::StripeRenderer>) {
+            renderer.setPictureBrightness(brightness);
+        }
+        if (audio) {
+            renderer.updateVoice(*audio);
+            assert(!renderer.updateVoice(*audio));
+            renderer.updateHandsFree(audio->wakeWord != nullptr, audio->handsFree, audio->consent,
+                                     audio->wakeWord, audio->notice);
+            if (renderer.needsVoiceAddress()) renderer.updateVoiceAddress(audio->address);
+        }
         if (menu) renderer.toggleNavigation();
         if (lines > 255) {
             // Visibility-only test seam: full-frame oracle, same render loop.
@@ -423,6 +526,9 @@ void weather() {
     assert(std::strcmp(weatherStatusText("memory_unavailable", false, false), u8"内存不足，等待恢复") == 0);
     assert(std::strcmp(weatherStatusText("authentication", false, false), u8"请检查天气密钥") == 0);
     assert(std::strcmp(weatherStatusText("none", true, true), u8"天气已过期，重试中") == 0);
+    assert(std::strcmp(weatherStatusText("none", false, false), u8"正在获取天气") == 0);
+    assert(std::strcmp(weatherStatusText("disabled", false, false), u8"天气未启用") == 0);
+    assert(std::strcmp(weatherStatusText("network_offline", false, false), u8"网络未连接") == 0);
     assert(std::strcmp(weatherStatusText("transport_failed", true, false), u8"更新失败，显示缓存") == 0);
     for (bool cached : {false, true}) {
         auto snapshot = scene(ScreenVisualType::WEATHER, 132, 127);
@@ -716,7 +822,8 @@ void controlTargets() {
         assert(forward.w>=64 && forward.w==stop.w && stop.w==reverse.w);
         assert(forward.x+forward.w+10==stop.x && stop.x+stop.w+10==reverse.x);
         assert(forward.x>=bounds.x+12 && reverse.x+reverse.w<=bounds.x+bounds.w-12);
-        assert(stop.y+stop.h<=bounds.y+bounds.h-18);
+        assert(stop.y+stop.h==bounds.y+bounds.h-layout.footerHeight());
+        if(bounds.w>=360 && bounds.h>=340) assert(layout.footerHeight()>=30);
         const auto parameter=layout.parameter(1);
         assert(parameter.y+parameter.h+10<=stop.y);
         for(unsigned row=0;row<2;++row)for(unsigned col=0;col<3;++col){
@@ -740,6 +847,9 @@ void controlTargets() {
             ScreenMotorLayout layout{bounds};assert(layout.valid());
             controls={layout.direction(0),layout.direction(1),layout.stop()};
             const auto stop=layout.stop();
+            card.controlRef[0]=0;
+            assert(!renderer.actionHitTest(snapshot,card,stop.x+stop.w/2,stop.y+stop.h/2));
+            strcpy(card.controlRef,"motor.test");
             assert(renderer.tapTarget(snapshot,stop.x+stop.w/2,stop.y+stop.h/2,"")==4);
             for(unsigned column=0;column<2;++column){
                 const auto button=layout.direction(column);
@@ -926,6 +1036,253 @@ void preview() {
     snapshot.cards[0].numericValue=70;snapshot.cards[1].numericValue=120;snapshot.cards[3].numericValue=60;
     std::strcpy(snapshot.cards[2].value,"true");
     compare(snapshot,"industrial-system");save("screen-system");
+}
+
+// Public example dimensions and simulated readings, rendered via the real
+// stripe loop. No device credentials, hardware or audio I/O are involved.
+void osptekLayout() {
+    using Renderer = largefont::StripeRenderer;
+    using Kind = ScreenCardKind;
+    using Visual = ScreenVisualType;
+    ScreenPanelSnapshot snapshot{};
+    snapshot.pageCount = 4;
+    snapshot.cardCount = 14;
+    std::strcpy(snapshot.homePageId, "overview");
+    std::strcpy(snapshot.backgroundPresetId, "solid");
+    auto page = [&](int index, const char* id, const char* title, int first, int count) {
+        auto& p = snapshot.pages[index];
+        std::strcpy(p.id, id);
+        std::strcpy(p.title, title);
+        p.firstCard = first;
+        p.cardCount = count;
+    };
+    page(0, "overview", u8"首页", 0, 4);
+    page(1, "voice", u8"语音", 4, 1);
+    page(2, "motor", u8"电机", 5, 1);
+    page(3, "home", u8"设置", 6, 8);
+    auto add = [&](int index, int p, Kind kind, Visual visual, const char* title,
+                   ScreenPanelRect rect, const char* binding, const char* value) -> ScreenPanelCardSnapshot& {
+        auto& c = snapshot.cards[index];
+        std::snprintf(c.id, sizeof(c.id), "sample%d", index);
+        std::strcpy(c.pageId, snapshot.pages[p].id);
+        std::strcpy(c.title, title);
+        c.kind = kind;
+        c.visualType = visual;
+        c.rect = rect;
+        c.interactive = kind == Kind::SYSTEM || kind == Kind::CONTROL;
+        c.quality = ScreenValueQuality::GOOD;
+        std::strcpy(c.value, value);
+        if (kind == Kind::SYSTEM) std::strcpy(c.systemActionId, binding);
+        else if (kind == Kind::CONTROL) std::strcpy(c.controlRef, binding);
+        else std::strcpy(c.sourceRef, binding);
+        return c;
+    };
+    add(0, 0, Kind::CLOCK, Visual::CLOCK, u8"本地时间", {16,16,216,320}, "", "");
+    auto& weather = add(1, 0, Kind::WEATHER, Visual::WEATHER, u8"天气", {248,16,216,320}, "weather.local", "");
+    weather.hasWeatherTemperature = true;
+    weather.weatherTemperature = @WEATHER_TEMP@;
+    std::strcpy(weather.weatherCity, @WEATHER_CITY@);
+    std::strcpy(weather.weatherDescription, @WEATHER_DESCRIPTION@);
+    std::strcpy(weather.weatherCondition, @WEATHER_CONDITION@);
+    add(2, 0, Kind::DATA, Visual::STATUS, u8"网络状态", {16,352,216,112}, "system.network", "connected");
+    auto& signal = add(3, 0, Kind::DATA, Visual::VALUE, u8"无线信号", {248,352,216,112}, "system.wifiRssi", "-56");
+    std::strcpy(signal.unit, "dBm");
+    auto& voice = add(4, 1, Kind::SYSTEM, Visual::ACTION, u8"AI 语音", {8,8,464,464}, "voice-chat", "");
+    auto& motor = add(5, 2, Kind::CONTROL, Visual::MOTOR_CONTROL, u8"步进电机 8", {8,8,464,464}, "motor.demo", "");
+    motor.motorKnown = motor.motorStationaryConfirmed = motor.motorSoftLimitEnabled = true;
+    motor.motorSpeed = motor.motorSpeedInput = 120;
+    motor.motorPulse = motor.motorPulseInput = 1600;
+    add(6, 3, Kind::SYSTEM, Visual::ACTION, u8"本地录放，不上传", {16,16,448,116}, "local-audio", u8"点击允许本地录放");
+    add(7, 3, Kind::SYSTEM, Visual::SLIDER, u8"画面亮度", {16,140,216,96}, "brightness", "").numericValue=70;
+    add(11, 3, Kind::SYSTEM, Visual::SLIDER, u8"临时音量", {248,140,216,96}, "volume", "").numericValue=35;
+    add(12, 3, Kind::SYSTEM, Visual::SELECT, u8"自动息屏", {16,244,216,96}, "sleep-time", "").numericValue=0;
+    add(13, 3, Kind::SYSTEM, Visual::SELECT, u8"操作确认间隔", {248,244,216,96}, "confirm-idle", "").numericValue=60;
+    add(8, 3, Kind::SYSTEM, Visual::SWITCH, u8"触摸提示音", {16,348,144,116}, "touch-beep", "true");
+    add(9, 3, Kind::SYSTEM, Visual::ACTION, u8"轻触息屏", {168,348,144,116}, "sleep", "");
+    add(10, 3, Kind::SYSTEM, Visual::ACTION, u8"重启设备", {320,348,144,116}, "restart", "").requiresConfirmation = true;
+
+    MemoryDisplay display;
+    Renderer renderer;
+    DisplayConfigParams config{};
+    std::strcpy(config.backend,"rgb");
+    config.bufferLines = 16;
+    String error;
+    assert(renderer.begin(&display, config, error));
+    assert(renderer.canWakeOnCard(voice, snapshot.pages[1]));
+    auto smallVoice = voice;
+    smallVoice.rect.h = 160;
+    assert(!renderer.canWakeOnCard(smallVoice, snapshot.pages[1]));
+    AudioService audio{AudioService::VoicePhase::Ready, ""};
+    audio.wakeWord = u8"小蜜蜂";
+    const auto frame = [&](const char* name, int index, uint8_t brightness=100) {
+        snapshot.activePageIndex = index;
+        auto pixels = raster<Renderer>(snapshot, 16, "", false, &audio, brightness);
+        equalPixels(raster<Renderer>(snapshot, 480, "", false, &audio, brightness), pixels, name, 16);
+        if (const char* directory = std::getenv("FASTBEE_SCREEN_PREVIEW_DIR")) {
+            const std::string file = std::string(directory) + "/r24-" + name + "-" + snapshot.themeId + ".ppm";
+            FILE* output = std::fopen(file.c_str(), "wb");
+            assert(output);
+            std::fprintf(output, "P6\n480 480\n255\n");
+            for (uint16_t pixel : pixels) {
+                std::fputc(((pixel >> 11) & 31) * 255 / 31, output);
+                std::fputc(((pixel >> 5) & 63) * 255 / 63, output);
+                std::fputc((pixel & 31) * 255 / 31, output);
+            }
+            assert(std::fclose(output) == 0);
+        }
+        return pixels;
+    };
+    std::strcpy(snapshot.themeId, "dark");
+    // A populated but stale/failed reading must not leak a previous temperature.
+    const auto live = weather;
+    weather.quality = ScreenValueQuality::UNKNOWN;
+    weather.hasWeatherTemperature = false;
+    auto pending = frame("weather-loading", 0);
+    weather = live;
+    std::strcpy(weather.weatherReason, "network_offline");
+    auto offline = frame("weather-offline", 0);
+    assert(offline != pending);
+    weather.weatherTemperature = -80;
+    equalPixels(offline, raster<Renderer>(snapshot, 16), "offline hides stale temperature", 16);
+    weather = live;
+    weather.quality = ScreenValueQuality::STALE;
+    auto stale = frame("weather-stale", 0);
+    assert(stale != offline);
+    weather.hasWeatherTemperature = false;
+    equalPixels(stale, raster<Renderer>(snapshot, 16), "stale hides temperature", 16);
+    weather = live;
+    display.failRow = 464;
+    assert(!renderer.render(snapshot, "", error) && trace.messages == 0);
+    display.failRow = -1;
+    renderer.toggleNavigation();
+    assert(renderer.render(snapshot, "", error) && trace.messages == 0);
+    renderer.closeNavigation();
+    assert(renderer.render(snapshot, "", error) && trace.messages == 1);
+    assert(trace.temperature10 == int(std::lround(double(weather.weatherTemperature) * 10)));
+    auto current = raster<Renderer>(snapshot, 16);
+    assert(current != stale && current != pending && trace.messages == 1);
+    // On a page without sliders, both the clock and the footer must change.
+    // Re-render from the same snapshot to check the stripe cache and avoid
+    // accumulating the previous frame's attenuation.
+    for (unsigned percent : {0,70,100}) {
+        auto expected = current;
+        scalePictureBrightness(expected.data(),expected.size(),percent);
+        if (percent!=100) {
+            assert(expected!=current);
+            equalPixels(expected,frame(percent ? "brightness-70" : "brightness-min",0,percent),"brightness preview",16);
+        }
+        const auto before=display.pushes;
+        assert(renderer.setPictureBrightness(percent) && renderer.render(snapshot,"",error));
+        assert(display.pushes>before && std::equal(expected.begin(),expected.end(),display.pixels.begin()+1));
+        const auto changedRows=display.pushes;
+        assert(!renderer.setPictureBrightness(percent) && renderer.render(snapshot,"",error));
+        assert(display.pushes==changedRows && trace.messages==1);
+    }
+    std::strcpy(weather.weatherDescription, u8"模拟天气");
+    auto changed = raster<Renderer>(snapshot, 16);
+    assert(current != changed);
+    const auto bounds = renderer.mapRect(weather.rect, snapshot.pages[0]);
+    for (int y = 0; y < 480; ++y)
+        for (int x = 0; x < 480; ++x)
+            if (!screenRectContains(bounds, x, y)) assert(current[y*480+x] == changed[y*480+x]);
+    weather = live;
+    for (const char* theme : {"dark", "light", "high-contrast"}) {
+        std::strcpy(snapshot.themeId, theme);
+        const auto palette = largefont::paletteFor(theme);
+        for (int active = 0; active < 4; ++active) {
+            const auto pixels = frame(snapshot.pages[active].id, active);
+            if (active == 3) {
+                for (int i = 6; i <= 13; ++i) {
+                    const auto box = renderer.cardBounds(snapshot, snapshot.cards[i]);
+                    assert(box.y + box.h <= 420 && box.x + box.w <= 480 && box.w >= 100);
+                    if (snapshot.cards[i].visualType == Visual::SELECT) {
+                        for (bool next : {false, true}) {
+                            const auto b = screenSelectButton(box, next);
+                            assert(b.w >= 42 && b.h >= 42 && b.y + b.h < box.y + box.h);
+                            assert(renderer.hitTest(snapshot, b.x + b.w/2, b.y + b.h/2) == i);
+                        }
+                        assert(renderer.hitTest(snapshot, box.x + box.w/2, box.y + box.h*3/4) == -1);
+                    } else {
+                        assert(renderer.hitTest(snapshot, box.x + box.w/2, box.y + box.h*3/4) == i);
+                    }
+                }
+            }
+            for (int tab = 0; tab < 4; ++tab) {
+                const int x = tab * 120;
+                const auto ink = tab == active ? palette.accent : palette.text;
+                assert(renderer.pageNavigationHit(snapshot, x + 60, 445) == tab);
+                assert(renderer.navigationPageIndex(snapshot, tab) == tab);
+                const auto fill = tab == active ? largefont::blend565(ink, palette.card, 32) : palette.card;
+                assert(pixels[440*480 + x + 14] == fill);
+                int icon = 0, label = 0;
+                for (int y = 422; y < 468; ++y)
+                    for (int col = x + 16; col < x + 104; ++col)
+                        if (pixels[y*480 + col] == ink) (y < 444 ? icon : label)++;
+                assert(icon > 12 && label > 50);
+            }
+        }
+    }
+    std::strcpy(snapshot.themeId, "dark");
+    audio.handsFree = true;
+    frame("handsfree", 1);
+    audio.state = AudioService::VoicePhase::Listening;
+    frame("listening", 1);
+    audio.state = AudioService::VoicePhase::Ready;
+    audio.handsFree = false;
+    audio.consent = true;
+    frame("consent", 1);
+    audio.consent = false;
+    audio.state = AudioService::VoicePhase::Confirm;
+    audio.ticket = 42;
+    audio.answer = u8"打开「客厅灯」？\n请核对设备名称";
+    frame("confirmation", 1);
+    audio.state = AudioService::VoicePhase::Ready;
+    audio.ticket = 0;
+    audio.answer = "";
+    // The non-audio S3 uses the same dimensions, no active motor binding.
+    const auto saved = snapshot;
+    page(1, "status", u8"状态", 14, 3);
+    snapshot.cardCount = 17;
+    auto& uptime = add(14, 1, Kind::DATA, Visual::VALUE, u8"运行时间", {16,16,216,168}, "system.uptime", "3600");
+    std::strcpy(uptime.unit, "s");
+    auto& memory = add(15, 1, Kind::DATA, Visual::VALUE, u8"可用内存", {248,16,216,168}, "system.freeHeap", "124180");
+    std::strcpy(memory.unit, "B");
+    auto& chart = add(16, 1, Kind::CHART, Visual::LINE, u8"信号趋势", {16,200,448,264}, "system.wifiRssi", "");
+    std::strcpy(chart.unit, "dBm");
+    chart.historyCount = 10;
+    const int samples[] = {-69,-65,-66,-63,-59,-61,-58,-60,-54,-56};
+    for (int i = 0; i < 10; ++i) {
+        chart.history[i].sequence = i + 1;
+        chart.history[i].uptimeMs = 60000 + i * 30000;
+        chart.history[i].value = samples[i];
+    }
+    motor = {};
+    add(5, 2, Kind::CONTROL, Visual::MOTOR_CONTROL, u8"步进电机", {8,8,464,464}, "", "").interactive=false;
+    std::strcpy(motor.error, "binding_unconfigured");
+    add(6, 3, Kind::SYSTEM, Visual::SLIDER, u8"屏幕亮度", {16,16,448,144}, "brightness", "").numericValue=70;
+    snapshot.pages[3].cardCount = 6;
+    add(7, 3, Kind::SYSTEM, Visual::SELECT, u8"自动息屏", {16,176,216,136}, "sleep-time", "").numericValue=120;
+    add(11, 3, Kind::SYSTEM, Visual::SELECT, u8"操作确认间隔", {248,176,216,136}, "confirm-idle", "").numericValue=60;
+    for (int i=8;i<=10;++i) { snapshot.cards[i].rect.y=328; snapshot.cards[i].rect.h=136; }
+    frame("waveshare", 0);
+    frame("status", 1);
+    frame("unbound", 2);
+    frame("settings", 3);
+    snapshot = saved;
+    // Existing three-page deployments keep their original ordering and bounds.
+    snapshot.pageCount = 3;
+    auto oldAudio = snapshot.pages[3];
+    oldAudio.cardCount = 3;
+    std::strcpy(oldAudio.title, u8"本地录放");
+    add(6, 3, Kind::SYSTEM, Visual::ACTION, u8"本地录放，不上传", {10,10,460,180}, "local-audio", u8"点击允许本地录放");
+    add(7, 3, Kind::SYSTEM, Visual::SWITCH, u8"触摸提示音", {10,200,225,148}, "touch-beep", "true");
+    add(8, 3, Kind::SYSTEM, Visual::ACTION, u8"轻触息屏", {245,200,225,148}, "sleep", "");
+    snapshot.pages[0] = snapshot.pages[1];
+    snapshot.pages[1] = oldAudio;
+    std::strcpy(snapshot.homePageId, "voice");
+    frame("legacy-voice", 0);
+    frame("legacy-home", 1);
+    frame("legacy-motor", 2);
 }
 
 void faults() {
@@ -1157,6 +1514,281 @@ void largeFont() {
     assert(ink(wanted) > ink(small));
 }
 
+void voice() {
+    using Phase = AudioService::VoicePhase;
+    auto snapshot = scene(ScreenVisualType::ACTION, 380, 8);
+    snapshot.pages[1].logicalWidth = 480;
+    snapshot.pages[1].logicalHeight = 408;
+    auto& card = snapshot.cards[0];
+    card.kind = ScreenCardKind::SYSTEM;
+    card.pending = false;
+    card.rect = {10, 8, 460, 380};
+    std::strcpy(card.systemActionId, "voice-chat");
+    std::strcpy(card.title, u8"车间语音");
+    AudioService audio{Phase::Ready, ""};
+    const auto ready = raster<optimized::StripeRenderer>(snapshot, 16, "", false, &audio);
+    for (auto phase : {Phase::Disabled, Phase::Unpaired, Phase::Pair, Phase::Opening, Phase::Ready,
+                       Phase::Starting, Phase::Recording, Phase::Sending, Phase::Speaking, Phase::Closing,
+                       Phase::Muted, Phase::Failed, Phase::Bound, Phase::Offline, Phase::Retry,
+                       Phase::TimedOut, Phase::Cancelled, Phase::Listening, Phase::HandsFreeRecording}) {
+        audio.state = phase;
+        const auto frame = raster<optimized::StripeRenderer>(snapshot, 17, "", false, &audio);
+        equalPixels(raster<unculled::StripeRenderer>(snapshot, 480, "", false, &audio), frame, "voice-phase", 17);
+        if (phase != Phase::Ready) assert(frame != ready);
+    }
+    audio.state = Phase::Recording;
+    const auto full = raster<optimized::StripeRenderer>(snapshot, 16, "", false, &audio);
+    audio.remaining = 4001;
+    assert(full == raster<optimized::StripeRenderer>(snapshot, 16, "", false, &audio));
+    audio.remaining = 4000;
+    assert(full != raster<optimized::StripeRenderer>(snapshot, 16, "", false, &audio));
+    audio.state = Phase::Unpaired;
+    const auto connected = raster<optimized::StripeRenderer>(snapshot, 16, "", false, &audio);
+    audio.address = "";
+    assert(connected != raster<optimized::StripeRenderer>(snapshot, 16, "", false, &audio));
+    audio.state = Phase::Ready;
+    audio.answer = u8"这是一段中文回答，第二行和第三行应当正常显示。系统正在运行，设备状态良好。";
+    const auto longAnswer = raster<optimized::StripeRenderer>(snapshot, 16, "", false, &audio);
+    equalPixels(raster<unculled::StripeRenderer>(snapshot, 480, "", false, &audio),
+                longAnswer, "voice-answer", 16);
+    audio.textOnly = true;
+    assert(longAnswer != raster<optimized::StripeRenderer>(snapshot, 16, "", false, &audio));
+    audio.textOnly = false;
+    audio.answer = u8"这是一段中文回答，第二行和第三行应当正常显示。系统正在运行，设备状态不同。";
+    const auto changed = raster<optimized::StripeRenderer>(snapshot, 16, "", false, &audio);
+    assert(longAnswer != changed); // The differing bytes are beyond the old 65-byte card value.
+    std::strcpy(card.title, u8"设备问答");
+    assert(changed != raster<optimized::StripeRenderer>(snapshot, 16, "", false, &audio));
+    MemoryDisplay display;
+    optimized::StripeRenderer renderer;
+    DisplayConfigParams config{};
+    config.bufferLines = 16;
+    String error;
+    assert(renderer.begin(&display, config, error));
+    assert(renderer.updateVoice(audio));
+    auto savedText = audio.answer;
+    std::string extended;
+    for(int i=0;i<20;++i) extended+=u8"请看这段较长的回答。";
+    std::string book;
+    for (unsigned i=0; i<4; ++i) book += extended;
+    audio.answer=book.c_str();
+    assert(renderer.updateVoice(audio));
+    size_t pages=0, previous=0;
+    do {
+        assert(renderer.voiceAnswerTap({0,0,460,360}, 100,100));
+        assert(++pages < 20);
+        assert(!renderer._voiceOffset || renderer._voiceOffset > previous);
+        previous=renderer._voiceOffset;
+        renderer.updateVoice(audio);
+    } while (renderer._voiceOffset);
+    assert(pages>2);
+    audio.answer=extended.c_str();
+    audio.state=Phase::Listening;
+    assert(renderer.updateVoice(audio) && renderer.handsFreeActive() && renderer.voiceBusy());
+    assert(strlen(renderer._voiceAnswer)==extended.size());
+    const auto follow=raster<largefont::StripeRenderer>(snapshot,16,"",false,&audio);
+    audio.state=Phase::HandsFreeRecording;
+    assert(renderer.updateVoice(audio) && renderer.handsFreeActive());
+    assert(follow!=raster<largefont::StripeRenderer>(snapshot,16,"",false,&audio));
+    audio.answer=savedText;
+    audio.state=Phase::Ready;
+    assert(renderer.updateVoice(audio) && !renderer.handsFreeActive());
+    const auto button = renderer.voiceButton(renderer.cardBounds(snapshot, card));
+    assert(button.h >= 72);
+    const auto bounds = renderer.cardBounds(snapshot, card);
+    const int left = button.x + 30, right = button.x + button.w - 30;
+    const int center = button.x + button.w / 2, y = button.y + button.h / 2;
+    assert(renderer.voiceChoice(bounds, right, y) == 0);
+    const auto toggle = renderer.handsFreeButton(bounds);
+    const int tx = toggle.x + toggle.w/2, ty = toggle.y + toggle.h/2;
+    assert(toggle.h >= 44 && toggle.y + toggle.h < button.y);
+    assert(renderer.hitTest(snapshot, tx, ty) < 0);
+    assert(!renderer.updateHandsFree(false, true, true, u8"小蜜蜂"));
+    // An admission failure must be visible even without a learned wake word.
+    const auto plain = raster<largefont::StripeRenderer>(snapshot, 16, "", false, &audio);
+    audio.notice = u8"未开始录音，松开后重按";
+    assert(renderer.updateHandsFree(false, false, false, nullptr, audio.notice));
+    assert(renderer.showVoiceNotice() && renderer.hitTest(snapshot, center, y) == 0);
+    const auto refused = raster<largefont::StripeRenderer>(snapshot, 16, "", false, &audio);
+    assert(plain != refused);
+    equalPixels(refused, raster<largefont::StripeRenderer>(snapshot, 480, "", false, &audio),
+                "manual-retry", 16);
+    audio.notice = nullptr;
+    assert(renderer.updateHandsFree(false, false, false, nullptr));
+    equalPixels(plain, raster<largefont::StripeRenderer>(snapshot, 16, "", false, &audio),
+                "manual-retry-clear", 16);
+    audio.wakeWord = u8"小蜜蜂";
+    assert(renderer.updateHandsFree(true, false, false, audio.wakeWord));
+    assert(!renderer.updateHandsFree(true, false, false, audio.wakeWord));
+    assert(renderer.handsFreeChoice(bounds, tx, ty) == 3);
+    assert(renderer.handsFreeChoice(bounds, toggle.x - 1, ty) == 0);
+    assert(renderer.handsFreeChoice(bounds, right, y) == 0);
+    assert(renderer.hitTest(snapshot, tx, ty) == 0 && renderer.hitTest(snapshot, center, y) == 0);
+    const auto off = raster<largefont::StripeRenderer>(snapshot, 16, "", false, &audio);
+    audio.consent = true;
+    assert(renderer.updateHandsFree(true, false, true, audio.wakeWord));
+    assert(!renderer.voiceChoiceTicket() && renderer.voiceChoice(bounds, right, y) == 0);
+    assert(renderer.handsFreeChoice(bounds, tx, ty) == 0 && renderer.hitTest(snapshot, tx, ty) < 0);
+    assert(renderer.handsFreeChoice(bounds, left, y) == 1);
+    assert(renderer.handsFreeChoice(bounds, right, y) == 2);
+    assert(renderer.hitTest(snapshot, left, y) == 0 && renderer.hitTest(snapshot, right, y) == 0);
+    assert(renderer.hitTest(snapshot, center, y) < 0);
+    assert(renderer.handsFreeChoice({10, 8, 319, 380}, left, y) == 0);
+    assert(renderer.handsFreeChoice({30, 8, 460, 380}, right, y) == 0);
+    const ScreenPixelRect minimum{0, 0, 320, 230};
+    const auto consentButton = renderer.voiceChoiceButton(minimum, true);
+    assert(renderer.handsFreeChoice(minimum, consentButton.x + 1, consentButton.y + 1) == 2);
+    renderer.toggleNavigation();
+    assert(!renderer.handsFreeChoice(bounds, right, y));
+    renderer.toggleNavigation();
+    const auto consent = raster<largefont::StripeRenderer>(snapshot, 480, "", false, &audio);
+    assert(consent != off);
+    audio.answer = u8"旧回答不得盖住免提确认";
+    equalPixels(consent, raster<largefont::StripeRenderer>(snapshot, 13, "", false, &audio),
+                "hands-free-consent", 13);
+    audio.answer = savedText;
+    audio.consent = false;
+    audio.handsFree = true;
+    assert(renderer.updateHandsFree(true, true, false, audio.wakeWord));
+    assert(renderer.handsFreeChoice(bounds, tx, ty) == 4 && renderer.hitTest(snapshot, center, y) == 0);
+    const auto on = raster<largefont::StripeRenderer>(snapshot, 480, "", false, &audio);
+    assert(on != consent && on != off);
+    equalPixels(on, raster<largefont::StripeRenderer>(snapshot, 16, "", false, &audio), "hands-free-on", 16);
+    audio.notice = u8"免提未启动，请稍后重试";
+    assert(renderer.updateHandsFree(true, true, false, audio.wakeWord, audio.notice));
+    assert(on != raster<largefont::StripeRenderer>(snapshot, 16, "", false, &audio));
+    for (auto priority : {Phase::Retry, Phase::Confirm, Phase::Recording, Phase::Listening}) {
+        audio.state = priority;
+        audio.ticket = priority == Phase::Confirm ? 84 : 0;
+        audio.answer = priority == Phase::Confirm ? u8"步进电机正转？" : u8"可用内存不足";
+        assert(renderer.updateVoice(audio) && !renderer.showVoiceNotice());
+        const auto withNotice = raster<largefont::StripeRenderer>(snapshot, 16, "", false, &audio);
+        audio.notice = nullptr;
+        equalPixels(withNotice, raster<largefont::StripeRenderer>(snapshot, 16, "", false, &audio),
+                    "manual-notice-priority", 16);
+        audio.notice = u8"已取消收音，松开后再按";
+    }
+    audio.state = Phase::Ready;
+    audio.answer = savedText;
+    assert(renderer.updateVoice(audio));
+    audio.notice = nullptr;
+    assert(renderer.updateHandsFree(true, true, false, audio.wakeWord));
+    assert(!renderer._handsFreeNotice[0]);
+    for (auto busy : {Phase::Unpaired, Phase::Listening, Phase::HandsFreeRecording, Phase::Recording, Phase::Sending}) {
+        audio.state = busy;
+        assert(renderer.updateVoice(audio));
+        assert(!renderer.handsFreeChoice(bounds, tx, ty) && renderer.hitTest(snapshot, tx, ty) < 0);
+    }
+    assert(renderer.updateHandsFree(true, false, true, audio.wakeWord));
+    audio.wakeWord = nullptr;
+    audio.handsFree = false;
+    audio.state = Phase::Confirm;
+    audio.answer = u8"打开客厅灯？\n请核对设备名称";
+    assert(renderer.updateVoice(audio));
+    assert(renderer.voiceChoice(bounds, right, y) == 0);
+    audio.ticket = 53;
+    assert(renderer.updateVoice(audio) && renderer.voiceChoiceTicket() == 53);
+    assert(!renderer.handsFreeChoice(bounds, right, y));
+    assert(renderer.updateHandsFree(false, false, false, nullptr));
+    assert(renderer.voiceChoice(bounds, left, y) == 1);
+    assert(renderer.voiceChoice(bounds, right, y) == 2);
+    assert(renderer.voiceChoice(bounds, center, y) == 0);
+    assert(renderer.voiceChoice(bounds, right, button.y - 1) == 0);
+    assert(renderer.voiceChoice(bounds, right, button.y + button.h) == 0);
+    assert(renderer.hitTest(snapshot, right, y) == 0 && renderer.hitTest(snapshot, left, y) == 0);
+    assert(renderer.hitTest(snapshot, center, y) < 0);
+    const auto question = raster<optimized::StripeRenderer>(snapshot, 13, "", false, &audio);
+    equalPixels(raster<unculled::StripeRenderer>(snapshot, 480, "", false, &audio),
+                question, "voice-choice", 13);
+    assert(question != ready);
+    audio.remaining = 14999;
+    assert(renderer.updateVoice(audio) && renderer._voiceSeconds == 15);
+    audio.remaining = 14001;
+    assert(!renderer.updateVoice(audio));
+    audio.remaining = 14000;
+    assert(renderer.updateVoice(audio) && renderer._voiceSeconds == 14);
+    auto clipped = bounds;
+    clipped.x = -1;
+    assert(!renderer.voiceChoice(clipped, right, y));
+    audio.answer = u8"打开「龘」？";
+    assert(renderer.updateVoice(audio));
+    assert(renderer.voiceChoice(bounds, right, y) == 0);
+    assert(renderer.voiceChoice(bounds, left, y) == 1);
+    for (auto prompt : {u8"步进电机正转？\n正反转和停止 60 秒内免确认",
+                        u8"步进电机反转？\n正反转和停止 600 秒内免确认",
+                        u8"停止步进电机？\n正反转和停止 15 秒内免确认",
+                        u8"将音量调到 50%？\n同一设备 60 秒内免确认",
+                        u8"打开「客厅灯」？\n同一设备 60 秒内免确认"}) {
+        audio.answer = prompt;
+        assert(renderer.updateVoice(audio));
+        assert(renderer.voiceChoice(bounds, right, y) == 2 && renderer.voiceChoice(bounds, left, y) == 1);
+        equalPixels(raster<largefont::StripeRenderer>(snapshot, 480, "", false, &audio),
+                    raster<largefont::StripeRenderer>(snapshot, 16, "", false, &audio), "voice-control", 16);
+    }
+    for (auto prompt : {u8"打开「客厅灯」？", u8"将音量调到 50%？", u8"查看 MQTT 连接状态？",
+                        u8"查看本机可用内存？", u8"查看 WiFi 信号？", u8"预览草案：温度高于30度打开风扇"}) {
+        audio.answer = prompt;
+        assert(renderer.updateVoice(audio));
+        assert(renderer.voiceChoice(bounds, right, y) == 2);
+    }
+    audio.ticket = 54;
+    assert(renderer.updateVoice(audio) && renderer.voiceChoiceTicket() == 54);
+    audio.answer = u8"打开卧室灯？\n请核对设备名称";
+    assert(question != raster<optimized::StripeRenderer>(snapshot, 13, "", false, &audio));
+    audio.answer = "";
+    assert(renderer.updateVoice(audio));
+    assert(renderer.hitTest(snapshot, right, y) < 0 && renderer.hitTest(snapshot, left, y) == 0);
+    audio.answer = u8"第一行\n第二行\n第三行\n第四行";
+    assert(renderer.updateVoice(audio));
+    card.rect = {10, 8, 180, 148};
+    const auto small = renderer.cardBounds(snapshot, card);
+    const auto half = renderer.voiceButton(small);
+    assert(renderer.voiceChoice(small, half.x + 15, half.y + 15) == 1);
+    assert(renderer.voiceChoice(small, half.x + half.w - 15, half.y + 15) == 0);
+    equalPixels(raster<largefont::StripeRenderer>(snapshot, 480, "", false, &audio),
+                raster<largefont::StripeRenderer>(snapshot, 16, "", false, &audio), "voice-choice-small", 16);
+    card.rect = {10, 8, 172, 140};
+    assert(renderer.hitTest(snapshot, 115, 96) < 0);
+    card.rect = {10, 8, 460, 380};
+    audio.ticket = 0;
+    audio.answer = u8"这是一段中文回答，第二行和第三行应当正常显示。系统正在运行，设备状态不同。";
+    audio.state = Phase::Speaking;
+    assert(renderer.updateVoice(audio) && renderer.speaking() && !renderer.voiceCanPress());
+    assert(renderer.hitTest(snapshot, button.x + 24, button.y + 24) == 0);
+    for (auto disabled : {Phase::Unpaired, Phase::Offline, Phase::Sending}) {
+        audio.state = disabled;
+        assert(renderer.updateVoice(audio));
+        assert(renderer.hitTest(snapshot, button.x + 24, button.y + 24) < 0);
+    }
+    audio.state = Phase::Ready;
+    assert(renderer.updateVoice(audio));
+    for (auto w : {179, 180, 320, 460}) {
+        for (auto h : {96, 147, 148, 380}) {
+            card.rect.w = w;
+            card.rect.h = h;
+            const auto r = renderer.cardBounds(snapshot, card);
+            const int cx = r.x + r.w / 2;
+            if (w >= 180 && h >= 148) {
+                const auto button = renderer.voiceButton(r);
+                assert(renderer.hitTest(snapshot, cx, button.y + button.h/2) == 0);
+                assert(renderer.hitTest(snapshot, cx, button.y - 1) < 0);
+                assert(renderer.hitTest(snapshot, cx, button.y + button.h) < 0);
+                assert(renderer.hitTest(snapshot, button.x - 1, button.y + 10) < 0);
+            } else {
+                assert(renderer.hitTest(snapshot, cx, r.y + r.h/2 + 4) == 0);
+            }
+            const auto whole = raster<largefont::StripeRenderer>(snapshot, 480, "", false, &audio);
+            for (int stripe : {13, 16})
+                equalPixels(whole, raster<largefont::StripeRenderer>(snapshot, stripe, "", false, &audio),
+                            "voice-size-" + std::to_string(w) + "x" + std::to_string(h), stripe);
+        }
+    }
+    assert(renderer.updateHandsFree(true, true, false, u8"小蜜蜂", u8"免提未启动"));
+    renderer.clearVoice();
+    assert(!renderer._wakeWord[0] && !renderer._handsFreeNotice[0] && !renderer._handsFreeEnabled);
+    assert(!renderer._voiceAnswer[0] && renderer._voicePhase == Phase::Disabled && !renderer.voiceChoiceTicket());
+}
+
 int main(int argc, char** argv) {
     static_assert(sizeof(u8g2_uint_t) == 2, "480px requires 16-bit U8g2 coordinates");
     assert(argc == 2);
@@ -1170,12 +1802,14 @@ int main(int argc, char** argv) {
     else if (group == "themes") themes();
     else if (group == "bars") bars();
     else if (group == "preview") preview();
+    else if (group == "osptek") osptekLayout();
     else if (group == "navigation-history") navigationHistory();
     else if (group == "control-targets") controlTargets();
     else if (group == "faults") faults();
     else if (group == "ellipsis") ellipsis();
     else if (group == "history-select") historySelect();
     else if (group == "large-font") largeFont();
+    else if (group == "voice") voice();
     else return 3;
     assert(allocations.empty());
     std::printf("%s raster comparisons passed (%zu pixel comparisons)\n", group.c_str(), comparisons);

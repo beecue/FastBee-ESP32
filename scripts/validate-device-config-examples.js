@@ -43,6 +43,13 @@ const CONFIGS = [
         modbus: { peripheralId: 'rs485', tasks: 1, devices: ['modbus_th'] }
     },
     {
+        environment: 'esp32s3-F16R8-osptek4pro', port: 'COM18', fleetMapping: false,
+        source: 'docs/device-test-configs/com18-osptek4pro/config',
+        peripherals: { osptek_panel: [56, []], rs485: [1, [45, 13]] },
+        modbus: { peripheralId: 'rs485', tasks: 0, devices: ['motor_controller'] },
+        expectNoRules: true
+    },
+    {
         environment: 'esp32s3-F16R8', port: 'COM8/COM9', fleetMapping: false,
         source: 'docs/device-test-configs/com8-com9-esp32s3-touch/config',
         peripherals: {
@@ -167,7 +174,14 @@ function validatePeripherals(config, docs, issues) {
 
     const rules = Array.isArray(docs.get('periph_exec.json')?.rules) ? docs.get('periph_exec.json').rules : [];
     const enabledRules = rules.filter((rule) => rule?.enabled === true);
-    if (enabledRules.length === 0) issues.push(`${config.source}: no enabled peripheral execution rule`);
+    if (config.expectNoRules) {
+        if (!Array.isArray(docs.get('periph_exec.json')?.rules) || rules.length !== 0 ||
+            !Array.isArray(docs.get('rule_scripts.json')?.rules) || docs.get('rule_scripts.json').rules.length !== 0) {
+            issues.push(`${config.source}: expected empty execution rules and scripts`);
+        }
+    } else if (enabledRules.length === 0) {
+        issues.push(`${config.source}: no enabled peripheral execution rule`);
+    }
     const ruleIds = new Set();
     rules.forEach((rule) => {
         const ruleId = String(rule?.id || '');

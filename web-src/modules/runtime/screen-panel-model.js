@@ -3,7 +3,7 @@
     if (typeof AppState === 'undefined') return;
 
     var SOURCE_KINDS = ['data', 'status', 'gauge', 'bar', 'line', 'weather'];
-    var SYSTEM_ACTION_KINDS = ['brightness', 'sleep', 'sleep-time', 'touch-beep', 'confirm-idle', 'buzzer', 'restart'];
+    var SYSTEM_ACTION_KINDS = ['brightness', 'volume', 'sleep', 'sleep-time', 'touch-beep', 'confirm-idle', 'buzzer', 'local-audio', 'voice-chat', 'restart'];
     // The device preview reserves this logical height for page navigation.
     // Template cards must be laid out above it; otherwise the footer paints
     // over the last row and makes a valid-looking layout appear overlapped.
@@ -16,13 +16,16 @@
         gauge: '仪表',
         bar: '柱状',
         line: '10点折线',
-        control: '控制', motor: '电机控制', 'sleep-time': '自动息屏', 'touch-beep': '触摸音', 'confirm-idle': '操作确认',
+        control: '控制', motor: '步进电机', 'sleep-time': '自动息屏', 'touch-beep': '触摸音', 'confirm-idle': '操作确认',
         clock: '时钟',
-        weather: '心知天气',
+        weather: '天气',
         'page-link': '页面入口',
         brightness: '设置亮度',
+        volume: '临时音量',
         sleep: '立即息屏',
-        buzzer: '提示音',
+        'voice-chat': 'AI 语音',
+        'local-audio': '本地录放',
+        buzzer: '蜂鸣器',
         restart: '重启'
     };
     var CARD_DEFAULTS = {
@@ -33,15 +36,18 @@
         line: { title: '最近趋势', display: 'recent10', size: 'wide' },
         control: { title: '控制', display: 'action', size: 'wide', confirm: true, min: 0, max: 100, step: 1, initialValue: 0 },
         clock: { title: '时间', display: 'clock', size: 'wide' },
-        weather: { title: '心知天气', display: 'weather', size: 'large' },
+        weather: { title: '天气', display: 'weather', size: 'large' },
         'page-link': { title: '打开页面', display: 'page-link', size: 'small' },
-        motor: { title: '电机控制', display: 'motor', size: 'large', confirm: false, motorSpeed: 10, motorPulse: 100, motorSpeedStep: 1, motorPulseStep: 100 },
+        motor: { title: '步进电机', display: 'motor', size: 'large', confirm: true, motorSpeed: 10, motorPulse: 100, motorSpeedStep: 1, motorPulseStep: 100 },
         'sleep-time': { title: '自动息屏', display: 'sleep-time', size: 'wide', systemActionId: 'sleep-time' },
         'touch-beep': { title: '触摸音', display: 'touch-beep', size: 'wide', systemActionId: 'touch-beep' },
         'confirm-idle': { title: '操作确认', display: 'confirm-idle', size: 'wide', systemActionId: 'confirm-idle' },
         brightness: { title: '设置亮度', display: 'brightness', size: 'wide', systemActionId: 'brightness', actionValue: 70 },
+        volume: { title: '临时音量', display: 'volume', size: 'wide', systemActionId: 'volume' },
         sleep: { title: '立即息屏', display: 'sleep', size: 'small', systemActionId: 'sleep' },
-        buzzer: { title: '提示音', display: 'buzzer', size: 'small', systemActionId: 'buzzer' },
+        'voice-chat': { title: 'AI 语音', display: 'voice-chat', size: 'large', systemActionId: 'voice-chat' },
+        'local-audio': { title: '本地录放 · 不上传', display: 'local-audio', size: 'wide', systemActionId: 'local-audio' },
+        buzzer: { title: '蜂鸣器', display: 'buzzer', size: 'small', systemActionId: 'buzzer' },
         restart: { title: '重启设备', display: 'restart', size: 'small', confirm: true, systemActionId: 'restart' }
     };
     var THEME_IDS = ['dark', 'light', 'high-contrast'];
@@ -214,6 +220,7 @@
                     confirm: false, actionValue: 70
                 }, CARD_DEFAULTS[kind], card || {});
                 item.id = String(item.id || safeId('card'));
+                delete item.editorLocked;
                 item.kind = kind;
                 item.title = String(item.title || CARD_DEFAULTS[kind].title).slice(0, 64);
                 item.unit = String(item.unit || '').slice(0, 16);
@@ -226,9 +233,12 @@
                     item.display = kind === 'sleep-time' && item.display === 'switch' ? 'switch' : kind;
                 }
                 if (kind === 'brightness') item.actionValue = normalizeBrightnessPercent(item.actionValue);
+                if (kind === 'volume') delete item.actionValue;
                 item.targetPageId = String(item.targetPageId || item.pageId || '');
+                // Older wire cards could omit requireConfirmation (firmware default false).
                 item.confirm = card && card.confirm !== undefined ? card.confirm === true :
-                    card && card.requireConfirmation !== undefined ? card.requireConfirmation === true : item.confirm === true;
+                    card && card.requireConfirmation !== undefined ? card.requireConfirmation === true :
+                    kind === 'motor' && card.kind === 'control' ? false : item.confirm === true;
                 item.min = finiteNumber(card && card.min !== undefined ? card.min : card && card.rangeMin, 0);
                 item.max = finiteNumber(card && card.max !== undefined ? card.max : card && card.rangeMax, 100);
                 item.step = finiteNumber(item.step, 1);
@@ -279,9 +289,9 @@
                     title: String(page.title).slice(0, 64),
                     layoutId: wireLayoutId(page.layoutId),
                     layoutMode: page.layoutMode === 'canvas' ? 'canvas' : 'template',
-                    logicalWidth: clamp(Math.round(finiteNumber(page.canvas && page.canvas.width, 480)), 128, 2048),
-                    logicalHeight: clamp(Math.round(finiteNumber(page.canvas && page.canvas.height, 480)), 128, 2048),
-                    rotation: [0, 90, 180, 270].indexOf(Number(page.rotation)) >= 0 ? Number(page.rotation) : 0,
+                    logicalWidth: page.canvas.width,
+                    logicalHeight: page.canvas.height,
+                    rotation: page.rotation,
                     cards: page.cards.map(function(card) {
                         var wireKind = 'data';
                         var visualType = card.display || 'value';
@@ -295,14 +305,10 @@
                                 visualType = controlType === 'switch' || controlType === 'number' ? controlType : 'action';
                             }
                         }
-                        else if (card.kind === 'clock') { wireKind = 'clock'; visualType = 'clock'; }
-                        else if (card.kind === 'weather') { wireKind = 'weather'; visualType = 'weather'; }
+                        else if (card.kind === 'clock' || card.kind === 'weather') wireKind = visualType = card.kind;
                         else if (card.kind === 'page-link') { wireKind = 'page-link'; visualType = 'navigation'; }
-                        else if (SYSTEM_ACTION_KINDS.indexOf(card.kind) >= 0) { wireKind = 'system'; visualType = card.kind === 'brightness' ? 'slider' : card.kind === 'touch-beep' ? 'switch' : card.kind === 'sleep-time' && card.display === 'switch' ? 'switch' : ['sleep-time', 'confirm-idle'].includes(card.kind) ? 'select' : 'action'; }
-                        else if (card.kind === 'status') visualType = 'status';
-                        else if (card.kind === 'gauge') visualType = 'gauge';
-                        else if (card.kind === 'bar') visualType = 'bar';
-                        else visualType = 'value';
+                        else if (SYSTEM_ACTION_KINDS.indexOf(card.kind) >= 0) { wireKind = 'system'; visualType = ['brightness', 'volume'].includes(card.kind) ? 'slider' : card.kind === 'touch-beep' ? 'switch' : card.kind === 'sleep-time' && card.display === 'switch' ? 'switch' : ['sleep-time', 'confirm-idle'].includes(card.kind) ? 'select' : 'action'; }
+                        else visualType = ['status', 'gauge', 'bar'].includes(card.kind) ? card.kind : 'value';
                         var clean = {
                             id: String(card.id), kind: wireKind, visualType: visualType,
                             title: String(card.title || '').slice(0, 64),
@@ -380,7 +386,7 @@
 
     function minimumCardSize(card) {
         if (card.kind === 'motor') return { w: 280, h: 320 };
-        if (card.kind === 'brightness') return { w: 180, h: 80 };
+        if (['brightness', 'volume'].includes(card.kind)) return { w: 180, h: 80 };
         if (card.kind === 'control' && card.display === 'number') return { w: 180, h: 112 };
         if (card.kind === 'bar' && card.sourceRefs && card.sourceRefs.length) return { w: 100, h: 36 + 40 * card.sourceRefs.length };
         if (card.kind === 'line') return { w: 160, h: 136 };
@@ -393,6 +399,7 @@
 
     function choiceLabel(item) {
         var label = String(item && (item.label || item.name || item.title || choiceRef(item)) || '未命名项目');
+        if (item?.type === 'motor' && item.slaveAddress) return label + ' · 从站 ' + item.slaveAddress;
         return ({ 'Air temperature': '空气温度', 'Air humidity': '空气湿度', 'System uptime': '运行时长', '心知天气 temperature': '心知天气温度' })[label] || label;
     }
 
@@ -444,9 +451,9 @@
         var glyph = '&#9675;';
         if (/clear-night|night|moon/.test(normalized)) glyph = '&#9790;';
         else if (/thunder|storm|lightning/.test(normalized)) glyph = '&#9889;';
-        else if (normalized.indexOf('rain') >= 0 || /shower|雨/.test(normalized)) glyph = '&#9748;';
+        else if (/rain|shower|雨/.test(normalized)) glyph = '&#9748;';
         else if (/snow|雪|cold/.test(normalized)) glyph = '&#10052;';
-        else if (/clear|sun|sunny|晴|hot/.test(normalized)) glyph = '&#9728;';
+        else if (/clear|sun|晴|hot/.test(normalized)) glyph = '&#9728;';
         else if (/cloud|overcast|fog|阴|云|雾/.test(normalized)) glyph = '&#9729;';
         else if (/wind/.test(normalized)) glyph = '&#8776;';
         else if (requested) glyph = '&#9670;';
@@ -467,23 +474,26 @@
             (glyphs[id] || '&#9670;') + '</span>';
     }
 
+    function isMotorChoice(choice) {
+        return choice.type === 'motor' && choice.available === true && choice.allowPanelControl !== false && !!choiceRef(choice);
+    }
+
+
     function buildThreeScreenTemplate(currentConfig, choices, size, rotation) {
         var available = (choices || []).filter(function(choice) { return choice && choice.available !== false; });
-        var weather = available.find(isWeatherChoice);
+        var weather = (choices || []).find(isWeatherChoice);
         var numeric = available.filter(function(choice) { return isNumericChoice(choice) && !choiceRef(choice).startsWith('system.') && !choiceRef(choice).startsWith('weather.'); });
         var climate = numeric.filter(function(choice) { return /温|湿|temperature|humidity/i.test(choiceLabel(choice) + ' ' + choiceRef(choice)); });
         numeric = (climate.length ? climate : numeric).slice(0, 2);
-        var motor = available.find(function(choice) { return choice.type === 'motor'; });
         function card(kind, id, choice) { return Object.assign(clone(CARD_DEFAULTS[kind]), { id: id, kind: kind }, choice ? {
-            title: choiceLabel(choice), sourceRef: kind === 'motor' ? '' : choiceRef(choice),
-            controlRef: kind === 'motor' ? choiceRef(choice) : '', unit: choice.unit || '', precision: finiteNumber(choice.precision, 1)
+            title: kind === 'weather' ? CARD_LABELS.weather : choiceLabel(choice), sourceRef: choiceRef(choice), unit: choice.unit || '', precision: finiteNumber(choice.precision, 1)
         } : {}); }
         function page(id, title, cards) { return { id: id, title: title, layoutId: 'mixed-grid', layoutMode: 'template', rotation: rotation, canvas: clone(size), cards: cards }; }
         var home = [card('clock', 'home-clock')].concat(numeric.map(function(item, i) { return card('data', 'home-data-' + i, item); }));
         if (weather) home.push(card('weather', 'home-weather', weather));
         var pages = [page('home', '首页', home)];
         if (numeric.length) pages.push(page('trend', '温湿度趋势', numeric.map(function(item, i) { return card('line', 'trend-' + i, item); })));
-        if (motor) pages.push(page('motor', '电机控制', [card('motor', 'motor-main', motor)]));
+        if (available.filter(isMotorChoice).length === 1) pages.push(page('motor', CARD_LABELS.motor, [card('motor', 'motor-main')]));
         var actions = available.filter(function(item) { return isControlChoice(item) && item.type !== 'motor' && item.allowPanelControl !== false; }).slice(0, 4);
         if (actions.length) pages.push(page('controls', '外设执行', actions.map(function(item, index) { return Object.assign(card('control', 'control-' + index), { title: choiceLabel(item), controlRef: choiceRef(item), display: item.type || 'action', confirm: item.requiresConfirmation === true }); })));
         var system = page('system', '系统设置', ['brightness', 'sleep-time', 'touch-beep', 'confirm-idle', 'sleep'].map(function(kind) { return card(kind, 'system-' + kind); }));
@@ -495,10 +505,19 @@
 
     function buildPageTemplate(template, currentConfig, choices, size, rotation, id) {
         var starter = buildThreeScreenTemplate(currentConfig, choices, size, rotation);
-        var sourceId = { weather: 'home', data: 'home', trend: 'trend', motor: 'motor', system: 'system' }[template];
+        var sourceId = { weather: 'home', data: 'home', trend: 'trend', system: 'system' }[template];
         var page = clone(starter.pages.find(function(item) { return item.id === sourceId; }) || {
-            title: template === 'motor' ? '电机控制' : '自定义页面', layoutId: 'mixed-grid', layoutMode: 'template', rotation: rotation, canvas: clone(size), cards: []
+            title: '自定义页面', layoutId: 'mixed-grid', layoutMode: 'template', rotation: rotation, canvas: clone(size), cards: []
         });
+        if (template === 'weather') {
+            page.title = '天气与时间';
+            page.cards = [page.cards[0], page.cards.find(card => card.kind === 'weather') || Object.assign({ kind: 'weather', sourceRef: '' }, CARD_DEFAULTS.weather)];
+        }
+        if (template === 'motor') {
+            page.title = CARD_LABELS.motor;
+            page.layoutMode = 'canvas';
+            page.cards = [Object.assign({ kind: 'motor', controlRef: '' }, CARD_DEFAULTS.motor)];
+        }
         if (template === 'control' || template === 'execute') {
             page.title = template === 'execute' ? '快捷执行' : '已绑定控制';
             page.cards = (choices || []).filter(function(choice) { return isControlChoice(choice) && choice.type !== 'motor' && choice.available !== false && choice.allowPanelControl !== false && (template !== 'execute' || choice.type === 'action'); }).slice(0, 3).map(function(choice) {
@@ -753,7 +772,7 @@
             if (!validIdentifier(id) || !config.pages.some(function(page) { return page.id === id; })) errors.push('底栏页面引用无效：' + id);
         });
         config.pages.forEach((page) => {
-            if (!/^[A-Za-z0-9_-]{1,40}$/.test(String(page.id || ''))) errors.push('页面 ID 格式无效：' + page.id);
+            if (!validIdentifier(page.id)) errors.push('页面 ID 格式无效：' + page.id);
             if (pageIds[page.id]) errors.push('页面 ID 重复：' + page.id);
             pageIds[page.id] = true;
             cardCount += page.cards.length;
@@ -768,7 +787,7 @@
                     rect.x + rect.w > size.width || rect.y + rect.h > size.height || (interactive && (rect.w < 44 || rect.h < 44))) {
                     errors.push(label + '超出画布或尺寸过小');
                 }
-                if (!/^[A-Za-z0-9_-]{1,40}$/.test(String(card.id || ''))) errors.push(label + '的组件 ID 格式无效');
+                if (!validIdentifier(card.id)) errors.push(label + '的组件 ID 格式无效');
                 if (cardIds[card.id]) errors.push('组件 ID 重复：' + card.id);
                 cardIds[card.id] = true;
                 if (SOURCE_KINDS.indexOf(card.kind) >= 0 && card.kind !== 'weather' && !card.sourceRef) errors.push(label + '未选择来源');
@@ -782,7 +801,7 @@
                 if (Array.isArray(card.sourceRefs) && card.sourceRefs.length) {
                     if (card.kind !== 'bar' || card.sourceRefs.length > 4 ||
                         card.sourceRefs[0] !== card.sourceRef || new Set(card.sourceRefs).size !== card.sourceRefs.length) {
-                        errors.push(label + '最多比较四个不重复的柱状来源，第一项须为数据来源');
+                        errors.push(label + '柱状图最多四项，首项为主来源，不可重复');
                     }
                     var seriesChoices = card.sourceRefs.map(function(ref) {
                         return model.choices.find(function(choice) { return choiceRef(choice) === ref; });
@@ -792,12 +811,15 @@
                         errors.push(label + '的对比来源必须是同单位数值');
                     }
                     if (rect.w < 100 || rect.h < 36 + 40 * card.sourceRefs.length) {
-                        errors.push(label + '请增大柱状卡片：至少宽 100、高 ' + (36 + 40 * card.sourceRefs.length));
+                        errors.push(label + '至少 100 × ' + (36 + 40 * card.sourceRefs.length));
                     }
                 }
                 if (card.kind === 'motor') {
-                    if (!model.choices.some(function(choice) { return choice.type === 'motor' && choiceRef(choice) === card.controlRef; })) errors.push(label + '请选择电机');
-                    if (rect.w < 280 || rect.h < 320) errors.push(label + '电机组件至少需要 280 × 320');
+                    // A missing reference is an inert layout. Never silently drop a stale binding.
+                    if (model.capabilities?.motorControls === false || card.controlRef && !model.choices.some(function(choice) {
+                        return isMotorChoice(choice) && choiceRef(choice) === card.controlRef;
+                    })) errors.push(label + '请选择可用的 Modbus 电机');
+                    if (rect.w < 280 || rect.h < 320) errors.push(label + '至少 280 × 320');
                     ['motorSpeed', 'motorPulse', 'motorSpeedStep', 'motorPulseStep'].forEach(function(key) {
                         var value = card[key]; if (!Number.isInteger(value) || value < (key.endsWith('Step') ? 1 : 0) || value > 65535) errors.push(label + '电机参数无效');
                     });
@@ -805,7 +827,7 @@
                 if (['gauge', 'bar'].indexOf(card.kind) >= 0 && !(Number(card.max) > Number(card.min))) {
                     errors.push(label + '量程上限必须大于下限');
                 }
-                if (card.kind === 'control' && !card.controlRef) errors.push(label + '未选择控制项，请在组件属性中选择');
+                if (card.kind === 'control' && !card.controlRef) errors.push(label + '未选择控制项');
                 if (card.kind === 'control' && card.controlRef && !model.choices.some(function(choice) {
                     return choiceRef(choice) === card.controlRef && isControlChoice(choice) &&
                         choice.available !== false && choice.allowPanelControl !== false;
@@ -827,15 +849,15 @@
                         Math.abs(positions - Math.round(positions)) > 1e-7 * Math.max(1, Math.abs(positions))) {
                         errors.push(label + '的数值范围、步长、初始值或小数位无效');
                     }
-                    if (rect.w < 180 || rect.h < 112) errors.push(label + '请增大数值控件：至少宽 180、高 112');
+                    if (rect.w < 180 || rect.h < 112) errors.push(label + '至少 180 × 112');
                     var numericChoice = model.choices.find(function(choice) { return choiceRef(choice) === card.controlRef; });
                     if (numericChoice && String(numericChoice.type || '').toLowerCase() !== 'number') {
                         errors.push(label + '绑定的规则不是数值控制');
                     }
                 }
                 if (card.kind === 'page-link' && !pageIds[card.targetPageId] && !config.pages.some(function(item) { return item.id === card.targetPageId; })) errors.push(label + '未选择有效目标页');
-                if (card.kind === 'brightness' && !(Number(card.actionValue) >= 0 && Number(card.actionValue) <= 100)) errors.push(label + '的目标亮度须为 0 到 100（0 为最低亮度）');
-                if (card.kind === 'brightness' && (rect.w < 180 || rect.h < 80)) errors.push(label + '亮度滑块至少需要 180 × 80，请调整尺寸或使用自动排版');
+                if (card.kind === 'brightness' && !(Number(card.actionValue) >= 0 && Number(card.actionValue) <= 100)) errors.push(label + '亮度范围 0–100');
+                if (['brightness', 'volume'].includes(card.kind) && (rect.w < 180 || rect.h < 80)) errors.push(label + '至少 180 × 80');
                 if (card.kind === 'restart' && config.settings.allowSystemRestart !== true) errors.push(label + '需要先开启重启许可');
                 if (card.kind === 'restart' && card.confirm !== true) errors.push(label + '必须开启执行前二次确认');
                 for (var compare = index + 1; compare < page.cards.length; compare++) {
@@ -882,6 +904,7 @@
         choiceLabel,
         unwrapList,
         isControlChoice,
+        isMotorChoice,
         isWeatherChoice,
         buildThreeScreenTemplate,
         buildPageTemplate,
@@ -902,6 +925,37 @@
     // Settings share the existing lazy model asset and its helpers.
     function screenElement(id) { return document.getElementById(id); }
     AppState._screenPanelSettingsMethods = {
+        _spCurrentPage() {
+            var model = this._spEnsureModel();
+            return model.config.pages.find(page => page.id === model.selectedPageId) || model.config.pages[0];
+        },
+
+        _spCurrentCard() {
+            var model = this._spEnsureModel();
+            var page = this._spCurrentPage();
+            return page && page.cards.find(card => card.id === model.selectedCardId) || null;
+        },
+
+        _spReferenceSize(page, config) {
+            return helpers.referenceSize(page, config, this);
+        },
+
+        _spSetMessage(message, tone) {
+            var element = screenElement('sp-page-message');
+            if (!element) return;
+            element.textContent = message || '';
+            element.classList.toggle('fb-hidden', !message);
+            element.classList.toggle('is-error', tone === 'error');
+            element.classList.toggle('is-success', tone === 'success');
+        },
+
+        _spSetLayoutError(message) {
+            var element = screenElement('sp-layout-error');
+            if (!element) return;
+            element.textContent = message || '';
+            element.classList.toggle('fb-hidden', !message);
+        },
+
         _spSetHomePage() {
             var page = this._spCurrentPage();
             this._spMutate(function(config) { config.settings.homePageId = page.id; });
@@ -928,7 +982,7 @@
                 candidate.cards.splice(to, 0, candidate.cards.splice(from, 1)[0]);
                 this._spLayoutTemplatePage(candidate);
                 if (helpers.templatePageNeedsLayout(candidate, model.config, this)) {
-                    this._spSetLayoutError('排序后组件无法完整排入当前页面，请先调整组件尺寸'); return false;
+                    this._spSetLayoutError('排序后空间不足，请缩小组件'); return false;
                 }
             }
             this._spMutate((config) => {
@@ -1055,7 +1109,10 @@
             var title = escapeHtml(card.title || CARD_LABELS[card.kind] || '组件');
             var quality = String(state.quality || '').toLowerCase();
             var meta = ({ stale: '数据已过期', offline: '离线', error: '读取失败' })[quality] || '';
-            var titleIcon = card.kind === 'weather' ? '' : cardIconMarkup(card.iconId, escapeHtml);
+            var icon = card.kind === 'data' && card.sourceRef === 'system.wifiRssi' ? 'status' :
+                card.kind === 'touch-beep' ? 'buzzer' : card.kind;
+            var titleIcon = card.kind === 'weather' ? '' : cardIconMarkup(card.iconId, escapeHtml) ||
+                (['brightness', 'volume', 'sleep-time', 'confirm-idle', 'buzzer', 'restart'].includes(card.kind) ? '' : this._spIcon(icon));
             var content = '<div class="sp-card-title">' + titleIcon + '<span>' + title + '</span></div>';
             if (card.kind === 'data') {
                 content += '<div class="sp-card-value-row"><span class="sp-card-value">' + escapeHtml(this._spFormatValue(value, card.precision)) + '</span>' +
@@ -1064,8 +1121,14 @@
                 var status = String(state.state !== undefined ? state.state : value !== undefined && value !== null ? value : 'unknown').toLowerCase();
                 var dot = status === 'on' || status === 'true' || status === '1' ? 'is-on' :
                     (status === 'off' || status === 'false' || status === '0' ? 'is-off' : 'is-pending');
+                var label = state.text;
+                if (card.sourceRef === 'system.network') {
+                    if (quality !== 'good') status = 'unknown';
+                    label = ({ connected: '已连接', disconnected: '未连接', connecting: '连接中', ap_mode: '热点模式', failed: '连接失败' })[status];
+                    dot = status === 'connected' ? 'is-on' : status === 'failed' || status === 'disconnected' ? 'is-off' : 'is-pending';
+                }
                 content += '<div class="sp-status-value"><span class="sp-status-dot ' + dot + '"></span><span class="sp-card-value">' +
-                    escapeHtml(state.text || (dot === 'is-on' ? '开启' : dot === 'is-off' ? '关闭' : '未知')) + '</span></div>';
+                    escapeHtml(label || (dot === 'is-on' ? '开启' : dot === 'is-off' ? '关闭' : '未知')) + '</span></div>';
             } else if (card.kind === 'bar' && card.sourceRefs && card.sourceRefs.length) {
                 content += this._spBarSeriesContent(card, state);
             } else if (card.kind === 'gauge' || card.kind === 'bar') {
@@ -1079,10 +1142,11 @@
                     (card.kind === 'gauge' ? 'sp-gauge-fill' : 'sp-bar-fill') + '" style="--sp-progress:' + percent.toFixed(1) + '%"></div></div>' +
                     '<div class="sp-gauge-labels"><span>' + escapeHtml(String(min)) + '</span><span>' + escapeHtml(String(max)) + '</span></div>';
             } else if (card.kind === 'line') {
-                content += this._spLineSvg(card) + '<div class="sp-card-meta">最近 10 条有效采样</div>';
+                content += this._spLineSvg(card) + '<div class="sp-card-meta">' +
+                    (card.sourceRef === 'system.wifiRssi' ? '无线信号 · 临时采样，不写入历史' : '最近 10 条有效采样') + '</div>';
             } else if (card.kind === 'motor') {
                 var motor = this._spEnsureModel().choices.find(function(choice) { return choiceRef(choice) === card.controlRef; });
-                var precision = state.motorPrecision || motor && motor.precision || 0;
+                var precision = state.motorPrecision ?? motor?.precision ?? 0;
                 content += this._spMotorPreview(card, state, precision);
             } else if (card.kind === 'control') {
                 if (card.display === 'number') {
@@ -1104,9 +1168,11 @@
                 content += '<div class="sp-card-value sp-clock-value">' + escapeHtml(validClock ? clock.time : '时间未同步') + '</div>' +
                     '<div class="sp-card-meta">' + escapeHtml(clock.quality === 'offline' ? '设备时间未更新' : validClock ? clock.date : '等待设备校时') + '</div>';
             } else if (card.kind === 'weather') {
-                var condition = String(state.condition || state.conditionCode || '').toLowerCase();
-                var temperature = state.temperature !== undefined ? state.temperature : value;
-                var weatherMeta = !card.sourceRef ? '请在组件属性中配置心知天气' : state.description || state.city || (temperature === undefined ? '暂无天气数据' : '天气来源');
+                if (this._spEnsureModel().weather?.enabled === false) return content + '天气未开启';
+                if (quality === 'stale') return content + meta;
+                var condition = state.condition || state.conditionCode;
+                var temperature = state.temperature ?? value;
+                var weatherMeta = !card.sourceRef ? '请配置天气' : state.description || state.city || (temperature === undefined ? '暂无天气数据' : '');
                 content += '<div class="sp-weather-main">' + weatherIconMarkup(card.iconId, condition, escapeHtml) +
                     '<div class="sp-weather-copy"><div class="sp-card-value">' + escapeHtml(state.text || this._spFormatValue(temperature, card.precision)) +
                     (unit ? ' ' + escapeHtml(unit) : '') + '</div><div class="sp-card-meta">' + escapeHtml(weatherMeta) + '</div></div></div>' +
@@ -1125,13 +1191,17 @@
 
         _spMotorPreview(card, state, precision) {
             var values = [['速度', this._spFormatValue(card.motorSpeed / Math.pow(10, precision), precision), this._spFormatValue(state.motorSpeed / Math.pow(10, precision), precision)], ['脉冲', card.motorPulse, state.motorPulse]];
-            var status = state.pending ? '指令处理中' : state.motorCommandSuccess ? '指令已应答' : state.error ? '指令失败' : '就绪';
+            var status = state.pending ? '指令处理中' : state.error ? '指令失败' : state.motorReadError ? '读取失败' :
+                state.motorSoftLimitEnabled && !state.motorReferenceKnown ? '参考位置未确认' :
+                state.motorCommandSuccess ? '指令已应答' : card.controlRef ? '仅预览' : '未绑定 · 通信协议 → Modbus 电机';
             return '<div class="sp-motor-preview"><small>' + escapeHtml(status) + '</small>' + values.map(function(item) {
                 return '<div class="sp-motor-param"><span><small>' + item[0] + '</small><strong>' + escapeHtml(item[1]) + '</strong><small>读回 ' + escapeHtml(state.motorKnown ? item[2] : '--') + '</small></span><button disabled>−</button><button disabled>＋</button><button disabled>应用</button></div>';
             }).join('') + '<div class="sp-motor-actions"><button class="sp-motor-forward" disabled>正转</button><button class="sp-motor-stop" disabled>停止</button><button class="sp-motor-reverse" disabled>反转</button></div></div>';
         },
         _spSystemPreview(card, settings) {
             var kind = card.kind, value;
+            if (kind === 'volume') return '<div class="sp-system-preview">' + (this._spSystemActionSupport(kind) ?
+                '<output>1–100%</output><input type="range" min="1" max="100" disabled aria-label="临时音量示意">' : '不可用') + '</div>';
             if (kind === 'brightness') {
                 value = finiteNumber(settings.brightnessPercent, 70);
                 return '<div class="sp-system-preview"><output>' + (value ? value + '%' : '最低亮度') + '</output><input type="range" min="0" max="100" value="' + value + '" disabled aria-label="亮度预览"></div>';
@@ -1145,7 +1215,17 @@
                 return '<div class="sp-system-preview sp-preset-preview"><button disabled aria-label="上一选项">−</button><output>' + (value ? value + ' 秒' : '永不') + '</output><button disabled aria-label="下一选项">＋</button></div>';
             }
             if (kind === 'touch-beep') return '<div class="sp-system-preview"><button role="switch" aria-checked="' + (settings.touchBeepEnabled !== false) + '" disabled>' + (settings.touchBeepEnabled !== false ? '开启' : '关闭') + '</button></div>';
-            return '<div class="sp-system-preview"><button disabled>' + ({ sleep: '立即息屏', buzzer: '短响一次', restart: '重启设备' })[kind] + '</button></div>';
+            if (kind === 'voice-chat') {
+                // Layout illustration only. Never request audio or display a private reply in the editor.
+                return '<div class="sp-voice-preview">' +
+                    '<small>就绪示意</small>' +
+                    '<svg viewBox="0 0 164 68" aria-hidden="true" stroke="currentColor" stroke-width="4" stroke-linecap="round">' +
+                    [3,5,10,6,15,24,16,10,26,42,32,18,32,42,26,10,16,24,15,6,10,5,3].map((h,i) =>
+                        '<path d="M' + (5 + i*7) + ' ' + (34 - h*.7) + 'v' + (h*1.4) + '" opacity="' + (1 - Math.abs(i-11)*.055) + '"/>').join('') +
+                    '</svg><b>在触屏说话</b><span>松开上传，移出取消</span><strong><svg viewBox="0 0 24 32" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2">' +
+                    '<rect x="7" y="1" width="10" height="18" rx="5" fill="currentColor"/><path d="M2 14a10 10 0 0 0 20 0M12 24v6M6 30h12"/></svg>按住说话</strong></div>';
+            }
+            return '<div class="sp-system-preview"><button disabled>' + ({ sleep: '立即息屏', buzzer: '短响一次', 'local-audio': '仅在设备触屏操作', restart: '重启设备' })[kind] + '</button></div>';
         },
         _spChoiceOptions(select, items, selected, placeholder) {
             if (!select) return;
@@ -1160,31 +1240,30 @@
             select.value = selected || '';
         },
 
-        _spMountInspector() {
-            var host = screenElement('sp-component-inspector');
-            if (host && !host.children.length) host.innerHTML = " <div id=\"sp-inspector-empty\" class=\"sp-inspector-empty\">选择画布组件设置属性</div> <form id=\"sp-inspector-form\" class=\"fb-hidden\" novalidate> <div class=\"sp-inspector-heading\"> <div><span id=\"sp-inspector-kind\" class=\"fb-tag fb-tag-primary\">组件</span></div> <button id=\"sp-card-delete\" type=\"button\" class=\"fb-btn fb-btn-sm fb-text-danger\">删除</button> </div> <label class=\"sp-field-stack\">名称 <input id=\"sp-card-title\" type=\"text\" maxlength=\"64\" autocomplete=\"off\"> </label> <label id=\"sp-source-field\" class=\"sp-field-stack\">数据来源 <select id=\"sp-card-source\"></select> </label> <div id=\"sp-bar-sources-field\" class=\"sp-field-stack fb-hidden\"> <label>对比来源 2<select id=\"sp-card-source-1\"></select></label> <label>对比来源 3<select id=\"sp-card-source-2\"></select></label> <label>对比来源 4<select id=\"sp-card-source-3\"></select></label> </div> <label id=\"sp-control-field\" class=\"sp-field-stack fb-hidden\">控制来源 <select id=\"sp-card-control\"></select> </label> <label id=\"sp-page-link-field\" class=\"sp-field-stack fb-hidden\">目标页面 <select id=\"sp-card-target-page\"></select> </label>  <label id=\"sp-display-field\" class=\"sp-field-stack\">显示形式 <select id=\"sp-card-display\"></select> </label> <div id=\"sp-motor-fields\" class=\"sp-inspector-grid fb-hidden\"> <label>初始速度<input id=\"sp-motor-speed\" type=\"number\" min=\"0\" max=\"65535\" value=\"50\"></label> <label>初始脉冲<input id=\"sp-motor-pulse\" type=\"number\" min=\"0\" max=\"65535\" value=\"1600\"></label> <label>速度步长<input id=\"sp-motor-speed-step\" type=\"number\" min=\"1\" max=\"65535\" value=\"1\"></label> <label>脉冲步长<input id=\"sp-motor-pulse-step\" type=\"number\" min=\"1\" max=\"65535\" value=\"100\"></label> </div> <div id=\"sp-numeric-fields\" class=\"sp-inspector-grid\"> <label>单位<input id=\"sp-card-unit\" type=\"text\" maxlength=\"16\"></label> <label>小数位<input id=\"sp-card-precision\" type=\"number\" min=\"0\" max=\"6\" value=\"1\"></label> <label>下限<input id=\"sp-card-min\" type=\"number\" step=\"any\" value=\"0\"></label> <label>上限<input id=\"sp-card-max\" type=\"number\" step=\"any\" value=\"100\"></label> <label id=\"sp-card-step-field\" class=\"fb-hidden\">步长<input id=\"sp-card-step\" type=\"number\" step=\"any\" value=\"1\"></label> <label id=\"sp-card-initial-field\" class=\"fb-hidden\">初始值<input id=\"sp-card-initial\" type=\"number\" step=\"any\" value=\"0\"></label> </div> <label id=\"sp-size-field\" class=\"sp-field-stack\">尺寸 <select id=\"sp-card-size\"><option value=\"small\">小</option><option value=\"wide\">宽</option><option value=\"large\">大</option></select> </label> <label id=\"sp-confirm-field\" class=\"sp-checkbox fb-hidden\"><input id=\"sp-card-confirm\" type=\"checkbox\">执行前确认</label> </form>";
-            if (host && !screenElement('sp-card-x')) {
-                host.querySelector('form').insertAdjacentHTML('beforeend', '<fieldset class="sp-geometry"><legend>位置与尺寸 · px</legend><div class="sp-inspector-grid">' + [['x', '横向位置'], ['y', '纵向位置'], ['w', '宽度'], ['h', '高度']].map(function(pair) {
-                    return '<label>' + pair[1] + '<input id="sp-card-' + pair[0] + '" type="number" min="' + (pair[0] === 'x' || pair[0] === 'y' ? '0' : '1') + '" step="1"></label>';
-                }).join('') + '</div></fieldset>');
-            }
-            this._spRenderInspector();
-        },
         _spRenderWeather() {
-            var weather = this._spEnsureModel().weather;
-            if (!weather) return;
+            var weather = this._spEnsureModel().weather || {};
+            screenElement('sp-weather-provider').value = weather.provider || 'seniverse';
+            screenElement('sp-weather-provider-field').classList.toggle('fb-hidden', !weather.provider);
+            this._spWeatherProviderChanged();
             screenElement('sp-weather-enabled').checked = weather.enabled === true;
             screenElement('sp-weather-location').value = weather.location || 'beijing';
             screenElement('sp-weather-interval').value = weather.intervalSeconds || 1800;
             var key = screenElement('sp-weather-key');
-            screenElement('sp-weather-clear-key').checked = false;
-            key.value = ''; key.placeholder = weather.hasApiKey ? '已设置，留空保留' : '输入心知天气 API Key';
+            key.placeholder = weather.hasApiKey ? '已设置，留空保留' : '输入密钥';
             var migration = weather.migration || {};
             screenElement('sp-weather-migration').classList.toggle('fb-hidden', migration.required !== true);
             screenElement('sp-weather-legacy').innerHTML = '<option value="">请选择</option>' + (migration.candidates || []).filter(function(item) { return item.compatible; }).map(function(item) {
                 return '<option value="' + escapeHtml(item.id) + '">' + escapeHtml(item.label || item.location || item.id) + '</option>';
-            }).join('') + '<option value="new">重新配置心知天气</option>';
+            }).join('') + '<option value="new">重新配置天气</option>';
             this._spWeatherStatus(weather.status);
+        },
+
+        _spWeatherProviderChanged() {
+            var free = screenElement('sp-weather-provider').value === 'open-meteo';
+            screenElement('sp-weather-credentials').classList.toggle('fb-hidden', free);
+            screenElement('sp-weather-credits').classList.toggle('fb-hidden', !free);
+            screenElement('sp-weather-key').value = '';
+            screenElement('sp-weather-clear-key').checked = false;
         },
 
         _spWeatherStatus(status) {
@@ -1193,51 +1272,78 @@
             ['manualRetryAfterMs', 'automaticRetryAfterMs'].forEach(function(key) { if (status[key] != null) status[key] = Math.max(0, Number(status[key]) - elapsed); });
             status.seenAt = now;
             var preview = status.preview || status.weather || {};
-            var message = status.message || status.error ||
-                (status.pending ? '正在更新天气' : preview.temperature !== undefined ?
-                    [preview.city, preview.description, preview.temperature + '℃', preview.providerUpdatedAt || ''].filter(Boolean).join(' · ') : '保存后可更新天气');
-            if (!status.blocked && Number(status.automaticRetryAfterMs) > 0) message += ' · 自动更新约 ' + Math.ceil(status.automaticRetryAfterMs / 1000) + ' 秒后';
-            screenElement('sp-weather-status').textContent = message;
             var model = this._spEnsureModel(); model.weatherStatus = status;
+            if (model.weather) model.weather.status = status;
+            var message = !model.weather ? '天气配置暂不可用' : model.weatherDirty ? '请先保存天气配置' : !model.weather.enabled ? '天气已停用' : status.message || status.error ||
+                (status.pending ? '正在更新天气' : status.stale ? '数据已过期' : preview.temperature !== undefined ?
+                    [preview.city, preview.description, preview.temperature + '℃', preview.providerUpdatedAt].filter(Boolean).join(' · ') : '暂无天气数据');
+            if (!status.blocked && status.automaticRetryAfterMs > 0) message += ' · 自动更新约 ' + Math.ceil(status.automaticRetryAfterMs / 1000) + ' 秒后';
+            screenElement('sp-weather-status').textContent = message;
             var refresh = screenElement('sp-weather-refresh');
-            if (refresh) refresh.disabled = status.pending === true || Number(status.manualRetryAfterMs || 0) > 0;
+            if (refresh) refresh.disabled = !model.weather?.enabled || status.pending || status.manualRetryAfterMs > 0;
         },
 
-        async _spRefreshWeather() {
-            var model = this._spEnsureModel();
-            if (!model.weather || model.weatherDirty) { this._spSetMessage('请先保存天气配置', 'error'); return; }
-            var button = screenElement('sp-weather-refresh'); button.disabled = true;
+        async _spRefreshWeather(auto) {
+            var model = this._spEnsureModel(), weather = model.weather, loadId = model.loadId;
+            if (!weather?.enabled || model.saving) return;
+            if (model.weatherDirty) {
+                if (!auto) this._spSetMessage('请先保存天气配置', 'error');
+                return;
+            }
+            // Saving a city returns before the device fetch completes. The 8s tick
+            // reads status only when due. A manual refresh supersedes a slow read.
+            if (weather.read?.manual || auto && (weather.read || weather.status?.automaticRetryAfterMs > 0 || !screenElement('sp-weather-status')?.offsetWidth)) return;
+            var read = weather.read = { manual: !auto };
+            var active = () => read === weather.read && loadId === model.loadId && weather === model.weather &&
+                !model.weatherDirty && this.currentPage === 'screen-panel' && document.visibilityState !== 'hidden';
             try {
-                var response = await apiPost('/api/screen-panel/weather/refresh', { id: model.weather.id });
-                if (!response || !response.success) throw new Error(response && (response.error || response.message) || '天气更新失败');
-                this._spWeatherStatus(response.data);
-                if (response.data.accepted) {
-                    for (var i = 0; i < 15 && this.currentPage === 'screen-panel'; i++) {
-                        await new Promise(function(resolve) { setTimeout(resolve, 1000); });
-                        if (this.currentPage !== 'screen-panel') break;
-                        response = await apiGet('/api/screen-panel/weather/refresh', { id: model.weather.id });
-                        this._spWeatherStatus(response.data);
-                        if (!(response.data && response.data.pending)) break;
-                    }
+                if (auto) {
+                    var data = (await apiGetSilentFresh('/api/screen-panel/weather'))?.data;
+                    if (active() && data?.revision === weather.revision && data?.status) this._spWeatherStatus(data.status);
+                    return;
                 }
-            } catch (error) { this._spSetMessage(error.data && (error.data.error || error.data.message) || error.message || '天气更新失败', 'error'); }
-            finally { this._spWeatherStatus(model.weatherStatus); }
+                screenElement('sp-weather-refresh').disabled = true;
+                for (var i = 0; i <= 15; i++) {
+                    if (i) await new Promise(resolve => setTimeout(resolve, 1000));
+                    if (!active()) return;
+                    var response = i ? await apiGet('/api/screen-panel/weather/refresh', { id: model.weather.id })
+                                     : await apiPost('/api/screen-panel/weather/refresh', { id: model.weather.id });
+                    if (!active()) return;
+                    if (!response?.success || !response.data) throw new Error(response?.error || '天气更新失败');
+                    this._spWeatherStatus(response.data);
+                    if (!(i ? response.data.pending : response.data.accepted)) return;
+                }
+                this._spSetMessage('请稍后重载配置', 'error');
+            } catch (error) { if (!auto && active()) this._spSetMessage(error.data?.error || error.message, 'error'); }
+            finally {
+                if (!auto && active()) this._spWeatherStatus(model.weatherStatus);
+                if (read === weather.read) weather.read = null;
+            }
         },
 
         async _spSaveAll() {
             if (!this.guardDeveloperModeAction()) return false;
             var model = this._spEnsureModel();
             if (model.saving) return false;
-            var validation = this._spValidateConfig(model.config);
             // Validate all resource groups before the first write; successful groups remain saved on retry.
             var weather = this._spWeatherPayload();
+            // Legacy sources disappear from choices during migration. Only validate
+            // those cards as unbound on a copy until the device accepts the choice.
+            var migrate = model.weatherDirty && model.weather?.migration?.required;
+            var draft = migrate ? clone(model.config) : model.config;
+            var cards = draft.pages.flatMap(page => page.cards).filter(card => card.kind === 'weather' && (migrate || !card.sourceRef));
+            if (migrate) cards.forEach(card => card.sourceRef = '');
+            var validation = this._spValidateConfig(draft);
             var history = this._spHistoryPayload();
             if (model.weatherDirty) {
                 if (!model.weather) validation.errors.push('天气配置尚未加载');
-                if (weather.enabled && (!weather.location || !(weather.apiKey || model.weather && model.weather.hasApiKey))) validation.errors.push('请填写心知天气 Key 和城市');
-                if (model.weather && model.weather.migration && model.weather.migration.required && !weather.legacySourceId) validation.errors.push('请选择要保留的天气来源');
+                if (weather.enabled && !weather.location) validation.errors.push('请填写城市');
+                if (weather.enabled && weather.provider !== 'open-meteo' && !(weather.apiKey || model.weather?.hasApiKey || weather.legacySourceId && weather.legacySourceId !== 'new')) validation.errors.push('请填写心知密钥');
+                if (migrate && !weather.legacySourceId) validation.errors.push('请选择天气来源');
             }
-            var sources = Array.from(new Set(model.config.pages.flatMap(function(page) { return page.cards.filter(function(card) { return card.kind === 'line'; }).map(function(card) { return card.sourceRef; }).filter(Boolean); })));
+            var sources = Array.from(new Set(model.config.pages.flatMap(page => page.cards
+                .filter(card => card.kind === 'line' && card.sourceRef !== 'system.wifiRssi')
+                .map(card => card.sourceRef).filter(Boolean))));
             if (sources.length && !model.historyConfig) validation.errors.push('设备未提供最近记录设置');
             if (history && sources.length) {
                 history.sourceAllowlist = history.enabled && !history.sourceAllowlist.length ? [] : Array.from(new Set(history.sourceAllowlist.concat(sources)));
@@ -1246,42 +1352,55 @@
             if (history && history.sourceAllowlist.length > finiteNumber(model.historyConfig.maxSources, 16)) validation.errors.push('最近记录来源超过设备上限');
             if (validation.errors.length) { this._spSetMessage(validation.errors.join('；'), 'error'); return false; }
             var saved = [];
+            var loadId = model.loadId;
+            var active = () => loadId === model.loadId && (!this.currentPage || this.currentPage === 'screen-panel');
             model.saving = true;
             var form = screenElement('sp-config'); form.inert = true;
             try {
                 if (model.weatherDirty) {
                     var response = await apiPostJson('/api/screen-panel/weather', weather);
-                    if (!response || !response.success) throw new Error(response && (response.error || response.message) || '天气保存失败');
+                    if (!active()) return false;
+                    if (!response?.success || !response.data) throw new Error(response?.error || '天气保存失败');
                     model.weather = response.data; model.weatherDirty = false; saved.push('天气'); this._spRenderWeather();
+                    if (cards.length && model.weather.id) {
+                        cards.forEach(card => card.sourceRef = 'weather.' + model.weather.id);
+                        model.config = draft; model.dirty = true;
+                    }
                     var choices = await this._spLoadAllChoices(typeof apiGetFresh === 'function' ? apiGetFresh : apiGet);
+                    if (!active()) return false;
                     model.choices = choices.items || model.choices;
-                    var weatherChoice = model.choices.find(helpers.isWeatherChoice);
-                    if (weatherChoice) model.config.pages.forEach(function(page) { page.cards.forEach(function(card) { if (card.kind === 'weather') card.sourceRef = helpers.choiceRef(weatherChoice); }); });
-                    model.dirty = JSON.stringify(model.config) !== JSON.stringify(model.savedConfig);
                 }
                 if (history && (history.enabled !== model.historyConfig.enabled || JSON.stringify(history.sourceAllowlist) !== JSON.stringify(model.historyConfig.sourceAllowlist || []))) {
                     var result = await apiPostJson('/api/periph-exec/history/config', history);
-                    if (!result || !result.success || !result.data || !result.data.config) throw new Error(result && result.message || '最近记录设置保存失败');
+                    if (!result?.success || !result.data?.config) throw new Error(result?.message || '最近记录保存失败');
                     model.historyConfig = result.data.config; model.historyDraft = helpers.clone(model.historyConfig); model.historyDirty = false;
                     model.historyStatus = result.data.status || model.historyStatus; saved.push('最近记录');
                     this._spRenderHistorySettings();
                 }
                 if ((model.dirty || !model.persisted) && !await this._spSave()) {
                     var detail = screenElement('sp-page-message');
-                    throw new Error(detail && detail.textContent || '屏幕布局未保存，请检查提示后重试');
+                    throw new Error(detail?.textContent || '布局未保存');
                 }
                 model.historyDirty = false;
-                this._spRenderAll(); this._spSetMessage(model.application && model.application.pendingRestart ? '已保存，重启后应用到物理屏' : '已保存，设备应用状态见上方', 'success'); return true;
+                this._spRenderAll(); this._spSetMessage(model.application?.pendingRestart ? '已保存，重启后生效' : '已保存', 'success'); return true;
             } catch (error) {
-                this._spSetMessage((saved.length ? saved.join('、') + '已保存；' : '') + (error.status === 409 ? '配置已被其他窗口修改，草稿已保留，请重新读取并核对。' : error.data && (error.data.error || error.data.message) || error.message || '保存失败'), 'error'); return false;
+                if (!active()) return false;
+                this._spSetMessage((saved.length ? saved.join('、') + '已保存；' : '') + (error.status === 409 ? '配置冲突，已保留草稿，请重载核对' : error.data?.error || error.data?.message || error.message || '保存失败'), 'error'); return false;
             } finally { model.saving = false; form.inert = false; this._spRenderDirtyState(); }
         },
 
         _spWeatherPayload() {
             var model = this._spEnsureModel(), get = function(id) { return screenElement(id); };
-            return { expectedRevision: model.weather && model.weather.revision, enabled: get('sp-weather-clear-key').checked ? false : get('sp-weather-enabled').checked, clearApiKey: get('sp-weather-clear-key').checked,
+            var payload = { expectedRevision: model.weather && model.weather.revision, enabled: get('sp-weather-enabled').checked,
                 location: get('sp-weather-location').value.trim(), intervalSeconds: Number(get('sp-weather-interval').value),
-                apiKey: get('sp-weather-key').value, legacySourceId: get('sp-weather-legacy').value };
+                legacySourceId: get('sp-weather-legacy').value };
+            if (model.weather?.provider) payload.provider = get('sp-weather-provider').value;
+            if (payload.provider !== 'open-meteo') {
+                payload.clearApiKey = get('sp-weather-clear-key').checked;
+                if (payload.clearApiKey) payload.enabled = false;
+                payload.apiKey = payload.clearApiKey ? '' : get('sp-weather-key').value;
+            }
+            return payload;
         },
 
     };

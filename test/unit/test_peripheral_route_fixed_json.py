@@ -265,6 +265,12 @@ class PeripheralRouteFixedJsonTests(unittest.TestCase):
             key: 'display.' + key for key in
             ('backend', 'driver', 'touchBackend', 'rgbInitProfile', 'controlBackend')})
         draft = {name: scalar_draft(body, COUNTS.get(name, 0)) for name, body in old.items()}
+        # Board CS is only emitted when nonzero. Keep generic wire comparisons exact.
+        mask = '    FastBee::setFixedJsonField(params, "controlTouchIntMask", display.controlTouchIntMask);'
+        if draft['addDisplayParams'].count(mask) != 1:
+            raise AssertionError('Control mask serializer anchor drifted')
+        draft['addDisplayParams'] = draft['addDisplayParams'].replace(mask, mask +
+            '\n    if (display.controlCsMask) FastBee::setFixedJsonField(params, "controlCsMask", display.controlCsMask);')
         write_name = 'PeripheralRouteHandler::handleWritePeripheral'
         draft[write_name] = case_match_draft(draft[write_name])
         from test_peripheral_resident_shared import shared_listing

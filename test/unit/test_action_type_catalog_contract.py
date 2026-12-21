@@ -55,6 +55,7 @@ def production_action_checks():
 
 HARNESS = r'''
 #include <cstdio>
+#include <string>
 #include "core/ActionTypeCatalog.h"
 int main() {
     JsonDocument doc;
@@ -84,6 +85,14 @@ int main() {
                     unsigned(schema["receivedValueAllowed"].as<bool>()));
     }
     // 边界一致性：DAC 生产解析器与描述符区间必须一致
+    for (uint8_t value = 0; value <= FastBee::ActionTypeCatalog::ACTION_TYPE_MAX; ++value) {
+        JsonDocument single;
+        FastBee::ActionTypeCatalog::writeActionType(single.to<JsonObject>(), value);
+        std::string projected, complete;
+        serializeJson(single, projected);
+        serializeJson(doc["actions"][value], complete);
+        if (single.overflowed() || projected != complete) return 100;
+    }
     uint8_t dac = 0;
     if (!FastBee::parseDacActionValue("255", 3, dac) || dac != 255) return 3;
     if (FastBee::parseDacActionValue("256", 3, dac)) return 4;
@@ -163,14 +172,18 @@ class ActionTypeCatalogContractTests(unittest.TestCase):
             binary = Path(directory) / 'catalog.exe'
             source.write_text(HARNESS.replace('    // @PRODUCTION_CONFIG_CHECKS@',
                                               production_action_checks()), encoding='utf-8')
-            built = subprocess.run([compiler, '-std=c++17', '-Wall', '-Wextra', '-Werror',
-                '-I' + str(ROOT / 'test/mocks'), '-I' + str(ROOT / 'include'),
-                '-I' + str(headers[0].parent), str(source), '-o', str(binary)],
-                capture_output=True, text=True, timeout=120)
-            assert built.returncode == 0, built.stdout + built.stderr
-            ran = subprocess.run([str(binary)], capture_output=True, text=True, timeout=15)
-            assert ran.returncode == 0, f'exit={ran.returncode}: {ran.stdout}{ran.stderr}'
-            cls.lines = ran.stdout.splitlines()
+            profiles = []
+            for audio in (0, 1):
+                built = subprocess.run([compiler, '-std=c++17', '-Wall', '-Wextra', '-Werror',
+                    '-DUNIT_TEST', f'-DFASTBEE_ENABLE_AUDIO={audio}',
+                    '-I' + str(ROOT / 'test/mocks'), '-I' + str(ROOT / 'include'),
+                    '-I' + str(headers[0].parent), str(source), '-o', str(binary)],
+                    capture_output=True, text=True, timeout=120)
+                assert built.returncode == 0, built.stdout + built.stderr
+                ran = subprocess.run([str(binary)], capture_output=True, text=True, timeout=15)
+                assert ran.returncode == 0, f'exit={ran.returncode}: {ran.stdout}{ran.stderr}'
+                profiles.append(ran.stdout.splitlines())
+            cls.generic_lines, cls.lines = profiles
         cls.actions = {}
         cls.schemas = {}
         cls.types = []
@@ -198,6 +211,16 @@ class ActionTypeCatalogContractTests(unittest.TestCase):
         self.assertEqual(set(actions.values()), set(self.actions.keys()))
         for name, value in actions.items():
             self.assertEqual(self.actions[value]['name'], name)
+
+    def test_generic_catalog_unchanged_and_audio_actions_targetless(self):
+        self.assertEqual(self.generic_lines, self.lines[:self.lines.index('A 41 ACTION_AUDIO_TONE 0')])
+        self.assertIn('A 40 ACTION_SD_RECORD 1 37', self.generic_lines)
+        for value, kind, attributes in ((41, 'enum', ['tone,alert,notice,warning,restored,done']),
+                                        (42, 'empty-only', []),
+                                        (43, 'integer', ['0', '100']), (44, 'enum', ['on,off'])):
+            self.assertFalse(self.actions[value]['required'])
+            self.assertEqual(self.actions[value]['targetTypes'], [])
+            self.assertEqual(self.schemas[value], {'kind': kind, 'rest': [*attributes, '0', '0']})
 
     def test_catalog_enumerates_every_peripheral_type_value(self):
         types = parse_enum_values(ROOT / 'include/core/PeripheralTypes.h', 'PeripheralType')
@@ -282,14 +305,22 @@ class ActionTypeCatalogContractTests(unittest.TestCase):
         handler = re.search(r'void PeriphExecRouteHandler::handleGetActionTypes.*?\n\}', ROUTE_CPP, re.S)
         self.assertIsNotNone(handler)
         self.assertIn('requireAuth', handler.group(0))
-        self.assertIn('ActionTypeCatalog::writeActionTypeCatalog', handler.group(0))
+        self.assertIn('ActionTypeCatalogFragment', handler.group(0))
+        self.assertIn('FastBee::ActionTypeCatalog::SCHEMA_VERSION', handler.group(0))
+        self.assertIn('FastBee::ActionTypeCatalog::writeActionType', ROUTE_CPP)
         self.assertIn('handleGetActionTypes', ROUTE_H)
 
     def test_action_types_route_streams_instead_of_allocating_cached_string(self):
         handler = re.search(r'void PeriphExecRouteHandler::handleGetActionTypes.*?\n\}', ROUTE_CPP, re.S)
         self.assertIsNotNone(handler)
         body = handler.group(0)
-        self.assertIn('HandlerUtils::sendJsonDocSuccess(request, doc)', body)
+        self.assertIn('ActionTypeCatalogFragment', body)
+        self.assertIn('FastBee::JsonFragmentsResponse', body)
+        self.assertIn('HandlerUtils::sendWithClose(request, response.release())', body)
+        self.assertIn('String head(prefix);', body)
+        self.assertNotIn('head.reserve', body)
+        self.assertNotIn('JsonDocument doc', body)
+        self.assertNotIn('HandlerUtils::sendJsonDocSuccess(request, doc)', body)
         self.assertNotIn('static String cached', body)
         self.assertNotIn('HandlerUtils::sendJsonSuccess(request, cached)', body)
 

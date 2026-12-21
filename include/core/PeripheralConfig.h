@@ -144,7 +144,7 @@ inline uint32_t mapAnalogOutputPercent(uint32_t percent, uint8_t minimumPercent,
 struct DisplayConfigParams {
     char backend[16];             // spi_tft / rgb
     char driver[16];              // st7789 / ili9341 / st7701
-    char touchBackend[16];        // none / gt911
+    char touchBackend[16];        // none / gt911 / ft6336u
     uint16_t width;
     uint16_t height;
     uint8_t rotation;             // 0, 1, 2, 3
@@ -172,7 +172,7 @@ struct DisplayConfigParams {
     uint16_t hsyncFrontPorch, hsyncPulseWidth, hsyncBackPorch;
     uint16_t vsyncFrontPorch, vsyncPulseWidth, vsyncBackPorch;
     bool hsyncIdleLow, vsyncIdleLow, pclkActiveNeg;
-    char controlBackend[16];      // none / tca9554 / ch32v003
+    char controlBackend[16];      // none / tca9554 / ch32v003 / pca9557
     int8_t controlSda, controlScl;
     uint8_t controlAddress, controlResetMask, controlBacklightMask, controlEnableMask;
     uint8_t controlBuzzerMask;   // Optional active-high buzzer output; CH32V003 only.
@@ -180,7 +180,54 @@ struct DisplayConfigParams {
     uint8_t controlInactiveMask; // Explicit outputs to hold low; never infer unclaimed pins.
     uint8_t controlTouchIntMask; // Optional GT911 INT on control expander; low during reset, then input.
 
+    uint8_t controlCsMask; // Only the fixed OSPTEK panel uses a non-GPIO CS.
+
+    bool matchesOsptekBoard() const {
+#if FASTBEE_BOARD_OSPTEK_4PRO
+        static constexpr int8_t data[] = {0,12,11,10,9,46,3,20,19,8,18,17,16,15,7,6};
+        const bool touch = strncmp(touchBackend, "ft6336u", sizeof(touchBackend)) == 0;
+        return !strncmp(backend, "rgb", sizeof(backend)) &&
+            !strncmp(driver, "st7701", sizeof(driver)) &&
+            !strncmp(rgbInitProfile, "osptek_395_st7701s", sizeof(rgbInitProfile)) &&
+            !strncmp(controlBackend, "pca9557", sizeof(controlBackend)) &&
+            (touch || !strncmp(touchBackend, "none", sizeof(touchBackend))) &&
+            touchSda == (touch ? 5 : -1) && touchScl == (touch ? 4 : -1) &&
+            touchInt == -1 && touchRst == -1 && width == 480 && height == 480 &&
+            colorDepth == 16 && !memcmp(rgbDataPins, data, sizeof(data)) &&
+            rgbPclk == 48 && rgbDe == 47 && rgbVsync == 21 && rgbHsync == 14 &&
+            sclk == 38 && mosi == 39 && cs == -1 && dc == -1 && rst == -1 &&
+            backlight == -1 && backlightActiveHigh && controlBacklightMask == 0x40 &&
+            controlCsMask == 0x80 && !controlResetMask && !controlEnableMask &&
+            !controlBuzzerMask && !controlInactiveMask && !controlTouchIntMask &&
+            controlAddress == 0x19 && controlSda == 5 && controlScl == 4 &&
+            i2cFrequency == 100000 && !pclkActiveNeg && !hsyncIdleLow && !vsyncIdleLow &&
+            hsyncPulseWidth == 10 && hsyncBackPorch == 10 && hsyncFrontPorch == 20 &&
+            vsyncPulseWidth == 10 && vsyncBackPorch == 10 && vsyncFrontPorch == 10 &&
+            (rgbFrequency == 12000000 || rgbFrequency == 16000000 || rgbFrequency == 21000000);
+#else
+        return false;
+#endif
+    }
+
+    bool boardWiringValid() const {
+#if FASTBEE_BOARD_OSPTEK_4PRO
+        return matchesOsptekBoard();
+#else
+        return !controlCsMask && strncasecmp(touchBackend, "ft6336u", sizeof(touchBackend)) &&
+            strncasecmp(controlBackend, "pca9557", sizeof(controlBackend)) &&
+            strncmp(rgbInitProfile, "osptek_395_st7701s", sizeof(rgbInitProfile));
+#endif
+    }
+
+    bool claimsTouchAddress(uint8_t address) const {
+        if (!strcasecmp(touchBackend, "ft6336u")) return address == 0x38;
+        return !strcasecmp(touchBackend, "gt911") && (address == 0x5D || address == 0x14);
+    }
+
     bool controlMasksDisjoint() const {
+        if (controlCsMask &
+                (controlResetMask | controlBacklightMask | controlEnableMask |
+                 controlBuzzerMask | controlInactiveMask | controlTouchIntMask)) return false;
         return !(controlResetMask & controlEnableMask) &&
                !(controlBacklightMask & (controlResetMask | controlEnableMask)) &&
                !(controlBuzzerMask & (controlResetMask | controlEnableMask | controlBacklightMask)) &&
@@ -492,6 +539,67 @@ struct PeripheralConfig {
         return typeValue >= 11 && typeValue <= 25;
     }
 
+#if FASTBEE_BOARD_OSPTEK_4PRO
+    bool osptekBoardIo() const {
+        return type == PeripheralType::IO_EXPANDER &&
+            memchr(params.ioExpander.driver, '\0', sizeof(params.ioExpander.driver)) &&
+            strcasecmp(params.ioExpander.driver, "PCA9557") == 0;
+    }
+
+    // The fixed output group is unavailable until the inactive physical
+    // levels of BOTH optocouplers have been checked for this board revision.
+    static constexpr uint8_t osptekSafeOutputs =
+#ifdef FASTBEE_OSPTEK_DO_SAFE_HIGH_MASK
+        FASTBEE_OSPTEK_DO_SAFE_HIGH_MASK;
+    static_assert((FASTBEE_OSPTEK_DO_SAFE_HIGH_MASK & ~0x18) == 0, "Only P3/P4 are outputs");
+#else
+        0xff;
+#endif
+    bool osptekIoChannelAllowed(const PeripheralConfig& child) const {
+        if (!osptekBoardIo()) return true;
+        const auto& gpio = child.params.gpio;
+        if (child.type == PeripheralType::GPIO_DIGITAL_INPUT)
+            return gpio.channel == 1 || gpio.channel == 2;
+        if (child.type != PeripheralType::GPIO_DIGITAL_OUTPUT || osptekSafeOutputs == 0xff ||
+            (gpio.channel != 3 && gpio.channel != 4)) return false;
+        const bool high = (gpio.initialState == GPIOState::STATE_HIGH) != gpio.invertLogic;
+        return high == ((osptekSafeOutputs & (1U << gpio.channel)) != 0);
+    }
+
+    // This particular carrier wires all 33 exposed pins. Keep onboard lines
+    // reserved even when their runtime owners are stopped or not configured.
+    bool osptekPeripheralAllowed() const {
+        if (type == PeripheralType::SCREEN_DISPLAY)
+            return !pinCount && params.display.matchesOsptekBoard();
+        if (type == PeripheralType::UART)
+            return pinCount == 2 && pins[0] == 45 && pins[1] == 13;
+        const bool bus = pinCount == 2 && pins[0] == 5 && pins[1] == 4;
+        if (type == PeripheralType::I2C)
+            return bus && params.i2c.isMaster && params.i2c.frequency == 100000 &&
+                params.i2c.address != 0x18 && params.i2c.address != 0x19 && params.i2c.address != 0x38;
+        if (type == PeripheralType::SENSOR_GENERIC && params.sensor.driver[0]) {
+            const uint8_t a = params.sensor.address;
+            return a && a != 0x18 && a != 0x19 && a != 0x38 &&
+                (!params.sensor.frequency || params.sensor.frequency == 100000) && (bus || !pinCount);
+        }
+        if (type == PeripheralType::LCD1602)
+            return bus && params.lcd1602.address && params.lcd1602.address != 0x18 &&
+                params.lcd1602.address != 0x19 && params.lcd1602.address != 0x38;
+        if (osptekBoardIo())
+            return bus && params.ioExpander.address == 0x19 && !params.ioExpander.busPeripheralId[0] &&
+                !params.ioExpander.resetPeripheralId[0];
+        if (type == PeripheralType::IO_EXPANDER)
+            return (bus || !pinCount) && params.ioExpander.address >= 0x20 &&
+                params.ioExpander.address <= 0x27;
+        return !pinCount;
+    }
+
+    bool osptekRgbPin(uint8_t pin) const {
+        return type == PeripheralType::SCREEN_DISPLAY && (pin == 0 || pin == 19 || pin == 20)
+            && params.display.matchesOsptekBoard();
+    }
+#endif
+
     bool isExpanderChannel() const {
         return isGPIOPeripheral() && params.gpio.ioSource == 1;
     }
@@ -675,6 +783,7 @@ inline void initializeDisplayDefaults(PeripheralConfig& config) {
     config.params.display.touchBuzzerDurationMs = 30;
     config.params.display.controlInactiveMask = 0;
     config.params.display.controlTouchIntMask = 0;
+    config.params.display.controlCsMask = 0;
     memset(config.params.display.rgbDataPins, -1, sizeof(config.params.display.rgbDataPins));
     config.params.display.rgbDe = config.params.display.rgbVsync = -1;
     config.params.display.rgbHsync = config.params.display.rgbPclk = -1;

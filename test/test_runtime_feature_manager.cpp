@@ -91,10 +91,7 @@ void test_rfm_first_run_generates_defaults() {
     // 统一镜像默认只保留管理入口；外设/协议由功能配置显式启用。
     TEST_ASSERT_TRUE(mgr.shouldEnable("webServer"));
     TEST_ASSERT_TRUE(mgr.shouldEnable("mdns"));
-    // aiAssistant 出厂默认启用（用户 2026-11-13 要求），但仅在编译支持
-    // （FASTBEE_ENABLE_AI 或 FASTBEE_ENABLE_MCP_CONFIG）时进入默认开启集合。
-    TEST_ASSERT_EQUAL(FASTBEE_ENABLE_AI != 0 || FASTBEE_ENABLE_MCP_CONFIG != 0,
-                      mgr.isUserEnabled("aiAssistant"));
+    TEST_ASSERT_FALSE(mgr.isUserEnabled("aiAssistant"));
     TEST_ASSERT_FALSE(mgr.shouldEnable("lcd"));
     TEST_ASSERT_FALSE(mgr.shouldEnable("neopixel"));
     TEST_ASSERT_FALSE(mgr.shouldEnable("modbus"));
@@ -193,8 +190,7 @@ void test_rfm_reset_restores_complete_defaults() {
     TEST_ASSERT_TRUE(mgr.resetToDefaults());
     TEST_ASSERT_TRUE(mgr.isUserEnabled("webServer"));
     TEST_ASSERT_TRUE(mgr.isUserEnabled("mdns"));
-    TEST_ASSERT_EQUAL(FASTBEE_ENABLE_AI != 0 || FASTBEE_ENABLE_MCP_CONFIG != 0,
-                      mgr.isUserEnabled("aiAssistant"));
+    TEST_ASSERT_FALSE(mgr.isUserEnabled("aiAssistant"));
     TEST_ASSERT_FALSE(mgr.isUserEnabled("lcd"));
     TEST_ASSERT_TRUE(mgr.hasExplicitSetting("mdns"));
 
@@ -578,7 +574,39 @@ void test_rfm_filesystem_ota_is_not_implemented_or_a_required_bundle() {
     TEST_ASSERT_TRUE(found);
 }
 
+void test_rfm_audio_and_voice_are_independent_disabled_capabilities() {
+    resetMockFs();
+    auto& mgr = RuntimeFeatureManager::instance();
+    TEST_ASSERT_TRUE(mgr.loadConfig());
+    TEST_ASSERT_TRUE(mgr.featureCount() <= RuntimeFeatureManager::kMaxFeatures);
+    unsigned found = 0;
+    for (size_t index = 0; index < mgr.featureCount(); ++index) {
+        const auto& item = *mgr.getFeatureAt(index);
+        if (strcmp(item.key, "audio") && strcmp(item.key, "voiceChat")) continue;
+        ++found;
+        TEST_ASSERT_FALSE(item.defaultEnabled);
+        TEST_ASSERT_FALSE(mgr.isUserEnabled(item.key));
+        TEST_ASSERT_FALSE(mgr.shouldEnable(item.key));
+        TEST_ASSERT_FALSE(mgr.setUserEnabled(item.key, true));
+        if (!strcmp(item.key, "voiceChat")) {
+            TEST_ASSERT_EQUAL_STRING("audio", item.dependsOn);
+            TEST_ASSERT_TRUE(item.requiresNetwork);
+        } else {
+            TEST_ASSERT_NULL(item.dependsOn);
+            TEST_ASSERT_FALSE(item.requiresNetwork);
+        }
+    }
+    TEST_ASSERT_EQUAL(2, found);
+    JsonDocument request;
+    request["features"]["mdns"]["enabled"] = !mgr.isUserEnabled("mdns");
+    request["features"]["voiceChat"]["enabled"] = true;
+    const auto original = mgr.captureUserConfig();
+    TEST_ASSERT_FALSE(mgr.updateFromJson(request));
+    TEST_ASSERT_EQUAL(original.enabledMask, mgr.captureUserConfig().enabledMask);
+}
+
 void test_runtime_feature_manager_group() {
+    RUN_TEST(test_rfm_audio_and_voice_are_independent_disabled_capabilities);
     RUN_TEST(test_rfm_first_run_generates_defaults);
     RUN_TEST(test_rfm_sparse_config_canonicalized_once);
     RUN_TEST(test_rfm_sparse_config_defers_missing_mdns);

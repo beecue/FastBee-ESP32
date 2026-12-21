@@ -10,6 +10,9 @@
 #include <cmath>
 #include <cstring>
 #include "core/ScreenPanelManager.h"
+#if FASTBEE_ENABLE_VOICE_CHAT
+#include "core/AudioService.h"
+#endif
 #include "screen/ScreenBackend.h"
 #include "screen/ScreenGeometry.h"
 #include "screen/ScreenInteraction.h"
@@ -306,6 +309,30 @@ public:
         return cursor - static_cast<uint16_t>(std::max<int16_t>(0, x));
     }
 
+    // Match text() advances so a wrapped line never splits a UTF-8 character.
+    int lineWidth(const char*& text, int width, uint8_t scale, bool* readable = nullptr) {
+        const uint8_t tier = renderedTier(scale);
+        int used = 0;
+        while (*text && *text != '\n' && *text != '\r') {
+            const char* next = text;
+            const auto code = decodeUtf8(next);
+            const bool large = tier >= 3;
+            const auto* font = selectFont(code, large);
+            if (readable && !font) *readable = false;
+            const int glyph = font ? std::max<int>(4, u8g2_GetGlyphWidth(&_font, code)) : (large ? 14 : 10);
+            const int advance = glyph * (tier == 2 || tier == 3 ? 2 : 1);
+            if (used + advance > width) break;
+            used += advance;
+            text = next;
+        }
+        return used;
+    }
+#if FASTBEE_ENABLE_VOICE_CHAT
+    int voiceLine(const char*& text, int width, uint8_t scale, bool* readable = nullptr) {
+        return lineWidth(text, width, scale, readable);
+    }
+#endif
+
     void dim(uint8_t opacity) {
         const size_t count = static_cast<size_t>(_width) * _stripeHeight;
         for (size_t i = 0; i < count; ++i) {
@@ -420,6 +447,115 @@ public:
     uint16_t width() const { return _width; }
     uint16_t height() const { return _height; }
     void invalidate() { _stripeCache.invalidate(); }
+#if FASTBEE_BOARD_OSPTEK_4PRO
+    bool setPictureBrightness(uint8_t percent) {
+        percent = normalizeBrightnessPercent(percent);
+        if (percent == _pictureBrightness) return false;
+        _pictureBrightness = percent;
+        return true;
+    }
+#endif
+#if FASTBEE_ENABLE_VOICE_CHAT
+    using VoicePhase = AudioService::VoicePhase;
+    bool canWakeOnCard(const ScreenPanelCardSnapshot& card, const ScreenPanelPageSnapshot& page) const {
+        return wideVoiceCard(mapRect(card.rect, page));
+    }
+    // One snapshot per display, shared by all voice cards and all stripes.
+    bool updateVoice(AudioService& audio) {
+        char answer[sizeof(_voiceAnswer)]{};
+        uint32_t remaining = 0;
+        bool textOnly = false;
+        uint32_t ticket = 0;
+        size_t total = 0;
+        const auto phase = audio.voicePresentation(answer, sizeof(answer), &remaining, &textOnly, &ticket,
+                                                   _voiceOffset, &total);
+        if (phase != VoicePhase::Ready || _voiceOffset >= total) _voiceOffset = 0;
+        _voiceTotal = total;
+        if (phase != VoicePhase::Confirm) ticket = 0;
+        const uint32_t limit = phase == VoicePhase::Confirm ? 15000 :
+            phase == VoicePhase::Recording || phase == VoicePhase::Listening ||
+            phase == VoicePhase::HandsFreeRecording ? 5000 : 0;
+        const uint8_t seconds = static_cast<uint8_t>((std::min(limit, remaining) + 999) / 1000);
+        if (phase == _voicePhase && ticket == _voiceTicket && seconds == _voiceSeconds && textOnly == _voiceTextOnly &&
+            !strcmp(answer, _voiceAnswer)) return false;
+        _voiceTicket = ticket;
+        _voiceTextOnly = textOnly;
+        _voicePhase = phase;
+        _voiceSeconds = seconds;
+        memcpy(_voiceAnswer, answer, sizeof(answer));
+        return true;
+    }
+    // Only the answer body advances. Confirmation labels are never paged.
+    bool voiceAnswerTap(const PixelRect& bounds, int x, int y) {
+        if (_voicePhase != VoicePhase::Ready || _handsFreeConfirm || !_voiceAnswer[0] ||
+            !wideVoiceCard(bounds) || !screenRectContains(voiceBody(bounds), x, y)) return false;
+        StripeCanvas measure(nullptr, 1, 1, 0, 1);
+        const size_t end = voicePageEnd(measure, voiceBody(bounds));
+        _voiceOffset = end < _voiceTotal ? end : 0;
+        return true;
+    }
+    bool speaking() const { return _voicePhase == VoicePhase::Speaking; }
+    bool needsVoiceAddress() const {
+        return _voicePhase == VoicePhase::Unpaired || _voicePhase == VoicePhase::Failed;
+    }
+    bool updateVoiceAddress(const char* address) {
+        if (!strcmp(address, _voiceAddress)) return false;
+        snprintf(_voiceAddress, sizeof(_voiceAddress), "%s", address);
+        return true;
+    }
+    void clearVoice() {
+        _voiceOffset = _voiceTotal = 0;
+        _voicePhase = VoicePhase::Disabled;
+        _voiceTicket = 0;
+        _voiceTextOnly = false;
+        _voiceSeconds = 0;
+        _voiceAddress[0] = 0;
+        updateHandsFree(false, false, false, nullptr);
+        memset(_voiceAnswer, 0, sizeof(_voiceAnswer));
+    }
+    bool updateHandsFree(bool learned, bool enabled, bool confirming, const char* word,
+                         const char* notice = nullptr) {
+        const bool available = learned && word && *word && strlen(word) < sizeof(_wakeWord);
+        enabled = available && enabled;
+        confirming = available && !enabled && confirming;
+        if (!available) word = "";
+        if (!notice || strlen(notice) >= sizeof(_handsFreeNotice)) notice = "";
+        if (_handsFreeEnabled == enabled && _handsFreeConfirm == confirming &&
+            !strcmp(_wakeWord, word) && !strcmp(_handsFreeNotice, notice)) return false;
+        _handsFreeEnabled = enabled;
+        _handsFreeConfirm = confirming;
+        memcpy(_wakeWord, word, strlen(word) + 1);
+        memcpy(_handsFreeNotice, notice, strlen(notice) + 1);
+        return true;
+    }
+    // These choices are local consent only and never share the worker's action ticket.
+    int handsFreeChoice(const PixelRect& bounds, int x, int y) const {
+        if (_navigationOpen || !showHandsFree(bounds)) return 0;
+        if (!_handsFreeConfirm)
+            return screenRectContains(handsFreeButton(bounds), x, y) ? (_handsFreeEnabled ? 4 : 3) : 0;
+        if (screenRectContains(voiceChoiceButton(bounds, false), x, y)) return 1;
+        if (!screenRectContains(voiceChoiceButton(bounds, true), x, y)) return 0;
+        StripeCanvas measure(nullptr, 1, 1, 0, 1);
+        return voicePromptFits(measure, bounds, true) ? 2 : 0;
+    }
+    uint32_t voiceChoiceTicket() const { return _voiceTicket; }
+    bool handsFreeActive() const {
+        return _voicePhase == VoicePhase::Listening || _voicePhase == VoicePhase::HandsFreeRecording;
+    }
+    bool voiceBusy() const {
+        return handsFreeActive() || _voicePhase == VoicePhase::Sending || _voicePhase == VoicePhase::Speaking ||
+               _voicePhase == VoicePhase::Confirm;
+    }
+    int voiceChoice(const PixelRect& bounds, int x, int y) const {
+        if (_navigationOpen || !_voiceTicket || _voicePhase != VoicePhase::Confirm ||
+            !wideVoiceCard(bounds) || x < 0 || y < 0 || x >= _width || y >= contentHeight()) return 0;
+        if (screenRectContains(voiceChoiceButton(bounds, false), x, y)) return 1;
+        if (!screenRectContains(voiceChoiceButton(bounds, true), x, y)) return 0;
+        // Only measure glyphs on a hit in the affirmative area. Never draw here.
+        StripeCanvas measure(nullptr, 1, 1, 0, 1);
+        return voicePromptFits(measure, bounds) ? 2 : 0;
+    }
+#endif
     void setPressed(const char* cardId, uint16_t x = 0, uint16_t y = 0) {
         snprintf(_pressedCard, sizeof(_pressedCard), "%s", cardId ? cardId : "");
         _pressedX = x; _pressedY = y;
@@ -447,6 +583,9 @@ public:
             ? &snapshot.pages[pageIndex] : nullptr;
         const Palette palette = paletteFor(
             page && page->themeId[0] ? page->themeId : snapshot.themeId);
+#if FASTBEE_RGB_SCAN_TELEMETRY == 1 && (FASTBEE_BOARD_OSPTEK_4PRO || FASTBEE_RGB_REQUIRE_BOUNCE)
+        _weatherVisible = false;
+#endif
         for (uint16_t stripeY = 0; stripeY < _height; stripeY += _lines) {
             const uint16_t stripeHeight = std::min<uint16_t>(_lines, _height - stripeY);
             StripeCanvas canvas(_buffer, _width, _height, stripeY, stripeHeight);
@@ -477,6 +616,9 @@ public:
             }
             if (_navigationOpen) drawPageMenu(canvas, snapshot, palette);
             const size_t pixelCount = static_cast<size_t>(_width) * stripeHeight;
+#if FASTBEE_BOARD_OSPTEK_4PRO
+            scalePictureBrightness(_buffer, pixelCount, _pictureBrightness);
+#endif
             if (!_stripeCache.submit(stripeY / _lines, _buffer, pixelCount, [&]() {
                     return _display->pushPixels(0, stripeY, _width, stripeHeight,
                                                 _buffer, pixelCount);
@@ -485,6 +627,15 @@ public:
                 return false;
             }
         }
+#if FASTBEE_RGB_SCAN_TELEMETRY == 1 && (FASTBEE_BOARD_OSPTEK_4PRO || FASTBEE_RGB_REQUIRE_BOUNCE)
+        // Only acknowledge a completed, unobscured frame. Never print the city or source.
+        static bool reported = false;
+        if (!reported && _weatherVisible && !_navigationOpen && !faultFlags &&
+            !(confirmationCardId && confirmationCardId[0])) {
+            Serial.printf("[WEATHER] rendered=1 temp10=%d\n", _weather10);
+            reported = true;
+        }
+#endif
         error = "";
         return true;
     }
@@ -595,6 +746,7 @@ public:
         const PixelRect bounds = cardBounds(snapshot, card);
         if (card.kind == ScreenCardKind::PAGE_LINK) return screenRectContains(navigationButton(bounds), x, y);
         if (card.visualType == ScreenVisualType::MOTOR_CONTROL) {
+            if (!card.controlRef[0]) return false;
             const ScreenMotorLayout layout{bounds};
             if (!layout.valid()) return false;
             if (screenRectContains(layout.stop(), x, y) ||
@@ -620,6 +772,20 @@ public:
                    screenRectContains(screenSelectButton(bounds, true), x, y);
         }
         if (card.visualType == ScreenVisualType::ACTION) {
+#if FASTBEE_ENABLE_VOICE_CHAT
+            if (card.kind == ScreenCardKind::SYSTEM && !strcmp(card.systemActionId, "voice-chat")) {
+                if (_voicePhase == VoicePhase::Confirm) return voiceChoice(bounds, x, y) != 0;
+                if (handsFreeChoice(bounds, x, y)) return true;
+                if (_handsFreeConfirm) return false;
+                if (_voicePhase == VoicePhase::Ready && wideVoiceCard(bounds) &&
+                    screenRectContains(voiceBody(bounds), x, y) && _voiceAnswer[0]) {
+                    StripeCanvas measure(nullptr, 1, 1, 0, 1);
+                    return _voiceOffset || voicePageEnd(measure, voiceBody(bounds)) < _voiceTotal;
+                }
+                if (!voiceCanPress() && !speaking()) return false;
+                if (wideVoiceCard(bounds)) return screenRectContains(voiceButton(bounds), x, y);
+            }
+#endif
             const int16_t buttonY = bounds.y + std::max<int16_t>(34, bounds.h / 2 - 1);
             const int16_t buttonH = std::min<int16_t>(44, bounds.h - (buttonY - bounds.y) - 6);
             return buttonH > 0 && screenRectContains({static_cast<int16_t>(bounds.x + 10), buttonY,
@@ -887,6 +1053,85 @@ private:
         }
     }
 
+    enum class Symbol : uint8_t { Home, Voice, Motor, Trend, Settings, Page, More, Value, Audio };
+
+    static Symbol navigationSymbol(const ScreenPanelSnapshot& snapshot, int index) {
+        if (index == -2) return Symbol::More;
+        const auto& page = snapshot.pages[index];
+        const bool home = snapshot.homePageId[0] ? !strcmp(snapshot.homePageId, page.id) : index == 0;
+        Symbol result = Symbol::Page;
+        bool brightness = false;
+        for (unsigned i = page.firstCard; i < page.firstCard + page.cardCount && i < snapshot.cardCount; ++i) {
+            const auto& card = snapshot.cards[i];
+            if (!strcmp(card.systemActionId, "brightness")) brightness = true;
+            if (!strcmp(card.systemActionId, "voice-chat")) return Symbol::Voice;
+            if (card.visualType == ScreenVisualType::MOTOR_CONTROL) result = Symbol::Motor;
+            else if (result != Symbol::Motor && !strcmp(card.systemActionId, "local-audio")) result = Symbol::Audio;
+            else if (card.visualType == ScreenVisualType::LINE && result != Symbol::Motor && result != Symbol::Audio)
+                result = Symbol::Trend;
+            else if (card.kind == ScreenCardKind::SYSTEM && result == Symbol::Page) result = Symbol::Settings;
+        }
+        if (home && result != Symbol::Motor && result != Symbol::Audio) return Symbol::Home;
+        if (brightness && result == Symbol::Audio) return Symbol::Settings;
+        return result;
+    }
+
+    // 17 × 17 line icons use the same ink as their associated tab. No font
+    // dependency or dynamic strings in the per-stripe navigation loop.
+    static void drawSymbol(StripeCanvas& canvas, Symbol symbol, int x, int y, uint16_t ink) {
+        if (!canvas.intersectsRows(y - 8, y + 9)) return;
+        auto line = [&](int a, int b, int c, int d) { canvas.line(x+a, y+b, x+c, y+d, ink); };
+        switch (symbol) {
+            case Symbol::Home:
+                line(-8,-1,0,-8); line(0,-8,8,-1);
+                line(-7,-1,-7,7); line(7,-1,7,7); line(-7,7,-2,7); line(2,7,7,7);
+                line(-2,7,-2,1); line(-2,1,2,1); line(2,1,2,7);
+                break;
+            case Symbol::Voice:
+                line(-3,-5,-3,0); line(3,-5,3,0);
+                for (int side : {-1, 1}) {
+                    line(side*3,-5,side,-7); line(side,-7,0,-7);
+                    line(side*3,0,side,2); line(side,2,0,2);
+                    line(side*6,-2,side*6,1); line(side*6,1,side*3,4); line(side*3,4,0,4);
+                }
+                line(0,4,0,7); line(-3,7,3,7);
+                break;
+            case Symbol::Motor:
+                canvas.rect(x-7,y-4,13,10,ink);
+                line(-4,-4,-4,-7); line(-4,-7,2,-7); line(2,-7,2,-4);
+                canvas.rect(x+5,y-1,4,5,ink);
+                for (int d : {-4, 0}) { line(d,0,d,2); line(d,5,d,7); }
+                break;
+            case Symbol::Trend:
+                line(-7,-7,-7,7); line(-7,7,8,7); line(-4,2,0,-3);
+                line(0,-3,3,0); line(3,0,8,-6);
+                break;
+            case Symbol::Settings:
+                for (int i = -1; i <= 1; ++i) {
+                    line(-7,i*6,7,i*6);
+                    canvas.circle(x + (i == 0 ? 3 : -3), y + i*6, 2, ink, true);
+                }
+                break;
+            case Symbol::More:
+                for (int dot : {-6, 0, 6}) canvas.circle(x+dot, y, 2, ink, true);
+                break;
+            case Symbol::Page:
+                canvas.rect(x-6, y-7, 13, 15, ink);
+                line(-3,-2,3,-2); line(-3,2,1,2);
+                break;
+            case Symbol::Audio:
+                for (int i = -2; i <= 2; ++i) {
+                    const int h = i == -1 ? 6 : i == 1 ? 7 : i == 0 ? 4 : 2;
+                    canvas.fillRect(x + i * 3 - 1, y - h, 2, h * 2 + 1, ink);
+                }
+                break;
+            case Symbol::Value:
+                for (int d : {-4, 2}) line(d+1,-7,d-1,7);
+                line(-6,-3,7,-3); line(-7,3,6,3);
+                break;
+        }
+    }
+
     void drawPage(StripeCanvas& canvas, const ScreenPanelSnapshot& snapshot,
                   const ScreenPanelPageSnapshot& page,
                   const Palette& palette) const {
@@ -898,37 +1143,41 @@ private:
         }
         if (_height > 104) {
             const int16_t top = contentHeight();
-            canvas.fillRect(0, top, _width, _height - top, palette.backgroundAlt);
+            if (!canvas.intersectsRows(top, _height)) return;
+            canvas.fillRect(0, top, _width, _height - top, palette.card);
             canvas.line(0, top, _width - 1, top, palette.cardBorder);
             const uint8_t tabCount = navigationCount(snapshot);
-            if (tabCount) {
-                const int tabWidth = std::max<int>(1, _width / tabCount);
-                for (uint8_t tab = 0; tab < tabCount; ++tab) {
-                    const int pageIndex = navigationPageIndex(snapshot, tab);
-                    if (pageIndex == -1) continue;
-                    const int left = tab * tabWidth;
-                    const int right = tab == tabCount - 1 ? _width : (tab + 1) * tabWidth;
-                    const bool selected = pageIndex == -2 ? _navigationOpen : static_cast<uint8_t>(pageIndex) == snapshot.activePageIndex;
-                    const uint16_t color = selected ? palette.accent : palette.text;
-                    if (selected) canvas.roundedRect(left + 5, top + 6, right - left - 10,
-                                                     std::max<int>(1, _height - top - 12), 8,
-                                                     blend565(palette.accent, palette.card, 24), palette.accent);
-                    const int center = (left + right) / 2;
-                    if (pageIndex == 0) drawCardIcon(canvas, "home", center, top + 23, palette);
-                    else if (pageIndex == -2) {
-                        for (int dot = -1; dot <= 1; ++dot) canvas.circle(center + dot * 7, top + 23, 2, color, true);
-                    } else {
-                        canvas.roundedRect(center - 8, top + 15, 16, 16, 3, palette.backgroundAlt, color);
-                        canvas.line(center - 4, top + 21, center + 4, top + 21, color);
-                        canvas.line(center - 4, top + 26, center + 2, top + 26, color);
-                    }
-                    const char* label = pageIndex == -2 ? "更多" : snapshot.pages[pageIndex].title;
-                    int labelWidth = 0;
-                    for (const unsigned char* p = reinterpret_cast<const unsigned char*>(label); *p; ++p)
-                        if ((*p & 0xc0) != 0x80) labelWidth += *p < 0x80 ? 6 : 12;
-                    const int labelX = left + std::max(5, (right - left - labelWidth) / 2);
-                    canvas.text(labelX, top + 44, label, color, right - labelX - 5, 1);
+            for (uint8_t tab = 0; tab < tabCount; ++tab) {
+                const int pageIndex = navigationPageIndex(snapshot, tab);
+                if (pageIndex == -1) continue;
+                // Match pageNavigationHit even when the width is not divisible by tabCount.
+                const int left = (tab * _width + tabCount - 1) / tabCount;
+                const int right = ((tab + 1) * _width + tabCount - 1) / tabCount;
+                const bool selected = _navigationOpen ? pageIndex == -2 : pageIndex == snapshot.activePageIndex;
+                const uint16_t ink = selected ? palette.accent : palette.text;
+                const int center = (left + right) / 2;
+                const int inset = right - left >= 80 ? 5 : 2;
+                if (selected) {
+                    const auto tint = blend565(ink, palette.card, 32);
+                    canvas.roundedRect(left + inset, top + 8, right - left - 2*inset,
+                                       _height - top - 16, 11, tint, palette.background == 0 ? ink : tint);
                 }
+                if (right - left >= 20)
+                    drawSymbol(canvas, navigationSymbol(snapshot, pageIndex), center, top + 24, ink);
+                if (!canvas.intersectsRows(top + 35, top + 58)) continue;
+                const char* label = pageIndex == -2 ? "更多" : snapshot.pages[pageIndex].title;
+                const int limit = right - left - 2*inset - 2;
+                if (limit <= 0) continue;
+                const char* end = label;
+                uint8_t tier = limit >= 80 ? 4 : 1;
+                int width = canvas.lineWidth(end, limit, tier);
+                if (*end && tier == 4) {
+                    tier = 1;
+                    end = label;
+                    width = canvas.lineWidth(end, limit, tier);
+                }
+                const int offset = StripeCanvas::renderedTier(tier) == 4 ? 8 : 6;
+                canvas.text(center - width / 2, top + 46 - offset, label, ink, limit, tier);
             }
         }
     }
@@ -955,41 +1204,55 @@ private:
         // existing pixel clipping instead of dropping visible overflow.
         if (rect.h >= 96 && !canvas.intersectsRows(rect.y,
                 static_cast<int32_t>(rect.y) + rect.h)) return;
-        const uint8_t cardRadius = _width >= 360 ? 12 : 8;
-        canvas.roundedRect(rect.x, rect.y, rect.w, rect.h, cardRadius, palette.card,
-                           blend565(palette.cardBorder, palette.card, 35));
-        // gradient() fills whole stripes without rounded clipping, so the top
-        // sheen stays a single soft line inside the corner insets.
-        canvas.line(rect.x + cardRadius, rect.y + 1,
-                    rect.x + rect.w - cardRadius - 1, rect.y + 1,
-                    blend565(palette.text, palette.card, 14));
-        if (rect.w >= 96 && rect.h >= 80) {
-            // Quiet surfaces keep the live values and command affordances prominent.
-            canvas.line(rect.x + 12, rect.y + 29, rect.x + rect.w - 13, rect.y + 29,
-                        blend565(palette.cardBorder, palette.card, 80));
+        const uint8_t cardRadius = _width >= 360 ? 15 : 8;
+        const auto border = palette.background == 0 ? palette.cardBorder :
+            blend565(palette.cardBorder, palette.card, 140);
+        canvas.roundedRect(rect.x, rect.y, rect.w, rect.h, cardRadius, palette.card, border);
+#if FASTBEE_ENABLE_VOICE_CHAT
+        if (card.kind == ScreenCardKind::SYSTEM && card.visualType == ScreenVisualType::ACTION &&
+            !strcmp(card.systemActionId, "voice-chat") && wideVoiceCard(rect)) {
+            drawVoice(canvas, card, rect, palette);
+            return;
         }
-        const int16_t left = rect.x + 9;
-        const int16_t top = rect.y + 8;
+#endif
+        const bool spacious = rect.w >= 144 && rect.h >= 120;
+        const int16_t left = rect.x + (spacious ? 15 : 9);
+        const int16_t top = rect.y + (spacious ? 11 : 8);
+        const int16_t iconX = left + 7, iconY = top + (spacious ? 8 : 6);
         const char* icon = card.iconId;
+        bool hasIcon = false;
         if (!icon[0] && rect.w >= 140) {
             if (card.kind == ScreenCardKind::CLOCK) icon = "clock";
-            else if (card.kind == ScreenCardKind::CHART) icon = "chart";
             else if (card.kind == ScreenCardKind::PAGE_LINK) icon = "home";
-            else if (card.kind == ScreenCardKind::SYSTEM) icon = !strcmp(card.systemActionId, "brightness") ? "light" :
-                !strcmp(card.systemActionId, "touch-beep") ? "sound" : !strcmp(card.systemActionId, "sleep") ? "sleep" :
-                !strcmp(card.systemActionId, "sleep-time") || !strcmp(card.systemActionId, "confirm-idle") ? "clock" : "power";
-            else if (card.kind == ScreenCardKind::CONTROL) icon = "switch";
+            else if (card.visualType == ScreenVisualType::MOTOR_CONTROL ||
+                     card.visualType == ScreenVisualType::LINE || !strcmp(card.systemActionId, "local-audio")) {
+                drawSymbol(canvas, card.visualType == ScreenVisualType::MOTOR_CONTROL ? Symbol::Motor :
+                           card.visualType == ScreenVisualType::LINE ? Symbol::Trend : Symbol::Audio,
+                           iconX, iconY, palette.accent);
+                hasIcon = true;
+            } else if (card.kind == ScreenCardKind::SYSTEM) {
+                icon = !strcmp(card.systemActionId, "brightness") ? "light" :
+                       (!strcmp(card.systemActionId, "touch-beep") || !strcmp(card.systemActionId, "volume")) ? "sound" :
+                       !strcmp(card.systemActionId, "sleep") ? "sleep" :
+                       !strcmp(card.systemActionId, "sleep-time") || !strcmp(card.systemActionId, "confirm-idle")
+                            ? "clock" : "power";
+            } else if (card.kind == ScreenCardKind::CONTROL) icon = "switch";
+            else if (card.kind == ScreenCardKind::CHART) icon = "chart";
+            else if (!strcmp(card.sourceRef, "system.network") || !strcmp(card.sourceRef, "system.wifiRssi"))
+                icon = "wifi";
+            else if (card.kind == ScreenCardKind::DATA) {
+                drawSymbol(canvas, Symbol::Value, iconX, iconY, palette.accent);
+                hasIcon = true;
+            }
         }
-        const bool hasIcon = drawCardIcon(canvas, icon,
-                                          rect.x + 16, rect.y + 14, palette);
-        const int16_t titleX = left + (hasIcon ? 18 : 0);
-        const int16_t titleRight = rect.x + rect.w - 18;
-        const uint16_t titleWidth = static_cast<uint16_t>(
-            std::max<int16_t>(1, titleRight - titleX));
+        hasIcon = hasIcon || drawCardIcon(canvas, icon, iconX, iconY, palette);
+        const int16_t titleX = left + (hasIcon ? 22 : 0);
+        const int16_t titleRight = rect.x + rect.w - (card.pending ? 30 : 18);
+        const uint16_t titleWidth = static_cast<uint16_t>(std::max<int16_t>(1, titleRight - titleX));
         canvas.text(titleX, top, card.title[0] ? card.title : "未命名",
                     palette.text, titleWidth, rect.h >= 120 ? 4 : 1);
         if (card.kind == ScreenCardKind::DATA || card.kind == ScreenCardKind::CHART || card.kind == ScreenCardKind::WEATHER)
-            canvas.circle(rect.x + rect.w - 10, rect.y + 13, 3,
+            canvas.circle(rect.x + rect.w - 11, iconY, 3,
                           qualityColor(card.quality, palette), true);
 
         switch (card.visualType) {
@@ -1037,14 +1300,15 @@ private:
                 break;
         }
         if (card.pending) {
-            canvas.circle(rect.x + rect.w - 22, rect.y + 10, 4,
+            canvas.circle(rect.x + rect.w - 22, iconY, 4,
                           palette.accent, false);
         }
     }
 
     void drawValue(StripeCanvas& canvas, const ScreenPanelCardSnapshot& card,
                    const PixelRect& rect, const Palette& palette) const {
-        const int16_t y = rect.y + std::max<int16_t>(27, rect.h / 2 - 8);
+        const int inset = rect.w >= 144 && rect.h >= 120 ? 15 : 9;
+        const int16_t y = rect.y + std::max<int16_t>(27, rect.h / 2 - (rect.h >= 120 ? 14 : 8));
         const char* value = card.value[0] ? card.value : "--";
         if (card.value[0] && strcmp(card.sourceRef, "system.network") == 0)
             value = panelNetworkStatusText(card.value);
@@ -1055,19 +1319,17 @@ private:
         const uint16_t valueColor = pendingData || card.quality == ScreenValueQuality::GOOD
             ? palette.text : qualityColor(card.quality, palette);
         const uint8_t tier = rect.h >= 120 ? 3 : rect.h >= 74 ? 2 : 1;
-        const uint16_t used = canvas.text(rect.x + 9, y, value, valueColor,
-                                          rect.w - 18, tier);
-        if (card.unit[0] && used + 28 < static_cast<uint16_t>(rect.w)) {
+        const int width = std::max<int>(1, rect.w - inset * 2);
+        const uint16_t used = canvas.text(rect.x + inset, y, value, valueColor, width, tier);
+        if (card.unit[0] && used + 16 <= width) {
             const uint8_t rendered = StripeCanvas::renderedTier(tier);
-            canvas.text(rect.x + 12 + used,
-                        y + (rendered == 3 ? 16 : rendered == 2 ? 10 : 0),
-                        card.unit, palette.muted,
-                        rect.w - used - 18, 1);
+            canvas.text(rect.x + inset + 5 + used, y + (rendered == 3 ? 16 : rendered == 2 ? 10 : 0),
+                        card.unit, palette.muted, width - used - 5, rendered == 3 ? 4 : 1);
         }
         const char* status = card.error[0] ? panelErrorText(card.error) : qualityText(card.quality);
         if (status[0] && rect.h >= 62) {
-            canvas.text(rect.x + 9, rect.y + rect.h - 18, status,
-                        qualityColor(card.quality, palette), rect.w - 18, 1);
+            canvas.text(rect.x + inset, rect.y + rect.h - (rect.h >= 120 ? 26 : 18), status,
+                        qualityColor(card.quality, palette), width, 1);
         }
     }
 
@@ -1080,6 +1342,12 @@ private:
         const char* value = card.value[0] ? card.value : qualityText(card.quality);
         if (card.value[0] && strcmp(card.sourceRef, "system.network") == 0)
             value = panelNetworkStatusText(card.value);
+        if (rect.w >= 280 && rect.h >= 48 && rect.h < 94) {
+            const int x = rect.x + 18, y = rect.y + rect.h - 17;
+            canvas.circle(x, y, 5, color, true);
+            canvas.text(x + 14, y - 8, value, textColor, rect.w - 48, 4);
+            return;
+        }
         const int16_t dotX = rect.x + 19;
         const int16_t dotY = rect.y + rect.h / 2 + 6;
         // Glow dot: two faint halos around the solid status core.
@@ -1290,7 +1558,8 @@ private:
                 snprintf(label, sizeof(label), "%.*f", std::min<int>(card.precision, 6),
                          maximum - tick * (maximum - minimum) / 2);
             canvas.text(rect.x + 5, y - 5, label, palette.muted, 44, 1);
-            canvas.line(x0, y, x0 + width, y, palette.cardBorder);
+            for (int x = x0; x < x0 + width; x += 9)
+                canvas.fillRect(x, y, std::min<int>(5, x0 + width - x), 1, palette.cardBorder);
         }
         const auto& first = card.history[0]; const auto& last = card.history[card.historyCount - 1];
         const HistoryAxis axis = historyAxis(card);
@@ -1315,10 +1584,15 @@ private:
             if (i) {
                 const auto& a = card.history[i - 1]; const auto& b = card.history[i];
                 const uint64_t elapsed = historyElapsed(a, b);
-                if (elapsed && cadence && elapsed <= cadence * 3U)
+                if (elapsed && cadence && elapsed <= cadence * 3U) {
                     canvas.line(previousX, previousY, x, y, palette.accent);
+                    if (rect.w >= 280)
+                        canvas.line(previousX, previousY + 1, x, y + 1, palette.accent);
+                }
             }
+            if (i == selected) canvas.circle(x, y, 6, blend565(palette.accent, palette.card, 60), true);
             canvas.circle(x, y, i == selected ? 4 : 2, palette.accent, true);
+            if (i == selected) canvas.circle(x, y, 2, palette.card, true);
             previousX = x; previousY = y;
         }
         char start[40], end[40], selectedTime[40], detail[96];
@@ -1334,6 +1608,13 @@ private:
     }
 
     void drawMotor(StripeCanvas& canvas, const ScreenPanelCardSnapshot& card, const PixelRect& rect, const Palette& palette) const {
+        if (!card.controlRef[0]) {
+            const int x = rect.x + 18, y = rect.y + rect.h / 2;
+            canvas.text(x, y - 55, "尚未绑定电机", palette.text, rect.w - 36, 2);
+            canvas.text(x, y, "请在网页配置 Modbus 电机", palette.muted, rect.w - 36, 1);
+            canvas.text(x, y + 30, "再到设备屏幕选择电机并保存", palette.muted, rect.w - 36, 1);
+            return;
+        }
         const ScreenMotorLayout layout{rect};
         if (!layout.valid()) {
             canvas.text(rect.x + 10, rect.y + 34, "请在网页放大电机卡片", palette.muted, rect.w - 20, 1);
@@ -1346,44 +1627,64 @@ private:
         else if (card.motorCommandKnown) snprintf(commandStatus, sizeof(commandStatus), "%s%s", actionName,
             card.motorCommandSuccess ? "指令已应答" : "指令失败");
         else snprintf(commandStatus, sizeof(commandStatus), "就绪");
-        canvas.text(rect.x + 12, rect.y + 36, commandStatus, palette.muted, rect.w - 24, 1);
+        const bool spacious = rect.w >= 320 && rect.h >= 320;
+        const uint16_t statusColor = card.pending ? palette.muted :
+            card.motorCommandKnown && !card.motorCommandSuccess ? palette.danger : palette.muted;
+        canvas.text(rect.x + (spacious ? 15 : 12), rect.y + 34, commandStatus, statusColor, rect.w - 30,
+                    spacious ? 4 : 1);
         const uint8_t precision = std::min<uint8_t>(card.motorPrecision, 6);
         const double speedScale = std::pow(10.0, precision);
         for (int row = 0; row < 2; ++row) {
             const auto parameter = layout.parameter(row);
             const auto first = layout.adjust(row, 0);
-            const int valueWidth = std::max(12, first.x - parameter.x - 10);
+            // Preserve all nine hit areas. The readback and staged input live
+            // in the left column; neither may be mistaken for a button.
+            const int x = parameter.x + (spacious ? 9 : 4);
+            const int valueWidth = std::max(12, first.x - x - 4);
             const bool dirty = row ? card.motorPulseDirty : card.motorSpeedDirty;
-            canvas.text(parameter.x, parameter.y + 3, row ? "单次脉冲" : "设定速度", palette.muted, valueWidth, 1);
+            const uint16_t tile = blend565(palette.background, palette.card, 172);
+            canvas.roundedRect(parameter.x - 2, parameter.y, parameter.w + 4, parameter.h, 11,
+                               tile, palette.background == 0 ? palette.cardBorder : tile);
+            const int inset = std::max(3, (parameter.h - (spacious ? 82 : 67)) / 2);
+            canvas.text(x, parameter.y + inset, row ? "单次脉冲" : "设定速度", palette.muted,
+                        valueWidth, spacious ? 4 : 1);
             char value[32];
             if (row) snprintf(value, sizeof(value), "%u", card.motorPulseInput);
             else snprintf(value, sizeof(value), "%.*f", precision, card.motorSpeedInput / speedScale);
-            const uint8_t scale = parameter.h >= 54 && static_cast<int>(strlen(value)) * 12 <= valueWidth ? 2 : 1;
-            canvas.text(parameter.x, parameter.y + 23, value, dirty ? palette.warning : palette.text, valueWidth, scale);
+            const uint8_t scale = parameter.h >= 54 && static_cast<int>(strlen(value)) * 14 <= valueWidth ? 2 : 1;
+            const int valueY = parameter.y + inset + (spacious ? 24 : 18);
+            canvas.text(x, valueY, value, dirty ? palette.warning : palette.text, valueWidth, scale);
             if (parameter.h >= 78) {
                 char feedback[32];
                 if (dirty) snprintf(feedback, sizeof(feedback), "待应用");
                 else if (!card.motorKnown) snprintf(feedback, sizeof(feedback), "尚无读回");
                 else if (row) snprintf(feedback, sizeof(feedback), "读回 %u", card.motorPulse);
                 else snprintf(feedback, sizeof(feedback), "读回 %.*f", precision, card.motorSpeed / speedScale);
-                canvas.text(parameter.x, parameter.y + 54, feedback, palette.muted, valueWidth, 1);
+                canvas.text(x, valueY + (spacious ? 33 : 27), feedback,
+                            dirty ? palette.warning : palette.muted, valueWidth, 1);
             }
-            const char* labels[] = {"-", "+", "应用"};
             for (int col = 0; col < 3; ++col) {
                 const auto button = layout.adjust(row, col);
                 const uint16_t color = card.pending ? palette.muted : col == 2 ? palette.accent : palette.text;
-                canvas.roundedRect(button.x, button.y, button.w, button.h, 4,
-                    controlPressed(card, button) ? blend565(palette.accent, palette.card, 50) : palette.backgroundAlt,
-                    col == 2 ? color : palette.cardBorder);
-                canvas.text(button.x + (button.w - (col == 2 ? 24 : 12)) / 2, button.y + (button.h - 12) / 2,
-                            labels[col], color, button.w - 8, 1);
+                const auto fill = controlPressed(card, button) ? blend565(palette.accent, palette.card, 70) :
+                    col == 2 ? blend565(color, palette.card, 28) : palette.card;
+                canvas.roundedRect(button.x, button.y, button.w, button.h, 10, fill,
+                                   col == 2 ? color : palette.cardBorder);
+                const int cx = button.x + button.w / 2, cy = button.y + button.h / 2;
+                if (col == 2) {
+                    const int h = StripeCanvas::renderedTier(4) == 4 ? 16 : 12;
+                    canvas.text(cx - h, cy - h / 2, "应用", color, button.w - 4, 4);
+                } else {
+                    canvas.fillRect(cx - 7, cy - 1, 14, 2, color);
+                    if (col) canvas.fillRect(cx - 1, cy - 7, 2, 14, color);
+                }
             }
         }
         for (int col = 0; col < 2; ++col) {
             const auto button = layout.direction(col);
             const uint16_t color = col ? palette.accent : palette.success;
             const bool pressed = controlPressed(card, button);
-            canvas.roundedRect(button.x, button.y, button.w, button.h, 4,
+            canvas.roundedRect(button.x, button.y, button.w, button.h, 12,
                 pressed ? color : blend565(color, palette.card, 22), color);
             canvas.text(button.x + (button.w - 48) / 2, button.y + (button.h - 24) / 2, col ? "反转" : "正转",
                         pressed ? textOn565(color) : color, button.w - 12, 2);
@@ -1391,27 +1692,32 @@ private:
         const auto stop = layout.stop();
         const uint16_t stopColor = palette.danger;
         const bool stopPressed = controlPressed(card, stop);
-        canvas.roundedRect(stop.x, stop.y, stop.w, stop.h, 4,
+        canvas.roundedRect(stop.x, stop.y, stop.w, stop.h, 12,
             stopPressed ? stopColor : blend565(stopColor, palette.card, 22), stopColor);
         canvas.text(stop.x + (stop.w - 48) / 2, stop.y + (stop.h - 24) / 2, "停止",
                     stopPressed ? textOn565(stopColor) : stopColor, stop.w - 12, 2);
         const char* safety = !strcmp(card.error, "TRAVEL_RANGE_EXCEEDED") ? "已到软件限位，请反向或核对位置" :
-            card.motorUiFeedback[0] ? card.motorUiFeedback : card.error[0] ? panelErrorText(card.error) :
-            card.motorReadError[0] ? "电机通信失败，请检查控制器电源与接线" :
+            card.motorUiFeedback[0] ? panelMotorErrorText(card.motorUiFeedback) : card.error[0] ? panelMotorErrorText(card.error) :
+            card.motorReadError[0] ? panelMotorErrorText(card.motorReadError, true) :
             !card.motorReferenceKnown ? "软限位已配置，参考位置未确认" :
             !card.motorKnown ? "启动前自动读取参数；停止仍可请求" :
             !card.motorPulse ? "启动时自动设置默认点动参数" :
             !card.motorStationaryConfirmed ? "换向时自动先停止，再启动" :
             !card.motorForwardReady && !card.motorReverseReady ? "行程或脉冲读回不满足启动条件" :
             "软限位已启用；无实际位置反馈";
-            if (safety[0]) canvas.text(rect.x + 12, rect.y + rect.h - 15, safety, palette.warning, rect.w - 24, 1);
+        if (safety[0]) {
+            const bool roomy = layout.footerHeight() >= 30;
+            canvas.text(rect.x + 14, rect.y + rect.h - (roomy ? 23 : 16), safety,
+                        palette.warning, rect.w - 28, roomy ? 4 : 1);
+        }
     }
 
     void drawSlider(StripeCanvas& canvas, const ScreenPanelCardSnapshot& card, const PixelRect& rect, const Palette& palette) const {
         if (card.error[0]) { canvas.text(rect.x + 10, rect.y + 35, panelErrorText(card.error), palette.muted, rect.w - 20, 1); return; }
         char value[16]; snprintf(value, sizeof(value), "%u%%", static_cast<unsigned>(card.numericValue));
         canvas.text(rect.x + rect.w - 60, rect.y + 29, value, palette.text, 50, 1);
-        if (card.numericValue == 0) canvas.text(rect.x + 12, rect.y + 31, "最低亮度", palette.muted, rect.w - 88, 1);
+        if (card.numericValue == 0 && !strcmp(card.systemActionId, "brightness"))
+            canvas.text(rect.x + 12, rect.y + 31, "最低亮度", palette.muted, rect.w - 88, 1);
         const int y = rect.y + rect.h - 26, w = rect.w - 40;
         canvas.roundedRect(rect.x + 20, y - 3, w, 6, 3, palette.cardBorder, palette.cardBorder);
         const int filled = std::max(0, std::min(w, static_cast<int>(card.numericValue * w / 100)));
@@ -1457,16 +1763,359 @@ private:
         const int16_t y = rect.y + rect.h / 2 - 4;
         const uint16_t track = !unconfigured && card.quality == ScreenValueQuality::GOOD
             ? (on ? palette.success : palette.muted) : palette.cardBorder;
-        canvas.roundedRect(x, y, width, height, 4, track,
+        canvas.roundedRect(x, y, width, height, height / 2, track,
             controlPressed(card, {x, y, width, height}) ? palette.accent : track);
         canvas.circle(on ? x + width - 13 : x + 13, y + 13, 9,
-                      unconfigured ? palette.muted : palette.text, true);
-        canvas.text(rect.x + 9, rect.y + rect.h / 2,
+                      unconfigured ? palette.muted : textOn565(track), true);
+        const bool spacious = rect.h >= 120 && rect.w >= 180;
+        canvas.text(rect.x + (spacious ? 15 : 9), y + (spacious ? 5 : 7),
                     unconfigured ? "待配置" : card.pending ? "执行中" :
                     card.quality == ScreenValueQuality::GOOD ?
                         (on ? "已开启" : "已关闭") : "状态未知",
-                    palette.text, std::max<int16_t>(1, x - rect.x - 14), 1);
+                    palette.text, std::max<int16_t>(1, x - rect.x - 19), spacious ? 4 : 1);
     }
+
+#if FASTBEE_ENABLE_VOICE_CHAT
+    static bool wideVoiceCard(const PixelRect& r) { return r.w >= 180 && r.h >= 148; }
+
+    bool showHandsFree(const PixelRect& r) const {
+        return *_wakeWord && r.w >= 320 && r.h >= 230 && r.x >= 0 && r.y >= 0 &&
+               r.x + r.w <= _width && r.y + r.h <= contentHeight() &&
+               (_voicePhase == VoicePhase::Bound || _voicePhase == VoicePhase::Ready ||
+                _voicePhase == VoicePhase::Retry || _voicePhase == VoicePhase::TimedOut ||
+                _voicePhase == VoicePhase::Cancelled);
+    }
+
+    static PixelRect handsFreeButton(const PixelRect& r) {
+        return {static_cast<int16_t>(r.x + r.w - 192), static_cast<int16_t>(r.y + 1), 104, 44};
+    }
+
+    static constexpr const char* handsFreePrompt() {
+        return "唤醒后自动收音并上传\n相似声音可能误触发\n每轮消耗一次语音额度\n播报后可直接追问两次";
+    }
+
+    bool voiceCanPress() const {
+        return _voicePhase == VoicePhase::Bound || _voicePhase == VoicePhase::Ready ||
+               _voicePhase == VoicePhase::Retry || _voicePhase == VoicePhase::Starting ||
+               _voicePhase == VoicePhase::Recording || _voicePhase == VoicePhase::TimedOut ||
+               _voicePhase == VoicePhase::Cancelled;
+    }
+
+    bool showVoiceNotice() const {
+        // Manual capture can fail even when no wake word has been learned.
+        // Never cover a pending choice or a specific worker failure.
+        return *_handsFreeNotice && (_voicePhase == VoicePhase::Ready || _voicePhase == VoicePhase::Bound);
+    }
+
+    static PixelRect voiceButton(const PixelRect& r) {
+        const int16_t height = r.h >= 320 ? 80 : r.h >= 260 ? 60 : 44;
+        return {static_cast<int16_t>(r.x + 12), static_cast<int16_t>(r.y + r.h - height - 12),
+                static_cast<int16_t>(r.w - 24), height};
+    }
+
+    static PixelRect voiceChoiceButton(const PixelRect& r, bool confirm) {
+        auto button = voiceButton(r);
+        const int width = (button.w - 16) / 2;
+        if (confirm) button.x += button.w - width;
+        button.w = width;
+        return button;
+    }
+
+    static PixelRect voiceBody(const PixelRect& r) {
+        const int top = r.y + (r.w >= 300 && r.h >= 230 ? 46 : 32) + 6;
+        return {static_cast<int16_t>(r.x + 16), static_cast<int16_t>(top),
+                static_cast<int16_t>(r.w - 32), static_cast<int16_t>(voiceButton(r).y - top - 6)};
+    }
+
+    // A clipped or unrenderable label could identify a different device. Keep cancel available.
+    bool voicePromptFits(StripeCanvas& canvas, const PixelRect& r, bool local = false) const {
+        if ((!local && (!_voiceTicket || !_voiceAnswer[0])) || r.x < 0 || r.y < 0 ||
+            r.x + r.w > _width || r.y + r.h > contentHeight()) return false;
+        const auto body = voiceBody(r);
+        const bool large = body.w >= 300 && body.h >= 150;
+        bool readable = true;
+        const char* next = local ? handsFreePrompt() : _voiceAnswer;
+        for (int n = body.h / (large ? 31 : 21); n > 0 && *next; --n) {
+            if (!canvas.voiceLine(next, body.w, large ? 2 : 4, &readable) || !readable) return false;
+            while (*next == ' ' || *next == '\r' || *next == '\n') ++next;
+        }
+        return !*next;
+    }
+
+    static void voiceCentered(StripeCanvas& canvas, int cx, int cy, const char* text,
+                              int width, uint16_t color, uint8_t scale) {
+        if (!canvas.intersectsRows(cy - 20, cy + 21)) return;
+        const char* end = text;
+        int used = canvas.voiceLine(end, width, scale);
+        if (*end) {
+            scale = 1;
+            end = text;
+            used = canvas.voiceLine(end, width, scale);
+        }
+        const int height = scale == 2 ? 24 : StripeCanvas::renderedTier(scale) == 4 ? 16 : 12;
+        canvas.text(cx - used / 2, cy - height / 2, text, color, width, scale);
+    }
+
+    static void drawMicrophone(StripeCanvas& canvas, int cx, int cy, uint16_t ink) {
+        constexpr int u = 3;
+        canvas.roundedRect(cx - 2*u, cy - 5*u, 4*u + 1, 7*u, 2*u, ink, ink);
+        canvas.fillRect(cx - 1, cy + 3*u, 3, 2*u, ink);
+        canvas.fillRect(cx - 2*u, cy + 5*u, 4*u + 1, 2, ink);
+        for (int side : {-1, 1}) {
+            for (int d = 0; d < 2; ++d) {
+                canvas.line(cx + side*(3*u + d), cy - u, cx + side*(3*u + d), cy + u, ink);
+                canvas.line(cx + side*(3*u + d), cy + u, cx + side*u, cy + 3*u + d, ink);
+                canvas.line(cx + side*u, cy + 3*u + d, cx, cy + 3*u + d, ink);
+            }
+        }
+    }
+
+    // Decorative waveform, never presented as a live audio level.
+    static void voiceWave(StripeCanvas& canvas, int cx, int cy, uint16_t ink, uint16_t paper) {
+        if (!canvas.intersectsRows(cy - 24, cy + 25)) return;
+        constexpr int heights[] = {5, 13, 18, 8, 22, 15, 8, 13, 5};
+        for (int i = 0; i < 9; ++i) {
+            const int h = heights[i];
+            const auto color = blend565(ink, paper, 255 - (i < 4 ? 4-i : i-4) * 12);
+            canvas.roundedRect(cx + (i - 4)*12 - 4, cy - h, 8, 2*h, 4, color, color);
+        }
+    }
+
+    void voiceSetup(StripeCanvas& canvas, const PixelRect& r, const Palette& p) const {
+        const int cx = r.x + r.w/2, cy = r.y + (r.h + 46)/2;
+        if (!_voiceAddress[0]) {
+            voiceCentered(canvas, cx, cy - 20, "请先连接无线网络", r.w - 24, p.text, 2);
+            voiceCentered(canvas, cx, cy + 22, "联网后会显示绑定地址", r.w - 24, p.muted, 4);
+            return;
+        }
+        voiceCentered(canvas, cx, cy - 98, "用同一网络的手机打开", r.w - 20, p.text, 2);
+        const auto back = blend565(p.accent, p.card, 26);
+        canvas.roundedRect(r.x + 22, cy - 70, r.w - 44, 54, 12, back, back);
+        voiceCentered(canvas, cx, cy - 43, _voiceAddress, r.w - 54, p.accent, 2);
+        voiceCentered(canvas, cx, cy + 20, "设备配置 / MCP配置", r.w - 20, p.text, 2);
+        voiceCentered(canvas, cx, cy + 62, "选择「绑定独立语音」", r.w - 20, p.text, 2);
+        voiceCentered(canvas, cx, cy + 106, "绑定一次，以后直接按住说话", r.w - 20, p.muted, 4);
+    }
+
+    size_t voicePageEnd(StripeCanvas& canvas, const PixelRect& r) const {
+        const bool large = r.w >= 300 && r.h >= 150 && strlen(_voiceAnswer) <= 255;
+        const char* next = _voiceAnswer;
+        for (int n = r.h / (large ? 31 : 21); n > 0 && *next; --n) {
+            canvas.voiceLine(next, r.w, large ? 2 : 4);
+            while (*next == ' ' || *next == '\r' || *next == '\n') ++next;
+        }
+        return _voiceOffset + (next - _voiceAnswer);
+    }
+
+    void drawVoiceAnswer(StripeCanvas& canvas, const PixelRect& r, const Palette& p,
+                         bool local = false) const {
+        // Keep the original confirmation measurement and size. Longer replies
+        // use the native 16px font to fit more complete sentences.
+        const bool center = local || _voicePhase == VoicePhase::Confirm;
+        const char* answer = local ? handsFreePrompt() : _voiceAnswer;
+        const bool large = r.w >= 300 && r.h >= 150 && (center || strlen(answer) <= 255);
+        const int step = large ? 31 : 21;
+        const int lines = r.h / step;
+        const uint8_t scale = large ? 2 : 4;
+        const char* next = answer;
+        int visible = lines;
+        if (center) {
+            visible = 0;
+            while (*next && visible < lines) {
+                canvas.voiceLine(next, r.w, scale);
+                while (*next == ' ' || *next == '\r' || *next == '\n') ++next;
+                ++visible;
+            }
+            next = answer;
+        }
+        const int top = r.y + (r.h - visible * step) / 2;
+        for (int i = 0; *next && i < lines; ++i) {
+            const int y = top + i * step;
+            const char* start = next;
+            const int used = canvas.voiceLine(next, r.w, scale);
+            // FontPosTop uses the reference ascent, not the actual glyph's
+            // bounding box. GB2312 strokes can start above y, also at X2.
+            // Leave the final pixel clip to U8g2 on both neighbouring stripes.
+            if (canvas.intersectsRows(y - 6, y + step + 6)) {
+                if (i + 1 == lines && *next) {
+                    canvas.text(r.x, y, start, p.text, r.w, scale);
+                    break;
+                }
+                char line[sizeof(_voiceAnswer)];
+                memcpy(line, start, next - start);
+                line[next - start] = 0;
+                const int offset = center ? (r.w - used) / 2 : 0;
+                canvas.text(r.x + offset, y, line, p.text, r.w - offset, scale);
+            }
+            while (*next == ' ' || *next == '\r' || *next == '\n') ++next;
+        }
+    }
+
+    void drawVoice(StripeCanvas& canvas, const ScreenPanelCardSnapshot& card,
+                   const PixelRect& r, const Palette& p) const {
+        const auto button = voiceButton(r);
+        const bool ready = _voicePhase == VoicePhase::Ready;
+        const bool recording = _voicePhase == VoicePhase::Recording || handsFreeActive();
+        const bool pressed = controlPressed(card, button);
+        const char* state = "未启用";
+        const char* hint = "请开启音频与语音助手";
+        const char* action = "语音未启用";
+        switch (_voicePhase) {
+            case VoicePhase::Disabled: break;
+            case VoicePhase::Unpaired:
+                state = "待绑定"; hint = "请在 MCP 配置中绑定"; action = "等待绑定"; break;
+            case VoicePhase::Pair:
+                state = "待确认"; hint = "请在设备管理页确认"; action = "等待确认"; break;
+            case VoicePhase::Opening:
+                state = "连接中"; hint = "正在验证语音授权"; action = "请稍候"; break;
+            case VoicePhase::Ready:
+                state = _voiceTextOnly ? "仅文字" : *_voiceAnswer ? "可追问" : "已就绪";
+                if (!strcmp(_voiceAnswer, "正在处理")) state = "执行中";
+                hint = "松开上传，移出取消";
+                action = *_voiceAnswer ? "按住说话，松开上传" : "按住说话"; break;
+            case VoicePhase::Starting:
+                state = "准备中"; hint = "看到录音中再说话"; action = "保持按住"; break;
+            case VoicePhase::Recording:
+                state = "录音中"; hint = "移出按钮可取消"; action = "松开上传"; break;
+            case VoicePhase::Listening:
+                state = "请说话"; hint = "说完停顿，自动发送";
+                action = *_voiceAnswer ? "可直接追问，轻触取消" : "轻触取消"; break;
+            case VoicePhase::HandsFreeRecording:
+                state = "录音中"; hint = "说完停顿，自动发送"; action = "轻触取消"; break;
+            case VoicePhase::Sending:
+                state = "处理中"; hint = "识别、思考与生成语音"; action = "请稍候"; break;
+            case VoicePhase::Speaking:
+                state = "播报中"; hint = "正在播放回答"; action = "轻触停止播报"; break;
+            case VoicePhase::Closing:
+                state = "结束中"; hint = "正在结束会话"; action = "请稍候"; break;
+            case VoicePhase::Muted:
+                state = "已静音"; hint = "请开启音量"; action = "当前静音"; break;
+            case VoicePhase::Failed:
+                state = "连接失败"; hint = "请检查网络并重新授权"; action = "等待授权"; break;
+            case VoicePhase::Bound:
+                state = _wakeWord[0] ? "待唤醒" : "已绑定"; hint = "松开上传，移出取消"; action = "按住说话"; break;
+            case VoicePhase::Offline:
+                state = "未就绪"; hint = "等待联网和校时"; action = "请稍候"; break;
+            case VoicePhase::Retry:
+                state = "未完成"; hint = *_voiceAnswer ? _voiceAnswer : "请稍后重试"; action = "按住重试"; break;
+            case VoicePhase::TimedOut:
+                state = "已超时"; hint = "未发送，请在五秒内松开"; action = "按住重试"; break;
+            case VoicePhase::Cancelled:
+                state = "已取消"; hint = "录音未发送"; action = "按住说话"; break;
+            case VoicePhase::Confirm:
+                state = "待确认"; hint = "请取消并重试"; break;
+        }
+        const bool canPress = voiceCanPress();
+        const bool toggle = showHandsFree(r);
+        const bool local = toggle && _handsFreeConfirm;
+        if (toggle && _handsFreeEnabled && (ready || _voicePhase == VoicePhase::Bound))
+            action = "也可按住说话";
+        const bool confirming = local || _voicePhase == VoicePhase::Confirm;
+        if (local) state = "待确认";
+        const uint16_t accent = recording ? p.danger : (confirming || _voicePhase == VoicePhase::Failed) ? p.warning : p.accent;
+        const int cx = r.x + r.w/2;
+        const bool roomy = r.w >= 300 && r.h >= 230;
+        const int header = roomy ? 46 : 32;
+        if (canvas.intersectsRows(r.y, r.y + header + 1)) {
+            const int badge = r.x + r.w - 80, cy = r.y + header/2;
+            const char* title = local ? "开启免提？" : card.title[0] ? card.title : "AI 语音";
+            const bool timed = !local && confirming && roomy && _voiceSeconds;
+            if (roomy) drawSymbol(canvas, Symbol::Voice, r.x + 23, cy, p.accent);
+            const int titleX = r.x + (roomy ? 40 : 12);
+            const int titleRight = toggle && !local ? handsFreeButton(r).x : badge - (timed ? 68 : 0);
+            canvas.text(titleX, cy - (roomy ? 8 : 6), title, p.text, titleRight - titleX - 6, roomy ? 4 : 1);
+            if (toggle && !local) {
+                const auto area = handsFreeButton(r);
+                const auto color = _handsFreeEnabled ? p.success : p.accent;
+                const auto fill = blend565(color, p.card, controlPressed(card, area) ? 65 : 26);
+                // Inset the fill without reducing the 44 px touch target.
+                canvas.roundedRect(area.x, area.y + 6, area.w, area.h - 12, 12, fill, p.background == 0 ? color : fill);
+                voiceCentered(canvas, area.x + area.w/2, cy, _handsFreeEnabled ? "关闭免提" : "开启免提",
+                              area.w - 6, color, 4);
+            }
+            if (timed) {
+                char countdown[16];
+                snprintf(countdown, sizeof(countdown), "%u 秒", unsigned(_voiceSeconds));
+                voiceCentered(canvas, badge - 35, cy, countdown, 62, p.text, 4);
+            }
+            canvas.roundedRect(badge, cy - 10, 70, 21, 10, blend565(accent, p.card, 24), p.card);
+            canvas.circle(badge + 10, cy, 3, ready || _voicePhase == VoicePhase::Bound ? p.success : accent, true);
+            voiceCentered(canvas, badge + 41, cy, state, 52, p.text, 1);
+        }
+        if (r.w >= 300 && r.h >= 310 && needsVoiceAddress()) {
+            voiceSetup(canvas, r, p);
+            return;
+        }
+        const auto body = voiceBody(r);
+        const int top = body.y;
+        const int space = body.h;
+        const bool large = r.w >= 300 && space >= 150;
+        if (canvas.intersectsRows(top - 6, top + space + 6)) {
+            if (local) {
+                drawVoiceAnswer(canvas, body, p, true);
+            } else if (showVoiceNotice()) {
+                voiceCentered(canvas, cx, top + space/2, _handsFreeNotice, body.w, p.warning, 2);
+            } else if (*_voiceAnswer && (ready || confirming || _voicePhase == VoicePhase::Speaking ||
+                                  _voicePhase == VoicePhase::Listening)) {
+                drawVoiceAnswer(canvas, body, p);
+            } else if (recording) {
+                char countdown[32];
+                snprintf(countdown, sizeof(countdown), "还剩 %d 秒", _voiceSeconds);
+                const int cy = top + space/2;
+                voiceCentered(canvas, cx, cy - (large ? 50 : 0), countdown, r.w - 20, p.text, roomy ? 2 : 1);
+                if (large) {
+                    for (int i = 0; i < 5; ++i) {
+                        const auto color = i < _voiceSeconds ? accent : p.cardBorder;
+                        canvas.roundedRect(cx - 122 + i*50, cy - 5, 44, 10, 5, color, color);
+                    }
+                    voiceCentered(canvas, cx, cy + 50, hint, r.w - 20, p.text, 2);
+                }
+            } else {
+                const int cy = top + space / 2;
+                const bool learned = toggle && (ready || _voicePhase == VoicePhase::Bound);
+                if (learned && _handsFreeEnabled) hint = "听到「我在」后提问";
+                const bool idle = large && (ready || _voicePhase == VoicePhase::Bound);
+                if (large) voiceWave(canvas, cx, cy - (idle ? 34 : 22), accent, p.card);
+                if (idle) {
+                    voiceCentered(canvas, cx, cy + 12, learned ? _wakeWord : "在触屏说话", body.w, p.text, 2);
+                    if (learned && !_handsFreeEnabled) hint = "开启免提后，听到「我在」即可提问";
+                } else if (learned && _handsFreeEnabled) {
+                    hint = _wakeWord;
+                }
+                voiceCentered(canvas, cx, cy + (idle ? 48 : large ? 32 : 0), hint,
+                              body.w, idle ? p.muted : p.text, idle ? 4 : roomy ? 2 : 1);
+            }
+        }
+        if (!canvas.intersectsRows(button.y, button.y + button.h)) return;
+        if (confirming) {
+            const bool allowed = voicePromptFits(canvas, r, local);
+            for (bool confirm : {false, true}) {
+                const auto area = voiceChoiceButton(r, confirm);
+                const bool enabled = confirm ? allowed : local || _voiceTicket != 0;
+                const auto color = confirm && allowed ? p.warning : p.cardBorder;
+                const auto fill = enabled && controlPressed(card, area) ? blend565(color, p.text, 50) : color;
+                canvas.roundedRect(area.x, area.y, area.w, area.h, 10, fill, fill);
+                voiceCentered(canvas, area.x + area.w / 2, area.y + area.h / 2,
+                              !confirm ? "取消" : !allowed ? "不可确认" : local ? "确认开启" : "确认",
+                              area.w - 8, enabled ? textOn565(fill) : p.muted, roomy ? 2 : 4);
+            }
+            return;
+        }
+        if (ready && _voiceTextOnly && large) action = "仅文字，按住继续提问";
+        if (ready && *_voiceAnswer && large) {
+            if (voicePageEnd(canvas, body) < _voiceTotal) action = "点正文翻页，按住说话";
+            else if (_voiceOffset) action = "点正文回首页，按住说话";
+        }
+        const auto fill = (canPress || handsFreeActive() || speaking()) ? (pressed ? blend565(accent, p.text, 50) : accent) :
+                                    blend565(p.muted, p.card, 32);
+        canvas.roundedRect(button.x, button.y, button.w, button.h, button.h/2, fill, fill);
+        const bool icon = large && canPress && strlen(action) <= 15;
+        const auto ink = canPress || handsFreeActive() || speaking() ? textOn565(fill) : p.text;
+        if (icon) drawMicrophone(canvas, cx - 66, button.y + button.h/2, ink);
+        voiceCentered(canvas, cx + (icon ? 18 : 0), button.y + button.h/2, action,
+                      button.w - (icon ? 60 : 14), ink, roomy ? 2 : 4);
+    }
+#endif
 
     void drawAction(StripeCanvas& canvas, const ScreenPanelCardSnapshot& card,
                     const PixelRect& rect, const Palette& palette) const {
@@ -1477,14 +2126,29 @@ private:
         const int16_t buttonW = rect.w - 20;
         const int16_t buttonH = std::min<int16_t>(44, rect.h - (buttonY - rect.y) - 6);
         const bool pressed = controlPressed(card, {buttonX, buttonY, buttonW, buttonH});
-        canvas.roundedRect(buttonX, buttonY, buttonW, buttonH, 4,
-                           unconfigured || card.pending ? palette.cardBorder :
-                               pressed ? palette.accent : blend565(palette.accent, palette.card, 20),
+        const bool spacious = rect.w >= 180 && rect.h >= 120;
+        const bool local = card.kind == ScreenCardKind::SYSTEM && !strcmp(card.systemActionId, "local-audio");
+        const bool filled = !unconfigured && !card.pending && (pressed || (local && spacious));
+        const auto fill = unconfigured || card.pending ? palette.cardBorder :
+            filled ? local && pressed ? blend565(palette.accent, palette.text, 55) : palette.accent :
+            blend565(palette.accent, palette.card, 20);
+        canvas.roundedRect(buttonX, buttonY, buttonW, buttonH, spacious ? 14 : 5, fill,
                            unconfigured ? palette.cardBorder : palette.accent);
-        canvas.text(buttonX + 8, buttonY + (buttonH - 12) / 2,
-                    unconfigured ? "待配置" : card.pending ? "执行中" : card.kind == ScreenCardKind::SYSTEM ? (!strcmp(card.systemActionId, "sleep") ? "轻触息屏 / 触摸唤醒" : card.title) : "执行一次",
-                    unconfigured || card.pending ? palette.muted :
-                        pressed ? textOn565(palette.accent) : palette.accent, buttonW - 16, 1);
+        const char* label = unconfigured ? "待配置" : card.pending ? "执行中" :
+            card.kind != ScreenCardKind::SYSTEM ? "执行一次" :
+            !strcmp(card.systemActionId, "sleep") ? "轻触息屏 / 触摸唤醒" :
+#if FASTBEE_ENABLE_VOICE_CHAT
+            !strcmp(card.systemActionId, "voice-chat") && showVoiceNotice() ? _handsFreeNotice :
+#endif
+            local || !strcmp(card.systemActionId, "voice-chat") ? card.value : card.title;
+        const int width = std::max<int>(1, buttonW - 16);
+        const char* end = label;
+        const auto tier = spacious ? 4 : 1;
+        const int used = canvas.lineWidth(end, width, tier);
+        const int height = StripeCanvas::renderedTier(tier) == 4 ? 16 : 12;
+        canvas.text(buttonX + (buttonW - used) / 2, buttonY + (buttonH - height) / 2,
+                    label, unconfigured || card.pending ? palette.muted :
+                        filled ? textOn565(fill) : palette.accent, width, tier);
     }
 
     void drawNumberControl(StripeCanvas& canvas,
@@ -1547,14 +2211,6 @@ private:
 
     void drawClock(StripeCanvas& canvas, const PixelRect& rect,
                    const Palette& palette) const {
-        if (rect.w >= 240 && rect.h >= 110) {
-            const int16_t cx = rect.x + rect.w - 43, cy = rect.y + rect.h / 2 + 3;
-            const uint16_t color = blend565(palette.accent, palette.card, 48);
-            canvas.circle(cx, cy, 25, color, false);
-            canvas.circle(cx, cy, 19, color, false);
-            canvas.line(cx, cy, cx, cy - 11, palette.accent);
-            canvas.line(cx, cy, cx + 9, cy + 5, palette.accent);
-        }
         time_t now = time(nullptr);
         struct tm timeInfo {};
         if (now < 1609459200 || !localtime_r(&now, &timeInfo)) {
@@ -1566,10 +2222,38 @@ private:
         char dateText[16];
         strftime(clockText, sizeof(clockText), "%H:%M", &timeInfo);
         strftime(dateText, sizeof(dateText), "%Y-%m-%d", &timeInfo);
-        canvas.text(rect.x + 9, rect.y + (rect.h >= 80 ? 34 : 28), clockText,
-                    palette.text, rect.w - 18, 2);
-        canvas.text(rect.x + 9, rect.y + rect.h - 20, dateText,
-                    palette.muted, rect.w - 18, 1);
+        if (rect.w >= 168 && rect.h >= 224) {
+            const int x = rect.x + rect.w / 2, y = rect.y + rect.h / 3;
+            const int radius = std::min<int>(44, rect.h / 6);
+            canvas.circle(x, y, radius, blend565(palette.accent, palette.card, 25), true);
+            for (int i = 0; i < 12; ++i) {
+                const float angle = i * 0.523599f;
+                canvas.circle(x + sinf(angle) * (radius - 6), y - cosf(angle) * (radius - 6),
+                              i % 3 ? 1 : 2, palette.muted, true);
+            }
+            auto hand = [&](float angle, int length, uint16_t color) {
+                const int dx = sinf(angle) * length, dy = -cosf(angle) * length;
+                canvas.line(x, y, x + dx, y + dy, color);
+                canvas.line(x + 1, y, x + 1 + dx, y + dy, color);
+            };
+            hand((timeInfo.tm_hour % 12 + timeInfo.tm_min / 60.0f) * 0.523599f, radius / 2, palette.text);
+            hand(timeInfo.tm_min * 0.10472f, radius - 11, palette.accent);
+            canvas.circle(x, y, 3, palette.accent, true);
+            const char* end = clockText;
+            const int clockWidth = canvas.lineWidth(end, rect.w - 16, 3);
+            canvas.text(x - clockWidth / 2, rect.y + rect.h * 3 / 5 - 8, clockText, palette.text, rect.w - 16, 3);
+            end = dateText;
+            const int dateWidth = canvas.lineWidth(end, rect.w - 16, 4);
+            canvas.text(x - dateWidth / 2, rect.y + rect.h * 4 / 5, dateText, palette.muted, rect.w - 16, 4);
+            return;
+        }
+        const bool spacious = rect.w >= 144 && rect.h >= 120;
+        const int left = spacious ? 15 : 9;
+        const int width = std::max<int>(1, rect.w - left * 2);
+        canvas.text(rect.x + left, rect.y + (spacious ? rect.h/2 - 16 : rect.h >= 80 ? 34 : 28),
+                    clockText, palette.text, width, spacious ? 3 : 2);
+        canvas.text(rect.x + left, rect.y + rect.h - (spacious ? 29 : 20), dateText,
+                    palette.muted, width, spacious ? 4 : 1);
     }
 
     void drawWeatherIcon(StripeCanvas& canvas, const char* condition,
@@ -1628,10 +2312,10 @@ private:
             return;
         }
         if (cloud || rain || snow || thunder) {
-            canvas.circle(x - 8, y, 9, color, true);
-            canvas.circle(x + 2, y - 5, 12, color, true);
-            canvas.circle(x + 12, y + 1, 8, color, true);
-            canvas.fillRect(x - 16, y, 36, 10, color);
+            canvas.circle(x - 11, y + 1, 9, color, true);
+            canvas.circle(x + 1, y - 4, 13, color, true);
+            canvas.circle(x + 12, y + 2, 8, color, true);
+            canvas.fillRect(x - 11, y + 1, 23, 9, color);
             if (thunder) {
                 canvas.line(x + 2, y + 12, x - 4, y + 20, palette.warning);
                 canvas.line(x - 4, y + 20, x + 2, y + 19, palette.warning);
@@ -1657,35 +2341,59 @@ private:
 
     void drawWeather(StripeCanvas& canvas, const ScreenPanelCardSnapshot& card,
                      const PixelRect& rect, const Palette& palette) const {
-        const bool unconfigured = !card.sourceRef[0];
-        const int16_t iconX = rect.x + std::min<int16_t>(42, rect.w / 4);
-        const int16_t iconY = rect.y + rect.h / 2 + 7;
-        drawWeatherIcon(canvas, unconfigured ? "cloudy" : card.weatherCondition, iconX, iconY,
-                        palette.muted, palette);
-        const int16_t textX = iconX + 28;
-        if (unconfigured) {
-            canvas.text(textX, rect.y + 28, "待配置", palette.muted,
-                        rect.x + rect.w - textX - 8, 2);
-            canvas.text(rect.x + 9, rect.y + rect.h - 18, "请在设备屏幕绑定天气",
-                        palette.muted, rect.w - 18, 1);
+        if (rect.w < 52 || rect.h < 48) return;
+        const bool unconfigured = !card.sourceRef[0] || !strcmp(card.error, "binding_unconfigured");
+        const char* reason = card.weatherReason[0] ? card.weatherReason : card.error[0] ? "unknown" : "none";
+        const bool current = !unconfigured && card.quality == ScreenValueQuality::GOOD &&
+            card.hasWeatherTemperature && std::isfinite(card.weatherTemperature) && !card.error[0] &&
+            !strcmp(reason, "none");
+        const int x = rect.x + rect.w / 2, width = rect.w - 16;
+        auto center = [&](const char* text, int y, uint16_t color, uint8_t tier) {
+            const char* end = text;
+            int used = canvas.lineWidth(end, width, tier);
+            if (*end && tier != 1) {
+                tier = 1; end = text;
+                used = canvas.lineWidth(end, width, tier);
+            }
+            canvas.text(x - used / 2, rect.y + y, text, color, width, tier);
+        };
+        if (!current) {
+            const char* status = unconfigured ? "待配置" :
+                weatherStatusText(reason, false, card.quality == ScreenValueQuality::STALE);
+            center(status, std::max<int>(27, rect.h / 2 - 8), palette.muted, rect.h >= 72 ? 4 : 1);
+            if (unconfigured && rect.h >= 104)
+                center("请在设备屏幕绑定天气", rect.h - 27, palette.muted, 1);
             return;
         }
-        char temperature[20] = "--";
-        if (card.hasWeatherTemperature) {
-            snprintf(temperature, sizeof(temperature), "%.1f C",
-                     static_cast<double>(card.weatherTemperature));
-        } else if (card.value[0]) {
-            snprintf(temperature, sizeof(temperature), "%s %s",
-                     card.value, card.unit);
+        char temperature[20];
+        snprintf(temperature, sizeof(temperature), "%.1f °C", static_cast<double>(card.weatherTemperature));
+        if (rect.w >= 168 && rect.h >= 224) {
+            const int y = rect.y + rect.h / 3;
+            canvas.circle(x, y, 40, blend565(palette.accent, palette.card, 25), true);
+            drawWeatherIcon(canvas, card.weatherCondition, x, y, palette.accent, palette);
+            center(temperature, rect.h * 3 / 5 - 8, palette.text, 3);
+            char detail[96];
+            snprintf(detail, sizeof(detail), "%s%s%s", card.weatherCity,
+                     card.weatherCity[0] && card.weatherDescription[0] ? "  " : "", card.weatherDescription);
+            center(detail, rect.h * 4 / 5, palette.muted, 4);
+        } else {
+            const bool icon = rect.w >= 176 && rect.h >= 112;
+            if (icon) drawWeatherIcon(canvas, card.weatherCondition, rect.x + 32,
+                                      rect.y + rect.h / 2 + 3, palette.accent, palette);
+            const int left = icon ? 62 : 8, available = rect.w - left - 8;
+            canvas.text(rect.x + left, rect.y + 30, temperature, palette.text, available,
+                        rect.h >= 84 && available >= 110 ? 2 : 1);
+            if (rect.h >= 82) canvas.text(rect.x + left, rect.y + 60, card.weatherCity, palette.muted, available, 1);
+            if (rect.h >= 106) canvas.text(rect.x + left, rect.y + 81, card.weatherDescription, palette.muted, available, 1);
         }
-        canvas.text(textX, rect.y + 28, temperature,
-                    palette.text, rect.x + rect.w - textX - 8, 2);
-        const int16_t statusY = rect.y + rect.h - 18;
-        const char* detail = card.weatherCity[0] ? card.weatherCity : qualityText(card.quality);
-        canvas.text(textX, rect.y + 57, detail, palette.muted, rect.x + rect.w - textX - 8, 1);
-        const char* reason = card.weatherReason[0] ? card.weatherReason : card.error[0] ? "unknown" : "none";
-        canvas.text(rect.x + 9, statusY, weatherStatusText(reason, card.hasWeatherTemperature,
-                    card.quality == ScreenValueQuality::STALE), palette.muted, rect.w - 18, 1);
+#if FASTBEE_RGB_SCAN_TELEMETRY == 1 && (FASTBEE_BOARD_OSPTEK_4PRO || FASTBEE_RGB_REQUIRE_BOUNCE)
+        if (rect.w >= 168 && rect.h >= 224 && rect.x >= 0 && rect.y >= 0 &&
+            rect.x + rect.w <= _width && rect.y + rect.h <= contentHeight() &&
+            card.weatherCity[0] && card.weatherDescription[0]) {
+            _weatherVisible = true;
+            _weather10 = static_cast<int>(std::lround(static_cast<double>(card.weatherTemperature) * 10));
+        }
+#endif
     }
 
     void drawConfirmation(StripeCanvas& canvas,
@@ -1738,9 +2446,29 @@ private:
     }
 
     IDisplayBackend* _display = nullptr;
+#if FASTBEE_ENABLE_VOICE_CHAT
+    VoicePhase _voicePhase = VoicePhase::Disabled;
+    uint32_t _voiceTicket = 0;
+    bool _voiceTextOnly = false;
+    uint8_t _voiceSeconds = 0;
+    char _voiceAddress[16]{};
+    size_t _voiceOffset = 0, _voiceTotal = 0;
+    char _voiceAnswer[1025]{};
+    char _wakeWord[19]{};
+    char _handsFreeNotice[64]{};
+    bool _handsFreeEnabled = false;
+    bool _handsFreeConfirm = false;
+#endif
     char _pressedCard[41]{};
     uint16_t _pressedX = 0, _pressedY = 0;
     bool _navigationOpen = false;
+#if FASTBEE_BOARD_OSPTEK_4PRO
+    uint8_t _pictureBrightness = 100;
+#endif
+#if FASTBEE_RGB_SCAN_TELEMETRY == 1 && (FASTBEE_BOARD_OSPTEK_4PRO || FASTBEE_RGB_REQUIRE_BOUNCE)
+    mutable bool _weatherVisible = false;
+    mutable int _weather10 = 0;
+#endif
     uint16_t* _buffer = nullptr;
     StripeChangeCache _stripeCache;
     StripeChangeCache::Entry* _stripeEntries = nullptr;

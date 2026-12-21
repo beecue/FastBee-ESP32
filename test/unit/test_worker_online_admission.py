@@ -63,6 +63,11 @@ int main(){
     // C3, PSRAM, and non-WiFi classic configurations retain their admission.
     CHIP_IS_CLASSIC_ESP32=false;FastBee::MemoryBudget::free=12288;assert(hasWorkerPoolMemoryHeadroom(false));
     FastBee::MemoryBudget::free=12287;assert(!hasWorkerPoolMemoryHeadroom(false));
+    // A delayed first worker must leave 25,600 internal bytes online.
+    FastBee::MemoryBudget::free=37887;assert(!hasWorkerPoolMemoryHeadroom(false,false,true));
+    FastBee::MemoryBudget::free=37888;assert(hasWorkerPoolMemoryHeadroom(false,false,true));
+    FastBee::MemoryBudget::largest=8191;assert(!hasWorkerPoolMemoryHeadroom(false,false,true));
+    FastBee::MemoryBudget::largest=8192;
     FastBee::MemoryBudget::free=40000;CHIP_IS_CLASSIC_ESP32=true;
     FASTBEE_USE_PSRAM=1;assert(hasWorkerPoolMemoryHeadroom(false));FASTBEE_USE_PSRAM=0;
     FASTBEE_ENABLE_ETHERNET=1;assert(hasWorkerPoolMemoryHeadroom(false));FASTBEE_ENABLE_ETHERNET=0;

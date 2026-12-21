@@ -132,6 +132,10 @@ void AiRouteHandler::handleConfigGet(AsyncWebServerRequest* request) {
     AiConfigStore::writePublicJson(config, output, features.isUserEnabled("aiAssistant"),
         features.shouldEnable("aiAssistant"), features.runtimeDisableReason("aiAssistant"));
     output["localCompiled"] = FASTBEE_ENABLE_AI != 0;
+#if FASTBEE_ENABLE_VOICE_CHAT
+    output["voiceChat"] = features.shouldEnable("voiceChat") && features.shouldEnable("audio");
+    output["voiceBinding"] = true;
+#endif
     output["mcpConfigBridge"] = FASTBEE_ENABLE_MCP_CONFIG != 0;
     ctx_->sendSuccess(request, data);
 }

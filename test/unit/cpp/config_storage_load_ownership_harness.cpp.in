@@ -1,6 +1,7 @@
 #include <ArduinoJson.h>
 #include <cassert>
 #include <cstdlib>
+#include <ctime>
 #include <iostream>
 #include <map>
 #include <string>
@@ -47,21 +48,110 @@ struct CountingAllocator : ArduinoJson::Allocator {
 };
 using String = std::string;
 constexpr int FILE_READ = 0;
+#define LOG_ERRORF(...) ((void)0)
+#define LOG_WARNINGF(...) ((void)0)
 struct File {
-    const std::string* text; size_t index = 0;
+    const std::string* text;
+    unsigned &openHandles, &mtimeReads;
+    size_t index = 0;
     explicit operator bool() const { return text; }
     int read() { return text && index < text->size() ? static_cast<unsigned char>((*text)[index++]) : -1; }
     size_t readBytes(char* output, size_t count) {
         size_t n = 0; for(; n<count; ++n) {int c=read(); if(c<0) break; output[n]=static_cast<char>(c);} return n;
     }
-    void close() {}
+    time_t getLastWrite() { assert(text); ++mtimeReads; return 123; }
+    void close() { assert(text && openHandles); --openHandles; text=nullptr; }
 };
 struct Filesystem {
     std::map<String, String> files;
-    File open(const String& path, int) {auto i=files.find(path); return {i==files.end()?nullptr:&i->second};}
+    unsigned opens=0, openHandles=0, mtimeReads=0, failOpen=0;
+    bool failRename=false;
+    File open(const String& path, int) {
+        assert(!openHandles);
+        auto i=files.find(path);
+        if (++opens==failOpen || i==files.end()) return {nullptr,openHandles,mtimeReads};
+        ++openHandles;
+        return {&i->second,openHandles,mtimeReads};
+    }
+    void remove(const String& path) { assert(!openHandles); files.erase(path); }
+    bool rename(const String& from, const String& to) {
+        assert(!openHandles && !files.count(to));
+        if (failRename) return false;
+        files[to]=files.at(from);
+        files.erase(from);
+        return true;
+    }
 } LittleFS;
+struct ConfigCacheEntry {
+    String rawJson;
+    bool dirty=false;
+    time_t fileModifyTime=123;
+    unsigned lastLoadTime=1, accessCount=0;
+};
+struct CacheLock {
+    explicit CacheLock(int) {}
+    explicit operator bool() const { return true; }
+};
+struct ConfigStorage {
+    bool _initialized=true;
+    bool initializeInternal() { return false; }
+    bool loadJSONConfigImpl(const String&, JsonDocument&);
+#if FASTBEE_ENABLE_STORAGE_CACHE
+    int _cacheMutex=0;
+    ConfigCacheEntry* entry=nullptr;
+    time_t cachedTime=-1;
+    ConfigCacheEntry* findInCache(const String&) { return entry; }
+    void updateCacheEntry(const String& path, const JsonDocument& doc, time_t t) {
+        assert(path=="cfg" && doc["v"]==321);
+        cachedTime=t;
+    }
+#endif
+};
 @ORACLE@
 @PRODUCTION@
+
+static unsigned checkLoadFileAccess() {
+    const String valid=R"({"v":321})";
+    JsonDocument out;
+    ConfigStorage store;
+    LittleFS.files["cfg"]=valid;
+    assert(store.loadJSONConfigImpl("cfg",out) && out["v"]==321);
+    const unsigned coldOpens=LittleFS.opens;
+    assert(!LittleFS.openHandles && LittleFS.mtimeReads==FASTBEE_ENABLE_STORAGE_CACHE);
+#if FASTBEE_ENABLE_STORAGE_CACHE
+    assert(store.cachedTime==123);
+    LittleFS.opens=0;
+    LittleFS.failOpen=2;
+    assert(store.loadJSONConfigImpl("cfg",out) && store.cachedTime==0);
+    assert(!LittleFS.openHandles && LittleFS.opens==2);
+    for (bool dirty : {false,true}) {
+        LittleFS.opens=0;
+        ConfigCacheEntry entry;
+        entry.rawJson=R"({"v":777})";
+        entry.dirty=dirty;
+        store.entry=&entry;
+        assert(store.loadJSONConfigImpl("cfg",out) && out["v"]==777);
+        assert(entry.accessCount==1 && !LittleFS.openHandles && LittleFS.opens==unsigned(!dirty));
+        store.entry=nullptr;
+    }
+#endif
+    for (bool failRename : {false,true}) {
+        LittleFS=Filesystem{};
+        LittleFS.files["cfg"]="{";
+        LittleFS.files["cfg.bak"]=valid;
+        LittleFS.failRename=failRename;
+        assert(store.loadJSONConfigImpl("cfg",out) && out["v"]==321);
+        assert(!LittleFS.openHandles && LittleFS.opens==2+FASTBEE_ENABLE_STORAGE_CACHE);
+        assert(LittleFS.mtimeReads==FASTBEE_ENABLE_STORAGE_CACHE);
+        assert(LittleFS.files.size()==1 && LittleFS.files.at(failRename?"cfg.bak":"cfg")==valid);
+    }
+    LittleFS=Filesystem{};
+    LittleFS.files["cfg.bak"]="[";
+    assert(!store.loadJSONConfigImpl("cfg",out));
+    assert(!LittleFS.openHandles && LittleFS.opens==2 && !LittleFS.mtimeReads);
+    assert(LittleFS.files.at("cfg.bak")=="[");
+    return coldOpens;
+}
 
 static std::string largeJson() {
     std::string text="{\"rows\":[";
@@ -107,5 +197,8 @@ int main() {
     }
     assert(customAllocator.deallocations>0);
     assert(verifyJsonFile("large")); assert(!verifyJsonFile("broken"));
-    std::cout<<"{\"cases\":7,\"copyPeakBytes\":"<<copyPeak<<",\"ownershipPeakBytes\":"<<ownershipPeak<<",\"customAllocator\":true,\"failurePreservesOld\":true,\"deviceAccess\":false}"<<std::endl;
+    assert(!LittleFS.openHandles);
+    LittleFS=Filesystem{};
+    const unsigned coldOpens=checkLoadFileAccess();
+    std::cout<<"{\"cases\":7,\"copyPeakBytes\":"<<copyPeak<<",\"ownershipPeakBytes\":"<<ownershipPeak<<",\"coldReadOpens\":"<<coldOpens<<",\"customAllocator\":true,\"failurePreservesOld\":true,\"deviceAccess\":false}"<<std::endl;
 }

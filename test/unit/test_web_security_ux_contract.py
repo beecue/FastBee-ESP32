@@ -87,8 +87,16 @@ class WebSecurityUxContractTests(unittest.TestCase):
 
     def test_runtime_managed_peripheral_types_stay_out_of_create_select(self):
         self.assertIn("item.configurable !== false && item.implemented !== false", PERIPHERALS)
-        self.assertIn("item.configurable === false) return", PERIPHERALS)
-        self.assertIn("dynamicGroup.remove()", PERIPHERALS)
+        # The grouped picker now iterates with for...of. Skip only this
+        # descriptor, keeping later choices available and rebuilding once.
+        picker = PERIPHERALS.split("_syncPeripheralTypeSelect(catalog) {", 1)[1].split(
+            "const originalId =", 1)[0]
+        remove = picker.index("""typeSelect.querySelector('optgroup[data-descriptor-types="true"]')?.remove()""")
+        skip = picker.index("if (item.configurable === false || existing.has(value)) continue;")
+        self.assertLess(remove, picker.index("const existing = new Set("))
+        self.assertLess(picker.index("for (const item of catalog)"), skip)
+        self.assertLess(skip, picker.index("dynamicGroup.appendChild(option)"))
+        self.assertIn("existing.add(value)", picker)
         self.assertIn("typeSelect.value = selectedValue", PERIPHERALS)
         self.assertIn("option.hidden = !!item && !configurable", PERIPHERALS)
 

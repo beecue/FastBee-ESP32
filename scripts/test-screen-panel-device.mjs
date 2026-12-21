@@ -15,6 +15,7 @@ function validateWeatherConfig(weather) {
     assert.equal(typeof weather.id, 'string', 'weather source identifier missing');
     assert.equal(typeof weather.enabled, 'boolean', 'weather enabled state missing');
     assert.equal(typeof weather.hasApiKey, 'boolean', 'weather credential presence flag missing');
+    assert.ok(['open-meteo', 'seniverse'].includes(weather.provider ?? 'seniverse'), 'weather provider unsupported');
     assert.equal(typeof weather.location, 'string', 'weather location missing');
     assert.ok([900, 1800, 3600].includes(weather.intervalSeconds), 'weather refresh interval unsupported');
     assert.equal(typeof weather.status?.status, 'string', 'weather runtime status missing');
@@ -22,7 +23,7 @@ function validateWeatherConfig(weather) {
         if (!value || typeof value !== 'object') return;
         for (const [key, nested] of Object.entries(value)) {
             assert.ok(!/^(apiKey|authHeader|password|token|credentials?|raw|url|forecast|remoteChannels|weatherSources)$/i.test(key),
-                'weather API must expose only secret-free Seniverse settings and status');
+                'weather API must expose only secret-free settings and status');
             inspect(nested);
         }
     };

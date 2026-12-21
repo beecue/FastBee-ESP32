@@ -13,7 +13,8 @@ struct Body { size_t total; size_t used; char bytes[1]; };
 const char* weatherSaveMessage(const String& error) {
     if (error.startsWith("Weather revision conflict")) return "天气配置已被修改，请刷新后重试";
     if (error=="Seniverse API key is required") return "请填写心知天气 API Key";
-    if (error=="Choose an existing Seniverse source or create a new source") return "请选择保留的心知天气来源或新建来源";
+    if (error=="Choose an existing weather source or create a new source") return "请选择保留的天气来源或新建来源";
+    if (error=="Open-Meteo does not accept an API key") return "免费天气无需密钥，请刷新后重试";
     if (error=="Selected weather source is unavailable") return "所选天气来源不可用，请重新选择";
     if (error=="Weather rule references unavailable") return "暂时无法检查外设执行绑定，请稍后重试";
     if (error=="Weather migration would remove a referenced source") return "其他天气来源仍被外设执行规则引用，请先调整相关规则的天气绑定（包括停用的规则），再选择保留来源";
@@ -27,7 +28,7 @@ const char* weatherSaveMessage(const String& error) {
 void RemoteResourceRouteHandler::setupRoutes(AsyncWebServer* server) {
     auto retired=[this](AsyncWebServerRequest* r) {
         if (!ctx_->requireAuth(r)) return;
-        ctx_->sendError(r,410,"远程资源已停用，请在设备屏幕的心知天气组件中配置");
+        ctx_->sendError(r,410,"远程资源已停用，请在设备屏幕的天气配置中设置");
     };
     server->on(AsyncURIMatcher::exact("/api/remote-resources"),HTTP_GET,retired);
     server->on(AsyncURIMatcher::exact("/api/remote-resources"),HTTP_POST,retired);

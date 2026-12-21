@@ -11,13 +11,143 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class PeriphExecLazyResultsTests(unittest.TestCase):
-    def test_real_storage_and_manager_admission_recover_without_losing_active_results(self):
+    def test_context_pool_reclaims_payload_before_reuse_without_holding_pool_lock(self):
+        self._exercise_context_pool(expected=0)
+
+    def _exercise_context_pool(self, expected):
+        # The real context, nested rule vectors, pool and mutex guards run
+        # together. Only the RTOS primitives and String allocator are replaced.
+        stubs = r'''
+#pragma once
+#include <atomic>
+#include <cassert>
+#include <cstdint>
+#include <future>
+#include <mutex>
+#include <string>
+#include <thread>
+using TickType_t = uint32_t;
+using SemaphoreHandle_t = std::mutex*;
+constexpr TickType_t portMAX_DELAY = UINT32_MAX;
+constexpr int pdTRUE = 1;
+thread_local unsigned lockDepth = 0;
+SemaphoreHandle_t xSemaphoreCreateMutex() { return new std::mutex; }
+void vSemaphoreDelete(SemaphoreHandle_t m) { delete m; }
+int xSemaphoreTake(SemaphoreHandle_t m, TickType_t timeout) {
+    assert(timeout == portMAX_DELAY);
+    m->lock();
+    ++lockDepth;
+    return pdTRUE;
+}
+void xSemaphoreGive(SemaphoreHandle_t m) { --lockDepth; m->unlock(); }
+#define xSemaphoreTakeRecursive xSemaphoreTake
+#define xSemaphoreGiveRecursive xSemaphoreGive
+std::atomic<int> allocations{0};
+std::atomic<bool> pauseOnce{false};
+std::promise<void> clearing, resumeClear;
+template<class T> struct Counted : std::allocator<T> {
+    template<class U> struct rebind { using other = Counted<U>; };
+    T* allocate(size_t n) {
+        ++allocations;
+        return std::allocator<T>::allocate(n);
+    }
+    void deallocate(T* p, size_t n) {
+        assert(lockDepth == 0);
+        if (pauseOnce.exchange(false)) {
+            clearing.set_value();
+            resumeClear.get_future().wait();
+        }
+        assert(allocations.fetch_sub(1) > 0);
+        std::allocator<T>::deallocate(p, n);
+    }
+};
+using String = std::basic_string<char, std::char_traits<char>, Counted<char>>;
+'''
+        checks = r'''
+#include "AsyncExecTypes.h"
+void fill(AsyncExecContext& ctx) {
+    ctx.receivedValue.assign(256, 'v');
+    ctx.ruleCopy.scriptContent.assign(1024, 's');
+    ctx.ruleCopy.actions.resize(MAX_ACTIONS_PER_RULE);
+    ctx.ruleCopy.triggers.resize(MAX_TRIGGERS_PER_RULE);
+    for (auto& action : ctx.ruleCopy.actions) action.actionValue.assign(128, 'a');
+    for (auto& trigger : ctx.ruleCopy.triggers) trigger.compareValue.assign(128, 't');
+    ctx.operationId = 42;
+    ctx.ordinaryControl.operationDeadlineAt = 123;
+}
+int main() {
+    AsyncExecContextPool pool;
+    AsyncExecContext foreign;
+    pool.release(nullptr);
+    pool.release(&foreign);
+    auto* first = pool.acquire();
+    assert(first && !first->manager && !first->mqtt && !first->taskSlot);
+    fill(*first);
+    assert(allocations >= 2 + MAX_ACTIONS_PER_RULE + MAX_TRIGGERS_PER_RULE);
+    pool.release(first);
+    // Check before reacquisition or pool destruction could conceal retention.
+    if (allocations != 0) return 81;
+    pool.release(first);
+    assert(pool.usedCount() == 0);
+    first = pool.acquire();
+    assert(first && !first->operationId && !first->ordinaryControl.operationDeadlineAt);
+    assert(first->ruleCopy.actions.capacity() == 0 && first->ruleCopy.triggers.capacity() == 0);
+    fill(*first);
+    pauseOnce = true;
+    auto started = clearing.get_future();
+    std::thread owner([&]{ pool.release(first); });
+    started.wait();
+    // A second release while destruction is in progress must be a no-op.
+    pool.release(first);
+    assert(pool.usedCount() == 1);
+    AsyncExecContext* others[AsyncExecContextPool::POOL_SIZE-1];
+    for (auto& ctx : others) {
+        ctx = pool.acquire();
+        assert(ctx && ctx != first);
+        fill(*ctx);
+    }
+    assert(!pool.acquire() && pool.exhaustCount() == 1);
+    resumeClear.set_value();
+    owner.join();
+    auto* reused = pool.acquire();
+    assert(reused == first && !reused->operationId && reused->receivedValue.empty());
+    pool.release(reused);
+    for (auto* ctx : others) {
+        assert(ctx->operationId == 42 && ctx->receivedValue.size() == 256);
+        pool.release(ctx);
+    }
+    assert(pool.usedCount() == 0 && allocations == 0);
+}
+'''
+        compiler = shutil.which("g++") or "D:/msys64/ucrt64/bin/g++.exe"
+        environment = dict(os.environ)
+        environment["PATH"] = str(Path(compiler).parent) + os.pathsep + environment.get("PATH", "")
+        header = (ROOT / "include/core/AsyncExecTypes.h").read_text(encoding="utf-8")
+        with tempfile.TemporaryDirectory(prefix="fastbee-async-pool-") as directory:
+            folder = Path(directory)
+            (folder / "Arduino.h").write_text(stubs, encoding="utf-8")
+            (folder / "freertos").mkdir()
+            for name in ("FreeRTOS.h", "semphr.h", "task.h"):
+                (folder / "freertos" / name).write_text("#pragma once\n", encoding="utf-8")
+            source, exe = folder / "pool.cpp", folder / "pool.exe"
+            source.write_text(checks, encoding="utf-8")
+            (folder / "AsyncExecTypes.h").write_text(header, encoding="utf-8")
+            build = subprocess.run([compiler, "-std=c++17", "-pthread", "-Wall", "-Wextra",
+                                    "-Werror", "-I"+str(folder), "-I"+str(ROOT/"include"),
+                                    "-I"+str(ROOT/"include/core"), str(source), "-o", str(exe)],
+                                   capture_output=True, text=True, timeout=60, env=environment)
+            self.assertEqual(0, build.returncode, build.stdout + build.stderr)
+            run = subprocess.run([str(exe)], capture_output=True, text=True,
+                                 timeout=10, env=environment)
+            self.assertEqual(expected, run.returncode, run.stdout + run.stderr)
+
+    def _operation_fixture(self, members=""):
         manager = (ROOT / "src/core/PeriphExecManager.cpp").read_text(encoding="utf-8")
         header = (ROOT / "include/core/PeriphExecManager.h").read_text(encoding="utf-8")
         types = (ROOT / "include/core/AsyncExecTypes.h").read_text(encoding="utf-8")
         production = []
         for marker in ("enum class AsyncExecStatus : uint8_t", "enum class AsyncExecError : uint8_t",
-                       "struct AsyncExecActionTrace", "struct AsyncExecResult"):
+                       "struct AsyncExecActionTrace", "struct AsyncExecResult", "struct AsyncExecContext"):
             production.append(marker + " {" + braced_block(types, marker) + "};")
         production.append("class ExecutionResultHistory {" +
                           braced_block(header, "class ExecutionResultHistory") + "};")
@@ -43,7 +173,6 @@ struct PeripheralManager {
 using String=std::string;
 constexpr size_t ASYNC_EXEC_ACTION_TRACE_LIMIT=4;
 constexpr size_t ASYNC_EXEC_RESULT_HISTORY_LIMIT=6;
-constexpr unsigned long ASYNC_EXEC_OPERATION_TIMEOUT_MS=30000;
 static bool failArray=false, lockAllowed=true;
 static size_t arrayAttempts=0;
 static size_t free8=50000, largest8=50000, afterAllocationFree8=50000;
@@ -59,10 +188,16 @@ size_t dramFree(){return available;}
 size_t dram8Free(){return free8;}
 size_t dram8Largest(){return largest8;}
 }}
-unsigned long millis(){return 1234;}
+uint32_t clockMs = 1234;
+unsigned long millis(){return clockMs;}
 struct MutexGuard { explicit MutexGuard(int){} bool isLocked() const{return lockAllowed;} };
 struct PeriphExecRule {String id="rule", name="Rule"; std::vector<int> actions={1,2};};
+class PeriphExecManager;
+class MQTTClient;
+using SemaphoreHandle_t = unsigned*;
 '''
+        prefix += next(line for line in types.splitlines()
+                       if line.startswith("static constexpr unsigned long ASYNC_EXEC_OPERATION_TIMEOUT_MS")) + "\n"
         declaration = r'''
 class PeriphExecManager {
 public:
@@ -76,6 +211,7 @@ public:
                      const FastBee::UartEventOrigin& uartOrigin = {},
                      const FastBee::OrdinaryControlContext& control = {});
  std::vector<AsyncExecResult> getRecentResults();
+''' + members + r'''
 };
 '''
         for signature in (
@@ -86,6 +222,123 @@ public:
         ):
             marker = signature.split("(")[0]
             declaration += signature + " {" + braced_block(manager, marker) + "}\n"
+        return prefix, production, declaration
+
+    def test_deadline_wrap_rejects_expired_worker_jobs_and_preserves_unbounded_calls(self):
+        self._exercise_worker_deadline(expected=0)
+
+    def _exercise_worker_deadline(self, expected):
+        members = r'''
+ int _runningRulesMutex = 1;
+ std::map<String, unsigned long> _runningRuleIds, _runningStartTime, _failureBackoff;
+ struct Pool {
+    unsigned returned = 0;
+    void release(AsyncExecContext*) { ++returned; }
+ } _contextPool;
+ unsigned actions = 0;
+ struct Action { bool success; };
+ std::vector<Action> executeAllActions(const PeriphExecRule&, const String&, bool,
+     size_t*, bool* completed, unsigned long, AsyncExecResult*) {
+     ++actions;
+     *completed = true;
+     return {{true}};
+ }
+ bool isRuleExecutionCurrent(const PeriphExecRule&) const { return false; }
+ void dispatchPeriphExecEvent(const String&, const char*, const FastBee::UartEventOrigin&) {}
+ void executeWorkerJob(AsyncExecContext*);
+ void cancelWorkerJob(AsyncExecContext*);
+'''
+        prefix, production, declaration = self._operation_fixture(members)
+        prefix += r'''
+#include <map>
+#define LOG_DEBUGF(...) ((void)0)
+struct Logger {
+    void warningf(const char*, ...) {}
+    void infof(const char*, ...) {}
+} LOGGER;
+constexpr unsigned MALLOC_CAP_8BIT = 1;
+uint32_t heap_caps_get_free_size(unsigned) { return free8; }
+struct { uint32_t getFreeHeap() const { return free8; } } ESP;
+using UBaseType_t = unsigned;
+unsigned uxTaskGetStackHighWaterMark(void*) { return 8192; }
+void xSemaphoreGive(SemaphoreHandle_t counter) { ++*counter; }
+'''
+        for filename, signature in (
+            ("PeriphExecManager.cpp", "void PeriphExecManager::executeWorkerJob(AsyncExecContext* ctx)"),
+            ("PeriphExecWorkers.cpp", "void PeriphExecManager::cancelWorkerJob(AsyncExecContext* ctx)"),
+            ("PeriphExecExecutor.cpp", "bool operationDeadlineReached(unsigned long deadlineAt, unsigned long now = millis())"),
+        ):
+            source = (ROOT / "src/core" / filename).read_text(encoding="utf-8")
+            declaration += signature + " {" + braced_block(source, signature) + "}\n"
+        checks = r'''
+int main() {
+    constexpr uint32_t wrap = UINT32_MAX - 29999U;
+    struct Case {
+        uint32_t queued, started, deadline;
+        AsyncExecStatus expected;
+        bool unbounded = false;
+    };
+    using S = AsyncExecStatus;
+    for (const auto& item : {
+        Case{wrap, 0, UINT32_MAX, S::TIMED_OUT},
+        Case{wrap, 1, UINT32_MAX, S::TIMED_OUT},
+        Case{wrap, UINT32_MAX, UINT32_MAX, S::TIMED_OUT},
+        Case{wrap, UINT32_MAX-1, UINT32_MAX, S::COMPLETED},
+        Case{wrap-1, UINT32_MAX, UINT32_MAX, S::TIMED_OUT},
+        Case{wrap+1, 0, 1, S::COMPLETED},
+        Case{wrap+1, 1, 1, S::TIMED_OUT},
+        Case{1234, 31233, 31234, S::COMPLETED},
+        Case{1234, 31234, 31234, S::TIMED_OUT},
+        Case{wrap, 0, UINT32_MAX, S::CANCELLED},
+        Case{1234, 91234, 0, S::COMPLETED, true}
+    }) {
+        PeriphExecManager manager;
+        AsyncExecContext ctx{};
+        AsyncExecResult admitted;
+        unsigned permits = 0;
+        clockMs = item.queued;
+        assert(manager.beginOperation(ctx.ruleCopy, true, 1, admitted));
+        ctx.operationId = admitted.operationId;
+        ctx.queuedAt = admitted.queuedAt;
+        // Host unsigned long may be 64 bits. The ESP32 handoff is 32 bits.
+        ctx.deadlineAt = item.unbounded ? 0 : static_cast<uint32_t>(admitted.deadlineAt);
+        ctx.manager = &manager;
+        ctx.taskSlot = &permits;
+        clockMs = item.started;
+        if (item.expected == S::CANCELLED) manager.cancelWorkerJob(&ctx);
+        else manager.executeWorkerJob(&ctx);
+        if (item.expected == S::TIMED_OUT && manager.actions != 0) return 82;
+        assert(ctx.deadlineAt == item.deadline);
+        assert(manager.actions == (item.expected == S::COMPLETED ? 1U : 0U));
+        if (item.expected != S::CANCELLED)
+            assert(operationDeadlineReached(ctx.deadlineAt) == (item.expected == S::TIMED_OUT));
+        const auto results = manager.getRecentResults();
+        assert(results.size() == 1 && results[0].operationId == ctx.operationId);
+        assert(results[0].status == item.expected);
+        if (item.expected == S::TIMED_OUT)
+            assert(results[0].errorCode == AsyncExecError::DEADLINE_EXCEEDED);
+        if (item.expected == S::CANCELLED)
+            assert(results[0].errorCode == AsyncExecError::CANCELLED_BY_SYSTEM);
+        assert(permits == 1 && manager._contextPool.returned == 1);
+    }
+}
+'''
+        compiler = shutil.which("g++") or "D:/msys64/ucrt64/bin/g++.exe"
+        environment = dict(os.environ)
+        environment["PATH"] = str(Path(compiler).parent) + os.pathsep + environment.get("PATH", "")
+        with tempfile.TemporaryDirectory(prefix="fastbee-worker-deadline-") as directory:
+            source, exe = Path(directory) / "deadline.cpp", Path(directory) / "deadline.exe"
+            source.write_text(prefix + "\n".join(production) + declaration + checks, encoding="utf-8")
+            build = subprocess.run([compiler, "-std=c++17", "-Wall", "-Wextra", "-Werror",
+                                    "-I"+str(ROOT/"include"), str(source), "-o", str(exe)],
+                                   capture_output=True, text=True, timeout=60, env=environment)
+            self.assertEqual(0, build.returncode, build.stdout + build.stderr)
+            run = subprocess.run([str(exe)], capture_output=True, text=True,
+                                 timeout=10, env=environment)
+            self.assertEqual(expected, run.returncode, run.stdout + run.stderr)
+
+    def test_real_storage_and_manager_admission_recover_without_losing_active_results(self):
+        prefix, production, declaration = self._operation_fixture()
         checks = r'''
 int main(){
  PeriphExecManager m;

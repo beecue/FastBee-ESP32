@@ -331,6 +331,14 @@ void test_revision_adapter_can_hash_without_dom_read() {
     String error;
     TEST_ASSERT_TRUE(service.capabilities(capabilities, error));
     TEST_ASSERT_EQUAL(0, adapter.readCalls);
+    JsonDocument metadata;
+    TEST_ASSERT_TRUE(service.capabilities(metadata, error, true));
+    TEST_ASSERT_TRUE(metadata["sections"].isNull());
+    TEST_ASSERT_EQUAL_STRING(capabilities["revision"], metadata["revision"]);
+    TEST_ASSERT_TRUE(capabilities["sections"].is<JsonObject>());
+    TEST_ASSERT_EQUAL(capabilities["limits"]["maxOperations"].as<int>(),
+                      metadata["limits"]["maxOperations"].as<int>());
+    TEST_ASSERT_EQUAL(0, adapter.readCalls);
 }
 
 void test_snapshot_is_redacted_and_read_only_sections_cannot_apply() {
@@ -1025,6 +1033,88 @@ void test_operation_and_body_bounds_are_explicit() {
     TEST_ASSERT_EQUAL_STRING("QUOTA_EXCEEDED", result["code"]);
 }
 
+JsonDocument applyBlob(Fixture& fixture, const char* key, const char* draft, size_t blobBytes) {
+    JsonDocument body = applyBody(fixture, "[]", key, draft);
+    JsonObject operation = body["operations"].add<JsonObject>();
+    operation["section"] = "features";
+    operation["schemaVersion"] = 1;
+    operation["patch"]["blob"] = std::string(blobBytes, 'x');
+    body["approvalHash"] = FastBee::ManagedConfigRevision::approvalHash(
+        body["baseRevision"].as<const char*>(), draft, body["operations"]);
+    return body;
+}
+
+JsonDocument rollbackBody(Fixture& fixture, const String& operationId, const char* key) {
+    JsonDocument body;
+    body["operationId"] = operationId;
+    body["idempotencyKey"] = key;
+    body["approvalHash"] = FastBee::ManagedConfigRevision::rollbackApprovalHash(
+        operationId, revision(fixture));
+    return body;
+}
+
+void test_terminal_history_retires_older_snapshots_without_losing_recovery() {
+    Fixture fixture;
+    fixture.features.state_["blob"] = std::string(24000, 'x');
+    String error;
+    JsonDocument firstBody = applyBlob(fixture, "history-1", "draft-history-1", 24000);
+    JsonDocument first;
+    TEST_ASSERT_TRUE(fixture.service.apply(firstBody, first, error).isEmpty());
+    const String firstId = first["operationId"].as<const char*>();
+    JsonDocument secondBody = applyBlob(fixture, "history-2", "draft-history-2", 24000);
+    JsonDocument second;
+    TEST_ASSERT_TRUE(fixture.service.apply(secondBody, second, error).isEmpty());
+
+    JsonDocument thirdBody = applyBlob(fixture, "history-3", "draft-history-3", 24000);
+    JsonDocument third;
+    TEST_ASSERT_TRUE_MESSAGE(fixture.service.apply(thirdBody, third, error).isEmpty(),
+        "The third apply must fit after older terminal snapshots are retired");
+    const String thirdId = third["operationId"].as<const char*>();
+
+    const int applyCalls = fixture.features.applyCalls;
+    JsonDocument replayBody = applyBlob(fixture, "history-1", "draft-history-1", 24000);
+    JsonDocument replay;
+    const String replayError = fixture.service.apply(replayBody, replay, error);
+    TEST_ASSERT_TRUE_MESSAGE(replayError.isEmpty(),
+        (replayError + " code=" + String(replay["code"].as<const char*>())).c_str());
+    TEST_ASSERT_EQUAL_STRING(firstId.c_str(), replay["operationId"]);
+    TEST_ASSERT_EQUAL(applyCalls, fixture.features.applyCalls);
+
+    JsonDocument retired;
+    TEST_ASSERT_EQUAL_STRING("CAPABILITY_UNSUPPORTED",
+        fixture.service.rollback(rollbackBody(fixture, firstId, "retired-rollback"), retired, error).c_str());
+    TEST_ASSERT_EQUAL_STRING("ROLLBACK_SNAPSHOT_RETIRED", retired["error"]);
+    TEST_ASSERT_EQUAL(applyCalls, fixture.features.applyCalls);
+
+    JsonDocument latest;
+    TEST_ASSERT_TRUE(fixture.service.rollback(rollbackBody(fixture, thirdId, "latest-rollback"), latest, error).isEmpty());
+    TEST_ASSERT_EQUAL_STRING("ROLLED_BACK", latest["state"]);
+}
+
+void test_partial_failure_snapshot_survives_later_success() {
+    Fixture fixture;
+    JsonDocument partial = applyBody(fixture,
+        "[{\"section\":\"features\",\"schemaVersion\":1,\"patch\":{\"enabled\":true}},"
+        "{\"section\":\"peripherals\",\"schemaVersion\":1,\"patch\":{\"saveFail\":true}}]",
+        "partial-recovery", "draft-partial-recovery");
+    JsonDocument partialResult;
+    String error;
+    TEST_ASSERT_EQUAL_STRING("SAVE_FAILED", fixture.service.apply(partial, partialResult, error).c_str());
+    const String partialId = partialResult["operationId"].as<const char*>();
+    TEST_ASSERT_TRUE(partialResult["manualRecoveryRequired"]);
+    TEST_ASSERT_TRUE(partialResult["steps"][0]["persisted"]);
+
+    JsonDocument success = applyBody(fixture,
+        "[{\"section\":\"features\",\"schemaVersion\":1,\"patch\":{\"enabled\":false}}]",
+        "after-partial", "draft-after-partial");
+    JsonDocument successResult;
+    TEST_ASSERT_EQUAL_STRING("MANUAL_RECOVERY_REQUIRED", fixture.service.apply(success, successResult, error).c_str());
+
+    JsonDocument recovered;
+    TEST_ASSERT_TRUE(fixture.service.rollback(rollbackBody(fixture, partialId, "partial-rollback"), recovered, error).isEmpty());
+    TEST_ASSERT_EQUAL_STRING("ROLLED_BACK", recovered["state"]);
+}
+
 // ---- Task 9 修复回归：device 分节候选校验（生产 DeviceConfigValidation 契约） ----
 
 void test_device_section_candidate_preserves_identity_and_enforces_bounds() {
@@ -1299,6 +1389,8 @@ void test_mcp_config_apply_group() {
     RUN_TEST(test_same_origin_rejects_cross_origin_mutation);
     RUN_TEST(test_nested_secret_values_require_secret_channel);
     RUN_TEST(test_operation_and_body_bounds_are_explicit);
+    RUN_TEST(test_terminal_history_retires_older_snapshots_without_losing_recovery);
+    RUN_TEST(test_partial_failure_snapshot_survives_later_success);
     RUN_TEST(test_device_section_candidate_preserves_identity_and_enforces_bounds);
     RUN_TEST(test_device_section_apply_roundtrip_through_pipeline);
     RUN_TEST(test_mqtt_test_happy_path_restores_device_secret);

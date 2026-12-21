@@ -1,0 +1,302 @@
+{
+  "storageVersion": 1,
+  "touchUiMigration": 2,
+  "revision": 18,
+  "config": {
+    "schemaVersion": 1,
+    "displayRef": "osptek_panel",
+    "settings": {
+      "brightnessPercent": 34,
+      "idleSleepSeconds": 0,
+      "touchBeepEnabled": true,
+      "controlConfirmIdleSeconds": 60,
+      "homePageId": "overview",
+      "themeId": "dark",
+      "background": {
+        "presetId": "solid"
+      },
+      "allowSystemRestart": true,
+      "bottomNavPageIds": [
+        "overview",
+        "voice",
+        "motor",
+        "home"
+      ]
+    },
+    "pages": [
+      {
+        "id": "overview",
+        "title": "首页",
+        "layoutId": "mixed-grid",
+        "layoutMode": "canvas",
+        "logicalWidth": 480,
+        "logicalHeight": 480,
+        "rotation": 0,
+        "cards": [
+          {
+            "id": "overview-clock",
+            "kind": "clock",
+            "visualType": "clock",
+            "title": "本地时间",
+            "precision": 0,
+            "rect": {
+              "x": 16,
+              "y": 16,
+              "w": 216,
+              "h": 320
+            },
+            "requireConfirmation": false,
+            "historyMode": "none"
+          },
+          {
+            "id": "overview-weather",
+            "kind": "weather",
+            "visualType": "weather",
+            "title": "天气",
+            "precision": 1,
+            "sourceRef": "weather.local",
+            "rect": {
+              "x": 248,
+              "y": 16,
+              "w": 216,
+              "h": 320
+            },
+            "requireConfirmation": false,
+            "historyMode": "none"
+          },
+          {
+            "id": "overview-network",
+            "kind": "data",
+            "visualType": "status",
+            "title": "网络状态",
+            "precision": 0,
+            "sourceRef": "system.network",
+            "rect": {
+              "x": 16,
+              "y": 352,
+              "w": 216,
+              "h": 112
+            },
+            "requireConfirmation": false,
+            "historyMode": "none"
+          },
+          {
+            "id": "overview-rssi",
+            "kind": "data",
+            "visualType": "value",
+            "title": "无线信号",
+            "unit": "dBm",
+            "precision": 0,
+            "sourceRef": "system.wifiRssi",
+            "rect": {
+              "x": 248,
+              "y": 352,
+              "w": 216,
+              "h": 112
+            },
+            "requireConfirmation": false,
+            "historyMode": "none"
+          }
+        ]
+      },
+      {
+        "id": "voice",
+        "title": "语音",
+        "layoutId": "mixed-grid",
+        "layoutMode": "canvas",
+        "logicalWidth": 480,
+        "logicalHeight": 480,
+        "rotation": 0,
+        "cards": [
+          {
+            "id": "ask",
+            "kind": "system",
+            "visualType": "action",
+            "title": "AI 语音",
+            "precision": 1,
+            "systemActionId": "voice-chat",
+            "rect": {
+              "x": 8,
+              "y": 8,
+              "w": 464,
+              "h": 464
+            },
+            "requireConfirmation": false,
+            "historyMode": "none"
+          }
+        ]
+      },
+      {
+        "id": "motor",
+        "title": "电机",
+        "layoutId": "mixed-grid",
+        "layoutMode": "canvas",
+        "logicalWidth": 480,
+        "logicalHeight": 480,
+        "rotation": 0,
+        "cards": [
+          {
+            "motorSpeed": 10,
+            "motorPulse": 100,
+            "motorSpeedStep": 1,
+            "motorPulseStep": 100,
+            "id": "motor_control",
+            "kind": "control",
+            "visualType": "motor",
+            "title": "步进电机 8",
+            "precision": 0,
+            "controlRef": "motor.8.0a1795a9",
+            "rect": {
+              "x": 8,
+              "y": 8,
+              "w": 464,
+              "h": 464
+            },
+            "requireConfirmation": true,
+            "historyMode": "none"
+          }
+        ]
+      },
+      {
+        "id": "home",
+        "title": "设置",
+        "layoutId": "mixed-grid",
+        "layoutMode": "canvas",
+        "logicalWidth": 480,
+        "logicalHeight": 480,
+        "rotation": 0,
+        "cards": [
+          {
+            "id": "local-audio",
+            "kind": "system",
+            "visualType": "action",
+            "title": "本地录放 · 不上传",
+            "precision": 1,
+            "systemActionId": "local-audio",
+            "rect": {
+              "x": 16,
+              "y": 16,
+              "w": 448,
+              "h": 116
+            },
+            "requireConfirmation": false,
+            "historyMode": "none"
+          },
+          {
+            "id": "brightness",
+            "kind": "system",
+            "visualType": "slider",
+            "title": "屏幕亮度",
+            "precision": 0,
+            "systemActionId": "brightness",
+            "actionValue": 70,
+            "rect": {
+              "x": 16,
+              "y": 140,
+              "w": 216,
+              "h": 96
+            },
+            "requireConfirmation": false,
+            "historyMode": "none"
+          },
+          {
+            "id": "volume",
+            "kind": "system",
+            "visualType": "slider",
+            "title": "临时音量",
+            "precision": 0,
+            "systemActionId": "volume",
+            "requireConfirmation": false,
+            "historyMode": "none",
+            "rect": {
+              "x": 248,
+              "y": 140,
+              "w": 216,
+              "h": 96
+            }
+          },
+          {
+            "id": "sleep-time",
+            "kind": "system",
+            "visualType": "select",
+            "title": "自动息屏",
+            "precision": 0,
+            "systemActionId": "sleep-time",
+            "requireConfirmation": false,
+            "historyMode": "none",
+            "rect": {
+              "x": 16,
+              "y": 244,
+              "w": 216,
+              "h": 96
+            }
+          },
+          {
+            "id": "confirm-idle",
+            "kind": "system",
+            "visualType": "select",
+            "title": "操作确认间隔",
+            "precision": 0,
+            "systemActionId": "confirm-idle",
+            "requireConfirmation": false,
+            "historyMode": "none",
+            "rect": {
+              "x": 248,
+              "y": 244,
+              "w": 216,
+              "h": 96
+            }
+          },
+          {
+            "id": "touch-beep",
+            "kind": "system",
+            "visualType": "switch",
+            "title": "触摸提示音",
+            "precision": 1,
+            "systemActionId": "touch-beep",
+            "rect": {
+              "x": 16,
+              "y": 348,
+              "w": 144,
+              "h": 116
+            },
+            "requireConfirmation": false,
+            "historyMode": "none"
+          },
+          {
+            "id": "sleep",
+            "kind": "system",
+            "visualType": "action",
+            "title": "轻触息屏",
+            "precision": 1,
+            "systemActionId": "sleep",
+            "rect": {
+              "x": 168,
+              "y": 348,
+              "w": 144,
+              "h": 116
+            },
+            "requireConfirmation": false,
+            "historyMode": "none"
+          },
+          {
+            "id": "restart",
+            "kind": "system",
+            "visualType": "action",
+            "title": "重启设备",
+            "precision": 0,
+            "systemActionId": "restart",
+            "requireConfirmation": true,
+            "historyMode": "none",
+            "rect": {
+              "x": 320,
+              "y": 348,
+              "w": 144,
+              "h": 116
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

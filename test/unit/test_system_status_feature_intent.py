@@ -53,6 +53,45 @@ class PublicStatusActivityContractTests(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, "at entry"):
             self.verify_activity_dominates_responses(handler)
 
+    def test_shared_cache_reader_is_required(self):
+        route = (ROOT / "src/network/handlers/SystemRouteHandler.cpp").read_text(encoding="utf-8")
+        header = (ROOT / "include/network/handlers/SystemRouteHandler.h").read_text(encoding="utf-8")
+        self.assertIn("class CachedStatusReader", route)
+        self.assertIn("std::shared_ptr<String> json", header)
+        self.assertIn("response->setReader(0", route)
+        self.assertNotIn('beginResponse(200, "application/json", _statusCache.json)', route)
+        self.assertIn('const size_t expectedSize = measureJson(wrapper);', route)
+        self.assertIn('_statusCache.json->reserve(expectedSize + 1)', route)
+
+
+class SystemStatusCacheResponseTests(SerializerFixtureBase):
+    @classmethod
+    def setUpClass(cls):
+        cls.prepare(("system_status_cache_response_harness.cpp.in",), (
+            "src/network/handlers/SystemRouteHandler.cpp",
+            "include/network/handlers/SystemRouteHandler.h",
+            "include/network/JsonFragmentsResponse.h",
+        ))
+        (cls.temp / "ESPAsyncWebServer.h").write_text(
+            '#pragma once\n#include <cstddef>\n#include <cstdint>\n#include <string>\n'
+            'class AsyncAbstractResponse { public: virtual ~AsyncAbstractResponse()=default; '
+            'virtual bool _sourceValid() const=0; virtual size_t _fillBuffer(uint8_t*,size_t)=0; '
+            'int _code=0; std::string _contentType; size_t _contentLength=0; '
+            'bool _sendContentLength=false; };\n', encoding="utf-8")
+        route = (ROOT / "src/network/handlers/SystemRouteHandler.cpp").read_text(encoding="utf-8")
+        reader = definition(route, "class CachedStatusReader")
+        harness = (ROOT / "test/unit/cpp/system_status_cache_response_harness.cpp.in").read_text(encoding="utf-8")
+        harness = harness.replace("@CACHED_STATUS_READER@", reader + ";")
+        assignment = next(line for line in route.splitlines()
+                          if "_statusCache.json = std::shared_ptr<String>" in line)
+        harness = harness.replace("@CACHE_REBUILD_ASSIGN@", assignment)
+        (cls.temp / "system_status_cache_response_harness.cpp").write_text(harness, encoding="utf-8")
+        cls.binary = cls.compile(str(cls.temp / "system_status_cache_response_harness.cpp"), "system-status-cache",
+                                 ["-DARDUINOJSON_ENABLE_ARDUINO_STRING=0"])
+
+    def test_cache_hit_and_rebuild_share_one_immutable_body(self):
+        self.check(self.binary, "cache")
+
 
 class SystemStatusFeatureIntentTests(SerializerFixtureBase):
     @classmethod

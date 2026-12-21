@@ -340,6 +340,7 @@
             var isRtc = [35, 36, 37, 38].includes(Number(block.querySelector('.pe-action-type')?.value));
             var isModbus = !isRtc && (block.querySelector('.pe-target-periph')?.value || '').indexOf('modbus:') === 0;
             block.querySelectorAll('.pe-action-type option').forEach(function(option) {
+                if (['7', '9', '20', '33'].includes(option.value)) return;
                 var restricted = isModbus && ['16', '17', '18'].indexOf(option.value) < 0;
                 if (restricted) {
                     option.dataset.modbusRestricted = '1';

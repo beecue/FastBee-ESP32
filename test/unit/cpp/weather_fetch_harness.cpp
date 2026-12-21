@@ -22,53 +22,14 @@ struct FastBeeFramework {
     static FastBeeFramework* getInstance() { static FastBeeFramework f; return &f; }
     FBNetworkManager* getNetworkManager() { return &network; }
 };
-constexpr int MALLOC_CAP_INTERNAL=1, MALLOC_CAP_8BIT=2, HTTPC_DISABLE_FOLLOW_REDIRECTS=0;
+constexpr int MALLOC_CAP_INTERNAL=1, MALLOC_CAP_8BIT=2;
 static size_t freeMemory=100000, largestBlock=60000;
 static size_t heap_caps_get_free_size(int) { return freeMemory; }
 static size_t heap_caps_get_largest_free_block(int) { return largestBlock; }
 static bool ota=false;
 static bool otaBusy() { return ota; }
-class Stream {
-public:
-    virtual ~Stream()=default;
-    virtual size_t write(uint8_t)=0;
-    virtual size_t write(const uint8_t*,size_t)=0;
-    virtual int available()=0;
-    virtual int read()=0;
-    virtual int peek()=0;
-    virtual void flush()=0;
-};
-static const uint8_t certificateRange[]={1,2};
-#define x509_crt_bundle_start certificateRange
-#define x509_crt_bundle_end (certificateRange+1)
-static bool caConfigured=false;
-struct NetworkClient {};
-struct WiFiClientSecure : NetworkClient {
-    void setCACertBundle(const uint8_t* begin,size_t length) { assert(begin==certificateRange && length==1); caConfigured=true; }
-    void setHandshakeTimeout(unsigned seconds) { assert(seconds==10); }
-};
-static std::string response=R"({"results":[{"location":{"name":"上海"},"now":{"text":"晴","code":"0","temperature":"23"}}]})";
-static int httpStatus=200, announced=-1;
-static bool incomplete=false, slow=false;
-static unsigned getCalls=0, ends=0;
-static String sentUrl;
-struct HTTPClient {
-    bool begin(NetworkClient&,const String& url) { sentUrl=url; return true; }
-    void setConnectTimeout(unsigned ms) { assert(ms==5000); }
-    void setTimeout(unsigned ms) { assert(ms==8000); }
-    void setFollowRedirects(int mode) { assert(mode==HTTPC_DISABLE_FOLLOW_REDIRECTS); }
-    void setReuse(bool reuse) { assert(!reuse); }
-    void addHeader(const char*,const char*) {}
-    int GET() { assert(caConfigured); ++getCalls; return httpStatus; }
-    int getSize() { return announced; }
-    int writeToStream(Stream* stream) {
-        if (slow) clockMs+=16000;
-        size_t count=stream->write(reinterpret_cast<const uint8_t*>(response.data()),response.size());
-        return incomplete ? -1 : static_cast<int>(count);
-    }
-    void end() { ++ends; }
-};
-#include "fetch.inc"
+#include "weather_http_mock.h"
+using namespace WeatherHttp;
 int main() {
     JsonDocument source, normalized;
     source["provider"]="seniverse"; source["apiKey"]="a&b"; source["location"]="shanghai";
@@ -111,5 +72,57 @@ int main() {
     response="{}"; incomplete=true; assert(!fetch() && reason==Reason::Response); incomplete=false;
     slow=true; assert(!fetch() && reason==Reason::Response); slow=false;
     response="malformed"; assert(!fetch() && reason==Reason::Response);
+    source["provider"]="open-meteo";
+    // The stored Seniverse key must remain local when switching providers.
+    const std::string conditions=R"({"current_units":{"temperature_2m":"°C"},"current":{"time":1699999800,"temperature_2m":-1.5,"weather_code":61,"is_day":1,"relative_humidity_2m":70}})";
+    response=conditions;
+    for (const auto* city:{"beijing","北京","北京市"}) {
+        source["location"]=city;
+        const auto before=getCalls;
+        assert(fetch() && getCalls==before+1);
+        assert(sentUrl.startsWith("https://api.open-meteo.com/v1/forecast?latitude=39.9075&longitude=116.3972&"));
+        assert(sentUrl.indexOf("timeformat=unixtime")>0 && sentUrl.indexOf("weather_code")>0);
+        assert(normalized["city"]=="北京" && normalized["condition"]=="rain" && normalized["description"]=="小雨");
+        assert(normalized["temperature"]==-1.5 && normalized["humidity"]==70 && normalized["weatherCode"]==61);
+    }
+    source["location"]="上海";
+    geocoding=R"({"results":[{"name":"上海","latitude":31.22222,"longitude":121.45806}]})";
+    auto before=getCalls;
+    assert(fetch() && getCalls==before+2 && normalized["city"]=="上海");
+    assert(searchUrl.indexOf("name=%E4%B8%8A%E6%B5%B7&count=1&language=zh")>0);
+    assert(sentUrl.indexOf("latitude=31.22222&longitude=121.45806")>0);
+    source["location"]="shanghai";
+    assert(fetch() && searchUrl.indexOf("name=shanghai&")>0);
+    before=getCalls;
+    dropAfterSearch=true;
+    assert(!fetch() && reason==Reason::Memory && getCalls==before+1);
+    dropAfterSearch=false; largestBlock=60000;
+    geocoding=R"({"results":[{"name":"上海","latitude":91,"longitude":121}]})";
+    assert(!fetch() && reason==Reason::Location);
+    geocoding="{}"; assert(!fetch() && reason==Reason::Location);
+    source["location"]="北京";
+    JsonDocument sample; assert(!deserializeJson(sample,conditions));
+    const auto change=[&](const char* field, auto value) {
+        assert(!deserializeJson(sample,conditions));
+        sample["current"][field]=value;
+        response.clear(); serializeJson(sample,response);
+        return fetch();
+    };
+    assert(!change("time",1700000301) && reason==Reason::Response);
+    assert(!change("time",1699996399) && reason==Reason::Response);
+    assert(!change("time",nullptr));
+    assert(!change("temperature_2m",nullptr) && !change("temperature_2m",123));
+    assert(!change("weather_code",100) && !change("weather_code",nullptr));
+    assert(change("weather_code",0) && normalized["condition"]=="sunny");
+    assert(change("weather_code",95) && normalized["condition"]=="thunder");
+    assert(change("weather_code",73) && normalized["condition"]=="snow");
+    assert(change("temperature_2m",0) && normalized["temperature"]==0);
+    sample["current_units"]["temperature_2m"]="°F";
+    response.clear(); serializeJson(sample,response);
+    assert(!fetch() && reason==Reason::Response);
+    httpStatus=429; assert(!fetch() && reason==Reason::RateLimit);
+    httpStatus=302; assert(!fetch() && reason==Reason::Provider);
+    source["provider"]="other"; before=getCalls;
+    assert(!fetch() && reason==Reason::Provider && getCalls==before);
     assert(ends==getCalls);
 }

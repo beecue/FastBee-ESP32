@@ -11,6 +11,14 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class DhtHttpReadTests(unittest.TestCase):
+    def test_executor_does_not_skip_bounded_dht_on_web_busy(self):
+        source = (ROOT / 'src/core/PeriphExecExecutor.cpp').read_text(encoding='utf8')
+        start = source.index('    } else if (strcmp(category, "dht11") == 0 || strcmp(category, "dht22") == 0) {')
+        end = source.index('    } else if (strcmp(category, "ds18b20") == 0) {', start)
+        branch = source[start:end]
+        self.assertNotIn('isWebBusy()', branch)
+        self.assertIn('SensorDriver::getInstance().readDHT', branch)
+
     def test_one_wire_returns_temperature_and_humidity(self):
         source_path = ROOT / 'src/network/handlers/PeripheralReadRoutes.cpp'
         before = hashlib.sha256(source_path.read_bytes()).hexdigest()

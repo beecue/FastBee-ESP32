@@ -141,11 +141,18 @@ async function checkEvents() {
         const forced = app[method](true), forcedCall = calls.at(-1);
         assert.notEqual(normal, forced); assert.notEqual(normalCall, forcedCall); assert.equal(forcedCall.fresh, true);
         normalCall.resolve({success: true, data: [{id: 'normal'}]}); await normal;
+        assert.equal(app[key + 'Promise'], forced, 'an older response cannot clear the new request');
         forcedCall.resolve({success: true, data: [{id: 'forced'}]}); await forced;
         delete context.apiGetFresh;
         const fallback = app[method](true); assert.equal(calls.at(-1).fresh, false);
         calls.at(-1).resolve({success: false, data: [{id: 'rejected-data'}]});
         assert.equal((await fallback).length, 0, 'unsuccessful response data is not cached');
+        assert.equal(app[key][0].id, 'forced', 'a failed response does not replace a known good catalog');
+        const invalidated = app[method](true);
+        app._clearPeriphExecEventCatalogCache();
+        calls.at(-1).resolve({success: true, data: [{id: 'stale'}]});
+        await invalidated;
+        assert.equal(app[key], null, 'late completion cannot repopulate a cleared catalog');
         context.apiGetFresh = getter(true);
     }
     app._clearPeriphExecEventCatalogCache();

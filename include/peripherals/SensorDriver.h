@@ -11,7 +11,7 @@
 #include "utils/StaticPoolAllocator.h"
 #include "core/SensorSampleMetadata.h"
 
-// 传感器实例 map 节点池：96B/块 × 24 块 = 2.3KB DRAM 预分配。
+// 传感器实例 map 节点池：160B/块，容量按环境配置，首次业务分配时创建 backing。
 // 容纳最大节点 _Rb_tree_node<pair<uint8_t, ADC/NTCSensorInstance>>(~88B)，
 // 5 个实例 map 共享同一池；池耗尽优雅回退 malloc，功能不降级。
 // 传感器实例增删仅发生在配置变更/首读，池化后运行期零 malloc 碎片贡献。

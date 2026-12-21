@@ -76,6 +76,7 @@ const RUNTIME_DIRECT_MODULES = [
     'periph-exec-effects.js',
     'periph-exec-modbus.js',
     'screen-panel-model.js',
+    'screen-panel-geometry.js',
     'screen-panel.js',
     'peripherals.js',
     'peripheral-save.js',
@@ -90,7 +91,7 @@ const RUNTIME_DIRECT_MODULES = [
     'network.js',
     'feature-config.js',
     'device-control.js',
-    'ai.js'
+    'device-mcp.js'
 ];
 const DIRECT_RUNTIME_MODULES = RUNTIME_DIRECT_MODULES.filter((fileName) => {
     if (fileName === 'device-control.js' && !hasDeviceControl(BUILD_CONTEXT)) return false;
@@ -151,20 +152,11 @@ const RUNTIME_BUNDLES = [
         skipWithoutDC: true
     },
     {
-        outName: 'ai.js',
-        entry: 'ai.js',
+        outName: 'device-mcp.js',
+        entry: 'device-mcp.js',
         subDir: null,
         order: [],
-        siblings: ['../ai/ai-mcp-connector.js', '../ai/ai-mcp-documents.js', '../ai/ai-mcp-tools.js']
-    },
-    {
-        // 平台导入包：按需懒加载（ModuleLoader.loadModule('product-bundle')），
-        // 不进入 ai.js 常驻 bundle，避免抬高单资产上限与启动路径成本。
-        outName: 'product-bundle.js',
-        entry: null,
-        subDir: null,
-        order: [],
-        siblings: ['../ai/product-bundle-export.js', '../ai/product-bundle-panel.js']
+        siblings: ['../ai/ai-mcp-connector.js']
     },
     {
         outName: 'periph-exec.js',
@@ -409,8 +401,8 @@ function getCssReferenceCorpus(context = BUILD_CONTEXT) {
 
     walkSourceFiles(path.join(WEB_SRC_DIR, 'js'), (name) => name.endsWith('.js')).forEach(pushFile);
     walkSourceFiles(path.join(WEB_SRC_DIR, 'modules', 'admin'), (name) => name.endsWith('.js')).forEach(pushFile);
-    // ai 目录下的 sibling 模块合并进 js/modules/ai.js / product-bundle.js 发布，
-    // 其动态创建的元素类名（如 ai-bundle-* 预览面板）同样是 CSS 引用。
+    // ai 目录下的 connector sibling 合并进 js/modules/device-mcp.js，
+    // 其动态创建的元素类名同样是 CSS 引用。
     walkSourceFiles(path.join(WEB_SRC_DIR, 'modules', 'ai'), (name) => name.endsWith('.js')).forEach(pushFile);
 
     if (fs.existsSync(RUNTIME_SOURCE_DIR)) {
@@ -602,6 +594,18 @@ function stripCssForPublish(relPath, content) {
     return result.css;
 }
 
+// Only the standalone, attribute-free classic scripts in the two entry pages.
+// Keep each script boundary and the exact version assignment rewritten by
+// generate-sw-manifest.js. Terser escapes inline closing tags by default.
+function minifyEntryScripts(html) {
+    return html.replace(/^    <script>\r?\n([\s\S]*?)^    <\/script>$/gm, (_, source) => {
+        const marker = source.match(/^\s*window\.__fastbeeAssetVersion\s*=\s*'[^']*';/);
+        const prefix = marker ? marker[0] : '';
+        const code = minifyRuntimeJS(source.slice(prefix.length));
+        return '    <script>' + prefix + code + '</script>';
+    });
+}
+
 function transformStaticAssetContent(relPath, content) {
     const normalized = normalizePath(relPath);
     let transformed = content;
@@ -635,6 +639,15 @@ function transformStaticAssetContent(relPath, content) {
         transformed = removeElementsByAttribute(transformed, 'id', 'dev-ota');
     }
 
+    if (normalized === 'pages/network.html') {
+        for (const feature of ['ethernet', 'cellular']) {
+            if (BUILD_CONTEXT.compiledCapabilities[feature] !== false) continue;
+            for (const suffix of ['option', 'panel', 'status-panel']) {
+                transformed = removeElementsByAttribute(transformed, 'id', feature + '-' + suffix);
+            }
+        }
+    }
+
     if (normalized === 'pages/protocol.html') {
         const enabledTabs = Object.entries(PROTOCOL_TAB_CAPABILITY_REQUIREMENTS)
             .filter(([, rule]) => capabilityRuleSatisfied(rule, BUILD_CONTEXT))
@@ -650,7 +663,10 @@ function transformStaticAssetContent(relPath, content) {
         });
     }
 
-    return stripReviewedHtmlComments(normalized, transformed);
+    if ((normalized === 'index.html' || normalized === 'setup.html') && !process.argv.includes('--no-minify')) {
+        return minifyEntryScripts(transformed);
+    }
+    return stripReviewedHtmlComments(normalized, transformed, true);
 }
 
 function normalizePath(relPath) {
@@ -681,9 +697,9 @@ function compiledModuleSequences(context = BUILD_CONTEXT) {
         sequences['periph-exec-editor'].push('periph-exec-templates');
     }
     if (capabilities.screenPanel) {
-        sequences['screen-panel'] = ['screen-panel-model', 'screen-panel'];
+        sequences['screen-panel'] = ['screen-panel-model', 'screen-panel-geometry', 'screen-panel'];
     }
-    if (capabilities.aiAssistant || capabilities.mcpConfigBridge) {
+    if (capabilities.mcpConfigBridge) {
         sequences['ai-mcp'] = [];
     }
     return sequences;
@@ -761,7 +777,18 @@ function syncDirectRuntimeModules() {
     const results = [];
     const noMinify = process.argv.includes('--no-minify');
     const panelNameCache = {};
-    const panelPropertyRegex = /^(?:_sp|_screenPanel|savedConfig$|historyConfig$|historyStatus$|choiceCapabilities$|previewPageId$|selectedPageId$|selectedCardId$|draftTimer$|stateTimer$|dirty$|pointer$|undo$|redo$|histories$|startX$|startY$|startRect$|startDisplayRect$|snapshot$|moved$)/;
+    // Only the lazy editor modules use these helper keys. Keep API, draft and DOM fields out.
+    const panelHelperKeys = [
+        'SOURCE_KINDS', 'SYSTEM_ACTION_KINDS', 'CARD_LABELS', 'CARD_DEFAULTS', 'isSupportedCardInput',
+        'finiteNumber', 'normalizeBottomNavPageIds', 'defaultConfig', 'normalizeConfig', 'sanitizeConfig',
+        'configEqual', 'mergeConfig', 'minimumCardSize', 'layoutTemplatePage', 'ensurePageRects',
+        'validateConfig', 'isNumericChoice', 'choiceRef', 'choiceLabel', 'unwrapList', 'isControlChoice',
+        'isWeatherChoice', 'buildThreeScreenTemplate', 'buildPageTemplate', 'rectsOverlap', 'displayStateMeta',
+        'weatherIconMarkup', 'cardIconMarkup', 'rotationDegrees', 'rotatedSize', 'rotateRect', 'unrotateRect'
+    ];
+    const panelPropertyRegex = new RegExp('^(?:_sp|_screenPanel|(?:' + panelHelperKeys.join('|') +
+        '|savedConfig|historyConfig|historyStatus|choiceCapabilities|previewPageId|selectedPageId|selectedCardId' +
+        '|draftTimer|stateTimer|dirty|pointer|undo|redo|histories|startX|startY|startRect|startDisplayRect|snapshot|moved)$)');
 
     // 1. Sync top-level entry files
     // 统一架构：始终发布所有顶层模块
@@ -779,13 +806,20 @@ function syncDirectRuntimeModules() {
         }
 
         const raw = readUtf8(sourceFile);
-        const panelModule = fileName === 'screen-panel-model.js' || fileName === 'screen-panel.js';
+        const panelModule = ['screen-panel-model.js', 'screen-panel-geometry.js', 'screen-panel.js'].includes(fileName);
         // Panel modules share a cache so private editor properties keep the same
         // names across the model and view. Cross-module/public entry points stay stable.
-        const content = noMinify ? raw : isPrivateRuntimeModule(fileName) ? minifyPrivateRuntimeJS(fileName, raw) : ([
+        const content = noMinify ? raw : fileName === 'network.js' ?
+            minify_sync(raw, {
+                compress: { passes: 2, global_defs: {
+                    FASTBEE_WEB_ETHERNET: BUILD_CONTEXT.compiledCapabilities.ethernet !== false,
+                    FASTBEE_WEB_CELLULAR: BUILD_CONTEXT.compiledCapabilities.cellular !== false
+                } },
+                mangle: true
+            }).code : isPrivateRuntimeModule(fileName) ? minifyPrivateRuntimeJS(fileName, raw, BUILD_CONTEXT.compiledCapabilities) : ([
             'periph-exec-form.js', 'peripherals.js', 'peripheral-io.js',
-            'screen-panel-model.js', 'screen-panel.js'
-        ].includes(fileName)
+            'feature-config.js', 'device-config-transfer.js', 'device-config.js'
+        ].includes(fileName) || panelModule
             ? minify_sync(raw, panelModule ? {
                 compress: { passes: 3 },
                 // A fixed quote style compresses this model better; JS values stay identical.
@@ -1008,7 +1042,8 @@ function buildSubdirBundles() {
         const raw = header + parts.join('\n\n') + '\n';
         // Closed entry bundles mangle only local bindings so public
         // AppState/API property names remain stable within their Flash budgets.
-        const content = noMinify ? raw : isPrivateRuntimeModule(bundle.outName) ? minifyPrivateRuntimeJS(bundle.outName, raw) : (['protocol.js', 'periph-exec.js', 'ai.js'].includes(bundle.outName)
+        const content = noMinify ? raw : isPrivateRuntimeModule(bundle.outName) ? minifyPrivateRuntimeJS(bundle.outName, raw) : (['protocol.js', 'periph-exec.js', 'device-mcp.js', 'device-control.js', 'device-control-view.js',
+            'device-control-modbus.js', 'protocol-full-config.js', 'protocol-modbus-rtu.js', 'protocol-modbus-control.js'].includes(bundle.outName)
             ? minify_sync(raw, { compress: { passes: 2 }, mangle: true }).code
             : minifyRuntimeJS(raw));
 

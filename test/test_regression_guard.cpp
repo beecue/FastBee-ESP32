@@ -2205,12 +2205,15 @@ static void test_regression_mqtt_disabled_rejects_reconnect() {
     // 禁用时必须 stop 并 reset
     const size_t disabled = deferredBlock.find("if (!mqttEnabled)");
     const size_t stop = deferredBlock.find("if (!mqttClient->stop())", disabled);
-    const size_t retry = deferredBlock.find("mqttRestartPending = true", stop);
-    const size_t reject = deferredBlock.find("return false", retry);
+    const size_t busy = deferredBlock.find("const auto deferBusy =");
+    const size_t owner = deferredBlock.find("if (queueOnBusy)", busy);
+    const size_t retry = deferredBlock.find("mqttRestartPending = true", owner);
+    const size_t failed = deferredBlock.find("return false", retry);
+    const size_t reject = deferredBlock.find("return deferBusy()", stop);
     const size_t reset = deferredBlock.find("mqttClient.reset()", reject);
-    TEST_ASSERT_TRUE_MESSAGE(disabled != std::string::npos && stop != std::string::npos &&
-                             retry != std::string::npos && reject != std::string::npos &&
-                             reset != std::string::npos && stop < reject && reject < reset && reset < activeGuardPos,
+    TEST_ASSERT_TRUE_MESSAGE(busy < owner && owner < retry && retry < failed && failed < disabled &&
+                             disabled < stop && stop < reject && reject < reset && reset < activeGuardPos &&
+                             deferredBlock.find("mqttClient.reset()", disabled) == reset,
         "Disabled client destruction must wait for a successful stop; busy cleanup must remain pending");
     TestLog::step("ProtocolManager: restartMQTTDeferred checks mqtt.enabled before creating client");
 
@@ -4011,11 +4014,11 @@ void test_regression_unified_web_bundles_rule_script() {
 }
 
 /**
- * @brief 统一出厂镜像启用管理入口和 AI 助手，其余重型模块必须通过 features.json 显式打开。
- * 这条守卫防止无 PSRAM 设备再次随镜像默认启动规则脚本/文件日志。
+ * @brief 通用（PSRAM）出厂源保留 Web/mDNS 管理入口；无 PSRAM 由暂存契约验证关闭。
+ * 这条守卫防止出厂源默认启动规则脚本/文件日志等重型模块。
  */
 void test_regression_factory_features_are_memory_safe() {
-    TestLog::testStart("Source: factory features keep no-PSRAM runtime light");
+    TestLog::testStart("Source: PSRAM factory features keep management services");
     std::string cfg = readRegressionSrcFile("test/fixtures/factory-config/features.json");
     TEST_ASSERT_FALSE_MESSAGE(cfg.empty(), "cannot read factory features fixture");
 

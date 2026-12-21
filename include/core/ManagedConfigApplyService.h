@@ -96,7 +96,7 @@ public:
     ManagedConfigApplyService& operator=(const ManagedConfigApplyService&) = delete;
 
     bool registerAdapter(ManagedConfigSectionAdapter* adapter);
-    bool capabilities(JsonDocument& output, String& error);
+    bool capabilities(JsonDocument& output, String& error, bool metadataOnly = false);
     bool snapshot(const std::vector<String>& sections, JsonDocument& output, String& error);
     bool preflight(JsonDocument& request, JsonDocument& output, String& error);
     String apply(JsonDocument& request, JsonDocument& output, String& error);
@@ -159,6 +159,8 @@ private:
         bool readbackRequired = false;
         bool pendingRestart = false;
         bool rollback = false;
+        size_t recoveryBytes = 0;
+        bool snapshotsRetired = false;
         size_t stepCount = 0;
         StepRecord steps[kMaxOperations];
     };
@@ -210,6 +212,7 @@ private:
     OperationRecord* findOperation(const String& id);
     String newOperationId(const String& key, const String& requestHash);
     void serializeOperation(const OperationRecord& operation, JsonDocument& output) const;
+    void pruneOperationHistory();
     void clearCandidates(std::vector<Candidate>& candidates);
     void clearDefaults();
 #ifndef UNIT_TEST

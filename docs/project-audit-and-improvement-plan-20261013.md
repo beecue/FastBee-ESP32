@@ -95,7 +95,7 @@
 - Web 变更过 `test:e2e:offline` 与 `web-quality-gate.js` 预算门禁；体积变化以门禁实测字节为准。
 - 资源类优化（D6 等保留项；D7/D9 已于 2026-10-15 完成）以 `scripts/device-stability-thresholds.json` 门槛与实测趋势为准；栈收紧等容量调整须 24 h+ 设备观察，缺硬件标“待验证”，不以单台结果外推全矩阵。
 - 清理类动作严格走 `docs/repository-retention-manifest.json` 隔离流程；设备备份、发布证据、历史失败不删。
-- 跨芯片公共改动覆盖九个正式构建环境；构建/部署操作使用 `scripts/firmware-build-lock.ps1` 串行化。
+- 跨芯片公共改动覆盖十个正式构建环境；构建/部署操作使用 `scripts/firmware-build-lock.ps1` 串行化。
 
 ### 10.1 内存与并发风险复评（2026-10-13）
 

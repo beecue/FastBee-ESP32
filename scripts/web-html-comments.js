@@ -1,21 +1,30 @@
 'use strict';
 
 // Only these static fragments have been reviewed for comment-node independence.
-// Source comments and every other byte remain intact; this is publish-only.
+// Source pages stay intact. The publisher can also omit indentation in
+// whitespace-only gaps between tags, preserving line breaks and inline spacing.
 const REVIEWED_FRAGMENTS = new Set([
+    'pages/dashboard.html', 'pages/fullscreen.html', 'pages/fragments/device-mcp.html',
     'pages/modals.html', 'pages/network.html', 'pages/admin.html',
-    'pages/features.html', 'pages/peripheral.html', 'pages/protocol.html',
+    'pages/features.html', 'pages/peripheral.html', 'pages/peripheral-modals.html', 'pages/protocol.html',
     'pages/rule-script.html', 'pages/fragments/device-ota.html',
+    'pages/device.html', 'pages/fragments/protocol-mqtt.html',
     'pages/fragments/protocol-modbus-rtu.html'
 ]);
 
-function stripReviewedHtmlComments(relativePath, source) {
+function stripReviewedHtmlComments(relativePath, source, compactIndent = false) {
     if (!REVIEWED_FRAGMENTS.has(relativePath.replace(/\\/g, '/'))) return source;
+    const compact = compactIndent && !/<(?:pre|listing)\b|white-space\s*:\s*(?:pre|break-spaces)/i.test(source);
     const removals = [];
     let index = 0;
     while (index < source.length) {
         const start = source.indexOf('<', index);
         if (start < 0) break;
+        if (compact && index && source[index - 1] === '>' && /^([\t ]*\r?\n)+[\t ]+$/.test(source.slice(index, start))) {
+            // Only the final, horizontal indent. No tag contents, values or
+            // non-whitespace text nodes are rewritten.
+            removals.push([source.lastIndexOf('\n', start) + 1, start]);
+        }
         if (source.startsWith('<!--', start)) {
             const end = source.indexOf('-->', start + 4);
             // Malformed or directive comments require a fresh review.
@@ -27,7 +36,7 @@ function stripReviewedHtmlComments(relativePath, source) {
         }
         // Do not reason about raw text, foreign markup or declarations here.
         // If a future edit introduces one, keep the complete fragment unchanged.
-        if (/^<(?:script|style|textarea|title|xmp|iframe|noembed|noframes|plaintext|svg|math)\b/i.test(source.slice(start)) ||
+        if (/^<(?:script|style|title|xmp|iframe|noembed|noframes|plaintext|svg|math)\b/i.test(source.slice(start)) ||
             source.startsWith('<!', start) || source.startsWith('<?', start)) return source;
         if (!/^<\/?[a-z][\w:-]*(?:\s|\/?\s*>)/i.test(source.slice(start))) {
             index = start + 1;
@@ -44,6 +53,11 @@ function stripReviewedHtmlComments(relativePath, source) {
         }
         if (end === source.length) return source;
         index = end + 1;
+        // Device and MQTT use empty textarea controls. Never scan their contents.
+        if (/^<textarea\b/i.test(source.slice(start))) {
+            if (!/^<\/textarea>/i.test(source.slice(index))) return source;
+            index += '</textarea>'.length;
+        }
     }
     let result = '', cursor = 0;
     for (const [start, end] of removals) { result += source.slice(cursor, start); cursor = end; }

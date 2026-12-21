@@ -1,4 +1,6 @@
-# 四设备唯一公开配置
+# 设备公开测试配置
+
+当前收录五台设备。2026-12-17 增加 COM18 的 OSPTEK 语音触屏样例，供设备 AI 助手离线测试。下文 2026 年 10 月的四设备备份、恢复与部署记录仅涵盖当时的四台设备。
 
 2026-10-05：四台均已核对bootloader芯片/MAC/Flash身份并取得完整Flash双MD5校验备份；四套临时配置共30个运行JSON，已与各自完整快照提取原文件脱敏对账。尚未部署新候选，全部`deploymentAllowed=false`，S09剩余私有合并/预检及S10/S11仍未完成。
 
@@ -10,6 +12,7 @@
 | COM4 / C3-F4R0 | [com4-esp32c3-f4r0](com4-esp32c3-f4r0/README.md) | C3 旧 bundle 已移除 |
 | COM16 / ESP32-F4R0 | [com16-esp32-f4r0](com16-esp32-f4r0/README.md) | 普中旧 bundle 已移除 |
 | COM8/9 / 同一S3触控屏 | [com8-com9-esp32s3-touch](com8-com9-esp32s3-touch/README.md) | 触控样例硬件说明已随 docs 精简移除，见 git 记录 |
+| COM18 / OSPTEK 4 Pro | [com18-osptek4pro](com18-osptek4pro/README.md) | 专版 RGB、语音、步进电机和免密钥天气。仅供离线验证 |
 
 2026-10-07：四套配置作为各自设备的唯一公开配置入口；旧模板运行 JSON 已删除，设备配置内容和历史验收状态保持原样。目录名称保留以兼容现有任务，后续直接更新本目录，不再另存临时副本。
 

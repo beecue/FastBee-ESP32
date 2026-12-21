@@ -275,16 +275,17 @@ test('AI-LOCAL workbench uses three cards with tools left and separated composer
   expect(send.width).toBeLessThan(180);
 });
 
-test('AI-LOCAL navigation exposes AI assistant as the first menu entry', async ({ page }) => {
+test('AI-LOCAL navigation keeps dashboard first without the retired AI workspace entry', async ({ page }) => {
   const pages = await page.evaluate((html: string) => {
     const document = new DOMParser().parseFromString(html, 'text/html');
     return [...document.querySelectorAll('.sidebar-menu .menu-item')]
       .map((element) => element.getAttribute('data-page'));
   }, readFileSync(resolve(root, 'web-src/index.html'), 'utf8'));
-  expect(pages[0]).toBe('ai');
+  expect(pages[0]).toBe('dashboard');
+  expect(pages).not.toContain('ai');
 });
 
-test('AI-LOCAL login lands on AI only when the feature is active', async ({ page }) => {
+test('AI-LOCAL login stays on dashboard regardless of the legacy feature flag', async ({ page }) => {
   async function boot(aiAssistant: boolean) {
     await page.route(ORIGIN + '/**', (route: any) => route.fulfill({
       contentType: 'text/html', body: '<html><body></body></html>' }));
@@ -310,7 +311,7 @@ test('AI-LOCAL login lands on AI only when the feature is active', async ({ page
     });
   }
 
-  expect(await boot(true)).toEqual({ currentPage: 'ai', dashboardBooted: false });
+  expect(await boot(true)).toEqual({ currentPage: 'dashboard', dashboardBooted: true });
   expect(await boot(false)).toEqual({ currentPage: 'dashboard', dashboardBooted: true });
 });
 

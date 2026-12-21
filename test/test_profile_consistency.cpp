@@ -180,7 +180,7 @@ void test_env_lib_deps_unified_build() {
     const char* envs[] = {
         "env:esp32-F4R0", "env:esp32-F8R0", "env:esp32-F8R8",
         "env:esp32c3-F4R0", "env:esp32c6-F4R0", "env:esp32c6-F8R0",
-        "env:esp32s3-F8R0", "env:esp32s3-F8R8", "env:esp32s3-F16R8"
+        "env:esp32s3-F8R0", "env:esp32s3-F8R8", "env:esp32s3-F16R0", "env:esp32s3-F16R8"
     };
     const char* periphLibs[] = { "MFRC522", "BMP280", "MPU6050" };
     for (const char* env : envs) {
@@ -263,6 +263,7 @@ void test_network_adapter_compile_matrix() {
         { "env:esp32c6-F8R0", false },
         { "env:esp32s3-F8R0", true },
         { "env:esp32s3-F8R8", true },
+        { "env:esp32s3-F16R0", true },
         { "env:esp32s3-F16R8", true }
     };
 
@@ -329,7 +330,7 @@ void test_ota_policy_follows_hardware() {
     // 8MB/16MB 双 app 分区：环境必须显式开启 OTA，分区表必须是双槽
     const char* otaEnvs[] = {
         "env:esp32-F8R0", "env:esp32-F8R8", "env:esp32c6-F8R0",
-        "env:esp32s3-F8R0", "env:esp32s3-F8R8", "env:esp32s3-F16R8"
+        "env:esp32s3-F8R0", "env:esp32s3-F8R8", "env:esp32s3-F16R0", "env:esp32s3-F16R8"
     };
     for (const char* env : otaEnvs) {
         std::string section = extractIniSection(pio, env);
@@ -380,7 +381,7 @@ void test_web_build_device_control_gate() {
     TEST_ASSERT_TRUE_MESSAGE(framework.find("{\"deviceControl\", 110}") == std::string::npos,
                              "browser-side bundle expansion must not gate firmware startup DRAM");
     TEST_ASSERT_TRUE_MESSAGE(
-        runtimeFeatures.find("{\"deviceControl\", \"设备控制面板\", \"system\", 27, 0") != std::string::npos &&
+        runtimeFeatures.find("{\"deviceControl\", \"设备大屏\", \"system\", 27, 0") != std::string::npos &&
         runtimeFeatures.find("No resident device RAM; browser assets streamed; API heap is transient/on-demand") != std::string::npos &&
         runtimeFeatures.find("nullptr, 0});") != std::string::npos,
         "device-control metadata must describe device-side on-demand API allocation");

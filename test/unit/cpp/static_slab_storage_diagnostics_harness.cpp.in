@@ -6,6 +6,9 @@
 #include <ArduinoJson.h>
 #include "network/FixedJsonField.h"
 #include "utils/StaticPoolAllocator.h"
+static_assert(std::is_same<decltype(FastBee::sharedSlabPoolConstructionFlag<64, 4>()),
+                          std::atomic<uint32_t>&>::value,
+              "Pool presence must be published as an atomic flag");
 #ifndef FASTBEE_PERIPH_NODE_BLOCK_COUNT
 #define FASTBEE_PERIPH_NODE_BLOCK_COUNT 32
 #endif
@@ -26,32 +29,52 @@ void serializePools(JsonObject memory) {
 }
 int main(int argc,char** argv) {
     if(argc>1)mode=argv[1];
+    const bool allAbsent=std::strcmp(mode,"all-absent")==0;
+    const bool sensorAbsent=std::strcmp(mode,"sensor-absent")==0;
+    if(!allAbsent) {
+        FastBee::sharedSlabPool<256,FASTBEE_PERIPH_NODE_BLOCK_COUNT>();
+        FastBee::sharedSlabPool<192,FASTBEE_RULE_NODE_BLOCK_COUNT>();
+        FastBee::sharedSlabPool<64,FASTBEE_SMALL_NODE_BLOCK_COUNT>();
+    }
+    if(!allAbsent && !sensorAbsent) FastBee::sharedSlabPool<160,FASTBEE_SENSOR_NODE_BLOCK_COUNT>();
     JsonDocument doc;
     serializePools(doc.to<JsonObject>());
     auto pools=doc["staticPools"].as<JsonObject>();
+    if(allAbsent) {
+        assert(pools.size()==0);
+        assert(externalCalls==0 && internalCalls==0);
+        puts("ACTUAL_POOL_SERIALIZER_PASS");
+        return 0;
+    }
     const char* names[]={"periph256","rule192","small64","sensor160"};
-    const unsigned bytes[]={256*FASTBEE_PERIPH_NODE_BLOCK_COUNT,6144,64*FASTBEE_SMALL_NODE_BLOCK_COUNT,3840};
-#if defined(TEST_DYNAMIC)
-    assert(pools.size()==4);
-    const bool available=std::strcmp(mode,"unavailable")!=0;
-    const bool external=std::strcmp(mode,"external")==0;
-    for(unsigned i=0;i<4;++i) {
+    const unsigned bytes[]={256*FASTBEE_PERIPH_NODE_BLOCK_COUNT,192*FASTBEE_RULE_NODE_BLOCK_COUNT,64*FASTBEE_SMALL_NODE_BLOCK_COUNT,160*FASTBEE_SENSOR_NODE_BLOCK_COUNT};
+    const unsigned poolCount=sensorAbsent?3U:4U;
+    assert(pools.size()==poolCount && pools["sensor160"].isNull()==sensorAbsent);
+    for(unsigned i=0;i<poolCount;++i) {
         auto pool=pools[names[i]].as<JsonObject>();
-        assert(pool.size()==9 && pool["totalBytes"]==bytes[i]);
+        assert(pool["totalBytes"]==bytes[i]);
+        assert(pool["used"]==0 && pool["peakUsed"]==0 && pool["overflowCount"]==0);
+#if defined(TEST_DYNAMIC)
+        assert(pool.size()==9);
+        const bool available=std::strcmp(mode,"unavailable")!=0;
+        const bool external=std::strcmp(mode,"external")==0;
         assert(pool["storageAvailable"].is<bool>() && pool["storageAvailable"]==available);
         assert(pool["externalStorage"].is<bool>() && pool["externalStorage"]==external);
         assert(pool["allocatedStorageBytes"]==(available?bytes[i]:0));
-        assert(pool["used"]==0 && pool["peakUsed"]==0 && pool["overflowCount"]==0);
-    }
-    assert(externalCalls==(std::strcmp(mode,"not-ready")==0?0U:4U));
-    assert(internalCalls==(external?0U:4U));
 #else
-    assert(pools.size()==3 && pools["sensor160"].isNull());
-    for(unsigned i=0;i<3;++i) {
-        auto pool=pools[names[i]].as<JsonObject>();
-        assert(pool.size()==6 && pool["totalBytes"]==bytes[i]);
+        assert(pool.size()==6);
         assert(pool["storageAvailable"].isNull() && pool["externalStorage"].isNull() && pool["allocatedStorageBytes"].isNull());
+#endif
     }
+#if defined(TEST_DYNAMIC)
+    const unsigned expectedCalls=poolCount;
+#if defined(TEST_EXTERNAL)
+    assert(externalCalls==(std::strcmp(mode,"not-ready")==0?0U:expectedCalls));
+#else
+    assert(externalCalls==0);
+#endif
+    assert(internalCalls==(std::strcmp(mode,"external")==0?0U:expectedCalls));
+#else
     assert(externalCalls==0 && internalCalls==0);
 #endif
     puts("ACTUAL_POOL_SERIALIZER_PASS");

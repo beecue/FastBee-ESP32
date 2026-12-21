@@ -268,6 +268,8 @@ void PeripheralRouteHandler::setupRoutes(AsyncWebServer* server) {
     server->on("/api/peripherals/config/import", HTTP_POST,
               [this](AsyncWebServerRequest* request) { handleImportConfiguration(request, true); });
 
+    server->on("/api/peripherals/config", HTTP_GET,
+              [this](AsyncWebServerRequest* request) { handleGetPersistedConfiguration(request); });
     server->on("/api/peripherals/types", HTTP_GET,
               [this](AsyncWebServerRequest* request) { handleGetPeripheralTypes(request); });
 
@@ -563,6 +565,13 @@ void PeripheralRouteHandler::handlePreflightPeripheral(
     HandlerUtils::sendJsonStream(request, doc);
 }
 
+void PeripheralRouteHandler::handleGetPersistedConfiguration(AsyncWebServerRequest* request) {
+    if (!ctx->requireAuth(request)) return;
+    if (HandlerUtils::rejectHeavyRequestOnPressure(request, "Peripheral persisted config",
+            MemoryGuardLevel::CRITICAL, 5)) return;
+    request->send(LittleFS, PERIPHERAL_CONFIG_FILE, "application/json");
+}
+
 void PeripheralRouteHandler::handleGetPeripherals(AsyncWebServerRequest* request) {
     if (!ctx->requireAuth(request)) return;
 
@@ -663,11 +672,16 @@ void PeripheralRouteHandler::handleGetPeripherals(AsyncWebServerRequest* request
         });
     }
 
-    // 排序：启用的排前面，然后按名称排序
-    std::sort(ptrs.begin(), ptrs.end(), [](const PeripheralConfig* a, const PeripheralConfig* b) {
-        if (a->enabled != b->enabled) return a->enabled > b->enabled;
-        return strcmp(a->name.c_str(), b->name.c_str()) < 0;
-    });
+    // 排序：启用的排前面，然后按名称排序；外设数量有界，使用稳定插入排序
+    for (auto current = ptrs.begin(); current != ptrs.end(); ++current) {
+        for (auto position = current; position != ptrs.begin(); --position) {
+            auto previous = position - 1;
+            if ((*previous)->enabled > (*position)->enabled ||
+                ((*previous)->enabled == (*position)->enabled &&
+                 strcmp((*previous)->name.c_str(), (*position)->name.c_str()) <= 0)) break;
+            std::iter_swap(position, previous);
+        }
+    }
 
     int total = ptrs.size();
 

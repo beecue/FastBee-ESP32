@@ -78,9 +78,11 @@
                         <label class="fb-checkbox" title="执行完成后向平台上报设备数据"><input type="checkbox" id="periph-exec-report" checked><span>执行后上报数据</span></label>
                         <label class="fb-checkbox" title="添加采集或读取动作后可开启，用于数值趋势"><input type="checkbox" id="periph-exec-record-history" disabled><span>保留最近 10 条记录</span></label>
                         <label class="fb-checkbox" title="允许设备屏幕调用此规则中支持的安全动作"><input type="checkbox" id="periph-exec-panel-control"><span>允许设备屏幕控制</span></label>
-                        <button id="periph-exec-history-settings-link" type="button" class="fb-btn fb-btn-sm fb-btn-link" title="在新标签页管理记录，保留当前编辑内容">管理最近记录 ↗</button>
+                        <div class="pe-rule-options-footer pe-span-all u-header-between-wrap">
+                            <p class="u-help u-mb-0">记录用于数值趋势；屏幕控制仅开放支持的动作。管理记录在新标签页打开，保留当前编辑。</p>
+                            <button id="periph-exec-history-settings-link" type="button" class="fb-btn fb-btn-sm fb-btn-link" title="在新标签页管理记录，保留当前编辑内容">管理最近记录 ↗</button>
+                        </div>
                     </div>
-                    <p class="u-help">记录用于数值趋势；屏幕控制仅开放规则支持的动作。管理记录会打开新标签页，保留当前编辑。</p>
 
                     <!-- 第二部分：触发配置 (动态多组) -->
                     <div id="periph-exec-risk-note" class="u-note-card u-note-card-warning u-mb-15 is-hidden"></div>

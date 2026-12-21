@@ -87,7 +87,10 @@ class RemoteWeatherPreviewContractTests(unittest.TestCase):
         self.assertIn('setCACertBundle', fetch)
         self.assertNotIn('source["url"]', fetch)
         self.assertNotIn('authHeader', fetch)
-        self.assertNotIn('forecast', fetch)
+        self.assertIn("https://api.open-meteo.com/v1/forecast?", fetch)
+        self.assertIn("https://geocoding-api.open-meteo.com/v1/search?name=", fetch)
+        self.assertNotIn('source["forecastUrl"]', fetch)
+        self.assertNotIn('&daily=', fetch)
         mqtt = braced_block(MANAGER, "void RemoteResourceManager::handleMqtt(")
         self.assertNotIn('publishExact', mqtt)
         self.assertNotIn('client->subscribeExact', mqtt)
@@ -127,7 +130,7 @@ class RemoteWeatherPreviewContractTests(unittest.TestCase):
                                     encoding="utf-8", errors="replace", timeout=15,
                                     env=environment)
             self.assertEqual(0, result.returncode, result.stdout + result.stderr)
-            self.assertIn("19 Tests 0 Failures 0 Ignored", result.stdout)
+            self.assertIn("20 Tests 0 Failures 0 Ignored", result.stdout)
 
 
 if __name__ == "__main__":

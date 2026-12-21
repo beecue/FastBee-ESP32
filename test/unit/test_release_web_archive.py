@@ -38,7 +38,7 @@ class ReleaseWebArchiveTests(unittest.TestCase):
                       archiveSha256=hashlib.sha256(data).hexdigest(),archiveBytes=len(data))
         (source/'manifest.json').write_text(json.dumps(manifest),encoding='utf-8')
         integrity={'status':'INTEGRITY_PASS','candidateStatus':'PASS',**manifest,
-                   'inputsVerified':2,'imagesVerified':36,'webTreesVerified':9}
+                   'inputsVerified':2,'imagesVerified':40,'webTreesVerified':10}
         return candidate,integrity
     def test_copy_hashes_and_rejects_existing_archive(self):
         source=self.root/'source';self.web(source,'esp32-F4R0')
@@ -55,7 +55,7 @@ class ReleaseWebArchiveTests(unittest.TestCase):
     def test_all_gates_and_integrity_required_before_deploy_adapter(self):
         candidate,integrity=self.candidate()
         rows=module.deployment_rows(candidate,integrity,self.root)
-        self.assertEqual(len(rows),9)
+        self.assertEqual(len(rows),10)
         self.assertTrue(all(r['variant']=='canonical' and r['targetEnvironment']==r['environment'] for r in rows))
         for field,value in (('status','RUNNING'),('status','FAIL'),('inputsStable',False)):
             bad=copy.deepcopy(candidate);bad[field]=value

@@ -79,11 +79,19 @@ constexpr std::array<BoardPinProfile, 49> makeS3Pins(bool octalPsram) {
 constexpr auto S3_OCTAL_PINS = makeS3Pins(true);
 constexpr auto S3_QUAD_PINS = makeS3Pins(false);
 constexpr BoardProfile S3_OCTAL_PROFILE = {
+#if FASTBEE_BOARD_OSPTEK_4PRO
+    BoardProfileId::ESP32_S3_GENERIC, "osptek-touch-lcd-4-pro", "OSPTEK Touch LCD 4 Pro (UNVERIFIED)",
+    "osptek-pro-candidate", "OSPTEK ddbedf98 board schematic and example",
+    S3_OCTAL_PINS.data(), S3_OCTAL_PINS.size(),
+    {1, 0, 1, 1, 8, 4, 4, 2, 4, 4, 2, false},
+    {5, 4, BOARD_PIN_NONE, BOARD_PIN_NONE, BOARD_PIN_NONE, BOARD_PIN_NONE, 44, 43, BOARD_PIN_NONE}
+#else
     BoardProfileId::ESP32_S3_GENERIC, "esp32-s3-octal", "ESP32-S3 with Octal PSRAM",
     "esp32-s3-v1", "Espressif ESP32-S3 datasheet and ESP-IDF GPIO capability masks",
     S3_OCTAL_PINS.data(), S3_OCTAL_PINS.size(),
     {1, 1, 2, 1, 8, 4, 4, 2, 4, 4, 2, true},
     {8, 9, 13, 11, 12, 10, 44, 43, BOARD_PIN_NONE}
+#endif
 };
 constexpr BoardProfile S3_QUAD_PROFILE = {
     BoardProfileId::ESP32_S3_GENERIC, "esp32-s3", "ESP32-S3",

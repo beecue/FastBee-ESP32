@@ -41,6 +41,36 @@ class ConfigTransferContractTests(unittest.TestCase):
         self.assertIn('$actualObject.success -eq $false', import_block)
         self.assertIn('Name = "config-transfer-import-readback"', import_block)
 
+    def test_device_views_redact_nested_ai_key(self):
+        validation = (ROOT / "include/network/DeviceConfigValidation.h").read_text(encoding="utf-8")
+        self.assertIn("redactDeviceConfigSecrets", validation)
+        for relative in (
+            "src/network/handlers/DeviceRouteHandler.cpp",
+            "src/network/handlers/BatchRouteHandler.cpp",
+            "src/network/handlers/SystemRouteHandler.cpp",
+        ):
+            source = (ROOT / relative).read_text(encoding="utf-8")
+            self.assertIn("redactDeviceConfigSecrets", source, relative)
+        transfer = (ROOT / "src/network/handlers/SystemRouteHandler.cpp").read_text(encoding="utf-8")
+        export = transfer.split("void SystemRouteHandler::handleConfigTransferExport", 1)[1].split(
+            "void SystemRouteHandler::handleConfigTransferImport", 1)[0]
+        self.assertIn('#include "network/DeviceConfigValidation.h"', transfer)
+        self.assertIn('if (name == "device.json")', export)
+        self.assertIn("deserializeJson", export)
+        self.assertGreaterEqual(transfer.count("prepareDeviceConfigImport"), 3)
+
+    def test_device_writes_share_transaction_mutex(self):
+        device = (ROOT / "src/network/handlers/DeviceRouteHandler.cpp").read_text(encoding="utf-8")
+        self.assertGreaterEqual(device.count("ConfigStorage::transactionMutex()"), 2)
+        provision = (ROOT / "src/network/handlers/ProvisionRouteHandler.cpp").read_text(encoding="utf-8")
+        self.assertIn("ConfigStorage::transactionMutex()", provision)
+        self.assertIn("saveJSONConfig(DEVICE_CONFIG_FILE, doc)", provision)
+        system = (ROOT / "src/network/handlers/SystemRouteHandler.cpp").read_text(encoding="utf-8")
+        for name in ("handleConfigTransferImport", "handleConfigTransferImportChunk"):
+            body = system.split("void SystemRouteHandler::" + name, 1)[1].split(
+                "\nvoid SystemRouteHandler::", 1)[0]
+            self.assertIn("ConfigStorage::transactionMutex()", body, name)
+
     def test_raw_export_is_decoded_as_utf8_before_roundtrip(self):
         raw_pos = SMOKE_SCRIPT.index('function Invoke-FastBeeRaw')
         raw_block = SMOKE_SCRIPT[raw_pos:raw_pos + 2800]

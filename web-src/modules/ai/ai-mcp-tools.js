@@ -366,10 +366,19 @@
             window.addEventListener('pagehide', cancelAll);
         }
     }
+    function updateOAuthToken(token) {
+        var nextOauthToken = typeof token === 'string' ? token : '';
+        if (!nextOauthToken || nextOauthToken.length > 2048 || /[\r\n]/.test(nextOauthToken)) {
+            throw error('MCP_UNAUTHENTICATED');
+        }
+        oauthToken = nextOauthToken;
+        try { sessionStorage.setItem('fastbee.mcp.oauth.session', oauthToken); } catch (_) {}
+    }
     function postWithResponse(payload, signal, allowEmpty) {
         throwIfAborted(signal);
         var controller = new AbortController();
         var abort = function () { controller.abort(); };
+        var requestToken = oauthToken;
         if (signal) signal.addEventListener('abort', abort, { once: true });
         var headers = { 'Content-Type': 'application/json', 'Accept': 'application/json, text/event-stream',
             'Authorization': 'Bearer ' + oauthToken };
@@ -392,6 +401,13 @@
             return readJsonResponse(response, maxBytes, signal, true).then(function (body) {
                 return { body: body, response: response };
             });
+        }).catch(function (e) {
+            var code = normalizeError(e, controller.signal);
+            if (['MCP_UNAUTHENTICATED', 'SESSION_EXPIRED', 'SESSION_REVOKED'].indexOf(code) >= 0 &&
+                oauthToken && oauthToken !== requestToken) {
+                throw error('MCP_SESSION_ROTATED');
+            }
+            throw e;
         }).finally(function () {
             if (signal) signal.removeEventListener('abort', abort);
         });
@@ -880,6 +896,7 @@
 
     window.FastBeeAiMcpTools = {
         configure: configure,
+        updateOAuthToken: updateOAuthToken,
         beginOAuth: beginOAuth,
         completeOAuth: completeOAuth,
         resume: resume,

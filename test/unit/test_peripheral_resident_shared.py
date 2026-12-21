@@ -39,6 +39,22 @@ def shared_listing(original):
         block = '\n'.join(' ' * indent + line for line in frozen[key].splitlines())
         result = replace_once(result, block,
             ' ' * indent + 'addPeripheralListParams(' + object_name + ', config);')
+    result = replace_once(result,
+        '    // 排序：启用的排前面，然后按名称排序\n'
+        '    std::sort(ptrs.begin(), ptrs.end(), [](const PeripheralConfig* a, const PeripheralConfig* b) {\n'
+        '        if (a->enabled != b->enabled) return a->enabled > b->enabled;\n'
+        '        return strcmp(a->name.c_str(), b->name.c_str()) < 0;\n'
+        '    });',
+        '    // 排序：启用的排前面，然后按名称排序；外设数量有界，使用稳定插入排序\n'
+        '    for (auto current = ptrs.begin(); current != ptrs.end(); ++current) {\n'
+        '        for (auto position = current; position != ptrs.begin(); --position) {\n'
+        '            auto previous = position - 1;\n'
+        '            if ((*previous)->enabled > (*position)->enabled ||\n'
+        '                ((*previous)->enabled == (*position)->enabled &&\n'
+        '                 strcmp((*previous)->name.c_str(), (*position)->name.c_str()) <= 0)) break;\n'
+        '            std::iter_swap(position, previous);\n'
+        '        }\n'
+        '    }')
     return result
 
 
@@ -62,6 +78,32 @@ def frozen_graph():
     return tuple(path.read_text(encoding='utf-8') for path in paths)
 
 
+def generic_catalog_branch(body):
+    """Select the generic board only. Preserve all nested chip/feature guards verbatim."""
+    lines, depth, include = [], 0, True
+    for line in body.splitlines(keepends=True):
+        directive = line.strip()
+        if not depth and directive in ('#if FASTBEE_BOARD_OSPTEK_4PRO', '#if !FASTBEE_BOARD_OSPTEK_4PRO'):
+            depth, include = 1, directive.startswith('#if !')
+            continue
+        if depth:
+            if directive.startswith('#if'):
+                depth += 1
+            elif directive == '#endif':
+                depth -= 1
+                if not depth:
+                    include = True
+                    continue
+            elif depth == 1 and directive == '#else':
+                include = not include
+                continue
+        if include:
+            lines.append(line)
+    if depth:
+        raise AssertionError('Unbalanced board guard')
+    return ''.join(lines)
+
+
 def checked_catalog(source):
     _, oracle = frozen_graph()
     names = ('addSensorDriverDescriptors', 'addIoExpanderDriverDescriptors',
@@ -73,7 +115,10 @@ def checked_catalog(source):
         expected = definition(oracle, name)
         if name == 'addPeripheralTypeDescriptorDetails':
             expected = shared_catalog(expected)
-        if definition(source, name) != expected:
+        actual = definition(source, name)
+        if name in ('addIoExpanderDriverDescriptors', 'addScreenDisplayDescriptor'):
+            actual = generic_catalog_branch(actual)
+        if actual != expected:
             raise AssertionError('Catalog changed outside reviewed sharing: ' + name)
     helper = 'appendCatalogCopiedValues'
     if definition(source, helper) != definition(manifest()['addedHelpers']['copied'], helper):

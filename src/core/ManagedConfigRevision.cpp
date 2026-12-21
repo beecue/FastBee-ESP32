@@ -10,6 +10,18 @@
 namespace FastBee {
 namespace {
 
+template<typename Iterator, typename Compare>
+void insertionSort(Iterator first, Iterator last, Compare less) {
+    for (Iterator next = first; next != last; ++next) {
+        for (Iterator current = next; current != first; --current) {
+            Iterator previous = current;
+            --previous;
+            if (!less(*current, *previous)) break;
+            std::iter_swap(current, previous);
+        }
+    }
+}
+
 struct StringWriter {
     std::string& output;
     size_t write(uint8_t value) {
@@ -149,7 +161,9 @@ bool ManagedConfigRevision::canonicalJson(JsonVariantConst value, std::string& o
             if (!key.c_str() || key.size() != std::strlen(key.c_str())) return false;
             keys.emplace_back(key.c_str(), key.size());
         }
-        std::sort(keys.begin(), keys.end());
+        insertionSort(keys.begin(), keys.end(), [](const std::string& left, const std::string& right) {
+            return left < right;
+        });
         if (std::adjacent_find(keys.begin(), keys.end()) != keys.end()) return false;
         output.push_back('{');
         bool first = true;
@@ -237,7 +251,7 @@ String ManagedConfigRevision::sectionHash(JsonVariantConst redactedSection) {
 String ManagedConfigRevision::globalRevision(
     const std::vector<std::pair<String, String>>& sectionHashes) {
     std::vector<std::pair<String, String>> sorted = sectionHashes;
-    std::sort(sorted.begin(), sorted.end(), [](const auto& left, const auto& right) {
+    insertionSort(sorted.begin(), sorted.end(), [](const auto& left, const auto& right) {
         return left.first < right.first;
     });
     std::string canonical = "fastbee-managed-config-v1\n";

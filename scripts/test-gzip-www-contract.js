@@ -104,10 +104,13 @@ if (!publishOnly) {
     const expectedMdns = stageManifest.requestGovernor.memoryProfile === 'psram';
     const stageFeatures = JSON.parse(fs.readFileSync(path.join(STAGE_DATA_DIR, 'config', 'features.json'), 'utf8'));
     const stageNetwork = JSON.parse(fs.readFileSync(path.join(STAGE_DATA_DIR, 'config', 'network.json'), 'utf8'));
+    const stageDevice = JSON.parse(fs.readFileSync(path.join(STAGE_DATA_DIR, 'config', 'device.json'), 'utf8'));
     assert.strictEqual(stageFeatures.features.mdns.enabled, expectedMdns,
         `factory features.json mDNS default must match ${stageManifest.requestGovernor.memoryProfile}`);
     assert.strictEqual(stageNetwork.enableMDNS, expectedMdns,
         `factory network.json enableMDNS must match ${stageManifest.requestGovernor.memoryProfile}`);
+    assert.strictEqual(stageDevice.developerModeEnabled, true,
+        'factory device.json must enable developer mode for initial peripheral configuration');
 
     publishGzip.forEach((relPath) => {
         const published = fs.readFileSync(path.join(WWW_DIR, relPath));

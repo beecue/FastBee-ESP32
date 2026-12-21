@@ -39,6 +39,19 @@ class AiWebContractTests(unittest.TestCase):
         public_writer = source.split("void AiConfigStore::writePublicJson", 1)[1].split("bool AiConfigStore::readStoredJson", 1)[0]
         self.assertNotRegex(public_writer, r"output\[.apiKey.\]\s*=")
 
+    def test_ai_store_uses_nested_device_config_with_legacy_fallback(self):
+        config = (ROOT / "src/core/AiConfig.cpp").read_text(encoding="utf-8")
+        header = (ROOT / "include/core/AiConfig.h").read_text(encoding="utf-8")
+        self.assertIn("readDeviceJson", header)
+        self.assertIn("writeDeviceJson", header)
+        self.assertIn("readStoredJson(JsonVariantConst", header)
+        self.assertIn("writeStoredJson(const AiConfig& config, JsonObject output)", header)
+        self.assertIn('kDeviceConfigPath = "/config/device.json"', config)
+        self.assertIn('kLegacyAiConfigPath = "/config/ai.json"', config)
+        self.assertIn('device["ai"]', config)
+        self.assertIn("deleteJSONConfigGenerations(kLegacyAiConfigPath)", config)
+        self.assertIn("ConfigStorage::transactionMutex()", config)
+
     def test_only_f16r8_compiles_ai(self):
         ini = (ROOT / "platformio.ini").read_text(encoding="utf-8")
         f16 = ini.split("[env:esp32s3-F16R8]", 1)[1].split("[env:", 1)[0]
@@ -64,11 +77,10 @@ class AiWebContractTests(unittest.TestCase):
         self.assertNotIn('"/api/ai/jobs"', routes.split("#if FASTBEE_ENABLE_AI", 1)[0])
         self.assertIn('"/api/ai/mcp-config"', routes.split("#if FASTBEE_ENABLE_AI", 1)[0])
 
-    def test_mcp_only_environments_can_enable_ai_assistant(self):
+    def test_ai_assistant_runtime_feature_is_retired(self):
         manager = (ROOT / "src/core/RuntimeFeatureManager.cpp").read_text(encoding="utf-8")
-        registration = manager.split('registerFeature({"aiAssistant"', 1)[1].split("});", 1)[0]
-        self.assertIn("FASTBEE_ENABLE_AI != 0 || FASTBEE_ENABLE_MCP_CONFIG != 0", registration)
-        self.assertIn("FASTBEE_ENABLE_AI != 0 ? 16384 : 0", registration)
+        self.assertNotIn('registerFeature({"aiAssistant"', manager)
+        self.assertNotIn('strcmp(meta.key, "aiAssistant")', manager)
 
     def test_mcp_only_page_disables_unavailable_local_chat(self):
         runtime = (ROOT / "web-src/modules/runtime/ai.js").read_text(encoding="utf-8")
@@ -86,10 +98,10 @@ class AiWebContractTests(unittest.TestCase):
         self.assertNotIn("ESP.getFreeHeap()", probe)
         self.assertNotIn("ESP.getMaxAllocHeap()", probe)
 
-    def test_default_feature_intent_is_on(self):
+    def test_ai_assistant_is_absent_from_factory_features(self):
         for relative in ("data/config/features.json", "test/fixtures/factory-config/features.json"):
-            text = (ROOT / relative).read_text(encoding="utf-8")
-            self.assertRegex(text, r'"aiAssistant"\s*:\s*\{\s*"enabled"\s*:\s*true\s*\}')
+            features = json.loads((ROOT / relative).read_text(encoding="utf-8"))["features"]
+            self.assertNotIn("aiAssistant", features)
 
     def test_worker_and_session_resources_are_bounded(self):
         source = (ROOT / "src/core/AiConversationManager.cpp").read_text(encoding="utf-8")
@@ -175,8 +187,9 @@ class AiWebContractTests(unittest.TestCase):
 
     def test_default_ai_config_is_non_secret_and_declares_online_entry(self):
         ai_path = ROOT / "data/config/ai.json"
-        self.assertTrue(ai_path.exists(), "default data/config/ai.json is missing")
-        ai = json.loads(ai_path.read_text(encoding="utf-8"))
+        self.assertFalse(ai_path.exists(), "legacy data/config/ai.json must not be shipped")
+        device = json.loads((ROOT / "data/config/device.json").read_text(encoding="utf-8"))
+        ai = device["ai"]
         self.assertNotIn("apiKey", ai)
         self.assertEqual(ai["baseUrl"], "https://api.deepseek.com")
         self.assertEqual(ai["model"], "deepseek-chat")
@@ -206,10 +219,12 @@ class AiWebContractTests(unittest.TestCase):
         self.assertIn("updateStoredAiConfig(nullptr, useCloudAssistant, true, error)", save)
         update = store.split("bool updateStoredAiConfig", 1)[1]
         self.assertIn("readStoredJson", update)
-        self.assertIn("writeStoredJson", update)
-        # 模式保存只改偏好：整份配置（含 apiKey、mcpBaseUrl、onlineAssistantUrl）回写
+        self.assertIn("saveMergedAiConfig", update)
+        merged = store.split("bool saveMergedAiConfig", 1)[1].split("bool updateStoredAiConfig", 1)[0]
+        self.assertIn("writeDeviceJson", merged)
+        # 模式保存只改偏好：整份嵌套配置（含 apiKey、mcpBaseUrl、onlineAssistantUrl）回写
         self.assertLess(update.index("current.useCloudAssistant ="),
-                        update.index("writeStoredJson"))
+                        update.index("saveMergedAiConfig"))
 
     def test_pairing_code_generator_contract(self):
         header_path = ROOT / "include/core/AiPairingCode.h"
@@ -383,34 +398,16 @@ class AiWebContractTests(unittest.TestCase):
         self.assertIn("没有外设", panel)
         self.assertIn("导入不等于上线", panel)
 
-    def test_product_bundle_entry_and_lazy_module_contract(self):
-        page = (ROOT / "web-src/pages/ai.html").read_text(encoding="utf-8")
-        session_ops = page.split("会话操作", 1)[1]
-        self.assertIn('id="ai-product-bundle"', session_ops)
-        # 入口不是第二套配置编辑器：页面不内嵌 JSON 编辑或维护表单
-        self.assertNotIn("ai-bundle-json", page)
-        runtime = (ROOT / "web-src/modules/runtime/ai.js").read_text(encoding="utf-8")
-        open_fn = runtime.split("function openProductBundle()", 1)[1].split("function ", 1)[0]
-        self.assertIn("product-bundle", open_fn)
-        self.assertIn("FastBeeProductBundlePanel", open_fn)
-        for forbidden in ("apiPost", "apiPut", "apiDelete", "apiGet"):
-            self.assertNotIn(forbidden, open_fn)
-        # 离页/卸载必须关闭预览并废弃在途采集
-        reset = runtime.split("function resetView()", 1)[1].split("function syncComposer", 1)[0]
-        self.assertIn("FastBeeProductBundlePanel", reset)
-        self.assertIn(".close()", reset)
-        # 面板必须向 ModuleLoader 注册完成回调，否则真实加载管线永不触发 open
-        panel = (ROOT / "web-src/modules/ai/product-bundle-panel.js").read_text(encoding="utf-8")
-        self.assertIn("registerModule('product-bundle'", panel)
-        self.assertIn("typeof AppState", panel)
-        # 构建与能力裁剪：独立懒加载 bundle，九环境随 AI 助手能力发布
+    def test_product_bundle_generator_remains_shared_without_device_ai_entry(self):
+        # 生成器继续供在线助手复用；设备旧 AI 工作台及其产品包入口不再发布。
+        for relative in ("web-src/modules/ai/product-bundle-export.js",
+                         "web-src/modules/ai/product-bundle-panel.js"):
+            self.assertTrue((ROOT / relative).exists(), relative)
         build = (ROOT / "scripts/build-web-modules.js").read_text(encoding="utf-8")
-        self.assertIn("'product-bundle.js'", build)
-        self.assertIn("product-bundle-export.js", build)
-        self.assertIn("product-bundle-panel.js", build)
+        self.assertNotIn("outName: 'product-bundle.js'", build)
         profile = (ROOT / "scripts/web-profile.js").read_text(encoding="utf-8")
-        self.assertIn("'js/modules/product-bundle.js'", profile)
-        self.assertIn("anyOf: ['aiAssistant', 'mcpConfigBridge']", profile)
+        self.assertNotIn("'js/modules/product-bundle.js':", profile)
+        self.assertNotIn("'pages/ai.html':", profile)
 
 
 if __name__ == "__main__":

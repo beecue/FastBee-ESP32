@@ -74,6 +74,12 @@ struct WebHandlerContext {
         calls.push_back(std::string("param:")+key);const auto it=request->params.find(key);
         return it==request->params.end()?String(fallback):it->second;
     }
+    String getParamValue(AsyncWebServerRequest* request,const char* key,const String& fallback) {
+        return getParamValue(request,key,fallback.c_str());
+    }
+    int getParamInt(AsyncWebServerRequest*,const char*,int fallback){return fallback;}
+    bool getParamBool(AsyncWebServerRequest*,const char*,bool fallback){return fallback;}
+    void sendSuccess(AsyncWebServerRequest* request,const char*){request->response.status=200;++request->sends;}
     void sendError(AsyncWebServerRequest* request,int code,const char* message) {
         calls.push_back("error");request->response.status=code;request->response.body=message;++request->sends;
     }
@@ -99,6 +105,9 @@ struct PeripheralManager {
 };
 struct PeriphExecManager {
     std::map<String,PeriphExecRule> rules;
+    unsigned saves=0;
+    bool addRuleAndSave(const PeriphExecRule& rule,String&){rules[rule.id]=rule;++saves;return true;}
+    bool updateRuleAndSave(const String& id,const PeriphExecRule& rule,String&){rules[id]=rule;++saves;return true;}
     bool submitted=true;
     String rejection="rule_not_found";
     AsyncExecResult result;
@@ -158,10 +167,14 @@ struct PeriphExecRouteHandlerOracle:HandlerBase {
 };
 struct PeriphExecRouteHandlerCurrent:HandlerBase {
     using HandlerBase::HandlerBase;
+    void handleAddRule(AsyncWebServerRequest*);
+    void handleUpdateRule(AsyncWebServerRequest*);
     void handlePreflightRuleJson(AsyncWebServerRequest*,JsonVariant&);
     void handleRunOnce(AsyncWebServerRequest*);
 };
 static bool isDigit(char value){return value>='0' && value<='9';}
+static int ruleMutationErrorStatus(const String&,int fallback){return fallback;}
+static const char* ruleMutationErrorMessage(const String&,const char* fallback){return fallback;}
 @SUPPORT_METHODS@
 @SHARED_WRITERS@
 #define JsonDocument TrackedDocument
@@ -239,7 +252,40 @@ static Outcome run(unsigned kind,unsigned scenario,size_t failAt=SIZE_MAX,bool p
 int main(int argc,char** argv){
     assert(argc==2);const std::string mode=argv[1];
     const unsigned kind=mode.find("preflight")==0?0:1;size_t cases=0;
-    if(mode=="preflight"||mode=="runonce"){
+    if(mode=="action-type"){
+        WebHandlerContext context;
+        PeriphExecRouteHandlerCurrent handler(&context);
+        auto& manager=PeriphExecManager::getInstance();
+        auto form=[&](bool update,const char* value,int expected){
+            manager.rules.clear();manager.saves=0;
+            if(update)manager.rules["r"].actions.emplace_back().actionType=19;
+            AsyncWebServerRequest request;
+            request.params["id"]="r";request.params["name"]="rule";
+            if(value)request.params["actionType"]=value;
+            if(update)handler.handleUpdateRule(&request);else handler.handleAddRule(&request);
+            assert(request.sends==1 && request.response.status==(expected<0?400:200));
+            assert(manager.saves==(expected<0?0U:1U));
+            if(expected<0&&!update)assert(manager.rules.empty());
+            else assert(manager.rules.at("r").actions.at(0).actionType==(expected<0?19:expected));
+            ++cases;
+        };
+        for(bool update:{true,false}){
+            form(update,nullptr,update?19:0);
+            form(update,"0",0);form(update,"40",40);
+            for(const char* bad:{"","20","41","256","297","-256","1.5","12x"," 1","4294967296"})
+                form(update,bad,-1);
+        }
+        auto json=[&](const char* raw,int expected){
+            JsonDocument doc;
+            assert(!deserializeJson(doc,raw));
+            assert(actionTypeFromJson(doc["actionType"])==expected);
+            ++cases;
+        };
+        json("{}",0);json(R"({"actionType":0})",0);json(R"({"actionType":"40"})",40);
+        for(const char* bad:{R"({"actionType":4294967296})",R"({"actionType":"1\u0000x"})",
+                             R"({"actionType":297})",R"({"actionType":1.5})",R"({"actionType":false})",
+                             R"({"actionType":"4a"})",R"({"actionType":null})"})json(bad,UINT8_MAX);
+    }else if(mode=="preflight"||mode=="runonce"){
         for(unsigned i=0;i<(kind==0?84U:48U);++i){
             assert(run<PeriphExecRouteHandlerOracle>(kind,i)==run<PeriphExecRouteHandlerCurrent>(kind,i));++cases;
         }

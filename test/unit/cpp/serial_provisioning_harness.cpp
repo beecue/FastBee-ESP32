@@ -1,6 +1,7 @@
 #include <Arduino.h>
 #include <WiFi.h>
 #include <ArduinoJson.h>
+#include <algorithm>
 #include <cassert>
 #include <cstring>
 #include <string>
@@ -93,11 +94,26 @@ int main() {
     assert(service.acceptsRequests());
     assert(service.beginWhenStaConnected());
 
-    Serial.injectInput("{\"fastbee\":\"serial-provision-v1\",\"op\":\"hello\",\"requestId\":\"aaaaaaaaaaaaaaaa\"}\n");
+    const std::string initialHello = "{\"fastbee\":\"serial-provision-v1\",\"op\":\"hello\",\"requestId\":\"aaaaaaaaaaaaaaaa\"}\n";
+    Serial.injectInput(initialHello);
     service.update();
     assert(manager.calls == 0);
     assert(Serial.outputCapture().find("\"state\":\"ready\"") != std::string::npos);
     assert(Serial.outputCapture().find("device-test") != std::string::npos);
+    clearIo();
+
+    Serial.injectInput(initialHello);
+    service.update();
+    assert(manager.calls == 0);
+    assert(Serial.outputCapture().find("\"requestId\":\"aaaaaaaaaaaaaaaa\"") != std::string::npos);
+    assert(std::count(Serial.outputCapture().begin(), Serial.outputCapture().end(), '\n') == 1);
+    clearIo();
+
+    Serial.injectInput("{\"fastbee\":\"serial-provision-v1\",\"op\":\"hello\",\"requestId\":\"cccccccccccccccc\"}\n");
+    service.update();
+    assert(manager.calls == 0);
+    assert(Serial.outputCapture().find("\"state\":\"ready\"") != std::string::npos);
+    assert(Serial.outputCapture().find("\"requestId\":\"cccccccccccccccc\"") != std::string::npos);
     clearIo();
 
     Serial.injectInput("ordinary boot log without a frame\n");
@@ -129,6 +145,12 @@ int main() {
     assert(service.lastResultJson().indexOf("device-test") >= 0);
     assert(service.lastResultJson().indexOf("fastbee-test") >= 0);
     assert(!service.acceptsRequests());
+    clearIo();
+    Serial.injectInput(frame("dddddddddddddddd") + "\n");
+    service.update();
+    assert(manager.calls == 1);
+    assert(Serial.outputCapture().empty());
+    clearIo();
     service.stop();
 
     WiFi.setConnected(false);
@@ -162,8 +184,13 @@ int main() {
     retryService.stop();
     retryService.begin(retryManager);
     fakeNow += 600001UL;
+    clearIo();
+    Serial.injectInput(frame("eeeeeeeeeeeeeeee") + "\n");
     retryService.update();
     assert(!retryService.acceptsRequests());
+    assert(retryManager.calls == 2);
+    assert(Serial.outputCapture().empty());
+    clearIo();
 
     WiFi.mode(WIFI_STA);
     WiFi.setConnected(true);

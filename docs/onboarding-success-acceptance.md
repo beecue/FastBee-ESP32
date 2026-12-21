@@ -120,6 +120,25 @@ node scripts/report-onboarding-funnel.js \
 - 最终主机回归的 static 为 22/22；contracts 的 build/offline-matrix/configuration 均为本次 `exitCode=0`。首次完整链只在 unit 阶段达到 30 分钟工具上限且无断言失败，随后仅从 unit 续跑，最终 `Ran 4897 tests ... OK (skipped=2)`，日志为 `final-host-unit-r2.log`。fastbee-admin 夹具补齐真实预览快照后，完整 MCP verify 为 491 项、0 失败、0 错误、0 跳过。
 - 用户随后进一步现场确认：设备通过 MQTT 连接物联网平台后可显示温湿度，平台按 10 分钟更新。该结果以 `c3-post-apply-r31/platform-confirmation.json` 记录为 `USER_CONFIRMED`；本次没有抓取 MQTT 报文或 broker 日志，不能把用户确认改写成这类证据。FastBee-doc 最终 typecheck/build/test 已通过并由用户报告部署完成。
 
+## 2026-12-12 三仓库初始化流程离线复核
+
+本轮基于 FastBee-Arduino `5c588f03`、FastBee-doc `748dbcc4`、fastbee-admin `a505522` 及各自工作区改动。本地证据保存在 Arduino 的 `artifacts/onboarding-20261212-065112/`，其中 `inputs.sha256` 记录收尾时相关文件的内容摘要。未改动物联网平台和 F16R8 本地对话开关。
+
+- 初始化向导支持离线重新配对。状态面板单列注册信息、心跳和采样时间，超过 120 秒的资源数据不再作为当前读数。手动刷新最多抽查前 4 路符合条件的输入，不消费串口数据。
+- 混合 PDF 按缺失页补做 OCR，标明低置信度。表格按工作表、行和列追溯来源。地址基准、倍率或依赖不明确时要求补充，结果未知时只读查询。配置变化后重新采集并生成导入包。
+- 用合成身份和版本配合六组公开配置验证 JSON。C6 RGB、COM15、COM16、COM4、COM8/9 和 Waveshare 六路继电器样例分别生成 0、11、3、2、2、6 个物模型，均通过本地校验。C6 样例缺少平台映射，须确认仅导出设备配置。同一规则多目标的 `led_d1` 仅生成一次。
+
+| 检查 | 结果 | 日志 |
+| --- | --- | --- |
+| Arduino 静态检查、导出单测、MCP 离线浏览器 | 22、25、83 项通过 | `static.log`、`bundle2.log`、`browser2.log` |
+| ESP32-S3 F16R8 Web 资源构建 | 359.5 KB，限额 388.8 KB | `web2.log` |
+| MCP 定向 Maven verify | 单元 35、集成 106 项通过，工具目录满足原 32,768 字节上限 | `verify.log` |
+| 文档 worker | 106 项通过，2 条依赖弃用警告 | `worker3.log` |
+| FastBee-doc 类型检查、隔离构建、Node 回归 | 类型检查及构建通过，Node 191 项通过，跳过 0 项。构建后补充了中英文操作说明 | `type2.log`、`builddoc2.log`、`doc5.log` |
+| FastBee-doc Chromium 模拟流程 | 77 项首轮通过 71 项，6 项超时。保持原超时限制，分两轮重跑分别通过 5 项、1 项 | `e2.log`、`e3.log`、`e4.log` |
+
+本次 OCR 测试使用模拟识别结果。真实 OCR 环境、在线模型和设备写入回读、实物反馈、平台导入发布、MQTT 闭环及新一轮 30 次真实初始化均为 `NOT_RUN`。历史现场记录仅适用于原版本。
+
 ## 当前证据边界
 
 统计器及离线流程属于本地验证。上述 30 次真实 run、每个组合至少 10 次和长期稳定验收均为 `NOT_RUN`，因此当前不能给出真实首次成功率百分比，也不能宣称在线初始化全矩阵通过。

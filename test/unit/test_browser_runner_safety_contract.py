@@ -84,6 +84,15 @@ class BrowserRunnerSafetyContractTests(unittest.TestCase):
                     RUNNER,
                 )
 
+    def test_offline_suites_never_clear_a_shared_output_directory(self):
+        browser = ROOT / "test/browser"
+        for suite in ("offline-ui", "web-configuration", "com15-regression"):
+            with self.subTest(suite=suite):
+                config = (browser / f"playwright.{suite}.config.ts").read_text(encoding="utf-8")
+                self.assertIn(f"offlineSuiteDir('{suite}')", config)
+                self.assertIn("outputDir: path.join(suiteArtifacts, 'browser')", config)
+                self.assertNotIn("../../artifacts/test-results/", config)
+
     def test_ui_screenshots_use_shared_evidence_path_helper(self):
         suites = ROOT / "test" / "browser" / "suites"
         for spec in sorted(suites.glob("*.spec.ts")):

@@ -33,9 +33,11 @@ static FastBee::MqttClientLifetime::Read acquireWorkerNetworkBaseline() {
 }
 #endif
 
-static bool hasWorkerPoolMemoryHeadroom(bool logDeferred, bool baselineReady = false) {
+static bool hasWorkerPoolMemoryHeadroom(bool logDeferred, bool baselineReady = false,
+                                        bool coldDispatch = false) {
 #if defined(ESP_PLATFORM)
 #if FASTBEE_WORKER_BUDGETED
+    (void)coldDispatch; // S3 PSRAM already reserves both Web and diagnostic peaks.
     const bool admitted = FastBee::WorkerPoolBudget::canAdd(
         FastBee::MemoryBudget::dram8Free(), FastBee::MemoryBudget::dram8Largest(),
         PeriphExecWorkerPool::WORKER_STACK, baselineReady, 0, PeriphExecWorkerPool::WORKER_COUNT, false);
@@ -63,7 +65,10 @@ static bool hasWorkerPoolMemoryHeadroom(bool logDeferred, bool baselineReady = f
         (CHIP_IS_CLASSIC_ESP32 && FASTBEE_USE_PSRAM == 0)
             ? 25600U // Release minimum; guard recovery alone cannot sustain Web access.
             : 0U;
-    const uint32_t requiredFree8 = workerReserve + webReserveAfterWorker;
+    // An online first dispatch (including its recovery attempts) now allocates
+    // stacks alongside live Web requests. Keep the release floor after creation
+    // without changing startup admission for devices with existing rules.
+    const uint32_t requiredFree8 = workerReserve + (coldDispatch ? 25600U : webReserveAfterWorker);
     const uint32_t free8 = FastBee::MemoryBudget::dram8Free();
     const uint32_t largest8 = FastBee::MemoryBudget::dram8Largest();
     const bool admitted =
@@ -82,18 +87,17 @@ static bool hasWorkerPoolMemoryHeadroom(bool logDeferred, bool baselineReady = f
 #else
     (void)logDeferred;
     (void)baselineReady;
+    (void)coldDispatch;
     return true;
 #endif
 }
 } // namespace
 
 void PeriphExecManager::initializeWorkerPool() {
-    // 启动常驻 Worker 任务池（D 方案）。在内存已经紧张的设备上，
-    // 先保留 Web/WiFi 的连续 DRAM；轻量规则仍可同步执行，重规则会被
-    // dispatchAsync 的内存门控跳过，避免启动期一次性分配栈导致 OOM。
-    // On the no-PSRAM classic F4R0, a resident worker stack competes directly
-    // with AsyncTCP/Web/MQTT. Rules remain configured when admission is
-    // deferred; dispatchAsync uses its existing safe degradation path.
+    MutexGuard lifecycleLock(_workerLifecycleMutex, pdMS_TO_TICKS(15000));
+    if (!lifecycleLock.isLocked()) return;
+    // Empty and fully disabled configurations need no startup task stacks.
+    // A later manual request or newly enabled rule uses the same admission.
     {
         MutexGuard lock(_rulesMutex);
         const bool workerDemand = !lock.isLocked() || hasWorkerPoolDemandLocked();
@@ -120,9 +124,7 @@ void PeriphExecManager::initializeWorkerPool() {
     }
 }
 
-bool PeriphExecManager::ruleRequiresWorkerPool(const PeriphExecRule& rule) const {
-    if (shouldAvoidSyncFallback(rule)) return true;
-    if (!CHIP_IS_CLASSIC_ESP32 || FASTBEE_USE_PSRAM != 0) return false;
+static bool requiresWorkerForColdDispatch(const PeriphExecRule& rule) {
     // Only typed native GPIO commands qualify. Their ordinary-output service
     // owns arbitration and any ticker budget; no driver call or explicit wait
     // is introduced into the synchronous scheduler path.
@@ -152,19 +154,37 @@ bool PeriphExecManager::ruleRequiresWorkerPool(const PeriphExecRule& rule) const
     return false;
 }
 
+bool PeriphExecManager::ruleRequiresWorkerPool(const PeriphExecRule& rule) const {
+    if (shouldAvoidSyncFallback(rule)) return true;
+    if (!CHIP_IS_CLASSIC_ESP32 || FASTBEE_USE_PSRAM != 0) return false;
+    return requiresWorkerForColdDispatch(rule);
+}
+
 bool PeriphExecManager::hasWorkerPoolDemandLocked() const {
-    if (!CHIP_IS_CLASSIC_ESP32 || FASTBEE_USE_PSRAM != 0 || _workerPoolDemandPending) return true;
+    if (_workerPoolDemandPending) return true;
     for (const auto& entry : rules) {
-        if (entry.second.enabled && ruleRequiresWorkerPool(entry.second)) return true;
+        if (!entry.second.enabled) continue;
+        // Preserve eager startup for existing enabled rules. Only classic R0
+        // already runs a native-GPIO-only configuration without workers.
+        if (!CHIP_IS_CLASSIC_ESP32 || FASTBEE_USE_PSRAM != 0 ||
+            ruleRequiresWorkerPool(entry.second)) return true;
     }
     return false;
 }
 
 bool PeriphExecManager::ensureWorkerPoolForRule(const PeriphExecRule& rule) {
-    if (!FASTBEE_WORKER_BUDGETED &&
-        (!CHIP_IS_CLASSIC_ESP32 || FASTBEE_USE_PSRAM != 0 || !ruleRequiresWorkerPool(rule))) return true;
-    MutexGuard lock(_rulesMutex);
-    if (!lock.isLocked()) return false;
+    const auto canUseSyncFallback = [&]() {
+        // A cold allocation failure must not run delays or driver calls on
+        // the HTTP/event task. Retain the existing hot-pool dispatch policy.
+        return !FASTBEE_WORKER_BUDGETED && !shouldAvoidSyncFallback(rule) &&
+               !requiresWorkerForColdDispatch(rule);
+    };
+    if (CHIP_IS_CLASSIC_ESP32 && FASTBEE_USE_PSRAM == 0 && canUseSyncFallback()) return true;
+    // Dispatch owns a rule snapshot. Pool publication, pending demand and
+    // shutdown are serialized by the lifecycle mutex alone. Do not wait on
+    // a concurrent configuration write while holding this lock.
+    MutexGuard lifecycleLock(_workerLifecycleMutex, pdMS_TO_TICKS(50));
+    if (!lifecycleLock.isLocked()) return canUseSyncFallback();
     if (!_workersSuspendedForMemory && !_workerSuspensionPending &&
         _workerPool && _workerPool->isStarted()) {
 #if FASTBEE_WORKER_BUDGETED
@@ -178,7 +198,7 @@ bool PeriphExecManager::ensureWorkerPoolForRule(const PeriphExecRule& rule) {
     _workerPoolDemandPending = true;
     // HealthMonitor owns restoration once a real memory suspension is pending.
     // Never delete an active pool from an incoming request.
-    if (_workersSuspendedForMemory || _workerSuspensionPending) return false;
+    if (_workersSuspendedForMemory || _workerSuspensionPending) return canUseSyncFallback();
 #if FASTBEE_WORKER_BUDGETED
     // Keep the active network baseline alive through stack/task allocation.
     auto networkBaseline = acquireWorkerNetworkBaseline();
@@ -186,10 +206,12 @@ bool PeriphExecManager::ensureWorkerPoolForRule(const PeriphExecRule& rule) {
     if (!hasWorkerPoolMemoryHeadroom(true
 #if FASTBEE_WORKER_BUDGETED
             , static_cast<bool>(networkBaseline)
+#else
+            , false, true
 #endif
             )) {
         _workersSuspendedForMemory = true;
-        return false;
+        return canUseSyncFallback();
     }
     std::unique_ptr<PeriphExecWorkerPool> candidate(new (std::nothrow) PeriphExecWorkerPool());
     if (!candidate || !candidate->begin(FASTBEE_WORKER_BUDGETED ? 1U : PeriphExecWorkerPool::WORKER_COUNT)) {
@@ -198,7 +220,7 @@ bool PeriphExecManager::ensureWorkerPoolForRule(const PeriphExecRule& rule) {
             _workerSuspensionPending = true;
         }
         _workersSuspendedForMemory = true;
-        return false;
+        return canUseSyncFallback();
     }
     _workerPool = std::move(candidate);
     _workerPoolDemandPending = false;
@@ -206,6 +228,8 @@ bool PeriphExecManager::ensureWorkerPoolForRule(const PeriphExecRule& rule) {
 }
 
 bool PeriphExecManager::suspendWorkersForMemory() {
+    MutexGuard lifecycleLock(_workerLifecycleMutex, pdMS_TO_TICKS(15000));
+    if (!lifecycleLock.isLocked()) return false;
     // Gate new dispatches before asking workers to drain. A timed-out
     // shutdown is only "pending"; the fully-suspended flag is set after every
     // worker acknowledges exit so health reporting and retry logic remain
@@ -233,6 +257,8 @@ bool PeriphExecManager::suspendWorkersForMemory() {
 }
 
 bool PeriphExecManager::resumeWorkersAfterMemory() {
+    MutexGuard lifecycleLock(_workerLifecycleMutex, pdMS_TO_TICKS(15000));
+    if (!lifecycleLock.isLocked()) return false;
     if (!_workersSuspendedForMemory && !_workerSuspensionPending) return true;
 
     // A prior suspend can time out while a long-running rule is finishing.
@@ -251,13 +277,13 @@ bool PeriphExecManager::resumeWorkersAfterMemory() {
     _workersSuspendedForMemory = true;
 
     // shutdown must stay outside _rulesMutex: retiring jobs query the rule
-    // revision. Creation and demand inspection share the existing rule lock.
+    // revision. Inspect configured demand under the rule lock.
     MutexGuard lock(_rulesMutex);
     if (!lock.isLocked()) return false;
     if (!hasWorkerPoolDemandLocked()) {
         _workersSuspendedForMemory = false;
         _workerSuspensionPending = false;
-        LOGGER.info("[PeriphExec] Worker pool dormant; configured GPIO rules use bounded sync execution");
+        LOGGER.info("[PeriphExec] Worker pool dormant; no configured worker demand");
         return true;
     }
 
@@ -273,6 +299,8 @@ bool PeriphExecManager::resumeWorkersAfterMemory() {
     if (!hasWorkerPoolMemoryHeadroom(true
 #if FASTBEE_WORKER_BUDGETED
             , static_cast<bool>(networkBaseline)
+#else
+            , false, _workerPoolDemandPending
 #endif
             )) {
         return false;

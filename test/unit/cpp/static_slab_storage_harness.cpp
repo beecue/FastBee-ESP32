@@ -46,11 +46,20 @@ struct GlobalMap {
 } globalMap;
 
 int main(){
+#if defined(TEST_DYNAMIC) || defined(TEST_DYNAMIC_INTERNAL)
 #if defined(TEST_DYNAMIC)
     check(externalCalls==1 && internalCalls==0);
+#else
+    check(externalCalls==0 && internalCalls==1);
+#endif
     size_t previousExternal=externalCalls;
+    size_t previousInternal=internalCalls;
     FastBee::StaticSlabPool<64,2> pool;
+#if defined(TEST_DYNAMIC)
     check(externalCalls==previousExternal+1 && pool.externalStorage() && pool.storageAvailable());
+#else
+    check(externalCalls==previousExternal && internalCalls==previousInternal+1 && !pool.externalStorage() && pool.storageAvailable());
+#endif
     check(pool.capacity()==2 && pool.blockSize()==64 && pool.totalBytes()==128 && pool.allocatedStorageBytes()==128);
     check(alignmentSeen==alignof(std::max_align_t) && bytesSeen==128);
     void* a=pool.allocate();void* b=pool.allocate();
@@ -62,6 +71,7 @@ int main(){
     pool.deallocate(static_cast<unsigned char*>(b)+63);
     check(pool.usedCount()==2 && nodeFrees==invalidFree);
 
+    (void)previousInternal;
     size_t previousNode=nodeAllocations;
     void* overflow=pool.allocate();check(overflow && nodeAllocations==previousNode+1 && pool.overflowCount()==1);
     size_t previousFree=nodeFrees;pool.deallocate(overflow);check(nodeFrees==previousFree+1 && pool.usedCount()==2);
@@ -70,8 +80,10 @@ int main(){
     check(pool.peakUsed()==2);
     pool.deallocate(a);pool.deallocate(b);pool.deallocate(nullptr);check(pool.usedCount()==0);
     void* outside=std::malloc(9);previousFree=nodeFrees;pool.deallocate(outside);check(nodeFrees==previousFree+1);
+#if defined(TEST_DYNAMIC)
     externalFail=true;
-    size_t previousInternal=internalCalls;
+#endif
+    previousInternal=internalCalls;
     FastBee::StaticSlabPool<48,3> fallback;
     check(fallback.storageAvailable() && !fallback.externalStorage() && internalCalls==previousInternal+1);
     check(fallback.allocatedStorageBytes()==144 && fallback.capacity()==3);
@@ -105,7 +117,7 @@ int main(){
     check(externalCalls==0 && internalCalls==0 && capFrees==0);
 #endif
     std::printf("TEMPLATE_BEHAVIOR_PASS checks=%u dynamic=%d\n",checks,
-#if defined(TEST_DYNAMIC)
+#if defined(TEST_DYNAMIC) || defined(TEST_DYNAMIC_INTERNAL)
         1
 #else
         0

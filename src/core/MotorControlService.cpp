@@ -391,6 +391,13 @@ void execute(Command& cmd) {
 }
 
 void worker(void*) {
+#if FASTBEE_BOARD_OSPTEK_4PRO
+    // The dedicated voice panel needs the internal task stack for the next
+    // question. Retire only an idle worker, never its queue or stop slots.
+    constexpr uint32_t idleMs = 1000U;
+#else
+    constexpr uint32_t idleMs = 60000U;
+#endif
     uint32_t lastWork = millis();
     while (true) {
         int selected = -1; Command cmd; bool retire = false;
@@ -399,7 +406,7 @@ void worker(void*) {
             if (lock.held) {
                 selected = lock.state->selectNext();
                 if (selected >= 0) { lock.state->commands[selected].phase = Phase::RUNNING; cmd = lock.state->commands[selected]; }
-                else if (millis() - lastWork >= 60000U) { lock.state->worker = nullptr; retire = true; }
+                else if (millis() - lastWork >= idleMs) { lock.state->worker = nullptr; retire = true; }
             }
         }
         if (selected < 0) {

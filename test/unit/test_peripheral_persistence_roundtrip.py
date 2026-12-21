@@ -68,8 +68,16 @@ class PeripheralPersistenceRoundtripTests(unittest.TestCase):
         source = source_path.read_text(encoding="utf-8")
         baseline = baseline_path.read_text(encoding="utf-8").strip()
         drafted = scalar_draft(baseline)
-        # Preserve the original 144-site oracle file. The only reviewed schema
-        # extension below is independently spelled out for RTC boot policy.
+        # Keep the 144-site oracle frozen. Spell out the optional board CS
+        # separately for the reference and fixed serializers, as for RTC below.
+        anchor = '        params["controlTouchIntMask"] = display.controlTouchIntMask;'
+        fixed = '        FastBee::setFixedJsonField(params, "controlTouchIntMask", display.controlTouchIntMask);'
+        if baseline.count(anchor) != 1 or drafted.count(fixed) != 1:
+            raise AssertionError("Control mask oracle marker changed")
+        baseline = baseline.replace(anchor, anchor +
+            '\n        if (display.controlCsMask) params["controlCsMask"] = display.controlCsMask;')
+        drafted = drafted.replace(fixed, fixed +
+            '\n        if (display.controlCsMask) FastBee::setFixedJsonField(params, "controlCsMask", display.controlCsMask);')
         marker = '        params["trickleCharge"] = config.params.ds1302.trickleCharge;'
         extra = '\n        params["bootSeed"] = config.params.ds1302.bootSeed;\n' + \
             '        if (config.params.ds1302.utcOffsetMinutes != INT16_MIN)\n' + \

@@ -62,8 +62,29 @@ enum class ExecActionType : uint8_t {
     ACTION_RTC_SET = 37,            // 显式 system-local：复制系统本地日历，保留计时启停，不发起 NTP
     ACTION_SD_STATUS = 38,          // 只读生命周期/容量快照；带质量的 JSON 文本，不触发卡 I/O
     ACTION_THERMOSTAT = 39,         // 独立持续温控；仅专用低电平吸合、HIGH 安全的原生 GPIO
-    ACTION_SD_RECORD = 40          // 持续采集/有界队列/批量SD记录；手动执行只读状态
+    ACTION_SD_RECORD = 40,         // 持续采集/有界队列/批量SD记录；手动执行只读状态
+    ACTION_AUDIO_TONE = 41,        // 内置音效或固定中文播报
+    ACTION_AUDIO_STOP = 42,        // 取消本地播放和录放测试
+    ACTION_AUDIO_VOLUME = 43,      // 运行时音量 0..100
+    ACTION_AUDIO_MUTE = 44         // 运行时静音 on / off
 };
+
+namespace FastBee {
+// Append-only numbering. A smaller firmware must never advertise or accept
+// an audio rule it cannot run, including through import or recovery.
+constexpr uint8_t COMPILED_RULE_ACTION_MAX = static_cast<uint8_t>(
+#if FASTBEE_ENABLE_AUDIO
+    ExecActionType::ACTION_AUDIO_MUTE
+#else
+    ExecActionType::ACTION_SD_RECORD
+#endif
+);
+
+constexpr bool isAudioRuleAction(uint8_t type) {
+    return type >= static_cast<uint8_t>(ExecActionType::ACTION_AUDIO_TONE) &&
+           type <= static_cast<uint8_t>(ExecActionType::ACTION_AUDIO_MUTE);
+}
+} // namespace FastBee
 
 // 传感器类别枚举
 enum class SensorCategory : uint8_t {

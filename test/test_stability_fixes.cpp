@@ -1498,9 +1498,9 @@ static void test_runtime_gates_use_dram_budget() {
         "LoggerSystem gates must use MemoryBudget::dram8Free()");
 }
 
-// P2-6：扫描结果序列化预留终止符位，截断时不越界写
+// P2-6：固定数组保留终止符位，String 写入必须完整且有界。
 static void test_scan_serialization_reserve_null() {
-    TestLog::testStart("Stability: scan JSON serialization must reserve null terminator slot");
+    TestLog::testStart("Stability: bounded and terminated scan JSON output");
 
     const char* files[] = {"src/network/NetworkManager.cpp", "src/network/WiFiManager.cpp"};
     for (const char* path : files) {
@@ -1508,6 +1508,27 @@ static void test_scan_serialization_reserve_null() {
         if (src.empty()) {
             TEST_IGNORE_MESSAGE("scan serialization source not readable, skipping");
             return;
+        }
+        const auto start = src.find("::scanNetworks() {");
+        const auto end = src.find("\n}", start);
+        TEST_ASSERT_TRUE_MESSAGE(start != std::string::npos && end != std::string::npos,
+                                 "Missing scanNetworks implementation");
+        src = src.substr(start, end - start);
+        if (std::string(path) == "src/network/NetworkManager.cpp") {
+            const auto size = src.find("const size_t expected = measureJson(doc);");
+            const auto reserve = src.find("if (expected > 2047 || !result.reserve(expected)) return String();");
+            const auto write = src.find("const size_t written = serializeJson(doc, writer);");
+            const auto check = src.find("if (written != expected || result.length() != expected) return String();");
+            const auto done = src.find("return result;");
+            TEST_ASSERT_TRUE_MESSAGE(src.find("if (doc.overflowed()) return String();") < size &&
+                                     size < reserve && reserve < write && write < check &&
+                                     check < done && done != std::string::npos,
+                                     "Reject overflow, allocation failure and partial scan output before returning");
+            TEST_ASSERT_TRUE_MESSAGE(src.find("value.concat(") != std::string::npos &&
+                                     src.find("char buffer[") == std::string::npos &&
+                                     src.find("buffer[len]") == std::string::npos,
+                                     "String owns termination; do not write to a raw output buffer");
+            continue;
         }
         TEST_ASSERT_TRUE_MESSAGE(
             src.find("serializeJson(doc, buffer, sizeof(buffer) - 1)") != std::string::npos,

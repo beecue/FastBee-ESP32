@@ -168,7 +168,34 @@ async function imageBodyProbe(minified, expire) {
     assert.equal(displayed.length, 2);
   }
 }
+async function stylesheetProbe(minified) {
+  const source = fs.readFileSync('web-src/js/main.js', 'utf8');
+  const functionSource = source.slice(source.indexOf('function _ensureMainStylesheet'), source.indexOf('function _bootApp'));
+  const sandbox = {
+    console, Promise, setTimeout, clearTimeout,
+    document: {
+      createElement: () => ({ dataset: {} }),
+      head: { appendChild(link) { sandbox.createdLink = link; } }
+    }
+  };
+  sandbox.window = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(queueSource, sandbox);
+  vm.runInContext(minified ? minifyJS(functionSource) : functionSource, sandbox);
+  let nextStarted = false;
+  sandbox._ensureMainStylesheet(() => {});
+  const next = sandbox.__fastbeeQueueStaticAsset(() => { nextStarted = true; });
+  await until(() => sandbox.createdLink);
+  await new Promise(resolve => setTimeout(resolve, 150));
+  assert.equal(nextStarted, false, 'stylesheet must hold the shared transport until its actual load event');
+  sandbox.createdLink.onload();
+  await next;
+  assert.equal(nextStarted, true);
+  assert.equal(sandbox.createdLink.dataset.ready, '1');
+}
+
 (async () => {
+  for (const minified of [false, true]) await stylesheetProbe(minified);
   for (const minified of [false, true]) for (const expire of [false, true]) await imageBodyProbe(minified, expire);
   for (const minified of [false, true]) await cancellationSettlement(minified);
   for (const minified of [false, true]) for (const concurrent of [1, 2]) await probe(minified, concurrent);

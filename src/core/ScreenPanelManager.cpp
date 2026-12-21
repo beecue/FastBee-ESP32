@@ -1,4 +1,10 @@
 #include "core/FeatureFlags.h"
+#if FASTBEE_ENABLE_AUDIO
+#include "core/AudioService.h"
+#if FASTBEE_ENABLE_VOICE_CHAT
+#include "core/RuntimeFeatureManager.h"
+#endif
+#endif
 #include "network/FixedJsonField.h"
 #if FASTBEE_ENABLE_SCREEN_PANEL
 
@@ -718,8 +724,118 @@ void ScreenPanelManager::makeDefaultConfig(JsonDocument& out) {
     settings["homePageId"] = "home";
     settings["themeId"] = "dark";
     settings["background"]["presetId"] = "solid";
-    settings["allowSystemRestart"] = false;
     JsonArray bottomNav = settings["bottomNavPageIds"].to<JsonArray>();
+#if (FASTBEE_BOARD_OSPTEK_4PRO || FASTBEE_RGB_REQUIRE_BOUNCE) && FASTBEE_ENABLE_SCREEN_UI && FASTBEE_ENABLE_MODBUS && FASTBEE_ENABLE_REMOTE_RESOURCES
+    // Only a missing layout gets this starter canvas. No display, motor,
+    // microphone permission or voice session is bound by the template.
+    settings["homePageId"] = "overview";
+    JsonArray pages = out["pages"].to<JsonArray>();
+    auto addPage = [&](const char* id, const char* title) {
+        bottomNav.add(id);
+        JsonObject page = pages.add<JsonObject>();
+        page["id"] = id;
+        page["title"] = title;
+        page["layoutId"] = "mixed-grid";
+        page["layoutMode"] = "canvas";
+        page["logicalWidth"] = 480;
+        page["logicalHeight"] = 480;
+        page["rotation"] = 0;
+        return page["cards"].to<JsonArray>();
+    };
+    auto addCard = [](JsonArray cards, const char* id, const char* kind, const char* visual,
+                      const char* title, int x, int y, int w, int h) {
+        JsonObject card = cards.add<JsonObject>();
+        card["id"] = id;
+        card["kind"] = kind;
+        card["visualType"] = visual;
+        card["title"] = title;
+        card["precision"] = 0;
+        card["historyMode"] = "none";
+        card["requireConfirmation"] = false;
+        JsonObject rect = card["rect"].to<JsonObject>();
+        rect["x"] = x;
+        rect["y"] = y;
+        rect["w"] = w;
+        rect["h"] = h;
+        return card;
+    };
+    JsonArray overview = addPage("overview", "首页");
+    addCard(overview, "overview-clock", "clock", "clock", "本地时间", 16, 16, 216, 320);
+    JsonObject weather = addCard(overview, "overview-weather", "weather", "weather", "天气", 248, 16, 216, 320);
+    // Existing weather configurations may predate the default "local" ID.
+    // Use only the declared top-level channel, including a disabled one.
+    JsonDocument choices;
+    JsonArray sources = choices["sources"].to<JsonArray>();
+    FastBee::RemoteResourceManager::instance().appendChoices(sources, JsonArray());
+    weather["sourceRef"] = "weather.local";
+    for (JsonObjectConst source : sources) {
+        if (source["type"] != "weather") continue;
+        weather["sourceRef"] = source["sourceRef"];
+        break;
+    }
+    weather["precision"] = 1;
+    addCard(overview, "overview-network", "data", "status", "网络状态", 16, 352, 216, 112)
+        ["sourceRef"] = "system.network";
+    JsonObject signal = addCard(overview, "overview-rssi", "data", "value", "无线信号", 248, 352, 216, 112);
+    signal["sourceRef"] = "system.wifiRssi";
+    signal["unit"] = "dBm";
+
+#if FASTBEE_ENABLE_AUDIO && FASTBEE_ENABLE_VOICE_CHAT
+    JsonArray voice = addPage("voice", "语音");
+    addCard(voice, "voice-chat", "system", "action", "AI 语音", 8, 8, 464, 464)["systemActionId"] = "voice-chat";
+#else
+    JsonArray status = addPage("status", "状态");
+    JsonObject uptime = addCard(status, "status-uptime", "data", "value", "运行时间", 16, 16, 216, 168);
+    uptime["sourceRef"] = "system.uptime";
+    uptime["unit"] = "s";
+    JsonObject memory = addCard(status, "status-memory", "data", "value", "可用内存", 248, 16, 216, 168);
+    memory["sourceRef"] = "system.freeHeap";
+    memory["unit"] = "B";
+    JsonObject trend = addCard(status, "status-trend", "chart", "line", "信号趋势", 16, 200, 448, 264);
+    trend["sourceRef"] = "system.wifiRssi";
+    trend["unit"] = "dBm";
+    trend["historyMode"] = "recent10";
+#endif
+    JsonArray motor = addPage("motor", "电机");
+    JsonObject control = addCard(motor, "motor-control", "control", "motor", "步进电机", 8, 8, 464, 464);
+    control["controlRef"] = "";
+    control["requireConfirmation"] = true;
+    control["motorSpeed"] = 10;
+    control["motorPulse"] = 100;
+    control["motorSpeedStep"] = 1;
+    control["motorPulseStep"] = 100;
+
+    JsonArray local = addPage("home", "设置");
+#if FASTBEE_ENABLE_AUDIO
+    addCard(local, "local-audio", "system", "action", "本地录放，不上传", 16, 16, 448, 116)
+        ["systemActionId"] = "local-audio";
+    constexpr int settingsTop = 244, settingHeight = 96, actionTop = 348;
+#if FASTBEE_BOARD_OSPTEK_4PRO
+    JsonObject brightness = addCard(local, "brightness", "system", "slider", "画面亮度", 16, 140, 216, 96);
+    addCard(local, "volume", "system", "slider", "临时音量", 248, 140, 216, 96)["systemActionId"] = "volume";
+#else
+    JsonObject brightness = addCard(local, "brightness", "system", "slider", "画面亮度", 16, 140, 448, 96);
+#endif
+#else
+    constexpr int settingsTop = 176, settingHeight = 136, actionTop = 328;
+    JsonObject brightness = addCard(local, "brightness", "system", "slider", "屏幕亮度", 16, 16, 448, 144);
+#endif
+    brightness["systemActionId"] = "brightness";
+    brightness["actionValue"] = 70;
+    addCard(local, "sleep-time", "system", "select", "自动息屏", 16, settingsTop, 216, settingHeight)
+        ["systemActionId"] = "sleep-time";
+    addCard(local, "confirm-idle", "system", "select", "操作确认间隔", 248, settingsTop, 216, settingHeight)
+        ["systemActionId"] = "confirm-idle";
+    addCard(local, "touch-beep", "system", "switch", "触摸提示音", 16, actionTop, 144, 464 - actionTop)
+        ["systemActionId"] = "touch-beep";
+    addCard(local, "sleep", "system", "action", "轻触息屏", 168, actionTop, 144, 464 - actionTop)
+        ["systemActionId"] = "sleep";
+    settings["allowSystemRestart"] = true;
+    JsonObject restart = addCard(local, "restart", "system", "action", "重启设备", 320, actionTop, 144, 464 - actionTop);
+    restart["systemActionId"] = "restart";
+    restart["requireConfirmation"] = true;
+#else
+    settings["allowSystemRestart"] = false;
     bottomNav.add("home");
     JsonObject page = out["pages"].to<JsonArray>().add<JsonObject>();
     page["id"] = "home";
@@ -730,6 +846,7 @@ void ScreenPanelManager::makeDefaultConfig(JsonDocument& out) {
     page["logicalHeight"] = 480;
     page["rotation"] = 0;
     page["cards"].to<JsonArray>();
+#endif
 }
 
 bool ScreenPanelManager::initialize() {
@@ -1218,12 +1335,29 @@ bool ScreenPanelManager::validateConfig(JsonVariantConst submitted,
                     return false;
                 }
                 const String systemActionId = card["systemActionId"].as<String>();
+                if (systemActionId == "voice-chat" && (!FASTBEE_ENABLE_VOICE_CHAT ||
+                    visual != ScreenVisualType::ACTION || (card["requireConfirmation"] | false))) {
+                    error = cardPath + " requires voice chat and a physical button"; return false;
+                }
+                if (systemActionId == "local-audio" && (!FASTBEE_ENABLE_AUDIO ||
+                    visual != ScreenVisualType::ACTION || (card["requireConfirmation"] | false))) {
+                    error = cardPath + " requires local audio and an action button"; return false;
+                }
+                if (systemActionId == "volume") {
+#if FASTBEE_BOARD_OSPTEK_4PRO && FASTBEE_ENABLE_AUDIO
+                    if (visual != ScreenVisualType::SLIDER || confirmation) {
+                        error = cardPath + " requires a local volume slider"; return false;
+                    }
+#else
+                    error = cardPath + " requires OSPTEK audio"; return false;
+#endif
+                }
                 if (!oneOf(systemActionId,
-                           {"brightness", "sleep", "sleep-time", "touch-beep", "confirm-idle", "buzzer", "restart"})) {
+                           {"brightness", "volume", "sleep", "sleep-time", "touch-beep", "local-audio", "voice-chat", "confirm-idle", "buzzer", "restart"})) {
                     error = cardPath + ".systemActionId is unsupported";
                     return false;
                 }
-                if ((visual == ScreenVisualType::SLIDER && systemActionId != "brightness") ||
+                if ((visual == ScreenVisualType::SLIDER && systemActionId != "brightness" && systemActionId != "volume") ||
                     (visual == ScreenVisualType::SELECT && systemActionId != "sleep-time" && systemActionId != "confirm-idle") ||
                     (visual == ScreenVisualType::SWITCH && systemActionId != "touch-beep" && systemActionId != "sleep-time") ||
                     (systemActionId == "touch-beep" && visual != ScreenVisualType::SWITCH) ||
@@ -1760,6 +1894,13 @@ bool ScreenPanelManager::writeEnvelope(JsonVariantConst config,
     return false;
 }
 
+static bool supportsTouchFeedback(const FastBee::Screen::ScreenSystemActionCapabilities& caps) {
+#if FASTBEE_ENABLE_AUDIO
+    if (caps.displayReady && caps.touchReady && FastBee::AudioService::instance().acceptsTones()) return true;
+#endif
+    return caps.buzzer;
+}
+
 void ScreenPanelManager::appendCapabilities(JsonObject out) const {
     FastBee::Screen::ScreenSystemActionCapabilities actionCapabilities{};
 #if FASTBEE_ENABLE_SCREEN_UI
@@ -1772,6 +1913,13 @@ void ScreenPanelManager::appendCapabilities(JsonObject out) const {
     FastBee::setFixedJsonField(out, "maxHistorySamples", ScreenPanelSnapshot::MAX_HISTORY);
     FastBee::setFixedJsonField(out, "maxSourcesPerCard", 4);
     FastBee::setFixedJsonField(out, "templates", true);
+#if (FASTBEE_BOARD_OSPTEK_4PRO || FASTBEE_RGB_REQUIRE_BOUNCE) && FASTBEE_ENABLE_SCREEN_UI && FASTBEE_ENABLE_MODBUS && FASTBEE_ENABLE_REMOTE_RESOURCES
+#if FASTBEE_ENABLE_AUDIO && FASTBEE_ENABLE_VOICE_CHAT
+    FastBee::setFixedJsonField(out, "fourPageTemplate", "voice");
+#else
+    FastBee::setFixedJsonField(out, "fourPageTemplate", "status");
+#endif
+#endif
     FastBee::setFixedJsonField(out, "canvas", true);
     FastBee::setFixedJsonField(out, "motorControls", FASTBEE_ENABLE_MODBUS != 0);
     FastBee::setFixedJsonField(out, "touchSettings", true);
@@ -1779,11 +1927,15 @@ void ScreenPanelManager::appendCapabilities(JsonObject out) const {
     FastBee::setFixedJsonField(out, "systemRestart", actionCapabilities.restart);
     FastBee::setFixedJsonField(out, "brightness", actionCapabilities.brightness);
     FastBee::setFixedJsonField(out, "brightnessContinuous", actionCapabilities.brightnessContinuous);
+#if FASTBEE_BOARD_OSPTEK_4PRO
+    FastBee::setFixedJsonField(out, "brightnessSoftware", true);
+#endif
     FastBee::setFixedJsonField(out, "minVisibleBrightnessPercent", actionCapabilities.minVisibleBrightnessPercent);
     FastBee::setFixedJsonField(out, "sleep", actionCapabilities.sleep);
     FastBee::setFixedJsonField(out, "touchWake", actionCapabilities.touchWake);
     FastBee::setFixedJsonField(out, "buzzer", actionCapabilities.buzzer);
-    FastBee::setFixedJsonField(out, "touchBeep", actionCapabilities.buzzer);
+    const bool touchFeedback = supportsTouchFeedback(actionCapabilities);
+    FastBee::setFixedJsonField(out, "touchBeep", touchFeedback);
     FastBee::setFixedJsonField(out, "displayReady", actionCapabilities.displayReady);
     FastBee::setFixedJsonField(out, "touchConfigured", actionCapabilities.touchConfigured);
     FastBee::setFixedJsonField(out, "touchReady", actionCapabilities.touchReady);
@@ -1805,12 +1957,29 @@ void ScreenPanelManager::appendCapabilities(JsonObject out) const {
     if (!actionCapabilities.sleep) FastBee::setFixedJsonField(disabledReasons, "sleep", interactionReason.isEmpty() ? String("当前硬件不支持自动息屏") : interactionReason);
     if (!actionCapabilities.touchWake) FastBee::setFixedJsonField(disabledReasons, "touchWake", interactionReason);
     if (!actionCapabilities.buzzer) FastBee::setFixedJsonField(disabledReasons, "buzzer", interactionReason.isEmpty() ? String("显示外设未配置可用的蜂鸣器") : interactionReason);
+#if FASTBEE_ENABLE_AUDIO
+    if (!touchFeedback) FastBee::setFixedJsonField(disabledReasons, "touchBeep",
+        interactionReason.isEmpty() ? String("请在功能配置中检查音频提示音的启用和资源状态") : interactionReason);
+#endif
     if (!actionCapabilities.restart) FastBee::setFixedJsonField(disabledReasons, "systemRestart", interactionReason);
     if (!(FASTBEE_ENABLE_MODBUS != 0)) FastBee::setFixedJsonField(disabledReasons, "motorControls", "当前固件不支持电机控制");
     JsonArray systemActions = out["systemActions"].to<JsonArray>();
     if (actionCapabilities.brightness) systemActions.add("brightness");
     if (actionCapabilities.sleep) { systemActions.add("sleep"); systemActions.add("sleep-time"); }
-    if (actionCapabilities.buzzer) systemActions.add("touch-beep");
+    if (touchFeedback) systemActions.add("touch-beep");
+#if FASTBEE_BOARD_OSPTEK_4PRO && FASTBEE_ENABLE_AUDIO
+    if (actionCapabilities.displayReady && actionCapabilities.touchReady &&
+        FastBee::AudioService::instance().enabled()) systemActions.add("volume");
+#endif
+#if FASTBEE_ENABLE_AUDIO
+    if (actionCapabilities.displayReady && actionCapabilities.touchReady &&
+        FastBee::AudioService::instance().acceptsTones()) systemActions.add("local-audio");
+#endif
+#if FASTBEE_ENABLE_VOICE_CHAT
+    if (actionCapabilities.displayReady && actionCapabilities.touchReady &&
+        FastBee::RuntimeFeatureManager::instance().shouldEnable("voiceChat") &&
+        FastBee::AudioService::instance().enabled()) systemActions.add("voice-chat");
+#endif
     if (FASTBEE_ENABLE_SCREEN_UI) systemActions.add("confirm-idle");
     if (actionCapabilities.buzzer) systemActions.add("buzzer");
     if (actionCapabilities.restart) systemActions.add("restart");
@@ -1874,7 +2043,8 @@ void ScreenPanelManager::appendChoices(JsonArray out) const {
                   String(source["label"] | ""),
                   String(source["type"] | "number"),
                   String(source["unit"] | ""),
-                  source["group"] | "remote", true);
+                  source["group"] | "remote", source["available"] | true,
+                  String(source["error"] | ""));
     }
 #endif
 
@@ -1943,8 +2113,24 @@ void ScreenPanelManager::appendChoices(JsonArray out) const {
 
     addSystemAction("brightness", "Set screen brightness", false,
                     actionCapabilities.brightness, 70, "slider");
+#if FASTBEE_ENABLE_AUDIO
+#if FASTBEE_BOARD_OSPTEK_4PRO
+    addSystemAction("volume", "临时音量", false,
+                    actionCapabilities.displayReady && actionCapabilities.touchReady &&
+                    FastBee::AudioService::instance().enabled(), -1, "slider");
+#endif
+    addSystemAction("local-audio", "麦克风本地录放", false,
+                    actionCapabilities.displayReady && actionCapabilities.touchReady &&
+                    FastBee::AudioService::instance().acceptsTones());
+#endif
+#if FASTBEE_ENABLE_VOICE_CHAT
+    addSystemAction("voice-chat", "AI 语音对话", false,
+                    actionCapabilities.displayReady && actionCapabilities.touchReady &&
+                    FastBee::RuntimeFeatureManager::instance().shouldEnable("voiceChat") &&
+                    FastBee::AudioService::instance().enabled());
+#endif
     addSystemAction("sleep-time", "自动息屏", false, actionCapabilities.sleep, -1, "select");
-    addSystemAction("touch-beep", "触摸提示音", false, actionCapabilities.buzzer, -1, "switch");
+    addSystemAction("touch-beep", "触摸提示音", false, supportsTouchFeedback(actionCapabilities), -1, "switch");
     addSystemAction("confirm-idle", "操作确认间隔", false, FASTBEE_ENABLE_SCREEN_UI != 0, -1, "select");
     addSystemAction("sleep", "Turn screen off", false,
                     actionCapabilities.sleep);
@@ -2066,6 +2252,8 @@ void ScreenPanelManager::appendState(JsonObject out) const {
         if (card.kind == ScreenCardKind::WEATHER) FastBee::setFixedJsonField(state, "reason", JsonString(card.weatherReason));
         if (card.weatherCondition[0]) {
             FastBee::setFixedJsonField(state, "condition", JsonString(card.weatherCondition));
+            if (card.weatherDescription[0])
+                FastBee::setFixedJsonField(state, "description", JsonString(card.weatherDescription));
             FastBee::setFixedJsonField(state, "city", JsonString(card.weatherCity));
             if (card.hasWeatherTemperature) {
                 FastBee::setFixedJsonField(state, "temperature", card.weatherTemperature);
@@ -2106,6 +2294,32 @@ public:
 };
 #endif
 
+// RSSI belongs to the visible page. Reuse its existing ten points without
+// registering a peripheral history source or persisting signal measurements.
+void refreshSignalTrend(const ScreenPanelCardSnapshot& previous, ScreenPanelCardSnapshot& next) {
+    if (next.quality != ScreenValueQuality::GOOD || !next.value[0]) return;
+    const long dbm = strtol(next.value, nullptr, 10);
+    if (dbm >= 0 || dbm < -127) return;
+    uint32_t sequence = 1;
+    if (previous.historyCount) {
+        const auto& last = previous.history[previous.historyCount - 1];
+        const uint32_t elapsed = next.updatedMs - last.uptimeMs;
+        sequence = last.sequence + 1;
+        if (!sequence) sequence = 1;
+        // Don't join two sessions separated by a long gap off the page.
+        if (elapsed < 10000U) {
+            const size_t start = elapsed >= 2000U && previous.historyCount == next.history.size() ? 1 : 0;
+            for (size_t i = start; i < previous.historyCount; ++i)
+                next.history[next.historyCount++] = previous.history[i];
+            if (elapsed < 2000U) return;
+        }
+    }
+    auto& point = next.history[next.historyCount++];
+    point.value = dbm;
+    point.sequence = sequence;
+    point.uptimeMs = next.updatedMs;
+}
+
 JsonDocument makePanelSnapshotDocument(bool persistent) {
 #if defined(ARDUINO_ARCH_ESP32) && FASTBEE_USE_PSRAM
     static PanelSnapshotJsonAllocator allocator;
@@ -2145,6 +2359,7 @@ void updatePanelDynamicFields(ScreenPanelCardSnapshot& out,
     updatePanelSnapshotField(out.error, fresh.error);
     updatePanelSnapshotField(out.historyError, fresh.historyError);
     updatePanelSnapshotField(out.weatherCondition, fresh.weatherCondition);
+    updatePanelSnapshotField(out.weatherDescription, fresh.weatherDescription);
     updatePanelSnapshotField(out.weatherReason, fresh.weatherReason);
     updatePanelSnapshotField(out.weatherCity, fresh.weatherCity);
     updatePanelSnapshotField(out.quality, fresh.quality);
@@ -2336,7 +2551,13 @@ bool ScreenPanelManager::getSnapshotImpl(ScreenPanelSnapshot& out,
                 cardOut.rect.y = card["rect"]["y"] | 0;
                 cardOut.rect.w = card["rect"]["w"] | 0;
                 cardOut.rect.h = card["rect"]["h"] | 0;
-                if (cardOut.visualType == ScreenVisualType::SLIDER) cardOut.numericValue = out.brightnessPercent;
+                if (cardOut.visualType == ScreenVisualType::SLIDER) {
+                    cardOut.numericValue = out.brightnessPercent;
+#if FASTBEE_BOARD_OSPTEK_4PRO && FASTBEE_ENABLE_AUDIO
+                    if (!strcmp(cardOut.systemActionId, "volume"))
+                        cardOut.numericValue = FastBee::AudioService::instance().volume();
+#endif
+                }
                 if (cardOut.visualType == ScreenVisualType::SELECT) cardOut.numericValue =
                     String(cardOut.systemActionId) == "confirm-idle" ? out.controlConfirmIdleSeconds : out.idleSleepSeconds;
                 if (String(cardOut.systemActionId) == "touch-beep") cardOut.numericValue = out.touchBeepEnabled ? 1 : 0;
@@ -2391,6 +2612,9 @@ bool ScreenPanelManager::getSnapshotImpl(ScreenPanelSnapshot& out,
                         JsonObjectConst weather = valueObject["weather"].as<JsonObjectConst>();
                         if (!weather.isNull()) {
                             copyText(cardOut.weatherCondition, String(weather["condition"] | "unknown"));
+                            const char* description = weather["description"] | "";
+                            if (strlen(description) < sizeof(cardOut.weatherDescription))
+                                copyText(cardOut.weatherDescription, String(description));
                             copyText(cardOut.weatherCity, String(weather["city"] | ""));
                             if (weather["temperature"].is<double>()) {
                                 cardOut.weatherTemperature = weather["temperature"].as<float>();
@@ -2398,6 +2622,9 @@ bool ScreenPanelManager::getSnapshotImpl(ScreenPanelSnapshot& out,
                                 copyText(cardOut.value, String(cardOut.weatherTemperature, 1));
                             }
                         }
+                        populated = true;
+                    } else if (cardOut.kind == ScreenCardKind::WEATHER) {
+                        copyText(cardOut.weatherReason, "disabled");
                         populated = true;
                     }
                 }
@@ -2426,9 +2653,9 @@ bool ScreenPanelManager::getSnapshotImpl(ScreenPanelSnapshot& out,
                     }
                 }
 
-                if (out.cards[cardIndex].visualType == ScreenVisualType::MOTOR_CONTROL) {
+                if (cardOut.visualType == ScreenVisualType::MOTOR_CONTROL && out.cards[cardIndex].controlRef[0]) {
                     MotorControlState motor;
-                    if (MotorControlService::instance().state(String(card["controlRef"] | ""), motor)) {
+                    if (MotorControlService::instance().state(String(out.cards[cardIndex].controlRef), motor)) {
                         cardOut.motorKnown = motor.known; cardOut.motorSpeed = motor.speed; cardOut.motorPulse = motor.pulse;
                         cardOut.motorPrecision = motor.precision;
                         cardOut.operationId = motor.operationId;
@@ -2483,8 +2710,12 @@ bool ScreenPanelManager::getSnapshotImpl(ScreenPanelSnapshot& out,
                     }
                 }
 
+                if (sourceRef == "system.wifiRssi" && cardOut.visualType == ScreenVisualType::LINE &&
+                    !strcmp(card["historyMode"] | "none", "recent10")) {
+                    refreshSignalTrend(out.cards[cardIndex], cardOut);
+                }
     #if FASTBEE_ENABLE_POINT_HISTORY
-                if (!sourceRef.isEmpty() && String(card["historyMode"] | "none") == "recent10") {
+                else if (!sourceRef.isEmpty() && String(card["historyMode"] | "none") == "recent10") {
                     FastBee::PointHistorySeriesSnapshot history;
                     if (FastBee::PointHistory::instance().getSeries(sourceRef, history)) {
                         cardOut.historyCount = history.count;
@@ -2567,10 +2798,32 @@ bool ScreenPanelManager::dispatchAction(const char* cardId, ScreenActionKind kin
     return dispatchAction(cardId, kind, value, operationId, error);
 }
 
+#if FASTBEE_ENABLE_VOICE_CHAT
+bool ScreenPanelManager::voiceRuleTarget(const char* ref, char (&binding)[97]) const {
+    if (!ref || strncmp(ref, "rule.", 5) || !ref[5]) return false;
+    PeriphExecRule rule;
+    if (!PeriphExecManager::getInstance().getRuleSnapshot(String(ref + 5), rule) ||
+        !rule.enabled || !rule.runtimeRevision || !panelSafeRule(rule) || rule.actions.size() != 1) return false;
+    const auto& action = rule.actions.front();
+    if (action.useReceivedValue || action.targetPeriphId.isEmpty()) return false;
+    switch (static_cast<ExecActionType>(action.actionType)) {
+        case ExecActionType::ACTION_HIGH:
+        case ExecActionType::ACTION_LOW:
+        case ExecActionType::ACTION_HIGH_INVERTED:
+        case ExecActionType::ACTION_LOW_INVERTED: break;
+        default: return false;
+    }
+    // Opposite fixed-level rules can share a grant only for the same output.
+    const int n = snprintf(binding, sizeof(binding), "output.%s", action.targetPeriphId.c_str());
+    return n > 7 && static_cast<size_t>(n) < sizeof(binding);
+}
+#endif
+
 bool ScreenPanelManager::dispatchAction(const char* cardId, ScreenActionKind kind,
                                         const String& value, uint32_t& operationId,
                                         String& error, const char* expectedControlRef,
-                                        uint32_t expectedRevision) {
+                                        uint32_t expectedRevision, bool voiceConfirmed, uint32_t voiceEpoch,
+                                        const char* voiceTarget) {
     operationId = 0;
     error = "";
     if (!cardId || !validIdentifier(String(cardId))) {
@@ -2604,9 +2857,20 @@ bool ScreenPanelManager::dispatchAction(const char* cardId, ScreenActionKind kin
         return false;
     }
 
+    if (voiceConfirmed && voiceEpoch && voiceEpoch != FastBee::SensorConfigEpoch::current()) {
+        error = "VOICE_CONTROL_BINDING_CHANGED"; return false;
+    }
     if (kind == ScreenActionKind::MOTOR_COMMAND) {
+        if (voiceConfirmed && (!expectedControlRef || !expectedRevision || !voiceEpoch ||
+            !(selected["requireConfirmation"] | false) ||
+            (value != "forward" && value != "reverse" && value != "stop"))) {
+            error = "VOICE_CONTROL_NOT_ALLOWED"; return false;
+        }
         if (String(selected["kind"] | "") != "control" || String(selected["visualType"] | "") != "motor") {
             error = "Card is not a motor control"; return false;
+        }
+        if (!(selected["controlRef"] | "")[0]) {
+            error = "Motor is not bound"; return false;
         }
         // Bind the command to what the user actually saw/confirmed. Comparing
         // against this copied config closes the UI refresh/rebinding window.
@@ -2641,7 +2905,7 @@ bool ScreenPanelManager::dispatchAction(const char* cardId, ScreenActionKind kin
         const uint64_t actor = (static_cast<uint64_t>(revision) << 32U) | savedCardOrdinal;
         if (!pm.beginOrdinaryControl(FastBee::OrdinaryControl::Source::Screen, actor,
                 FastBee::OrdinaryControl::DefaultManualHoldMs, false, 0, "",
-                FastBee::SensorConfigEpoch::current(), {}, control)) {
+                voiceConfirmed && voiceEpoch ? voiceEpoch : FastBee::SensorConfigEpoch::current(), {}, control)) {
             error = "CONTROL_CONTEXT_UNCONFIRMED"; return false;
         }
         bool accepted = false;
@@ -2658,6 +2922,9 @@ bool ScreenPanelManager::dispatchAction(const char* cardId, ScreenActionKind kin
     const String cardKind = selected["kind"] | "";
     const bool target = value == "true" || value == "on" || value == "1";
     if (cardKind == "system") {
+        if (voiceConfirmed || (expectedRevision && expectedRevision != revision)) {
+            error = "CONTROL_PANEL_REVISION_UNCONFIRMED"; return false;
+        }
         const String systemActionId = selected["systemActionId"] | "";
         if (systemActionId != "restart") {
             if (kind != ScreenActionKind::SYSTEM_ACTION) {
@@ -2667,7 +2934,7 @@ bool ScreenPanelManager::dispatchAction(const char* cardId, ScreenActionKind kin
 #if FASTBEE_ENABLE_SCREEN_UI
             if (systemActionId == "touch-beep" || systemActionId == "confirm-idle" || systemActionId == "sleep-time") {
                 const auto capabilities = FastBee::Screen::ScreenRuntime::instance().systemActionCapabilities();
-                if ((systemActionId == "touch-beep" && !capabilities.buzzer) ||
+                if ((systemActionId == "touch-beep" && !supportsTouchFeedback(capabilities)) ||
                     (systemActionId == "sleep-time" && !capabilities.sleep)) {
                     error = "Active display/touch backend does not support this setting"; return false;
                 }
@@ -2729,15 +2996,11 @@ bool ScreenPanelManager::dispatchAction(const char* cardId, ScreenActionKind kin
             return false;
 #endif
         }
-        if ((kind != ScreenActionKind::SYSTEM_ACTION &&
-             kind != ScreenActionKind::SYSTEM_RESTART) ||
+        // A generic action or a stale card ID is never a restart confirmation.
+        if (kind != ScreenActionKind::SYSTEM_RESTART || !expectedRevision ||
             !(config["settings"]["allowSystemRestart"] | false) ||
             !(selected["requireConfirmation"] | false)) {
             error = "System restart is not permitted for this card";
-            return false;
-        }
-        if (SystemRebooter::isScheduled()) {
-            error = "A restart is already scheduled";
             return false;
         }
 #if FASTBEE_ENABLE_OTA
@@ -2754,22 +3017,21 @@ bool ScreenPanelManager::dispatchAction(const char* cardId, ScreenActionKind kin
                 error = "Screen panel operation state is busy";
                 return false;
             }
+            if (!_persisted || _revision != expectedRevision) {
+                error = "CONTROL_PANEL_REVISION_UNCONFIRMED"; return false;
+            }
+            if (SystemRebooter::isScheduled()) {
+                error = "A restart is already scheduled";
+                return false;
+            }
             if (target && !_restartSaveFailed) {
                 error = "Forced restart requires a previous history save failure";
                 return false;
             }
             _restartWithoutHistorySave = target;
             _restartSaveFailed = false;
-        }
-        operationId = 0x80000000UL | (millis() & 0x7fffffffUL);
-        if (operationId == 0x80000000UL) ++operationId;
-        {
-            PanelLock lock(_mutex);
-            if (!lock.locked()) {
-                error = "Screen panel operation state is busy";
-                operationId = 0;
-                return false;
-            }
+            operationId = 0x80000000UL | (millis() & 0x7fffffffUL);
+            if (operationId == 0x80000000UL) ++operationId;
             size_t slot = _operationCardIds.size();
             for (size_t i = 0; i < _operationCardIds.size(); ++i) {
                 if (_operationCardIds[i] == cardId ||
@@ -2783,10 +3045,10 @@ bool ScreenPanelManager::dispatchAction(const char* cardId, ScreenActionKind kin
             }
             _operationCardIds[slot] = cardId;
             _operationIds[slot] = operationId;
+            SystemRebooter::scheduleReboot(
+                target ? "Panel restart without history" : "Screen panel restart", 2000,
+                RestartReason::USER_COMMAND);
         }
-        SystemRebooter::scheduleReboot(
-            target ? "Panel restart without history" : "Screen panel restart", 2000,
-                                      RestartReason::USER_COMMAND);
         return true;
     }
 
@@ -2821,13 +3083,53 @@ bool ScreenPanelManager::dispatchAction(const char* cardId, ScreenActionKind kin
     const String ruleId = controlRef.substring(5);
     PeriphExecRule rule;
     if (!PeriphExecManager::getInstance().getRuleSnapshot(ruleId, rule) ||
-        !rule.enabled || !panelSafeRule(rule)) {
+        !rule.runtimeRevision || !rule.enabled || !panelSafeRule(rule)) {
         error = "Control rule is missing, disabled or no longer panel-safe";
         return false;
     }
     if (String(selected["bindingFingerprint"] | "") != ruleFingerprint(rule)) {
         error = "Control rule changed; re-save the panel binding";
         return false;
+    }
+    uint32_t priorOperation = 0;
+    if (voiceConfirmed) {
+        // A voice title never determines electrical polarity. Only dispatch
+        // a user-authored, single, fixed-level action from the saved panel.
+        if (kind != ScreenActionKind::TRIGGER || !expectedRevision || !expectedControlRef ||
+            rule.actions.size() != 1 || rule.actions.front().useReceivedValue) {
+            error = "VOICE_CONTROL_NOT_ALLOWED"; return false;
+        }
+        switch (static_cast<ExecActionType>(rule.actions.front().actionType)) {
+            case ExecActionType::ACTION_HIGH:
+            case ExecActionType::ACTION_LOW:
+            case ExecActionType::ACTION_HIGH_INVERTED:
+            case ExecActionType::ACTION_LOW_INVERTED: break;
+            default: error = "VOICE_CONTROL_NOT_ALLOWED"; return false;
+        }
+        // Match the exact output of the rule snapshot passed to runOnce.
+        // Reverting an edit between presentation and touch must not move
+        // an authorization to the target of a different rule.
+        if (!voiceEpoch || !voiceTarget || strncmp(voiceTarget, "output.", 7) || !voiceTarget[7] ||
+            rule.actions.front().targetPeriphId != (voiceTarget + 7)) {
+            error = "VOICE_CONTROL_BINDING_CHANGED"; return false;
+        }
+        // Inactive tabs retain old pending flags. Check the last operation
+        // by ID without holding the panel lock during the execution lookup.
+        {
+            PanelLock lock(_mutex, 0);
+            if (!lock.locked()) { error = "CONTROL_CONTEXT_UNCONFIRMED"; return false; }
+            for (size_t i = 0; i < _operationCardIds.size(); ++i)
+                if (_operationCardIds[i] == cardId) { priorOperation = _operationIds[i]; break; }
+        }
+        if (priorOperation) {
+            bool terminal = false;
+            for (const auto& item : PeriphExecManager::getInstance().getRecentResults())
+                if (item.operationId == priorOperation) {
+                    terminal = panelAsyncExecStatusIsTerminal(item.status);
+                    break;
+                }
+            if (!terminal) { error = "VOICE_CONTROL_PENDING"; return false; }
+        }
     }
     PanelNumericConstraints numeric;
     const PanelRuleInputKind inputKind = resolvePanelRuleInputKind(rule, &numeric);
@@ -2874,17 +3176,23 @@ bool ScreenPanelManager::dispatchAction(const char* cardId, ScreenActionKind kin
         if (!admissionLock.locked() || !_persisted || _revision != revision) {
             error = "CONTROL_PANEL_REVISION_UNCONFIRMED"; return false;
         }
+        if (voiceConfirmed) {
+            uint32_t current = 0;
+            for (size_t i = 0; i < _operationCardIds.size(); ++i)
+                if (_operationCardIds[i] == cardId) { current = _operationIds[i]; break; }
+            if (current != priorOperation) { error = "VOICE_CONTROL_PENDING"; return false; }
+        }
     }
     FastBee::OrdinaryControlContext control;
     const uint64_t actor = (static_cast<uint64_t>(revision) << 32U) | savedCardOrdinal;
     auto& pm = PeripheralManager::getInstance();
     if (!pm.beginOrdinaryControl(FastBee::OrdinaryControl::Source::Screen, actor,
             FastBee::OrdinaryControl::DefaultManualHoldMs, false, 0, "",
-            FastBee::SensorConfigEpoch::current(), {}, control)) {
+            voiceConfirmed && voiceEpoch ? voiceEpoch : FastBee::SensorConfigEpoch::current(), {}, control)) {
         error = "CONTROL_CONTEXT_UNCONFIRMED"; return false;
     }
     if (!PeriphExecManager::getInstance().runOnce(ruleId, receivedValue,
-                                                   &rejection, &admitted, &control)) {
+                                                   &rejection, &admitted, &control, rule.runtimeRevision)) {
         pm.finishOrdinaryControl(control, true);
         error = rejection.isEmpty() ? String("Control execution was rejected") : rejection;
         return false;

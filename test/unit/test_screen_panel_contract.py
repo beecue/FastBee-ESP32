@@ -55,6 +55,169 @@ def braced_block(source: str, marker: str) -> str:
 
 
 class ScreenPanelContractTests(unittest.TestCase):
+    def test_local_voice_resolves_only_fresh_data_and_unique_buttons(self):
+        compiler = shutil.which("g++") or shutil.which("clang++")
+        if not compiler:
+            self.skipTest("A C++17 compiler is required")
+        runtime = (ROOT / "src/screen/ScreenRuntime.cpp").read_text(encoding="utf-8")
+        start = runtime.index("struct VoicePanelControl {")
+        function = runtime[start:runtime.index("\n}\n#endif", start) + 2]
+        snapshots = HEADER[HEADER.index("enum class ScreenCardKind"):HEADER.index("class ScreenPanelManager")]
+        code = r'''
+#include <array>
+#include <cassert>
+#include <string>
+#include "core/VoiceLocalAction.h"
+#include "core/SensorConfigEpoch.h"
+using namespace FastBee;
+using String = std::string;
+@SNAPSHOTS@
+constexpr int MALLOC_CAP_SPIRAM=1, MALLOC_CAP_INTERNAL=2, MALLOC_CAP_8BIT=4, WL_CONNECTED=1;
+uint32_t now=1000, available=200000;
+int allocations=0;
+uint32_t millis(){return now;}
+uint64_t esp_timer_get_time(){return 3661000000ULL;}
+size_t heap_caps_get_free_size(int){return available;}
+size_t heap_caps_get_largest_free_block(int){return available;}
+void* heap_caps_malloc(size_t n,int){++allocations;return malloc(n);}
+void heap_caps_free(void* p){--allocations;free(p);}
+void strlcpy(char* out,const char* s,size_t n){snprintf(out,n,"%s",s);}
+struct {int rssi=-46;int status(){return WL_CONNECTED;}int RSSI(){return rssi;}} WiFi;
+struct AudioService {
+    int level=15;
+    bool setVolume(int n){level=n;return true;}
+    int volume(){return level;}
+};
+struct MotorControlState {
+    bool pending=false, softLimitEnabled=false, referenceKnown=false, commandKnown=false, commandSuccess=false;
+    unsigned commandUpdatedMs=0, acknowledgedMs=0;
+};
+struct MotorControlService {
+    MotorControlState live;
+    bool available=true;
+    static MotorControlService& instance(){static MotorControlService m;return m;}
+    bool state(const String& ref, MotorControlState& out){assert(ref=="motor.test");out=live;return available;}
+};
+struct ScreenPanelManager {
+    bool voiceRuleTarget(const char*, char (&binding)[97]){strcpy(binding,"output.test");return true;}
+    String motorCommand;
+    ScreenPanelSnapshot latest;
+    int calls=0;
+    String ref;
+    static ScreenPanelManager& instance(){static ScreenPanelManager m;return m;}
+    bool getSnapshot(ScreenPanelSnapshot& out){out=latest;return true;}
+    bool dispatchAction(const char* id,ScreenActionKind kind,const String& value,uint32_t&,String&,
+                        const char* binding,uint32_t revision,bool voice,uint32_t voiceEpoch=0,const char* voiceTarget=nullptr) {
+        if(kind==ScreenActionKind::MOTOR_COMMAND){
+            assert(voice && String(binding)=="motor.test" && String(id)=="first" && revision==7);
+            assert(SensorConfigEpoch::matches(voiceEpoch));
+            motorCommand=value;
+            ++calls;
+            return true;
+        }
+        assert(voice && kind==ScreenActionKind::TRIGGER && value.empty() && revision==7);
+        assert(String(id)==(String(binding)=="rule.on"?"first":"second"));
+        ++calls;ref=binding;return true;
+    }
+};
+@FUNCTION@
+int main(){
+    static ScreenPanelSnapshot panel;
+    panel.revision=7;panel.cardCount=2;
+    AudioService audio;
+    auto& manager=ScreenPanelManager::instance();
+    auto apply=[&](const char* raw){
+        char result[256]={};
+        applyLocalVoiceChoice(VoiceLocalAction::parse(raw),panel,audio,result);
+        assert(allocations==0);
+        return String(result);
+    };
+    assert(apply("volume")=="当前音量 15%" && apply("vol-50")=="当前音量 50%");
+    assert(apply("wifi").find("-46 dBm")!=String::npos);
+    WiFi.rssi=0;assert(apply("wifi")=="WiFi 信号暂不可用");
+    assert(apply("uptime")=="已运行 1 小时 1 分 1 秒");
+    assert(apply("mqtt")=="MQTT 状态不可用");
+    assert(apply("memory")=="内部可用内存 195 KB");
+    auto& first=panel.cards[0];auto& second=panel.cards[1];
+    first.kind=ScreenCardKind::CONTROL;first.visualType=ScreenVisualType::ACTION;
+    first.interactive=true;strcpy(first.id,"first");strcpy(first.title,"打开客厅灯");
+    strcpy(first.controlRef,"rule.on");
+    const char* on="on-e5aea2e58e85e781af";
+    const char* off="off-e5aea2e58e85e781af";
+    second=first;
+    assert(apply(on)=="卡片重名，请修改名称" && !manager.calls);
+    strcpy(second.id,"second");strcpy(second.title,"关闭客厅灯");strcpy(second.controlRef,"rule.off");
+    apply(on);assert(manager.calls==1 && manager.ref=="rule.on");
+    apply(off);assert(manager.calls==2 && manager.ref=="rule.off");
+    first.pending=true;apply(on);first.pending=false; // stale flag, admission checks live operation
+    first.visualType=ScreenVisualType::MOTOR_CONTROL;apply(on);
+    first.visualType=ScreenVisualType::ACTION;first.interactive=false;apply(on);
+    assert(manager.calls==3);
+    strcpy(first.title,"温度");strcpy(first.sourceRef,"temperature");
+    first.kind=ScreenCardKind::DATA;
+    manager.latest=panel;
+    auto& data=manager.latest.cards[0];
+    strcpy(data.value,"0");strcpy(data.unit,"C");data.quality=ScreenValueQuality::GOOD;
+    const char* read="read-e6b8a9e5baa6";
+    auto missing=[&](){assert(apply(read)=="暂无有效读数");};
+    missing();
+    data.updatedMs=now-60000U;
+    assert(apply(read)=="温度：0 C\n60 秒前更新");
+    ++now;missing();data.updatedMs=now;data.pending=true;missing();data.pending=false;
+    data.quality=ScreenValueQuality::UNKNOWN;missing();data.quality=ScreenValueQuality::GOOD;
+    strcpy(data.sourceRef,"other");missing();strcpy(data.sourceRef,"temperature");
+    manager.latest.revision++;missing();
+    available=1;assert(apply(read)=="内存不足，暂时无法读取" && manager.calls==3);
+    assert(apply("weather")=="此版本未启用天气服务");
+    const auto fwd=VoiceLocalAction::parse("motor-forward"), rev=VoiceLocalAction::parse("motor-reverse");
+    const auto stop=VoiceLocalAction::parse("motor-stop");
+    VoicePanelControl target;
+    char out[256]{};
+    assert(target.resolve(fwd,panel));
+    first.kind=ScreenCardKind::CONTROL;
+    first.interactive=true;
+    first.visualType=ScreenVisualType::MOTOR_CONTROL;
+    strcpy(first.controlRef,"motor.test");
+    assert(apply("motor-status")=="电机运动状态未知");
+    auto& cached=MotorControlService::instance().live;
+    cached.commandKnown=cached.commandSuccess=true;
+    cached.commandUpdatedMs=cached.acknowledgedMs=now;
+    assert(apply("motor-status")=="电机指令已应答，运动状态未知" && manager.calls==3);
+    now+=60001;
+    assert(apply("motor-status")=="电机运动状态未知" && manager.calls==3);
+    assert(target.resolve(fwd,panel));
+    first.requiresConfirmation=true;
+    second=first;
+    assert(target.resolve(fwd,panel));
+    panel.cardCount=1;
+    assert(!target.resolve(fwd,panel));
+    auto& live=MotorControlService::instance();
+    first.pending=true; // inactive tab, stale. Use live state instead.
+    live.live.pending=true;
+    assert(!target.submitMotor(fwd,7,out));
+    live.live.pending=false;live.live.softLimitEnabled=true;
+    assert(!target.submitMotor(rev,7,out));
+    live.live.referenceKnown=true;first.motorSpeedDirty=true;
+    assert(!target.submitMotor(fwd,7,out));
+    first.motorSpeedDirty=false;live.available=false;
+    assert(!target.submitMotor(fwd,7,out) && manager.calls==3);
+    assert(target.submitMotor(stop,7,out) && manager.motorCommand=="stop");
+    live.available=true;
+    assert(target.submitMotor(fwd,7,out) && manager.motorCommand=="forward");
+    assert(target.submitMotor(rev,7,out) && manager.motorCommand=="reverse");
+    SensorConfigEpoch::advance();
+    assert(!target.submitMotor(stop,7,out) && manager.calls==6);
+}
+'''.replace("@SNAPSHOTS@", snapshots).replace("@FUNCTION@", function)
+        (ROOT / "tmp").mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="fastbee-voice-panel-", dir=ROOT / "tmp") as folder:
+            source = pathlib.Path(folder) / "voice.cpp"
+            source.write_text(code, encoding="utf-8")
+            binary = source.with_suffix(".exe" if os.name == "nt" else "")
+            subprocess.run([compiler, "-std=c++17", f"-I{ROOT / 'include'}", str(source),
+                            "-o", str(binary)], check=True, timeout=60)
+            subprocess.run([str(binary)], check=True, timeout=10)
+
     def test_production_dispatch_validates_numeric_inputs_before_run_once(self):
         compiler = shutil.which("g++") or shutil.which("clang++")
         if not compiler:
@@ -67,9 +230,10 @@ class ScreenPanelContractTests(unittest.TestCase):
             "PanelRuleInputKind panelRuleInputKind(const PeriphExecRule& rule,\n                                     JsonArrayConst remoteControls,\n                                     PanelNumericConstraints* numeric = nullptr)",
             "bool validatePanelControlInput(PanelRuleInputKind inputKind, const String& visual,\n                               String& error)",
             "bool panelSafeRule(const PeriphExecRule& rule)",
+            "bool panelAsyncExecStatusIsTerminal(AsyncExecStatus status)",
             "String ScreenPanelManager::ruleFingerprint(const PeriphExecRule& rule)",
             "bool ScreenPanelManager::dispatchAction(const char* cardId, ScreenActionKind kind,\n                                        bool target, uint32_t& operationId,\n                                        String& error)",
-            "bool ScreenPanelManager::dispatchAction(const char* cardId, ScreenActionKind kind,\n                                        const String& value, uint32_t& operationId,\n                                        String& error, const char* expectedControlRef,\n                                        uint32_t expectedRevision)",
+            "bool ScreenPanelManager::dispatchAction(const char* cardId, ScreenActionKind kind,\n                                        const String& value, uint32_t& operationId,\n                                        String& error, const char* expectedControlRef,\n                                        uint32_t expectedRevision, bool voiceConfirmed, uint32_t voiceEpoch,\n                                        const char* voiceTarget)",
         ]
         bodies = [sig + " {" + braced_block(MANAGER, sig) + "}" for sig in signatures]
         code = r'''
@@ -95,11 +259,11 @@ inline void convertFromJson(JsonVariantConst source, String& destination) { dest
  enum class ScreenActionKind { SET_BOOLEAN, SET_NUMBER, TRIGGER, SYSTEM_RESTART, SYSTEM_ACTION, MOTOR_COMMAND };
 struct MotorControlService {
  static MotorControlService& instance(){static MotorControlService service;return service;}
- unsigned calls=0; String receivedRef; FastBee::OrdinaryControlContext captured;
- bool submit(const String& ref,const String& action,int,const String&,uint32_t&,String&,
+ unsigned calls=0; String receivedRef,receivedAction; int receivedParameter=-1; FastBee::OrdinaryControlContext captured;
+ bool submit(const String& ref,const String& action,int parameter,const String&,uint32_t&,String&,
   const FastBee::OrdinaryControlContext* context=nullptr){
   assert(action=="readStatus" ? !context : context!=nullptr);
-  if(context)captured=*context;++calls;receivedRef=ref;return true;
+  if(context)captured=*context;++calls;receivedRef=ref;receivedAction=action;receivedParameter=parameter;return true;
  }
 };
 enum class RestartReason { USER_COMMAND };
@@ -133,11 +297,19 @@ struct PeripheralManager {
 bool validIdentifier(const String& id) { return !id.isEmpty(); }
 struct PeriphExecManager {
  PeriphExecRule rule; int calls=0; String received; bool accepted=true,lockAfterSubmit=false;
+ bool pending=false,missing=false;
+ std::vector<AsyncExecResult> getRecentResults(){
+  assert(panelLockDepth==0);
+  if(missing)return {};
+  AsyncExecResult r;r.operationId=42;r.status=pending?AsyncExecStatus::RUNNING:AsyncExecStatus::COMPLETED;
+  return {r};
+ }
  void (*afterSnapshot)()=nullptr;
  FastBee::OrdinaryControlContext captured;
  static PeriphExecManager& getInstance(){static PeriphExecManager value;return value;}
  bool getRuleSnapshot(const String&,PeriphExecRule& out){out=rule;if(afterSnapshot)afterSnapshot();return true;}
- bool runOnce(const String&,const String& value,String*,AsyncExecResult* result,const FastBee::OrdinaryControlContext* control){
+ bool runOnce(const String&,const String& value,String*,AsyncExecResult* result,const FastBee::OrdinaryControlContext* control,uint64_t expectedRevision){
+  if(!expectedRevision || rule.runtimeRevision!=expectedRevision)return false;
   assert(panelLockDepth==0 && control);captured=*control;
   ++calls;received=value;result->operationId=42;panelLockBusy=lockAfterSubmit;return accepted;
  }
@@ -156,12 +328,12 @@ struct ScreenPanelManager {
  }
   static String ruleFingerprint(const PeriphExecRule&);
   bool dispatchAction(const char*,ScreenActionKind,bool,uint32_t&,String&);
-  bool dispatchAction(const char*,ScreenActionKind,const String&,uint32_t&,String&,const char* expectedControlRef=nullptr,uint32_t expectedRevision=0);
+  bool dispatchAction(const char*,ScreenActionKind,const String&,uint32_t&,String&,const char* expectedControlRef=nullptr,uint32_t expectedRevision=0,bool voiceConfirmed=false,uint32_t voiceEpoch=0,const char* voiceTarget=nullptr);
  };
 METHODS
 int main(){
  auto& exec=PeriphExecManager::getInstance();
- exec.rule.id="write";exec.rule.enabled=true;exec.rule.allowPanelControl=true;
+ exec.rule.id="write";exec.rule.enabled=true;exec.rule.allowPanelControl=true;exec.rule.runtimeRevision=1;
   ExecAction action;action.actionType=17;action.actionValue="5:$value";
   action.useReceivedValue=true;exec.rule.actions.push_back(action);
  ScreenPanelManager panel;
@@ -214,6 +386,13 @@ int main(){
   assert(!panel.dispatchAction("button",ScreenActionKind::MOTOR_COMMAND,String("forward"),operation,error,"motor.old"));
   assert(motors.calls==0 && error.indexOf("binding changed")>=0);
   assert(!panel.dispatchAction("button",ScreenActionKind::MOTOR_COMMAND,String("reverse"),operation,error,""));
+  // An already approved session cannot cross a settings save. Stop still
+  // works on the same motor, but never on a newly bound device.
+  for(const char* command:{"forward","reverse","setPulse:10","setSpeed:10"}){
+    assert(!panel.dispatchAction("button",ScreenActionKind::MOTOR_COMMAND,String(command),operation,error,"motor.new",2));
+    assert(error=="CONTROL_PANEL_REVISION_UNCONFIRMED");
+  }
+  assert(!panel.dispatchAction("button",ScreenActionKind::MOTOR_COMMAND,String("stop"),operation,error,"motor.old"));
   assert(motors.calls==0);
   assert(panel.dispatchAction("button",ScreenActionKind::MOTOR_COMMAND,String("stop"),operation,error,"motor.new"));
   assert(motors.calls==1 && motors.receivedRef=="motor.new");
@@ -239,13 +418,39 @@ int main(){
     exec.rule.actions[0].actionValue="0:1";
     card["bindingFingerprint"]=ScreenPanelManager::ruleFingerprint(exec.rule).c_str();
     const int previous=exec.calls;
+    const auto byVoice=[&](uint32_t rev,uint32_t epoch=FastBee::SensorConfigEpoch::current(),const char* target="output.configured-output") {
+      return panel.dispatchAction("button",ScreenActionKind::TRIGGER,String(""),operation,error,"rule.write",rev,true,epoch,target);
+    };
+    assert(!byVoice(0) && !byVoice(panel._revision+1) && exec.calls==previous);
+    if(type==ExecActionType::ACTION_HIGH || type==ExecActionType::ACTION_LOW) {
+      assert(!byVoice(panel._revision,FastBee::SensorConfigEpoch::current()+1) && exec.calls==previous);
+      assert(!byVoice(panel._revision,0));
+      assert(!byVoice(panel._revision,FastBee::SensorConfigEpoch::current(),"output.other"));
+      assert(!byVoice(panel._revision,FastBee::SensorConfigEpoch::current(),nullptr));
+      exec.pending=true;assert(!byVoice(panel._revision));exec.pending=false;
+      exec.missing=true;assert(!byVoice(panel._revision));exec.missing=false;
+      assert(exec.calls==previous);
+      exec.afterSnapshot=[](){++PeriphExecManager::getInstance().rule.runtimeRevision;};
+      assert(!byVoice(panel._revision) && exec.calls==previous);
+      exec.afterSnapshot=nullptr;
+      const auto fixed=exec.rule.actions.front();
+      exec.rule.actions.push_back(fixed);
+      card["bindingFingerprint"]=ScreenPanelManager::ruleFingerprint(exec.rule).c_str();
+      assert(!byVoice(panel._revision) && exec.calls==previous);
+      exec.rule.actions.pop_back();
+      card["bindingFingerprint"]=ScreenPanelManager::ruleFingerprint(exec.rule).c_str();
+      assert(byVoice(panel._revision) && exec.calls==previous+1 && operation==42);
+    } else {
+      assert(!byVoice(panel._revision) && exec.calls==previous);
+    }
+    const int afterVoice=exec.calls;
     assert(panel.dispatchAction("button",ScreenActionKind::TRIGGER,String(""),operation,error));
-    assert(exec.calls==previous+1 && operation==42 && motors.calls==3);
+    assert(exec.calls==afterVoice+1 && operation==42 && motors.calls==3);
     exec.rule.allowPanelControl=false;
     assert(!panel.dispatchAction("button",ScreenActionKind::TRIGGER,String(""),operation,error));
     exec.rule.allowPanelControl=true;exec.rule.actions[0].targetPeriphId="changed-output";
     assert(!panel.dispatchAction("button",ScreenActionKind::TRIGGER,String(""),operation,error));
-    assert(exec.calls==previous+1 && motors.calls==3);
+    assert(exec.calls==afterVoice+1 && motors.calls==3);
   }
   exec.rule.actions[0].targetPeriphId="configured-output";
   card["bindingFingerprint"]=ScreenPanelManager::ruleFingerprint(exec.rule).c_str();
@@ -281,6 +486,49 @@ int main(){
   laterCard["id"]="later";
   assert(panel.dispatchAction("later",ScreenActionKind::TRIGGER,String(""),operation,error));
   assert(exec.captured.request.actor.identity==((uint64_t(panel._revision)<<32U)|2U));
+  // A voice confirmation binds the exact saved motor, panel revision and peripheral epoch.
+  card["visualType"]="motor";card["controlRef"]="motor.new";
+  const auto motorByVoice=[&](const char* command,const char* ref,uint32_t rev,uint32_t epoch) {
+    return panel.dispatchAction("first",ScreenActionKind::MOTOR_COMMAND,String(command),operation,error,
+                                ref,rev,true,epoch);
+  };
+  const unsigned beforeMotors=motors.calls, beforeBegins=pm.begins, beforeFinishes=pm.finishes;
+  const int beforeRules=exec.calls;
+  const uint32_t rev=panel._revision, stale=FastBee::SensorConfigEpoch::current();
+  FastBee::SensorConfigEpoch::advance();
+  const uint32_t epoch=FastBee::SensorConfigEpoch::current();
+  assert(epoch && epoch!=stale);
+  card.remove("requireConfirmation");
+  assert(!motorByVoice("forward","motor.new",rev,epoch));
+  card["requireConfirmation"]=false;
+  assert(!motorByVoice("reverse","motor.new",rev,epoch));
+  card["requireConfirmation"]=true;
+  assert(!motorByVoice("forward",nullptr,rev,epoch));
+  assert(!motorByVoice("forward","",rev,epoch));
+  assert(!motorByVoice("reverse","motor.old",rev,epoch));
+  assert(!motorByVoice("stop","motor.new",0,epoch));
+  assert(!motorByVoice("stop","motor.new",rev+1,epoch));
+  assert(!motorByVoice("forward","motor.new",rev,0));
+  assert(!motorByVoice("forward","motor.new",rev,stale));
+  card["controlRef"]="";
+  assert(!motorByVoice("stop","motor.new",rev,epoch));
+  card["controlRef"]="motor.new";
+  for(const char* denied:{"","forward:1","reverse:0","stop:0","readStatus","speed:10","pulse:100",
+                          "Forward","forward ","reset","unknown"})
+    assert(!motorByVoice(denied,"motor.new",rev,epoch));
+  assert(motors.calls==beforeMotors && pm.begins==beforeBegins && pm.finishes==beforeFinishes);
+  unsigned admitted=0;
+  for(const char* command:{"forward","reverse","stop"}) {
+    assert(motorByVoice(command,"motor.new",rev,epoch));
+    ++admitted;
+    assert(motors.calls==beforeMotors+admitted && motors.receivedRef=="motor.new");
+    assert(motors.receivedAction==command && motors.receivedParameter==0);
+    assert(motors.captured.configEpoch==epoch && !motors.captured.request.overrideConfirmed);
+    assert(motors.captured.request.actor.source==FastBee::OrdinaryControl::Source::Screen);
+    assert(motors.captured.request.actor.identity==((uint64_t(rev)<<32U)|1U));
+    assert(pm.begins==beforeBegins+admitted && pm.finishes==beforeFinishes+admitted && !pm.cancelled);
+  }
+  assert(exec.calls==beforeRules);
   // Zero and exhausted revisions cannot revalidate a stale actor.
   FastBee::ScreenOutputIdentity::publish(0);assert(!FastBee::ScreenOutputIdentity::matches(exec.captured.request.actor.identity));
   FastBee::ScreenOutputIdentity::publish(UINT32_MAX);assert(FastBee::ScreenOutputIdentity::current()==0);
@@ -466,6 +714,12 @@ int main(){
             "void ScreenPanelRouteHandler::handleGetHistoryConfig(",
         ):
             self.assertIn("requireAuth(request)", braced_block(ROUTE, marker))
+        get_config = braced_block(ROUTE, "void ScreenPanelRouteHandler::handleGetConfig(")
+        self.assertLess(get_config.index("requireAuth(request)"), get_config.index('getParamValue(request, "preset"'))
+        self.assertIn('preset != "1"', get_config)
+        self.assertIn("ScreenPanelManager::makeDefaultConfig(config)", get_config)
+        self.assertIn("preview.overflowed()", get_config)
+        self.assertNotIn("saveConfig(", get_config)
         for marker in (
             "void ScreenPanelRouteHandler::handleSaveConfig(",
             "void ScreenPanelRouteHandler::handleSaveHistoryConfig(",

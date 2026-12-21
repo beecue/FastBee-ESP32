@@ -25,7 +25,7 @@ int main() {
     config.pinCount = 1;
     config.params.gpio.initialState = GPIOState::STATE_HIGH;
     config.params.gpio.invertLogic = false;
-    for (unsigned action = 0; action <= 40; ++action) {
+    for (unsigned action = 0; action <= 44; ++action) {
         if (action == 20) continue; // Reserved: rejected before target admission.
         if (actionNeedsPeripheral(action) != actionRequiresPeripheralTarget(action)) {
             std::fprintf(stderr, "required-target mismatch action=%u\n", action); return 1;

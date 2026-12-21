@@ -41,6 +41,17 @@ void heap_caps_free(void*);
             result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=10)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_successful_parse_does_not_add_a_second_reserve_gate(self):
+        allocator = (ROOT / 'include/systems/ConfigMigrationJsonDocument.h').read_text(encoding='utf-8')
+        self.assertIn('constexpr size_t reserve = 32768;', allocator)
+        validation = (ROOT / 'src/systems/ConfigMigrationValidation.cpp').read_text(encoding='utf-8')
+        read_json = validation[validation.index('bool readJson('):validation.index('bool text(')]
+        self.assertNotIn('heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)<32768', read_json)
+        peripheral = (ROOT / 'src/core/PeripheralManagerPersistence.cpp').read_text(encoding='utf-8')
+        prepare = peripheral[peripheral.index('bool PeripheralManager::prepareConfigurationImportFile('):
+                               peripheral.index('bool PeripheralManager::commitConfigurationImport(')]
+        self.assertNotIn('heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) < 32768', prepare)
+
     def test_c3_target_uses_the_verified_bounded_json_pool(self):
         configuration = (ROOT / 'platformio.ini').read_text(encoding='utf-8')
         section = configuration.split('[esp32c3_runtime_flags]', 1)[1].split('[esp32c6_runtime_flags]', 1)[0]

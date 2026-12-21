@@ -111,9 +111,26 @@ async function setup(page: any) {
       if (path === '/api/device/info') return structuredClone((window as any).DEVICE_INFO);
       if (path.startsWith('/api/system/info')) return structuredClone((window as any).SYSTEM_INFO);
       if (path === '/api/system/capabilities') return structuredClone((window as any).CAPABILITIES);
+      if (path === '/api/features/status') return { success: true, data: {
+        summary: { total: 1 }, features: [{ key: 'deviceControl', userEnabled: false, active: false }],
+      } };
       if (path === '/api/peripherals/types') {
         if ((window as any).typesFail) throw new Error('types endpoint down');
         return structuredClone((window as any).PERIPHERAL_TYPES);
+      }
+      if (path === '/api/peripherals/config') {
+        return { peripherals: [{ id: 'dht11_1', name: '温湿度', type: 21, enabled: true, pins: [10], params: {} }] };
+      }
+      if (path === '/api/periph-exec') {
+        return { success: true, data: [{ id: 'sample_dht11_1', name: '温湿度采集', enabled: true,
+          triggerCount: 1, actionCount: 1, triggerSummary: 1, actionSummary: 19 }] };
+      }
+      if (path === '/api/periph-exec?id=sample_dht11_1') {
+        return { success: true, data: { id: 'sample_dht11_1', name: '温湿度采集', enabled: true,
+          triggers: [{ triggerType: 1, interval: 10, lastTriggerTime: 123, triggerCount: 4,
+            triggerPeriphName: '温湿度' }],
+          actions: [{ actionType: 19, targetPeriphId: 'dht11_1', actionValue: '{}',
+            targetPeriphName: '温湿度', targetPeriphType: 44 }] } };
       }
       if (path.startsWith('/api/peripherals/read?id=')) {
         return { success: true, data: { id: decodeURIComponent(path.slice(path.indexOf('=') + 1)),
@@ -131,12 +148,17 @@ async function setup(page: any) {
         if ((window as any).execCatalogFail) throw new Error('exec catalog down');
         return structuredClone((window as any).ACTION_TYPES);
       }
-      if (path === '/api/periph-exec/controls') {
+      if (path.startsWith('/api/periph-exec/controls')) {
         if ((window as any).execCatalogFail) throw new Error('exec catalog down');
         return structuredClone((window as any).CONTROLS);
       }
       if (path.startsWith('/api/mcp/config/snapshot')) {
-        return structuredClone((window as any).MCP_SNAPSHOT);
+        const w = window as any;
+        if (w.snapshotFailures > 0) {
+          w.snapshotFailures -= 1;
+          throw { status: 503, data: { success: false, error: 'temporarily unavailable' }, retryAfterMs: 1000 };
+        }
+        return structuredClone(w.MCP_SNAPSHOT);
       }
       if (path === '/api/mcp/config/operations/op-browser') {
         return { success: true, operationId: 'op-browser', state: 'APPLYING', steps: [
@@ -147,7 +169,7 @@ async function setup(page: any) {
         memory: { freeHeap: 123456, maxAlloc: 65536, psramFree: 789012 }, taskStackMinFree: 8192 } };
       if (path === '/api/mqtt/status') return { success: true, data: { state: 'CONNECTED', connected: true } };
       if (path === '/api/modbus/status') return { success: true, data: { state: 'DISCONNECTED', connected: false } };
-      if (path === '/api/mcp/capabilities') {
+      if (path.startsWith('/api/mcp/capabilities')) {
         if ((window as any).revisionFail) throw new Error('revision down');
         return { success: true, revision: 'rev-heartbeat', sections: {},
           limits: { maxOperations: 8, maxApplyBodyBytes: 32768, maxSnapshotResultBytes: 49152 } };
@@ -181,7 +203,13 @@ async function setup(page: any) {
     };
     w.apiPostJson = async (path: string, body: any) => w.apiPost(path, body);
     w.fetch = (url: string, opts: any = {}) => {
-      const u = new URL(url);
+      const u = new URL(url, window.location.origin);
+      if (u.pathname === '/api/peripherals/config') {
+        w.apiCalls.push(u.pathname);
+        return Promise.resolve({ status: 200, ok: true, json: async () => ({
+          peripherals: [{ id: 'dht11_1', name: '温湿度', type: 21, enabled: true, pins: [10], params: {} }],
+        }) });
+      }
       const body = opts.body ? JSON.parse(opts.body) : {};
       w.cloudCalls.push({ path: u.pathname, body, auth: opts.headers?.Authorization ?? null, keepalive: !!opts.keepalive });
       const respond = (status: number, payload: any) =>
@@ -414,14 +442,14 @@ test('large section snapshot uses a bounded independent result budget', async ({
   await page.evaluate(() => {
     const w = window as any;
     w.MCP_SNAPSHOT = { success: true, revision: 'rev-large', sections: {
-      peripherals: { value: { large: 'x'.repeat(40000) } }
+      network: { value: { large: 'x'.repeat(40000) } }
     } };
     w.FastBeeAiMcpConnector.start();
   });
   await expect.poll(() => page.evaluate(() => (window as any).pendingPolls.length)).toBe(1);
   await page.evaluate(() => {
     (window as any).pendingPolls.shift()([
-      { jobId: 'job-large-snapshot', type: 'device.config.snapshot.read', section: 'peripherals',
+      { jobId: 'job-large-snapshot', type: 'device.config.snapshot.read', section: 'network',
         idempotencyKey: 'k-large-snapshot', deadlineAt: Date.now() + 60_000 }
     ]);
   });
@@ -430,7 +458,141 @@ test('large section snapshot uses a bounded independent result budget', async ({
   const result = (await page.evaluate(() => (window as any).cloudCalls)).find((c: any) =>
     c.path.includes('job-large-snapshot'));
   expect(result.body.status).toBe('SUCCEEDED');
-  expect(result.body.result.sections.peripherals.value.large).toHaveLength(40000);
+  expect(result.body.result.sections.network.value.large).toHaveLength(40000);
+});
+
+test('transient snapshot failures retry read-only requests with a bounded recovery budget', async ({ page }) => {
+  await setup(page);
+  await pair(page);
+  await page.evaluate(() => {
+    const w = window as any;
+    w.snapshotFailures = 2;
+    w.FastBeeAiMcpConnector.start();
+  });
+  await expect.poll(() => page.evaluate(() => (window as any).pendingPolls.length)).toBe(1);
+  await page.evaluate(() => {
+    (window as any).pendingPolls.shift()([
+      { jobId: 'job-retry-snapshot', type: 'device.config.snapshot.read', section: 'network',
+        idempotencyKey: 'k-retry-snapshot', deadlineAt: Date.now() + 60_000 }
+    ]);
+  });
+  await page.clock.runFor(4000);
+  await expect.poll(() => page.evaluate(() => (window as any).cloudCalls.filter((c: any) =>
+    c.path.includes('job-retry-snapshot')).length)).toBe(1);
+  const result = (await page.evaluate(() => (window as any).cloudCalls)).find((c: any) =>
+    c.path.includes('job-retry-snapshot'));
+  expect(result.body.status).toBe('SUCCEEDED');
+  const snapshotCalls = (await page.evaluate(() => (window as any).apiCalls))
+    .filter((path: string) => path.startsWith('/api/mcp/config/snapshot'));
+  expect(snapshotCalls).toHaveLength(3);
+});
+
+test('peripheral snapshot uses lightweight direct reads with matching revision guards', async ({ page }) => {
+  await setup(page);
+  await pair(page);
+  await page.evaluate(() => (window as any).FastBeeAiMcpConnector.start());
+  await expect.poll(() => page.evaluate(() => (window as any).pendingPolls.length)).toBe(1);
+  await page.evaluate(() => {
+    (window as any).pendingPolls.shift()([
+      { jobId: 'job-light-snapshot', type: 'device.config.snapshot.read', section: 'peripherals',
+        idempotencyKey: 'k-light-snapshot', deadlineAt: Date.now() + 60_000 }
+    ]);
+  });
+  await expect.poll(() => page.evaluate(() => (window as any).cloudCalls.filter((c: any) =>
+    c.path.includes('job-light-snapshot')).length)).toBe(1);
+  const result = (await page.evaluate(() => (window as any).cloudCalls)).find((c: any) =>
+    c.path.includes('job-light-snapshot'));
+  expect(result.body.status, JSON.stringify(result.body)).toBe('SUCCEEDED');
+  expect(result.body.result.sections.peripherals.value.peripherals[0].id).toBe('dht11_1');
+  const apiCalls = await page.evaluate(() => (window as any).apiCalls);
+  expect(apiCalls.filter((path: string) => path.startsWith('/api/mcp/config/snapshot'))).toHaveLength(0);
+  const revisionIndex = apiCalls.indexOf('/api/mcp/capabilities?metadata=1');
+  const peripheralIndex = apiCalls.indexOf('/api/peripherals/config');
+  const lastRevisionIndex = apiCalls.lastIndexOf('/api/mcp/capabilities?metadata=1');
+  expect(revisionIndex).toBeGreaterThanOrEqual(0);
+  expect(peripheralIndex).toBeGreaterThan(revisionIndex);
+  expect(lastRevisionIndex).toBeGreaterThan(peripheralIndex);
+});
+
+test('peripheral config fetch is bounded by the device request timeout', async ({ page }) => {
+  await setup(page);
+  await pair(page);
+  await page.evaluate(() => (window as any).FastBeeAiMcpConnector.start());
+  await expect.poll(() => page.evaluate(() => (window as any).pendingPolls.length)).toBe(1);
+  await page.evaluate(() => {
+    const w = window as any;
+    const original = w.fetch;
+    w.fetch = (url: string, opts: any = {}) => {
+      if (new URL(url, window.location.origin).pathname === '/api/peripherals/config') {
+        return new Promise((_resolve, reject) => {
+          opts.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+        });
+      }
+      return original(url, opts);
+    };
+    w.pendingPolls.shift()([
+      { jobId: 'job-hanging-peripherals', type: 'device.config.snapshot.read', section: 'peripherals',
+        idempotencyKey: 'k-hanging-peripherals', deadlineAt: Date.now() + 60000 }
+    ]);
+  });
+  await page.clock.runFor(25000);
+  const calls = await page.evaluate(() => (window as any).cloudCalls);
+  const result = calls.find((call: any) => call.path.includes('job-hanging-peripherals'));
+  expect(result.body.status).toBe('FAILED');
+});
+
+test('execution snapshot normalizes the production rule array into the cloud section shape', async ({ page }) => {
+  await setup(page);
+  await pair(page);
+  await page.evaluate(() => (window as any).FastBeeAiMcpConnector.start());
+  await expect.poll(() => page.evaluate(() => (window as any).pendingPolls.length)).toBe(1);
+  await page.evaluate(() => {
+    (window as any).pendingPolls.shift()([
+      { jobId: 'job-light-rules', type: 'device.config.snapshot.read', section: 'periphExec',
+        idempotencyKey: 'k-light-rules', deadlineAt: Date.now() + 60_000 }
+    ]);
+  });
+  await expect.poll(() => page.evaluate(() => (window as any).cloudCalls.filter((c: any) =>
+    c.path.includes('job-light-rules')).length)).toBe(1);
+  const result = (await page.evaluate(() => (window as any).cloudCalls)).find((c: any) =>
+    c.path.includes('job-light-rules'));
+  expect(result.body.status).toBe('SUCCEEDED');
+  expect(result.body.result.sections.periphExec.value.rules[0].id).toBe('sample_dht11_1');
+  expect(result.body.result.sections.periphExec.value.rules[0].triggers[0].triggerType).toBe(1);
+  expect(result.body.result.sections.periphExec.value.rules[0].actions[0].actionType).toBe(19);
+  expect(result.body.result.sections.periphExec.value.rules[0].triggers[0]).not.toHaveProperty('lastTriggerTime');
+  expect(result.body.result.sections.periphExec.value.rules[0].triggers[0]).not.toHaveProperty('triggerCount');
+  expect(result.body.result.sections.periphExec.value.rules[0].triggers[0]).not.toHaveProperty('triggerPeriphName');
+  expect(result.body.result.sections.periphExec.value.rules[0].actions[0]).not.toHaveProperty('targetPeriphName');
+  expect(result.body.result.sections.periphExec.value.rules[0].actions[0]).not.toHaveProperty('targetPeriphType');
+});
+
+test('non-light sections use managed persisted snapshots instead of runtime views', async ({ page }) => {
+  await setup(page);
+  await pair(page);
+  await page.evaluate(() => (window as any).FastBeeAiMcpConnector.start());
+  await expect.poll(() => page.evaluate(() => (window as any).pendingPolls.length)).toBe(1);
+  await page.evaluate(() => {
+    (window as any).pendingPolls.shift()([
+      { jobId: 'job-persisted-features', type: 'device.config.snapshot.read', section: 'features',
+        idempotencyKey: 'k-persisted-features', deadlineAt: Date.now() + 60_000 },
+      { jobId: 'job-persisted-device', type: 'device.config.snapshot.read', section: 'device',
+        idempotencyKey: 'k-persisted-device', deadlineAt: Date.now() + 60_000 },
+      { jobId: 'job-persisted-scripts', type: 'device.config.snapshot.read', section: 'ruleScripts',
+        idempotencyKey: 'k-persisted-scripts', deadlineAt: Date.now() + 60_000 },
+    ]);
+  });
+  await expect.poll(() => page.evaluate(() => (window as any).cloudCalls.filter((c: any) =>
+    c.path.includes('job-persisted-')).length)).toBe(3);
+  const calls = await page.evaluate(() => (window as any).cloudCalls);
+  for (const id of ['job-persisted-features', 'job-persisted-device', 'job-persisted-scripts']) {
+    expect(calls.find((c: any) => c.path.includes(id)).body.status).toBe('SUCCEEDED');
+  }
+  const apiCalls = await page.evaluate(() => (window as any).apiCalls);
+  expect(apiCalls).toContain('/api/mcp/config/snapshot?sections=features');
+  expect(apiCalls).toContain('/api/mcp/config/snapshot?sections=device');
+  expect(apiCalls).toContain('/api/mcp/config/snapshot?sections=ruleScripts');
+  expect(apiCalls).not.toContain('/api/rule-script');
 });
 
 test('production top-level managed responses preserve success partial UNKNOWN snapshot and pending operation states', async ({ page }) => {
@@ -509,14 +671,14 @@ test('cloud leased-job transport metadata and section query reach the snapshot h
   const unleased = calls.find((c: any) => c.path.includes('job-unleased-snapshot')).body;
   const screen = calls.find((c: any) => c.path.includes('job-screen-snapshot')).body;
   expect(leased.status).toBe('SUCCEEDED');
-  expect(leased.result.revision).toBe('rev-a');
+  expect(leased.result.revision).toBe('rev-heartbeat');
   expect(unleased.status).toBe('FAILED');
   expect(unleased.error).toBe('INVALID_ARGUMENT');
   expect(screen.status).toBe('SUCCEEDED');
   const apiCalls = await page.evaluate(() => (window as any).apiCalls);
   expect(apiCalls.filter((path: string) => path.startsWith('/api/mcp/config/snapshot')))
-    .toHaveLength(snapshotCallsBefore + 2);
-  expect(apiCalls).toContain('/api/mcp/config/snapshot?sections=peripherals');
+    .toHaveLength(snapshotCallsBefore + 1);
+  expect(apiCalls).toContain('/api/peripherals/config');
   expect(apiCalls).toContain('/api/mcp/config/snapshot?sections=screenPanel');
 });
 
@@ -993,8 +1155,8 @@ test('pair sends the real execution catalog with device capabilities', async ({ 
   expect(apiCalls).toContain('/api/periph-exec/trigger-types');
   expect(apiCalls).toContain('/api/periph-exec/events/static');
   expect(apiCalls).toContain('/api/periph-exec/action-types');
-  expect(apiCalls).toContain('/api/periph-exec/controls');
-  expect(apiCalls).toContain('/api/mcp/capabilities');
+  expect(apiCalls).toContain('/api/periph-exec/controls?catalog=1');
+  expect(apiCalls).toContain('/api/mcp/capabilities?metadata=1');
   expect(apiCalls).not.toContain('/api/mcp/config/snapshot');
 });
 
@@ -1227,6 +1389,105 @@ test('resource heartbeat contains measured values and omits unavailable fields',
   expect(sample.missing.dramFree).toBeUndefined();
   expect(sample.missing.psramFree).toBeUndefined();
   expect(sample.missing.configRevision).toBeUndefined();
+  const actual = await page.evaluate(async () => {
+    const w = window as any;
+    w.apiGet = async (path: string) => {
+      if (path === '/api/system/metrics') return { heap: { dram_free: 123, dram_largest: 78, psram_free: 2 } };
+      if (path === '/api/modbus/status') return { success: true, data: { status: 'stopped' } };
+      throw new Error('unavailable');
+    };
+    const partial = await w.FastBeeAiMcpConnector.readResourceSample();
+    w.apiGet = async () => { throw new Error('offline'); };
+    return { partial, failed: await w.FastBeeAiMcpConnector.readResourceSample() };
+  });
+  expect(actual.partial).toMatchObject({ dramFree: 123, dramMaxBlock: 78, psramFree: 2048, modbusState: 'stopped' });
+  expect(actual.failed.online).toBe(false);
+  expect(actual.failed.dramFree).toBeUndefined();
+});
+
+test('heartbeat is sent while device resource sampling is still pending', async ({ page }) => {
+  await setup(page);
+  await pair(page);
+  await page.evaluate(() => {
+    (window as any).FastBeeAiMcpConnector.start();
+  });
+  await expect.poll(() => page.evaluate(() => (window as any).pendingPolls.length)).toBe(1);
+  await page.evaluate(() => {
+    (window as any).apiGet = async () => new Promise(() => {});
+  });
+  await page.clock.runFor(60000);
+  const calls = await page.evaluate(() => (window as any).cloudCalls);
+  const heartbeats = calls.filter((call: any) => call.path === '/connector/v1/heartbeat');
+  expect(heartbeats).toHaveLength(2);
+  expect(heartbeats[1].body.state).toBe('online');
+  const status = await page.evaluate(() => (window as any).FastBeeAiMcpConnector.status());
+  expect(status.lastHeartbeatAt).toBeGreaterThan(0);
+  expect(status.lastHeartbeatError).toBe('');
+});
+
+test('a new pair discards prior heartbeat evidence and late resource samples', async ({ page }) => {
+  await setup(page);
+  await pair(page);
+  await page.evaluate(() => (window as any).FastBeeAiMcpConnector.start());
+  await page.clock.runFor(60000);
+  await page.clock.runFor(60000);
+  let calls = await page.evaluate(() => (window as any).cloudCalls);
+  let heartbeats = calls.filter((call: any) => call.path === '/connector/v1/heartbeat');
+  expect(heartbeats).toHaveLength(3);
+  expect(heartbeats[2].body.resources.configRevision).toBe('rev-heartbeat');
+
+  await page.evaluate(() => {
+    const w = window as any;
+    const original = w.apiGet;
+    w.originalApiGet = original;
+    w.pendingResourceReads = [];
+    w.apiGet = (path: string) => {
+      if (['/api/system/metrics', '/api/mqtt/status', '/api/modbus/status', '/api/mcp/capabilities?metadata=1'].includes(path)) {
+        return new Promise((resolve) => w.pendingResourceReads.push(() => resolve({ success: true, data: {} })));
+      }
+      return original(path);
+    };
+  });
+  await page.clock.runFor(60000);
+  expect(await page.evaluate(() => (window as any).pendingResourceReads.length)).toBe(4);
+  await page.evaluate(() => { (window as any).apiGet = (window as any).originalApiGet; });
+  await pair(page);
+  const restored = await page.evaluate(() => (window as any).FastBeeAiMcpConnector.status());
+  expect(restored.lastHeartbeatAt).toBe(0);
+  expect(restored.lastHeartbeatError).toBe('');
+  await page.evaluate(() => (window as any).pendingResourceReads.splice(0).forEach((resolve: any) => resolve()));
+  await page.clock.runFor(60000);
+  calls = await page.evaluate(() => (window as any).cloudCalls);
+  heartbeats = calls.filter((call: any) => call.path === '/connector/v1/heartbeat');
+  expect(heartbeats).toHaveLength(5);
+  expect(heartbeats[4].body.state).toBe('online');
+  expect(heartbeats[4].body.resources).toBeUndefined();
+});
+
+test('a hanging heartbeat request times out and schedules a bounded retry', async ({ page }) => {
+  await setup(page);
+  await pair(page);
+  await page.evaluate(() => {
+    const w = window as any;
+    const original = w.fetch;
+    w.fetch = (url: string, opts: any = {}) => {
+      if (new URL(url).pathname === '/connector/v1/heartbeat') {
+        w.cloudCalls.push({ path: '/connector/v1/heartbeat', body: JSON.parse(opts.body), auth: opts.headers?.Authorization ?? null });
+        return new Promise((_resolve, reject) => {
+          opts.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+        });
+      }
+      return original(url, opts);
+    };
+    w.FastBeeAiMcpConnector.start();
+  });
+  await page.clock.runFor(30000);
+  let status = await page.evaluate(() => (window as any).FastBeeAiMcpConnector.status());
+  expect(status.lastHeartbeatError).toBe('CLOUD_UNREACHABLE');
+  expect(status.consecutiveErrors).toBe(1);
+  await page.clock.runFor(60000);
+  const calls = await page.evaluate(() => (window as any).cloudCalls);
+  expect(calls.filter((call: any) => call.path === '/connector/v1/heartbeat')).toHaveLength(2);
 });
 
 test('maintenance confirmation and execute use fixed connector endpoints with token in header only', async ({ page }) => {
@@ -1845,6 +2106,38 @@ test('self-service pair marks and persists status().selfService while admin pair
   expect(result.generatedStored).not.toContain('K7X9M2PQ4R');
 });
 
+test('self-service sessions keep hidden polling without a background toggle while lifecycle stop boundaries remain', async ({ page }) => {
+  await setup(page);
+  await page.evaluate(async (cloud: string) => {
+    await (window as any).FastBeeAiMcpConnector.pairDeviceGenerated(cloud, 'K7X9M2PQ4R');
+    (window as any).FastBeeAiMcpConnector.start();
+  }, CLOUD);
+  await expect.poll(() => page.evaluate(() => (window as any).pendingPolls.length)).toBe(1);
+  let status = await page.evaluate(() => (window as any).FastBeeAiMcpConnector.status());
+  expect(status.selfService).toBe(true);
+  expect(status.backgroundAllowed).toBe(true);
+  await mockHidden(page, true);
+  await page.waitForTimeout(100);
+  expect(await page.evaluate(() => (window as any).FastBeeAiMcpConnector.status().running)).toBe(true);
+  let calls = await page.evaluate(() => (window as any).cloudCalls);
+  expect(calls.some((c: any) => c.path === '/connector/v1/heartbeat' && c.body.state === 'hidden')).toBe(false);
+  expect(await page.evaluate(() => (window as any).FastBeeAiMcpConnector.setBackgroundAllowed(false))).toBe(true);
+  status = await page.evaluate(() => (window as any).FastBeeAiMcpConnector.status());
+  expect(status.backgroundAllowed).toBe(true);
+  expect(status.running).toBe(true);
+
+  await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
+  await expect.poll(() => page.evaluate(() => (window as any).FastBeeAiMcpConnector.status().running)).toBe(false);
+  calls = await page.evaluate(() => (window as any).cloudCalls);
+  expect(calls.filter((c: any) => c.path === '/connector/v1/heartbeat').pop().body.state).toBe('offline');
+  await page.evaluate(() => window.dispatchEvent(new Event('offline')));
+  expect(await page.evaluate(() => (window as any).FastBeeAiMcpConnector.status().running)).toBe(false);
+  expect(await page.evaluate(() => (window as any).FastBeeAiMcpConnector.revoke())).toBe(true);
+  status = await page.evaluate(() => (window as any).FastBeeAiMcpConnector.status());
+  expect(status.paired).toBe(false);
+  expect(status.backgroundAllowed).toBe(false);
+});
+
 test('self-service pairing enables the online entry without OAuth mcpReady', async ({ page }) => {
   await installPairingPage(page, { cloud: 'https://ca.fastbee.cn', resumeFails: true, pairingResults: [
     { success: true, data: { code: 'K7X9M2PQ4R', expiresAt: 1 } },
@@ -2025,4 +2318,23 @@ test('product bundle entry without the panel module fails closed and issues no d
   expect(await page.evaluate(() => (window as any).bundleProbe)).toEqual({ get: 0, write: 0 });
   expect(await page.evaluate(() => (window as any).pairingPosts.length)).toBe(1);
   await expect(page.locator('#ai-pairing-code')).toHaveText('K7X9M2PQ4R');
+});
+
+
+test('start and visibility resume confirm cloud presence with an immediate heartbeat', async ({ page }) => {
+  await setup(page);
+  await pair(page);
+  await page.evaluate(() => (window as any).FastBeeAiMcpConnector.start());
+  await expect.poll(() => page.evaluate(() => (window as any).cloudCalls.filter((call: any) =>
+    call.path === '/connector/v1/heartbeat' && call.body.state === 'online').length)).toBe(1);
+  await expect.poll(() => page.evaluate(() => (window as any).FastBeeAiMcpConnector.status().lastHeartbeatAt > 0)).toBe(true);
+  await page.evaluate(() => (window as any).FastBeeAiMcpConnector.start());
+  expect(await page.evaluate(() => (window as any).cloudCalls.filter((call: any) =>
+    call.path === '/connector/v1/heartbeat' && call.body.state === 'online').length)).toBe(1);
+  await mockHidden(page, true);
+  await expect.poll(() => page.evaluate(() => (window as any).FastBeeAiMcpConnector.status().running)).toBe(false);
+  await mockHidden(page, false);
+  await expect.poll(() => page.evaluate(() => (window as any).FastBeeAiMcpConnector.status().running)).toBe(true);
+  await expect.poll(() => page.evaluate(() => (window as any).cloudCalls.filter((call: any) =>
+    call.path === '/connector/v1/heartbeat' && call.body.state === 'online').length)).toBe(2);
 });

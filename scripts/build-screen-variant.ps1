@@ -22,6 +22,11 @@ $ErrorActionPreference = 'Stop'
 $taskRoot = Split-Path -Parent $PSScriptRoot
 $taskBuilder = "artifacts/build-$Candidate.py"
 $taskIni = "artifacts/platformio-$Candidate.ini"
+$osptek = $Candidate -cmatch '^osptek4pro-r[0-9]+$'
+if ($osptek) {
+    $taskBuilder = 'scripts/build-osptek-candidate.py'
+    $taskIni = 'fastbee-screen-build/project/platformio-rgb-xip40-v12.ini'
+}
 foreach ($taskPath in @($taskBuilder, $taskIni)) {
     if (-not (Test-Path -LiteralPath (Join-Path $taskRoot $taskPath))) {
         throw "Missing derived candidate file: $taskPath"
@@ -34,7 +39,9 @@ foreach ($taskSub in @('packages/framework-arduinoespressif32-libs', 'platforms'
         throw "Frozen RGB core dir incomplete: $taskCore/$taskSub (see scripts/README.md build-screen-variant.ps1)"
     }
 }
-if ($env:FASTBEE_FIRMWARE_LOCK_TOKEN) { throw 'Invoke as a fresh outer lock owner.' }
+# OSPTEK candidates have isolated inputs and may run inside a serialized
+# test/build pass. Enter-FastBeeFirmwareBuildLock validates any inherited owner.
+if ($env:FASTBEE_FIRMWARE_LOCK_TOKEN -and -not $osptek) { throw 'Invoke as a fresh outer lock owner.' }
 Set-Location $taskRoot
 . "$taskRoot/scripts/firmware-build-lock.ps1"
 $handle = Enter-FastBeeFirmwareBuildLock -ProjectRoot $taskRoot -Label "$Candidate-incremental" -TimeoutSeconds $LockTimeoutSeconds
@@ -57,7 +64,9 @@ try {
     $env:PLATFORMIO_PACKAGES_DIR = "$taskCore/packages"
     $env:PLATFORMIO_PLATFORMS_DIR = "$taskCore/platforms"
     $env:IDF_COMPONENT_CHECK_NEW_VERSION = '0'
-    & (Join-Path $env:USERPROFILE '.platformio/penv/Scripts/python.exe') (Join-Path $taskRoot $taskBuilder)
+    $builderArguments = @((Join-Path $taskRoot $taskBuilder))
+    if ($osptek) { $builderArguments += $Candidate }
+    & (Join-Path $env:USERPROFILE '.platformio/penv/Scripts/python.exe') @builderArguments
     if ($LASTEXITCODE -ne 0) { throw "$Candidate build failed: $LASTEXITCODE" }
 }
 finally { Exit-FastBeeFirmwareBuildLock -Handle $handle }
