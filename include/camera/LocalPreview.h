@@ -43,28 +43,38 @@ public:
 
     // Called only by the owner after successful QBUF, before RGB conversion.
     void offer(const uint8_t* rgb, size_t bytes) {
-        if (!rgb || bytes != 4 * Bytes || held_.load()) return;
+        if (!rgb || bytes != 4 * Bytes) return;
+        Image sample;
         uint32_t epoch;
         const auto now = clock();
         {
             std::lock_guard<std::mutex> guard(lock_);
             if (now >= until_ || now - captured_ < 500 || now < retry_) return;
+            // request() moves the only queued reference to HTTP. While a
+            // sender holds it, neither overwrite it nor allocate a second one.
+            // Otherwise refresh the queued frame before a slow poll can find
+            // it stale. The resize stays outside the lock.
+            if (held_.load() && !image_) return;
+            sample = std::move(image_);
             epoch = epoch_;
         }
-        const bool room = heap_caps_get_free_size(MALLOC_CAP_SPIRAM) >= 9U * 1024 * 1024 &&
-                          heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) >= 5U * 1024 * 1024;
-        auto* raw = room ? static_cast<uint8_t*>(heap_caps_malloc(Bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)) : nullptr;
-        if (!raw) {
-            limited_.store(true);
-            retry_ = now + 1000;
-            return;
+        if (!sample) {
+            const bool room = heap_caps_get_free_size(MALLOC_CAP_SPIRAM) >= 9U * 1024 * 1024 &&
+                              heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) >= 5U * 1024 * 1024;
+            auto* memory = room ? static_cast<uint8_t*>(heap_caps_malloc(Bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)) : nullptr;
+            if (!memory) {
+                limited_.store(true);
+                retry_ = now + 1000;
+                return;
+            }
+            limited_.store(false);
+            held_.store(true);
+            sample.reset(memory, [this](uint8_t* p) {
+                heap_caps_free(p);
+                held_.store(false);
+            });
         }
-        limited_.store(false);
-        held_.store(true);
-        Image sample(raw, [this](uint8_t* p) {
-            heap_caps_free(p);
-            held_.store(false);
-        });
+        auto* raw = sample.get();
         for (size_t y = 0; y < 240; ++y) {
             const auto* src = rgb + y * 2560;
             auto* dst = raw + y * 640;

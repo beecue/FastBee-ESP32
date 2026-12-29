@@ -49,7 +49,7 @@ static int phy = 0, bus = 0, io = 0, panel = 0;
 static bool attached = false, held = false, scanning = false, foreign = false;
 uint32_t millis() { return nowMs; }
 void delay(uint32_t ms) { nowMs += ms; }
-size_t heap_caps_get_largest_free_block(int caps) { assert(caps == 7); return largest; }
+size_t heap_caps_get_largest_free_block(int caps) { assert(caps == (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)); return largest; }
 int esp_cache_msync(void* addr, size_t len, int flags) {
     auto p = static_cast<uint16_t*>(addr);
     assert(scanning && flags == 3 && len > 0 && !(len & 1) && p >= buffer && p + len / 2 <= buffer + nPixels);

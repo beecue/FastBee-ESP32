@@ -84,8 +84,7 @@ volatile uint32_t PeripheralManager::_isrQueueOverruns = 0;
 
 namespace {
 #if FASTBEE_BOARD_JC1060P470C
-// This probe never admits physical pins or a display through setupHardware.
-// Keep the same rule on removal of rejected, persisted configurations.
+// Apply the same wiring policy on setup and teardown of persisted objects.
 bool jcHardwareBlocked(const PeripheralConfig& config) {
 #if FASTBEE_JC_V3_APP
     if (config.type == PeripheralType::SCREEN_DISPLAY)
@@ -2004,9 +2003,16 @@ bool PeripheralManager::resolveI2cConfig(const PeripheralConfig& config, uint8_t
                                            : (busConfig->pinCount > 0 ? busConfig->pins[0] : -1);
     const int configuredScl = displayTouch ? (touchBus ? busConfig->params.display.touchScl : busConfig->params.display.controlScl)
                                            : (busConfig->pinCount > 1 ? busConfig->pins[1] : -1);
+    // The JC header exposes no general-purpose GPIO. Its on-board GT911
+    // still participates in bus, frequency and address conflict checks.
+#if FASTBEE_BOARD_JC1060P470C && FASTBEE_JC_V3_APP
+    const bool fixedTouch = displayTouch && !jcHardwareBlocked(*busConfig);
+#else
+    constexpr bool fixedTouch = false;
+#endif
     if (configuredSda < 0 || configuredScl < 0 || configuredSda == configuredScl ||
-        !isValidPin(static_cast<uint8_t>(configuredSda)) ||
-        !isValidPin(static_cast<uint8_t>(configuredScl)) ||
+        (!fixedTouch && (!isValidPin(static_cast<uint8_t>(configuredSda)) ||
+                         !isValidPin(static_cast<uint8_t>(configuredScl)))) ||
         isReservedPin(static_cast<uint8_t>(configuredSda)) ||
         isReservedPin(static_cast<uint8_t>(configuredScl)) ||
         isInputOnlyPin(static_cast<uint8_t>(configuredSda)) ||
@@ -3064,6 +3070,11 @@ bool PeripheralManager::setupHardware(const PeripheralConfig& config) {
         // The dedicated UART-console profile routes the S3 USB pads to RGB.
         // Match the complete wiring here just as in initHardware and validation.
         if (config.osptekRgbPin(p)) continue;
+#endif
+#if FASTBEE_BOARD_JC1060P470C && FASTBEE_JC_V3_APP
+        // Only this exact panel can own its named BL/SDA/SCL pins. They
+        // remain forbidden to native GPIO and other peripheral types.
+        if (config.type == PeripheralType::SCREEN_DISPLAY && !jcHardwareBlocked(config)) continue;
 #endif
         if (!isValidPin(p)) {
             LOG_ERRORF("Peripheral Manager: '%s' pin %u invalid on %s (max GPIO=%d) - skipping hardware init",

@@ -54,8 +54,8 @@ constexpr int ESP_OK=0, MALLOC_CAP_SPIRAM=1, MALLOC_CAP_DMA=2, MALLOC_CAP_8BIT=4
 constexpr int CAM_CTLR_COLOR_RAW10=1, CAM_CTLR_COLOR_RGB565=2, ISP_CLK_SRC_PLL240=1, ISP_INPUT_DATA_SOURCE_CSI=1;
 constexpr int ISP_COLOR_RAW10=1, ISP_COLOR_RGB565=2, COLOR_RAW_ELEMENT_ORDER_GBRG=1, ESP_CACHE_MSYNC_FLAG_DIR_M2C=1;
 static size_t available = 8 << 20;
-size_t heap_caps_get_free_size(unsigned) { return available; }
-size_t heap_caps_get_largest_free_block(unsigned) { return available; }
+size_t heap_caps_get_free_size(unsigned caps) { return (caps & MALLOC_CAP_DMA) ? 0 : available; }
+size_t heap_caps_get_largest_free_block(unsigned caps) { return (caps & MALLOC_CAP_DMA) ? 0 : available; }
 void* heap_caps_aligned_alloc(size_t alignment, size_t size, unsigned caps) {
     assert(alignment == 128 && caps == 7);
     ++allocations;

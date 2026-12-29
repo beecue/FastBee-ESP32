@@ -58,7 +58,12 @@ struct TwoWire {
  unsigned clears=0;
  std::vector<uint8_t> sent;
  std::vector<uint16_t> writes;
- void beginTransmission(uint8_t addr){address=addr;sent.clear();}
+ void beginTransmission(uint8_t addr){
+#if FASTBEE_JC_V3_APP
+   assert(addr==0x5d);
+#endif
+   address=addr;sent.clear();
+ }
  size_t write(uint8_t byte){sent.push_back(byte);return 1;}
  size_t write(const uint8_t* data,size_t n){sent.insert(sent.end(),data,data+n);return n;}
  int endTransmission(bool=true){
@@ -141,13 +146,23 @@ int main(){
  c.touchSda=7;c.touchScl=8;c.rst=5;c.backlight=23;c.backlightActiveHigh=true;
  c.width=1024;c.height=600;c.i2cFrequency=100000;c.bufferLines=16;c.colorDepth=16;
  String error; auto t=createTouchBackend(c,error);
+#if FASTBEE_JC_V3_APP
+ assert(!t->begin(c,error)&&error=="SCREEN_TOUCH_JC_WIRING"&&wire.writes.empty());
+ c.rst=-1;
+ // Only the other address is present. Never fall back to it on V3.
+ assert(!t->begin(c,error)&&error=="SCREEN_TOUCH_GT911_NOT_FOUND"&&wire.writes.empty());
+ wire.present=0x5d;
+#endif
  assert(!t->begin(c,error)&&error=="SCREEN_TOUCH_JC_RESOLUTION"&&wire.writes.empty());
  c.touchRst=22;assert(!t->begin(c,error)&&wire.writes.empty());c.touchRst=-1;
  c.rst=-1;
  wire.both=true;
+#if !FASTBEE_JC_V3_APP
  assert(!t->begin(c,error)&&error=="SCREEN_TOUCH_GT911_AMBIGUOUS"&&wire.writes.empty());
+#endif
  assert(FastBee::I2CBusManager::instance().owners.empty());
  for(int addr:{0x5d,0x14})for(int fault=0;fault<4;++fault){
+   if(FASTBEE_JC_V3_APP && addr==0x14)continue;
    wire.timeoutAt=fault==0?addr:0;
    wire.shortAt=fault==1?addr:0;
    FastBee::failLockAt=fault<2?-1:(addr==0x5d?2:4)+(fault-2);
@@ -163,17 +178,34 @@ int main(){
  wire.registers[0x8143]=0;
  for(int r=0;r<4;r++){
    c.rotation=r;initConfig();wire.present=(r&1)?0x14:0x5d;
+#if FASTBEE_JC_V3_APP
+   // Dual responders and primary alone must both work after teardown.
+   wire.both=r%2==0;wire.present=0x5d;
+   if(r)assert(!t->begin(c,error)&&error=="SCREEN_TOUCH_JC_WIRING"&&wire.writes.empty());
+   c.rotation=0;
+#endif
    wire.registers[0x8048]=0;wire.registers[0x8049]=4;
    wire.registers[0x804a]=0x58;wire.registers[0x804b]=2;
    uint8_t sum=0;for(unsigned i=0;i<184;++i)sum+=wire.registers[0x8047+i];
    wire.registers[0x80ff]=0-sum;
    memcpy(original,wire.registers+0x8047,186);
+#if FASTBEE_JC_V3_APP
+   wire.registers[0x80ff]^=1;
+   assert(!t->begin(c,error)&&error=="SCREEN_TOUCH_GT911_CONFIG_CHECKSUM_INVALID"&&wire.writes.empty());
+   wire.registers[0x80ff]^=1;
+   assert(FastBee::I2CBusManager::instance().owners.empty());
+#endif
    assert(t->begin(c,error)&&t->ready());TouchPoint p;
+   assert(FastBee::I2CBusManager::instance().owners.size()==2);
    for(int n=0;n<3;n++)for(int x:{0,512,1023})for(int y:{0,300,599}){
      const int xs[]={x,y,1023-x,599-y},ys[]={y,1023-x,599-y,x};
-     report(0x81,x,y);assert(t->poll(p)&&p.pressed&&p.x==xs[r]&&p.y==ys[r]);
+     report(0x81,x,y);assert(t->poll(p)&&p.pressed&&p.x==xs[c.rotation]&&p.y==ys[c.rotation]);
      report(0x80);assert(t->poll(p)&&!p.pressed);
    }
+   report(0x81,1023,599);assert(t->poll(p)&&p.pressed);
+   report(0x81,1024,599);assert(t->poll(p)&&p.cancelled);
+   report(0x81,42,52);assert(!t->poll(p));
+   report(0x80);assert(t->poll(p)&&!p.pressed);
    report(0x81,42,52);assert(t->poll(p)&&p.pressed);
    report(0x82);assert(t->poll(p)&&p.cancelled);
    report(0x81,40,50);assert(!t->poll(p));
@@ -338,15 +370,16 @@ int main(){
             cpp = base / "test.cpp"
             cpp.write_text(source, encoding="utf-8")
             exe = base / ("test.exe" if os.name == "nt" else "test")
-            for jc in (0, 1):
+            for jc, v3 in ((0, 0), (1, 0), (1, 1)):
                 self.run_backend([compiler, "-std=c++17", "-Wall", "-Wextra", "-Werror",
-                                  f"-DFASTBEE_JC_P4_DISPLAY={jc}", f"-DFASTBEE_BOARD_JC1060P470C={jc}",
+                                  f"-DFASTBEE_JC_V3_APP={v3}", f"-DFASTBEE_JC_P4_DISPLAY={jc}",
+                                  f"-DFASTBEE_BOARD_JC1060P470C={jc}",
                                   "-DFASTBEE_ENABLE_SCREEN_UI=1", "-DARDUINO_ARCH_ESP32=1", f"-I{base}",
                                   f"-I{ROOT / 'include'}", f"-I{ROOT / 'src/screen'}", str(cpp), "-o", str(exe)], exe)
 
     def run_backend(self, command, exe):
         compiler = command[0]
-        with self.subTest(profile=command[5]):
+        with self.subTest(profile=command[5:7]):
             result = subprocess.run(command,
                                     capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=40)
             self.assertEqual(result.returncode, 0,

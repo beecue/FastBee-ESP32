@@ -52,7 +52,9 @@ public:
             error = "SCREEN_JC_PROFILE_MISMATCH";
             return false;
         }
-        if (heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM | MALLOC_CAP_DMA | MALLOC_CAP_8BIT) <
+        // IDF applies DMA alignment when allocating a PSRAM buffer. Heap
+        // queries match region flags directly, without that conversion.
+        if (heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) <
             kPixels * sizeof(uint16_t)) {
             error = "SCREEN_JC_DMA_PSRAM_LOW";
             return false;

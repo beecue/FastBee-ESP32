@@ -1,6 +1,7 @@
 """JC V3.8 application-only slot. Never emit a bootloader or physical partition table."""
 import hashlib
 import shutil
+import struct
 
 import jc1060_fit as fit
 from compare_images import image_header
@@ -67,6 +68,47 @@ def stage(work, idf):
     return {p.relative_to(work).as_posix(): digest(p.read_bytes()) for p in (path, misc)}
 
 
+def boot_layout(app):
+    """Check the linker output against the actual V3.8 loader, independent of sdkconfig."""
+    if len(app) < 24 or app[0] != 0xe9 or not 1 <= app[1] <= 16:
+        raise ValueError("Invalid application header")
+    entry, = struct.unpack_from("<I", app, 4)
+    floor = 0x4ff40000
+    # Lowest address used by the retained OEM loader, from its own image.
+    ceiling = 0x4ffab2c0
+    pos = 24
+    mapped, loaded = [], []
+    for _ in range(app[1]):
+        if pos + 8 > len(app):
+            raise ValueError("Incomplete segment header")
+        addr, size = struct.unpack_from("<II", app, pos)
+        pos += 8
+        end = addr + size
+        if not size or pos + size > len(app):
+            raise ValueError("Incomplete segment")
+        if floor <= addr < end <= ceiling:
+            loaded.append((addr, end, pos))
+        elif 0x48000000 <= addr < end <= 0x4a000000:
+            if (fit.APP + pos - addr) % 0x10000:
+                raise ValueError("Unaligned V3.8 XIP page")
+            mapped.append((addr, end))
+        elif not (0x30100000 <= addr < end <= 0x30102000 or
+                  0x50108000 <= addr < end <= 0x50110000 or
+                  (addr == 0 and not any(app[pos:pos + size]))):
+            raise ValueError("Segment outside V3.8 memory map")
+        pos += size
+    if len(mapped) != 2 or min(mapped)[0] != 0x48000020 or min(mapped)[1] > max(mapped)[0]:
+        raise ValueError("Expected nonoverlapping V3.8 PSRAM text and rodata")
+    if not loaded or loaded[0][0] != floor or entry % 2 or not floor <= entry <= loaded[0][1] - 2:
+        raise ValueError("Entry must start in the first V3.8 IRAM segment")
+    if any(a[1] > b[0] for a, b in zip(loaded, loaded[1:])):
+        raise ValueError("Overlapping V3.8 SRAM segments")
+    at = loaded[0][2] + entry - floor
+    if app[at:at + 2] in (b"\0\0", b"\xff\xff"):
+        raise ValueError("Empty application entry")
+    return dict(entry=entry, iramStart=floor, iramEnd=loaded[-1][1], xipStart=min(mapped)[0])
+
+
 def pack(app, filesystem, elf_hash):
     if len(filesystem) != fit.PLAN["spiffs"][3] or len(elf_hash) != 64:
         raise ValueError("Missing full filesystem or ELF identity")
@@ -81,7 +123,8 @@ def pack(app, filesystem, elf_hash):
     if len(slot) != fit.END - fit.APP:
         raise ValueError("Slot overflow")
     return slot, dict(offset=fit.APP, end=fit.END, slotSha=digest(slot), elfSha=elf_hash,
-                      image=header, bytes=len(app), appSha=digest(app), fsSha=digest(filesystem),
+                      image=header, bootLayout=boot_layout(app), bytes=len(app), appSha=digest(app),
+                      fsSha=digest(filesystem),
                       physicalTableSha=digest(oem), applicationMapSha=digest(private), layout=PARTS,
                       **fits)
 

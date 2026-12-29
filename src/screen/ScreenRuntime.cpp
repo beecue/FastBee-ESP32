@@ -200,7 +200,7 @@ bool screenMemoryAvailable(const DisplayConfigParams* config, String& error) {
     const size_t framebufferBytes = screenFramebufferBytes(config);
 #if FASTBEE_JC_P4_DISPLAY
     if (!config->matchesJcBoard() ||
-        heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM | MALLOC_CAP_DMA | MALLOC_CAP_8BIT) < framebufferBytes) {
+        heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) < framebufferBytes) {
         error = "SCREEN_JC_PROFILE_OR_DMA_PSRAM_INVALID";
         return false;
     }

@@ -9,6 +9,7 @@ struct DhtRmtCaptureStorage {
     int retainedPin = -1;
 };
 static DhtRmtCaptureStorage dhtRmtCapture;
+static constexpr uint32_t DHT_RMT_IDLE_US = 10000;
 
 // Caller must already hold the sensor bus mutex; this never attempts cleanup.
 static inline void snapshotDhtRmtCaptureLocked(FastBee::DhtRmtResourceSnapshot& result) {
@@ -25,6 +26,10 @@ static bool decodeDhtRmtSymbols(const rmt_data_t* symbols, size_t count,
         return false;
     };
     if (count == 0 || count > 48) return fail("rmt_symbol_count");
+    // A receiver can finish while the line is still low. This shape also
+    // occurs on a held-low line, so report the pulse without choosing a cause.
+    if (count == 1 && level(0) == 0 && duration(0) >= DHT_RMT_IDLE_US && duration(1) == 0)
+        return fail("rmt_low_only", -1, duration(0));
     size_t preamble = count * 2;
     // At most host-low + release-high precede the sensor's low/high response.
     // Search only that prefix, never an arbitrary later data bit.
@@ -79,26 +84,31 @@ static bool readDhtRmtFrame(uint8_t pin, bool dht11, uint8_t (&data)[5],
         const bool released=cleanup();
         return fail(released ? phase : "rmt_cleanup");
     };
-    if (!rmtSetRxMaxThreshold(pin,10000) || !rmtSetRxMinThreshold(pin,1) ||
+    if (!rmtSetRxMaxThreshold(pin,DHT_RMT_IDLE_US) || !rmtSetRxMinThreshold(pin,1) ||
         gpio_set_direction(static_cast<gpio_num_t>(pin),GPIO_MODE_INPUT_OUTPUT_OD)!=ESP_OK ||
         gpio_pullup_en(static_cast<gpio_num_t>(pin))!=ESP_OK)
         return abortCapture("rmt_config");
     // Do not call Arduino pinMode/digitalWrite with an active RMT pin: its
     // peripheral manager would detach the receiver. GPIO calls retain RX routing.
-    gpio_set_level(static_cast<gpio_num_t>(pin),0);
+    if (gpio_set_level(static_cast<gpio_num_t>(pin),0)!=ESP_OK)
+        return abortCapture("rmt_drive_low");
     delay(dht11 ? 20 : 2);
     count=sizeof(symbols)/sizeof(symbols[0]);
+    uint32_t armStarted=micros();
     if (!rmtReadAsync(pin,symbols,&count)) return abortCapture("rmt_arm");
-    // RX starts while the host still holds low. A descheduled task can outlive
-    // the RX idle threshold before releasing the sensor, leaving only a host-low
-    // symbol. Rearm once while low, restoring the capacity changed by the callback.
-    // Repeated expiry remains a bounded failure; do not hide it with a retry loop.
-    if (rmtReceiveCompleted(pin)) {
+    // The call starts before hardware RX, so elapsed call time bounds how
+    // long RX could have seen the host-low pulse. Avoid the Arduino mutex and
+    // deferred completion check before releasing the pin on the fast path.
+    if (static_cast<uint32_t>(micros()-armStarted)>=DHT_RMT_IDLE_US && rmtReceiveCompleted(pin)) {
+        // A confirmed expiry may be rearmed once while the same pulse is low.
         count=sizeof(symbols)/sizeof(symbols[0]);
+        armStarted=micros();
         if (!rmtReadAsync(pin,symbols,&count)) return abortCapture("rmt_arm");
-        if (rmtReceiveCompleted(pin)) return abortCapture("rmt_arm_expired");
+        if (static_cast<uint32_t>(micros()-armStarted)>=DHT_RMT_IDLE_US && rmtReceiveCompleted(pin))
+            return abortCapture("rmt_arm_expired");
     }
-    gpio_set_level(static_cast<gpio_num_t>(pin),1);
+    if (gpio_set_level(static_cast<gpio_num_t>(pin),1)!=ESP_OK)
+        return abortCapture("rmt_release");
     const uint32_t waitStarted=millis();
     bool ready=rmtReceiveCompleted(pin);
     while (!ready && static_cast<uint32_t>(millis()-waitStarted)<40) {

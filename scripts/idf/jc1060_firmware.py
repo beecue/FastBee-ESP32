@@ -20,6 +20,9 @@ ROOT = entry.ROOT
 MODE = ROOT / "vendor/jc1060-ov02c10"
 SETTINGS = {
     **jc.settings(302),
+    # OEM V3.8 boots with 256 KiB of L2 already occupying low HP SRAM.
+    # The app must be executable *before* it can reconfigure its own cache.
+    "CACHE_L2_CACHE_256KB": "y", "SPIRAM_XIP_FROM_PSRAM": "y", "SPIRAM_MEMTEST": "y",
     "PARTITION_TABLE_CUSTOM": "y", "PARTITION_TABLE_CUSTOM_FILENAME": '"partitions.csv"',
     "PARTITION_TABLE_OFFSET": "0x10000", "PARTITION_TABLE_MD5": "y",
     "COMPILER_OPTIMIZATION_SIZE": "y", "WIFI_RMT_NVS_ENABLED": "n",
@@ -95,7 +98,11 @@ def build(work, tools, plan, flags):
     if (work / "dependencies.lock").read_text(encoding="utf8") != jc.LOCK.read_text(encoding="utf8"):
         raise ValueError("Dependency drift")
     settings = (work / "sdkconfig").read_text(encoding="utf8").splitlines()
-    camera_bsp.require_config(settings, {**jc.BOARD, **SETTINGS, **jc.RESOLVED, **app.ELF_TLS})
+    camera_bsp.require_config(settings, {
+        **jc.BOARD, **SETTINGS, **jc.RESOLVED, **app.ELF_TLS,
+        "CACHE_L2_CACHE_SIZE": "0x40000", "MMU_PAGE_SIZE": "0x10000",
+        "SPIRAM_FETCH_INSTRUCTIONS": "y", "SPIRAM_RODATA": "y", "SPIRAM_FLASH_LOAD_TO_PSRAM": "y",
+    })
     # esp_wifi_remote v5.5 defines this alias only if WIFI_RMT_NVS_ENABLED is on.
     if any(line.startswith("CONFIG_ESP_WIFI_NVS_ENABLED=") and line != "CONFIG_ESP_WIFI_NVS_ENABLED=n"
            for line in settings):

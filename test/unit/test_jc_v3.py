@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -37,6 +38,26 @@ class JcV3Tests(unittest.TestCase):
         with self.assertRaises(ValueError):
             slot.pack(b"\xe9" * 1024, b"\xff" * layout.PLAN["spiffs"][3], "00" * 32)
 
+    def test_oem_loader_memory_map(self):
+        def image(iram=0x4ff40000, text=0x48000020, entry=None):
+            raw = bytearray(24)
+            raw[:2] = bytes((0xe9, 3))
+            struct.pack_into("<I", raw, 4, iram + 4 if entry is None else entry)
+            for addr, length in ((0x481e0020, 0x20), (iram, 0xffd0), (text, 16)):
+                raw.extend(struct.pack("<II", addr, length))
+                raw.extend(b"\x11" * length)
+            return raw
+
+        self.assertEqual(firmware.SETTINGS["CACHE_L2_CACHE_256KB"], "y")
+        self.assertEqual(firmware.SETTINGS["SPIRAM_XIP_FROM_PSRAM"], "y")
+        self.assertEqual(firmware.SETTINGS["SPIRAM_MEMTEST"], "y")
+        self.assertEqual(slot.boot_layout(image())["entry"], 0x4ff40004)
+        for bad in (image(iram=0x4ff20000, entry=0x4ff20504), image(text=0x40000020),
+                    image(entry=0x4ff20504), image(entry=0x4ff40003), image(entry=0x4ffab2c0),
+                    image(text=0x48000024), image()[:-1]):
+            with self.assertRaises(ValueError):
+                slot.boot_layout(bad)
+
     def test_private_profile(self):
         import json
         (ROOT / "tmp").mkdir(exist_ok=True)
@@ -53,6 +74,45 @@ class JcV3Tests(unittest.TestCase):
                                                            touchRst=-1, touchSda=7, touchScl=8))
             with self.assertRaises(ValueError):
                 firmware.profile(config)
+
+    def test_v3_managed_touch_bus(self):
+        from test.unit.test_io_expander_manager import function
+
+        compiler = shutil.which("g++") or shutil.which("clang++")
+        self.assertIsNotNone(compiler)
+        (ROOT / "tmp").mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=ROOT / "tmp", prefix="fastbee-jc-bus-") as td:
+            directory = Path(td)
+            config = (ROOT / "include/core/PeripheralConfig.h").read_text(encoding="utf8")
+            fixture = (ROOT / "test/unit/cpp/jc_display_harness.cpp").read_text(encoding="utf8")
+            runtime = (ROOT / "src/screen/ScreenRuntime.cpp").read_text(encoding="utf8")
+            (directory / "jc_memory.inc").write_text(
+                function("size_t screenFramebufferBytes(", runtime) + "\n" +
+                function("bool screenMemoryAvailable(", runtime), encoding="utf8")
+            setup = function("bool PeripheralManager::setupHardware(")
+            pins = setup.index("uint8_t p = config.configuredPinAt(i);")
+            start = setup.rindex("for (", 0, pins)
+            (directory / "jc_pin_guard.inc").write_text(
+                function("for (", setup[start:]), encoding="utf8")
+            (directory / "jc_pin_access.inc").write_text(
+                function("uint8_t configuredPinCount()", config) + "\n" +
+                function("uint8_t configuredPinAt(", config), encoding="utf8")
+            (directory / "jc_display.inc").write_text(
+                function("struct DisplayConfigParams", config) + ";\n" +
+                function("static DisplayConfigParams jc()", fixture), encoding="utf8")
+            (directory / "jc_resolve.inc").write_text(
+                function("bool jcHardwareBlocked(") + "\n" +
+                function("bool PeripheralManager::resolveI2cConfig("), encoding="utf8")
+            for enabled in (0, 1):
+                with self.subTest(v3=enabled):
+                    binary = directory / ("bus.exe" if os.name == "nt" else "bus")
+                    subprocess.run([compiler, "-std=c++17", "-Wall", "-Wextra", "-Werror",
+                                    "-DFASTBEE_BOARD_JC1060P470C=1", "-DFASTBEE_JC_P4_DISPLAY=1",
+                                    "-DFASTBEE_USE_PSRAM=1", f"-DFASTBEE_JC_V3_APP={enabled}",
+                                    "-I" + str(directory),
+                                    str(ROOT / "test/unit/cpp/jc_touch_bus.cpp"), "-o", str(binary)],
+                                   timeout=90, check=True)
+                    subprocess.run([str(binary)], timeout=15, check=True)
 
     def test_still_lifecycle(self):
         compiler = shutil.which("g++") or shutil.which("clang++")

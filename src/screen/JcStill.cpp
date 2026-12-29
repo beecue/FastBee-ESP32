@@ -60,7 +60,8 @@ bool send(const Register& reg) {
 // The display retains its own lease on the same 2.5 V D-PHY rail.
 bool prepare() {
     auto& s = session;
-    constexpr uint32_t caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_DMA | MALLOC_CAP_8BIT;
+    // IDF heap queries match the region, while DMA is an allocation constraint.
+    constexpr uint32_t caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
     if (heap_caps_get_free_size(caps) < 2 * frameBytes + 512 * 1024 ||
         heap_caps_get_largest_free_block(caps) < frameBytes ||
         heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) < 32768)
@@ -70,7 +71,7 @@ bool prepare() {
     supply.chan_id = 3;
     supply.voltage_mv = 2500;
     if (esp_ldo_acquire_channel(&supply, &s.phy) != ESP_OK) return false;
-    s.frame = static_cast<uint16_t*>(heap_caps_aligned_alloc(128, frameBytes, caps));
+    s.frame = static_cast<uint16_t*>(heap_caps_aligned_alloc(128, frameBytes, caps | MALLOC_CAP_DMA));
     if (!s.frame) return false;
     esp_cam_ctlr_csi_config_t cfg{};
     cfg.h_res = width;

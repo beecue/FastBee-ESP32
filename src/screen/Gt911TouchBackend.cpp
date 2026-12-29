@@ -42,7 +42,11 @@ public:
     bool begin(const DisplayConfigParams& config, String& error) override {
         end();
 #if FASTBEE_JC_P4_DISPLAY
+#if FASTBEE_JC_V3_APP
+        if (!config.matchesJcV3()) {
+#else
         if (!config.matchesJcBoard()) {
+#endif
             error = "SCREEN_TOUCH_JC_WIRING";
             return false;
         }
@@ -86,9 +90,19 @@ public:
         }
 
 #if FASTBEE_JC_P4_DISPLAY
-        // V3 has fixed wiring and no permitted RESET/INT drive. Identify a
-        // unique GT911 on the shared bus before sending even a status clear.
+        // The V3 New Panel BSP explicitly selects 0x5D. Both addresses
+        // can return "911" here. Keep both leases, but do not probe or write
+        // 0x14 on this profile. All product/config checks still precede writes.
         const auto first = identifyJcTouch(GT911_ADDRESS_PRIMARY);
+#if FASTBEE_JC_V3_APP
+        if (first != JcProbe::Found) {
+            error = first == JcProbe::Uncertain ? "SCREEN_TOUCH_GT911_PROBE_FAILED" :
+                                                 "SCREEN_TOUCH_GT911_NOT_FOUND";
+            end();
+            return false;
+        }
+        _address = GT911_ADDRESS_PRIMARY;
+#else
         const auto second = identifyJcTouch(GT911_ADDRESS_SECONDARY);
         if (first == JcProbe::Uncertain || second == JcProbe::Uncertain) {
             error = "SCREEN_TOUCH_GT911_PROBE_FAILED";
@@ -103,6 +117,7 @@ public:
             return false;
         }
         _address = primary ? GT911_ADDRESS_PRIMARY : GT911_ADDRESS_SECONDARY;
+#endif
 #else
         resetController(false);
         if (!probeAddress(GT911_ADDRESS_PRIMARY) &&
