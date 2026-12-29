@@ -69,12 +69,20 @@ static void checkMode(bool cloud) {
     AiRouteHandler route{&response};
     route.handleConfigGet(nullptr);
     auto data = response.data.as<JsonObjectConst>();
-    assert(data["localCompiled"] == true && data["mcpConfigBridge"] == true);
+    assert(data["mcpConfigBridge"] == true && data["enabled"] == false && data["active"] == false);
+    assert(data["apiKey"].isNull());
+    assert(saved.useCloudAssistant == cloud);
+#if FASTBEE_ENABLE_AI
+    assert(data["localCompiled"] == true);
     assert(data["useCloudAssistant"] == cloud && data["apiKeyConfigured"] == !saved.apiKey.isEmpty());
-    assert(data["enabled"] == false && data["active"] == false);
     route.submitValidated(nullptr);
     assert(response.status == (cloud ? 409 : 503));
     assert(response.code == (cloud ? "AI_CLOUD_ASSISTANT_SELECTED" : "AI_NOT_ACTIVE"));
+#else
+    assert(data["localCompiled"] == false && data["useCloudAssistant"] == true);
+    assert(data["apiKeyConfigured"].isNull() && data["model"].isNull() && data["baseUrl"].isNull());
+    assert(data["mcpBaseUrl"] == saved.mcpBaseUrl && data["onlineAssistantUrl"] == saved.onlineAssistantUrl);
+#endif
 }
 
 int main() {

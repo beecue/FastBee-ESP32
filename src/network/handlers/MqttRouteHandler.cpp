@@ -4,6 +4,7 @@
 #if FASTBEE_ENABLE_MQTT
 
 #include "./network/handlers/MqttRouteHandler.h"
+#include "network/handlers/DirectRequestRoutes.h"
 #include "./network/handlers/HandlerUtils.h"
 #include "./network/WebHandlerContext.h"
 #include "./network/NetworkManager.h"
@@ -11,6 +12,7 @@
 #include "./protocols/ProtocolManager.h"
 #include "./protocols/MQTTClient.h"
 #include "protocols/MqttReportQueueStatus.h"
+#include "protocols/MqttSecureIntent.h"
 #include "protocols/MqttDiagnosticJson.h"
 #include "network/FixedJsonField.h"
 #include "./core/FastBeeFramework.h"
@@ -99,7 +101,7 @@ static bool restoreMqttConfigFromBackup(bool* recoveredEnabled = nullptr) {
 
     const JsonVariantConst current = protoDoc["mqtt"].as<JsonVariantConst>();
     const JsonVariantConst original = backupDoc["mqtt"].as<JsonVariantConst>();
-    if (recoveredEnabled) *recoveredEnabled = original["enabled"] | true;
+    if (recoveredEnabled) *recoveredEnabled = FastBee::mqttMayStart(original);
     if (current == original) {
         // Save may have succeeded on a previous pass while cleanup failed.
         return LittleFS.remove(MQTT_TEST_BACKUP_PATH);
@@ -521,17 +523,13 @@ static bool loadMqttStatusConfig(bool& enabled,
         return false;
     }
 
-    enabled = mqtt["enabled"] | true;
+    if (!mqtt["enabled"].is<bool>() || !FastBee::mqttProtectionValid(mqtt)) return false;
+    enabled = FastBee::mqttMayStart(mqtt);
     server = jsonVariantToString(mqtt["server"]);
-    port = mqtt["port"] | 1883;
+    port = FastBee::mqttFormPort(mqtt);
     clientId = jsonVariantToString(mqtt["clientId"]);
-    // HealthMonitor writes the canonical marker below when it disables MQTT
-    // under memory pressure. Accept the older alias as well so devices that
-    // reboot with an earlier protocol.json still expose the right reason.
-    if (disabledByMemory) {
-        *disabledByMemory = (mqtt["disabled_by_memory"] | false) ||
-                            (mqtt["disable_mqtt_by_memory"] | false);
-    }
+    // The legacy marker wins over an enabled bit even on a fresh boot.
+    if (disabledByMemory) *disabledByMemory = FastBee::mqttDisabledByMemory(mqtt);
 
     // A syntactically valid JSON object is not necessarily a usable MQTT
     // configuration.  When MQTT is enabled, reject an empty broker or an
@@ -605,6 +603,7 @@ static const char* mqttErrorClass(int code, bool tlsMemoryFailure) {
 }
 
 static const char* mqttErrorMessage(int code, bool networkConnected, bool tlsMemoryFailure) {
+    if (tlsMemoryFailure && (code == -2 || code == -4)) return "TLS 内存或连续块不足，将重试";
     switch (code) {
         case 0:  return "";
         case -1: return "MQTT 客户端未连接";
@@ -612,9 +611,7 @@ static const char* mqttErrorMessage(int code, bool networkConnected, bool tlsMem
                     ? "无法连接 MQTT Broker（DNS/TCP）"
                     : "网络未连接，无法访问 MQTT Broker";
         case -3: return "MQTT 连接已断开，正在重连";
-        case -4: return tlsMemoryFailure
-                    ? "TLS 内存不足，已进入慢速重试；建议切换 mqtt"
-                    : "MQTT 连接超时，请检查 Broker 地址和端口";
+        case -4: return "MQTT 连接超时，请检查 Broker 地址和端口";
         case -5: return "MQTTS 功能未启用，请在功能配置中启用";
         case -15: return "TLS 传输不可用，已拒绝明文回退；请检查安全传输配置和内存";
         case -11: return "MQTT 客户端启动失败，可能是内存不足或配置无效";
@@ -780,36 +777,33 @@ MqttRouteHandler::MqttRouteHandler(WebHandlerContext* ctx)
 // 路由注册
 // ============================================================================
 
-void MqttRouteHandler::setupRoutes(AsyncWebServer* server) {
+void MqttRouteHandler::setupRoutes(AsyncWebServer* web) {
+#if FASTBEE_COMPACT_HTTP_ROUTES
+    using RouteOwner = std::remove_pointer_t<decltype(this)>;
+    FastBee::DirectRequestRoutes registrations{web, this};
+    auto* server = &registrations;
+#else
+    auto* server = web;
+#endif
     // MQTT Connection Test API
     server->on("/api/mqtt/test", HTTP_POST,
-              [this](AsyncWebServerRequest* request) {
-        handleTestMqttConnection(request);
-    });
+              FASTBEE_DIRECT_REQUEST(handleTestMqttConnection(request)));
 
     // MQTT Status API
     server->on("/api/mqtt/status", HTTP_GET,
-              [this](AsyncWebServerRequest* request) {
-        handleGetMqttStatus(request);
-    });
+              FASTBEE_DIRECT_REQUEST(handleGetMqttStatus(request)));
 
     // MQTT Reconnect API
     server->on("/api/mqtt/reconnect", HTTP_POST,
-              [this](AsyncWebServerRequest* request) {
-        handleMqttReconnect(request);
-    });
+              FASTBEE_DIRECT_REQUEST(handleMqttReconnect(request)));
 
     // MQTT Disconnect API
     server->on("/api/mqtt/disconnect", HTTP_POST,
-              [this](AsyncWebServerRequest* request) {
-        handleMqttDisconnect(request);
-    });
+              FASTBEE_DIRECT_REQUEST(handleMqttDisconnect(request)));
 
     // MQTT NTP Time Sync API
     server->on("/api/mqtt/ntp-sync", HTTP_POST,
-              [this](AsyncWebServerRequest* request) {
-        handleMqttNtpSync(request);
-    });
+              FASTBEE_DIRECT_REQUEST(handleMqttNtpSync(request)));
 }
 
 // ============================================================================

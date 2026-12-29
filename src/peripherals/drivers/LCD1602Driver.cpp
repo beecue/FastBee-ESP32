@@ -91,28 +91,21 @@ bool LCD1602Driver::begin(uint8_t sdaPin, uint8_t sclPin, const LCD1602Config& c
         return false;
     }
 
-    LOG_INFO("LCD1602: Initializing...");
-    
-    // 如果已初始化，先停止
-    if (_initialized || _busAcquired) {
-        end();
-    }
-    
-    // 验证引脚有效性
-    if (sdaPin == 255 || sclPin == 255) {
-        LOG_ERROR("LCD1602: Invalid pin configuration");
+    // An ACK can come from an output expander, OLED or sensor. Legacy zero
+    // addresses require confirmation before any probe, teardown or LCD write.
+    if (!config.i2cAddress) {
+        LOG_ERROR("LCD1602_ADDRESS_REQUIRED: confirm the LCD backpack address");
         return false;
     }
-    
-    // Match PeripheralManager admission for direct driver calls too.
-    if (!((config.cols == 16 && config.rows == 2) ||
+    if (sdaPin == 255 || sclPin == 255 || sdaPin == sclPin ||
+        !((config.cols == 16 && config.rows == 2) ||
           (config.cols == 20 && config.rows == 4)) ||
-        (config.i2cAddress != 0 &&
-         !((config.i2cAddress >= 0x20 && config.i2cAddress <= 0x27) ||
-           (config.i2cAddress >= 0x38 && config.i2cAddress <= 0x3F)))) {
-        LOG_ERROR("LCD1602: Invalid dimensions or I2C address");
+        !((config.i2cAddress >= 0x20 && config.i2cAddress <= 0x27) ||
+          (config.i2cAddress >= 0x38 && config.i2cAddress <= 0x3F))) {
+        LOG_ERROR("LCD1602: Invalid pins, dimensions or I2C address");
         return false;
     }
+    if (_initialized || _busAcquired) end();
     _writeFailed = false;
     _sdaPin = sdaPin;
     _sclPin = sclPin;
@@ -131,21 +124,7 @@ bool LCD1602Driver::begin(uint8_t sdaPin, uint8_t sclPin, const LCD1602Config& c
     }
     _busAcquired = true;
     
-    // 尝试检测地址
-    if (_address == 0) {
-        _address = detectAddress();
-        if (_address == 0) {
-            LOG_ERROR("LCD1602: No LCD found at I2C addresses");
-            auto& bus = FastBee::I2CBusManager::instance();
-            if (!bus.release(this, 100)) bus.deferRelease(this);
-            _busAcquired = false;
-            return false;
-        }
-        LOG_INFOF("LCD1602: Auto-detected I2C address 0x%02X", _address);
-    }
-    
-    // Reserve after optional address detection, before sending any LCD data.
-    // Address-only probes do not establish ownership or prove device identity.
+    // Reserve the configured address before sending any LCD data.
     {
         FastBee::I2CBusLock admission(100);
         if (!admission.locked() || !FastBee::I2CBusManager::instance().claimAddress(

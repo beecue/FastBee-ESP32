@@ -53,7 +53,10 @@ def route_program(source, old, current, shared, harness, ordinary, utils):
         "uint8_t actionTypeFromText(", "uint8_t actionTypeFromJson(",
         "uint32_t intervalSecondsFromInput(", "static int jsonInt(",
         "bool parseClockTime(", "bool actionNeedsPeripheral(", "bool actionTargetMatches(",
-        "const char* asyncExecStatusName(", "bool asyncExecStatusIsTerminal(", "int runOnceRejectionStatus("))
+        "uint32_t executionBootId(", "const char* asyncExecStatusName(", "bool asyncExecStatusIsTerminal(",
+        "int runOnceRejectionStatus("))
+    support += ("\n#if FASTBEE_ENABLE_CAMERA\n" +
+                definition(source, "static bool exactCameraForm(") + "\n#endif\n")
     support += "\n\n" + definition(source, "void PeriphExecRouteHandler::parseRuleFromJson(").replace(
         "PeriphExecRouteHandler::", "HandlerBase::", 1)
     control = "\n\n".join(definition(ordinary, signature) for signature in (
@@ -142,8 +145,15 @@ class PeriphRouteSharedJsonTests(unittest.TestCase):
         old = [definition(oracle, signature) for signature in SIGNATURES]
         old[2] = with_current_action_admission(old[2])
         current = [definition(source, signature) for signature in SIGNATURES]
-        if current != [shared_route_draft(method) for method in old]:
-            raise AssertionError("Routes changed beyond the reviewed 30 writes/common field extraction")
+        expected = [shared_route_draft(method) for method in old]
+        # Preserve the legacy byte/allocation oracle for every request without includeBoot.
+        anchor = '        FastBee::setFixedJsonField(doc, "operationId", operation.operationId);'
+        expected[4] = expected[4].replace(anchor, anchor + """
+        if (request->hasParam("includeBoot", true) && request->getParam("includeBoot", true)->value() == "1") {
+            FastBee::setFixedJsonField(doc, "executionBootId", executionBootId());
+        }""", 1)
+        if current != expected:
+            raise AssertionError("Routes changed beyond the reviewed shared writes and opt-in boot ID")
         shared = shared_writers(source, old)
         allocator = definition(probe_path.read_text(encoding="utf-8"), "class DocumentProbeAllocator") + ";"
         visitor = definition(old_harness.read_text(encoding="utf-8"), "struct Shape").replace(
@@ -154,6 +164,7 @@ class PeriphRouteSharedJsonTests(unittest.TestCase):
             "import": import_program(import_fixture.read_text(encoding="utf-8"),
                                      import_harness.read_text(encoding="utf-8"), old[3], allocator, visitor),
         }
+        programs["camera"] = programs["routes"]
         roots = (HERE / "cpp", ROOT / "include", SUPPORT / "include", SUPPORT / "test/mocks", library)
         seeds = (Path(__file__), source_path, header_path, ordinary_path, utils_path, oracle_path, route_harness,
                  import_harness, import_fixture, probe_path, old_harness, support_path,
@@ -187,10 +198,15 @@ class PeriphRouteSharedJsonTests(unittest.TestCase):
                 "-DUNIT_TEST", "-DCONFIG_IDF_TARGET_ESP32C6=1", "-DFASTBEE_ENABLE_PERIPH_EXEC=1",
                 "-DFASTBEE_TEST_NEEDS_STRLCPY=1", "-DARDUINOJSON_ENABLE_STD_STRING=1",
                 "-DARDUINOJSON_ENABLE_ARDUINO_STREAM=0", "-DARDUINOJSON_ENABLE_ARDUINO_PRINT=0",
-                "-DARDUINOJSON_ENABLE_ARDUINO_STRING=" + ("1" if label == "routes" else "0"),
+                "-DARDUINOJSON_ENABLE_ARDUINO_STRING=" + ("0" if label == "import" else "1"),
                 "-I" + str(temporary), *["-I" + str(path) for path in roots]]
-            if label == "routes":
+            if label != "import":
                 command += ["-include", str(prelude)]
+            if label == "camera":
+                # Exercise the production preflight with a synthetic bound slot.
+                command += ["-DFASTBEE_ENABLE_CAMERA=1", "-DFASTBEE_CAMERA_PROFILE_VERIFIED=1",
+                            "-DFASTBEE_CAMERA_MIN_DRAM_KB=1", "-DFASTBEE_CAMERA_FLASH_KB=1",
+                            "-DFASTBEE_CAMERA_RAM_BYTES=1"]
             command += [str(cpp), str(helper), "-o", str(binary)]
             built = subprocess.run(command, text=True, capture_output=True, encoding="utf-8",
                                    errors="replace", timeout=120, env=cls.environment)
@@ -204,8 +220,13 @@ class PeriphRouteSharedJsonTests(unittest.TestCase):
         if after != cls.hashes:
             raise AssertionError("Route sharing verification inputs changed during the run")
 
-    def check(self, mode):
-        binary = self.binaries["import" if mode.startswith("import") else "routes"]
+    def test_camera_preflight(self):
+        for label in ("routes", "camera"):
+            with self.subTest(label=label):
+                self.check("camera", label)
+
+    def check(self, mode, label=None):
+        binary = self.binaries[label or ("import" if mode.startswith("import") else "routes")]
         result = subprocess.run([str(binary), mode], text=True, capture_output=True,
                                 encoding="utf-8", errors="replace", timeout=90, env=self.environment)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

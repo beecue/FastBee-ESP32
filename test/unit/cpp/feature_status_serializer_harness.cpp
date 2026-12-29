@@ -7,6 +7,7 @@
 #include <cassert>
 #include <cstring>
 #include <string>
+#include <type_traits>
 #include <vector>
 #include "serializer_trace_allocator.h"
 #define private public
@@ -49,8 +50,12 @@ template<class Manager> void configure(Manager& manager, unsigned keyCase, unsig
     manager.loaded_ = true;
     manager.count_ = 3;
     manager.networkReady_ = stateCase != 5;
-    manager.ioExpanderBootEnabled_ = stateCase != 1;
-    manager.i2cSensorsBootEnabled_ = stateCase != 1;
+    const bool boot = stateCase != 1 && stateCase != 2;
+    if constexpr (std::is_same_v<Manager, FastBee::OracleFeatureManager>) {
+        manager.ioExpanderBootEnabled_ = manager.i2cSensorsBootEnabled_ = boot;
+    } else {
+        manager.bootEnabledMask_ = boot ? 1U : 0U;
+    }
     manager.runtimeDegraded_ = stateCase == 4;
     for (size_t i = 0; i < manager.count_; ++i) manager.features_[i] = {};
     auto& current = manager.features_[0];
@@ -58,15 +63,11 @@ template<class Manager> void configure(Manager& manager, unsigned keyCase, unsig
         "peripheral", UINT16_MAX, UINT32_MAX, stateCase != 0, true,
         stateCase & 1 ? "GPIO/I2C hardware label" : nullptr,
         stateCase == 6 ? "absent-parent" : stateCase == 7 ? keys[keyCase] :
-            stateCase == 8 || stateCase == 11 ? "dependency" : nullptr, 0, stateCase == 5};
+            stateCase == 8 || stateCase == 11 ? "dependency" : nullptr, 0, stateCase == 5, keyCase < 2};
     current.userEnabled = stateCase != 1;
     current.budgetPassed = stateCase != 3;
     current.runtimeDisabled = stateCase == 4;
     std::strcpy(current.runtimeReason, "memory pressure: old diagnostic string must preserve ownership");
-    if (stateCase == 2) {
-        current.userEnabled = true;
-        manager.ioExpanderBootEnabled_ = manager.i2cSensorsBootEnabled_ = false;
-    }
     manager.features_[1].meta = {"dependency", "Dependency", "system", 17, 1234,
         true, true, nullptr, nullptr, 0, false};
     manager.features_[1].userEnabled = stateCase != 8;

@@ -26,7 +26,8 @@ const source = fs.readFileSync('web-src/modules/runtime/protocol/protocol-config
             guardDeveloperModeAction: () => true, _getProtocolName: () => 'Modbus'
         };
         const sandbox = { AppState: app, window: {}, console,
-            document: { getElementById: id => id === 'modbus-rtu-form' ? null : field(id) },
+            // The standard master form omits the optional slave-role selector.
+            document: { getElementById: id => id === 'modbus-rtu-form' || id === 'rtu-role' ? null : field(id) },
             Notification: { success() {}, warning(message) { throw Error(message); }, error(message) { throw Error(message); } },
             apiGet: async (url, params) => {
                 assert.equal(url, '/api/protocol/config');
@@ -36,6 +37,7 @@ const source = fs.readFileSync('web-src/modules/runtime/protocol/protocol-config
             },
             apiPost: async (url, data) => {
                 assert.equal(url, '/api/protocol/modbus-rtu/config');
+                assert.equal(data.modbusRtu_mode, 'master');
                 assert.equal(data.modbusRtu_peripheralId, stored.modbusRtu.peripheralId);
                 assert.equal(data.modbusRtu_dePin, String(pin === 255 ? -1 : pin));
                 writes++;

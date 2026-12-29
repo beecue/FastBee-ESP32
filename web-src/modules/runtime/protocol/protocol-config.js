@@ -14,6 +14,10 @@
 
         loadProtocolConfig(tabId, options) {
             var self = this;
+            this._stopMqttStatusPolling?.();
+            if (tabId === 'modbus-rtu') this._stopMasterStatusRefresh();
+            const load = this._protocolLoad = {};
+            if (tabId === 'mqtt') this._mqttLoad = load;
             if (tabId === 'remote-resources') {
                 this.changePage('screen-panel');
                 return Promise.resolve();
@@ -35,6 +39,7 @@
                     }, 30000);
                     ModuleLoader.loadModule('protocol-modbus-rtu', function() {
                         clearTimeout(timer);
+                        if (self._protocolLoad !== load) return resolve();
                         Promise.resolve(self.loadProtocolConfig(tabId, options)).then(resolve, reject);
                     });
                 });
@@ -51,9 +56,6 @@
                     this._coilAutoRefreshTimer = null;
                 }
             }
-            if (tabId !== 'mqtt' && typeof this._stopMqttStatusPolling === 'function') {
-                this._stopMqttStatusPolling();
-            }
             if (tabId === 'modbus-rtu' && typeof this._updateDelayChannelSelect === 'function') {
                 this._updateDelayChannelSelect();
             }
@@ -65,6 +67,8 @@
                     this._setProtocolFragmentLoading(tabId);
                 }
                 return PageLoader.loadFragment(fragInfo.container, fragInfo.fragment).then(function() {
+                    if (tabId === 'mqtt' && self._mqttLoad !== load) return null;
+                    if (tabId === 'modbus-rtu' && self._protocolLoad !== load) return;
                     // 分片加载完成后重新尝试绑定事件（新 DOM 元素可能需要）
                     self.setupProtocolEvents();
                     self.applyDeveloperModeState();
@@ -97,22 +101,90 @@
                 // The editable form needs persisted fields omitted by runtime summaries.
                 params = { section: 'runtime' };
             }
+            const load = this._protocolLoad;
+            const mqttLoad = this._mqttLoad;
             return getter('/api/protocol/config', params)
                 .then(res => {
+                    if (tabId === 'mqtt' && mqttLoad !== this._mqttLoad) return null;
+                    if (tabId === 'modbus-rtu' && this._protocolLoad !== load) return null;
+                    if (tabId === 'modbus-rtu' && (!res?.success || !res.data?.modbusRtu)) {
+                        this._updateModbusStatusUI(null);
+                        return null;
+                    }
                     if (!res || !res.success) return null;
                     this._protocolConfig = res.data || {};
                     this._fillProtocolForm(tabId, this._protocolConfig, options);
                     return this._protocolConfig;
                 })
                 .catch(err => {
+                    if (tabId === 'mqtt' && mqttLoad !== this._mqttLoad) return null;
+                    if (tabId === 'modbus-rtu' && this._protocolLoad !== load) return null;
                     if (typeof window.isPageAbortError === 'function' && window.isPageAbortError(err)) {
                         return null;
                     }
+                    if (tabId === 'modbus-rtu') this._updateModbusStatusUI(null);
                     console.error('加载协议配置失败:', err);
                     throw err;
                 });
         },
 
+        /* ext:modbusSlave:start */
+        _syncRtuRole() {
+            const el = id => document.getElementById(id);
+            const slave = el('rtu-role')?.value === 'slave';
+            const fields = el('rtu-slave-fields');
+            // 首次使用才挂载从站说明和控件。移动原输入框，保留回填值和切换角色前的草稿。
+            if (slave && fields && !el('rtu-slave-status')) {
+                const hint = text => {
+                    const p = document.createElement('p');
+                    p.className = 'field-hint';
+                    p.textContent = text;
+                    return p;
+                };
+                const grid = document.createElement('div');
+                grid.className = 'config-form-grid';
+                for (const [id, title] of [
+                    ['rtu-slave-address', '本机站号（1 至 247）'],
+                    ['rtu-slave-source', '数值观察键 sourceRef']
+                ]) {
+                    const group = document.createElement('div');
+                    group.className = 'fb-form-group';
+                    const label = document.createElement('label');
+                    label.htmlFor = id;
+                    label.textContent = title;
+                    group.append(label, el(id));
+                    grid.append(group);
+                }
+                fields.prepend(
+                    hint('只应答外部主站。原主站任务保留并暂停，请先停用关联控制规则。选用 ID 以 modbus 或 rs485 开头的独占 UART，8N1、9600 至 115200 波特，RS485 自动收发。'),
+                    grid,
+                    hint('03 或 04 读取地址 0 为质量，1 至 2 为年龄（毫秒），3 至 4 为浮点值，高字在前。数值无效时读数返回异常 04。01 或 02 从地址 0 依次读有效、过期、离线、故障。')
+                );
+                const status = document.createElement('p');
+                status.id = 'rtu-slave-status';
+                status.setAttribute('role', 'status');
+                const refresh = document.createElement('button');
+                refresh.type = 'button';
+                refresh.className = 'fb-btn fb-btn-sm fb-btn-refresh';
+                refresh.dataset.action = 'refreshMasterStatusFresh';
+                refresh.textContent = '刷新从站状态';
+                fields.append(status, refresh);
+            }
+            fields?.classList.toggle('fb-hidden', !slave);
+            for (const key of ['master-status-section', 'master-config-section']) {
+                el(key)?.classList.toggle('fb-hidden', slave);
+            }
+            for (const key of ['rtu-slave-address', 'rtu-slave-source']) {
+                if (el(key)) el(key).disabled = !slave;
+            }
+            const transfer = el('rtu-transfer-type');
+            if (transfer) transfer.disabled = slave;
+            transfer?.closest('.fb-form-group')?.classList.toggle('fb-hidden', slave);
+            const pin = el('rtu-de-pin');
+            if (pin) pin.disabled = slave;
+            pin?.closest('.fb-form-group')?.classList.toggle('fb-hidden', slave);
+        },
+        /* ext:modbusSlave:end */
         _fillProtocolForm(tabId, config, options) {
             if (tabId === 'modbus-rtu' && config.modbusRtu) {
                 const rtu = config.modbusRtu;
@@ -139,8 +211,32 @@
                 // 先加载设备列表（内部会调用 _renderAllDevices），再启动状态刷新
                 this._loadModbusDevices();
                 this._onTransferTypeChange();  // 根据传输类型联动 UI
-                this.refreshMasterStatus({ noCache: options && options.noCache === true });
-                this._startMasterStatusRefresh();
+                /* ext:modbusSlave:start */
+                const roleFields = document.getElementById('rtu-role-fields');
+                if (roleFields) {
+                    let role = document.getElementById('rtu-role');
+                    if (!role) {
+                        role = document.createElement('select');
+                        role.id = 'rtu-role';
+                        role.dataset.changeAction = '_syncRtuRole';
+                        role.append(new Option('主站', 'master'), new Option('只读从站', 'slave'));
+                        const label = document.createElement('label');
+                        label.htmlFor = role.id;
+                        label.textContent = '本机角色';
+                        roleFields.prepend(label, role);
+                    }
+                    this._rtuLoadedRole = rtu.mode || 'master';
+                    role.value = this._rtuLoadedRole;
+                    role.disabled = rtu.slaveCompiled !== true;
+                    roleFields.classList.toggle('fb-hidden', role.disabled && role.value !== 'slave');
+                    this._setValue('rtu-slave-address', rtu.slaveAddress ?? 1);
+                    this._setValue('rtu-slave-source', rtu.slaveSourceRef || '');
+                    this._setText('rtu-slave-gate', role.disabled ? '固件未编入只读从站' :
+                        (rtu.slaveAdmitted ? '功能已准入，运行状态见下方' : '请先在功能配置启用 Modbus 和只读从站，并检查资源准入'));
+                    this._syncRtuRole();
+                }
+                /* ext:modbusSlave:end */
+                this._startMasterStatusRefresh(options);
                 if (typeof this._updateDelayChannelSelect === 'function') {
                     this._updateDelayChannelSelect();
                 }
@@ -150,11 +246,7 @@
                 const mqtt = config.mqtt;
                 this._setCheckbox('mqtt-enabled', mqtt.enabled ?? true);
                 this._setValue('mqtt-scheme', mqtt.scheme || 'mqtt');
-                // 无 PSRAM 设备选择 mqtts 时在状态信息后追加内存提示
-                var schemeEl = document.getElementById('mqtt-scheme');
-                if (schemeEl) {
-                    this._updateMqttsMemoryHint(mqtt.tlsSupported, schemeEl.value);
-                }
+                this._mqttTlsSupported = mqtt.tlsSupported;
                 this._setValue('mqtt-broker', mqtt.server ?? '');
                 this._setValue('mqtt-port', mqtt.port || 1883);
                 this._setValue('mqtt-client-id', mqtt.clientId ?? '');
@@ -201,22 +293,6 @@
             }
         },
 
-        /**
-         * 存储 tlsSupported 和当前 scheme，供状态 badge 追加内存提示
-         */
-        _updateMqttsMemoryHint(tlsSupported, currentScheme) {
-            this._mqttTlsSupported = tlsSupported;
-            this._mqttCurrentScheme = currentScheme;
-
-            // 绑定 scheme change 事件（仅首次）
-            const schemeEl = document.getElementById('mqtt-scheme');
-            if (schemeEl && !this._mqttSchemeBound) {
-                schemeEl.addEventListener('change', () => {
-                    this._mqttCurrentScheme = schemeEl.value;
-                });
-                this._mqttSchemeBound = true;
-            }
-        },
 
         _getProtocolSaveEndpoint(formId) {
             if (formId === 'mqtt-form') return '/api/protocol/mqtt/config';
@@ -245,6 +321,29 @@
                 }
                 data.modbusRtu_master_tasks = JSON.stringify(this._masterTasks || []);
                 data.modbusRtu_master_devices = JSON.stringify(this._modbusDevices || []);
+                /* ext:modbusSlave:start */
+                const role = document.getElementById('rtu-role');
+                if (role?.value === 'slave') {
+                    const address = document.getElementById('rtu-slave-address')?.value || '';
+                    const source = document.getElementById('rtu-slave-source')?.value.trim() || '';
+                    if (role.disabled || !/^[0-9]{1,3}$/.test(address) || +address < 1 || +address > 247 ||
+                        !/^[a-zA-Z0-9_.:-]{1,80}$/.test(source) ||
+                        !/^(modbus|rs485)/i.test(data.modbusRtu_peripheralId)) {
+                        Notification.warning('请核对从站编译能力、站号、观察键和独占串口 ID');
+                        return false;
+                    }
+                    data.modbusRtu_mode = 'slave';
+                    data.modbusRtu_dePin = '-1';
+                    data.modbusRtu_slaveAddress = address;
+                    data.modbusRtu_slaveSourceRef = source;
+                    delete data.modbusRtu_transferType;
+                    delete data.modbusRtu_master_devices;
+                    delete data.modbusRtu_master_tasks;
+                } else if (this._rtuLoadedRole === 'slave') {
+                    if (role?.value !== 'master' || role.disabled) return false;
+                    data.modbusRtu_roleConfirmed = 'master';
+                }
+                /* ext:modbusSlave:end */
             }
             if (isMqttForm) {
                 data.mqtt_enabled = document.getElementById('mqtt-enabled')?.checked ? 'true' : 'false';
@@ -271,11 +370,35 @@
                 data.mqtt_publishTopics = JSON.stringify(this._collectMqttPublishTopics());
                 data.mqtt_subscribeTopics = JSON.stringify(this._collectMqttSubscribeTopics());
             }
+            const mqttSave = isMqttForm && (this._mqttSave = {});
             const protocolName = this._getProtocolName(formId);
             return apiPost(this._getProtocolSaveEndpoint(formId), data, 30000)
                 .then(async res => {
+                    if (mqttSave && this._mqttSave !== mqttSave) return false;
                     if (res && res.success) {
                         if (isModbusForm) {
+                            /* ext:modbusSlave:start */
+                            if (data.modbusRtu_mode === 'slave') {
+                                const owner = document.getElementById('rtu-role');
+                                this._protocolConfig = null;
+                                if (typeof window.apiInvalidateCache === 'function') window.apiInvalidateCache('/api/protocol/config');
+                                const get = typeof apiGetFresh === 'function' ? apiGetFresh : apiGet;
+                                const read = await get('/api/protocol/config', { section: 'runtime' });
+                                if (!owner || document.getElementById('rtu-role') !== owner || owner.value !== 'slave') return false;
+                                const actual = read?.success && read.data?.modbusRtu;
+                                if (!actual || actual.mode !== 'slave' || actual.slaveAddress !== +data.modbusRtu_slaveAddress ||
+                                    actual.slaveSourceRef !== data.modbusRtu_slaveSourceRef || actual.dePin !== -1 ||
+                                    actual.peripheralId !== data.modbusRtu_peripheralId ||
+                                    actual.enabled !== (data.modbusRtu_enabled === 'true')) {
+                                    Notification.error('只读从站配置读回不一致，请重新加载核对');
+                                    return false;
+                                }
+                                this._rtuLoadedRole = 'slave';
+                                Notification.success('从站配置已读回，请刷新状态确认运行结果');
+                                this.refreshMasterStatusFresh();
+                                return true;
+                            }
+                            /* ext:modbusSlave:end */
                             var expectedMotors = JSON.parse(data.modbusRtu_master_devices).filter(device => device.deviceType === 'motor');
                             if (expectedMotors.length) {
                                 if (typeof window.apiInvalidateCache === 'function') window.apiInvalidateCache('/api/protocol/config');
@@ -294,49 +417,19 @@
                             }
                         }
                         this._protocolConfig = null;
-                        if (res.data && res.data.mqttHotRestart) {
-                            // 后端热重建 MQTT（不重启设备），连接进度由状态轮询展示
-                            const pendingReason = res.data.mqttStatusReason || 'MQTT 配置已应用，正在后台连接';
+                        if (isMqttForm && res.data && res.data.mqttHotRestart) {
                             Notification.success('配置已应用，MQTT 正在重新连接', '通信协议');
-                            const mqttResult = document.getElementById('mqtt-test-result');
-                            if (mqttResult) {
-                                mqttResult.textContent = pendingReason;
-                                mqttResult.style.color = '#909399';
-                            }
-                            // The hot restart is consumed by loopTask after
-                            // this response. Trigger an early status read so a
-                            // known DNS/auth/memory failure reaches the same
-                            // reason field without waiting for the normal poll.
-                            if (typeof this._loadMqttStatus === 'function') {
-                                setTimeout(() => this._loadMqttStatus(), 1200);
-                            }
-                            if (res.data.mqttLastErrorMessage && mqttResult) {
-                                mqttResult.textContent = res.data.mqttLastErrorMessage;
-                                mqttResult.style.color = '#e6a23c';
-                            }
-                        } else if (res.data && res.data.mqttStopPending) {
-                            const pendingReason = res.data.mqttStatusReason || 'MQTT 停止已排队，等待在途操作结束';
-                            Notification.warning(pendingReason, '通信协议');
-                            if (typeof this._setMqttPendingStatus === 'function') this._setMqttPendingStatus(pendingReason);
-                        } else if (res.data && res.data.mqttDisconnected) {
-                            Notification.success('MQTT已断开连接', '通信协议');
-                        } else if (res.data && typeof res.data.mqttReconnected !== 'undefined') {
-                            if (res.data.mqttReconnected && res.data.mqttDeferred) {
-                                Notification.success('MQTT已重新连接', '通信协议');
-                            } else if (res.data.mqttReconnected) {
-                                Notification.success('MQTT已重新连接', '通信协议');
-                            } else if (res.data.mqttDisconnected) {
+                        } else {
+                            Notification.success(`${protocolName} 配置保存成功！`, '通信协议');
+                            if (isMqttForm && res.data?.mqttStopPending) {
+                                Notification.warning(res.data.mqttStatusReason || 'MQTT 停止已排队，等待在途操作结束', '通信协议');
+                            } else if (isMqttForm && res.data && res.data.mqttDisconnected) {
                                 Notification.success('MQTT已断开连接', '通信协议');
-                            } else if (data.mqtt_enabled === 'true') {
-                                const errCode = res.data.mqttError || '';
-                                const errMsg = errCode ? this._mqttErrorCodeToText(errCode) : '';
-                                Notification.warning(
-                                    'MQTT重连失败' + (errMsg ? ' (' + errMsg + ')' : ''),
-                                    '通信协议'
-                                );
+                            } else if (isMqttForm && res.data && res.data.mqttReconnected === false &&
+                                data.mqtt_enabled === 'true' && !res.data.mqttDeferred) {
+                                Notification.warning(res.data.mqttLastErrorMessage || 'MQTT重连失败', '通信协议');
                             }
                         }
-                        Notification.success(`${protocolName} 配置保存成功！`, '通信协议');
                         // 如果后端自动生成了 clientId，更新输入框显示
                         if (res.data && res.data.mqttClientId) {
                             const clientIdInput = document.getElementById('mqtt-client-id');
@@ -353,23 +446,30 @@
                         if (typeof window.apiInvalidateCache === 'function') {
                             window.apiInvalidateCache('/api/protocol/config');
                         }
-                        if (this.currentPage === 'protocol') {
-                            var mqttTab = document.getElementById('mqtt-tab');
-                            if (mqttTab && mqttTab.classList.contains('active')) {
-                                // 仅当 MQTT 已启用时才启动状态轮询
-                                // 禁用时启动轮询会导致后端返回 connected=true（重启前窗口期）
-                                var mqttEnabledCb = document.getElementById('mqtt-enabled');
-                                if (mqttEnabledCb && mqttEnabledCb.checked) {
-                                    this._startMqttStatusPolling({ initialDelayMs: 2000 });
-                                } else {
-                                    this._stopMqttStatusPolling();
-                                    var badge = document.getElementById('mqtt-status-badge');
+                        if (isMqttForm && this.currentPage === 'protocol' &&
+                            document.getElementById('mqtt-tab')?.classList.contains('active')) {
+                            const status = res.data || {};
+                            this._setMqttStatusLoading();
+                            if (data.mqtt_enabled === 'true') {
+                                this._startMqttStatusPolling({ initialDelayMs: status.mqttHotRestart ? 1500 : 2000 });
+                            } else {
+                                this._stopMqttStatusPolling();
+                                // 仅设备确认断开才显示离线，仍需查询一次是否因内存保护停用。
+                                if (status.mqttDisconnected && !status.mqttStopPending) {
+                                    const badge = document.getElementById('mqtt-status-badge');
                                     if (badge) {
                                         badge.className = 'mqtt-status-badge mqtt-status-offline';
                                         badge.textContent = '未连接';
                                     }
                                 }
+                                this._mqttStatusTimer = setTimeout(() => {
+                                    this._mqttStatusTimer = null;
+                                    this._loadMqttStatus();
+                                }, 2000);
                             }
+                            if (status.mqttStopPending) this._setMqttPendingStatus(status.mqttStatusReason);
+                            this._beginMqttRefresh(status.mqttLastErrorMessage || status.mqttStatusReason ||
+                                (status.mqttError && this._mqttErrorCodeToText(status.mqttError)) || '配置已保存，正在确认状态');
                         }
                         return true;
                     } else {
@@ -378,6 +478,7 @@
                     }
                 })
                 .catch(err => {
+                    if (mqttSave && this._mqttSave !== mqttSave) return false;
                     console.error('saveProtocolConfig error:', err);
                     if (typeof window.apiNotifyError === 'function') {
                         window.apiNotifyError(err, '保存失败', '通信协议配置');
@@ -401,13 +502,15 @@
         // ============ Master 状态刷新 ============
 
         _getMasterRiskMeta(level) {
-            switch ((level || 'low').toLowerCase()) {
+            switch (level) {
                 case 'high':
                     return { text: '高', className: 'modbus-risk-high' };
                 case 'medium':
                     return { text: '中', className: 'modbus-risk-medium' };
-                default:
+                case 'low':
                     return { text: '低', className: 'modbus-risk-low' };
+                default:
+                    return { text: '未知', className: '' };
             }
         },
 
@@ -434,39 +537,28 @@
             return Math.floor(age / 3600) + 'h';
         },
 
-        _formatMasterPercent(value) {
-            var num = Number(value || 0);
-            if (!isFinite(num)) num = 0;
-            return (Math.round(num * 10) / 10) + '%';
+        _formatMasterPercent(rate) {
+            return Number.isFinite(rate) && rate >= 0 && rate <= 100 ? Math.round(rate * 10) / 10 + '%' : '--';
         },
 
-        _renderMasterHealth(health) {
+        _renderMasterHealth(health, state) {
             var warningsEl = document.getElementById('master-health-warnings');
             var riskBadge = document.getElementById('master-risk-badge');
             if (!warningsEl || !riskBadge) return;
 
-            if (!health) {
-                riskBadge.className = 'modbus-risk-badge modbus-risk-low';
-                riskBadge.textContent = this._getMasterRiskMeta('low').text;
-                this._setText('master-enabled-task-count', 0);
-                this._setText('master-min-interval', '--');
-                this._setText('master-last-poll-age', '--');
-                this._setText('master-timeout-rate', '0%');
-                warningsEl.classList.add('is-hidden');
-                warningsEl.innerHTML = '';
-                return;
+            var risk = this._getMasterRiskMeta(health?.riskLevel);
+            riskBadge.className = 'modbus-risk-badge ' + (state ? '' : risk.className);
+            riskBadge.textContent = state || risk.text;
+            this._setText('master-enabled-task-count', health?.enabledTaskCount ?? '--');
+            this._setText('master-min-interval', health?.minPollInterval ? health.minPollInterval + 's' : '--');
+            this._setText('master-last-poll-age', this._formatMasterAge(health?.lastPollAgeSec));
+            this._setText('master-timeout-rate', state ? '--' : this._formatMasterPercent(health?.timeoutRate));
+
+            var warnings = Array.isArray(health?.warnings) ? health.warnings : [];
+            if (!health && !['未运行', '未启用', '加载中'].includes(state)) {
+                warnings = [(this._masterLastGood ? '上次获取于 ' + this._masterLastGood + '，' : '') +
+                    '当前状态未确认，请刷新后核对。'];
             }
-
-            var riskMeta = this._getMasterRiskMeta(health.riskLevel);
-            riskBadge.className = 'modbus-risk-badge ' + riskMeta.className;
-            riskBadge.textContent = riskMeta.text;
-
-            this._setText('master-enabled-task-count', health.enabledTaskCount ?? 0);
-            this._setText('master-min-interval', health.minPollInterval ? (health.minPollInterval + 's') : '--');
-            this._setText('master-last-poll-age', this._formatMasterAge(health.lastPollAgeSec));
-            this._setText('master-timeout-rate', this._formatMasterPercent(health.timeoutRate));
-
-            var warnings = Array.isArray(health.warnings) ? health.warnings : [];
             warningsEl.innerHTML = warnings.map(function(msg) {
                 return '<div class="modbus-health-warning"><span>' +
                     escapeHtml(msg || '') + '</span></div>';
@@ -496,42 +588,116 @@
         },
 
         refreshMasterStatus(options) {
+            const request = {};
+            this._masterStatusRequest = request;
             var getter = (options && options.noCache === true && typeof apiGetFresh === 'function') ? apiGetFresh : apiGet;
             return getter('/api/modbus/status?full=1')
                 .then(res => {
-                    if (!res || !res.success || !res.data) {
-                        this._renderMasterHealth(null);
-                        this._renderMasterDataGrid([]);
-                        return;
+                    if (this._masterStatusRequest !== request) return;
+                    this._updateModbusStatusUI(res?.success === true ? res.data : null);
+                    if (request.summary && request.summary.totalPolls > this._masterPolls) {
+                        this._updateModbusStatusUI(request.summary, true);
                     }
-                    this._updateModbusStatusUI(res.data);
                 })
                 .catch(() => {
-                    this._renderMasterHealth(null);
-                    this._renderMasterDataGrid([]);
+                    if (this._masterStatusRequest === request) this._updateModbusStatusUI(null);
+                })
+                .finally(() => {
+                    if (this._masterStatusRequest === request) this._masterStatusRequest = null;
                 });
         },
 
-        _updateModbusStatusUI: function(data) {
-            const d = data || {};
-            this._setText('master-stat-total', d.totalPolls ?? 0);
-            this._setText('master-stat-success', d.successPolls ?? 0);
-            this._setText('master-stat-failed', d.failedPolls ?? 0);
-            this._setText('master-stat-timeout', d.timeoutPolls ?? 0);
-            this._renderMasterHealth(d.health || null);
-            if (d.tasks) this._renderMasterDataGrid(d.tasks);
+        _clearMasterSnapshot(state) {
+            this._renderMasterHealth(null, state);
+            this._renderMasterDataGrid([]);
+            for (const key of ['total', 'success', 'failed', 'timeout']) this._setText('master-stat-' + key, '--');
         },
 
-        _startMasterStatusRefresh() {
+        _updateModbusStatusUI(data, summary = false, state = '获取失败') {
+            const d = data || {}, h = d.health;
+            const count = n => Number.isInteger(n) && n >= 0;
+            const valid = count(d.totalPolls) && [d.successPolls, d.failedPolls, d.timeoutPolls]
+                .every(n => count(n) && n <= d.totalPolls);
+            /* ext:modbusSlave:start */
+            const switching = { busy: '串口状态查询忙，请刷新', pending: '正在切换，请稍后刷新',
+                blocked: '切换失败，新操作已阻止，请检查配置与资源' }[d.status];
+            if (!summary && switching) state = switching;
+            if (document.getElementById('rtu-role')?.value === 'slave') {
+                if (summary) return;
+                clearTimeout(this._masterStatusTimer);
+                this._masterStatusTimer = null;
+                const server = d.mode === 'slave' && d.slave;
+                const quality = ['未知', '有效', '过期', '离线', '故障'];
+                const label = quality[server?.quality] || '未知';
+                const age = count(server?.ageMs) ? server.ageMs + ' ms' : '未知';
+                const value = server?.quality === 1 && Number.isFinite(server.value) ? server.value : '--';
+                const transport = { ready: '串口已就绪', 'tx-unknown': '发送结果未知，已停止应答',
+                    'rx-failed': '接收失败，已停止应答', unavailable: '串口不可用' }[server?.transport] ||
+                    '串口状态未知';
+                this._setText('rtu-slave-status', server?.readOnly === true ?
+                    transport + ' · 站号 ' + server.address + ' · ' + server.sourceRef +
+                    ' · ' + label + ' · 采样年龄 ' + age + ' · 值 ' + value :
+                    (switching || (d.mode === 'master' ? '当前仍为主站，请先核对配置和运行角色' :
+                        (data ? '只读从站未运行' : state))));
+                if (server) this._masterStatusTimer = setTimeout(() =>
+                    this._setText('rtu-slave-status', '快照已过期，请刷新'), 30000);
+                return;
+            }
+            /* ext:modbusSlave:end */
+            const stopped = d.status === 'stopped' || d.status === 'Not initialized';
+            // modbus-status 只推送计数，不能当作完整响应，也不能用它解除失败状态。
+            if (summary && !stopped) {
+                if (!valid) return;
+                const request = this._masterStatusRequest;
+                // 计数回退后，回退前发出的完整查询也已失效。
+                if (d.totalPolls < (request?.summary?.totalPolls ?? this._masterPolls ?? 0)) {
+                    this._masterStatusRequest = null;
+                    return this._updateModbusStatusUI(null, false, '已过期');
+                }
+                if (request) request.summary = d;
+                if (this._masterPolls == null) return;
+                if (!this._masterPolls && d.totalPolls) this._renderMasterHealth(null, '待刷新');
+                this._setText('master-last-poll-age', this._formatMasterAge(d.lastPollAgeSec));
+                this._setText('master-timeout-rate', this._formatMasterPercent(100 * d.timeoutPolls / d.totalPolls));
+            } else {
+                if (summary && stopped) this._masterStatusRequest = null;
+                clearTimeout(this._masterStatusTimer);
+                this._masterStatusTimer = null;
+                const usable = !stopped && valid && h && count(h.enabledTaskCount) &&
+                    (!d.totalPolls || this._formatMasterPercent(h.timeoutRate) !== '--') &&
+                    Array.isArray(d.tasks) && d.mode === 'master' && !d.compact;
+                if (!usable) {
+                    this._masterPolls = null;
+                    if (stopped) state = this._protocolConfig?.modbusRtu?.enabled === false ? '未启用' : '未运行';
+                    this._clearMasterSnapshot(state);
+                    return;
+                }
+                this._renderMasterDataGrid(d.totalPolls ? d.tasks : []);
+                this._renderMasterHealth(h, !d.totalPolls ? '暂无样本' : '');
+                this._masterLastGood = new Date().toLocaleTimeString();
+                // 沿用固件轮询过期阈值，仅撤下过时快照，不增加网络请求。
+                this._masterStatusTimer = setTimeout(() => this._clearMasterSnapshot('已过期'),
+                    Math.max(30, (h.minPollInterval || 0) * 3) * 1000);
+            }
+            this._masterPolls = d.totalPolls;
+            this._setText('master-stat-total', d.totalPolls);
+            this._setText('master-stat-success', d.successPolls);
+            this._setText('master-stat-failed', d.failedPolls);
+            this._setText('master-stat-timeout', d.timeoutPolls);
+        },
+
+        _startMasterStatusRefresh(options) {
             this._stopMasterStatusRefresh();
+            this._updateModbusStatusUI(null, false, '加载中');
 
             // 使用全局 SSE 监听 modbus-status 事件
             AppState.connectSSE();
             var self = this;
-            this._modbusStatusSSEHandler = function(e) {
+            this._modbusStatusSSEHandler = function statusEvent(e) {
+                if (self._modbusStatusSSEHandler !== statusEvent) return;
                 try {
                     var data = JSON.parse(e.data);
-                    self._updateModbusStatusUI(data);
+                    self._updateModbusStatusUI(data, true);
                 } catch (err) {
                     console.warn('[SSE] Modbus 状态解析失败:', err);
                 }
@@ -539,14 +705,16 @@
             AppState.onSSEEvent('modbus-status', this._modbusStatusSSEHandler);
 
             // 初始加载一次
-            this.refreshMasterStatus();
+            this.refreshMasterStatus(options);
         },
 
         _stopMasterStatusRefresh() {
-            if (this._masterStatusTimer) {
-                clearInterval(this._masterStatusTimer);
-                this._masterStatusTimer = null;
-            }
+            this._protocolLoad = null;
+            this._masterStatusRequest = null;
+            this._masterLastGood = null;
+            this._masterPolls = null;
+            clearTimeout(this._masterStatusTimer);
+            this._masterStatusTimer = null;
             if (this._modbusStatusSSEHandler) {
                 AppState.offSSEEvent('modbus-status', this._modbusStatusSSEHandler);
                 this._modbusStatusSSEHandler = null;
@@ -560,6 +728,9 @@
             for (var i = 0; i < (tasks || []).length; i++) {
                 var t = tasks[i];
                 if (!t.enabled) continue;
+                var cache = t.cachedData;
+                var values = cache && cache.valid !== false && (!t.status || t.status === 'ok') &&
+                    Number(t.lastError || cache.lastError || 0) === 0 && cache.values;
                 if (t.mappings && t.mappings.length > 0) {
                     // 按 regOffset 排序 mappings，确保显示顺序正确
                     var sortedMappings = t.mappings.slice().sort(function(a, b) {
@@ -567,22 +738,18 @@
                     });
                     for (var j = 0; j < sortedMappings.length; j++) {
                         var m = sortedMappings[j];
-                        var displayVal = '--';
-                        if (t.cachedData && t.cachedData.valid !== false && (!t.status || t.status === 'ok') &&
-                            Number(t.lastError || t.cachedData.lastError || 0) === 0) {
-                            displayVal = window.formatModbusMapping(t.cachedData.values, m);
-                        }
+                        var displayVal = values ? window.formatModbusMapping(values, m) : '--';
                         html += this._buildMasterDataCard(
                             m.sensorId || ('R' + (t.startAddress + m.regOffset)),
                             String(displayVal),
                             t
                         );
                     }
-                } else if (t.cachedData && t.cachedData.values && t.cachedData.values.length) {
-                    for (var k = 0; k < t.cachedData.values.length; k++) {
+                } else if (values && values.length) {
+                    for (var k = 0; k < values.length; k++) {
                         html += this._buildMasterDataCard(
                             'R' + (t.startAddress + k),
-                            String(t.cachedData.values[k]),
+                            Number.isInteger(values[k]) ? String(values[k]) : '--',
                             t
                         );
                     }

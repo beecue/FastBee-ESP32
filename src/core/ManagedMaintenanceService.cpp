@@ -63,7 +63,7 @@ bool ManagedMaintenanceService::validRequest(JsonVariantConst request, String& e
         error = "INVALID_ARGUMENT";
         return false;
     }
-    static const char* actions[] = {"OTA_UPLOAD", "RESTART", "FACTORY_RESET", "ACCOUNT_UPDATE",
+    static const char* const actions[] = {"OTA_UPLOAD", "RESTART", "FACTORY_RESET", "ACCOUNT_UPDATE",
         "ACCOUNT_UNLOCK", "OUTPUT_COMMAND"};
     bool actionValid = false;
     for (const char* candidate : actions) if (action == candidate) actionValid = true;
@@ -78,7 +78,7 @@ bool ManagedMaintenanceService::validRequest(JsonVariantConst request, String& e
     }
     JsonVariantConst parameters = request["parameters"];
     if (action == "OTA_UPLOAD") {
-        static const char* keys[] = {"fileName", "sizeBytes", "sha256"};
+        static const char* const keys[] = {"fileName", "sizeBytes", "sha256"};
         const String sha = text(parameters, "sha256");
         if (!exactKeys(parameters, keys, 3) || target != text(parameters, "fileName")
             || !parameters["sizeBytes"].is<uint32_t>() || parameters["sizeBytes"].as<uint32_t>() == 0
@@ -94,20 +94,20 @@ bool ManagedMaintenanceService::validRequest(JsonVariantConst request, String& e
             }
         }
     } else if (action == "FACTORY_RESET") {
-        static const char* keys[] = {"currentSecretRef"};
+        static const char* const keys[] = {"currentSecretRef"};
         if (!exactKeys(parameters, keys, 1) || text(parameters, "currentSecretRef") != "account.currentPassword") {
             error = "INVALID_ARGUMENT";
             return false;
         }
     } else if (action == "ACCOUNT_UPDATE") {
-        static const char* keys[] = {"currentSecretRef", "newSecretRef"};
+        static const char* const keys[] = {"currentSecretRef", "newSecretRef"};
         if (!exactKeys(parameters, keys, 2) || text(parameters, "currentSecretRef") != "account.currentPassword"
             || text(parameters, "newSecretRef") != "account.newPassword") {
             error = "INVALID_ARGUMENT";
             return false;
         }
     } else if (action == "OUTPUT_COMMAND") {
-        static const char* keys[] = {"command", "value"};
+        static const char* const keys[] = {"command", "value"};
         const String command = text(parameters, "command");
         if (!exactKeys(parameters, keys, 2)
             || (command != "SET" && command != "TOGGLE" && command != "MODBUS_WRITE")

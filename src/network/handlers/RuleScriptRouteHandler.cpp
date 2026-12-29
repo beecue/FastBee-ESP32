@@ -2,6 +2,7 @@
 #if FASTBEE_ENABLE_RULE_SCRIPT
 
 #include "./network/handlers/RuleScriptRouteHandler.h"
+#include "network/handlers/DirectRequestRoutes.h"
 #include "./network/handlers/HandlerUtils.h"
 #include "./network/WebHandlerContext.h"
 #include "core/RuleScriptManager.h"
@@ -48,28 +49,35 @@ RuleScriptRouteHandler::RuleScriptRouteHandler(WebHandlerContext* ctx)
     : ctx(ctx) {
 }
 
-void RuleScriptRouteHandler::setupRoutes(AsyncWebServer* server) {
+void RuleScriptRouteHandler::setupRoutes(AsyncWebServer* web) {
+#if FASTBEE_COMPACT_HTTP_ROUTES
+    using RouteOwner = std::remove_pointer_t<decltype(this)>;
+    FastBee::DirectRequestRoutes registrations{web, this};
+    auto* server = &registrations;
+#else
+    auto* server = web;
+#endif
 #if FASTBEE_ENABLE_CONFIG_TRANSFER
     server->on("/api/rule-script/import", HTTP_POST,
-              [this](AsyncWebServerRequest* request) { handleImportRules(request); });
+              FASTBEE_DIRECT_REQUEST(handleImportRules(request)));
 #endif
     server->on("/api/rule-script/update", HTTP_POST,
-              [this](AsyncWebServerRequest* request) { handleUpdateRule(request); });
+              FASTBEE_DIRECT_REQUEST(handleUpdateRule(request)));
 
     server->on("/api/rule-script/enable", HTTP_POST,
-              [this](AsyncWebServerRequest* request) { handleEnableRule(request); });
+              FASTBEE_DIRECT_REQUEST(handleEnableRule(request)));
 
     server->on("/api/rule-script/disable", HTTP_POST,
-              [this](AsyncWebServerRequest* request) { handleDisableRule(request); });
+              FASTBEE_DIRECT_REQUEST(handleDisableRule(request)));
 
     server->on("/api/rule-script/", HTTP_DELETE,
-              [this](AsyncWebServerRequest* request) { handleDeleteRule(request); });
+              FASTBEE_DIRECT_REQUEST(handleDeleteRule(request)));
 
     server->on("/api/rule-script", HTTP_GET,
-              [this](AsyncWebServerRequest* request) { handleGetRules(request); });
+              FASTBEE_DIRECT_REQUEST(handleGetRules(request)));
 
     server->on("/api/rule-script", HTTP_POST,
-              [this](AsyncWebServerRequest* request) { handleAddRule(request); });
+              FASTBEE_DIRECT_REQUEST(handleAddRule(request)));
 }
 
 // ========== 获取所有规则 ==========

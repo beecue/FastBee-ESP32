@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 1,
+  "boardId": "osptek-4-pro",
+  "deploymentAllowed": false,
+  "environment": "esp32s3-F16R8",
+  "profileId": "osptek-touch-lcd-4-pro",
+  "title": "OSPTEK 本地时间与网络状态",
+  "features": [
+    "screenPanel"
+  ],
+  "select": {
+    "peripherals": [
+      "osptek_panel"
+    ],
+    "cards": [
+      "overview-clock",
+      "overview-network",
+      "overview-rssi"
+    ]
+  },
+  "limits": "仅适用于 OSPTEK 4 Pro OPI 专版。保留屏幕亮度 34%，不覆盖设备布局。拆分后的首页仍待实物确认。",
+  "evidence": [
+    {
+      "date": "2026-12-17",
+      "scope": "r35 原四页布局修订 18 的紧凑 JSON 与回读一致，不能外推拆分后的布局。",
+      "reportSha256": "a7257e9524bdc2961050234abf818e15f9522beb45caf04ecb6caacbd9f1b37e"
+    }
+  ]
+}

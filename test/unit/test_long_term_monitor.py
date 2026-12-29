@@ -917,7 +917,7 @@ console.log('worker failure contract passed');
         gap = dict(clean, badFrames=1, badFrameMissingPrefix=1, gateSamples=12, gateChanges=2,
                    maxGapMs=720625, minGapMs=360000, gapsOver600s=1,
                    wallMaxGapMs=720626, wallGapsOver600s=1)
-        broken = dict(clean, validGroups=144, incompleteGroups=1, skips={"CAPTURE_BUSY": 1})
+        broken = dict(clean, validGroups=144, incompleteGroups=1, observedMinimumBytes=400, skips={"CAPTURE_BUSY": 1})
         legacy = dict(summaries=2, skips={}, minHwmBytes=0)
         fixtures = [("COM99", half), ("COM99", half), ("COM98", gap), ("COM98", broken),
                     ("COM97", clean), ("COM96", legacy), ("COM96", {}),
@@ -952,6 +952,8 @@ $serialPath = Join-Path $PSScriptRoot 'serial.jsonl'
         for key in ("d6BadFrames", "d6IncompleteGroups", "d6Skips", "d6GapsOver600s", "d6WallGapsOver600s"):
             self.assertEqual(1, rows["COM98"][key])
         self.assertEqual(0, rows["COM98"]["d6Continuous24hWindows"])
+        self.assertEqual(1, rows["COM98"]["d6Below512Windows"])
+        self.assertEqual(400, rows["COM98"]["d6ObservedMinimumBytes"])
         self.assertEqual(1, rows["COM97"]["d6Continuous24hWindows"])
         self.assertEqual(0, rows["COM96"]["d6MinHwmBytes"])
         self.assertEqual(2, rows["COM96"]["windowsWithoutD6Timing"])
@@ -966,6 +968,49 @@ $serialPath = Join-Path $PSScriptRoot 'serial.jsonl'
         self.assertEqual(1, rows["COM93"]["d6GateEventsOmitted"])
         self.assertEqual(4, rows["COM93"]["d6GateFlagMask"])
         self.assertEqual(0, rows["COM93"]["d6Continuous24hWindows"])
+
+    def test_d6_failure_receipt_checks_inputs_and_preserves_reader_failure(self):
+        import shutil
+        shell = shutil.which("pwsh") or shutil.which("powershell")
+        if not shell:
+            self.skipTest("PowerShell required")
+        definitions = self.source[self.source.index("function Get-D6InputHashes"):
+                                  self.source.index("function Update-DeviceHttpScopes")]
+        (ROOT / "tmp").mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=ROOT / "tmp") as tmp:
+            script = Path(tmp) / "fixture.ps1"
+            script.write_text(definitions + r"""
+$ErrorActionPreference = 'Stop'
+$projectRoot = $runDir = $PSScriptRoot
+$fleetPath = Join-Path $runDir 'fleet'
+New-Item -Type Directory -Path (Join-Path $runDir 'scripts') | Out-Null
+Set-Content -LiteralPath (Join-Path $runDir 'scripts/test-device-health.js') -Value 'fixture'
+$NoMqtt = $NoHttp = $PinIdentity = $pinnedSerialOnly = $true
+function Write-Event { param($Event) }
+function Assert-MonitorUsbIdentity { param($Device) }
+function Invoke-BoundCapture {
+    param($Device, $Arguments)
+    Set-Content -LiteralPath $jsonPath -Value '{}'
+    if ($Cycle -eq 2) { Set-Content -LiteralPath $fleetPath -Value 'changed'; return 0 }
+    if ($Cycle -eq 3) { throw 'usb' }
+    return 1
+}
+foreach ($n in 1..3) {
+    Set-Content -LiteralPath $fleetPath -Value 'private-fixture'
+    try { Invoke-SerialSnapshot $n @([pscustomobject]@{Port='COM99'}) | Out-Null }
+    catch { if ($_.Exception.Message -notin @('usb', 'Missing or unexpected port in serial capture.')) { throw } }
+}
+""", encoding="utf-8-sig")
+            subprocess.run([shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+                           check=True, capture_output=True, timeout=15)
+            receipts = [json.loads(p.read_text(encoding="utf-8-sig"))
+                        for p in sorted(Path(tmp).glob("*.receipt.json"))]
+            self.assertEqual([1, 0, None], [r["childExit"] for r in receipts])
+            self.assertEqual([True, False, True], [r["inputUnchanged"] for r in receipts])
+            self.assertNotIn("private-fixture", json.dumps(receipts))
+            for receipt in receipts:
+                self.assertFalse(receipt["completed"])
+                self.assertEqual(64, len(receipt["resultSha256"]))
 
     def test_bound_capture_passes_private_address_only_to_the_expected_child(self):
         import shutil

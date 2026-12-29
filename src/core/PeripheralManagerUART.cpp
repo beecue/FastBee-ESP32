@@ -1,4 +1,19 @@
 #include "core/PeripheralManager.h"
+#if FASTBEE_ENABLE_UART_FRAMES
+#include "core/FeatureBudget.h"
+#include "core/RuntimeFeatureManager.h"
+#include "core/MemoryBudget.h"
+#include "core/UartFrameParams.h"
+#include "core/UartFramePolicy.h"
+#include "core/PeriphExecManager.h"
+#include "peripherals/BoundedStreamRead.h"
+#include <esp_timer.h>
+#endif
+#if FASTBEE_ENABLE_CAMERA
+#include "core/CameraCondition.h"
+#include "core/RuntimeFeatureManager.h"
+#include <esp_timer.h>
+#endif
 #include "core/AsyncExecTypes.h"
 #include "core/ChipConfig.h"
 #include "core/UartPortPolicy.h"
@@ -85,6 +100,78 @@ uint32_t uartSerialConfig(const PeripheralConfig& config) {
 bool isProtocolOwnedUartId(const String& id) {
     return FastBee::isProtocolUartId(id.c_str());
 }
+#if FASTBEE_ENABLE_UART_FRAMES
+// The pinned Arduino 3.x core creates its error event worker inside begin().
+// operator bool() only reports driver installation. Inspect the protected
+// handle via a pointer to the base member, without casting a global SerialN.
+struct UartTaskView : HardwareSerial {
+    static bool allocated(const HardwareSerial& port) {
+#if defined(ESP_ARDUINO_VERSION_MAJOR) && ESP_ARDUINO_VERSION_MAJOR == 3
+        return (port.*(&UartTaskView::_eventTask)) != nullptr;
+#else
+        (void)port;
+        return false;
+#endif
+    }
+};
+
+bool frameHeadroom(const char* starting = nullptr) {
+    uint32_t floor = 0;
+    if (starting) {
+        auto& manager = FastBee::RuntimeFeatureManager::instance();
+        for (size_t i = 0; i < manager.featureCount(); ++i) {
+            const auto* meta = manager.getFeatureAt(i);
+            if (meta && meta->compiled && !strcmp(meta->key, starting)) {
+                floor = static_cast<uint32_t>(meta->minDramKB) * 1024U;
+                break;
+            }
+        }
+        if (!floor) return false;
+    }
+    return FastBee::UartFrames::hasHeadroom(FastBee::MemoryBudget::dram8Free(),
+                                           FastBee::MemoryBudget::dram8Largest(), floor);
+}
+
+bool frameEnabled(const FastBee::UartFrames::Settings& s) {
+    auto& features = FastBee::RuntimeFeatureManager::instance();
+    auto& budget = FastBee::FeatureBudgetRegistry::instance();
+    if (!budget.checked() || !features.shouldEnable("uartFrames") || budget.isDenied("uartFrames")) return false;
+#if FASTBEE_ENABLE_LORA_UART
+    if (s.mode == FastBee::UartFrames::LoRa)
+        return features.shouldEnable("loraUart") && !budget.isDenied("loraUart");
+#endif
+    return s.mode == FastBee::UartFrames::Binary;
+}
+
+bool frameRulesCompatible(const PeripheralConfig& c) {
+    auto& manager = PeriphExecManager::getInstance();
+    // Never wait on the rule graph while holding the peripheral mutex.
+    MutexGuard guard(manager.getRulesMutex(), 0);
+    if (!guard.isLocked()) return false;
+    for (const auto& entry : manager.getRules()) {
+        const auto& rule = entry.second;
+        for (const auto& trigger : rule.triggers)
+            if (trigger.triggerPeriphId == c.id ||
+                (trigger.eventId.startsWith("ds:") && c.id == trigger.eventId.c_str() + 3))
+                return false;
+        for (const auto& action : rule.actions) {
+            if (action.actionType == static_cast<uint8_t>(ExecActionType::ACTION_SCRIPT) &&
+                action.actionValue.indexOf(c.id) >= 0) return false;
+            if (action.targetPeriphId != c.id) continue;
+            uint8_t wire[FastBee::UartFrames::MaxWire];
+            if (action.actionType != static_cast<uint8_t>(ExecActionType::ACTION_UART_SEND) ||
+                action.useReceivedValue || !FastBee::UartFrames::encode(c.params.uart.frame,
+                    action.actionValue.c_str(), action.actionValue.length(), wire)) return false;
+        }
+    }
+    return true;
+}
+
+uint64_t frameClockMs() { return static_cast<uint64_t>(esp_timer_get_time()) / 1000; }
+void accountFrameBytes(uint32_t& counter, size_t bytes) {
+    counter = bytes > UINT32_MAX - counter ? UINT32_MAX : counter + static_cast<uint32_t>(bytes);
+}
+#endif
 }
 using FastBee::PeripheralUart::serialForPort;
 using FastBee::PeripheralUart::boundedUartAvailable;
@@ -98,6 +185,25 @@ bool PeripheralManager::validateUartCapacity(const PeripheralConfig& candidate,
         isProtocolOwnedUartId(candidate.id)) {
         return true;
     }
+#if FASTBEE_ENABLE_UART_FRAMES
+    if (candidate.params.uart.frame.mode) {
+        if (!frameEnabled(candidate.params.uart.frame)) {
+            errorMsg = "UART_FRAME_FEATURE_NOT_READY";
+            return false;
+        }
+        for (const auto& pair : peripherals) {
+            if (pair.first != excludeId && pair.second.enabled && pair.second.type == PeripheralType::UART &&
+                pair.second.params.uart.frame.mode) {
+                errorMsg = "UART_FRAME_RECEIVER_IN_USE";
+                return false;
+            }
+        }
+        if (!frameRulesCompatible(candidate)) {
+            errorMsg = "UART_FRAME_RULE_CONFLICT_OR_BUSY";
+            return false;
+        }
+    }
+#endif
 
 #if CHIP_UART_COUNT <= 1
     errorMsg = "UART_RESOURCE_EXHAUSTED: UART0 reserved for logging/USB; no generic UART port available";
@@ -142,6 +248,14 @@ HardwareSerial* PeripheralManager::getUartSerial(const String& id) {
 bool PeripheralManager::isUartEventOriginCurrent(const FastBee::UartEventOrigin& origin) const {
     if (origin.unbound()) return true;
     if (!origin.required || !origin.configEpoch || !origin.receiveGeneration) return false;
+#if FASTBEE_ENABLE_CAMERA
+    if (origin.cameraSource) {
+        const auto* slot = FastBee::Camera::compiledSlot();
+        return slot && FastBee::RuntimeFeatureManager::instance().shouldEnable("camera") &&
+               FastBee::Camera::conditionCurrent(*slot->owner, origin,
+                   static_cast<uint64_t>(esp_timer_get_time()) / 1000);
+    }
+#endif
     RecursiveMutexGuard lock(_mutex, 0);
     if (!lock.isLocked()) return false;
     const uint32_t epoch = FastBee::SensorConfigEpoch::current();
@@ -168,6 +282,30 @@ uint32_t PeripheralManager::getUartReceiveGeneration(const String& id) const {
 }
 
 bool PeripheralManager::setupUartHardware(const PeripheralConfig& config) {
+#if FASTBEE_ENABLE_UART_FRAMES
+    const auto& framing = config.params.uart.frame;
+    if (framing.mode) {
+        auto fail = [&](const char* why) {
+            lastEnableError = why;
+            auto it = runtimeStates.find(config.id);
+            if (it != runtimeStates.end()) it->second.lastError = why;
+            return false;
+        };
+        if (!FastBee::UartFrames::admissible(config)) return fail("UART_FRAME_INVALID");
+        if (!frameEnabled(framing)) return fail("UART_FRAME_FEATURE_NOT_READY");
+#if FASTBEE_ENABLE_LORA_UART
+        if (framing.mode == FastBee::UartFrames::LoRa && !uartFrameBatches.allows(framing))
+            return fail("UART_FRAME_NEW_BATCH_REQUIRED");
+#endif
+        if (!PeriphExecManager::getInstance().isInitialized())
+            return fail("UART_FRAME_WAIT_RULES");
+        const char* required = "uartFrames";
+#if FASTBEE_ENABLE_LORA_UART
+        if (framing.mode == FastBee::UartFrames::LoRa) required = "loraUart";
+#endif
+        if (!frameHeadroom(required)) return fail("UART_FRAME_MEMORY_PRESSURE");
+    }
+#endif
     if (config.pinCount < 2) {
         LOG_WARNINGF("Peripheral Manager: UART '%s' requires RX/TX pins", config.id.c_str());
         return false;
@@ -271,6 +409,28 @@ bool PeripheralManager::setupUartHardware(const PeripheralConfig& config) {
         return false;
     }
     serial->setTimeout(0);
+#if FASTBEE_ENABLE_UART_FRAMES
+    if (framing.mode) {
+        const auto failAfterBegin = [&](const char* reason) {
+            lastEnableError = teardownHardware(config) ? reason : "HARDWARE_CLEANUP_PENDING";
+            auto it = runtimeStates.find(config.id);
+            if (it != runtimeStates.end()) it->second.lastError = lastEnableError;
+            return false;
+        };
+        if (!UartTaskView::allocated(*serial)) return failAfterBegin("UART_FRAME_OBSERVER_UNAVAILABLE");
+        if (!frameHeadroom()) return failAfterBegin("UART_FRAME_MEMORY_PRESSURE");
+        if (!uartFrameReceiver.begin(framing, generation)) return failAfterBegin("UART_FRAME_INIT_FAILED");
+        uartFrameLastPoll = frameClockMs();
+#if FASTBEE_ENABLE_LORA_UART
+        if (framing.mode == FastBee::UartFrames::LoRa) {
+            auto owner = peripherals.find(config.id);
+            if (owner == peripherals.end() || &owner->second != &config)
+                return failAfterBegin("UART_FRAME_BINDING_CHANGED");
+            uartFrameBatches.consume(owner->second.params.uart.frame);
+        }
+#endif
+    }
+#endif
     auto stateIt = runtimeStates.find(config.id);
     if (stateIt != runtimeStates.end()) {
         stateIt->second.state.comm.bytesSent = 0;
@@ -284,3 +444,97 @@ bool PeripheralManager::setupUartHardware(const PeripheralConfig& config) {
               uartFramingName(config).c_str());
     return true;
 }
+
+#if FASTBEE_ENABLE_UART_FRAMES
+void PeripheralManager::pollUartFrameReceiver(bool suspend) {
+    RecursiveMutexGuard lock(_mutex, 0);
+    if (!lock.isLocked()) return;
+    for (const auto& item : peripherals) {
+        const auto& c = item.second;
+        if (!c.enabled || c.type != PeripheralType::UART || !c.params.uart.frame.mode) continue;
+        auto state = runtimeStates.find(c.id);
+        if (state == runtimeStates.end()) continue;
+        auto& rt = state->second;
+        if (!frameEnabled(c.params.uart.frame)) {
+            if (uartPortById.count(c.id) && deinitHardware(c.id)) rt.lastError = "UART_FRAME_DISABLED";
+            continue;
+        }
+        if (rt.lastError == "UART_FRAME_WAIT_RULES" && !suspend) {
+            // Startup initializes peripheral hardware before the rule graph.
+            // Defer this one admission. A rejected admission is not retried.
+            rt.lastError = "";
+            if (!initHardware(c.id)) rt.lastError = lastEnableError;
+            return;
+        }
+        if (!uartPortById.count(c.id)) continue;
+        auto* serial = getUartSerial(c.id);
+        const uint32_t generation = getUartReceiveGeneration(c.id);
+        const uint64_t now = frameClockMs();
+        const uint32_t tick = static_cast<uint32_t>(now);
+        const auto current = [&]() {
+            return generation && generation == uartFrameReceiver.generation() &&
+                   generation == getUartReceiveGeneration(c.id);
+        };
+        if (!serial || !current()) {
+            uartFrameReceiver.loss(tick);
+            if (deinitHardware(c.id)) rt.lastError = "UART_FRAME_RX_FAULT_RESTART_REQUIRED";
+            return;
+        }
+        const uint64_t gap = now - uartFrameLastPoll;
+        uartFrameLastPoll = now;
+        uint8_t bytes[128];
+        size_t n = 0;
+        if (suspend || rt.memorySuspended || !frameHeadroom() ||
+            gap > uartFrameReceiver.sample().ttlMs || serial->available() > static_cast<int>(sizeof(bytes))) {
+            uartFrameReceiver.loss(tick);
+            FastBee::discardBufferedStream(*serial);
+            rt.lastError = "UART_FRAME_BACKLOG_DISCARDED";
+            return;
+        }
+        if (!FastBee::readBufferedStreamChecked<sizeof(bytes)>(*serial, bytes, sizeof(bytes), n, current)) {
+            uartFrameReceiver.loss(tick);
+            rt.lastError = "UART_FRAME_READ_FAILED";
+            return;
+        }
+        if (!n) uartFrameReceiver.idle(tick);
+        for (size_t i = 0; i < n; ++i) uartFrameReceiver.push(bytes[i], now);
+        if (!current()) { uartFrameReceiver.loss(tick); return; }
+        accountFrameBytes(rt.state.comm.bytesReceived, n);
+        rt.state.comm.rxAvailable = boundedUartAvailable(serial);
+        if (n) rt.lastActivity = tick;
+        if (uartFrameReceiver.sample().fresh(now)) rt.lastError = "";
+        return;
+    }
+}
+
+bool PeripheralManager::readUartFrame(const String& id, uint32_t epoch, FastBee::UartFrames::Sample& out) {
+    RecursiveMutexGuard lock(_mutex, 0);
+    if (!lock.isLocked() || !FastBee::SensorConfigEpoch::matches(epoch) || !frameHeadroom()) return false;
+    const auto* c = getPeripheral(id);
+    const auto state = runtimeStates.find(id);
+    if (!c || c->type != PeripheralType::UART || !c->enabled || !frameEnabled(c->params.uart.frame) ||
+        state == runtimeStates.end() || state->second.memorySuspended || !uartFrameReceiver.generation() ||
+        getUartReceiveGeneration(id) != uartFrameReceiver.generation()) return false;
+    out = uartFrameReceiver.sample();
+    return true;
+}
+
+bool PeripheralManager::sendUartFrame(const String& id, uint32_t epoch, const String& literal) {
+    RecursiveMutexGuard lock(_mutex, 0);
+    if (!lock.isLocked() || !FastBee::SensorConfigEpoch::matches(epoch) || !frameHeadroom()) return false;
+    const auto* c = getPeripheral(id);
+    auto state = runtimeStates.find(id);
+    if (!c || c->type != PeripheralType::UART || !c->enabled || !frameEnabled(c->params.uart.frame) ||
+        state == runtimeStates.end() || state->second.memorySuspended || !uartFrameReceiver.generation() ||
+        getUartReceiveGeneration(id) != uartFrameReceiver.generation()) return false;
+    uint8_t bytes[FastBee::UartFrames::MaxWire];
+    const size_t len = FastBee::UartFrames::encode(c->params.uart.frame, literal.c_str(), literal.length(), bytes);
+    auto* serial = getUartSerial(id);
+    if (!len || !serial || serial->availableForWrite() < static_cast<int>(len)) return false;
+    const size_t sent = serial->write(bytes, len);
+    accountFrameBytes(state->second.state.comm.bytesSent, sent);
+    if (sent) state->second.lastActivity = millis();
+    if (sent != len) state->second.lastError = "UART_FRAME_INCOMPLETE_NO_RETRY";
+    return sent == len;
+}
+#endif

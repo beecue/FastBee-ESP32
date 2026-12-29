@@ -1,0 +1,94 @@
+{
+  "schemaVersion": 1,
+  "boardId": "puzhong-esp32",
+  "deploymentAllowed": false,
+  "extensions": [
+    {
+      "id": "relay",
+      "title": "KEY1 与继电器",
+      "features": [],
+      "select": {
+        "peripherals": [
+          "relay"
+        ],
+        "rules": [
+          "exec_005"
+        ]
+      },
+      "limits": "核实 GPIO33 上电安全态和继电器极性，隔离负载。"
+    },
+    {
+      "id": "buzzer",
+      "title": "KEY2 与蜂鸣器",
+      "features": [],
+      "select": {
+        "peripherals": [
+          "buzzer"
+        ],
+        "rules": [
+          "exec_006"
+        ]
+      },
+      "limits": "核对 GPIO13 和 PWM 参数。"
+    },
+    {
+      "id": "led",
+      "title": "KEY4 与四个指示灯",
+      "features": [],
+      "select": {
+        "peripherals": [
+          "led_d1",
+          "led_d2",
+          "led_d3",
+          "led_d4"
+        ],
+        "rules": [
+          "exec_009"
+        ]
+      },
+      "limits": "核实灯的 GPIO4/16/17/5 和有效电平。"
+    },
+    {
+      "id": "platform-relay",
+      "title": "平台继电器",
+      "features": [],
+      "select": {
+        "rules": [
+          "exec_012"
+        ]
+      },
+      "limits": "只复用对应控制规则，不启用网络或覆盖 MQTT 设置。",
+      "requires": [
+        "relay"
+      ]
+    },
+    {
+      "id": "platform-buzzer",
+      "title": "平台蜂鸣器",
+      "features": [],
+      "select": {
+        "rules": [
+          "exec_013"
+        ]
+      },
+      "limits": "只复用对应控制规则，不启用网络或覆盖 MQTT 设置。",
+      "requires": [
+        "buzzer"
+      ]
+    },
+    {
+      "id": "platform-led",
+      "title": "平台指示灯",
+      "features": [],
+      "select": {
+        "rules": [
+          "exec_015"
+        ]
+      },
+      "limits": "只复用对应控制规则，不启用网络或覆盖 MQTT 设置。",
+      "requires": [
+        "led"
+      ]
+    }
+  ]
+}

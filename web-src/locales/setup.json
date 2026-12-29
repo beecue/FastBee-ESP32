@@ -1,0 +1,20 @@
+{
+  "FastBee WiFi 配网": "FastBee WiFi Setup",
+  "配置设备的 WiFi 连接": "Configure WiFi connection",
+  "状态：": "Status:",
+  "IP 地址：": "IP Address:",
+  "WiFi 名称 (SSID)": "WiFi Name (SSID)",
+  "密码": "Password",
+  "扫描 WiFi 网络": "Scan WiFi Networks",
+  "连接": "Connect",
+  "进入登录页": "Go to Login Page",
+  "输入或选择 WiFi 名称": "Enter or select WiFi name",
+  "输入 WiFi 密码": "Enter WiFi password",
+  "扫描中...": "Scanning...",
+  "未发现 WiFi 网络": "No WiFi networks found",
+  "扫描失败：": "Scan failed: ",
+  "正在连接 WiFi...": "Connecting to WiFi...",
+  "连接失败：": "Connection failed: ",
+  "已连接，可访问：": "Connected, access at: ",
+  "已连接": "Connected"
+}

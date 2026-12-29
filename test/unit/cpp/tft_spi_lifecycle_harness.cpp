@@ -2,6 +2,7 @@
 #include "core/SpiBusInitializer.h"
 #include <freertos/semphr.h>
 #include <cassert>
+#include <algorithm>
 #include <atomic>
 #include <thread>
 #include <esp_heap_caps.h>
@@ -23,6 +24,15 @@ static DisplayConfigParams config(const char* driver = "st7789") {
     return result;
 }
 static void clearTraffic() { spiIoEvents.clear(); SPI.sent.clear(); }
+static void assertControllerTraffic(bool st7789) {
+    // Check the controller-specific command and payload, not just a successful begin().
+    const uint8_t porch[] = {0xB2, 0x0C, 0x0C, 0x00, 0x33, 0x33};
+    const uint8_t power[] = {0xEF, 0x03, 0x80, 0x02, 0xCF, 0x00, 0xC1, 0x30};
+    auto sent = [](const auto& pattern) {
+        return std::search(SPI.sent.begin(), SPI.sent.end(), std::begin(pattern), std::end(pattern)) != SPI.sent.end();
+    };
+    assert(sent(porch) == st7789 && sent(power) != st7789);
+}
 static void allocationAdmission() {
     auto& bus = SpiBusInitializer::instance(); String error; auto cfg = config();
     auto display = createDisplayBackend(cfg,error);
@@ -74,7 +84,9 @@ static void failureAndSharing() {
     tftWriteOk=false;
     assert(!display->begin(cfg,error) && error=="SCREEN_BACKLIGHT_WRITE_FAILED");
     assert(!bus.isAcquired(display.get()) && !display->ready()); tftWriteOk=true;
+    clearTraffic();
     assert(display->begin(cfg,error) && display->ready());
+    assertControllerTraffic(true);
     assert(bus.isAcquired(display.get()) && bus.isAcquired(&peer));
     const int starts=SPI.begins, pins=spiTestPinModes, writes=spiTestPinWrites;
     assert(!display->begin(cfg,error) && error.startsWith("SCREEN_DISPLAY_ACTIVE"));
@@ -137,7 +149,9 @@ static void lostHandleAndControllerFailure() {
 }
 static void inFlightStopAndRepeatedCycles() {
     auto& bus=SpiBusInitializer::instance(); String error; auto cfg=config("ili9341");
+    clearTraffic();
     auto display=createDisplayBackend(cfg,error); assert(display->begin(cfg,error));
+    assertControllerTraffic(false);
     std::atomic<bool> finished{false}; std::thread stopper; bool started=false;
     SPI.onTransfer=[&] {
         if(started) return;

@@ -16,10 +16,11 @@ const elements = {
 };
 let moduleApi;
 let response;
+let hide;
 const escapeHtml = value => String(value).replace(/[&<>"']/g, c =>
   ({'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'}[c]));
 const context = {
-  AppState: { registerModule(name, api) {
+  AppState: { onPageHide(_, cb) { hide = cb; }, registerModule(name, api) {
     assert.equal(name, 'feature-config'); moduleApi = api;
   } },
   escapeHtml, window: {},
@@ -36,6 +37,157 @@ function row(change = {}, children = []) {
   return moduleApi.buildFeatureRow(f);
 }
 const cases = {
+  layers() {
+    const current = {instanceScope:'service_lifecycle', instanceObserved:true, instanceState:'running'};
+    const restricted = row({...current, userEnabled:false, active:false, requiresRestart:true, bootEnabled:true});
+    assert(restricted.includes('服务运行中') && restricted.includes('重启后停用'));
+    assert(!restricted.includes('已释放'));
+    assert(!row({...current, instanceObserved:false}).includes('服务运行中'));
+    assert(!row({...current, instanceScope:'transport_allocation'}).includes('服务运行中'));
+    assert(!row({...current, initializedInstances:1}).includes('服务运行中'));
+    assert(row({...current,instanceState:'cleanup_pending'}).includes('等待清理'));
+    assert(!row({requiresRestart:true,bootEnabled:undefined}).includes('重启后启用'));
+    const locked = row({locked:true});
+    assert(locked.includes('已编译 · 已锁定') && !locked.includes('未编译'));
+    const omitted = row({...current, compiled:false, userEnabled:true, lockReason:'分区不支持'});
+    assert(omitted.includes('未编译入固件') && omitted.includes('分区不支持'));
+    assert(omitted.includes('disabled') && !omitted.includes('服务运行中'));
+    assert(!omitted.includes('>2KB<') && !omitted.includes('>1.0KB<'));
+    const disabled = {...base,key:'off',name:'Off',compiled:false};
+    const rows = [{...base,requiresRestart:true,bootEnabled:false},disabled];
+    moduleApi._featureState = rows;
+    const filter = elements['features-filter'] = {value:'compiled'};
+    assert(!moduleApi.renderGroupTables(rows).includes('>Off<'));
+    filter.value = 'excluded';
+    assert(!moduleApi.renderGroupTables(rows).includes('>Sample<'));
+    filter.value = 'restart';
+    assert(moduleApi.renderGroupTables(rows).includes('>Sample<'));
+    rows[0].bootEnabled = true;
+    rows[0].savedUserEnabled = true;
+    rows[0].userEnabled = false;
+    assert.equal(moduleApi.renderGroupTables(rows), '');
+    moduleApi.updateRamMonitor({activeRamB:-1,free8KB:-2,largest8KB:-1});
+    for (const id of ['ram-free8', 'ram-largest8', 'ram-active'])
+      assert.equal(elements[id].textContent, '--');
+  },
+  async save_without_restart() {
+    const calls = [];
+    const warnings = [], successes = [];
+    let finish;
+    context.AppState.guardDeveloperModeAction = () => true;
+    context.AppState.isDeveloperModeEnabled = () => true;
+    context.AppState.getDeveloperModeDisabledText = () => '';
+    context.document.querySelectorAll = () => [];
+    context.Notification = {warning:s => warnings.push(s),success:s => successes.push(s),error:s => warnings.push(s)};
+    for (const id of ['features-config-btn','features-save-btn'])
+      elements[id] = {classList:{toggle(){}}, removeAttribute(){}};
+    const ui = moduleApi;
+    ui.renderFeatureList = () => {};
+    const original = [{...base}, {...base,key:'untouched'}, {...base,key:'notCompiled',compiled:false}];
+    const reset = async () => {
+      context.apiGetFresh = async () => ({success:true,data:{features:original.map(f=>({...f}))}});
+      await ui.loadFeatureStatus();
+      await ui.onFeatureToggle('sample',false);
+      assert(ui._featureDirty);
+    };
+    context.apiPostJson = async (path,body) => {
+      calls.push(path);
+      assert.equal(path,'/api/features/config');
+      assert.deepEqual(Object.keys(body.features),['sample']);
+      assert.equal(body.features.sample.enabled,false);
+      return {success:true,data:{requiresRestart:false}};
+    };
+    await reset();
+    context.apiGetFresh = async (path, params) => {
+      calls.push(path);
+      assert(params.readback);
+      return {success:true,data:{features:[{...base,userEnabled:false,active:false}]}};
+    };
+    let menu;
+    context.AppState.applyFeatureMenuVisibility = response => { menu = response; };
+    await ui.applyFeatureConfig(false);
+    assert.deepEqual(calls,['/api/features/config','/api/features/status']);
+    assert.equal(menu.data.features[0].userEnabled, false);
+    assert.equal(ui._featureDirty,false);
+    assert.equal(ui.findFeature('sample').savedUserEnabled,false);
+    assert.equal(successes.length,1);
+    await reset();
+    await ui.applyFeatureConfig(false);
+    assert(warnings.at(-1).includes('不一致'));
+    assert(ui.findFeature('sample').userEnabled);
+    await reset();
+    context.apiGetFresh = async () => { throw Error('offline'); };
+    await ui.applyFeatureConfig(false);
+    assert(elements['features-list'].innerHTML.includes('回读失败'));
+    assert(elements['features-config-btn'].disabled);
+    await reset();
+    context.apiGetFresh = () => new Promise(resolve=>{finish=resolve;});
+    const old = ui.applyFeatureConfig(false);
+    await new Promise(resolve=>setImmediate(resolve));
+    hide();
+    finish({success:true,data:{features:[{...base,userEnabled:false}]}});
+    await old;
+    assert.equal(successes.length,1);
+    assert.equal(warnings.length,1);
+  },
+  async published_audio() {
+    const profile = require('./scripts/web-profile');
+    const source = fs.readFileSync(process.argv[1], 'utf8');
+    const page = fs.readFileSync('web-src/pages/features.html','utf8');
+    const resolve = profile.resolveWebBuildContext;
+    const {selectSource} = require('./scripts/optional-device-features');
+    const media = [
+      '-DFASTBEE_CUSTOM_FEATURES=1','-DFASTBEE_EXT_PROFILE=3','-DFASTBEE_USE_PSRAM=1',
+      ...['WEB_SERVER','WEB_API','WEB_STATIC','AUTH','SESSION','SCREEN_PANEL','SCREEN_UI']
+        .map(key => '-DFASTBEE_ENABLE_' + key + '=1')
+    ];
+    const wav = ['-DFASTBEE_ENABLE_SD_AUDIO=1','-DFASTBEE_SD_I2S_BCLK=14',
+      '-DFASTBEE_SD_I2S_WS=15','-DFASTBEE_SD_I2S_DOUT=16'];
+    assert.throws(() => resolve({environment:'esp32s3-F16R8',
+      buildFlags:[...media,...wav,'-DFASTBEE_ENABLE_AUDIO=1']}), /独立通用板/);
+    for (const [enabled,sdAudio,background] of [[false,false,false],[true,false,false],
+        [false,true,false],[false,false,true],[false,true,true]]) {
+      const contextForBoard = resolve({environment:'esp32s3-F16R8',buildFlags:[
+        ...(sdAudio || background ? media : []),
+        ...(sdAudio ? wav : []),
+        ...(background ? ['-DFASTBEE_ENABLE_SD_BACKGROUND=1'] : []),
+        '-DFASTBEE_BOARD_OSPTEK_4PRO=' + Number(enabled),
+        '-DFASTBEE_ENABLE_AUDIO=' + Number(enabled),
+        '-DFASTBEE_ENABLE_VOICE_CHAT=' + Number(enabled)
+      ]});
+      profile.resolveWebBuildContext = () => contextForBoard;
+      delete require.cache[require.resolve('./scripts/build-web-modules')];
+      const build = require('./scripts/build-web-modules');
+      // Mirror readUtf8 before page and module transforms in build-web-modules.
+      const caps = contextForBoard.compiledCapabilities;
+      const select = raw => selectSource(raw.replace(/^\uFEFF/, ''), caps);
+      const html = build.transformStaticAssetContent('pages/features.html',select(page));
+      const js = build.selectFeatureAudioSource(select(source),caps.audio);
+      assert.equal(html.includes('id="feature-audio"'), enabled);
+      assert.equal(html.includes('id="feature-sd-play"'), sdAudio);
+      assert.equal(js.includes('sdCommand'), sdAudio);
+      assert.equal(js.includes('sdPlaybackActive'), sdAudio);
+      assert.equal(js.includes('sdBackgroundText'), background);
+      assert.equal(js.includes('audioCommand'), enabled);
+      assert.equal(js.includes('audioPanel'), enabled);
+      assert.equal(js.includes('提示音等待播放'), enabled);
+      assert.throws(()=>build.selectFeatureAudioSource(select(source).replace('feature-audio:start','missing'),enabled));
+      assert.throws(()=>select(source.replace('ext:sdAudio:start','missing')));
+      assert(html.includes('features-config-btn') && js.includes('/api/features/config'));
+      const min = require('terser').minify_sync(js,{compress:{passes:2},mangle:true}).code;
+      for (const code of [js,min]) {
+        assert.equal(code.includes('/api/features/audio'), enabled || sdAudio);
+        vm.runInNewContext(code,context);
+        const ui = moduleApi;
+        ui.renderFeatureList = () => {};
+        response = {success:true,data:{features:[{...base}]}};
+        await ui.loadFeatureStatus();
+        assert(ui.findFeature('sample').compiled);
+        await ui.onFeatureToggle('sample',false);
+        assert(ui.buildFeatureRow(ui.findFeature('sample')).includes('待保存 · 停用'));
+      }
+    }
+  },
   admission() {
     assert(row().includes('已准入'));
     assert(!row().includes('实例状态未确认'));
@@ -44,6 +196,16 @@ const cases = {
     assert(row({userEnabled:false, active:false}).includes('用户未启用'));
     assert(!row({userEnabled:false, active:false}).includes('已停用'));
     assert(row({active:false, admissionState:undefined}).includes('启用状态待确认'));
+    for (const active of [undefined,null,1,'true']) {
+      const html = row({active});
+      assert(html.includes('启用状态待确认') && !html.includes('已准入 ·'));
+    }
+    for (const invalid of [undefined,null,-1,NaN,Infinity,'<img>']) {
+      const html = row({flashKB:invalid, ramB:invalid});
+      assert(html.includes('data-feature-resource="flash">--</td>'));
+      assert(html.includes('data-feature-resource="ram">--</td>'));
+    }
+    assert.equal((row({flashKB:0,ramB:0}).match(/>0KB<\/td>/g)||[]).length, 2);
   },
   reasons() {
     const labels = {waiting_for_network:'等待网络就绪', dependency_blocked:'依赖功能受限',
@@ -276,12 +438,21 @@ class FeatureAdmissionWebTests(unittest.TestCase):
         result = subprocess.run([node, '-e', SCRIPT,
                                  str(ROOT / 'web-src/modules/runtime/feature-config.js'), name],
                                 capture_output=True, text=True, encoding='utf-8',
-                                errors='replace', timeout=15)
+                                errors='replace', timeout=15, cwd=ROOT)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn(name + ': PASS', result.stdout)
 
     def test_admission_never_claims_instance_running_or_released(self):
         self.run_case('admission')
+
+    def test_build_selection_boot_state_and_service_observation_are_independent(self):
+        self.run_case('layers')
+
+    def test_save_only_submits_edits_and_checks_fresh_readback_before_success(self):
+        self.run_case('save_without_restart')
+
+    def test_only_audio_builds_deliver_local_audio_controls_and_code(self):
+        self.run_case('published_audio')
 
     def test_all_admission_failure_reasons_render(self):
         self.run_case('reasons')

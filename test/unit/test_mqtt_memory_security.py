@@ -30,6 +30,10 @@ class MqttMemorySecurityTests(unittest.TestCase):
             'include/protocols/MqttReportRetirement.h',
             'include/core/InternalAtomicWord.h', 'test/unit/test_mqtt_memory_security.py',
             'include/network/FixedJsonField.h', 'src/network/FixedJsonField.cpp',
+            'src/core/FastBeeFramework.cpp', 'src/protocols/MQTTClient.cpp',
+            'src/network/handlers/ProtocolRouteHandler.cpp',
+            'src/network/handlers/MqttRouteHandler.cpp',
+            'include/network/handlers/HandlerUtils.h',
             'test/unit/cpp/mqtt_memory_security_harness.cpp.in')]
         cls.hashes = [hashlib.sha256(p.read_bytes()).hexdigest() for p in cls.inputs]
         health, protocol = [p.read_text(encoding='utf-8') for p in cls.inputs[:2]]
@@ -59,6 +63,7 @@ class MqttMemorySecurityTests(unittest.TestCase):
                     '\n    if (!exerciseOwner) return fixtureRestart(forceRebuild, result);\n' +
                     restart[body:restart.index('    delay(10);')] +
                     '\n    return fixtureRestart(forceRebuild, result);\n}')
+        methods += '\n' + definition(health, 'static bool needsMqttsSuspension(') + '\n'
         recovery = definition(health, 'void HealthMonitor::performMemoryRecovery(')
         step = recovery.index('    if (!_mqttsMemoryDowngrade) {')
         methods += ('\nvoid HealthMonitor::pollSevereMqtt() {\n'
@@ -122,11 +127,38 @@ class MqttMemorySecurityTests(unittest.TestCase):
     def test_compiled_out(self):
         self.run_case('compiled_out', 0)
 
+    def test_legacy_disable_entry_points(self):
+        # The executable owner cases exercise the deferred guard and the reboot
+        # fallback. The boot scheduler and direct client load must agree.
+        framework = (ROOT / 'src/core/FastBeeFramework.cpp').read_text(encoding='utf-8')
+        self.assertIn('mqttEnabled = FastBee::mqttMayStart(mqttDoc["mqtt"]);', framework)
+        protocol = (ROOT / 'src/protocols/ProtocolManager.cpp').read_text(encoding='utf-8')
+        direct = definition(protocol, 'bool ProtocolManager::restartMQTT()')
+        self.assertLess(direct.index('FastBee::mqttMayStart('), direct.index('new (std::nothrow) MQTTClient'))
+        client = (ROOT / 'src/protocols/MQTTClient.cpp').read_text(encoding='utf-8')
+        load = definition(client, 'bool MQTTClient::loadMqttConfig(')
+        self.assertLess(load.index('_disabledByMemory = FastBee::mqttDisabledByMemory(cfg);'),
+                        load.index('if (_disabledByMemory) return false;'))
+        self.assertIn('if (!nested && !doc["mqtt"].isUnbound()) return false;', load)
+        self.assertIn('if (!FastBee::mqttMayStart(cfg, !nested)) return false;', load)
+        route = (ROOT / 'src/network/handlers/ProtocolRouteHandler.cpp').read_text(encoding='utf-8')
+        self.assertIn('FastBee::mqttMayStart(mqttIn)', definition(route, 'void sendCompactMqttConfigFromFile('))
+        self.assertIn('FastBee::mqttMayStart(mqtt)', definition(route, 'void sendRedactedProtocolConfigFromFile('))
+        mqtt = (ROOT / 'src/network/handlers/MqttRouteHandler.cpp').read_text(encoding='utf-8')
+        signature = 'static bool loadMqttStatusConfig('
+        status = definition(mqtt[mqtt.rindex(signature):], signature)
+        self.assertIn('enabled = FastBee::mqttMayStart(mqtt);', status)
+        self.assertIn('*disabledByMemory = FastBee::mqttDisabledByMemory(mqtt);', status)
+        handlers = (ROOT / 'include/network/handlers/HandlerUtils.h').read_text(encoding='utf-8')
+        compact = definition(handlers, 'inline void appendMemoryDegradationStatus(')
+        self.assertIn('monitor->isMqttDisabledForMemory() ? F("false") : F("true")', compact)
 
-for _case in ('severe_preserves', 'critical_preserves', 'stop_contention', 'absent_owner',
+
+for _case in ('guard_choices', 'invalid_restore', 'severe_preserves', 'critical_preserves', 'stop_contention', 'absent_owner',
               'pending_normal', 'independent_recovery', 'normal_degraded', 'zero_deadline', 'expired_cooldown',
               'timed_plain', 'timed_retry', 'timed_reentry', 'timed_legacy', 'timed_tls',
-              'owner_disabled', 'owner_disabled_tls', 'owner_busy', 'owner_busy_tls', 'owner_stop_busy',
+              'owner_legacy', 'owner_legacy_alias', 'owner_disabled', 'owner_disabled_tls',
+              'owner_busy', 'owner_busy_tls', 'owner_stop_busy',
               'owner_config_pending', 'owner_config_reboot', 'owner_config_off', 'owner_config_off_busy',
               'load_failure', 'disabled_intent', 'historical_secure', 'historical_incomplete',
               'historical_disabled', 'restart_failure', 'deferred', 'ready_mismatch',

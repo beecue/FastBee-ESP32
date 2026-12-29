@@ -19,7 +19,7 @@ HEALTH = ROOT / "src/systems/HealthMonitor.cpp"
 
 
 class FeatureLoggingRuntimeTests(unittest.TestCase):
-    def run_harness(self, screen_ui):
+    def run_harness(self, screen_ui, camera=0, csi=0, esp_now=0):
         compiler = shutil.which("g++") or shutil.which("clang++")
         if not compiler:
             self.skipTest("A C++17 compiler is required")
@@ -30,12 +30,21 @@ class FeatureLoggingRuntimeTests(unittest.TestCase):
         health = HEALTH.read_text(encoding="utf-8")
         recovery = definition(health, "void HealthMonitor::applyDegradation(")
         recovery = definition(recovery, "if (newLevel == MemoryGuardLevel::NORMAL)")
-        snippets = [definition(route, signature) for signature in (
+        snippets = [definition(route, "struct BodyBuffer {") + ";"]
+        network = (ROOT / "src/network/NetworkManager.cpp").read_text(encoding="utf-8")
+        snippets.append(definition(network, "bool FBNetworkManager::saveMDNSMirror(")
+                        .replace("FBNetworkManager::", "NetworkManager::", 1))
+        snippets += [definition(route, signature) for signature in (
+            "BodyBuffer* bodyOf(",
+            "void releaseBody(",
+            "void FeatureRouteHandler::accumulateBody(",
+            "bool FeatureRouteHandler::parseBody(",
             "void appendFileLoggingApplyState(",
             "FeatureRouteHandler::PersistResult FeatureRouteHandler::persistFeatureUpdate(",
             "void FeatureRouteHandler::handleConfig(",
             "void FeatureRouteHandler::handleApply(",
             "void FeatureRouteHandler::handleUpdate(",
+            "void FeatureRouteHandler::handleEstimate(",
         )]
         snippets.append("void HealthMonitor::recover(MemoryGuardLevel newLevel) {\n"
                         "auto& logger = LoggerSystem::getInstance();\n" + recovery + "\n}")
@@ -44,11 +53,14 @@ class FeatureLoggingRuntimeTests(unittest.TestCase):
             (temporary / "feature_logging_methods.inc").write_text(
                 "\n\n".join(snippets), encoding="utf-8")
             executable = temporary / ("features.exe" if os.name == "nt" else "features")
-            command = [compiler, "-std=c++17", "-Wall", "-Wextra", "-Werror",
+            command = [compiler, "-std=c++17", "-pthread", "-Wall", "-Wextra", "-Werror",
                        "-DARDUINOJSON_ENABLE_ARDUINO_STRING=0",
                        "-DARDUINOJSON_ENABLE_STD_STRING=1",
+                       f"-DFASTBEE_ENABLE_CAMERA={camera}",
+                       f"-DFASTBEE_ENABLE_WIFI_CSI={csi}",
+                       f"-DFASTBEE_ENABLE_ESP_NOW={esp_now}",
                        f"-DFASTBEE_ENABLE_SCREEN_UI={screen_ui}", "-DFASTBEE_ENABLE_MQTT=0",
-                       f"-I{temporary}", f"-I{json_headers[0].parent}",
+                       f"-I{temporary}", f"-I{json_headers[0].parent}", f"-I{ROOT / 'include'}",
                        str(ROOT / "test/unit/cpp/feature_logging_runtime_harness.cpp"),
                        "-o", str(executable)]
             result = subprocess.run(command, capture_output=True, text=True,
@@ -58,10 +70,16 @@ class FeatureLoggingRuntimeTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_logging_transaction_and_recovery_with_screen_ui(self):
-        self.run_harness(1)
+        self.run_harness(1, csi=1)
 
     def test_logging_transaction_and_recovery_without_screen_ui(self):
         self.run_harness(0)
+
+    def test_camera_hot_disable_and_failed_persistence(self):
+        self.run_harness(0, camera=1)
+
+    def test_esp_now_requires_local_origin(self):
+        self.run_harness(0, esp_now=1)
 
     def test_post_routes_keep_their_separate_entry_points(self):
         route = ROUTE.read_text(encoding="utf-8")

@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html>
+<html lang="zh-CN">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>FastBee WiFi Setup</title>
+    <title>FastBee WiFi 配网</title>
     <link rel="stylesheet" href="./css/main.css">
 </head>
 <body class="setup-page">
@@ -14,39 +14,35 @@
                 <p class="setup-subtitle" id="pageSubtitle">配置设备的 WiFi 连接</p>
                 <div class="setup-status-panel">
                     <div class="setup-status-row">
-                        <span class="setup-status-label" id="lblStatus">Status:</span>
+                        <span class="setup-status-label" id="lblStatus">状态：</span>
                         <span id="connStatus" class="setup-status-value is-disconnected">-</span>
                     </div>
                     <div class="setup-status-row">
-                        <span class="setup-status-label" id="lblIp">IP Address:</span>
+                        <span class="setup-status-label" id="lblIp">IP 地址：</span>
                         <span id="ipAddr" class="setup-status-value">-</span>
                     </div>
                 </div>
                 <div id="message" class="message message-info fb-hidden"></div>
-                <button class="fb-btn fb-btn-success fb-w-full fb-mb-3" onclick="scanNetworks()" id="scanBtn">Scan WiFi Networks</button>
+                <button class="fb-btn fb-btn-success fb-w-full fb-mb-3" onclick="scanNetworks()" id="scanBtn">扫描 WiFi 网络</button>
                 <div id="networkList" class="wifi-list fb-hidden"></div>
                 <form id="wifiForm" class="fb-form">
                     <div class="fb-form-group">
-                        <label for="ssid" id="lblSsid">WiFi Name (SSID)</label>
-                        <input type="text" id="ssid" name="ssid" required placeholder="Enter or select WiFi name">
+                        <label for="ssid" id="lblSsid">WiFi 名称 (SSID)</label>
+                        <input type="text" id="ssid" name="ssid" required placeholder="输入或选择 WiFi 名称">
                     </div>
                     <div class="fb-form-group">
-                        <label for="password" id="lblPwd">Password</label>
-                        <input type="password" id="password" name="password" placeholder="Enter WiFi password">
+                        <label for="password" id="lblPwd">密码</label>
+                        <input type="password" id="password" name="password" placeholder="输入 WiFi 密码">
                     </div>
-                    <button class="fb-btn fb-btn-primary fb-w-full" type="submit" id="connectBtn">Connect</button>
+                    <button class="fb-btn fb-btn-primary fb-w-full" type="submit" id="connectBtn">连接</button>
                 </form>
                 <div class="setup-link-row">
-                    <a href="/login" class="setup-link" id="loginLink">Go to Login Page</a>
+                    <a href="/login" class="setup-link" id="loginLink">进入登录页</a>
                 </div>
             </div>
         </div>
     </div>
     <script>
-        var T={zh:{pageTitle:'FastBee WiFi 配网',pageSubtitle:'配置设备的 WiFi 连接',lblStatus:'状态：',lblIp:'IP 地址：',lblSsid:'WiFi 名称 (SSID)',lblPwd:'密码',scanBtn:'扫描 WiFi 网络',connectBtn:'连接',loginLink:'进入登录页',phSsid:'输入或选择 WiFi 名称',phPwd:'输入 WiFi 密码',scanning:'扫描中...',noNet:'未发现 WiFi 网络',scanFail:'扫描失败：',connecting:'正在连接 WiFi...',provFailed:'连接失败：',connOk:'已连接，可访问：',connYes:'已连接'},en:{pageTitle:'FastBee WiFi Setup',pageSubtitle:'Configure WiFi connection',lblStatus:'Status:',lblIp:'IP Address:',lblSsid:'WiFi Name (SSID)',lblPwd:'Password',scanBtn:'Scan WiFi Networks',connectBtn:'Connect',loginLink:'Go to Login Page',phSsid:'Enter or select WiFi name',phPwd:'Enter WiFi password',scanning:'Scanning...',noNet:'No WiFi networks found',scanFail:'Scan failed:',connecting:'Connecting to WiFi...',provFailed:'Connection failed: ',connOk:'Connected, access at: ',connYes:'Connected'}};
-        var lang=(localStorage.getItem('language')||navigator.language||'zh').indexOf('zh')>=0?'zh':'en';
-        function applyLang(){var t=T[lang];['pageTitle','pageSubtitle','lblStatus','lblIp','lblSsid','lblPwd','scanBtn','connectBtn','loginLink'].forEach(function(k){var e=document.getElementById(k);if(e)e.textContent=t[k];});document.getElementById('ssid').placeholder=t.phSsid;document.getElementById('password').placeholder=t.phPwd;}
-        applyLang();
         function showMessage(text, type) {
             var msg = document.getElementById('message');
             msg.textContent = text;
@@ -64,30 +60,55 @@
             if (rssi >= -80) return '\u2582\u2584';
             return '\u2582';
         }
-        function esc(s) { var d = document.createElement('div'); d.textContent = s; return d.innerHTML; }
+        var scan, poll, pollTimer, deadline;
+        function child(parent, tag, cls, text) {
+            var node = document.createElement(tag);
+            node.className = cls;
+            node.textContent = text;
+            return parent.appendChild(node);
+        }
         async function scanNetworks() {
             var btn = document.getElementById('scanBtn');
             var list = document.getElementById('networkList');
+            if (scan || poll) return;
+            var controller = scan = new AbortController();
+            var signal = controller.signal;
+            var timer = setTimeout(function() { controller.abort(); }, 15000);
             btn.disabled = true;
-            btn.textContent = T[lang].scanning;
+            btn.textContent = '扫描中...';
+            list.textContent = '';
+            list.classList.add('fb-hidden');
+            document.getElementById('message').classList.add('fb-hidden');
             try {
-                var resp = await fetch('/api/wifi/scan');
+                var resp = await fetch('/api/wifi/scan', { signal });
+                if (!resp.ok) throw Error(resp.status);
                 var data = await resp.json();
+                if (controller !== scan) return;
                 if (data.networks && data.networks.length > 0) {
-                    list.innerHTML = data.networks.map(function(n){ return '<div class="wifi-item" data-ssid="' + esc(n.ssid) + '"><span class="wifi-ssid">' + esc(n.ssid) + (n.encrypted ? '<span class="wifi-lock-icon-secure"> \uD83D\uDD12</span>' : '') + '</span><span class="wifi-signal ' + getSignalClass(n.rssi) + '">' + getSignalBars(n.rssi) + ' ' + n.rssi + 'dBm</span></div>'; }).join('');
+                    data.networks.forEach(function(n) {
+                        var row = child(list, 'div', 'wifi-item', '');
+                        row.dataset.ssid = n.ssid;
+                        var name = child(row, 'span', 'wifi-ssid', n.ssid);
+                        if (n.encrypted) child(name, 'span', 'wifi-lock-icon-secure', ' \uD83D\uDD12');
+                        child(row, 'span', 'wifi-signal ' + getSignalClass(n.rssi), getSignalBars(n.rssi) + ' ' + n.rssi + 'dBm');
+                    });
                     list.classList.remove('fb-hidden');
                 } else {
-                    list.innerHTML = '';
-                    list.classList.add('fb-hidden');
-                    showMessage(T[lang].noNet, 'info');
+                    showMessage('未发现 WiFi 网络', 'info');
                 }
             } catch (e) {
-                list.innerHTML = '';
-                list.classList.add('fb-hidden');
-                showMessage(T[lang].scanFail + e.message, 'error');
+                if (controller === scan) showMessage('扫描失败：' + e.message, 'error');
+            } finally {
+                clearTimeout(timer);
+                if (controller === scan) resetScan();
             }
+        }
+        function resetScan() {
+            if (scan) scan.abort();
+            scan = null;
+            var btn = document.getElementById('scanBtn');
             btn.disabled = false;
-            btn.textContent = T[lang].scanBtn;
+            btn.textContent = '扫描 WiFi 网络';
         }
         document.getElementById('networkList').addEventListener('click', function(e) {
             var item = e.target.closest('.wifi-item');
@@ -98,42 +119,60 @@
             document.getElementById('password').focus();
         }
         var POLL_INTERVAL_MS = window.__fbi || 1000, POLL_TIMEOUT_MS = window.__fbt || 90000;
-        var pollTimer = null, pollDeadline = 0;
-        function stopPoll() { pollDeadline = 0; if (pollTimer !== null) { clearTimeout(pollTimer); pollTimer = null; } }
-        window.addEventListener('pagehide', stopPoll);
-        function realStaIp(ip) { return !!ip && ip !== '0.0.0.0' && ip !== '192.168.4.1'; }
+        var connectBtn = document.getElementById('connectBtn');
+        function stopPoll() {
+            clearTimeout(pollTimer);
+            clearTimeout(deadline);
+            if (poll) poll.abort();
+            poll = null;
+        }
+        window.addEventListener('pagehide', function() {
+            resetScan();
+            if (poll) {
+                stopPoll();
+                connectBtn.disabled = false;
+                document.getElementById('message').classList.add('fb-hidden');
+            }
+        });
+        function realStaIp(ip) {
+            return typeof ip === 'string' && ip !== '192.168.4.1' && ip !== '0.0.0.0'
+                && /^\d{1,3}(\.\d{1,3}){3}$/.test(ip) && ip.split('.').every(function(v) { return +v < 256; });
+        }
         function showSuccess(data) {
-            var text = T[lang].connOk + 'http://fastbee.local';
+            var text = '已连接，可访问：' + 'http://fastbee.local';
             if (data.mdnsDomain && data.mdnsDomain !== 'fastbee') text += ' http://' + data.mdnsDomain + '.local';
             text += ' http://' + data.ipAddress;
             showMessage(text, 'success');
             var status = document.getElementById('connStatus');
-            status.textContent = T[lang].connYes;
+            status.textContent = '已连接';
             status.className = 'setup-status-value is-connected';
             document.getElementById('ipAddr').textContent = data.ipAddress;
         }
-        function endPoll(text) { stopPoll(); showMessage(T[lang].provFailed + text, 'error'); document.getElementById('connectBtn').disabled = false; }
+        function endPoll(text) { stopPoll(); showMessage('连接失败：' + text, 'error'); connectBtn.disabled = false; }
         document.getElementById('wifiForm').addEventListener('submit', async function(e) {
             e.preventDefault();
-            document.getElementById('connectBtn').disabled = true;
-            showMessage(T[lang].connecting, 'info');
+            if (connectBtn.disabled) return;
+            resetScan();
+            connectBtn.disabled = true;
+            showMessage('正在连接 WiFi...', 'info');
+            var signal = (poll = new AbortController()).signal;
+            deadline = setTimeout(endPoll, POLL_TIMEOUT_MS, 'timeout');
             var formData = new FormData(this);
-            try { await fetch('/api/wifi/connect', { method: 'POST', body: formData }); } catch (err) { }
-            pollDeadline = Date.now() + POLL_TIMEOUT_MS;
+            try { await fetch('/api/wifi/connect', { method: 'POST', body: formData, signal }); } catch (err) { }
+            if (signal.aborted) return;
             var tick = async function() {
                 pollTimer = null;
                 var data = null;
                 try {
-                    var resp = await fetch('/api/wifi/status');
-                    var json = await resp.json();
+                    var resp = await fetch('/api/wifi/status', { signal });
+                    var json = resp.ok && await resp.json();
                     data = json && json.data ? json.data : null;
                 } catch (err) { }
+                if (signal.aborted) return;
                 if (data) {
                     if (data.provisioningState === 'failed') { endPoll(data.provisioningError || 'timeout'); return; }
                     if (data.connected === true && realStaIp(data.ipAddress)) { stopPoll(); showSuccess(data); return; }
                 }
-                if (!pollDeadline) return;
-                if (Date.now() >= pollDeadline) { endPoll('timeout'); return; }
                 pollTimer = setTimeout(tick, POLL_INTERVAL_MS);
             };
             pollTimer = setTimeout(tick, POLL_INTERVAL_MS);

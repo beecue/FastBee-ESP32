@@ -225,8 +225,101 @@
     function modbusTasks(input) {
         var protocol = isObject(input.protocol) ? input.protocol : {};
         var modbus = isObject(protocol.modbusRtu) ? protocol.modbusRtu : {};
+        if (modbus.enabled === false || modbus.mode === 'slave' || modbus.transferType === 1) return [];
         var master = isObject(modbus.master) ? modbus.master : {};
         return Array.isArray(master.tasks) ? master.tasks : [];
+    }
+
+    function uint16(value) {
+        return Number.isInteger(value) && value >= 0 && value <= 65535;
+    }
+
+    // Match the explicit register contract in MotorProtocol.h. Legacy defaults
+    // are insufficient evidence for exporting a remotely writable function.
+    function validMotorMapping(device) {
+        var p = device.motorProtocol, regs = device.motorRegs;
+        if (device.enabled !== true || !Number.isInteger(device.slaveAddress) ||
+            device.slaveAddress < 1 || device.slaveAddress > 247 ||
+            !/^[A-Za-z_][A-Za-z0-9_]{0,30}$/.test(usable(device.sensorId)) ||
+            !isObject(p) || p.version !== 1 || p.finitePulseMove !== true ||
+            [3, 4].indexOf(p.readFunction) < 0 || [6, 16].indexOf(p.writeFunction) < 0 ||
+            !uint16(p.speedReadRegister) || !uint16(p.pulseReadRegister) ||
+            !Array.isArray(regs) || regs.length !== 5 || regs[3] === regs[4]) return false;
+        if (hasKey(p, 'positionTracking') && ['commanded', 'conservative'].indexOf(p.positionTracking) < 0) return false;
+        if (hasKey(p, 'startupPosition')) {
+            var limits = [device.motorMinPosition, device.motorMaxPosition, p.startupPosition];
+            if (p.positionTracking !== 'commanded' || !limits.every(function (v) {
+                return Number.isInteger(v) && v >= -2147483648 && v <= 2147483647;
+            }) || limits[0] >= limits[1] || limits[2] < limits[0] || limits[2] > limits[1]) return false;
+        }
+        var values = [p.forwardValue, p.reverseValue, p.stopValue];
+        for (var i = 0; i < 5; i++) {
+            if (!uint16(regs[i])) return false;
+            if (i >= 3) continue;
+            if (!uint16(values[i]) || regs[i] === regs[3] || regs[i] === regs[4]) return false;
+            for (var j = 0; j < i; j++) {
+                if (regs[i] === regs[j] && values[i] === values[j]) return false;
+            }
+        }
+        return true;
+    }
+
+    function appendMotorControls(input, models, warnings) {
+        var bus = input.protocol && input.protocol.modbusRtu;
+        var devices = bus && bus.master && bus.master.devices;
+        if (!Array.isArray(devices)) return;
+        if (devices.length > 8) {
+            warn(warnings, 'MOTOR_CONTROL_UNAVAILABLE', '从站列表超出固件上限，已跳过电机控制功能');
+            return;
+        }
+        if (!devices.some(function (d) { return d && d.deviceType === 'motor'; })) return;
+        var reserved = Object.create(null);
+        function reserve(id) { if (usable(id)) reserved[id.toLowerCase()] = true; }
+        models.forEach(function (model) { reserve(model.identifier); });
+        // Platform triggers are resolved before direct Modbus commands, even
+        // for scripts and rules which have no exportable model of their own.
+        if (Array.isArray(input.rules)) input.rules.forEach(function (rule) {
+            if (!rule || rule.enabled !== true || !Array.isArray(rule.triggers)) return;
+            rule.triggers.forEach(function (trigger) {
+                if (trigger && Number(trigger.triggerType) === PLATFORM_TRIGGER) reserve(trigger.triggerPeriphId);
+            });
+        });
+        var selected = input.includeModbusMotorControls === true;
+        var available = false, omitted = false;
+        devices.forEach(function (d) {
+            if (!d || d.deviceType !== 'motor') return;
+            var id = usable(d.sensorId);
+            var conflict = bus.enabled !== true || bus.mode !== 'master' || bus.transferType !== 0 ||
+                !Array.isArray(input.rules) || !validMotorMapping(d) || devices.some(function (other) {
+                    if (other === d) return false;
+                    return !isObject(other) || other.slaveAddress === d.slaveAddress ||
+                        usable(other.sensorId).toLowerCase() === id.toLowerCase();
+                });
+            var suffixes = ['_oper', '_spd', '_pls'];
+            if (conflict || suffixes.some(function (suffix) {
+                var key = id.toLowerCase() + suffix;
+                return reserved[key] || devices.some(function (other) { return usable(other.sensorId).toLowerCase() === key; });
+            })) {
+                omitted = true;
+                return;
+            }
+            available = true;
+            if (!selected) return;
+            suffixes.forEach(function (suffix, index) {
+                var title = ['电机操作', '速度设定', '脉冲设定'][index];
+                var model = modelBase(id + suffix, title, 2);
+                model.datatype = index === 0 ? 'enum' : 'integer';
+                model.specs = index === 0 ? { type: 'enum', enumList: { 0: '停止', 1: '正转', 2: '反转' } }
+                    : numericSpecs('integer', 'raw', { min: 0, max: 65535, step: 1 });
+                model.isHistory = 0;
+                model.isReadonly = 0;
+                models.push(model);
+            });
+        });
+        if (omitted) warn(warnings, 'MOTOR_CONTROL_UNAVAILABLE', '部分电机未启用、映射不完整或标识冲突，已跳过其控制功能');
+        if (available && !selected) warn(warnings, 'MOTOR_CONTROL_AVAILABLE', '可选择导出电机控制功能，默认不包含');
+        if (available && selected) warn(warnings, 'MOTOR_CONTROL_REVIEW',
+            '请核对电机方向、行程、限位和急停。速度与脉冲的 0 至 65535 仅为原始编码范围，使用前须确认安全限值');
     }
 
     function buildThingsModels(input, warnings) {
@@ -292,8 +385,18 @@
                 }
                 var dataType = Number(mapping.dataType);
                 var datatype = (dataType === 4 || dataType === 7) ? 'decimal' : 'integer';
-                models.push(makeNumericProperty(mapping.sensorId, mapping.sensorId, datatype,
-                    usable(mapping.unit), explicitRange(mapping), warnings));
+                var range = explicitRange(mapping);
+                // Unscaled raw FC03/04 words have a known encoding, not a mechanical range.
+                if (!range && !hasKey(mapping, 'min') && !hasKey(mapping, 'max') && !hasKey(mapping, 'step') &&
+                    (task.functionCode === 3 || task.functionCode === 4) && mapping.dataType === 0 &&
+                    mapping.scaleFactor === 1 && mapping.decimalPlaces === 0 && mapping.unit === 'raw') {
+                    range = { min: 0, max: 65535, step: 1 };
+                }
+                // A task name identifies a single mapped reading only. Keep the
+                // actual wire identifier and avoid ambiguous labels for groups.
+                var label = mappings.length === 1 && usable(task.name);
+                models.push(makeNumericProperty(mapping.sensorId, label || mapping.sensorId, datatype,
+                    usable(mapping.unit), range, warnings));
             });
         });
         var peripherals = Array.isArray(input.peripherals) ? input.peripherals : [];
@@ -303,6 +406,7 @@
                 models.push(eventModel(peripheral, warnings));
             }
         });
+        appendMotorControls(input, models, warnings);
         var seen = Object.create(null);
         models.forEach(function (model) {
             var lower = String(model.identifier).toLowerCase();

@@ -174,6 +174,7 @@
         destroyDeviceControlPage: function(options) {
             options = options || {};
             this._dcLifecycleGeneration++;
+            document.getElementById('device-control-pending')?.replaceChildren();
             this._dcCancelPendingDelays();
             this._dcCancelInit(options.abortRequests !== false);
             this._dcModbusInitRunning = false;
@@ -497,6 +498,11 @@
             if (keepSse) this._setupSSE(true);
             var self = this;
             var controlsRes = null;
+            /* sensor-trends:start */
+            // The regular GET may be cached. Charge the whole fresh reload
+            // against the readings' safe age, including any retries.
+            var snapshotStart = options.noCache === true && typeof apiGetFresh === 'function' ? performance.now() : null;
+            /* sensor-trends:end */
             var modbusRes = null;
             var protocolConfigLoaded = false;
             var ensureActive = function() {
@@ -548,6 +554,10 @@
                 if (res.success === false) throw new Error(res.error || res.message || '请求失败');
                 var data = res.data || res;
                 if (!data || typeof data !== 'object') throw new Error('监测配置响应无效');
+                /* sensor-trends:start */
+                // Active SSE can update _controlData during Modbus initialization.
+                const sources = self._dcTrendSources?.(data, snapshotStart);
+                /* sensor-trends:end */
                 self._controlData = data;
                 // Finish the first real readback before exposing control cards.
                 // Failed reads retain unknown states and their existing retries.
@@ -556,6 +566,9 @@
                 try {
                     var html = self._renderControlPanel(data);
                     content.innerHTML = html;
+                    /* sensor-trends:start */
+                    self._dcBindTrends?.(content, sources, snapshotStart);
+                    /* sensor-trends:end */
                     self._dcRecoveryDelay = 2000;
                     self._dcApplyZoom();
                     self._dcApplyLayout();
@@ -650,17 +663,18 @@
                     ? self.promptPeriphExecRunValue({ ruleName: btn.getAttribute('data-name') || '' }) : '';
             }).then(function(value) {
                 if (value === null || !self._dcIsLifecycleActive(generation)) return;
-                var payload = { id: ruleId };
+                var payload = { id: ruleId, includeBoot: 1 };
                 if (value !== undefined && value !== '') payload.value = value;
                 return apiPost('/api/periph-exec/run', payload).then(function(res) {
                     if (!self._dcIsLifecycleActive(generation)) return;
                     var failed = res && ['failed', 'rejected', 'cancelled', 'timed_out'].includes(res.state);
                     if (!res || !res.success || failed) Notification.error(self._manualOutputMessage(res));
-                    else return self._observeManualOutput(res, () => self._dcIsLifecycleActive(generation));
+                    else return self._observeManualOutput(res, () => self._dcIsLifecycleActive(generation), ruleId);
                 });
             }).catch(function(err) {
                 if (!self._dcIsLifecycleActive(generation)) return;
-                Notification.error(self._manualOutputMessage(err?.data || err));
+                Notification.error(err?.data ? self._manualOutputMessage(err.data) :
+                    '未收到操作回执，请现场核对设备，不会自动重试输出');
             }).finally(function() {
                 if (self._dcRuleRuns.get(ruleId) === token) {
                     self._dcRuleRuns.delete(ruleId);
@@ -716,6 +730,10 @@
         },
 
         _dcStopAllAutoRefresh: function(keepSse) {
+            /* sensor-trends:start */
+            const selected = this._dcTrend?.();
+            this._dcTrendId = keepSse === undefined ? null : selected;
+            /* sensor-trends:end */
             this._dcMotorSyncToken = (this._dcMotorSyncToken || 0) + 1;
             var timers = this._dcAutoRefreshTimers || {};
             if (typeof this._closeSSE === 'function') this._closeSSE(keepSse);

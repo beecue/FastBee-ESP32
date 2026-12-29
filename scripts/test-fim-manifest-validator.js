@@ -8,6 +8,44 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const assert = require('node:assert/strict');
+const { identity, targets, official, environmentFor } = require('./lib/firmware-identity');
+
+assert.equal(official.length, 10);
+assert.equal(targets.length, 12);
+assert.equal(new Set(targets).size, 12);
+assert.equal(new Set(targets.map(env => identity(env).chip)).size, 5);
+for (const target of targets) {
+    const id = identity(target);
+    assert.equal(environmentFor(id.chip, id.flashMb, id.psramMb), target);
+    assert.equal(id.approved, official.includes(target));
+}
+const osptek = identity('esp32s3-F16R8', 'osptek-touch-lcd-4-pro');
+assert.deepEqual(identity('esp32s3-F16R8-osptek4pro'), osptek);
+assert.equal(osptek.imageId, 'esp32s3-F16R8/osptek4pro');
+assert.equal(osptek.approved, false);
+assert.throws(() => identity('esp32s3-F16R8-osptek4pro', 'screen'));
+assert.throws(() => identity('esp32s3-F16R8', ''));
+assert.throws(() => identity('esp32p4-F16R32', 'waveshare-p4-touch-7b'));
+assert.throws(() => environmentFor('esp32p4', 8, 32));
+assert.throws(() => environmentFor('esp32p4', '16', 32));
+assert.equal(identity('esp32p4-F16R32', 'hiwonder-p4c5-cam').approved, false);
+const kits = ['waveshare-p4-touch-7b', 'waveshare-p4-touch-7b-c'].map(key => identity('esp32p4-F32R32', key));
+assert.notEqual(kits[0].imageId, kits[1].imageId);
+assert.ok(kits.every(id => id.known && !id.approved));
+
+const boardImages = new Set(['screen', 'rgb-xip40-v12', 'osptek4pro'].map(suffix => {
+    const id = identity('esp32s3-F16R8-' + suffix);
+    assert.equal(id.env, 'esp32s3-F16R8');
+    assert.equal(id.approved, false);
+    return id.imageId;
+}));
+assert.equal(boardImages.size, 3);
+for (const env of ['esp32p4-F16R32', 'esp32p4-F32R32', 'esp32s3-F8R4']) {
+    assert.equal(identity(env).approved, false);
+}
+assert.equal(identity('esp32p4-F32R32').flashMb, 32);
+assert.throws(() => identity('esp32s3-F16R8-unknown'));
 
 const ROOT = path.resolve(__dirname, '..');
 const VALIDATOR = path.join(__dirname, 'validate-fim-manifest.js');
@@ -53,6 +91,24 @@ try {
         throw new Error(`valid online-flasher manifest was rejected:\n${valid.stdout}${valid.stderr}`);
     }
 
+    const online = entries.map(entry => ({ ...entry, role: 'merged', address: '0x0',
+        variant: entry.env.split('-')[0], psramMb: Number(entry.env.split('R')[1]) }));
+    fs.writeFileSync(path.join(tempRoot, 'manifest.json'), JSON.stringify({ files: online }));
+    assert.equal(runValidator(tempRoot).status, 0);
+    for (const change of [
+        files => files.push(files[0]),
+        files => { files[0].psramMb = 4; },
+        files => { files[0].sha256 = '0'.repeat(64); },
+        files => { files[0].variant = 'esp32p4'; },
+        files => { files[0].path = files[3].path; },
+        files => { files[0].role = 'app'; },
+        files => { files[0].address = '0x10000'; }
+    ]) {
+        const files = structuredClone(online);
+        change(files);
+        fs.writeFileSync(path.join(tempRoot, 'manifest.json'), JSON.stringify({ files }));
+        if (runValidator(tempRoot).status === 0) throw new Error('Accepted invalid manifest ' + change);
+    }
     const releaseEntries = entries.map((entry) => ({
         environment: entry.env,
         releaseFile: entry.path,

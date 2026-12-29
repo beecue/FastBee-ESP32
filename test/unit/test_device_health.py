@@ -576,6 +576,46 @@ const { DeviceHealthChecker } = require('./scripts/test-device-health.js');
         out = subprocess.run(["node", "-e", script], cwd=ROOT, check=True, capture_output=True, timeout=10)
         self.assertNotIn(b'fixture-private', out.stdout + out.stderr)
 
+    def test_serial_exception_preserves_partial_group_both_clocks_and_gate_failure(self):
+        script = r"""
+const { EventEmitter } = require('events');
+const { PassThrough } = require('stream');
+require('child_process').spawn = () => {
+  const child = new EventEmitter();
+  child.stdout = new PassThrough();
+  child.stderr = new PassThrough();
+  child.kill = () => child.emit('close', null);
+  process.nextTick(() => {
+    child.stdout.write('[METRICS] heap=45000 up=1s d6Ms=4294900000 d6Flags=4\n');
+    child.stdout.write('Health: full stack sample ok: tasks=12 minHwm=1024B took=20us\n');
+    child.stdout.write('Health: full stack sample ok: tasks=12 minHwm=1024B took=20us[MQTT] private-fixture\n');
+    child.stdout.write('Health: task stack low: num=3 prio=1 state=2 hwm=4');
+    child.stdout.write('00B owner=unknown\nHealth: full stack sample: 1/12');
+    child.stderr.write('private-fixture ClearCo');
+    child.stderr.write('mmError failed');
+  });
+  return child;
+};
+const {DeviceHealthChecker} = require('./scripts/test-device-health.js');
+new DeviceHealthChecker().captureRestricted('COM99', []).then(x => console.log(JSON.stringify(x)));
+"""
+        proc = subprocess.run(["node", "-e", script], cwd=ROOT, check=True, timeout=10,
+                              capture_output=True, text=True, encoding="utf-8")
+        self.assertNotIn("private-fixture", proc.stdout + proc.stderr)
+        out = json.loads(proc.stdout)
+        self.assertEqual("error", out["status"])
+        self.assertEqual("ClearCommError", out["capture"]["failure"])
+        self.assertFalse(out["capture"]["completed"])
+        for key in ("wallMs", "processMs"):
+            self.assertGreaterEqual(out["capture"][key], 0)
+        stack = out["telemetry"]["taskStack"]
+        self.assertEqual(1, stack["validGroups"])
+        self.assertEqual(1, stack["incompleteGroups"])
+        self.assertEqual(2, stack["badFrames"])
+        self.assertEqual(400, stack["observedMinimumBytes"])
+        self.assertEqual(4, stack["initialGateFlags"])
+        self.assertFalse(stack["continuous24h"])
+
     def test_no_reconnect_rejects_early_close_even_with_healthy_data(self):
         script = r"""
 const { EventEmitter } = require('events');

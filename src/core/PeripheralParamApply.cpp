@@ -1,4 +1,7 @@
 #include "core/PeripheralParamApply.h"
+#if FASTBEE_ENABLE_CAMERA
+#include "core/CameraPeripheral.h"
+#endif
 #include "core/ChipConfig.h"
 #include "core/H1ParameterContract.h"
 #include "core/Pca9685ConfigSupport.h"
@@ -86,10 +89,15 @@ bool applyP1PeripheralParams(const PeripheralFormFields& form,
         if (resetDefaults) initializeLcd1602Defaults(config);
         const int cols = form.intValue("cols", config.params.lcd1602.cols);
         const int rows = form.intValue("rows", config.params.lcd1602.rows);
-        const int address = form.intValue("address", config.params.lcd1602.address);
+        int address = config.params.lcd1602.address;
+        if (form.has("address")) {
+            // The form contract is decimal. Reject partial conversions such as "39x".
+            const String raw = form.value("address", "");
+            address = raw.length() == 2 && raw[0] >= '0' && raw[0] <= '9' && raw[1] >= '0' && raw[1] <= '9'
+                ? (raw[0] - '0') * 10 + raw[1] - '0' : 0;
+        }
         if (!((cols == 16 && rows == 2) || (cols == 20 && rows == 4)) ||
-            (address != 0 && !((address >= 0x20 && address <= 0x27) ||
-                               (address >= 0x38 && address <= 0x3F)))) {
+            !validLcd1602Address(address)) {
             errorMsg = "INVALID_LCD1602_CONFIG: 尺寸或 I2C 地址无效";
             return false;
         }
@@ -286,10 +294,43 @@ bool applyDisplayRequestParameters(const PeripheralFormFields& form,
     backend.toLowerCase();
     driver.toLowerCase();
     touch.toLowerCase();
-    const bool rgb = backend == "rgb" && driver == "st7701";
-    if ((!rgb && (backend != "spi_tft" ||
-        (driver != "st7789" && driver != "ili9341"))) ||
-        (touch != "none" && touch != "gt911" && touch != "ft6336u")) {
+#if FASTBEE_ENABLE_RGB_800X480
+    const bool directRgb = backend == "rgb" && driver == "rgb565";
+    // A same-ID edit to SPI omits the hidden RGB inputs. Reset their fallbacks
+    // on the candidate only. Explicit form values still go through validation.
+    if (backend == "spi_tft" && params.matchesRgb800()) {
+        copyPeripheralConfigText(params.rgbInitProfile, "st7701_type1");
+        params.rgbFrequency = 0;
+        params.hsyncFrontPorch = params.hsyncPulseWidth = params.hsyncBackPorch = 0;
+        params.vsyncFrontPorch = params.vsyncPulseWidth = params.vsyncBackPorch = 0;
+        params.pclkActiveNeg = false;
+        memset(params.rgbDataPins, -1, sizeof(params.rgbDataPins));
+        params.rgbDe = params.rgbVsync = params.rgbHsync = params.rgbPclk = -1;
+    }
+#else
+    constexpr bool directRgb = false;
+#endif
+#if FASTBEE_ENABLE_ST7796
+    const bool st7796 = backend == "spi_tft" && driver == "st7796";
+#else
+    constexpr bool st7796 = false;
+#endif
+    const bool rgb = directRgb || (backend == "rgb" && driver == "st7701");
+#if FASTBEE_JC_P4_DISPLAY
+    const bool dsi = backend == "dsi" && driver == "jd9165";
+#else
+    constexpr bool dsi = false;
+#endif
+    if ((!rgb && !dsi && (backend != "spi_tft" ||
+        (driver != "st7789" && driver != "ili9341" && !st7796))) ||
+        (touch != "none" && touch != "gt911" && touch != "ft6336u"
+#if FASTBEE_ENABLE_CST816D
+         && !(backend == "spi_tft" && touch == "cst816d")
+#endif
+#if FASTBEE_ENABLE_SCREEN_UI && CHIP_IS_ESP32S3 && !FASTBEE_BOARD_OSPTEK_4PRO
+         && touch != "xpt2046"
+#endif
+        )) {
         error = "DISPLAY_BACKEND_UNSUPPORTED: unknown driver or touch controller";
         return false;
     }
@@ -298,10 +339,12 @@ bool applyDisplayRequestParameters(const PeripheralFormFields& form,
     int32_t backlightChannel, spiFrequency, i2cFrequency;
     int32_t mosi, sclk, cs, dc, rst, backlight;
     int32_t touchSda, touchScl, touchInt, touchRst;
+    const int32_t fixedWidth = dsi ? 1024 : directRgb ? 800 : rgb ? 480 : st7796 ? 320 : 0;
+    const int32_t fixedHeight = dsi ? 600 : (rgb || st7796) ? 480 : 0;
     if (!readDisplayRequestInteger(form, "width", params.width,
-            rgb ? 480 : 128, rgb ? 480 : 320, width, error) ||
+            fixedWidth ? fixedWidth : 128, fixedWidth ? fixedWidth : 320, width, error) ||
         !readDisplayRequestInteger(form, "height", params.height,
-            rgb ? 480 : 128, rgb ? 480 : 320, height, error) ||
+            fixedHeight ? fixedHeight : 128, fixedHeight ? fixedHeight : 320, height, error) ||
         !readDisplayRequestInteger(form, "rotation", params.rotation,
             0, 3, rotation, error) ||
         !readDisplayRequestInteger(form, "colorDepth", params.colorDepth,
@@ -313,7 +356,7 @@ bool applyDisplayRequestParameters(const PeripheralFormFields& form,
         !readDisplayRequestInteger(form, "backlightChannel", params.backlightChannel,
             0, CHIP_MAX_PWM_CH > 0 ? CHIP_MAX_PWM_CH - 1 : 0, backlightChannel, error) ||
         !readDisplayRequestInteger(form, "spiFrequency",
-            static_cast<int32_t>(params.spiFrequency), 1000000, 80000000,
+            static_cast<int32_t>(params.spiFrequency), 1000000, st7796 ? 12000000 : 80000000,
             spiFrequency, error) ||
         !readDisplayRequestInteger(form, "i2cFrequency",
             static_cast<int32_t>(params.i2cFrequency), 100000, 400000,
@@ -376,7 +419,7 @@ bool applyDisplayRequestParameters(const PeripheralFormFields& form,
     const bool invalidProfile = !rgb || control != "pca9557" || profile != "osptek_395_st7701s";
 #else
     const bool invalidProfile = (control != "none" && control != "tca9554" && control != "ch32v003") ||
-        profile != "st7701_type1";
+        profile != (directRgb ? "rgb_800x480" : "st7701_type1");
 #endif
     if (invalidProfile) {
         error = "DISPLAY_PARAMS_INVALID: unsupported controlBackend or rgbInitProfile";
@@ -396,7 +439,7 @@ bool applyDisplayRequestParameters(const PeripheralFormFields& form,
 #if FASTBEE_BOARD_OSPTEK_4PRO
     READ_DISPLAY_EXTRA(rgbFrequency, minClock, 21000000);
 #else
-    READ_DISPLAY_EXTRA(rgbFrequency, minClock, 16000000);
+    READ_DISPLAY_EXTRA(rgbFrequency, minClock, directRgb ? 18000000 : 16000000);
 #endif
     READ_DISPLAY_EXTRA(hsyncFrontPorch, 0, 1023);
     READ_DISPLAY_EXTRA(hsyncPulseWidth, rgb ? 1 : 0, 1023);
@@ -419,6 +462,28 @@ bool applyDisplayRequestParameters(const PeripheralFormFields& form,
     READ_DISPLAY_EXTRA(controlInactiveMask, 0, 255);
     READ_DISPLAY_EXTRA(controlTouchIntMask, 0, 255);
     READ_DISPLAY_EXTRA(controlCsMask, 0, 255);
+#if FASTBEE_ENABLE_SCREEN_UI && CHIP_IS_ESP32S3 && !FASTBEE_BOARD_OSPTEK_4PRO
+    if (params.usesXpt2046()) {
+        if (!config.params.display.usesXpt2046() &&
+            (!form.has("touchCs") || !form.has("touchMiso") || !form.has("touchSwapXY") ||
+             !form.has("touchXMin") || !form.has("touchXMax") ||
+             !form.has("touchYMin") || !form.has("touchYMax"))) {
+            error = "DISPLAY_XPT2046_CALIBRATION_REQUIRED";
+            return false;
+        }
+        READ_DISPLAY_EXTRA(touchCs, 0, 127);
+        READ_DISPLAY_EXTRA(touchMiso, 0, 127);
+        READ_DISPLAY_EXTRA(touchSwapXY, 0, 1);
+        READ_DISPLAY_EXTRA(touchXMin, 0, 4095);
+        READ_DISPLAY_EXTRA(touchXMax, 0, 4095);
+        READ_DISPLAY_EXTRA(touchYMin, 0, 4095);
+        READ_DISPLAY_EXTRA(touchYMax, 0, 4095);
+        if (!params.xptCalibrationValid()) {
+            error = "DISPLAY_XPT2046_INVALID";
+            return false;
+        }
+    }
+#endif
 #undef READ_DISPLAY_EXTRA
     if (!params.controlMasksDisjoint()) {
         error = "DISPLAY_CONTROL_INVALID: control masks must be disjoint";
@@ -599,10 +664,76 @@ bool applyIoPeripheralRequestParameters(const PeripheralFormFields& form,
     return true;
 }
 
+#if FASTBEE_ENABLE_UART_FRAMES
+static bool applyFrameSettings(const PeripheralFormFields& form, PeripheralConfig& config, String& error) {
+    auto& u = config.params.uart;
+    uint32_t mode, baud, bits, stops, parity;
+    if (!readIoFormInteger(form, "frameMode", u.frame.mode, 0, 2, mode, error)) return false;
+    if (!mode) {
+        if (u.frame.mode || form.has("frameHead") || form.has("framePeriod") ||
+            form.has("frameNode") || form.has("frameBatch") || form.has("frameLength") ||
+            form.has("frameLittle") || form.has("frameOffset")) {
+            error = "UART_FRAME_MODE_REQUIRED";
+            return false;
+        }
+        return true;
+    }
+    if (u.frame.mode && mode != u.frame.mode) { error = "UART_FRAME_RECREATE_REQUIRED"; return false; }
+    // Check original text before any narrow assignment from the legacy parser.
+    if (!readIoFormInteger(form, "baudRate", u.baudRate, 9600, 115200, baud, error) ||
+        !readIoFormInteger(form, "dataBits", u.dataBits, 8, 8, bits, error) ||
+        !readIoFormInteger(form, "parity", u.parity, 0, 2, parity, error) ||
+        !readIoFormInteger(form, "stopBits", u.stopBits, 1, 2, stops, error)) return false;
+    uint32_t period;
+    if (!readIoFormInteger(form, "framePeriod", u.frame.periodSec, 1, 65535, period, error)) return false;
+    UartFrames::Settings s{};
+    s.mode = static_cast<uint8_t>(mode);
+    s.periodSec = static_cast<uint16_t>(period);
+    if (mode == UartFrames::Binary) {
+        if (form.has("frameNode") || form.has("frameBatch")) { error = "UART_FRAME_MIXED"; return false; }
+        uint32_t head, len, offset, little;
+        if (!readIoFormInteger(form, "frameHead", u.frame.mode ? u.frame.head : 256, 0, 255, head, error, true) ||
+            !readIoFormInteger(form, "frameLength", u.frame.fixedLength, 0, 96, len, error) ||
+            !readIoFormInteger(form, "frameOffset", u.frame.offset, 0, 94, offset, error) ||
+            !readIoFormInteger(form, "frameLittle", u.frame.littleEndian, 0, 1, little, error)) return false;
+        s.head = static_cast<uint8_t>(head);
+        s.fixedLength = static_cast<uint8_t>(len);
+        s.offset = static_cast<uint8_t>(offset);
+        s.littleEndian = static_cast<uint8_t>(little);
+    }
+#if FASTBEE_ENABLE_LORA_UART
+    else if (mode == UartFrames::LoRa) {
+        if (form.has("frameHead") || form.has("frameLength") ||
+            form.has("frameOffset") || form.has("frameLittle")) { error = "UART_FRAME_MIXED"; return false; }
+        uint32_t node, batch;
+        if (!readIoFormInteger(form, "frameNode", u.frame.node, 1, 65535, node, error) ||
+            !readIoFormInteger(form, "frameBatch", u.frame.batch, 1, 65535, batch, error)) return false;
+        s.node = static_cast<uint16_t>(node);
+        s.batch = static_cast<uint16_t>(batch);
+        if (!UartFrames::confirmBatch(u.frame, s, form.has("frameBatch"))) {
+            error = "UART_FRAME_NEW_BATCH_REQUIRED";
+            return false;
+        }
+    }
+#endif
+    if (!UartFrames::valid(s)) { error = "UART_FRAME_INVALID"; return false; }
+    u.baudRate = baud;
+    u.dataBits = static_cast<uint8_t>(bits);
+    u.stopBits = static_cast<uint8_t>(stops);
+    u.parity = static_cast<uint8_t>(parity);
+    u.frame = s;
+    return true;
+}
+#endif
+
 bool applyPeripheralRequestParameters(const PeripheralFormFields& form,
                                       PeripheralConfig& config,
                                       bool resetDefaults,
                                       String& errorMsg) {
+#if FASTBEE_ENABLE_CAMERA
+    if (config.type == PeripheralType::CAMERA)
+        return Camera::applyInstance(form, config, resetDefaults, errorMsg);
+#endif
     if (config.type == PeripheralType::SCREEN_DISPLAY) {
         if (!applyDisplayRequestParameters(form, config,
                                            resetDefaults, errorMsg)) {
@@ -621,6 +752,11 @@ bool applyPeripheralRequestParameters(const PeripheralFormFields& form,
                 config.params.uart.stopBits : UART_DEFAULT_STOP_BITS);
         config.params.uart.parity = form.intValue(
             "parity", config.params.uart.parity);
+#if FASTBEE_ENABLE_UART_FRAMES
+        if (!applyFrameSettings(form, config, errorMsg)) return false;
+#else
+        if (form.has("frameMode")) { errorMsg = "UART_FRAME_NOT_COMPILED"; return false; }
+#endif
     } else if (config.type == PeripheralType::ENCODER) {
         if (resetDefaults) initializeEncoderDefaults(config);
         const int resolution = form.intValue(

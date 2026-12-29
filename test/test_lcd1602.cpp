@@ -4,14 +4,16 @@
  * 
  * 测试内容（纯逻辑，不依赖硬件）：
  * - 行偏移地址计算
- * - I2C 地址自动检测范围
+ * - I2C 候选地址范围
  * - 文本截断逻辑
  * - 外设类型枚举集成
  */
 
+#define FASTBEE_ENABLE_LCD1602 1
 #include <unity.h>
 #include <Arduino.h>
 #include "core/PeripheralTypes.h"
+#include "peripherals/drivers/LCD1602Driver.h"
 
 void test_lcd1602_group();
 
@@ -146,23 +148,16 @@ static void test_lcd1602_from_int() {
 // TEST GROUP: 配置参数默认值
 // ============================================================
 
-struct MirrorLCD1602Config {
-    uint8_t cols = 16;
-    uint8_t rows = 2;
-    uint8_t i2cAddress = 0x27;
-    bool backlight = true;
-};
-
 static void test_lcd1602_config_defaults() {
-    MirrorLCD1602Config config;
+    LCD1602Config config;
     TEST_ASSERT_EQUAL(16, config.cols);
     TEST_ASSERT_EQUAL(2, config.rows);
-    TEST_ASSERT_EQUAL(0x27, config.i2cAddress);
+    TEST_ASSERT_EQUAL(0, config.i2cAddress);
     TEST_ASSERT_TRUE(config.backlight);
 }
 
 static void test_lcd1602_config_20x4() {
-    MirrorLCD1602Config config;
+    LCD1602Config config;
     config.cols = 20;
     config.rows = 4;
     TEST_ASSERT_EQUAL(20, config.cols);

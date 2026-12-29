@@ -2,6 +2,8 @@
 
 import json
 import re
+import shutil
+import subprocess
 import unittest
 from pathlib import Path
 
@@ -154,13 +156,24 @@ class McpConfigRouteContractTests(unittest.TestCase):
         for token in (
             "prepareConfigurationImport", "commitConfigurationImport",
             "importConfiguration", "importConfigurationFile", "updateAndSave",
-            "estimateFromJson", "saveProtocolConfig", "ConfigMigration::validateGraph",
+            "prepareFeatureWrite", "saveProtocolConfig", "ConfigMigration::validateGraph",
             "restoreMaskedSecrets",
         ):
             self.assertIn(token, source)
         self.assertNotIn("FILE_WRITE", source)
         self.assertNotIn("SystemRebooter", source)
         self.assertNotIn("ESP.restart", source)
+
+    def test_feature_preflight_and_commit_recheck_the_same_transaction_budget(self):
+        source = read(SERVICE_CPP)
+        adapter = source[source.index("class FeatureAdapter final"):source.index("class PeripheralAdapter final")]
+        for method in (r"bool preflightSection\(", r"ManagedAdapterApplyResult applySection\("):
+            body = function_body(adapter, method)
+            self.assertIn("prepareFeatureWrite(candidate,", body)
+        self.assertNotIn("estimateFromJson", adapter)
+        self.assertNotIn("estimateRamB", adapter)
+        self.assertIn("manager.updateAndSave(", adapter)
+        self.assertIn("ManagedAdapterApplyStatus::PendingRestart", adapter)
 
     def test_migration_review_does_not_overlap_candidate_graph(self):
         source = read(SERVICE_CPP)
@@ -224,6 +237,19 @@ class McpConfigRouteContractTests(unittest.TestCase):
         self.assertIn("selected(manifest,1)&&", source)
         self.assertIn("!readJson(effectivePath(manifest,1),graph.features", source)
         self.assertIn("manager.isUserEnabled(key)", source)
+
+    def test_managed_feature_projection_precedes_staging_and_is_scoped_to_mcp(self):
+        source = read(SERVICE_CPP)
+        build = function_body(source, r"ManagedConfigApplyService::buildCandidate\(")
+        self.assertLess(build.index("candidate.adapter->validate("), build.index("FeatureAdapter::normalizeCandidate("))
+        review = function_body(source, r"ManagedConfigApplyService::reviewMigrationCandidates\(")
+        self.assertLess(review.index("review.preserveManagedFeatureIntent = true"),
+                        review.index("ConfigMigration::validateGraph"))
+        self.assertIn("bool preserveManagedFeatureIntent = false", read(ROOT / "include/systems/ConfigMigrationValidation.h"))
+        self.assertNotIn("preserveManagedFeatureIntent", read(ROOT / "src/network/handlers/ConfigMigrationRoutes.cpp"))
+        preflight = function_body(source, r"ManagedConfigApplyService::combinedPreflight\(")
+        self.assertLess(preflight.index("panel.adapter->preflight("), preflight.index("reviewMigrationCandidates("))
+        self.assertIn('output["pendingRestart"] = true', preflight)
 
     def test_feature_review_releases_feature_document_before_peripheral_workspace(self):
         source = read(ROOT / "src/systems/ConfigMigrationValidation.cpp")
@@ -322,6 +348,35 @@ class McpConfigRouteContractTests(unittest.TestCase):
         self.assertIn("RuleScriptManager::getInstance().getRulesRef()", source)
         self.assertIn("if(selected(manifest,4))", source)
         self.assertIn("#include \"core/RuleScriptManager.h\"", source)
+
+    def test_trimmed_rule_scripts_keep_snapshot_but_reject_writes_and_imports(self):
+        compiler = shutil.which("g++") or shutil.which("clang++")
+        self.assertTrue(compiler, "C++ preprocessor required")
+        # Isolate the real guards from platform headers. Check both branches
+        # so moving a reference outside the feature guard is detected.
+        source = "\n".join(read(ROOT / path) for path in (
+            "include/core/RuleScript.h", "src/core/ManagedConfigApplyService.cpp",
+            "src/systems/ConfigMigrationValidation.cpp"))
+        source = re.sub(r"^\s*#include[^\n]*", "", source, flags=re.MULTILINE)
+        for enabled in (0, 1):
+            with self.subTest(enabled=enabled):
+                result = subprocess.run(
+                    [compiler, "-E", "-P", "-x", "c++", "-DFASTBEE_ENABLE_MCP_CONFIG=1",
+                     "-DFASTBEE_ENABLE_CONFIG_TRANSFER=1", f"-DFASTBEE_ENABLE_RULE_SCRIPT={enabled}", "-"],
+                    input=source, text=True, encoding="utf-8", capture_output=True, timeout=20, check=True)
+                body = result.stdout
+                adapter = body.split("class RuleScriptAdapter final", 1)[1].split("class PeriphExecAdapter", 1)[0]
+                self.assertIn('"/config/rule_scripts.json"', adapter)
+                self.assertIn("StorageSectionAdapter::readRaw", adapter)
+                self.assertIn(f"!{enabled}", adapter)
+                if enabled:
+                    self.assertIn("RuleScriptManager::getInstance().importConfiguration", adapter)
+                    self.assertIn("RuleScriptManager::getInstance().getRulesRef()", body)
+                else:
+                    self.assertNotIn("RuleScriptManager", body)
+                    self.assertNotIn("RuleScriptMap", body)
+                    self.assertIn("ManagedAdapterApplyStatus::Rejected", adapter)
+                    self.assertIn("MIGRATION_RULE_SCRIPT_UNAVAILABLE", body)
 
     def test_device_matrix_contains_safe_capabilities_and_snapshot_checks(self):
         matrix = json.loads(read(ROOT / "scripts/device-api-test-matrix.json"))
@@ -432,8 +487,48 @@ class McpConfigRouteContractTests(unittest.TestCase):
 
     def test_internal_uncompiled_feature_intent_does_not_block_unrelated_config(self):
         service = read(SERVICE_CPP)
-        self.assertRegex(service, r"enabled[^\n]*&&[^\n]*metadata->displayName[^\n]*&&\s*!metadata->compiled")
+        features = service[service.index("class FeatureAdapter final"):service.index("class PeripheralAdapter final")]
+        validate = function_body(features, r"bool validateSection\(")
+        # A full snapshot can echo a dormant selection. Changing that selection
+        # must fail, even for an internal feature that has no display name.
+        changed = 'constboolchanged=row.value()["enabled"].as<bool>()!=manager.isUserEnabled(metadata->key);'
+        unavailable = (
+            'if(changed&&(!metadata->compiled||(!metadata->displayName&&metadata->dependsOn&&'
+            '!candidate["features"][metadata->dependsOn]["enabled"].is<bool>()))){'
+            'error="MIGRATION_FEATURE_UNAVAILABLE";returnfalse;}'
+        )
+        # Local-only radio trials can reject changes before the common guard.
+        # Check each supported build independently, including both trials off.
+        compiler = shutil.which("g++") or shutil.which("clang++")
+        self.assertTrue(compiler, "C++ preprocessor required")
+        trials = {"WIFI_CSI": "wifiCsi", "ESP_NOW": "espNow"}
+        for active in (None, *trials):
+            with self.subTest(active=active):
+                flags = [f"-DFASTBEE_ENABLE_{name}={int(name == active)}" for name in trials]
+                result = subprocess.run(
+                    [compiler, "-E", "-P", "-x", "c++", *flags, "-"],
+                    input=validate, text=True, encoding="utf-8", capture_output=True, timeout=20, check=True)
+                compact = re.sub(r"\s+", "", result.stdout)
+                start = compact.index(changed) + len(changed)
+                end = compact.index(unavailable, start)
+                intervening = compact[start:end]
+                self.assertNotRegex(intervening, r"continue;|break;|returntrue;")
+                for name, key in trials.items():
+                    error = f'{name}_LOCAL_CONFIG_REQUIRED'
+                    if name == active:
+                        self.assertIn(
+                            f'if(changed&&!std::strcmp(metadata->key,"{key}")){{error="{error}";returnfalse;}}',
+                            intervening,
+                        )
+                    else:
+                        self.assertNotIn(error, compact)
         migration = read(ROOT / "src/systems/ConfigMigrationValidation.cpp")
+        self.assertIn(
+            'if(preserveManagedFeatureIntent&&!feature->compiled){'
+            'if(enabled!=manager.isUserEnabled(feature->key))returnfail(error,"MIGRATION_FEATURE_UNAVAILABLE");'
+            'continue;}',
+            re.sub(r"\s+", "", migration),
+        )
         self.assertIn("feature->displayName && !feature->compiled", migration)
 
     def test_legacy_screen_panel_without_touch_migration_remains_readable(self):
@@ -449,6 +544,27 @@ class McpConfigRouteContractTests(unittest.TestCase):
     def test_legacy_null_rule_script_list_is_an_empty_collection(self):
         migration = read(ROOT / "src/systems/ConfigMigrationValidation.cpp")
         self.assertIn('document.size()==1&&document["rules"].isNull()', migration)
+
+    def test_local_camera_and_mqtt_guards_cover_production_apply_and_rollback(self):
+        # Native fixtures exercise candidate construction and temporary tests.
+        # Firmware adapters must repeat the check when called directly by rollback.
+        service = read(SERVICE_CPP)
+        features = service[service.index("class FeatureAdapter final"):service.index("class PeripheralAdapter final")]
+        validate = function_body(features, r"bool validateSection\(")
+        apply = function_body(features, r"ManagedAdapterApplyResult applySection\(")
+        self.assertIn('managedCameraAllowed(candidate["features"]["camera"],', validate)
+        self.assertIn('manager.isUserEnabled("camera") || manager.matchesDormantCameraChoice(true)', validate)
+        self.assertLess(apply.index("!validateSection(candidate, error)"), apply.index("manager.updateAndSave("))
+        protocol = service[service.index("class ProtocolAdapter final"):]
+        apply = function_body(protocol, r"ManagedAdapterApplyResult applySection\(")
+        check = apply.index('managedMqttUpdateAllowed(current["mqtt"], document["mqtt"])')
+        self.assertLess(apply.index("restoreMaskedSecrets("), check)
+        self.assertLess(check, apply.index("saveProtocolConfig("))
+        secret = function_body(protocol, r"bool writeSecret\(")
+        for writer in (apply, secret):
+            self.assertIn('!managedMqttProtected(document["mqtt"])) manager_->requestMqttRestartAsync()', writer)
+        probe = function_body(service, r"ManagedConfigApplyService::mqttTest\(")
+        self.assertLess(probe.index('managedMqttProtected(currentConfig["mqtt"])'), probe.index("staged.set(mqtt)"))
 
     def test_mqtt_test_route_is_bounded_and_uses_production_lifecycle(self):
         handler = read(HANDLER_CPP)

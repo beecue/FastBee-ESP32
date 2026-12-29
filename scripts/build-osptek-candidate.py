@@ -8,10 +8,9 @@ import shutil
 import subprocess
 import sys
 
-from platformio.project.config import ProjectConfig
-
-
-ENV = 'esp32s3-F16R8-osptek4pro'
+ENV = 'esp32s3-F16R8'
+PROFILE = 'osptek-touch-lcd-4-pro'
+IMAGE_ID = ENV + '/osptek4pro'
 ROOT = Path(__file__).resolve().parents[1]
 CACHE = ROOT / 'fastbee-screen-build'
 ARTIFACTS = ROOT / 'artifacts'
@@ -43,7 +42,39 @@ def copy_inputs(source, dest):
     shutil.copyfile(source / 'platformio.ini', dest / 'platformio.ini')
 
 
+def board_flags(base_flags):
+    """Keep the original board profile independent of general S3 Web defaults."""
+    overrides = ['ARDUINO_USB_CDC_ON_BOOT', 'ARDUINO_USB_MODE', 'FASTBEE_ENABLE_CELLULAR', 'FASTBEE_ENABLE_ETHERNET',
+                 'FASTBEE_RGB_RESTART_ON_DEMAND', 'FASTBEE_ENABLE_AUDIO', 'FASTBEE_ENABLE_VOICE_CHAT',
+                 'FASTBEE_ENABLE_WIFI_MAP', 'FASTBEE_ENABLE_SENSOR_TRENDS', 'FASTBEE_ENABLE_ENGINEERING_PREVIEW']
+    flags = [f for f in base_flags if not any(f.startswith('-D' + key + '=') for key in overrides)]
+    flags += ['-DARDUINO_USB_MODE=1', '-DARDUINO_USB_CDC_ON_BOOT=0', '-DFASTBEE_ENABLE_ETHERNET=0', '-DFASTBEE_ENABLE_CELLULAR=0',
+              '-DFASTBEE_BOARD_OSPTEK_4PRO=1', '-DFASTBEE_ENABLE_AUDIO=1', '-DFASTBEE_ENABLE_VOICE_CHAT=1',
+              '-DFASTBEE_RGB_BOUNCE_LINES=16', '-DFASTBEE_RGB_REQUIRE_BOUNCE=1', '-DFASTBEE_RGB_SCAN_TELEMETRY=1']
+    return flags
+
+
+def profile_ini(source, flags, custom):
+    """Override only the isolated copy of the capacity environment."""
+    section = '[env:' + ENV + ']'
+    require(source.count(section) == 1 and 'custom_sdkconfig' not in source.split(section)[1].split('\n[')[0],
+            'Missing or ambiguous S3 environment')
+    prefix, body = source.split(section)
+    block, separator, tail = body.partition('\n[')
+    require('FASTBEE_CUSTOM_FEATURES' not in block and
+            not any(flag.startswith('-DFASTBEE_CUSTOM_FEATURES') for flag in flags),
+            'Reset custom esp32s3-F16R8 features before building the OSPTek profile')
+    matches = list(re.finditer(r'(?m)^build_flags[ \t]*=[^\n]*(?:\n[ \t]+[^\n]*)*', block))
+    require(len(matches) == 1, 'Expected exactly one S3 build_flags setting')
+    match = matches[0]
+    config = ('build_flags =\n    ' + '\n    '.join(flags) + '\ncustom_sdkconfig =\n    ' +
+              '\n    '.join(s.strip() for s in custom.strip().splitlines()))
+    return prefix + section + block[:match.start()] + config + block[match.end():] + separator + tail
+
+
 def main(candidate, report):
+    from platformio.project.config import ProjectConfig
+
     base = json.loads((ARTIFACTS / 'rgb-xip40-v12-revalidated-r14.json').read_text('utf-8-sig'))
     sdk = Path(base['fullSdkconfig'])
     header = Path(base['resolvedSdkconfigSource'])
@@ -69,6 +100,8 @@ def main(candidate, report):
         report['inputSnapshot'] = inputs.relative_to(ROOT).as_posix()
     copy_inputs(inputs, project)
     require(digest(project) == report['sourceDigest'], 'Inputs changed while copying')
+    # The generic build and every board profile must have distinct object trees.
+    os.environ['PLATFORMIO_BUILD_DIR'] = str(project / 'build')
     # Start each candidate with the current canonical dependencies. The older
     # screen variant may carry a different patch history even at the same version.
     canonical = ROOT / '.pio/libdeps/esp32s3-F16R8'
@@ -84,23 +117,17 @@ def main(candidate, report):
     custom = original.get('env:esp32s3-F16R8-rgb-xip40-v12', 'custom_sdkconfig')
     # Resolve the canonical flags before overriding board-specific console/network pins.
     base_flags = ProjectConfig(str(project / 'platformio.ini')).get('env:esp32s3-F16R8', 'build_flags')
-    overrides = ['ARDUINO_USB_CDC_ON_BOOT', 'ARDUINO_USB_MODE', 'FASTBEE_ENABLE_CELLULAR', 'FASTBEE_ENABLE_ETHERNET',
-                 'FASTBEE_RGB_RESTART_ON_DEMAND', 'FASTBEE_ENABLE_AUDIO', 'FASTBEE_ENABLE_VOICE_CHAT']
-    flags = [f for f in base_flags if not any(f.startswith('-D' + key + '=') for key in overrides)]
-    flags += ['-DARDUINO_USB_MODE=1', '-DARDUINO_USB_CDC_ON_BOOT=0', '-DFASTBEE_ENABLE_ETHERNET=0', '-DFASTBEE_ENABLE_CELLULAR=0',
-              '-DFASTBEE_BOARD_OSPTEK_4PRO=1', '-DFASTBEE_ENABLE_AUDIO=1', '-DFASTBEE_ENABLE_VOICE_CHAT=1',
-              '-DFASTBEE_RGB_BOUNCE_LINES=16', '-DFASTBEE_RGB_REQUIRE_BOUNCE=1', '-DFASTBEE_RGB_SCAN_TELEMETRY=1']
+    flags = board_flags(base_flags)
     if os.environ.get('FASTBEE_OSPTEK_ACCEPTANCE') == '1':
         flags.append('-DFASTBEE_OSPTEK_ACCEPTANCE=1')
-    require('-DFASTBEE_ENABLE_AI=1' in flags, 'Missing S3 AI compatibility flag')
+    require('-DFASTBEE_ENABLE_AI=0' in flags and '-DFASTBEE_ENABLE_MCP_CONFIG=1' in flags,
+            'Expected the S3 online-only assistant and MCP bridge')
     ini = ARTIFACTS / ('platformio-' + candidate + '.ini')
     with ini.open('x', encoding='utf-8') as out:
-        out.write('[platformio]\nextra_configs = ' + (project / 'platformio.ini').as_posix() +
-                  '\n[env:' + ENV + ']\nextends = env:esp32s3-F16R8\nbuild_flags =\n    ' +
-                  '\n    '.join(flags) + '\ncustom_sdkconfig =\n    ' +
-                  '\n    '.join(s.strip() for s in custom.strip().splitlines()) + '\n')
-    resolved = ProjectConfig(str(ini)).get('env:' + ENV, 'custom_sdkconfig')
-    require(resolved == custom, 'SDK settings mismatch')
+        out.write(profile_ini((project / 'platformio.ini').read_text('utf-8-sig'), flags, custom))
+    resolved = ProjectConfig(str(ini))
+    require(resolved.get('env:' + ENV, 'custom_sdkconfig') == custom, 'SDK settings mismatch')
+    require(resolved.get('env:' + ENV, 'build_flags') == flags, 'Board flags mismatch')
     marker = '# TASMOTA__' + hashlib.md5((custom.strip() + 'esp32s3').encode()).hexdigest()[:16]
     (project / 'sdkconfig.defaults').write_text(marker + '\n' + sdk.read_text(), encoding='utf-8')
     report['iniSha256'] = sha(ini)
@@ -121,7 +148,7 @@ def main(candidate, report):
             all(sha(p) == h for p, h in sdk_files.items()), 'Frozen SDK changed')
     for rel, expected in report['networkDependencies'].items():
         require(sha(deps / rel) == sha(canonical / rel) == expected, 'Dependency mismatch: ' + rel)
-    build = CACHE / 'build' / ENV
+    build = project / 'build' / ENV
     tool = next(Path(os.environ['PLATFORMIO_PACKAGES_DIR']).glob('toolchain-xtensa*/bin/xtensa-esp32s3-elf-objdump.exe'))
     symbols = subprocess.check_output([str(tool), '-t', str(build / 'firmware.elf')], text=True)
     report['iramEvidence'] = {}
@@ -144,7 +171,8 @@ if __name__ == '__main__':
     name = sys.argv[1]
     require(re.fullmatch('osptek4pro-r[0-9]+', name) and os.environ.get('FASTBEE_FIRMWARE_LOCK_TOKEN')
             and os.environ.get('PLATFORMIO_OFFLINE') == '1', 'Use build-screen-variant.ps1')
-    state = dict(candidateId=name, environment=ENV, sourceStable=False, exitCode=1,
+    state = dict(candidateId=name, environment=ENV, boardProfile=PROFILE, imageId=IMAGE_ID,
+                 releaseApproved=False, sourceStable=False, exitCode=1,
                  physicalDisplayStabilityVerified=False, applicationOnly=True)
     with (ARTIFACTS / (name + '-build.json')).open('x', encoding='utf-8') as handle:
         try:

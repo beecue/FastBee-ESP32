@@ -64,7 +64,34 @@ if (runtimeDir) {
     env[key] = runtimeDir + path.delimiter + (env[key] || '');
 }
 
-const result = spawnSync(python, ['-m', 'unittest', 'discover', '-s', 'test/unit', '-p', 'test_*.py', '-v'], {
+let args = ['-m', 'unittest', 'discover', '-s', 'test/unit', '-p', 'test_*.py', '-v'];
+const p4Only = process.argv[2] === '--drivers-p4';
+if (process.argv[2] === '--drivers' || p4Only) {
+    const { runNodeScriptUnderFirmwareLock } = require('./firmware-build-lock-runner');
+    const status = runNodeScriptUnderFirmwareLock({ label: 'driver-host-regression' });
+    if (status !== null) process.exit(status);
+    const { drivers } = require('./driver-inventory-catalog');
+    const files = new Set(drivers.filter(d=>!p4Only || ['JD9165','GC2145','GT911','ES8311'].includes(d.id))
+        .map(driver => driver.test));
+    for (const suite of ['camera_bsp','camera_route_matrix','p4_application_probe','p4_arduino_probe',
+        'p4_firmware','jc_build','jc_dsi_patch','jc_layout','jc_v3','gt911_ownership']) {
+        files.add('test/unit/test_' + suite + '.py');
+    }
+    if (!p4Only) for (const suite of ['peripheral_resource_planner', 'sensor_group_execution', 'sensor_publication',
+        'legacy_sensor_quality', 'sensor_cache_demand', 'thermostat_runtime', 'motor_travel_admission',
+        'action21_single_publish', 'modbus_memory_recovery', 'mqtt_report_queue', 'rule_execution_revision']) {
+        files.add('test/unit/test_' + suite + '.py');
+    }
+    if ([...files].some(file => !file || !fs.existsSync(path.join(root, file)))) {
+        throw new Error('Every registered driver requires a runnable host suite');
+    }
+    // Discover each module by its import name, including helper imports from test/unit.
+    env.PYTHONPATH = [path.join(root, 'test/unit'), env.PYTHONPATH].filter(Boolean).join(path.delimiter);
+    args = ['-m', 'unittest', '-v', ...Array.from(files, file => path.basename(file, '.py'))];
+    args.push('test_screen_renderer_raster.JcScreenLayoutTests',
+        'test_feature_config_persistence_contract.FeatureConfigPersistenceContractTests.test_effective_registry_board_profiles');
+}
+const result = spawnSync(python, args, {
     cwd: root,
     env,
     stdio: 'inherit',

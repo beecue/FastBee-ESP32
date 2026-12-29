@@ -101,8 +101,8 @@ class PeriphExecIntervalContractTests(unittest.TestCase):
         self.assertIn("PERIPH_EXEC_INTERVAL_MAX_SEC = 86400UL", ROUTE_CPP)
         self.assertIn("intervalSecondsFromInput", ROUTE_CPP)
         self.assertIn("value < 0 ? 0U", ROUTE_CPP)
-        self.assertIn('addIssue("INVALID_TIMER_INTERVAL"', ROUTE_CPP)
-        self.assertIn('addIssue("INVALID_POLL_INTERVAL"', ROUTE_CPP)
+        self.assertIn('addFieldIssue("INVALID_TIMER_INTERVAL", "error", path, ".intervalSec"', ROUTE_CPP)
+        self.assertIn('addFieldIssue("INVALID_POLL_INTERVAL", "error", path, ".intervalSec"', ROUTE_CPP)
         self.assertIn("Poll interval must be between 5 and 86400 seconds", ROUTE_CPP)
         writer = function_body(ROUTE_CPP, r"\bwriteRuleTriggerFields\s*\(")
         self.assertIn('FastBee::setFixedJsonField(item, "intervalSec", trigger.intervalSec);', writer)
@@ -136,10 +136,14 @@ class PeriphExecIntervalContractTests(unittest.TestCase):
             FORM_JS,
             r'class="pe-interval"[^>]*min="1"[^>]*max="86400"',
         )
-        self.assertIn("trigger.intervalSec < 1 || trigger.intervalSec > 86400", FORM_JS)
-        self.assertIn("trigger.intervalSec < 5 || trigger.intervalSec > 86400", FORM_JS)
-        self.assertIn("pef-err-timer-interval", FORM_JS)
-        self.assertIn("pef-err-poll-interval", FORM_JS)
+        for minimum, field, label in ((1, "pe-interval", "定时"), (5, "pe-poll-interval", "轮询")):
+            with self.subTest(field=field):
+                guard = f"!Number.isInteger(trigger.intervalSec) || trigger.intervalSec < {minimum} || trigger.intervalSec > 86400"
+                branch = function_body(FORM_JS, re.escape(guard))
+                self.assertIn("this._highlightFieldError(", branch)
+                self.assertIn(f"triggerBlock?.querySelector('.{field}')", branch)
+                self.assertIn(f"'{label}间隔必须为 {minimum} 到 86400 秒'", branch)
+                self.assertIn("return;", branch)
 
     def test_timer_round_robin_cursor_advances_only_after_admission(self):
         dispatch = function_body(

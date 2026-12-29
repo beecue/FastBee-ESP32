@@ -81,6 +81,9 @@ FIRMWARE_ENVIRONMENTS.forEach((environment) => {
     assert.strictEqual(context.compiledCapabilities.webServer, true);
     assert.strictEqual(context.compiledCapabilities.webStatic, true);
     assert.strictEqual(context.compiledCapabilities.webApi, true);
+    assert.strictEqual(context.compiledCapabilities.camera, false, environment + ': camera opt-in');
+    assert.strictEqual(shouldIncludeAsset('pages/camera.html', context), false);
+    assert.strictEqual(shouldIncludeAsset('js/modules/camera.js', context), false);
     assert.strictEqual(context.compiledCapabilities.deviceControl, true);
     Object.entries(ASSET_CAPABILITY_REQUIREMENTS).forEach(([asset, rule]) => {
         assert.strictEqual(
@@ -170,7 +173,11 @@ function assertFourMbCompileBoundary(iniText) {
             assert.strictEqual(definitions[`FASTBEE_ENABLE_${name}`], '1',
                 `${environment}: preserve FASTBEE_ENABLE_${name} when trimming optional packages`);
         });
-        const context = { compiledCapabilities: capabilitiesFromBuildFlags(resolvedFlags) };
+        const context = { compiledCapabilities: capabilitiesFromBuildFlags(resolvedFlags, environment) };
+        for (const name of ['wifiMap', 'sensorTrends', 'engineeringPreview']) {
+            assert.strictEqual(context.compiledCapabilities[name], environment === 'esp32s3-F16R8',
+                environment + ': recommended ' + name);
+        }
         const screenSupported = environment.startsWith('esp32s3-');
         assert.strictEqual(context.compiledCapabilities.screenPanel, screenSupported, `${environment}: screenPanel`);
         assert.strictEqual(context.compiledCapabilities.remoteResources, remoteResourcesEnabled, `${environment}: remoteResources`);
@@ -184,8 +191,7 @@ function assertFourMbCompileBoundary(iniText) {
             assert.strictEqual(shouldIncludeAsset(asset, context), expected,
                 `${environment}: optional publish resource ${asset}`);
         });
-        // 设备配置中的 MCP 页签覆盖全部十个正式环境；本地模型 job 编译保持不变，
-        // 但旧 AI 工作台不再作为设备 Web 发布入口。
+        // 正式环境仅提供在线助手连接入口。
         ['js/modules/device-mcp.js', 'pages/fragments/device-mcp.html'].forEach((asset) => {
             assert.strictEqual(shouldIncludeAsset(asset, context), true,
                 `${environment}: MCP publish resource ${asset}`);
@@ -194,8 +200,8 @@ function assertFourMbCompileBoundary(iniText) {
             assert.strictEqual(shouldIncludeAsset(asset, context), false,
                 `${environment}: retired AI workspace resource ${asset}`);
         });
-        assert.strictEqual(context.compiledCapabilities.aiAssistant, environment === 'esp32s3-F16R8',
-            `${environment}: local AI model job compile capability stays esp32s3-F16R8-only`);
+        assert.strictEqual(context.compiledCapabilities.aiAssistant, false,
+            `${environment}: device-side model jobs must stay excluded`);
         assert.strictEqual(shouldIncludeAsset('pages/protocol.html', context), true,
             `${environment}: MQTT/Modbus protocol page must remain available`);
         assert.strictEqual(shouldIncludeMenu('protocol', context), true,

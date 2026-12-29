@@ -5,7 +5,147 @@
  */
 (function() {
     Object.assign(AppState, window.PeriphExecRunValuePrompt);
+    /* camera-draft:start */
+    const cameraFields = {active:'运行中', registered:'平台注册', streaming:'视频上行',
+        detecting:'检测中', presence:'有人', presenceSeconds:'当前人形状态持续秒数', count:'本期出现次数'};
+    const cameraStates = new WeakMap();
+    function cameraCondition(block, id, initial) {
+        const previous = cameraStates.get(block);
+        const camera = id?.startsWith('cam:');
+        if (!camera && !previous) return;
+        const op = block.querySelector('.pe-event-operator');
+        const value = block.querySelector('.pe-event-compare');
+        const opGroup = op.closest('.pe-event-condition-group');
+        const valueGroup = value.closest('.pe-event-compare-group');
+        if (!camera) {
+            previous.group.remove();
+            for (const option of op.options) option.disabled = false;
+            op.value = previous.op;
+            value.value = previous.value;
+            value.placeholder = previous.placeholder;
+            value.removeAttribute('inputmode');
+            cameraStates.delete(block);
+            return;
+        }
+        const person = /:(person_enter|person_leave|person_stay|person_absent|person_count_reached)$/.test(id);
+        const group = previous?.group || document.createElement('div');
+        if (!previous) {
+            group.className = 'fb-form-group';
+            group.innerHTML = '<label>摄像头条件</label><select class="pe-camera-field" aria-label="摄像头条件"></select>';
+            opGroup.before(group);
+            cameraStates.set(block, {group, op:initial ? '0' : op.value, value:initial ? '' : value.value,
+                placeholder:value.placeholder});
+            op.value = String(initial?.operatorType ?? 0);
+            value.inputMode = 'numeric';
+        }
+        const select = group.querySelector('select');
+        const raw = String(initial?.compareValue ?? '');
+        const parts = /^([a-zA-Z]+):([^\r\n]*)$/.exec(raw);
+        const field = previous ? select.value : parts ? parts[1] : raw ? '?' : '';
+        if (!previous) value.value = parts ? parts[2] : raw;
+        select.replaceChildren(new Option('无条件', ''));
+        for (const [key, label] of Object.entries(cameraFields)) {
+            if (person || ['active','registered','streaming'].includes(key)) select.add(new Option(label, key));
+        }
+        select.value = field;
+        if (select.value !== field) {
+            const missing = new Option('原条件不可用，请重新选择', field, true, true);
+            missing.disabled = true;
+            select.add(missing);
+        }
+        function render() {
+            const numeric = ['count','presenceSeconds'].includes(select.value);
+            for (const option of op.options) option.disabled = Number(option.value) > (numeric ? 5 : 1);
+            value.placeholder = numeric ? '0 至 4294967295 的整数' : '0 否，1 是';
+            AppState._setSectionVisible(opGroup, !!select.value);
+            AppState._setSectionVisible(valueGroup, !!select.value);
+        }
+        select.onchange = () => {
+            if (!select.value) { op.value = '0'; value.value = ''; }
+            render();
+        };
+        render();
+    }
+    function cameraConditionError(block) {
+        const source = block.querySelector('.pe-event');
+        const field = block.querySelector('.pe-camera-field');
+        if (source.selectedOptions[0]?.disabled || !field || !field.selectedOptions.length)
+            return [source, '摄像头来源未列出，请重选'];
+        if (field.selectedOptions[0].disabled) return [field, '原条件不可用，请重新选择'];
+        if (!field.value) return null;
+        const op = block.querySelector('.pe-event-operator');
+        const input = block.querySelector('.pe-event-compare');
+        const numeric = ['count','presenceSeconds'].includes(field.value);
+        if (!/^[0-5]$/.test(op.value) || (!numeric && +op.value > 1))
+            return [op, numeric ? '请选择比较操作符' : '布尔条件仅支持等于或不等于'];
+        if (numeric ? !/^(0|[1-9]\d{0,9})$/.test(input.value) || +input.value > 4294967295 : !/^[01]$/.test(input.value))
+            return [input, numeric ? '0 至 4294967295 的整数，禁止前导零' : '请输入 0 或 1'];
+        return null;
+    }
+    /* camera-draft:end */
+    // Called only after the serial load and its page-generation checks have completed.
+    function applyEditorChoices(app, {periphRes, protoRes, rulesRes}, editing) {
+        if (periphRes?.success && periphRes.data) app._pePeripherals = periphRes.data;
+        if (editing) app._peDataSources = [];
+        if (protoRes?.success && protoRes.data) {
+            const data = protoRes.data;
+            app._peDataSources = app._extractDataSources(data);
+            const rtu = data.modbusRtu;
+            app._peTemplateModbusConfig = data.degraded ? null : (rtu || null);
+            app._masterTasks = rtu?.master?.tasks || [];
+            app._modbusDevices = rtu?.master?.devices || [];
+        }
+        if (rulesRes?.success && Array.isArray(rulesRes.data)) app._peExecRules = rulesRes.data;
+        else if (editing) app._peExecRules = [];
+        app._peSensorSources = Array.isArray(rulesRes?.sensorSources) ? rulesRes.sensorSources : [];
+    }
+
+    function populateTriggerSelect(app, selectEl, selectedValue, buttonsOnly) {
+        if (!selectEl) return;
+        selectEl.innerHTML = '<option value="">-- ' + (buttonsOnly ? '任意按键外设' : '选择外设') + ' --</option>';
+        const devices = app._pePeripherals || [];
+        const choices = buttonsOnly ? devices.filter(p => p.type === 13 || p.type === 14) : devices;
+        choices.forEach(p => {
+            const option = document.createElement('option');
+            option.value = p.id;
+            option.textContent = p.name + ' (' + p.id + ')';
+            selectEl.appendChild(option);
+        });
+        if (selectedValue) selectEl.value = selectedValue;
+    }
+
     AppState.registerModule('periph-exec', {
+        // ============ Data sources ============
+
+        _extractDataSources(protocolConfig) {
+            const sources = [];
+            if (!protocolConfig) return sources;
+            const rtu = protocolConfig.modbusRtu;
+            const isTransparent = rtu && (rtu.transferType === 1);
+            if (rtu && rtu.enabled && rtu.master) {
+                // 采集任务（tasks）
+                if (rtu.master.tasks) {
+                    rtu.master.tasks.forEach(task => {
+                        if (!task.enabled) return;
+                        if (task.mappings && task.mappings.length > 0) {
+                            // JSON 模式或透传模式下有映射的任务：从映射提取数据源
+                            task.mappings.forEach(m => {
+                                if (m.sensorId) sources.push({ id: m.sensorId, label: (task.name || task.label || 'Modbus') + '/' + m.sensorId });
+                            });
+                        } else if (isTransparent) {
+                            // 透传模式下无映射的任务：将整个任务作为数据源
+                            var taskId = task.name || task.label || ('Slave' + (task.slaveAddress || 1));
+                            var dsId = 'modbus_raw_' + (task.slaveAddress || 0);
+                            sources.push({ id: dsId, label: taskId + ' (透传)' });
+                        }
+                    });
+                }
+                // 控制设备（devices）不在 _peDataSources 中重复添加
+                // 它们通过 _modbusDevices 在事件下拉列表的「控制设备」分组中展示
+            }
+            return sources;
+        },
+
 
         // ============ 状态变量 ============
         _pePeripherals: [],
@@ -140,25 +280,16 @@
         },
 
         _isNeoPixelTarget(periphId) {
-            if (!periphId) return false;
-            return (this._pePeripherals || []).some(function(periph) {
-                return periph.id === periphId && periph.type === 45;
-            });
+            return !!periphId && (this._pePeripherals || []).some(p => p.id === periphId && p.type === 45);
         },
 
         _isSetPwmTarget(periphId) {
-            if (!periphId) return false;
-            return (this._pePeripherals || []).some(function(periph) {
-                return periph.id === periphId &&
-                    (periph.type === 17 || (periph.type === 12 && periph.passive === true));
-            });
+            return !!periphId && (this._pePeripherals || []).some(p => p.id === periphId &&
+                (p.type === 17 || (p.type === 12 && p.passive === true)));
         },
 
         _isRfModuleTarget(periphId) {
-            if (!periphId) return false;
-            return (this._pePeripherals || []).some(function(periph) {
-                return periph.id === periphId && periph.type === 48;
-            });
+            return !!periphId && (this._pePeripherals || []).some(p => p.id === periphId && p.type === 48);
         },
 
         // ============ 事件绑定 ============
@@ -228,6 +359,34 @@
 
         // ============ 模态框 ============
 
+        /* camera-draft:start */
+        cameraCondition,
+        cameraConditionError,
+        async verifyCameraDraft(data, active) {
+            const {eventId} = data.triggers[0];
+            const caps = await apiGetSilentFresh('/api/camera/capabilities');
+            if (!active()) return;
+            const saved = caps?.success && !caps.degraded && caps.data?.peripherals?.find(
+                p => p.id === eventId.split(':')[1])?.eventRules?.find(r => r.id === data.id);
+            if (!saved?.revision || saved.enabled !== false || saved.reportAfterExec !== false ||
+                saved.targetPeriphId !== data.actions[0].targetPeriphId)
+                throw new Error('草稿回读未确认，请回摄像头页核对');
+        },
+        async openCameraRuleDraft(draft) {
+            if (!this.guardDeveloperModeAction() || this.currentPage !== 'periph-exec') return;
+            const generation = this._getPeriphExecPageGeneration();
+            const seq = this._peEditLoadSeq;
+            await this._ensurePeriphExecEditor();
+            if (!this._isPeriphExecEditLoadActive(seq, generation) || this._peSavePending ||
+                document.getElementById('periph-exec-modal')?.style.display === 'flex') return;
+            this._clearPeriphExecEventCatalogCache();
+            const sources = await this._getPeriphExecDynamicEvents(true);
+            if (!this._isPeriphExecEditLoadActive(seq, generation) || this._peSavePending) return;
+            if (!draft.eventId.startsWith('cam:') || !sources.some(row =>
+                row.category === '摄像头' && row.id === draft.eventId)) throw new Error('摄像头来源已失效');
+            return this.openPeriphExecModal('', draft, seq, generation);
+        },
+        /* camera-draft:end */
         async openPeriphExecModal(editId) {
             if (!this.guardDeveloperModeAction()) return;
             if (!editId && this._isPeriphExecCapacityFull()) {
@@ -247,6 +406,12 @@
             }
             const modal = await this._ensureModalForAction('periph-exec-modal');
             if (!modal) return;
+            /* camera-draft:start */
+            const cameraDraft = arguments[1];
+            if (cameraDraft && (!this._isPeriphExecEditLoadActive(arguments[2], arguments[3]) ||
+                this._peSavePending || modal.style.display === 'flex')) return;
+            this.cameraDraft = cameraDraft;
+            /* camera-draft:end */
             this._peEditorDataReady = false;
             const saveButton = document.getElementById('save-periph-exec-btn');
             if (saveButton) saveButton.disabled = true;
@@ -279,6 +444,11 @@
             this._peRemoteResourcesAvailable = false;
             const loadSeq = ++this._peEditLoadSeq;
             const pageGeneration = this._getPeriphExecPageGeneration();
+            /* camera-draft:start */
+            let modified = false;
+            const markModified = () => { modified = true; };
+            if (cameraDraft) modal.addEventListener('input', markModified, {once:true});
+            /* camera-draft:end */
             const ensureCreateActive = () => {
                 if (!this._isPeriphExecEditLoadActive(loadSeq, pageGeneration)) {
                     const err = new Error('Request cancelled by page navigation');
@@ -320,31 +490,40 @@
                 })
                 .then(() => {
                     ensureCreateActive();
-                    const periphRes = createResults.periphRes;
-                    const protoRes = createResults.protoRes;
-                    const rulesRes = createResults.rulesRes;
-                    if (periphRes && periphRes.success && periphRes.data) this._pePeripherals = periphRes.data;
-                    if (protoRes && protoRes.success && protoRes.data) {
-                        const protoData = protoRes.data;
-                        this._peDataSources = this._extractDataSources(protoData);
-                        this._masterTasks = [];
-                        this._modbusDevices = [];
-                        this._peTemplateModbusConfig = protoData.degraded ? null : (protoData.modbusRtu || null);
-                        if (protoData.modbusRtu && protoData.modbusRtu.master) {
-                            this._masterTasks = protoData.modbusRtu.master.tasks || [];
-                            this._modbusDevices = protoData.modbusRtu.master.devices || [];
-                        }
-                    }
-                    if (rulesRes && rulesRes.success && Array.isArray(rulesRes.data)) {
-                        this._peExecRules = rulesRes.data;
-                    }
-                    this._peSensorSources = (rulesRes && Array.isArray(rulesRes.sensorSources)) ? rulesRes.sensorSources : [];
+                    applyEditorChoices(this, createResults, false);
+                    /* camera-draft:start */
+                    if (cameraDraft) {
+                        const {eventId, targetPeriphId, name} = cameraDraft;
+                        if (modified || triggersContainer.children.length || actionsContainer.children.length ||
+                            !this.guardDeveloperModeAction() || /^(cam:|exec_|mc:|modbus:)/.test(targetPeriphId) ||
+                            !this._pePeripherals.some(p => p.enabled === true && p.type === 60 && p.id === targetPeriphId))
+                            throw new Error('草稿变更或设备事件不可用，请重试');
+                        if (typeof name !== 'string' || !name) throw new Error('摄像头事件不可用');
+                        document.getElementById('periph-exec-name').value = name;
+                        for (const id of ['enabled','report','record-history','panel-control'])
+                            document.getElementById('periph-exec-' + id).checked = false;
+                        this._createPeriphExecTriggerElement({triggerType:4, eventId}, 0);
+                        this._createPeriphExecActionElement({actionType:21, targetPeriphId}, 0);
+                        const target = actionsContainer.querySelector('.pe-target-periph');
+                        if (target?.value !== targetPeriphId) throw new Error('设备事件不可用');
+                        target.closest('.pe-target-group').classList.remove('is-hidden');
+                        const host = actionsContainer.querySelector('.pe-action-lazy-host');
+                        host.textContent = '保存后回摄像头页启用。自定义请另建规则。';
+                    } else {
+                    /* camera-draft:end */
                     this._createPeriphExecTriggerElement({}, 0);
                     this._createPeriphExecActionElement({}, 0);
+                    /* camera-draft:start */
+                    }
+                    /* camera-draft:end */
                     this._refreshPeriphExecRiskNotice({ allowFetch: true });
                     this._peEditorDataReady = true;
                     if (typeof this._refreshPeriphExecTemplateChoices === 'function') this._refreshPeriphExecTemplateChoices(true);
                     if (saveButton) saveButton.disabled = !!this._peSavePending;
+                /* camera-draft:start */
+                }).finally(() => {
+                    if (cameraDraft) modal.removeEventListener('input', markModified);
+                /* camera-draft:end */
                 }).catch(err => {
                     if (!this._isPeriphExecEditLoadActive(loadSeq, pageGeneration) || (err && err._pageAborted)) return;
                     this.showInlineError('periph-exec-error', '规则数据加载失败：' + (err.message || '请关闭后重试'));
@@ -563,26 +742,12 @@
         // ============ Trigger periph select / poll helpers ============
 
         _populateTriggerPeriphSelect(selectEl, selectedValue) {
-            if (!selectEl) return;
-            selectEl.innerHTML = '<option value="">-- 选择外设 --</option>';
-            (this._pePeripherals || []).forEach(p => {
-                var opt = document.createElement('option');
-                opt.value = p.id; opt.textContent = p.name + ' (' + p.id + ')';
-                selectEl.appendChild(opt);
-            });
-            if (selectedValue) selectEl.value = selectedValue;
+            populateTriggerSelect(this, selectEl, selectedValue, false);
         },
 
-        // 填充按键类型的触发外设下拉：仅保留数字输入（上拉=13 / 下拉=14）
+        // 按键触发只允许数字输入（上拉 13、下拉 14）。
         _populateButtonPeriphSelect(selectEl, selectedValue) {
-            if (!selectEl) return;
-            selectEl.innerHTML = '<option value="">-- 任意按键外设 --</option>';
-            (this._pePeripherals || []).filter(p => p.type === 13 || p.type === 14).forEach(p => {
-                var opt = document.createElement('option');
-                opt.value = p.id; opt.textContent = p.name + ' (' + p.id + ')';
-                selectEl.appendChild(opt);
-            });
-            if (selectedValue) selectEl.value = selectedValue;
+            populateTriggerSelect(this, selectEl, selectedValue, true);
         },
 
         _isPollTriggerActive() {
@@ -858,29 +1023,8 @@
                 })
                 .then(() => {
                     ensureActive();
-                    const { execRes, periphRes, protoRes } = _editResults;
-                    const rulesRes = _editResults.rulesRes;
-                    if (periphRes && periphRes.success && periphRes.data) {
-                        this._pePeripherals = periphRes.data;
-                    }
-                    this._peDataSources = [];
-                    if (protoRes && protoRes.success && protoRes.data) {
-                        const protoData = protoRes.data;
-                        this._peDataSources = this._extractDataSources(protoData);
-                        this._masterTasks = [];
-                        this._modbusDevices = [];
-                        this._peTemplateModbusConfig = protoData.degraded ? null : (protoData.modbusRtu || null);
-                        if (protoData.modbusRtu && protoData.modbusRtu.master) {
-                            this._masterTasks = protoData.modbusRtu.master.tasks || [];
-                            this._modbusDevices = protoData.modbusRtu.master.devices || [];
-                        }
-                    }
-                    if (rulesRes && rulesRes.success && Array.isArray(rulesRes.data)) {
-                        this._peExecRules = rulesRes.data;
-                    } else {
-                        this._peExecRules = [];
-                    }
-                    this._peSensorSources = (rulesRes && Array.isArray(rulesRes.sensorSources)) ? rulesRes.sensorSources : [];
+                    const {execRes} = _editResults;
+                    applyEditorChoices(this, _editResults, true);
                     if (!execRes || !execRes.success || !execRes.data) return;
                     const rule = execRes.data;
                     if (!rule) return;
@@ -1034,33 +1178,22 @@
                 (generation === null || generation === this._getPeriphExecPageGeneration());
             var doRun = function(value) {
                 if (!active()) return;
-                var payload = { id: id };
+                var payload = { id: id, includeBoot: 1 };
                 if (value !== undefined && value !== '') payload.value = value;
                 return apiPost('/api/periph-exec/run', payload)
                     .then(res => {
+                        if (!active()) return;
                         if (res && res.success) {
-                            if (self.currentPage === 'periph-exec') self.loadPeriphExecPage();
-                            return self._observeManualOutput(res, active);
+                            self.loadPeriphExecPage();
+                            return self._observeManualOutput(res, active, id);
                         } else {
-                            if (active()) Notification.error(self._manualOutputMessage(res), '外设执行');
+                            Notification.error(self._manualOutputMessage(res), '外设执行');
                         }
                     })
                     .catch(err => {
                         if (!active()) return;
-                        console.error('Run periph exec rule failed:', err);
-                        var isNetworkError = err && (
-                            err.name === 'TypeError' ||
-                            (err.message && (
-                                err.message.includes('Failed to fetch') ||
-                                err.message.includes('fetch') ||
-                                err.message.includes('network')
-                            ))
-                        );
-                        if (isNetworkError) {
-                            Notification.error('执行结果未知，请检查设备和执行记录；不会自动重试输出', '外设执行');
-                        } else {
-                            Notification.error(self._manualOutputMessage(err?.data || err), '外设执行');
-                        }
+                        Notification.error(err?.data ? self._manualOutputMessage(err.data) :
+                            '未收到操作回执，请现场核对设备，不会自动重试输出', '外设执行');
                     });
             };
             var pending = Promise.resolve().then(() => {
@@ -1276,6 +1409,7 @@
     // going through the request governor's generation counter.
     if (typeof AppState.onPageHide === 'function') {
         AppState.onPageHide('periph-exec', function() {
+            document.getElementById('periph-exec-pending')?.replaceChildren();
             this._peListSequence = (this._peListSequence || 0) + 1;
         });
         AppState.onPageHide('periph-exec-editor', function() {

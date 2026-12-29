@@ -130,7 +130,10 @@ public:
                     str(ROOT / "src/network/FixedJsonField.cpp"),
                     str(ROOT / "src/utils/SharedJsonSerializer.cpp"),
                     "-o", str(executable)]
-                if screen: command.insert(1, "-DCONFIG_IDF_TARGET_ESP32S3=1")
+                if screen:
+                    command.insert(1, "-DFASTBEE_USE_PSRAM=1")
+                    command.insert(1, "-DCONFIG_IDF_TARGET_ESP32S3=1")
+                    command.insert(1, "-DCHIP_IS_ESP32S3=1")  # Extracted body has no ChipConfig include.
                 if board:
                     command.insert(1, "-DFASTBEE_BOARD_OSPTEK_4PRO=1")
                     command.extend([f"-I{ROOT / 'test/unit/cpp/mocks'}", f"-I{ROOT / 'test/mocks'}"])

@@ -91,7 +91,7 @@ def factory_ota(blob, label, slots):
 
 
 def image_header(blob, chip, mib, elf_hash=None):
-    chip_id = {"esp32": 0, "esp32c3": 5, "esp32s3": 9, "esp32c6": 13}[chip]
+    chip_id = {"esp32": 0, "esp32c3": 5, "esp32s3": 9, "esp32c6": 13, "esp32p4": 18}[chip]
     if (len(blob) < 56 or blob[0] != 0xe9 or blob[23] != 1
             or int.from_bytes(blob[12:14], "little") != chip_id
             or (1 << (blob[3] >> 4)) != mib
@@ -180,7 +180,7 @@ def check_idf_flash_settings(args, headers, mib, chip):
     flags = args["write_flash_args"]
     frequency = settings.get("flash_freq")
     if (settings.get("flash_mode") != "dio" or settings.get("flash_size") != f"{mib}MB"
-            or frequency != ("40m" if chip == "esp32" else "80m")):
+            or frequency != ("40m" if chip in ("esp32", "esp32p4") else "80m")):
         raise ValueError("Unexpected IDF Flash settings")
     if (len(flags) != 6 or dict(zip(flags[::2], flags[1::2])) !=
             {"--" + key: settings[key] for key in ("flash_mode", "flash_size", "flash_freq")}):
@@ -311,7 +311,7 @@ def factory_image(capacity, offsets, files):
 
 def write_candidate(ctx, report):
     # Re-open the checked inputs only after the SDK, ELF and source checks.
-    # Never put this offline candidate under dist/ or in a deployment path.
+    # Promotion to dist requires a successful comparison and verified receipts.
     details = report["images"]
     candidate = details["idf"]
     run = ctx["build_run"]

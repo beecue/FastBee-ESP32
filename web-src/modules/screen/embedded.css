@@ -1,0 +1,17 @@
+:host {display:block;min-width:0;color:var(--vp-c-text-1,#23344b);font:14px/1.5 system-ui,sans-serif;
+ --primary:#2563eb;--primary-light:#2563eb18;--border:var(--vp-c-divider,#cad5e2);--bg-card:var(--vp-c-bg,#fff);
+ --bg-content:var(--vp-c-bg-soft,#f4f7fb);--text-primary:var(--vp-c-text-1,#1f2937);--text-secondary:var(--vp-c-text-2,#53657d);
+ --danger-active:#cf3345;--danger-light:#ee445515;--warning-active:#cd7610;--slate-800:#1e293b}
+*{box-sizing:border-box}
+input,button,select{font:inherit;color:inherit;background:var(--bg-card);border:1px solid var(--border);border-radius:6px;padding:4px 7px}
+button{cursor:pointer}button:disabled{opacity:.55;cursor:default}
+:focus-visible{outline:2px solid var(--primary);outline-offset:2px}
+#screen-panel-page :is(#sp-dirty-state,.sp-config-section:has(#sp-allow-restart),#sp-save-config,#sp-runtime-badge,#sp-refresh-btn,#sp-preview-refresh-btn,#sp-weather-settings,#sp-history-settings,#sp-apply-summary,[data-sp-nav],#sp-allow-restart),
+.embedded-preview :is(.sp-save-bar,.sp-canvas-toolbar,.sp-canvas-status,.sp-edit-tools){display:none!important}
+#screen-panel-page .sp-body{height:var(--screen-height,66dvh);min-height:0}
+#screen-panel-page.embedded-preview .sp-body{height:auto}
+.embedded-preview .sp-canvas-stage{container-type:inline-size;display:block;padding:0}
+.embedded-preview #sp-editor-frame{width:100%;margin:auto;padding:4px;border-radius:14px}
+#sp-config.is-preview .sp-panel-card[data-kind="page-link"]{pointer-events:auto;cursor:pointer}
+.embedded-preview .sp-shell{border:0!important;background:none!important}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}

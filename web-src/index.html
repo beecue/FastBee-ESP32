@@ -124,6 +124,7 @@
                         <button type="submit" class="fb-btn fb-btn-primary fb-u-1" id="login-button">
                             登录系统
                         </button>
+                        <span id="login-feedback" role="alert"></span>
                     </fieldset>
                 </form>
             </div>
@@ -160,6 +161,9 @@
                     </a>
                     <a href="#" class="menu-item" data-page="screen-panel" style="display:none" aria-hidden="true">
                         <span class="menu-icon fb-icon-panel"></span> <span id="menu-screen-panel">设备屏幕</span>
+                    </a>
+                    <a href="#" class="menu-item" data-page="camera">
+                        <span class="menu-icon fb-icon-monitor"></span> <span id="menu-camera">摄像头</span>
                     </a>
                     <a href="#" class="menu-item" data-page="device-control" style="display:none" aria-hidden="true">
                         <span class="menu-icon fb-icon-monitor"></span> <span id="menu-device-control">设备大屏</span>
@@ -296,16 +300,13 @@
         function setSubmitState(submitBtn, isLoading, text) {
             if (!submitBtn) return;
             submitBtn.disabled = !!isLoading;
-            if (typeof text === 'string') submitBtn.innerHTML = text;
+            submitBtn.textContent = text;
         }
 
         function inlineLoginFallback(originalText, submitBtn) {
-            var usernameEl = document.getElementById('username');
-            var passwordEl = document.getElementById('password');
-            var rememberEl = document.getElementById('remember');
-            var username = usernameEl ? usernameEl.value : '';
-            var password = passwordEl ? passwordEl.value : '';
-            var remember = rememberEl ? !!rememberEl.checked : false;
+            var username = document.getElementById('username').value;
+            var password = document.getElementById('password').value;
+            var remember = document.getElementById('remember').checked;
 
             if (!username || !password) {
                 setSubmitState(submitBtn, false, originalText);
@@ -326,27 +327,27 @@
                     body: 'username=' + encodeURIComponent(username) + '&password=' + encodeURIComponent(password)
                 }).then(function(resp) {
                     return resp.json().then(function(data) {
-                        if (!resp.ok || !data || !data.success) {
-                            throw new Error((data && data.error) || 'login failed');
-                        }
-                        return data;
+                        if (!resp.ok || !data || !data.success) throw Error();
                     });
                 }).finally(function() { clearTimeout(timer); });
-            }).then(function(data) {
-                localStorage.removeItem('auth_token');
-                localStorage.removeItem('sessionId');
-                if (remember) {
-                    localStorage.setItem('remember', 'true');
-                    localStorage.setItem('username', username);
-                    // WP-13: 不再保存密码到 localStorage
-                } else {
-                    ['remember', 'username', 'password'].forEach(function(key) {
+            }).then(function() {
+                try {
+                    ['auth_token', 'sessionId', 'password'].forEach(function(key) {
                         localStorage.removeItem(key);
                     });
-                }
+                    if (remember) {
+                        localStorage.setItem('remember', 'true');
+                        localStorage.setItem('username', username);
+                    } else {
+                        localStorage.removeItem('remember');
+                        localStorage.removeItem('username');
+                    }
+                } catch (_) {}
                 location.replace(window.__fastbeeResolveAssetUrl('/'));
-            }).catch(function(err) {
-                console.error('[FastBee] inline login fallback failed:', err);
+            }).catch(function() {
+                console.error('登录失败');
+                var feedback = document.getElementById('login-feedback');
+                if (feedback) feedback.textContent = '登录失败';
                 setSubmitState(submitBtn, false, originalText);
             });
         }
@@ -358,7 +359,6 @@
                 return;
             }
             if (window.__fastbeeChunkGaveUp || Date.now() >= deadline) {
-                console.warn('[FastBee] boot not ready before login submit timeout');
                 inlineLoginFallback(originalText, submitBtn);
                 return;
             }
@@ -374,16 +374,20 @@
             var loginForm = document.getElementById('login-form');
             if (!loginForm) return;
             loginForm.addEventListener('submit', function(e) {
+                var feedback = document.getElementById('login-feedback');
+                if (feedback) feedback.textContent = '';
                 if (window.__fastbeeBootReady && window.AppState && typeof window.AppState.handleLogin === 'function') {
                     return;
                 }
                 e.preventDefault();
+                if (e.stopImmediatePropagation) e.stopImmediatePropagation();
                 if (typeof window.__fastbeeStartChunks === 'function') {
                     window.__fastbeeStartChunks();
                 }
                 var submitBtn = loginForm.querySelector('button[type="submit"]');
-                var originalText = submitBtn ? submitBtn.innerHTML : '';
-                setSubmitState(submitBtn, true, '页面初始化中...');
+                if (submitBtn && submitBtn.disabled) return;
+                var originalText = submitBtn ? submitBtn.textContent : '';
+                setSubmitState(submitBtn, true, '初始化中...');
                 waitForBootAndLogin(Date.now() + bootLoginWaitMs, originalText, submitBtn);
             }, true);
         }
@@ -395,45 +399,31 @@
         }
     })();
     </script>
-    <!-- Service Worker 注册：延迟到页面完全加载后 5 秒，避免与初始 API 请求叠加压床 ESP32 -->
+    <!-- 旧标签页须手动刷新，不能重放写入。只更新已存在的设备 SW。 -->
     <script>
     (function() {
-        if (!('serviceWorker' in navigator)) return;
-
-        // 先尝试卸载所有旧的 SW
-        navigator.serviceWorker.getRegistrations().then(function(registrations) {
-            registrations.forEach(function(reg) {
-                reg.unregister();
-            });
-        }).catch(function(err) {
-            console.warn('[FastBee] Failed to unregister old SW:', err);
-        });
-
-        setTimeout(function() {
-            var version = window.__fastbeeAssetVersion || 'dev';
-            try {
-                var key = 'fastbeeAssetVersion';
-                var previous = localStorage.getItem(key) || '';
-                localStorage.setItem(key, version);
-                if (previous && previous !== version && window.caches) {
-                    caches.keys().then(function(names) {
-                        return Promise.all(names.filter(function(name) {
-                            return name.indexOf('fastbee-') === 0;
-                        }).map(function(name) {
-                            return caches.delete(name).catch(function() { return false; });
-                        }));
-                    }).catch(function() {});
-                }
-            } catch (_) {}
-            var registerWorker = function() {
-                return navigator.serviceWorker.register(window.__fastbeeResolveAssetUrl('/sw.js'));
-            };
-            var registration = typeof window.__fastbeeQueueStaticAsset === 'function'
-                ? window.__fastbeeQueueStaticAsset(registerWorker)
-                : registerWorker();
-            registration.catch(function(err) {
-                console.warn('[FastBee] service worker register failed:', err);
-            });
+        var key = 'fastbeeAssetVersion', version = window.__fastbeeAssetVersion, stale;
+        function check() {
+            var latest = localStorage.getItem(key);
+            if (!latest || latest === version || stale) return;
+            stale = document.createElement('dialog');
+            stale.textContent = '请刷新页面后重试';
+            stale.oncancel = function(e) { e.preventDefault(); };
+            document.body.appendChild(stale).showModal();
+            window.__fastbeeQueueStaticAsset = function() { return Promise.reject(Error('Stale')); };
+        }
+        try {
+            localStorage.setItem(key, version);
+            addEventListener('storage', function(e) { if (e.key === key) check(); });
+            addEventListener('pageshow', function(e) { if (e.persisted) check(); });
+        } catch (_) {}
+        if ('serviceWorker' in navigator) setTimeout(function() {
+            async function registerWorker() {
+                var reg = await navigator.serviceWorker.getRegistration('/');
+                if (reg && reg.active && new URL(reg.active.scriptURL).pathname === '/sw.js' &&
+                    !await caches.has('fastbee-static-v' + version)) await reg.update();
+            }
+            window.__fastbeeQueueStaticAsset(registerWorker).catch(function() {});
         }, 5000);
     })();
     </script>

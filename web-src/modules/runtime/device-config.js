@@ -5,10 +5,6 @@
 (function() {
     const DEFAULT_NTP_SERVER1 = 'http://iot.fastbee.cn/prod-api/iot/tool/ntp';
     const DEFAULT_NTP_SERVER2 = 'cn.pool.ntp.org';
-    function t(key, fallback) {
-        // 保留已有调用点，但界面始终返回中文硬编码。
-        return fallback || key;
-    }
 
     function isExpectedAbort(err) {
         return !!(err && (
@@ -175,7 +171,7 @@
             if (configImportFile) {
                 configImportFile.addEventListener('change', (e) => {
                     const files = e.target.files ? Array.from(e.target.files) : [];
-                    this._setConfigTransferStatus(files.length ? (t('dc-selected-count', '已选择：') + files.map(file => file.name).join('、')) : '--');
+                    this._setConfigTransferStatus(files.length ? ('已选择：' + files.map(file => file.name).join('、')) : '--');
                 });
             }
 
@@ -392,7 +388,7 @@
                 //    分批执行（每次2个并发），避免 ESP32 连接过多
                 var idx = 0;
                 Notification.success(
-                    t('dc-cache-clearing', '正在清除缓存并刷新资源...')
+                    '正在清除缓存并刷新资源...'
                 );
 
                 function fetchBatch() {
@@ -409,7 +405,7 @@
                 }
                 fetchBatch();
             } catch (e) {
-                console.error(t('dc-cache-clear-fail', '清除缓存失败:'), e);
+                console.error('清除缓存失败:', e);
                 window.location.reload(true);
             }
         },
@@ -453,7 +449,7 @@
             options = options || {};
             var self = this;
             const btn = document.getElementById('dev-time-refresh-btn');
-            if (btn) { btn.disabled = true; btn.innerHTML = t('common-refreshing', '刷新中...'); }
+            if (btn) { btn.disabled = true; btn.innerHTML = '刷新中...'; }
 
             var batchGetter = null;
             if (options.noCache === true && typeof apiBatchGetFresh === 'function') {
@@ -512,28 +508,28 @@
             if (this._syncInProgress) return;
             this._syncInProgress = true;
             const btn = document.getElementById('dev-time-refresh-btn');
-            if (btn) { btn.disabled = true; btn.innerHTML = t('common-refreshing', '刷新中...'); }
+            if (btn) { btn.disabled = true; btn.innerHTML = '刷新中...'; }
             apiPost('/api/device/time/sync', {})
                 .then(res => {
                     const data = (res && res.data) ? res.data : {};
                     const synced = !!(res && res.success && data.synced && data.syncRequestSucceeded === true);
                     if (!res || !res.success || !synced) {
                         if (!options.silent) Notification.warning(
-                            (res && res.error) || t('dc-ntp-sync-fail', 'NTP同步失败'), 'NTP');
+                            (res && res.error) || 'NTP同步失败', 'NTP');
                         this.loadDeviceTime({ noCache: true });
                         return;
                     }
                     this._renderDeviceTime(data, data.internetAvailable !== false);
-                    if (!options.silent) Notification.success(t('dc-ntp-sync-success', 'NTP同步成功'), 'NTP');
+                    if (!options.silent) Notification.success('NTP同步成功', 'NTP');
                 })
                 .catch(err => {
                     if (isExpectedAbort(err) || isTransientNetworkError(err)) {
                         restoreTimeRefreshButton(btn);
-                        if (!options.silent) Notification.error(t('dc-ntp-sync-fail', 'NTP同步失败'), 'NTP');
+                        if (!options.silent) Notification.error('NTP同步失败', 'NTP');
                         return;
                     }
                     console.error('Sync device time failed:', err);
-                    if (!options.silent) Notification.error(t('dc-ntp-sync-fail', 'NTP同步失败'), 'NTP');
+                    if (!options.silent) Notification.error('NTP同步失败', 'NTP');
                     this.loadDeviceTime({ noCache: true });
                 })
                 .finally(() => {
@@ -553,14 +549,14 @@
             // Connectivity is independent from the age/provenance of a clock.
             // Legacy firmware without quality fields cannot prove a sync event.
             const timeLabels = {
-                rtc_unverified: t('dc-time-quality-rtc', 'RTC启动时间（未校准）'),
-                synced_tls: t('dc-time-quality-tls', '已同步'),
-                synced_unverified: t('dc-time-quality-unverified', '已同步'),
-                stale: t('dc-time-quality-stale', '时间已失鲜，待重新同步'),
-                clock_changed: t('dc-time-quality-changed', '时钟发生未跟踪变化'),
-                invalid: t('dc-time-quality-invalid', '系统时间无效'),
-                busy: t('dc-time-quality-busy', '时间状态暂不可用'),
-                unknown: t('dc-time-quality-unknown', '时间来源未知')
+                rtc_unverified: 'RTC启动时间（未校准）',
+                synced_tls: '已同步',
+                synced_unverified: '已同步',
+                stale: '时间已失鲜，待重新同步',
+                clock_changed: '时钟发生未跟踪变化',
+                invalid: '系统时间无效',
+                busy: '时间状态暂不可用',
+                unknown: '时间来源未知'
             };
             let quality = typeof d.timeQuality === 'string' && Object.prototype.hasOwnProperty.call(timeLabels, d.timeQuality)
                 ? d.timeQuality : 'unknown';
@@ -602,15 +598,15 @@
                 const h = Math.floor(ms / 3600000);
                 const m = Math.floor((ms % 3600000) / 60000);
                 const s = Math.floor((ms % 60000) / 1000);
-                setEl('dev-time-uptime', h + t('dc-ntp-time-format', '时') + ' ' + m + t('dc-ntp-time-format-m', '分') + ' ' + s + t('dc-ntp-time-format-s', '秒'));
+                setEl('dev-time-uptime', h + '时' + ' ' + m + '分' + ' ' + s + '秒');
             }
 
             const btn = document.getElementById('dev-time-refresh-btn');
             if (btn) {
                 // 保持按钮可用：网络探测结果可能尚未刷新，后端同步接口会返回准确错误。
                 btn.disabled = false;
-                btn.innerHTML = t('common-refresh', '刷新');
-                btn.title = internetAvailable ? '' : t('dc-no-network-hint', '网络状态未确认，将尝试进行NTP同步');
+                btn.innerHTML = '刷新';
+                btn.title = internetAvailable ? '' : '网络状态未确认，将尝试进行NTP同步';
             }
         },
 
@@ -624,17 +620,17 @@
             if (this._deviceCommandPending) return;
             const delay = document.getElementById('dev-restart-delay')?.value || '3';
             const btn = document.getElementById('dev-restart-btn');
-            if (!await FBConfirm({ title: '重启设备', message: t('dc-reboot-confirm', '确定要重启设备？将在') + ' ' + delay + ' ' + t('dc-reboot-confirm-suffix', '秒后重启。') })) return;
-            if (btn) { btn.disabled = true; btn.innerHTML = t('dc-reboot-sending', '… 处理中...'); }
+            if (!await FBConfirm({ title: '重启设备', message: '确定要重启设备？将在' + ' ' + delay + ' ' + '秒后重启。' })) return;
+            if (btn) { btn.disabled = true; btn.innerHTML = '… 处理中...'; }
 
             this._deviceCommandPending = true;
             return apiRestart({ delay })
                 .then(res => {
                     if (res && res.success) {
-                        Notification.success(t('dc-reboot-scheduled', '设备将在') + delay + t('dc-reboot-scheduled-suffix', '秒后重启，请稍后刷新页面。'), t('dc-reboot-title', '设备重启'));
+                        Notification.success('设备将在' + delay + '秒后重启，请稍后刷新页面。', '设备重启');
                     } else {
-                        if (btn) { btn.disabled = false; btn.innerHTML = t('dc-reboot-now', '立即重启'); }
-                        Notification.error(t('dc-reboot-fail', '重启指令发送失败'), t('dc-reboot-title', '设备重启'));
+                        if (btn) { btn.disabled = false; btn.innerHTML = '立即重启'; }
+                        Notification.error('重启指令发送失败', '设备重启');
                     }
                 })
                 .catch(err => {
@@ -645,12 +641,12 @@
                         (err.message && (err.message.includes('fetch') || err.message.includes('network')))
                     );
                     if (isTimeout) {
-                        Notification.warning(t('dc-reboot-timeout', '重启请求超时，设备可能正在重启也可能未收到指令，请等待 30 秒后刷新页面'), t('dc-reboot-timeout-title', '重启超时'));
+                        Notification.warning('重启请求超时，设备可能正在重启也可能未收到指令，请等待 30 秒后刷新页面', '重启超时');
                     } else if (isConnectionClosed) {
                         Notification.warning('连接已断开，无法确认设备是否收到指令；请核对设备状态后再操作');
                     } else {
-                        if (btn) { btn.disabled = false; btn.innerHTML = t('dc-reboot-now', '立即重启'); }
-                        Notification.error(t('dc-reboot-fail', '重启指令发送失败'), t('dc-reboot-title', '设备重启'));
+                        if (btn) { btn.disabled = false; btn.innerHTML = '立即重启'; }
+                        Notification.error('重启指令发送失败', '设备重启');
                     }
                 }).finally(() => {
                     this._deviceCommandPending = false;
@@ -667,33 +663,33 @@
             const password = passwordInput?.value || '';
 
             if (confirmValue !== 'RESET') {
-                Notification.warning(t('dc-reset-confirm', '请输入 RESET 以确认操作'), t('dc-reset-btn', '恢复出厂设置'));
+                Notification.warning('请输入 RESET 以确认操作', '恢复出厂设置');
                 if (confirmInput) confirmInput.focus();
                 return;
             }
 
             if (!password) {
-                Notification.warning(t('dc-reset-password-required', '请输入当前账户密码以重新认证'), t('dc-reset-btn', '恢复出厂设置'));
+                Notification.warning('请输入当前账户密码以重新认证', '恢复出厂设置');
                 if (passwordInput) passwordInput.focus();
                 return;
             }
 
-            if (!await FBConfirm({ title: '恢复出厂设置', message: t('dc-reset-warning', '警告：此操作将清除所有用户配置和数据，恢复到出厂默认状态！'), danger: true, requireCheck: true, checkLabel: '我已备份必要数据，确认清除全部用户配置' })) {
+            if (!await FBConfirm({ title: '恢复出厂设置', message: '警告：此操作将清除所有用户配置和数据，恢复到出厂默认状态！', danger: true, requireCheck: true, checkLabel: '我已备份必要数据，确认清除全部用户配置' })) {
                 if (confirmInput) confirmInput.value = '';
                 return;
             }
 
-            if (btn) { btn.disabled = true; btn.innerHTML = t('dc-reboot-sending', '… 处理中...'); }
+            if (btn) { btn.disabled = true; btn.innerHTML = '… 处理中...'; }
 
             this._deviceCommandPending = true;
             return apiFactoryReset({ confirm: 'RESET', password: password })
                 .then(res => {
                     if (passwordInput) passwordInput.value = '';
                     if (res && res.success) {
-                        Notification.success(t('dc-reset-success', '恢复出厂设置成功，设备正在重启...'), t('dc-reset-btn', '恢复出厂设置'));
+                        Notification.success('恢复出厂设置成功，设备正在重启...', '恢复出厂设置');
                     } else {
-                        if (btn) { btn.disabled = false; btn.innerHTML = t('dc-reset-btn', '恢复出厂设置'); }
-                        Notification.error(t('dc-reset-fail', '恢复出厂设置失败'), t('dc-reset-btn', '恢复出厂设置'));
+                        if (btn) { btn.disabled = false; btn.innerHTML = '恢复出厂设置'; }
+                        Notification.error('恢复出厂设置失败', '恢复出厂设置');
                     }
                 })
                 .catch(err => {
@@ -705,12 +701,12 @@
                         (err.message && (err.message.includes('fetch') || err.message.includes('network')))
                     );
                     if (isTimeout) {
-                        Notification.warning(t('dc-reset-timeout', '恢复出厂请求超时，设备可能正在重启也可能未收到指令，请等待 30 秒后刷新页面'), t('dc-reset-timeout-title', '恢复出厂超时'));
+                        Notification.warning('恢复出厂请求超时，设备可能正在重启也可能未收到指令，请等待 30 秒后刷新页面', '恢复出厂超时');
                     } else if (isConnectionClosed) {
                         Notification.warning('连接已断开，无法确认设备是否收到指令；请核对设备状态后再操作');
                     } else {
-                        if (btn) { btn.disabled = false; btn.innerHTML = t('dc-reset-btn', '恢复出厂设置'); }
-                        Notification.error(t('dc-reset-fail', '恢复出厂设置失败'), t('dc-reset-btn', '恢复出厂设置'));
+                        if (btn) { btn.disabled = false; btn.innerHTML = '恢复出厂设置'; }
+                        Notification.error('恢复出厂设置失败', '恢复出厂设置');
                     }
                 }).finally(() => {
                     this._deviceCommandPending = false;
@@ -723,15 +719,15 @@
             const statusEl = document.getElementById('dev-mode-status');
             const btn = document.getElementById('dev-mode-toggle-btn');
             if (statusEl) {
-                statusEl.textContent = enabled ? t('common-enabled', '已启用') : t('common-disabled', '已禁用');
+                statusEl.textContent = enabled ? '已启用' : '已禁用';
                 statusEl.classList.toggle('u-text-danger', !enabled);
             }
             if (btn) {
                 btn.classList.remove('fb-btn-danger', 'fb-btn-success');
                 btn.classList.add('fb-btn-warning');
                 btn.innerHTML = enabled
-                    ? '<span>' + t('dc-dev-mode-disable-btn', '禁用开发环境') + '</span>'
-                    : '<span>' + t('dc-dev-mode-enable-btn', '启用开发环境') + '</span>';
+                    ? '<span>' + '禁用开发环境' + '</span>'
+                    : '<span>' + '启用开发环境' + '</span>';
             }
         },
 
@@ -742,18 +738,18 @@
             const btn = document.getElementById('dev-mode-toggle-btn');
             const password = passwordInput ? passwordInput.value : '';
             if (!password) {
-                Notification.warning(t('dc-dev-mode-enter-pwd', '请输入登录密码'), t('dc-dev-mode-title', '开发环境功能'));
+                Notification.warning('请输入登录密码', '开发环境功能');
                 if (passwordInput) passwordInput.focus();
                 return;
             }
             const confirmText = enabled
-                ? t('dc-dev-mode-disable-confirm', '确定要禁用开发环境功能吗？')
-                : t('dc-dev-mode-enable-confirm', '确定要启用开发环境功能吗？');
+                ? '确定要禁用开发环境功能吗？'
+                : '确定要启用开发环境功能吗？';
             if (!await FBConfirm({ title: '开发环境模式', message: confirmText, danger: true })) return;
 
             if (btn) {
                 btn.disabled = true;
-                btn.innerHTML = '<span>' + t('common-processing', '处理中...') + '</span>';
+                btn.innerHTML = '<span>' + '处理中...' + '</span>';
             }
             this._deviceCommandPending = true;
             return apiPost('/api/device/developer-mode', {
@@ -766,17 +762,17 @@
                     this._renderDeveloperModeState();
                     if (passwordInput) passwordInput.value = '';
                     Notification.success(
-                        nextEnabled ? t('dc-dev-mode-enabled', '开发环境已启用') : t('dc-dev-mode-disabled', '开发环境已禁用'),
-                        t('dc-dev-mode-title', '开发环境功能')
+                        nextEnabled ? '开发环境已启用' : '开发环境已禁用',
+                        '开发环境功能'
                     );
                 } else {
-                    Notification.error(res?.error || t('dc-dev-mode-fail', '开发环境设置失败'), t('dc-dev-mode-title', '开发环境功能'));
+                    Notification.error(res?.error || '开发环境设置失败', '开发环境功能');
                 }
             }).catch((err) => {
                 if (typeof window.apiNotifyError === 'function') {
-                    window.apiNotifyError(err, t('dc-dev-mode-fail', '开发环境设置失败'), t('dc-dev-mode-title', '开发环境功能'));
+                    window.apiNotifyError(err, '开发环境设置失败', '开发环境功能');
                 } else {
-                    Notification.error(t('dc-dev-mode-fail', '开发环境设置失败'), t('dc-dev-mode-title', '开发环境功能'));
+                    Notification.error('开发环境设置失败', '开发环境功能');
                 }
             }).finally(() => {
                 this._deviceCommandPending = false;
@@ -879,7 +875,7 @@
 
             const file = input.files[0];
             if (!file.name.endsWith('.bin')) {
-                Notification.warning(t('dc-ota-select-bin', '请选择 .bin 固件文件'), t('dc-ota-title', '固件升级'));
+                Notification.warning('请选择 .bin 固件文件', '固件升级');
                 input.value = '';
                 if (uploadBtn) uploadBtn.disabled = true;
                 if (filenameEl) filenameEl.textContent = '';
@@ -898,14 +894,14 @@
             if (!input || !input.files || input.files.length === 0) return;
 
             if (input.disabled) {
-                Notification.warning('当前分区不支持 OTA 升级', t('dc-ota-title', '固件升级'));
+                Notification.warning('当前分区不支持 OTA 升级', '固件升级');
                 return;
             }
 
             const file = input.files[0];
-            if (!await FBConfirm({ title: '固件上传升级', message: t('dc-ota-confirm-upload', '确认上传固件「') + file.name + t('dc-ota-confirm-upload-suffix', '」并升级？升级过程中设备将重启，请勿断电。'), danger: true })) return;
+            if (!await FBConfirm({ title: '固件上传升级', message: '确认上传固件「' + file.name + '」并升级？升级过程中设备将重启，请勿断电。', danger: true })) return;
 
-            if (uploadBtn) { uploadBtn.disabled = true; uploadBtn.innerHTML = t('dc-ota-uploading', '上传中...'); }
+            if (uploadBtn) { uploadBtn.disabled = true; uploadBtn.innerHTML = '上传中...'; }
             if (progressWrap) progressWrap.classList.remove('is-hidden');
             if (progressBar) progressBar.style.width = '0%';
             if (progressText) progressText.textContent = '0%';
@@ -928,14 +924,14 @@
                         throw new Error(data.error || 'OTA upload failed');
                     }
                     // 上传完成，开始轮询状态
-                    if (progressText) progressText.textContent = t('dc-ota-writing', '固件写入中...');
+                    if (progressText) progressText.textContent = '固件写入中...';
                     this._pollOTAStatus();
                 })
                 .catch(err => {
                     if (typeof window.isPageAbortError === 'function' && window.isPageAbortError(err)) return;
-                    if (uploadBtn) { uploadBtn.disabled = false; uploadBtn.innerHTML = t('dc-ota-upload-btn-text', '上传升级'); }
-                    if (progressText) progressText.textContent = t('dc-ota-upload-fail-short', '上传失败: ') + (err.message || err);
-                    Notification.error(t('dc-ota-upload-fail', '固件上传失败: ') + (err.message || err), t('dc-ota-title', '固件升级'));
+                    if (uploadBtn) { uploadBtn.disabled = false; uploadBtn.innerHTML = '上传升级'; }
+                    if (progressText) progressText.textContent = '上传失败: ' + (err.message || err);
+                    Notification.error('固件上传失败: ' + (err.message || err), '固件升级');
                 });
         },
 
@@ -950,7 +946,7 @@
                 pollCount++;
                 if (pollCount > maxPolls) {
                     clearInterval(timer);
-                    if (progressText) progressText.textContent = t('dc-ota-poll-timeout', '状态轮询超时，请手动刷新页面检查设备状态');
+                    if (progressText) progressText.textContent = '状态轮询超时，请手动刷新页面检查设备状态';
                     this._pollDeviceRecovery();
                     return;
                 }
@@ -962,20 +958,20 @@
                         const body = (data && data.data) ? data.data : (data || {});
                         const progress = body.progress || 0;
                         if (progressBar) progressBar.style.width = progress + '%';
-                        if (progressText) progressText.textContent = progress + '% - ' + (body.error || body.message || t('dc-ota-status-writing', '写入中'));
+                        if (progressText) progressText.textContent = progress + '% - ' + (body.error || body.message || '写入中');
 
                         // 进度达到 100% 或 OTA 已完成（写入结束且不再进行中），开始轮询设备恢复
                         if (progress >= 100 || (body.in_progress === false && pollCount > 3 && body.current_size > 0)) {
                             clearInterval(timer);
-                            if (progressText) progressText.textContent = t('dc-ota-write-done', '固件写入完成，设备正在重启...');
-                            Notification.success(t('dc-ota-write-done-title', '固件写入完成，设备正在重启，请勿断电'), t('dc-ota-title', '固件升级'));
+                            if (progressText) progressText.textContent = '固件写入完成，设备正在重启...';
+                            Notification.success('固件写入完成，设备正在重启，请勿断电', '固件升级');
                             this._pollDeviceRecovery();
                         }
                     })
                     .catch(() => {
                         // 设备重启中，/api/ota/status 不可达，转为轮询设备恢复
                         clearInterval(timer);
-                        if (progressText) progressText.textContent = t('dc-ota-rebooting', '设备正在重启...');
+                        if (progressText) progressText.textContent = '设备正在重启...';
                         this._pollDeviceRecovery();
                     });
             }, 1000);
@@ -990,8 +986,8 @@
                 pollCount++;
                 if (pollCount > maxPolls) {
                     clearInterval(timer);
-                    if (progressText) progressText.textContent = t('dc-ota-recovery-timeout', '设备恢复超时，请手动刷新页面');
-                    Notification.warning(t('dc-ota-recovery-timeout-title', '设备恢复超时，请手动刷新页面检查'), t('dc-ota-title', '固件升级'));
+                    if (progressText) progressText.textContent = '设备恢复超时，请手动刷新页面';
+                    Notification.warning('设备恢复超时，请手动刷新页面检查', '固件升级');
                     return;
                 }
 
@@ -999,15 +995,15 @@
                     .then(res => {
                         if (res.ok) {
                             clearInterval(timer);
-                            if (progressText) progressText.textContent = t('dc-ota-recovered', '设备已恢复，正在刷新页面...');
-                            Notification.success(t('dc-ota-upgrade-done', '设备升级完成，正在刷新页面'), t('dc-ota-title', '固件升级'));
+                            if (progressText) progressText.textContent = '设备已恢复，正在刷新页面...';
+                            Notification.success('设备升级完成，正在刷新页面', '固件升级');
                             setTimeout(() => window.location.reload(), 1500);
                         }
                     })
                     .catch(() => {
                         // 设备仍在重启中，继续轮询
                         if (progressText && pollCount % 10 === 0) {
-                            progressText.textContent = t('dc-ota-waiting-reboot', '等待设备重启恢复...') + ' (' + pollCount + 's)';
+                            progressText.textContent = '等待设备重启恢复...' + ' (' + pollCount + 's)';
                         }
                     });
             }, 1000);

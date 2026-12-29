@@ -167,6 +167,90 @@ int main(int argc, char** argv) {
     HealthMonitor health;
     auto& storage = ConfigStorage::getInstance();
     auto& features = FastBee::RuntimeFeatureManager::instance();
+    if (mode == "invalid_restore") {
+        health.downgradeMqttsToMqtt();
+        for (const char* unsafe : {R"({"scheme":"mqtts"})", R"({"scheme":"mqtts","enabled":"false"})",
+                                  R"({"scheme":"mqtts","enabled":true,"disabled_by_memory":true})",
+                                  R"({"scheme":"mqtts","enabled":true,"disable_mqtt_by_memory":true})",
+                                  R"({"scheme":"mqtts","enabled":true,"disabled_by_memory":"false"})"}) {
+            storage.contents = std::string("{\"mqtt\":") + unsafe + "}";
+            clockMs += HealthMonitor::MQTT_MEMORY_CONFIG_RETRY_MS;
+            health.restoreMqttsAfterMemory();
+            assert(!pm.restarts && features.disabled && health._mqttsMemoryDowngrade);
+        }
+        return 0;
+    }
+    if (mode == "guard_choices") {
+        JsonDocument doc;
+        auto mqtt = doc.to<JsonObject>();
+        bool selected = true;
+        assert(!FastBee::mqttMayStart(mqtt) && FastBee::mqttMayStart(mqtt, true));
+        assert(!FastBee::mqttSaveIntent(mqtt, false, "", selected));
+        for (const char* key : {"disabled_by_memory", "disable_mqtt_by_memory", "downgraded_by_memory"}) {
+            mqtt.clear();
+            mqtt[key] = "false";
+            assert(!FastBee::mqttMayStart(mqtt, true));
+            mqtt["enabled"] = true;
+            assert(!FastBee::mqttMayStart(mqtt) && !FastBee::mqttSaveIntent(mqtt, false, "", selected));
+            mqtt[key] = 0;
+            assert(!FastBee::mqttMayStart(mqtt));
+            mqtt[key] = nullptr;
+            assert(!FastBee::mqttMayStart(mqtt));
+            mqtt[key] = false;
+            assert(FastBee::mqttMayStart(mqtt) && FastBee::mqttSaveIntent(mqtt, false, "", selected) && selected);
+            mqtt[key] = true;
+            assert(!FastBee::mqttSaveIntent(mqtt, false, "", selected));
+            if (std::strcmp(key, "downgraded_by_memory")) assert(!FastBee::mqttMayStart(mqtt));
+            assert(FastBee::mqttSaveIntent(mqtt, true, "false", selected) && !selected);
+            assert(FastBee::mqttSaveIntent(mqtt, true, "true", selected) && selected);
+            assert(mqtt[key] == true);
+        }
+        mqtt.clear();
+        for (const char* choice : {"", "1", "0", "TRUE", "on", "false ", "yes"}) {
+            assert(!FastBee::mqttSaveIntent(mqtt, true, choice, selected));
+        }
+        mqtt["enabled"] = "false";
+        assert(!FastBee::mqttMayStart(mqtt, true));
+        mqtt["enabled"] = 1;
+        assert(!FastBee::mqttMayStart(mqtt));
+        mqtt["enabled"] = nullptr;
+        assert(!FastBee::mqttMayStart(mqtt, true));
+        mqtt["enabled"] = false;
+        assert(!FastBee::mqttMayStart(mqtt) && FastBee::mqttSaveIntent(mqtt, false, "", selected) && !selected);
+        mqtt["port"] = 8883;
+        assert(std::strcmp(FastBee::mqttFormScheme(mqtt), "mqtts") == 0 && FastBee::mqttFormPort(mqtt) == 8883);
+        mqtt["scheme"] = "mqtt";
+        mqtt.remove("port");
+        assert(FastBee::mqttFormPort(mqtt) == 1883);
+        for (int port : {-1, 0, 65536, 65537}) {
+            mqtt["port"] = port;
+            assert(FastBee::mqttFormPort(mqtt) == 0);
+        }
+        mqtt["port"] = 65535;
+        assert(FastBee::mqttFormPort(mqtt) == 65535);
+        mqtt["port"] = "1883";
+        assert(!FastBee::mqttFormPort(mqtt));
+        mqtt["port"] = nullptr;
+        assert(!FastBee::mqttFormPort(mqtt));
+        mqtt["port"] = 1883;
+        assert(std::strcmp(FastBee::mqttFormScheme(mqtt), "mqtt") == 0 && FastBee::mqttFormPort(mqtt) == 1883);
+        mqtt["downgraded_by_memory"] = true;
+        assert(std::strcmp(FastBee::mqttFormScheme(mqtt), "mqtts") == 0 && !FastBee::mqttFormPort(mqtt));
+        mqtt["downgraded_original_scheme"] = "mqtts";
+        for (int port : {-1, 0, 65536, 65537}) {
+            mqtt["downgraded_original_port"] = port;
+            assert(!FastBee::mqttFormPort(mqtt));
+        }
+        mqtt["downgraded_original_port"] = 65535;
+        assert(FastBee::mqttFormPort(mqtt) == 65535);
+        mqtt["downgraded_original_port"] = "8883";
+        assert(!FastBee::mqttFormPort(mqtt));
+        mqtt["downgraded_original_port"] = 8883.5;
+        assert(!FastBee::mqttFormPort(mqtt));
+        mqtt["downgraded_original_port"] = 9883;
+        assert(FastBee::mqttFormPort(mqtt) == 9883 && mqtt["port"] == 1883);
+        return 0;
+    }
     if (mode == "compiled_out") {
         health.loadPersistedMqttsDowngrade(); health.downgradeMqttsToMqtt();
         health.pollCriticalMqtt(30000); health.restoreMemoryRecovery();
@@ -212,13 +296,30 @@ int main(int argc, char** argv) {
         assert(!deserializeJson(cfg, original));
         auto section = cfg["mqtt"];
         section["enabled"] = !disabled;
+        const bool legacy = mode == "owner_legacy" || mode == "owner_legacy_alias";
+        if (legacy) {
+            section["disabled_by_memory"] = mode == "owner_legacy";
+            section["disable_mqtt_by_memory"] = mode == "owner_legacy_alias";
+        }
         section["scheme"] = tls ? "mqtts" : "mqtt";
         section["port"] = tls ? 9883 : 1883;
         pm.mqttClient->config.scheme = pm.nextScheme = section["scheme"].as<String>();
         pm.mqttClient->config.port = pm.nextPort = section["port"].as<uint16_t>();
         storage.contents.clear(); serializeJson(cfg, storage.contents);
         const auto before = storage.contents;
-        if (disabled) {
+        if (legacy) {
+            // The persisted marker wins even with enabled=true, a usable
+            // server and an existing active client. No reboot fallback.
+            assert(section["enabled"].as<bool>() && !section["server"].as<String>().empty());
+            assert(!pm.restartMQTTDeferred());
+            assert(pm.mqttDisabledByConfig && !pm.mqttClient && !pm.restarts);
+            pm.requestMqttRestartAsync();
+            pm.pollLifecycle();
+            assert(!pm.mqttRestartPending && !pm.mqttClient && !pm.restarts);
+            health.loadPersistedMqttsDowngrade();
+            health.pollNormalMqttRecovery();
+            assert(health._mqttDisabledForMemory && health._mqttStoppedForMemory && !pm.restarts);
+        } else if (disabled) {
             pm.mqttClient.reset();
             health.pollSevereMqtt();
             health.pollCriticalMqtt(30000);
@@ -295,6 +396,7 @@ int main(int argc, char** argv) {
             JsonDocument doc;
             health.fillDegradationJson(doc.to<JsonObject>());
             assert(doc["active"].as<bool>() && doc["level"].as<String>() == "NORMAL");
+            assert(doc["runtimeOnly"].is<bool>() && doc["runtimeOnly"].as<bool>() == !health._mqttDisabledForMemory);
             assert(!doc["periphExecPaused"].as<bool>() && !doc["periphExecWorkerSuspended"].as<bool>());
             assert(!doc["modbusStopped"].as<bool>() && !doc["optionalPeripheralsSuspended"].as<bool>());
             *flag = false;
@@ -408,6 +510,15 @@ int main(int argc, char** argv) {
         health.pollCriticalMqtt(30000); health.restoreMemoryRecovery(); health.pollNormalMqttRecovery();
         assert(health._mqttDisabledForMemory && health._mqttStoppedForMemory && !health._mqttDisableRetryAtMs);
         assert(!pm.restarts && !pm.mqttClient);
+        JsonDocument status;
+        health.fillDegradationJson(status.to<JsonObject>());
+        assert(status["level"].as<String>() == "NORMAL");
+        for (const char* key : {"active", "mqttDisabled", "mqttStopped"})
+            assert(status[key].is<bool>() && status[key].as<bool>());
+        for (const char* key : {"runtimeOnly", "mqttRestorePending", "mqttsPaused", "modbusStopped",
+                                "periphExecPaused", "periphExecWorkerSuspended", "periphExecWorkerSuspensionPending",
+                                "optionalPeripheralsSuspended"})
+            assert(status[key].is<bool>() && !status[key].as<bool>());
     } else if (mode == "timed_tls") {
         health.downgradeMqttsToMqtt();
         health.pollCriticalMqtt(30000);

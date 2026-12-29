@@ -336,7 +336,7 @@ test('AI-MCP document upload supports the loopback HTTP development proxy', asyn
     w.fetch = async (url: string, options: any) => {
       if (url.includes('/upload/v1/')) {
         w.uploadCalls.push({ url, auth: options.headers.Authorization || null });
-        return new Response('{"documentId":"doc-loopback","state":"READY"}', { status: 200 });
+        return new Response('{"documentId":"doc-1","state":"READY"}', { status: 200 });
       }
       return originalFetch(url, options);
     };
@@ -349,6 +349,32 @@ test('AI-MCP document upload supports the loopback HTTP development proxy', asyn
   expect(result.uploads).toEqual([
     { url: 'http://127.0.0.1:5173/upload/v1/ticket-1', auth: null }
   ]);
+});
+
+test('AI-MCP upload rejects a status belonging to another document without retrying', async ({ page }) => {
+  await loadTools(page);
+  await page.addScriptTag({ path: DOCUMENTS });
+  const result = await page.evaluate(async () => {
+    const w = window as any;
+    w.FastBeeAiMcpTools.configure({ cloudBase: 'http://127.0.0.1:5173', oauthToken: 'fixture',
+      deviceId: 'dev-paired' });
+    const original = w.fetch;
+    let uploads = 0;
+    w.fetch = async (url: string, options: any) => {
+      if (!url.includes('/upload/v1/')) return original(url, options);
+      uploads++;
+      // The shared status fixture returns doc-1.
+      return new Response('{"documentId":"doc-loopback","state":"READY"}', { status: 200 });
+    };
+    try {
+      await w.FastBeeAiMcpDocuments.upload(new File(['content'], 'sample.txt', { type: 'text/plain' }),
+        { humanConfirmed: true });
+      return { uploads, error: '' };
+    } catch (error: any) {
+      return { uploads, error: error.message };
+    }
+  });
+  expect(result).toEqual({ uploads: 1, error: 'AI_INVALID_TOOL_RESULT' });
 });
 
 test('AI-MCP cloud timeout and pagehide abort are bounded and cleaned up', async ({ page }) => {

@@ -1,4 +1,8 @@
 #include "core/PeripheralRouteMapper.h"
+#include "core/UartFrameParams.h"
+#if FASTBEE_ENABLE_CAMERA
+#include "core/CameraPeripheral.h"
+#endif
 #include "core/MemoryBudget.h"
 #include "core/PeripheralTypes.h"
 #include "core/Pca9685ConfigSupport.h"
@@ -147,6 +151,9 @@ void addUartParams(JsonObject params, const PeripheralConfig& config) {
     FastBee::setFixedJsonField(params, "stopBits", config.params.uart.stopBits);
     FastBee::setFixedJsonField(params, "parity", config.params.uart.parity);
     FastBee::setFixedJsonField(params, "framing", uartFramingName(config));
+#if FASTBEE_ENABLE_UART_FRAMES
+    UartFrames::writeParams(params, config.params.uart.frame);
+#endif
 }
 
 #if defined(__clang__)
@@ -167,6 +174,10 @@ __attribute__((noinline))
 __attribute__((noinline, noclone))
 #endif
 void addGenericPeripheralFields(JsonObject object, const PeripheralConfig& config) {
+#if FASTBEE_ENABLE_CAMERA
+    if (config.type == PeripheralType::CAMERA)
+        return Camera::describeInstance(object, config, RuntimeFeatureManager::instance().shouldEnable("camera"));
+#endif
     const bool logicalIo = config.type == PeripheralType::GPIO_DIGITAL_OUTPUT ||
         isDigitalInputPeripheral(config.type);
     if (!logicalIo && config.type != PeripheralType::IO_EXPANDER &&
@@ -286,6 +297,17 @@ void addDisplayParams(JsonObject params, const PeripheralConfig& config) {
     FastBee::setFixedJsonField(pins, "touchScl", display.touchScl);
     FastBee::setFixedJsonField(pins, "touchInt", display.touchInt);
     FastBee::setFixedJsonField(pins, "touchRst", display.touchRst);
+#if FASTBEE_ENABLE_SCREEN_UI && CHIP_IS_ESP32S3 && !FASTBEE_BOARD_OSPTEK_4PRO
+    if (display.usesXpt2046()) {
+        FastBee::setFixedJsonField(pins, "touchCs", display.touchCs);
+        FastBee::setFixedJsonField(pins, "touchMiso", display.touchMiso);
+        FastBee::setFixedJsonField(params, "touchSwapXY", display.touchSwapXY);
+        FastBee::setFixedJsonField(params, "touchXMin", display.touchXMin);
+        FastBee::setFixedJsonField(params, "touchXMax", display.touchXMax);
+        FastBee::setFixedJsonField(params, "touchYMin", display.touchYMin);
+        FastBee::setFixedJsonField(params, "touchYMax", display.touchYMax);
+    }
+#endif
     JsonArray rgbPins = pins["rgbDataPins"].to<JsonArray>();
     for (uint8_t i = 0; i < 16; ++i) rgbPins.add(display.rgbDataPins[i]);
     FastBee::setFixedJsonField(pins, "rgbDe", display.rgbDe);

@@ -70,6 +70,7 @@ namespace OC = OrdinaryControl;
 @CONTROL_SERIALIZER@
 }
 
+static uint32_t esp_random() { return 37658; }
 @ROUTE_DEPENDENCIES@
 
 struct FakeParameter {
@@ -301,6 +302,10 @@ void valuesCase() {
     const auto selected = parsed(run<ActualRoute>({{"operationId","202"}}));
     CHECK(selected["data"].size() == 1 && selected["data"][0]["operationId"] == 202);
     CHECK(selected["data"][0]["actions"].size() == 2);
+    CHECK(selected["data"][0]["executionBootId"].isNull());
+    const auto bound = parsed(run<ActualRoute>({{"operationId","202"},{"limit","1"},{"includeBoot","1"}}));
+    CHECK(bound["data"].size() == 1 && bound["data"][0]["executionBootId"] == 37658);
+    CHECK(parsed(run<ActualRoute>({{"includeBoot","1"}}))["data"][0]["executionBootId"].isNull());
     setHistory(0);
     const auto empty = run<ActualRoute>();
     CHECK(empty.status == 200 && empty.body == "{\"success\":true,\"total\":0,\"data\":[]}");

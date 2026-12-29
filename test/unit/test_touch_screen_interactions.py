@@ -1,6 +1,7 @@
 """Run the production touch and deferred settings paths with deterministic I/O."""
 from pathlib import Path
 import unittest
+from test.unit.screen_panel_fixture import scene_types
 from test.unit import test_panel_runtime_regressions as helpers
 
 block = helpers.block
@@ -16,13 +17,45 @@ def slider_handler(runtime):
 
 class TouchScreenInteractionTests(unittest.TestCase):
     compile_run = helpers.PanelRuntimeRegressionTests.compile_run
+
+    def test_feedback_walks_only_published_cards_using_the_production_slice(self):
+        runtime = (ROOT / 'src/screen/ScreenRuntime.cpp').read_text(encoding='utf-8')
+        header = (ROOT / 'include/core/ScreenPanelManager.h').read_text(encoding='utf-8')
+        view = header[header.index('template <typename T, size_t Max>'):header.index('struct ScreenPanelStorage')]
+        end = runtime.index('screenExpireMotorFeedback(card, now);')
+        loop = runtime[runtime.rindex('for (', 0, end):end]
+        self.compile_run(r'''
+#include <cassert>
+#include <stddef.h>
+VIEW
+struct Panel { ScreenPanelSlice<int, 24> cards; size_t cardCount; };
+void refresh(Panel* snapshot) {
+    LOOP
+        ++card;
+    }
+}
+int main() {
+    Panel panel{};
+    refresh(&panel);
+    int storage[24]{};
+    panel.cards = {storage, 24};
+    panel.cardCount = 2;
+    refresh(&panel);
+    assert(storage[0] == 1 && storage[1] == 1 && storage[2] == 0);
+    panel.cardCount = 24;
+    refresh(&panel);
+    assert(storage[0] == 2 && storage[23] == 1);
+}
+'''.replace('VIEW', view).replace('LOOP', loop))
+
     def test_pending_motor_refreshes_promptly_without_interrupting_a_held_touch(self):
         runtime = (ROOT / 'src/screen/ScreenRuntime.cpp').read_text(encoding='utf-8')
         header = (ROOT / 'include/core/ScreenPanelManager.h').read_text(encoding='utf-8')
-        types = header[header.index('enum class ScreenCardKind'):header.index('class ScreenPanelManager')]
+        types = scene_types(header)
         constants = runtime[runtime.index('constexpr uint32_t SNAPSHOT_INTERVAL_MS'):runtime.index('constexpr uint32_t START_TIMEOUT_MS')]
         production = 'uint32_t snapshotIntervalMs(const ScreenPanelSnapshot& snapshot)' + block(runtime, 'uint32_t snapshotIntervalMs(')
-        start = runtime.index('if (forceRender || (!gesture.down && (requestedRefresh')
+        self.assertIn('if (!gesture.down) snapshotRetryPending = !captured;', runtime)
+        start = runtime.index('if ((forceRender && (!snapshotRetryPending || gesture.down))')
         condition = runtime[start:runtime.index('{', start)]
         self.compile_run(r'''
 #include <Arduino.h>
@@ -33,13 +66,18 @@ TYPES
 CONSTANTS
 PRODUCTION
 bool refresh(const ScreenPanelSnapshot& s, uint32_t now, uint32_t lastSnapshotMs,
-             bool held=false, bool requestedRefresh=false, bool forceRender=false) {
+             bool held=false, bool requestedRefresh=false, bool forceRender=false,
+             bool snapshotRetryPending=false) {
  const auto* snapshot=&s;struct {bool down;} gesture{held};
  CONDITION {return true;} return false;
 }
 int main(){
  ScreenPanelSnapshot s;
  assert(!refresh(s,499,0)&&refresh(s,500,0));
+ // Low-memory refresh must not keep reallocating on every touch poll.
+ assert(!refresh(s,499,0,false,false,true,true)&&refresh(s,500,0,false,false,true,true));
+ assert(refresh(s,1,0,false,true,true,true)&&refresh(s,1,0,true,false,true,true));
+ assert(refresh(s,1,0,false,false,true,false));
  s.pageCount=2;strcpy(s.pages[0].id,"motor");strcpy(s.pages[1].id,"other");
  s.cardCount=2;auto& c=s.cards[0];c.pending=true;c.visualType=ScreenVisualType::MOTOR_CONTROL;
  strcpy(c.pageId,"motor");
@@ -52,6 +90,7 @@ int main(){
  assert(!refresh(s,100,0));other.visualType=ScreenVisualType::MOTOR_CONTROL;assert(refresh(s,100,0));
  s.activePageIndex=2;assert(!refresh(s,100,0));
  s.activePageIndex=0;assert(!refresh(s,83,0xfffffff0U)&&refresh(s,84,0xfffffff0U));
+ assert(!refresh(s,83,0xfffffff0U,false,false,true,true)&&refresh(s,84,0xfffffff0U,false,false,true,true));
 }
 '''.replace('TYPES', types).replace('CONSTANTS', constants).replace('PRODUCTION', production).replace('CONDITION', condition), [ROOT / 'test/mocks', ROOT / 'include'])
 
@@ -160,7 +199,7 @@ int main(){
     def test_sleep_time_switch_toggles_keep_awake_and_preserves_failures(self):
         runtime = (ROOT / 'src/screen/ScreenRuntime.cpp').read_text(encoding='utf-8')
         header = (ROOT / 'include/core/ScreenPanelManager.h').read_text(encoding='utf-8')
-        types = header[header.index('enum class ScreenCardKind'):header.index('class ScreenPanelManager')]
+        types = scene_types(header)
         content = block(runtime, 'bool handleContentTap(')
         production = block(content, 'if (card.kind == ScreenCardKind::SYSTEM && !strcmp(card.systemActionId, "sleep-time") && card.visualType == ScreenVisualType::SWITCH)')
         self.compile_run(r'''
@@ -211,7 +250,7 @@ int main(){
         runtime = (ROOT / 'src/screen/ScreenRuntime.cpp').read_text(encoding='utf-8')
         renderer = (ROOT / 'src/screen/StripeRenderer.h').read_text(encoding='utf-8')
         header = (ROOT / 'include/core/ScreenPanelManager.h').read_text(encoding='utf-8')
-        types = header[header.index('enum class ScreenCardKind'):header.index('class ScreenPanelManager')]
+        types = scene_types(header)
         draw = 'void drawMotor(StripeCanvas& canvas, const ScreenPanelCardSnapshot& card, const PixelRect& rect, const Palette& palette) const' + block(renderer, 'void drawMotor(')
         self.compile_run(r'''
 #include <Arduino.h>
@@ -474,7 +513,7 @@ assert(!volume.feedback&&m.writes==writes&&pages==previousPages&&taps==previousT
         runtime = (ROOT / 'src/screen/ScreenRuntime.cpp').read_text(encoding='utf-8')
         renderer = (ROOT / 'src/screen/StripeRenderer.h').read_text(encoding='utf-8')
         header = (ROOT / 'include/core/ScreenPanelManager.h').read_text(encoding='utf-8')
-        types = header[header.index('enum class ScreenCardKind'):header.index('class ScreenPanelManager')]
+        types = scene_types(header)
         action = 'bool actionHitTest(const ScreenPanelSnapshot& snapshot, const ScreenPanelCardSnapshot& card, uint16_t x, uint16_t y) const' + block(renderer, 'bool actionHitTest(')
         self.compile_run(r'''
 #include <algorithm>
@@ -526,7 +565,7 @@ int main(){
     def test_line_chart_tap_writes_nearest_sample_sequence(self):
         runtime = (ROOT / 'src/screen/ScreenRuntime.cpp').read_text(encoding='utf-8')
         header = (ROOT / 'include/core/ScreenPanelManager.h').read_text(encoding='utf-8')
-        types = header[header.index('enum class ScreenCardKind'):header.index('class ScreenPanelManager')]
+        types = scene_types(header)
         # The LINE branch of handleContentTap is the wiring between the
         # gesture state machine and the renderer's nearest-sample mapping:
         # it must record the tapped sample and consume the tap (no dispatch).
@@ -571,7 +610,7 @@ int main() {
     def test_motor_colors_do_not_bypass_start_guards_or_block_stop(self):
         runtime = (ROOT / 'src/screen/ScreenRuntime.cpp').read_text(encoding='utf-8')
         header = (ROOT / 'include/core/ScreenPanelManager.h').read_text(encoding='utf-8')
-        types = header[header.index('enum class ScreenCardKind'):header.index('class ScreenPanelManager')]
+        types = scene_types(header)
         content = block(runtime, 'bool handleContentTap(')
         motor = block(content, 'if (card.visualType == ScreenVisualType::MOTOR_CONTROL)')
         confirm = runtime[runtime.index('bool dispatchCardAction('):runtime.index('bool handleContentTap(')]

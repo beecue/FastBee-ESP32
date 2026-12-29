@@ -3,10 +3,14 @@
 const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
+const { isDeepStrictEqual } = require('node:util');
 const {
     ASSET_CAPABILITY_REQUIREMENTS,
+    PLATFORMIO_INI,
     RESOURCE_MANIFEST_NAME,
+    parseIni,
     readWebResourceManifest,
+    resolveWebBuildContext,
     shouldIncludeAsset
 } = require('./web-profile');
 const { createWebAssetReport, formatBytes } = require('./web-asset-report');
@@ -102,7 +106,48 @@ const CAPABILITY_WEB_ASSET_BUDGETS = Object.freeze({
     })
 });
 
-function resolveWebAssetBudgets(manifest, baseBudgets = DEFAULT_WEB_ASSET_BUDGETS) {
+// The measurement tools share existing modules. Only generic S3 builds with
+// the 1,984 KiB filesystem can claim this reserve, once for the whole set.
+const MEASUREMENT_SHARED_RESERVE = 8 * 1024;
+function hasMeasurementReserve(manifest, context) {
+    const { environment, compiledCapabilities: caps, resources } = manifest;
+    if (!caps || !['esp32s3-F16R0', 'esp32s3-F16R8'].includes(environment)) return false;
+    const required = [];
+    if (caps.wifiMap === true || caps.wifiCsi === true) required.push('pages/network.html', 'js/modules/network.js');
+    if (caps.sensorTrends === true) required.push('js/modules/device-control.js', 'js/modules/device-control-view.js');
+    if (caps.engineeringPreview === true) required.push('js/modules/periph-exec-sensor.js');
+    if (!required.length || !required.every(asset => resources.includes(asset))) return false;
+
+    const ini = fs.readFileSync(PLATFORMIO_INI, 'utf8');
+    const sections = parseIni(ini);
+    const section = sections.get('env:' + environment);
+    const r8 = environment === 'esp32s3-F16R8';
+    const setting = key => section?.get(key)?.join();
+    const filesystem = setting('board_build.filesystem');
+    const fsType = filesystem === '${esp32_base.board_build.filesystem}'
+        ? sections.get('esp32_base')?.get('board_build.filesystem')?.join() : filesystem;
+    if (fsType !== 'littlefs' || (r8 && setting('board_build.psram') !== 'enabled') ||
+        setting('board') !== (r8 ? 'esp32-s3-devkitc1-n16r8' : 'esp32-s3-devkitc-1') ||
+        setting('board_build.flash_size') !== '16MB' ||
+        setting('board_build.partitions') !== 'partitions/16MB.csv') return false;
+    // A smaller data partition under the same filename must not inherit the tier.
+    const table = fs.readFileSync(path.join(ROOT_DIR, 'partitions/16MB.csv'), 'utf8');
+    const rows = table.split(/\r?\n/).filter(line => /^\s*spiffs\s*,/.test(line));
+    if (rows.length !== 1) return false;
+    const [, type, subtype, offset, size] = rows[0].split(',').map(field => field.trim());
+    if (type !== 'data' || subtype !== 'spiffs' || Number(offset) !== 0xe10000 || Number(size) !== 0x1f0000) return false;
+
+    // PIO passes resolved flags. Standalone checks can reconstruct the INI
+    // context, but must not grant extra space from a stale manifest alone.
+    const active = context || resolveWebBuildContext({ environment, platformioText: ini });
+    const defs = active.definitions;
+    return active.environment === environment && active.capabilityFingerprint === manifest.capabilityFingerprint &&
+        isDeepStrictEqual(active.compiledCapabilities, caps) &&
+        defs?.FASTBEE_USE_PSRAM === (r8 ? '1' : '0') &&
+        !Object.keys(defs).some(name => name.startsWith('FASTBEE_BOARD_') && defs[name] !== '0');
+}
+
+function resolveWebAssetBudgets(manifest, baseBudgets = DEFAULT_WEB_ASSET_BUDGETS, context = null) {
     const budgets = { ...baseBudgets, capabilityAllocations: [] };
     // Runtime settings and loose truthy values must never grant publish space.
     // Missing/invalid manifests retain the base limits and fail manifest checks.
@@ -110,6 +155,10 @@ function resolveWebAssetBudgets(manifest, baseBudgets = DEFAULT_WEB_ASSET_BUDGET
         manifest.runtimeConfigurationAffectsResources !== false ||
         !manifest.environment || !manifest.capabilityFingerprint ||
         !Array.isArray(manifest.resources)) return budgets;
+    if (hasMeasurementReserve(manifest, context)) {
+        budgets.measurementSharedReserve = MEASUREMENT_SHARED_RESERVE;
+        budgets.totalGzip += MEASUREMENT_SHARED_RESERVE;
+    }
     Object.entries(CAPABILITY_WEB_ASSET_BUDGETS).forEach(([capability, allocation]) => {
         const compiled = manifest.compiledCapabilities && manifest.compiledCapabilities[capability] === true;
         if (!compiled || !allocation.assets.every((asset) => manifest.resources.includes(asset))) return;
@@ -118,17 +167,16 @@ function resolveWebAssetBudgets(manifest, baseBudgets = DEFAULT_WEB_ASSET_BUDGET
         budgets.gzipFiles += allocation.gzipFiles;
         budgets.staticHtmlNodesTotal += allocation.staticHtmlNodesTotal;
     });
-    // The 3-part editor measures 45630 B / 238 nodes. Reserve 6 KiB and
-    // 32 nodes inside the existing total. With MCP present (19123 B / 97
-    // nodes), take those from its lazy budget plus 512 B for the shared
-    // loader/manifest. Total, boot and per-asset limits stay unchanged.
+    // The three editor modules plus page and styles now measure ~54 KiB.
+    // Transfer 8 KiB from the bridge allocation (or base without a bridge).
+    // Keep combined, boot, per-file, file count and DOM limits unchanged.
     const panel = budgets.capabilityAllocations.find(item => item.capability === 'screenPanel');
     const bridge = budgets.capabilityAllocations.find(item => item.capability === 'mcpConfigBridge');
     if (panel) {
-        panel.lazyGzip += 6 * 1024;
+        panel.lazyGzip += 14 * 1024;
         panel.staticHtmlNodesTotal += 32;
         if (bridge) {
-            bridge.lazyGzip -= 6 * 1024 + 512;
+            bridge.lazyGzip -= 14 * 1024 + 512;
             bridge.staticHtmlNodesTotal -= 32;
         }
     }
@@ -149,7 +197,7 @@ function walkFiles(directory, files = []) {
     return files;
 }
 
-function evaluateWebAssetReport(report, budgets = DEFAULT_WEB_ASSET_BUDGETS) {
+function evaluateWebAssetReport(report, budgets = DEFAULT_WEB_ASSET_BUDGETS, logComparison = null) {
     const issues = [];
     if (!report || !report.totals || !report.boot) return ['Web asset report is incomplete'];
 
@@ -207,9 +255,17 @@ function evaluateWebAssetReport(report, budgets = DEFAULT_WEB_ASSET_BUDGETS) {
         lazyFileLimit += allocation.gzipFiles;
     });
     // Unused lazy-page space cannot hide growth in unrelated/shared assets.
-    if (lazyGzipLimit && report.totals.gzip - lazyGzip > budgets.totalGzip - lazyGzipLimit) {
-        issues.push(`base/shared gzip ${formatBytes(report.totals.gzip - lazyGzip)} exceeds ` +
-            `${formatBytes(budgets.totalGzip - lazyGzipLimit)}`);
+    const shared = report.totals.gzip - lazyGzip;
+    const limit = budgets.totalGzip - lazyGzipLimit;
+    if (logComparison && budgets.measurementSharedReserve) {
+        const reserve = budgets.measurementSharedReserve;
+        const totalMargin = budgets.totalGzip - report.totals.gzip;
+        logComparison(`Web gzip bytes: total=${report.totals.gzip} shared=${shared} ` +
+            `originalTotalMargin=${totalMargin - reserve} originalSharedMargin=${limit - reserve - shared} ` +
+            `tierTotalMargin=${totalMargin} tierSharedMargin=${limit - shared}`);
+    }
+    if (lazyGzipLimit && shared > limit) {
+        issues.push(`base/shared gzip ${formatBytes(shared)} exceeds ${formatBytes(limit)}`);
     }
     if (lazyFileLimit && gzipFiles - lazyFiles > budgets.gzipFiles - lazyFileLimit) {
         issues.push(`base gzip file count ${gzipFiles - lazyFiles} exceeds ${budgets.gzipFiles - lazyFileLimit}`);
@@ -443,9 +499,9 @@ function runWebQualityGate(options = {}) {
     try { manifest = readWebResourceManifest(options.wwwDir || WWW_DIR); } catch (_) {
         // validateResourceManifest below supplies the actionable parse error.
     }
-    const budgets = options.budgets || resolveWebAssetBudgets(manifest);
+    const budgets = options.budgets || resolveWebAssetBudgets(manifest, DEFAULT_WEB_ASSET_BUDGETS, options.context);
     const issues = []
-        .concat(evaluateWebAssetReport(report, budgets))
+        .concat(evaluateWebAssetReport(report, budgets, console.log))
         .concat(evaluateStaticHtmlDomStats(domStats, budgets))
         .concat(validateResourceManifest(options.wwwDir || WWW_DIR, options.context || null))
         .concat(validateLifecycleContracts(options.rootDir || ROOT_DIR));

@@ -371,17 +371,22 @@
                 Notification.warning(errMsg || '请求参数错误', '参数错误');
                 break;
             case 401:
-                if (requestToken && localStorage.getItem('auth_token') &&
-                    localStorage.getItem('auth_token') !== requestToken) {
-                    return;
-                }
-                localStorage.removeItem('auth_token');
-                localStorage.removeItem('sessionId');
+                try {
+                    const active = requestToken && localStorage.getItem('auth_token');
+                    if (active && active !== requestToken) return;
+                    localStorage.removeItem('auth_token');
+                    localStorage.removeItem('sessionId');
+                } catch (_) {}
                 if (!document.getElementById('login-page') || document.getElementById('login-page').style.display === 'none') {
                     if (typeof AppState !== 'undefined' && AppState.closeAllOverlays) AppState.closeAllOverlays();
                     Notification.warning('登录已过期，请重新登录', '会话超时');
                     setTimeout(function () {
-                        if (localStorage.getItem('auth_token')) return;
+                        try {
+                            // Storage may still be readable after removeItem failed.
+                            // Only a different credential can supersede this 401.
+                            const active = localStorage.getItem('auth_token');
+                            if (active && active !== requestToken) return;
+                        } catch (_) {}
                         var loginPage = document.getElementById('login-page');
                         var appContainer = document.getElementById('app-container');
                         if (loginPage && appContainer) {

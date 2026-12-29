@@ -79,7 +79,7 @@ def read_files(folder, issues, hashes_only=False):
             issues.add("fileChanged")
             continue
         hashes[name] = hashlib.sha256(raw).hexdigest()
-        if hashes_only or name in ("window.json", "serial-inputs.json"):
+        if hashes_only or name == "serial-inputs.json":
             continue  # Hash only. These receipts may reference private paths.
         if name.endswith(".jsonl"):
             rows = docs[name] = []
@@ -290,6 +290,35 @@ def check_counts(rows, beats, serial, issues):
                 previous = value
 
 
+def review_gates(window, issues):
+    gates = window.get("gates")
+    if not isinstance(gates, list) or not 1 <= len(gates) <= 1024:
+        issues.add("invalidGateLog")
+        return None
+    previous = initial = None
+    intervals = []
+    failures = short_writes = 0
+    for item in gates:
+        if not isinstance(item, dict) or not uint(item.get("gate")) or not uint(item.get("flags"), 31):
+            issues.add("invalidGateLog")
+            return None
+        gate, flags = item["gate"], item["flags"]
+        if previous is None:
+            initial = flags  # May predate this capture. Never a D6 group.
+        else:
+            elapsed = (gate - previous) & 0xffffffff
+            intervals.append(elapsed)
+            if not 300000 <= elapsed <= 600000:
+                issues.add("invalidGateInterval")
+        failures += int(bool(flags))
+        short_writes += int(bool(flags & 4))
+        previous = gate
+    if failures:
+        issues.add("gateOutputFailure")
+    return dict(initialFlags=initial, changes=len(intervals), failures=failures, shortWrites=short_writes,
+                minGapMs=min(intervals, default=None), maxGapMs=max(intervals, default=None))
+
+
 def review(folder, result_sha256=None):
     issues = set()
     hashes, docs = read_files(folder, issues)
@@ -329,6 +358,11 @@ def review(folder, result_sha256=None):
     if not number(result.get("seconds")) or result["seconds"] < DAY:
         issues.add("insufficientDuration")
     serial, sta, samples = serial_review(docs.get("serial.jsonl", []), issues)
+    gates = review_gates(docs["window.json"], issues) if "gates" in docs.get("window.json", {}) else None
+    if result.get("outputObserved") is False or ("outputObserved" in result and gates is None):
+        issues.add("unconfirmedGateOutput")
+    if result.get("error"):
+        issues.add("sourceException")
     counts = serial["counts"]
     stats = result.get("serial")
     if not isinstance(stats, dict):
@@ -414,7 +448,7 @@ def review(folder, result_sha256=None):
                 sourceDurationSeconds=result["seconds"] if number(result.get("seconds")) else None,
                 fileSHA256=hashes, fileReceiptMatch=file_match, resultAnchorMatch=anchor,
                 frozenSourceFilesRehashed=False, serial=serial, sta=sta_stats, heartbeat=beat_stats,
-                http=http, observedMinimum=observed, continuousD6=coverage,
+                http=http, gateObservations=gates, observedMinimum=observed, continuousD6=coverage,
                 issues=sorted(issues), exit=int(bool(issues)))
 
 

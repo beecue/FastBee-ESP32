@@ -5,6 +5,7 @@
     var oauthToken = '';
     var pairedDeviceId = '';
     var baseRevisionProvider = null;
+    var hardwareProvider = null;
     var confirmHandler = null;
     var defaultTimeoutMs = 20000;
     var nextId = 1;
@@ -12,6 +13,7 @@
     var listenersBound = false;
     var MCP_PROTOCOL_VERSION = '2025-06-18';
     var sessionId = '';
+    var sessionGeneration = 0;
     var initializing = null;
     var providerCatalogTools = [];
     var providerCatalogVersion = '';
@@ -92,7 +94,7 @@
         request_document_upload: ['fileName', 'sizeBytes', 'sha256'], parse_document: ['documentId'],
         retry_document_parsing: ['documentId'], submit_feedback: ['category', 'message']
     };
-    var DEVICE_CONTEXT_TOOLS = ['get_device_capabilities', 'get_device_config_section', 'get_device_status',
+    var DEVICE_CONTEXT_TOOLS = ['get_screen_design_context', 'upsert_screen_layout', 'get_device_capabilities', 'get_device_config_section', 'get_device_status',
         'list_peripherals', 'read_peripheral', 'list_execution_rules', 'list_rule_scripts', 'get_protocol_configuration',
         'get_configuration_history', 'create_config_draft', 'list_configuration_templates', 'get_configuration_template',
         'copy_configuration_template', 'recommend_device_configuration',
@@ -105,7 +107,12 @@
         'get_operation_audit', 'submit_feedback'];
     var TRUSTED_ONLY_TOOLS = ['list_devices', 'apply_configuration_draft', 'rollback_configuration_operation',
         'set_execution_rule_enabled', 'set_rule_script_enabled', 'test_mqtt_configuration', 'delete_document',
-        'execute_device_maintenance'];
+        'execute_device_maintenance', 'get_screen_design_context', 'upsert_screen_layout'];
+    var screenDesign = false;
+    var screenTools = [];
+    function screenDesignAvailable() {
+        return screenTools.includes('get_screen_design_context') && screenTools.includes('upsert_screen_layout');
+    }
     var activeTaskPack = 'full';
     var TASK_PACKS = {
         query: ['get_device_capabilities', 'get_device_status', 'get_device_config_section', 'list_peripherals',
@@ -278,6 +285,98 @@
             return checkResponse(messages[0]);
         });
     }
+    function gpioCheck() {
+        var hw = hardwareProvider && pairedDeviceId && hardwareProvider(pairedDeviceId);
+        var chip = hw && String(hw.chip || '').replace('-', '').toLowerCase();
+        var max = ({ esp32: 39, esp32c3: 21, esp32c6: 23, esp32s3: 48, esp32p4: 54 })[chip];
+        var inputs = hw && hw.inputPins, outputs = hw && hw.outputPins;
+        var listed = Array.isArray(inputs) && Array.isArray(outputs);
+        if (!Number.isInteger(max)) max = 48;
+        if (hw && Number.isInteger(hw.maxGpio)) max = Math.min(max, hw.maxGpio);
+        if (!listed || !Array.isArray(hw.reservedPins) || !Number.isInteger(hw.maxGpio)) max = Math.min(max, 48);
+        return function (pin, role) {
+            return Number.isInteger(pin) && pin >= 0 && pin <= max &&
+                !(hw && Array.isArray(hw.reservedPins) && hw.reservedPins.includes(pin)) &&
+                (!listed || (role === 'in' ? inputs.includes(pin) : role === 'out' ? outputs.includes(pin) :
+                    inputs.includes(pin) || outputs.includes(pin)));
+        };
+    }
+    function validateDisplay(params, valid) {
+        var pins = params.pins;
+        var rgb = params.backend === 'rgb';
+        var touch = params.touchBackend === undefined ? 'none' : params.touchBackend;
+        var control = params.controlBackend === undefined ? 'none' : params.controlBackend;
+        var osptek = rgb && params.rgbInitProfile === 'osptek_395_st7701s';
+        var direct = rgb && params.driver === 'rgb565' && params.rgbInitProfile === 'rgb_800x480';
+        var largeSpi = !rgb && params.driver === 'st7796';
+        var required = direct ? [] : ['mosi', 'sclk'];
+        if (!isObject(pins) || (rgb ? !direct && params.driver !== 'st7701' :
+            params.backend !== 'spi_tft' || !largeSpi && !['st7789', 'ili9341'].includes(params.driver))) {
+            throw error('AI_INVALID_TOOL_ARGUMENTS');
+        }
+        if (rgb) {
+            if ((!direct && !osptek && params.rgbInitProfile !== 'st7701_type1') ||
+                !Array.isArray(pins.rgbDataPins) || !pins.rgbDataPins.every(valid)) throw error('AI_INVALID_TOOL_ARGUMENTS');
+            required.push('rgbDe', 'rgbHsync', 'rgbVsync', 'rgbPclk');
+            if (!direct && !osptek) required.push('cs');
+        } else required.push('cs', 'dc');
+        if (control !== 'none') {
+            if (!rgb || direct || !(osptek ? control === 'pca9557' : ['tca9554', 'ch32v003'].includes(control)) ||
+                (touch !== 'none' && (pins.controlSda !== pins.touchSda || pins.controlScl !== pins.touchScl)))
+                throw error('AI_INVALID_TOOL_ARGUMENTS');
+            required.push('controlSda', 'controlScl');
+        }
+        if (largeSpi || direct) {
+            if (params.width !== (direct ? 800 : 320) || params.height !== 480 ||
+                (direct && params.rgbFrequency !== 18000000) ||
+                (largeSpi && (!Number.isInteger(params.spiFrequency) ||
+                    params.spiFrequency < (touch === 'none' ? 1000000 : 8000000) ||
+                    params.spiFrequency > 12000000))) throw error('AI_INVALID_TOOL_ARGUMENTS');
+        } else if (['width', 'height'].some(function (key) {
+            var n = params[key];
+            return n !== undefined && (!Number.isInteger(n) || (rgb ? n !== 480 : n < 128 || n > 320));
+        }) || (!rgb && Math.min(params.width, params.height) > 240)) throw error('AI_INVALID_TOOL_ARGUMENTS');
+        if (touch === 'cst816d' && params.spiFrequency !== undefined && (!Number.isInteger(params.spiFrequency) ||
+            params.spiFrequency < 4000000 || params.spiFrequency > 80000000)) throw error('AI_INVALID_TOOL_ARGUMENTS');
+        if (touch === 'gt911' || (touch === 'ft6336u' && osptek) ||
+            (touch === 'cst816d' && !rgb && (params.i2cFrequency === undefined || [100000, 400000].includes(params.i2cFrequency))))
+            required.push('touchSda', 'touchScl');
+        else if (touch === 'xpt2046' && !rgb) {
+            required.push('touchCs', 'touchMiso');
+            if (['touchSda', 'touchScl', 'touchRst'].some(function (key) { return valid(pins[key]); }) ||
+                ![0, 1].includes(params.touchSwapXY) ||
+                ['X', 'Y'].some(function (axis) {
+                    var a = params['touch' + axis + 'Min'], b = params['touch' + axis + 'Max'];
+                    return !Number.isInteger(a) || !Number.isInteger(b) || Math.min(a, b) < 0 ||
+                        Math.max(a, b) > 4095 || Math.abs(a - b) < 512;
+                })) throw error('AI_INVALID_TOOL_ARGUMENTS');
+        } else if (touch !== 'none') throw error('AI_INVALID_TOOL_ARGUMENTS');
+        if (!required.every(function (key) { return valid(pins[key]); })) throw error('AI_INVALID_TOOL_ARGUMENTS');
+        var used = new Set();
+        function claim(pin, role) {
+            if (pin === -1) return;
+            if (!valid(pin, role) || used.has(pin)) throw error('AI_INVALID_TOOL_ARGUMENTS');
+            used.add(pin);
+        }
+        Object.keys(pins).forEach(function (key) {
+            var pin = pins[key];
+            if (key === 'rgbDataPins') {
+                if (!Array.isArray(pin) || pin.length !== 16 || (!rgb && pin.some(function (v) { return v !== -1; })))
+                    throw error('AI_INVALID_TOOL_ARGUMENTS');
+                pin.forEach(function (v) { claim(v, 'out'); });
+                return;
+            }
+            var i2c = ['touchSda', 'touchScl', 'controlSda', 'controlScl'].includes(key);
+            if (pin === -1 && (i2c || (direct && ['mosi', 'sclk'].includes(key)) || ['rgbPclk', 'rgbHsync', 'rgbVsync', 'rgbDe', 'cs', 'dc',
+                'touchRst', 'touchInt', 'touchCs', 'touchMiso', 'rst', 'backlight'].includes(key))) return;
+            if (!required.includes(key) && !['rst', 'backlight'].includes(key) &&
+                !(key === 'touchInt' && touch !== 'none') &&
+                !(key === 'touchRst' && ['gt911', 'ft6336u', 'cst816d'].includes(touch))) throw error('AI_INVALID_TOOL_ARGUMENTS');
+            if (i2c && !valid(pin, 'in')) throw error('AI_INVALID_TOOL_ARGUMENTS');
+            if (control !== 'none' && touch !== 'none' && key.startsWith('control')) return;
+            claim(pin, key === 'touchInt' || key === 'touchMiso' ? 'in' : 'out');
+        });
+    }
     function validatePeripheral(peripheral) {
         if (!isObject(peripheral) || utf8Size(JSON.stringify(peripheral)) > 2048) throw error('AI_INVALID_TOOL_ARGUMENTS');
         var allowed = ['id', 'name', 'type', 'enabled', 'pinCount', 'pins', 'activeHigh', 'sampleInterval', 'params'];
@@ -286,11 +385,23 @@
         });
         if (typeof peripheral.name !== 'string' || !peripheral.name || peripheral.name.length > 64 ||
             !Number.isInteger(peripheral.type) || peripheral.type < 1 || peripheral.type > 60 ||
-            !Array.isArray(peripheral.pins) || peripheral.pins.length < 1 || peripheral.pins.length > 8) {
+            !Array.isArray(peripheral.pins) || peripheral.pins.length > 8) {
             throw error('AI_INVALID_TOOL_ARGUMENTS');
         }
+        // Only validate the wire format here. Authorized device capabilities and
+        // device preflight decide whether a particular GPIO or slot can be used.
+        var type = peripheral.type, params = peripheral.params || {}, valid = gpioCheck();
+        if (type === 39 || type === 56) {
+            if (peripheral.pins.length) throw error('AI_INVALID_TOOL_ARGUMENTS');
+            if (type === 56) validateDisplay(params, valid);
+            else if (Object.keys(params).length !== 1 || typeof params.slotId !== 'string' ||
+                params.slotId.length > 63 || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(params.slotId))
+                throw error('AI_INVALID_TOOL_ARGUMENTS');
+        } else if (!peripheral.pins.length && ![51, 57, 60].includes(type) &&
+            !([38, 55].includes(type) && typeof params.busPeripheralId === 'string' &&
+                /^[A-Za-z0-9_-]{1,40}$/.test(params.busPeripheralId))) throw error('AI_INVALID_TOOL_ARGUMENTS');
         peripheral.pins.forEach(function (pin) {
-            if (!Number.isInteger(pin) || pin < 0 || pin > 48) throw error('AI_INVALID_TOOL_ARGUMENTS');
+            if (!valid(pin)) throw error('AI_INVALID_TOOL_ARGUMENTS');
         });
         if (peripheral.id !== undefined && (typeof peripheral.id !== 'string' ||
             !/^[A-Za-z0-9_-]{1,40}$/.test(peripheral.id))) throw error('AI_INVALID_TOOL_ARGUMENTS');
@@ -339,6 +450,23 @@
         if (!match) return false;
         return !match[2] || (Number(match[2]) >= 1 && Number(match[2]) <= 65535);
     }
+    // 仅在明确退出、切换配置或离页时释放协议会话，失败由服务端空闲回收兜底。
+    function releaseSession() {
+        var previous = sessionId;
+        sessionGeneration++;
+        sessionId = '';
+        initializing = null;
+        if (!previous || !cloudBase || !oauthToken) return;
+        var controller = new AbortController();
+        var timer = setTimeout(function () { controller.abort(); }, 5000);
+        try {
+            Promise.resolve(window.fetch(cloudBase + '/mcp', {
+                method: 'DELETE', credentials: 'omit', redirect: 'error', keepalive: true, signal: controller.signal,
+                headers: { 'Authorization': 'Bearer ' + oauthToken, 'Mcp-Session-Id': previous,
+                    'MCP-Protocol-Version': MCP_PROTOCOL_VERSION }
+            })).catch(function () {}).finally(function () { clearTimeout(timer); });
+        } catch (_) { clearTimeout(timer); }
+    }
     function configure(options) {
         options = options || {};
         var nextCloudBase = typeof options.cloudBase === 'string' ? options.cloudBase.replace(/\/+$/, '') : '';
@@ -350,10 +478,12 @@
             throw error('MCP_UNAUTHENTICATED');
         }
         closePendingSseStreams();
+        releaseSession();
         cloudBase = nextCloudBase;
         oauthToken = nextOauthToken;
         pairedDeviceId = typeof options.deviceId === 'string' ? options.deviceId : '';
         baseRevisionProvider = typeof options.getBaseRevision === 'function' ? options.getBaseRevision : null;
+        hardwareProvider = typeof options.getDeviceHardware === 'function' ? options.getDeviceHardware : null;
         confirmHandler = typeof options.confirm === 'function' ? options.confirm : null;
         defaultTimeoutMs = Number.isInteger(options.timeoutMs) ? Math.min(130000, Math.max(1, options.timeoutMs)) : 0;
         sessionId = '';
@@ -363,7 +493,7 @@
         try { sessionStorage.setItem('fastbee.mcp.oauth.session', oauthToken); } catch (_) {}
         if (!listenersBound) {
             listenersBound = true;
-            window.addEventListener('pagehide', cancelAll);
+            window.addEventListener('pagehide', function () { cancelAll(); releaseSession(); });
         }
     }
     function updateOAuthToken(token) {
@@ -379,6 +509,8 @@
         var controller = new AbortController();
         var abort = function () { controller.abort(); };
         var requestToken = oauthToken;
+        var requestSession = sessionId;
+        var generation = sessionGeneration;
         if (signal) signal.addEventListener('abort', abort, { once: true });
         var headers = { 'Content-Type': 'application/json', 'Accept': 'application/json, text/event-stream',
             'Authorization': 'Bearer ' + oauthToken };
@@ -386,11 +518,16 @@
             headers['Mcp-Session-Id'] = sessionId;
             headers['MCP-Protocol-Version'] = MCP_PROTOCOL_VERSION;
         }
-        return window.fetch(cloudBase + '/mcp', {
+        return window.fetch(cloudBase + (screenDesign ? '/mcp?screenDesign=1' : '/mcp'), {
             method: 'POST', credentials: 'omit', signal: controller.signal,
             headers: headers,
             body: JSON.stringify(payload)
         }).then(function (response) {
+            if (generation !== sessionGeneration) throw error('MCP_SESSION_ROTATED');
+            if (response.status === 404 && requestSession && requestSession === sessionId) {
+                sessionId = '';
+                throw error('MCP_SESSION_MISSING');
+            }
             if (response.status === 202) {
                 if (allowEmpty) return { body: null, response: response };
                 return readPendingSseMessage(signal).then(function (body) {
@@ -414,8 +551,9 @@
     }
     function ensureSession(signal) {
         throwIfAborted(signal);
-        if (sessionId) return Promise.resolve(sessionId);
         if (initializing) return initializing;
+        if (sessionId) return Promise.resolve(sessionId);
+        var generation = sessionGeneration;
         var id = nextId++;
         initializing = postWithResponse({ jsonrpc: '2.0', id: id, method: 'initialize', params: {
             protocolVersion: MCP_PROTOCOL_VERSION, capabilities: { elicitation: { form: {} } },
@@ -425,23 +563,39 @@
             if (!newSessionId || !body || body.id !== id || body.error || !isObject(body.result)) {
                 throw error('MCP_INVALID_RESPONSE');
             }
+            if (generation !== sessionGeneration) throw error('MCP_SESSION_ROTATED');
             sessionId = newSessionId;
             return postWithResponse({ jsonrpc: '2.0', method: 'notifications/initialized' }, signal, true);
         }).then(function () {
+            if (generation !== sessionGeneration) throw error('MCP_SESSION_ROTATED');
             return sessionId;
         }).catch(function (e) {
-            sessionId = '';
+            if (generation === sessionGeneration) sessionId = '';
             throw e;
         }).finally(function () {
-            initializing = null;
+            if (generation === sessionGeneration) initializing = null;
         });
         return initializing;
     }
     function post(payload, signal) {
-        return ensureSession(signal).then(function () {
-            return postWithResponse(payload, signal, false);
-        }).then(function (exchange) {
-            return exchange.body;
+        var generation = sessionGeneration;
+        function send() {
+            return ensureSession(signal).then(function () {
+                if (generation !== sessionGeneration) throw error('MCP_SESSION_ROTATED');
+                return postWithResponse(payload, signal, false);
+            }).then(function (exchange) { return exchange.body; });
+        }
+        return send().catch(function (e) {
+            if (generation !== sessionGeneration || !e || e.message !== 'MCP_SESSION_MISSING') throw e;
+            // 仅对明确的会话不存在响应恢复一次；不重发写入、硬件读取或人工确认。
+            var name = payload.params && payload.params.name;
+            if (payload.method === 'tools/list' || (payload.method === 'tools/call' &&
+                ['get_device_capabilities', 'get_device_status', 'get_device_config_section', 'list_peripherals',
+                    'list_execution_rules', 'get_configuration_draft', 'get_configuration_operation',
+                    'get_configuration_history', 'list_documents', 'get_document_status'].indexOf(name) >= 0)) {
+                return send();
+            }
+            throw error('MCP_UNAVAILABLE');
         });
     }
     function decodeCallToolResult(result) {
@@ -768,6 +922,19 @@
         var version = '';
         tools.forEach(function (tool) {
             if (!isObject(tool) || typeof tool.name !== 'string' || !tool.name) throw error('MCP_TOOL_CATALOG_INVALID');
+            if (tool.name === 'get_screen_design_context' || tool.name === 'upsert_screen_layout') {
+                var writing = tool.name === 'upsert_screen_layout';
+                var props = writing ? ['deviceId','draftId','expectedVersion','layout'] : ['deviceId','kind','page','sourceRef'];
+                var shape = tool.inputSchema;
+                if (!screenDesign || screenTools.includes(tool.name) || !shape || shape.type !== 'object' ||
+                    shape.additionalProperties !== false || !isObject(shape.properties) || !Array.isArray(shape.required) ||
+                    Object.keys(shape.properties).sort().join() !== props.join() ||
+                    shape.required.slice().sort().join() !== (writing ? props.join() : 'deviceId') ||
+                    !tool._meta || tool._meta.scope !== (writing ? 'CLOUD_WRITE' : 'READ')) {
+                    throw error('MCP_TOOL_CATALOG_INVALID');
+                }
+                screenTools.push(tool.name);
+            }
             if (TRUSTED_ONLY_TOOLS.indexOf(tool.name) >= 0) return;
             if (!Object.prototype.hasOwnProperty.call(MODEL_TOOLS, tool.name) || seen[tool.name]) {
                 throw error('MCP_TOOL_CATALOG_INVALID');
@@ -845,9 +1012,12 @@
         try { token = sessionStorage.getItem('fastbee.mcp.oauth.session') || ''; } catch (_) {}
         if (!token) return Promise.reject(error('MCP_UNAUTHENTICATED'));
         if (!options.cloudBase || !options.deviceId) return Promise.reject(error('MCP_DEVICE_CONTEXT_REQUIRED'));
+        screenDesign = options.screenDesign === true;
+        screenTools = [];
         activeTaskPack = normalizeTaskPack(options.taskPack);
         configure({ cloudBase: options.cloudBase, oauthToken: token, deviceId: options.deviceId,
-            getBaseRevision: options.getBaseRevision, confirm: options.confirm, timeoutMs: options.timeoutMs });
+            getBaseRevision: options.getBaseRevision, getDeviceHardware: options.getDeviceHardware,
+            confirm: options.confirm, timeoutMs: options.timeoutMs });
         var controller = new AbortController();
         var timeout = setTimeout(function () { controller.abort(); }, 25000);
         var requestId = nextId++;
@@ -873,6 +1043,9 @@
     }
     function disconnect() {
         cancelAll();
+        releaseSession();
+        hardwareProvider = null;
+        pairedDeviceId = '';
         oauthToken = '';
         sessionId = '';
         initializing = null;
@@ -908,6 +1081,7 @@
         executeJob: executeJob,
         applyDraft: applyDraft,
         testMqttConfiguration: testMqttConfiguration,
+        screenDesignAvailable: screenDesignAvailable,
         callTrustedTool: callTrustedTool,
         cancel: cancel,
         cancelAll: cancelAll,

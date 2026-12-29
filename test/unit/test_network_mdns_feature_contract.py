@@ -99,11 +99,33 @@ class NetworkMdnsFeatureContractTests(unittest.TestCase):
         self.assertEqual(1, self.load_features.count("f->explicitlyConfigured = true;"))
         self.assertIn("saveCurrentConfig()", canonical_rewrite)
         self.assertNotIn("explicitlyConfigured", canonical_rewrite)
-        self.assertIn('setUserEnabled("mdns", wifiConfig.enableMDNS)', migration)
+        self.assertIn('migrateLegacyMDNS(wifiConfig.enableMDNS)', migration)
+        self.assertNotIn('setUserEnabled("mdns", false)', migration)
         # Saving is still required when the legacy value equals the default:
         # it turns the old sparse file into a complete authoritative snapshot.
         self.assertNotIn("migrated", migration)
         self.assertIn("runtimeFeatures.saveCurrentConfig()", migration)
+
+    def test_temporary_read_failure_blocks_migration_and_network_writes_until_reloaded(self):
+        read = braced_block(NETWORK, "bool FBNetworkManager::loadNetworkConfig()")
+        write = braced_block(NETWORK, "bool FBNetworkManager::saveNetworkConfig()")
+        migration = braced_block(
+            self.initialize, "if (!networkReadBlocked_ && !runtimeFeatures.configReadBlocked())"
+        )
+        self.assertIn("runtimeFeatures.migrateLegacyMDNS", migration)
+        self.assertIn("wifiConfig.enableMDNS = configuredMDNS;", migration)
+        self.assertNotIn("LittleFS.exists(", read)
+        assert_in_order(
+            self, read,
+            "auto result = storage.loadJSONConfigChecked(path, doc);",
+            "if (result == ConfigStorage::JsonLoad::Unavailable)",
+            "result = storage.loadJSONConfigChecked(path, doc);",
+            "networkReadBlocked_ = result == ConfigStorage::JsonLoad::Unavailable;",
+            "if (networkReadBlocked_)", "return false;",
+            "if (loadFromFile(NETWORK_CONFIG_FILE))", "if (networkReadBlocked_) return false;",
+            'preferences.isKey("initialized")',
+        )
+        self.assertTrue(write.strip().startswith("if (networkReadBlocked_) return false;"))
 
     def test_explicit_features_mdns_overrides_stale_network_mirror(self):
         migration_guard = 'if (!runtimeFeatures.hasExplicitSetting("mdns"))'
@@ -138,14 +160,21 @@ class NetworkMdnsFeatureContractTests(unittest.TestCase):
         assert_in_order(
             self,
             self.update_config,
+            "FastBee::ConfigTransaction::mutex(), std::try_to_lock",
+            "if (!transaction.owns_lock())",
+            "RecursiveMutexGuard resourceLock(resourceMutex, 0);",
             'const bool previousFeatureMDNS = runtimeFeatures.isUserEnabled("mdns");',
             "const WiFiConfig previousConfig = wifiConfig;",
             "wifiConfig = effectiveConfig;",
             "if (mdnsFeatureChanged && !runtimeFeatures.saveCurrentConfig())",
             "saveSuccess = saveNetworkConfig();",
             "if (!saveSuccess)",
+            "if (mdnsConfigChanged && !restartRequired) applyMDNSConfig();",
             "dnsManager->setMDNSEnabled(shouldRunMDNS());",
         )
+        transaction_scope = braced_block(self.update_config, "bool credentialsChanged = false;")
+        self.assertIn("runtimeFeatures.restoreUserConfig(previousFeatureState);", transaction_scope)
+        self.assertNotIn("applyMDNSConfig()", transaction_scope)
         assert_in_order(
             self,
             feature_save_failure,

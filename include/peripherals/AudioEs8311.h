@@ -25,6 +25,10 @@ private:
     bool expander_ = false;
     bool codecBus_ = false;
     bool codecStarted_ = false;
+#if FASTBEE_BOARD_JC1060P470C
+    bool ready_ = false;
+    bool primed_ = false;
+#endif
     bool readReg(uint8_t reg, uint8_t& value);
     bool writeReg(uint8_t reg, uint8_t value);
     bool configureCodec(CaptureAllowed allowed, const void* source);

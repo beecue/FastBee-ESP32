@@ -31,8 +31,8 @@ class ADS1115DriverTests(unittest.TestCase):
             "include/core/SensorDriverCache.h", "include/core/SensorSampleMetadata.h",
             "include/core/SensorDriverMetadata.h", "include/core/PeripheralConfig.h",
             "include/core/I2CBusManager.h")]
-        cls.inputs += [ROOT / "docs/ads1115-example-20261002.json",
-                       ROOT / "docs/ads1115-scan-example-20261004.json"]
+        cls.inputs += [ROOT / "docs/examples/peripherals/ads1115/ads1115-example-20261002.json",
+                       ROOT / "docs/examples/peripherals/ads1115/ads1115-scan-example-20261004.json"]
         cls.before = [hashlib.sha256(path.read_bytes()).hexdigest() for path in cls.inputs]
         command = [compiler, "-std=c++17", "-pthread", "-Wall", "-Wextra", "-Werror",
             "-DARDUINOJSON_ENABLE_ARDUINO_STRING=0", "-DARDUINOJSON_ENABLE_STD_STRING=1",
@@ -57,8 +57,8 @@ class ADS1115DriverTests(unittest.TestCase):
 
     def check_mode(self, mode):
         args = [str(self.exe), mode]
-        if mode == "example": args.append(str(ROOT / "docs/ads1115-example-20261002.json"))
-        if mode == "scan_example": args.append(str(ROOT / "docs/ads1115-scan-example-20261004.json"))
+        if mode == "example": args.append(str(ROOT / "docs/examples/peripherals/ads1115/ads1115-example-20261002.json"))
+        if mode == "scan_example": args.append(str(ROOT / "docs/examples/peripherals/ads1115/ads1115-scan-example-20261004.json"))
         result = subprocess.run(args, capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn(f"ADS driver {mode} passed", result.stdout)

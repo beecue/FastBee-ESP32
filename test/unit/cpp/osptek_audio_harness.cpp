@@ -29,6 +29,9 @@ enum class Capture { Finish, ShortRead, LostHold, Timeout, RevokeInit, Revoke, A
 static Capture scenario = Capture::Finish;
 static uint32_t captureId;
 static bool rx, clipLeased, failClip, adcConfigured;
+#if FASTBEE_BOARD_JC1060P470C
+static int corruptAdc = -1;
+#endif
 static int reads, clipFrees, samplePeak;
 static int16_t clipMemory[80000];
 constexpr uint32_t MALLOC_CAP_SPIRAM = 1, MALLOC_CAP_8BIT = 2;
@@ -113,6 +116,10 @@ struct TwoWire {
     int requestFrom(int addr, int count) { assert(addr == 0x18 && count == 1); return 1; }
     int available() { return 1; }
     int read() {
+#if FASTBEE_BOARD_JC1060P470C
+        if (rx && (reg == 0x0A || reg == 0x14 || reg == 0x17))
+            return reg == corruptAdc ? 0 : regs[reg];
+#endif
         if (!rx && (reg == 0x12 || reg == 0x31 || reg == 0x32))
             return stuckMute && reg == 0x31 ? 0x60 : regs[reg];
         assert(reg == 0xFD || reg == 0xFE);
@@ -122,7 +129,11 @@ struct TwoWire {
 struct I2CBusManager {
     static I2CBusManager& instance() { static I2CBusManager m; return m; }
     bool acquire(void*, int sda, int scl, int hz, String&, ResourceConsumerRole, const char*) {
+#if FASTBEE_BOARD_JC1060P470C
+        assert(leased && !busHeld && sda == 7 && scl == 8 && hz == 100000);
+#else
         assert(leased && !busHeld && sda == 5 && scl == 4 && hz == 100000);
+#endif
         ++busClaims;
         busHeld = true;
         return true;
@@ -160,8 +171,13 @@ static int i2s_new_channel(i2s_chan_config_t* config, void** out, void** in) {
 }
 static int i2s_channel_init_std_mode(void*, const i2s_std_config_t* config) {
     const auto& p = config->gpio_cfg;
+#if FASTBEE_BOARD_JC1060P470C
+    assert(config->clk_cfg == 16000 && p.mclk == 13 && p.bclk == 12 && p.ws == 10);
+    assert(p.dout == (rx ? -1 : 9) && p.din == (rx ? 48 : -1));
+#else
     assert(config->clk_cfg == 16000 && p.mclk == 40 && p.bclk == 41 && p.ws == 42);
     assert(p.dout == (rx ? -1 : 2) && p.din == (rx ? 1 : -1));
+#endif
     return ESP_OK;
 }
 static int i2s_channel_enable(void*) {
@@ -233,6 +249,47 @@ static int i2s_channel_write(void*, const int16_t* frames, size_t bytes, size_t*
     return ESP_OK;
 }
 
+#if FASTBEE_BOARD_JC1060P470C
+using gpio_num_t = int;
+constexpr int GPIO_MODE_OUTPUT = 1, GPIO_MODE_INPUT = 2, GPIO_PULLDOWN_ONLY = 3, ESP32_BUS_TYPE_INIT = 0;
+static bool paLowLatched, paPullDown, failPaPull, failPaInput;
+int perimanGetPinBusType(int pin) { return pin == 11 && failLease; }
+int gpio_set_pull_mode(int pin, int mode) {
+    assert(pin == 11 && mode == GPIO_PULLDOWN_ONLY && paLowLatched && !ampActive);
+    if (failPaPull) return 1;
+    paPullDown = true;
+    return ESP_OK;
+}
+int gpio_set_direction(int pin, int mode) {
+    assert(pin == 11 && paLowLatched && paPullDown && !ampActive);
+    if (mode == GPIO_MODE_INPUT) {
+        if (failPaInput) return 1;
+        leased = false;
+    } else {
+        assert(mode == GPIO_MODE_OUTPUT && !leased);
+        leased = true;
+    }
+    paLowLatched = false;
+    return ESP_OK;
+}
+int gpio_set_level(int pin, int level) {
+    assert(pin == 11);
+    if (level) {
+        assert(leased && !rx && writes > 0);
+        if (fault == Fault::Amplifier) return 1;
+        ampAt = nowMs;
+        ampActive = true;
+        ++ampStarts;
+    } else if (leased) {
+        ++releases;
+        if (failRelease) return 1;
+        ampActive = false;
+    }
+    paLowLatched = !level;
+    paPullDown = false; // Require an explicit pull setting before each mode change.
+    return ESP_OK;
+}
+#endif
 #include "src/peripherals/AudioEs8311.cpp"
 #include "src/core/AudioService.cpp"
 
@@ -315,6 +372,44 @@ void lifecycle() {
 }
 
 void recovery() {
+#if FASTBEE_BOARD_JC1060P470C
+    AudioEs8311 codec;
+    failPaPull = true;
+    assert(!strcmp(codec.start(), "AUDIO_PA_INIT"));
+    assert(!leased && !busHeld && !codec.stop());
+    assert(!strcmp(codec.start(), "AUDIO_CLEANUP_PENDING"));
+    failPaPull = false;
+    assert(codec.stop() && paPullDown && !leased && !ampActive);
+
+    badId = true;
+    assert(!strcmp(codec.start(), "AUDIO_CODEC_ID") && leased && busHeld);
+    badId = false;
+    failPaPull = true;
+    assert(!codec.stop() && leased && !ampActive && !busHeld);
+    failPaPull = false;
+    failPaInput = true;
+    assert(!codec.stop() && leased && paPullDown && !ampActive);
+    assert(!strcmp(codec.start(), "AUDIO_CLEANUP_PENDING"));
+    failPaInput = false;
+    assert(codec.stop() && paPullDown && !leased && !ampActive);
+    int16_t pcm[160]{};
+    assert(!strcmp(codec.start([](const void*) { return false; }), "AUDIO_CAPTURE_CANCELLED"));
+    assert(!leased && !busHeld && !i2sAllocated && !ampActive);
+    for (int reg : {0x0A, 0x14, 0x17}) {
+        corruptAdc = reg;
+        clipLeased = true;
+        assert(!strcmp(codec.start([](const void*) { return true; }), "AUDIO_CODEC_INIT"));
+        assert(!codec.readFrames(pcm, sizeof(pcm)) && !codec.setAmplifier(true));
+        assert(codec.stop() && !ampActive && !leased && !busHeld && !i2sAllocated);
+        clipLeased = false;
+    }
+    corruptAdc = -1;
+    assert(!codec.start() && !codec.setAmplifier(true));
+    assert(!codec.writeFrames(nullptr, sizeof(pcm)) && !codec.writeFrames(pcm, 4));
+    pcm[159] = 7;
+    assert(!codec.writeFrames(pcm, sizeof(pcm)) && !codec.setAmplifier(true));
+    assert(codec.stop() && !ampActive && !leased && !busHeld && !i2sAllocated);
+#endif
     auto& audio = AudioService::instance();
     audio.configure(true);
     for (auto failure : {Fault::Allocate, Fault::Enable, Fault::Amplifier, Fault::Write,

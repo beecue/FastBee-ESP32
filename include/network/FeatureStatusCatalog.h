@@ -42,6 +42,13 @@ private:
     char toneState_[24]{}, lastAudioError_[40]{};
     uint32_t busyDrops_ = 0;
 #endif
+#if FASTBEE_ENABLE_SD_BACKGROUND
+    char sdBackgroundState_[32]{};
+#endif
+#if FASTBEE_ENABLE_SD_AUDIO
+    char sdAudioState_[24]{};
+    bool sdPlaybackActive_ = false;
+#endif
     bool runtimeDegraded_ = false, hasHeap_ = false, valid_ = false;
     bool measured_ = false;
     uint8_t phase_ = 0;

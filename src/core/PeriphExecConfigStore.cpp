@@ -5,6 +5,9 @@
 #include "core/FeatureFlags.h"
 #if FASTBEE_ENABLE_PERIPH_EXEC
 #include "core/PeriphExecManager.h"
+#if FASTBEE_ENABLE_CAMERA
+#include "core/PeripheralManager.h"
+#endif
 #include "core/PeriphExecRemoteBindings.h"
 #include "core/PeriphExecConfigValidation.h"
 #include "core/RuleOutputIdentity.h"
@@ -184,7 +187,14 @@ static bool visitConfigurationFile(const char* path, ConfigRuleVisitor visitor,
                     if (!readConfigValue(file, doc, error)) return false;
                     if (isRules) {
                         const JsonObjectConst rule = doc.as<JsonObjectConst>();
+#if FASTBEE_ENABLE_CAMERA
+                        // A staged import is an edit. A boot read must preserve
+                        // existing rules even while their source is detached.
+                        const bool staged = std::strcmp(path, PERIPH_EXEC_CONFIG_FILE) != 0;
+                        if (const char* issue = validateRule(rule, staged)) return configError(error, issue);
+#else
                         if (const char* issue = validateRule(rule)) return configError(error, issue);
+#endif
                         // Deliberately conservative: include node/string allocator
                         // overhead and both event indexes, not just JSON file size.
                         const size_t triggerCount = rule["triggers"].size();
@@ -305,7 +315,12 @@ static bool decodeConfigRule(JsonObjectConst obj, PeriphExecRule& r, String& err
 }
 
 static bool validateRuleProfileLimits(const PeriphExecRule& rule, const char* operation, String* errorMsg = nullptr) {
+#if FASTBEE_ENABLE_CAMERA
+    // New/updated rules have already passed strict validation in the manager.
+    const char* issue = FastBee::PeriphExecConfig::validateRule(rule, false);
+#else
     const char* issue = FastBee::PeriphExecConfig::validateRule(rule);
+#endif
     if (!issue) return true;
     LOGGER.warningf("[PeriphExec] %s: %s", operation, issue);
     if (errorMsg) *errorMsg = issue;
@@ -476,9 +491,15 @@ bool PeriphExecManager::writeConfigurationLocked(const RuleMap& sourceRules, con
 
     // 原子替换：失败时 tmp 已被 commit 内部清理，原配置保留不动
     if (!FileUtils::commitAtomicWrite(tmpPath, PERIPH_EXEC_CONFIG_FILE)) {
+#if FASTBEE_ENABLE_CAMERA
+        _cameraReferencesKnown = false;
+#endif
         LOGGER.errorf("[PeriphExec] Failed to save config: commit failed (json=%u bytes)", (unsigned)written);
         return false;
     }
+#if FASTBEE_ENABLE_CAMERA
+    _cameraReferencesKnown = true;
+#endif
 
     LOGGER.infof("[PeriphExec] Saved %d rules (%u bytes, v3-streaming, freeHeap=%u)",
                  (int)sourceRules.size(), (unsigned)written, (unsigned)ESP.getFreeHeap());
@@ -531,6 +552,11 @@ bool PeriphExecManager::readConfigurationIrKeys(const char* path, bool legacy, S
 
 bool PeriphExecManager::importConfigurationFile(const char* stagedPath, String& errorMsg) {
     std::lock_guard<std::recursive_mutex> transaction(FastBee::ConfigTransaction::mutex());
+#if FASTBEE_ENABLE_CAMERA
+    // Never enter PeripheralManager under the rules lock. The transaction
+    // keeps a new peripheral import from racing this snapshot.
+    const bool peripheralPending = PeripheralManager::getInstance().configurationImportPending();
+#endif
     MutexGuard lock(_rulesMutex, pdMS_TO_TICKS(PERIPH_EXEC_RULE_MUTATION_LOCK_TIMEOUT_MS));
     if (!lock.isLocked()) return configError(errorMsg, "RULE_SERVICE_BUSY");
     if (_configurationRestartPending) return configError(errorMsg, "CONFIG_PENDING_RESTART");
@@ -540,6 +566,9 @@ bool PeriphExecManager::importConfigurationFile(const char* stagedPath, String& 
     try {
         errorMsg = "";
         FastBee::PeriphExecConfig::RuleReferenceIndex importedIds;
+#if FASTBEE_ENABLE_CAMERA
+        importedIds.peripheralImportPending = peripheralPending;
+#endif
         // First pass keeps aggregate memory/schema admission and captures the
         // complete replacement's IDs. Live rules are NOT valid import targets.
         if (!visitConfigurationFile(stagedPath, nullptr, nullptr, nullptr, errorMsg, false, &importedIds)) return false;
@@ -696,6 +725,9 @@ bool PeriphExecManager::loadConfiguration() {
         _buttonEventCache.swap(buttonCache);
         _dataSourceCache.swap(sourceCache);
         _configurationLoadFailed = false;
+#if FASTBEE_ENABLE_CAMERA
+        _cameraReferencesKnown = true;
+#endif
         LOGGER.infof("[PeriphExec] Loaded %u complete rules", static_cast<unsigned>(rules.size()));
         return true;
     } catch (const std::bad_alloc&) {

@@ -11,23 +11,28 @@
 
 $script:PioRunnerInitialized = $false
 
+function Get-PioPenvBin {
+    $coreDir = $env:PLATFORMIO_CORE_DIR
+    if ([string]::IsNullOrWhiteSpace($coreDir)) {
+        $coreDir = Join-Path $HOME ".platformio"
+    }
+    $binDir = if ([System.IO.Path]::DirectorySeparatorChar -eq '\') { "Scripts" } else { "bin" }
+    return Join-Path (Join-Path $coreDir "penv") $binDir
+}
+
 function Initialize-PioRunner {
     [CmdletBinding()]
     param()
 
     if ($script:PioRunnerInitialized) { return }
-    $penvDir = Join-Path $env:USERPROFILE ".platformio\penv"
-    $penvScripts = Join-Path $penvDir "Scripts"
-    if (-not (Test-Path -LiteralPath $penvScripts) -and $env:HOME) {
-        $penvScripts = Join-Path $env:HOME ".platformio/penv/bin"
-    }
-    if (Test-Path -LiteralPath $penvScripts) {
-        $env:PATH = $penvScripts + [System.IO.Path]::PathSeparator + $env:PATH
+    $penvBin = Get-PioPenvBin
+    if (Test-Path -LiteralPath $penvBin -PathType Container) {
+        $env:PATH = $penvBin + [System.IO.Path]::PathSeparator + $env:PATH
     }
     Remove-Item Env:PYTHONHOME -ErrorAction SilentlyContinue
     Remove-Item Env:PYTHONPATH -ErrorAction SilentlyContinue
     if (-not (Get-Command pio -ErrorAction SilentlyContinue)) {
-        throw "pio not found on PATH after penv pinning; check $penvScripts"
+        throw "pio not found on PATH after penv pinning; check $penvBin"
     }
     Assert-PioCoreVersion
     $script:PioRunnerInitialized = $true
@@ -49,8 +54,9 @@ function Assert-PioCoreVersion {
     $versionMatch = [regex]::Match($versionOutput, '(\d+\.\d+\.\d+)')
     $actual = if ($versionMatch.Success) { $versionMatch.Groups[1].Value } else { 'unknown' }
     if ($actual -ne $expected) {
-        $pip = Join-Path $env:USERPROFILE ".platformio\penv\Scripts\python.exe"
-        $fixCommand = ('"{0}" -m pip install platformio=={1}' -f $pip, $expected)
+        $pythonName = if ([System.IO.Path]::DirectorySeparatorChar -eq '\') { "python.exe" } else { "python" }
+        $python = Join-Path (Get-PioPenvBin) $pythonName
+        $fixCommand = ('& "{0}" -m pip install platformio=={1}' -f $python, $expected)
         throw ('PlatformIO core version mismatch: expected {0} (scripts/platformio-core-pin.json), actual {1}. Fix: {2}' -f $expected, $actual, $fixCommand)
     }
 }

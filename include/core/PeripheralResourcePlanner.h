@@ -42,7 +42,10 @@ enum class ResourceKind : uint8_t {
     ENCODER_SLOT,
     SDMMC_HOST,
     IO_CHANNEL,
-    CONTROL_OUTPUT
+    CONTROL_OUTPUT,
+#if FASTBEE_ENABLE_CAMERA
+    CAMERA_SLOT,
+#endif
 };
 
 enum class ResourceShareMode : uint8_t {
@@ -119,7 +122,11 @@ enum class PreflightIssueCode : uint8_t {
     IO_REFERENCE_INVALID,
     IO_CHANNEL_CONFLICT,
     CONTROL_REFERENCE_INVALID,
-    CONTROL_OUTPUT_CONFLICT
+    CONTROL_OUTPUT_CONFLICT,
+#if FASTBEE_ENABLE_CAMERA
+    CAMERA_SLOT_INVALID,
+    CAMERA_SLOT_BUSY,
+#endif
 };
 
 enum PreflightAcknowledgement : uint32_t {

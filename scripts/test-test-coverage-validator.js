@@ -82,6 +82,39 @@ const ciFixture = `jobs:
 `;
 assert.deepStrictEqual(extractCiFirmwareEnvironments(ciFixture), ['esp32-F4R0', 'esp32c3-F4R0']);
 
+// CI jobs have independent checkouts. A cache hit must never be required.
+const workflow = fs.readFileSync(path.join(__dirname, '../.github/workflows/ci.yml'), 'utf8');
+const full = extractCiFirmwareEnvironments(workflow);
+const excluded = [...workflow.matchAll(/- \{ scope: sample, environment: ([\w-]+) \}/g)].map(m => m[1]);
+assert.match(workflow, /inputs\.full_matrix && 'full' \|\| 'sample'/);
+assert.doesNotMatch(workflow, /\{ scope: full,/);
+assert.ok(excluded.every(env => full.includes(env)));
+assert.deepStrictEqual(full.filter(env => !excluded.includes(env)), ['esp32-F4R0', 'esp32s3-F16R8']);
+for (const [job, firstUse] of [
+    ['regression-tests', 'npm run test:regression'],
+    ['browser-test-collection', 'npm run test:e2e:collect'],
+    ['firmware-build', 'npm run test:firmware -- ${{ matrix.environment }}'],
+    ['web-build', 'node scripts/test-web-profile.js']
+]) {
+    const block = workflow.split(/^  (?=[\w-]+:\s*$)/m).find((part) => part.startsWith(job + ':'));
+    assert.ok(block && block.includes(firstUse), job);
+    const setup = block.slice(0, block.indexOf(firstUse));
+    assert.match(setup, /^ +(?:run: )?npm ci *\r?$/m, job);
+    if (job === 'browser-test-collection') {
+        assert.match(setup, /^ +npm ci --prefix test\/browser *\r?$/m, job);
+        assert.ok(block.includes('npm run test:e2e:offline'), job);
+    }
+    if (['regression-tests', 'firmware-build'].includes(job)) assert.ok(setup.includes('platformio-core-pin.json'), job);
+    if (job === 'regression-tests') assert.ok(setup.includes('pio pkg install -e native'), job);
+    if (job === 'firmware-build') {
+        assert.ok(setup.includes('scripts/idf/requirements.txt'));
+        assert.ok(setup.includes('npm run prepare:idf'));
+        assert.ok(block.includes('build-all-artifacts.ps1 -Environments ${{ matrix.environment }} -SkipBuild'));
+        assert.ok(block.includes('path: dist/firmware/all-latest/'));
+        assert.doesNotMatch(block, /--framework=pio|-Framework\s+pio/i);
+    }
+}
+
 const criticalIssues = [];
 validateCriticalRegressionContracts(criticalIssues);
 assert.deepStrictEqual(criticalIssues, []);

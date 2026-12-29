@@ -26,6 +26,8 @@ class DhtHttpReadTests(unittest.TestCase):
         start = source.index('    } else if (config.type == PeripheralType::ONE_WIRE) {')
         end = source.index('    HandlerUtils::sendJsonStream(request, doc);', start)
         response_path = source[start:end]
+        servo = source.index('    } else if (config.type == PeripheralType::PWM_SERVO) {')
+        servo_branch = source[servo:source.index('    } else if (isAnalogInputConfigType', servo)]
         program = r'''
 #include <Arduino.h>
 #include <ArduinoJson.h>
@@ -35,15 +37,37 @@ class DhtHttpReadTests(unittest.TestCase):
 #include "core/PeripheralTypes.h"
 #include "network/FixedJsonField.h"
 enum class SensorDriverType { DHT11 = 0, DHT22 = 1, DS18B20 = 2 };
-namespace FastBee { struct SensorSampleMetadata { uint64_t sampledAtMs = 0, capturedAtMs = 0; uint32_t maxAgeMs = 0; }; }
+#include "core/SensorSampleMetadata.h"
+static int scenario = 0, calls = 0;
 struct PeripheralConfig {
     PeripheralType type = PeripheralType::ONE_WIRE;
+    bool enabled = true;
     uint8_t pins[2] = {10, 255};
     struct { struct { char driver[16] = {}; unsigned char sensorType = 0; } sensor; struct { uint8_t channel = 0; } dac; } params;
     uint8_t getPrimaryPin() const { return pins[0]; }
 };
 struct AsyncWebServerRequest { String message; };
+struct PeripheralRuntimeState {
+    struct { struct {
+        bool signalAttached = true;
+        uint16_t currentPulseUs = 1500;
+        int currentAngle = 90;
+    } servo; } state;
+    bool memorySuspended = false;
+    PeripheralStatus status = PeripheralStatus::PERIPHERAL_RUNNING;
+};
+constexpr uint32_t sensorConfigVersion = 8;
 struct PeripheralManager {
+    template<typename F> bool commitSensorRead(uint32_t version, F callback) {
+        return version == 8 && scenario != 4 && callback();
+    }
+    bool getRuntimeStateSnapshot(const String&, PeripheralRuntimeState& state) {
+        state.memorySuspended = scenario == 5;
+        if (scenario == 8) state.state.servo.signalAttached = false;
+        if (scenario == 9) state.state.servo.currentPulseUs = 0;
+        if (scenario == 6) state.status = PeripheralStatus::PERIPHERAL_ERROR;
+        return scenario != 7;
+    }
     static PeripheralManager& getInstance() { static PeripheralManager manager; return manager; }
     bool readRadarState(const String&, bool&) { return false; }
     bool readRfLevel(const String&, bool&) { return false; }
@@ -52,12 +76,14 @@ struct PeripheralManager {
 struct SensorDriver {
     static SensorDriver& getInstance() { static SensorDriver driver; return driver; }
     float readDHT(uint8_t pin, SensorDriverType type, const String& field,
-                  FastBee::SensorSampleMetadata* sample = nullptr) {
+                  FastBee::SensorSampleMetadata* sample, bool nonBlocking) {
+        assert(nonBlocking);
+        ++calls;
         if (pin != 10 || type != SensorDriverType::DHT11) return NAN;
         if (sample) {
-            sample->sampledAtMs = 1234;
-            sample->capturedAtMs = 1235;
-            sample->maxAgeMs = 2000;
+            const uint64_t base = (1ULL << 32) + 1234;
+            const auto stamp = base + (scenario == 2 && field == "humidity" ? 1 : 0);
+            FastBee::describeSensorSample(23.5f, stamp, base + 11, 2000, scenario != 1, sample);
         }
         if (field == "temperature") return 23.5f;
         if (field == "humidity") return 61.0f;
@@ -68,12 +94,34 @@ namespace HandlerUtils {
 void sendJsonStream(AsyncWebServerRequest* request, JsonDocument& doc) { serializeJson(doc, request->message); }
 }
 int main() {
+    for (scenario = 0; scenario < 10; ++scenario) {
+        auto& pm = PeripheralManager::getInstance();
+        const String id = "servo";
+        PeripheralConfig config;
+        config.type = PeripheralType::PWM_SERVO;
+        config.enabled = scenario != 3;
+        JsonDocument doc;
+        JsonObject data = doc.to<JsonObject>();
+        if (false) {
+        // @servo_branch@
+        }
+        const bool valid = scenario < 5 && scenario != 3;
+        assert(data["valueValid"].is<bool>() && data["valueValid"].as<bool>() == valid);
+        if (valid) {
+            assert(data["angle"] == 90 && data["pulseUs"] == 1500 && data["value"] == 90);
+        } else {
+            assert(data["angle"].isNull() && data["pulseUs"].isNull() && data["value"].isNull());
+        }
+    }
+    for (scenario = 0; scenario < 8; ++scenario) {
+    calls = 0;
     AsyncWebServerRequest request;
     auto& pm = PeripheralManager::getInstance();
     const String id = "dht11_1";
     PeripheralConfig config;
     config.type = PeripheralType::ONE_WIRE;
     config.pins[0] = 10;
+    config.enabled = scenario != 3;
     config.params.sensor.sensorType = 0;
     JsonDocument doc;
     doc["success"] = true;
@@ -89,16 +137,28 @@ int main() {
     assert(!error);
     const float value = response["data"]["value"] | -1000.0f;
     const float humidity = response["data"]["humidity"] | -1000.0f;
+    if (scenario == 1 || scenario >= 3) {
+        assert(!response["data"]["valueValid"].as<bool>());
+        assert(response["data"]["value"].isNull() && response["data"]["humidity"].isNull());
+        assert(calls == (scenario == 1 ? 1 : 0));
+        continue;
+    }
     assert(response["data"]["valueValid"].as<bool>());
-    assert(response["data"]["sampledAtMs"].as<uint64_t>() == 1234);
+    assert(response["data"]["sampledAtMs"].as<uint64_t>() == (1ULL << 32) + 1234);
+    assert(response["data"]["ageMs"].as<uint64_t>() == 11);
+    if (scenario == 2) {
+        assert(response["data"]["humidity"].isNull());
+        continue;
+    }
     assert(response["data"]["maxAgeMs"].as<uint32_t>() == 2000);
     if (value != 23.5f || humidity != 61.0f) {
         std::cerr << request.message.c_str() << std::endl;
         return 2;
     }
+    }
     std::cout << "DHT HTTP returns real temperature and humidity\n";
 }
-'''.replace('// @response_path@', response_path)
+'''.replace('// @response_path@', response_path).replace('// @servo_branch@', servo_branch)
         compiler = shutil.which('g++') or shutil.which('clang++')
         self.assertIsNotNone(compiler, 'C++17 compiler required')
         json_header = next((ROOT/'.pio/libdeps').glob('*/ArduinoJson/src/ArduinoJson.h'), None)

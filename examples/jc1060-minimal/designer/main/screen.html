@@ -1,0 +1,64 @@
+<section id="designer" aria-labelledby="designerTitle">
+<style>
+#designer{--ink:#103e49;--mint:#0a7065;min-width:0;box-shadow:0 5px 24px #1237440b}
+#designer h2{font-size:1.24rem;letter-spacing:.03em;margin:0}
+#designer button,#designer select{font:inherit;font-size:.9rem;line-height:1.4;margin:0}
+#designer select{background:#fff;border:1px solid #78939e;width:100%;padding:.56rem .45rem;border-radius:.45rem}
+#designer .row{display:flex;gap:.5rem;align-items:center;flex-wrap:wrap;margin:.75rem 0}
+#designer .group{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.55rem;margin:.6rem 0}
+#designer label{font-size:.84rem;font-weight:600;line-height:1.9}
+#designer input{font-size:.96rem;padding:.38rem .5rem;min-width:0;margin:0;font-weight:400}
+#designer input[type=color]{height:2.6rem}
+#designer .coords{grid-template-columns:repeat(4,minmax(0,1fr))}
+#designer button.subtle{color:var(--ink);background:#e7f0f3}
+#designer button[aria-pressed=true]{color:#fff;background:var(--mint)}
+#designer .caution{color:#884122}
+#designer canvas{display:block;width:100%;height:auto;touch-action:none;border-radius:.6rem}
+#designer output{font-size:.87rem;display:block;overflow-wrap:anywhere}
+#designer .revision{font-size:.8rem;font-weight:600;color:#215a66;background:#e6f4f0;padding:.3rem .65rem;border-radius:.4rem}
+#designer .row strong{margin-right:auto}
+#designer details{padding:.45rem 0}
+#designer summary{cursor:pointer;font-size:.95rem}
+#designer fieldset{min-width:0;padding:0;border:0;margin:0}
+@media(max-width:490px){#designer .coords{grid-template-columns:repeat(2,minmax(0,1fr))}#designer button{padding:.45rem .6rem}}
+</style>
+<div class="row"><h2 id="designerTitle">屏幕设计器</h2><span class="revision" id="version">正在读取</span></div>
+<small>1024 × 600 · 五页 20 卡 · 会话保存只写入 PSRAM。断电后恢复固件内的布局，请导出文件留存。</small>
+<fieldset id="tools" disabled>
+<div class="row"><strong id="position">第 1 / 5 页</strong><button id="preview" class="subtle" aria-pressed="false">预览跳页</button></div>
+<canvas width="1024" height="600" id="board" aria-label="布局画布，亦可用下方表单编辑"></canvas>
+<div id="pages" class="row"></div>
+<small id="hint">选中卡片后可拖动，拖动右下角调整尺寸。坐标按逻辑画布计算，底部另留导航区。</small>
+<div class="group">
+<label>页面名称<input id="pageTitle" maxlength="64" autocomplete="off"></label>
+<label>启动首页<select id="home"></select></label>
+<label>页面底色<input id="bg" type="color"></label>
+<label>强调色<input id="accent" type="color"></label>
+<label>当前卡片<select id="cardPick"></select></label>
+<label>卡片标题<input id="cardTitle" maxlength="64" autocomplete="off"></label>
+</div>
+<div class="group coords">
+<label>横坐标 X<input id="x" min="0" max="864" type="number"></label>
+<label>纵坐标 Y<input id="y" min="0" max="488" type="number"></label>
+<label>宽度 W<input id="w" min="160" max="1024" type="number"></label>
+<label>高度 H<input id="h" min="112" max="600" type="number"></label>
+</div>
+<details>
+<summary>亮度与休眠</summary>
+<div class="group">
+<label>亮度（10～100%）<input id="brightness" type="number" min="10" max="100"></label>
+<label>息屏秒数（0 常亮）<input id="sleep" type="number" min="0" max="86400"></label>
+<label>操作确认秒数<input id="confirmIdle" type="number" min="15" max="600"></label>
+</div>
+<small>设置卡显示配置值。预览和点击卡片均不会执行控制、摄像或录音。</small>
+</details>
+<div class="row">
+<button id="saveLayout">保存并回读</button><button id="undo" class="subtle">撤销</button>
+<button id="download" class="subtle">导出已回读布局</button><button id="upload" class="subtle">导入草稿</button>
+<input id="choose" type="file" hidden accept=".json,application/json">
+</div>
+</fieldset>
+<div class="row"><button class="subtle" id="reloadLayout">重新读取</button>
+<button class="subtle" id="checkLayout">核对当前版本</button></div>
+<output role="status" id="note">等待读取布局…</output>
+</section>

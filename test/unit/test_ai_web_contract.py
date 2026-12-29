@@ -52,14 +52,12 @@ class AiWebContractTests(unittest.TestCase):
         self.assertIn("deleteJSONConfigGenerations(kLegacyAiConfigPath)", config)
         self.assertIn("ConfigStorage::transactionMutex()", config)
 
-    def test_only_f16r8_compiles_ai(self):
+    def test_official_firmware_uses_online_assistant_only(self):
         ini = (ROOT / "platformio.ini").read_text(encoding="utf-8")
-        f16 = ini.split("[env:esp32s3-F16R8]", 1)[1].split("[env:", 1)[0]
-        self.assertIn("-DFASTBEE_ENABLE_AI=1", f16)
-        for name in ("esp32-F4R0", "esp32-F8R0", "esp32-F8R8", "esp32c3-F4R0",
-                     "esp32c6-F4R0", "esp32c6-F8R0", "esp32s3-F8R0", "esp32s3-F8R8"):
-            section = ini.split(f"[env:{name}]", 1)[1].split("[env:", 1)[0]
-            self.assertNotIn("-DFASTBEE_ENABLE_AI=1", section, name)
+        self.assertNotIn("-DFASTBEE_ENABLE_AI=1", ini)
+        self.assertIn("-DFASTBEE_ENABLE_MCP_CONFIG=1", ini)
+        flags = (ROOT / "include/core/FeatureFlags.h").read_text(encoding="utf-8")
+        self.assertIn("#define FASTBEE_ENABLE_AI 0", flags)
 
     def test_mcp_config_is_available_without_local_ai(self):
         route = ROUTE.read_text(encoding="utf-8")
@@ -73,6 +71,8 @@ class AiWebContractTests(unittest.TestCase):
         self.assertIn('output["mcpConfigBridge"] = FASTBEE_ENABLE_MCP_CONFIG != 0;', route)
         routes = route.split("void AiRouteHandler::setupRoutes", 1)[1]
         local_routes = routes.split("#if FASTBEE_ENABLE_AI", 1)[1]
+        self.assertIn('"/api/ai/assistant-mode"', local_routes)
+        self.assertNotIn('"/api/ai/assistant-mode"', routes.split("#if FASTBEE_ENABLE_AI", 1)[0])
         self.assertIn('"/api/ai/jobs"', local_routes)
         self.assertNotIn('"/api/ai/jobs"', routes.split("#if FASTBEE_ENABLE_AI", 1)[0])
         self.assertIn('"/api/ai/mcp-config"', routes.split("#if FASTBEE_ENABLE_AI", 1)[0])

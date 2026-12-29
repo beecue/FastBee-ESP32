@@ -8,7 +8,7 @@ import unittest
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-EXAMPLES = ROOT / "docs/generic-i2c-peripherals"
+EXAMPLES = ROOT / "docs/examples/peripherals/generic-i2c"
 
 
 def read_json(name):
@@ -170,7 +170,7 @@ class GenericI2cExamplesTests(unittest.TestCase):
         self.assertEqual(len(expected), 10)
         for name in ("peripherals.json", "periph_exec.json"):
             self.assertIn(f"]({name})", readme)
-        self.assertIn("](generic-i2c-peripherals/README.md)", index)
+        self.assertIn("](examples/peripherals/generic-i2c/README.md)", index)
 
 
 if __name__ == "__main__":

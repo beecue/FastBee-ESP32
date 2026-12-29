@@ -11,6 +11,7 @@
 #include "systems/ProtocolConfigGuard.h"
 #include "core/ReportInstanceBinding.h"
 #include "protocols/MqttClientLease.h"
+#include "protocols/MqttSecureIntent.h"
 struct String : std::string {
     using std::string::string;
     using std::string::operator=;
@@ -122,7 +123,11 @@ int main(int argc,char** argv) {
     auto& storage=ConfigStorage::getInstance();
     const std::string initial=R"({"mqtt":{"server":"old","password":"old-secret","autoReconnect":false,"topics":[1,2]},"sibling":{"revision":1}})";
     disk[FileSystem::PROTOCOL_CONFIG_FILE]=initial;
+    if(mode.find("loop_")==0 && mode!="loop_missing")
+        disk[FileSystem::PROTOCOL_CONFIG_FILE]=R"({"mqtt":{"server":"old","enabled":true}})";
     if(mode=="loop_disabled")disk[FileSystem::PROTOCOL_CONFIG_FILE]=R"({"mqtt":{"server":"old","enabled":false}})";
+    if(mode=="loop_protected")disk[FileSystem::PROTOCOL_CONFIG_FILE]=R"({"mqtt":{"server":"old","enabled":true,"disable_mqtt_by_memory":true}})";
+    if(mode=="loop_invalid")disk[FileSystem::PROTOCOL_CONFIG_FILE]=R"({"mqtt":{"server":"old","enabled":"false"}})";
     const auto stage=[] { return saveMqttTestConfig("probe",1883,"user","probe-secret","",0,"","mqtt","client"); };
     if(mode=="backup_open")openWriteFailure=true;
     if(mode=="backup_short")shortWrite=true;
@@ -208,7 +213,13 @@ int main(int argc,char** argv) {
             MqttRouteHandler::checkPendingTestRestore();
         }
         assert(!s_mqttTestPendingRestore && !s_mqttTestRestoreBlocked && s_mqttTestJustRestored);
-        assert(pm.stops==1 && pm.restarts==(mode=="loop_disabled"?0:1));
+        const bool blocked=mode=="loop_disabled" || mode=="loop_protected" ||
+                           mode=="loop_invalid" || mode=="loop_missing";
+        assert(pm.stops==1 && pm.restarts==(blocked?0:1));
+        if(mode=="loop_protected") {
+            JsonDocument restored;assert(storage.loadProtocolConfig(restored));
+            assert(restored["mqtt"]["disable_mqtt_by_memory"]==true);
+        }
         assert(s_mqttTestWasConnected==(mode!="loop_reboot"));
         return 0;
     }

@@ -7,6 +7,9 @@
     const MAX_CONFIG_TRANSFER_BYTES = 128 * 1024;
 
     const MAX_CONFIG_BUNDLE_BYTES = 512 * 1024;
+    // A device error can have the same text as a local dialog cancellation.
+    const CANCEL_CODE = 'CONFIG_TRANSFER_CANCELLED';
+    const cancelled = () => Object.assign(new Error('用户取消'), { code: CANCEL_CODE });
     const CONFIG_MIGRATION_FILES = ['device.json', 'features.json', 'peripherals.json', 'periph_exec.json',
         'rule_scripts.json', 'screen_panel.json', 'point_history.json', 'ir_keys.json'];
     const CONFIG_PLAN_FILES = ['features.json', 'peripherals.json', 'periph_exec.json', 'screen_panel.json', 'point_history.json'];
@@ -438,7 +441,7 @@
                 }
                 function onCancel() {
                     cleanup();
-                    reject(new Error('用户取消'));
+                    reject(cancelled());
                 }
 
                 confirmBtn.addEventListener('click', onConfirm);
@@ -688,7 +691,7 @@
                     Notification.success('配置导出完成', '配置导入/导出');
                 })
                 .catch((err) => {
-                    if (err && err.message === '用户取消') {
+                    if (err?.code === CANCEL_CODE) {
                         this._setConfigTransferStatus('--');
                         return;
                     }
@@ -717,6 +720,9 @@
             };
             const screenPins = ['mosi','sclk','cs','dc','rst','backlight','touchSda','touchScl','touchInt','touchRst',
                 'rgbDe','rgbVsync','rgbHsync','rgbPclk','controlSda','controlScl'];
+            /* screen-xpt:start */
+            screenPins.push('touchCs', 'touchMiso');
+            /* screen-xpt:end */
             for (const peripheral of peripherals) {
                 if (!peripheral || typeof peripheral.id !== 'string' || !peripheral.id ||
                     !Array.isArray(peripheral.pins) || !peripheral.params || typeof peripheral.enabled !== 'boolean') {
@@ -847,7 +853,7 @@
                     save.removeEventListener('click', confirm); cancel.removeEventListener('click', abort); close.removeEventListener('click', abort);
                     AppState.hideModal('config-board-migration-modal');
                 };
-                const abort = () => { cleanup(); reject(new Error('用户取消')); };
+                const abort = () => { cleanup(); reject(cancelled()); };
                 const confirm = () => {
                     if (save.disabled || !ack.checked) return;
                     try { const result = this._applyBoardMigrationPins(model, read(), profile); cleanup(); resolve({files: result, baselines}); }
@@ -1053,7 +1059,7 @@
                     Notification.success(message, '配置导入/导出');
                 })
                 .catch((err) => {
-                    if (!writing && err && err.message === '用户取消') {
+                    if (!writing && err?.code === CANCEL_CODE) {
                         this._setConfigTransferStatus('--');
                         return;
                     }

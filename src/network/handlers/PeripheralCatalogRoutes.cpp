@@ -7,12 +7,18 @@
 #include "network/WebHandlerContext.h"
 #include "core/MemoryBudget.h"
 #include "core/FeatureFlags.h"
+#if FASTBEE_ENABLE_CAMERA
+#include "core/CameraPeripheral.h"
+#endif
 #include "core/ChipConfig.h"
 #include "core/PeripheralManager.h"
 #include "core/ResourceProfile.h"
 #include "core/DriverRegistry.h"
 #include "core/H1ParameterJson.h"
 #include "core/RuntimeFeatureManager.h"
+#if FASTBEE_ENABLE_SCREEN_UI
+#include "core/ScreenPanelManager.h"
+#endif
 #include "utils/PsramJsonDocument.h"
 #include <ArduinoJson.h>
 #include <algorithm>
@@ -147,24 +153,40 @@ void addScreenDisplayDescriptor(JsonObject typeObj) {
     FastBee::setFixedJsonField(typeObj, "maxPinCount", 0);
     FastBee::setFixedJsonField(typeObj, "usesNamedPins", true);
     FastBee::setFixedJsonField(typeObj, "featureKey", "screenPanel");
+#if FASTBEE_ENABLE_SCREEN_UI
+    FastBee::setFixedJsonField(typeObj, "featureActive", FastBee::RuntimeFeatureManager::instance().shouldEnable("screenPanel"));
+    FastBee::setFixedJsonField(typeObj, "maxPages", ScreenPanelSnapshot::MAX_PAGES);
+    FastBee::setFixedJsonField(typeObj, "maxCards", ScreenPanelSnapshot::MAX_CARDS);
+    FastBee::setFixedJsonField(typeObj, "palette", true);
+    FastBee::setFixedJsonField(typeObj, "pixelArt", true);
+#endif
     FastBee::setFixedJsonField(typeObj, "uiRuntimeCompiled", FASTBEE_ENABLE_SCREEN_UI != 0);
     JsonArray drivers = typeObj["driverOptions"].to<JsonArray>();
     struct ScreenDriver {
         const char* backend;
         const char* driver;
         const char* label;
-        int minimum;
-        int maximum;
+        uint16_t minimum;
+        uint16_t maximum;
         const char* rgbInitProfile;
+        uint16_t fixedHeight = 0;
     };
     static const ScreenDriver options[] = {
-#if FASTBEE_BOARD_OSPTEK_4PRO
+#if FASTBEE_BOARD_JC1060P470C
+        {"dsi", "jd9165", "JC1060P470C · JD9165（待核验）", 1024, 1024, nullptr},
+#elif FASTBEE_BOARD_OSPTEK_4PRO
         {"rgb", "st7701", "OSPTEK 4 Pro · ST7701S", 480, 480, "osptek_395_st7701s"},
 #else
         {"spi_tft", "st7789", "ST7789 SPI TFT", 128, 320, nullptr},
         {"spi_tft", "ili9341", "ILI9341 SPI TFT", 128, 320, nullptr},
+#if FASTBEE_ENABLE_ST7796
+        {"spi_tft", "st7796", "ST7796 SPI TFT 320×480", 320, 320, nullptr, 480},
+#endif
 #if CHIP_IS_ESP32S3
         {"rgb", "st7701", "ST7701 RGB565 (type1)", 480, 480, "st7701_type1"},
+#if FASTBEE_ENABLE_RGB_800X480
+        {"rgb", "rgb565", "RGB565 DE 800×480", 800, 800, "rgb_800x480", 480},
+#endif
 #endif
 #endif
     };
@@ -175,8 +197,24 @@ void addScreenDisplayDescriptor(JsonObject typeObj) {
         FastBee::setFixedJsonField(driver, "label", JsonString(option.label, true));
         FastBee::setFixedJsonField(driver, "minWidth", option.minimum);
         FastBee::setFixedJsonField(driver, "maxWidth", option.maximum);
-        FastBee::setFixedJsonField(driver, "minHeight", option.minimum);
-        FastBee::setFixedJsonField(driver, "maxHeight", option.maximum);
+#if FASTBEE_BOARD_JC1060P470C
+        FastBee::setFixedJsonField(driver, "minHeight", 600);
+        FastBee::setFixedJsonField(driver, "maxHeight", 600);
+        FastBee::setFixedJsonField(driver, "verificationStatus", "UNVERIFIED");
+        FastBee::setFixedJsonField(driver, "requiresPsram", true);
+#else
+        FastBee::setFixedJsonField(driver, "minHeight", option.fixedHeight ? option.fixedHeight : option.minimum);
+        FastBee::setFixedJsonField(driver, "maxHeight", option.fixedHeight ? option.fixedHeight : option.maximum);
+#if FASTBEE_ENABLE_RGB_800X480 || FASTBEE_ENABLE_ST7796
+        if (option.fixedHeight) {
+            FastBee::setFixedJsonField(driver, "verificationStatus", "UNVERIFIED");
+            if (!option.rgbInitProfile) {
+                FastBee::setFixedJsonField(driver, "spiFrequencyMax", 12000000);
+                FastBee::setFixedJsonField(driver, "touchSpiFrequencyMin", 8000000);
+            } else FastBee::setFixedJsonField(driver, "requiresCommandBus", false);
+        }
+#endif
+#endif
         if (option.rgbInitProfile) {
             FastBee::setFixedJsonField(driver, "rgbInitProfile", JsonString(option.rgbInitProfile, true));
             FastBee::setFixedJsonField(driver, "requiresPsram", true);
@@ -198,8 +236,31 @@ void addScreenDisplayDescriptor(JsonObject typeObj) {
     JsonArray addresses = gt911["addresses"].to<JsonArray>();
     addresses.add(0x5D);
     addresses.add(0x14);
+#if FASTBEE_ENABLE_CST816D
+    JsonObject cst = touchOptions.add<JsonObject>();
+    FastBee::setFixedJsonField(cst, "backend", "cst816d");
+    FastBee::setFixedJsonField(cst, "label", "CST816D I2C");
+    FastBee::setFixedJsonField(cst, "displayBackend", "spi_tft");
+    FastBee::setFixedJsonField(cst, "verificationStatus", "UNVERIFIED");
+    FastBee::setFixedJsonField(cst, "touchSpiFrequencyMin", 4000000);
+    cst["addresses"].to<JsonArray>().add(0x15);
+#endif
+#if FASTBEE_ENABLE_SCREEN_UI && CHIP_IS_ESP32S3 && !FASTBEE_BOARD_OSPTEK_4PRO
+    JsonObject xpt = touchOptions.add<JsonObject>();
+    FastBee::setFixedJsonField(xpt, "backend", "xpt2046");
+    FastBee::setFixedJsonField(xpt, "label", "XPT2046 SPI（实验，需校准）");
+    FastBee::setFixedJsonField(xpt, "displayBackend", "spi_tft");
+    FastBee::setFixedJsonField(xpt, "requiresCalibration", true);
+#endif
 #endif
     JsonArray requiredPins = typeObj["requiredNamedPins"].to<JsonArray>();
+#if FASTBEE_BOARD_JC1060P470C
+    requiredPins.add("rst");
+    requiredPins.add("backlight");
+    JsonArray optionalPins = typeObj["optionalNamedPins"].to<JsonArray>();
+    optionalPins.add("touchSda");
+    optionalPins.add("touchScl");
+#else
     requiredPins.add("mosi");
     requiredPins.add("sclk");
 #if !FASTBEE_BOARD_OSPTEK_4PRO
@@ -213,6 +274,11 @@ void addScreenDisplayDescriptor(JsonObject typeObj) {
     optionalPins.add("touchScl");
     optionalPins.add("touchInt");
     optionalPins.add("touchRst");
+#endif
+#if FASTBEE_ENABLE_SCREEN_UI && CHIP_IS_ESP32S3 && !FASTBEE_BOARD_OSPTEK_4PRO
+    optionalPins.add("touchCs");
+    optionalPins.add("touchMiso");
+#endif
     JsonObject capabilities = typeObj["capabilities"].to<JsonObject>();
     FastBee::setFixedJsonField(capabilities, "colorDepth", 16);
     FastBee::setFixedJsonField(capabilities, "partialFlush", true);
@@ -222,8 +288,14 @@ void addScreenDisplayDescriptor(JsonObject typeObj) {
     FastBee::setFixedJsonField(capabilities, "singleActiveDisplay", true);
     JsonObject limits = typeObj["configLimits"].to<JsonObject>();
     static const struct { const char* key; int value; } limitFields[] = {
-#if FASTBEE_BOARD_OSPTEK_4PRO
+#if FASTBEE_BOARD_JC1060P470C
+        {"widthMin", 1024}, {"widthMax", 1024}, {"heightMin", 600}, {"heightMax", 600},
+#elif FASTBEE_BOARD_OSPTEK_4PRO
         {"widthMin", 480}, {"widthMax", 480}, {"heightMin", 480}, {"heightMax", 480},
+#elif FASTBEE_ENABLE_RGB_800X480
+        {"widthMin", 128}, {"widthMax", 800}, {"heightMin", 128}, {"heightMax", 480},
+#elif FASTBEE_ENABLE_ST7796
+        {"widthMin", 128}, {"widthMax", 480}, {"heightMin", 128}, {"heightMax", 480},
 #else
         {"widthMin", 128}, {"widthMax", 320}, {"heightMin", 128}, {"heightMax", 320},
 #endif
@@ -233,6 +305,8 @@ void addScreenDisplayDescriptor(JsonObject typeObj) {
         {"spiFrequencyMin", 1000000}, {"spiFrequencyMax", 80000000},
 #if FASTBEE_BOARD_OSPTEK_4PRO
         {"rgbFrequencyMin", 12000000}, {"rgbFrequencyMax", 21000000},
+#elif FASTBEE_ENABLE_RGB_800X480
+        {"rgbFrequencyMin", 1000000}, {"rgbFrequencyMax", 18000000},
 #else
         {"rgbFrequencyMin", 1000000}, {"rgbFrequencyMax", 16000000},
 #endif
@@ -507,6 +581,11 @@ void addPeripheralTypeDescriptorDetails(JsonObject typeObj,
     };
 
     switch (type) {
+#if FASTBEE_ENABLE_CAMERA
+        case PeripheralType::CAMERA:
+            FastBee::Camera::describeSlot(typeObj, FastBee::RuntimeFeatureManager::instance().shouldEnable("camera"));
+            break;
+#endif
         case PeripheralType::GPIO_DIGITAL_OUTPUT:
             FastBee::writeThermostatConfigJson(typeObj["thermostatConfig"].to<JsonObject>());
             break;
@@ -662,7 +741,9 @@ const char* catalogLiteralFragment(int value) {
         case 21: return ",{\"value\":21,\"name\":\"Touch\",\"pinCount\":1,\"implemented\":false,\"configurable\":false,\"pinRoles\":[\"GPIO\"],\"operations\":[]}";
         case 26: return "],\"analog\":[{\"value\":26,\"name\":\"ADC\",\"pinCount\":1,\"implemented\":true,\"configurable\":true,\"pinRoles\":[\"GPIO\"],\"operations\":[]}";
         case 27: return ",{\"value\":27,\"name\":\"DAC\",\"pinCount\":1,\"implemented\":true,\"configurable\":true,\"pinRoles\":[\"GPIO\"],\"operations\":[]}";
+#if !FASTBEE_ENABLE_CAMERA
         case 39: return ",{\"value\":39,\"name\":\"Camera\",\"pinCount\":8,\"implemented\":false,\"configurable\":false,\"pinRoles\":[],\"operations\":[]}";
+#endif
         case 40: return ",{\"value\":40,\"name\":\"Ethernet\",\"pinCount\":8,\"implemented\":false,\"configurable\":false,\"pinRoles\":[],\"operations\":[]}";
         case 41: return ",{\"value\":41,\"name\":\"Servo\",\"pinCount\":1,\"implemented\":true,\"configurable\":true,\"pinRoles\":[\"PWM\"],\"operations\":[\"read\",\"set-angle\"]}";
         case 42: return ",{\"value\":42,\"name\":\"Stepper Motor\",\"pinCount\":4,\"implemented\":true,\"configurable\":true,\"pinRoles\":[\"IN1\",\"IN2\",\"IN3\",\"IN4\"],\"operations\":[]}";

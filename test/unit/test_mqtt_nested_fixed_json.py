@@ -38,9 +38,30 @@ class MqttNestedFixedJsonTests(unittest.TestCase):
         oracle = (CPP / "mqtt_test_fixed_json_before.inc").read_text(encoding="utf-8")
         self.assertEqual(ORACLE_SHA256, hashlib.sha256(oracle.encode("utf-8")).hexdigest())
         restored = self.current
-        # The capacity bridge is independently covered by its differential suite.
-        # Reverse only its three exact edits before the frozen historical offsets.
+        # Restore only reviewed literal matches and the two TLS message edits.
+        # The original write offsets and whole-file digest remain pinned.
         bridge_edits = (
+            ('#include "protocols/MqttSecureIntent.h"\n', ''),
+            ('    if (recoveredEnabled) *recoveredEnabled = FastBee::mqttMayStart(original);',
+             '    if (recoveredEnabled) *recoveredEnabled = original["enabled"] | true;'),
+            ('    port = FastBee::mqttFormPort(mqtt);', '    port = mqtt["port"] | 1883;'),
+            ('    if (!mqtt["enabled"].is<bool>() || !FastBee::mqttProtectionValid(mqtt)) return false;\n'
+             '    enabled = FastBee::mqttMayStart(mqtt);',
+             '    enabled = mqtt["enabled"] | true;'),
+            ('    // The legacy marker wins over an enabled bit even on a fresh boot.\n'
+             '    if (disabledByMemory) *disabledByMemory = FastBee::mqttDisabledByMemory(mqtt);',
+             '    // HealthMonitor writes the canonical marker below when it disables MQTT\n'
+             '    // under memory pressure. Accept the older alias as well so devices that\n'
+             '    // reboot with an earlier protocol.json still expose the right reason.\n'
+             '    if (disabledByMemory) {\n'
+             '        *disabledByMemory = (mqtt["disabled_by_memory"] | false) ||\n'
+             '                            (mqtt["disable_mqtt_by_memory"] | false);\n'
+             '    }'),
+            ('    if (tlsMemoryFailure && (code == -2 || code == -4)) return "TLS 内存或连续块不足，将重试";\n', ''),
+            ('        case -4: return "MQTT 连接超时，请检查 Broker 地址和端口";',
+             '        case -4: return tlsMemoryFailure\n'
+             '                    ? "TLS 内存不足，已进入慢速重试；建议切换 mqtt"\n'
+             '                    : "MQTT 连接超时，请检查 Broker 地址和端口";'),
             ('#include "network/LiteralStringMatch.h"\n', ''),
             ('FastBee::stringEqualsIgnoreCaseLiteral(authTypeStr, "ENCRYPTED")',
              'authTypeStr.equalsIgnoreCase("ENCRYPTED")'),
@@ -49,7 +70,7 @@ class MqttNestedFixedJsonTests(unittest.TestCase):
         )
         for replacement, original in bridge_edits:
             self.assertEqual(1, restored.count(replacement),
-                             "Later literal-match bridge edit is not unique")
+                             "Reviewed MQTT edit is not unique")
             restored = restored.replace(replacement, original, 1)
         for signature, expected_count in zip(SIGNATURES, (3, 13)):
             original = definition(oracle, signature)

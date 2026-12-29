@@ -176,9 +176,14 @@ static int motionCase(const String& mode, PeripheralManager& pm) {
     if (mode == "motion_servo_dispatch") {
         assert(typedServo(pm, "4096", &request, &result) && lastDuty == 4096);
         result = Result{}; assert(scriptServo(pm, &request, &result) && lastDuty == 4096);
-        result = Result{}; assert(callMotion(pm, id, "pwm", "65535", &request, &result) && lastDuty == 65535);
+        result = Result{}; assert(callMotion(pm, id, "pwm", "8192", &request, &result) && lastDuty == 8192);
+        const auto beforeInvalid = pwmWrites;
+        assert(!callMotion(pm, id, "pwm", "65535", &request, &result));
+        servoConfig.params.servo.maxPulse = 1000;
+        assert(!scriptServo(pm, &request, &result) && pwmWrites == beforeInvalid);
+        servoConfig.params.servo.maxPulse = 2500;
         const auto before = pwmWrites;
-        for (const auto invalid : {"-1", "65536", "2.5", "x", "4294967296"}) {
+        for (const auto invalid : {"-1", "1", "1638", "8193", "65535", "65536", "2.5", "x", "4294967296"}) {
             result = Result{}; assert(!typedServo(pm, invalid, &request, &result));
             assert(!result.attempted && pwmWrites == before);
         }
@@ -213,13 +218,55 @@ static int motionCase(const String& mode, PeripheralManager& pm) {
             result = Result{}; assert(!pm.submitOrdinaryServo(id, invalid, false, &request, &result));
             assert(!result.attempted && !pwmWrites && !pwmAttaches);
         }
+        auto& servo = servoConfig.params.servo;
+        servo.pwmResolution = 1;
+        assert(!isServoConfigValid(servoConfig));
+        { RecursiveMutexGuard guard(pm._mutex); assert(!pm.setupServoPin(servoConfig)); }
+        assert(!pm.writeServoAngle(id, 90, &request, &result) && !pwmAttaches && !pwmWrites);
+        // Exercise the whole resolution range against exact integer timing.
+        for (unsigned bits = 1; bits <= 16; ++bits) {
+            for (unsigned hz : {40U, 50U, 100U, 400U}) {
+                const uint32_t period = 1U << bits;
+                servo.frequency = hz; servo.pwmResolution = bits;
+                servo.maxPulse = hz == 400 ? 2499 : 2500;
+                uint32_t first = 0, last = 0;
+                for (uint32_t i = 1; i < period - 1; ++i) {
+                    const uint64_t scaled = 1000000ULL * i;
+                    if (scaled < uint64_t(servo.minPulse) * hz * period ||
+                        scaled > uint64_t(servo.maxPulse) * hz * period) continue;
+                    if (!first) first = i;
+                    last = i;
+                }
+                assert(isServoConfigValid(servoConfig) == (first && first < last));
+                if (!first || first == last) {
+                    RecursiveMutexGuard guard(pm._mutex);
+                    assert(!pm.setupServoPin(servoConfig) && !pwmAttaches && !pwmWrites);
+                    continue;
+                }
+                assert(servoPulseUsToDuty(servo.minPulse, hz, bits, servo.minPulse, servo.maxPulse) == first);
+                assert(servoPulseUsToDuty(servo.maxPulse, hz, bits, servo.minPulse, servo.maxPulse) == last);
+            }
+        }
+        servo.maxPulse = 2500; servo.initialAngle = 0;
         servoConfig.params.servo.frequency = 100; servoConfig.params.servo.pwmResolution = 12;
+        { RecursiveMutexGuard guard(pm._mutex); assert(pm.setupServoPin(servoConfig)); }
+        assert(lastDuty == 205);
+        assert(pm.writeServoAngle(id, 180, &request, &result) && lastDuty == 1024);
         assert(pm.writeServoAngle(id, 90, &request, &result));
         assert(state.state.servo.currentPulseUs == 1500 && lastDuty == 614);
-        assert(pm.submitOrdinaryServo(id, 4095, true, &request, &result));
-        assert(lastDuty == 4095 && state.state.servo.currentAngle == 90);
-        result = Result{}; assert(!pm.submitOrdinaryServo(id, 4096, true, &request, &result));
-        assert(!result.attempted && lastDuty == 4095); return 0;
+        // 12-bit, 100 Hz: 500..2500 us corresponds to ticks 205..1024.
+        for (int valid : {205, 1024, 0}) {
+            assert(pm.submitOrdinaryServo(id, valid, true, &request, &result));
+            assert(lastDuty == static_cast<uint32_t>(valid) && state.state.servo.currentAngle == -1);
+            assert(state.state.servo.currentPulseUs == 0);
+        }
+        const auto before = pwmWrites;
+        for (int invalid : {-1, 1, 204, 1025, 4095, 4096}) {
+            result = Result{};
+            assert(!pm.submitOrdinaryServo(id, invalid, true, &request, &result));
+            assert(!result.attempted && !result.accepted && pwmWrites == before && lastDuty == 0);
+        }
+        return 0;
     }
     const bool startFailure = mode.endsWith("_timer_start") || mode.endsWith("_timer_create") ||
                               mode.endsWith("_partial_create");
@@ -227,8 +274,14 @@ static int motionCase(const String& mode, PeripheralManager& pm) {
     if (mode.endsWith("_timer_create")) timerCreateOk = false;
     if (mode.endsWith("_partial_create")) { timerCreateOk = false; timerPartialCreate = true; }
     if (mode == "motion_servo_attach_failure") pwmAttachOk = false;
-    if (mode == "motion_servo_write_failure") pwmWriteOk = false;
+    if (mode == "motion_servo_write_failure") {
+        state.state.servo.currentAngle = 45;
+        state.state.servo.currentPulseUs = 1000;
+        pwmWriteOk = false;
+    }
     const bool accepted = submit(&request, result);
+    if (mode == "motion_servo_write_failure")
+        assert(state.state.servo.currentPulseUs == 0 && state.state.servo.currentAngle == -1);
     if (startFailure || mode == "motion_servo_attach_failure" || mode == "motion_servo_write_failure") {
         assert(!accepted && result.attempted && !result.accepted && lease.phase == OC::Phase::Fault);
         const auto before = countWrites();

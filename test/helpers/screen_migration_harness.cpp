@@ -141,12 +141,31 @@ int main(int argc, char** argv) {
     g_mockFiles[scenario == "recover" ? path + ".bak" : path] = originalText;
     if (scenario == "bad-backup") g_mockFiles[backup] = "broken";
     if (scenario == "interrupted") g_mockFiles[backup + ".tmp"] = "partial";
+    if (scenario == "recover") {
+        // With only a fallback copy, boot must not replace the last known-good
+        // file. The original migration checks below run after a manual restore.
+        ScreenPanelManager recovered;
+        assert(recovered.initialize() && recovered._recoveredFromBackup);
+        JsonDocument prior;
+        uint32_t version = 0;
+        bool persisted = false;
+        assert(recovered.copyConfig(prior, version, persisted));
+        assert(persisted && version == 9 && !recovered._applicationError.isEmpty());
+        assert(prior["pages"][0]["cards"].size() == 3 && prior["pages"][1]["cards"].size() == 4);
+        assert(!LittleFS.exists(path) && !LittleFS.exists(backup));
+        assert(g_mockFiles[path + ".bak"] == originalText);
+        g_mockFiles[path] = originalText;
+    }
     auto& manager = ScreenPanelManager::instance();
     assert(manager.initialize());
-    // Native String is a stream with a copied read cursor. Real ESP32 String
-    // uses ArduinoJson's string adapter, so inspect the same stored bytes.
-    JsonDocument config; uint32_t revision = manager.revision();
-    assert(!deserializeJson(config, manager._configJson.c_str()) && manager.hasPersistedConfig());
+    // Boot keeps metadata only. Exercise the same on-demand read used by the API.
+    JsonDocument config;
+    uint32_t revision = 0;
+    bool persisted = false;
+    assert(manager._configJson.isEmpty());
+    assert(manager.copyConfig(config, revision, persisted));
+    assert(persisted && manager.hasPersistedConfig() && revision == manager.revision());
+    assert(manager._configJson.isEmpty());
     if (scenario == "custom" || scenario == "already" || scenario == "bad-backup") {
         assert(revision == 9);
         assert(config["pages"][0]["cards"].size() == 3);
@@ -169,7 +188,9 @@ int main(int argc, char** argv) {
         assert(g_mockFiles[backup] == originalText);
         assert(!ScreenPanelMigration::upgrade(config.as<JsonObject>()));
         const String migrated = g_mockFiles[path];
-        assert(manager.initialize() && g_mockFiles[path] == migrated && g_mockFiles[backup] == originalText);
+        ScreenPanelManager rebooted;
+        assert(rebooted.initialize() && rebooted.revision() == 10);
+        assert(g_mockFiles[path] == migrated && g_mockFiles[backup] == originalText);
         assert(backupPanelBeforeTouchMigration(path) && g_mockFiles[backup] == originalText);
         JsonDocument envelope; assert(!deserializeJson(envelope, migrated)); assert(envelope["touchUiMigration"] == 2);
     }

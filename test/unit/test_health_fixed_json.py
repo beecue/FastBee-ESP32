@@ -89,12 +89,24 @@ class HealthFixedJsonTests(unittest.TestCase):
         oracle = oracle_path.read_text(encoding="utf-8")
         if hashlib.sha256(oracle.encode("utf-8")).hexdigest() != ORACLE_SHA256:
             raise AssertionError("Frozen Health two-method oracle changed")
+        # TLS availability follows the MQTT build flag. Vary it independently
+        # from the fixture's simulated PSRAM totals.
+        oracle = oracle.replace("PSRAM 信息（用于前端判断 MQTTS 支持）", "PSRAM 容量与 TLS 编译能力独立报告").replace(
+            "(psramFound() && ESP.getPsramSize() > 0)", "FASTBEE_ENABLE_MQTT != 0")
+        # A legacy MQTT disable survives reboot even at NORMAL pressure.
+        oracle = oracle.replace('dst["runtimeOnly"] = true;', 'dst["runtimeOnly"] = !_mqttDisabledForMemory;')
         old = [definition(oracle, signature) for signature in SIGNATURES]
         current = [definition(source, signature) for signature in SIGNATURES]
         rewritten = [rewrite_fixed_assignments(method) for method in old]
         if [count for _, count in rewritten] != [17, 37]:
             raise AssertionError("Reviewed 54 fixed Health assignments changed")
-        if current != [method for method, _ in rewritten]:
+        # Keep the oracle writable as before. Only the production pointer tables
+        # should be eligible for read-only storage on every memory profile.
+        original = "static const char* levelNames[]"
+        readonly = "static const char* const levelNames[]"
+        if any(method.count(original) != 1 for method in old):
+            raise AssertionError("Expected one memory guard name table per Health method")
+        if current != [method.replace(original, readonly) for method, _ in rewritten]:
             raise AssertionError("Health bodies drifted beyond the reviewed fixed assignments")
         replacements = {
             "@HEALTH_TYPES@": definition(header, "enum class MemoryGuardLevel") + ";\n" +
@@ -134,6 +146,7 @@ class HealthFixedJsonTests(unittest.TestCase):
             binary = temporary / ("health-" + str(feature) + (".exe" if os.name == "nt" else ""))
             command = [compiler, "-std=c++17", "-Wall", "-Wextra", "-Werror", "-DUNIT_TEST",
                 "-DFASTBEE_ENABLE_PERIPH_EXEC=" + str(feature),
+                "-DFASTBEE_ENABLE_MQTT=" + str(1 - feature),
                 "-DARDUINOJSON_ENABLE_ARDUINO_STRING=1", "-DARDUINOJSON_ENABLE_ARDUINO_STREAM=0",
                 "-DARDUINOJSON_ENABLE_ARDUINO_PRINT=0", "-DARDUINOJSON_ENABLE_STD_STRING=1",
                 "-I" + str(temporary), *["-I" + str(path) for path in roots],

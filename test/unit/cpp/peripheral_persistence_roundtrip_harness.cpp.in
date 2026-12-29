@@ -166,6 +166,7 @@ struct FileUtils {
 struct ManagerState {
     int _mutex = 0;
     bool _configurationImportPending = false;
+    bool _configurationReadOnly = false;
     bool outputClaimed = false, ordinaryClaimed = false;
     std::map<String, PeripheralConfig> peripherals;
     std::map<String, PeripheralRuntimeState> runtimeStates;
@@ -268,7 +269,7 @@ static std::vector<ConfigurationCase> cases() {
       auto& d = c.params.display; copyPeripheralConfigText(d.backend, "rgb");
       copyPeripheralConfigText(d.driver, "st7701"); copyPeripheralConfigText(d.touchBackend, "gt911");
       copyPeripheralConfigText(d.controlBackend, "ch32v003"); d.width = 480; d.height = 480;
-      d.rotation = 3; d.colorDepth = 16; d.bufferLines = 40; d.brightness = 129;
+      d.rotation = 3; d.colorDepth = 16; d.bufferLines = 40; d.brightness = 100;
       d.backlightChannel = 2; d.backlightActiveHigh = false; d.spiFrequency = 30000000;
       d.i2cFrequency = 100000; d.rgbFrequency = 12000000; d.hsyncFrontPorch = 8;
       d.hsyncPulseWidth = 4; d.hsyncBackPorch = 12; d.vsyncFrontPorch = 6;
@@ -405,6 +406,19 @@ template <class Manager> static void saveLoadOne(const ConfigurationCase& item, 
     CHECK(loaded.bytes == before.bytes && loaded.shape == before.shape);
     CHECK(FileUtils::opens == 1 && FileUtils::commits == 1);
     CHECK(persistenceAllocator.blocks.empty());
+#if FASTBEE_ENABLE_RGB_800X480 || FASTBEE_ENABLE_ST7796 || FASTBEE_ENABLE_CST816D
+    if (item.config.type == PeripheralType::SCREEN_DISPLAY) {
+        // Test invalid input separately from the valid percentage round trip.
+        // 356 would wrap to 100 if narrowed to uint8_t before validation.
+        for (int brightness : {-1, 101, 129, 356}) {
+            entry["params"]["brightness"] = brightness;
+            PeripheralConfig invalid;
+            String errorMessage;
+            parsePersistedPeripheral(entry, invalid, errorMessage);
+            CHECK(std::string(errorMessage.c_str()).find("DISPLAY_PARAMS_INVALID:") == 0);
+        }
+    }
+#endif
 }
 static void saveLoad() {
     for (const auto& item : cases()) {
@@ -552,6 +566,30 @@ int main(int argc, char** argv) {
     else if (mode == "save-faults") saveFaults();
     else if (mode == "save-oom") saveOom();
     else if (mode == "load-faults") loadFaults();
+    else if (mode == "downgrade") {
+        resetStorage();
+        const std::string stored = R"({"peripherals":[{"id":"front","name":"Front","type":39,"enabled":true,"pins":[],"params":{"slotId":"test/front"}},{"id":"out","name":"Output","type":12,"enabled":false,"pins":[4],"params":{}}]})";
+        LittleFS.files[PERIPHERAL_CONFIG_FILE] = stored;
+        PeripheralManager reader;
+        CHECK(reader.loadConfiguration());
+        CHECK(reader._configurationReadOnly && reader.peripherals.size() == 1);
+        CHECK(reader.peripherals.count("out") == 1);
+        CHECK(!reader.saveConfiguration() && FileUtils::opens == 0);
+        CHECK(LittleFS.files.at(PERIPHERAL_CONFIG_FILE) == stored);
+        LittleFS.files[PERIPHERAL_CONFIG_FILE] = R"({"peripherals":[]})";
+        CHECK(reader.loadConfiguration() && !reader._configurationReadOnly);
+        CHECK(reader.saveConfiguration());
+    }
+    else if (mode == "display-downgrade") {
+        resetStorage();
+        const std::string stored = R"({"peripherals":[{"id":"screen","name":"Front","type":56,"enabled":true,"pins":[],"params":{"touchBackend":"xpt2046","pins":{"touchCs":7,"touchMiso":8},"touchXMin":230,"touchXMax":3800,"touchYMin":3700,"touchYMax":310,"touchSwapXY":1}},{"id":"out","name":"Output","type":12,"enabled":false,"pins":[4],"params":{}}]})";
+        LittleFS.files[PERIPHERAL_CONFIG_FILE] = stored;
+        PeripheralManager reader;
+        CHECK(reader.loadConfiguration() && reader._configurationReadOnly);
+        CHECK(reader.peripherals.size() == 1 && reader.peripherals.count("out") == 1);
+        CHECK(!reader.saveConfiguration() && FileUtils::opens == 0);
+        CHECK(LittleFS.files.at(PERIPHERAL_CONFIG_FILE) == stored);
+    }
     else if (mode == "rtc-boot-parser") rtcBootParser();
     else { CHECK(false); }
     std::cout << "PASS " << mode << ": " << cases().size() << " configuration cases; no hardware\n";

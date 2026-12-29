@@ -9,6 +9,9 @@
 #include "systems/ConfigStorage.h"
 #include "systems/ConfigTransaction.h"
 #include "core/ManagedExtendedSectionValidation.h"
+#include "core/ScreenCandidateDependencies.h"
+#include "network/ProtocolConfigValidation.h"
+#include "protocols/MqttSecureIntent.h"
 
 #ifndef UNIT_TEST
 #include "core/MemoryBudget.h"
@@ -16,9 +19,12 @@
 #include "core/PeripheralManager.h"
 #include "core/PeriphExecManager.h"
 #include "core/PeriphExecConfigValidation.h"
+#include "core/RuleScript.h"
+#if FASTBEE_ENABLE_RULE_SCRIPT
 #include "core/RuleScriptConfigValidation.h"
 #include "core/RuleScriptManager.h"
 #include "core/RuleScriptResources.h"
+#endif
 #include "core/RuntimeFeatureManager.h"
 #include "core/ScreenPanelManager.h"
 #include "core/AiConfig.h"
@@ -29,7 +35,6 @@
 #include "protocols/RemoteResourceManager.h"
 #include "protocols/RemoteResourceModel.h"
 #include "network/ProtocolSecret.h"
-#include "network/ProtocolConfigValidation.h"
 #include "network/DeviceConfigValidation.h"
 #include "protocols/ProtocolManager.h"
 #include "systems/ConfigMigrationModbus.h"
@@ -42,6 +47,28 @@
 
 namespace FastBee {
 namespace {
+
+// Only the local camera feature route coordinates task shutdown with persistence.
+// A managed snapshot may repeat the saved choice, or omit it for a partial edit.
+bool managedCameraAllowed(JsonVariantConst row, bool current) {
+    return row.isUnbound() || (row.is<JsonObjectConst>() && row.size() == 1 &&
+           row["enabled"].is<bool>() && row["enabled"].as<bool>() == current);
+}
+
+bool managedMqttProtected(JsonVariantConst mqtt) {
+    if (mqtt.isUnbound()) return false;
+    return !mqttProtectionValid(mqtt) ||
+           (!mqtt["enabled"].isUnbound() && !mqtt["enabled"].is<bool>()) ||
+           mqttDisabledByMemory(mqtt) || (mqtt["downgraded_by_memory"] | false);
+}
+
+// Protected records may travel unchanged with an unrelated Modbus operation.
+// A remote replacement must neither erase nor manufacture local protection.
+bool managedMqttUpdateAllowed(JsonVariantConst current, JsonVariantConst next) {
+    if (!managedMqttProtected(current) && !managedMqttProtected(next)) return true;
+    return mqttProtectionValid(next) && next["enabled"].is<bool>() &&
+           current["enabled"].is<bool>() && current == next;
+}
 
 bool fail(JsonDocument& output, const char* code, String& error, const char* detail = nullptr) {
     output.clear();
@@ -99,6 +126,7 @@ bool maskedSecret(JsonVariantConst value) {
 }
 
 bool secretsMaskedRecursive(JsonVariantConst value, const char* const* secrets, size_t count) {
+    if (!count) return true;
     if (value.is<JsonObjectConst>()) {
         for (JsonPairConst field : value.as<JsonObjectConst>()) {
             for (size_t i = 0; i < count; ++i) {
@@ -114,20 +142,31 @@ bool secretsMaskedRecursive(JsonVariantConst value, const char* const* secrets, 
     return true;
 }
 
+bool configuredMarker(JsonString key, const char* const* secrets, size_t count) {
+    constexpr char suffix[] = "Configured";
+    constexpr size_t length = sizeof(suffix) - 1;
+    if (key.size() < length) return false;
+    const size_t prefix = key.size() - length;
+    if (std::memcmp(key.c_str() + prefix, suffix, length)) return false;
+    if (key == "secretConfigured") return true;
+    for (size_t i = 0; i < count; ++i) {
+        if (std::strlen(secrets[i]) == prefix && !std::memcmp(key.c_str(), secrets[i], prefix)) return true;
+    }
+    return false;
+}
+
 void stripConfiguredRecursive(JsonVariant value, const char* const* secrets, size_t count) {
-    if (value.is<JsonObject>()) {
-        std::vector<String> remove;
-        for (JsonPair field : value.as<JsonObject>()) {
-            if (field.key() == "secretConfigured") remove.push_back(field.key().c_str());
-            for (size_t i = 0; i < count; ++i) {
-                if (field.key() == (String(secrets[i]) + "Configured").c_str()) {
-                    remove.push_back(field.key().c_str());
-                }
-            }
-            stripConfiguredRecursive(field.value(), secrets, count);
+    JsonObject object = value.as<JsonObject>();
+    if (!object.isNull()) {
+        // Advance past the key/value pair before releasing its slots. Do not
+        // allocate strings or a removal list at every level of the document.
+        for (auto it = object.begin(); it != object.end();) {
+            auto field = it;
+            ++it;
+            if (configuredMarker(field->key(), secrets, count)) object.remove(field);
+            else stripConfiguredRecursive(field->value(), secrets, count);
         }
-        for (const auto& key : remove) value.remove(key.c_str());
-    } else if (value.is<JsonArray>()) {
+    } else {
         for (JsonVariant child : value.as<JsonArray>()) stripConfiguredRecursive(child, secrets, count);
     }
 }
@@ -235,15 +274,15 @@ String revisionFromValues(const std::vector<SnapshotValue>& values) {
 namespace {
 
 void redactSecrets(JsonVariant value, const std::vector<const char*>& secrets) {
+    if (secrets.empty()) return;
     if (value.is<JsonObject>()) {
         std::vector<std::pair<String, bool>> configured;
         for (JsonPair field : value.as<JsonObject>()) {
-            const String key = field.key().c_str();
             for (const char* secret : secrets) {
-                if (key != secret) continue;
+                if (std::strcmp(field.key().c_str(), secret)) continue;
                 const bool present = std::strlen(field.value() | "") > 0;
                 field.value().set(present ? FastBee::ProtocolSecret::MASK : "");
-                configured.emplace_back(key + "Configured", present);
+                configured.emplace_back(String(secret) + "Configured", present);
             }
             redactSecrets(field.value(), secrets);
         }
@@ -442,6 +481,37 @@ public:
     FeatureAdapter() : StorageSectionAdapter("features", "/config/features.json", false,
                                              {}, {}) {}
 
+    // MCP replaces the full baseline, including members that the local UI
+    // never edits. Record the exact dependent values before graph validation
+    // and before retaining the expected document for readback/recovery.
+    static bool normalizeCandidate(JsonDocument& document, String& error) {
+        auto& manager = RuntimeFeatureManager::instance();
+        RuntimeFeatureManager::UserConfigSnapshot next;
+        if (!manager.previewUserConfig(document, next)) {
+            error = "MIGRATION_FEATURE_UNAVAILABLE";
+            return false;
+        }
+        JsonObject rows = document["features"].as<JsonObject>();
+        for (size_t i = 0; i < manager.featureCount(); ++i) {
+            const auto& meta = *manager.getFeatureAt(i);
+            if (!meta.compiled || !meta.dependsOn) continue;
+            const bool current = manager.isUserEnabled(meta.key);
+            const bool effective = next.enabled(i);
+            const JsonVariantConst requested = rows[meta.key]["enabled"];
+            if (requested.isUnbound() ? current == effective : requested.as<bool>() == effective) continue;
+            // Only normalize a carried-over value. Never silently accept a
+            // conflicting request to enable a child with its parent off.
+            if (!requested.isUnbound() && requested.as<bool>() != current) {
+                error = "MIGRATION_FEATURE_UNAVAILABLE";
+                return false;
+            }
+            rows[meta.key]["enabled"] = effective;
+        }
+        if (!document.overflowed()) return true;
+        error = "CONFIG_MEMORY_PRESSURE";
+        return false;
+    }
+
     bool readback(JsonVariantConst expected, String& error) override {
         JsonDocument wanted;
         if (!wanted.set(expected)) {
@@ -463,6 +533,11 @@ protected:
             return false;
         }
         auto& manager = RuntimeFeatureManager::instance();
+        if (!managedCameraAllowed(candidate["features"]["camera"],
+                                  manager.isUserEnabled("camera") || manager.matchesDormantCameraChoice(true))) {
+            error = "CAMERA_LOCAL_CONFIG_REQUIRED";
+            return false;
+        }
         for (JsonPairConst row : candidate["features"].as<JsonObjectConst>()) {
             const RuntimeFeatureManager::FeatureMeta* metadata = nullptr;
             for (size_t i = 0; i < manager.featureCount(); ++i) {
@@ -471,11 +546,37 @@ protected:
                     break;
                 }
             }
-            if (!metadata || row.value().size() != 1 || !row.value()["enabled"].is<bool>()) {
+            if (row.key().size() != std::strlen(row.key().c_str()) ||
+                !row.value().is<JsonObjectConst>() || row.value().size() != 1 || !row.value()["enabled"].is<bool>()) {
                 error = "MIGRATION_FEATURE_UNKNOWN";
                 return false;
             }
-            if (row.value()["enabled"].as<bool>() && metadata->displayName && !metadata->compiled) {
+            if (!metadata) {
+                if (!std::strcmp(row.key().c_str(), "camera") &&
+                    manager.matchesDormantCameraChoice(row.value()["enabled"].as<bool>())) continue;
+                if (manager.matchesDormantRadioChoice(row.key().c_str(), row.value()["enabled"].as<bool>())) continue;
+                if (manager.matchesDormantExtensionChoice(row.key().c_str(), row.value()["enabled"].as<bool>())) continue;
+                error = "MIGRATION_FEATURE_UNKNOWN";
+                return false;
+            }
+            const bool changed = row.value()["enabled"].as<bool>() != manager.isUserEnabled(metadata->key);
+            if (changed && manager.isLocalExtension(metadata->key)) {
+                error = "LOCAL_CONFIG_REQUIRED";
+                return false;
+            }
+#if FASTBEE_ENABLE_WIFI_CSI
+            if (changed && !std::strcmp(metadata->key, "wifiCsi")) {
+                error = "WIFI_CSI_LOCAL_CONFIG_REQUIRED";
+                return false;
+            }
+#elif FASTBEE_ENABLE_ESP_NOW
+            if (changed && !std::strcmp(metadata->key, "espNow")) {
+                error = "ESP_NOW_LOCAL_CONFIG_REQUIRED";
+                return false;
+            }
+#endif
+            if (changed && (!metadata->compiled || (!metadata->displayName && metadata->dependsOn &&
+                    !candidate["features"][metadata->dependsOn]["enabled"].is<bool>()))) {
                 error = "MIGRATION_FEATURE_UNAVAILABLE";
                 return false;
             }
@@ -483,22 +584,18 @@ protected:
         return true;
     }
 
+    // Probe the same live document that apply needs. Future device buffers may
+    // live in PSRAM, and retiring owners may still hold their entire allocation.
+    static bool prepareFeatureWrite(JsonVariantConst candidate, JsonDocument& document) {
+        return document.set(candidate) &&
+               MemoryBudget::dram8Free() >= MemoryBudget::GUARD8_SEVERE_DRAM_FREE &&
+               MemoryBudget::dram8Largest() >= MemoryBudget::GUARD8_SEVERE_LARGEST_BLOCK;
+    }
+
     bool preflightSection(JsonVariantConst candidate, ManagedPreflightResult& result,
                           String& error) override {
         JsonDocument requested;
-        if (!requested.set(candidate)) {
-            error = "CONFIG_MEMORY_PRESSURE";
-            result.allowed = false;
-            return false;
-        }
-        auto& manager = RuntimeFeatureManager::instance();
-        uint32_t flash = 0;
-        uint32_t ram = 0;
-        manager.estimateFromJson(requested, flash, ram);
-        const uint32_t current = manager.estimateRamB();
-        const uint32_t increase = ram > current ? ram - current : 0;
-        if (FastBee::MemoryBudget::dram8Free() <
-            increase + FastBee::MemoryBudget::GUARD8_SEVERE_DRAM_FREE) {
+        if (!prepareFeatureWrite(candidate, requested)) {
             error = "CONFIG_MEMORY_PRESSURE";
             result.allowed = false;
             result.error = error;
@@ -510,8 +607,15 @@ protected:
 
     ManagedAdapterApplyResult applySection(JsonVariantConst candidate, String& error) override {
         JsonDocument document;
-        if (!document.set(candidate)) return {ManagedAdapterApplyStatus::SaveFailed, true, "SAVE_FAILED"};
+        if (!prepareFeatureWrite(candidate, document)) {
+            return {ManagedAdapterApplyStatus::SaveFailed, false, "CONFIG_MEMORY_PRESSURE"};
+        }
         auto& manager = RuntimeFeatureManager::instance();
+        // Rollback also enters the adapter directly. Recheck local-only and
+        // unavailable choices against the current snapshot before saving.
+        if (!validateSection(candidate, error) || !normalizeCandidate(document, error)) {
+            return {ManagedAdapterApplyStatus::Rejected, false, error};
+        }
         RuntimeFeatureManager::UserConfigSnapshot previous;
         const auto saved = manager.updateAndSave(document, &previous);
         if (saved != RuntimeFeatureManager::ConfigUpdateResult::SAVED) {
@@ -543,6 +647,9 @@ protected:
                           String& error) override {
         JsonDocument document;
         std::vector<PeripheralConfig> graph;
+#if FASTBEE_ENABLE_UART_FRAMES
+        reviewVersion_ = 0;
+#endif
         std::unique_ptr<PreflightResult> review(new (std::nothrow) PreflightResult);
         if (!document.set(candidate) || !review) {
             error = "CONFIG_MEMORY_PRESSURE";
@@ -556,6 +663,21 @@ protected:
             result.error = error;
             return false;
         }
+#if FASTBEE_ENABLE_UART_FRAMES
+        // A managed snapshot may echo the same active binding only. The
+        // shared importer has already checked identity, pins and frame fields.
+        auto& features = RuntimeFeatureManager::instance();
+        for (const auto& item : graph) {
+            if (!item.enabled || item.type != PeripheralType::UART || !item.params.uart.frame.mode) continue;
+            if (!features.isUserEnabled("uartFrames") ||
+                (item.params.uart.frame.mode == FastBee::UartFrames::LoRa && !features.isUserEnabled("loraUart"))) {
+                result.allowed = false;
+                error = "MIGRATION_PERIPHERAL_FEATURE_DISABLED";
+                result.error = error;
+                return false;
+            }
+        }
+#endif
         reviewVersion_ = manager.getConfigurationReviewVersion();
         result.pendingRestart = true;
         return true;
@@ -599,7 +721,7 @@ public:
             error = "SAVE_FAILED";
             return false;
         }
-        if (manager_) manager_->requestMqttRestartAsync();
+        if (manager_ && !managedMqttProtected(document["mqtt"])) manager_->requestMqttRestartAsync();
         return true;
     }
 
@@ -630,7 +752,19 @@ protected:
                         ManagedPreflightResult& result, String& error) override {
         result = ManagedPreflightResult();
         const auto rtu = candidate["modbusRtu"].as<JsonObjectConst>();
-        if (!(rtu["enabled"] | false) || String(rtu["mode"] | "slave") != "master") return true;
+        if (rtu.isNull() || !rtu["enabled"].is<bool>()) {
+            JsonDocument filter, existing;
+            filter["modbusRtu"] = true;
+            if (!readRawProjection(existing, filter, error) ||
+                candidate["modbusRtu"] != existing["modbusRtu"].as<JsonVariantConst>()) {
+                if (error.isEmpty()) error = "MODBUS_EXPLICIT_ENABLE_REQUIRED";
+                result.allowed = false;
+                result.error = error;
+                return false;
+            }
+        }
+        if (!(rtu["enabled"] | false)) return true;
+        const bool serving = rtu["mode"] == "slave";
         auto& features = RuntimeFeatureManager::instance();
         const RuntimeFeatureManager::FeatureMeta* modbus = nullptr;
         for (size_t i = 0; i < features.featureCount(); ++i) {
@@ -644,9 +778,12 @@ protected:
         bool uartEnabled = false;
         for (JsonObjectConst peripheral : graph["peripherals"]["peripherals"].as<JsonArrayConst>()) {
             if (peripheral["id"] == peripheralId && peripheral["type"] == static_cast<int>(PeripheralType::UART) &&
-                peripheral["enabled"] == true) uartEnabled = true;
+                peripheral["enabled"] == true && (peripheral["params"]["frameMode"] | 0) == 0)
+                uartEnabled = true;
         }
-        if (!modbus || !modbus->compiled || !featureEnabled || !uartEnabled) {
+        if (!modbus || !modbus->compiled || !featureEnabled || !uartEnabled ||
+            (serving && (!FASTBEE_MODBUS_SLAVE_ENABLE ||
+             graph["features"]["features"]["modbusSlave"]["enabled"] != true))) {
             error = "MIGRATION_PROTOCOL_UART_MISSING";
             result.allowed = false;
             result.error = error;
@@ -663,16 +800,47 @@ protected:
             return {ManagedAdapterApplyStatus::SaveFailed, false, error};
         }
         restoreMaskedSecrets(document.as<JsonVariant>(), current, secrets_);
+        if (!managedMqttUpdateAllowed(current["mqtt"], document["mqtt"])) {
+            error = "MQTT_LOCAL_CONFIG_REQUIRED";
+            return {ManagedAdapterApplyStatus::Rejected, false, error};
+        }
+        const auto before = current["modbusRtu"].as<JsonVariantConst>();
+        const auto after = document["modbusRtu"].as<JsonVariantConst>();
+        const bool changed = before != after;
+        // A missing protocol section can cause section recovery to load an old
+        // backup. Require an explicit disabled profile instead of deleting it.
+        if (changed && (!after.is<JsonObjectConst>() || !after["enabled"].is<bool>())) {
+            error = "MODBUS_EXPLICIT_ENABLE_REQUIRED";
+            return {ManagedAdapterApplyStatus::Rejected, false, error};
+        }
+        // This adapter carries no explicit role confirmation. Do not reactivate
+        // dormant commands or publish a new observation to a physical bus.
+        if (changed && ((before["mode"] == "slave" && after["mode"] != "slave") ||
+                        (after["mode"] == "slave" && (after["enabled"] | true)))) {
+            error = "MODBUS_LOCAL_ROLE_REQUIRED";
+            return {ManagedAdapterApplyStatus::Rejected, false, error};
+        }
+#if FASTBEE_ENABLE_MODBUS && FASTBEE_MODBUS_SLAVE_ENABLE
+        if (changed) {
+            if (!manager_) error = "MODBUS_ROLE_CHANGE_BUSY";
+            if (!manager_ || !manager_->persistModbusChange(document, error))
+                return {error == "SAVE_FAILED" ? ManagedAdapterApplyStatus::SaveFailed :
+                        ManagedAdapterApplyStatus::Rejected, false, error};
+        } else
+#endif
         if (document.overflowed() ||
             !ConfigStorage::getInstance().saveProtocolConfig(document)) {
             error = "SAVE_FAILED";
             return {ManagedAdapterApplyStatus::SaveFailed, false, error};
         }
         if (manager_) {
-            manager_->requestMqttRestartAsync();
-#if FASTBEE_ENABLE_MODBUS
-            if (document["modbusRtu"]["enabled"] | false) manager_->restartModbusDeferred();
-            else manager_->requestModbusStopAsync();
+            if (!managedMqttProtected(document["mqtt"])) manager_->requestMqttRestartAsync();
+#if FASTBEE_ENABLE_MODBUS && !FASTBEE_MODBUS_SLAVE_ENABLE
+            if (changed) {
+                const bool queued = (document["modbusRtu"]["enabled"] | false)
+                    ? manager_->restartModbusDeferred() : manager_->requestModbusStopAsync();
+                if (!queued) return {ManagedAdapterApplyStatus::PendingRestart, true, ""};
+            }
 #endif
         }
         return {ManagedAdapterApplyStatus::Persisted, false, ""};
@@ -684,7 +852,7 @@ private:
 
 class RuleScriptAdapter final : public StorageSectionAdapter {
 public:
-    RuleScriptAdapter() : StorageSectionAdapter("ruleScripts", RULE_SCRIPT_CONFIG_FILE, false,
+    RuleScriptAdapter() : StorageSectionAdapter("ruleScripts", RULE_SCRIPT_CONFIG_FILE, !FASTBEE_ENABLE_RULE_SCRIPT,
                                                  {"protocol"}, {}) {}
 protected:
     void setDefault(JsonDocument& output) override { output["rules"].to<JsonArray>(); }
@@ -695,6 +863,7 @@ protected:
         return !output.overflowed();
     }
 
+#if FASTBEE_ENABLE_RULE_SCRIPT
     bool validateSection(JsonVariantConst candidate, String& error) override {
         if (measureJson(candidate) > RuleScriptImportMaxBytes) {
             error = "CONFIG_IMPORT_SCHEMA_OR_SIZE";
@@ -724,6 +893,14 @@ protected:
         }
         return {ManagedAdapterApplyStatus::Persisted, false, ""};
     }
+#else
+    // Retain the stored revision and snapshot, but never fall through to
+    // StorageSectionAdapter's generic file writer without the rule validator.
+    ManagedAdapterApplyResult applySection(JsonVariantConst, String& error) override {
+        error = "CAPABILITY_UNSUPPORTED";
+        return {ManagedAdapterApplyStatus::Rejected, false, error};
+    }
+#endif
 };
 
 class PeriphExecAdapter : public StorageSectionAdapter {
@@ -826,7 +1003,7 @@ protected:
 
     bool validateSection(JsonVariantConst candidate, String& error) override {
         JsonDocument normalized;
-        return ScreenPanelManager::validateConfig(candidate, normalized, error);
+        return ScreenPanelManager::instance().validateCandidate(candidate, normalized, error);
     }
 
     ManagedAdapterApplyResult applySection(JsonVariantConst candidate, String& error) override {
@@ -1561,10 +1738,38 @@ bool ManagedConfigApplyService::buildCandidate(Candidate& candidate, JsonVariant
         return fail(output, "SECRET_REQUIRED", error,
                     "Secret values must use the one-time secret channel");
     }
+    bool retainCamera = false;
+    bool cameraEnabled = false;
+    if (!std::strcmp(candidate.adapter->section(), "features") && !patch["features"].isUnbound()) {
+        const JsonVariantConst prior = candidate.value["features"]["camera"];
+        const JsonVariantConst requested = patch["features"]["camera"];
+        cameraEnabled = prior["enabled"] | false;
+        if (!patch["features"].is<JsonObjectConst>() || !managedCameraAllowed(prior, cameraEnabled) ||
+            !managedCameraAllowed(requested, cameraEnabled)) {
+            return fail(output, "INVALID_ARGUMENT", error, "CAMERA_LOCAL_CONFIG_REQUIRED");
+        }
+        retainCamera = !prior.isUnbound() && requested.isUnbound();
+    }
+    if (!std::strcmp(candidate.adapter->section(), "protocol") && !patch["mqtt"].isUnbound()) {
+        if (!managedMqttUpdateAllowed(candidate.value["mqtt"], patch["mqtt"])) {
+            return fail(output, "INVALID_ARGUMENT", error, "MQTT_LOCAL_CONFIG_REQUIRED");
+        }
+        if (!mqttQosUpdateAllowed(patch["mqtt"], candidate.value["mqtt"])) {
+            return fail(output, "INVALID_ARGUMENT", error, "MQTT_QOS_UNSUPPORTED");
+        }
+    }
     for (JsonPairConst field : patch.as<JsonObjectConst>()) {
         candidate.value[field.key()] = field.value();
     }
+    if (retainCamera) candidate.value["features"]["camera"]["enabled"] = cameraEnabled;
     if (candidate.value.overflowed()) return fail(output, "QUOTA_EXCEEDED", error, "CAPACITY");
+#ifndef UNIT_TEST
+    if (!std::strcmp(candidate.adapter->section(), "features") &&
+        (!candidate.adapter->validate(candidate.value, error) ||
+         !FeatureAdapter::normalizeCandidate(candidate.value, error))) {
+        return fail(output, "INVALID_ARGUMENT", error, error.c_str());
+    }
+#endif
     return true;
 }
 
@@ -1669,14 +1874,13 @@ bool ManagedConfigApplyService::buildCandidateGraph(const std::vector<Candidate>
     graph.clear();
     graph["features"].to<JsonObject>();
     graph["peripherals"].to<JsonObject>();
-    for (const auto& entry : current) {
-        const String section = entry.adapter->section();
-        if (section == "features" || section == "peripherals") graph[section].set(entry.value);
-    }
-    for (const auto& candidate : candidates) {
-        const String section = candidate.adapter->section();
-        if (section == "features" || section == "peripherals") graph[section].set(candidate.value);
-    }
+    auto overlay = [&graph](const char* section, const JsonDocument& value) {
+        if (!std::strcmp(section, "features") || !std::strcmp(section, "peripherals")) {
+            graph[section].set(value);
+        }
+    };
+    for (const auto& entry : current) overlay(entry.adapter->section(), entry.value);
+    for (const auto& candidate : candidates) overlay(candidate.adapter->section(), candidate.value);
     return !graph.overflowed();
 }
 
@@ -1754,6 +1958,7 @@ bool ManagedConfigApplyService::reviewMigrationCandidates(JsonDocument& request,
             protocolDocument.clear();
             ConfigMigration::ReviewContext review;
             review.report = &report;
+            review.preserveManagedFeatureIntent = true;
             valid = ConfigMigration::validateGraph(manifest, &review, error);
         }
         if (valid && rebuildCandidates) {
@@ -1812,6 +2017,37 @@ bool ManagedConfigApplyService::combinedPreflight(JsonDocument& request,
                                                   JsonDocument& output, String& error,
                                                   bool rebuildCandidates) {
     const size_t operationCount = candidates.size();
+    bool pendingRestart = false;
+    // Inspect the complete batch before the migration workspace releases the staged sections.
+    for (const auto& panel : candidates) {
+#ifndef UNIT_TEST
+        // Preview discards staged sections. Check the feature write budget
+        // before that happens. Applying rebuilds and checks it again below.
+        if (!rebuildCandidates && !std::strcmp(panel.adapter->section(), "features")) {
+            ManagedPreflightResult result;
+            if (!panel.adapter->preflight(panel.value, result, error) || !result.allowed) {
+                return fail(output, "PREFLIGHT_FAILED", error, error.c_str());
+            }
+            pendingRestart = result.pendingRestart;
+        }
+#endif
+        if (std::strcmp(panel.adapter->section(), "screenPanel")) continue;
+#if FASTBEE_ENABLE_SCREEN_PANEL || defined(UNIT_TEST)
+        for (const auto& other : candidates) {
+            const char* section = other.adapter->section();
+            const bool rules = !std::strcmp(section, "periphExec");
+            if (!rules && std::strcmp(section, "peripherals")) continue;
+            JsonDocument prior;
+            if (!readValue(*other.adapter, prior, error) ||
+                !FastBee::Screen::dependenciesReady(panel.value, rules, prior, other.value)) {
+                return fail(output, "PREFLIGHT_FAILED", error, "SCREEN_BINDINGS_REQUIRE_REFRESH");
+            }
+        }
+#else
+        // The unavailable adapter is read-only. Fail closed even for an unexpected candidate.
+        return fail(output, "CAPABILITY_UNSUPPORTED", error, "Section is read-only");
+#endif
+    }
     if (!reviewMigrationCandidates(request, candidates, protocolDocument, output, error, rebuildCandidates)) {
         return false;
     }
@@ -1831,8 +2067,10 @@ bool ManagedConfigApplyService::combinedPreflight(JsonDocument& request,
             error = output["error"].as<const char*>();
             return false;
         }
+        pendingRestart = pendingRestart || result.pendingRestart;
     }
     output["allowed"] = true;
+    if (pendingRestart) output["pendingRestart"] = true;
     output["operations"] = operationCount;
     output["activation"] = "managed";
     output["persisted"] = false;
@@ -2539,7 +2777,7 @@ bool ManagedConfigApplyService::mqttTest(JsonVariantConst request, JsonDocument&
         clearCandidates(candidates);
         return fail(output, "INVALID_ARGUMENT", error, "MQTT subtree missing");
     }
-    if (!(mqtt["enabled"] | false)) {
+    if (!mqttMayStart(mqtt) || managedMqttProtected(mqtt)) {
         clearCandidates(candidates);
         return fail(output, "INVALID_ARGUMENT", error, "MQTT disabled in candidate");
     }
@@ -2550,6 +2788,10 @@ bool ManagedConfigApplyService::mqttTest(JsonVariantConst request, JsonDocument&
     if (!protocol->adapter->readPlain(currentConfig, error)) {
         clearCandidates(candidates);
         return fail(output, "DEVICE_CHANNEL_UNAVAILABLE", error, error.c_str());
+    }
+    if (managedMqttProtected(currentConfig["mqtt"])) {
+        clearCandidates(candidates);
+        return fail(output, "INVALID_ARGUMENT", error, "MQTT_LOCAL_CONFIG_REQUIRED");
     }
     JsonDocument staged;
     if (!staged.set(mqtt)) {

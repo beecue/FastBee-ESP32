@@ -945,14 +945,19 @@ static void test_modbus_raw_mode_starts_without_poll_targets() {
     TEST_ASSERT_TRUE_MESSAGE(restartStart != std::string::npos && restartEnd != std::string::npos,
                              "restartModbus implementation must be discoverable");
     const std::string restartBlock = manager.substr(restartStart, restartEnd - restartStart);
-    const auto rawModeGuard = restartBlock.find("modbusConfig.transferType != 1");
-    const auto noTaskGuard = restartBlock.find("!hasEnabledPollTask && !hasEnabledSubDevice");
-    const auto idleReturn = restartBlock.find("ModbusRestartResult::IdleNoEnabledTargets");
+    const auto noTaskGuard = restartBlock.find("!hasEnabledPollTask && !hasEnabledSubDevice) {");
+    const auto masterGuard = restartBlock.rfind("if (modbusConfig.mode == MODBUS_MASTER &&", noTaskGuard);
+    const auto rawModeGuard = restartBlock.find("modbusConfig.transferType != 1 &&", masterGuard);
+    const auto idleReturn = restartBlock.find(
+        "return completeRestart(ModbusRestartResult::IdleNoEnabledTargets);", noTaskGuard);
+    const auto branchEnd = restartBlock.find('}', noTaskGuard);
     const auto handlerCreate = restartBlock.find("new (std::nothrow) ModbusHandler()");
+    const auto masterBegin = restartBlock.find("bool ok = modbusHandler->begin(modbusConfig);", handlerCreate);
     TEST_ASSERT_TRUE_MESSAGE(
-        rawModeGuard != std::string::npos && noTaskGuard != std::string::npos &&
-        idleReturn != std::string::npos && handlerCreate != std::string::npos &&
-        rawModeGuard < noTaskGuard && noTaskGuard < idleReturn && idleReturn < handlerCreate,
+        masterGuard < rawModeGuard && rawModeGuard < noTaskGuard &&
+        restartBlock.find('{', masterGuard) == restartBlock.find('{', noTaskGuard) &&
+        noTaskGuard < idleReturn && idleReturn < branchEnd && branchEnd < handlerCreate &&
+        handlerCreate < masterBegin && masterBegin != std::string::npos,
         "only structured mode may idle when no tasks/devices are enabled; raw mode must start its handler");
 
     TestLog::testEnd(true);

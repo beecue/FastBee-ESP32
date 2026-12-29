@@ -44,13 +44,31 @@ function minifyJS(src) {
 // properties, top-level bindings and function names available to other modules.
 // Use parser-driven, non-unsafe expression compression for lazy modules. The
 // request-governor chunk keeps its inspectable constant for release validation.
-function minifyRuntimeJS(source) {
+// Only reviewed helpers in boot scripts can lose their diagnostic names.
+// Top-level bindings stay intact. Private properties share a vetted map.
+const LOCAL_BOOT_HELPERS = `
+    getActionMenuButtons closeActionMenus openActionMenu startMobileActionMenuEvents
+    startResponsiveTableObserver pageAbortError isMemoryPressure503 memoryPressureNotice
+    renderMemoryPressureNotice toUrlEncoded fetchWithTimeout buildUrl parseRetryAfterMs
+    normalizePath getProtocolCompactProfile normalizeGuardLevel resolvePressureInterval
+    cloneProfile resolveRequestProfile getExplicitBearerToken _handleHttpError startRequest
+    loadNext failSequence shouldPreloadUrl preloadUrls uniqueUrls pickGetter _loadScript
+    _ensureMainStylesheet loadStylesheet applyCssHref _bootApp _bootAppWhenReady
+    clearLegacyAuthArtifacts
+    settle capture startChunkLoad loadSequence tryLoad setSubmitState waitForBootAndLogin
+    inlineLoginFallback installLoginBootGuard check registerWorker
+`.trim().split(/\s+/);
+const KEEP_BOOT_NAMES = new RegExp('^(?!(?:' + LOCAL_BOOT_HELPERS.join('|') + ')$)');
+
+function minifyRuntimeJS(source, boot = false) {
+    const {properties, nameCache} = boot ? require('./web-private-properties').privateBootOptions() : {};
     return require('terser').minify_sync(source, {
-        compress: source.includes('WEB_PROFILE_REQUEST_LIMITS') ? false : { passes: 2 },
+        compress: { passes: 2 },
         // The release verifier inspects this scoped constant in the published
         // core chunk to prove the target-specific request pressure limit.
-        mangle: { reserved: ['WEB_PROFILE_REQUEST_LIMITS'] },
-        keep_fnames: true
+        mangle: { reserved: ['WEB_PROFILE_REQUEST_LIMITS'], ...(boot ? {properties} : {}) },
+        keep_fnames: boot ? KEEP_BOOT_NAMES : true,
+        ...(boot ? {nameCache} : {})
     }).code;
 }
 

@@ -9,15 +9,17 @@ const MANIFEST_FILE = path.join(__dirname, 'static-checks.manifest.js');
 const RUNNER_FILE = path.join(__dirname, 'run-static-checks.js');
 const PACKAGE_FILE = path.join(ROOT_DIR, 'package.json');
 
-// C1: 与改造前（HEAD）的 test:static 链逐项对齐，防止清单漂移；
+// 独立记录 test:static 要求的命令和顺序，防止遗漏检查或清单漂移。
 // validate-libdeps-patches 在仓库中始终以 node 调用（该脚本无 shebang）。
 const EXPECTED_COMMANDS = [
     'node scripts/check-utf8-text.js README.md README.en.md docs scripts test web-src include src data/config/peripherals.json data/config/periph_exec.json data/config/users.json',
     'node scripts/validate-test-coverage.js',
     'node scripts/validate-device-api-matrix.js',
+    'node scripts/test-device-config-library.js',
     'node scripts/validate-device-config-examples.js',
     'node scripts/validate-mqtt-ntp-lifecycle.js',
     'node scripts/validate-build-matrix.js',
+    'npm run test:build-features',
     'node scripts/validate-doc-links.js',
     'node scripts/validate-stability-thresholds.js',
     'node scripts/validate-config-defaults.js',

@@ -11,6 +11,7 @@
 #include "network/ProtocolConfigValidation.h"
 #include "network/DeviceConfigValidation.h"
 #include "network/SameOrigin.h"
+#include "../src/utils/SharedJsonSerializer.cpp"
 #include "../src/core/ManagedConfigRevision.cpp"
 #include "../src/core/ManagedConfigApplyService.cpp"
 
@@ -186,6 +187,7 @@ public:
             error = "READ_FAILED";
             return false;
         }
+        if (protectOnPlainRead) output["mqtt"]["disabled_by_memory"] = true;
         return true;
     }
 
@@ -203,6 +205,7 @@ public:
     int secretCalls = 0;
     int readCalls = 0;
     bool failRead = false;
+    bool protectOnPlainRead = false;
     int unknownAfterSuccessfulCalls = 0;
     bool unknownOnceConsumed = false;
     bool mismatchNextReadback = false;
@@ -262,6 +265,35 @@ JsonDocument applyBody(Fixture& fixture, const char* operations,
     return body;
 }
 
+void test_preflight_removes_only_exact_configured_markers_recursively() {
+    const char* fields[] = {"password", "apiKey"};
+    JsonDocument document = parse(R"({
+        "secretConfigured":true,"passwordConfigured":false,"apiKeyConfigured":true,
+        "password":"***","passwordConfiguredExtra":true,"otherConfigured":true,
+        "nested":[{"secretConfigured":true,"apiKeyConfigured":false,"enabled":true},
+                  {"passwordConfigured":true,"configured":false,"secretRef":"ref"},7]
+    })");
+    FastBee::stripConfiguredRecursive(document.as<JsonVariant>(), fields, 2);
+    TEST_ASSERT_FALSE(document.overflowed());
+    TEST_ASSERT_EQUAL_UINT(4, document.size());
+    TEST_ASSERT_EQUAL_STRING("***", document["password"].as<const char*>());
+    TEST_ASSERT_TRUE(document["passwordConfiguredExtra"].as<bool>());
+    TEST_ASSERT_TRUE(document["otherConfigured"].as<bool>());
+    TEST_ASSERT_EQUAL_UINT(1, document["nested"][0].size());
+    TEST_ASSERT_TRUE(document["nested"][0]["enabled"].as<bool>());
+    TEST_ASSERT_EQUAL_UINT(2, document["nested"][1].size());
+    TEST_ASSERT_EQUAL_STRING("ref", document["nested"][1]["secretRef"].as<const char*>());
+    TEST_ASSERT_TRUE(document["nested"][1]["configured"].is<bool>());
+    TEST_ASSERT_EQUAL_INT(7, document["nested"][2].as<int>());
+
+    document.clear();
+    document["passwordConfigured"] = true;
+    document["secretConfigured"] = false;
+    FastBee::stripConfiguredRecursive(document.as<JsonVariant>(), nullptr, 0);
+    TEST_ASSERT_TRUE(document["passwordConfigured"].as<bool>());
+    TEST_ASSERT_TRUE(document["secretConfigured"].isUnbound());
+}
+
 void test_revision_canonical_and_content_derived() {
     JsonDocument first = parse("{\"b\":2,\"a\":{\"z\":1,\"y\":true}}");
     JsonDocument reordered = parse("{\"a\":{\"y\":true,\"z\":1},\"b\":2}");
@@ -309,6 +341,43 @@ void test_canonical_json_uses_arduinojson_double_formatting() {
     const String hashB = FastBee::ManagedConfigRevision::approvalHash("rev-a", "draft-1", doc);
     TEST_ASSERT_EQUAL_STRING(hashA.c_str(), hashB.c_str());
     TEST_ASSERT_EQUAL(64, hashA.length());
+}
+
+void test_revision_shared_writer_matches_direct_json_bytes() {
+    // Already sorted at every level, so direct ArduinoJson output is the oracle.
+    JsonDocument doc;
+    doc["alpha"] = "中文 \"quote\" \\ newline\n\t";
+    auto values = doc["values"].to<JsonArray>();
+    values.add(nullptr);
+    values.add(false);
+    values.add(-123456789);
+    values.add(1e-7);
+    values.add<JsonObject>()["z"] = "end";
+    TEST_ASSERT_FALSE(doc.overflowed());
+    std::string direct;
+    const size_t written = serializeJson(doc, direct);
+    TEST_ASSERT_TRUE(written > 0 && written == direct.size());
+    std::string actual = "prefix:";
+    TEST_ASSERT_TRUE(FastBee::ManagedConfigRevision::canonicalJson(doc, actual));
+    TEST_ASSERT_TRUE(actual == "prefix:" + direct);
+    const String section = FastBee::ManagedConfigRevision::sectionHash(doc);
+    TEST_ASSERT_EQUAL_STRING(FastBee::ManagedConfigRevision::sha256(direct).c_str(), section.c_str());
+
+    // globalRevision appends the quoted section name to a nonempty buffer.
+    const char* label = "panel\"\\\n";
+    JsonDocument name;
+    TEST_ASSERT_TRUE(name.set(label));
+    std::string quoted;
+    TEST_ASSERT_TRUE(serializeJson(name, quoted) > 0);
+    const std::string expected = "fastbee-managed-config-v1\n" + quoted + "=" + section.c_str() + "\n";
+    const String revision = FastBee::ManagedConfigRevision::globalRevision({{label, section}});
+    TEST_ASSERT_EQUAL_STRING(FastBee::ManagedConfigRevision::sha256(expected).c_str(), revision.c_str());
+
+    // Preserve the rejection of keys whose escaped length differs.
+    JsonDocument invalid;
+    invalid["bad\"key"] = true;
+    actual.clear();
+    TEST_ASSERT_FALSE(FastBee::ManagedConfigRevision::canonicalJson(invalid, actual));
 }
 
 void test_revision_adapter_can_hash_without_dom_read() {
@@ -499,6 +568,50 @@ void test_multi_section_operations_use_declared_dependency_order() {
     TEST_ASSERT_EQUAL(5, fixture.order.size());
     for (size_t i = 0; i < 5; ++i) TEST_ASSERT_EQUAL_STRING(expected[i], fixture.order[i].c_str());
     TEST_ASSERT_EQUAL(5, result["steps"].size());
+}
+
+void test_feature_peripheral_rule_failures_do_not_replay_writes() {
+    for (const char* fault : {"resourceFail", "saveFail", "readbackMismatch"}) {
+        Fixture fixture;
+        String operations = "[{\"section\":\"periphExec\",\"schemaVersion\":1,\"patch\":{\"";
+        operations += fault;
+        operations += "\":true}},{\"section\":\"peripherals\",\"schemaVersion\":1,\"patch\":{\"count\":1}},"
+                      "{\"section\":\"features\",\"schemaVersion\":1,\"patch\":{\"enabled\":true}}]";
+        JsonDocument request = applyBody(fixture, operations.c_str());
+        JsonDocument result;
+        String error;
+        const String code = fixture.service.apply(request, result, error);
+        if (!strcmp(fault, "resourceFail")) {
+            TEST_ASSERT_EQUAL_STRING("PREFLIGHT_FAILED", code.c_str());
+            TEST_ASSERT_TRUE(fixture.order.empty());
+            continue;
+        }
+        TEST_ASSERT_EQUAL(3, fixture.order.size());
+        TEST_ASSERT_TRUE(result["steps"][0]["persisted"] && result["steps"][1]["persisted"]);
+        TEST_ASSERT_TRUE(result["manualRecoveryRequired"]);
+        if (!strcmp(fault, "readbackMismatch")) {
+            TEST_ASSERT_EQUAL_STRING("OUTCOME_UNKNOWN", code.c_str());
+            TEST_ASSERT_TRUE(result["steps"][2]["persisted"]);
+            TEST_ASSERT_FALSE(result["steps"][2]["readback"]);
+            TEST_ASSERT_TRUE(result["readbackRequired"]);
+            fixture.service.apply(request, result, error);
+            TEST_ASSERT_EQUAL(3, fixture.order.size());
+            continue;
+        }
+        TEST_ASSERT_EQUAL_STRING("SAVE_FAILED", code.c_str());
+        TEST_ASSERT_FALSE(result["steps"][2]["persisted"]);
+        fixture.peripherals.unknownAfterSuccessfulCalls = 1;
+        JsonDocument rollback;
+        rollback["operationId"] = result["operationId"];
+        rollback["idempotencyKey"] = "rollback-resource";
+        rollback["approvalHash"] = FastBee::ManagedConfigRevision::rollbackApprovalHash(
+            rollback["operationId"].as<const char*>(), revision(fixture));
+        TEST_ASSERT_EQUAL_STRING("OUTCOME_UNKNOWN", fixture.service.rollback(rollback, result, error).c_str());
+        TEST_ASSERT_TRUE(result["readbackRequired"] && result["manualRecoveryRequired"]);
+        TEST_ASSERT_EQUAL(2, fixture.peripherals.applyCalls);
+        TEST_ASSERT_EQUAL(1, fixture.features.applyCalls);
+        TEST_ASSERT_EQUAL(1, fixture.exec.applyCalls);
+    }
 }
 
 void test_save_failure_preserves_partial_facts_and_requires_explicit_rollback() {
@@ -980,6 +1093,31 @@ void test_filtered_snapshot_keeps_complete_global_revision() {
     TEST_ASSERT_EQUAL(64, std::strlen(filtered["revision"].as<const char*>()));
 }
 
+void test_protocol_integer_fields_distinguish_absent_invalid_and_boundary_values() {
+    JsonDocument bounds;
+    TEST_ASSERT_TRUE(FastBee::protocolUint16(bounds["missing"], 1, 247));
+    for (const char* invalid : {R"({"v":null})", R"({"v":true})", R"({"v":"1"})",
+                                R"({"v":1.5})", R"({"v":-1})", R"({"v":0})",
+                                R"({"v":248})", R"({"v":65537})"}) {
+        const JsonDocument parsed = parse(invalid);
+        TEST_ASSERT_FALSE(FastBee::protocolUint16(parsed["v"], 1, 247));
+    }
+    for (int address : {1, 247}) {
+        bounds["slaveAddress"] = address;
+        TEST_ASSERT_TRUE(FastBee::protocolUint16(bounds["slaveAddress"], 1, 247));
+    }
+    String error;
+    const JsonDocument upper = parse(R"({"mqtt":{"port":65535,"publishTopics":[{"qos":2,"topicType":7}]}})");
+    TEST_ASSERT_TRUE(FastBee::validateProtocolConfigDocument(upper, error));
+    for (const char* invalid : {R"({"mqtt":{"port":null}})", R"({"mqtt":{"port":65536}})",
+                                R"({"mqtt":{"authType":256}})", R"({"mqtt":{"keepAlive":0}})",
+                                R"({"mqtt":{"publishTopics":[{"topicType":8}]}})",
+                                R"({"modbusRtu":{"transferType":2}})"}) {
+        const JsonDocument candidate = parse(invalid);
+        TEST_ASSERT_FALSE(FastBee::validateProtocolConfigDocument(candidate, error));
+    }
+}
+
 void test_singular_publish_and_legacy_fields_are_validated() {
     String error;
     for (const char* candidate : {
@@ -998,6 +1136,44 @@ void test_singular_publish_and_legacy_fields_are_validated() {
     TEST_ASSERT_TRUE(FastBee::validateProtocolConfigDocument(valid, error));
     JsonDocument absentLegacy = parse("{\"mqtt\":{}}");
     TEST_ASSERT_TRUE(FastBee::validateProtocolConfigDocument(absentLegacy, error));
+    TEST_ASSERT_FALSE(FastBee::mqttQosUpdateAllowed(valid["mqtt"], absentLegacy["mqtt"]));
+    TEST_ASSERT_TRUE(FastBee::mqttQosUpdateAllowed(valid["mqtt"], valid["mqtt"]));
+}
+
+void test_mqtt_qos_preflight_rejects_new_unsupported_values_and_preserves_old_topics() {
+    Fixture fixture;
+    String error;
+    JsonDocument result;
+    auto request = parse(R"({"operations":[{"section":"protocol","schemaVersion":1,"patch":{"mqtt":{
+        "publishTopics":[{"topic":"up","qos":0}],"subscribeTopics":[{"topic":"down","qos":1}],"willQos":2
+    }}}]})");
+    JsonObject mqtt = request["operations"][0]["patch"]["mqtt"];
+    TEST_ASSERT_TRUE(fixture.service.preflight(request, result, error));
+    TEST_ASSERT_TRUE(FastBee::validateMqttCandidate(mqtt, error));
+    mqtt["willQos"] = 3;
+    TEST_ASSERT_FALSE(FastBee::validateMqttCandidate(mqtt, error));
+    mqtt["willQos"] = 2;
+    mqtt["publishTopics"][0]["qos"] = 1;
+    TEST_ASSERT_FALSE(fixture.service.preflight(request, result, error));
+    TEST_ASSERT_EQUAL_STRING("INVALID_ARGUMENT", result["code"]);
+    TEST_ASSERT_EQUAL_STRING("MQTT_QOS_UNSUPPORTED", result["error"]);
+    mqtt["publishTopics"][0]["qos"] = 0;
+    mqtt["subscribeTopics"][0]["qos"] = 2;
+    TEST_ASSERT_FALSE(fixture.service.preflight(request, result, error));
+    mqtt["publishTopics"][0]["qos"] = 2;
+    fixture.protocol.state_["mqtt"].set(mqtt);
+    mqtt["server"] = "new.host";
+    TEST_ASSERT_TRUE(fixture.service.preflight(request, result, error));
+    mqtt["publishTopics"][0]["topic"] = "renamed";
+    TEST_ASSERT_FALSE(fixture.service.preflight(request, result, error));
+    mqtt["publishTopics"][0]["topic"] = "up";
+    mqtt["publishTopics"][1].set(mqtt["publishTopics"][0]);
+    TEST_ASSERT_FALSE(fixture.service.preflight(request, result, error));
+    mqtt["publishTopics"][0]["qos"] = 0;
+    TEST_ASSERT_TRUE(fixture.service.preflight(request, result, error));
+    mqtt["subscribeTopics"][0]["qos"] = "1";
+    TEST_ASSERT_FALSE(fixture.service.preflight(request, result, error));
+    TEST_ASSERT_EQUAL(0, fixture.protocol.applyCalls);
 }
 
 void test_same_origin_rejects_cross_origin_mutation() {
@@ -1234,6 +1410,94 @@ void configureMqttState(Fixture& fixture) {
 }
 } // namespace
 
+void test_managed_camera_preserves_local_choice() {
+    const char* enable = R"([{"section":"features","schemaVersion":1,"patch":{"features":{"camera":{"enabled":true},"mdns":{"enabled":true}}}}])";
+    const char* disable = R"([{"section":"features","schemaVersion":1,"patch":{"features":{"camera":{"enabled":false},"mdns":{"enabled":true}}}}])";
+    const char* omit = R"([{"section":"features","schemaVersion":1,"patch":{"features":{"mdns":{"enabled":false}}}}])";
+    for (bool current : {false, true}) {
+        Fixture fixture;
+        fixture.features.state_["features"]["camera"]["enabled"] = current;
+        String error;
+        JsonDocument result, preview;
+        preview["operations"].set(parse(current ? disable : enable));
+        TEST_ASSERT_FALSE(fixture.service.preflight(preview, result, error));
+        TEST_ASSERT_EQUAL_STRING("CAMERA_LOCAL_CONFIG_REQUIRED", result["error"]);
+        auto blocked = applyBody(fixture, current ? disable : enable, "camera-toggle");
+        TEST_ASSERT_FALSE(fixture.service.apply(blocked, result, error).isEmpty());
+        TEST_ASSERT_EQUAL(0, fixture.features.applyCalls);
+        auto same = applyBody(fixture, current ? enable : disable, "camera-same");
+        TEST_ASSERT_TRUE(fixture.service.apply(same, result, error).isEmpty());
+        auto partial = applyBody(fixture, omit, "camera-omit");
+        TEST_ASSERT_TRUE(fixture.service.apply(partial, result, error).isEmpty());
+        TEST_ASSERT_EQUAL(2, fixture.features.applyCalls);
+        TEST_ASSERT_TRUE(fixture.features.state_["features"]["camera"]["enabled"].is<bool>());
+        TEST_ASSERT_EQUAL(current, fixture.features.state_["features"]["camera"]["enabled"].as<bool>());
+    }
+    Fixture fresh;
+    String error;
+    JsonDocument result;
+    auto blocked = applyBody(fresh, enable);
+    TEST_ASSERT_FALSE(fresh.service.apply(blocked, result, error).isEmpty());
+    TEST_ASSERT_EQUAL(0, fresh.features.applyCalls);
+}
+
+void test_managed_mqtt_protection_blocks_replacement_and_test() {
+    g_starterCalls = 0;
+    g_starterFail = false;
+    for (const char* marker : {"disabled_by_memory", "disable_mqtt_by_memory", "downgraded_by_memory"}) {
+        Fixture fixture;
+        configureMqttState(fixture);
+        fixture.service.setMqttTestHooks(&fakeMqttStarter, &fakeMqttStatus);
+        JsonObject mqtt = fixture.protocol.state_["mqtt"];
+        mqtt.remove("password");
+        mqtt[marker] = true;
+        String error;
+        JsonDocument result, preview;
+        const char* replacement = R"([{"section":"protocol","schemaVersion":1,"patch":{"mqtt":{"enabled":true,"server":"mqtt.local","port":1883}}}])";
+        preview["operations"].set(parse(replacement));
+        TEST_ASSERT_FALSE(fixture.service.preflight(preview, result, error));
+        TEST_ASSERT_EQUAL_STRING("MQTT_LOCAL_CONFIG_REQUIRED", result["error"]);
+        auto write = applyBody(fixture, replacement);
+        TEST_ASSERT_FALSE(fixture.service.apply(write, result, error).isEmpty());
+        TEST_ASSERT_EQUAL(0, fixture.protocol.applyCalls);
+        auto probe = mqttTestBody(fixture, R"({"enabled":true,"server":"mqtt.local","port":1883})");
+        TEST_ASSERT_FALSE(fixture.service.mqttTest(probe, result, error));
+        probe["operations"][0]["patch"]["mqtt"][marker] = false;
+        TEST_ASSERT_FALSE(fixture.service.mqttTest(probe, result, error));
+        probe["operations"][0]["patch"]["mqtt"][marker] = true;
+        TEST_ASSERT_FALSE(fixture.service.mqttTest(probe, result, error));
+        TEST_ASSERT_EQUAL(0, g_starterCalls);
+        preview["operations"].set(probe["operations"]);
+        TEST_ASSERT_TRUE(fixture.service.preflight(preview, result, error));
+        auto untouched = applyBody(fixture, R"([{"section":"protocol","schemaVersion":1,"patch":{"modbusRtu":{"enabled":false}}}])",
+                                   "protected-modbus");
+        TEST_ASSERT_TRUE(fixture.service.apply(untouched, result, error).isEmpty());
+        TEST_ASSERT_TRUE(fixture.protocol.state_["mqtt"][marker] == true);
+    }
+}
+
+void test_managed_mqtt_test_rechecks_local_protection() {
+    Fixture fixture;
+    configureMqttState(fixture);
+    fixture.service.setMqttTestHooks(&fakeMqttStarter, &fakeMqttStatus);
+    g_starterCalls = 0;
+    g_starterFail = false;
+    String error;
+    JsonDocument result;
+    for (const char* invalid : {R"({"enabled":"false"})", R"({"enabled":1})",
+                                R"({"enabled":true,"disabled_by_memory":"false"})",
+                                R"({"enabled":true,"disable_mqtt_by_memory":null})",
+                                R"({"enabled":true,"downgraded_by_memory":true})"}) {
+        auto probe = mqttTestBody(fixture, invalid);
+        TEST_ASSERT_FALSE(fixture.service.mqttTest(probe, result, error));
+    }
+    auto probe = mqttTestBody(fixture, R"({"enabled":true,"server":"mqtt.local","port":1883})");
+    fixture.protocol.protectOnPlainRead = true;
+    TEST_ASSERT_FALSE(fixture.service.mqttTest(probe, result, error));
+    TEST_ASSERT_EQUAL_STRING("MQTT_LOCAL_CONFIG_REQUIRED", result["error"]);
+    TEST_ASSERT_EQUAL(0, g_starterCalls);
+}
+
 void test_mqtt_test_happy_path_restores_device_secret() {
     Fixture fixture;
     configureMqttState(fixture);
@@ -1354,8 +1618,10 @@ void test_feature_readback_ignores_only_refreshed_timestamp() {
 
 void test_mcp_config_apply_group() {
     RUN_TEST(test_feature_readback_ignores_only_refreshed_timestamp);
+    RUN_TEST(test_preflight_removes_only_exact_configured_markers_recursively);
     RUN_TEST(test_revision_canonical_and_content_derived);
     RUN_TEST(test_canonical_json_uses_arduinojson_double_formatting);
+    RUN_TEST(test_revision_shared_writer_matches_direct_json_bytes);
     RUN_TEST(test_revision_adapter_can_hash_without_dom_read);
     RUN_TEST(test_snapshot_is_redacted_and_read_only_sections_cannot_apply);
     RUN_TEST(test_unknown_section_field_and_schema_are_rejected_before_side_effects);
@@ -1365,6 +1631,7 @@ void test_mcp_config_apply_group() {
     RUN_TEST(test_approval_hash_is_bound_to_draft_and_operations);
     RUN_TEST(test_duplicate_and_concurrent_idempotency_return_original_operation);
     RUN_TEST(test_multi_section_operations_use_declared_dependency_order);
+    RUN_TEST(test_feature_peripheral_rule_failures_do_not_replay_writes);
     RUN_TEST(test_save_failure_preserves_partial_facts_and_requires_explicit_rollback);
     RUN_TEST(test_unknown_apply_uses_single_readback_and_never_replays);
     RUN_TEST(test_readback_mismatch_is_unknown_and_pending_restart_is_not_observed);
@@ -1385,7 +1652,9 @@ void test_mcp_config_apply_group() {
     RUN_TEST(test_default_factory_protocol_is_valid);
     RUN_TEST(test_filtered_snapshot_uses_cached_revision_and_only_selected_values);
     RUN_TEST(test_filtered_snapshot_keeps_complete_global_revision);
+    RUN_TEST(test_protocol_integer_fields_distinguish_absent_invalid_and_boundary_values);
     RUN_TEST(test_singular_publish_and_legacy_fields_are_validated);
+    RUN_TEST(test_mqtt_qos_preflight_rejects_new_unsupported_values_and_preserves_old_topics);
     RUN_TEST(test_same_origin_rejects_cross_origin_mutation);
     RUN_TEST(test_nested_secret_values_require_secret_channel);
     RUN_TEST(test_operation_and_body_bounds_are_explicit);
@@ -1393,6 +1662,9 @@ void test_mcp_config_apply_group() {
     RUN_TEST(test_partial_failure_snapshot_survives_later_success);
     RUN_TEST(test_device_section_candidate_preserves_identity_and_enforces_bounds);
     RUN_TEST(test_device_section_apply_roundtrip_through_pipeline);
+    RUN_TEST(test_managed_camera_preserves_local_choice);
+    RUN_TEST(test_managed_mqtt_protection_blocks_replacement_and_test);
+    RUN_TEST(test_managed_mqtt_test_rechecks_local_protection);
     RUN_TEST(test_mqtt_test_happy_path_restores_device_secret);
     RUN_TEST(test_mqtt_test_rejects_raw_secret_revision_drift_and_disabled_candidate);
     RUN_TEST(test_mqtt_test_requires_hooks_and_maps_starter_failure);

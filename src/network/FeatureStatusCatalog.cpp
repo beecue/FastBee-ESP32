@@ -38,6 +38,19 @@ const char* canonical(const char* value) {
     return nullptr;
 }
 
+#if FASTBEE_ENABLE_SD_BACKGROUND || FASTBEE_ENABLE_SD_AUDIO
+// One owned value per compiled feature, independent of document and worker lifetime.
+template <size_t N>
+bool captureSdState(JsonVariantConst value, char (&destination)[N]) {
+    const JsonString state = value.as<JsonString>();
+    if (destination[0] || state.isNull() || !state.size() || state.size() >= N ||
+        memchr(state.c_str(), '\0', state.size())) return false;
+    memcpy(destination, state.c_str(), state.size());
+    destination[state.size()] = '\0';
+    return true;
+}
+#endif
+
 class Writer {
 public:
     Writer(char* data, size_t capacity) : data_(data), capacity_(capacity) {}
@@ -99,6 +112,17 @@ FeatureStatusCatalog::FeatureStatusCatalog(const RuntimeFeatureManager& manager)
         snapshot.group = meta->group;
         snapshot.hwDep = meta->hwDep;
         snapshot.dependsOn = meta->dependsOn;
+#if FASTBEE_ENABLE_SD_BACKGROUND
+        if (!strcmp(snapshot.key, "sdBackground") &&
+            !captureSdState(object["sdMediaState"], sdBackgroundState_)) return;
+#endif
+#if FASTBEE_ENABLE_SD_AUDIO
+        if (!strcmp(snapshot.key, "sdAudio")) {
+            if (!captureSdState(object["sdMediaState"], sdAudioState_) ||
+                !object["sdPlaybackActive"].is<bool>()) return;
+            sdPlaybackActive_ = object["sdPlaybackActive"].as<bool>();
+        }
+#endif
 #if FASTBEE_ENABLE_AUDIO
         if (!strcmp(snapshot.key, "audio")) {
             const char* state = object["toneState"].as<const char*>();
@@ -182,6 +206,16 @@ bool FeatureStatusCatalog::nextFragment() {
         }
         if (snapshot.flags & (OnDemand | RequiresRestart))
             writer.flagField("onDemand", snapshot.flags & OnDemand);
+#if FASTBEE_ENABLE_SD_BACKGROUND
+        if (!strcmp(snapshot.key, "sdBackground"))
+            writer.textField("sdMediaState", sdBackgroundState_);
+#endif
+#if FASTBEE_ENABLE_SD_AUDIO
+        if (!strcmp(snapshot.key, "sdAudio")) {
+            writer.textField("sdMediaState", sdAudioState_);
+            writer.flagField("sdPlaybackActive", sdPlaybackActive_);
+        }
+#endif
 #if FASTBEE_ENABLE_AUDIO
         if (!strcmp(snapshot.key, "audio")) {
             writer.textField("toneState", toneState_);

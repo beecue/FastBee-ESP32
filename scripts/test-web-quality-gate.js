@@ -17,6 +17,7 @@ const {
     validateResourceManifest
 } = require('./web-quality-gate');
 const { PAGE_BUNDLES } = require('./web-asset-report');
+const { CAPABILITY_MACROS, resolveWebBuildContext } = require('./web-profile');
 assert.strictEqual(CAPABILITY_WEB_ASSET_BUDGETS.screenPanel.lazyGzip -
     CAPABILITY_WEB_ASSET_BUDGETS.screenPanel.reallocatedBaseGzip, 35.5 * 1024,
     'Panel allocation must not increase the combined publish allowance');
@@ -121,9 +122,9 @@ const combinedBudgets = resolveWebAssetBudgets({
     resources: [...panelAllocation.assets, ...CAPABILITY_WEB_ASSET_BUDGETS.mcpConfigBridge.assets]
 });
 assert.strictEqual(combinedBudgets.totalGzip, 388.75 * 1024 + 16);
-assert.strictEqual(combinedBudgets.capabilityAllocations.find(a => a.capability === 'screenPanel').lazyGzip, 47 * 1024);
-assert.strictEqual(combinedBudgets.capabilityAllocations.find(a => a.capability === 'mcpConfigBridge').lazyGzip, 35.5 * 1024 - 128);
-assert.strictEqual(panelBudgets.capabilityAllocations[0].lazyGzip, 47 * 1024);
+assert.strictEqual(combinedBudgets.capabilityAllocations.find(a => a.capability === 'screenPanel').lazyGzip, 55 * 1024);
+assert.strictEqual(combinedBudgets.capabilityAllocations.find(a => a.capability === 'mcpConfigBridge').lazyGzip, 27.5 * 1024 - 128);
+assert.strictEqual(panelBudgets.capabilityAllocations[0].lazyGzip, 55 * 1024);
 assert.strictEqual(combinedBudgets.staticHtmlNodesTotal, 3500);
 assert.strictEqual(combinedBudgets.capabilityAllocations.reduce((n, a) => n - a.staticHtmlNodesTotal, 3500), 3100);
 const combinedBaseCeiling = combinedBudgets.capabilityAllocations.reduce((n, a) => n - a.lazyGzip, combinedBudgets.totalGzip);
@@ -147,6 +148,60 @@ assert.ok(313259 <= combinedBaseCeiling, 'measured combined base/shared size fit
 });
 
 const panelBase = panelBudgets.totalGzip - panelBudgets.capabilityAllocations[0].lazyGzip;
+
+// Keep the exact boot, DOM, file count, bundle and lazy limits. The tools
+// add at most 8 KiB to the shared portion, even with all four selected.
+function toolBudget(environment, tools, { override = {}, flags = [], bridge = false, custom = true } = {}) {
+    const features = ['webServer', 'webStatic', 'webApi', 'screenPanel', 'auth', 'session', 'serialProvision',
+        'deviceControl', 'periphExec', 'sensorDriver', 'modbus', ...tools];
+    if (bridge) features.push('mcpConfigBridge');
+    const context = resolveWebBuildContext({ environment, buildFlags: [
+        ...(custom ? ['-DFASTBEE_CUSTOM_FEATURES=1'] : []),
+        '-DFASTBEE_USE_PSRAM=' + Number(environment.endsWith('R8')),
+        ...features.map(key => '-D' + CAPABILITY_MACROS[key] + '=1'),
+        ...(tools.includes('wifiCsi') ? ['-DFASTBEE_CSI_S3_F16R8=1'] : []),
+        ...(tools.includes('espNow') ? ['-DFASTBEE_ESPNOW_S3_F16R8=1'] : []),
+        ...flags
+    ] });
+    return resolveWebAssetBudgets({
+        ...panelManifest, environment,
+        capabilityFingerprint: context.capabilityFingerprint,
+        compiledCapabilities: context.compiledCapabilities,
+        resources: [...panelAllocation.assets, 'js/modules/network.js', 'pages/network.html',
+            'js/modules/device-control.js', 'js/modules/device-control-view.js', 'js/modules/periph-exec-sensor.js',
+            ...(bridge ? CAPABILITY_WEB_ASSET_BUDGETS.mcpConfigBridge.assets : [])],
+        ...override
+    }, DEFAULT_WEB_ASSET_BUDGETS, context);
+}
+const r8 = 'esp32s3-F16R8';
+const tools = ['wifiMap', 'sensorTrends', 'engineeringPreview', 'wifiCsi'];
+const toolPanel = { ...panelBudgets, totalGzip: panelBudgets.totalGzip + 8192, measurementSharedReserve: 8192 };
+for (const tool of tools) assert.deepStrictEqual(toolBudget(r8, [tool]), toolPanel);
+assert.deepStrictEqual(toolBudget('esp32s3-F16R0', tools.slice(0, 3)), toolPanel);
+assert.deepStrictEqual(toolBudget(r8, tools.slice(0, 3), { bridge: true, custom: false }),
+    { ...combinedBudgets, totalGzip: 406288, measurementSharedReserve: 8192 });
+assert.deepStrictEqual(toolBudget(r8, tools, { bridge: true }),
+    { ...combinedBudgets, totalGzip: 406288, measurementSharedReserve: 8192 });
+assert.deepStrictEqual(toolBudget(r8, []), panelBudgets);
+assert.deepStrictEqual(toolBudget(r8, ['espNow']), panelBudgets);
+assert.deepStrictEqual(toolBudget(r8, ['espNow', ...tools.slice(0, 3)]), toolPanel);
+assert.deepStrictEqual(toolBudget(r8, ['wifiMap'], { flags: ['-DFASTBEE_USE_PSRAM=0'] }), panelBudgets);
+for (const env of ['esp32-F4R0', 'esp32-F8R0', 'esp32-F8R8', 'esp32c3-F4R0', 'esp32c6-F4R0',
+    'esp32c6-F8R0', 'esp32s3-F8R0', 'esp32s3-F8R8', 'esp32p4-F16R32', 'esp32p4-F32R32']) {
+    assert.deepStrictEqual(toolBudget(env, ['wifiMap']), panelBudgets);
+}
+for (const override of [
+    { environment: 'esp32s3-F16R0' }, { capabilityFingerprint: 'outdated' },
+    { resources: [...panelAllocation.assets, 'js/modules/network.js'] },
+    { compiledCapabilities: { screenPanel: true, wifiMap: 'true' } },
+    { compiledCapabilities: { screenPanel: true, wifiMap: true, sensorTrends: false } }
+]) {
+    assert.deepStrictEqual(toolBudget(r8, ['wifiMap'], { override }), panelBudgets);
+}
+assert.deepStrictEqual(toolBudget(r8, ['wifiMap'], { flags: ['-DFASTBEE_BOARD_OSPTEK_4PRO=1'] }), panelBudgets);
+assert.deepStrictEqual(toolBudget(r8, ['wifiMap'], { override: { runtimeConfigurationAffectsResources: true } }),
+    resolveWebAssetBudgets(null));
+
 function panelReport({ baseGzip = panelBase,
     baseFiles = DEFAULT_WEB_ASSET_BUDGETS.gzipFiles,
     sizes = [16 * 1024, 4 * 1024, 4 * 1024, 4 * 1024, 4 * 1024] } = {}) {
@@ -167,12 +222,19 @@ function panelReport({ baseGzip = panelBase,
 const boundaryReport = panelReport({
     baseGzip: panelBase
 });
+const toolBoundary = panelReport({ baseGzip: panelBase + 8192 });
+const comparison = [];
+assert.deepStrictEqual(evaluateWebAssetReport(toolBoundary, toolPanel, line => comparison.push(line)), []);
+assert.match(comparison[0], /originalSharedMargin=-8192 .*tierSharedMargin=0$/);
+assert.ok(evaluateWebAssetReport(toolBoundary, panelBudgets).some(issue => issue.includes('base/shared gzip')));
+assert.ok(evaluateWebAssetReport(panelReport({ baseGzip: panelBase + 8193 }), toolPanel)
+    .some(issue => issue.includes('base/shared gzip')));
 assert.deepStrictEqual(evaluateWebAssetReport(boundaryReport, panelBudgets), []);
 assert.ok(evaluateWebAssetReport(boundaryReport).some((issue) => issue.includes('total gzip')),
     'the same published size must fail without a compiled capability allocation');
 assert.ok(evaluateWebAssetReport(panelReport({
     baseGzip: 1000,
-    sizes: [16 * 1024, 13 * 1024, 8 * 1024, 5 * 1024, 5 * 1024 + 1]
+    sizes: [16 * 1024, 16 * 1024, 13 * 1024, 5 * 1024, 5 * 1024 + 1]
 }), panelBudgets).some((issue) => issue.includes('screenPanel lazy gzip')),
     'lazy resources cannot spend unused base space');
 assert.ok(evaluateWebAssetReport(panelReport({

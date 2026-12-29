@@ -75,7 +75,20 @@ class UiResponsiveStatusContractTests(unittest.TestCase):
     def test_mqtt_initial_state_is_neutral_until_real_result(self):
         self.assertIn("mqtt-status-detecting\">检测中", MQTT_HTML)
         self.assertIn("_setMqttStatusLoading()", MQTT_JS)
-        self.assertIn("if (this._mqttApiFailCount < 2) return", MQTT_JS)
+        failure = MQTT_JS.split("_handleMqttApiFail(err) {", 1)[1].split("return state;", 1)[0]
+        immediate, transient = failure.split("} else if (this._mqttApiFailCount < 2 && !this._mqttTest) {", 1)
+        self.assertIn("const denied = status === 401 || status === 403;", immediate)
+        self.assertIn("this._mqttStatus = { unknown: true, denied, reason }", immediate)
+        self.assertIn("this._mqttApiFailCount++;", immediate)
+        self.assertIn("if (err?._handled || denied || status === 503)", immediate)
+        self.assertIn("this._setMqttFailureStatus(reason,", immediate)
+        first, final = transient.split("} else {", 1)
+        self.assertIn("this._setMqttPendingStatus(reason);", first)
+        self.assertIn("else this._setMqttStatusLoading();", first)
+        self.assertRegex(first, r"if \(!this\._mqttLitePollStopped\) \{\s*this\._mqttRetryTimer = setTimeout")
+        self.assertNotIn("this._setMqttFailureStatus(", first)
+        self.assertIn("this._setMqttFailureStatus(reason, '状态获取失败');", final)
+        self.assertIn("this._finishMqttRefresh(state);", final)
 
     def test_file_choosers_reuse_the_shared_button_component(self):
         self.assertIn(".file-input-wrapper", CSS)

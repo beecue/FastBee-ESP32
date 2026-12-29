@@ -43,13 +43,16 @@ async function run(minified) {
   { application:{applied:true,revision:21,status:'apply_failed',error:'driver failed'} },
   { application:{applied:true,revision:21,status:'applied',restartRequired:true} },
   { revision:21,application:{revision:21} },
-  { application:{status:'running',appliedRevision:20} }
+  { application:{status:'running',appliedRevision:20} },
+  ...[{running:false},{running:true},{running:false,error:'SCREEN_DISPLAY_NOT_CONFIGURED'},
+      {running:false,error:'SCREEN_PANEL_DRAM_LOW'},{running:false,error:'SCREEN_RENDER_INIT_FAILED'},
+      {running:true,error:'SCREEN_SNAPSHOT_UNAVAILABLE'}].map(runtime=>({application:{status:'applied',revision:21,runtime}}))
  ];
  const applications=[];
  for (const state of applicationCases) {
   sandbox.apiGet=async()=>({success:true,data:state}); sandbox.apiGetFresh=sandbox.apiGet;
   await app._spRefreshState(false); app._spApplyStatus();
-  applications.push({revision:app._screenPanelModelHelpers.displayStateMeta(m.application).appliedRevision,summary:get('sp-apply-summary').textContent});
+  applications.push({revision:app._screenPanelModelHelpers.displayStateMeta(m.application).appliedRevision,summary:get('sp-apply-summary').textContent,badge:get('sp-runtime-badge').textContent});
  }
  const posts=[];sandbox.apiGet=async()=>({success:true,data:[]});sandbox.apiGetFresh=sandbox.apiGet;
  sandbox.apiPostJson=async(path,body)=>{posts.push({path,body});if(path.includes('/weather'))return {success:true,data:{revision:4,enabled:true,hasApiKey:true}};return {success:true,data:{config:{revision:8,enabled:body.enabled,sourceAllowlist:body.sourceAllowlist}}};};
@@ -187,7 +190,22 @@ async function run(minified) {
  app._spStopStatePolling();
  release(result(96));await leaving;
  assert.equal(m.weatherDirty,false);assert.equal(m.loadId,11);assert.match(status.textContent,/14℃/);
- return {legacy,keyless,reset,clear,combined,presets,fresh,applications,labels,blocked,scheduled,expired,stale,migration,preflight,partial,first,retained,retried,postCount};
+ // pagehide also invalidates this generation when the browser retains the document.
+ // A previously sent history POST may still succeed. It must not trigger another write.
+ const oldHistory={revision:8,enabled:true,sourceAllowlist:[]};
+ const draftHistory={...oldHistory,enabled:false};
+ m.historyConfig=oldHistory;m.historyDraft=draftHistory;m.historyDirty=true;m.dirty=true;
+ const requested=[];
+ let acknowledge;
+ sandbox.apiPostJson=path=>new Promise(resolve=>{requested.push(path);acknowledge=resolve;});
+ app._spSave=async()=>{requested.push('layout');return true;};
+ const saving=app._spSaveAll();
+ assert.deepEqual(requested,['/api/periph-exec/history/config']);
+ app._spStopStatePolling();
+ acknowledge({success:true,data:{config:{...draftHistory,revision:9}}});
+ const interrupted={saved:await saving,requested,untouched:m.historyConfig===oldHistory &&
+   m.historyDraft===draftHistory && m.historyDirty && m.dirty,released:!m.saving&&!get('sp-config').inert};
+ return {interrupted,legacy,keyless,reset,clear,combined,presets,fresh,applications,labels,blocked,scheduled,expired,stale,migration,preflight,partial,first,retained,retried,postCount};
 }
 (async()=>console.log(JSON.stringify([await run(false),await run(true)])))().catch(e=>{console.error(e);process.exit(1)});
 """
@@ -200,9 +218,18 @@ class ScreenEditorSaveTests(unittest.TestCase):
             raise AssertionError(result.stderr)
         cls.results = json.loads(result.stdout)
 
+    def test_late_history_ack_cannot_overwrite_draft_or_start_layout_save(self):
+        for result in self.results:
+            self.assertEqual({'saved': False, 'requested': ['/api/periph-exec/history/config'],
+                              'untouched': True, 'released': True}, result['interrupted'])
+
     def test_live_and_legacy_applied_versions_require_positive_status(self):
         for result in self.results:
-            self.assertEqual([21, 21, 21, -1, -1, -1, -1, 20], [item['revision'] for item in result['applications']])
+            self.assertEqual([21, 21, 21, -1, -1, -1, -1, 20] + [21] * 6, [item['revision'] for item in result['applications']])
+            self.assertEqual('已应用', result['applications'][0]['badge'])
+            self.assertEqual(['运行待确认', '运行中', '未配置屏幕', '内存不足', '初始化失败', '运行降级'],
+                             [item['badge'] for item in result['applications'][8:]])
+            self.assertIn('SCREEN_PANEL_DRAM_LOW', result['applications'][11]['summary'])
             for item in result['applications']:
                 self.assertNotIn('设备已应用版本', item['summary'])
             self.assertEqual('driver failed', result['applications'][4]['summary'])

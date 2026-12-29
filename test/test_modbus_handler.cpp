@@ -21,6 +21,7 @@
 #include <fstream>
 #include <sstream>
 #include <string>
+#include "protocols/ModbusReadOnlySlave.h"
 
 void test_modbus_handler_group();
 
@@ -756,9 +757,29 @@ static void test_rtu_frame_gap_uses_millisecond_units() {
     TEST_ASSERT_NOT_EQUAL_MESSAGE(
         std::string::npos, helper.find("35000UL % baudRate"),
         "RTU frame-gap conversion must round up partial milliseconds");
-    TEST_ASSERT_TRUE_MESSAGE(
-        countTextOccurrences(handler, "modbusRtuFrameGapMs(config.baudRate)") >= 2,
-        "master and slave receive paths must share the corrected frame-gap units");
+    const auto master = handler.find("OneShotError ModbusHandler::_executeModbusTransactionRaw(");
+    const auto timeout = handler.find("const unsigned long charTimeout = modbusRtuFrameGapMs(config.baudRate);", master);
+    const auto received = handler.find("lastRxTime = millis();", timeout);
+    const auto expired = handler.find("(millis() - lastRxTime) > charTimeout", received);
+    TEST_ASSERT_TRUE_MESSAGE(master < timeout && timeout < received && received < expired &&
+                             expired != std::string::npos,
+                             "Master RX must compare the rounded millisecond gap against millis()");
+
+    const auto slave = handler.find("void ModbusHandler::handleSlave()");
+    const auto push = handler.find("_slaveReceiver.push(static_cast<uint8_t>(next), micros());", slave);
+    const auto complete = handler.find(
+        "if (modbusSerial->available() || !_slaveReceiver.complete(micros(), config.baudRate)) return;", push);
+    const auto reply = handler.find("FastBee::RtuSlave::respond(", complete);
+    TEST_ASSERT_TRUE_MESSAGE(slave < push && push < complete && complete < reply && reply != std::string::npos,
+                             "Slave RX must wait for an empty FIFO and a full gap measured in microseconds");
+
+    FastBee::RtuSlave::Receiver receiver;
+    constexpr uint32_t start = UINT32_MAX - 100U;
+    receiver.push(1, start);
+    TEST_ASSERT_FALSE(receiver.complete(start + 3645U, 9600));
+    TEST_ASSERT_TRUE(receiver.complete(start + 3646U, 9600));
+    TEST_ASSERT_FALSE(receiver.complete(start + 1749U, 115200));
+    TEST_ASSERT_TRUE(receiver.complete(start + 1750U, 115200));
     TEST_ASSERT_EQUAL_UINT32_MESSAGE(
         0, static_cast<uint32_t>(countTextOccurrences(
                handler, "35000000UL / config.baudRate")),

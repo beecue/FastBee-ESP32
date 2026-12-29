@@ -10,6 +10,15 @@
 #include "core/SdStatusAction.h"
 #include "core/PeripheralActionContract.h"
 #include "core/ActionValueContract.h"
+#if FASTBEE_ENABLE_CAMERA
+#include "core/PeriphExecConfigValidation.h"
+namespace FastBee {
+static BoardProfile cameraBoard{};
+const BoardProfile& getCompiledBoardProfile() { return cameraBoard; }
+const BoardPinProfile* findBoardPin(const BoardProfile&, uint8_t) { return nullptr; }
+bool boardPinHasCapabilities(const BoardPinProfile&, uint16_t) { return false; }
+}
+#endif
 #include "network/FixedJsonField.h"
 #include <iostream>
 #include <climits>
@@ -56,6 +65,17 @@ struct AsyncWebServerResponse {
 };
 struct AsyncWebServerRequest {
     std::map<std::string,String> params;
+    struct Parameter {
+        const String* raw=nullptr;
+        const String& value() const { return *raw; }
+    } param;
+    bool hasParam(const char* key,bool) const { return params.count(key)!=0; }
+    const Parameter* getParam(const char* key,bool) {
+        const auto it=params.find(key);
+        if(it==params.end())return nullptr;
+        param.raw=&it->second;
+        return &param;
+    }
     AsyncWebServerResponse response;
     unsigned sends=0;
     AsyncWebServerResponse* beginResponse(int code,const char*,const String& body) {
@@ -64,6 +84,13 @@ struct AsyncWebServerRequest {
 };
 struct WebHandlerContext {
     bool auth=true,developer=true;
+    bool sameOrigin=true;
+    const char* parsedComparison=nullptr;
+    bool requireSameOrigin(AsyncWebServerRequest* request) {
+        calls.push_back("origin");
+        if(!sameOrigin)sendError(request,403,"origin");
+        return sameOrigin;
+    }
     bool requireAuth(AsyncWebServerRequest* request) {
         calls.push_back("auth");if(!auth){request->response.status=401;++request->sends;}return auth;
     }
@@ -72,12 +99,16 @@ struct WebHandlerContext {
     }
     String getParamValue(AsyncWebServerRequest* request,const char* key,const char* fallback) {
         calls.push_back(std::string("param:")+key);const auto it=request->params.find(key);
+        if(parsedComparison && std::strcmp(key,"compareValue")==0)return String(parsedComparison);
         return it==request->params.end()?String(fallback):it->second;
     }
     String getParamValue(AsyncWebServerRequest* request,const char* key,const String& fallback) {
         return getParamValue(request,key,fallback.c_str());
     }
-    int getParamInt(AsyncWebServerRequest*,const char*,int fallback){return fallback;}
+    int getParamInt(AsyncWebServerRequest* request,const char* key,int fallback){
+        const auto it=request->params.find(key);
+        return it==request->params.end()?fallback:it->second.toInt();
+    }
     bool getParamBool(AsyncWebServerRequest*,const char*,bool fallback){return fallback;}
     void sendSuccess(AsyncWebServerRequest* request,const char*){request->response.status=200;++request->sends;}
     void sendError(AsyncWebServerRequest* request,int code,const char* message) {
@@ -175,6 +206,7 @@ struct PeriphExecRouteHandlerCurrent:HandlerBase {
 static bool isDigit(char value){return value>='0' && value<='9';}
 static int ruleMutationErrorStatus(const String&,int fallback){return fallback;}
 static const char* ruleMutationErrorMessage(const String&,const char* fallback){return fallback;}
+static uint32_t esp_random() { return 37658; }
 @SUPPORT_METHODS@
 @SHARED_WRITERS@
 #define JsonDocument TrackedDocument
@@ -242,6 +274,7 @@ static Outcome run(unsigned kind,unsigned scenario,size_t failAt=SIZE_MAX,bool p
         control.evaluated=scenario%2;control.attempted=scenario%3;control.attemptKnown=scenario%4;
         control.operation=UINT64_MAX;control.generation=UINT64_MAX;control.holdRemainingMs=UINT32_MAX;
         control.backendOperationId=UINT32_MAX;control.acknowledgedSteps=UINT16_MAX;
+        if (scenario == 50 || scenario == 51) request.params["includeBoot"] = "1";
         handler.handleRunOnce(&request);
     }
     assert(allocator.blocks.empty());
@@ -252,7 +285,96 @@ static Outcome run(unsigned kind,unsigned scenario,size_t failAt=SIZE_MAX,bool p
 int main(int argc,char** argv){
     assert(argc==2);const std::string mode=argv[1];
     const unsigned kind=mode.find("preflight")==0?0:1;size_t cases=0;
-    if(mode=="action-type"){
+    if(mode=="camera"){
+#if FASTBEE_ENABLE_CAMERA
+        struct Owner : FastBee::Camera::SlotOwner {
+            bool attach(const char*) override { return false; }
+            bool detach(const char*) override { return false; }
+            bool canRemove(const char*) const override { return false; }
+            bool eventBound(std::string_view id) const override { return id == "front"; }
+        } owner;
+        FastBee::Camera::Slot slot{"fixture/front", nullptr, 0, true, &owner};
+        FastBee::cameraBoard.key = "fixture";
+        FastBee::cameraBoard.camera = &slot;
+#endif
+        auto check = [&](int type, const char* event, const char* issue = nullptr) {
+            DocumentProbeAllocator allocator;
+            activeAllocator = &allocator;
+            WebHandlerContext context;
+            AsyncWebServerRequest request;
+            PeriphExecRouteHandlerCurrent handler(&context);
+            JsonDocument input, output;
+            input["id"] = "test";
+            input["name"] = "test";
+            auto trigger = input["triggers"].to<JsonArray>().add<JsonObject>();
+            trigger["triggerType"] = type;
+            trigger["eventId"] = event;
+            trigger["intervalSec"] = 60;
+            auto action = input["actions"].to<JsonArray>().add<JsonObject>();
+            action["actionType"] = 21;
+            action["targetPeriphId"] = "known";
+            JsonVariant variant = input.as<JsonVariant>();
+            handler.handlePreflightRuleJson(&request, variant);
+            activeAllocator = nullptr;
+            assert(request.sends == 1 && request.response.status == 200);
+            assert(!deserializeJson(output, request.response.body));
+            const auto data = output["data"].as<JsonObjectConst>();
+            assert(output["allowed"] == !issue && data["allowed"] == !issue);
+            assert(data["errorCount"] == (issue ? 1 : 0));
+            if (issue) {
+                assert(data["issues"][0]["code"] == issue);
+                assert(data["issues"][0]["path"] == "rule.triggers[0].eventId");
+            }
+            ++cases;
+        };
+        check(1, "");
+        check(4, "known");
+        check(4, "cam:front:recovered");
+#if FASTBEE_ENABLE_CAMERA
+        check(4, "cam:other:recovered", "CONFIG_CAMERA_EVENT_UNBOUND");
+        check(4, "cam:front:invalid", "CONFIG_CAMERA_EVENT_INVALID");
+        check(1, "cam:front:recovered", "CONFIG_CAMERA_EVENT_INVALID");
+        // Send the original form text through both real handlers. The fixture
+        // manager counts saves without invoking a driver or publishing an event.
+        for(bool update:{false,true}){
+            auto form=[&](bool origin,const char* trigger,const char* op,int expected,
+                          const char* comparison=nullptr,const char* parsed=nullptr){
+                WebHandlerContext context;
+                context.sameOrigin=origin;
+                context.parsedComparison=parsed;
+                PeriphExecRouteHandlerCurrent handler(&context);
+                auto& manager=PeriphExecManager::getInstance();
+                manager.rules.clear();
+                manager.saves=0;
+                const char* id="exec_camera_person_enter";
+                if(update)manager.rules[id].name="original";
+                AsyncWebServerRequest request;
+                request.params={{"id",id},{"name","entry"},{"eventId","cam:front:person_enter"},
+                                {"triggerType",trigger},{"operatorType",op},{"actionType","21"}};
+                if(comparison)request.params["compareValue"]=comparison;
+                if(update)handler.handleUpdateRule(&request);
+                else handler.handleAddRule(&request);
+                assert(request.sends==1 && request.response.status==expected);
+                assert(manager.saves==(expected==200?1U:0U));
+                if(expected!=200){
+                    if(update)assert(manager.rules.at(id).name=="original");
+                    else assert(manager.rules.empty());
+                    if(expected==400)assert(request.response.body=="CONFIG_CAMERA_CONDITION_INVALID");
+                }
+                ++cases;
+            };
+            form(false,"4","0",403);
+            form(true,"260","0",400);
+            for(const char* op:{"256","0x","00","-1"," 0",""})form(true,"4",op,400);
+            form(true,"4","0",400,"10","1");
+            form(true,"4","0",400,"1","0");
+            form(true,"4","0",200,"","");
+            form(true,"4","0",200);
+        }
+#else
+        check(1, "cam:front:recovered");
+#endif
+    }else if(mode=="action-type"){
         WebHandlerContext context;
         PeriphExecRouteHandlerCurrent handler(&context);
         auto& manager=PeriphExecManager::getInstance();
@@ -286,6 +408,12 @@ int main(int argc,char** argv){
                              R"({"actionType":297})",R"({"actionType":1.5})",R"({"actionType":false})",
                              R"({"actionType":"4a"})",R"({"actionType":null})"})json(bad,UINT8_MAX);
     }else if(mode=="preflight"||mode=="runonce"){
+        if (kind == 1) {
+            auto bound = run<PeriphExecRouteHandlerCurrent>(kind,50);
+            assert(bound.body.find("\"executionBootId\":37658") != std::string::npos);
+            auto rejected = run<PeriphExecRouteHandlerCurrent>(kind,51);
+            assert(rejected.body.find("executionBootId") == std::string::npos);
+        }
         for(unsigned i=0;i<(kind==0?84U:48U);++i){
             assert(run<PeriphExecRouteHandlerOracle>(kind,i)==run<PeriphExecRouteHandlerCurrent>(kind,i));++cases;
         }

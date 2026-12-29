@@ -8,16 +8,59 @@
 #include <functional>
 #include <vector>
 #define CHECK(c) do { if (!(c)) { std::fprintf(stderr,"%d: %s\n",__LINE__,#c); std::exit(86); } } while(false)
+#if FASTBEE_ENABLE_CAMERA
+#include <ArduinoJson.h>
+#include "network/LiteralStringMatch.h"
+#include "core/CameraCondition.h"
+#include "core/RuleCompletionGraph.h"
+inline void convertFromJson(JsonVariantConst value, String& output) { output=value.as<const char*>(); }
+#include "core/PeriphExecConfigValidation.h"
+static uint64_t nowMs=50;
+static uint64_t esp_timer_get_time() { return nowMs*1000; }
+struct MutexGuard { explicit MutexGuard(int) {} bool isLocked() const { return true; } };
+namespace FastBee {
+struct LocalOwner : Camera::SlotOwner {
+    Camera::ChannelStatus status;
+    bool attach(const char*) override { return false; }
+    bool detach(const char*) override { return false; }
+    bool canRemove(const char*) const override { return false; }
+    bool eventBound(std::string_view id) const override { return id=="front"; }
+    bool eventCurrent(const UartEventOrigin& origin,std::string_view id={}) const override {
+        return origin.required && origin.configEpoch==7 && origin.receiveGeneration==9 &&
+               origin.cameraSource==static_cast<unsigned>(Camera::Event::Recovered)+1 &&
+               (id.empty() || eventBound(id));
+    }
+    bool snapshot(Camera::ChannelStatus& out) const override { out=status;return true; }
+} localOwner;
+const BoardProfile& getCompiledBoardProfile() {
+    static Camera::Slot slot{"test/front",nullptr,0,true,&localOwner};
+    static BoardProfile board{};
+    board.key="test";board.camera=&slot;
+    return board;
+}
+const BoardPinProfile* findBoardPin(const BoardProfile&,uint8_t) { return nullptr; }
+bool boardPinHasCapabilities(const BoardPinProfile&,uint16_t) { return false; }
+} // namespace FastBee
+#endif
 enum class PeripheralType { DEVICE_EVENT, OTHER };
-struct PeripheralConfig { PeripheralType type=PeripheralType::DEVICE_EVENT; String name="Catalog device name"; };
+struct PeripheralConfig {
+    PeripheralType type=PeripheralType::DEVICE_EVENT;
+    String name="Catalog device name";
+    bool enabled=true;
+};
 struct PeripheralManager {
     bool current=true;
     static PeripheralManager& getInstance() { static PeripheralManager value; return value; }
     bool isUartEventOriginCurrent(const FastBee::UartEventOrigin& origin) const {
+#if FASTBEE_ENABLE_CAMERA
+        if (origin.cameraSource) return current &&
+            FastBee::Camera::conditionCurrent(FastBee::localOwner,origin,nowMs);
+#endif
         return origin.unbound() || (current && origin.matches(7,9));
     }
     bool getPeripheralSnapshot(const String& id,PeripheralConfig& config) {
         if (id=="other_peripheral") { config.type=PeripheralType::OTHER; return true; }
+        if (id=="disabled_event") { config.enabled=false; return true; }
         return id=="custom_device_event";
     }
 };
@@ -28,15 +71,37 @@ struct PeriphExecManager {
     static PeriphExecManager& getInstance() { CHECK(fixture); return *fixture; }
     PeriphExecScheduler* _scheduler=nullptr;
     bool initialized=true,retireInChild=false;
+#if FASTBEE_ENABLE_CAMERA
+    int _rulesMutex=1;
+    bool expireInChild=false;
+    std::map<String,PeriphExecRule> rules;
+    std::vector<FastBee::UartEventOrigin> queued;
+    void matchReal(const String&,const String&,const FastBee::UartEventOrigin&);
+    void dispatchAndCommitTrigger(const String&,size_t,const String&,const char*,
+                                  const FastBee::UartEventOrigin& origin,uint64_t) {
+        CHECK(PeripheralManager::getInstance().isUartEventOriginCurrent(origin));
+        queued.push_back(origin);
+    }
+#endif
     struct Fanout { String id; FastBee::UartEventOrigin origin; bool completion; };
     std::vector<Fanout> fanouts;
+#if FASTBEE_ENABLE_CAMERA
+    std::function<bool(const String&,const String&,const String&,const FastBee::UartEventOrigin*)> _mqttEventPublishCb;
+#else
     std::function<bool(const String&,const String&,const String&)> _mqttEventPublishCb;
+#endif
     bool isInitialized() const { return initialized; }
     void triggerEvent(EventType,const String&,const FastBee::UartEventOrigin& = {});
     void triggerEventById(const String&,const String&,const FastBee::UartEventOrigin& = {},bool = true);
     bool notifyMqttEventPublish(const String&,const String&,const String&,const FastBee::UartEventOrigin& = {});
     void dispatchEventMatchedRules(const String& id,const String&,const FastBee::UartEventOrigin& origin) {
         CHECK(PeripheralManager::getInstance().isUartEventOriginCurrent(origin));
+#if FASTBEE_ENABLE_CAMERA
+        if (!rules.empty()) {
+            matchReal(id,"payload",origin);
+            if (expireInChild) nowMs=100;
+        }
+#endif
         fanouts.push_back({id,origin,false});
         if(retireInChild) PeripheralManager::getInstance().current=false;
     }
@@ -53,6 +118,9 @@ struct PeriphExecScheduler {
     void triggerPeriphExecEvent(const String&,const String&,const FastBee::UartEventOrigin&);
 };
 // ACTUAL_ROUTING_METHODS
+#if FASTBEE_ENABLE_CAMERA
+// ACTUAL_MATCHER
+#endif
 static void appendActionResult(std::vector<ActionExecResult>& results,const String& target,
         const String& value,bool success,const char* remark) {
     ActionExecResult result;result.targetPeriphId=target;result.actualValue=value;
@@ -79,12 +147,16 @@ static void runAction(const char* id,bool report,bool suppress,const char* state
     PeriphExecManager manager;PeriphExecScheduler scheduler{&manager};manager._scheduler=&scheduler;
     PeriphExecManager::fixture=&manager;
     std::vector<Publication> sink;
-    manager._mqttEventPublishCb=[&](const String& eventId,const String& eventName,const String& data) {
+    manager._mqttEventPublishCb=[&](const String& eventId,const String& eventName,const String& data,auto... camera) {
+        CHECK((false || ... || camera)==(String(state)=="camera"));
         sink.push_back({eventId,eventName,data});return String(state)!="sink_failure";
     };
     Trace trace{FastBee::UartEventOrigin::captured(7,9)};
     Trace* traceOut=&trace;
     const String mode=state;
+#if FASTBEE_ENABLE_CAMERA
+    if(mode=="camera") trace.uartOrigin.cameraSource=static_cast<unsigned>(FastBee::Camera::Event::Recovered)+1;
+#endif
     if(mode=="stale") peripherals.current=false;
     if(mode=="malformed") trace.uartOrigin.required=false;
     if(mode=="unbound") { traceOut=nullptr;peripherals.current=false; }
@@ -111,6 +183,23 @@ static void runAction(const char* id,bool report,bool suppress,const char* state
         CHECK(manager.fanouts.empty() && sink.empty());
         return;
     }
+#if FASTBEE_ENABLE_CAMERA
+    if (mode=="camera" && String(id)!="custom_device_event") {
+        CHECK(results.size()==1 && !results[0].success &&
+              results[0].remark=="CONFIG_RULE_CAMERA_DEVICE_EVENT_REQUIRED");
+        if (String(id)=="unknown_event") manager.triggerEventById(id,payload,trace.uartOrigin,true);
+        CHECK(sink.empty());
+        return;
+    }
+    if (String(id).startsWith("cam:")) {
+        CHECK(!legacy && results.size()==1 && !results[0].success &&
+              results[0].remark=="CONFIG_RULE_CAMERA_SOURCE_RESERVED");
+        manager.triggerEventById(id,payload,trace.uartOrigin);
+        CHECK(!manager.notifyMqttEventPublish(id,rule.name,payload,trace.uartOrigin));
+        CHECK(manager.fanouts.empty() && sink.empty());
+        return;
+    }
+#endif
     CHECK(results.size()==1 && results[0].success && results[0].remark=="event_triggered");
     CHECK(results[0].targetPeriphId==id && results[0].actualValue==payload);
     const bool local=String(id)=="wifi_connected" || String(id)=="custom_device_event" ||
@@ -142,7 +231,8 @@ static void runOrdinary(const char* id,bool publish,bool viaType=false) {
     PeripheralManager::getInstance().current=true;
     PeriphExecManager manager;PeriphExecScheduler scheduler{&manager};manager._scheduler=&scheduler;
     unsigned sent=0;
-    manager._mqttEventPublishCb=[&](const String& eventId,const String&,const String& data) {
+    manager._mqttEventPublishCb=[&](const String& eventId,const String&,const String& data,auto... camera) {
+        CHECK(!(false || ... || camera));
         CHECK(eventId==id && data=="payload");++sent;return true;
     };
     const auto origin=FastBee::UartEventOrigin::captured(7,9);
@@ -154,7 +244,119 @@ static void runOrdinary(const char* id,bool publish,bool viaType=false) {
     const bool implicit=!String(id).startsWith("exec_")&&!String(id).startsWith("mc:");
     CHECK(sent==(publish&&implicit?1U:0U));
 }
+#if FASTBEE_ENABLE_CAMERA
+static void shortcutFanout() {
+    PeripheralManager::getInstance().current=true;
+    FastBee::localOwner.status.eventRevision=1;
+    FastBee::localOwner.status.active=true;
+    PeriphExecManager manager;PeriphExecScheduler scheduler{&manager};manager._scheduler=&scheduler;
+    PeriphExecManager::fixture=&manager;
+    struct Topic { enum Kind { DEVICE_EVENT, OTHER } topicType=DEVICE_EVENT; bool enabled=true; String topic="event"; };
+    std::vector<Topic> topics;
+    unsigned sent=0;
+    manager._mqttEventPublishCb=[&](const String& id,const String&,const String&,const FastBee::UartEventOrigin* camera) {
+        CHECK(camera && id=="custom_device_event" && camera->configEpoch==7 && camera->receiveGeneration==9);
+        CHECK(camera->cameraSource==static_cast<unsigned>(FastBee::Camera::Event::Recovered)+1);
+        if (FastBee::PeriphExecConfig::cameraEventTopicCount(topics)!=1) return false;
+        ++sent;return true;
+    };
+    Trace trace{FastBee::UartEventOrigin::captured(7,9)};
+    trace.uartOrigin.cameraSource=static_cast<unsigned>(FastBee::Camera::Event::Recovered)+1;
+    PeriphExecRule rule;rule.id="exec_camera_recovered";rule.name="恢复正常";
+    auto& trigger=rule.triggers.emplace_back();trigger.triggerType=4;trigger.eventId="cam:front:recovered";
+    auto& action=rule.actions.emplace_back();action.actionType=21;action.targetPeriphId="custom_device_event";
+    rule.reportAfterExec=rule.enabled=false;
+    CHECK(FastBee::PeriphExecConfig::cameraTemplate(rule));
+    CHECK(!executeCurrent(rule,action,"payload",false,&trace)[0].success);
+    rule.reportAfterExec=rule.enabled=true;
+    CHECK(!executeCurrent(rule,action,"payload",false,nullptr)[0].success);
+    CHECK(manager.fanouts.empty() && sent==0);
+    executeCurrent(rule,action,"payload",false,&trace);
+    CHECK(sent==0);
+    topics.emplace_back();
+    executeCurrent(rule,action,"payload",false,&trace);
+    CHECK(sent==1);
+    topics.emplace_back();
+    executeCurrent(rule,action,"payload",false,&trace);
+    CHECK(sent==1);
+    topics.back().enabled=false;
+    topics.front().topic="";
+    executeCurrent(rule,action,"payload",false,&trace);
+    CHECK(sent==1);
+}
+static void conditionFanout() {
+    auto& pm=PeripheralManager::getInstance();
+    pm.current=true;
+    auto& state=FastBee::localOwner.status;
+    state.eventRevision=1;
+    state.active=true;
+    state.detecting=true;
+    state.presence=0;
+    state.presenceValidUntil=100;
+    PeriphExecManager manager;PeriphExecScheduler scheduler{&manager};manager._scheduler=&scheduler;
+    PeriphExecManager::fixture=&manager;
+    unsigned sent=0;
+    manager._mqttEventPublishCb=[&](const String&,const String&,const String&,bool camera) {
+        CHECK(camera);++sent;return true;
+    };
+    auto origin=FastBee::UartEventOrigin::captured(7,9);
+    origin.cameraSource=static_cast<unsigned>(FastBee::Camera::Event::Recovered)+1;
+    const String id="cam:front:recovered";
+    auto& parent=manager.rules["parent"];parent.id="parent";parent.runtimeRevision=1;
+    auto& trigger=parent.triggers.emplace_back();trigger.triggerType=4;trigger.eventId=id;
+    trigger.compareValue="active:00";
+    manager.matchReal(id,"0",origin);
+    CHECK(manager.queued.empty());
+    trigger.compareValue="active:1";
+    manager.matchReal(id,"1",{});
+    CHECK(manager.queued.empty());
+    manager.matchReal(id,"0",origin);
+    CHECK(manager.queued.size()==1);
+    const auto queued=manager.queued.front();
+    state.active=false;
+    CHECK(!pm.isUartEventOriginCurrent(queued));
+    manager.queued.clear();
+    trigger.compareValue="presence:1";trigger.operatorType=1;
+    state.presence=-1;
+    manager.matchReal(id,"0",origin);
+    CHECK(manager.queued.empty());
+    state.presence=0;
+    manager.matchReal(id,"0",origin);
+#if FASTBEE_ENABLE_CAMERA_PERSON
+    CHECK(manager.queued.size()==1);
+    Trace trace{manager.queued.front()};
+    manager.queued.clear();
+    auto& child=manager.rules["child"];child.id="child";child.runtimeRevision=2;
+    auto& next=child.triggers.emplace_back();next.triggerType=4;next.eventId="custom_device_event";
+    ExecAction action;action.actionType=21;action.targetPeriphId=next.eventId;
+    parent.reportAfterExec=true;
+    manager.expireInChild=true;
+    executeCurrent(parent,action,"payload",false,&trace);
+    CHECK(manager.queued.size()==1 && manager.fanouts.size()==1 && sent==0);
+    CHECK(!pm.isUartEventOriginCurrent(manager.queued.front()));
+    manager.triggerEventById(next.eventId,"payload",manager.queued.front());
+    CHECK(manager.queued.size()==1 && manager.fanouts.size()==1 && sent==0);
+    nowMs=50;
+#else
+    CHECK(manager.queued.empty() && sent==0);
+#endif
+}
+#endif
 int main() {
+#if FASTBEE_ENABLE_CAMERA
+    shortcutFanout();
+    conditionFanout();
+    for (auto id : {"unknown_event", "other_peripheral", "disabled_event", "custom_device_event"}) {
+        runAction(id,true,false,"camera");
+        runAction(id,true,true,"camera");
+        runAction(id,false,false,"camera");
+    }
+    for (auto id : {"cam:front:person_enter", "cam:front:unknown", "cam:"}) {
+        runAction(id,true,false,"normal");
+        runAction(id,true,false,"legacy_value");
+        runAction(id,true,false,"explicit_received");
+    }
+#endif
     const char* ids[]={"wifi_connected","custom_device_event","unknown_event","other_peripheral","exec_parent","mc:2"};
     const char* states[]={"normal","stale","malformed","unbound","child_retires","uninitialized",
                           "no_scheduler","no_manager","no_callback","sink_failure","legacy_value","legacy_empty",

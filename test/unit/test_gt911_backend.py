@@ -45,6 +45,8 @@ void initConfig();
 struct TwoWire {
  uint8_t registers[65536]{};
  uint8_t address=0,present=0x14;
+ bool both=false;
+ uint8_t timeoutAt=0,shortAt=0;
  uint16_t reg=0,readAt=0,failRead=0;
  uint16_t failWrite=0;
  unsigned failWriteCount=0;
@@ -60,7 +62,8 @@ struct TwoWire {
  size_t write(uint8_t byte){sent.push_back(byte);return 1;}
  size_t write(const uint8_t* data,size_t n){sent.insert(sent.end(),data,data+n);return n;}
  int endTransmission(bool=true){
-   if(address!=present)return 2;
+   if(!both && address!=present)return 2;
+   if(sent.empty())return address==timeoutAt ? 5 : 0;
    assert(sent.size()>=2);reg=(sent[0]<<8)|sent[1];
    if(sent.size()>2){
      writes.push_back(reg);
@@ -75,9 +78,9 @@ struct TwoWire {
    return 0;
  }
  size_t requestFrom(uint8_t addr,uint8_t count){
-   if(addr!=present || reg==failRead || (failVerify && reg==0x804c && !writes.empty())){remaining=0;return 0;}
+   if((!both && addr!=present) || reg==failRead || (failVerify && reg==0x804c && !writes.empty())){remaining=0;return 0;}
    if(reg==0x8047 && configReadyAt && now>=configReadyAt){configReadyAt=0;initConfig();}
-   readAt=reg;remaining=count;return count;
+   readAt=reg;remaining=count-(addr==shortAt && count>0);return remaining;
  }
  size_t available(){return remaining;}
  int read(){assert(remaining);--remaining;return registers[readAt++];}
@@ -97,7 +100,13 @@ public:
  void deferRelease(const void* p){owners.erase(p);}
  TwoWire* wire(const void* p){return owners.count(p)?&::wire:nullptr;}
 };
-class I2CBusLock {public: explicit I2CBusLock(uint32_t){}bool locked(){return true;}};
+int failLockAt=-1;
+class I2CBusLock {
+ bool good;
+public:
+ explicit I2CBusLock(uint32_t):good(failLockAt<=0 || --failLockAt!=0){}
+ bool locked(){return good;}
+};
 }
 #include "Gt911TouchBackend.cpp"
 void initConfig(){
@@ -125,7 +134,76 @@ int main(){
  initConfig();
  uint8_t original[186];memcpy(original,wire.registers+0x8047,sizeof(original));
  DisplayConfigParams c{};strcpy(c.touchBackend,"gt911");
+#if FASTBEE_JC_P4_DISPLAY
+ strcpy(c.backend,"dsi");strcpy(c.driver,"jd9165");strcpy(c.controlBackend,"none");
+ c.mosi=c.sclk=c.cs=c.dc=c.touchRst=c.touchInt=c.controlSda=c.controlScl=-1;
+ c.rgbDe=c.rgbVsync=c.rgbHsync=c.rgbPclk=-1;memset(c.rgbDataPins,-1,sizeof(c.rgbDataPins));
+ c.touchSda=7;c.touchScl=8;c.rst=5;c.backlight=23;c.backlightActiveHigh=true;
+ c.width=1024;c.height=600;c.i2cFrequency=100000;c.bufferLines=16;c.colorDepth=16;
+ String error; auto t=createTouchBackend(c,error);
+ assert(!t->begin(c,error)&&error=="SCREEN_TOUCH_JC_RESOLUTION"&&wire.writes.empty());
+ c.touchRst=22;assert(!t->begin(c,error)&&wire.writes.empty());c.touchRst=-1;
+ c.rst=-1;
+ wire.both=true;
+ assert(!t->begin(c,error)&&error=="SCREEN_TOUCH_GT911_AMBIGUOUS"&&wire.writes.empty());
+ assert(FastBee::I2CBusManager::instance().owners.empty());
+ for(int addr:{0x5d,0x14})for(int fault=0;fault<4;++fault){
+   wire.timeoutAt=fault==0?addr:0;
+   wire.shortAt=fault==1?addr:0;
+   FastBee::failLockAt=fault<2?-1:(addr==0x5d?2:4)+(fault-2);
+   assert(!t->begin(c,error)&&error=="SCREEN_TOUCH_GT911_PROBE_FAILED"&&wire.writes.empty());
+   assert(FastBee::I2CBusManager::instance().owners.empty());
+ }
+ wire.timeoutAt=wire.shortAt=0;
+ FastBee::failLockAt=-1;
+ wire.both=false;
+ wire.registers[0x8143]='A';
+ assert(!t->begin(c,error)&&error=="SCREEN_TOUCH_GT911_NOT_FOUND"&&wire.writes.empty());
+ assert(FastBee::I2CBusManager::instance().owners.empty());
+ wire.registers[0x8143]=0;
+ for(int r=0;r<4;r++){
+   c.rotation=r;initConfig();wire.present=(r&1)?0x14:0x5d;
+   wire.registers[0x8048]=0;wire.registers[0x8049]=4;
+   wire.registers[0x804a]=0x58;wire.registers[0x804b]=2;
+   uint8_t sum=0;for(unsigned i=0;i<184;++i)sum+=wire.registers[0x8047+i];
+   wire.registers[0x80ff]=0-sum;
+   memcpy(original,wire.registers+0x8047,186);
+   assert(t->begin(c,error)&&t->ready());TouchPoint p;
+   for(int n=0;n<3;n++)for(int x:{0,512,1023})for(int y:{0,300,599}){
+     const int xs[]={x,y,1023-x,599-y},ys[]={y,1023-x,599-y,x};
+     report(0x81,x,y);assert(t->poll(p)&&p.pressed&&p.x==xs[r]&&p.y==ys[r]);
+     report(0x80);assert(t->poll(p)&&!p.pressed);
+   }
+   report(0x81,42,52);assert(t->poll(p)&&p.pressed);
+   report(0x82);assert(t->poll(p)&&p.cancelled);
+   report(0x81,40,50);assert(!t->poll(p));
+   report(0x80);assert(t->poll(p)&&!p.pressed);
+   wire.failRead=0x814e;assert(!t->poll(p));now+=2100;assert(!t->poll(p)&&!t->ready());
+   t->end();assert(FastBee::I2CBusManager::instance().owners.empty());
+   assert(memcmp(original,wire.registers+0x8047,186)==0);
+   for(auto reg:wire.writes)assert(reg==0x8040||reg==0x814e);
+ }
+ return 0;
+#else
  c.touchSda=15;c.touchScl=7;c.touchRst=c.touchInt=-1;
+ c.i2cFrequency=100000;
+ // Exercise both non-square panels at the corners, edge midpoints and center.
+ for(int width:{320,800})for(int r=0;r<4;++r){
+   initConfig();
+   c.width=width;c.height=480;c.rotation=r;
+   wire.registers[0x8048]=width&255;wire.registers[0x8049]=width>>8;
+   uint8_t sum=0;for(unsigned i=0;i<184;++i)sum+=wire.registers[0x8047+i];
+   wire.registers[0x80ff]=0-sum;
+   String error;auto t=createTouchBackend(c,error);
+   assert(t && t->begin(c,error) && t->ready());
+   TouchPoint p;
+   for(int x:{0,width/2,width-1})for(int y:{0,240,479}){
+     const int xs[]={x,y,width-1-x,479-y},ys[]={y,width-1-x,479-y,x};
+     report(0x81,x,y);assert(t->poll(p)&&p.pressed&&p.x==xs[r]&&p.y==ys[r]);
+     report(0x80);assert(t->poll(p)&&!p.pressed);
+   }
+   t->end();assert(FastBee::I2CBusManager::instance().owners.empty());
+ }
  c.width=c.height=480;c.i2cFrequency=100000;
  for(int rotation=0;rotation<4;++rotation){
    initConfig();
@@ -150,16 +228,26 @@ int main(){
    report(0x80);assert(t->poll(p) && !p.pressed && p.x==70 && p.y==110);
    report(0x80);assert(!t->poll(p)); // release exactly once
    report(0x86);assert(!t->poll(p));
+   report(0x80);t->poll(p);
+   for(int issue=0;issue<5;++issue){
+     report(0x81,110,80);assert(t->poll(p)&&p.pressed&&!p.cancelled);
+     report(issue==2?0x82:0x81,issue==0?480:110,issue==1?65535:80);
+     if(issue==3)wire.registers[0x814f]=4;
+     if(issue==4){report(0);now+=1000;}
+     assert(t->poll(p)&&p.cancelled&&!p.pressed);
+     report(0x81,90,100);assert(!t->poll(p));
+     report(0x80);assert(t->poll(p)&&!p.pressed&&!p.cancelled);
+   }
    report(0x81,200,300);wire.failRead=0x814f;before=wire.clears;
    assert(!t->poll(p) && wire.clears==before);
    wire.failRead=0;assert(t->poll(p) && p.pressed);
-   report(0x80);wire.failAck=true;assert(!t->poll(p));
+   report(0x80);wire.failAck=true;assert(t->poll(p)&&p.cancelled&&!p.pressed);
    wire.failAck=false;assert(t->poll(p) && !p.pressed);
    wire.failRead=0x814e;assert(!t->poll(p));wire.failRead=0;
    now+=30000;assert(!t->poll(p)); // bounded diagnostics do not fabricate input
    // Sustained I2C failure relinquishes readiness, never a synthetic tap.
    report(0x81,200,300);assert(t->poll(p) && p.pressed);
-   wire.failRead=0x814e;assert(!t->poll(p) && t->ready());
+   wire.failRead=0x814e;assert(t->poll(p) && p.cancelled && t->ready());
    now+=1999;assert(!t->poll(p) && t->ready());
    ++now;assert(!t->poll(p) && !t->ready());
    wire.failRead=0;assert(!t->poll(p));
@@ -167,6 +255,10 @@ int main(){
  }
  wire.present=0x5d;String error;auto t=createTouchBackend(c,error);
  assert(t->begin(c,error));t->end();
+ // A responding bus address cannot identify a GT911 or authorize writes.
+ initConfig();memcpy(wire.registers+0x8140,"1151",4);
+ assert(!t->begin(c,error)&&error=="SCREEN_TOUCH_GT911_ID_INVALID"&&wire.writes.empty());
+ memcpy(wire.registers+0x8140,"911",4);
  // Power-on ID can be readable before the vendor config has loaded.
  initConfig();memset(wire.registers+0x8047,0,186);
  wire.configReadyAt=now+70;
@@ -231,6 +323,7 @@ int main(){
  initConfig();
  wire.present=0x20;assert(!t->begin(c,error) && error=="SCREEN_TOUCH_GT911_NOT_FOUND");
  assert(FastBee::I2CBusManager::instance().owners.empty());
+#endif
 }
 '''
         with tempfile.TemporaryDirectory(prefix="fastbee-gt911-") as directory:
@@ -245,7 +338,16 @@ int main(){
             cpp = base / "test.cpp"
             cpp.write_text(source, encoding="utf-8")
             exe = base / ("test.exe" if os.name == "nt" else "test")
-            result = subprocess.run([compiler, "-std=c++17", "-Wall", "-Wextra", "-Werror", "-DFASTBEE_ENABLE_SCREEN_UI=1", "-DARDUINO_ARCH_ESP32=1", f"-I{base}", f"-I{ROOT / 'include'}", f"-I{ROOT / 'src/screen'}", str(cpp), "-o", str(exe)],
+            for jc in (0, 1):
+                self.run_backend([compiler, "-std=c++17", "-Wall", "-Wextra", "-Werror",
+                                  f"-DFASTBEE_JC_P4_DISPLAY={jc}", f"-DFASTBEE_BOARD_JC1060P470C={jc}",
+                                  "-DFASTBEE_ENABLE_SCREEN_UI=1", "-DARDUINO_ARCH_ESP32=1", f"-I{base}",
+                                  f"-I{ROOT / 'include'}", f"-I{ROOT / 'src/screen'}", str(cpp), "-o", str(exe)], exe)
+
+    def run_backend(self, command, exe):
+        compiler = command[0]
+        with self.subTest(profile=command[5]):
+            result = subprocess.run(command,
                                     capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=40)
             self.assertEqual(result.returncode, 0,
                              f"compile exit={result.returncode} compiler={compiler}\n{result.stdout or ''}{result.stderr or ''}")

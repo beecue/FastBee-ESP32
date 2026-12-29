@@ -17,6 +17,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstring>
+#include <cstdlib>
 #include <limits>
 #include <memory>
 #include <new>
@@ -45,6 +46,9 @@
 #include "screen/ScreenRuntime.h"
 #include "screen/ScreenBacklight.h"
 #include "screen/ScreenThemeVocabulary.h"
+#if FASTBEE_ENABLE_CAMERA
+#include "screen/ScreenCameraSources.h"
+#endif
 #if FASTBEE_ENABLE_REMOTE_RESOURCES
 #include "protocols/RemoteResourceManager.h"
 #endif
@@ -132,7 +136,15 @@ bool fillPanelSystemSource(const String& sourceRef, Snapshot& target) {
         auto* framework = FastBeeFramework::getInstance();
         auto* manager = framework
             ? static_cast<FBNetworkManager*>(framework->getNetworkManager()) : nullptr;
+#if FASTBEE_JC_V3_APP
+        if (!manager) {
+            copyText(target.value, "离线 · 本机模式");
+            target.quality = ScreenValueQuality::OFFLINE;
+            return true;
+        }
+#else
         if (!manager) return false;
+#endif
         const auto info = manager->getStatusInfo();
         const char* status = "unknown";
         switch (info.status) {
@@ -191,6 +203,73 @@ bool onlyKeys(JsonObjectConst object, const char* const (&allowed)[N],
             return false;
         }
     }
+    return true;
+}
+
+bool panelColor565(JsonVariantConst input, uint16_t& result) {
+    const JsonString text = input.as<JsonString>();
+    if (text.size() != 7 || text.c_str()[0] != '#') return false;
+    uint32_t rgb = 0;
+    for (size_t i = 1; i < 7; ++i) {
+        const char c = text.c_str()[i];
+        rgb <<= 4;
+        if (c >= '0' && c <= '9') rgb |= c - '0';
+        else if (c >= 'a' && c <= 'f') rgb |= c - 'a' + 10;
+        else if (c >= 'A' && c <= 'F') rgb |= c - 'A' + 10;
+        else return false;
+    }
+    result = static_cast<uint16_t>(((rgb >> 8) & 0xf800) | ((rgb >> 5) & 0x07e0) | ((rgb >> 3) & 31));
+    return true;
+}
+
+bool decodePanelPixelArt(JsonVariantConst input, ScreenPanelPixelArt& out) {
+    const JsonString text = input.as<JsonString>();
+    if (text.size() != 64) return false;
+    for (size_t i = 0; i < 16; ++i) {
+        uint16_t bits = 0;
+        for (size_t j = 0; j < 4; ++j) {
+            const char c = text.c_str()[i * 4 + j];
+            bits <<= 4;
+            if (c >= '0' && c <= '9') bits |= c - '0';
+            else if (c >= 'A' && c <= 'F') bits |= c - 'A' + 10;
+            else return false;
+        }
+        out.rows[i] = bits;
+        out.visible |= bits != 0;
+    }
+    return true;
+}
+
+bool normalizePanelArt(JsonObjectConst input, JsonObject dest, const String& path, String& error,
+                       bool interactive = false) {
+    if (input["pixelArt"].isUnbound()) return true;
+    ScreenPanelPixelArt art{};
+    if (interactive || !decodePanelPixelArt(input["pixelArt"], art)) {
+        error = path + (interactive ? ".pixelArt is not allowed on interactive cards" :
+                                      ".pixelArt requires 64 uppercase hex digits");
+        return false;
+    }
+    dest["pixelArt"] = input["pixelArt"];
+    return true;
+}
+
+bool normalizePanelPalette(JsonObjectConst input, JsonObject dest, const String& path, String& error) {
+    if (input["palette"].isUnbound()) return true;
+    const JsonObjectConst colors = input["palette"].as<JsonObjectConst>();
+    if (colors.isNull()) {
+        error = path + ".palette must be an object";
+        return false;
+    }
+    const char* const keys[] = {"background", "card", "text", "accent"};
+    if (!onlyKeys(colors, keys, path + ".palette", error)) return false;
+    for (JsonPairConst pair : colors) {
+        uint16_t color;
+        if (!panelColor565(pair.value(), color)) {
+            error = path + ".palette." + pair.key().c_str() + " must be #RRGGBB";
+            return false;
+        }
+    }
+    dest["palette"] = colors;
     return true;
 }
 
@@ -604,6 +683,9 @@ bool validatePanelControlInput(PanelRuleInputKind inputKind, const String& visua
 }
 
 bool knownSystemSource(const String& sourceRef) {
+#if FASTBEE_ENABLE_CAMERA
+    if (FastBee::Screen::CameraSources::find(sourceRef.c_str())) return FastBee::Camera::compiledSlot() != nullptr;
+#endif
     return sourceRef == "system.uptime" || sourceRef == "system.freeHeap" ||
            sourceRef == "system.wifiRssi" || sourceRef == "system.network";
 }
@@ -629,6 +711,13 @@ bool knownLocalSource(const String& sourceRef) {
 
 // Resolve only cached/configured metadata. Saving a chart never samples a bus.
 bool panelNumericSourceUnit(const String& sourceRef, String& unit) {
+#if FASTBEE_ENABLE_CAMERA
+    if (const auto* camera = FastBee::Screen::CameraSources::find(sourceRef.c_str())) {
+        if (!camera->unit || !FastBee::Camera::compiledSlot()) return false;
+        unit = camera->unit;
+        return true;
+    }
+#endif
     if (sourceRef == "system.uptime") { unit = "s"; return true; }
     if (sourceRef == "system.freeHeap") { unit = "B"; return true; }
     if (sourceRef == "system.wifiRssi") { unit = "dBm"; return true; }
@@ -725,10 +814,25 @@ void ScreenPanelManager::makeDefaultConfig(JsonDocument& out) {
     settings["themeId"] = "dark";
     settings["background"]["presetId"] = "solid";
     JsonArray bottomNav = settings["bottomNavPageIds"].to<JsonArray>();
-#if (FASTBEE_BOARD_OSPTEK_4PRO || FASTBEE_RGB_REQUIRE_BOUNCE) && FASTBEE_ENABLE_SCREEN_UI && FASTBEE_ENABLE_MODBUS && FASTBEE_ENABLE_REMOTE_RESOURCES
+#if FASTBEE_JC_P4_DISPLAY || ((FASTBEE_BOARD_OSPTEK_4PRO || FASTBEE_RGB_REQUIRE_BOUNCE) && \
+    FASTBEE_ENABLE_SCREEN_UI && FASTBEE_ENABLE_MODBUS && FASTBEE_ENABLE_REMOTE_RESOURCES)
     // Only a missing layout gets this starter canvas. No display, motor,
     // microphone permission or voice session is bound by the template.
+#if FASTBEE_JC_P4_DISPLAY
+    constexpr int width = 1024, height = 600, initialBrightness = 55;
+    settings["homePageId"] = "desk";
+    settings["brightnessPercent"] = initialBrightness;
+    settings["touchBeepEnabled"] = false;
+    settings["allowSystemRestart"] = false;
+    JsonObject theme = settings["palette"].to<JsonObject>();
+    theme["background"] = "#0A1420";
+    theme["card"] = "#17293B";
+    theme["accent"] = "#63DBCA";
+    theme["text"] = "#F1F8FD";
+#else
+    constexpr int width = 480, height = 480;
     settings["homePageId"] = "overview";
+#endif
     JsonArray pages = out["pages"].to<JsonArray>();
     auto addPage = [&](const char* id, const char* title) {
         bottomNav.add(id);
@@ -737,9 +841,13 @@ void ScreenPanelManager::makeDefaultConfig(JsonDocument& out) {
         page["title"] = title;
         page["layoutId"] = "mixed-grid";
         page["layoutMode"] = "canvas";
-        page["logicalWidth"] = 480;
-        page["logicalHeight"] = 480;
+        page["logicalWidth"] = width;
+        page["logicalHeight"] = height;
         page["rotation"] = 0;
+#if FASTBEE_JC_P4_DISPLAY
+        // A single-page export must also be readable on a different theme.
+        page["palette"].set(theme);
+#endif
         return page["cards"].to<JsonArray>();
     };
     auto addCard = [](JsonArray cards, const char* id, const char* kind, const char* visual,
@@ -759,6 +867,89 @@ void ScreenPanelManager::makeDefaultConfig(JsonDocument& out) {
         rect["h"] = h;
         return card;
     };
+#if FASTBEE_JC_P4_DISPLAY
+    // Use only local sources. Keep the two brightness/timeout views bound to
+    // the same ScreenRuntime settings and its touch-wake availability checks.
+    auto color = [](JsonObject card, const char* background, const char* accent) {
+        JsonObject palette = card["palette"].to<JsonObject>();
+        palette["card"] = background;
+        palette["accent"] = accent;
+    };
+    auto network = [&](JsonArray page, const char* id, int x, int y, int w, int h) {
+        JsonObject card = addCard(page, id, "data", "status", "网络状态", x, y, w, h);
+        card["sourceRef"] = "system.network";
+        color(card, "#11383D", "#6AE8D3");
+    };
+    auto displayControls = [&](JsonArray page, const char* lightId, const char* sleepId,
+                               int y, int heightPx, int sliderWidth) {
+        JsonObject light = addCard(page, lightId, "system", "slider", "屏幕亮度", 16, y, sliderWidth, heightPx);
+        light["systemActionId"] = "brightness";
+        light["actionValue"] = initialBrightness;
+        color(light, "#322B29", "#F6C483");
+        JsonObject sleep = addCard(page, sleepId, "system", "action", "立即息屏",
+                                   sliderWidth + 32, y, width - sliderWidth - 48, heightPx);
+        sleep["systemActionId"] = "sleep";
+        color(sleep, "#192D48", "#93BFFF");
+    };
+    auto signal = [](JsonObject card) {
+        card["unit"] = "dBm";
+        card["sourceRef"] = "system.wifiRssi";
+        card["highAt"] = -60;
+        card["highColor"] = "#64E9CE";
+    };
+    JsonArray desk = addPage("desk", "日常首页");
+    color(addCard(desk, "desk-time", "clock", "clock", "本地时间", 16, 16, 536, 352),
+          "#12333E", "#64E9CE");
+    network(desk, "desk-network", 568, 16, 440, 168);
+    JsonObject rssi = addCard(desk, "desk-rssi", "data", "value", "无线信号", 568, 200, 440, 168);
+    signal(rssi);
+    color(rssi, "#16283B", "#8EBFFF");
+    displayControls(desk, "desk-brightness", "desk-sleep", 384, 200, 624);
+
+    JsonArray health = addPage("health", "运行状态");
+    JsonObject gauge = addCard(health, "health-signal", "data", "gauge", "信号强度", 16, 16, 352, 336);
+    signal(gauge);
+    gauge["rangeMin"] = -100;
+    gauge["rangeMax"] = -30;
+    color(gauge, "#192D48", "#93BFFF");
+    JsonObject trend = addCard(health, "health-trend", "chart", "line", "信号趋势", 384, 16, 624, 336);
+    trend["unit"] = "dBm";
+    trend["sourceRef"] = "system.wifiRssi";
+    trend["historyMode"] = "recent10";
+    color(trend, "#11383D", "#6AE8D3");
+    network(health, "health-network", 16, 368, 320, 216);
+    JsonObject up = addCard(health, "health-uptime", "data", "value", "运行时间", 352, 368, 320, 216);
+    up["sourceRef"] = "system.uptime";
+    up["unit"] = "s";
+    up["iconId"] = "clock";
+    color(up, "#16283B", "#8EBFFF");
+    JsonObject heap = addCard(health, "health-heap", "data", "value", "内部可用内存", 688, 368, 320, 216);
+    heap["sourceRef"] = "system.freeHeap";
+    heap["unit"] = "B";
+    color(heap, "#322B29", "#F6C483");
+
+    JsonArray display = addPage("display", "屏幕设置");
+    displayControls(display, "display-brightness", "display-sleep", 16, 272, 600);
+    JsonObject timeout = addCard(display, "display-timeout", "system", "select", "自动息屏", 16, 304, 600, 280);
+    timeout["systemActionId"] = "sleep-time";
+    color(timeout, "#16283B", "#8EBFFF");
+    JsonObject awake = addCard(display, "display-awake", "system", "switch", "保持常亮", 632, 304, 376, 280);
+    awake["systemActionId"] = "sleep-time";
+    awake["iconId"] = "switch";
+    color(awake, "#11383D", "#6AE8D3");
+#if FASTBEE_JC_V3_APP
+    JsonArray media = addPage("media", "相机与声音");
+    JsonObject photo = addCard(media, "media-photo", "system", "action", "本机拍照", 16, 16, 992, 384);
+    photo["systemActionId"] = "jc-snapshot";
+    color(photo, "#16283B", "#8EBFFF");
+    JsonObject mic = addCard(media, "media-voice", "system", "action", "本地录放", 16, 416, 488, 168);
+    mic["systemActionId"] = "local-audio";
+    color(mic, "#11383D", "#6AE8D3");
+    JsonObject volume = addCard(media, "media-volume", "system", "slider", "外放音量", 520, 416, 488, 168);
+    volume["systemActionId"] = "volume";
+    color(volume, "#322B29", "#F6C483");
+#endif
+#else
     JsonArray overview = addPage("overview", "首页");
     addCard(overview, "overview-clock", "clock", "clock", "本地时间", 16, 16, 216, 320);
     JsonObject weather = addCard(overview, "overview-weather", "weather", "weather", "天气", 248, 16, 216, 320);
@@ -834,6 +1025,7 @@ void ScreenPanelManager::makeDefaultConfig(JsonDocument& out) {
     JsonObject restart = addCard(local, "restart", "system", "action", "重启设备", 320, actionTop, 144, 464 - actionTop);
     restart["systemActionId"] = "restart";
     restart["requireConfirmation"] = true;
+#endif
 #else
     settings["allowSystemRestart"] = false;
     bottomNav.add("home");
@@ -849,25 +1041,121 @@ void ScreenPanelManager::makeDefaultConfig(JsonDocument& out) {
 #endif
 }
 
+namespace {
+
+struct PanelLayoutSize {
+    size_t pages = 0;
+    size_t cards = 0;
+    size_t history = 0;
+    size_t series = 0;
+
+    size_t bytes() const {
+        return pages * sizeof(ScreenPanelPageSnapshot) + cards * sizeof(ScreenPanelCardSnapshot) +
+               history * sizeof(ScreenPanelHistoryPoint) + series * sizeof(ScreenPanelBarValue);
+    }
+
+    bool measure(JsonArrayConst layout) {
+        if (layout.isNull() || !layout.size() || layout.size() > ScreenPanelSnapshot::MAX_PAGES)
+            return false;
+        pages = layout.size();
+        for (JsonObjectConst page : layout) {
+            if (page.isNull()) return false;
+            for (JsonObjectConst card : page["cards"].as<JsonArrayConst>()) {
+                if (card.isNull() || ++cards > ScreenPanelSnapshot::MAX_CARDS) return false;
+                if (!strcmp(card["historyMode"] | "none", "recent10"))
+                    history += ScreenPanelSnapshot::MAX_HISTORY;
+                const size_t count = card["sourceRefs"].as<JsonArrayConst>().size();
+                if (count > 4) return false;
+                series += count;
+            }
+        }
+        return true;
+    }
+};
+
+bool reservePanelLayout(ScreenPanelStorage& storage, size_t bytes) {
+    if (!bytes) return false;
+#if defined(ARDUINO_ARCH_ESP32)
+    constexpr uint32_t internal = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+    constexpr uint32_t pool = FASTBEE_USE_PSRAM ? (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) : internal;
+    constexpr size_t reserve = FASTBEE_USE_PSRAM ? 20U * 1024U : 16U * 1024U;
+    if (heap_caps_get_largest_free_block(pool) < bytes ||
+        heap_caps_get_free_size(pool) < bytes + (FASTBEE_USE_PSRAM ? 8192U : reserve) ||
+        heap_caps_get_free_size(internal) < reserve) return false;
+    storage.arena.reset(heap_caps_malloc(bytes, pool));
+    if (!storage.arena || heap_caps_get_free_size(internal) < reserve ||
+        (FASTBEE_USE_PSRAM && heap_caps_get_free_size(pool) < 8192U)) return false;
+#else
+    storage.arena.reset(malloc(bytes));
+    if (!storage.arena) return false;
+#endif
+    storage.bytes = bytes;
+    return true;
+}
+
+bool rebuildPanelLayout(ScreenPanelSnapshot& out, JsonArrayConst pages) {
+    PanelLayoutSize size;
+    ScreenPanelSnapshot next;
+    if (!size.measure(pages) || !reservePanelLayout(next.storage, size.bytes())) return false;
+
+    // Descending alignment keeps every slice naturally aligned without gaps.
+    static_assert(alignof(ScreenPanelHistoryPoint) >= alignof(ScreenPanelCardSnapshot) &&
+                  alignof(ScreenPanelCardSnapshot) >= alignof(ScreenPanelBarValue) &&
+                  alignof(ScreenPanelBarValue) >= alignof(ScreenPanelPageSnapshot),
+                  "Screen layout alignment changed");
+    auto* cursor = static_cast<uint8_t*>(next.storage.arena.get());
+    auto* history = size.history ? new (cursor) ScreenPanelHistoryPoint[size.history]{} : nullptr;
+    cursor += size.history * sizeof(ScreenPanelHistoryPoint);
+    if (size.cards) next.cards = {new (cursor) ScreenPanelCardSnapshot[size.cards]{}, size.cards};
+    cursor += size.cards * sizeof(ScreenPanelCardSnapshot);
+    auto* series = size.series ? new (cursor) ScreenPanelBarValue[size.series]{} : nullptr;
+    cursor += size.series * sizeof(ScreenPanelBarValue);
+    next.pages = {new (cursor) ScreenPanelPageSnapshot[size.pages]{}, size.pages};
+    size_t index = 0;
+    for (JsonObjectConst page : pages) {
+        for (JsonObjectConst card : page["cards"].as<JsonArrayConst>()) {
+            auto& entry = next.cards[index++];
+            if (!strcmp(card["historyMode"] | "none", "recent10")) {
+                entry.history = {history, ScreenPanelSnapshot::MAX_HISTORY};
+                history += ScreenPanelSnapshot::MAX_HISTORY;
+            }
+            const size_t count = card["sourceRefs"].as<JsonArrayConst>().size();
+            if (count) {
+                entry.series = {series, count};
+                series += count;
+            }
+        }
+    }
+    out = std::move(next);
+    return true;
+}
+
+}  // namespace
+
+void ScreenPanelStorage::Free::operator()(void* memory) const {
+#if defined(ARDUINO_ARCH_ESP32)
+    heap_caps_free(memory);
+#else
+    free(memory);
+#endif
+}
+
 bool ScreenPanelManager::initialize() {
     if (_initialized) return true;
-    _mutex = xSemaphoreCreateMutex();
+    if (!_mutex) _mutex = xSemaphoreCreateMutex();
     if (!_mutex) return false;
 
     String loaded;
     uint32_t loadedRevision = 1;
     String loadedPath = CONFIG_FILE;
     bool needsMigration = false;
-    bool persisted = loadConfigFile(loadedPath, loaded, loadedRevision, &needsMigration);
-    if (!persisted) {
-        loadedPath = String(CONFIG_FILE) + ".bak";
-        persisted = loadConfigFile(loadedPath, loaded, loadedRevision, &needsMigration);
-    }
+    bool persisted = false;
+    bool recovered = false;
+    if (!loadInitialLayout(loaded, loadedRevision, persisted, recovered, needsMigration)) return false;
     if (!persisted) {
         JsonDocument defaults;
         makeDefaultConfig(defaults);
-        serializeJson(defaults, loaded);
-        loadedRevision = 1;
+        if (defaults.overflowed() || !serializeJson(defaults, loaded)) return false;
     }
 
     JsonDocument parsed;
@@ -876,7 +1164,8 @@ bool ScreenPanelManager::initialize() {
     // a copy, validate it, preserve one original backup, then use the existing
     // atomic envelope replacement and .bak recovery path.
     String migrationError;
-    if (persisted && needsMigration && loadedRevision < UINT32_MAX) {
+    if (recovered) migrationError = "Screen layout recovered from backup; review before saving";
+    if (persisted && !recovered && needsMigration && loadedRevision < UINT32_MAX) {
         JsonDocument candidate; candidate.set(parsed);
         if (ScreenPanelMigration::upgrade(candidate.as<JsonObject>())) {
             JsonDocument normalized;
@@ -886,10 +1175,16 @@ bool ScreenPanelManager::initialize() {
             } else if (migrationError.isEmpty()) migrationError = "Screen layout migration deferred: backup or storage unavailable";
         }
     }
-    _configJson = loaded;
+#if FASTBEE_ENABLE_SCREEN_UI && defined(ARDUINO_ARCH_ESP32)
+    PanelLayoutSize size;
+    if (!size.measure(parsed["pages"].as<JsonArrayConst>())) return false;
+    _snapshotPayloadBytes.store(size.bytes());
+#endif
+    _configJson = String();  // Keep metadata only until an active snapshot is requested.
     _revision = loadedRevision;
     FastBee::ScreenOutputIdentity::publish(persisted ? loadedRevision : 0);
     _persisted = persisted;
+    _recoveredFromBackup = recovered;
     _displayRef = String(parsed["displayRef"] | "");
     _activePageId = parsed["settings"]["homePageId"] | "home";
     _applied = false;
@@ -899,31 +1194,86 @@ bool ScreenPanelManager::initialize() {
     return true;
 }
 
-bool ScreenPanelManager::loadConfigFile(const String& path, String& configJson,
-                                        uint32_t& revision, bool* needsMigration) const {
-    if (!LittleFS.exists(path)) return false;
+ScreenPanelManager::LayoutRead ScreenPanelManager::loadConfigFile(
+        const String& path, String& configJson, uint32_t& revision, bool* needsMigration) const {
+    if (path.isEmpty()) return LayoutRead::UNAVAILABLE;
+    if (!LittleFS.exists(path)) return LayoutRead::MISSING;
     File file = LittleFS.open(path, FILE_READ);
-    if (!file || file.size() == 0 || file.size() > MAX_CONFIG_BYTES) {
-        if (file) file.close();
-        return false;
+    if (!file) return LayoutRead::UNAVAILABLE;
+    if (!file.size() || file.size() > MAX_CONFIG_BYTES) {
+        file.close();
+        return LayoutRead::CORRUPT;
     }
     JsonDocument envelope;
     const DeserializationError parseError = deserializeJson(envelope, file);
     file.close();
-    if (parseError || !envelope.is<JsonObjectConst>() ||
-        envelope["storageVersion"] != 1 || !envelope["revision"].is<uint32_t>() ||
-        !envelope["config"].is<JsonObjectConst>()) return false;
-
+    if (parseError == DeserializationError::NoMemory || envelope.overflowed()) return LayoutRead::UNAVAILABLE;
+    if (parseError || !envelope.is<JsonObjectConst>() || !envelope["revision"].is<uint32_t>() ||
+        !envelope["config"].is<JsonObjectConst>()) return LayoutRead::CORRUPT;
+    // A newer storage format or a failed normalization must not be migrated
+    // backwards from an older backup, even when that backup is readable.
+    if (envelope["storageVersion"] != 1) return LayoutRead::UNAVAILABLE;
+    revision = envelope["revision"].as<uint32_t>();
+    if (!revision) return LayoutRead::CORRUPT;
     JsonDocument normalized;
     String validationError;
-    if (!validateConfig(envelope["config"].as<JsonVariantConst>(), normalized,
-                        validationError)) return false;
-    revision = envelope["revision"].as<uint32_t>();
-    if (revision == 0) return false;
+    if (!validateConfig(envelope["config"].as<JsonVariantConst>(), normalized, validationError) ||
+        normalized.overflowed()) return LayoutRead::UNAVAILABLE;
     if (needsMigration) *needsMigration = envelope["touchUiMigration"] != 2;
+    const size_t bytes = measureJson(normalized);
     configJson = "";
-    serializeJson(normalized, configJson);
-    return !configJson.isEmpty();
+    if (!bytes || bytes > MAX_CONFIG_BYTES || !configJson.reserve(bytes) ||
+        serializeJson(normalized, configJson) != bytes || configJson.length() != bytes)
+        return LayoutRead::UNAVAILABLE;
+    return LayoutRead::VALID;
+}
+
+bool ScreenPanelManager::loadInitialLayout(String& text, uint32_t& revision, bool& persisted,
+                                            bool& recovered, bool& needsMigration) const {
+    persisted = recovered = false;
+    const LayoutRead primary = loadConfigFile(CONFIG_FILE, text, revision, &needsMigration);
+    if (primary == LayoutRead::UNAVAILABLE) return false;
+    if (primary == LayoutRead::VALID) {
+        persisted = true;
+        return true;
+    }
+    const LayoutRead backup = loadConfigFile(String(CONFIG_FILE) + ".bak", text, revision, &needsMigration);
+    if (backup == LayoutRead::VALID) {
+        persisted = recovered = true;
+        return true;
+    }
+    // Factory defaults are only appropriate when neither version exists.
+    return primary == LayoutRead::MISSING && backup == LayoutRead::MISSING;
+}
+
+// The caller holds the panel mutex, preventing a save from rotating .bak
+// during this read. Empty text means the unsaved factory layout. Never
+// replace an unreadable committed revision with defaults or an older backup.
+bool ScreenPanelManager::readLayoutLocked(String& text) const {
+    if (!_configJson.isEmpty()) {
+        text = _configJson;
+        return text.length() == _configJson.length();
+    }
+    if (!_persisted) return true;
+    uint32_t loadedRevision = 0;
+    const String path = _recoveredFromBackup ? String(CONFIG_FILE) + ".bak" : String(CONFIG_FILE);
+    return loadConfigFile(path, text, loadedRevision) == LayoutRead::VALID && loadedRevision == _revision;
+}
+
+bool ScreenPanelManager::releaseActiveLayout() {
+    if (!_initialized) return true;
+    PanelLock lock(_mutex);
+    if (!lock.locked()) return false;
+    _configJson = String();
+    _applied = false;
+    return true;
+}
+
+void ScreenPanelManager::reportRenderedRevision(uint32_t revision) {
+    PanelLock lock(_mutex);
+    if (!lock.locked() || _restartRequired || _revision != revision || _applied) return;
+    _applied = true;
+    _applicationError = "";
 }
 
 bool ScreenPanelManager::copyConfig(JsonDocument& out, uint32_t& revision,
@@ -932,11 +1282,8 @@ bool ScreenPanelManager::copyConfig(JsonDocument& out, uint32_t& revision,
         String loaded;
         uint32_t loadedRevision = 1;
         bool needsMigration = false;
-        persisted = loadConfigFile(CONFIG_FILE, loaded, loadedRevision, &needsMigration);
-        if (!persisted) {
-            const String backup = String(CONFIG_FILE) + ".bak";
-            persisted = loadConfigFile(backup, loaded, loadedRevision, &needsMigration);
-        }
+        bool recovered = false;
+        if (!loadInitialLayout(loaded, loadedRevision, persisted, recovered, needsMigration)) return false;
         if (!persisted) {
             JsonDocument defaults;
             makeDefaultConfig(defaults);
@@ -948,12 +1295,19 @@ bool ScreenPanelManager::copyConfig(JsonDocument& out, uint32_t& revision,
         revision = loadedRevision;
         return !out.overflowed();
     }
-    PanelLock lock(_mutex);
-    if (!lock.locked()) return false;
-    if (deserializeJson(out, _configJson.c_str(), _configJson.length())) return false;
-    revision = _revision;
-    persisted = _persisted;
-    return true;
+    String text;
+    {
+        PanelLock lock(_mutex);
+        if (!lock.locked()) return false;
+        revision = _revision;
+        persisted = _persisted;
+        if (!_configJson.isEmpty())
+            return !deserializeJson(out, _configJson.c_str(), _configJson.length());
+        if (!readLayoutLocked(text)) return false;
+    }
+    if (persisted) return !deserializeJson(out, text.c_str(), text.length());
+    makeDefaultConfig(out);  // May query remote choices. Do not hold the panel lock.
+    return !out.overflowed();
 }
 
 bool ScreenPanelManager::validateConfig(JsonVariantConst submitted,
@@ -991,7 +1345,7 @@ bool ScreenPanelManager::validateConfig(JsonVariantConst submitted,
     }
     JsonObjectConst settings = root["settings"].as<JsonObjectConst>();
     const char* const settingKeys[] = {"brightnessPercent", "idleSleepSeconds", "homePageId",
-                                       "themeId", "background", "allowSystemRestart",
+                                       "themeId", "background", "palette", "allowSystemRestart",
                                        "touchBeepEnabled", "controlConfirmIdleSeconds",
                                        "bottomNavPageIds"};
     if (!onlyKeys(settings, settingKeys, "config.settings", error)) return false;
@@ -1053,6 +1407,7 @@ bool ScreenPanelManager::validateConfig(JsonVariantConst submitted,
     normalizedSettings["controlConfirmIdleSeconds"] = confirmIdleSeconds;
     normalizedSettings["homePageId"] = settings["homePageId"];
     normalizedSettings["themeId"] = theme;
+    if (!normalizePanelPalette(settings, normalizedSettings, "config.settings", error)) return false;
     normalizedSettings["background"]["presetId"] = backgroundPreset;
     normalizedSettings["allowSystemRestart"] = settings["allowSystemRestart"] | false;
 
@@ -1071,11 +1426,14 @@ bool ScreenPanelManager::validateConfig(JsonVariantConst submitted,
     String cardIds[ScreenPanelSnapshot::MAX_CARDS];
     size_t pageCount = 0;
     size_t cardCount = 0;
+#if FASTBEE_JC_V3_APP
+    bool snapshotButton = false;
+#endif
     for (JsonObjectConst page : pages) {
         const String pagePath = String("config.pages[") + pageCount + "]";
         const char* const pageKeys[] = {"id", "title", "layoutId", "layoutMode",
                                         "logicalWidth", "logicalHeight", "rotation",
-                                        "themeId", "background", "cards"};
+                                        "themeId", "background", "palette", "pixelArt", "cards"};
         if (!onlyKeys(page, pageKeys, pagePath, error) ||
             !boundedString(page["id"], 40, true, pagePath + ".id", error) ||
             !boundedString(page["title"], 64, true, pagePath + ".title", error)) return false;
@@ -1127,6 +1485,8 @@ bool ScreenPanelManager::validateConfig(JsonVariantConst submitted,
         normalizedPage["logicalWidth"] = logicalWidth;
         normalizedPage["logicalHeight"] = logicalHeight;
         normalizedPage["rotation"] = rotation;
+        if (!normalizePanelPalette(page, normalizedPage, pagePath, error)) return false;
+        if (!normalizePanelArt(page, normalizedPage, pagePath, error)) return false;
         if (!page["themeId"].isNull()) {
             if (!page["themeId"].is<const char*>() ||
                 !FastBee::Screen::isKnownScreenThemeId(page["themeId"].as<String>().c_str())) {
@@ -1163,6 +1523,7 @@ bool ScreenPanelManager::validateConfig(JsonVariantConst submitted,
             }
             const String cardPath = pagePath + ".cards[" + localCardIndex + "]";
             const char* const cardKeys[] = {"id", "kind", "visualType", "displayMode", "title",
+                                            "palette", "highAt", "highColor", "pixelArt",
                                             "unit", "precision", "sourceRef", "sourceRefs",
                                             "controlRef", "systemActionId", "actionValue", "pageId", "rect",
                                             "iconId", "requireConfirmation", "historyMode",
@@ -1344,7 +1705,7 @@ bool ScreenPanelManager::validateConfig(JsonVariantConst submitted,
                     error = cardPath + " requires local audio and an action button"; return false;
                 }
                 if (systemActionId == "volume") {
-#if FASTBEE_BOARD_OSPTEK_4PRO && FASTBEE_ENABLE_AUDIO
+#if (FASTBEE_BOARD_OSPTEK_4PRO || FASTBEE_JC_V3_APP) && FASTBEE_ENABLE_AUDIO
                     if (visual != ScreenVisualType::SLIDER || confirmation) {
                         error = cardPath + " requires a local volume slider"; return false;
                     }
@@ -1352,6 +1713,14 @@ bool ScreenPanelManager::validateConfig(JsonVariantConst submitted,
                     error = cardPath + " requires OSPTEK audio"; return false;
 #endif
                 }
+#if FASTBEE_JC_V3_APP
+                if (systemActionId == "jc-snapshot") {
+                    if (snapshotButton || visual != ScreenVisualType::ACTION || confirmation || w < 288 || h < 144) {
+                        error = cardPath + " requires one local snapshot button (288 x 144 minimum)"; return false;
+                    }
+                    snapshotButton = true;
+                } else
+#endif
                 if (!oneOf(systemActionId,
                            {"brightness", "volume", "sleep", "sleep-time", "touch-beep", "local-audio", "voice-chat", "confirm-idle", "buzzer", "restart"})) {
                     error = cardPath + ".systemActionId is unsupported";
@@ -1455,6 +1824,25 @@ bool ScreenPanelManager::validateConfig(JsonVariantConst submitted,
                 error = cardPath + " motor fields require motor visual"; return false;
             }
             JsonObject normalizedCard = normalizedCards.add<JsonObject>();
+            if (!normalizePanelPalette(card, normalizedCard, cardPath, error)) return false;
+            if (!normalizePanelArt(card, normalizedCard, cardPath, error, interactive)) return false;
+            if (!card["highAt"].isUnbound() || !card["highColor"].isUnbound()) {
+                if (kind != ScreenCardKind::DATA ||
+                    (visual != ScreenVisualType::VALUE && visual != ScreenVisualType::GAUGE &&
+                     visual != ScreenVisualType::BAR) || card["sourceRefs"].size()) {
+                    error = cardPath + " highAt requires a single value, gauge or bar";
+                    return false;
+                }
+                double threshold;
+                uint16_t color;
+                if (!readFinitePanelNumber(card["highAt"], threshold, cardPath + ".highAt", error)) return false;
+                if (!std::isfinite(static_cast<float>(threshold)) || !panelColor565(card["highColor"], color)) {
+                    error = cardPath + " requires a finite highAt and #RRGGBB highColor";
+                    return false;
+                }
+                normalizedCard["highAt"] = card["highAt"];
+                normalizedCard["highColor"] = card["highColor"];
+            }
             if (visual == ScreenVisualType::MOTOR_CONTROL) {
                 normalizedCard["motorSpeed"] = motorSpeed; normalizedCard["motorPulse"] = motorPulse;
                 normalizedCard["motorSpeedStep"] = motorSpeedStep; normalizedCard["motorPulseStep"] = motorPulseStep;
@@ -1613,7 +2001,7 @@ bool ScreenPanelManager::validateAndBindReferences(JsonDocument& normalized,
     if (displayRef[0]) {
         PeripheralConfig display;
         if (!PeripheralManager::getInstance().getPeripheralSnapshot(displayRef, display) ||
-            display.type != PeripheralType::SCREEN_DISPLAY) {
+            !display.enabled || display.type != PeripheralType::SCREEN_DISPLAY) {
             error = "displayRef does not reference a configured display";
             return false;
         }
@@ -1639,6 +2027,16 @@ bool ScreenPanelManager::validateAndBindReferences(JsonDocument& normalized,
             if (!card["sourceRef"].isNull() &&
                 !(kind == "weather" && String(card["sourceRef"] | "").isEmpty()) &&
                 !validateSource(card["sourceRef"].as<String>())) return false;
+            const String visual = card["visualType"] | "";
+            if (visual == "gauge" || visual == "line" || visual == "bar") {
+                String unit;
+                const String requested = card["unit"] | "";
+                if (!panelNumericSourceUnit(String(card["sourceRef"] | ""), unit) ||
+                    (!requested.isEmpty() && !unit.isEmpty() && requested != unit)) {
+                    error = String("Numeric source or unit mismatch for card ") + String(card["id"] | "");
+                    return false;
+                }
+            }
             String seriesUnit;
             size_t seriesIndex = 0;
             for (JsonVariant source : card["sourceRefs"].as<JsonArray>()) {
@@ -1691,8 +2089,32 @@ bool ScreenPanelManager::validateAndBindReferences(JsonDocument& normalized,
                     return false;
                 }
             }
-            card["bindingFingerprint"] = ruleFingerprint(rule);
+            const String fingerprint = ruleFingerprint(rule);
+            if (!card["bindingFingerprint"].isNull() &&
+                String(card["bindingFingerprint"] | "") != fingerprint) {
+                error = String("Control binding changed for card ") + String(card["id"] | "");
+                return false;
+            }
+            card["bindingFingerprint"] = fingerprint;
         }
+    }
+    return true;
+}
+
+bool ScreenPanelManager::validateCandidate(JsonVariantConst submitted, JsonDocument& normalized,
+                                           String& error) const {
+    if (!validateConfig(submitted, normalized, error) ||
+        !validateAndBindReferences(normalized, error)) return false;
+    // Measure the same wrapper as writeEnvelope without allocating a second layout.
+    JsonDocument wrapper;
+    wrapper["storageVersion"] = 1;
+    wrapper["touchUiMigration"] = 2;
+    wrapper["revision"] = revision() + 1;
+    wrapper["config"] = nullptr;
+    if (wrapper.overflowed() || normalized.overflowed() ||
+        measureJson(wrapper) - 4 + measureJson(normalized) > MAX_CONFIG_BYTES) {
+        error = "Screen panel storage capacity exceeded";
+        return false;
     }
     return true;
 }
@@ -1705,8 +2127,7 @@ ScreenPanelManager::SaveResult ScreenPanelManager::saveConfig(
     }
 
     JsonDocument normalized;
-    if (!validateConfig(submitted, normalized, error) ||
-        !validateAndBindReferences(normalized, error)) {
+    if (!validateCandidate(submitted, normalized, error)) {
         return SaveResult::INVALID_CONFIG;
     }
 
@@ -1736,6 +2157,15 @@ ScreenPanelManager::SaveResult ScreenPanelManager::saveConfig(
             error = "Screen panel configuration revision exhausted";
             return SaveResult::REVISION_CONFLICT;
         }
+#if FASTBEE_ENABLE_SCREEN_UI && defined(ARDUINO_ARCH_ESP32)
+        PanelLayoutSize size;
+        ScreenPanelStorage trial;
+        if (!size.measure(normalized["pages"].as<JsonArrayConst>()) ||
+            !reservePanelLayout(trial, size.bytes())) {
+            error = "SCREEN_SNAPSHOT_ALLOCATION_FAILED";
+            return SaveResult::STORAGE_ERROR;
+        }
+#endif
         const uint32_t nextRevision = _revision + 1;
         bool activeFound = false;
         for (JsonObjectConst page : normalized["pages"].as<JsonArrayConst>()) {
@@ -1754,10 +2184,14 @@ ScreenPanelManager::SaveResult ScreenPanelManager::saveConfig(
             error = "Failed to persist screen panel configuration";
             return SaveResult::STORAGE_ERROR;
         }
-        _configJson = std::move(serialized);
+#if FASTBEE_ENABLE_SCREEN_UI && defined(ARDUINO_ARCH_ESP32)
+        _snapshotPayloadBytes.store(size.bytes());
+#endif
+        if (!_configJson.isEmpty()) _configJson = std::move(serialized);
         _revision = nextRevision;
         FastBee::ScreenOutputIdentity::publish(nextRevision);
         _persisted = true;
+        _recoveredFromBackup = false;
         displayChanged = _displayRef != nextDisplayRef;
         _displayRef = std::move(nextDisplayRef);
         _applied = false;
@@ -1774,8 +2208,7 @@ ScreenPanelManager::SaveResult ScreenPanelManager::saveConfig(
                           stopped ? String("SCREEN_DISPLAY_RESTART_REQUIRED")
                                   : stopError);
     } else if (runtime.running()) {
-        runtime.requestRefresh();
-        reportApplication(true, false);
+        runtime.requestRefresh();  // Wait for the renderer to acknowledge this revision.
     }
 #endif
     error = "";
@@ -1880,6 +2313,20 @@ bool ScreenPanelManager::writeEnvelope(JsonVariantConst config,
     }
 
     const bool hadPrimary = LittleFS.exists(path);
+    // Recovery must never rotate a corrupt primary over the only valid .bak.
+    // Preserve both originals until the explicit replacement is verified.
+    if (hadPrimary && _recoveredFromBackup) {
+        const String damaged = path + ".invalid";
+        if (damaged.isEmpty() || !LittleFS.exists(backup) || LittleFS.exists(damaged) ||
+            !LittleFS.rename(path, damaged)) {
+            LittleFS.remove(tmp);
+            return false;
+        }
+        if (LittleFS.rename(tmp, path)) return true;
+        LittleFS.rename(damaged, path);
+        LittleFS.remove(tmp);
+        return false;
+    }
     if (hadPrimary && LittleFS.exists(backup) && !LittleFS.remove(backup)) {
         LittleFS.remove(tmp);
         return false;
@@ -1921,6 +2368,8 @@ void ScreenPanelManager::appendCapabilities(JsonObject out) const {
 #endif
 #endif
     FastBee::setFixedJsonField(out, "canvas", true);
+    FastBee::setFixedJsonField(out, "palette", FASTBEE_ENABLE_SCREEN_UI != 0);
+    FastBee::setFixedJsonField(out, "pixelArt", FASTBEE_ENABLE_SCREEN_UI != 0);
     FastBee::setFixedJsonField(out, "motorControls", FASTBEE_ENABLE_MODBUS != 0);
     FastBee::setFixedJsonField(out, "touchSettings", true);
     FastBee::setFixedJsonField(out, "charts", true);
@@ -1964,10 +2413,13 @@ void ScreenPanelManager::appendCapabilities(JsonObject out) const {
     if (!actionCapabilities.restart) FastBee::setFixedJsonField(disabledReasons, "systemRestart", interactionReason);
     if (!(FASTBEE_ENABLE_MODBUS != 0)) FastBee::setFixedJsonField(disabledReasons, "motorControls", "当前固件不支持电机控制");
     JsonArray systemActions = out["systemActions"].to<JsonArray>();
+#if FASTBEE_JC_V3_APP
+    if (actionCapabilities.displayReady && actionCapabilities.touchReady) systemActions.add("jc-snapshot");
+#endif
     if (actionCapabilities.brightness) systemActions.add("brightness");
     if (actionCapabilities.sleep) { systemActions.add("sleep"); systemActions.add("sleep-time"); }
     if (touchFeedback) systemActions.add("touch-beep");
-#if FASTBEE_BOARD_OSPTEK_4PRO && FASTBEE_ENABLE_AUDIO
+#if (FASTBEE_BOARD_OSPTEK_4PRO || FASTBEE_JC_V3_APP) && FASTBEE_ENABLE_AUDIO
     if (actionCapabilities.displayReady && actionCapabilities.touchReady &&
         FastBee::AudioService::instance().enabled()) systemActions.add("volume");
 #endif
@@ -2091,6 +2543,17 @@ void ScreenPanelManager::appendChoices(JsonArray out) const {
     addSource("system.freeHeap", "Free heap", "number", "B", "system", true);
     addSource("system.wifiRssi", "Wi-Fi RSSI", "number", "dBm", "system", true);
     addSource("system.network", "Network status", "status", "", "system", true);
+#if FASTBEE_ENABLE_CAMERA
+    if (FastBee::Camera::compiledSlot()) {
+        FastBee::Screen::CameraSources camera;
+        for (const auto& source : camera.sources) {
+            uint32_t value;
+            const auto quality = camera.read(source, esp_timer_get_time() / 1000, value);
+            addSource(source.ref, source.label, source.unit ? "number" : "status",
+                      source.unit ? source.unit : "", "system", quality == ScreenValueQuality::GOOD);
+        }
+    }
+#endif
 
     auto addSystemAction = [&](const char* id, const char* label,
                                bool confirmation, bool available,
@@ -2114,7 +2577,10 @@ void ScreenPanelManager::appendChoices(JsonArray out) const {
     addSystemAction("brightness", "Set screen brightness", false,
                     actionCapabilities.brightness, 70, "slider");
 #if FASTBEE_ENABLE_AUDIO
-#if FASTBEE_BOARD_OSPTEK_4PRO
+#if FASTBEE_JC_V3_APP
+    addSystemAction("jc-snapshot", "本机拍照", false, actionCapabilities.displayReady && actionCapabilities.touchReady);
+#endif
+#if FASTBEE_BOARD_OSPTEK_4PRO || FASTBEE_JC_V3_APP
     addSystemAction("volume", "临时音量", false,
                     actionCapabilities.displayReady && actionCapabilities.touchReady &&
                     FastBee::AudioService::instance().enabled(), -1, "slider");
@@ -2294,6 +2760,14 @@ public:
 };
 #endif
 
+void overlayPanelPalette(JsonVariantConst colors, ScreenPanelPalette& out) {
+    if (colors.isNull()) return;
+    if (panelColor565(colors["background"], out.background)) out.mask |= ScreenPanelPalette::BACKGROUND;
+    if (panelColor565(colors["card"], out.card)) out.mask |= ScreenPanelPalette::CARD;
+    if (panelColor565(colors["text"], out.text)) out.mask |= ScreenPanelPalette::TEXT;
+    if (panelColor565(colors["accent"], out.accent)) out.mask |= ScreenPanelPalette::ACCENT;
+}
+
 // RSSI belongs to the visible page. Reuse its existing ten points without
 // registering a peripheral history source or persisting signal measurements.
 void refreshSignalTrend(const ScreenPanelCardSnapshot& previous, ScreenPanelCardSnapshot& next) {
@@ -2371,8 +2845,10 @@ void updatePanelDynamicFields(ScreenPanelCardSnapshot& out,
     updatePanelSnapshotField(out.operationId, fresh.operationId);
     updatePanelSnapshotField(out.historyCount, fresh.historyCount);
     updatePanelSnapshotField(out.seriesCount, fresh.seriesCount);
-    updatePanelSnapshotField(out.history, fresh.history);
-    updatePanelSnapshotField(out.series, fresh.series);
+    for (size_t i = 0; i < out.history.size(); ++i)
+        updatePanelSnapshotField(out.history[i], fresh.history[i]);
+    for (size_t i = 0; i < out.series.size(); ++i)
+        updatePanelSnapshotField(out.series[i], fresh.series[i]);
 }
 
 }  // namespace
@@ -2383,17 +2859,15 @@ ScreenPanelSnapshotCache::ScreenPanelSnapshotCache(bool persistent)
 bool ScreenPanelManager::getSnapshot(ScreenPanelSnapshot& out) const {
     // Keep the Web endpoint's existing transient allocation/fallback policy.
     ScreenPanelSnapshotCache cache(false);
-    return getSnapshotImpl(out, cache, false);
+    return captureSnapshot(out, cache, false);
 }
 
 bool ScreenPanelManager::getActiveSnapshot(ScreenPanelSnapshot& out,
                                           ScreenPanelSnapshotCache& cache) const {
-    return getSnapshotImpl(out, cache, true);
+    return captureSnapshot(out, cache, true);
 }
 
-bool ScreenPanelManager::getSnapshotImpl(ScreenPanelSnapshot& out,
-                                        ScreenPanelSnapshotCache& cache,
-                                        bool activeOnly) const {
+struct ScreenPanelManager::SnapshotInput {
     String configJson;
     String activePage;
     uint32_t revision = 1;
@@ -2401,25 +2875,57 @@ bool ScreenPanelManager::getSnapshotImpl(ScreenPanelSnapshot& out,
     std::array<String, ScreenPanelSnapshot::MAX_CARDS> operationCards{};
     bool restartSaveFailed = false;
     bool rebuild = false;
+};
+
+bool ScreenPanelManager::captureSnapshot(ScreenPanelSnapshot& out,
+                                         ScreenPanelSnapshotCache& cache,
+                                         bool activeOnly) const {
+    SnapshotInput input;
     {
         PanelLock lock(_mutex);
         if (!lock.locked() || !_initialized) return false;
-        rebuild = cache._snapshot != &out || cache._revision != _revision;
-        if (rebuild) configJson = _configJson;
-        activePage = _activePageId;
-        revision = _revision;
-        operationIds = _operationIds;
-        operationCards = _operationCardIds;
-        restartSaveFailed = _restartSaveFailed;
+        input.rebuild = cache._snapshot != &out || cache._revision != _revision;
+        if (input.rebuild && !readLayoutLocked(input.configJson)) return false;
+        input.activePage = _activePageId;
+        input.revision = _revision;
+        input.operationIds = _operationIds;
+        input.operationCards = _operationCardIds;
+        input.restartSaveFailed = _restartSaveFailed;
     }
 
+    if (!getSnapshotImpl(out, cache, activeOnly, input)) return false;
+    if (input.rebuild) {
+        if (activeOnly && !input.configJson.isEmpty()) {
+            PanelLock lock(_mutex);
+            if (lock.locked() && input.revision == _revision && _configJson.isEmpty())
+                _configJson = std::move(input.configJson);
+        }
+        cache._snapshot = &out;
+        cache._revision = input.revision;
+        ++cache._rebuildCount;
+    }
+    return true;
+}
+
+// Cold layout validation and card/history refresh have large stack frames.
+// Keep them disjoint even when the firmware is linked with LTO.
+#if defined(__GNUC__)
+__attribute__((noinline))
+#endif
+bool ScreenPanelManager::getSnapshotImpl(ScreenPanelSnapshot& out,
+                                        ScreenPanelSnapshotCache& cache,
+                                        bool activeOnly, const SnapshotInput& input) const {
+    const auto& operationIds = input.operationIds;
+    const auto& operationCards = input.operationCards;
+    const bool rebuild = input.rebuild;
     if (rebuild) {
         cache.invalidate();
-        if (deserializeJson(cache._layout, configJson.c_str(), configJson.length())) return false;
-        // This 50KB initialization belongs to layout changes, never to the
-        // screen's periodic data refresh. Removed pages/cards are cleared too.
-        memset(&out, 0, sizeof(out));
-        out.revision = revision;
+        if (input.configJson.isEmpty()) {
+            makeDefaultConfig(cache._layout);
+            if (cache._layout.overflowed()) return false;
+        } else if (deserializeJson(cache._layout, input.configJson.c_str(), input.configJson.length())) return false;
+        if (!rebuildPanelLayout(out, cache._layout["pages"].as<JsonArrayConst>())) return false;
+        out.revision = input.revision;
         out.brightnessPercent = cache._layout["settings"]["brightnessPercent"] | 70;
         out.idleSleepSeconds = cache._layout["settings"]["idleSleepSeconds"] | 120;
         out.touchBeepEnabled = cache._layout["settings"]["touchBeepEnabled"] | true;
@@ -2448,7 +2954,7 @@ bool ScreenPanelManager::getSnapshotImpl(ScreenPanelSnapshot& out,
     uint8_t activeIndex = 0;
     for (JsonObjectConst page : config["pages"].as<JsonArrayConst>()) {
         if (activeIndex >= ScreenPanelSnapshot::MAX_PAGES) break;
-        if (activePage == (page["id"] | "")) {
+        if (input.activePage == (page["id"] | "")) {
             out.activePageIndex = activeIndex;
             break;
         }
@@ -2497,6 +3003,9 @@ bool ScreenPanelManager::getSnapshotImpl(ScreenPanelSnapshot& out,
         }
     }
     cache._refreshedCardCount = 0;
+#if FASTBEE_ENABLE_CAMERA
+    FastBee::Screen::CameraSources camera;
+#endif
     const auto observations = panelObservationSnapshots(config["pages"].as<JsonArrayConst>(),
         out.activePageIndex, activeOnly);
     auto findObservation = [&](const String& source) -> const ObservationSnapshot* {
@@ -2512,6 +3021,9 @@ bool ScreenPanelManager::getSnapshotImpl(ScreenPanelSnapshot& out,
         auto& pageOut = out.pages[pageIndex];
         if (rebuild) {
             copyText(pageOut.id, String(page["id"] | ""));
+            overlayPanelPalette(config["settings"]["palette"], pageOut.palette);
+            overlayPanelPalette(page["palette"], pageOut.palette);
+            decodePanelPixelArt(page["pixelArt"], pageOut.pixelArt);
             copyText(pageOut.title, String(page["title"] | ""));
             copyText(pageOut.layoutId, String(page["layoutId"] | "mixed-grid"));
             copyText(pageOut.themeId,
@@ -2532,6 +3044,10 @@ bool ScreenPanelManager::getSnapshotImpl(ScreenPanelSnapshot& out,
             auto& cardOut = out.cards[cardIndex];
             if (rebuild) {
                 copyText(cardOut.id, String(card["id"] | ""));
+                overlayPanelPalette(card["palette"], cardOut.palette);
+                decodePanelPixelArt(card["pixelArt"], cardOut.pixelArt);
+                cardOut.hasHighColor = panelColor565(card["highColor"], cardOut.highColor);
+                cardOut.highAt = card["highAt"].as<float>();
                 copyText(cardOut.pageId, String(page["id"] | ""));
                 copyText(cardOut.targetPageId, String(card["pageId"] | ""));
                 copyText(cardOut.title, String(card["title"] | ""));
@@ -2553,7 +3069,7 @@ bool ScreenPanelManager::getSnapshotImpl(ScreenPanelSnapshot& out,
                 cardOut.rect.h = card["rect"]["h"] | 0;
                 if (cardOut.visualType == ScreenVisualType::SLIDER) {
                     cardOut.numericValue = out.brightnessPercent;
-#if FASTBEE_BOARD_OSPTEK_4PRO && FASTBEE_ENABLE_AUDIO
+#if (FASTBEE_BOARD_OSPTEK_4PRO || FASTBEE_JC_V3_APP) && FASTBEE_ENABLE_AUDIO
                     if (!strcmp(cardOut.systemActionId, "volume"))
                         cardOut.numericValue = FastBee::AudioService::instance().volume();
 #endif
@@ -2581,6 +3097,10 @@ bool ScreenPanelManager::getSnapshotImpl(ScreenPanelSnapshot& out,
                 // stack. Zeroing it resets stale/error/history state without a
                 // bulk PSRAM clear; only changed dynamic fields are written back.
                 ScreenPanelCardSnapshot fresh{};
+                ScreenPanelHistoryPoint historyScratch[ScreenPanelSnapshot::MAX_HISTORY]{};
+                ScreenPanelBarValue seriesScratch[4]{};
+                fresh.history = {historyScratch, out.cards[cardIndex].history.size()};
+                fresh.series = {seriesScratch, out.cards[cardIndex].series.size()};
                 auto& cardOut = fresh;
                 cardOut.kind = out.cards[cardIndex].kind;
                 cardOut.visualType = out.cards[cardIndex].visualType;
@@ -2593,6 +3113,10 @@ bool ScreenPanelManager::getSnapshotImpl(ScreenPanelSnapshot& out,
                 }
                 const String sourceRef = card["sourceRef"] | "";
                 bool populated = fillPanelSystemSource(sourceRef, cardOut);
+#if FASTBEE_ENABLE_CAMERA
+                if (!populated && sourceRef.startsWith("system.camera"))
+                    populated = camera.fill(sourceRef.c_str(), cardOut, esp_timer_get_time() / 1000);
+#endif
     #if FASTBEE_ENABLE_REMOTE_RESOURCES
                 if (sourceRef.startsWith("remote.") || sourceRef.startsWith("weather.")) {
                     JsonDocument value;
@@ -2680,6 +3204,10 @@ bool ScreenPanelManager::getSnapshotImpl(ScreenPanelSnapshot& out,
                     copyText(seriesOut.label, seriesRef);
 
                     bool seriesPopulated = fillPanelSystemSource(seriesRef, seriesOut);
+#if FASTBEE_ENABLE_CAMERA
+                    if (!seriesPopulated && seriesRef.startsWith("system.camera"))
+                        seriesPopulated = camera.fill(seriesRef.c_str(), seriesOut, esp_timer_get_time() / 1000);
+#endif
     #if FASTBEE_ENABLE_REMOTE_RESOURCES
                     if (seriesRef.startsWith("remote.") ||
                         seriesRef.startsWith("weather.")) {
@@ -2717,7 +3245,8 @@ bool ScreenPanelManager::getSnapshotImpl(ScreenPanelSnapshot& out,
     #if FASTBEE_ENABLE_POINT_HISTORY
                 else if (!sourceRef.isEmpty() && String(card["historyMode"] | "none") == "recent10") {
                     FastBee::PointHistorySeriesSnapshot history;
-                    if (FastBee::PointHistory::instance().getSeries(sourceRef, history)) {
+                    if (FastBee::PointHistory::instance().getSeries(sourceRef, history) &&
+                        history.count <= cardOut.history.size()) {
                         cardOut.historyCount = history.count;
                         cardOut.historyStale = history.stale;
                         copyText(cardOut.historyError, history.staleReason);
@@ -2741,7 +3270,7 @@ bool ScreenPanelManager::getSnapshotImpl(ScreenPanelSnapshot& out,
                         cardOut.pending = SystemRebooter::isScheduled();
                         if (!cardOut.pending) {
                             copyText(cardOut.error,
-                                     restartSaveFailed
+                                     input.restartSaveFailed
                                          ? String("history_save_failed")
                                          : String("Restart was cancelled"));
                         }
@@ -2779,11 +3308,6 @@ bool ScreenPanelManager::getSnapshotImpl(ScreenPanelSnapshot& out,
     }
     out.pageCount = pageIndex;
     out.cardCount = cardIndex;
-    if (rebuild) {
-        cache._snapshot = &out;
-        cache._revision = revision;
-        ++cache._rebuildCount;
-    }
     return true;
 }
 
@@ -2926,6 +3450,12 @@ bool ScreenPanelManager::dispatchAction(const char* cardId, ScreenActionKind kin
             error = "CONTROL_PANEL_REVISION_UNCONFIRMED"; return false;
         }
         const String systemActionId = selected["systemActionId"] | "";
+#if FASTBEE_JC_V3_APP
+        if (systemActionId == "jc-snapshot") {
+            error = "JC_SNAPSHOT_PHYSICAL_ONLY";
+            return false;
+        }
+#endif
         if (systemActionId != "restart") {
             if (kind != ScreenActionKind::SYSTEM_ACTION) {
                 error = "Action kind does not match the saved system card";

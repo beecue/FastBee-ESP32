@@ -286,6 +286,50 @@
                                             <option value="2">偶校验</option>
                                         </select>
                                     </div>
+                                    <!-- ext:uartFrames:start -->
+                                    <div class="fb-form-group">
+                                        <label for="uart-frame-mode">数据格式</label>
+                                        <select id="uart-frame-mode">
+                                            <option value="0">普通串口</option>
+                                            <option value="1">自定义二进制帧</option>
+                                    <!-- ext:uartFrames:end -->
+                                    <!-- ext:loraUart:start -->
+                                            <option value="2">LoRa 透传温度 T1（只收）</option>
+                                    <!-- ext:loraUart:end -->
+                                    <!-- ext:uartFrames:start -->
+                                        </select>
+                                        <div data-frame-for="12" class="fb-hidden">
+                                            <p>须先启用对应功能。专用串口只读缓存，不进入普通串口规则。使用 8 数据位和 9600 至 115200 波特率。更改格式请新建实例。</p>
+                                            <label for="uart-frame-period">发送周期（秒，超过三个周期失效）</label>
+                                            <input id="uart-frame-period" type="number" min="1" max="65535" data-frame-key="framePeriod">
+                                        </div>
+                                        <div data-frame-for="1" class="fb-hidden">
+                                            <label for="uart-frame-head">起始字节（十进制 0 至 255）</label>
+                                            <input id="uart-frame-head" type="number" min="0" max="255" data-frame-key="frameHead">
+                                            <label for="uart-frame-length">载荷长度（2 至 96，0 表示帧头后跟 1 字节长度）</label>
+                                            <input id="uart-frame-length" type="number" min="0" max="96" value="0" data-frame-key="frameLength">
+                                            <label for="uart-frame-offset">有符号 16 位字段在载荷内的字节偏移</label>
+                                            <input id="uart-frame-offset" type="number" min="0" max="94" value="0" data-frame-key="frameOffset">
+                                            <label for="uart-frame-endian">字段字节序</label>
+                                            <select id="uart-frame-endian" data-frame-key="frameLittle">
+                                                <option value="0">高位在前</option>
+                                                <option value="1">低位在前</option>
+                                            </select>
+                                            <p>帧尾固定 CRC-16/CCITT-FALSE，高位在前。发送仅限串口发送动作中的固定载荷，如 frame:0102。</p>
+                                        </div>
+                                    <!-- ext:uartFrames:end -->
+                                    <!-- ext:loraUart:start -->
+                                        <div data-frame-for="2" class="fb-hidden">
+                                            <p>需另启用 LoRa 透传。重启、重新启用或换节点前，先在发送端改用全机更大批次并同步填写。批次不可回绕。校验码无法证明发送方身份。</p>
+                                            <label for="uart-frame-node">已确认节点（1 至 65535）</label>
+                                            <input id="uart-frame-node" type="number" min="1" max="65535" data-frame-key="frameNode">
+                                            <label for="uart-frame-batch">已确认发送批次（1 至 65535，递增）</label>
+                                            <input id="uart-frame-batch" type="number" min="1" max="65535" data-frame-key="frameBatch">
+                                        </div>
+                                    <!-- ext:loraUart:end -->
+                                    <!-- ext:uartFrames:start -->
+                                    </div>
+                                    <!-- ext:uartFrames:end -->
                                 </div>
 
                                 <!-- I2C参数 -->
@@ -579,7 +623,7 @@
                                     </details>
                                     <details id="display-rgb-fields" class="adc-advanced-params is-hidden">
                                         <summary>RGB 时序与控制器</summary>
-                                        <p class="u-hint">按屏幕数据手册填写 D0-D15、时序和控制器参数。初始化序列仅支持 ST7701 type1；不自动选择开发板接线。</p>
+                                        <p class="u-hint">按面板资料核对 D0-D15、时序和控制器。直连 RGB 无命令线，不自动选择开发板接线。</p>
                                         <div id="display-rgb-inputs" class="fb-grid-2"></div>
                                     </details>
                                     <details id="display-touch-fields" class="adc-advanced-params is-hidden">
@@ -779,9 +823,9 @@
                                         </div>
                                         <div class="fb-form-group">
                                             <label for="lcd1602-address">I2C 地址</label>
-                                            <input id="lcd1602-address" type="text" value="0x27" inputmode="text"
-                                                pattern="^(0[xX][0-9a-fA-F]{2}|0)$" placeholder="0x27 或 0">
-                                            <small>填 0 自动探测；也可使用 0x20-0x27 或 0x38-0x3F。</small>
+                                            <input id="lcd1602-address" type="text" value="" inputmode="text"
+                                                pattern="^(0[xX][0-9a-fA-F]{2}|[0-9]{2})$" placeholder="核实后填写，如 0x27">
+                                            <small>按背包型号和地址跳线填写 0x20-0x27 或 0x38-0x3F。仅有应答无法确认型号。</small>
                                         </div>
                                     </div>
                                     <label class="fb-checkbox">

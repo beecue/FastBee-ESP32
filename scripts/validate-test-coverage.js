@@ -14,6 +14,95 @@ const TEST_ALL_FILE = path.join(ROOT_DIR, 'scripts', 'test-all.ps1');
 const EXCLUDED_TEST_DIRS = new Set(['browser', 'e2e', 'fixtures', 'mocks', 'test_embedded', 'unit']);
 const CRITICAL_REGRESSION_CONTRACTS = [
     {
+        name: 'Driver bench plans, independent physical evidence and continuous soak',
+        files: {
+            'package.json': ['test:hardware:offline', 'test_driver_hil_evidence.cjs', 'test_driver_hil_soak.cjs'],
+            'scripts/driver-inventory.js': ['validateFieldReceipts'],
+            'test/unit/test_driver_hil.cjs': ['AUTHORIZATION_WINDOW', 'VERSION_MISMATCH', 'INCOMPLETE_BODY'],
+            'test/unit/test_driver_hil_evidence.cjs': ['APPLICATION_REQUIRED', 'SOAK_IDENTITY',
+                'NO_DISTINCT_STIMULUS', 'FIELD_MISMATCH', 'MISSING_OR_REUSED_PROOF', 'ACTION_RESULT',
+                'RECOVERY_BUDGET', 'RESTORE_MISMATCH', 'FIELD_HASH', 'SOAK_PLAN_DRIFT', 'SOAK_SESSION'],
+            'test/unit/test_driver_hil_soak.cjs': ['evaluateSoak', 'makeSoak', 'clearedWallMs',
+                'RECOVERY_DELTA', 'QUEUE_TIME', 'CONTINUITY'],
+            'test/unit/test_driver_hil_report.py': ['test_cannot_reuse_sample_from_before_clearance',
+                'test_reject_field_downgrades', 'test_fault_window_requires_recovery'],
+            'test/unit/test_driver_hil_purchase.py': ['test_three_views_agree',
+                'test_partial_inventory_confirmed_and_pending_are_disjoint', 'test_bundle_credit_is_unique_and_requires_parent',
+                'test_catalog_errors_and_formula_injection', 'test_stale_markdown_mapping_and_budget']
+        }
+    },
+    {
+        name: 'S3 display and touch compatibility',
+        files: {
+            'test/unit/test_spi_touch_extensions.py': ['test_st7796_windows_and_cleanup', 'test_cst816d_protocol_and_recovery',
+                'test_display_driver_build_matrix'],
+            'test/unit/test_rgb800_backend.py': ['test_direct_rgb_profile_rotation_pressure_and_reuse'],
+            'test/unit/test_peripheral_resource_planner.py': ['test_s3_extended_display_claims'],
+            'test/unit/test_screen_profile_web.cjs': ['st7796', 'cst816d', 'rgb_800x480']
+        }
+    },
+    {
+        name: 'JC1060 offline profile, display and factory partition protection',
+        files: {
+            'test/unit/test_jc_v3.py': ['test_sccb', 'test_sector_and_fs_budget', 'test_recovery_boundaries',
+                'test_v3_physical_table_unchanged', 'test_private_profile', 'test_still_lifecycle'],
+            'test/unit/cpp/jc_still.cpp': ['!still::pixels()', 'releaseFails', 'frame.received_size'],
+            'test/unit/cpp/jc_ov02c10.cpp': ['R::Mismatch', 'R::Cleanup', 'R::Transfer', 'R::Busy'],
+            'test/unit/cpp/jc_dsi_deadlines.c': ['MIPI_DSI_DT_DCS_SHORT_WRITE_0', 'host.type == 0x05'],
+            'test/unit/test_jc_layout.py': ['test_reject_c5_storage_overwrite', 'test_bad_or_ambiguous_reads',
+                'test_board_gpio_and_wrong_targets', 'test_rehearsal_includes_unpartitioned_tail'],
+            'test/unit/test_jc_dsi_patch.py': ['test_phy_fifo_deadlines_packing_and_partial_transfer_lockout',
+                'test_fails_closed_before_copy', 'test_staged_driver_and_build_selection'],
+            'test/unit/test_jc_build.py': ['test_board_and_revision_isolation', 'test_resolved_kconfig_mismatch_is_fatal',
+                'test_receipt_is_offline_only_and_rejects_drift'],
+            'test/unit/test_jc_display.py': ['test_backend_lifecycle_rotation_and_failures',
+                'test_rejected_persisted_config_cannot_release_board_pins'],
+            'test/unit/cpp/jc_display_harness.cpp': ['failCommand < 61', 'SCREEN_JC_COMMAND_FAILED', '0xe4724b23U'],
+            'test/unit/test_p4_application_probe.py': ['test_driver_receipt_checks_actual_camera_flags',
+                'test_hiwonder_driver_revision_cannot_select_partitions',
+                'test_driver_proof_rejects_nonloaded_and_nonexecutable_symbols',
+                'test_gc2145_control_requires_sdk_without_fastbee_camera', 'test_synthetic_camera_cannot_link'],
+            'test/unit/test_screen_renderer_raster.py': ['test_validate_save_and_cold_boot',
+                'test_five_pages_render_offline_after_cold_boot'],
+            'test/unit/cpp/screen_jc_layout_harness.cpp': ['manager.saveConfig(', 'manager.getActiveSnapshot('],
+            'test/unit/cpp/screen_jc_raster.inc': ['StripeRenderer renderer', 'renderStripes(snapshot, 31)'],
+            'test/unit/test_gt911_backend.py': ['SCREEN_TOUCH_JC_RESOLUTION', '1023-x,599-y,x'],
+            'test/unit/test_osptek_audio.py': ['test_jc_audio_worker_with_direct_amplifier']
+        }
+    },
+    {
+        name: 'Camera presence baseline, count windows and single uplink ownership',
+        files: {
+            'test/unit/cpp/camera_slot.h': ['CAMERA_SLOT_BUSY', 'CAMERA_REFERENCE_IN_USE',
+                'Camera::applyInstance', 'owner.calls == 0', 'PIN_HARD_FORBIDDEN', 'PeripheralWriteVerifier'],
+            'test/unit/cpp/peripheral_persistence_roundtrip_harness.cpp.in': ['"downgrade"', 'reader._configurationReadOnly'],
+            'test/unit/cpp/peripheral_config_import_harness.cpp.in': ['CONFIG_INCOMPATIBLE_READ_ONLY'],
+            'test/unit/test_peripheral_config_import.py': ['def test_camera_slot', 'CameraConfigImportTests'],
+            'test/unit/test_web_private_properties.cjs': ['checkCameraSlot', 'result.requests[0].slotId'],
+            'test/unit/cpp/camera_digest.cpp': ['endpoint.pump', 'endpoint.registered', 'Mode::LegacyMd5',
+                'Mode::Md5Auth', 'Mode::Sha256', 'nc=00000002', 'out.view().empty()'],
+            'test/unit/cpp/camera_sip.cpp': ['dialog.pump', 'State::AwaitAck', 'status() == 486',
+                'status() == 487', 'status() == 503', 'udp.read', 'client.query', 'client.registered'],
+            'test/unit/test_camera_bsp.py': ['test_ambiguous_board_blocks_generation','test_check_resolved_settings'],
+            'test/unit/test_camera_ui.cjs': ['chromium', 'passwordConfigured', 'unlink'],
+            'test/unit/cpp/camera_runtime.cpp': ['checkLease', 'owner.supervise', 'beginSettingsWrite', 'owner.shutdown'],
+            'test/unit/cpp/camera_settings.cpp': ['afterUnlink.load', 'Commit::Unconfirmed'],
+            'test/unit/test_camera.py': ['def test_channel_settings', 'def test_board_owner_and_detector',
+                'def test_camera_transitions', 'def test_packet_bounds',
+                'def test_sip_dialog', 'def test_udp_loopback',
+                'def test_digest_policy', 'def test_digest_udp_registration', 'def test_udp_video_decode',
+                'hmac.compare_digest',
+                'def test_decode_round_trip', 'def test_service_profiles', 'camera_harness.exe', 'camera_media.exe'],
+            'test/unit/cpp/camera_media.cpp': ['PsRtp::MaxAccessUnit', 'R::Interrupted', 'R::NeedKeyframe'],
+            'test/unit/cpp/camera_capture.cpp': ['R::InvalidFrame', 'VIDIOC_STREAMOFF', 'opens == closes',
+                'rgbFaults()', 'Damage::BadIndex', 'Damage::Short', 'Damage::Long', 'closeError = true'],
+            'test/unit/cpp/camera_service.cpp': ['Gb::PlayOffer::parse', 'service.needsRestart()',
+                'service.detecting()', 'S::CleanupPending', 'Q::Keepalive', 'r.exhausted()'],
+            'test/unit/cpp/camera_harness.cpp': ['Presence::CountReached', 'Presence::State::Unknown',
+                'R::Duplicate', 'R::Busy', 'P::Stuck', 'E::CaptureError', 'E::Recovered']
+        }
+    },
+    {
         name: 'OSPTEK local speech, cancellation and text fallback preserve one turn',
         files: {
             'test/unit/test_voice_local_speech.py': ['def test_local_results_and_trimmed_profiles'],
@@ -648,9 +737,18 @@ const CRITICAL_REGRESSION_CONTRACTS = [
         name: 'feature persistence and factory reset durability',
         files: {
             'test/unit/test_feature_config_persistence_contract.py': [
+                'def test_effective_registry_board_profiles',
                 'def test_registry_factory_config_and_fixture_have_identical_keys',
                 'def test_manager_writes_full_snapshot_and_normalizes_sparse_files',
                 'def test_network_mdns_compatibility_field_is_synchronized_to_features'
+            ],
+            'test/unit/cpp/feature_boot_snapshot_harness.cpp': [
+                'static void highestBitRoundTrip()',
+                'static void failedWriteNeverGrantsAdmission()',
+                'static void transactionAdmission()'
+            ],
+            'test/test_mcp_config_apply.cpp': [
+                'void test_feature_peripheral_rule_failures_do_not_replay_writes()'
             ],
             'test/unit/test_network_mdns_feature_contract.py': [
                 'def test_sparse_snapshot_keeps_missing_mdns_eligible_for_legacy_migration',
@@ -1260,11 +1358,20 @@ function validateFirmwareMatrix(issues) {
     const ciEnvs = extractCiFirmwareEnvironments(ciText);
     if (ciEnvs.length === 0) issues.push('.github/workflows/ci.yml: firmware-build matrix is missing or empty');
     validateSameSet('.github/workflows/ci.yml firmware-build matrix', ciEnvs, platformioEnvs, issues);
-    if (!ciText.includes('pio run -e ${{ matrix.environment }} --target buildfs')) {
-        issues.push('.github/workflows/ci.yml: firmware matrix must build LittleFS for every environment');
-    }
-    if (!ciText.includes('test-build-artifacts.js --env=${{ matrix.environment }} --current-build')) {
-        issues.push('.github/workflows/ci.yml: firmware matrix must validate each current build artifact set');
+    const firmwareJob = ciText.split(/^  (?=[\w-]+:\s*$)/m).find(part => part.startsWith('firmware-build:')) || '';
+    const firmwareSteps = firmwareJob.split(/\r?\n/).map(line => line.trim());
+    let previous = -1;
+    for (const command of [
+        'npm run prepare:idf',
+        'run: npm run test:firmware -- ${{ matrix.environment }}',
+        'run: ./scripts/build-all-artifacts.ps1 -Environments ${{ matrix.environment }} -SkipBuild',
+        'path: dist/firmware/all-latest/'
+    ]) {
+        previous = firmwareSteps.indexOf(command, previous + 1);
+        if (previous === -1) {
+            issues.push('.github/workflows/ci.yml: missing or out-of-order ESP-IDF matrix step: ' + command);
+            break;
+        }
     }
     [
         'node scripts/test-web-profile.js',
@@ -1446,8 +1553,12 @@ function validateHostRegressionRegistration(issues, summary) {
     if (!/^\s*run:\s*npm run test:regression\s*$/m.test(ciText)) {
         issues.push('.github/workflows/ci.yml: regression job must run npm run test:regression');
     }
-    if (!/^\s*run:\s*npm run test:e2e:collect\s*$/m.test(ciText) ||
-        !/^\s*run:\s*npm ci --prefix test\/browser\s*$/m.test(ciText)) {
+    const browserJob = ciText.split(/^  (?=[\w-]+:\s*$)/m)
+        .find((part) => part.startsWith('browser-test-collection:')) || '';
+    const collect = browserJob.search(/^\s*run:\s*npm run test:e2e:collect\s*$/m);
+    const setup = browserJob.slice(0, collect);
+    if (collect < 0 || !/^ +(?:run: )?npm ci *\r?$/m.test(setup) ||
+        !/^ +(?:run: )?npm ci --prefix test\/browser *\r?$/m.test(setup)) {
         issues.push('.github/workflows/ci.yml: browser test collection must install its isolated dependencies and parse every spec');
     }
     const testAllText = readText(TEST_ALL_FILE);

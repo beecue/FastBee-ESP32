@@ -8,9 +8,6 @@
 #include "core/PeripheralActionContract.h"
 #include "core/ThermostatConfig.h"
 #include "core/RuntimeFeatureManager.h"
-#include "core/RuleScriptConfigValidation.h"
-#include "core/RuleScriptManager.h"
-#include "core/RuleScriptResources.h"
 #include "core/ResourceProfile.h"
 #include "core/SensorConfigSupport.h"
 #include "core/DriverRegistry.h"
@@ -20,6 +17,9 @@
 #include "utils/CheckedText.h"
 #if FASTBEE_ENABLE_RULE_SCRIPT
 #include "core/RuleScript.h"
+#include "core/RuleScriptConfigValidation.h"
+#include "core/RuleScriptManager.h"
+#include "core/RuleScriptResources.h"
 #endif
 #if FASTBEE_ENABLE_SCREEN_PANEL
 #include "core/ScreenPanelManager.h"
@@ -110,7 +110,7 @@ struct Graph {
         return peripheral&&peripheral->enabled&&isGpioDigitalInputType(peripheral->type);
     }
 };
-bool validateFeatures(Graph& graph,String& error){
+bool validateFeatures(Graph& graph,String& error,bool preserveManagedFeatureIntent){
     const auto root=graph.features.as<JsonObjectConst>();
     if(root.isNull())return true; // Absent file uses registered defaults.
     if(root["version"]!=1||!root["features"].is<JsonObjectConst>())return fail(error,"MIGRATION_FEATURE_SCHEMA");
@@ -123,8 +123,26 @@ bool validateFeatures(Graph& graph,String& error){
         for(size_t i=0;i<manager.featureCount();++i)if(!strcmp(manager.getFeatureAt(i)->key,row.key().c_str())){
             feature=manager.getFeatureAt(i);featureIndex=i;
         }
-        if(!feature)return fail(error,"MIGRATION_FEATURE_UNKNOWN");
         const bool enabled = row.value()["enabled"].as<bool>();
+        if(!feature){
+            if(preserveManagedFeatureIntent&&!strcmp(row.key().c_str(),"camera")&&
+               manager.matchesDormantCameraChoice(enabled))continue;
+            if(preserveManagedFeatureIntent&&manager.matchesDormantRadioChoice(row.key().c_str(),enabled))continue;
+            if(preserveManagedFeatureIntent&&manager.matchesDormantExtensionChoice(row.key().c_str(),enabled))continue;
+            return fail(error,"MIGRATION_FEATURE_UNKNOWN");
+        }
+        if(manager.isLocalExtension(feature->key)&&enabled!=manager.isUserEnabled(feature->key))
+            return fail(error,"MIGRATION_FEATURE_UNAVAILABLE");
+#if FASTBEE_ENABLE_WIFI_CSI || FASTBEE_ENABLE_ESP_NOW
+        if(manager.isRadioTrial(feature->key)&&enabled!=manager.isUserEnabled(feature->key))
+            return fail(error,"MIGRATION_FEATURE_UNAVAILABLE");
+#endif
+        // An MCP snapshot carries the full device intent. Unavailable rows
+        // may only echo the saved value and never grant a graph capability.
+        if(preserveManagedFeatureIntent&&!feature->compiled){
+            if(enabled!=manager.isUserEnabled(feature->key))return fail(error,"MIGRATION_FEATURE_UNAVAILABLE");
+            continue;
+        }
         if(enabled&&((feature->displayName && !feature->compiled)||
            (feature->dependsOn&&*feature->dependsOn&&!graph.feature(feature->dependsOn))))
             return fail(error,"MIGRATION_FEATURE_UNAVAILABLE");
@@ -305,7 +323,8 @@ bool validateGraph(const Manifest& manifest,void* opaque,String& error){
     if(!review.report)return fail(error,"MIGRATION_REVIEW_CONTEXT");
     try{
         Graph graph;MigrationJsonDocument document;
-        if(selected(manifest,1)&&(!readJson(effectivePath(manifest,1),graph.features,24576,error)||!validateFeatures(graph,error)))return false;
+        if(selected(manifest,1)&&(!readJson(effectivePath(manifest,1),graph.features,24576,error)||
+           !validateFeatures(graph,error,review.preserveManagedFeatureIntent)))return false;
         if(!validateDevice(manifest,error))return false;
         String uartPeripheralId;
         bool modbusEnabled=false;
@@ -315,7 +334,13 @@ bool validateGraph(const Manifest& manifest,void* opaque,String& error){
             if(!readModbusReviewGraph(rtu,graph.modbus))return fail(error,"MIGRATION_MODBUS_BASELINE_SCHEMA");
             uartPeripheralId=rtu["peripheralId"]|"";
             modbusEnabled=rtu["enabled"]|false;
-            if(rtu["enabled"]|false){
+            if(selected(manifest,9)&&modbusEnabled&&rtu["mode"]=="slave"){
+#if FASTBEE_MODBUS_SLAVE_ENABLE
+                if(!graph.feature("modbusSlave"))
+#endif
+                    return fail(error,"MIGRATION_MODBUS_FEATURE_DISABLED");
+            }
+            if(graph.modbus.master){
                 for(JsonObjectConst task:rtu["master"]["tasks"].as<JsonArrayConst>()){
                     if(!(task["enabled"]|true))continue;
                     for(JsonObjectConst mapping:task["mappings"].as<JsonArrayConst>()){
@@ -373,6 +398,17 @@ bool validateGraph(const Manifest& manifest,void* opaque,String& error){
             if(!peripheral.enabled)continue;
             const char* feature=nullptr;
             switch(peripheral.type){
+#if FASTBEE_ENABLE_UART_FRAMES
+                case PeripheralType::UART:
+                    if(peripheral.params.uart.frame.mode){
+                        feature="uartFrames";
+#if FASTBEE_ENABLE_LORA_UART
+                        if(peripheral.params.uart.frame.mode==FastBee::UartFrames::LoRa&&!graph.feature("loraUart"))
+                            return fail(error,"MIGRATION_PERIPHERAL_FEATURE_DISABLED");
+#endif
+                    }
+                    break;
+#endif
                 case PeripheralType::LCD:feature="lcd";break;
                 case PeripheralType::LCD1602:feature="lcd1602";break;
                 case PeripheralType::DS1302_RTC:feature="ds1302";break;
@@ -424,22 +460,22 @@ bool validateGraph(const Manifest& manifest,void* opaque,String& error){
             if(selected(manifest,6))return fail(error,"MIGRATION_HISTORY_UNAVAILABLE");
 #endif
         }
+#if FASTBEE_ENABLE_RULE_SCRIPT
         if(selected(manifest,4)){
             if(!readJson(effectivePath(manifest,4),document,RuleScriptImportMaxBytes,error))return false;
             if(!document.isNull()&&!(document.size()==1&&document["rules"].isNull())){
-#if FASTBEE_ENABLE_RULE_SCRIPT
-            RuleScriptMap<String,RuleScript> scripts;
-            if(!ruleScriptCandidateMemory<decltype(scripts)>(document.as<JsonVariantConst>(),true))return fail(error,"MIGRATION_RULE_SCRIPT_MEMORY");
-            if(!parseRuleScriptImport<RuleScript,String>(document.as<JsonVariantConst>(),scripts,error))return false;
-            for(const auto& entry:scripts)if(entry.second.enabled&&!graph.feature("ruleScript"))return fail(error,"MIGRATION_RULE_SCRIPT_DISABLED");
-#else
-            if(selected(manifest,4))return fail(error,"MIGRATION_RULE_SCRIPT_UNAVAILABLE");
-#endif
-        }
+                RuleScriptMap<String,RuleScript> scripts;
+                if(!ruleScriptCandidateMemory<decltype(scripts)>(document.as<JsonVariantConst>(),true))return fail(error,"MIGRATION_RULE_SCRIPT_MEMORY");
+                if(!parseRuleScriptImport<RuleScript,String>(document.as<JsonVariantConst>(),scripts,error))return false;
+                for(const auto& entry:scripts)if(entry.second.enabled&&!graph.feature("ruleScript"))return fail(error,"MIGRATION_RULE_SCRIPT_DISABLED");
+            }
         } else {
             for(const auto& entry:RuleScriptManager::getInstance().getRulesRef())
                 if(entry.second.enabled&&!graph.feature("ruleScript"))return fail(error,"MIGRATION_RULE_SCRIPT_DISABLED");
         }
+#else
+        if(selected(manifest,4))return fail(error,"MIGRATION_RULE_SCRIPT_UNAVAILABLE");
+#endif
         if(selected(manifest,7)){
 #if FASTBEE_ENABLE_IR_REMOTE
             if(rulesPath.isEmpty())return fail(error,"MIGRATION_IR_EXECUTION_CONFIG_REQUIRED");

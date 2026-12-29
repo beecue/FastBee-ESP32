@@ -9,7 +9,7 @@ bool isAnalogInput(PeripheralType type) {
 bool analogOwner(const PeripheralConfig& config, FastBee::ResourceConsumerIdentity& owner) {
     return owner.assign(FastBee::ResourceConsumerRole::Peripheral, config.id.c_str());
 }
-float convertAnalogRaw(const PeripheralConfig& config, uint16_t raw,
+float convertAnalogDiagnostic(const PeripheralConfig& config, uint16_t raw,
                        AnalogInputQuality* quality = nullptr, float* pinVoltage = nullptr) {
     if (pinVoltage) *pinVoltage = NAN;
     const auto& adc = config.params.adc;
@@ -27,6 +27,15 @@ float convertAnalogRaw(const PeripheralConfig& config, uint16_t raw,
         *pinVoltage = raw * positiveAnalogConfigValue(adc.vRef, 3.3f) / ((1UL << bits) - 1);
     }
     return convertAnalogInputRaw(config, raw, quality);
+}
+// Preserve raw diagnostics while keeping wiring faults out of rule inputs.
+float convertAnalogRaw(const PeripheralConfig& config, uint16_t raw,
+                       AnalogInputQuality* quality = nullptr, float* pinVoltage = nullptr) {
+    AnalogInputQuality status = AnalogInputQuality::READ_FAILED;
+    const float value = convertAnalogDiagnostic(config, raw, &status, pinVoltage);
+    if (quality) *quality = status;
+    return status == AnalogInputQuality::DISCONNECTED || status == AnalogInputQuality::SHORT_CIRCUIT
+        ? NAN : value;
 }
 uint16_t filterAnalogSamples(uint16_t* samples, uint8_t count, uint8_t mode) {
     if (mode == 1) {

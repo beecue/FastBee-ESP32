@@ -13,6 +13,9 @@
 #include "core/ModbusOrdinaryControl.h"
 #include "core/DisplayOutputTypes.h"
 #include "core/FeatureFlags.h"
+#if FASTBEE_MODBUS_SLAVE_ENABLE
+#include "core/ModbusUartBinding.h"
+#endif
 #include "core/CheckedActionTimer.h"
 #include <freertos/semphr.h>
 #include <freertos/queue.h>
@@ -138,6 +141,11 @@ public:
     const PeripheralConfig* getPeripheral(const String& id) const;
     bool getPeripheralSnapshot(const String& id, PeripheralConfig& snapshot,
                                uint32_t* sensorConfigVersion = nullptr) const;
+#if FASTBEE_MODBUS_SLAVE_ENABLE
+    bool bindModbusUartSnapshot(const String& id, PeripheralConfig& snapshot,
+                                FastBee::ModbusUartBinding& binding) const;
+    bool retireModbusSubDevices();
+#endif
     // Configuration review identity, valid only within this boot. Zero refuses
     // activation after lock failure or counter exhaustion; never wraps/reuses.
     uint64_t getConfigurationReviewVersion() const;
@@ -208,6 +216,11 @@ public:
     // Nonzero only for a currently owned generic UART hardware initialization.
     uint32_t getUartReceiveGeneration(const String& id) const;
     bool isUartEventOriginCurrent(const FastBee::UartEventOrigin& origin) const;
+#if FASTBEE_ENABLE_UART_FRAMES
+    void pollUartFrameReceiver(bool suspend);
+    bool readUartFrame(const String& id, uint32_t epoch, FastBee::UartFrames::Sample& sample);
+    bool sendUartFrame(const String& id, uint32_t epoch, const String& literal);
+#endif
     TwoWire* getManagedI2cWire(const String& id);
     bool resolveI2cConfig(const PeripheralConfig& config, uint8_t& sda, uint8_t& scl,
                           uint32_t& frequency, String& errorMsg) const;
@@ -577,9 +590,13 @@ private:
     SemaphoreHandle_t _mutex = nullptr;
     uint64_t _configurationReviewVersion = 1; // Access only under _mutex.
     bool _configurationImportPending = false;
+    bool _configurationReadOnly = false;
 
     // 外设存储（T1：使用静态池 allocator，节点不再碎片化系统堆）
     PeripheralMap   peripherals;
+#if FASTBEE_MODBUS_SLAVE_ENABLE
+    bool modbusUartFrozenLocked(const String& id) const;
+#endif
     RuntimeStateMap runtimeStates;
     size_t _memorySuspendedCount = 0;
     // Protected by _mutex. Screen start waits outside this mutex; mutations
@@ -619,6 +636,13 @@ private:
              FastBee::SmallNodeAllocator<std::pair<const String, uint8_t>>> uartPortById;
     FastBee::UartPortLease uartPortLeases[FastBee::UartPortLease::PORT_COUNT];
     FastBee::UartReceiveGeneration uartReceiveGenerations;
+#if FASTBEE_ENABLE_UART_FRAMES
+    FastBee::UartFrames::Receiver uartFrameReceiver;
+    uint64_t uartFrameLastPoll = 0;
+#if FASTBEE_ENABLE_LORA_UART
+    FastBee::UartFrames::BatchFence uartFrameBatches;
+#endif
+#endif
 
     // Fixed ISR storage. The argument is an immutable generation token, never
     // a slot pointer that a late callback could mistake for a replacement.

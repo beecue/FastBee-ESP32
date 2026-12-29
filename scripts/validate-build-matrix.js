@@ -1038,7 +1038,8 @@ function main() {
     const firmwareEnvs = allPlatformioEnvs.filter((envName) => envName !== 'native');
     const releaseEnvs = firmwareEnvs.filter((envName) => !SPECIAL_PURPOSE_ENVS.includes(envName));
     const defaultEnvs = extractIniList(platformioText, 'platformio', 'default_envs');
-    const testAllEnvs = extractPowerShellStringArray(testAllText, 'Environments');
+    const sampleEnvs = extractPowerShellStringArray(testAllText, 'Environments');
+    const testAllEnvs = extractPowerShellStringArray(testAllText, 'ReleaseEnvironments');
     const buildAllEnvs = extractPowerShellStringArray(buildAllText, 'Environments');
     const outputNameByEnv = extractPowerShellHashtable(buildAllText, 'OutputNameByEnv');
     const hardwareByEnv = extractPowerShellHashtable(buildAllText, 'HardwareByEnv');
@@ -1062,10 +1063,19 @@ function main() {
         }
     });
 
-    // 发布流水线脚本只覆盖出厂环境（不含开发/参考板）
-    validateNoDuplicates(`${rel(TEST_ALL_PATH)} default Environments`, testAllEnvs, issues);
+    // 日常抽测和全量归档分开校验。两种入口均不允许把专版或待验目标加入通用矩阵。
+    const { parseOptions } = require('./run-firmware-tests');
+    validateNoDuplicates(`${rel(TEST_ALL_PATH)} default Environments`, sampleEnvs, issues);
+    validateSameSet(`${rel(TEST_ALL_PATH)} default Environments`, sampleEnvs, parseOptions([]).environments, issues);
+    if (!sampleEnvs.length || sampleEnvs.length >= releaseEnvs.length || setDifference(sampleEnvs, releaseEnvs).length) {
+        issues.push(`${rel(TEST_ALL_PATH)}: default environments must be a nonempty subset of release targets`);
+    }
+    for (const flag of ['--all', '--archive-only']) {
+        validateSameSet(`run-firmware-tests.js ${flag}`, parseOptions([flag]).environments, releaseEnvs, issues);
+    }
+    validateNoDuplicates(`${rel(TEST_ALL_PATH)} ReleaseEnvironments`, testAllEnvs, issues);
     validateNoDuplicates(`${rel(BUILD_ALL_PATH)} default Environments`, buildAllEnvs, issues);
-    validateSameSet(`${rel(TEST_ALL_PATH)} default Environments`, testAllEnvs, releaseEnvs, issues);
+    validateSameSet(`${rel(TEST_ALL_PATH)} ReleaseEnvironments`, testAllEnvs, releaseEnvs, issues);
     validateSameSet(`${rel(BUILD_ALL_PATH)} default Environments`, buildAllEnvs, releaseEnvs, issues);
     validateMapCoverage(`${rel(BUILD_ALL_PATH)} OutputNameByEnv`, outputNameByEnv, releaseEnvs, issues);
     validateMapCoverage(`${rel(BUILD_ALL_PATH)} HardwareByEnv`, hardwareByEnv, releaseEnvs, issues);
@@ -1100,7 +1110,7 @@ function main() {
         process.exit(1);
     }
 
-    console.log(`FastBee build matrix OK: firmwareEnvs=${firmwareEnvs.length}, releaseEnvs=${releaseEnvs.length}, default=${defaultEnvs.join(',')}`);
+    console.log(`FastBee build matrix OK: firmwareEnvs=${firmwareEnvs.length}, releaseEnvs=${releaseEnvs.length}, default=${defaultEnvs.join(',')}, sample=${sampleEnvs.join(',')}`);
 }
 
 if (require.main === module) main();

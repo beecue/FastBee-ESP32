@@ -6,13 +6,20 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { ASSET_CAPABILITY_REQUIREMENTS, CAPABILITY_MACROS, capabilityRuleSatisfied,
+const { ASSET_CAPABILITY_REQUIREMENTS, CAPABILITY_MACROS: baseMacros, capabilityRuleSatisfied,
     parseIni, resolveBuildFlagsFromIni, resolveWebBuildContext } = require('./web-profile');
 
+const { macros: optionalMacros } = require('./optional-device-features');
+
+// Include custom build switches without adding them to the default Web capability fingerprint.
+for (const [name, macro] of Object.entries(optionalMacros)) {
+    if (Object.hasOwn(baseMacros, name) && baseMacros[name] !== macro) throw new Error('Inconsistent capability ' + name);
+}
+const CAPABILITY_MACROS = { ...baseMacros, ...optionalMacros };
 const ROOT = path.resolve(__dirname, '..');
 const OUTPUT = 'docs/generated-build-capabilities.md';
 const MARKER = '<!-- generated: scripts/generate-build-capabilities.js; do not edit tables -->';
-const SOURCES = ['platformio.ini', 'scripts/web-profile.js', 'scripts/generate-build-capabilities.js'];
+const SOURCES = ['platformio.ini', 'scripts/web-profile.js', 'scripts/optional-device-features.js', 'scripts/generate-build-capabilities.js'];
 const normalize = (text) => String(text).replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
 const hash = (text) => crypto.createHash('sha256').update(normalize(text), 'utf8').digest('hex');
 
@@ -87,7 +94,7 @@ function render(report) {
     lines.push('', '## AI 助手能力语义', '',
         '以下派生状态由上方构建宏与 Web 资产规则显式计算，不是独立构建宏。',
         'FASTBEE_ENABLE_AI 显示“未声明”不得读作设备没有 AI 助手：该宏在 FeatureFlags.h 的固件默认值为 0（不编译本地模型对话 job），',
-        '与 Web resolver 的按 false 处理一致；设备配置中的 MCP 页签由 FASTBEE_ENABLE_MCP_CONFIG 承载，unified_flags 已对全部正式环境显式声明 =1。',
+        '与 Web resolver 的按 false 处理一致。正式环境均关闭本地对话，设备配置中的 MCP 页签由 FASTBEE_ENABLE_MCP_CONFIG 承载，unified_flags 已对全部正式环境显式声明 =1。',
         '旧 AI 工作台菜单和页面不再发布；MCP 分片与运行时只按 mcpConfigBridge 发布。出厂 device.json 的 ai 子对象预置在线助手地址与 MCP 基地址。', '',
         '| 派生能力 | ' + report.environments.map((env) => cell(env.environment)).join(' | ') + ' |',
         '| --- | ' + report.environments.map(() => '---').join(' | ') + ' |');

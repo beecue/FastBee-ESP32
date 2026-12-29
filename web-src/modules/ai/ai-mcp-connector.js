@@ -62,7 +62,7 @@
         'network.networks.2.password', 'ai.apiKey', 'weather.sources.local.apiKey'];
     var ALLOWED_JOB_KEYS = ['jobId', 'type', 'section', 'peripheralId', 'idempotencyKey', 'deadlineAt', 'leaseExpiresAt',
         'status', 'duplicate', 'draftId', 'baseRevision', 'currentRevision', 'approvalHash', 'deviceIdempotencyKey',
-        'operations', 'operationId', 'action', 'target', 'parameters', 'channel', 'startAddress'];
+        'operations', 'operationId', 'action', 'target', 'parameters', 'channel', 'startAddress', 'kind', 'page', 'sourceRef'];
     var FORBIDDEN_JOB_KEYS = ['url', 'method', 'headers', 'body', 'path'];
     var UNCERTAIN_RESULT_JOB_TYPES = ['device.config.apply', 'device.config.rollback', 'device.config.readback',
         'device.maintenance.execute'];
@@ -84,6 +84,7 @@
     var capTimer = null;
     var retryTimer = null;
     var consecutiveErrors = 0;
+    var heartbeatFailures = 0;
     var refreshFailures = 0;
     var lastState = 'online';
     var sampleTimer = null;
@@ -93,9 +94,11 @@
     var lastHeartbeatAt = 0;
     var lastHeartbeatError = '';
     var pollAwaitingRefresh = false;
+    var heartbeatAwaitingRefresh = false;
     var refreshInFlight = false;
     var activePollWaitMs = MAX_POLL_WAIT_MS;
     var enterpriseController = null;
+    var pairController = null;
     var voicePending = null;
 
     // ---------- 设备同源只读调用（页面现有认证，不引入新凭据） ----------
@@ -117,13 +120,13 @@
         return path.indexOf('/api/mcp/config/') === 0 || path.indexOf('/api/mcp/maintenance/') === 0;
     }
 
-    function _deviceGet(path) {
+    function _deviceGet(path, raw) {
         function unwrap(resp) {
             // /metrics is a raw JSON object. Older builds use the regular envelope.
             if (path === '/api/system/metrics' && resp && resp.heap && resp.success === undefined) return resp;
             if (_managedDevicePath(path)) return _unwrapManaged(path, resp);
             if (!resp || resp.success !== true) throw new Error('DEVICE_API_FAILED');
-            return resp.data;
+            return raw ? resp : resp.data;
         }
         if (typeof window.apiGet === 'function') {
             return Promise.resolve(window.apiGet(path, {}, _deviceTimeoutMs(path))).then(unwrap);
@@ -138,22 +141,7 @@
 
     /** 原始 body 读取（不解包 data）：/api/peripherals/types 的 profile/hardware 在 data 之外。 */
     function _deviceGetRaw(path) {
-        if (typeof window.apiGet === 'function') {
-            return Promise.resolve(window.apiGet(path)).then(function (resp) {
-                if (!resp || resp.success !== true) {
-                    throw new Error('DEVICE_API_FAILED');
-                }
-                return resp;
-            });
-        }
-        return window.fetch(path, { credentials: 'same-origin' }).then(function (resp) {
-            return resp.json().then(function (body) {
-                if (!resp.ok || !body || body.success !== true) {
-                    throw new Error('DEVICE_API_FAILED');
-                }
-                return body;
-            });
-        });
+        return _deviceGet(path, true);
     }
 
     function _deviceGetPeripheralConfig() {
@@ -269,6 +257,13 @@
 
     // 仅固定 Task 4 配置路由使用；结构化设备拒绝是已知失败，断连/无效正文是 UNKNOWN。
     function _devicePost(path, payload) {
+        // ManagedConfigApplyService counts the final envelope, including approval fields.
+        if ((path === '/api/mcp/config/preflight' || path === '/api/mcp/config/apply')
+                && _utf8Bytes(JSON.stringify(payload)) > 32768) {
+            var err = new Error('CAPACITY_EXCEEDED');
+            err.known = true;
+            return Promise.reject(err);
+        }
         if (typeof window.apiPostJson === 'function') {
             return Promise.resolve(window.apiPostJson(path, payload, _deviceTimeoutMs(path))).then(function (resp) {
                 return _unwrapManaged(path, resp);
@@ -339,6 +334,7 @@
     }
 
     function _clearSession() {
+        refreshInFlight = false;
         session = null;
         try {
             window.sessionStorage.removeItem(STORAGE_KEY);
@@ -438,9 +434,9 @@
         return total <= 96;
     }
 
-    async function _sequentialRequests(requests) {
-        var results = [];
-        for (var i = 0; i < requests.length; i++) {
+    async function _sequentialRequests(requests, results = []) {
+        var generation = sessionGeneration;
+        for (var i = 0; i < requests.length && generation === sessionGeneration; i++) {
             try { results.push(await requests[i]()); } catch { results.push(null); }
         }
         return results;
@@ -526,7 +522,7 @@
             : unescape(encodeURIComponent(json)).length;
     }
 
-    function _compactPeripheralCatalog(catalog) {
+    function _compactPeripheralCatalog(catalog, details) {
         if (!catalog || typeof catalog !== 'object' || !catalog.data || typeof catalog.data !== 'object') return catalog;
         var compact = {};
         if (typeof catalog.success === 'boolean') compact.success = catalog.success;
@@ -537,6 +533,15 @@
             compact.hardware = {};
             if (typeof catalog.hardware.maxGpio === 'number') compact.hardware.maxGpio = catalog.hardware.maxGpio;
             if (Array.isArray(catalog.hardware.reservedPins)) compact.hardware.reservedPins = catalog.hardware.reservedPins;
+            if (details) {
+                if (typeof catalog.hardware.chip === 'string') compact.hardware.chip = catalog.hardware.chip;
+                ['inputPins', 'outputPins'].forEach(function (key) {
+                    var pins = catalog.hardware[key];
+                    if (Array.isArray(pins) && pins.length <= 55 && pins.every(function (v) {
+                        return Number.isInteger(v) && v >= 0 && v <= 54;
+                    })) compact.hardware[key] = pins;
+                });
+            }
         }
         compact.data = {};
         Object.keys(catalog.data).forEach(function (group) {
@@ -549,6 +554,24 @@
                     .forEach(function (key) {
                         if (Object.prototype.hasOwnProperty.call(row, key)) output[key] = row[key];
                     });
+                if (details && (row.value === 39 || row.value === 56)) {
+                    ['slotId', 'featureKey', 'featureActive', 'uiRuntimeCompiled', 'usesNamedPins',
+                        'maxPages', 'maxCards', 'palette', 'pixelArt', 'requiredNamedPins', 'optionalNamedPins'].forEach(function (key) {
+                        if (Object.prototype.hasOwnProperty.call(row, key)) output[key] = row[key];
+                    });
+                    ['driverOptions', 'touchOptions'].forEach(function (key) {
+                        if (!Array.isArray(row[key]) || row[key].length > 16) return;
+                        output[key] = row[key].map(function (item) {
+                            var option = {};
+                            ['backend', 'driver', 'rgbInitProfile', 'requiresPsram', 'displayBackend', 'requiresCalibration',
+                                'minWidth', 'maxWidth', 'minHeight', 'maxHeight', 'spiFrequencyMax',
+                                'touchSpiFrequencyMin', 'requiresCommandBus', 'verificationStatus'].forEach(function (field) {
+                                if (item && Object.prototype.hasOwnProperty.call(item, field)) option[field] = item[field];
+                            });
+                            return option;
+                        });
+                    });
+                }
                 if (row.fields && typeof row.fields === 'object') {
                     output.fields = {};
                     Object.keys(row.fields).forEach(function (key) {
@@ -564,7 +587,7 @@
         return compact;
     }
 
-    function _buildCapabilities(sysCaps, catalog, execution, mcpCapabilities, summary) {
+    function _buildCapabilities(sysCaps, catalog, execution, mcpCapabilities, summary, refresh) {
         if (!sysCaps && !catalog && !execution && !mcpCapabilities) return null;
         var combined = {};
         if (sysCaps && typeof sysCaps === 'object') {
@@ -589,7 +612,7 @@
             if (typeof mcpCapabilities.revision === 'string') combined.configRevision = mcpCapabilities.revision;
         }
         if (catalog && typeof catalog === 'object') {
-            combined.peripheralCatalog = _compactPeripheralCatalog(catalog);
+            combined.peripheralCatalog = _compactPeripheralCatalog(catalog, true);
         } else {
             combined.peripheralCatalogAvailable = false;
         }
@@ -603,17 +626,22 @@
         if (execution && execution.oversize === true) {
             combined.executionCatalogOversize = true;
         }
+        var fw = summary && summary.device && summary.device.firmwareVersion;
+        if (refresh && typeof fw === 'string' && fw) combined.firmwareVersion = fw;
         try {
+            if (combined.peripheralCatalog && _utf8Bytes(JSON.stringify(combined)) > MAX_CAPABILITIES_BYTES) {
+                combined.peripheralCatalog = _compactPeripheralCatalog(catalog, false);
+            }
             if (_utf8Bytes(JSON.stringify(combined)) > MAX_CAPABILITIES_BYTES) {
                 delete combined.peripheralCatalog;
                 combined.peripheralCatalogAvailable = false;
                 combined.peripheralCatalogOversize = true;
             }
+            if (_utf8Bytes(JSON.stringify(combined)) <= MAX_CAPABILITIES_BYTES) return combined;
         } catch (e) {
-            delete combined.peripheralCatalog;
-            combined.peripheralCatalogAvailable = false;
+            // Even malformed upstream responses must stay within the connector limit.
         }
-        return combined;
+        return { peripheralCatalogAvailable: false, peripheralCatalogOversize: true, executionCatalogAvailable: false };
     }
 
     // 配对共享的设备信息采集：设备身份 + 系统能力 + 外设类型目录 + 执行目录 + MCP 能力
@@ -652,13 +680,9 @@
     // 自助配对码建立的会话持久化 selfService 标记，旧管理员会话 JSON 形状不变
     function _openPairSession(base, body, fallbackDeviceId, selfService) {
         if (body && body.connectorToken) {
-            cancelVoiceTrial();
-            sessionGeneration++;
-            // The pending heartbeat may remain scheduled, but its sample belongs to the previous pairing.
-            clearTimeout(sampleTimer);
-            sampleTimer = null;
-            resourceSample = null;
-            resourceSamplePending = false;
+            pairController = enterpriseController = null;
+            stop();
+            refreshInFlight = false;
             lastHeartbeatAt = 0;
             lastHeartbeatError = '';
             session = {
@@ -677,62 +701,51 @@
         return { ok: false, error: (body && body.code) || 'PAIR_FAILED' };
     }
 
-    // 配对请求公共段：配对码只进请求正文，绝不进 URL
-    function _pairRequest(base, path, code, device, selfService) {
-        if (!device.deviceId || !device.macAddress) {
-            return Promise.resolve({ ok: false, error: 'DEVICE_API_FAILED' });
-        }
-        var controller = selfService ? null : enterpriseController;
-        return _cloudPost(base + path, { code: code, origin: window.location.origin, device: device },
-            null, controller && controller.signal, false).then(function (resp) {
-                if (controller && controller.signal.aborted) return { ok: false };
-                if (resp.status === 200) return _openPairSession(base, resp.body, device.deviceId, selfService);
-                return { ok: false, error: (resp.body && resp.body.code) || 'PAIR_FAILED' };
-            });
-    }
-
     function cancelEnterprisePair() {
         if (enterpriseController) enterpriseController.abort();
         enterpriseController = null;
     }
 
     function pair(cloudBase, code, authorizationCode) {
-        if (!cloudBase || !code || !authorizationCode || typeof cloudBase !== 'string'
-                || typeof code !== 'string' || typeof authorizationCode !== 'string') {
+        return _pairRequest(cloudBase, code, false, authorizationCode);
+    }
+
+    function pairDeviceGenerated(cloudBase, code) {
+        return _pairRequest(cloudBase, code, true);
+    }
+
+    // 从身份采集到应答只允许一个配对请求。自助配对不发送企业授权码。
+    function _pairRequest(cloudBase, code, selfService, authorizationCode) {
+        if (!cloudBase || !code || typeof cloudBase !== 'string' || typeof code !== 'string'
+                || !selfService && (!authorizationCode || typeof authorizationCode !== 'string')) {
             return Promise.resolve({ ok: false, error: 'INVALID_ARGUMENT' });
         }
         var base = cloudBase.replace(/\/+$/, '');
-        cancelEnterprisePair();
-        var controller = enterpriseController = new AbortController();
+        var path = selfService ? '/connector/v1/device-pair' : '/connector/v1/pair';
+        _bindListeners();
+        if (pairController) pairController.abort();
+        var controller = pairController = new AbortController();
+        enterpriseController = selfService ? null : controller;
         var timeout = setTimeout(function () { controller.abort(); }, 90000);
         var cancelled = new Promise(function (resolve) {
             controller.signal.addEventListener('abort', function () { resolve({ ok: false }); }, { once: true });
         });
-        var request = _collectDeviceInfo().then(function (device) {
+        var request = _collectDeviceInfo().then(async function (device) {
             if (controller.signal.aborted) return { ok: false };
-            device.authorizationCode = authorizationCode;
-            return _pairRequest(base, '/connector/v1/pair', code, device);
+            if (!device.deviceId || !device.macAddress) return { ok: false, error: 'DEVICE_API_FAILED' };
+            if (!selfService) device.authorizationCode = authorizationCode;
+            var resp = await _cloudPost(base + path, { code: code, origin: window.location.origin, device: device },
+                null, controller.signal, false);
+            if (controller.signal.aborted) return { ok: false };
+            if (resp.status === 200) return _openPairSession(base, resp.body, device.deviceId, selfService);
+            return { ok: false, error: (resp.body && resp.body.code) || 'PAIR_FAILED' };
         }).catch(function () {
             return { ok: false, error: 'DEVICE_API_FAILED' };
         });
         return Promise.race([request, cancelled]).finally(function () {
             clearTimeout(timeout);
             code = authorizationCode = '';
-            if (enterpriseController === controller) enterpriseController = null;
-        });
-    }
-
-    // 设备自助配对码首次登记（Task 13）：与 pair() 采集完全相同的设备信息，
-    // 走云端 /connector/v1/device-pair，不携带公司授权码
-    function pairDeviceGenerated(cloudBase, code) {
-        if (!cloudBase || !code || typeof cloudBase !== 'string' || typeof code !== 'string') {
-            return Promise.resolve({ ok: false, error: 'INVALID_ARGUMENT' });
-        }
-        var base = cloudBase.replace(/\/+$/, '');
-        return _collectDeviceInfo().then(function (device) {
-            return _pairRequest(base, '/connector/v1/device-pair', code, device, true);
-        }).catch(function () {
-            return { ok: false, error: 'DEVICE_API_FAILED' };
+            if (pairController === controller) pairController = enterpriseController = null;
         });
     }
 
@@ -763,7 +776,7 @@
             return !!(running && session && session.token && session.deviceId && !session.selfService &&
                 !document.hidden && session.cloudBase === base && new URL(base).origin === base &&
                 base.startsWith('https://') && session.tokenExpiresAt > now && session.sessionExpiresAt > now &&
-                !lastHeartbeatError && lastHeartbeatAt > 0 && now >= lastHeartbeatAt && now - lastHeartbeatAt <= 90000);
+                lastState === 'online' && !lastHeartbeatError && lastHeartbeatAt > 0 && now >= lastHeartbeatAt && now - lastHeartbeatAt <= 90000);
         } catch (_) { return false; }
     }
 
@@ -919,6 +932,35 @@
     }
 
     var JOB_HANDLERS = {
+        'device.screen.read': async function (job) {
+            if (!Number.isInteger(job.page) || job.page < 1 || job.page > 16 ||
+                !['choices','state','history'].includes(job.kind)) throw new Error('INVALID_ARGUMENT');
+            if (job.kind === 'history' && (typeof job.sourceRef !== 'string' ||
+                !/^[a-zA-Z0-9_.:-]{1,96}$/.test(job.sourceRef))) throw new Error('INVALID_ARGUMENT');
+            var revision = await readGlobalRevision();
+            var result = { revision: revision };
+            if (job.kind === 'choices') {
+                result.choices = await _deviceGet('/api/screen-panel/choices?kind=all&page=' + job.page + '&pageSize=25');
+                if (job.page === 1) {
+                    var devices = await _deviceGetPeripheralConfig();
+                    result.displays = devices.peripherals.filter(p => p.type === 56).map(p => ({
+                        id:p.id, name:p.name, type:56, enabled:p.enabled, params:{
+                            width:p.params?.width,height:p.params?.height,rotation:p.params?.rotation,
+                            driver:p.params?.driver,touch:p.params?.touch
+                        }
+                    }));
+                    var panel = await _deviceGet('/api/screen-panel/config');
+                    result.capabilities = panel.capabilities;
+                    result.application = panel.application;
+                }
+            } else if (job.kind === 'state') {
+                var state = await _deviceGet('/api/screen-panel/state');
+                result.state = {items:state.items || {}, clock:state.clock, available:state.available};
+                result.application = state.application;
+            } else result.history = await _deviceGet('/api/periph-exec/history?sourceRef=' + encodeURIComponent(job.sourceRef));
+            if (!revision || revision !== await readGlobalRevision()) throw new Error('CONFIG_REVISION_CONFLICT');
+            return result;
+        },
         'device.info.read': function () {
             return _deviceGet('/api/device/info');
         },
@@ -933,13 +975,7 @@
                 () => _deviceGet('/api/system/info?brief=1'),
                 () => _deviceGetRaw(EXEC_REVISION_PATH)
             ]).then(function (results) {
-                var combined = _buildCapabilities(results[0], results[1], results[2], results[4], results[3]);
-                if (combined && typeof combined === 'object'
-                        && !Object.prototype.hasOwnProperty.call(combined, 'firmwareVersion')) {
-                    var fw = results[3] && results[3].device && results[3].device.firmwareVersion;
-                    if (typeof fw === 'string' && fw) combined.firmwareVersion = fw;
-                }
-                return combined;
+                return _buildCapabilities(results[0], results[1], results[2], results[4], results[3], true);
             });
         },
         'device.execution-catalog.read': function () {
@@ -1050,10 +1086,11 @@
         // 有界 MQTT 连接测试：启动暂存探测后按 testId 有界轮询状态（不含任何秘密值；
         // 秘密由设备本地配置承载）。超时即失败，不自动重试、不自动重连循环。
         'device.mqtt.test': function (job) {
+            var generation = sessionGeneration;
             return _devicePost('/api/mcp/mqtt/test', {
                 draftId: job.draftId, baseRevision: job.baseRevision, operations: job.operations
             }).then(function (started) {
-                return _pollMqttTest(started.testId, job.deadlineAt, 0);
+                return _pollMqttTest(started.testId, job, generation);
             });
         },
         'device.maintenance.execute': function (job) {
@@ -1068,12 +1105,10 @@
     // 设备测试窗口 20 秒 + 余量；绝不超出任务截止时间
     var MQTT_TEST_MAX_WAIT_MS = 25000;
 
-    function _pollMqttTest(testId, deadlineAt, attempts) {
-        var now = Date.now();
-        var budget = typeof deadlineAt === 'number' ? deadlineAt - 2000 : now + MQTT_TEST_MAX_WAIT_MS;
-        if (now + MQTT_TEST_MAX_WAIT_MS < budget) budget = now + MQTT_TEST_MAX_WAIT_MS;
-        if (now >= budget) return Promise.reject(new Error('MQTT_TEST_TIMEOUT'));
-        return _deviceGet('/api/mcp/mqtt/test?testId=' + encodeURIComponent(testId)).then(function (data) {
+    async function _pollMqttTest(testId, job, generation) {
+        var budget = Math.min(Date.now() + MQTT_TEST_MAX_WAIT_MS, _expiresAt(job) - 2000);
+        while (generation === sessionGeneration && Date.now() < budget) {
+            var data = await _deviceGet('/api/mcp/mqtt/test?testId=' + encodeURIComponent(testId));
             if (!data || typeof data !== 'object') throw new Error('DEVICE_API_FAILED');
             if (data.finished === true) {
                 var connected = data.connected === true && data.restoreBlocked !== true;
@@ -1083,12 +1118,13 @@
                 return result;
             }
             if (data.active !== true) throw new Error('DEVICE_API_FAILED');
-            return new Promise(function (resolve) {
-                setTimeout(resolve, MQTT_TEST_POLL_INTERVAL_MS);
-            }).then(function () {
-                return _pollMqttTest(testId, deadlineAt, attempts + 1);
-            });
-        });
+            await new Promise(resolve => setTimeout(resolve, MQTT_TEST_POLL_INTERVAL_MS));
+        }
+        throw new Error('MQTT_TEST_TIMEOUT');
+    }
+
+    function _expiresAt(job) {
+        return Math.min(job.deadlineAt ?? Infinity, job.leaseExpiresAt ?? Infinity);
     }
 
     function _validateJob(job) {
@@ -1142,18 +1178,24 @@
     }
 
     function _executeJob(job) {
+        var generation = sessionGeneration;
         if (!job || typeof job !== 'object') return Promise.resolve(false);
         var invalid = _validateJob(job);
         if (invalid) {
             return _submitResult(job.jobId, job.idempotencyKey, 'FAILED', null, invalid);
         }
-        if (job.deadlineAt && Date.now() > job.deadlineAt) {
+        var expires = _expiresAt(job);
+        if (!(Date.now() < expires)) {
             return _submitResult(job.jobId, job.idempotencyKey, 'UNKNOWN', null, 'DEADLINE_EXCEEDED');
         }
         var writeJob = UNCERTAIN_RESULT_JOB_TYPES.indexOf(job.type) >= 0;
         return Promise.resolve()
             .then(function () { return JOB_HANDLERS[job.type](job); })
             .then(function (data) {
+                if (generation !== sessionGeneration) return false;
+                if (Date.now() >= expires) {
+                    return _submitResult(job.jobId, job.idempotencyKey, 'UNKNOWN', null, 'DEADLINE_EXCEEDED');
+                }
                 var json;
                 try {
                     json = JSON.stringify(data === undefined ? null : data);
@@ -1166,13 +1208,14 @@
                 var limit = job.type === 'device.execution-catalog.read' ? MAX_EXEC_CATALOG_BYTES :
                     (['device.config.snapshot.read', 'device.config.section.read', 'device.config.revision.read']
                         .indexOf(job.type) >= 0 ? MAX_SNAPSHOT_RESULT_BYTES : MAX_RESULT_BYTES);
-                if (json.length > limit) {
+                if (_utf8Bytes(json) > limit) {
                     return _submitResult(job.jobId, job.idempotencyKey, writeJob ? 'UNKNOWN' : 'FAILED', null,
                         writeJob ? 'OUTCOME_UNKNOWN' : 'RESULT_TOO_LARGE');
                 }
                 return _submitResult(job.jobId, job.idempotencyKey, 'SUCCEEDED', data, null);
             })
             .catch(function (err) {
+                if (generation !== sessionGeneration) return false;
                 var code = (err && err.message === 'INVALID_ARGUMENT') ? 'INVALID_ARGUMENT' :
                     (err && err.message) || 'DEVICE_API_FAILED';
                 if (writeJob && !(err && err.known)) {
@@ -1189,7 +1232,7 @@
             result: result === undefined ? null : result,
             error: error || null,
             idempotencyKey: idempotencyKey
-        }, session.token, null, false).then(function (resp) {
+        }, session.token, null, false, HEARTBEAT_REQUEST_TIMEOUT_MS).then(function (resp) {
             return resp.status === 200;
         }).catch(function () {
             return false;
@@ -1205,6 +1248,10 @@
             _expireSession();
             return;
         }
+        if (refreshInFlight) {
+            pollAwaitingRefresh = true;
+            return;
+        }
         if (now >= session.tokenExpiresAt) {
             // 后台定时器延迟后的绝对时间复核：先续期再轮询，绝不携带已到期 token
             pollAwaitingRefresh = true;
@@ -1217,12 +1264,12 @@
         var controller = pollController;
         var tokenAtStart = session.token;
         _cloudPost(session.cloudBase + '/connector/v1/jobs/poll', { waitMs: waitMs }, session.token,
-            controller.signal, false)
+            controller.signal, false, HEARTBEAT_REQUEST_TIMEOUT_MS)
             .then(function (resp) {
                 if (!running || controller !== pollController) return 'stale';
                 if (resp.status === 401) {
                     // 轮询期间 token 被续期轮换：直接用新 token 继续；否则会话已失效
-                    if (session && session.token !== tokenAtStart) return 'ok';
+                    if (session && (session.token !== tokenAtStart || refreshInFlight)) return 'ok';
                     _expireSession();
                     return 'stopped';
                 }
@@ -1230,11 +1277,11 @@
                 consecutiveErrors = 0;
                 var jobs = (resp.body && resp.body.jobs) || [];
                 return jobs.slice(0, 8).reduce(function (p, job) {
-                    return p.then(function () { return _executeJob(job); });
+                    return p.then(function () { return controller === pollController && _executeJob(job); });
                 }, Promise.resolve()).then(function () { return 'ok'; });
             })
             .then(function (outcome) {
-                if (!running) return;
+                if (!running || controller !== pollController) return;
                 if (outcome === 'failed') {
                     _registerFailure(pollWaitMs);
                     return;
@@ -1243,8 +1290,7 @@
                 _pollLoop(pollWaitMs);
             })
             .catch(function (err) {
-                if (err && err.name === 'AbortError') return;
-                if (!running) return;
+                if (!running || controller !== pollController) return;
                 _registerFailure(pollWaitMs);
             });
     }
@@ -1256,7 +1302,7 @@
             _haltUnreachable();
             return;
         }
-        var delay = Math.min(POLL_RETRY_MAX_MS, POLL_RETRY_BASE_MS * consecutiveErrors);
+        var delay = Math.min(POLL_RETRY_MAX_MS, POLL_RETRY_BASE_MS * consecutiveErrors + Math.floor(Math.random() * 400));
         retryTimer = setTimeout(function () {
             retryTimer = null;
             if (running) _pollLoop(pollWaitMs);
@@ -1264,32 +1310,23 @@
     }
 
     function _haltUnreachable() {
-        lastState = 'unreachable';
-        running = false;
-        wantResume = true;
-        pollAwaitingRefresh = false;
-        _clearAllTimers();
-        if (pollController) {
-            pollController.abort();
-            pollController = null;
-        }
-        if (session) {
-            // 停机前上报最后状态（有界一次）；会话保留，恢复在线/页面回显时可继续
-            _cloudPost(session.cloudBase + '/connector/v1/heartbeat', { state: 'unreachable' }, session.token,
-                null, false).catch(function () { /* 不可达场景忽略失败 */ });
-        }
+        _pause('unreachable', false);
     }
 
     // ---------- 心跳与续期 ----------
 
-    function _readResourceSample() {
+    function _readResourceSample(onStart) {
         var started = Date.now();
-        return Promise.all([
-            _deviceGet('/api/system/metrics').catch(function () { return null; }),
-            _deviceGet('/api/mqtt/status').catch(function () { return null; }),
-            _deviceGet('/api/modbus/status').catch(function () { return null; }),
-            _deviceGetRaw(EXEC_REVISION_PATH).catch(function () { return null; })
-        ]).then(function (results) {
+        var results = [];
+        // 心跳到期时只读本轮已完成的指标，后续响应不补发到下一轮。
+        if (onStart) onStart(snapshot);
+        return _sequentialRequests([
+            () => _deviceGet('/api/system/metrics'),
+            () => _deviceGet('/api/mqtt/status'),
+            () => _deviceGet('/api/modbus/status'),
+            () => _deviceGetRaw(EXEC_REVISION_PATH)
+        ], results).then(snapshot);
+        function snapshot() {
             var metrics = results[0] || {};
             var memory = metrics.memory || metrics;
             var mqtt = results[1] || {};
@@ -1311,7 +1348,7 @@
             else if (typeof modbus.connected === 'boolean') sample.modbusState = modbus.connected ? 'CONNECTED' : 'DISCONNECTED';
             if (typeof capabilities.revision === 'string' && capabilities.revision) sample.configRevision = capabilities.revision;
             return sample;
-        });
+        }
     }
 
     function _notifyStatus() {
@@ -1322,9 +1359,7 @@
         if (resourceSamplePending) return;
         resourceSamplePending = true;
         var generation = sessionGeneration;
-        _readResourceSample().then(function (sample) {
-            if (generation === sessionGeneration) resourceSample = sample;
-        }).catch(function () { /* 单项采样失败已在读取时降级，下一周期继续 */ })
+        _readResourceSample(function (snapshot) { resourceSample = snapshot; })
             .finally(function () {
                 if (generation === sessionGeneration) resourceSamplePending = false;
             });
@@ -1344,20 +1379,30 @@
             return;
         }
         var body = { state: lastState };
-        if (resourceSample && Date.now() - resourceSample.sampledAt <= HEARTBEAT_INTERVAL_MS) {
-            body.resources = resourceSample;
+        var sample = resourceSample && resourceSample();
+        if (sample && Date.now() - sample.sampledAt <= HEARTBEAT_INTERVAL_MS) {
+            body.resources = sample;
+        } else if (resourceSamplePending || lastState === 'unreachable') {
+            body.resources = { online: false };
         }
+        if (body.resources) body.state = body.resources.online ? 'online' : 'unreachable';
         resourceSample = null;
         var generation = sessionGeneration;
-        _cloudPost(session.cloudBase + '/connector/v1/heartbeat', body, session.token, null, false,
+        var heartbeatToken = session.token;
+        _cloudPost(session.cloudBase + '/connector/v1/heartbeat', body, heartbeatToken, null, false,
             HEARTBEAT_REQUEST_TIMEOUT_MS)
             .then(function (resp) {
-                if (generation !== sessionGeneration) return;
+                if (generation !== sessionGeneration || !running) return;
                 if (resp && resp.status === 401) {
+                    // 旧令牌发出的心跳可能落后于续期。只用新令牌补发状态，不重放设备动作。
+                    if (session && session.token !== heartbeatToken) return _sendHeartbeat();
+                    if (refreshInFlight) {
+                        heartbeatAwaitingRefresh = true;
+                        return;
+                    }
                     _expireSession();
                     return;
                 }
-                if (!running) return;
                 if (!resp || resp.status !== 200) {
                     lastHeartbeatError = 'HEARTBEAT_FAILED';
                     _notifyStatus();
@@ -1366,6 +1411,8 @@
                 }
                 lastHeartbeatAt = Date.now();
                 lastHeartbeatError = '';
+                lastState = body.state;
+                heartbeatFailures = 0;
                 _notifyStatus();
                 _scheduleHeartbeat();
             })
@@ -1378,16 +1425,16 @@
     }
 
     function _scheduleHeartbeat() {
-        _clearTimer('heartbeat');
+        clearTimeout(sampleTimer);
+        clearTimeout(heartbeatTimer);
         // Start the next sample early. Slow device APIs must never delay a heartbeat.
         sampleTimer = setTimeout(_refreshResourceSample, HEARTBEAT_INTERVAL_MS - 5000);
         heartbeatTimer = setTimeout(_sendHeartbeat, HEARTBEAT_INTERVAL_MS);
     }
 
-    // 心跳失败计入同一有界上限（只有轮询成功才清零），失效会话不得无限心跳
+    // 轮询成功不能证明心跳成功。
     function _registerHeartbeatFailure() {
-        consecutiveErrors++;
-        if (consecutiveErrors >= MAX_CONSECUTIVE_FAILURES) {
+        if (++heartbeatFailures >= MAX_CONSECUTIVE_FAILURES) {
             _haltUnreachable();
             return;
         }
@@ -1401,10 +1448,17 @@
     }
 
     function _scheduleRefresh(retryDelay) {
-        _clearTimer('refresh');
+        clearTimeout(refreshTimer);
+        refreshTimer = null;
         if (!session) return;
+        // 最后一次续期可能已封顶，不能在会话结束前一分钟连续零延迟刷新。
+        if (session.tokenExpiresAt >= session.sessionExpiresAt) return;
+        var remaining = session.tokenExpiresAt - Date.now();
         var delay = typeof retryDelay === 'number' ? retryDelay
-            : session.tokenExpiresAt - TOKEN_REFRESH_MARGIN_MS - Date.now();
+            : remaining - TOKEN_REFRESH_MARGIN_MS;
+        if (remaining > 0 && delay <= 0 && typeof retryDelay !== 'number') {
+            delay = Math.max(1000, Math.floor(remaining / 2));
+        }
         if (delay < 0) delay = 0;
         refreshTimer = setTimeout(function () {
             refreshTimer = null;
@@ -1414,10 +1468,11 @@
                 return;
             }
             refreshInFlight = true;
-            _cloudPost(session.cloudBase + '/connector/v1/token/refresh', {}, session.token, null, false)
+            var refreshing = session;
+            _cloudPost(session.cloudBase + '/connector/v1/token/refresh', {}, session.token, null, false, HEARTBEAT_REQUEST_TIMEOUT_MS)
                 .then(function (resp) {
+                    if (session !== refreshing) return;
                     refreshInFlight = false;
-                    if (!session) return;
                     var body = resp && resp.status === 200 ? resp.body : null;
                     var validExpiry = body && typeof body.connectorToken === 'string' && body.connectorToken
                         && typeof body.tokenExpiresAt === 'number' && typeof body.sessionExpiresAt === 'number'
@@ -1439,6 +1494,10 @@
                         return;
                     }
                     if (running) _scheduleRefresh();
+                    if (heartbeatAwaitingRefresh) {
+                        heartbeatAwaitingRefresh = false;
+                        if (running) _sendHeartbeat();
+                    }
                     // 轮询因 token 到期挂起时，续期成功后按原轮询参数恢复
                     if (pollAwaitingRefresh) {
                         pollAwaitingRefresh = false;
@@ -1446,6 +1505,7 @@
                     }
                 })
                 .catch(function () {
+                    if (session !== refreshing) return;
                     refreshInFlight = false;
                     if (running) _registerRefreshFailure();
                 });
@@ -1464,7 +1524,8 @@
     }
 
     function _scheduleSessionCap() {
-        _clearTimer('cap');
+        clearTimeout(capTimer);
+        capTimer = null;
         if (!session) return;
         var delay = session.sessionExpiresAt - Date.now();
         if (delay < 0) delay = 0;
@@ -1474,62 +1535,39 @@
         }, delay);
     }
 
-    function _clearTimer(which) {
-        if (which === 'heartbeat' && sampleTimer) {
-            clearTimeout(sampleTimer);
-            sampleTimer = null;
-        }
-        if (which === 'heartbeat' && heartbeatTimer) {
-            clearTimeout(heartbeatTimer);
-            heartbeatTimer = null;
-        }
-        if (which === 'refresh' && refreshTimer) {
-            clearTimeout(refreshTimer);
-            refreshTimer = null;
-        }
-        if (which === 'cap' && capTimer) {
-            clearTimeout(capTimer);
-            capTimer = null;
-        }
-    }
-
-    function _clearAllTimers() {
-        cancelVoiceTrial();
-        cancelEnterprisePair();
-        _clearTimer('heartbeat');
-        _clearTimer('refresh');
-        _clearTimer('cap');
-        if (retryTimer) {
-            clearTimeout(retryTimer);
-            retryTimer = null;
-        }
-    }
-
     // ---------- 生命周期 ----------
 
-    function _expireSession() {
+    function _stopPolling(resume) {
         running = false;
-        wantResume = false;
-        pollAwaitingRefresh = false;
-        _clearAllTimers();
-        if (pollController) {
-            pollController.abort();
-            pollController = null;
-        }
+        wantResume = resume;
+        sessionGeneration++;
+        pollAwaitingRefresh = heartbeatAwaitingRefresh = false;
+        resourceSample = null;
+        resourceSamplePending = false;
+        if (pairController) pairController.abort();
+        if (pollController) pollController.abort();
+        pollController = null;
+        cancelVoiceTrial();
+        clearTimeout(sampleTimer);
+        clearTimeout(heartbeatTimer);
+        clearTimeout(refreshTimer);
+        clearTimeout(capTimer);
+        clearTimeout(retryTimer);
+        sampleTimer = heartbeatTimer = refreshTimer = capTimer = retryTimer = null;
+    }
+
+    function _expireSession() {
+        stop();
         _clearSession();
     }
 
     function _pause(state, keepalive) {
-        if (!running) return;
-        lastState = state;
-        running = false;
-        wantResume = true;
-        pollAwaitingRefresh = false;
-        _clearAllTimers();
-        if (pollController) {
-            pollController.abort();
-            pollController = null;
+        if (!running) {
+            if (state === 'offline' && pairController) pairController.abort();
+            return;
         }
+        lastState = state;
+        _stopPolling(true);
         if (session) {
             // 上报最后状态后暂停；keepalive 保证离页场景也能发出
             _cloudPost(session.cloudBase + '/connector/v1/heartbeat', { state: state }, session.token, null, keepalive)
@@ -1576,6 +1614,7 @@
         wantResume = false;
         pollAwaitingRefresh = false;
         consecutiveErrors = 0;
+        heartbeatFailures = 0;
         refreshFailures = 0;
         lastState = 'online';
         _bindListeners();
@@ -1588,15 +1627,8 @@
     }
 
     function stop() {
-        running = false;
-        wantResume = false;
-        pollAwaitingRefresh = false;
-        _clearAllTimers();
+        _stopPolling(false);
         _clearMaintenanceLocal();
-        if (pollController) {
-            pollController.abort();
-            pollController = null;
-        }
     }
 
     function revoke() {
@@ -1647,6 +1679,7 @@
             lastHeartbeatAt: lastHeartbeatAt,
             lastHeartbeatError: lastHeartbeatError,
             consecutiveErrors: consecutiveErrors,
+            heartbeatFailures: heartbeatFailures,
             refreshFailures: refreshFailures
         };
     }

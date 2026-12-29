@@ -86,6 +86,9 @@ public:
      * @return 是否已初始化
      */
     bool isInitialized() const;
+#if FASTBEE_JC_V3_APP
+    bool jcLocalPanelOnly() const { return _jcLocalPanelOnly; }
+#endif
     
     /**
      * @brief 获取系统运行时间
@@ -118,6 +121,9 @@ public:
     void ensureDeviceIdentity();
     
 private:
+#if FASTBEE_JC_V3_APP
+    bool _jcLocalPanelOnly = false;
+#endif
     // 私有方法 - 初始化阶段拆分
     bool initStorageAndFS();           // 阶段 1: 存储和文件系统
     bool initLogger();                 // 阶段 2: 日志系统

@@ -8,6 +8,8 @@ inline size_t sdWriteLimit = static_cast<size_t>(-1);
 inline std::string sdFileContent = "abc";
 inline size_t sdFileDeclaredSize = 3, sdFileFinalSize = static_cast<size_t>(-1);
 inline int sdReadFailAt = -1, sdReadFault = -1;
+inline int64_t sdMediaModified = 42;
+inline bool sdMediaSeekFail = false;
 inline bool sdAvailableInfinite = false;
 inline unsigned sdReadCalls = 0, sdWriteCalls = 0;
 inline std::vector<std::string> sdDirectoryPaths;
@@ -24,6 +26,21 @@ public:
     const char* path() const { return _path.c_str(); }
     void close() { if (_valid && _directoryChild) ++sdDirectoryChildCloses; _valid = false; }
     void flush() {}
+    int64_t getLastWrite() const { return sdMediaModified; }
+    bool seek(uint32_t at) {
+        if (sdMediaSeekFail || at > sdFileDeclaredSize) return false;
+        _position = at;
+        return true;
+    }
+    size_t read(uint8_t* target, size_t count) {
+        size_t used = 0;
+        while (used < count) {
+            const int value = read();
+            if (value < 0 || value > 255) break;
+            target[used++] = static_cast<uint8_t>(value);
+        }
+        return used;
+    }
     File openNextFile() {
         ++sdDirectoryReads;
         if (!_valid || !_directory || _next >= sdDirectoryPaths.size()) return File();

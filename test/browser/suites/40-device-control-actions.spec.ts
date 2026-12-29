@@ -6,7 +6,7 @@ const source = (p: string) => readFileSync(resolve(p.startsWith('web-src/') ? (p
 const fixture = JSON.parse(source('test/browser/fixtures/com15-monitor-cache.json'));
 
 test.beforeEach(async ({ page }) => {
-  await page.route('http://actions.test/', r => r.fulfill({ contentType: 'text/html', body: '<meta charset="utf-8"><div id="device-control-page" class="active"><div id="dc-content"></div></div>' }));
+  await page.route('http://actions.test/', r => r.fulfill({ contentType: 'text/html', body: '<meta charset="utf-8"><div id="device-control-page" class="active"><div id="device-control-pending"></div><div id="dc-content"></div></div>' }));
   await page.goto('http://actions.test/');
   await page.evaluate(() => {
     const w = window as any;
@@ -59,7 +59,7 @@ test('secondary sensor actions, disabled rules, unknown actions and missing targ
   await expect(page.locator('.dc-monitor-card button')).toHaveCount(0);
   await expect(page.locator('button[data-id="empty"]')).toBeDisabled();
   await page.locator('button[data-id="off"]').click();
-  expect(await page.evaluate(() => (window as any).__posts)).toEqual([{ url: '/api/periph-exec/run', body: { id: 'off' } }]);
+  expect(await page.evaluate(() => (window as any).__posts)).toEqual([{ url: '/api/periph-exec/run', body: { includeBoot: 1, id: 'off' } }]);
 });
 
 test('sensor and Modbus templates stay separate with configured target names and indices', async ({ page }) => {
@@ -88,7 +88,7 @@ test('rules shared across categories appear once and measurement updates do not 
   expect(unchanged).toBe(true);
   await expect(page.locator('.dc-monitor-value')).toHaveText('24');
   await page.locator('.dc-ctrl-btn').click();
-  expect(await page.evaluate(() => (window as any).__posts)).toEqual([{ url: '/api/periph-exec/run', body: { id: 'shared' } }]);
+  expect(await page.evaluate(() => (window as any).__posts)).toEqual([{ url: '/api/periph-exec/run', body: { includeBoot: 1, id: 'shared' } }]);
 });
 
 test('new execution cards avoid all restored cards and preserve saved device geometry', async ({ page }) => {
@@ -110,7 +110,7 @@ test('new execution cards avoid all restored cards and preserve saved device geo
   for (const [key, geometry] of Object.entries(saved)) expect(layout.geometry[key]).toEqual(geometry);
   expect(layout.geometry['peripheral-soil'].x).toBeGreaterThanOrEqual(710);
   await page.locator('.dc-execution-card button').click();
-  expect(await page.evaluate(() => (window as any).__posts)).toEqual([{ url: '/api/periph-exec/run', body: { id: 'read-soil' } }]);
+  expect(await page.evaluate(() => (window as any).__posts)).toEqual([{ url: '/api/periph-exec/run', body: { includeBoot: 1, id: 'read-soil' } }]);
 });
 
 test('busy rule submits exactly once even across rerender; queued is not execution success', async ({ page }) => {
@@ -120,10 +120,56 @@ test('busy rule submits exactly once even across rerender; queued is not executi
   await page.locator('button[data-id="poll"]').click();
   await render(page, data);
   await expect(page.locator('button[data-id="poll"]')).toBeDisabled();
-  await page.evaluate(() => { const w = window as any; const b = document.querySelector('button[data-id="poll"]') as HTMLButtonElement; b.disabled = false; b.click(); w.__finish({ success: true, state: 'queued' }); });
+  await page.evaluate(() => {
+    const w = window as any;
+    const b = document.querySelector('button[data-id="poll"]') as HTMLButtonElement;
+    b.disabled = false;
+    b.click();
+    const receipt = {operationId: 31, executionBootId: 735, queuedAt: 128, peripheralConfigEpoch: 1};
+    w.__reads = [];
+    w.apiGetFresh = async (url: string, params: object) => {
+      w.__reads.push({url, params});
+      const result = w.__reads.length <= 3 ? {state: 'queued'} : {state: 'success', durationMs: 52};
+      return {success: true, data: [{...receipt, ruleId: 'poll', ...result}]};
+    };
+    w.__finish({ success: true, state: 'queued', ...receipt });
+  });
+  await expect(page.locator('#device-control-pending')).toContainText('poll · #31 · 排队中');
   await expect(page.locator('button[data-id="poll"]')).toBeEnabled();
+  expect(await page.evaluate(() => (window as any).__posts)).toEqual([
+    {url: '/api/periph-exec/run', body: {includeBoot: 1, id: 'poll'}}
+  ]);
+  expect(await page.evaluate(() => (window as any).__reads)).toEqual(Array(3).fill({
+    url: '/api/periph-exec/results', params: {operationId: 31, includeBoot: 1, limit: 1}
+  }));
+  expect(await page.evaluate(() => (window as any).__notices)).toEqual([
+    ['success', '执行已提交，输出结果待确认'],
+    ['error', '执行尚未确认完成，可在本页查询本次结果，不会自动重试输出']
+  ]);
+  const pending = page.locator('#device-control-pending');
+  await pending.getByRole('button', { name: '查询本次结果' }).click();
+  await expect(pending).toContainText('poll · #31 · 执行完成，本机结果不代表物理负载反馈 · 52 ms');
+  await expect(pending.getByRole('button')).toHaveCount(0);
   expect(await page.evaluate(() => (window as any).__posts.length)).toBe(1);
-  expect(await page.evaluate(() => (window as any).__notices)).toEqual([['success', '执行已提交；输出结果待确认']]);
+  expect(await page.evaluate(() => (window as any).__reads)).toEqual(Array(4).fill({
+    url: '/api/periph-exec/results', params: {operationId: 31, includeBoot: 1, limit: 1}
+  }));
+});
+
+test('queued receipt without boot context stays unconfirmed and sends no follow-up request', async ({ page }) => {
+  await render(page, { modbus: [{ id: 'poll', name: '读一次', actionType: 18 }] });
+  await page.evaluate(() => {
+    const w = window as any;
+    w.__reads = 0;
+    w.apiGetFresh = w.apiGet = async () => { w.__reads++; };
+  });
+  await page.locator('button[data-id="poll"]').click();
+  await expect.poll(() => page.evaluate(() => (window as any).AppState._dcRuleRuns.size)).toBe(0);
+  expect(await page.evaluate(() => (window as any).__notices)).toEqual([
+    ['error', '执行结果未确认，请现场核对设备，不会自动重试输出']
+  ]);
+  expect(await page.evaluate(() => [(window as any).__posts.length, (window as any).__reads])).toEqual([1, 0]);
+  await expect(page.locator('#device-control-pending')).toBeEmpty();
 });
 
 test('whole mixed system rule confirms first; numeric input cancels or sends zero without losing it', async ({ page }) => {
@@ -137,7 +183,7 @@ test('whole mixed system rule confirms first; numeric input cancels or sends zer
   expect(await page.evaluate(() => (window as any).__posts.length)).toBe(0);
   await page.evaluate(() => { (window as any).__input = '0'; });
   await page.locator('.dc-ctrl-btn').click();
-  expect(await page.evaluate(() => (window as any).__posts)).toEqual([{ url: '/api/periph-exec/run', body: { id: 'mixed', value: '0' } }]);
+  expect(await page.evaluate(() => (window as any).__posts)).toEqual([{ url: '/api/periph-exec/run', body: { includeBoot: 1, id: 'mixed', value: '0' } }]);
 });
 
 test('dialog lock prevents duplicate prompts and leaving the page cancels submission', async ({ page }) => {
@@ -160,7 +206,49 @@ test('every backend action category remains visible and repeated event setup sub
   await expect(page.locator('.dc-ctrl-btn')).toHaveCount(33);
   await page.evaluate(() => (window as any).AppState.setupDeviceControlEvents());
   await page.locator('button[data-id="type-18"]').click();
-  expect(await page.evaluate(() => (window as any).__posts)).toEqual([{ url: '/api/periph-exec/run', body: { id: 'type-18' } }]);
+  expect(await page.evaluate(() => (window as any).__posts)).toEqual([{ url: '/api/periph-exec/run', body: { includeBoot: 1, id: 'type-18' } }]);
+});
+
+test('a missing execution response exposes only a boot-bound read, never a second action', async ({ page }) => {
+  await page.setViewportSize({width: 360, height: 760});
+  await page.addStyleTag({content: source('web-src/css/main.css')});
+  await render(page, { gpio: [{ id: 'relay', name: '操作继电器', actionType: 0 }] });
+  await page.evaluate(() => {
+    const w = window as any;
+    const receipt = {operationId: 88, executionBootId: 735, queuedAt: 128, peripheralConfigEpoch: 1};
+    w.apiPost = async (url: string, body: object) => {
+      w.__posts.push({url, body});
+      return {success: true, ...receipt, state: 'queued'};
+    };
+    w.reads = [];
+    w.apiGetFresh = async (url: string, params: any) => {
+      w.reads.push({url, params});
+      if (w.reads.length === 1) throw Error('offline');
+      const item = {...receipt, ruleId: 'relay', state: 'success'};
+      if (w.reads.length === 2) item.executionBootId++;
+      if (w.reads.length === 3) await new Promise(resolve => { w.finishRead = resolve; });
+      return {success: true, data: [item]};
+    };
+  });
+  await page.locator('button[data-id="relay"]').click();
+  const panel = page.locator('#device-control-pending');
+  const read = panel.getByRole('button', {name: '查询本次结果'});
+  await expect(panel).toContainText('#88');
+  await read.click();
+  await expect(panel).toContainText('未确认');
+  await expect(panel).not.toContainText('执行完成');
+  await read.evaluate((button: HTMLButtonElement) => { button.click(); button.click(); });
+  await expect(read).toBeDisabled();
+  await page.evaluate(() => (window as any).finishRead());
+  await expect(panel).toContainText('不代表物理负载反馈');
+  await expect(read).toHaveCount(0);
+  expect(await page.evaluate(() => (window as any).__posts)).toEqual([
+    {url: '/api/periph-exec/run', body: {id: 'relay', includeBoot: 1}}
+  ]);
+  expect(await page.evaluate(() => (window as any).reads)).toEqual(Array(3).fill({
+    url: '/api/periph-exec/results', params: {operationId: 88, includeBoot: 1, limit: 1}
+  }));
+  expect(await panel.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
 });
 
 test('a late execution response after navigation cannot notify or overwrite a different page', async ({ page }) => {
@@ -184,7 +272,7 @@ test('saved short cards can scroll to every action and button clicks do not drag
   await page.locator('button[data-id="saved-7"]').click();
   expect(await card.evaluate(e => e.scrollTop)).toBeGreaterThan(0);
   expect(await card.evaluate(geometry)).toEqual(before);
-  expect(await page.evaluate(() => (window as any).__posts)).toEqual([{ url: '/api/periph-exec/run', body: { id: 'saved-7' } }]);
+  expect(await page.evaluate(() => (window as any).__posts)).toEqual([{ url: '/api/periph-exec/run', body: { includeBoot: 1, id: 'saved-7' } }]);
 });
 
 for (const failure of ['http', 'rejected', 'failed']) test(`execution ${failure} keeps values unchanged and unlocks retry`, async ({ page }) => {

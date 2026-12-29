@@ -20,6 +20,7 @@ class ScreenStripeCacheTests(unittest.TestCase):
         if not compiler:
             self.skipTest("A C++17 compiler is required")
         runtime = (ROOT / "src/screen/StripeRenderer.h").read_text(encoding="utf-8")
+        reserve = next(line for line in runtime.splitlines() if line.startswith("constexpr size_t SCREEN_PSRAM_RESERVE ="))
         renderer = runtime[runtime.index("class StripeRenderer"):]
         signatures = [
             "void invalidate()",
@@ -37,6 +38,11 @@ class ScreenStripeCacheTests(unittest.TestCase):
                             for signature in signatures)
         with tempfile.TemporaryDirectory(prefix="fastbee-stripe-cache-") as directory:
             temporary = pathlib.Path(directory)
+            manager = (ROOT / "include/core/ScreenPanelManager.h").read_text(encoding="utf-8")
+            (temporary / "production_palette.inc").write_text(
+                manager[manager.index("struct ScreenPanelPalette"):manager.index("struct ScreenPanelPageSnapshot")] +
+                runtime[runtime.index("inline void applyPanelPalette"):runtime.index("using PixelRect")] +
+                reserve + "\n", encoding="utf-8")
             (temporary / "production_stripe_renderer.inc").write_text(methods, encoding="utf-8")
             rgb_start = runtime.index("constexpr uint16_t rgb565(")
             rgb_signature = runtime[rgb_start:runtime.index("{", rgb_start)].strip()

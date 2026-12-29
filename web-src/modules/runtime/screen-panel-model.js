@@ -3,7 +3,7 @@
     if (typeof AppState === 'undefined') return;
 
     var SOURCE_KINDS = ['data', 'status', 'gauge', 'bar', 'line', 'weather'];
-    var SYSTEM_ACTION_KINDS = ['brightness', 'volume', 'sleep', 'sleep-time', 'touch-beep', 'confirm-idle', 'buzzer', 'local-audio', 'voice-chat', 'restart'];
+    var SYSTEM_ACTION_KINDS = ['brightness', 'volume', 'sleep', 'sleep-time', 'touch-beep', 'confirm-idle', 'buzzer', 'local-audio', /* jc-still:start */'jc-snapshot', /* jc-still:end */'voice-chat', 'restart'];
     // The device preview reserves this logical height for page navigation.
     // Template cards must be laid out above it; otherwise the footer paints
     // over the last row and makes a valid-looking layout appear overlapped.
@@ -25,6 +25,7 @@
         sleep: '立即息屏',
         'voice-chat': 'AI 语音',
         'local-audio': '本地录放',
+/* jc-still:start */        'jc-snapshot': '本机拍照',/* jc-still:end */
         buzzer: '蜂鸣器',
         restart: '重启'
     };
@@ -46,6 +47,7 @@
         volume: { title: '临时音量', display: 'volume', size: 'wide', systemActionId: 'volume' },
         sleep: { title: '立即息屏', display: 'sleep', size: 'small', systemActionId: 'sleep' },
         'voice-chat': { title: 'AI 语音', display: 'voice-chat', size: 'large', systemActionId: 'voice-chat' },
+/* jc-still:start */        'jc-snapshot': { title: '本机拍照', display: 'jc-snapshot', size: 'large', systemActionId: 'jc-snapshot' },/* jc-still:end */
         'local-audio': { title: '本地录放 · 不上传', display: 'local-audio', size: 'wide', systemActionId: 'local-audio' },
         buzzer: { title: '蜂鸣器', display: 'buzzer', size: 'small', systemActionId: 'buzzer' },
         restart: { title: '重启设备', display: 'restart', size: 'small', confirm: true, systemActionId: 'restart' }
@@ -274,6 +276,7 @@
             displayRef: config.displayRef || null,
             settings: {
                 brightnessPercent: normalizeBrightnessPercent(config.settings.brightnessPercent),
+                ...(config.settings.palette !== undefined ? { palette: clone(config.settings.palette) } : {}),
                 idleSleepSeconds: finiteNumber(config.settings.idleSleepSeconds, 120),
                 touchBeepEnabled: config.settings.touchBeepEnabled !== false,
                 controlConfirmIdleSeconds: finiteNumber(config.settings.controlConfirmIdleSeconds, 60),
@@ -342,9 +345,15 @@
                             clean.step = finiteNumber(card.step, 1);
                             clean.initialValue = finiteNumber(card.initialValue, clean.rangeMin);
                         }
+                        if (card.palette !== undefined) clean.palette = clone(card.palette);
+                        if (card.pixelArt !== undefined) clean.pixelArt = card.pixelArt;
+                        if (card.highAt !== undefined) clean.highAt = card.highAt;
+                        if (card.highColor !== undefined) clean.highColor = card.highColor;
                         return clean;
                     })
                 };
+                if (page.palette !== undefined) cleanPage.palette = clone(page.palette);
+                if (page.pixelArt !== undefined) cleanPage.pixelArt = page.pixelArt;
                 if (THEME_IDS.indexOf(String(page.themeId || '')) >= 0) cleanPage.themeId = String(page.themeId);
                 if (page.background && page.background.presetId) {
                     cleanPage.background = { presetId: wireBackgroundPreset(page.background.presetId) };
@@ -386,6 +395,7 @@
 
     function minimumCardSize(card) {
         if (card.kind === 'motor') return { w: 280, h: 320 };
+/* jc-still:start */        if (card.kind === 'jc-snapshot') return { w: 288, h: 144 };/* jc-still:end */
         if (['brightness', 'volume'].includes(card.kind)) return { w: 180, h: 80 };
         if (card.kind === 'control' && card.display === 'number') return { w: 180, h: 112 };
         if (card.kind === 'bar' && card.sourceRefs && card.sourceRefs.length) return { w: 100, h: 36 + 40 * card.sourceRefs.length };
@@ -428,7 +438,7 @@
         var status = String(panel.status || panel.state || 'unknown').toLowerCase();
         var map = {
             running: ['运行中', 'status-badge-success'], active: ['运行中', 'status-badge-success'],
-            applied: ['运行中', 'status-badge-success'], saved: ['已保存待应用', 'status-badge-warning'],
+            applied: ['已应用', 'status-badge-neutral'], saved: ['已保存待应用', 'status-badge-warning'],
             draft: ['尚未持久化', 'status-badge-neutral'], apply_failed: ['应用失败', 'status-badge-danger'],
             disabled: ['未启用', 'status-badge-neutral'], pending_restart: ['待重启', 'status-badge-warning'],
             pending: ['待应用', 'status-badge-warning'], degraded: ['运行降级', 'status-badge-warning'],
@@ -436,8 +446,23 @@
             unavailable: ['不可用', 'status-badge-danger']
         };
         var meta = map[status] || ['状态未知', 'status-badge-neutral'];
+        var runtime = panel.runtime || application?.runtime || {};
+        var reason = panel.reason || panel.error || runtime.error || '';
+        if (['applied', 'running', 'active'].includes(status)) {
+            if (panel.error) meta = map.apply_failed;
+            else if (runtime.error === 'SCREEN_DISPLAY_NOT_CONFIGURED') meta = map.no_display;
+            else if (runtime.error === 'SCREEN_PANEL_DISABLED') meta = map.disabled;
+            else if (runtime.error === 'SCREEN_UI_NOT_COMPILED') meta = ['未编译', 'status-badge-warning'];
+            else if (runtime.error === 'SCREEN_RUNTIME_START_IN_PROGRESS') meta = ['初始化中', 'status-badge-warning'];
+            else if (/^SCREEN_.*(BUDGET_DENIED|RAM_LOW|RAM_REQUIRED|MEMORY_REQUIRED|ALLOCATION_FAILED)$/.test(runtime.error))
+                meta = ['内存不足', 'status-badge-danger'];
+            else if (runtime.error === 'SCREEN_RENDER_INIT_FAILED') meta = map.error;
+            else if (runtime.error && runtime.error !== 'SCREEN_RUNTIME_BUSY') meta = map.degraded;
+            else if (runtime.running === false || runtime.error) meta = ['运行待确认', 'status-badge-warning'];
+            else if (runtime.running === true) meta = map.running;
+        }
         return {
-            text: meta[0], className: meta[1], reason: panel.reason || panel.error || '',
+            text: meta[0], className: meta[1], reason,
             appliedRevision: panel.applied !== false && !panel.pendingRestart && !panel.restartRequired && !panel.error &&
                 (['applied', 'running', 'active'].indexOf(status) >= 0 || status === 'unknown' && (panel.applied === true || panel.appliedRevision !== undefined))
                 ? finiteNumber(panel.appliedRevision !== undefined ? panel.appliedRevision : panel.revision, -1) : -1,
@@ -759,12 +784,22 @@
         var model = context._spEnsureModel();
         var errors = [];
         var cardCount = 0;
+        if (hasScreenStyle(config) && !model.capabilities?.palette) errors.push('设备未声明自定义配色能力，请升级配套固件');
+        if (!model.capabilities?.pixelArt && config.pages.some(page => page.pixelArt || page.cards.some(card => card.pixelArt))) {
+            errors.push('设备未声明点阵图片能力');
+        }
+        checkStyle(config.settings, false, errors);
+        config.pages.forEach(page => {
+            checkStyle(page, false, errors);
+            page.cards.forEach(card => checkStyle(card, true, errors));
+        });
         if (!Number.isInteger(config.settings.idleSleepSeconds) || config.settings.idleSleepSeconds < 0 || config.settings.idleSleepSeconds > 86400) errors.push('自动息屏时间须为 0 到 86400 秒');
         if (!Number.isInteger(config.settings.controlConfirmIdleSeconds) || config.settings.controlConfirmIdleSeconds < 15 || config.settings.controlConfirmIdleSeconds > 600) errors.push('操作确认间隔须为 15 到 600 秒');
         if (!Array.isArray(config.pages) || config.pages.length === 0) errors.push('至少保留一个页面');
         if (config.pages.length > limits.maxPages) errors.push('页面数量超过设备上限 ' + limits.maxPages);
         var pageIds = {};
         var cardIds = {};
+/* jc-still:start */        var snapshotCount = 0;/* jc-still:end */
         if (config.displayRef && !model.displays.some(function(display) {
             return String(display.id || display.ref || '') === String(config.displayRef);
         })) errors.push('显示设备引用已不可用');
@@ -857,6 +892,14 @@
                 }
                 if (card.kind === 'page-link' && !pageIds[card.targetPageId] && !config.pages.some(function(item) { return item.id === card.targetPageId; })) errors.push(label + '未选择有效目标页');
                 if (card.kind === 'brightness' && !(Number(card.actionValue) >= 0 && Number(card.actionValue) <= 100)) errors.push(label + '亮度范围 0–100');
+/* jc-still:start */                if (card.kind === 'jc-snapshot') {
+                    if (!context._spSystemActionSupport(card.kind)) errors.push('当前设备不支持本机拍照');
+                    if (++snapshotCount > 1) errors.push('整个面板只允许一个本机拍照按钮');
+                    if (rect.w < 288 || rect.h < 144) errors.push(label + '至少 288 × 144');
+                    if (card.confirm) errors.push('本机拍照自带触屏确认');
+                }
+                if (card.kind === 'voice-chat' && !context._spSystemActionSupport(card.kind))
+                    errors.push('当前设备不支持 AI 语音');/* jc-still:end */
                 if (['brightness', 'volume'].includes(card.kind) && (rect.w < 180 || rect.h < 80)) errors.push(label + '至少 180 × 80');
                 if (card.kind === 'restart' && config.settings.allowSystemRestart !== true) errors.push(label + '需要先开启重启许可');
                 if (card.kind === 'restart' && card.confirm !== true) errors.push(label + '必须开启执行前二次确认');
@@ -874,7 +917,42 @@
             String(choice.type || choice.valueType || '').toLowerCase() === 'number';
     }
 
+    var colorKeys = ['background', 'card', 'text', 'accent'];
+    function hasScreenStyle(config) {
+        return !!config.settings.palette || config.pages.some(page => page.palette || page.pixelArt ||
+            page.cards.some(card => card.palette || card.highAt !== undefined || card.pixelArt));
+    }
+    function validHex(value) {
+        return typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value);
+    }
+    function checkStyle(item, component, errors) {
+        if (item.pixelArt !== undefined && (typeof item.pixelArt !== 'string' || !/^[0-9A-F]{64}$/.test(item.pixelArt) ||
+            (component && !['data','status','bar','gauge','line','weather','clock'].includes(item.kind)))) {
+            errors.push('点阵图片格式或组件类型不支持');
+        }
+        var colors = item.palette;
+        if (colors !== undefined && (!colors || typeof colors !== 'object' || Array.isArray(colors) ||
+            Object.keys(colors).some(key => !colorKeys.includes(key) || !validHex(colors[key])))) {
+            errors.push('颜色必须使用 #RRGGBB 格式');
+        }
+        if ((item.highAt !== undefined || item.highColor !== undefined) &&
+            (!component || !['data','bar','gauge'].includes(item.kind) || item.sourceRefs?.length ||
+                !Number.isFinite(item.highAt) || !Number.isFinite(Math.fround(item.highAt)) || !validHex(item.highColor))) {
+            errors.push('请同时填写有效阈值和超限颜色');
+        }
+    }
+    function parseColor(input) {
+        if (validHex(input)) return input.toLowerCase();
+        var parts = input.split(',').map(value => value.trim());
+        if (parts.length !== 3 || parts.some(value => !/^\d{1,3}$/.test(value) || Number(value) > 255)) return null;
+        return '#' + parts.map(value => Number(value).toString(16).padStart(2, '0')).join('');
+    }
     var helpers = {
+        hasScreenStyle,
+        validHex,
+        colorKeys,
+        parseColor,
+        checkStyle,
         SOURCE_KINDS,
         SYSTEM_ACTION_KINDS,
         CARD_LABELS,
@@ -954,83 +1032,6 @@
             if (!element) return;
             element.textContent = message || '';
             element.classList.toggle('fb-hidden', !message);
-        },
-
-        _spSetHomePage() {
-            var page = this._spCurrentPage();
-            this._spMutate(function(config) { config.settings.homePageId = page.id; });
-        },
-
-        _spMovePage(direction) {
-            var model = this._spEnsureModel();
-            var index = model.config.pages.findIndex(function(page) { return page.id === model.selectedPageId; });
-            var target = index + direction;
-            if (index < 0 || target < 0 || target >= model.config.pages.length) return;
-            this._spReorderItem('page', model.selectedPageId, model.config.pages[target].id);
-        },
-
-        _spReorderItem(kind, sourceId, targetId) {
-            var model = this._spEnsureModel(), page = this._spCurrentPage();
-            if (kind !== 'page' && (kind !== 'card' || !page || page.layoutMode !== 'template')) return false;
-            var items = kind === 'page' ? model.config.pages : page.cards;
-            var from = items.findIndex(function(item) { return item.id === sourceId; });
-            var to = items.findIndex(function(item) { return item.id === targetId; });
-            if (from < 0 || to < 0 || from === to) return false;
-            // Validate the new template before committing one undoable edit.
-            if (kind === 'card') {
-                var candidate = clone(page);
-                candidate.cards.splice(to, 0, candidate.cards.splice(from, 1)[0]);
-                this._spLayoutTemplatePage(candidate);
-                if (helpers.templatePageNeedsLayout(candidate, model.config, this)) {
-                    this._spSetLayoutError('排序后空间不足，请缩小组件'); return false;
-                }
-            }
-            this._spMutate((config) => {
-                items.splice(to, 0, items.splice(from, 1)[0]);
-                if (kind === 'page') {
-                    var selected = config.settings.bottomNavPageIds || [];
-                    config.settings.bottomNavPageIds = config.pages.map(function(item) { return item.id; }).filter(function(id) { return selected.indexOf(id) >= 0; });
-                } else {
-                    page.cards.forEach(function(card, index) { card.rect = candidate.cards[index].rect; });
-                    model.selectedCardId = sourceId;
-                }
-            });
-            this._spSetLayoutError('');
-            return true;
-        },
-
-        _spRenderAutoSleep() {
-            var model = this._spEnsureModel();
-            var seconds = finiteNumber(model.config.settings.idleSleepSeconds, 120);
-            var supported = this._spSystemActionSupport('sleep-time') !== false;
-            if (seconds > 0) model.autoSleepDelaySeconds = seconds;
-            var enabled = screenElement('sp-auto-sleep-enabled');
-            if (enabled) {
-                enabled.checked = seconds > 0;
-                // Permit disabling a saved timeout even while touch recovery is pending.
-                enabled.disabled = !supported && seconds === 0;
-            }
-            var idle = screenElement('sp-idle-sleep');
-            if (idle) {
-                if (!Array.from(idle.options).some(function(option) { return Number(option.value) === seconds; })) {
-                    var custom = document.createElement('option'); custom.value = seconds; custom.textContent = seconds + ' 秒'; idle.appendChild(custom);
-                }
-                idle.value = seconds;
-                idle.disabled = !supported || seconds === 0;
-                idle.title = supported ? '' : this._spSystemActionReason('sleep-time');
-            }
-            var reason = screenElement('sp-sleep-capability');
-            if (reason) { reason.textContent = supported ? '' : this._spSystemActionReason('sleep-time'); reason.classList.toggle('fb-hidden', supported); }
-        },
-
-        _spSetAutoSleepEnabled(enabled) {
-            var model = this._spEnsureModel(), settings = model.config.settings;
-            if (enabled && this._spSystemActionSupport('sleep-time') === false) { this._spRenderAutoSleep(); return; }
-            var seconds = finiteNumber(settings.idleSleepSeconds, 120);
-            if (seconds > 0) model.autoSleepDelaySeconds = seconds;
-            var next = enabled ? clamp(finiteNumber(model.autoSleepDelaySeconds, 120), 1, 86400) : 0;
-            if (next === seconds) return;
-            this._spMutate(function(config) { config.settings.idleSleepSeconds = next; });
         },
 
         _spLineSvg(card) {
@@ -1138,8 +1139,10 @@
                 var percent = Number.isFinite(numeric) && max > min ? clamp((numeric - min) * 100 / (max - min), 0, 100) : 0;
                 content += '<div class="sp-card-value-row"><span class="sp-card-value">' + escapeHtml(this._spFormatValue(value, card.precision)) + '</span>' +
                     (unit ? '<span class="sp-card-unit">' + escapeHtml(unit) + '</span>' : '') + '</div>' +
-                    '<div class="' + (card.kind === 'gauge' ? 'sp-gauge-track' : 'sp-bar-track') + '"><div class="' +
-                    (card.kind === 'gauge' ? 'sp-gauge-fill' : 'sp-bar-fill') + '" style="--sp-progress:' + percent.toFixed(1) + '%"></div></div>' +
+                    (card.kind === 'gauge' ? '<div class="sp-gauge-track">' +
+                        (quality === 'good' && value != null && String(value).trim() && Number.isFinite(numeric) ?
+                            '<div class="sp-gauge-fill" style="transform:rotate(' + (percent * .047 - 2.35).toFixed(4) + 'rad)"></div>' : '') +
+                        '</div>' : '<div class="sp-bar-track"><div class="sp-bar-fill" style="--sp-progress:' + percent.toFixed(1) + '%"></div></div>') +
                     '<div class="sp-gauge-labels"><span>' + escapeHtml(String(min)) + '</span><span>' + escapeHtml(String(max)) + '</span></div>';
             } else if (card.kind === 'line') {
                 content += this._spLineSvg(card) + '<div class="sp-card-meta">' +
@@ -1215,7 +1218,7 @@
                 return '<div class="sp-system-preview sp-preset-preview"><button disabled aria-label="上一选项">−</button><output>' + (value ? value + ' 秒' : '永不') + '</output><button disabled aria-label="下一选项">＋</button></div>';
             }
             if (kind === 'touch-beep') return '<div class="sp-system-preview"><button role="switch" aria-checked="' + (settings.touchBeepEnabled !== false) + '" disabled>' + (settings.touchBeepEnabled !== false ? '开启' : '关闭') + '</button></div>';
-            if (kind === 'voice-chat') {
+/* voice-illustration:start */            if (kind === 'voice-chat') {
                 // Layout illustration only. Never request audio or display a private reply in the editor.
                 return '<div class="sp-voice-preview">' +
                     '<small>就绪示意</small>' +
@@ -1224,8 +1227,8 @@
                         '<path d="M' + (5 + i*7) + ' ' + (34 - h*.7) + 'v' + (h*1.4) + '" opacity="' + (1 - Math.abs(i-11)*.055) + '"/>').join('') +
                     '</svg><b>在触屏说话</b><span>松开上传，移出取消</span><strong><svg viewBox="0 0 24 32" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2">' +
                     '<rect x="7" y="1" width="10" height="18" rx="5" fill="currentColor"/><path d="M2 14a10 10 0 0 0 20 0M12 24v6M6 30h12"/></svg>按住说话</strong></div>';
-            }
-            return '<div class="sp-system-preview"><button disabled>' + ({ sleep: '立即息屏', buzzer: '短响一次', 'local-audio': '仅在设备触屏操作', restart: '重启设备' })[kind] + '</button></div>';
+            }/* voice-illustration:end */
+            return '<div class="sp-system-preview"><button disabled>' + ({ sleep: '立即息屏', buzzer: '短响一次', 'local-audio': '仅在设备触屏操作', /* jc-still:start */'jc-snapshot': '仅在设备触屏拍照', 'voice-chat': '当前设备不支持 AI 语音', /* jc-still:end */restart: '重启设备' })[kind] + '</button></div>';
         },
         _spChoiceOptions(select, items, selected, placeholder) {
             if (!select) return;
@@ -1240,6 +1243,7 @@
             select.value = selected || '';
         },
 
+    // @device-only
         _spRenderWeather() {
             var weather = this._spEnsureModel().weather || {};
             screenElement('sp-weather-provider').value = weather.provider || 'seniverse';
@@ -1372,6 +1376,7 @@
                 }
                 if (history && (history.enabled !== model.historyConfig.enabled || JSON.stringify(history.sourceAllowlist) !== JSON.stringify(model.historyConfig.sourceAllowlist || []))) {
                     var result = await apiPostJson('/api/periph-exec/history/config', history);
+                    if (!active()) return false;
                     if (!result?.success || !result.data?.config) throw new Error(result?.message || '最近记录保存失败');
                     model.historyConfig = result.data.config; model.historyDraft = helpers.clone(model.historyConfig); model.historyDirty = false;
                     model.historyStatus = result.data.status || model.historyStatus; saved.push('最近记录');
@@ -1403,5 +1408,6 @@
             return payload;
         },
 
+    // @end-device
     };
 })();

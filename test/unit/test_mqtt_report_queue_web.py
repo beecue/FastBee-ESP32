@@ -57,9 +57,29 @@ const history={scope:'boot',persisted:false,payloadRetained:false,instances:3,in
  else if(mode==='unknown') { assert(render(null).startsWith('未确认'));assert(render({available:false}).startsWith('未确认'));delete q.accepted;assert(render().startsWith('未确认')); }
  else if(mode==='contradiction') { for(const change of [{depth:2},{ringDepth:9},{pendingReport:false},{deliveryVerified:true},{retryDelayMs:1001},{consumerActive:true},{pendingAttempts:-1},{rejectedInvalid:'4'},{capacity:8}])assert(render({...q,...change}).startsWith('未确认')); }
  else if(mode==='dom') { app._updateMqttReportQueueUI({reportQueue:q,connected:true});assert(element.textContent===render());assert(element.title===element.textContent);app._updateMqttReportQueueUI(null);assert(element.textContent.startsWith('未确认')); }
- else if(mode==='request_failure') { app._updateMqttReportQueueUI({reportQueue:q,connected:true});app._loadMqttStatus();pending[0].resolve({success:false});await Promise.resolve();await Promise.resolve();assert(element.textContent.startsWith('未确认')); }
- else if(mode==='handled_failure') { app._updateMqttReportQueueUI({reportQueue:q,connected:true});app._loadMqttStatus();pending[0].reject({_handled:true,status:403});await Promise.resolve();await Promise.resolve();assert(element.textContent.startsWith('未确认')); }
- else if(mode==='stale') { app._loadMqttStatus();app._loadMqttStatus();pending[1].resolve({success:true,data:{reportQueue:q,connected:true}});await Promise.resolve();await Promise.resolve();const before=element.textContent;pending[0].reject(new Error('stale'));await Promise.resolve();await Promise.resolve();assert(element.textContent===before && !before.startsWith('未确认')); }
+ else if(mode==='request_failure'||mode==='handled_failure') {
+   app._updateMqttReportQueueUI({reportQueue:q,connected:true});
+   const read=app._loadMqttStatus();
+   if(mode==='request_failure') pending[0].resolve({success:false});
+   else pending[0].reject({_handled:true,status:403});
+   await read;
+   assert(element.textContent.startsWith('未确认'));
+ }
+ else if(mode==='stale') {
+   const old=app._loadMqttStatus();
+   assert.strictEqual(app._loadMqttStatus(),old);
+   assert.strictEqual(pending.length,1);
+   app._stopMqttStatusPolling();
+   const next=app._loadMqttStatus(), before=element.textContent;
+   assert.strictEqual(pending.length,1);
+   pending[0].reject(new Error('stale'));
+   await old;
+   assert.strictEqual(element.textContent,before);
+   assert.strictEqual(pending.length,2);
+   pending[1].resolve({success:true,data:{reportQueue:q,enabled:true,connected:true}});
+   await next;
+   assert.strictEqual(element.textContent,render());
+ }
  else throw new Error(mode);
 })().catch(err=>{console.error(err);process.exitCode=1;});
 '''

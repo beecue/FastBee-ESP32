@@ -176,7 +176,9 @@ inline void appendMemoryDegradationStatus(String& out) {
     out += String(optionalCount);
     out += F("},\"memoryDegradation\":{\"active\":");
     out += active ? F("true") : F("false");
-    out += F(",\"runtimeOnly\":true,\"level\":\"");
+    out += F(",\"runtimeOnly\":");
+    out += monitor->isMqttDisabledForMemory() ? F("false") : F("true");
+    out += F(",\"level\":\"");
     out += level;
     out += F("\",\"modbusStopped\":");
     out += modbusStopped ? F("true") : F("false");

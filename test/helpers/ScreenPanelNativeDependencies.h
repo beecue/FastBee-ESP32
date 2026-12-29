@@ -51,7 +51,13 @@ public:
 };
 class FastBeeFramework {
 public:
-    static FastBeeFramework* getInstance() { unexpectedPanelRuntimeDependency(); }
+    static FastBeeFramework* getInstance() {
+#ifdef FASTBEE_TEST_OFFLINE_PANEL
+        return nullptr;
+#else
+        unexpectedPanelRuntimeDependency();
+#endif
+    }
     FBNetworkManager* getNetworkManager() const { unexpectedPanelRuntimeDependency(); }
 };
 
@@ -66,7 +72,11 @@ inline bool FastBee::Screen::ScreenRuntime::stop(String*) {
     unexpectedPanelRuntimeDependency();
 }
 inline bool FastBee::Screen::ScreenRuntime::running() const {
+#ifdef FASTBEE_TEST_OFFLINE_PANEL
+    return false;
+#else
     unexpectedPanelRuntimeDependency();
+#endif
 }
 inline bool FastBee::Screen::ScreenRuntime::sleeping() const {
     unexpectedPanelRuntimeDependency();

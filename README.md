@@ -1,11 +1,12 @@
+[简体中文](./README.md) | [English](./README.en.md)
+
 # FastBee-ESP32
 
 > 面向 ESP32 系列的零代码 Web 物联网固件。烧录后通过浏览器完成配网、外设、协议和自动化规则配置。
 
 [![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL%203.0-blue.svg)](LICENSE)
 
-源码仓库：[gitee.com/beecue/fastbee-arduino](https://gitee.com/beecue/fastbee-arduino)
-自动化门禁：[`.github/workflows/ci.yml`](.github/workflows/ci.yml)
+[快速开始](#快速开始) · [构建环境](#支持的构建环境) · [设备配置样例](docs/examples/README.md) · [开发与测试](scripts/README.md) · [源码仓库](https://gitee.com/beecue/fastbee-arduino) · [CI](.github/workflows/ci.yml)
 
 ## 能做什么
 
@@ -13,6 +14,7 @@
 - **多种联网**：所有发布环境支持 WiFi AP/STA；部分 ESP32/ESP32-S3 环境还支持 W5500 以太网和 EC801E-CN 4G，需对应硬件并在运行时启用。
 - **外设接入**：GPIO、ADC/PWM、DHT、DS18B20、AHT20、SHT31、BH1750、BMP280、MPU6050、OLED、LCD1602、TM1637、NeoPixel、舵机、步进电机、RFID、红外、433MHz RF、Modbus 设备等。
 - **本地自动化**：平台、定时、事件、轮询 4 类触发器；动作覆盖 GPIO、PWM/DAC、传感器读取、Modbus、显示、电机、脚本和事件上报。
+- **屏幕面板**支持在浏览器中编排页面、绑定数据并预览布局。预览不会操作实物，触摸和输出需在匹配的板卡上验证。
 - **设备维护**：认证与会话、健康监控、低内存保护、SSE 实时推送、配置导入导出，以及带 A/B 分区设备的 OTA。
 
 当前发布固件的设备通信协议为 **MQTT/MQTTS 和 Modbus RTU 主站**。Modbus RTU 主站与 IoT 平台之间支持 **JSON 结构化数据** 和 **原始 HEX 帧透传** 两种双向数据格式，由协议配置中的 `modbusRtu.transferType` 运行时切换（`0=JSON`，`1=透传`）：JSON 模式按寄存器映射上报 `[{"id","value"}]` 并解析平台下行写指令；透传模式上报校验通过的原始 ADU 帧，平台也可直接下发 HEX/二进制 RTU 帧读写从站。设备 Web 管理、HTTP NTP 和 HTTP OTA 不等同于通用 HTTP 上报协议；原始 TCP、Modbus TCP、CoAP 和通用 HTTP 客户端不属于当前发布能力。
@@ -21,7 +23,7 @@
 
 新设备可以从[初始化向导](https://www.fastbee.cn/doc/device-onboarding.html)开始。在启动配网窗口内，设备应答就绪后才能通过串口发送 WiFi 配置。已有设备升级前先备份配置，并核对芯片、容量、分区与当前应用槽。
 
-十个正式环境均提供“设备配置 → MCP 配置”。保持设备管理页面打开，按提示连接[硬件 AI 助手](https://www.fastbee.cn/doc/ai-assistant.html)。确认设备编号，先预览草案再核对回读。仅 `esp32s3-F16R8` 编入设备侧模型对话任务。配对码和密码不要粘贴到对话里。
+十个正式环境均提供“设备配置 → MCP 配置”。保持设备管理页面打开，按提示连接[硬件 AI 助手](https://www.fastbee.cn/doc/ai-assistant.html)。确认设备编号，先预览草案再核对回读。十个环境均已关闭设备侧模型对话。配对码和密码不要粘贴到对话里。
 
 ## 工作方式
 
@@ -55,6 +57,10 @@ flowchart LR
 
 以上 10 个环境均属于正式发布矩阵；环境名中的 `F` 表示 Flash 容量，`R` 表示 PSRAM 容量，`R0` 代表无 PSRAM。标准命名不再使用 `F8R4`，`R8` 统一表示 8MB PSRAM；4MB PSRAM 仅作为自定义厂商配置保留。
 
+项目按主控和容量命名，共 5 个系列、12 个环境。另两项为板级验证中的 ESP32-P4 目标，暂不提供常规下载。幻尔 P4+C5 对应 `esp32p4-F16R32`，微雪 7B 和 7B-C 对应 `esp32p4-F32R32`。其他 P4+C6 需实测容量后选型。联网芯片不决定主控容量。
+
+OSPTek 4 Pro 使用 `esp32s3-F16R8` 和 `osptek-touch-lcd-4-pro` 硬件档案。旧环境名可用于识别原镜像。烧录时还须匹配分区、PSRAM 总线、屏幕、触摸、音频和板卡修订，不能直接刷入同容量通用镜像。
+
 4MB 环境使用单 app 分区，因此不提供 OTA；8MB/16MB 环境使用 `app0/app1` A/B 分区。`esp32-F4R0`、`esp32c3-F4R0`、`esp32c6-F4R0` 和 `esp32c6-F8R0` 不编译以太网与 4G；其他环境仍需对应硬件和运行时开关。编译/用户开关查看 `/api/features/status`，最终运行状态查看 `/api/system/status`。
 
 [自动生成的构建环境与 Web 能力矩阵](docs/generated-build-capabilities.md) 从当前配置生成，并由现有静态门禁检测过期；其中宏和资源选择不代表实物验证或运行时已初始化。
@@ -65,17 +71,25 @@ flowchart LR
 
 ### 1. 在线烧录
 
-打开 [在线烧录工具](https://www.fastbee.cn/doc/esp32-flasher.html)，选择与芯片、Flash、PSRAM 完全匹配的合并固件，地址保持 `0x0`。如果自动复位失败，按一次 `EN/RST`；部分开发板需要按住 `BOOT` 后再开始烧录。
+**已有配置的设备**请先阅读下方[升级与备份要求](#2-从源码编译和烧录)。出厂合并镜像包含文件系统，直接烧录可能覆盖现场配置。
+
+新设备打开[在线烧录工具](https://www.fastbee.cn/doc/esp32-flasher.html)，选择与芯片、Flash、PSRAM 和板卡档案匹配的合并固件，地址保持 `0x0`。如果自动复位失败，按一次 `EN/RST`。部分开发板需要按住 `BOOT` 后再开始烧录。
 
 ### 2. 从源码编译和烧录
 
-正在迁移到 ESP-IDF 5.5.4 主导、Arduino ESP32 3.3.8 作为组件的混合构建。十个环境复用同一套业务代码。按[混合构建与同源对照](scripts/README.md#08g-esp-idf-混合构建与同源对照)准备依赖，使用 `npm run build:idf -- esp32-F4R0` 和 `npm run compare:idf -- esp32-F4R0` 离线验证。默认构建和部署仍走下方 PlatformIO 入口。候选出厂镜像不得用于保配置升级。
+十个正式环境默认由 ESP-IDF 5.5.4 编译，Arduino ESP32 3.3.8 作为组件提供 `setup()/loop()` 和外设库。构建、CI、归档和部署使用同一套业务源码，保留 PlatformIO 作为同源对照及显式回退入口。出厂镜像不得用于保配置升级。
 
-前置依赖：Node.js 20+ 和 PlatformIO（VS Code 插件或 PlatformIO Core 命令行）。全新克隆不含生成好的 `data/www/*.gz`，构建时会用 `terser` 等本地依赖自动生成 Web 资源，因此先在项目根目录执行 `npm ci`：
+首次检出准备 Git、Node.js 20+ 和 Python 3.11，执行 `npm ci`，再按[混合构建与同源对照](scripts/README.md#08g-esp-idf-混合构建与同源对照)安装锁定的 PlatformIO 工具链、独立 IDF Python 环境及组件。全新克隆不含生成好的 `data/www/*.gz`，构建时自动生成 Web 资源。
 
 ```powershell
-# 首次克隆或 package-lock.json 变更后：安装 Web 构建依赖
-npm ci
+# 预览所选环境的推荐编译项和当前配置，不写入 platformio.ini
+npm run configure:features -- esp32s3-F8R8
+
+# 指定单个环境并比较两套镜像，省略环境名时抽测 ESP32 F4R0 和 S3 F16R8
+npm run test:firmware -- esp32s3-F8R8
+
+# 显式回退构建，仅使用 PlatformIO
+npm run test:firmware:pio -- esp32s3-F8R8
 
 # 只构建，不烧录
 powershell -ExecutionPolicy Bypass -File scripts\deploy.ps1 -Env esp32s3-F8R8 -BuildOnly
@@ -88,13 +102,15 @@ powershell -ExecutionPolicy Bypass -File scripts\deploy.ps1 -Env esp32s3-F8R8 -B
 | 4MB | app0 大小从 `0x330000` 改为 `0x340000`，LittleFS 起点变为 `0x350000`，容量 704 KiB |
 | 8MB | app1 起点从 `0x390000` 移至 `0x3B0000`，LittleFS 起点从 `0x710000` 移至 `0x750000`，容量从 960 KiB 减至 704 KiB |
 
-布局变化时按[分区说明](partitions/README.md)核对目标，执行完整固件和文件系统迁移，恢复同机备份并回读验证。以下为写入示例，先替换环境和端口占位符。发布时固件与 LittleFS 资源须匹配。
+布局变化时按[分区说明](partitions/README.md)核对目标，执行完整固件和文件系统迁移，恢复同机备份并回读验证。以下示例仅用于已获授权且布局一致的设备。先将占位符替换为实测参数，MAC 摘要按六个原始字节计算。发布时固件与 LittleFS 资源须匹配。
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\deploy.ps1 -Env <env> -Port <serial-port>
+powershell -ExecutionPolicy Bypass -File scripts\deploy.ps1 -Env "<env>" -Port "<serial-port>" `
+    -FieldBackup "<same-board-full.bin>" -ExpectedBackupSha256 "<backup-sha256>" `
+    -ExpectedMacSha256 "<mac-sha256>" -ExpectedPsramMiB <measured-MiB>
 ```
 
-`-Monitor` 在烧录后打开串口，`-SkipFirmware` 跳过固件写入，`-SkipWeb` 跳过 Web 资源生成。仅编译应用也可使用 `pio run -e <环境>`。
+`-SkipFirmware` 跳过固件写入。需要使用同源 PIO 参考应用时，在上例保留全部现场参数并追加 `-Framework pio`。已配置设备禁止使用无备份的 PIO 直接上传。
 
 ### 3. 首次配置
 
@@ -106,11 +122,10 @@ powershell -ExecutionPolicy Bypass -File scripts\deploy.ps1 -Env <env> -Port <se
 
 ### 4. 可选：接入 MCP 与设备 AI
 
-1. 十个正式发布环境均在“设备配置 → MCP配置”提供统一在线助手连接入口；旧 AI 工作台菜单和页面不再发布。本地模型对话 API 仅保持固件兼容且只编入 `esp32s3-F16R8`，当前启动路径不会启动本地对话任务，切回本地模式只保留配置。出厂预置 MCP 地址 `https://ca.fastbee.cn` 和在线助手入口，不内置 token、配对码、模型 Key 或设备凭据。
-2. 普通设备推荐使用自助配对：登录设备根页面，进入“设备配置 → MCP配置”，现场生成一次性配对码并保持连接器在线；在在线硬件 AI 页输入设备编号和本次配对码，兑换 30 分钟单设备会话。MCP 页签可用性只取决于 `mcpConfigBridge`，不依赖旧 AI 助手运行开关。配对码只存在页面内存和 HTTPS 请求正文中，不进入 URL、浏览器存储或日志；短期令牌仅按设计保存在同一标签页 `sessionStorage`。
-3. 在线“硬件配置”按用户确认的电路、驱动版本、实例绑定和业务意图调用确定性规划器，不让模型猜测硬件。草案必须经过自动校验、设备预检、规范差异预览、草案卡片和云端弹窗两次人工确认；`accepted/persisted/readback` 不推导规则运行或实物显示。需要重启时单独重启，默认停用规则由用户在“外设执行”复核后启用，再分别检查采样时间、规则触发计数和实际画面。
-4. 企业授权码和管理员 OAuth/本地用户访问令牌配对保留在高级兼容区。工具目录移除浏览器注入的 `deviceId`；`create_config_draft` 与模板复制额外移除由浏览器注入的 `baseRevision`，完整推荐所需的 `baseRevision` 属性和必填约束必须保留。
-5. 页面关闭、离线、撤销或会话到期会停止连接器；只有用户显式允许当前配对会话后台运行，页面隐藏时才继续轮询。恢复时先只读查询状态，不重复消耗旧配对码或盲目重试写入。
+1. 登录设备管理页，进入“设备配置 → MCP 配置”，等待连接器上线。十个正式环境都使用在线助手，升级时保留旧配置。
+2. 点击“打开在线 AI 助手”。从初始化向导进入时，页面可在用户点击后向已核验的向导窗口交接一次配对信息。需要手动配对时，在助手的配对表单填写设备编号和当前配对码。不要把配对码写入对话、URL、浏览器存储或日志。
+3. 保持设备管理页打开。自助配对会话在切换标签页后自动保持连接，其他会话需单独授权本次后台运行。离开页面、设备离线、撤销授权或会话到期都会停止连接。恢复时先查询状态，避免重复写入。
+4. 在“硬件配置”中核对电路、驱动版本和实例绑定。通过预检后查看差异，分别在草案卡片和云端弹窗确认。保存后先回读配置，再到“外设执行”复核并启用所需规则，分别检查采样时间、触发计数和实际输出。
 
 配置桥还覆盖屏幕面板、天气、红外/射频按键、SD 记录、配置模板与产品联合导入包，以及网络与 AI 的非秘密字段；密码、API Key 等秘密只在设备同源页面输入并直送设备。Modbus 映射支持 64 位数据类型（uint64/int64/float64），MQTT topicType 6 复用既有 OTA 命令通道（`/fetch/upgrade/set|reply`）。OTA 升级、重启、恢复出厂、账号变更和高风险输出属于独立维护操作，需 120 秒内的一次性人工确认，不能由模型或普通配置流程执行；受编译裁剪的环境返回 `CAPABILITY_UNSUPPORTED`。真实设备、真实 broker、其他硬件组合与长期稳定性仍须分别验收。
 
@@ -118,7 +133,26 @@ powershell -ExecutionPolicy Bypass -File scripts\deploy.ps1 -Env <env> -Port <se
 
 ## 功能配置原则
 
-`features.json` 保存全部功能的用户期望状态；Web 服务和本地域名服务出厂默认启用，其他可选功能默认关闭。AI 助手已从设备功能注册表移除，MCP 配置入口由编译能力直接提供。出厂 MCP 地址为 `https://ca.fastbee.cn`，不内置 token、配对码、模型 Key 或设备凭据，不自动配对；旧版稀疏配置会在首次加载时保留已有选择并自动补全一次。功能生效至少需要满足：
+**编译时**，按[两级功能选择](scripts/README.md#两级功能选择)核对固件和 Web 的裁剪范围。`configure:features` 默认只预览，加上 `--write` 才会修改指定环境。SD 媒体、只读 Modbus 从站、串口透传和 BLE 配网的适用板卡见[可选扩展](docs/optional-device-features.md)，定制镜像需单独验证。
+
+**运行时**，`features.json` 保存用户选择。Web 服务和本地域名服务出厂默认启用，其他可选功能默认关闭。首次加载旧版配置时，固件保留已有选择并补全缺失项。关闭运行时开关不会缩小固件体积。
+
+MCP 配置入口由编译能力 `mcpConfigBridge` 提供。出厂 MCP 地址为 `https://ca.fastbee.cn`，不内置 token、配对码、模型 Key 或设备凭据。设备端已移除 `aiAssistant` 运行时开关。
+
+### 功能生效条件
+
+```text
+compiled（编译进固件）
+  AND userEnabled（用户已启用）
+  AND budgetPassed（启动内存预算通过）
+  AND NOT runtimeDisabled（运行期未被保护机制停用）
+```
+
+依赖网络的模块还需等待网络就绪。MQTTS 依赖 MQTT，命令脚本依赖规则脚本，GB2312 字库依赖 LCD。以太网需要 W5500，4G 需要 EC801E-CN。外设接线前仍需核对芯片保留引脚和电气规格，Web 的“引脚校验”只能检查固件已知规则。
+
+“设备配置”等基础菜单始终显示。设备大屏、规则脚本、设备日志和用户管理等可选菜单只在对应功能处于 `active` 状态时显示。
+
+## 控制台预览
 
 <table>
   <tr>
@@ -138,12 +172,12 @@ powershell -ExecutionPolicy Bypass -File scripts\deploy.ps1 -Env <env> -Port <se
 <table>
 <tr>
 <td align="center" width="33%">
-<a href="https://www.fastbee.cn/doc/device/v2/examples/esp32c6-blink-quickstart.html"><img src="./images/case-esp32c6.png" alt="ESP32-C6 Blink" width="100%"/></a>
+<a href="https://www.fastbee.cn/doc/device/v2/examples/esp32c6-blink-quickstart.html"><img src="./docs/examples/pending/esp32c6-rgb/images/case.png" alt="ESP32-C6 Blink" width="100%"/></a>
 <br/><a href="https://www.fastbee.cn/doc/device/v2/examples/esp32c6-blink-quickstart.html"><b>ESP32-C6 控制全彩LED灯入门</b></a>
 <br/><sub>使用 ESP32-C6 开发板，5分钟内完成固件烧录和 LED 闪烁测试，体验零代码快速入门流程。</sub>
 </td>
 <td align="center" width="33%">
-<a href="https://www.fastbee.cn/doc/device/v2/examples/esp32c3-temperature-humidity.html"><img src="./images/case-esp32c3.png" alt="ESP32-C3 温湿度" width="100%"/></a>
+<a href="https://www.fastbee.cn/doc/device/v2/examples/esp32c3-temperature-humidity.html"><img src="./docs/examples/pending/esp32c3-oled/images/case.png" alt="ESP32-C3 温湿度" width="100%"/></a>
 <br/><a href="https://www.fastbee.cn/doc/device/v2/examples/esp32c3-temperature-humidity.html"><b>ESP32-C3 监测温湿并显示</b></a>
 <br/><sub>通过 DHT11 传感器采集环境温湿度，OLED 屏实时显示，超限自动触发报警规则。</sub>
 </td>
@@ -155,17 +189,17 @@ powershell -ExecutionPolicy Bypass -File scripts\deploy.ps1 -Env <env> -Port <se
 </tr>
 <tr>
 <td align="center" width="33%">
-<a href="https://www.fastbee.cn/doc/device/v2/examples/ecm50a-networking.html"><img src="./images/case-ecm50a.png" alt="ECM50-A 联网" width="100%"/></a>
-<br/><a href="https://www.fastbee.cn/doc/device/v2/examples/ecm50a-networking.html"><b>ECM50-A 以太网/4G/WiFi联网..</b></a>
+<a href="https://www.fastbee.cn/doc/device/v2/examples/ecm50a-networking.html"><img src="./docs/examples/pending/ecm50-a/images/case.png" alt="ECM50-A 联网" width="100%"/></a>
+<br/><a href="https://www.fastbee.cn/doc/device/v2/examples/ecm50a-networking.html"><b>ECM50-A 以太网、4G 与 WiFi 联网</b></a>
 <br/><sub>基于 ESP32-S3 芯片的 ECM50-A 工业设备，支持 4G 蜂窝、以太网 W5500 和 WiFi 三种联网方式自动切换。</sub>
 </td>
 <td align="center" width="33%">
-<a href="https://www.fastbee.cn/doc/device/v2/examples/puzhong-esp32-test.html"><img src="./images/case-puzhong.png" alt="普中开发板" width="100%"/></a>
+<a href="https://www.fastbee.cn/doc/device/v2/examples/puzhong-esp32-test.html"><img src="./docs/examples/pending/puzhong-esp32/images/case.png" alt="普中开发板" width="100%"/></a>
 <br/><a href="https://www.fastbee.cn/doc/device/v2/examples/puzhong-esp32-test.html"><b>ESP32普中开发板各项功能测试</b></a>
 <br/><sub>使用普中 ESP32 开发板全面测试 GPIO、ADC、PWM、I2C、SPI、UART、显示屏等外设功能。</sub>
 </td>
 <td align="center" width="33%">
-<a href="https://www.fastbee.cn/doc/device/v2/examples/waveshare-esp32s3.html"><img src="./images/case-weixue.png" alt="WaveShare" width="100%"/></a>
+<a href="https://www.fastbee.cn/doc/device/v2/examples/waveshare-esp32s3.html"><img src="./docs/examples/pending/waveshare-s3-relay-6ch/images/case.png" alt="WaveShare" width="100%"/></a>
 <br/><a href="https://www.fastbee.cn/doc/device/v2/examples/waveshare-esp32s3.html"><b>ESP32-S3 微雪工业继电器</b></a>
 <br/><sub>WaveShare ESP32-S3 开发板适配，覆盖 WiFi、传感器采集、显示屏驱动和 MQTT 上报等。</sub>
 </td>
@@ -173,19 +207,6 @@ powershell -ExecutionPolicy Bypass -File scripts\deploy.ps1 -Env <env> -Port <se
 </table>
 
 更多案例请查看 [示例教程](https://www.fastbee.cn/doc/device/v2/examples/) 目录。
-
-## 功能生效条件
-
-```text
-compiled（编译进固件）
-  AND userEnabled（用户已启用）
-  AND budgetPassed（启动内存预算通过）
-  AND NOT runtimeDisabled（运行期未被保护机制停用）
-```
-
-需要网络或父功能的模块还要等待网络就绪并满足依赖。常见依赖：MQTTS 依赖 MQTT；命令脚本依赖规则脚本；GB2312 字库依赖 LCD。以太网需要 W5500，4G 需要 EC801E-CN，BLE 配网目前未作为发布能力提供。外设引脚仍需遵守芯片保留引脚和电气规格，Web 的“引脚校验”只能检查固件已知规则。
-
-“设备配置”等基础菜单始终显示；设备大屏、规则脚本、设备日志和用户管理等可选菜单只在对应功能实际处于 `active` 状态时显示。功能未编译、未启用、预算未通过或运行期被停用时，相关可选菜单会隐藏。
 
 ## 配置文件
 
@@ -204,7 +225,9 @@ compiled（编译进固件）
 
 建议使用 Web 的配置导出/导入功能备份，不要把真实密码和令牌提交到代码仓库。
 
-七套设备的可提交样例、配置格式、串口映射和部署方法统一维护在 [`docs/README.md`](docs/README.md)。每台设备使用独立配置，不能跨设备互换。公开样例必须清空设备身份、WiFi STA、MQTT 和认证凭据；被 Git 忽略的 `.device-config-backups/` 只用于本机临时恢复，不得发布，长期备份应移到加密存储。
+[设备资源库](docs/examples/README.md)收录七套脱敏配置及可选扩展。运行 `node scripts/device-config-parts.js esp32c3-oled` 可离线预览 C3 的基础配置。预览结果仅供核对，不能直接导入设备。各板的接线、配置来源和部署限制见[设备索引](docs/README.md)。
+
+每台设备使用独立配置。公开样例必须清空设备身份、WiFi STA、MQTT 和认证凭据。被 Git 忽略的 `.device-config-backups/` 只用于本机临时恢复，不得发布，长期备份应移到加密存储。
 
 `data/config/` 只用于无设备身份、无 STA/MQTT 凭据且默认不启动外设和规则的工厂模板，不能用作真机配置备份。`npm test` 会检查这一边界。
 
@@ -240,7 +263,9 @@ src/utils/         文件、JSON、字符串和时间等通用工具
 include/           与 src/ 按同名模块对应的头文件
 web-src/           Web 前端源码
 data/config/       LittleFS 默认配置
-data/www/          自动生成的 gzip-only Web 发布资源（不要直接编辑）
+data/www/          生成的 Web 发布资源，仅 assets/logo.png 和 assets/favicon.ico 为源文件
+docs/examples/     脱敏的设备配置、屏幕布局和外设片段
+examples/          ESP-NOW 示例和 JC1060 板级验证工程
 partitions/        4MB/8MB/16MB 分区表
 scripts/           构建、部署和测试脚本
 test/              native、设备 API 和浏览器测试
@@ -270,10 +295,10 @@ test/              native、设备 API 和浏览器测试
 | 浏览器用例收集 | `npm run test:e2e:collect` | 确认全部 Playwright 用例可解析，不连接设备 |
 | 离线浏览器回归 | `npm run test:e2e:offline` | 在本地模拟服务上覆盖 AI 配对、规则安全启用和关键 Web 交互，不代表实机通过 |
 
-GitHub Actions 会继续执行 native 回归、10 个发布环境的固件与 LittleFS 构建，以及 Web 发布资源检查；真机冒烟和浏览器测试必须显式提供设备 STA 地址。
+日常测试按改动选择代表环境。GitHub Actions 默认抽测 `esp32-F4R0` 和 `esp32s3-F16R8`，并执行 Native 与 Web 检查。发布前手动运行 CI 时启用 `full_matrix`，本地用 `npm run test:firmware -- --all` 或下方命令覆盖全部已准入环境。真机冒烟和浏览器测试必须显式提供设备 STA 地址。
 
 ```powershell
-# 静态、native、10 环境构建和合并产物校验
+# 发布前执行静态、Native、10 环境构建和合并产物校验
 powershell -ExecutionPolicy Bypass -Command ".\scripts\test-all.ps1 -Checks static,native,build,artifacts"
 
 # 设备 API 冒烟和完整 Web 页面巡检（将地址替换为设备 STA IP）

@@ -461,6 +461,9 @@
                     if (payload) payload.value = '';
                     this.clearPeripheralUartOutput();
                     this._setPeripheralIoText('peripheral-uart-read-quality', '尚未读取');
+                    /* ext:uartFrames:start */
+                    if (data.params?.frameMode) this._setPeripheralIoText('peripheral-io-title', '专用帧只读缓存');
+                    /* ext:uartFrames:end */
                     this.updatePeripheralUartPayloadState();
                 } else if (this._periphIoKind === 'encoder') {
                     this._setPeripheralIoText('peripheral-io-title', '编码器读数');
@@ -592,6 +595,10 @@
                 var path = readData ? '/api/peripherals/read' : '/api/peripherals/status';
                 var getter = (typeof apiGetFresh === 'function') ? apiGetFresh : apiGet;
                 var params = { id: this._periphIoId };
+                /* ext:uartFrames:start */
+                if (readData && this._periphIoKind === 'uart' && this._periphIoConfig?.params?.frameMode)
+                    params.action = 'frame';
+                /* ext:uartFrames:end */
                 if (readData && this._periphIoKind === 'sd') params.action = 'status';
                 if (readData && this._periphIoKind === 'i2c-sensor') {
                     params.action = 'read';
@@ -603,6 +610,25 @@
                 var res = await getter(path, params);
                 if (this._periphIoSession !== session) return;
                 if (!res || !res.success || !res.data) throw new Error(res?.message || res?.error || '读取失败');
+                /* ext:uartFrames:start */
+                if (this._periphIoKind === 'uart' && readData && this._periphIoConfig?.params?.frameMode) {
+                    const f = res.data;
+                    const expected = this._periphIoConfig.params;
+                    if (!f.cacheOnly || f.id !== this._periphIoId ||
+                        Object.keys(expected).some(k => k.startsWith('frame') && expected[k] !== f[k]) ||
+                        !['good', 'stale', 'unknown'].includes(f.quality)) throw new Error('缓存响应与当前绑定不一致');
+                    const valid = f.quality === 'good' && f.valueValid && f.frameVerified &&
+                        Number.isFinite(f.value) && Number.isFinite(f.ageMs) && f.ageMs >= 0 && f.ageMs <= f.maxAgeMs;
+                    this._setPeripheralIoText('peripheral-uart-read-quality', valid ?
+                        '读取时有效，接收距读取 ' + f.ageMs + ' ms。发送方身份未验证' :
+                        f.quality === 'stale' ? '缓存已过期' : '尚无有效帧');
+                    this._setPeripheralIoText('peripheral-uart-text-output', valid ? f.value + ' ' + f.unit : '--');
+                    this._setPeripheralIoText('peripheral-uart-hex-output',
+                        '接纳 ' + f.accepted + '，拒绝 ' + f.rejected + '，校验错误 ' + f.badCrc +
+                        '，超时 ' + f.timeouts + '，丢弃 ' + f.lost);
+                    return;
+                }
+                /* ext:uartFrames:end */
                 if (this._periphIoKind === 'uart' && readData && res.data.length === undefined) throw new Error('UART 接收长度未确认');
                 this._renderPeripheralIoReading(res.data);
             } catch (err) {
@@ -617,6 +643,12 @@
                     this._setPeripheralIoText('peripheral-uart-rx-available', '--');
                     this._setPeripheralIoText('peripheral-uart-read-quality', readData
                         ? '读取未确认，RX可能已消费；轮询已停止，历史保留' : '状态获取失败；轮询已停止，历史保留');
+                    /* ext:uartFrames:start */
+                    if (this._periphIoConfig?.params?.frameMode) {
+                        this.clearPeripheralUartOutput();
+                        this._setPeripheralIoText('peripheral-uart-read-quality', '缓存不可用，已停止轮询');
+                    }
+                    /* ext:uartFrames:end */
                 }
                 this._setPeripheralIoError(err?.data?.message || err?.data?.error || err?.message || '读取失败');
             } finally {
@@ -737,9 +769,18 @@
                 count.classList.toggle('u-text-danger', !info.valid || info.bytes > 128);
             }
             if (send) send.disabled = this._periphIoBusy || !!this._periphIoBlocked || !this.isDeveloperModeEnabled() || !info.valid || info.bytes > 128;
+            /* ext:uartFrames:start */
+            const dedicated = !!this._periphIoConfig?.params?.frameMode;
+            if (payload) payload.disabled = dedicated;
+            if (send && dedicated) send.disabled = true;
+            if (count && dedicated) count.textContent = '专用帧禁止直接发送';
+            /* ext:uartFrames:end */
         },
 
         async sendPeripheralUart() {
+            /* ext:uartFrames:start */
+            if (this._periphIoConfig?.params?.frameMode) return;
+            /* ext:uartFrames:end */
             if (this._periphIoType !== 1 || !this._periphIoId || this._periphIoBusy || this._periphIoBlocked || !this.isDeveloperModeEnabled()) return;
             const session = this._periphIoSession, id = this._periphIoId;
             var info = this._getPeripheralUartPayloadInfo();

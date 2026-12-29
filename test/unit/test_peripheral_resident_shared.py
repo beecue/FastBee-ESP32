@@ -83,7 +83,8 @@ def generic_catalog_branch(body):
     lines, depth, include = [], 0, True
     for line in body.splitlines(keepends=True):
         directive = line.strip()
-        if not depth and directive in ('#if FASTBEE_BOARD_OSPTEK_4PRO', '#if !FASTBEE_BOARD_OSPTEK_4PRO'):
+        if not depth and directive in ('#if FASTBEE_BOARD_JC1060P470C',
+                                       '#if FASTBEE_BOARD_OSPTEK_4PRO', '#if !FASTBEE_BOARD_OSPTEK_4PRO'):
             depth, include = 1, directive.startswith('#if !')
             continue
         if depth:
@@ -94,6 +95,11 @@ def generic_catalog_branch(body):
                 if not depth:
                     include = True
                     continue
+            elif depth == 1 and directive == '#elif FASTBEE_ENABLE_RGB_800X480':
+                # The remaining branches describe the generic driver limits.
+                lines.append(line.replace('#elif', '#if', 1))
+                depth, include = 0, True
+                continue
             elif depth == 1 and directive == '#else':
                 include = not include
                 continue
@@ -104,8 +110,77 @@ def generic_catalog_branch(body):
     return ''.join(lines)
 
 
+def reviewed_touch_fields(source):
+    """Explicit deltas from the frozen descriptor, also checked against wire JSON."""
+    source = replace_once(source, """        int minimum;
+        int maximum;
+        const char* rgbInitProfile;""", """        uint16_t minimum;
+        uint16_t maximum;
+        const char* rgbInitProfile;
+        uint16_t fixedHeight = 0;""")
+    for anchor, flag, item in [
+            ('        {"spi_tft", "ili9341", "ILI9341 SPI TFT", 128, 320, nullptr},',
+             'ST7796', '{"spi_tft", "st7796", "ST7796 SPI TFT 320×480", 320, 320, nullptr, 480},'),
+            ('        {"rgb", "st7701", "ST7701 RGB565 (type1)", 480, 480, "st7701_type1"},',
+             'RGB_800X480', '{"rgb", "rgb565", "RGB565 DE 800×480", 800, 800, "rgb_800x480", 480},')]:
+        source = replace_once(source, anchor, anchor + f'\n#if FASTBEE_ENABLE_{flag}\n        {item}\n#endif')
+    source = replace_once(source, """        FastBee::setFixedJsonField(driver, "minHeight", option.minimum);
+        FastBee::setFixedJsonField(driver, "maxHeight", option.maximum);""", """        FastBee::setFixedJsonField(driver, "minHeight", option.fixedHeight ? option.fixedHeight : option.minimum);
+        FastBee::setFixedJsonField(driver, "maxHeight", option.fixedHeight ? option.fixedHeight : option.maximum);
+#if FASTBEE_ENABLE_RGB_800X480 || FASTBEE_ENABLE_ST7796
+        if (option.fixedHeight) {
+            FastBee::setFixedJsonField(driver, "verificationStatus", "UNVERIFIED");
+            if (!option.rgbInitProfile) {
+                FastBee::setFixedJsonField(driver, "spiFrequencyMax", 12000000);
+                FastBee::setFixedJsonField(driver, "touchSpiFrequencyMin", 8000000);
+            } else FastBee::setFixedJsonField(driver, "requiresCommandBus", false);
+        }
+#endif""")
+    dimensions = '        {"widthMin", 128}, {"widthMax", 320}, {"heightMin", 128}, {"heightMax", 320},'
+    source = replace_once(source, dimensions, """#if FASTBEE_ENABLE_RGB_800X480
+        {"widthMin", 128}, {"widthMax", 800}, {"heightMin", 128}, {"heightMax", 480},
+#elif FASTBEE_ENABLE_ST7796
+        {"widthMin", 128}, {"widthMax", 480}, {"heightMin", 128}, {"heightMax", 480},
+#else
+""" + dimensions + '\n#endif')
+    clock = '        {"rgbFrequencyMin", 1000000}, {"rgbFrequencyMax", 16000000},'
+    source = replace_once(source, clock, '#if FASTBEE_ENABLE_RGB_800X480\n' +
+                          clock.replace('16000000', '18000000') + '\n#else\n' + clock + '\n#endif')
+    active = '    FastBee::setFixedJsonField(typeObj, "featureKey", "screenPanel");'
+    source = replace_once(source, active, active + """
+#if FASTBEE_ENABLE_SCREEN_UI
+    FastBee::setFixedJsonField(typeObj, "featureActive", FastBee::RuntimeFeatureManager::instance().shouldEnable("screenPanel"));
+    FastBee::setFixedJsonField(typeObj, "maxPages", ScreenPanelSnapshot::MAX_PAGES);
+    FastBee::setFixedJsonField(typeObj, "maxCards", ScreenPanelSnapshot::MAX_CARDS);
+    FastBee::setFixedJsonField(typeObj, "palette", true);
+    FastBee::setFixedJsonField(typeObj, "pixelArt", true);
+#endif""")
+    return replace_once(replace_once(source, "    addresses.add(0x14);", """    addresses.add(0x14);
+#if FASTBEE_ENABLE_CST816D
+    JsonObject cst = touchOptions.add<JsonObject>();
+    FastBee::setFixedJsonField(cst, "backend", "cst816d");
+    FastBee::setFixedJsonField(cst, "label", "CST816D I2C");
+    FastBee::setFixedJsonField(cst, "displayBackend", "spi_tft");
+    FastBee::setFixedJsonField(cst, "verificationStatus", "UNVERIFIED");
+    FastBee::setFixedJsonField(cst, "touchSpiFrequencyMin", 4000000);
+    cst["addresses"].to<JsonArray>().add(0x15);
+#endif
+#if FASTBEE_ENABLE_SCREEN_UI && CHIP_IS_ESP32S3 && !FASTBEE_BOARD_OSPTEK_4PRO
+    JsonObject xpt = touchOptions.add<JsonObject>();
+    FastBee::setFixedJsonField(xpt, "backend", "xpt2046");
+    FastBee::setFixedJsonField(xpt, "label", "XPT2046 SPI（实验，需校准）");
+    FastBee::setFixedJsonField(xpt, "displayBackend", "spi_tft");
+    FastBee::setFixedJsonField(xpt, "requiresCalibration", true);
+#endif"""), '    optionalPins.add("touchRst");', """    optionalPins.add("touchRst");
+#if FASTBEE_ENABLE_SCREEN_UI && CHIP_IS_ESP32S3 && !FASTBEE_BOARD_OSPTEK_4PRO
+    optionalPins.add("touchCs");
+    optionalPins.add("touchMiso");
+#endif""")
+
+
 def checked_catalog(source):
     _, oracle = frozen_graph()
+    oracle = reviewed_touch_fields(oracle)
     names = ('addSensorDriverDescriptors', 'addIoExpanderDriverDescriptors',
              'addScreenDisplayDescriptor', 'addPeripheralTypeDescriptorDetails',
              'PeripheralRouteHandler::handleGetPeripheralTypes')
@@ -115,9 +190,19 @@ def checked_catalog(source):
         expected = definition(oracle, name)
         if name == 'addPeripheralTypeDescriptorDetails':
             expected = shared_catalog(expected)
+            anchor = '        case PeripheralType::GPIO_DIGITAL_OUTPUT:'
+            expected = expected.replace(anchor, """#if FASTBEE_ENABLE_CAMERA
+        case PeripheralType::CAMERA:
+            FastBee::Camera::describeSlot(typeObj, FastBee::RuntimeFeatureManager::instance().shouldEnable("camera"));
+            break;
+#endif
+""" + anchor, 1)
         actual = definition(source, name)
         if name in ('addIoExpanderDriverDescriptors', 'addScreenDisplayDescriptor'):
             actual = generic_catalog_branch(actual)
+            if name == 'addScreenDisplayDescriptor':
+                # Excluding the JC board exposes a second, nested OSPTek guard.
+                actual = generic_catalog_branch(actual)
         if actual != expected:
             raise AssertionError('Catalog changed outside reviewed sharing: ' + name)
     helper = 'appendCatalogCopiedValues'

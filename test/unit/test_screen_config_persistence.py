@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from test.unit.screen_panel_fixture import scene_types
 
 ROOT = Path(__file__).resolve().parents[2]
 HARNESS = r'''
@@ -41,15 +42,22 @@ struct ScreenPanelManager {
  void* _mutex=nullptr; uint32_t _revision=7;
  String _configJson="old",_displayRef="old-display",_activePageId="old-page",_applicationError;
  bool initialize();
- bool loadConfigFile(const String&,String& text,uint32_t& revision,bool* migration)const {
-  if(scenario=="init_missing")return false;
-  text=scenario=="init_parse_fail"?"{":"{\"displayRef\":\"display\",\"settings\":{\"homePageId\":\"home\"}}";
-  revision=scenario=="init_max"?UINT32_MAX:7;*migration=scenario=="init_migration_failed";return true;
- }
+ bool readLayoutLocked(String& text) const;
+ bool copyConfig(JsonDocument&,uint32_t&,bool&) const;
+ bool releaseActiveLayout();
+ void reportRenderedRevision(uint32_t);
+ enum class LayoutRead { MISSING, CORRUPT, UNAVAILABLE, VALID };
+ bool _recoveredFromBackup=false;
+ LayoutRead loadConfigFile(const String&,String&,uint32_t&,bool* =nullptr)const;
+ bool loadInitialLayout(String&,uint32_t&,bool&,bool&,bool&)const;
  static void makeDefaultConfig(JsonDocument&);
  static bool validateDefaults(JsonVariantConst,JsonDocument&,String&);
- bool validateConfig(JsonVariantConst in,JsonDocument& out,String&){return out.set(in);}
- bool validateAndBindReferences(JsonDocument&,String&){return true;}
+ static bool validateConfig(JsonVariantConst in,JsonDocument& out,String&){
+  return (scenario!="init_no_memory" || !in["displayRef"].is<const char*>()) && out.set(in);
+ }
+ bool validateAndBindReferences(JsonDocument&,String&)const{return true;}
+ uint32_t revision()const{return _revision;}
+ bool validateCandidate(JsonVariantConst,JsonDocument&,String&)const;
  SaveResult saveConfig(JsonVariantConst,uint32_t,String&);
  bool writeEnvelope(JsonVariantConst,uint32_t)const;
 };
@@ -111,24 +119,97 @@ int main(int argc,char**argv){
  }
  if(mode.rfind("init_",0)==0){
   manager._initialized=false;FastBee::ScreenOutputIdentity::publish(0);
+  std::string primary = ScreenPanelManager::CONFIG_FILE;
+  std::string backup = primary+".bak";
+  const std::string valid=R"({"storageVersion":1,"revision":7,"touchUiMigration":2,"config":{"displayRef":"display","settings":{"homePageId":"home"}}})";
+  if(mode!="init_missing")LittleFS.files[primary]=valid;
+  if(mode=="init_max")LittleFS.files[primary].replace(valid.find(":7"),2,":4294967295");
+  if(mode=="init_migration_failed")LittleFS.files[primary].replace(valid.find(":2,"),3,":1,");
+  if(mode=="init_parse_fail" || mode=="init_both_corrupt" || mode=="init_recovered") LittleFS.files[primary]="{";
+  if(mode=="init_both_corrupt")LittleFS.files[backup]="{";
+  if(mode=="init_recovered")LittleFS.files[backup]=valid;
+  if(mode=="init_future" || mode=="init_no_memory"){
+   if(mode=="init_future")LittleFS.files[primary].replace(valid.find(":1,"),3,":9,");
+   LittleFS.files[backup]=R"({"storageVersion":1,"revision":5,"config":{"settings":{"homePageId":"old"}}})";
+  }
+  auto before=LittleFS.files;
+  if(mode=="init_future" || mode=="init_no_memory" || mode=="init_both_corrupt"){
+   uint32_t rev;bool persisted;
+   assert(!manager.copyConfig(config,rev,persisted));
+  }
   mutexFails=mode=="init_lock_fail";
   const bool success=manager.initialize();
-  const bool expected=mode!="init_lock_fail" && mode!="init_parse_fail";
+  const bool expected=mode!="init_lock_fail" && mode!="init_parse_fail" && mode!="init_future"
+                      && mode!="init_no_memory" && mode!="init_both_corrupt";
+  assert(LittleFS.files==before && !LittleFS.writeOpens);
   assert(success==expected && manager._initialized==expected);
-  const uint32_t published=(mode=="init_existing" || mode=="init_migration_failed")?7:0;
+  const uint32_t published=(mode=="init_existing" || mode=="init_migration_failed" || mode=="init_recovered")?7:0;
   assert(FastBee::ScreenOutputIdentity::current()==published);
+  if(mode=="init_recovered"){
+   assert(manager._persisted && manager._recoveredFromBackup && manager._revision==7);
+   uint32_t r;bool persisted;
+   assert(manager.copyConfig(config,r,persisted) && r==7 && persisted);
+   assert(manager.saveConfig(config.as<JsonVariantConst>(),7,error)==ScreenPanelManager::SaveResult::SAVED);
+   assert(LittleFS.files.at(backup)==valid && LittleFS.files.at(primary+".invalid")=="{");
+   assert(!manager._recoveredFromBackup && manager.copyConfig(config,r,persisted) && r==8 && persisted);
+  }
   if(mode=="init_existing"){
    assert(manager._persisted && manager._activePageId=="home" && manager._displayRef=="display");
    assert(manager._revision==7 && !LittleFS.writeOpens);
-   assert(!deserializeJson(config,manager._configJson.c_str()));
+   assert(manager._configJson.isEmpty());
+   uint32_t r=0;bool persisted=false;
+   assert(manager.copyConfig(config,r,persisted) && persisted && r==7 && manager._configJson.isEmpty());
+   manager._revision=8;
+   assert(!manager.copyConfig(config,r,persisted));  // old backup is not the live revision
    assert(config["settings"]["allowSystemRestart"].isNull());
   }
   if(mode=="init_missing"){
    assert(!manager._persisted && manager._revision==1 && manager._activePageId=="overview");
-   assert(!LittleFS.writeOpens && !deserializeJson(config,manager._configJson.c_str()));
+   uint32_t r=0;bool persisted=true;
+   assert(!LittleFS.writeOpens && manager._configJson.isEmpty());
+   assert(manager.copyConfig(config,r,persisted) && !persisted && r==1);
    JsonDocument validated;
    assert(ScreenPanelManager::validateDefaults(config.as<JsonVariantConst>(),validated,error));
    assert(validated.as<JsonVariantConst>()==config.as<JsonVariantConst>());
+   {
+    JsonDocument styled(config), saved;
+    styled["settings"]["palette"]["text"]="#aBcDeF";
+    styled["pages"][0]["palette"]["background"]="#000000";
+    styled["pages"][0]["pixelArt"]="80010000000000000000000000000000000000000000000000000000000000FF";
+    auto card=styled["pages"][0]["cards"][3].as<JsonObject>();
+    card["palette"]["accent"]="#123456";
+    card["highAt"]=30.5;
+    card["highColor"]="#ff0000";
+    String reason;
+    assert(ScreenPanelManager::validateDefaults(styled.as<JsonVariantConst>(),saved,reason));
+    assert(saved.as<JsonVariantConst>()==styled.as<JsonVariantConst>());
+    for(const char* bad:{"","ABC","80010000000000000000000000000000000000000000000000000000000000ff"}){
+     styled["pages"][0]["pixelArt"]=bad;
+     assert(!ScreenPanelManager::validateDefaults(styled.as<JsonVariantConst>(),saved,reason));
+    }
+    styled["pages"][0].remove("pixelArt");
+    auto action=styled["pages"][1]["cards"][0].as<JsonObject>();
+    action["pixelArt"]="80010000000000000000000000000000000000000000000000000000000000FF";
+    assert(!ScreenPanelManager::validateDefaults(styled.as<JsonVariantConst>(),saved,reason));
+    action.remove("pixelArt");
+    action["highAt"]=0;
+    action["highColor"]="#ff0000";
+    assert(!ScreenPanelManager::validateDefaults(styled.as<JsonVariantConst>(),saved,reason));
+    action.remove("highAt");
+    action.remove("highColor");
+    for(const char* bad:{"#fff","1234567","#gg0000","#ff00000","red",""}){
+     card["highColor"]=bad;
+     assert(!ScreenPanelManager::validateDefaults(styled.as<JsonVariantConst>(),saved,reason));
+    }
+    card.remove("highColor");
+    assert(!ScreenPanelManager::validateDefaults(styled.as<JsonVariantConst>(),saved,reason));
+    card.remove("highAt");
+    card["palette"]["accent"]=123;
+    assert(!ScreenPanelManager::validateDefaults(styled.as<JsonVariantConst>(),saved,reason));
+    card["palette"].remove("accent");
+    styled["settings"]["palette"]["unknown"]="#ffff00";
+    assert(!ScreenPanelManager::validateDefaults(styled.as<JsonVariantConst>(),saved,reason));
+   }
    assert(config["displayRef"].isNull());
    auto pages=config["pages"].as<JsonArrayConst>();
    auto nav=config["settings"]["bottomNavPageIds"].as<JsonArrayConst>();
@@ -230,17 +311,17 @@ class ScreenConfigPersistenceTests(unittest.TestCase):
         if not compiler:
             raise RuntimeError('C++17 compiler required')
         source = (ROOT / 'src/core/ScreenPanelManager.cpp').read_text(encoding='utf-8')
-        save = source[source.index('ScreenPanelManager::SaveResult ScreenPanelManager::saveConfig('):source.index('bool ScreenPanelManager::queueSetting(')]
+        save = source[source.index('bool ScreenPanelManager::validateCandidate('):source.index('bool ScreenPanelManager::queueSetting(')]
         # Only the persistence method belongs here, not the adjacent UI helpers.
         write = source[source.index('bool ScreenPanelManager::writeEnvelope('):source.index('static bool supportsTouchFeedback(')]
-        initialize = source[source.index('bool ScreenPanelManager::initialize()'):source.index('bool ScreenPanelManager::loadConfigFile(')]
+        initialize = source[source.index('bool ScreenPanelManager::initialize()'):source.index('bool ScreenPanelManager::validateConfig(')]
         # Exercise the actual factory and schema validator without involving any live device services.
         header = (ROOT / 'include/core/ScreenPanelManager.h').read_text(encoding='utf-8')
-        types = header[header.index('enum class ScreenCardKind'):header.index('class ScreenPanelManager')]
+        types = scene_types(header)
         helpers = source[source.index('template <size_t N>\nbool onlyKeys('):source.index('const char* qualityName(')]
         helpers += source[source.index('bool readFinitePanelNumber('):source.index('bool fixedModbusAddressTemplate(')]
         validate = source[source.index('bool ScreenPanelManager::validateConfig('):source.index('String ScreenPanelManager::ruleFingerprint(')]
-        factory = source[source.index('void ScreenPanelManager::makeDefaultConfig('):source.index('bool ScreenPanelManager::initialize()')]
+        factory = source[source.index('void ScreenPanelManager::makeDefaultConfig('):source.index('namespace {\n\nstruct PanelLayoutSize')]
         flags = ('FASTBEE_BOARD_OSPTEK_4PRO', 'FASTBEE_ENABLE_SCREEN_UI', 'FASTBEE_ENABLE_AUDIO',
                  'FASTBEE_ENABLE_VOICE_CHAT', 'FASTBEE_ENABLE_MODBUS', 'FASTBEE_ENABLE_REMOTE_RESOURCES')
         layouts = types + helpers + ''.join(f'#undef {flag}\n#define {flag} 1\n' for flag in flags)
@@ -276,7 +357,7 @@ class ScreenConfigPersistenceTests(unittest.TestCase):
     def test_durable_save_and_preservation(self):
         for mode in ('success', 'busy', 'conflict', 'exhausted', 'open', 'short', 'corrupt', 'rename', 'backup',
                      'init_lock_fail', 'init_parse_fail', 'init_missing', 'init_existing', 'init_max', 'init_migration_failed',
-                     'generic_defaults'):
+                     'init_future', 'init_both_corrupt', 'init_no_memory', 'init_recovered', 'generic_defaults'):
             with self.subTest(mode=mode):
                 result = subprocess.run([str(self.binary), mode], capture_output=True, text=True, timeout=10)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

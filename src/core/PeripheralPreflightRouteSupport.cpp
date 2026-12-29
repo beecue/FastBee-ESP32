@@ -2,6 +2,9 @@
 #include "core/AsyncExecTypes.h"
 #include "core/BoardProfile.h"
 #include "core/ChipConfig.h"
+#if CHIP_IS_ESP32P4 && FASTBEE_BOARD_HIWONDER_P4C5_CAM && FASTBEE_HIWONDER_CAMERA_TRIAL && FASTBEE_ENABLE_CAMERA
+#include "camera/Slot.h"
+#endif
 #include "core/PeripheralManager.h"
 #include "core/PeripheralFormFields.h"
 #include "core/PeripheralParamApply.h"
@@ -20,6 +23,8 @@ bool sameText(const char* left, const char* right) {
 bool compiledBoardProfileSupported() {
 #if CHIP_IS_CLASSIC_ESP32 || CHIP_IS_ESP32C3 || CHIP_IS_ESP32C6 || CHIP_IS_ESP32S3
     return true;
+#elif CHIP_IS_ESP32P4 && FASTBEE_BOARD_HIWONDER_P4C5_CAM && FASTBEE_HIWONDER_CAMERA_TRIAL && FASTBEE_ENABLE_CAMERA
+    return getCompiledBoardProfile().id == BoardProfileId::HIWONDER_P4C5_CAM && Camera::compiledSlot();
 #else
     return false;
 #endif
@@ -30,6 +35,10 @@ const FastBee::BoardProfile* resolveBoardProfile(const String& profileId) {
         return compiledBoardProfileSupported()
             ? &FastBee::getCompiledBoardProfile() : nullptr;
     }
+#if CHIP_IS_ESP32P4 && FASTBEE_BOARD_HIWONDER_P4C5_CAM && FASTBEE_HIWONDER_CAMERA_TRIAL && FASTBEE_ENABLE_CAMERA
+    const auto& board = getCompiledBoardProfile();
+    return compiledBoardProfileSupported() && (profileId == board.key || profileId == "6") ? &board : nullptr;
+#else
     const FastBee::BoardProfile& pz = FastBee::getPuzhongPzEsp32Profile();
     const FastBee::BoardProfile& c6 = FastBee::getEsp32C6DevKitC1Profile();
     if (profileId == pz.key || profileId == "0") return &pz;
@@ -45,6 +54,7 @@ const FastBee::BoardProfile* resolveBoardProfile(const String& profileId) {
     if (profileId == classic.key || profileId == "4") return &classic;
     if (profileId == classicPsram.key || profileId == "5") return &classicPsram;
     return nullptr;
+#endif
 }
 
 namespace {

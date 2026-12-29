@@ -262,14 +262,16 @@ static void checkAudioFeedback() {
         assert(!doc.overflowed());
         assert(doc["buzzer"].is<bool>() && doc["buzzer"] == caps.buzzer);
         assert(doc["touchBeep"].is<bool>() && doc["touchBeep"] == feedback);
-        unsigned beepCount = 0, buzzerCount = 0, volumeCount = 0;
+        unsigned beepCount = 0, buzzerCount = 0, volumeCount = 0, snapshots = 0;
         for (JsonVariantConst action : doc["systemActions"].as<JsonArrayConst>()) {
             if (action == "touch-beep") ++beepCount;
             if (action == "volume") ++volumeCount;
+            if (action == "jc-snapshot") ++snapshots;
             if (action == "buzzer") ++buzzerCount;
         }
         assert(beepCount == unsigned(feedback) && buzzerCount == unsigned(caps.buzzer));
-        assert(volumeCount == unsigned(FASTBEE_BOARD_OSPTEK_4PRO && (bits & 19) == 19));
+        assert(volumeCount == unsigned((FASTBEE_BOARD_OSPTEK_4PRO || FASTBEE_JC_V3_APP) && (bits & 19) == 19));
+        assert(snapshots == unsigned(FASTBEE_JC_V3_APP && (bits & 3) == 3));
         JsonObjectConst reasons = doc["disabledReasons"].as<JsonObjectConst>();
         assert(reasons["buzzer"].isNull() == caps.buzzer);
         if (feedback) assert(reasons["touchBeep"].isNull());

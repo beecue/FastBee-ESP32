@@ -23,8 +23,9 @@ from test_periph_exec_fixed_json import definition, local_includes
 SIGNATURES = ("bool FBNetworkManager::saveNetworkConfig(", "String FBNetworkManager::scanNetworks(")
 COUNTS = (40, 6)
 # Whole extracted scan method after replacing the shared 2 KiB array with a
-# checked writer. Only this reviewed variant may reject truncated A0 output.
-OWNED_SCAN_SHA256 = "8e48e8aaf71b7760baa26f828ce62a6ab9934399b82db440c99ba1020f69ee2f"
+# checked writer, including the conditional radio claim, timeout stop and
+# release after scanDelete(). Only this variant may reject truncated A0 output.
+OWNED_SCAN_SHA256 = "32c421c7a2f9d1ed54ffb929afd0207a91ecc9942842939c4203b86b0175c213"
 
 
 def scalar_draft(source, expected):
@@ -81,10 +82,17 @@ class NetworkManagerFixture(unittest.TestCase):
         old = [definition(oracle, signature) for signature in SIGNATURES]
         proposed = [scalar_draft(body, count) for body, count in zip(old, COUNTS)]
         current = [definition(source, signature) for signature in SIGNATURES]
-        if current[0] not in (old[0], proposed[0]):
-            raise AssertionError("NetworkManager save changed beyond the reviewed 40 fixed writes")
+        guarded = proposed[0].replace("saveNetworkConfig() {\n",
+            "saveNetworkConfig() {\n    if (networkReadBlocked_) return false;\n", 1)
+        if guarded == proposed[0] or current[0] != guarded:
+            raise AssertionError("NetworkManager save changed beyond the read guard and 40 fixed writes")
         owned_scan = current[1] not in (old[1], proposed[1])
-        if owned_scan and hashlib.sha256(current[1].encode("utf-8")).hexdigest() != OWNED_SCAN_SHA256:
+        # Keep the original checked writer as a byte-pinned differential oracle.
+        shared = "FastBee::serializeJsonShared(doc, writer)"
+        if owned_scan and current[1].count(shared) != 1:
+            raise AssertionError("Expected exactly one shared scan serializer")
+        direct_scan = current[1].replace(shared, "serializeJson(doc, writer)")
+        if owned_scan and hashlib.sha256(direct_scan.encode("utf-8")).hexdigest() != OWNED_SCAN_SHA256:
             raise AssertionError("Unexpected change to reviewed scan method")
         types = types_path.read_text(encoding="utf-8")
         type_signatures = (
@@ -93,7 +101,9 @@ class NetworkManagerFixture(unittest.TestCase):
             "struct WiFiNetwork", "struct EthernetConfig", "struct CellularConfig",
             "struct WiFiConfig", "struct NetworkStatusInfo")
         program = harness_path.read_text(encoding="utf-8")
+        serializer = ROOT / "src/utils/SharedJsonSerializer.cpp"
         replacements = {
+            "@DIRECT_SCAN@": renamed([direct_scan], "Direct"),
             "@NETWORK_TYPES@": "\n\n".join(definition(types, signature) + ";" for signature in type_signatures),
             "@RSSI_FUNCTION@": definition(utils_path.read_text(encoding="utf-8"),
                                           "uint8_t NetworkUtils::rssiToPercentage("),
@@ -110,7 +120,7 @@ class NetworkManagerFixture(unittest.TestCase):
         roots = (HERE / "cpp", SUPPORT / "test/unit/cpp", ROOT / "include",
                  SUPPORT / "include", SUPPORT / "test/mocks", library)
         seeds = (Path(__file__), source_path, types_path, utils_path, oracle_path, harness_path,
-                 helper, prelude, mock, ROOT / "include/network/FixedJsonField.h",
+                 helper, serializer, prelude, mock, ROOT / "include/network/FixedJsonField.h",
                  ROOT / "include/core/SystemConstants.h", SUPPORT / "test/unit/cpp/document_json_probe.h",
                  SUPPORT / "test/unit/test_periph_exec_fixed_json.py")
         cls.inputs = sorted(local_includes(seeds, roots) |
@@ -131,7 +141,7 @@ class NetworkManagerFixture(unittest.TestCase):
             "-Wno-error=deprecated-declarations", "-Wno-error=format", "-DUNIT_TEST",
             "-DARDUINOJSON_ENABLE_ARDUINO_STRING=1", "-DARDUINOJSON_ENABLE_ARDUINO_STREAM=0",
             "-DARDUINOJSON_ENABLE_STD_STRING=1", "-I" + str(temporary),
-            *["-I" + str(p) for p in roots], "-include", str(prelude), str(cpp), str(helper),
+            *["-I" + str(p) for p in roots], "-include", str(prelude), str(cpp), str(helper), str(serializer),
             "-o", str(cls.binary)], capture_output=True, text=True, encoding="utf-8", errors="replace",
             timeout=120, env=cls.environment)
         if result.returncode:

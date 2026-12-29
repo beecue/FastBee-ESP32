@@ -105,7 +105,7 @@ const syntaxCommand = [
     `$command=Get-Command '${escapedScript}'`,
     "foreach($name in @('DeploySummary','EvidenceRoot','DeviceMatrix','PythonPath','Baud')){if(-not $command.Parameters.ContainsKey($name)){Write-Error \"missing $name\";exit 1}}"
 ].join(';');
-const syntax = spawnSync(shell, ['-NoProfile', '-Command', syntaxCommand], {
+const syntax = spawnSync(shell, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', syntaxCommand], {
     cwd: root,
     encoding: 'utf8',
     timeout: 60000,

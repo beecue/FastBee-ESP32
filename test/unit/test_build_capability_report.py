@@ -9,6 +9,7 @@ SCRIPT = r'''
 const assert = require('assert/strict'), fs = require('fs'), os = require('os'), path = require('path');
 const report = require('./scripts/generate-build-capabilities');
 const web = require('./scripts/web-profile');
+const optional = require('./scripts/optional-device-features');
 const ini = fs.readFileSync('platformio.ini', 'utf8');
 const minimal = '[env:esp32-F4R0]\nboard = esp32dev\nboard_build.partitions = partitions/4MB.csv\nbuild_flags = -DFASTBEE_ENABLE_MQTT=1\n';
 const fixture = (run) => {
@@ -16,7 +17,7 @@ const fixture = (run) => {
   try {
     fs.mkdirSync(path.join(root, 'scripts'));
     fs.mkdirSync(path.join(root, 'docs'));
-    for (const name of ['platformio.ini', 'scripts/web-profile.js', 'scripts/generate-build-capabilities.js']) fs.copyFileSync(name, path.join(root, name));
+    for (const name of ['platformio.ini', 'scripts/web-profile.js', 'scripts/optional-device-features.js', 'scripts/generate-build-capabilities.js']) fs.copyFileSync(name, path.join(root, name));
     run(root, path.join(root, report.OUTPUT));
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 };
@@ -29,8 +30,18 @@ const tests = {
       const flags = web.resolveBuildFlagsFromIni(ini, env.environment).buildFlags;
       const context = web.resolveWebBuildContext({environment: env.environment, buildFlags: flags});
       assert.equal(env.capabilityFingerprint, context.capabilityFingerprint);
-      assert.equal(Object.keys(env.capabilityStates).length, Object.keys(web.CAPABILITY_MACROS).length);
-      for (const [key, state] of Object.entries(env.capabilityStates)) assert.equal(state === 'included', context.compiledCapabilities[key]);
+      const expected = { ...web.CAPABILITY_MACROS, ...optional.macros };
+      assert.deepEqual(Object.keys(env.capabilityStates).sort(), Object.keys(expected).sort());
+      for (const key of Object.keys(web.CAPABILITY_MACROS)) {
+        assert.equal(env.capabilityStates[key] === 'included', context.compiledCapabilities[key]);
+      }
+      for (const [key, macro] of Object.entries(optional.macros)) {
+        const raw = context.definitions[macro];
+        assert(raw === undefined || raw === '0', env.environment + ' unexpected default ' + macro);
+        assert.notEqual(context.compiledCapabilities[key], true);
+        assert.equal(env.capabilityDeclarations[key], raw ?? null);
+        assert.equal(env.capabilityStates[key], raw === undefined ? 'not-declared' : 'excluded');
+      }
     }
   },
   default_check_is_current() { assert.equal(report.checkReport(), true); },
@@ -83,6 +94,15 @@ const tests = {
     assert.throws(() => report.checkReport(root), /missing\/stale/);
     assert.deepEqual(fs.readFileSync(file), old);
   }); },
+  optional_resolver_is_a_report_input() { fixture((root, file) => {
+    report.writeReport(root);
+    const old = fs.readFileSync(file);
+    const dep = 'scripts/optional-device-features.js';
+    assert(old.toString('utf8').includes(dep));
+    fs.appendFileSync(path.join(root, dep), '\n// changed optional switches\n');
+    assert.throws(() => report.checkReport(root), /missing\/stale/);
+    assert.deepEqual(fs.readFileSync(file), old);
+  }); },
   missing_check_never_creates() { fixture((root, file) => {
     assert.throws(() => report.checkReport(root), /missing\/stale/); assert(!fs.existsSync(file));
   }); },
@@ -119,7 +139,7 @@ const tests = {
     const localJobEnvs = value.environments
       .filter((env) => env.capabilityStates.aiAssistant === 'included')
       .map((env) => env.environment);
-    assert.deepEqual(localJobEnvs, ['esp32s3-F16R8']);
+    assert.deepEqual(localJobEnvs, []);
     for (const env of value.environments) {
       assert.equal(env.capabilityStates.mcpConfigBridge, 'included',
         env.environment + ' must keep the device MCP configuration bridge');
@@ -155,7 +175,7 @@ for _name in (
     'inherited_flags_and_unflags', 'external_process_overrides_ignored',
     'duplicate_environment_rejected', 'unknown_environment_rejected',
     'unsupported_expression_rejected', 'unsupported_extends_rejected',
-    'unresolved_board_rejected', 'stale_check_never_writes', 'missing_check_never_creates',
+    'unresolved_board_rejected', 'stale_check_never_writes', 'optional_resolver_is_a_report_input', 'missing_check_never_creates',
     'write_refuses_user_document', 'refresh_updates_generated_only', 'diagnostic_limits_preserved',
     'serial_provision_capability', 'ai_assistant_semantics',
 ):

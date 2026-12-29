@@ -1315,21 +1315,35 @@ static void test_setup_page_provisioning_polling_guard() {
         "fixed 10s one-shot wait must be replaced by bounded polling");
     TestLog::step("Polls /api/wifi/status; legacy fixed wait + config read removed");
 
-    // 1 秒间隔 + 有界上限（setTimeout 链，不允许 setInterval）
+    // A single deadline covers both the connect request and every status request.
     TEST_ASSERT_TRUE_MESSAGE(
-        html.find("POLL_INTERVAL_MS") != std::string::npos &&
-        html.find("|| 1000") != std::string::npos,
-        "poll interval must default to 1000ms");
-    TEST_ASSERT_TRUE_MESSAGE(
-        html.find("POLL_TIMEOUT_MS") != std::string::npos,
-        "polling must have a bounded timeout budget");
-    TEST_ASSERT_TRUE_MESSAGE(
-        html.find("Date.now() >= pollDeadline") != std::string::npos,
-        "each tick must enforce the poll deadline");
+        html.find("POLL_INTERVAL_MS = window.__fbi || 1000,") != std::string::npos &&
+        html.find("POLL_TIMEOUT_MS = window.__fbt || 90000;") != std::string::npos,
+        "polling must default to 1s ticks with a 90s timeout");
+    const char* sequence[] = {
+        "var signal = (poll = new AbortController()).signal",
+        "deadline = setTimeout(endPoll, POLL_TIMEOUT_MS, 'timeout')",
+        "await fetch('/api/wifi/connect', { method: 'POST', body: formData, signal })",
+        "if (signal.aborted) return;",
+        "var tick = async function()",
+        "await fetch('/api/wifi/status', { signal })",
+        "await resp.json()",
+        "if (signal.aborted) return;",
+        "if (data.provisioningState === 'failed') { endPoll(data.provisioningError || 'timeout'); return; }",
+        "if (data.connected === true && realStaIp(data.ipAddress)) { stopPoll(); showSuccess(data); return; }",
+        "pollTimer = setTimeout(tick, POLL_INTERVAL_MS)",
+        "pollTimer = setTimeout(tick, POLL_INTERVAL_MS)"
+    };
+    size_t cursor = 0;
+    for (const char* step : sequence) {
+        cursor = html.find(step, cursor);
+        TEST_ASSERT_TRUE_MESSAGE(cursor != std::string::npos, step);
+        cursor += std::strlen(step);
+    }
     TEST_ASSERT_TRUE_MESSAGE(
         html.find("setInterval") == std::string::npos,
         "polling must use a bounded setTimeout chain, not setInterval");
-    TestLog::step("1s interval + bounded deadline enforced per tick");
+    TestLog::step("1s serial ticks and abort guards share the connect deadline");
 
     // 消费 Task 3 契约字段
     TEST_ASSERT_TRUE_MESSAGE(
@@ -1344,32 +1358,30 @@ static void test_setup_page_provisioning_polling_guard() {
     TestLog::step("Consumes provisioningState/provisioningError/mdnsDomain");
 
     // HTTP 200 仅受理：成功文案只允许在 showSuccess 内出现一次
-    size_t connOkCount = 0;
-    size_t searchPos = 0;
-    while ((searchPos = html.find("T[lang].connOk", searchPos)) != std::string::npos) {
-        connOkCount++;
-        searchPos += 1;
-    }
-    TEST_ASSERT_EQUAL_MESSAGE(1, (int)connOkCount,
-        "success copy must appear exactly once; a 200 accept must never show success");
-    size_t successFnPos = html.find("function showSuccess");
-    TEST_ASSERT_TRUE_MESSAGE(successFnPos != std::string::npos,
-        "showSuccess must exist");
-    size_t connOkPos = html.find("T[lang].connOk");
+    const size_t successFnPos = html.find("function showSuccess(data)");
+    const size_t successCopy = html.find("已连接，可访问：");
+    const size_t notification = html.find("showMessage(text, 'success')");
     TEST_ASSERT_TRUE_MESSAGE(
-        connOkPos > successFnPos && connOkPos - successFnPos < 800,
-        "the only success copy must live inside showSuccess");
+        successFnPos != std::string::npos && successCopy > successFnPos &&
+        successCopy == html.rfind("已连接，可访问：") && successCopy < notification &&
+        notification < html.find("function endPoll", successFnPos) &&
+        html.find("'success'") == html.rfind("'success'"),
+        "the only success notification must live inside showSuccess");
+    const size_t successCall = html.find("showSuccess(data);");
+    TEST_ASSERT_TRUE_MESSAGE(
+        successCall != std::string::npos && successCall == html.rfind("showSuccess(data);"),
+        "only connected status with a real STA address may stop polling and show success");
     TestLog::step("200 accept is not success; success copy only in showSuccess");
 
     // 成功条件：connected===true + 真实 STA IP（排除 AP 地址与 0.0.0.0）
     TEST_ASSERT_TRUE_MESSAGE(
-        html.find("data.connected === true") != std::string::npos,
+        html.find("data.connected === true && realStaIp(data.ipAddress)") != std::string::npos,
         "success must require data.connected === true");
     TEST_ASSERT_TRUE_MESSAGE(
-        html.find("'192.168.4.1'") != std::string::npos,
+        html.find("ip !== '192.168.4.1'") != std::string::npos,
         "AP address must be excluded from the real STA IP check");
     TEST_ASSERT_TRUE_MESSAGE(
-        html.find("'0.0.0.0'") != std::string::npos,
+        html.find("ip !== '0.0.0.0'") != std::string::npos,
         "0.0.0.0 must be excluded from the real STA IP check");
     TestLog::step("Success requires connected===true + real STA IP (no AP/0.0.0.0)");
 
@@ -1394,46 +1406,26 @@ static void test_setup_page_provisioning_polling_guard() {
     TestLog::step("Success shows fastbee.local + actual mdnsDomain + IP fallback");
 
     // 失败与超时都展示安全错误码并经 endPoll 重启用表单
-    size_t failedPos = html.find("provisioningState === 'failed'");
-    TEST_ASSERT_TRUE_MESSAGE(failedPos != std::string::npos,
-        "failed branch must exist");
-    std::string failedBody = html.substr(failedPos, 600);
+    const size_t stopPos = html.find("function stopPoll()");
+    const size_t hidePos = html.find("window.addEventListener('pagehide'");
+    const size_t hideEnd = html.find("});", hidePos);
+    TEST_ASSERT_TRUE_MESSAGE(stopPos < hidePos && hidePos < hideEnd && hideEnd != std::string::npos,
+                             "poll cleanup and pagehide handler must exist");
+    const std::string stopBody = html.substr(stopPos, hidePos - stopPos);
     TEST_ASSERT_TRUE_MESSAGE(
-        failedBody.find("provisioningError") != std::string::npos,
-        "failed branch must surface the safe provisioningError code");
+        stopBody.find("clearTimeout(pollTimer)") != std::string::npos &&
+        stopBody.find("clearTimeout(deadline)") != std::string::npos &&
+        stopBody.find("if (poll) poll.abort()") != std::string::npos,
+        "stopPoll must cancel both timers and the in-flight request");
     TEST_ASSERT_TRUE_MESSAGE(
-        failedBody.find("endPoll(") != std::string::npos,
-        "failed branch must settle via endPoll");
-    size_t deadlinePos = html.find("Date.now() >= pollDeadline");
-    TEST_ASSERT_TRUE_MESSAGE(deadlinePos != std::string::npos,
-        "deadline branch must exist");
-    std::string timeoutBody = html.substr(deadlinePos, 600);
+        html.find("function endPoll(text) { stopPoll(); showMessage('连接失败：' + text, 'error');") != std::string::npos &&
+        html.find("connectBtn.disabled = false;", html.find("function endPoll(text)")) <
+            html.find("document.getElementById('wifiForm')"),
+        "failure and timeout must stop polling and re-enable the form");
     TEST_ASSERT_TRUE_MESSAGE(
-        timeoutBody.find("endPoll(") != std::string::npos,
-        "timeout branch must settle via endPoll");
-    size_t endPollPos = html.find("function endPoll");
-    TEST_ASSERT_TRUE_MESSAGE(endPollPos != std::string::npos,
-        "endPoll must exist");
-    std::string endPollBody = html.substr(endPollPos, 400);
-    TEST_ASSERT_TRUE_MESSAGE(
-        endPollBody.find("stopPoll()") != std::string::npos,
-        "endPoll must stop polling");
-    TEST_ASSERT_TRUE_MESSAGE(
-        endPollBody.find(".disabled = false") != std::string::npos,
-        "endPoll must re-enable the form (failed/timeout paths)");
-    size_t successCallPos = html.find("showSuccess(data);");
-    TEST_ASSERT_TRUE_MESSAGE(successCallPos != std::string::npos,
-        "success branch must call showSuccess");
-    TestLog::step("failed/timeout settle paths stop polling and re-enable the form");
-
-    // 离页停止轮询
-    TEST_ASSERT_TRUE_MESSAGE(
-        html.find("pagehide") != std::string::npos,
+        html.substr(hidePos, hideEnd - hidePos).find("stopPoll()") != std::string::npos,
         "pagehide must stop polling");
-    TEST_ASSERT_TRUE_MESSAGE(
-        html.find("clearTimeout") != std::string::npos,
-        "poll timers must be cleared");
-    TestLog::step("pagehide + clearTimeout stop polling on page leave");
+    TestLog::step("failure, timeout and pagehide cancel pending requests and timers");
 
     // 密码不写入任何存储/日志（页面整体无 console、无写存储）
     TEST_ASSERT_TRUE_MESSAGE(
@@ -1457,14 +1449,17 @@ static void test_setup_page_provisioning_polling_guard() {
         "page must not auto-close after provisioning");
     TestLog::step("Same-origin fetch only; no auto close");
 
-    // 扫描与 XSS 转义不回退
+    // SSID 按纯文本展示，不通过 HTML 解析。
     TEST_ASSERT_TRUE_MESSAGE(
         html.find("'/api/wifi/scan'") != std::string::npos,
         "existing scan flow must be preserved");
     TEST_ASSERT_TRUE_MESSAGE(
-        html.find("esc(n.ssid)") != std::string::npos,
-        "scan results must keep HTML escaping");
-    TestLog::step("Scan flow + SSID escaping preserved");
+        html.find("child(row, 'span', 'wifi-ssid', n.ssid)") != std::string::npos &&
+        html.find("node.textContent = text;") != std::string::npos &&
+        html.find("innerHTML") == std::string::npos &&
+        html.find("insertAdjacentHTML") == std::string::npos,
+        "scan results must render untrusted SSIDs as text");
+    TestLog::step("Scan flow + text-only SSID rendering preserved");
 
     TestLog::testEnd(true);
 }

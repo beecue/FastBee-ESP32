@@ -38,6 +38,24 @@ def _read(path):
     return path.read_text(encoding='utf-8-sig')
 
 
+def _check_ninja_pool(build_dir, jobs):
+    """Audit CMake's application graph, including SDK objects and static libraries."""
+    rules = _read(build_dir / 'CMakeFiles/rules.ninja')
+    graph = _read(build_dir / 'build.ninja')
+    depths = re.findall(r'^pool fastbee_build\n +depth = (\d+)$', rules, re.M)
+    if depths != ([] if jobs is None else [str(jobs)]) or 'include CMakeFiles/rules.ninja' not in graph.splitlines():
+        raise ValueError('Ninja pool definition differs from job limit')
+    counts = {'COMPILER': 0, 'LINKER': 0}
+    for edge in re.finditer(r'^build .+?: \w+_(COMPILER|LINKER)__.*(?:\n +.*)*', graph, re.M):
+        pools = re.findall(r'^ +pool = (.+)$', edge[0], re.M)
+        if pools != ([] if jobs is None else ['fastbee_build']):
+            raise ValueError('Ninja pool assignment differs from job limit: ' + edge[0][:100])
+        counts[edge[1]] += 1
+    if not all(counts.values()):
+        raise ValueError('Missing Ninja compile or link rules')
+    return dict(depth=jobs, compileEdges=counts['COMPILER'], linkEdges=counts['LINKER'])
+
+
 def board_profile(target):
     """Expected board wiring and SDK choices, independently checked against PIO.
 
@@ -373,6 +391,7 @@ def _archive(project, output):
     build_dir = project / 'b'
     files = {
         **IMAGES,
+        'rules.ninja': 'CMakeFiles/rules.ninja',
         'libnewlib.a': 'esp-idf/newlib/libnewlib.a',
         'libnvs_flash.a': 'esp-idf/nvs_flash/libnvs_flash.a',
         'libcxx.a': 'esp-idf/cxx/libcxx.a',
@@ -521,7 +540,7 @@ def _build(ctx, result, project, output, pio, reference, profile):
                   business=len(business), third_party=len(third), flags=flags, defines=defines,
                   cold=not build_dir.exists(), mode=mode, boardProfile=profile)
     origin = {'env': target, 'pio': str(pio), 'sdk': str(idf), 'compiler': prefix,
-              'arduino': str(arduino), 'python': str(tools['python']),
+              'arduino': str(arduino), 'python': str(tools['python']), 'jobLimit': jobs,
               'defaults': hashlib.sha256(defaults.encode()).hexdigest()}
     if project.exists() and any(project.iterdir()):
         if not (project / 'origin.json').exists() or json.loads(_read(project / 'origin.json')) != origin:
@@ -566,6 +585,7 @@ def _build(ctx, result, project, output, pio, reference, profile):
         _command(result, project, env, 'gcc.log', [gcc, '--version'])
         log(f"{target}: idf.py build (cold={result['cold']}), {output / 'build.log'}")
         result['build_seconds'] = _command(result, project, env, 'build.log', args)
+        result['ninjaPool'] = _check_ninja_pool(build_dir, jobs)
         _check_sdk(build_dir / 'config/sdkconfig.h', mode, size)
         _check_board_sdk(build_dir / 'config/sdkconfig.h', profile)
         _check_board_sdk(build_dir / 'bootloader/config/sdkconfig.h', profile, boot=True)
@@ -577,6 +597,8 @@ def _build(ctx, result, project, output, pio, reference, profile):
         _write(sdk_stamp, sdk)
         log(f'{target}: idf.py incremental build')
         result['incremental_seconds'] = _command(result, project, env, 'incremental.log', args)
+        if _check_ninja_pool(build_dir, jobs) != result['ninjaPool']:
+            raise RuntimeError('Ninja pool changed on no-op rebuild')
         second = {k: _sha(build_dir / v) for k, v in IMAGES.items()}
         result['incremental_sha256'] = second
         if first != second or _sha(project / 'sdkconfig') != sdk:

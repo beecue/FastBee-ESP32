@@ -27,7 +27,7 @@ using String = std::string;
 #define String(value) std::to_string(value)
 #include "production_display_config.inc"
 enum { OUTPUT=1, INPUT=0, HIGH=1, LOW=0, MALLOC_CAP_SPIRAM=1, MALLOC_CAP_8BIT=2, MALLOC_CAP_INTERNAL=4,
-       ESP_OK=0, ESP_FAIL=-1, ESP_ERR_NO_MEM=-2, LCD_CLK_SRC_DEFAULT=0 };
+       MALLOC_CAP_DMA=8, ESP_OK=0, ESP_FAIL=-1, ESP_ERR_NO_MEM=-2, LCD_CLK_SRC_DEFAULT=0 };
 using esp_err_t = int;
 #define GPIO_IS_VALID_OUTPUT_GPIO(pin) ((pin) >= 0 && (pin) <= 48)
 static unsigned pinModes=0;
@@ -48,8 +48,15 @@ size_t psramBytes = 8*1024*1024;
 constexpr size_t normalInternalBytes = 96*1024;
 constexpr size_t normalInternalLargest = 64*1024;
 size_t internalBytes = normalInternalBytes, internalLargest = normalInternalLargest;
-size_t heap_caps_get_free_size(int caps) { return caps & MALLOC_CAP_SPIRAM ? psramBytes : internalBytes; }
-size_t heap_caps_get_largest_free_block(int caps) { return caps & MALLOC_CAP_SPIRAM ? psramBytes : internalLargest; }
+size_t dmaBytes = normalInternalBytes, dmaLargest = normalInternalLargest;
+size_t heap_caps_get_free_size(int caps) {
+    if(caps & MALLOC_CAP_DMA) return std::min(dmaBytes,internalBytes);
+    return caps & MALLOC_CAP_SPIRAM ? psramBytes : internalBytes;
+}
+size_t heap_caps_get_largest_free_block(int caps) {
+    if(caps & MALLOC_CAP_DMA) return std::min(dmaLargest,internalLargest);
+    return caps & MALLOC_CAP_SPIRAM ? psramBytes : internalLargest;
+}
 void esp_rom_printf(const char*, ...) {}
 int64_t espTimerUs=0;
 int64_t esp_timer_get_time() { return espTimerUs; }
@@ -172,7 +179,7 @@ bool failInit=false;
 bool failPanelDelete=false;
 bool failRotation=false, failDraw=false;
 bool failBounce=false, consumeExtraMemory=false;
-size_t allocatedBounce=0;
+size_t allocatedBounce=0, panelOverheadBytes=0;
 size_t largestBeforeAllocation=0;
 bool failGetFrame=false;
 int drawCalls=0,newPanelCalls=0,callbackRegistrations=0;
@@ -184,6 +191,7 @@ int esp_lcd_new_rgb_panel(const esp_lcd_rgb_panel_config_t* config, esp_lcd_pane
     if(config->bounce_buffer_size_px && failBounce) return ESP_ERR_NO_MEM;
     allocatedBounce=config->bounce_buffer_size_px*4;
     if(allocatedBounce && consumeExtraMemory) allocatedBounce+=10240;
+    allocatedBounce+=panelOverheadBytes;
     if(allocatedBounce>internalBytes || allocatedBounce>internalLargest) {
         allocatedBounce=0;
         return ESP_ERR_NO_MEM;
@@ -285,6 +293,20 @@ int main() {
     String error;
     auto display=createRgbDisplayBackend(config,error);
 #if FASTBEE_RGB_BOUNCE_LINES == 16
+    // Internal heap can be sufficient while DMA cannot fit both buffers,
+    // or cannot provide even one contiguous buffer.
+    for(bool fragmented : {false, true}) {
+        dmaBytes = fragmented ? 30720 : 30719;
+        dmaLargest = fragmented ? 15359 : 15360;
+        assert(display && !display->begin(config,error));
+        assert(error=="SCREEN_RGB_BOUNCE_MEMORY_REQUIRED");
+        assert(!livePanels && !FastBee::I2CBusManager::instance().owner);
+        assert(!allocatedBounce && newPanelCalls==callsBefore);
+        assert(internalBytes==initialBytes && internalLargest==initialLargest);
+        error.clear();
+    }
+    dmaBytes=30720;
+    dmaLargest=15360;
     assert(display && display->begin(config,error));
     assert(error.empty());
     assert(lastConfig.bounce_buffer_size_px==480U*16U);

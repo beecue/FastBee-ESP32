@@ -15,7 +15,7 @@ static bool alertDuringRx, alertDuringTx;
 static bool expireInput, releaseDuringInit;
 static unsigned codecDelay;
 static std::string nvsRecord, wakeRecord;
-static bool wakeInput, interruptWake, denyFirstPress;
+static bool wakeInput, interruptWake;
 enum class Prompt { Off, Normal, Mute, Cancel, Hidden, Expire, Alert, TxError, RxStopError };
 static Prompt prompt = Prompt::Off;
 static unsigned promptBlocks;
@@ -85,7 +85,8 @@ static std::string speechReason;
 static unsigned opens, begins, uploads, commits, ends, writes, allocations, reads;
 static unsigned readsPerClip = 2, replyBytes = 4;
 static uint32_t nowMs = 100, press;
-static uint32_t millis() { return nowMs; }
+static bool advanceClock;
+static uint32_t millis() { return advanceClock ? nowMs++ : nowMs; }
 static void delay(uint32_t ms) { nowMs += ms; }
 constexpr unsigned MALLOC_CAP_SPIRAM = 1, MALLOC_CAP_8BIT = 2, pdPASS = 1, WL_CONNECTED = 3;
 struct { int status() const { return online ? WL_CONNECTED : 0; } } WiFi;
@@ -215,8 +216,7 @@ public:
                 if (pressDuringWakeMs) {
                     simulatePressure(true);
                     press = audio.beginVoiceCapture();
-                    if (denyFirstPress) assert(!press);
-                    else assert(press && audio.holdLocalCapture(press));
+                    assert(press && audio.holdLocalCapture(press));
                     nowMs += pressDuringWakeMs;
                     pressDuringWakeMs = 0;
                 }
@@ -1246,12 +1246,19 @@ int main() {
     wakeRecord = learned.substr(0, learned.size() - sizeof(uint16_t));
     audio.configureVoice(true);
     assert(audio.wakeStatus().enabled && !audio.wakeStatus().handsFree);
-    assert(audio.setWakeHandsFree(true) && !audio.beginHandsFreeCapture());
+    assert(!audio.setWakeHandsFree(true) && !audio.setWakeHandsFree(true,1999));
+    assert(!audio.setWakeHandsFree(true,5001) && !audio.wakeStatus().handsFree);
+    assert(audio.setWakeHandsFree(true,2000) && !audio.beginHandsFreeCapture());
     audio.configureVoice(false);
-    assert(!allocations && audio.wakeStatus(true).handsFree);
+    assert(!allocations && !audio.wakeStatus(true).handsFree);
+    // A legacy persisted opt-in cannot grant capture after reload.
+    wakeRecord=learned;
+    const uint16_t oldConsent=0x4846;
+    memcpy(wakeRecord.data()+wakeRecord.size()-sizeof(oldConsent),&oldConsent,sizeof(oldConsent));
     audio.configureVoice(true);
-    assert(audio.wakeStatus().handsFree && !audio.beginHandsFreeCapture());
+    assert(audio.wakeStatus().enabled && !audio.wakeStatus().handsFree && !audio.beginHandsFreeCapture());
     auto wake = [&]() {
+        if (!audio.wakeStatus().handsFree) assert(audio.setWakeHandsFree(true,2000));
         wakeInput = true;
         assert(!audio.serviceWakePage(true));
         const auto priorTLS = handshakes;
@@ -1279,24 +1286,41 @@ int main() {
         assert(!rx && !allocations && !audio.beginHandsFreeCapture());
         audio.configureVoice(true);
     };
-    // A cold start keeps the allocation gate. Pause wake during the retry
-    // notice so the listener cannot reclaim the stack before a fresh press.
-    {
-        const auto starts = begins, sent = commits;
+    // Cold press during wake RX. A held contact may use recovered memory,
+    // but release, cancellation, expiry and page loss must never be replayed.
+    for (unsigned scenario = 0; scenario < 7; ++scenario) {
+        const auto starts = begins, sent = commits, beforeHttp = httpWrites;
         assert(!audio.serviceWakePage(true));
         pressDuringWakeMs = 10;
-        wakeInput = denyFirstPress = true;
+        wakeInput = true;
         audio.poll();
-        wakeInput = denyFirstPress = false;
+        wakeInput = false;
+        assert(press && !rx && !pressDuringWakeMs && allocations == 1);
+        expect(Phase::Starting);
+        assert(!audio.beginVoiceCapture() && !audio.cancelVoiceCapture(press + 1));
+        audio.poll();
+        assert(allocations == 1 && httpWrites == beforeHttp);
+        if (scenario == 1) assert(!audio.finishLocalCapture(press));
+        if (scenario == 2) assert(audio.cancelVoiceCapture(press));
+        if (scenario == 3) audio.setVoiceCardVisible(false);
+        if (scenario == 4) nowMs += 251;
+        if (scenario == 5) {
+            nowMs += 250;
+            // Failure takes place a tick after the scheduler sampled 'now'.
+            advanceClock = true;
+            audio.poll();
+            advanceClock = false;
+            expect(Phase::Retry);
+            assert(strstr(answer, "可用内存不足") && allocations == 1);
+        }
+        // The screen withdraws wake eligibility while a finger is down.
+        assert(!audio.serviceWakePage(false));
+        if (scenario == 6) { online = false; audio.poll(); online = true; }
         simulatePressure(false);
-        expect(Phase::Retry);
-        assert(!press && !rx && !pressDuringWakeMs && allocations == 1 && strstr(answer, "可用内存不足"));
+        if (!scenario) assert(audio.holdLocalCapture(press));
         audio.poll();
-        assert(begins == starts && commits == sent && !audio.capturing());
-        press = audio.beginVoiceCapture();
-        assert(press);
-        audio.poll();
-        assert(begins == starts + 1 && commits == sent + 1);
+        if (!scenario) assert(begins == starts + 1 && commits == sent + 1);
+        else assert(begins == starts && commits == sent && httpWrites == beforeHttp && !audio.capturing());
         resetWindow();
     }
     // The same cold press is admissible with 76036 free and a 51188 block.
@@ -1459,9 +1483,9 @@ int main() {
             assert(writes == n + 25);
         }
         resetWindow();
-        if (scenario == Question::Revoke) assert(!audio.wakeStatus().handsFree && audio.setWakeHandsFree(true));
+        if (scenario == Question::Revoke) assert(!audio.wakeStatus().handsFree && !audio.beginHandsFreeCapture());
     }
-    // A failed synthesis plays a private prompt, then permits a fresh utterance.
+    // A failed synthesis cannot arm another capture after its local prompt.
     for (auto reason : {"TIMEOUT", "RATE", "EMPTY", "LIMIT", "AUDIO", "TRANSPORT", "BUDGET", "TEXT"}) {
         wake();
         assert(audio.beginHandsFreeCapture());
@@ -1476,20 +1500,18 @@ int main() {
         assert(commits == before+1 && !strcmp(stats.playback, speechReason=="TEXT" ? "NONE" : "FALLBACK"));
         assert(audio.voicePresentation(answer, sizeof(answer), nullptr, &textOnly)==Phase::Ready && textOnly);
         nowMs += 120;
-        assert(audio.serviceWakePage(true) && audio.beginHandsFreeCapture());
-        question = Question::Silence;
-        audio.poll();
+        assert(!audio.serviceWakePage(true) && !audio.beginHandsFreeCapture());
         assert(commits == before+1 && !rx);
         resetWindow();
     }
     speechReason.clear();
     noTts = false;
     const auto initialCommits = commits;
-    wake();
     for (unsigned n = 0; n < 3; ++n) {
+        wake();
         assert(audio.beginHandsFreeCapture() && !audio.beginHandsFreeCapture());
         assert(audio.voicePresentation(answer, sizeof(answer), &remaining) == Phase::Listening && remaining == 4000);
-        if (n) assert(!strcmp(answer, "hello"));
+        assert(!answer[0]);
         question = Question::Speech;
         questionLeadReads = n == 1 ? 0 : 40;
         const auto beforeReply = writes;
@@ -1501,7 +1523,8 @@ int main() {
         nowMs += 119;
         assert(!audio.serviceWakePage(true));
         ++nowMs;
-        assert(audio.serviceWakePage(true) == (n < 2));
+        assert(!audio.serviceWakePage(true) && !audio.beginHandsFreeCapture());
+        resetWindow();
     }
     assert(!audio.beginHandsFreeCapture());
     resetWindow();
@@ -1511,14 +1534,12 @@ int main() {
     audio.poll();
     const auto spent = begins;
     nowMs += 500;
-    assert(audio.serviceWakePage(true) && audio.beginHandsFreeCapture());
-    question = Question::Silence;
-    audio.poll();
+    assert(!audio.serviceWakePage(true) && !audio.beginHandsFreeCapture());
     assert(begins == spent && !audio.serviceWakePage(true));
     assert(audio.voicePresentation(answer, sizeof(answer)) == Phase::Ready && !strcmp(answer, "hello"));
     resetWindow();
     assert(audio.setWakeHandsFree(false) && !audio.wakeStatus().handsFree);
-    assert(audio.setWakeHandsFree(true) && audio.learnWakeWord("你好蜜蜂") && !audio.wakeStatus().handsFree);
+    assert(audio.setWakeHandsFree(true,2000) && audio.learnWakeWord("你好蜜蜂") && !audio.wakeStatus().handsFree);
     assert(audio.clearWakeWord() && wakeRecord.empty() && !allocations);
     press = audio.beginVoiceCapture();
     assert(press && audio.forgetVoiceBinding());

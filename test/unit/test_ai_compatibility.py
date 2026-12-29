@@ -1,4 +1,4 @@
-"""Characterize F16R8 compatibility routes without starting workers or using a network."""
+"""Check the online-only release and legacy builds without starting workers or using a network."""
 from pathlib import Path
 import os
 import shutil
@@ -44,13 +44,15 @@ class AiCompatibilityTests(unittest.TestCase):
             exe = tmp / ("compat.exe" if os.name == "nt" else "compat")
             shutil.copyfile(ROOT / "test/mocks/Arduino.h", tmp / "Arduino.h")
             command = [compiler, "-std=c++17", "-Wall", "-Wextra", "-Werror",
-                       "-DFASTBEE_ENABLE_AI=1", "-DFASTBEE_ENABLE_MCP_CONFIG=1",
+                       "-DFASTBEE_ENABLE_MCP_CONFIG=1",
                        "-DARDUINOJSON_ENABLE_ARDUINO_STRING=1", "-DARDUINOJSON_ENABLE_ARDUINO_STREAM=0",
                        "-DARDUINOJSON_ENABLE_ARDUINO_PRINT=0", "-DARDUINOJSON_ENABLE_PROGMEM=0",
                        f"-I{tmp}", f"-I{ROOT / 'include'}", f"-I{ROOT / '.pio/libdeps/native/ArduinoJson/src'}",
                        str(ROOT / "test/unit/cpp/ai_compatibility_harness.cpp"),
                        str(ROOT / "src/core/AiFeatureLifecycle.cpp"), "-o", str(exe)]
-            for args in (command, [str(exe)]):
-                result = subprocess.run(args, capture_output=True, text=True, encoding="utf-8",
-                                        errors="replace", timeout=60)
-                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            for flag in (0, 1):
+                build = [compiler, f"-DFASTBEE_ENABLE_AI={flag}", *command[1:]]
+                for args in (build, [str(exe)]):
+                    result = subprocess.run(args, capture_output=True, text=True, encoding="utf-8",
+                                            errors="replace", timeout=60)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

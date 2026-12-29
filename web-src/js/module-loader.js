@@ -40,6 +40,7 @@ var ModuleLoader = {
             'screen-panel-geometry',
             'screen-panel'
         ],
+        camera: ['camera'],
         'periph-exec-editor': [
             'periph-exec',
             'periph-exec-modbus',

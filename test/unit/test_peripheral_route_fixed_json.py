@@ -129,6 +129,12 @@ def sensor_scan_reference(source):
 
 
 def sensor_status_reference(source):
+    source = reviewed_addition(source, 'if (config.type == PeripheralType::PWM_SERVO) {',
+        'if (config.type == PeripheralType::PWM_SERVO && config.enabled &&\n'
+        '            !runtimeState.memorySuspended &&\n'
+        '            (runtimeState.status == PeripheralStatus::PERIPHERAL_RUNNING ||\n'
+        '             runtimeState.status == PeripheralStatus::PERIPHERAL_INITIALIZED) &&\n'
+        '            runtimeState.state.servo.signalAttached && runtimeState.state.servo.currentPulseUs != 0) {')
     source = reviewed_addition(source,
         'metadata->getChannel(i, config.params.sensor.mode)',
         'metadata->getChannel(i, config.params.sensor.mode, config.params.sensor.scanMask)')
@@ -265,14 +271,43 @@ class PeripheralRouteFixedJsonTests(unittest.TestCase):
             key: 'display.' + key for key in
             ('backend', 'driver', 'touchBackend', 'rgbInitProfile', 'controlBackend')})
         draft = {name: scalar_draft(body, COUNTS.get(name, 0)) for name, body in old.items()}
+        anchor = '    const bool logicalIo = config.type == PeripheralType::GPIO_DIGITAL_OUTPUT ||'
+        draft['addGenericPeripheralFields'] = draft['addGenericPeripheralFields'].replace(anchor, """
+#if FASTBEE_ENABLE_CAMERA
+    if (config.type == PeripheralType::CAMERA)
+        return Camera::describeInstance(object, config, RuntimeFeatureManager::instance().shouldEnable("camera"));
+#endif
+"""[1:] + anchor, 1)
         # Board CS is only emitted when nonzero. Keep generic wire comparisons exact.
         mask = '    FastBee::setFixedJsonField(params, "controlTouchIntMask", display.controlTouchIntMask);'
         if draft['addDisplayParams'].count(mask) != 1:
             raise AssertionError('Control mask serializer anchor drifted')
         draft['addDisplayParams'] = draft['addDisplayParams'].replace(mask, mask +
             '\n    if (display.controlCsMask) FastBee::setFixedJsonField(params, "controlCsMask", display.controlCsMask);')
+        # XPT2046 is a separate S3-only extension. Keep legacy scalar counts frozen.
+        touch = '    FastBee::setFixedJsonField(pins, "touchRst", display.touchRst);'
+        if draft['addDisplayParams'].count(touch) != 1:
+            raise AssertionError("Display named pin marker changed")
+        fields = ('touchCs', 'touchMiso', 'touchSwapXY', 'touchXMin', 'touchXMax', 'touchYMin', 'touchYMax')
+        extra = '\n#if FASTBEE_ENABLE_SCREEN_UI && CHIP_IS_ESP32S3 && !FASTBEE_BOARD_OSPTEK_4PRO\n    if (display.usesXpt2046()) {\n'
+        for field in fields:
+            group = "pins" if field in ('touchCs', 'touchMiso') else 'params'
+            extra += f'        FastBee::setFixedJsonField({group}, "{field}", display.{field});\n'
+        draft['addDisplayParams'] = draft['addDisplayParams'].replace(touch, touch + extra + "    }\n#endif")
         write_name = 'PeripheralRouteHandler::handleWritePeripheral'
         draft[write_name] = case_match_draft(draft[write_name])
+        # Keep both frame guards exact without changing the frozen wire oracle.
+        framing = '    FastBee::setFixedJsonField(params, "framing", uartFramingName(config));'
+        draft['addUartParams'] = reviewed_addition(draft['addUartParams'], framing, framing + """
+#if FASTBEE_ENABLE_UART_FRAMES
+    UartFrames::writeParams(params, config.params.uart.frame);
+#endif""")
+        changed = '                uartWriteError = "UART_CONFIG_CHANGED: no bytes submitted";'
+        draft[write_name] = reviewed_addition(draft[write_name], changed, changed + """
+#if FASTBEE_ENABLE_UART_FRAMES
+            else if (current.params.uart.frame.mode)
+                uartWriteError = "UART_FRAME_RAW_TX_DENIED: no bytes submitted";
+#endif""")
         from test_peripheral_resident_shared import shared_listing
         draft['PeripheralRouteHandler::handleGetPeripherals'] = shared_listing(
             draft['PeripheralRouteHandler::handleGetPeripherals'])

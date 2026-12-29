@@ -1,0 +1,43 @@
+{
+  "schemaVersion": 1,
+  "environment": "esp32s3-F8R0",
+  "deploymentAllowed": false,
+  "boardVerification": "UNVERIFIED",
+  "source": "public-example",
+  "configuration": {
+    "files": [
+      {
+        "path": "config/device.json",
+        "bytes": 422,
+        "sha256": "524ad287ae229a48991e1ce4272b63d399ecf93eda325c73c7c82a56842b452e"
+      },
+      {
+        "path": "config/network.json",
+        "bytes": 743,
+        "sha256": "a8dbf601c9f87b6d3e82198f5400c72ae39d97885ce119a25859f622912c2149"
+      },
+      {
+        "path": "config/peripherals.json",
+        "bytes": 1677,
+        "sha256": "7b0c0111700a1c4d5331863800eeea188abd397fab412e85febedde23eca8e6e"
+      },
+      {
+        "path": "config/periph_exec.json",
+        "bytes": 4135,
+        "sha256": "bc1e5c25aea4ad1363e676dd9e37f377acac13eb4ae030915613b754e100dc66"
+      },
+      {
+        "path": "config/protocol.json",
+        "bytes": 1721,
+        "sha256": "84dd7c5e9b7b0ff754f0088d9d0e427b3d9b5cf04e4f531b315c84c19e518bbc"
+      }
+    ],
+    "publicCounts": {
+      "peripherals": 8,
+      "enabledPeripherals": 8,
+      "rules": 7,
+      "enabledRules": 7
+    },
+    "sourceCommit": "15d040df"
+  }
+}

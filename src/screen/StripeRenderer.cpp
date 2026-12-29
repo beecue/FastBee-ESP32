@@ -66,11 +66,9 @@ StripeCanvas* activeFontCanvas = nullptr;
 
 void* allocatePreferred(size_t bytes) {
     if (bytes == 0) return nullptr;
-    void* memory = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!memory) {
-        memory = heap_caps_malloc(bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    }
-    return memory;
+    const uint32_t pool = heap_caps_get_total_size(MALLOC_CAP_SPIRAM) ?
+        MALLOC_CAP_SPIRAM : MALLOC_CAP_INTERNAL;
+    return heap_caps_malloc(bytes, pool | MALLOC_CAP_8BIT);
 }
 
 } // namespace Screen

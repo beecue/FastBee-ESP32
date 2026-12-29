@@ -191,7 +191,12 @@ size_t dram8Largest(){return largest8;}
 uint32_t clockMs = 1234;
 unsigned long millis(){return clockMs;}
 struct MutexGuard { explicit MutexGuard(int){} bool isLocked() const{return lockAllowed;} };
-struct PeriphExecRule {String id="rule", name="Rule"; std::vector<int> actions={1,2};};
+struct PeriphExecRule {
+ struct Trigger { uint8_t triggerType=5, timerMode=0; unsigned intervalSec=10; };
+ String id="rule", name="Rule";
+ std::vector<int> actions={1,2};
+ std::vector<Trigger> triggers={{}};
+};
 class PeriphExecManager;
 class MQTTClient;
 using SemaphoreHandle_t = unsigned*;
@@ -236,19 +241,47 @@ public:
     void release(AsyncExecContext*) { ++returned; }
  } _contextPool;
  unsigned actions = 0;
+ unsigned failureMode = 0;
  struct Action { bool success; };
  std::vector<Action> executeAllActions(const PeriphExecRule&, const String&, bool,
-     size_t*, bool* completed, unsigned long, AsyncExecResult*) {
+     size_t*, bool* completed, unsigned long, AsyncExecResult* trace) {
      ++actions;
      *completed = true;
+     if (failureMode) {
+         trace->actionTraceCount = 3;
+         trace->errorCode = AsyncExecError::ACTION_FAILED;
+         for (unsigned i=0; i<3; ++i) {
+             auto& a=trace->actionTraces[i];
+             a.index=i; a.actionType=i==2 ? 27 : 19; a.success=i!=2;
+         }
+         if(failureMode==2) trace->actionTraces[0].success=false;
+         if(failureMode==3) trace->actionTraces[1].actionType=1;
+         if(failureMode==4) trace->actionTraceTruncated=true;
+         if(failureMode==5) *completed=false;
+         if(failureMode==6) trace->actionTraces[2].actionType=1;
+         if(failureMode==7) trace->errorCode=AsyncExecError::LOW_MEMORY;
+         if(failureMode==12) {
+             // U06: both reads failed and OLED submission succeeded.
+             trace->errorCode=AsyncExecError::NONE;
+             trace->actionTraces[0].success=false;
+             trace->actionTraces[1].success=false;
+             trace->actionTraces[2].success=true;
+             return {{false},{false},{true}};
+         }
+         return {{true},{true},{false}};
+     }
      return {{true}};
  }
- bool isRuleExecutionCurrent(const PeriphExecRule&) const { return false; }
+ bool isRuleExecutionCurrent(const PeriphExecRule&) const { return failureMode!=0; }
  void dispatchPeriphExecEvent(const String&, const char*, const FastBee::UartEventOrigin&) {}
  void executeWorkerJob(AsyncExecContext*);
  void cancelWorkerJob(AsyncExecContext*);
 '''
         prefix, production, declaration = self._operation_fixture(members)
+        enums = (ROOT / "include/core/PeripheralExecution.h").read_text(encoding="utf-8")
+        for name in ("ExecActionType", "ExecTriggerType"):
+            signature = "enum class " + name + " : uint8_t"
+            prefix += signature + " {" + braced_block(enums, signature) + "};\n"
         prefix += r'''
 #include <map>
 #define LOG_DEBUGF(...) ((void)0)
@@ -264,6 +297,7 @@ unsigned uxTaskGetStackHighWaterMark(void*) { return 8192; }
 void xSemaphoreGive(SemaphoreHandle_t counter) { ++*counter; }
 '''
         for filename, signature in (
+            ("PeriphExecManager.cpp", "static bool freshSampleAfterDisplayFailure(const PeriphExecRule& rule, const AsyncExecResult& result)"),
             ("PeriphExecManager.cpp", "void PeriphExecManager::executeWorkerJob(AsyncExecContext* ctx)"),
             ("PeriphExecWorkers.cpp", "void PeriphExecManager::cancelWorkerJob(AsyncExecContext* ctx)"),
             ("PeriphExecExecutor.cpp", "bool operationDeadlineReached(unsigned long deadlineAt, unsigned long now = millis())"),
@@ -272,6 +306,41 @@ void xSemaphoreGive(SemaphoreHandle_t counter) { ++*counter; }
             declaration += signature + " {" + braced_block(source, signature) + "}\n"
         checks = r'''
 int main() {
+    // Run the real worker completion path. Even an isolated display failure
+    // stays failed, but only the next fresh sampling tick is eligible.
+    for (unsigned mode=1; mode<=12; ++mode) {
+        PeriphExecManager manager;
+        manager.failureMode=mode;
+        AsyncExecContext ctx{};
+        ctx.ruleCopy.actions={19,19,27};
+        auto& trigger=ctx.ruleCopy.triggers[0];
+        if(mode==8) trigger.triggerType=0;
+        if(mode==9) trigger.timerMode=1;
+        if(mode==10) trigger.intervalSec=1;
+        if(mode==11) ctx.ruleCopy.triggers.push_back({});
+        AsyncExecResult admitted;
+        clockMs=10000;
+        unsigned permits=0;
+        assert(manager.beginOperation(ctx.ruleCopy,true,1,admitted));
+        ctx.manager=&manager;ctx.operationId=admitted.operationId;
+        ctx.queuedAt=admitted.queuedAt;ctx.deadlineAt=admitted.deadlineAt;ctx.taskSlot=&permits;
+        manager.executeWorkerJob(&ctx);
+        const auto results=manager.getRecentResults();
+        assert(results.size()==1 && results.front().status==AsyncExecStatus::FAILED);
+        assert(manager.actions==1 && permits==1 && manager._contextPool.returned==1);
+        if(mode==12) {
+            const auto& result=results.front();
+            assert(result.errorCode==AsyncExecError::ACTION_FAILED);
+            assert(!result.actionTraceTruncated && result.actionTraceCount==3);
+            for(unsigned i=0; i<3; ++i) {
+                const auto& action=result.actionTraces[i];
+                assert(action.index==i && action.actionType==(i==2 ? 27 : 19));
+                assert(action.success==(i==2));
+            }
+        }
+        if(mode==1) assert(manager._failureBackoff.empty());
+        else assert(manager._failureBackoff.at("rule")==40000);
+    }
     constexpr uint32_t wrap = UINT32_MAX - 29999U;
     struct Case {
         uint32_t queued, started, deadline;
@@ -340,6 +409,11 @@ int main() {
     def test_real_storage_and_manager_admission_recover_without_losing_active_results(self):
         prefix, production, declaration = self._operation_fixture()
         checks = r'''
+// Use the production TLS/Web predicates with the same sampled heap as the
+// instrumented first history allocation. The existing fixture mocks only the probes.
+#define MemoryBudget AdmissionLimits
+#include "core/MemoryBudget.h"
+#undef MemoryBudget
 int main(){
  PeriphExecManager m;
  PeriphExecRule rule;
@@ -371,7 +445,21 @@ int main(){
   assert(m.executionResults.size()==0 && admitted.operationId==0 && m._nextOperationId==0);
  }
  failArray=false;
+ // A Web response is still live. The first rule can start, but the new
+ // sample after allocating its history must defer a concurrent TLS retry.
+ using Limits=FastBee::AdmissionLimits;
+ largest8=Limits::MQTTS_MIN_LARGEST_BLOCK;
+ afterAllocationFree8=Limits::MQTTS_MIN_DRAM_FREE-1;
+ free8=afterAllocationFree8+requiredBytes;
+ assert(Limits::canAttemptMqtts(free8,largest8,true));
  assert(m.beginOperation(rule,true,1,admitted));
+ assert(!Limits::canAttemptMqtts(free8,largest8,true));
+ assert(!Limits::isSevereWebPressure8(free8,largest8,0));
+ free8=50000; --largest8;
+ assert(!Limits::canAttemptMqtts(free8,largest8,true));
+ ++largest8;
+ assert(Limits::canAttemptMqtts(free8,largest8,true));
+ largest8=afterAllocationFree8=50000;
  const size_t attemptsAfterAdmission=arrayAttempts;
  assert(admitted.operationId==1 && admitted.status==AsyncExecStatus::PENDING);
  assert(m.getRecentResults()[0].ruleName=="Rule");

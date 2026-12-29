@@ -198,6 +198,49 @@ test('feature save posts JSON, preserves dirty choices on failure, and enforces 
   await expect(authPage.locator('body')).toContainText('预算不足');
 });
 
+test('feature configuration separates compiled capabilities, draft RAM and confirmed boot state', async ({authPage, navigateTo}) => {
+  const writes: any[] = [];
+  const features = [
+    {key:'webServer',name:'Web 服务',compiled:true,locked:true,userEnabled:true,active:true,ramB:2048},
+    {key:'ota',name:'OTA',compiled:false,userEnabled:false,active:false,lockReason:'分区不支持 OTA',ramB:1024},
+    {key:'i2cSensors',name:'I2C 传感器',compiled:true,userEnabled:false,active:false,bootEnabled:false,
+      requiresRestart:true,ramB:512,flashKB:8,instanceScope:'driver_initialization',
+      instanceState:'not_initialized',instanceObserved:true,initializedInstances:0}
+  ];
+  await authPage.route('**/api/features/status*', async route => {
+    await route.fulfill({json:{success:true,data:{features,summary:{free8KB:47,largest8KB:29,activeRamB:2048}}}});
+  });
+  await authPage.route('**/api/features/{apply,config}', async route => {
+    writes.push({path:new URL(route.request().url()).pathname,body:payload(route)});
+    features[2].userEnabled = true;
+    await route.fulfill({json:{success:true,data:{requiresRestart:true}}});
+  });
+  await navigateTo('features');
+  const page = authPage.locator('#features-page');
+  const filter = page.locator('#features-filter');
+  const row = page.locator('[data-feature-key=i2cSensors]');
+  await expect(page.locator('[data-feature-key=webServer]')).toContainText('已编译 · 已锁定');
+  await expect(page).toContainText('重新编译');
+  for (const width of [320, 390, 1280]) {
+    await authPage.setViewportSize({width,height:800});
+    await expect.poll(() => page.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  }
+  await filter.selectOption('excluded');
+  await expect(page.locator('[data-feature-key]')).toHaveCount(1);
+  await expect(page.locator('[data-feature-key=ota]')).toContainText('分区不支持 OTA');
+  await filter.selectOption('compiled');
+  await row.locator('.toggle-slider').click();
+  await expect(page.locator('#features-changes')).toContainText('所选 RAM 估算 2.5KB');
+  await expect(page.locator('#ram-active')).toHaveText('2.0KB');
+  await page.locator('#features-config-btn').click();
+  await expect(row).toContainText('重启后启用');
+  await expect(row).toContainText('驱动未初始化');
+  await expect(page.locator('#features-save-btn')).toBeDisabled();
+  await filter.selectOption('restart');
+  await expect(row).toBeVisible();
+  expect(writes).toEqual([{path:'/api/features/config',body:{features:{i2cSensors:{enabled:true}}}}]);
+});
+
 test('MQTT configuration supports validation and rejected-save retry without touching OTA base',async({authPage,navigateTo})=>{
   await navigateTo('protocol');const writes:any[]=[];let fail=true;
   await authPage.route('**/api/protocol/mqtt/config',async route=>{

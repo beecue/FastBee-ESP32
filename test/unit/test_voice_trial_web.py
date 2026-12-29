@@ -5,6 +5,17 @@ import unittest
 
 
 class VoiceTrialWebTest(unittest.TestCase):
+    def test_hands_free_cannot_be_armed_by_legacy_http(self):
+        route = (Path(__file__).resolve().parents[2] /
+                 "src/network/handlers/FeatureRouteHandler.cpp").read_text(encoding="utf-8")
+        start = route.index('if (command == "wakeHandsFree")')
+        block = route[start:route.index('if (command == "wakeLearn")', start)]
+        reject = block[block.index('if (enabled == "1")'):block.index('audio.setWakeHandsFree')]
+        self.assertIn('sendError(request, 409', reject)
+        self.assertIn('return;', reject)
+        self.assertIn('audio.setWakeHandsFree(false)', block)
+        self.assertEqual(route.count('audio.setWakeHandsFree('), 1)
+
     def test_voice_handoff(self):
         result = subprocess.run(["node", "-"], cwd=Path(__file__).resolve().parents[2],
                                 input=SCRIPT, text=True, encoding="utf-8", timeout=15,
@@ -14,8 +25,13 @@ class VoiceTrialWebTest(unittest.TestCase):
 
 SCRIPT = r"""
 const fs = require('fs'), vm = require('vm'), assert = require('node:assert/strict');
+const {selectVoiceSource} = require('./scripts/web-voice-source');
 const read = name => fs.readFileSync('web-src/' + name, 'utf8');
-const fragment = read('pages/fragments/device-mcp.html');
+const html = 'pages/fragments/device-mcp.html', runtime = 'modules/runtime/device-mcp.js';
+const connectorPath = 'modules/ai/ai-mcp-connector.js';
+const fragment = read(html);
+const selected = (path, enabled) => enabled === undefined ? read(path) :
+    selectVoiceSource(path === html ? path : path.split('/').pop(), read(path), enabled);
 const base = 'https://cloud.example:8443', challenge = '0f'.repeat(32);
 const flush = () => new Promise(resolve => setImmediate(resolve));
 const ok = data => ({success:true,data});
@@ -26,6 +42,7 @@ const bound = {...unbound,bound:true};
 
 async function page(options={}) {
     const elements = {}, timers = new Map(), events = new EventTarget(), local = [], cloud = [], writes = [];
+    const fragment = selected(html, options.cachedVoice ? true : options.compiled);
     for (const [, id] of fragment.matchAll(/id="([^"]+)"/g)) {
         elements[id]={value:'',dataset:{},classList:{toggle(){}},addEventListener(type, fn){this[type]=fn;},focus(){}};
     }
@@ -73,8 +90,8 @@ async function page(options={}) {
     };
     context.window=context;
     vm.createContext(context);
-    for(const path of ['modules/ai/ai-mcp-connector.js','modules/runtime/device-mcp.js']) {
-        vm.runInContext(read(path),context);
+    for(const path of [connectorPath,runtime]) {
+        vm.runInContext(selected(path, options.compiled),context);
     }
     await app.loadDeviceMcpConfig();
     await flush();
@@ -83,6 +100,63 @@ async function page(options={}) {
 }
 
 (async()=>{
+    for (const path of [html, runtime]) {
+        const name = path === html ? path : 'device-mcp.js';
+        assert.doesNotMatch(selected(path, true), /mcp-voice:/);
+        assert.doesNotMatch(selected(path, false), /ai-wake|ai-voice-(?:trial|bind|refresh|forget|scope)|\/api\/features\/voice/);
+        for (const enabled of [true, false]) {
+            assert.throws(() => selectVoiceSource(name, read(path).replace('mcp-voice:start', 'missing'), enabled), /markers/);
+            assert.throws(() => selectVoiceSource(name, read(path).repeat(2), enabled), /markers/);
+        }
+    }
+    assert.doesNotMatch(selected(html, false), /ai-voice-|ai-wake/);
+    assert.doesNotMatch(selected(runtime, false), /pairEnterprise|voiceOrigin|renderVoice|\.pair\(/);
+    assert.equal(selected(connectorPath, true), read(connectorPath));
+    assert.throws(() => selectVoiceSource('ai-mcp-connector.js',
+        read(connectorPath).replace('async function startVoiceTrial', 'async function changed'), false), /functions/);
+    const full = await page({compiled:true,selfService:true});
+    assert.equal(full.elements['ai-voice-enterprise'].hidden,false);
+    // The page can still have the old voice-enabled HTML following an upgrade.
+    const off = await page({compiled:false,selfService:true,binding:true,cachedVoice:true});
+    assert.deepEqual(Object.keys(off.connector), Object.keys(full.connector));
+    assert.equal(off.elements['ai-voice-panel'].hidden,true);
+    assert.equal(off.elements['ai-voice-enterprise'].hidden,true);
+    assert.equal(off.elements['ai-voice-switch'].disabled,true);
+    assert.equal(off.elements['ai-voice-pair'].disabled,true);
+    off.elements['ai-voice-code'].value='private-code';
+    off.elements['ai-voice-license'].value='private-license';
+    assert.equal(off.elements['ai-voice-switch'].click,undefined);
+    assert.equal(off.elements['ai-voice-pair'].click,undefined);
+    assert.equal(off.elements['ai-voice-credentials'].open,false);
+    assert.equal(off.connector.status().selfService,true);
+    off.readStatus.checked=true;
+    off.app.cancelDeviceVoiceTrial();
+    assert.equal(off.readStatus.checked,false);
+    assert.equal(off.elements['ai-voice-code'].value,'');
+    assert.equal(off.elements['ai-voice-license'].value,'');
+    assert.doesNotMatch(JSON.stringify(off.writes),/private-(code|license)/);
+    const ordinary = await page({compiled:false,binding:true});
+    assert.equal(ordinary.elements['ai-voice-panel'],undefined);
+    assert.deepEqual(Object.keys(ordinary.app),Object.keys(full.app));
+    assert.equal(ordinary.connector.canStartVoiceTrial(base),false);
+    assert.equal(await ordinary.connector.startVoiceTrial(base,true,true),false);
+    assert.equal(await ordinary.connector.bindVoice(base,true),false);
+    ordinary.connector.cancelVoiceTrial();
+    assert.deepEqual([...off.commands(),...ordinary.commands()],[]);
+    assert.deepEqual([...off.cloud,...ordinary.cloud],[]);
+    ordinary.elements['ai-mcp-disconnect'].click();
+    assert.equal(ordinary.connector.status().paired,false);
+    assert.equal((await ordinary.connector.pair(base,'once')).error,'INVALID_ARGUMENT');
+    const pendingPair=ordinary.connector.pair(base,'once','private-license');
+    ordinary.app.cancelDeviceVoiceTrial();
+    assert.equal((await pendingPair).ok,false);
+    await flush();
+    assert.equal(ordinary.connector.status().paired,false);
+    assert.ok(!ordinary.cloud.some(x=>x.url.endsWith('/pair')));
+    assert.ok((await ordinary.connector.pair(base,'once','private-license')).ok);
+    assert.equal(ordinary.connector.status().paired,true);
+    assert.doesNotMatch(JSON.stringify(ordinary.writes),/private-license/);
+    assert.deepEqual((await page({compiled:false,noSession:true})).commands(),['selfPair']);
     for(const opts of [{feature:false},{selfService:true},{base:'http://cloud.example'},
         {base:base+'/path'},{base:'https://elsewhere.example'},{heartbeat:{status:403,json:async()=>({})}}]){
         const p=await page(opts);
@@ -265,21 +339,21 @@ async function page(options={}) {
     const handsOptions={binding:true,noSession:true,consent:false,
         status:[status('listening',{enabled:true,count:3,handsFree:false})]};
     const hands=await page(handsOptions), toggle=hands.elements['ai-wake-handsfree'];
-    assert.ok(!toggle.hidden && !toggle.disabled);
-    await toggle.click();
-    assert.match(handsOptions.prompt,/自动收音.*部门额度/);
-    assert.deepEqual(hands.commands(),['status']);
-    handsOptions.consent=true;
-    handsOptions.wake=status('listening',{enabled:true,count:3,handsFree:true});
-    await Promise.all([toggle.click(),toggle.click()]);
-    assert.deepEqual(hands.commands(),['status','wakeHandsFree']);
-    assert.equal(hands.local.at(-1).enabled,'1');
-    assert.equal(toggle.textContent,'关闭免提');
-    handsOptions.consent=false;
-    await toggle.click(); // stale response after disabling must not claim success
-    assert.equal(hands.local.at(-1).enabled,'0');
     assert.ok(toggle.hidden);
-    assert.match(hands.elements['ai-voice-binding'].textContent,/刷新状态/);
+    await toggle.click();
+    assert.deepEqual(hands.commands(),['status']);
+    assert.match(fragment,/按住确认键 2 秒/);
+    const active = await page({binding:true,noSession:true,
+        status:[status('listening',{enabled:true,count:3,handsFree:true})],
+        wake:status('listening',{enabled:true,count:3,handsFree:true})});
+    const revoke = active.elements['ai-wake-handsfree'];
+    assert.equal(revoke.textContent,'关闭免提');
+    assert.ok(!revoke.hidden && !revoke.disabled);
+    await Promise.all([revoke.click(),revoke.click()]);
+    assert.deepEqual(active.commands(),['status','wakeHandsFree']);
+    assert.equal(active.local.at(-1).enabled,'0');
+    assert.ok(revoke.hidden);
+    assert.match(active.elements['ai-voice-binding'].textContent,/刷新状态/);
     const locked = await page({...settings,dev:false,status:[status()]});
     assert.ok(locked.elements['ai-wake'].hidden);
     await locked.elements['ai-wake-clear'].click();

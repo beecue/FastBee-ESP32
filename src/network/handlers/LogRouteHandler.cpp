@@ -1,4 +1,5 @@
 #include "network/handlers/LogRouteHandler.h"
+#include "network/handlers/DirectRequestRoutes.h"
 #include "core/MemoryBudget.h"
 #include "core/RuntimeFeatureManager.h"
 #include "network/handlers/HandlerUtils.h"
@@ -358,26 +359,21 @@ void LogRouteHandler::performMaintenance() {
     reapLogReadTask(fileReadTask_, fileReadCompleted_, fileReadActive_, fileReadCleanupBusy_);
 }
 
-void LogRouteHandler::setupRoutes(AsyncWebServer* server) {
+void LogRouteHandler::setupRoutes(AsyncWebServer* web) {
+#if FASTBEE_COMPACT_HTTP_ROUTES
+    using RouteOwner = std::remove_pointer_t<decltype(this)>;
+    FastBee::DirectRequestRoutes registrations{web, this};
+    auto* server = &registrations;
+#else
+    auto* server = web;
+#endif
 #if FASTBEE_ENABLE_LOG_VIEWER || FASTBEE_ENABLE_FILE_LOGGING
-    server->on("/api/logs/info", HTTP_GET, [this](AsyncWebServerRequest* request) {
-        handleInfo(request);
-    });
-    server->on("/api/logs/list", HTTP_GET, [this](AsyncWebServerRequest* request) {
-        handleList(request);
-    });
-    server->on("/api/logs", HTTP_GET, [this](AsyncWebServerRequest* request) {
-        handleRead(request);
-    });
-    server->on("/api/logs/clear", HTTP_POST, [this](AsyncWebServerRequest* request) {
-        handleClear(request);
-    });
-    server->on("/api/system/logs", HTTP_GET, [this](AsyncWebServerRequest* request) {
-        handleRead(request);
-    });
-    server->on("/api/system/logs", HTTP_DELETE, [this](AsyncWebServerRequest* request) {
-        handleClear(request);
-    });
+    server->on("/api/logs/info", HTTP_GET, FASTBEE_DIRECT_REQUEST(handleInfo(request)));
+    server->on("/api/logs/list", HTTP_GET, FASTBEE_DIRECT_REQUEST(handleList(request)));
+    server->on("/api/logs", HTTP_GET, FASTBEE_DIRECT_REQUEST(handleRead(request)));
+    server->on("/api/logs/clear", HTTP_POST, FASTBEE_DIRECT_REQUEST(handleClear(request)));
+    server->on("/api/system/logs", HTTP_GET, FASTBEE_DIRECT_REQUEST(handleRead(request)));
+    server->on("/api/system/logs", HTTP_DELETE, FASTBEE_DIRECT_REQUEST(handleClear(request)));
 #else
     (void)server;
 #endif

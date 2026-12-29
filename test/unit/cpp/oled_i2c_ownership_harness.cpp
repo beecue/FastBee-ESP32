@@ -39,6 +39,7 @@ struct FeatureBudgetRegistry {
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr,"CHECK line %d: %s\n",__LINE__,#x); std::exit(86); } } while(false)
 #define LOG_WARNINGF(...) ((void)0)
 #define LOG_WARNING(...) ((void)0)
+#define LOG_ERROR(...) ((void)0)
 #define LOG_INFO(...) ((void)0)
 #define LOG_INFOF(...) ((void)0)
 struct u8x8_t { uint8_t address=0x78; };
@@ -53,6 +54,7 @@ struct RecursiveMutexGuard {
     bool isLocked() const { return !displayBusy; }
 };
 struct Display {
+    virtual ~Display() = default;
     bool failOnce=false, nackOnce=false, unfinished=false, timeoutFirst=false;
     unsigned clears=0,draws=0;
     void clearBuffer() { ++clears; }
@@ -82,13 +84,26 @@ struct Display {
     void setPowerSave(bool) { transfer(); }
     void setContrast(uint8_t) { transfer(); }
 };
-enum class DisplayInterface { I2C_MODE, SPI_MODE };
+enum class DisplayController { SSD1306, SH1106 };
+constexpr int U8G2_R0=0;
+template<int width, int height, DisplayController controller=DisplayController::SSD1306>
+struct Panel : Display {
+    Panel(int rotation,int reset,int clock,int data) {
+        CHECK(rotation==U8G2_R0 && reset==-1 && clock==22 && data==21);
+    }
+};
+using U8G2_SSD1306_128X64_NONAME_F_HW_I2C=Panel<128,64>;
+using U8G2_SSD1306_128X32_UNIVISION_F_HW_I2C=Panel<128,32>;
+using U8G2_SSD1306_72X40_ER_F_HW_I2C=Panel<72,40>;
+using U8G2_SH1106_128X64_NONAME_F_HW_I2C=Panel<128,64,DisplayController::SH1106>;
+enum class DisplayInterface { SPI_MODE=1, I2C_MODE=2 };
+constexpr int CHIP_MAX_GPIO=39;
 struct LCDManager {
-    int _sdaPin=-1, _sclPin=-1;
+    int _sdaPin=-1, _sclPin=-1, _resetPin=-1;
     uint8_t _i2cAddress=0x3c;
     bool _busAcquired=false;
-    bool _initialized=true, _contentChanged=true, _forceRefresh=false, _foregroundFailed=false;
-    String _activeId="oled";
+    bool _initialized=false, _contentChanged=true, _forceRefresh=false, _foregroundFailed=false;
+    String _activeId;
     uint8_t _configuredWidth=128,_configuredHeight=64,_configuredContrast=91;
     uint8_t _width=128,_height=64,_currentFont=1,_currentSensorPage=0;
     std::vector<SensorDisplayEntry> _sensorEntries;
@@ -116,9 +131,11 @@ struct LCDManager {
     uint8_t _contrast=91;
     void* _displayMutex=nullptr;
     Display display;
-    Display* _display=&display;
+    Display* _display=nullptr;
     unsigned long _lastBusWarning=0;
     DisplayInterface _interface=DisplayInterface::I2C_MODE;
+    DisplayController _controller=DisplayController::SSD1306;
+    bool createDisplay(const PeripheralConfig&);
     bool probeI2cDisplay(bool logWarning);
     bool shouldUpdate() const { return updateDue; }
     bool refresh();
@@ -130,14 +147,25 @@ struct LCDManager {
         INITIALIZATION
         return true;
     }
-    bool admit() { const int sda=21,scl=22; ADMISSION return true; }
-    void deinitialize() {
+    bool admit(const PeripheralConfig& config={}) {
+        if(!identityAdmission(config)) return false;
+        ADMISSION
+        _display=&display;
+        _initialized=true;
+        return true;
+    }
+    bool deinitialize(const String& expectedId="") {
+        if(!expectedId.isEmpty() && !_activeId.isEmpty() && expectedId!=_activeId) return false;
         abortManagedLcdTransfer();
         auto& bus=FastBee::I2CBusManager::instance();
         if(_busAcquired && !bus.release(this,100)) bus.deferRelease(this);
         _busAcquired=false;
         _initialized=false;
+        if(_display!=&display) delete _display;
+        _display=nullptr;
         if(g_lcdI2cOwner==this) g_lcdI2cOwner=nullptr;
+        _activeId="";
+        return true;
     }
 };
 PROBE
@@ -162,6 +190,49 @@ int main(int argc,char** argv) {
     auto call=[&](uint8_t msg,uint8_t n=0,void* data=nullptr) {
         return managedU8g2I2cByte(&u,msg,n,data);
     };
+    if(mode=="sh1106" || mode=="ssd1306") {
+        PeripheralConfig config;
+        if(mode=="sh1106") { config.params.lcd.width=64; config.params.lcd.height=128; }
+        for(int pass=0;pass<2;++pass) {
+            CHECK(lcd.admit(config) && lcd.createDisplay(config));
+            CHECK(lcd._width==128 && lcd._height==64);
+            if(mode=="sh1106") {
+                CHECK(lcd._controller==DisplayController::SH1106);
+                CHECK(dynamic_cast<U8G2_SH1106_128X64_NONAME_F_HW_I2C*>(lcd._display));
+            } else {
+                CHECK(lcd._controller==DisplayController::SSD1306);
+                CHECK(dynamic_cast<U8G2_SSD1306_128X64_NONAME_F_HW_I2C*>(lcd._display));
+            }
+            lcd._display->nackOnce=pass==0;
+            CHECK(lcd.initializeCommands()==(pass==1));
+            if(pass==1) CHECK(lcd.deinitialize(config.id));
+            CHECK(!lcd._display && !lcd._busAcquired && !bus.clientCount());
+        }
+        return 0;
+    }
+    if(mode=="lease_retry" || mode=="pin_retry") {
+        PeripheralConfig config;
+        if(mode=="lease_retry") CHECK(bus.acquire(&other,21,22,400000,error));
+        else config.pins[0]=40;
+        CHECK(!lcd.admit(config));
+        CHECK(lcd._activeId.isEmpty() && !lcd._busAcquired && !g_lcdI2cOwner);
+        if(mode=="lease_retry") CHECK(bus.clientCount()==1 && bus.release(&other));
+        config.id="replacement"; config.pins[0]=21;
+        CHECK(lcd.admit(config) && lcd._activeId=="replacement");
+        CHECK(bus.clientCount()==1 && bus.ownsAddress(&lcd,0x3c));
+        CHECK(lcd.deinitialize("replacement") && !bus.clientCount());
+        return 0;
+    }
+    if(mode=="boot_nack_once" || mode=="boot_absent" || mode=="boot_timeout") {
+        if(mode=="boot_timeout") Wire.txStatus=5;
+        else Wire.addressNacks=(mode=="boot_nack_once") ? 1 : 3;
+        const bool admitted=lcd.admit();
+        CHECK(admitted==(mode=="boot_nack_once"));
+        CHECK(Wire.transmissions==(mode=="boot_timeout" ? 1U : 2U));
+        if(admitted) CHECK(lcd.deinitialize());
+        CHECK(!bus.clientCount() && !g_lcdI2cOwner && !lcd._busAcquired);
+        return 0;
+    }
     if(mode=="collision") {
         CHECK(bus.acquire(&other,21,22,100000,error) && bus.claimAddress(&other,0x3c,error));
         CHECK(!lcd.admit());
@@ -170,8 +241,27 @@ int main(int argc,char** argv) {
         CHECK(bus.release(&other)); return 0;
     }
     CHECK(lcd.admit());
-    if(mode=="initial_content") {
+    if(mode=="active_recovery" || mode=="idle_recovery") {
+        const auto now=millis();
+        lcd._initTime=now-300005UL;
+        lcd._lastFullRecovery=lcd._initTime;
+        lcd._lastUpdate=now-(mode=="active_recovery" ? 12000UL : 45000UL);
+        lcd._contentChanged=false;
+        const auto writes=lcd.display.calls;
+        const auto ends=Wire.ends;
+        lcd.performMaintenance(PeripheralConfig{});
+        CHECK(bus.ownsAddress(&lcd,0x3c));
+        if(mode=="active_recovery") {
+            CHECK(Wire.ends==ends && lcd.display.calls==writes+2);
+        } else {
+            CHECK(Wire.ends==ends+1 && lcd.display.calls==writes+4);
+        }
+        const auto after=Wire.transmissions;
+        lcd.performMaintenance(PeripheralConfig{});
+        CHECK(Wire.transmissions==after);
+    } else if(mode=="initial_content") {
         CHECK(lcd.initializeCommands());
+        CHECK(lcd._lastFullRecovery==lcd._initTime);
         CHECK(lcd._initialized && lcd.display.draws==4 && !lcd._contentChanged);
     } else if(mode=="sensor_entry") {
         const unsigned before=Wire.transmissions;
@@ -231,7 +321,9 @@ int main(int argc,char** argv) {
             lcd.performMaintenance(config);
             CHECK(Wire.transmissions==failed && !g_lcdForegroundActive && !lcd._forceRefresh);
             // Explicit new foreground command permits new transmission.
+            const auto previousCalls=lcd.display.calls;
             CHECK(lcd.write(config,output).acknowledged && !lcd._foregroundFailed);
+            CHECK(lcd.display.calls==previousCalls+4);
         }
     } else if(mode.find("_error")!=std::string::npos || mode=="refresh_unfinished") {
         lcd.display.failOnce=true;

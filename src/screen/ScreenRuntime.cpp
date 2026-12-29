@@ -2,6 +2,9 @@
 
 #include "core/FeatureBudget.h"
 #include "core/FeatureFlags.h"
+#if FASTBEE_JC_V3_APP
+#include "camera/boards/JcStill.h"
+#endif
 #if FASTBEE_ENABLE_AUDIO
 #include "core/AudioService.h"
 #include "LocalAudioButton.h"
@@ -88,7 +91,6 @@ constexpr uint32_t TASK_STACK_BYTES = 8192;
 constexpr UBaseType_t TASK_PRIORITY = 2;
 constexpr size_t SCREEN_INTERNAL_RESERVE_PSRAM = 20U * 1024U;
 constexpr size_t SCREEN_INTERNAL_RESERVE_NO_PSRAM = 16U * 1024U;
-constexpr size_t SCREEN_PSRAM_RESERVE = 8U * 1024U;
 
 uint32_t snapshotIntervalMs(const ScreenPanelSnapshot& snapshot) {
     if (snapshot.activePageIndex >= snapshot.pageCount) return SNAPSHOT_INTERVAL_MS;
@@ -114,6 +116,7 @@ struct RuntimeState {
     ScreenSystemAction pendingSystemAction = ScreenSystemAction::NONE;
     uint8_t pendingSystemValue = 0;
     ScreenSystemActionCapabilities systemActionCapabilities{};
+    DisplayCapabilities displayCapabilities{};
     size_t allocated = 0;
     String lastError;
     std::atomic<bool> backlightChanging{true};
@@ -175,6 +178,9 @@ bool deactivateScreenDeviceResources(String* error) {
 }
 
 size_t screenFramebufferBytes(const DisplayConfigParams* config) {
+#if FASTBEE_JC_P4_DISPLAY
+    if (config && config->matchesJcBoard()) return size_t(1024) * 600 * sizeof(uint16_t);
+#endif
     return config && strcasecmp(config->backend, "rgb") == 0
         ? static_cast<size_t>(config->width) * config->height * sizeof(uint16_t) : 0;
 }
@@ -184,12 +190,21 @@ bool screenMemoryAvailable(const DisplayConfigParams* config, String& error) {
         error = "SCREEN_DISPLAY_NOT_CONFIGURED";
         return false;
     }
-    const size_t stripeLines = std::max<size_t>(
-        1, std::min<size_t>(config->bufferLines, config->height));
-    const size_t stripeBytes = static_cast<size_t>(config->width) *
-                               stripeLines * sizeof(uint16_t);
-    const size_t snapshotBytes = sizeof(ScreenPanelSnapshot);
+    const bool landscape = (config->rotation & 1U) != 0;
+    const size_t width = landscape ? config->height : config->width;
+    const size_t height = landscape ? config->width : config->height;
+    const size_t stripeLines = std::max<size_t>(1, std::min<size_t>(config->bufferLines, height));
+    const size_t stripeBytes = width * stripeLines * sizeof(uint16_t);
+    const size_t snapshotBytes = sizeof(ScreenPanelSnapshot) +
+        ScreenPanelManager::instance().snapshotPayloadBytes();
     const size_t framebufferBytes = screenFramebufferBytes(config);
+#if FASTBEE_JC_P4_DISPLAY
+    if (!config->matchesJcBoard() ||
+        heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM | MALLOC_CAP_DMA | MALLOC_CAP_8BIT) < framebufferBytes) {
+        error = "SCREEN_JC_PROFILE_OR_DMA_PSRAM_INVALID";
+        return false;
+    }
+#endif
     const size_t largestPayload = std::max(std::max(snapshotBytes, stripeBytes),
         framebufferBytes ? framebufferBytes + 4096U : 0U);
     const size_t internalFree = heap_caps_get_free_size(
@@ -212,16 +227,22 @@ bool screenMemoryAvailable(const DisplayConfigParams* config, String& error) {
         }
     }
 
+#if FASTBEE_USE_PSRAM
+    if (!hasPsram) {
+        error = "SCREEN_PANEL_PSRAM_REQUIRED";
+        return false;
+    }
+#endif
     // Continuous RGB DMA requires a PSRAM framebuffer; do not admit it through
     // the SPI renderer's internal-memory fallback when PSRAM is absent/full.
-    if (framebufferBytes) {
+    if (hasPsram || framebufferBytes) {
         error = hasPsram ? "SCREEN_PANEL_PSRAM_OR_DRAM_LOW" : "SCREEN_RGB_PSRAM_REQUIRED";
         return false;
     }
     const size_t requiredInternal = snapshotBytes + stripeBytes +
         TASK_STACK_BYTES + SCREEN_INTERNAL_RESERVE_NO_PSRAM;
     if (internalFree >= requiredInternal &&
-        internalLargest >= largestPayload) {
+        internalLargest >= std::max<size_t>(largestPayload, TASK_STACK_BYTES)) {
         error = "";
         return true;
     }
@@ -268,7 +289,11 @@ uint32_t snapshotHash(const ScreenPanelSnapshot& snapshot,
             hash = hashBytes(hash, &card, timestampOffset);
             const size_t afterTimestamp = timestampOffset + sizeof(card.updatedMs);
             hash = hashBytes(hash, reinterpret_cast<const uint8_t*>(&card) + afterTimestamp,
-                             sizeof(card) - afterTimestamp);
+                             offsetof(ScreenPanelCardSnapshot, history) - afterTimestamp);
+            hash = hashBytes(hash, card.history.data(),
+                             card.history.size() * sizeof(ScreenPanelHistoryPoint));
+            hash = hashBytes(hash, card.series.data(),
+                             card.series.size() * sizeof(ScreenPanelBarValue));
         }
     }
     if (confirmationCardId) {
@@ -323,6 +348,7 @@ void signalStarted(bool success, const String& error) {
         StateLock lock;
         if (lock.locked()) {
             RuntimeState& state = runtimeState();
+            state.displayCapabilities = success ? ScreenDevice::instance().capabilities() : DisplayCapabilities{};
             state.startSucceeded = success;
             state.running = success;
             state.systemActionCapabilities = success ? readSystemActionCapabilities() :
@@ -365,6 +391,7 @@ struct TouchGesture {
     int tapTarget = 0;
 #if FASTBEE_ENABLE_VOICE_CHAT
     int handsChoice = 0;
+    uint32_t lastHandsContact = 0;
 #endif
     uint32_t revision = 0;
     uint8_t pageIndex = 0;
@@ -655,6 +682,13 @@ void handleTap(StripeRenderer& renderer, ScreenPanelSnapshot& snapshot,
     const int index = renderer.hitTest(snapshot, x, y);
     if (index < 0 || index >= snapshot.cardCount) return;
     ScreenPanelCardSnapshot& card = snapshot.cards[index];
+#if FASTBEE_JC_V3_APP
+    if (card.kind == ScreenCardKind::SYSTEM && !strcmp(card.systemActionId, "jc-snapshot")) {
+        if (!runtimeState().refreshRequested.load(std::memory_order_acquire))
+            Camera::JcStill::tap(snapshot.revision, snapshot.activePageIndex, now);
+        return;
+    }
+#endif
     if (card.kind == ScreenCardKind::PAGE_LINK) {
         if (card.targetPageId[0]) {
             ScreenPanelManager::instance().setActivePage(String(card.targetPageId));
@@ -881,7 +915,7 @@ void applyLocalVoiceChoice(const VoiceLocalAction& a, const ScreenPanelSnapshot&
         if (found->kind != ScreenCardKind::DATA || !found->sourceRef[0]) return reply("请选择数据卡片");
         // Off-page values in the active-only snapshot may never have been sampled.
         constexpr auto caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
-        auto* storage = heap_caps_get_free_size(caps) >= sizeof(ScreenPanelSnapshot) + 65536 &&
+        auto* storage = heap_caps_get_free_size(caps) >= sizeof(ScreenPanelSnapshot) + panel.storage.bytes + 65536 &&
                         heap_caps_get_largest_free_block(caps) >= sizeof(ScreenPanelSnapshot)
                       ? heap_caps_malloc(sizeof(ScreenPanelSnapshot), caps) : nullptr;
         if (!storage) return reply("内存不足，暂时无法读取");
@@ -947,7 +981,6 @@ void runScreenTask() {
         return;
     }
     snapshot = new (snapshotMemory) ScreenPanelSnapshot();
-    snapshotBytes = sizeof(ScreenPanelSnapshot);
     ScreenPanelSnapshotCache snapshotCache;
     if (!ScreenPanelManager::instance().getActiveSnapshot(*snapshot, snapshotCache)) {
         snapshot->~ScreenPanelSnapshot();
@@ -956,6 +989,7 @@ void runScreenTask() {
         return;
     }
 
+    snapshotBytes = sizeof(ScreenPanelSnapshot) + snapshot->storage.bytes;
     const DisplayConfigParams* config = device.config();
     if (!config || !renderer.begin(device.display(), *config, error)) {
         snapshot->~ScreenPanelSnapshot();
@@ -1013,6 +1047,12 @@ void runScreenTask() {
     uint32_t idleSleepSeconds = snapshot->idleSleepSeconds;
     bool sleeping = false;
     bool forceRender = true;
+#if FASTBEE_JC_V3_APP
+    bool firstRender = true, firstTouch = true, firstFrame = true;
+#endif
+#if FASTBEE_SCREEN_WORKER_ISOLATION != 1
+    bool snapshotRetryPending = false;
+#endif
     bool touchWakePending = false;
     bool touchWakeContactDown = false;
     uint8_t touchWakeAttempts = 0;
@@ -1028,7 +1068,7 @@ void runScreenTask() {
         const auto rect = renderer.cardBounds(*snapshot, card);
         const uint8_t value = std::max(0, std::min(100, (static_cast<int>(x) - rect.x - 20) * 100 /
                                                    std::max<int>(1, rect.w - 40)));
-#if FASTBEE_BOARD_OSPTEK_4PRO && FASTBEE_ENABLE_AUDIO
+#if (FASTBEE_BOARD_OSPTEK_4PRO || FASTBEE_JC_V3_APP) && FASTBEE_ENABLE_AUDIO
         if (!strcmp(card.systemActionId, "volume")) {
             // Volume is a local runtime preference. Never unmute, play a
             // preview, persist it, or fall through to the brightness path.
@@ -1134,8 +1174,25 @@ void runScreenTask() {
     int announcedIsolationPhase = -1;
 #endif
 
+#if FASTBEE_ENABLE_SD_BACKGROUND
+    size_t observedBufferBytes = renderer.bufferBytes();
+#endif
     while (!state.stopRequested.load(std::memory_order_acquire)) {
         const uint32_t now = millis();
+#if FASTBEE_JC_V3_APP
+        if (Camera::JcStill::service(snapshot->revision, snapshot->activePageIndex, now,
+                sleeping || renderer.navigationOpen() || confirmationCardId[0] ||
+                state.refreshRequested.load(std::memory_order_acquire))) forceRender = true;
+#endif
+#if FASTBEE_ENABLE_SD_BACKGROUND
+        if (renderer.pollSdBackground(now, sleeping)) forceRender = true;
+        // The reader can allocate/free between polls, outside the UI task.
+        const size_t currentBytes = renderer.bufferBytes();
+        if (observedBufferBytes != currentBytes) {
+            observedBufferBytes = currentBytes;
+            updateRuntimeState(true, sleeping, snapshotBytes + currentBytes + framebufferBytes);
+        }
+#endif
         controlSession.observe(snapshot->revision, now, snapshot->controlConfirmIdleSeconds);
         if (confirmationCardId[0] && now - lastInteractionMs >= snapshot->controlConfirmIdleSeconds * 1000U)
             { confirmationCardId[0] = '\0'; forceRender = true; }
@@ -1285,6 +1342,12 @@ void runScreenTask() {
             ScreenWorkerIsolation::allowTouch(isolationPhase) &&
 #endif
             touch && touch->ready() && touch->poll(point)) {
+#if FASTBEE_JC_V3_APP
+            if (firstTouch && point.pressed && !point.cancelled) {
+                firstTouch = false;
+                Serial.println("JC_V3_TOUCH_CONTACT");
+            }
+#endif
             lastInteractionMs = now;
 #if FASTBEE_ENABLE_AUDIO
             // Consume this contact here, before normal taps, swipes and actions.
@@ -1334,8 +1397,8 @@ void runScreenTask() {
             const bool startMic = !gesture.down && point.pressed && onMic;
 #if FASTBEE_ENABLE_VOICE_CHAT
             // Keep microphone consent separate from both the record gesture
-            // and the server's one-shot action ticket. Two distinct taps are
-            // required, with the explanation actually drawn between them.
+            // and the server's one-shot action ticket. Only a new, continuous
+            // hold started after the explanation was displayed may opt in.
             const int handsHit = onMic && !strcmp(snapshot->cards[audioHit].systemActionId, "voice-chat")
                 ? renderer.handsFreeChoice(renderer.cardBounds(*snapshot, snapshot->cards[audioHit]), point.x, point.y) : 0;
             if (gesture.handsChoice || (!gesture.down && !gesture.suppressUntilRelease &&
@@ -1343,6 +1406,9 @@ void runScreenTask() {
                 if (!gesture.down) {
                     gesture.down = true;
                     gesture.handsChoice = handsHit ? handsHit : -1;
+                    gesture.lastHandsContact = now;
+                    if (handsHit == 2 && (!handsDisplayed || !handsRevision || now - handsAt < 300U))
+                        gesture.tapCancelled = true;
                     gesture.tapTarget = audioHit;
                     gesture.startedMs = now;
                     gesture.startX = point.x;
@@ -1355,10 +1421,14 @@ void runScreenTask() {
                 if (handsHit != gesture.handsChoice || gesture.tapTarget != audioHit ||
                     gesture.revision != snapshot->revision || gesture.pageIndex != snapshot->activePageIndex ||
                     abs(int(point.x) - gesture.startX) > TAP_MOVE_PX || abs(int(point.y) - gesture.startY) > TAP_MOVE_PX ||
-                    now - gesture.startedMs > TAP_MAX_MS || renderRetryPending || renderer.voiceChoiceTicket() ||
+                    now - gesture.startedMs > (gesture.handsChoice == 2 ? 5000U : TAP_MAX_MS) ||
+                    (gesture.handsChoice == 2 && now - gesture.lastHandsContact >= 500U) ||
+                    renderRetryPending || renderer.voiceChoiceTicket() ||
                     state.refreshRequested.load(std::memory_order_acquire))
                     gesture.tapCancelled = true;
+                gesture.lastHandsContact = now;
                 if (point.cancelled || !point.pressed) {
+                    const uint32_t heldMs = now - gesture.startedMs;
                     const bool confirm = handsRevision && handsDisplayed && handsRevision == snapshot->revision &&
                         handsPage == snapshot->activePageIndex && now - handsAt < 15000U;
                     handsRevision = 0;
@@ -1370,10 +1440,12 @@ void runScreenTask() {
                         if (handsHit == 3 && wake.enabled && !wake.handsFree) {
                             handsRevision = snapshot->revision;
                             handsPage = snapshot->activePageIndex;
-                        } else if (wake.enabled && ((handsHit == 2 && confirm && !wake.handsFree) ||
+                        } else if (handsHit == 2 && confirm && heldMs < 2000U) {
+                            handsNotice = "未开启，请按住确认键2秒";
+                        } else if (wake.enabled && ((handsHit == 2 && confirm && !wake.handsFree && heldMs >= 2000U) ||
                                                    (handsHit == 4 && wake.handsFree))) {
                             const bool enable = handsHit == 2;
-                            if (!localAudio.setWakeHandsFree(enable)) handsNotice = "设置失败，请刷新状态";
+                            if (!localAudio.setWakeHandsFree(enable, heldMs)) handsNotice = "设置失败，请刷新状态";
                             else handsNotice = enable ? "免提已开启，请说唤醒词" : "免提已关闭";
                         }
                     }
@@ -1671,7 +1743,8 @@ void runScreenTask() {
         if (isolation.allowSnapshot(isolationPhase) &&
             (isolationPhaseFrame || requestedRefresh || now - lastSnapshotMs >= snapshotIntervalMs(*snapshot))) {
 #else
-        if (forceRender || (!gesture.down && (requestedRefresh || now - lastSnapshotMs >= snapshotIntervalMs(*snapshot)))) {
+        if ((forceRender && (!snapshotRetryPending || gesture.down)) ||
+            (!gesture.down && (requestedRefresh || now - lastSnapshotMs >= snapshotIntervalMs(*snapshot)))) {
 #endif
             // A failed refresh keeps the last good screen and retries at the
             // same bounded interval, rather than parsing at the touch rate.
@@ -1683,6 +1756,9 @@ void runScreenTask() {
             // snapshot replacement must not compete with an ongoing gesture.
             const bool captured = gesture.down || ScreenPanelManager::instance().getActiveSnapshot(
                 *snapshot, snapshotCache);
+#if FASTBEE_SCREEN_WORKER_ISOLATION != 1
+            if (!gesture.down) snapshotRetryPending = !captured;
+#endif
 #if FASTBEE_SCREEN_PERF_TELEMETRY == 1
             const uint32_t snapshotElapsed = static_cast<uint32_t>(
                 esp_timer_get_time() - snapshotStarted);
@@ -1693,6 +1769,7 @@ void runScreenTask() {
             }
 #endif
             if (captured) {
+                snapshotBytes = sizeof(ScreenPanelSnapshot) + snapshot->storage.bytes;
                 if (controlSessionRevision != snapshot->revision) {
                     controlSession.reset(); confirmationCardId[0] = '\0';
                     controlSessionRevision = snapshot->revision;
@@ -1730,7 +1807,8 @@ void runScreenTask() {
 #endif
                 if (brightnessOverridden && snapshot->revision != brightnessOverrideRevision)
                     brightnessOverridden = false;
-                for (auto& card : snapshot->cards) {
+                for (size_t cardIndex = 0; cardIndex < snapshot->cardCount; ++cardIndex) {
+                    auto& card = snapshot->cards[cardIndex];
                     screenExpireMotorFeedback(card, now);
                     if (card.kind == ScreenCardKind::SYSTEM) {
                         const auto caps = device.display()->capabilities();
@@ -1830,7 +1908,7 @@ void runScreenTask() {
                             card.numericValue = brightnessOverridden ? appliedBrightness : snapshot->brightnessPercent;
                             card.interactive = screenBrightnessAdjustable(device.display()->capabilities());
                             if (!card.interactive) strlcpy(card.error, "仅支持开关背光", sizeof(card.error));
-#if FASTBEE_BOARD_OSPTEK_4PRO && FASTBEE_ENABLE_AUDIO
+#if (FASTBEE_BOARD_OSPTEK_4PRO || FASTBEE_JC_V3_APP) && FASTBEE_ENABLE_AUDIO
                         } else if (!strcmp(card.systemActionId, "volume")) {
                             card.numericValue = localAudio.volume();
                             card.interactive = localAudio.enabled() && strcmp(localAudio.toneState(), "cleanup_pending");
@@ -1950,6 +2028,17 @@ void runScreenTask() {
                     } else {
                         renderRetryPending = false;
                         confirmationDisplayed = confirmationCardId[0] && !faultFlags;
+#if FASTBEE_JC_V3_APP
+                        if (firstRender && !faultFlags && snapshot->cardCount) {
+                            firstRender = false;
+                            Serial.println("JC_V3_RENDERED");
+                            if (touch && touch->ready()) Serial.println("JC_V3_TOUCH_READY");
+                        }
+                        if (firstFrame && !faultFlags && Camera::JcStill::pixels()) {
+                            firstFrame = false;
+                            Serial.println("JC_V3_FRAME_RENDERED");
+                        }
+#endif
 #if FASTBEE_ENABLE_VOICE_CHAT
                         displayedTicket = faultFlags ? 0 : renderer.voiceChoiceTicket();
                         handsDisplayed = !faultFlags && handsRevision && !displayedTicket;
@@ -1957,6 +2046,7 @@ void runScreenTask() {
                         renderFaultFirstMs = 0;
                         renderedFaultFlags = faultFlags;
                         previousHash = hash;
+                        ScreenPanelManager::instance().reportRenderedRevision(snapshot->revision);
 #if FASTBEE_SCREEN_WORKER_ISOLATION == 1
                         isolation.rendered(isolationPhase);
 #endif
@@ -2086,6 +2176,9 @@ void runScreenTask() {
 #endif
     AudioService::instance().cancel();
 #endif
+#if FASTBEE_JC_V3_APP
+    for (unsigned attempt = 0; attempt < 3 && !Camera::JcStill::close(); ++attempt) delay(10);
+#endif
     renderer.end();
     snapshot->~ScreenPanelSnapshot();
     heap_caps_free(snapshotMemory);
@@ -2108,6 +2201,11 @@ void screenTask(void*) {
                 runtimeState().systemActionCapabilities = {};
             }
         }
+#if FASTBEE_ENABLE_SD_BACKGROUND
+        // A blocked VFS call owns its lease until it returns. Preserve the
+        // ordinary stop timeout and keep this task around as the only reaper.
+        while (!SdBackground::drained()) vTaskDelay(pdMS_TO_TICKS(20));
+#endif
         while (!deactivateScreenDeviceResources(&cleanupError)) {
             {
                 StateLock lock;
@@ -2116,6 +2214,8 @@ void screenTask(void*) {
             vTaskDelay(pdMS_TO_TICKS(20));
         }
     } // FreeRTOS deletion does not unwind cleanupError.
+    while (!ScreenPanelManager::instance().releaseActiveLayout())
+        vTaskDelay(pdMS_TO_TICKS(10));
     finishTask();
 }
 
@@ -2186,6 +2286,10 @@ bool ScreenRuntime::start(String& error) {
         StateLock lock;
         if (!lock.locked()) {
             error = "SCREEN_RUNTIME_BUSY";
+            return false;
+        }
+        if (state.task && state.stopRequested.load(std::memory_order_acquire)) {
+            error = "SCREEN_RUNTIME_STOP_PENDING";
             return false;
         }
         if (state.running) {
@@ -2261,6 +2365,8 @@ bool ScreenRuntime::stop(String* error) {
             return false;
         }
         state.stopRequested.store(true, std::memory_order_release);
+        state.pendingSystemAction = ScreenSystemAction::NONE;
+        state.pendingSystemValue = 0;
         state.systemActionCapabilities = {};
         task = state.task;
         if (task) xTaskNotifyGive(task);
@@ -2309,23 +2415,22 @@ bool ScreenRuntime::requestSystemAction(ScreenSystemAction action, uint8_t value
         error = "SCREEN_RUNTIME_BUSY";
         return false;
     }
-    if (!state.running || !state.task) {
+    if (!state.running || !state.task || state.stopRequested.load(std::memory_order_acquire)) {
         error = "SCREEN_RUNTIME_NOT_RUNNING";
         return false;
     }
-    const DisplayCapabilities caps = ScreenDevice::instance().capabilities();
+    // Backends can be replaced by the screen worker during recovery.
+    // Readers must only touch the capabilities published under this lock.
+    const auto& caps = state.displayCapabilities;
+    if (action == ScreenSystemAction::SLEEP && !state.systemActionCapabilities.touchReady) {
+        error = "SCREEN_SLEEP_REQUIRES_TOUCH_WAKE";
+        return false;
+    }
     if ((action == ScreenSystemAction::SET_BRIGHTNESS && !caps.brightness) ||
         (action == ScreenSystemAction::SLEEP && !caps.sleep) ||
         (action == ScreenSystemAction::BUZZER && !caps.buzzer)) {
         error = "SCREEN_SYSTEM_ACTION_UNSUPPORTED";
         return false;
-    }
-    if (action == ScreenSystemAction::SLEEP) {
-        auto* touch = ScreenDevice::instance().touch();
-        if (!touch || !touch->ready()) {
-            error = "SCREEN_SLEEP_REQUIRES_TOUCH_WAKE";
-            return false;
-        }
     }
     if (state.pendingSystemAction != ScreenSystemAction::NONE) {
         error = "SCREEN_SYSTEM_ACTION_BUSY";

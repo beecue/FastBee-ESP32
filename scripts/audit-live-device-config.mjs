@@ -19,7 +19,7 @@ const devices = [
     ip: '192.168.5.22',
     port: 'COM15',
     environment: 'esp32s3-F16R8',
-    source: path.join(projectRoot, 'docs', 'device-test-configs', 'com15-esp32s3-f16r8', 'config'),
+    source: path.join(projectRoot, 'docs', 'examples', 'pending', 'ecm50-a', 'config'),
   },
   {
     key: 'c3-f4r0',
@@ -27,7 +27,7 @@ const devices = [
     ip: '192.168.5.55',
     port: 'COM4',
     environment: 'esp32c3-F4R0',
-    source: path.join(projectRoot, 'docs', 'device-test-configs', 'com4-esp32c3-f4r0', 'config'),
+    source: path.join(projectRoot, 'docs', 'examples', 'pending', 'esp32c3-oled', 'config'),
     forceModbusDisabled: true,
   },
   {
@@ -36,7 +36,7 @@ const devices = [
     ip: '192.168.5.19',
     port: 'COM11',
     environment: 'esp32c6-F4R0',
-    source: path.join(projectRoot, 'docs', 'c6-rgb-led-f4r0'),
+    source: path.join(projectRoot, 'docs', 'examples', 'pending', 'esp32c6-rgb', 'config'),
   },
   {
     key: 'esp32-f4r0',
@@ -44,7 +44,7 @@ const devices = [
     ip: '192.168.5.21',
     port: 'COM16',
     environment: 'esp32-F4R0',
-    source: path.join(projectRoot, 'docs', 'device-test-configs', 'com16-esp32-f4r0', 'config'),
+    source: path.join(projectRoot, 'docs', 'examples', 'pending', 'puzhong-esp32', 'config'),
   },
   {
     key: 's3-f8r0',
@@ -52,7 +52,7 @@ const devices = [
     ip: '192.168.5.67',
     port: 'COM7',
     environment: 'esp32s3-F8R0',
-    source: path.join(projectRoot, 'docs', 'waveshare-esp32s3-relay6ch'),
+    source: path.join(projectRoot, 'docs', 'examples', 'pending', 'waveshare-s3-relay-6ch', 'config'),
   },
 ];
 

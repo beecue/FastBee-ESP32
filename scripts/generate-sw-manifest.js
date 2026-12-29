@@ -12,6 +12,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { minifyRuntimeJS } = require('./minify-js');
 const { withWebPublishLock } = require('./web-publish-lock');
 
 const ROOT_DIR = path.join(__dirname, '..');
@@ -35,7 +36,7 @@ function walkDir(dir, baseDir, files) {
     });
 }
 
-function generateManifest() {
+function generateManifest({ locale } = {}) {
     // 1. Scan data/www/ for cacheable resources
     const allFiles = [];
     walkDir(WWW_DIR, WWW_DIR, allFiles);
@@ -73,6 +74,7 @@ function generateManifest() {
 
     // 3. Compute content hash from all cacheable files
     const hash = crypto.createHash('md5');
+    if (locale) hash.update(locale + '\0');
     cacheable.forEach((f) => {
         hash.update(fs.readFileSync(f));
     });
@@ -107,7 +109,7 @@ function generateManifest() {
         .replace("'/*CACHE_VERSION*/'", "'" + cacheVersion + "'")
         .replace('/*PRECACHE_URLS*/', urlsArrayStr);
 
-    fs.writeFileSync(SW_OUTPUT, swContent, 'utf8');
+    fs.writeFileSync(SW_OUTPUT, process.argv.includes('--no-minify') ? swContent : minifyRuntimeJS(swContent), 'utf8');
 
     // Keep the runtime asset query version aligned with the generated SW version.
     // Otherwise browsers can mix stale JS/CSS chunks with the newly flashed filesystem.

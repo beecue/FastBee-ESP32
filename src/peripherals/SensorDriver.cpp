@@ -134,8 +134,8 @@ static SemaphoreHandle_t sensor_bus_mutex(bool create = true) {
 struct SensorBusLock {
     SemaphoreHandle_t mutex;
     bool acquired;
-    SensorBusLock() : mutex(sensor_bus_mutex()), acquired(false) {
-        if (mutex && xSemaphoreTake(mutex, pdMS_TO_TICKS(SENSOR_BUS_LOCK_TIMEOUT_MS)) == pdTRUE) {
+    explicit SensorBusLock(bool nonBlocking = false) : mutex(sensor_bus_mutex()), acquired(false) {
+        if (mutex && xSemaphoreTake(mutex, nonBlocking ? 0 : pdMS_TO_TICKS(SENSOR_BUS_LOCK_TIMEOUT_MS)) == pdTRUE) {
             acquired = true;
         }
     }
@@ -375,7 +375,7 @@ SensorDriver::~SensorDriver() {
 }
 
 float SensorDriver::readDHT(uint8_t pin, SensorDriverType type, const String& field,
-                           FastBee::SensorSampleMetadata* sample) {
+                           FastBee::SensorSampleMetadata* sample, bool nonBlocking) {
     if (sample) *sample = {};
     if ((type != SensorDriverType::DHT11 && type != SensorDriverType::DHT22) ||
         (field != "temperature" && field != "humidity")) return NAN;
@@ -392,8 +392,9 @@ float SensorDriver::readDHT(uint8_t pin, SensorDriverType type, const String& fi
 
     // 总线互斥：实例 map 访问、缓存检查与物理读取全部在锁内，
     // 防止并发读破坏单总线时序触发中断看门狗复位（见文件头注释）
-    SensorBusLock busLock;
+    SensorBusLock busLock(nonBlocking);
     if (!busLock.acquired) {
+        if (nonBlocking) return NAN;
         LOGGER.warningf("[SensorDriver] DHT bus lock timeout on pin %d, skip physical read", pin);
         // The instance map is owned by the bus lock. Returning NAN here keeps
         // the timeout path from racing a concurrent map update/initialization.
@@ -402,32 +403,37 @@ float SensorDriver::readDHT(uint8_t pin, SensorDriverType type, const String& fi
 
     // 查找或创建 DHT 实例
     auto it = _dhtInstances.find(pin);
-    if (it != _dhtInstances.end() && it->second.type != type) {
-        delete static_cast<DHT*>(it->second.dht);
-        _dhtInstances.erase(it);
-        it = _dhtInstances.end();
-    }
-    if (it == _dhtInstances.end()) {
-        // 惰性初始化
-        uint8_t dhtType = (type == SensorDriverType::DHT11) ? DHT11 : DHT22;
-        DHT* dht = new DHT(pin, dhtType);
+    if (it == _dhtInstances.end() || it->second.type != type) {
+        const uint8_t dhtType = (type == SensorDriverType::DHT11) ? DHT11 : DHT22;
+        DHT* dht = new (std::nothrow) DHT(pin, dhtType);
+        if (!dht) return NAN;
+        // Reserve before touching GPIO. Reuse the node on a model change so
+        // an allocation failure cannot discard the previous valid instance.
+        if (it == _dhtInstances.end()) {
+            try { it = _dhtInstances.try_emplace(pin).first; }
+            catch (const std::bad_alloc&) { delete dht; return NAN; }
+        } else {
+            delete static_cast<DHT*>(it->second.dht);
+        }
+        it->second = DHTInstance{dht, type, {false, NAN, NAN, 0}};
         dht->begin();
-        
-        DHTInstance inst;
-        inst.dht = dht;
-        inst.type = type;
-        inst.lastRead = {false, NAN, NAN, 0};
-        _dhtInstances[pin] = inst;
-        it = _dhtInstances.find(pin);
-        
+
         LOGGER.infof("[SensorDriver] DHT%s initialized on pin %d",
                      type == SensorDriverType::DHT11 ? "11" : "22", pin);
         
-        // 首次初始化后等待传感器稳定
-        delay(100);
+        it->second.readyAtMs = sensorSampleNowMs() + 100;
     }
 
     DHTInstance& inst = it->second;
+    // HTTP owns the manager lock. Defer the first sample without sleeping under it.
+    if (inst.readyAtMs) {
+        const uint64_t started = sensorSampleNowMs();
+        if (started < inst.readyAtMs) {
+            if (nonBlocking) return NAN;
+            delay(static_cast<unsigned long>(inst.readyAtMs - started));
+        }
+        inst.readyAtMs = 0;
+    }
     DHT* dht = static_cast<DHT*>(inst.dht);
     const uint64_t now = sensorSampleNowMs();
 
@@ -715,23 +721,15 @@ float SensorDriver::readUltrasonic(uint8_t trigPin, uint8_t echoPin, FastBee::Se
 
     // 查找或创建实例
     auto it = _ultrasonicInstances.find(trigPin);
-    if (it != _ultrasonicInstances.end() && it->second.echoPin != echoPin) {
-        _ultrasonicInstances.erase(it);
-        it = _ultrasonicInstances.end();
-    }
-    if (it == _ultrasonicInstances.end()) {
-        // 惰性初始化
+    if (it == _ultrasonicInstances.end() || it->second.echoPin != echoPin) {
+        if (it == _ultrasonicInstances.end()) {
+            try { it = _ultrasonicInstances.try_emplace(trigPin).first; }
+            catch (const std::bad_alloc&) { return NAN; }
+        }
+        it->second = UltrasonicInstance{trigPin, echoPin, true, {false, NAN, 0}};
         pinMode(trigPin, OUTPUT);
         pinMode(echoPin, INPUT);
         digitalWrite(trigPin, LOW);
-
-        UltrasonicInstance inst;
-        inst.trigPin = trigPin;
-        inst.echoPin = echoPin;
-        inst.initialized = true;
-        inst.lastRead = {false, NAN, 0};
-        _ultrasonicInstances[trigPin] = inst;
-        it = _ultrasonicInstances.find(trigPin);
 
         LOGGER.infof("[SensorDriver] Ultrasonic initialized trig=%d echo=%d", trigPin, echoPin);
         delayMicroseconds(2);
@@ -815,8 +813,8 @@ float SensorDriver::readCurrent(uint8_t pin, const ADCSensorCalibration& cal, Fa
         inst.type = SensorDriverType::CURRENT;
         inst.cal = cal;
         inst.lastRead = {false, NAN, 0};
-        _adcSensorInstances[pin] = inst;
-        it = _adcSensorInstances.find(pin);
+        try { it = _adcSensorInstances.emplace(pin, inst).first; }
+        catch (const std::bad_alloc&) { return NAN; }
 
         LOGGER.infof("[SensorDriver] Current sensor initialized pin=%d sensitivity=%.3f offset=%.3f",
                      pin, cal.sensitivity, cal.offset);
@@ -832,7 +830,7 @@ float SensorDriver::readCurrent(uint8_t pin, const ADCSensorCalibration& cal, Fa
         inst.lastRead = {false, NAN, 0};
     }
     if (!finite_positive(inst.cal.vRef) || inst.cal.adcMax == 0 ||
-        !finite_positive(inst.cal.sensitivity)) {
+        !finite_positive(inst.cal.sensitivity) || !std::isfinite(inst.cal.offset)) {
         LOGGER.warningf("[SensorDriver] Current calibration invalid on pin %d", pin);
         inst.lastRead = {false, NAN, millis()};
         return NAN;
@@ -863,6 +861,7 @@ float SensorDriver::readCurrent(uint8_t pin, const ADCSensorCalibration& cal, Fa
     // 电压转电流： I = (V - Voffset) / sensitivity
     float current = 0.0f;
     current = (voltage - inst.cal.offset) / inst.cal.sensitivity;
+    if (!std::isfinite(current)) { inst.lastRead = {false, NAN, now}; return NAN; }
 
     // 更新缓存
     inst.lastRead.success = true;
@@ -895,7 +894,7 @@ float SensorDriver::readCurrentLoop(uint8_t pin, const CurrentLoopCalibration& c
     // divide-by-zero and keeps a bad remote rule from poisoning the cache.
     if (!finite_positive(cal.shuntResistance) || !finite_positive(cal.inputGain) ||
         !finite_positive(cal.vRef) || cal.adcMax == 0 ||
-        !finite_positive(cal.loopMaxMa - cal.loopMinMa) ||
+        !std::isfinite(cal.inputOffset) || !finite_positive(cal.loopMaxMa - cal.loopMinMa) ||
         isnan(cal.engineeringMin) || isinf(cal.engineeringMin) ||
         isnan(cal.engineeringMax) || isinf(cal.engineeringMax) ||
         cal.engineeringMin == cal.engineeringMax) {
@@ -912,8 +911,8 @@ float SensorDriver::readCurrentLoop(uint8_t pin, const CurrentLoopCalibration& c
         inst.cal = ADCSensorCalibration();
         inst.loopCal = cal;
         inst.lastRead = {false, NAN, 0};
-        _adcSensorInstances[pin] = inst;
-        it = _adcSensorInstances.find(pin);
+        try { it = _adcSensorInstances.emplace(pin, inst).first; }
+        catch (const std::bad_alloc&) { return NAN; }
         LOGGER.infof("[SensorDriver] 4-20mA initialized pin=%d shunt=%.2f ohm range=%.2f..%.2f mA",
                      pin, cal.shuntResistance, cal.loopMinMa, cal.loopMaxMa);
     }
@@ -973,6 +972,7 @@ float SensorDriver::readCurrentLoop(uint8_t pin, const CurrentLoopCalibration& c
                 (cal.loopMaxMa - cal.loopMinMa);
     }
 
+    if (!std::isfinite(value)) { inst.lastRead = {false, NAN, now}; return NAN; }
     inst.lastRead = {true, value, now};
     LOGGER.debugf("[SensorDriver] 4-20mA pin=%d adc=%.0f V=%.3f I=%.3f mA value=%.3f",
                   pin, adcAvg, measuredVoltage, currentMa, value);
@@ -1006,8 +1006,8 @@ float SensorDriver::readVoltage(uint8_t pin, const ADCSensorCalibration& cal, Fa
         inst.type = SensorDriverType::VOLTAGE;
         inst.cal = cal;
         inst.lastRead = {false, NAN, 0};
-        _adcSensorInstances[pin] = inst;
-        it = _adcSensorInstances.find(pin);
+        try { it = _adcSensorInstances.emplace(pin, inst).first; }
+        catch (const std::bad_alloc&) { return NAN; }
 
         LOGGER.infof("[SensorDriver] Voltage sensor initialized pin=%d ratio=%.2f",
                      pin, cal.ratio);
@@ -1045,6 +1045,7 @@ float SensorDriver::readVoltage(uint8_t pin, const ADCSensorCalibration& cal, Fa
 
     // 实际电压 = 测量电压 * 分压比
     float actualVoltage = measuredVoltage * inst.cal.ratio;
+    if (!std::isfinite(actualVoltage)) { inst.lastRead = {false, NAN, now}; return NAN; }
 
     // 更新缓存
     inst.lastRead.success = true;
@@ -1082,8 +1083,8 @@ float SensorDriver::readNTC(uint8_t pin, const NTCSensorCalibration& cal, FastBe
         inst.initialized = false;
         inst.cal = cal;
         inst.lastRead = {false, NAN, 0};
-        _ntcInstances[pin] = inst;
-        it = _ntcInstances.find(pin);
+        try { it = _ntcInstances.emplace(pin, inst).first; }
+        catch (const std::bad_alloc&) { return NAN; }
 
         LOGGER.infof("[SensorDriver] NTC initialized pin=%d series=%.0f nominal=%.0f B=%.0f",
                      pin, cal.seriesResistor, cal.nominalResistance, cal.bCoefficient);
@@ -1138,7 +1139,7 @@ float SensorDriver::readNTC(uint8_t pin, const NTCSensorCalibration& cal, FastBe
     // NTC 电压 = adc * vRef / adcMax；NTC 电阻 = series * Vntc / (vRef - Vntc)
     float vNtc = adcVal * inst.cal.vRef / inst.cal.adcMax;
     float rNtc = inst.cal.seriesResistor * vNtc / (inst.cal.vRef - vNtc);
-    if (rNtc <= 0.0f) {
+    if (!finite_positive(rNtc)) {
         return NAN;
     }
 
@@ -1146,6 +1147,7 @@ float SensorDriver::readNTC(uint8_t pin, const NTCSensorCalibration& cal, FastBe
     float tempK = 1.0f / (
         (1.0f / (inst.cal.nominalTempC + 273.15f)) +
         (logf(rNtc / inst.cal.nominalResistance) / inst.cal.bCoefficient));
+    if (!finite_positive(tempK)) { inst.lastRead = {false, NAN, now}; return NAN; }
     float tempC = tempK - 273.15f;
 
     // 更新缓存

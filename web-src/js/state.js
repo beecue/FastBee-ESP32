@@ -26,6 +26,7 @@ var AppState = typeof AppState !== 'undefined' ? AppState : {
         'peripheral-page': 'peripheral',
         'periph-exec-page': 'peripheral',
         'screen-panel-page': 'screen-panel',
+        'camera-page': 'camera', // FASTBEE_CAMERA
         'device-control-page': 'peripheral',
         'logs-page': 'logs',
         'users-page': 'admin',
@@ -305,6 +306,7 @@ var AppState = typeof AppState !== 'undefined' ? AppState : {
         if (typeof this.applyFeatureDeveloperModeState === 'function') {
             this.applyFeatureDeveloperModeState(scope);
         }
+        if (this.currentPage === 'camera' && this.updateCameraDeveloperMode) this.updateCameraDeveloperMode(); // FASTBEE_CAMERA
     },
 
     // ============ URL 参数处理 ============
@@ -370,7 +372,6 @@ var AppState = typeof AppState !== 'undefined' ? AppState : {
     init() {
         this.setupUserDropdown(); // 用户下拉菜单
         this.setupSidebarToggle();
-        this.setupLanguage();
         this.setupConfigTabs();
         this.setupEventListeners();
         this.setupGlobalEventDelegation(); // 全局事件委托
@@ -498,12 +499,6 @@ var AppState = typeof AppState !== 'undefined' ? AppState : {
 
     // ============ 会话管理（由 state-session.js 注册） ============
 
-    // ============ 语言 ============
-    setupLanguage() {
-        // Web UI 统一使用中文硬编码，不加载语言包或请求多语言能力。
-        if (typeof localStorage !== 'undefined') localStorage.setItem('language', 'zh-CN');
-    },
-
     _getPageModuleMap() {
         return {
             dashboard: 'dashboard',
@@ -512,6 +507,7 @@ var AppState = typeof AppState !== 'undefined' ? AppState : {
             peripheral: 'peripherals',
             'periph-exec': 'periph-exec',
             'screen-panel': 'screen-panel',
+            camera: 'camera', // FASTBEE_CAMERA
             protocol: 'protocol',
             'device-control': 'device-control',
             logs: 'logs',
@@ -539,6 +535,7 @@ var AppState = typeof AppState !== 'undefined' ? AppState : {
             peripheral: () => { this.loadPeripherals(); },
             'periph-exec': () => { this.loadPeriphExecPage(); },
             'screen-panel': () => { this.loadScreenPanelPage(); },
+            camera: () => this.loadCameraPage(), // FASTBEE_CAMERA
             protocol: () => {
                 // 协议页每次进入都刷新轻量功能状态，避免启动期请求失败后
                 // 把临时的待定状态长期当成 Modbus 已禁用。
@@ -732,9 +729,9 @@ var AppState = typeof AppState !== 'undefined' ? AppState : {
      * 菜单优先读取轻量 system/status 的运行态与屏幕用户启用意图；
      * 仅在轻量端点不可用或旧固件缺少意图字段时回退完整接口。
      */
-    applyFeatureMenuVisibility() {
-        if (typeof apiGet !== 'function') return;
-        if (this._featureStatusPromise) return this._featureStatusPromise;
+    applyFeatureMenuVisibility(readback) {
+        if (!readback && typeof apiGet !== 'function') return;
+        if (!readback && this._featureStatusPromise) return this._featureStatusPromise;
         const map = this._featureMenuMap;
         const self = this;
         const featureKeys = Object.keys(map);
@@ -757,14 +754,13 @@ var AppState = typeof AppState !== 'undefined' ? AppState : {
             setMenuVisible('device', true);
         };
         const applyMenuState = function(active) {
+            // A save may finish while the older dashboard request is in flight.
+            if (!readback && self._featureStatusPromise !== tracked) return;
             applyMenuVisibility(active);
             self._featureActive = active;
             self._featureStatusReady = true;
             self.applyProtocolFeatureGate();
         };
-        const featureGetter = typeof apiGetSilentFresh === 'function'
-            ? apiGetSilentFresh
-            : apiGet;
 
         // 首次状态请求完成前隐藏可选项，但不要把待定值写入功能状态缓存。
         // 否则协议页会把一次启动期等待永久解释为 Modbus 已禁用。
@@ -794,7 +790,17 @@ var AppState = typeof AppState !== 'undefined' ? AppState : {
             return res;
         };
 
+        if (readback) {
+            // Reuse the complete, fresh response and supersede an older request.
+            const result = applyFeatureResponse(readback);
+            this._featureStatusPromise = null;
+            return Promise.resolve(result);
+        }
+        const featureGetter = typeof apiGetSilentFresh === 'function'
+            ? apiGetSilentFresh
+            : apiGet;
         const applySystemStatusFallback = function(res) {
+            if (self._featureStatusPromise !== tracked) return res;
             const states = res && res.success && res.data && res.data.features;
             if (!states || typeof states !== 'object') {
                 throw new Error('system feature status unavailable');
@@ -843,6 +849,7 @@ var AppState = typeof AppState !== 'undefined' ? AppState : {
         const request = featureGetter('/api/system/status')
             .then(applySystemStatusFallback)
             .catch(function() {
+                if (self._featureStatusPromise !== tracked) return;
                 return featureGetter('/api/features/status')
                     .then(applyFeatureResponse)
                     .catch(function() {
@@ -885,6 +892,14 @@ var AppState = typeof AppState !== 'undefined' ? AppState : {
 
     // ============ 页面切换 ============
     async changePage(page) {
+        // FASTBEE_CAMERA_LEAVE_BEGIN
+        if (this.currentPage === 'camera' && this.confirmCameraLeave) {
+            if (this._cameraLeavePending) return;
+            this._cameraLeavePending = true;
+            try { if (!await this.confirmCameraLeave()) return; }
+            finally { this._cameraLeavePending = false; }
+        }
+        // FASTBEE_CAMERA_LEAVE_END
         const navSeq = (this._pageNavSeq || 0) + 1;
         this._pageNavSeq = navSeq;
         if (this._dcFullscreenLaunchTimer) {
@@ -982,6 +997,7 @@ var AppState = typeof AppState !== 'undefined' ? AppState : {
             'page-title-peripheral': '外设配置',
             'page-title-periph-exec': '外设执行',
             'page-title-screen-panel': '设备屏幕',
+            'page-title-camera': '摄像头', // FASTBEE_CAMERA
             'page-title-users': '用户管理',
             'page-title-device-control': '设备大屏',
             'page-title-rule-script': '规则脚本',

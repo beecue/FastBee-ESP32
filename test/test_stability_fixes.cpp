@@ -624,9 +624,12 @@ static void test_config_write_is_atomic() {
         userManager.find("ConfigStorage::getInstance().saveJSONConfig") != std::string::npos &&
         userManager.find("ConfigStorage::getInstance().loadJSONConfig") != std::string::npos,
         "User configuration must use the verified primary/backup storage path");
+    const auto load = networkManager.find("bool FBNetworkManager::loadNetworkConfig()");
+    const auto storageRef = networkManager.find("auto& storage = ConfigStorage::getInstance();", load);
+    const auto checked = networkManager.find("storage.loadJSONConfigChecked(path, doc)", storageRef);
     TEST_ASSERT_TRUE_MESSAGE(
-        networkManager.find("ConfigStorage::getInstance().saveJSONConfig") != std::string::npos &&
-        networkManager.find("ConfigStorage::getInstance().loadJSONConfig") != std::string::npos,
+        networkManager.find("ConfigStorage::getInstance().saveJSONConfig(NETWORK_CONFIG_FILE, doc)") != std::string::npos &&
+        checked != std::string::npos && checked < networkManager.find("bool FBNetworkManager::saveNetworkConfig()"),
         "Network configuration must use the verified primary/backup storage path");
     TEST_ASSERT_TRUE_MESSAGE(
         featureManager.find("ConfigStorage::getInstance().saveJSONConfig") != std::string::npos &&
@@ -1517,7 +1520,7 @@ static void test_scan_serialization_reserve_null() {
         if (std::string(path) == "src/network/NetworkManager.cpp") {
             const auto size = src.find("const size_t expected = measureJson(doc);");
             const auto reserve = src.find("if (expected > 2047 || !result.reserve(expected)) return String();");
-            const auto write = src.find("const size_t written = serializeJson(doc, writer);");
+            const auto write = src.find("const size_t written = FastBee::serializeJsonShared(doc, writer);");
             const auto check = src.find("if (written != expected || result.length() != expected) return String();");
             const auto done = src.find("return result;");
             TEST_ASSERT_TRUE_MESSAGE(src.find("if (doc.overflowed()) return String();") < size &&

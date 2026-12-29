@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "boardId": "waveshare-s3-relay-6ch",
+  "deploymentAllowed": false,
+  "environment": "esp32s3-F8R0",
+  "profileId": "waveshare-relay-6ch",
+  "title": "六路板 RS485 端口与只读采集准备",
+  "features": [
+    "modbus"
+  ],
+  "select": {
+    "peripherals": [
+      "rs485"
+    ]
+  },
+  "limits": "仅 F8R0。RX18/TX17、9600 8N1。默认无站点、无轮询、无输出，保留 GPIO1/2/41/42/45/46/38。不能套用 F16R0。",
+  "evidence": [
+    {
+      "date": "2026-09-12",
+      "scope": "F8R0 网页复试 20/20，不能证明板本及触点动作。",
+      "reportSha256": "2f214e6a36c1b463a06a84ae5c4c483cb2fe1c8c1948452bd8eeb68928f5c517"
+    }
+  ]
+}

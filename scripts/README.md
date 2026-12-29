@@ -48,8 +48,8 @@ try {
 |------|------|----------|
 | `doctor.ps1` | 检查 PlatformIO、Node、Git、串口和 native 工具链，部署或测试前优先运行 | `powershell -ExecutionPolicy Bypass -File scripts\doctor.ps1 -Port <serial-port>` |
 | `npm test` | 日常主机回归入口；运行静态门禁、Node/Python 单元测试、配置/UI/内存契约，与 CI 使用同一套清单 | `npm test` |
-| `test-all.ps1` | 发布前统一入口；默认在主机回归后继续运行 native 测试和十个固件环境编译，且与 CI 同口径：每个环境追加 LittleFS 构建（`pio run --target buildfs`）和 `test-build-artifacts.js --current-build` 产物校验；仅需固件快路径时传 `-SkipFs` | `powershell -ExecutionPolicy Bypass -File scripts\test-all.ps1` |
-| `deploy.ps1` | 构建并烧录指定 PlatformIO 环境的固件和 LittleFS 文件系统 | `powershell -ExecutionPolicy Bypass -File scripts\deploy.ps1 -Env <env> -Port <serial-port>` |
+| `test-all.ps1` | 默认运行主机回归、Native 测试与两个代表环境的 ESP-IDF 构建，逐环境校验同源 PIO 基线、LittleFS 和完整合并镜像 | `powershell -ExecutionPolicy Bypass -File scripts\test-all.ps1` |
+| `deploy.ps1` | 默认使用 ESP-IDF，先用 `-BuildOnly` 核验目标和产物 | `powershell -ExecutionPolicy Bypass -File scripts\deploy.ps1 -Env <env> -BuildOnly` |
 | `build-all-artifacts.ps1` | 为所有版本生成发布固件包和 `manifest.json`；加 `-SyncFimDocs` 在产物校验后自动把合并镜像同步到 FastBee-doc 的 fim 目录（供在线烧录页使用） | `powershell -ExecutionPolicy Bypass -File scripts\build-all-artifacts.ps1 -CleanOutput` |
 | `sync-fim-to-docs.js` | 把 `dist\firmware\all-latest` 的合并发布镜像同步到 FastBee-doc `docs\device\fim`：校验 size/sha256、重写 flasher `manifest.json`、清理孤儿 `.bin`、强制 WP-95 复验；只写 fim 目录内 `*.bin`/`manifest.json`，提交与 docs 构建部署仍在 FastBee-doc 手动执行 | `node scripts/sync-fim-to-docs.js [--source=<dir>] [--fim-dir=<dir>] [--dry-run]` |
 | `flash-release.ps1` | 直接烧录 `dist\firmware\all-latest` 中的合并发布镜像，适合量产和现场恢复 | `powershell -ExecutionPolicy Bypass -File scripts\flash-release.ps1 -Env <env> -Port <serial-port>` |
@@ -67,11 +67,17 @@ npm 脚本入口以 `package.json` 的 `scripts` 字段为准；`scripts/` 下�
 
 `deploy.ps1` 默认会清理继承的 `PLATFORMIO_DATA_DIR`，避免上传旧的 LittleFS staging；只有需要指定外部 PlatformIO 数据目录时才传入 `-DataDir <path>`。
 
-`deploy.ps1` 入口内置 penv 环境守卫：把 `~/.platformio/penv/Scripts` 固定到 PATH 最前并清除 `PYTHONHOME`/`PYTHONPATH`，防止旧版 mingw64/Git 自带的 Python 运行时或 DLL 抢占导致 pio 子进程随机失败（0xC0000135/依赖安装 exit 2）；派生入口（`deploy-config-bundle.ps1`、`deploy-multi-device.ps1`）经嵌套调用同样生效。
+`deploy.ps1` 优先从 `PLATFORMIO_CORE_DIR` 查找 penv，未设置时使用 `~/.platformio`。Windows 将 `penv/Scripts`、Linux 和 macOS 将 `penv/bin` 放在 PATH 最前，并清除 `PYTHONHOME` 和 `PYTHONPATH`，避免旧版 MinGW 或 Git 自带的 Python 运行时干扰 PIO。派生入口经嵌套调用同样生效。
 
-仅更新 Web 时不得直接执行 `deploy.ps1 -SkipFirmware` 或 `pio run --target uploadfs`：该目标会重新打包整个 `data/` 并覆盖现场配置。安全流程是先独占串口并用 `read-device-flash-safe.py` 备份完整 Flash，再用 `extract-device-flash.py` 解出当前文件，随后以 `build-preserved-device-fs.py --extracted <目录> --web data/www --output <新镜像>` 只替换 `www/`、保留所有非 Web 文件。核对输出报告、分区偏移和摘要后，按目标分区直接写入新镜像并读回逐字节校验；应用固件、NVS、配置、历史和非 Web 文件不得改变。构建/烧录使用新输出路径，禁止覆盖既有备份或让 `uploadfs` 再次重建该保留镜像。
+保配置升级须先独占目标串口，核实芯片、MAC、Flash、PSRAM、分区及活动槽，用 `read-device-flash-safe.py` 备份同机完整 Flash 并校验。调用 `deploy.ps1` 时同时提供 `-Env`、`-Port`、`-FieldBackup`、`-ExpectedBackupSha256`、`-ExpectedMacSha256`（按六个原始字节计算）和 `-ExpectedPsramMiB`（实测容量）。可加 `-UseExistingBuild` 复核并使用最新同源构建。回退至同源 PIO 参考应用时保留上述参数，加 `-Framework pio`。单独切换框架不会还原历史应用及配置。
 
-penv 的 PlatformIO core 版本钉在 `scripts/platformio-core-pin.json`（当前 6.1.19）：pioarduino platform-espressif32 55.03.38 与 core 6.2.x 组合会在每次 pio 调用时重解析平台 GitHub URL，网络不稳时依赖复核偶发失败（2026-10-14 D11 构建证据），只能以 `PLATFORMIO_OFFLINE=1` 绕行。`deploy.ps1` 系列（经 `scripts/lib/pio-runner.ps1` 的 `Initialize-PioRunner`）、`scripts/test-all.ps1` 构建矩阵与 `npm run test:firmware`（`scripts/run-firmware-tests.js`）都会在构建/部署前断言实际版本与钉版一致，不匹配时直接报错并给出修复命令（`~/.platformio/penv/Scripts/python.exe -m pip install platformio==<钉版>`），不再静默放行。调整钉版时只改 `platformio-core-pin.json` 一处。
+建议先构建并比对，再在同一次台架独占期间备份和部署。备份脚本要求持有仓库固件锁，并用 `--expected-mac-sha256` 传入独立核实的 MAC 摘要，算法与 `-ExpectedMacSha256` 一致。身份不匹配时不加载 stub，不发出后续复位。遇到安全下载、安全启动或 Flash 加密时停止备份。备份脚本默认复位，应用重启后可能更新 NVS 或 LittleFS。准备立即部署时可用 `--stay-in-bootloader`，校验备份成功后保留下载状态。部署会先重新核对芯片和整片，现场发生变化时必须核查差异并重新备份。两种框架的保配置部署均需要同源双入口构建及比较收据。单独运行 `test:firmware:pio` 不生成这些收据。
+
+部署按分区比较 4096 字节扇区，仅合并同一分区内连续变化的扇区。写入前验证按范围应用与目标镜像一致，并做逆向还原和损坏恢复模拟。模拟不会触发现场自动回滚。空差异时不写入，`verified=true` 与 `written=false` 可以同时出现。
+
+仅更新 Web 时在上述保配置流程中加 `-SkipFirmware`。核对输出报告、分区偏移和摘要，逐字节读回验证应用、启动区、NVS、配置、历史和非 Web 文件均未改变。使用新输出路径，禁止覆盖既有备份、直接执行 `pio run --target uploadfs` 或用无现场参数的 PIO 上传覆盖已配置设备。
+
+penv 的 PlatformIO Core 版本钉在 `scripts/platformio-core-pin.json`（当前 6.1.19）。pioarduino platform-espressif32 55.03.38 与 Core 6.2.x 组合会在每次 PIO 调用时重解析平台 GitHub URL，网络不稳时依赖复核偶发失败（2026-10-14 D11 构建证据）。`deploy.ps1`、`test-all.ps1` 构建矩阵和 `npm run test:firmware` 会在构建或部署前核对版本。版本不符时，使用当前 penv 的 Python 安装 `platformio==<钉版>`。调整钉版时只改 `platformio-core-pin.json`。
 
 `device-fleet.example.json` 中的五组 IP 与串口是当前实验室拓扑示例，不是设备的固定分配，也不声明菜单验收意图。使用 `run-device-fleet-tests.ps1`、`long-term-device-monitor.ps1 -FleetFile` 或 `fleet-stability-monitor.mjs --device-config` 前先生成本次部署的 live fleet 文件；每项必须包含 `label`、`ip`、`profile`、`domain`、`serial`。可选的 `expectedMenus` 是非空菜单名数组：配置后作为硬验收契约，即使设备因 `no-memory` 降级并隐藏菜单也会判定失败；省略时继续按 `/api/system/status` 的运行时功能状态推导菜单，仅用于兼容受限设备、旧清单或探索性监测。正式验收必须根据部署前已确认的 `features.json` 配置意图或部署清单显式生成 `expectedMenus`；不能在故障发生后从已经降级的运行态反推期望集合。用户明确关闭可选菜单时，契约应只列出实际要求的 7 个核心菜单，不能按 S3 等硬件型号强制写成 11 个。
 
@@ -131,7 +137,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\long-term-device-mon
 
 ### 候选设备绑定生成
 
-`scripts/monitor-device-candidate.py` 所需的私有 binding（字段与契约见 `docs/device-test-configs/monitoring.md`）由 `scripts/make-candidate-binding.py` 在部署验证完成后生成，不再手工编写。脚本登录一次读取系统信息与各配置导出，按 monitor 的 `config_fingerprint` 同一口径计算配置哈希，冻结 deployment.json 摘要并同时生成 monitor Binding 契约要求的 identity.json（mac/port/deploymentReportSha256/sourceSha256）。binding 与 identity 均以排他方式写入，不覆盖既有证据，重跑须换新输出路径；凭据只经 `FASTBEE_PASSWORD`/`FASTBEE_USERNAME` 环境变量传入，输出为私有材料，不提交、不写入公开样例。
+`scripts/monitor-device-candidate.py` 所需的私有 binding（字段与契约见 `docs/examples/testing/monitoring.md`）由 `scripts/make-candidate-binding.py` 在部署验证完成后生成，不再手工编写。脚本登录一次读取系统信息与各配置导出，按 monitor 的 `config_fingerprint` 同一口径计算配置哈希，冻结 deployment.json 摘要并同时生成 monitor Binding 契约要求的 identity.json（mac/port/deploymentReportSha256/sourceSha256）。binding 与 identity 均以排他方式写入，不覆盖既有证据，重跑须换新输出路径；凭据只经 `FASTBEE_PASSWORD`/`FASTBEE_USERNAME` 环境变量传入，输出为私有材料，不提交、不写入公开样例。
 
 ```powershell
 $env:FASTBEE_PASSWORD = '<设备密码>'
@@ -142,6 +148,33 @@ python scripts/make-candidate-binding.py `
 ```
 
 固件与文件系统分开部署的情形（如触屏 screen 变体的 app 槽写入 + 独立 web 同步），用 `--filesystem-report <phase=filesystem报告>` 追加第二份报告：此时 `--deployment-report` 作为 firmware 阶段证据（schemaVersion=2 无 phase 字段的 app 槽报告按 firmware 受理），生成 firmware/filesystem 两条 deploymentEvidence，各配独立的 identity-firmware.json / identity-filesystem.json（deploymentReportSha256 分别绑定各自报告）。单报告用法及既有 binding 口径不变。
+
+### 两级功能选择
+
+**固件开发者按容量环境裁剪代码和 Web 资源。** 推荐组合来自 [platformio.ini](../platformio.ini)。[编译开关工具](configure-build-features.js)显示所选环境的推荐、当前和目标值。以下以不需要 Modbus 和 RFID 的 S3 为例。
+
+```powershell
+node scripts/configure-build-features.js esp32s3-F16R0
+node scripts/configure-build-features.js esp32s3-F16R0 --off modbus,rfid
+node scripts/configure-build-features.js esp32s3-F16R0 --off modbus,rfid --write
+npm run test:firmware -- esp32s3-F16R0
+```
+
+- 省略 `--write` 时仅预览。写入时持仓库构建锁，只在对应环境的 `build_flags` 和 `build_unflags` 中维护带 `fastbee-feature-override` 标记的行。保留原推荐组合、其他环境及现场配置。不要手工拆分标记行。
+- 使用页面同名的功能键。每次可用 `--off` 关闭多项，或用 `--on` 恢复已裁剪项。每个参数最多出现一次。它们可同时使用，但不能指定相同的键。工具不支持强开未准入的硬件能力。板级音视频、分区、OTA、网络适配器、认证与基础服务仍按原有板卡、容量和依赖检查。
+- 通用 `esp32s3-F16R8` 推荐编入 `wifiMap`（测点覆盖图、CSV）、`sensorTrends`（温湿度波形、露点、CSV）和 `engineeringPreview`（工程量换算预览）。在现有页面按需使用，不增加持久开关。可用 `npm run configure:features -- esp32s3-F16R8 --off wifiMap,sensorTrends,engineeringPreview` 预览全部裁剪，也可逐项选择。其他常规环境依旧按需选入并检查依赖和体积。
+- 波形依赖 `deviceControl`、`periphExec` 和提供事件流的 `modbus`。通用 S3-F16R8 关闭大屏或 Modbus 会同时裁掉推荐波形，恢复依赖时保留显式关闭波形的选择。换算预览依赖 `periphExec` 和 `sensorDriver`。
+- 仅通用 `esp32s3-F16R8` 支持 `--on wifiCsi` 或 `--on espNow`，两项试验互斥，出厂关闭。切换可用 `--off wifiCsi --on espNow`。三项浏览器工具独立保留，`--reset` 会恢复该环境全部推荐值。只有实际构建才能确认容量，分档条件与原门槛对照见[实用工具计划第 13.6 节](../docs/practical-tools-wifi-sensing-lora-plan-20261226.md)。
+- `screenPanel` 同步控制图形界面，`logViewer` 同步控制文件日志，`ruleScript` 同步控制命令脚本。若已编入中文字库，关闭显示须写 `--off lcd,lcdGb2312`。启用字库也需要保留显示。
+- 默认 ESP-IDF 构建与同源 PlatformIO 对照、Web 资源解析均使用这份配置。改动使旧构建收据失效，须重新构建应用与 LittleFS。以实际应用大小、静态 RAM 和文件系统余量判断收益，不能把宏数量或可选库的安装体积直接换算为节省量。
+- 定制产物的环境清单带 `customFeatures: true`，只供本地开发。正式矩阵检查、发布归档和下载同步使用推荐配置。恢复某一项或当前环境的全部推荐值后，按需重建。以下两条是独立用法。
+
+```powershell
+node scripts/configure-build-features.js esp32s3-F16R0 --on modbus --write
+node scripts/configure-build-features.js esp32s3-F16R0 --reset --write
+```
+
+**设备用户在功能配置页选择已编入的功能。** `features.json` 保存用户意图。设备还要检查硬件、依赖、资源预算和实例状态。关闭功能只能释放其可回收的运行时资源，需要重启的项目以设备提示为准。不会改变已烧录的固件大小。定制镜像与正式镜像都应核对硬件档案，不可直接用出厂合并镜像覆盖现场。
 
 ## 测试矩阵
 
@@ -172,6 +205,8 @@ python scripts/make-candidate-binding.py `
 
 ### 屏幕编辑器与观察脚本回归
 
+`npm run test:screen-design` 在本地验证屏幕上下文分页、修订隔离、编辑器序列化与双实例生命周期。使用 `test/browser` 的 Chromium 和本地拦截路由，已纳入 `test:contracts`。`test:unit` 另运行跨分节候选依赖的 C++ 主机测试，需要 C++17 和 ArduinoJson。手动运行时同样遵守固件仓库锁约定。
+
 `npm run test:screen-panel-soak` 使用 Node 内置测试框架、虚拟时钟和注入的 HTTP 响应，直接测试 `test-screen-panel-soak.mjs`。不访问设备、不读取串口，也不使用真实登录凭据；已经纳入 `test:contracts`，因此 `npm test` 会自动执行。覆盖身份不符/过期邻居、认证及续期、初始化失败、HTTP 429、触摸未就绪、内存/运行异常、重启、版本与配置变化、天气/历史过期、中断和不足时长等边界。
 
 屏幕浏览器回归在离线 mock 上验证布局、拖拽、即时尺寸、可选数据源、折线、草稿、保存冲突和移动端属性抽屉。`31-screen-panel.spec.ts` 在认证 fixture 前检查 loopback 地址，拒绝把重置/写入测试用于实机；截图使用每个测试独立的 `testInfo.outputPath()`，不再覆盖发布目录的验收图片。
@@ -194,7 +229,7 @@ node test/browser/node_modules/@playwright/test/cli.js test -c test/browser/play
 
 `preflightFailures`、`initializationFailures`、`identityFailures`、`touchFailures`、`transportErrors`、`http429Count` 分别保留；无样本或中断不能算通过。初始化耗时不计入采样窗口，首末实际样本跨度及样本数必须达到覆盖门槛。60 秒内天气没有更新不算失败，长窗口才要求天气和历史序号推进。报告始终保留 `continuous24hStatus=NOT_RUN`、`acceptanceStatus=INCOMPLETE` 及实物触摸/声音/电机等未验证项；有限窗口 PASS 不能替代连续长测或实物验收。
 
-日常代码修改先运行 `npm test`。准备合并或发布时运行 `test-all.ps1` 的默认矩阵；它会复用同一个 `npm test` 清单，再执行 native 与全部固件环境构建，且每个环境与 CI 同口径追加 LittleFS 构建和 `test-build-artifacts.js --current-build` 产物校验（`-SkipFs` 跳过这两项快路径）。`device-smoke`、`device-soak` 和浏览器真机检查不会使用默认设备地址，必须通过 `-BaseUrl http://<device-sta-ip>` 显式指定 STA 地址，并拒绝 `192.168.4.1`。
+日常代码修改先运行 `npm test`。准备合并或发布时运行 `./scripts/test-all.ps1 -Checks static,native,build,artifacts`，再运行 `npm run test:e2e:offline`。CI 在独立检出中逐环境准备工具链、构建和比较镜像，通过 `build-all-artifacts.ps1 -Environments <环境名> -SkipBuild` 复核并归档该轮产物。CI 下载包按环境提供镜像和清单。保配置升级使用 `-UseExistingBuild` 时还需要与当前源码匹配的本地 `artifacts/idf/<环境名>/` 构建和比较收据。`device-smoke`、`device-soak` 和浏览器真机检查必须通过 `-BaseUrl http://<device-sta-ip>` 显式指定 STA 地址，并拒绝 `192.168.4.1`。
 
 `device-api-test-matrix.json` 是设备 API 冒烟和稳定性测试共用的检查清单。新增 API 或改变版本裁剪策略时，应同步维护这个文件。
 
@@ -222,7 +257,13 @@ node test/browser/node_modules/@playwright/test/cli.js test -c test/browser/play
 
 ## 08g ESP-IDF 混合构建与同源对照
 
-ESP-IDF 编译 SDK，Arduino 作为组件提供 `setup()/loop()` 和外设库。候选入口与 PlatformIO 共用十个环境和业务源码，按[库版本锁](idf/libraries.json)与配置逐项核对。以下命令只做离线编译与校验。验证期间默认 CI、部署与回退构建继续使用 PlatformIO，单目标运行 `npm run test:firmware -- <环境名>`。
+默认由 ESP-IDF 编译 SDK，Arduino 作为组件提供 `setup()/loop()` 和外设库。两个入口共用十个环境和业务源码，按[库版本锁](idf/libraries.json)与配置逐项核对。单目标运行 `npm run test:firmware -- <环境名>`，自动构建同源 PIO 基线、IDF 应用并比较完整镜像。省略环境名默认抽测 `esp32-F4R0` 与 `esp32s3-F16R8`。日常优先指定受影响的代表环境。以下构建命令均不写设备。
+
+环境目录由 `lib/firmware-identity.js` 的 `targets` 提供，覆盖 5 系列 12 项。常规构建和下载只使用 `official` 的十项。另两项是幻尔 P4+C5 的 `esp32p4-F16R32` 和微雪 7B、7B-C 的 `esp32p4-F32R32`，均需板级验收。其他 P4+C6 用实测容量匹配。OSPTek 4 Pro 使用 `esp32s3-F16R8`、档案 `osptek-touch-lcd-4-pro` 和镜像标识 `esp32s3-F16R8/osptek4pro`。旧名称仍可识别。受硬件限制的镜像不能作为通用包归档。
+
+发布前用 `npm run test:firmware -- --all` 或 `./scripts/test-all.ps1 -Checks build -AllEnvironments` 覆盖全部准入项。无显式环境的归档操作仍针对全量。手动 CI 的 `full_matrix` 选项控制是否执行所有准入项，发布前必须启用。抽测不能替代完整验收。
+
+需要单独复建旧框架时，使用 `npm run test:firmware:pio -- <环境名>`。PowerShell 的测试、归档和部署入口显式指定 `-Framework pio`。构建失败时保留原错误，不自动切换框架。构建回退只生成产物，现场回退必须另行核对备份和当前设备状态。
 
 比较报告的 `images.{pio,idf}.revisionAdmission` 给出镜像头和 SDK 共同接受的芯片、eFuse 块修订范围。现场写入前须核对实际修订、保留引导及当前启动槽。C3 混合候选最低为 v0.3。经典 ESP32 和 S3 的双核混合构建只对锁定的 IDF 5.5.4 `esp_ipc.c` 透传任务创建调用，用同次启动的两个永久句柄与本次快照匹配。缺失或冲突时归属未知。比较阶段核对编译命令、源码摘要、ELF 和 map。SDK 或配置变化须重新审核。
 
@@ -351,10 +392,13 @@ if ($LASTEXITCODE) { throw "compare:idf $target" }
 
 | 脚本 | 说明 |
 |------|------|
-| `collect-artifacts.ps1` | 收集指定环境的固件产物 |
+| `build-all-artifacts.ps1` | 默认归档 ESP-IDF 十环境的合并镜像和清单。用 `-SkipBuild` 复用已验证构建，或用 `-Framework pio` 显式选择 PlatformIO。 |
+| `collect-artifacts.ps1` | 旧版复制入口，会覆盖 `all-latest` 的现存文件。正式清单和完整矩阵使用 `build-all-artifacts.ps1`。 |
+| `verify-all-builds.ps1` | 旧版仅验证 PlatformIO。默认 ESP-IDF 矩阵使用 `test-all.ps1 -Checks build`。 |
+| `deploy-all.ps1` | 旧版 PlatformIO 工厂烧录，可使用缺少 LittleFS 的旧式工厂镜像。已配置设备应走上文的 `deploy.ps1` 同机备份和读回流程。 |
 | `fastbee-artifacts.py` | PlatformIO extra script，生成合并固件和发布文件 |
 | `platformio_ar_wrapper.py`、`platformio-ar-rename-workaround.py` | Windows/PlatformIO ar 工具兼容处理，供构建流程调用 |
-| `build-screen-variant.ps1` | 触控屏 RGB 变体（`esp32s3-F16R8-screen`）唯一构建入口：`-Candidate <名称>-r<N>`，运行 `artifacts/build-<Candidate>.py` 派生构建器；内部固定仓内冻结核心目录 `fastbee-screen-core/` 与候选工程目录 `fastbee-screen-build/`（2026-10-16 由仓外迁入，`.gitignore` 的 `/fastbee-*/` 已覆盖）的 `PLATFORMIO_*` 路径、完全离线模式（`PLATFORMIO_OFFLINE=1`）与 penv 守卫。该目录是独立工具链+冻结 SDK 缓存（体积大、不入 git、须保留），不要用默认 `~/.platformio` 包目录跑该构建。变体要点：`custom_sdkconfig`（XIP from PSRAM、`LCD_RGB_ISR_IRAM_SAFE` 等）要求独立 SDK 编译，SDK 已重编一次并冻结，每轮候选只重编应用层；若冻结目录丢失，须按 pioarduino 55.03.38 / esp-idf v5.5.4 重新安装全部工具包并重走 SDK 重编与基线重验证（r14 基线哈希断言见 `artifacts/rgb-xip40-v12-revalidated-r14.json`）。每轮候选派生 `artifacts/platformio-<Candidate>.ini`（`extends = env:esp32s3-F16R8` 并追加 RGB 宏，须与 canonical 环境新增宏保持同步）与 `artifacts/build-<Candidate>.py`（冻结校验 + 源码镜像 + IRAM 符号证据 + 产物归档），构建报告为 `artifacts/<Candidate>-build.json`；重跑前把上一轮的 `build.json/.log` 移入本轮证据目录，不覆盖不删除。历史板卡说明与验收记录见 `docs/waveshare-esp32s3-touch-lcd4/` 删除前的 git 记录 |
+| `build-screen-variant.ps1` | `esp32s3-F16R8` 触控屏档案入口，旧名 `esp32s3-F16R8-screen` 只用于识别历史候选。OSPTek 调用 `scripts/build-osptek-candidate.py`，在隔离副本内更新同名环境，单独核验 SDK、驱动宏、依赖和 IRAM。旧 RGB 任务使用 `-Candidate <名称>-r<N>`，运行 `artifacts/build-<Candidate>.py` 派生构建器；内部固定仓内冻结核心目录 `fastbee-screen-core/` 与候选工程目录 `fastbee-screen-build/`（2026-10-16 由仓外迁入，`.gitignore` 的 `/fastbee-*/` 已覆盖）的 `PLATFORMIO_*` 路径、完全离线模式（`PLATFORMIO_OFFLINE=1`）与 penv 守卫。该目录是独立工具链+冻结 SDK 缓存（体积大、不入 git、须保留），不要用默认 `~/.platformio` 包目录跑该构建。变体要点：`custom_sdkconfig`（XIP from PSRAM、`LCD_RGB_ISR_IRAM_SAFE` 等）要求独立 SDK 编译，SDK 已重编一次并冻结，每轮候选只重编应用层；若冻结目录丢失，须按 pioarduino 55.03.38 / esp-idf v5.5.4 重新安装全部工具包并重走 SDK 重编与基线重验证（r14 基线哈希断言见 `artifacts/rgb-xip40-v12-revalidated-r14.json`）。历史 RGB 候选派生 `artifacts/platformio-<Candidate>.ini`（`extends = env:esp32s3-F16R8` 并追加 RGB 宏，须与 canonical 环境新增宏保持同步）与 `artifacts/build-<Candidate>.py`（冻结校验 + 源码镜像 + IRAM 符号证据 + 产物归档），构建报告为 `artifacts/<Candidate>-build.json`；重跑前把上一轮的 `build.json/.log` 移入本轮证据目录，不覆盖不删除。历史板卡说明与验收记录见 `docs/waveshare-esp32s3-touch-lcd4/` 删除前的 git 记录 |
 
 ## Web 资源处理
 

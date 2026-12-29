@@ -3,6 +3,8 @@
 #include <cstdint>
 #include <iostream>
 #include <mutex>
+#include <thread>
+#include "systems/ConfigTransaction.h"
 #include <string>
 #include <vector>
 
@@ -30,11 +32,13 @@ static uint32_t heap_caps_get_free_size(int caps) {
     return caps == (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) ? internal8Free : 65536;
 }
 
+static void (*onLock)() = nullptr;
 class RecursiveMutexGuard {
 public:
     RecursiveMutexGuard(std::recursive_mutex* mutex, int) : mutex_(mutex) {
         if (mutex_) {
             mutex_->lock();
+            if (onLock) onLock();
             locked_ = true;
         }
     }
@@ -160,7 +164,10 @@ public:
     unsigned long lastReconnectAttempt = 0;
 
     bool staRetryDue(uint32_t now, uint32_t intervalMs) const;
-    bool beginWifiProvisioning(const String& ssid, const String& password, String& error);
+    uint32_t _wifiProvTrial = 0;
+    bool readWifiProvisioningTrial(uint32_t trial, WifiProvisioningState& state, String& error) const;
+    bool beginWifiProvisioning(const String& ssid, const String& password, String& error,
+                               uint32_t* serialTrial = nullptr);
     void updateWifiProvisioning(uint32_t nowMs);
     void failWifiProvisioning(const char* safeCode, uint32_t nowMs);
     bool saveNetworkConfig() { ++saveCalls; return true; }
@@ -260,6 +267,20 @@ int main(int argc, char** argv) {
                 "denied request changed provisioning state");
         internal8Free = WIFI_CONNECT_MIN_DRAM;
         begin(manager);
+    } else if (mode == "transaction-busy-retries") {
+        resetDriver(WL_DISCONNECTED);
+        FBNetworkManager manager;
+        begin(manager);
+        WiFi.statusValue = WL_CONNECTED;
+        {
+            std::lock_guard<std::recursive_mutex> transaction(FastBee::ConfigTransaction::mutex());
+            std::thread worker([&]{ manager.updateWifiProvisioning(fakeNow + 1); });
+            worker.join();
+            require(manager.saveCalls == 0, "busy transaction persisted credentials");
+            require(manager._wifiProvState == FBNetworkManager::WifiProvisioningState::CONNECTING,
+                    "busy transaction cancelled trial");
+        }
+        completeConnection(manager);
     } else if (mode == "stale-no-ssid-first-success") {
         staleFirstSuccess(WL_NO_SSID_AVAIL);
     } else if (mode == "stale-connect-failed-first-success") {
@@ -298,10 +319,35 @@ int main(int argc, char** argv) {
         require(manager.beginWifiProvisioning("Other", "other-secret", error),
             "connecting submission was rejected");
         require(error.isEmpty(), "single-flight submission returned an error");
+        uint32_t serialTrial = 0;
+        require(!manager.beginWifiProvisioning("Other", "other-secret", error, &serialTrial),
+            "serial request took ownership of another trial");
+        require(!serialTrial && error == "PROVISION_IN_PROGRESS", "serial request was not isolated");
         require(WiFi.beginCalls == 1, "duplicate submission restarted the driver");
         require(manager._wifiProvSsid == "Office", "duplicate submission replaced the active SSID");
         require(manager._wifiProvPassword == "secret", "duplicate submission replaced the active password");
         completeConnection(manager);
+    } else if (mode == "disconnected-sta-rejects-provisioning") {
+        resetDriver(WL_DISCONNECTED, WIFI_MODE_STA);
+        FBNetworkManager manager;
+        String error;
+        uint32_t serialTrial = 0;
+        require(!manager.beginWifiProvisioning("Office", "secret", error, &serialTrial),
+            "STA accepted serial provisioning");
+        require(!serialTrial && !WiFi.beginCalls, "invalid mode started a trial");
+        WiFi.modeValue = WIFI_MODE_APSTA;
+        onLock = [] { WiFi.statusValue = WL_CONNECTED; };
+        require(!manager.beginWifiProvisioning("Office", "secret", error, &serialTrial),
+            "stale status before mutex wait accepted");
+        require(!serialTrial && !WiFi.beginCalls, "interleaved connection was restarted");
+        onLock = nullptr;
+        WiFi.statusValue = WL_DISCONNECTED;
+        require(manager.beginWifiProvisioning("Office", "secret", error, &serialTrial), "APSTA trial failed");
+        FBNetworkManager::WifiProvisioningState result;
+        require(manager.readWifiProvisioningTrial(serialTrial, result, error) &&
+            result == FBNetworkManager::WifiProvisioningState::CONNECTING, "own trial missing");
+        require(manager.readWifiProvisioningTrial(serialTrial + 1, result, error) &&
+            result == FBNetworkManager::WifiProvisioningState::IDLE, "other trial leaked");
     } else if (mode == "connected-state-rejects-provisioning") {
         resetDriver(WL_CONNECTED, WIFI_MODE_APSTA);
         FBNetworkManager manager;
@@ -324,17 +370,19 @@ int main(int argc, char** argv) {
         WiFi.ip = IPAddress(192, 168, 1, 88);
         completeConnection(manager);
     } else if (mode == "real-failure-allows-one-explicit-retry") {
-        resetDriver(WL_DISCONNECTED, WIFI_MODE_AP);
-        FBNetworkManager manager;
-        begin(manager);
-        WiFi.statusValue = WL_CONNECT_FAILED;
-        manager.updateWifiProvisioning(fakeNow + 1);
-        require(manager._wifiProvState == FBNetworkManager::WifiProvisioningState::FAILED,
-            "first real failure did not settle");
-        begin(manager, 2);
-        requireFirstAttemptStillConnecting(manager);
-        completeConnection(manager);
-        require(WiFi.beginCalls == 2, "explicit retry did not start exactly one new connection");
+        for (unsigned trial = 0; trial < 50; ++trial) {
+            resetDriver(WL_DISCONNECTED, WIFI_MODE_AP);
+            FBNetworkManager manager;
+            begin(manager);
+            WiFi.statusValue = WL_CONNECT_FAILED;
+            manager.updateWifiProvisioning(fakeNow + 1);
+            require(manager._wifiProvState == FBNetworkManager::WifiProvisioningState::FAILED,
+                "first real failure did not settle");
+            begin(manager, 2);
+            requireFirstAttemptStillConnecting(manager);
+            completeConnection(manager);
+            require(WiFi.beginCalls == 2, "explicit retry did not start exactly one new connection");
+        }
     } else {
         require(false, "unknown scenario");
     }

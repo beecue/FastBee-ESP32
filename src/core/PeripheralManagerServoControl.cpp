@@ -43,9 +43,15 @@ bool PeripheralManager::submitOrdinaryServo(const String& id, int64_t value, boo
     if (config.pinCount != 1 || !isValidPin(pin) || isReservedPin(pin) || isInputOnlyPin(pin)) {
         result.reason = "CONTROL_TARGET_UNAVAILABLE"; return finish();
     }
-    const uint32_t maximum = (1UL << config.params.servo.pwmResolution) - 1UL;
-    if ((rawDuty && (value < 0 || static_cast<uint64_t>(value) > maximum)) ||
-        (!rawDuty && (value < config.params.servo.minAngle || value > config.params.servo.maxAngle))) {
+    const auto& servo = config.params.servo;
+    if (rawDuty) {
+        // Zero explicitly stops pulsing. Never silently clamp a raw command.
+        uint32_t minimum, maximum;
+        if (!servoDutyRange(servo.frequency, servo.pwmResolution, servo.minPulse, servo.maxPulse,
+                            minimum, maximum) || (value && (value < minimum || value > maximum))) {
+            result.reason = "CONTROL_PARAMETER_INVALID"; return finish();
+        }
+    } else if (value < servo.minAngle || value > servo.maxAngle) {
         result.reason = "CONTROL_PARAMETER_INVALID"; return finish();
     }
     uint64_t now = 0;
@@ -87,8 +93,15 @@ bool PeripheralManager::submitOrdinaryServo(const String& id, int64_t value, boo
         static_cast<int>(value), config.params.servo.minAngle, config.params.servo.maxAngle,
         config.params.servo.minPulse, config.params.servo.maxPulse, config.params.servo.inverted);
     const uint32_t duty = rawDuty ? static_cast<uint32_t>(value) : servoPulseUsToDuty(
-        pulse, config.params.servo.frequency, config.params.servo.pwmResolution);
-    if (!ordinaryPermitCurrentLocked(id, permit) || !ledcWrite(config.getPrimaryPin(), duty)) {
+        pulse, servo.frequency, servo.pwmResolution, servo.minPulse, servo.maxPulse);
+    if (!ordinaryPermitCurrentLocked(id, permit)) {
+        completeOrdinaryControlLocked(id, now, result, false, "SERVO_WRITE_UNCONFIRMED");
+        return finish();
+    }
+    if (!ledcWrite(config.getPrimaryPin(), duty)) {
+        auto& previous = runtimeStates.find(id)->second.state.servo;
+        previous.currentPulseUs = 0;
+        previous.currentAngle = -1;
         completeOrdinaryControlLocked(id, now, result, false, "SERVO_WRITE_UNCONFIRMED");
         return finish();
     }
@@ -96,10 +109,10 @@ bool PeripheralManager::submitOrdinaryServo(const String& id, int64_t value, boo
     state.status = PeripheralStatus::PERIPHERAL_RUNNING;
     state.lastActivity = millis();
     state.state.servo.signalAttached = true;
-    if (!rawDuty) {
-        state.state.servo.currentAngle = static_cast<int16_t>(value);
-        state.state.servo.currentPulseUs = pulse;
-    }
+    // A raw command invalidates the previous angle command. Neither value
+    // is measured position feedback; zero pulse marks unavailable metadata.
+    state.state.servo.currentAngle = rawDuty ? -1 : static_cast<int16_t>(value);
+    state.state.servo.currentPulseUs = pulse;
     const bool accepted = !release || startServoReleaseLocked(*release);
     completeOrdinaryControlLocked(id, now, result, accepted, "SERVO_RELEASE_SCHEDULE_FAILED");
     return finish(); // SDK acknowledgment only, never a measured angle.

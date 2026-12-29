@@ -52,6 +52,18 @@ int main() {
     assert(!h.controlSession.allows("motor.example")&&!h.confirmationCardId[0]);
     assert(h.lastInteractionMs==500&&h.forceRender&&h.controlSessionRevision==38);
     h.refresh(); assert(h.device.d.wakeCalls==1&&h.updates==1);
+    for (int cycle=2;cycle<=100;++cycle) {
+        ++h.s.revision;
+        h.now+=31000;
+        h.sleeping=true;
+        h.gesture={true,false};
+        h.controlSession.approve("motor.example",0);
+        h.refresh();
+        assert(!h.sleeping&&h.updates==cycle&&h.gesture.suppressUntilRelease&&!h.gesture.down);
+        assert(h.lastInteractionMs==h.now&&!h.controlSession.allows("motor.example"));
+        h.refresh();
+        assert(h.device.d.wakeCalls==cycle&&h.device.d.brightnessCalls==cycle);
+    }
     Harness brightnessFailure; brightnessFailure.device.d.brightnessOk=false;
     brightnessFailure.refresh();
     assert(brightnessFailure.sleeping&&brightnessFailure.updates==0&&brightnessFailure.device.d.wakeCalls==0);
@@ -90,6 +102,15 @@ int main() {
     h.now=30000; h.controlSession.approve("motor.example",0); h.poll();
     assert(h.sleeping&&h.updates==1&&!h.confirmationCardId[0]&&!h.controlSession.allows("motor.example"));
     h.poll(); assert(h.device.d.calls==1);
+    for (int cycle=2;cycle<=100;++cycle) {
+        h.sleeping=false;
+        h.lastInteractionMs=h.now;
+        h.now+=29999;
+        h.poll(); assert(!h.sleeping);
+        ++h.now;
+        h.poll(); h.poll();
+        assert(h.sleeping&&h.updates==cycle&&h.device.d.calls==cycle);
+    }
     Harness missing; missing.idleSleepSeconds=30; missing.device.attached=false;
     missing.poll(); assert(!missing.sleeping&&missing.device.d.calls==0);
     missing.device.attached=true; missing.device.t.ok=false; missing.poll(); assert(!missing.sleeping);

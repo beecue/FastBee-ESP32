@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from test.unit.screen_panel_fixture import scene_types
 
 ROOT = Path(os.environ.get("FASTBEE_TEST_ROOT", next(
     path for path in Path(__file__).resolve().parents if (path / "platformio.ini").is_file())))
@@ -22,14 +23,26 @@ from test_sensor_publication import definition
 
 SIGNATURES = (
     ("void appendPanelClock(", 4),
-    ("void ScreenPanelManager::appendCapabilities(", 36),
+    ("void ScreenPanelManager::appendCapabilities(", 38),
     ("void ScreenPanelManager::appendApplication(", 13),
     ("void ScreenPanelManager::appendState(", 70),
 )
 
-# The frozen serializer still drives both audio-disabled binaries verbatim.
+# Extend the frozen serializer with the new optional display capabilities.
+DISPLAY_CAPABILITIES = (
+    '    out["canvas"] = true;',
+    '''    out["canvas"] = true;
+    out["palette"] = FASTBEE_ENABLE_SCREEN_UI != 0;
+    out["pixelArt"] = FASTBEE_ENABLE_SCREEN_UI != 0;''')
+
 # Permit only these exact additions in the source-shape check.
 CAPABILITY_EDITS = (
+    DISPLAY_CAPABILITIES,
+    ('    if (actionCapabilities.brightness) systemActions.add("brightness");',
+     '''#if FASTBEE_JC_V3_APP
+    if (actionCapabilities.displayReady && actionCapabilities.touchReady) systemActions.add("jc-snapshot");
+#endif
+    if (actionCapabilities.brightness) systemActions.add("brightness");'''),
     ('    out["brightnessContinuous"] = actionCapabilities.brightnessContinuous;',
      '''    out["brightnessContinuous"] = actionCapabilities.brightnessContinuous;
 #if FASTBEE_BOARD_OSPTEK_4PRO
@@ -55,7 +68,7 @@ CAPABILITY_EDITS = (
     if (!actionCapabilities.restart) disabledReasons["systemRestart"] = interactionReason;'''),
     ('    if (actionCapabilities.buzzer) systemActions.add("touch-beep");',
      '''    if (touchFeedback) systemActions.add("touch-beep");
-#if FASTBEE_BOARD_OSPTEK_4PRO && FASTBEE_ENABLE_AUDIO
+#if (FASTBEE_BOARD_OSPTEK_4PRO || FASTBEE_JC_V3_APP) && FASTBEE_ENABLE_AUDIO
     if (actionCapabilities.displayReady && actionCapabilities.touchReady &&
         FastBee::AudioService::instance().enabled()) systemActions.add("volume");
 #endif
@@ -119,11 +132,12 @@ class ScreenResponseFixedJsonTests(unittest.TestCase):
             actual.append(current)
         (folder / "screen_response_actual.inc").write_text("\n\n".join(actual), encoding="utf-8")
         original = oracle.replace("ScreenPanelManager::", "OracleScreenPanelManager::")
+        original = original.replace(*DISPLAY_CAPABILITIES)
         original = original.replace("appendPanelClock(", "appendPanelClockOracle(")
         (folder / "screen_response_original.inc").write_text(original, encoding="utf-8")
         header = (ROOT / "include/core/ScreenPanelManager.h").read_text(encoding="utf-8")
-        types = header[header.index("enum class ScreenCardKind"):header.index("struct ScreenPanelSnapshotCache;")]
-        poison = "std::array<ScreenPanelCardSnapshot, MAX_CARDS> cards{};"
+        types = scene_types(header)
+        poison = "ScreenPanelSlice<ScreenPanelCardSnapshot, MAX_CARDS> cards{};"
         if types.count(poison) != 1:
             raise AssertionError("Snapshot ownership seam changed")
         types = types.replace(poison, poison +
@@ -141,14 +155,16 @@ class ScreenResponseFixedJsonTests(unittest.TestCase):
         cls.env["PATH"] = str(Path(compiler).parent) + os.pathsep + cls.env.get("PATH", "")
         cls.binaries = {}
         cls.audio_binaries = {}
-        for screen_ui, audio, osptek in ((0, 0, 0), (1, 0, 0), (1, 1, 0), (1, 1, 1)):
-            binary = folder / f"screen-{screen_ui}-audio-{audio}-osptek-{osptek}.exe"
+        for screen_ui, audio, osptek, jc in ((0, 0, 0, 0), (1, 0, 0, 0), (1, 1, 0, 0),
+                                             (1, 1, 1, 0), (1, 1, 0, 1)):
+            binary = folder / f"screen-{screen_ui}-audio-{audio}-osptek-{osptek}-jc-{jc}.exe"
             command = [compiler, "-std=c++17", "-Wall", "-Wextra", "-Werror",
                 "-DARDUINOJSON_ENABLE_ARDUINO_STRING=0", "-DARDUINOJSON_ENABLE_STD_STRING=1",
                 "-DARDUINOJSON_ENABLE_ARDUINO_STREAM=0",
                 "-DFASTBEE_ENABLE_SCREEN_UI=" + str(screen_ui),
                 "-DFASTBEE_ENABLE_AUDIO=" + str(audio),
                 "-DFASTBEE_BOARD_OSPTEK_4PRO=" + str(osptek),
+                "-DFASTBEE_JC_V3_APP=" + str(jc),
                 "-DFASTBEE_ENABLE_MODBUS=" + str(screen_ui),
                 "-I" + str(folder), "-I" + str(CPP), "-I" + str(ROOT / "test/unit/cpp"),
                 "-I" + str(SUPPORT / "test/mocks"), "-I" + str(ROOT / "include"),
@@ -160,13 +176,13 @@ class ScreenResponseFixedJsonTests(unittest.TestCase):
             if built.returncode:
                 raise AssertionError(built.stdout + built.stderr)
             if audio:
-                cls.audio_binaries[osptek] = binary
+                cls.audio_binaries[(osptek, jc)] = binary
             else:
                 cls.binaries[screen_ui] = binary
 
     def test_audio_touch_feedback(self):
-        for osptek, binary in self.audio_binaries.items():
-            with self.subTest(osptek=osptek):
+        for (osptek, jc), binary in self.audio_binaries.items():
+            with self.subTest(osptek=osptek, jc=jc):
                 run = subprocess.run([str(binary), "audio"], capture_output=True,
                     text=True, encoding="utf-8", errors="replace", timeout=180, env=self.env)
                 self.assertEqual(run.returncode, 0, run.stdout + run.stderr)

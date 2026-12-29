@@ -2,10 +2,14 @@
 #define STRIPE_RENDERER_H
 
 #include "core/FeatureFlags.h"
+#if FASTBEE_JC_V3_APP
+#include "camera/boards/JcStill.h"
+#endif
 #if FASTBEE_ENABLE_SCREEN_UI && defined(ARDUINO_ARCH_ESP32)
 
 #include <Arduino.h>
 #include <U8g2lib.h>
+#include <esp_heap_caps.h>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -20,6 +24,9 @@
 #include "screen/WeatherStatusText.h"
 #include "screen/PanelStatusText.h"
 #include "screen/ScreenThemeVocabulary.h"
+#if FASTBEE_ENABLE_SD_BACKGROUND
+#include "screen/SdBackground.h"
+#endif
 
 namespace FastBee {
 namespace Screen {
@@ -66,10 +73,22 @@ struct Palette {
 
 Palette paletteFor(const char* theme);
 
+inline void applyPanelPalette(Palette& palette, const ScreenPanelPalette& colors) {
+    if (colors.mask & ScreenPanelPalette::BACKGROUND) palette.background = colors.background;
+    if (colors.mask & ScreenPanelPalette::CARD) palette.card = colors.card;
+    if (colors.mask & ScreenPanelPalette::TEXT) {
+        palette.text = colors.text;
+        palette.muted = blend565(colors.text, palette.card, 204);
+    }
+    if (colors.mask & ScreenPanelPalette::ACCENT) palette.accent = colors.accent;
+}
+
 using PixelRect = ScreenPixelRect;
 
 uint16_t decodeUtf8(const char*& text);
 
+// Shared with screenMemoryAvailable(). Optional metadata must leave this free.
+constexpr size_t SCREEN_PSRAM_RESERVE = 8U * 1024U;
 void* allocatePreferred(size_t bytes);
 
 class StripeCanvas;
@@ -138,6 +157,24 @@ public:
             y >= static_cast<int16_t>(_stripeY + _stripeHeight)) return;
         _pixels[static_cast<size_t>(y - _stripeY) * _width + x] = color;
     }
+
+#if FASTBEE_JC_V3_APP
+    void snapshotImage(int x, int y, int w, int h) {
+        const auto* frame = Camera::JcStill::pixels();
+        if (!frame || w < 2 || h < 2) return;
+        constexpr int sw = Camera::JcStill::width, sh = Camera::JcStill::height;
+        const int dw = std::min(w, h * sw / sh), dh = dw * sh / sw;
+        if (!dh) return;
+        x += (w - dw) / 2;
+        y += (h - dh) / 2;
+        const int last = std::min<int>(y + dh, _stripeY + _stripeHeight);
+        for (int row = std::max<int>(y, _stripeY); row < last; ++row) {
+            const auto* source = frame + ((row - y) * sh / dh) * sw;
+            for (int col = 0; col < dw; ++col)
+                pixel(x + col, row, source[col * sw / dw]);
+        }
+    }
+#endif
 
     void fillRect(int16_t x, int16_t y, int16_t width, int16_t height,
                   uint16_t color) {
@@ -416,10 +453,31 @@ public:
             return false;
         }
         _bufferBytes = pixels * sizeof(uint16_t);
-        if (strcasecmp(config.backend, "rgb") == 0) {
+#if FASTBEE_JC_P4_DISPLAY
+        const bool cacheStripes = config.matchesJcBoard();
+#else
+        const bool cacheStripes = strcasecmp(config.backend, "rgb") == 0;
+#endif
+        if (cacheStripes) {
             const size_t count = (_height + _lines - 1U) / _lines;
             const size_t bytes = count * sizeof(StripeChangeCache::Entry);
+#if FASTBEE_ENABLE_RGB_800X480
+            // The frame, snapshot and stripe are already allocated. Without
+            // metadata submit() still flushes every stripe normally.
+            if (heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) < bytes + SCREEN_PSRAM_RESERVE) {
+                error = "";
+                return true;
+            }
+#endif
             _stripeEntries = static_cast<StripeChangeCache::Entry*>(allocatePreferred(bytes));
+#if FASTBEE_ENABLE_RGB_800X480
+            // Account for allocator overhead and other tasks since the first check.
+            if (_stripeEntries &&
+                heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) < SCREEN_PSRAM_RESERVE) {
+                heap_caps_free(_stripeEntries);
+                _stripeEntries = nullptr;
+            }
+#endif
             if (_stripeEntries) {
                 _stripeCache.reset(_stripeEntries, count);
                 _bufferBytes += bytes;
@@ -430,6 +488,9 @@ public:
     }
 
     void end() {
+#if FASTBEE_ENABLE_SD_BACKGROUND
+        _background.reset();
+#endif
         _stripeCache.reset();
         if (_stripeEntries) heap_caps_free(_stripeEntries);
         _stripeEntries = nullptr;
@@ -443,7 +504,14 @@ public:
 
     ~StripeRenderer() { end(); }
 
+#if FASTBEE_ENABLE_SD_BACKGROUND
+    size_t bufferBytes() const { return _bufferBytes + _background.bytes(); }
+    bool pollSdBackground(uint32_t now, bool sleeping) {
+        return _background.poll(now, _width, _height, sleeping);
+    }
+#else
     size_t bufferBytes() const { return _bufferBytes; }
+#endif
     uint16_t width() const { return _width; }
     uint16_t height() const { return _height; }
     void invalidate() { _stripeCache.invalidate(); }
@@ -581,8 +649,10 @@ public:
             std::min<uint8_t>(snapshot.activePageIndex, snapshot.pageCount - 1U);
         const ScreenPanelPageSnapshot* page = snapshot.pageCount > 0
             ? &snapshot.pages[pageIndex] : nullptr;
-        const Palette palette = paletteFor(
+        const Palette safety = paletteFor(
             page && page->themeId[0] ? page->themeId : snapshot.themeId);
+        Palette palette = safety;
+        if (page) applyPanelPalette(palette, page->palette);
 #if FASTBEE_RGB_SCAN_TELEMETRY == 1 && (FASTBEE_BOARD_OSPTEK_4PRO || FASTBEE_RGB_REQUIRE_BOUNCE)
         _weatherVisible = false;
 #endif
@@ -597,24 +667,28 @@ public:
                 canvas.clear(palette.background);
             }
             drawBackgroundDecoration(canvas, background, palette);
-            if (page) drawPage(canvas, snapshot, *page, palette);
+#if FASTBEE_ENABLE_SD_BACKGROUND
+            if (page) _background.paint(_buffer, size_t(_width) * stripeY, size_t(_width) * stripeHeight);
+#endif
+            if (page) drawPage(canvas, snapshot, *page, palette, safety);
             else drawEmpty(canvas, palette);
-            if (faultFlags != SCREEN_FAULT_NONE)
-                drawFaultIndicator(canvas, palette, faultFlags);
 #if FASTBEE_SCREEN_WORKER_ISOLATION == 1
             // Page titles are metadata in the normal card layout. Paint the
             // temporary phase label explicitly so observers can identify it.
             if (page && (strcmp(page->title, "A: HOLD") == 0 ||
                          strcmp(page->title, "B: SNAPSHOT") == 0 ||
                          strcmp(page->title, "C: RENDER") == 0)) {
-                canvas.fillRect(0, 0, _width, 18, palette.background);
-                canvas.text(4, 2, page->title, palette.warning, _width - 8, 1);
+                canvas.fillRect(0, 0, _width, 18, safety.background);
+                canvas.text(4, 2, page->title, safety.warning, _width - 8, 1);
             }
 #endif
-            if (confirmationCardId && confirmationCardId[0]) {
-                drawConfirmation(canvas, snapshot, confirmationCardId, palette);
-            }
-            if (_navigationOpen) drawPageMenu(canvas, snapshot, palette);
+            // Neither an imported palette nor a page menu may obscure a
+            // confirmation prompt or the indication of a failed touch panel.
+            if (_navigationOpen) drawPageMenu(canvas, snapshot, safety);
+            if (confirmationCardId && confirmationCardId[0])
+                drawConfirmation(canvas, snapshot, confirmationCardId, safety);
+            if (faultFlags != SCREEN_FAULT_NONE)
+                drawFaultIndicator(canvas, safety, faultFlags);
             const size_t pixelCount = static_cast<size_t>(_width) * stripeHeight;
 #if FASTBEE_BOARD_OSPTEK_4PRO
             scalePictureBrightness(_buffer, pixelCount, _pictureBrightness);
@@ -699,6 +773,9 @@ public:
         // remaining shortcuts, then fill unused slots without blank targets.
         std::array<uint8_t, ScreenPanelSnapshot::MAX_PAGES> indices{};
         uint8_t count = 1;
+        for (uint8_t i = 0; i < snapshot.pageCount; ++i) {
+            if (!strcmp(snapshot.pages[i].id, snapshot.homePageId)) { indices[0] = i; break; }
+        }
         const auto append = [&](uint8_t index) {
             for (uint8_t i = 0; i < count; ++i) if (indices[i] == index) return;
             if (count < indices.size()) indices[count++] = index;
@@ -730,7 +807,7 @@ public:
         return -1;
     }
     bool homeHitTest(const ScreenPanelSnapshot& snapshot, uint16_t x, uint16_t y) const {
-        return navigationPageIndex(snapshot, pageNavigationHit(snapshot, x, y)) == 0;
+        return snapshot.pageCount && pageNavigationHit(snapshot, x, y) == 0;
     }
     int pageNavigationHit(const ScreenPanelSnapshot& snapshot, uint16_t x, uint16_t y) const {
         if (_height <= FOOTER_HEIGHT + 24 || y < contentHeight() + 4 || y >= _height - 4 || !_width) return -1;
@@ -1132,14 +1209,32 @@ private:
         }
     }
 
+    // Scale by cell boundaries, clipping rows before any fill. No image buffer
+    // or untrusted decoder runs on the screen worker.
+    static void drawPixelArt(StripeCanvas& canvas, const ScreenPanelPixelArt& art,
+                             int x, int y, int width, int height, uint16_t color) {
+        for (int row = 0; row < 16; ++row) {
+            const int top = y + row * height / 16;
+            const int bottom = y + (row + 1) * height / 16;
+            if (!art.rows[row] || !canvas.intersectsRows(top, bottom)) continue;
+            for (int col = 0; col < 16; ++col) {
+                if (!(art.rows[row] & (0x8000U >> col))) continue;
+                const int left = col * width / 16;
+                canvas.fillRect(x + left, top, (col + 1) * width / 16 - left, bottom - top, color);
+            }
+        }
+    }
+
     void drawPage(StripeCanvas& canvas, const ScreenPanelSnapshot& snapshot,
                   const ScreenPanelPageSnapshot& page,
-                  const Palette& palette) const {
+                  const Palette& palette, const Palette& safety) const {
+        if (page.pixelArt.visible)
+            drawPixelArt(canvas, page.pixelArt, 0, 0, _width, contentHeight(), palette.accent);
         for (uint8_t offset = 0; offset < page.cardCount; ++offset) {
             const size_t index = page.firstCard + offset;
             if (index >= snapshot.cardCount) break;
             drawCard(canvas, snapshot.cards[index], mapRect(snapshot.cards[index].rect, page),
-                     palette);
+                     palette, safety);
         }
         if (_height > 104) {
             const int16_t top = contentHeight();
@@ -1196,14 +1291,52 @@ private:
         }
     }
 
+    // Compare approximate 8-bit luma directly from the quantized panel color.
+    // This is only a visibility guard for custom inks on safety-critical cards.
+    static int inkLuma(uint16_t color) {
+        return (77 * ((color >> 8) & 248) + 150 * ((color >> 3) & 252) +
+                29 * ((color << 3) & 248)) >> 8;
+    }
+
     void drawCard(StripeCanvas& canvas, const ScreenPanelCardSnapshot& card,
-                  const PixelRect& rect, const Palette& palette) const {
+                  const PixelRect& rect, const Palette& inherited, const Palette& safety) const {
         if (rect.w < 8 || rect.h < 8) return;
         // Normal cards contain every label/icon within their vertical bounds.
         // Small legacy cards can overflow those bounds, so retain their
         // existing pixel clipping instead of dropping visible overflow.
         if (rect.h >= 96 && !canvas.intersectsRows(rect.y,
                 static_cast<int32_t>(rect.y) + rect.h)) return;
+#if FASTBEE_JC_V3_APP
+        if (card.kind == ScreenCardKind::SYSTEM && !strcmp(card.systemActionId, "jc-snapshot")) {
+            canvas.roundedRect(rect.x, rect.y, rect.w, rect.h, 14, safety.card, safety.accent);
+            canvas.text(rect.x + 16, rect.y + 10, Camera::JcStill::caption(),
+                        safety.text, std::max<int>(0, rect.w - 32), 2);
+            if (Camera::JcStill::pixels())
+                canvas.snapshotImage(rect.x + 6, rect.y + 44, rect.w - 12, rect.h - 50);
+            else if (rect.h >= 128)
+                canvas.text(rect.x + 16, rect.y + rect.h / 2, "离开页面后清除照片",
+                            safety.accent, std::max<int>(0, rect.w - 32), 1);
+            return;
+        }
+#endif
+        Palette palette = inherited;
+        applyPanelPalette(palette, card.palette);
+        if ((card.palette.mask & ScreenPanelPalette::BACKGROUND) &&
+            !(card.palette.mask & ScreenPanelPalette::CARD)) palette.card = card.palette.background;
+        const bool control = card.kind == ScreenCardKind::CONTROL || card.kind == ScreenCardKind::SYSTEM;
+        if ((control || card.error[0] || card.quality != ScreenValueQuality::GOOD) &&
+            (palette.card != safety.card || palette.text != safety.text || palette.accent != safety.accent)) {
+            const int fill = inkLuma(palette.card);
+            const auto faint = [fill](uint16_t color) { return std::abs(fill - inkLuma(color)) < 64; };
+            if (faint(palette.text) || faint(palette.accent) || faint(palette.muted) ||
+                faint(palette.warning) || faint(palette.danger) ||
+                (control && std::abs(inkLuma(palette.accent) - inkLuma(palette.backgroundAlt)) < 64))
+                palette = safety;
+        }
+        float reading;
+        const bool high = card.hasHighColor && !card.error[0] && card.quality == ScreenValueQuality::GOOD &&
+            parseNumber(card.value, reading) && reading >= card.highAt;
+        if (high) palette.accent = card.highColor;
         const uint8_t cardRadius = _width >= 360 ? 15 : 8;
         const auto border = palette.background == 0 ? palette.cardBorder :
             blend565(palette.cardBorder, palette.card, 140);
@@ -1247,7 +1380,11 @@ private:
         }
         hasIcon = hasIcon || drawCardIcon(canvas, icon, iconX, iconY, palette);
         const int16_t titleX = left + (hasIcon ? 22 : 0);
-        const int16_t titleRight = rect.x + rect.w - (card.pending ? 30 : 18);
+        int16_t titleRight = rect.x + rect.w - (card.pending ? 30 : 18);
+        if (card.pixelArt.visible && !card.interactive && rect.w >= 88 && rect.h >= 44) {
+            drawPixelArt(canvas, card.pixelArt, titleRight - 16, top, 16, 16, palette.accent);
+            titleRight -= 20;
+        }
         const uint16_t titleWidth = static_cast<uint16_t>(std::max<int16_t>(1, titleRight - titleX));
         canvas.text(titleX, top, card.title[0] ? card.title : "未命名",
                     palette.text, titleWidth, rect.h >= 120 ? 4 : 1);
@@ -1255,6 +1392,7 @@ private:
             canvas.circle(rect.x + rect.w - 11, iconY, 3,
                           qualityColor(card.quality, palette), true);
 
+        if (high) palette.text = card.highColor;
         switch (card.visualType) {
             case ScreenVisualType::WEATHER:
                 drawWeather(canvas, card, rect, palette);
@@ -1449,6 +1587,13 @@ private:
                         cy + static_cast<int16_t>(sinf(tickAngle) * (radius - 6)),
                         blend565(palette.cardBorder, palette.card, 40));
         }
+        float reading;
+        if (card.quality != ScreenValueQuality::GOOD || !parseNumber(card.value, reading)) {
+            const char* status = card.error[0] ? panelErrorText(card.error) : qualityText(card.quality);
+            canvas.text(rect.x + 8, rect.y + rect.h - 19, status[0] ? status : "--",
+                        qualityColor(card.quality, palette), rect.w - 16, 1);
+            return;
+        }
         const float angle = -2.35f + normalizedValue(card) * 4.70f;
         const int16_t tipX = cx + static_cast<int16_t>(cosf(angle) * (radius - 4));
         const int16_t tipY = cy + static_cast<int16_t>(sinf(angle) * (radius - 4));
@@ -1469,9 +1614,11 @@ private:
             canvas.text(rect.x + rect.w - 8 - limitWidth, rect.y + rect.h - 32,
                         limit, palette.muted, rect.w / 2 - 12, 1);
         }
-        canvas.text(rect.x + 8, rect.y + rect.h - 19,
-                    card.value[0] ? card.value : "--", palette.text,
-                    rect.w - 16, 1);
+        const uint16_t used = canvas.text(rect.x + 8, rect.y + rect.h - 19,
+                                          card.value, palette.text, rect.w - 16, 1);
+        if (card.unit[0] && used + 32 <= rect.w)
+            canvas.text(rect.x + 12 + used, rect.y + rect.h - 19, card.unit,
+                        palette.muted, rect.w - 20 - used, 1);
     }
 
     static void historyTime(const ScreenPanelHistoryPoint& point, char* text, size_t size, bool withDate = false) {
@@ -1791,7 +1938,7 @@ private:
     }
 
     static constexpr const char* handsFreePrompt() {
-        return "唤醒后自动收音并上传\n相似声音可能误触发\n每轮消耗一次语音额度\n播报后可直接追问两次";
+        return "唤醒后自动收音并上传\n相似声音可能误触发\n每轮消耗一次语音额度\n每次提问需重新唤醒";
     }
 
     bool voiceCanPress() const {
@@ -1979,7 +2126,7 @@ private:
                 state = "录音中"; hint = "移出按钮可取消"; action = "松开上传"; break;
             case VoicePhase::Listening:
                 state = "请说话"; hint = "说完停顿，自动发送";
-                action = *_voiceAnswer ? "可直接追问，轻触取消" : "轻触取消"; break;
+                action = "轻触取消"; break;
             case VoicePhase::HandsFreeRecording:
                 state = "录音中"; hint = "说完停顿，自动发送"; action = "轻触取消"; break;
             case VoicePhase::Sending:
@@ -2096,7 +2243,7 @@ private:
                 const auto fill = enabled && controlPressed(card, area) ? blend565(color, p.text, 50) : color;
                 canvas.roundedRect(area.x, area.y, area.w, area.h, 10, fill, fill);
                 voiceCentered(canvas, area.x + area.w / 2, area.y + area.h / 2,
-                              !confirm ? "取消" : !allowed ? "不可确认" : local ? "确认开启" : "确认",
+                              !confirm ? "取消" : !allowed ? "不可确认" : local ? "按住2秒开启" : "确认",
                               area.w - 8, enabled ? textOn565(fill) : p.muted, roomy ? 2 : 4);
             }
             return;
@@ -2446,6 +2593,9 @@ private:
     }
 
     IDisplayBackend* _display = nullptr;
+#if FASTBEE_ENABLE_SD_BACKGROUND
+    SdBackground _background;
+#endif
 #if FASTBEE_ENABLE_VOICE_CHAT
     VoicePhase _voicePhase = VoicePhase::Disabled;
     uint32_t _voiceTicket = 0;

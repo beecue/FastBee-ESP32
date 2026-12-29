@@ -2,10 +2,6 @@
  * 外设接口管理模块
  * 包含外设列表、新增/编辑/删除外设、类型参数配置
  */
-/* eslint-disable */
-// Define global t() function if not already defined by i18n
-const t = (typeof window.t === 'function') ? window.t : (key, defaultValue) => defaultValue;
-/* eslint-enable */
 (function() {
     const on = (id, event, handler) => document.getElementById(id)?.addEventListener(event, handler);
 
@@ -20,6 +16,162 @@ const t = (typeof window.t === 'function') ? window.t : (key, defaultValue) => d
         }
         select.value = selected;
     }
+
+    /* remote-manager:start */
+    // 由原先的懒加载回调传入，模块各持一份实例。协议字段和对应 DOM 只在各自模块内。
+    function createRemotePanel(app, kind, spec) {
+        const el = id => document.getElementById(kind + '-' + id);
+        const value = (id, text) => { const field = el('key-' + id + '-input'); if (field) field.value = text; };
+        const visible = (id, show) => { const node = el(id); if (node) node.style.display = show ? '' : 'none'; };
+        const status = text => { const node = el('learn-status'); if (node) node.textContent = text; };
+        const base = '/api/' + kind;
+        const waiting = '正在等待' + spec.radio + '遥控信号...';
+        const title = spec.label.trim() + '遥控';
+        const action = 'data-' + kind + '-key-action';
+        let timer, generation = 0, details;
+
+        async function loadStatus() {
+            const hint = el(spec.hint), button = el('learn-start-btn');
+            const res = await apiGet(base + '/status').catch(() => null);
+            const ready = res?.success && res.data?.initialized;
+            if (hint) hint.style.display = ready ? 'none' : 'block';
+            if (button) button.disabled = !ready;
+        }
+
+        function cancel() {
+            ++generation;
+            if (timer != null) clearInterval(timer);
+            timer = null;
+        }
+
+        function buttons(learning) {
+            visible('learn-start-btn', !learning);
+            visible('learn-stop-btn', learning);
+        }
+
+        function reset() {
+            cancel();
+            buttons(false);
+            visible('learn-captured', false);
+            status('');
+            value('name', '');
+            value('code', '');
+            details = spec.fields(null, value);
+        }
+
+        function capture(data) {
+            cancel();
+            const code = data.code || '';
+            details = spec.fields(data, value);
+            status('已捕获编码 ' + spec.describe(code, details) + '，请命名并保存。');
+            value('code', code);
+            visible('learn-captured', true);
+            buttons(false);
+            el('key-name-input')?.focus();
+        }
+
+        async function poll(seq) {
+            const res = await apiGetSilent(base + '/learn/status').catch(() => null);
+            if (generation !== seq || !res?.success || !res.data) return;
+            const data = res.data;
+            if (data.learnState === 'learning')
+                status(waiting + '（剩余 ' + Math.ceil((data.remainingMs || 0) / 1000) + ' 秒）');
+            else if (data.learnState === 'captured') capture(data);
+            else {
+                cancel();
+                if (data.learnState === 'timeout') status('学习超时，未捕获到编码，请重试。');
+                buttons(false);
+            }
+        }
+
+        async function start() {
+            if (!app.guardDeveloperModeAction()) return;
+            const seconds = parseInt(el('learn-timeout')?.value || '10', 10);
+            reset();
+            const seq = generation;
+            buttons(true);
+            status(waiting);
+            const res = await apiPost(base + '/learn/start', {
+                timeoutMs: Math.max(3, Math.min(60, seconds || 3)) * 1000
+            }).catch(err => ({error: err?.data?.error}));
+            if (seq !== generation) return;
+            if (res?.success) timer = setInterval(() => poll(seq), 700);
+            else {
+                reset();
+                status(res?.error || '启动学习失败');
+            }
+        }
+
+        async function stop() {
+            cancel();
+            const seq = generation;
+            await apiPost(base + '/learn/stop', {}).catch(() => {});
+            if (seq === generation) reset();
+        }
+
+        async function loadKeys() {
+            const body = el('keys-table-body');
+            if (!body) return;
+            const empty = (text, css) => app.renderEmptyTableRow(body, spec.columns, text, css);
+            empty('加载中...');
+            const res = await apiGetFresh(base + '/keys').catch(() => null);
+            if (!res?.success || !res.data) return empty('加载失败', 'u-empty-cell u-text-danger');
+            const keys = res.data.keys;
+            if (!keys?.length) return empty('暂无按键，请先对码学习');
+            const locked = !app.isDeveloperModeEnabled();
+            const disabled = locked ? ' disabled title="' + escapeHtml(app.getDeveloperModeDisabledText()) + '"' : '';
+            body.innerHTML = keys.map(key => {
+                const name = escapeHtml(key.name || '');
+                return '<tr><td>' + name + '</td><td>' + escapeHtml(key.code || '') + '</td>' + spec.cells(key) +
+                    '<td class="u-cell-nowrap"><div class="u-table-action-row">' +
+                    '<button class="fb-btn fb-btn-sm fb-btn-compact fb-btn-danger' + (locked ? ' dev-mode-locked' : '') + '" ' +
+                    action + '="delete" data-name="' + name + '"' + disabled + '>删除</button></div></td></tr>';
+            }).join('');
+        }
+
+        async function change(path, body, success, failure) {
+            const res = await apiPost(base + '/keys' + path, body).catch(err => ({error: err?.data?.error}));
+            if (!res?.success) return Notification.error(res?.error || failure, title);
+            Notification.success(success, title);
+            if (!path) reset();
+            loadKeys();
+        }
+
+        async function save() {
+            if (!app.guardDeveloperModeAction()) return;
+            const name = el('key-name-input')?.value?.trim();
+            const code = el('key-code-input')?.value?.trim();
+            if (!name || !code) return Notification.warning(name ? '尚未捕获编码' : '请输入按键名称', title);
+            const button = el('key-save-btn');
+            if (button) button.disabled = true;
+            try { await change('', {name, code, ...details}, '按键已保存', '保存失败'); }
+            finally { if (button) button.disabled = false; }
+        }
+
+        async function remove(event) {
+            const button = event.target.closest('[' + action + ']');
+            const name = button?.getAttribute('data-name');
+            if (!name || button.getAttribute(action) !== 'delete' || !app.guardDeveloperModeAction()) return;
+            if (await FBConfirm({title: '删除按键', message: '确定删除按键 "' + name + '" 吗？', danger: true}))
+                change('/delete', {name}, '按键已删除', '删除失败');
+        }
+
+        async function clear() {
+            if (!app.guardDeveloperModeAction()) return;
+            if (await FBConfirm({title: '清除全部按键', message: '确定清除全部' + spec.label + '按键吗？该操作不可恢复。',
+                danger: true, requireCheck: true, checkLabel: '我已确认不再需要任何' + spec.label + '按键配置'}))
+                change('/clear', {}, '已清除全部按键', '清除失败');
+        }
+
+        const bind = (id, fn) => el(id)?.addEventListener('click', fn);
+        bind('learn-start-btn', start);
+        bind('learn-stop-btn', stop);
+        bind('key-save-btn', save);
+        bind('keys-clear-btn', clear);
+        bind('keys-table-body', remove);
+        return {init() { reset(); loadStatus(); loadKeys(); }, cancel, capture, loadKeys, loadStatus};
+    }
+    /* remote-manager:end */
 
     AppState.registerModule('peripherals', {
         _restoreRtcBootSeed(params) {
@@ -91,6 +243,9 @@ const t = (typeof window.t === 'function') ? window.t : (key, defaultValue) => d
             });
             ['save-peripheral-btn', 'save-gpio-btn'].forEach(id => on(id, 'click', e => this._savePeripheralConfigWithModule(e.currentTarget)));
             on('peripheral-type-input', 'change', (e) => this.onPeripheralTypeChange(e.target.value));
+            /* ext:uartFrames:start */
+            on('uart-frame-mode', 'change', () => this._syncUartFrameFields());
+            /* ext:uartFrames:end */
             on('adc-signal-mode', 'change', (e) => this._applyAnalogSignalDefaults(e.target.value));
             on('peripheral-pins-input', 'blur', () => {
                 this._loadPeripheralSaveModule(() => this._validatePinsInline());
@@ -105,10 +260,7 @@ const t = (typeof window.t === 'function') ? window.t : (key, defaultValue) => d
                 on(id, 'change', () => this._updateGpioSourceFields());
             });
             on('sdcard-interface', 'change', () => this._updateSdcardPinHints());
-            ['display-touch-backend', 'display-backend', 'display-driver'].forEach(id => {
-                document.getElementById(id)?.addEventListener('change', () => this._updateDisplayFields());
-            });
-            document.getElementById('display-backlight')?.addEventListener('input', () => this._updateDisplayFields());
+            ['display-backend', 'display-driver'].forEach(id => on(id, 'change', () => this._updateDisplayFields()));
             this._syncPeripheralTypeSelect(this._periphTypeCatalog);
             this._periphModalBound = true;
         },
@@ -158,14 +310,24 @@ const t = (typeof window.t === 'function') ? window.t : (key, defaultValue) => d
 
         // Shared lazy-loader; each manager retains its existing initialization.
         _initPeripheralRemotePanel(module, method) {
+            /* remote-manager:start */
             if (typeof ModuleLoader === 'undefined' || typeof ModuleLoader.loadModule !== 'function') return;
             ModuleLoader.loadModule(module, () => {
-                if (typeof this[method] === 'function') this[method]();
+                if (typeof this[method] === 'function') this[method](createRemotePanel);
             });
+            /* remote-manager:end */
         },
 
-        _initIrManagePanel() { this._initPeripheralRemotePanel('ir-remote', 'initIrManage'); },
-        _initRfManagePanel() { this._initPeripheralRemotePanel('rf-remote', 'initRfManage'); },
+        _initIrManagePanel() {
+            /* remote-ir:start */
+            this._initPeripheralRemotePanel('ir-remote', 'initIrManage');
+            /* remote-ir:end */
+        },
+        _initRfManagePanel() {
+            /* remote-rf:start */
+            this._initPeripheralRemotePanel('rf-remote', 'initRfManage');
+            /* remote-rf:end */
+        },
 
         _renderPeripheralActionButton(action, id, label, className, requiresDeveloper = true, title = '') {
             var locked = requiresDeveloper && !this.isDeveloperModeEnabled();
@@ -247,6 +409,46 @@ const t = (typeof window.t === 'function') ? window.t : (key, defaultValue) => d
                 summary += ' · 容量 ' + (profile.used || 0) + ' / ' + max;
             }
             return summary;
+        },
+
+        _validatePinsInline() {
+            var typeEl = document.getElementById('peripheral-type-input');
+            var pinsEl = document.getElementById('peripheral-pins-input');
+            var hintEl = document.getElementById('peripheral-pins-validation-hint');
+            if (!typeEl || !pinsEl) return;
+            var type = typeEl.value;
+            var pins = pinsEl.value.trim();
+            if (!type || !pins) {
+                if (hintEl) hintEl.innerHTML = '';
+                return;
+            }
+            var excludeId = document.getElementById('peripheral-original-id')?.value || '';
+            apiGet('/api/peripherals/validate-pins', { type: type, pins: pins, excludeId: excludeId })
+                .then(function(res) {
+                    if (!hintEl) return;
+                    if (!res || !res.success) {
+                        hintEl.innerHTML = '<span class="u-text-danger">' + '校验请求失败' + '</span>';
+                        return;
+                    }
+                    if (!res.pins || res.pins.length === 0) {
+                        hintEl.innerHTML = '';
+                        return;
+                    }
+                    var msgs = [];
+                    res.pins.forEach(function(p) {
+                        if (p.error) msgs.push('GPIO' + p.pin + ': ' + p.error);
+                        else if (p.warning) msgs.push('GPIO' + p.pin + ': ' + p.warning);
+                    });
+                    if (msgs.length === 0) {
+                        hintEl.innerHTML = '<span style="color:var(--success)">\u2713 ' + '引脚可用' + '</span>';
+                    } else {
+                        var cls = res.allValid ? 'u-text-warning' : 'u-text-danger';
+                        hintEl.innerHTML = '<span class="' + cls + '">' + msgs.map(function(m) { return escapeHtml(m); }).join('<br>') + '</span>';
+                    }
+                })
+                .catch(function() {
+                    if (hintEl) hintEl.innerHTML = '';
+                });
         },
 
         _loadPeripheralSaveModule(callback) {
@@ -427,7 +629,7 @@ const t = (typeof window.t === 'function') ? window.t : (key, defaultValue) => d
         async openPeripheralModal(isEdit = false, peripheralId = null) {
             if (!this.guardDeveloperModeAction()) return;
             if (!isEdit && this._periphProfile && Number(this._periphProfile.remaining) <= 0) {
-                Notification.warning(t('peri-capacity-full', '当前资源档位外设数量已达上限'), '外设配置');
+                Notification.warning('当前资源档位外设数量已达上限', '外设配置');
                 return;
             }
             const session = { loading: !!(isEdit && peripheralId) };
@@ -435,6 +637,10 @@ const t = (typeof window.t === 'function') ? window.t : (key, defaultValue) => d
             this._loadPeripheralSaveModule();
             const modal = await this._ensureModalForAction('peripheral-modal');
             if (this._periphFormSession !== session) return;
+            /* camera-event:start */
+            const cameraEvent = !isEdit && arguments[2] === 'camera';
+            if (cameraEvent && (this.currentPage !== 'peripheral' || !this.guardDeveloperModeAction())) return;
+            /* camera-event:end */
             const title = document.getElementById('peripheral-modal-title');
             const form = document.getElementById('peripheral-form');
             if (!modal || !form) {
@@ -455,7 +661,7 @@ const t = (typeof window.t === 'function') ? window.t : (key, defaultValue) => d
             }
             this._syncPeripheralTypeSelect(this._periphTypeCatalog);
             if (session.loading) {
-                title.textContent = t('peri-modal-title-edit', '编辑外设');
+                title.textContent = '编辑外设';
                 this.loadPeripheralForEdit(peripheralId).then(loaded => {
                     if (this._periphFormSession !== session || !form.isConnected) return;
                     if (!loaded) {
@@ -467,7 +673,7 @@ const t = (typeof window.t === 'function') ? window.t : (key, defaultValue) => d
                     this._updatePeripheralTypeAvailability(form.querySelector('#peripheral-type-input').value);
                 });
             } else {
-                title.textContent = t('peri-modal-title-add', '新增外设');
+                title.textContent = '新增外设';
                 document.getElementById('peripheral-original-id').value = '';
                 document.getElementById('peripheral-id-input').disabled = false;
                 // 新增外设默认禁用（向导式：先保存再测试再启用）
@@ -475,6 +681,9 @@ const t = (typeof window.t === 'function') ? window.t : (key, defaultValue) => d
                 if (enabledCb) enabledCb.checked = false;
                 // 根据 form.reset() 后的实际下拉值初始化参数区域，避免类型与参数不匹配
                 var typeSelect = document.getElementById('peripheral-type-input');
+                /* camera-event:start */
+                if (cameraEvent) typeSelect.value = '60';
+                /* camera-event:end */
                 this.onPeripheralTypeChange(typeSelect ? typeSelect.value : '1');
             }
             this.showModal(modal);
@@ -483,22 +692,49 @@ const t = (typeof window.t === 'function') ? window.t : (key, defaultValue) => d
         closePeripheralModal() {
             this._periphFormSession = null;
             // 关闭时销毁红外管理面板（停止学习轮询）
+            /* remote-ir:start */
             this.teardownIrManage?.();
+            /* remote-ir:end */
             // 关闭时销毁 RF 管理面板
+            /* remote-rf:start */
             this.teardownRfManage?.();
+            /* remote-rf:end */
             this._resetPeripheralPreflight();
             this.hideModal('peripheral-modal');
             this.hideModal('gpio-modal');
         },
 
+        /* ext:uartFrames:start */
+        _syncUartFrameFields(params) {
+            const mode = document.getElementById('uart-frame-mode');
+            if (!mode) return;
+            if (params) mode.value = String(params.frameMode ?? 0);
+            mode.disabled = !!this._periphFormConfig;
+            document.querySelectorAll('#uart-params [data-frame-for]').forEach(group => {
+                const show = !!mode.value && group.dataset.frameFor.includes(mode.value);
+                group.classList.toggle('fb-hidden', !show);
+                group.querySelectorAll('[data-frame-key]').forEach(field => {
+                    field.disabled = !show;
+                    if (params && params[field.dataset.frameKey] !== undefined) field.value = params[field.dataset.frameKey];
+                });
+            });
+        },
+        /* ext:uartFrames:end */
         onPeripheralTypeChange(typeValue) {
             const type = parseInt(typeValue);
+            /* ext:uartFrames:start */
+            if (type === 1) this._syncUartFrameFields(this._periphFormConfig?.params);
+            /* ext:uartFrames:end */
             this._updatePeripheralTypeAvailability(type);
             document.querySelectorAll('.peripheral-params-group').forEach(el => this.hideElement(el));
             // 类型切离 53 时销毁红外管理面板（停止学习轮询）
+            /* remote-ir:start */
             if (type !== 53) this.teardownIrManage?.();
+            /* remote-ir:end */
             // 类型切离 48 时销毁 RF 管理面板
+            /* remote-rf:start */
             if (type !== 48) this.teardownRfManage?.();
+            /* remote-rf:end */
             const pinHint = document.getElementById('uart-pin-direction-hint');
             this.hideElement(pinHint);
 
@@ -544,8 +780,12 @@ const t = (typeof window.t === 'function') ? window.t : (key, defaultValue) => d
             else if (type === 56) this._updateDisplayFields();
             else if (type === 57) this._updatePca9685Fields();
             else if (type === 37) this._updateSdcardPinHints();
+            /* remote-rf:start */
             else if (type === 48) this._showPeripheralRemoteManagement('rf', '_initRfManagePanel');
+            /* remote-rf:end */
+            /* remote-ir:start */
             else if (type === 53) this._showPeripheralRemoteManagement('ir', '_initIrManagePanel');
+            /* remote-ir:end */
             // DISPLAY (56) 使用具名引脚字段；DEVICE_EVENT (60) 和 Modbus (51) 无通用引脚配置。
             const pinsGroup = document.getElementById('peripheral-pins-group');
             if (pinsGroup) {
@@ -561,6 +801,7 @@ const t = (typeof window.t === 'function') ? window.t : (key, defaultValue) => d
             this._updatePeripheralPinRoleHint(type);
         },
 
+        /* remote-manager:start */
         _showPeripheralRemoteManagement(kind, initialize) {
             const section = document.getElementById(kind + '-manage-section');
             if (!section) return;
@@ -572,6 +813,7 @@ const t = (typeof window.t === 'function') ? window.t : (key, defaultValue) => d
             if (content) content.style.display = originalId ? '' : 'none';
             if (originalId) this[initialize]();
         },
+        /* remote-manager:end */
 
         loadPeripheralForEdit(id) {
             const session = this._periphFormSession;
@@ -747,11 +989,13 @@ const t = (typeof window.t === 'function') ? window.t : (key, defaultValue) => d
 
         _loadPeripheralHardwareCapabilities() {
             if (this._periphTypeCatalogLoading) return;
+            const session = this._periphFormSession;
             this._periphTypeCatalogLoading = true;
             this._periphHardware = null;
             this._periphTypeCatalog = null;
             this._syncPeripheralTypeSelect(null);
             apiGet('/api/peripherals/types').then((res) => {
+                if (session !== this._periphFormSession) return;
                 const catalog = Object.values(res?.data || {}).filter(Array.isArray).flat();
                 if (!res || !res.success || !res.hardware || catalog.length === 0) {
                     throw new Error('Invalid peripheral capability response');
@@ -760,11 +1004,17 @@ const t = (typeof window.t === 'function') ? window.t : (key, defaultValue) => d
                 this._periphTypeCatalog = catalog;
                 this._syncPeripheralTypeSelect(catalog);
             }).catch((err) => {
+                if (session !== this._periphFormSession) return;
                 this._periphHardware = null;
                 this._periphTypeCatalog = null;
                 this._syncPeripheralTypeSelect(null);
             }).finally(() => {
                 this._periphTypeCatalogLoading = false;
+                // A replacement form may have joined the previous in-flight load.
+                if (session !== this._periphFormSession) {
+                    window.apiInvalidateCache?.('/api/peripherals/types');
+                    if (this._periphFormSession) this._loadPeripheralHardwareCapabilities();
+                }
             });
         },
 
@@ -780,11 +1030,14 @@ const t = (typeof window.t === 'function') ? window.t : (key, defaultValue) => d
             const saveBtn = document.getElementById('save-peripheral-btn');
             const status = document.getElementById('peripheral-type-status');
             if (typeSelect) typeSelect.disabled = !ready;
-            if (saveBtn) saveBtn.disabled = !available || !!this._periphFormSession?.loading;
+            if (saveBtn) saveBtn.disabled = !available || !!this._periphFormSession?.loading || !!this._periphSaveBusy;
+            /* screen-dsi:start */
+            if (saveBtn && Number(typeValue) === 56 && this._jcDisplayCandidate?.()) saveBtn.disabled = true;
+            /* screen-dsi:end */
             if (status) {
                 status.textContent = !ready
-                    ? t('peri-types-unavailable', '设备外设能力尚未加载，请稍后重试')
-                    : (!available ? t('peri-type-unavailable', '该外设类型当前不可用') : '');
+                    ? '设备外设能力尚未加载，请稍后重试'
+                    : (!available ? '该外设类型当前不可用' : '');
                 status.style.display = available ? 'none' : '';
             }
             return available;
@@ -846,7 +1099,9 @@ const t = (typeof window.t === 'function') ? window.t : (key, defaultValue) => d
             this._updatePeripheralTypeAvailability(typeSelect.value);
             if (Number(typeSelect.value) === 38) this._updateGenericSensorDriverFields(false);
             if (Number(typeSelect.value) === 55) this._updateIoExpanderFields(false);
-            if (Number(typeSelect.value) === 56) this._updateDisplayFields();
+            if (Number(typeSelect.value) === 56 && ready) {
+                this._updateDisplayFields(this._periphTypeCatalogLoading ? this._periphFormConfig?.params : undefined);
+            }
             if (Number(typeSelect.value) === 57) this._updatePca9685Fields();
             if (Number(typeSelect.value) === 37) this._updateSdcardPinHints();
         },
@@ -895,6 +1150,20 @@ const t = (typeof window.t === 'function') ? window.t : (key, defaultValue) => d
             var hint = document.getElementById('peripheral-pin-role-hint');
             var input = document.getElementById('peripheral-pins-input');
             if (!hint || !input) return;
+            // FASTBEE_CAMERA_SLOT_BEGIN
+            if (type === 39) {
+                const descriptor = this._getPeripheralTypeDescriptor(type);
+                const pins = descriptor?.fixedPins || [];
+                input.disabled = true;
+                input.required = false;
+                input.value = '';
+                input.placeholder = descriptor?.slotId || '未找到已验证的摄像头插槽';
+                const wiring = pins.length ? '固定 GPIO ' + pins.join('、') : '板载固定接线';
+                hint.textContent = wiring + (descriptor?.featureActive ? '' : '。可先保存，启用摄像头功能后生效。');
+                document.getElementById('peripheral-pins-group')?.classList.remove('is-hidden');
+                return;
+            }
+            // FASTBEE_CAMERA_SLOT_END
             const source = document.getElementById('gpio-io-source')?.value;
             const logical = [11, 12, 13, 14, 18, 19, 20].indexOf(type) >= 0 && source === 'expander';
             const bus = type === 38 ? document.getElementById('generic-sensor-bus-id')?.value
@@ -1109,188 +1378,7 @@ const t = (typeof window.t === 'function') ? window.t : (key, defaultValue) => d
         },
 
         _updateDisplayFields(saved) {
-            var params = saved && typeof saved === 'object' ? saved : null;
-            var pins = params && params.pins && typeof params.pins === 'object' ? params.pins : {};
-            var descriptor = this._getPeripheralTypeDescriptor(56) || {};
-            var limits = descriptor.configLimits || {};
-            var osptek = descriptor.driverOptions?.some(function(d) { return d.rgbInitProfile === 'osptek_395_st7701s'; });
-            document.getElementById('display-board-hint')?.classList.toggle('is-hidden', !osptek);
-            if (osptek) {
-                // Only the dedicated firmware advertises this fixed wiring.
-                var touchSelect = document.getElementById('display-touch-backend');
-                var initial = !touchSelect?.querySelector('option[value="ft6336u"]');
-                params = {
-                    backend: 'rgb', driver: 'st7701', rgbInitProfile: 'osptek_395_st7701s',
-                    touchBackend: params?.touchBackend || (initial ? 'ft6336u' : touchSelect.value),
-                    rotation: params?.rotation, bufferLines: params?.bufferLines, brightness: params?.brightness,
-                    width: 480, height: 480, colorDepth: 16, i2cFrequency: 100000, backlightActiveHigh: true,
-                    rgbFrequency: params?.rgbFrequency ?? (initial ? 12000000 : undefined),
-                    hsyncFrontPorch: 20, hsyncPulseWidth: 10, hsyncBackPorch: 10,
-                    vsyncFrontPorch: 10, vsyncPulseWidth: 10, vsyncBackPorch: 10,
-                    hsyncIdleLow: false, vsyncIdleLow: false, pclkActiveNeg: false,
-                    controlBackend: 'pca9557', controlAddress: 25, controlCsMask: 128,
-                    controlBacklightMask: 64, controlResetMask: 0, controlEnableMask: 0,
-                    controlBuzzerMask: 0, controlTouchIntMask: 0, controlInactiveMask: 0
-                };
-                pins = { mosi: 39, sclk: 38, cs: -1, dc: -1, rst: -1, backlight: -1,
-                    touchSda: 5, touchScl: 4, touchInt: -1, touchRst: -1, controlSda: 5, controlScl: 4,
-                    rgbDe: 47, rgbVsync: 21, rgbHsync: 14, rgbPclk: 48,
-                    rgbDataPins: [0,12,11,10,9,46,3,20,19,8,18,17,16,15,7,6] };
-            }
-            var setBounds = function(id, min, max) {
-                var input = document.getElementById(id);
-                if (!input) return;
-                if (min !== undefined) input.min = String(min);
-                if (max !== undefined) input.max = String(max);
-            };
-            setBounds('display-width', limits.widthMin, limits.widthMax);
-            setBounds('display-height', limits.heightMin, limits.heightMax);
-            setBounds('display-buffer-lines', limits.bufferLinesMin, limits.bufferLinesMax);
-            setBounds('display-brightness', limits.brightnessMin, limits.brightnessMax);
-            setBounds('display-spi-frequency', limits.spiFrequencyMin, limits.spiFrequencyMax);
-            var fillSelect = function(id, options, current, labels) {
-                var select = document.getElementById(id);
-                if (!select || !Array.isArray(options) || options.length === 0) return;
-                current = current ?? select.value;
-                select.innerHTML = options.map(function(option) {
-                    var value = typeof option === 'object' ? (option.value || option.driver || option.backend || option.id || option.name) : option;
-                    var label = typeof option === 'object' ? (option.label || option.displayName || value) : ((labels && labels[value]) || value);
-                    return '<option value="' + escapeHtml(String(value)) + '">' + escapeHtml(String(label)) + '</option>';
-                }).join('');
-                if (current && Array.from(select.options).some(function(option) { return option.value === String(current); })) select.value = String(current);
-            };
-            var drivers = descriptor.driverOptions || [];
-            var backends = Array.from(new Set(drivers.map(function(driver) { return driver.backend || 'spi_tft'; })));
-            fillSelect('display-backend', backends, params?.backend, { spi_tft: 'SPI TFT', rgb: 'RGB565 (PSRAM)' });
-            var backend = params?.backend || document.getElementById('display-backend')?.value || 'spi_tft';
-            fillSelect('display-driver', drivers.filter(function(driver) { return !driver.backend || driver.backend === backend; }), params?.driver,
-                { st7789: 'ST7789', ili9341: 'ILI9341', st7701: 'ST7701' });
-            fillSelect('display-touch-backend', descriptor.touchOptions, params?.touchBackend, { none: '无触摸', gt911: 'GT911' });
-            fillSelect('display-i2c-frequency', limits.i2cFrequencies, params?.i2cFrequency, { 100000: '100 kHz', 400000: '400 kHz' });
-            var values = params ? {
-                'display-backend': params.backend,
-                'display-driver': params.driver,
-                'display-touch-backend': params.touchBackend,
-                'display-width': params.width,
-                'display-height': params.height,
-                'display-rotation': params.rotation,
-                'display-color-depth': params.colorDepth,
-                'display-buffer-lines': params.bufferLines,
-                'display-brightness': params.brightness,
-                'display-spi-frequency': params.spiFrequency,
-                'display-i2c-frequency': params.i2cFrequency,
-                'display-mosi': pins.mosi,
-                'display-sclk': pins.sclk,
-                'display-cs': pins.cs,
-                'display-dc': pins.dc,
-                'display-rst': pins.rst,
-                'display-backlight': pins.backlight,
-                'display-touch-sda': pins.touchSda,
-                'display-touch-scl': pins.touchScl,
-                'display-touch-int': pins.touchInt,
-                'display-touch-rst': pins.touchRst,
-                'display-backlight-channel': params.backlightChannel
-            } : {};
-            Object.keys(values).forEach(function(id) {
-                var input = document.getElementById(id);
-                if (input && values[id] !== undefined && values[id] !== null) input.value = String(values[id]);
-            });
-            var selectedDriver = drivers.find(function(driver) {
-                return (driver.driver || driver.value) === document.getElementById('display-driver')?.value;
-            });
-            setBounds('display-width', selectedDriver?.minWidth ?? limits.widthMin, selectedDriver?.maxWidth ?? limits.widthMax);
-            setBounds('display-height', selectedDriver?.minHeight ?? limits.heightMin, selectedDriver?.maxHeight ?? limits.heightMax);
-            if (backend === 'rgb') {
-                document.getElementById('display-width').value = '480';
-                document.getElementById('display-height').value = '480';
-            }
-            var rgbFields = document.getElementById('display-rgb-fields');
-            var rgbInputs = document.getElementById('display-rgb-inputs');
-            if (rgbInputs && !rgbInputs.children.length) {
-                var fields = [
-                    ['rgbInitProfile', '初始化序列', 'st7701_type1'],
-                    ['rgbFrequency', '像素时钟 Hz (1M-16M)', 12000000],
-                    ['hsyncFrontPorch', '水平前沿', 10], ['hsyncPulseWidth', '水平脉宽', 8], ['hsyncBackPorch', '水平后沿', 50],
-                    ['vsyncFrontPorch', '垂直前沿', 10], ['vsyncPulseWidth', '垂直脉宽', 8], ['vsyncBackPorch', '垂直后沿', 20],
-                    ['hsyncIdleLow', 'HSYNC 空闲低', false], ['vsyncIdleLow', 'VSYNC 空闲低', false], ['pclkActiveNeg', 'PCLK 下降沿有效', false],
-                    ['controlBackend', '辅助控制器', 'none'], ['controlAddress', '控制器地址 (十进制)', 0],
-                    ['controlResetMask', '复位掩码', 0], ['controlBacklightMask', '背光掩码', 0], ['controlEnableMask', '使能掩码', 0],
-                    ['controlBuzzerMask', '蜂鸣器掩码（仅 CH32V003）', 0],
-                    ['touchBuzzerDurationMs', '触摸提示音时长', 30],
-                    ['controlInactiveMask', '保持低电平掩码（与其他掩码不重叠）', 0],
-                    ['controlTouchIntMask', 'GT911 INT 同步掩码（单一位）', 0],
-                    ['controlSda', '控制 SDA', -1], ['controlScl', '控制 SCL', -1],
-                    ['rgbDe', 'DE', -1], ['rgbVsync', 'VSYNC', -1], ['rgbHsync', 'HSYNC', -1], ['rgbPclk', 'PCLK', -1]
-                ];
-                if (osptek) fields.push(['controlCsMask', '屏幕片选掩码', 128]);
-                for (var index = 0; index < 16; index++) fields.push(['rgbData' + index, 'D' + index, -1]);
-                rgbInputs.innerHTML = fields.map(function(field) {
-                    var name = field[0], label = field[1], value = field[2], id = 'display-' + name;
-                    var input = name === 'controlBackend' ? '<select id="' + id + '"><option value="none">无</option><option value="tca9554">TCA9554</option><option value="ch32v003">CH32V003</option></select>' :
-                        '<input id="' + id + '" type="' + (typeof value === 'boolean' ? 'checkbox' : (typeof value === 'number' ? 'number' : 'text')) +
-                        '" value="' + value + '"' + (name === 'rgbInitProfile' ? ' readonly' : '') + '>';
-                    if (osptek && name === 'controlBackend') input = '<select id="' + id + '"><option value="pca9557">PCA9557</option></select>';
-                    if (osptek && name === 'rgbFrequency') {
-                        label = '像素时钟（试验值）';
-                        input = '<select id="' + id + '">' + [12, 16, 21].map(function(mhz) {
-                            return '<option value="' + (mhz * 1000000) + '">' + mhz + ' MHz</option>';
-                        }).join('') + '</select>';
-                    }
-                    if (name === 'touchBuzzerDurationMs') {
-                        input = '<select id="' + id + '">' + [20, 30, 60, 100, 150].map(function(ms) {
-                            return '<option value="' + ms + '"' + (ms === 30 ? ' selected' : '') + '>' + ms + ' ms</option>';
-                        }).join('') + '</select><small class="fb-text-muted">板载蜂鸣器为固定音量；缩短提示音可减少打扰。仅用于触摸反馈。</small>';
-                    }
-                    var hidden = osptek && ['controlBuzzerMask', 'touchBuzzerDurationMs', 'controlTouchIntMask'].includes(name);
-                    return '<div class="fb-form-group' + (hidden ? ' is-hidden' : '') + '"><label for="' + id + '">' + label + '</label>' + input + '</div>';
-                }).join('');
-            }
-            if (rgbFields) {
-                rgbFields.classList.toggle('is-hidden', backend !== 'rgb');
-                rgbFields.querySelectorAll('input,select').forEach(function(input) {
-                    input.disabled = backend !== 'rgb' || (osptek && input.id !== 'display-rgbFrequency');
-                    var key = input.id.slice(8);
-                    var dataIndex = key.match(/^rgbData(\d+)$/);
-                    var value = dataIndex ? pins.rgbDataPins?.[Number(dataIndex[1])] : (params?.[key] ?? pins[key]);
-                    if (key === 'touchBuzzerDurationMs') {
-                        value = params?.[key] ?? 30;
-                        if (Number.isInteger(value) && value >= 20 && value <= 150 &&
-                            !Array.from(input.options).some(function(option) { return option.value === String(value); })) {
-                            input.add(new Option(value + ' ms', String(value)));
-                        }
-                    }
-                    if (value !== undefined) {
-                        if (input.type === 'checkbox') input.checked = value === true;
-                        else input.value = String(value);
-                    }
-                });
-            }
-            if (params && params.backlightActiveHigh !== undefined) {
-                var activeHigh = document.getElementById('display-backlight-active-high');
-                if (activeHigh) activeHigh.checked = !!params.backlightActiveHigh;
-            }
-            var touchBackend = document.getElementById('display-touch-backend')?.value || 'none';
-            var touchFields = document.getElementById('display-touch-fields');
-            if (touchFields) {
-                touchFields.classList.toggle('is-hidden', touchBackend === 'none');
-                touchFields.querySelectorAll('input, select').forEach(function(input) { input.disabled = touchBackend === 'none'; });
-            }
-            if (osptek) {
-                ['backend', 'driver', 'width', 'height', 'i2c-frequency', 'mosi', 'sclk', 'cs', 'dc', 'rst',
-                    'backlight', 'touch-sda', 'touch-scl', 'touch-int', 'touch-rst', 'spi-frequency'].forEach(function(key) {
-                    var field = document.getElementById('display-' + key);
-                    if (field) field.disabled = true;
-                });
-                if (touchFields) touchFields.classList.add('is-hidden');
-                document.getElementById('display-brightness')?.closest('.fb-form-group')?.classList.add('is-hidden');
-            }
-            var backlight = Number(document.getElementById('display-backlight')?.value ?? -1);
-            var backlightFields = document.getElementById('display-backlight-fields');
-            if (backlightFields) {
-                var available = Number.isInteger(backlight) && backlight >= 0;
-                backlightFields.classList.toggle('is-hidden', !available);
-                backlightFields.querySelectorAll('input, select').forEach(function(input) { input.disabled = !available; });
-            }
+            this._loadPeripheralSaveModule(() => this._prepareDisplay(saved));
         },
 
         _updatePca9685Fields(saved) {
@@ -1516,8 +1604,8 @@ const t = (typeof window.t === 'function') ? window.t : (key, defaultValue) => d
                 result.textContent = '';
                 result.className = 'u-hint-bar u-hint-bar-info is-hidden';
             }
-            if (saveBtn && !this._periphSaveBusy) {
-                saveBtn.textContent = t('peri-save', '保存');
+            if (saveBtn && this._periphSaveBusy !== this._periphFormSession) {
+                saveBtn.textContent = '保存';
             }
         },
 
@@ -1550,15 +1638,15 @@ const t = (typeof window.t === 'function') ? window.t : (key, defaultValue) => d
 
         async deletePeripheral(id) {
             if (!this.guardDeveloperModeAction()) return;
-            if (!await FBConfirm({ message: t('peri-delete-confirm', '确定要删除外设') + ' ' + id + ' 吗？', danger: true })) return;
+            if (!await FBConfirm({ message: '确定要删除外设' + ' ' + id + ' 吗？', danger: true })) return;
             try {
                 const result = await apiDelete('/api/peripherals/', {id});
                 if (!result?.success) throw new Error(result?.error || '');
-                Notification.success(t('peri-delete-success', '外设已删除'), '外设配置');
+                Notification.success('外设已删除', '外设配置');
                 window.apiInvalidateCache?.('/api/peripherals');
                 this.loadPeripherals(document.getElementById('peripheral-filter-type')?.value || '', { noCache: true });
             } catch (err) {
-                Notification.error(err?.message || t('peri-delete-fail', '删除失败，请检查连接'), '外设配置');
+                Notification.error(err?.message || '删除失败，请检查连接', '外设配置');
             }
         },
 
@@ -1658,7 +1746,7 @@ const t = (typeof window.t === 'function') ? window.t : (key, defaultValue) => d
                     throw new Error(result?.message || result?.error || '状态切换失败');
                 }
                 Notification.success(
-                    isEnabled ? t('peri-toggle-disabled', '外设已禁用') : t('peri-toggle-enabled', '外设已启用'),
+                    isEnabled ? '外设已禁用' : '外设已启用',
                     '外设配置'
                 );
                 window.apiInvalidateCache?.('/api/peripherals');
@@ -1668,7 +1756,7 @@ const t = (typeof window.t === 'function') ? window.t : (key, defaultValue) => d
                 );
             } catch (err) {
                 Notification.error(
-                    err?.data?.message || err?.data?.error || err?.message || t('peri-toggle-fail', '状态切换失败'),
+                    err?.data?.message || err?.data?.error || err?.message || '状态切换失败',
                     '外设配置'
                 );
             } finally {

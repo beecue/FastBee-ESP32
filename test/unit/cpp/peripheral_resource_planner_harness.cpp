@@ -370,6 +370,12 @@ void testExistingRiskDiagnosticsDoNotLeakIntoCandidatePreflight() {
 
 void testI2cSharingAndAddressExclusion() {
     const BoardProfile& c6 = getEsp32C6DevKitC1Profile();
+    auto oled = makeLcd1602("oled", 23, 22, 0x27);
+    oled.type = PeripheralType::LCD;
+    oled.params.lcd.interface = 2;
+    auto overlap = run(c6, &oled, 1, makeLcd1602("backpack", 23, 22, 0x3C));
+    assert(!overlap.allowed && overlap.hasIssue(PreflightIssueCode::I2C_ADDRESS_CONFLICT));
+    assert(run(c6, &oled, 1, makeLcd1602("backpack", 23, 22, 0x27)).allowed);
     PeripheralConfig existing[] = {makeI2c("sensor-a", 23, 22, 0x68)};
 
     PeripheralConfig shared = makeI2c("sensor-b", 23, 22, 0x76);
@@ -386,6 +392,24 @@ void testI2cSharingAndAddressExclusion() {
     result = run(c6, existing, 1, wrongPins);
     assert(!result.allowed);
     assert(result.hasIssue(PreflightIssueCode::I2C_BUS_PINS_MISMATCH));
+}
+
+void testMixedBusConflictRecovery() {
+    const auto& profile = getEsp32C6DevKitC1Profile();
+    PeripheralConfig live[] = {
+        makeI2c("meter", 23, 22, 0x40), makeI2c("clock", 23, 22, 0x68),
+        makeSpi("display", 20, 19, 21, 18), makeUart("link", 2, 3)
+    };
+    for (int cycle = 0; cycle < 32; ++cycle) {
+        auto result = run(profile, live, 4, makeI2c("second", 23, 22, 0x40));
+        assert(!result.allowed && result.hasIssue(PreflightIssueCode::I2C_ADDRESS_CONFLICT));
+        result = run(profile, live, 4, makeSpi("card", 20, 19, 21, 18));
+        assert(!result.allowed && result.hasIssue(PreflightIssueCode::SPI_CS_CONFLICT));
+        assert(!run(profile, live, 4, makeGpio("relay", 22)).allowed);
+        assert(!run(profile, live, 4, makeGpio("relay", 3)).allowed);
+        assert(run(profile, live, 4, makeSpi("card", 20, 19, 21, 10)).allowed);
+        assert(run(profile, live, 4, makeI2c("second", 23, 22, 0x41)).allowed);
+    }
 }
 
 void testSpiSharingAndCsExclusion() {
@@ -585,6 +609,17 @@ void testDisplayClaimsSpiTouchAndBacklightResources() {
     assert(hasSpiBus && hasSpiCs && hasI2cBus);
     assert(hasPrimaryTouchAddress && hasSecondaryTouchAddress);
     assert(hasBacklightChannel);
+#if FASTBEE_ENABLE_CST816D
+    auto capacitive = display;
+    strcpy(capacitive.params.display.touchBackend, "cst816d");
+    strcpy(capacitive.params.display.controlBackend, "none");
+    PeripheralConfig owner[] = {makeI2c("existing", 32, 33, 0x15)};
+    result = run(pz, owner, 1, capacitive);
+    assert(!result.allowed && result.hasIssue(PreflightIssueCode::I2C_ADDRESS_CONFLICT));
+    owner[0] = makeI2c("other", 32, 33, 0x14);
+    result = run(pz, owner, 1, capacitive);
+    assert(result.allowed && result.hasIssue(PreflightIssueCode::RESOURCE_SHARED));
+#endif
 
     PeripheralConfig sharedI2c[] = {makeI2c("sensor", 32, 33, 0x76)};
     result = run(pz, sharedI2c, 1, display);
@@ -686,6 +721,32 @@ void testRgbDisplaySharesI2cButOwnsAllDataAndCommandPins() {
     };
     result = runRgb(nullptr, 0, display);
     assert(result.allowed);
+#if FASTBEE_ENABLE_RGB_800X480
+    auto wide = display;
+    auto& panel = wide.params.display;
+    strcpy(panel.driver, "rgb565");
+    strcpy(panel.rgbInitProfile, "rgb_800x480");
+    strcpy(panel.controlBackend, "none");
+    panel.width = 800;
+    panel.rgbFrequency = 18000000;
+    panel.hsyncPulseWidth = panel.vsyncPulseWidth = 1;
+    panel.hsyncFrontPorch = 20; panel.hsyncBackPorch = 40;
+    panel.vsyncFrontPorch = 5; panel.vsyncBackPorch = 10;
+    panel.pclkActiveNeg = true;
+    panel.controlAddress = panel.controlResetMask = panel.controlEnableMask = panel.controlInactiveMask = 0;
+    panel.cs = panel.mosi = panel.sclk = panel.controlSda = panel.controlScl = -1;
+    assert(panel.matchesRgb800());
+    auto proof = runRgb(nullptr, 0, wide);
+    assert(proof.allowed);
+    for (size_t i = 0; i < proof.claimCount; ++i) {
+        assert(proof.claims[i].kind != ResourceKind::SPI_BUS && proof.claims[i].kind != ResourceKind::SPI_CS);
+    }
+    panel.touchSda = -1;
+    assert(runRgb(nullptr, 0, wide).hasIssue(PreflightIssueCode::PIN_REQUIRED));
+    panel.touchSda = 15;
+    panel.rgbPclk = panel.rgbHsync;
+    assert(runRgb(nullptr, 0, wide).hasIssue(PreflightIssueCode::PIN_DUPLICATED));
+#endif
     cfg.controlTouchIntMask=0x04;
     assert(runRgb(nullptr,0,display).allowed);
     for(uint8_t invalidMask : {uint8_t(0x06),uint8_t(0x20),uint8_t(0x40)}) {
@@ -880,6 +941,7 @@ int main() {
     testPinPoliciesAndCapabilities();
     testExistingRiskDiagnosticsDoNotLeakIntoCandidatePreflight();
     testI2cSharingAndAddressExclusion();
+    testMixedBusConflictRecovery();
     testMcpAndPcfResourceReferences();
     testSpiSharingAndCsExclusion();
     testC6ExclusiveResourcesAndSdspiOnly();

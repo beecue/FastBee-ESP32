@@ -93,6 +93,13 @@ static void states() {
     assert(!registry.observe("missing").observed() && reads == before);
 }
 static void coverage() {
+    // Admission or media status alone cannot prove a running driver instance.
+    for (const auto* key : {"modbusSlave", "uartFrames", "loraUart", "sdBackground", "sdAudio"}) {
+        assert(!FeatureInstanceRegistry::instance().observe(key).observed());
+        assert(std::string(missingFeatureInstanceReason(key, true)) == "owner_snapshot_unavailable");
+        assert(std::string(missingFeatureInstanceReason(key, false)) == "not_compiled");
+        assert(missingFeatureInstanceScope(key) == FeatureInstanceScope::DriverInitialization);
+    }
     for (const auto* key : {"ds1302", "rfid", "ethernet", "ioExpander", "i2cSensors",
             "lcd", "lcd1602", "irRemote", "rfLearn", "ruleScript", "screenPanel", "ds18b20", "neopixel", "sevenSegment",
             "mdns", "fileLogging", "userAdmin", "commandScript",

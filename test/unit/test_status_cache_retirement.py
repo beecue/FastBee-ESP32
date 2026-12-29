@@ -52,6 +52,9 @@ struct AsyncAbstractResponse {
     def test_guard_invalidates_fresh_body(self):
         self.check(self.binary, "critical")
 
+    def test_feature_mask_change_invalidates_cache_before_ttl(self):
+        self.check(self.binary, "features")
+
     def test_reader_survives_expiry_and_releases_on_last_byte(self):
         self.check(self.binary, "slow")
 
@@ -105,6 +108,11 @@ static unsigned long nowMs = 100;
 static std::weak_ptr<String> previous;
 static bool slow = false;
 namespace FastBee {
+struct RuntimeFeatureManager {
+    uint32_t enabledMask = 1;
+    static RuntimeFeatureManager& instance() { static RuntimeFeatureManager current; return current; }
+    const RuntimeFeatureManager& captureUserConfig() const { return *this; }
+};
 JsonDocument makeJsonDocument() {
     // At allocation time the reader may own the old bytes, the cache may not.
     assert(!route._statusCache.valid && !route._statusCache.json);
@@ -135,6 +143,8 @@ int main(int argc, char** argv) {
     assert(hit.code == 200 && hit.take(64) == body && builds == 1);
     if (mode == "critical")
         FastBeeFramework::getInstance()->monitor.level = MemoryGuardLevel::CRITICAL;
+    else if (mode == "features")
+        FastBee::RuntimeFeatureManager::instance().enabledMask |= uint32_t{1} << 31;
     else
         ++nowMs;  // exactly TTL, relative to the original build
 
@@ -152,6 +162,15 @@ int main(int argc, char** argv) {
     assert(fresh.code == 200 && builds == (mode == "overflow" ? 3U : 2U));
     assert(fresh.take(64) == "{\"generation\":" + std::to_string(builds) + "}");
     assert(route._statusCache.valid && allocator.live.empty());
+    if (mode == "features") {
+        AsyncWebServerRequest stable;
+        route.handleSystemStatus(&stable);
+        assert(stable.code == 200 && stable.take(64) == "{\"generation\":2}" && builds == 2);
+        FastBee::RuntimeFeatureManager::instance().enabledMask = 1;
+        AsyncWebServerRequest reverted;
+        route.handleSystemStatus(&reverted);
+        assert(reverted.code == 200 && reverted.take(64) == "{\"generation\":3}" && builds == 3);
+    }
     if (slow) {
         assert(!previous.expired());
         assert(first.take(64) == body.substr(prefix));

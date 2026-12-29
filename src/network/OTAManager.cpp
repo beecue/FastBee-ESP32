@@ -20,6 +20,9 @@ OTAManager::~OTAManager() { featureOwner_.retiring(); }
 #include "core/MemoryBudget.h"
 #include "core/FastBeeFramework.h"
 #include "network/NetworkManager.h"
+#if FASTBEE_ENABLE_WIFI_CSI || FASTBEE_ENABLE_ESP_NOW
+#include "network/WifiTrialRadio.h"
+#endif
 #include "protocols/FastBeeOTAProtocol.h"
 #if FASTBEE_ENABLE_HEALTH_MONITOR
 #include "systems/HealthMonitor.h"
@@ -60,6 +63,16 @@ static bool s_otaUrlTaskActive = false;
 static bool s_otaSessionStarting = false;
 
 namespace {
+#if FASTBEE_ENABLE_WIFI_CSI || FASTBEE_ENABLE_ESP_NOW
+// 先占 OTA 入口，再检查无线试验。两边均不得持有自己的锁调用对方。
+bool rejectForWifiTrial() {
+    if (!FastBee::WifiTrialRadio::reserved()) return false;
+    FastBee::WifiTrialRadio::cancel();
+    otaErrorMessage = "Wireless trial stopping, retry OTA";
+    return true;
+}
+#endif
+
 extern const uint8_t x509_crt_bundle_start[] asm("_binary_x509_crt_bundle_start");
 extern const uint8_t x509_crt_bundle_end[] asm("_binary_x509_crt_bundle_end");
 
@@ -165,6 +178,12 @@ bool OTAManager::beginOTA(size_t expectedSize) {
         s_otaSessionStarting = false;
         portEXIT_CRITICAL(&s_otaSpawnMux);
     };
+#if FASTBEE_ENABLE_WIFI_CSI || FASTBEE_ENABLE_ESP_NOW
+    if (rejectForWifiTrial()) {
+        releaseStartClaim();
+        return false;
+    }
+#endif
 
     // OTA 分片预检：4MB 等单应用分片表没有 ota_1，无法双分片升级，提前返回明确错误
     // （esp_ota_get_next_update_partition 在单应用布局会回绕返回运行中的 app0，不可用于判断）
@@ -304,7 +323,11 @@ void OTAManager::cancelOTA() {
 // 状态 JSON（扁平结构，供测试与脚本使用）
 String OTAManager::getStatusJSON() const {
     JsonDocument doc;
+#if FASTBEE_ENABLE_WIFI_CSI || FASTBEE_ENABLE_ESP_NOW
+    doc["inProgress"] = isOTAInProgress();
+#else
     doc["inProgress"] = otaInProgress;
+#endif
     doc["progress"] = progress;
     doc["currentSize"] = (unsigned long)currentSize;
     doc["totalSize"] = (unsigned long)totalExpected;
@@ -453,7 +476,11 @@ void OTAManager::handleOTAStatus(AsyncWebServerRequest *request) {
     checkStalledUpload();
     JsonDocument doc;  // ArduinoJson 7.x 弹性分配，OTA 状态响应 <256B
 
+#if FASTBEE_ENABLE_WIFI_CSI || FASTBEE_ENABLE_ESP_NOW
+    doc["in_progress"] = isOTAInProgress();
+#else
     doc["in_progress"] = otaInProgress;
+#endif
     doc["start_time"] = otaStartTime;
     doc["elapsed_ms"] = millis() - otaStartTime;
     doc["current_size"] = currentSize;
@@ -708,6 +735,14 @@ bool OTAManager::startOTAAsync(const String& url,
         LOG_WARNING("OTAManager: OTA already in progress, async start rejected");
         return false;
     }
+#if FASTBEE_ENABLE_WIFI_CSI || FASTBEE_ENABLE_ESP_NOW
+    if (rejectForWifiTrial()) {
+        portENTER_CRITICAL(&s_otaSpawnMux);
+        s_otaUrlTaskActive = false;
+        portEXIT_CRITICAL(&s_otaSpawnMux);
+        return false;
+    }
+#endif
 
     OtaUrlTaskParams* params = new (std::nothrow) OtaUrlTaskParams{
         this, url, progressCallback, completionCallback, rebootOnSuccess};
@@ -755,6 +790,15 @@ uint8_t OTAManager::getProgress() const {
 bool OTAManager::isOTAInProgress() const {
     return otaInProgress;
 }
+
+#if FASTBEE_ENABLE_WIFI_CSI || FASTBEE_ENABLE_ESP_NOW
+bool OTAManager::busyForWifiTrial() const {
+    portENTER_CRITICAL(&s_otaSpawnMux);
+    const bool busy = otaInProgress || s_otaSessionStarting || s_otaUrlTaskActive;
+    portEXIT_CRITICAL(&s_otaSpawnMux);
+    return busy;
+}
+#endif
 
 // 获取已上传大小
 size_t OTAManager::getCurrentSize() const {

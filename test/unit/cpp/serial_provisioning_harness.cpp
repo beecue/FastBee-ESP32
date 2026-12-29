@@ -21,12 +21,18 @@ class FBNetworkManager {
 public:
     enum class WifiProvisioningState : uint8_t { IDLE, CONNECTING, CONNECTED, FAILED };
 
-    bool beginWifiProvisioning(const String& ssid, const String& password, String& error) {
+    bool readWifiProvisioningTrial(uint32_t trial, WifiProvisioningState& result, String& error) const {
+        result = trial == static_cast<uint32_t>(calls) ? state : WifiProvisioningState::IDLE;
+        error = failure;
+        return true;
+    }
+    bool beginWifiProvisioning(const String& ssid, const String& password, String& error, uint32_t* trial) {
         ++calls;
         lastSsid = ssid;
         lastPassword = password;
         error = rejection;
         if (!rejection.isEmpty()) return false;
+        *trial = calls;
         state = WifiProvisioningState::CONNECTING;
         return true;
     }
@@ -100,6 +106,8 @@ int main() {
     assert(manager.calls == 0);
     assert(Serial.outputCapture().find("\"state\":\"ready\"") != std::string::npos);
     assert(Serial.outputCapture().find("device-test") != std::string::npos);
+    assert(Serial.outputCapture().find("\"chip\"") != std::string::npos);
+    assert(Serial.outputCapture().find("\"firmwareVersion\"") != std::string::npos);
     clearIo();
 
     Serial.injectInput(initialHello);
@@ -202,10 +210,40 @@ int main() {
     clearIo();
     SerialProvisioningService disconnectedStaService;
     disconnectedStaService.begin(manager);
-    assert(disconnectedStaService.acceptsRequests());
+    assert(!disconnectedStaService.acceptsRequests());
+    assert(!disconnectedStaService.beginWhenStaConnected());
     Serial.injectInput("{\"fastbee\":\"serial-provision-v1\",\"op\":\"hello\",\"requestId\":\"bbbbbbbbbbbbbbbb\"}\n");
+    Serial.injectInput(request);
     disconnectedStaService.update();
+    assert(Serial.outputCapture().empty());
+    assert(manager.calls == 1);
+    clearIo();
+
+    WiFi.mode(WIFI_AP_STA);
+    SerialProvisioningService mixed;
+    mixed.begin(manager);
+    assert(mixed.acceptsRequests());
+    Serial.injectInput(initialHello);
+    mixed.update();
     assert(Serial.outputCapture().find("\"state\":\"ready\"") != std::string::npos);
+    clearIo();
+    // Another interface's trial must not be reported against our hello request.
+    manager.state = FBNetworkManager::WifiProvisioningState::CONNECTED;
+    WiFi.setConnected(true);
+    mixed.update();
+    assert(!mixed.acceptsRequests());
+    assert(Serial.outputCapture().empty());
+    manager.state = FBNetworkManager::WifiProvisioningState::IDLE;
+    WiFi.setConnected(false);
+    SerialProvisioningService expired;
+    expired.begin(manager);
+    Serial.injectInput(request.substr(0, split));
+    expired.update();
+    fakeNow += 600000UL;
+    Serial.injectInput(request.substr(split));
+    expired.update();
+    assert(manager.calls == 1);
+    assert(Serial.outputCapture().empty());
 
     clearIo();
     WiFi.mode(WIFI_AP);
@@ -220,6 +258,12 @@ int main() {
     assert(oversizedManager.calls == 1);
     assert(Serial.outputCapture().find("FRAME_TOO_LARGE") != std::string::npos);
     assert(Serial.outputCapture().find("secret") == std::string::npos);
+    clearIo();
+    ++oversizedManager.calls;
+    oversizedManager.state = FBNetworkManager::WifiProvisioningState::CONNECTED;
+    oversizedService.update();
+    assert(Serial.outputCapture().find("RESULT_UNKNOWN") != std::string::npos);
+    assert(Serial.outputCapture().find("\"connected\"") == std::string::npos);
 
     return 0;
 }

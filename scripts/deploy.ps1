@@ -18,7 +18,15 @@ param(
 
     [string]$DataDir = "",
 
-    [int]$Baud = 115200
+    [int]$Baud = 115200,
+    [ValidateSet("idf", "pio")]
+    [string]$Framework = "idf",
+    [switch]$UseExistingBuild,
+    [switch]$ReplaceDeviceConfiguration,
+    [string]$FieldBackup,
+    [string]$ExpectedMacSha256,
+    [string]$ExpectedBackupSha256,
+    [int]$ExpectedPsramMiB = -1
 )
 
 $ErrorActionPreference = "Stop"
@@ -33,8 +41,6 @@ if (-not (Test-Path -LiteralPath $script:PioRunnerPath)) {
 }
 . $script:PioRunnerPath
 Initialize-PioRunner
-$script:PenvDir = Join-Path $env:USERPROFILE ".platformio\penv"
-$script:PenvScripts = Join-Path $script:PenvDir "Scripts"
 
 # 平台检测：$IsWindows 在 PowerShell 7+ 内置，Windows PowerShell 5.1 中不存在（默认 true）
 $IsWin = if (Test-Path Variable:IsWindows) { $IsWindows } else { $true }
@@ -113,64 +119,6 @@ function Write-PioConsoleRecord {
     }
 }
 
-# ─── 清理残留进程（避免"另一个程序正在使用此文件"错误）───────────────
-function Kill-StaleProcesses {
-    # 文件锁冲突主要发生在 Windows，Linux/macOS 下进程结束后文件锁自动释放
-    if (-not $IsWin) { return }
-
-    $killed = 0
-    # 仅清理与本仓库 .pio 路径相关的进程，避免误杀其他工作区的编译。
-    $ownPioRoot = [System.IO.Path]::GetFullPath((Join-Path $ProjectDir ".pio")).TrimEnd('\')
-    # 进程名称列表：esptool、PlatformIO python、xtensa 工具链（gcc/ar/ld 等）
-    $procNames = @('esptool', 'python', 'xtensa-esp-elf-gcc', 'xtensa-esp-elf-g++', 'xtensa-esp-elf-ar', 'xtensa-esp-elf-ld')
-    foreach ($name in $procNames) {
-        Get-Process -Name $name -ErrorAction SilentlyContinue | ForEach-Object {
-            # python 仅清理 .platformio 路径下的，避免误杀用户进程
-            if ($name -eq 'python') {
-                if ($_.Path -notlike '*\.platformio*') { return }
-                # penv python 同样用于本仓长期任务（monitor-device-candidate.py、
-                # 串口监视等），其解释器路径也含 .platformio。仅当命令行确属构建
-                # 活动（platformio/scons/.pio 构建树）才清理，防止误杀观测窗口。
-                $cmdLine = (Get-CimInstance Win32_Process -Filter "ProcessId=$($_.Id)" -ErrorAction SilentlyContinue).CommandLine
-                if (-not $cmdLine -or $cmdLine -notmatch '-m platformio|platformio\.py|scons|[\\/]\.pio[\\/]') { return }
-            }
-            Write-Host "  Killing stale $name (PID $($_.Id))" -ForegroundColor Yellow
-            Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue
-            $killed++
-        }
-    }
-
-    # 清理从本仓库 .pio/build/ 目录运行的任意进程（如 native 测试产物 program.exe）。
-    # 匹配必须命中本仓库绝对路径前缀，其他工作区的同名进程不受影响。
-    Get-Process -ErrorAction SilentlyContinue | Where-Object {
-        $_.Path -and ($_.Path.StartsWith($ownPioRoot, [System.StringComparison]::OrdinalIgnoreCase))
-    } | ForEach-Object {
-        Write-Host "  Killing stale build output $($_.ProcessName) (PID $($_.Id))" -ForegroundColor Yellow
-        Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue
-        $killed++
-    }
-
-    if ($killed -gt 0) {
-        Write-Host "  Cleaned $killed stale process(es), waiting for file locks to release..." -ForegroundColor Yellow
-        Start-Sleep -Seconds 2
-    }
-}
-
-function Clear-NativeBuildOutput {
-    # 清理 native 测试产物（防止 .pio/build/native/program 被锁定
-    # 导致 PlatformIO 无法清理构建目录，报 WinError 5 拒绝访问）
-    $nativeDir = Join-Path (Join-Path (Join-Path $ProjectDir ".pio") "build") "native"
-    if (Test-Path -LiteralPath $nativeDir -PathType Container) {
-        Remove-Item -LiteralPath $nativeDir -Recurse -Force -ErrorAction SilentlyContinue
-        # 如果删除失败（文件被杀毒软件/索引服务锁定），等待后重试
-        if (Test-Path -LiteralPath $nativeDir -PathType Container) {
-            Write-Host "  Waiting 3s for native build dir lock to release..." -ForegroundColor Yellow
-            Start-Sleep -Seconds 3
-            Remove-Item -LiteralPath $nativeDir -Recurse -Force -ErrorAction SilentlyContinue
-        }
-    }
-}
-
 function Initialize-PlatformIoDataDir {
     if ([string]::IsNullOrWhiteSpace($DataDir)) {
         if (-not [string]::IsNullOrWhiteSpace($env:PLATFORMIO_DATA_DIR)) {
@@ -218,12 +166,7 @@ function Test-BuildCacheIntegrity {
         Write-Host "[Integrity] Build cache corrupted for $BuildEnv (sconsign database missing)." -ForegroundColor Yellow
         Write-Host "[Integrity] Removing build directory to recover..." -ForegroundColor Yellow
         Remove-Item -LiteralPath $buildDir -Recurse -Force -ErrorAction SilentlyContinue
-        # 如果删除失败（如文件被锁定），重新清理进程后再试
-        if (Test-Path -LiteralPath $buildDir -PathType Container) {
-            Write-Host "[Integrity] Directory locked, re-cleaning stale processes..." -ForegroundColor Yellow
-            Kill-StaleProcesses
-            Remove-Item -LiteralPath $buildDir -Recurse -Force -ErrorAction SilentlyContinue
-        }
+        if (Test-Path -LiteralPath $buildDir) { throw "Build cache is still in use." }
         return
     }
 
@@ -261,19 +204,6 @@ function Test-BuildCacheIntegrity {
     }
 }
 
-# ─── SCons 签名数据库完整性快速检测 ────────────────────────────────────
-function Test-SconsignIntact {
-    param([string]$BuildEnv)
-
-    $buildDir = Join-Path (Join-Path (Join-Path $ProjectDir ".pio") "build") $BuildEnv
-    if (-not (Test-Path -LiteralPath $buildDir -PathType Container)) { return $true }
-    $sconsignFiles = Get-ChildItem -LiteralPath $buildDir -Filter ".sconsign*.dblite" -ErrorAction SilentlyContinue
-    return ($sconsignFiles -and $sconsignFiles.Count -gt 0)
-}
-
-# ─── 带自动重试的 PlatformIO 构建/上传 ──────────────────────────────────
-# PowerShell wraps native stderr as ErrorRecord on Windows. Keep the console
-# concise, but persist both streams and always surface stderr on failures.
 function Invoke-PioCmd {
     param(
         [string[]]$PioArgs,
@@ -415,46 +345,7 @@ function Invoke-FastBeePioBuild {
     }
 
     if ($isUpload) {
-        # 检测是否为编译阶段错误(upload 命令内部会先触发编译)
-        $sconsignCorrupted = -not (Test-SconsignIntact -BuildEnv $envArg)
-
-        if ($sconsignCorrupted) {
-            # 编译缓存损坏 → 删除构建目录后重新编译再上传
-            Write-Host ""
-            Write-Host "[Retry] Build cache corrupted during upload (sconsign missing), cleaning and rebuilding..." -ForegroundColor Yellow
-            if ($envArg) {
-                $buildDir = Join-Path (Join-Path (Join-Path $ProjectDir ".pio") "build") $envArg
-                if (Test-Path -LiteralPath $buildDir -PathType Container) {
-                    Remove-Item -LiteralPath $buildDir -Recurse -Force -ErrorAction SilentlyContinue
-                }
-            }
-            Kill-StaleProcesses
-            Write-Host ""
-            $retryStart = Get-Date
-            $retryResult = Invoke-PioCmd -PioArgs $Arguments
-            if ($retryResult.ExitCode -ne 0) {
-                throw "Upload failed after clean rebuild: pio $($Arguments -join ' ')`n  Initial PIO log: $($firstResult.LogPath)`n  Retry PIO log: $($retryResult.LogPath)"
-            }
-            $retryElapsed = (Get-Date) - $retryStart
-            Write-Host "[Retry] Upload succeeded after clean rebuild ($($retryElapsed.TotalSeconds.ToString('0.0'))s)." -ForegroundColor Green
-            return
-        }
-
-        # 纯上传失败(串口/连接问题) → 等串口稳定后直接重试
-        # 注意:此处不能调用 Kill-StaleProcesses,否则会杀掉正在维护
-        # sconsign 数据库的 python 进程,导致重试时编译缓存损坏。
-        Write-Host ""
-        Write-Host "[Retry] Upload failed, waiting 5s for serial port to stabilize..." -ForegroundColor Yellow
-        Start-Sleep -Seconds 5
-        Write-Host ""
-        $retryStart = Get-Date
-        $retryResult = Invoke-PioCmd -PioArgs $Arguments
-        if ($retryResult.ExitCode -ne 0) {
-            throw "Upload failed after retry: pio $($Arguments -join ' ')`n  Initial PIO log: $($firstResult.LogPath)`n  Retry PIO log: $($retryResult.LogPath)"
-        }
-        $retryElapsed = (Get-Date) - $retryStart
-        Write-Host "[Retry] Upload succeeded on second attempt ($($retryElapsed.TotalSeconds.ToString('0.0'))s)." -ForegroundColor Green
-        return
+        throw "Upload failed. Check device identity and flash state before retrying. PIO log: $($firstResult.LogPath)"
     }
 
     # 编译失败 → 删除构建目录后重试一次
@@ -466,7 +357,6 @@ function Invoke-FastBeePioBuild {
             Remove-Item -LiteralPath $buildDir -Recurse -Force -ErrorAction SilentlyContinue
         }
     }
-    Kill-StaleProcesses
 
     Write-Host ""
     $retryStart = Get-Date
@@ -507,12 +397,9 @@ function Repair-RequestedBuildArtifacts {
     $filesystemPath = Join-Path $buildDir "littlefs.bin"
     $firmwarePath = Join-Path $buildDir "firmware.bin"
 
-    # buildfs runs before the application build. A clean-rebuild retry of the
-    # latter can therefore delete littlefs.bin, while the filesystem archive
-    # may still contain a factory image merged with an older firmware.bin.
-    # Refresh buildfs after firmware and repeat the bounded repair if either
-    # stage had to clean the shared environment directory.
-    $refreshFilesystem = $RequireFilesystem -and $RequireFirmware
+    # Only uploads run the filesystem first. Refresh their archive after
+    # uploading the app, or whenever recovery has rebuilt missing firmware.
+    $refreshFilesystem = -not $BuildOnly -and $RequireFilesystem -and $RequireFirmware
     for ($attempt = 1; $attempt -le 3; $attempt++) {
         $firmwareMissing = $RequireFirmware -and -not (Test-NonEmptyBuildArtifact -Path $firmwarePath)
         if ($firmwareMissing) {
@@ -598,8 +485,21 @@ $firmwareLock = Enter-FastBeeFirmwareBuildLock `
     -Environment $Env `
     -Port $Port
 try {
-Kill-StaleProcesses
-Clear-NativeBuildOutput
+$fieldMode = $Framework -eq "idf" -or $FieldBackup -or $ExpectedMacSha256 -or $ExpectedBackupSha256 -or $ExpectedPsramMiB -ge 0
+if (-not $BuildOnly -and [string]::IsNullOrWhiteSpace($Port)) { throw "An explicit -Port is required for upload." }
+if ($ReplaceDeviceConfiguration -and ($fieldMode -or $UseExistingBuild -or $SkipFs -or $BuildOnly)) {
+    throw "-ReplaceDeviceConfiguration is only valid for an explicit PIO configuration upload."
+}
+if (-not $BuildOnly -and -not $fieldMode -and -not $ReplaceDeviceConfiguration) {
+    throw "Bare PIO uploads can overwrite field data. For PIO rollback supply the same-board backup and identity parameters."
+}
+if ($fieldMode) {
+    if ($DataDir -or $SkipWeb) { throw "IDF uses frozen Web inputs. Use -Framework pio for custom data staging." }
+    if (-not $BuildOnly -and (-not $FieldBackup -or $ExpectedMacSha256 -notmatch '^[0-9a-f]{64}$' -or
+            $ExpectedBackupSha256 -notmatch '^[0-9a-f]{64}$' -or $ExpectedPsramMiB -lt 0)) {
+        throw "Field deployment requires -FieldBackup, -ExpectedBackupSha256, -ExpectedMacSha256 and -ExpectedPsramMiB."
+    }
+} elseif ($UseExistingBuild) { throw "-UseExistingBuild requires audited IDF/PIO artifacts." }
 Initialize-PlatformIoDataDir
 
 if (-not $SkipDoctor) {
@@ -629,6 +529,32 @@ if ($Port) {
 }
 Write-Host "  Mode        : $(if ($BuildOnly) { 'build only' } else { 'build and upload' })"
 
+Write-Host "  Framework   : $Framework"
+if ($fieldMode) {
+    $python = $env:FASTBEE_IDF_PYTHON
+    if (-not $python) {
+        $python = if ($IsWin) { ".pio/idf-venv/Scripts/python.exe" } else { ".pio/idf-venv/bin/python" }
+    }
+    if (-not $UseExistingBuild) {
+        foreach ($mode in "build", "compare") {
+            & node scripts/optional-idf.js $mode $Env
+            if ($LASTEXITCODE -ne 0) { throw "IDF $mode failed for $Env." }
+        }
+    }
+    $receipt = & $python -B scripts/idf/artifacts.py $Env
+    if ($LASTEXITCODE -ne 0) { throw "IDF artifact verification failed." }
+    $candidate = $receipt | ConvertFrom-Json
+    if ($candidate.env -ne $Env -or -not $candidate.build) { throw "Invalid IDF artifact receipt." }
+    Write-Host "  Audited run : $($candidate.run)"
+    if (-not $BuildOnly) {
+        $upload = @($Env, $Framework.ToLowerInvariant(), $candidate.build, $Port, $FieldBackup,
+            $ExpectedBackupSha256, $ExpectedMacSha256, $ExpectedPsramMiB)
+        if ($SkipFs) { $upload += "--skip-fs" }
+        if ($SkipFirmware) { $upload += "--skip-firmware" }
+        & $python -B scripts/idf/deploy.py @upload
+        if ($LASTEXITCODE -ne 0) { throw "Field deployment failed. Inspect the last receipt before any recovery." }
+    }
+} else {
 Test-BuildCacheIntegrity -BuildEnv $Env
 
 # ─── Web 资源检查：若 data/www 缺少 .gz 文件则自动生成 ──────────────
@@ -644,23 +570,22 @@ if (-not $SkipFs -and -not $SkipWeb) {
     }
 }
 
-if (-not $SkipFs) {
-    if ($BuildOnly) {
+if ($BuildOnly) {
+    # The S3 PSRAM bus check in buildfs reads FrameworkArduino/main.cpp.d.
+    if (-not $SkipFirmware) {
+        Invoke-FastBeePioBuild -Arguments @("run", "-e", $Env)
+    }
+    if (-not $SkipFs) {
         Invoke-FastBeePioBuild -Arguments @("run", "-e", $Env, "--target", "buildfs")
     }
-    else {
+} else {
+    if (-not $SkipFs) {
         Invoke-FastBeePioBuild -Arguments (Add-UploadPort @("run", "-e", $Env, "--target", "uploadfs"))
         # uploadfs 完成后板子会重启，等待串口稳定再进行下一步
         Write-Host "Waiting 3s for board to reset after uploadfs..." -ForegroundColor DarkGray
         Start-Sleep -Seconds 3
     }
-}
-
-if (-not $SkipFirmware) {
-    if ($BuildOnly) {
-        Invoke-FastBeePioBuild -Arguments @("run", "-e", $Env)
-    }
-    else {
+    if (-not $SkipFirmware) {
         Invoke-FastBeePioBuild -Arguments (Add-UploadPort @("run", "-e", $Env, "--target", "upload"))
     }
 }
@@ -669,13 +594,11 @@ Repair-RequestedBuildArtifacts `
     -BuildEnv $Env `
     -RequireFilesystem (-not $SkipFs) `
     -RequireFirmware (-not $SkipFirmware)
+}
 
 Write-Host ""
 Write-Host "Deploy step completed." -ForegroundColor Green
-}
-finally {
-    Exit-FastBeeFirmwareBuildLock -Handle $firmwareLock
-}
+
 
 if ($VerifyWeb -and -not $BuildOnly) {
     Test-DeviceWebAssets -Address $DeviceIP
@@ -687,4 +610,8 @@ if ($Monitor -and -not $BuildOnly) {
         $monitorArgs += @("-p", $Port)
     }
     Invoke-FastBeePio -Arguments $monitorArgs -ShowAllConsole
+}
+}
+finally {
+    Exit-FastBeeFirmwareBuildLock -Handle $firmwareLock
 }

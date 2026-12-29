@@ -56,6 +56,8 @@ class SpiInitializerTests(unittest.TestCase):
                  'bool SDCardManager::ensureMountedLocked(String& errorMsg)'),
                 ('SD_FAILURE', 'src/peripherals/SDCardManager.cpp',
                  'void SDCardManager::recordIoFailureLocked(const String& errorMsg)'),
+                ('TFT_SUPPORT', 'src/screen/SpiTftDisplayBackend.cpp',
+                 'bool supportedSpiPanel(const DisplayConfigParams& config)'),
                 ('TFT', 'src/screen/SpiTftDisplayBackend.cpp',
                  'bool begin(const DisplayConfigParams& config, String& error) override')]:
             body = method(path, signature).replace(' override', '')

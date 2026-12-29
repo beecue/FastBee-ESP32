@@ -75,18 +75,7 @@ function _bootApp() {
         Notification.init();
     }
 
-    // 加载保存的登录信息
-    var savedUsername = localStorage.getItem('username');
-    var savedPassword = localStorage.getItem('password');
-    var remember = localStorage.getItem('remember') === 'true';
-
-    if (savedUsername && savedPassword && remember) {
-        document.getElementById('username').value = savedUsername;
-        document.getElementById('password').value = savedPassword;
-        document.getElementById('remember').checked = true;
-    }
-
-    // 初始化应用
+    // 登录表单由会话模块初始化，禁用存储时也要正常启动。
     AppState.init();
 
     // 暴露全局 app 引用，供表格内 onclick 使用

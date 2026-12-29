@@ -78,7 +78,7 @@ def pio_options(archive):
     return items("BUILD_FLAGS"), defines
 
 
-def check_options(command, unit, expected=None):
+def check_options(command, unit, expected=None, *, single_partition=False):
     # GCC applies -D/-U and conflicting LTO switches in command-line order.
     # Only consume options here. Use compile_commands.file for Windows paths.
     options = shlex.split(command)
@@ -107,6 +107,11 @@ def check_options(command, unit, expected=None):
     if expected is None:
         if plugin != "-fuse-linker-plugin" or type_check != "-Werror=lto-type-mismatch":
             raise ValueError("Missing IDF LTO link options")
+        partitions = [arg for arg in options if arg.startswith("-flto-partition=")]
+        counts = [arg for arg in options if arg.startswith(("--param=lto-partitions=", "lto-partitions="))]
+        if (partitions != (["-flto-partition=one"] if single_partition else [])
+                or counts != ([] if single_partition else ["--param=lto-partitions=8"])):
+            raise ValueError(f"IDF LTO partition mismatch for {unit}")
     elif actual != expected:
         raise ValueError(f"IDF definitions mismatch for {unit}: {sorted(diff(expected, actual))}")
     elif unit.endswith((".cpp", ".cc", ".cxx")):
@@ -203,7 +208,7 @@ def source_units(ctx, built, pio_map, idf_map, idf_dir, defines):
             raise ValueError("Missing newlib per-file hardware atomic option")
     ninja = (idf_dir / "build.ninja").read_text(encoding="utf-8")
     flags = next((line for line in ninja.splitlines() if "LINK_FLAGS" in line and "--wrap=dns_clear_cache" in line), "")
-    check_options(flags, "firmware.elf")
+    check_options(flags, "firmware.elf", single_partition=ctx["env"] in ("esp32c3-F4R0", "esp32c6-F4R0"))
     stacks = source_stack_sizes((source / "main.cpp").read_text(encoding="utf-8-sig"),
                                 (deps / "AsyncTCP/src/AsyncTCP.h").read_text(encoding="utf-8-sig"), defines)
     return {"project": sorted(project_units), "thirdParty": sorted(third), "framework": sorted(bundled),
@@ -301,7 +306,8 @@ def markdown(report):
         "", "Xtensa 逐项核验辅助函数的正向派发和硬件指令。RISC-V 不使用 s32c1i。", "",
         "镜像与工具摘要、配置差异、链接成员、反汇编和资源摘要见 [compare.json](compare.json)。"
         "升级 SDK 时需复核组件、编译选项、依赖及启动语义。"
-        "实机、运行时堆、连续块和长期稳定性均未验证，保留默认 Arduino 入口。",
+        "默认构建采用 ESP-IDF，Arduino 作为组件。PlatformIO 用于同源对照和显式回退。"
+        "本报告只覆盖离线构建，实机启动、运行时堆、连续块和长期稳定性须单独验证。",
     ])
     return "\n".join(lines) + "\n"
 

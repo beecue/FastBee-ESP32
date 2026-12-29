@@ -11,6 +11,24 @@
 #ifndef FEATURE_FLAGS_H
 #define FEATURE_FLAGS_H
 
+// No shipping profile has measured camera costs yet. The independent IDF
+// component probe does not advertise a FastBee camera capability.
+#ifndef FASTBEE_ENABLE_CAMERA
+#define FASTBEE_ENABLE_CAMERA 0
+#endif
+#ifndef FASTBEE_ENABLE_CAMERA_PERSON
+#define FASTBEE_ENABLE_CAMERA_PERSON 0
+#endif
+#if FASTBEE_ENABLE_CAMERA_PERSON && !FASTBEE_ENABLE_CAMERA
+#error "FASTBEE_ENABLE_CAMERA_PERSON requires FASTBEE_ENABLE_CAMERA"
+#endif
+#if FASTBEE_ENABLE_CAMERA
+#if !FASTBEE_CAMERA_PROFILE_VERIFIED || FASTBEE_CAMERA_MIN_DRAM_KB <= 0 || \
+    FASTBEE_CAMERA_FLASH_KB <= 0 || FASTBEE_CAMERA_RAM_BYTES <= 0
+#error "Camera requires a verified board profile and measured resource costs"
+#endif
+#endif
+
 #ifndef FASTBEE_ENABLE_AI
 #define FASTBEE_ENABLE_AI 0
 #endif
@@ -31,7 +49,11 @@
 #endif
 #if FASTBEE_ENABLE_AUDIO && !defined(UNIT_TEST)
 #include "core/ChipConfig.h"
-#if !FASTBEE_BOARD_OSPTEK_4PRO || !CHIP_IS_ESP32S3
+#if FASTBEE_BOARD_JC1060P470C && CHIP_IS_ESP32P4
+#if FASTBEE_ENABLE_VOICE_CHAT
+#error "JC1060 offline audio does not authorize a remote voice session"
+#endif
+#elif !FASTBEE_BOARD_OSPTEK_4PRO || !CHIP_IS_ESP32S3
 #error "Audio requires the ESP32-S3 OSPTEK 4 Pro board profile"
 #endif
 #endif
@@ -51,6 +73,28 @@
 #endif
 #ifndef FASTBEE_ENABLE_SCREEN_UI
 #define FASTBEE_ENABLE_SCREEN_UI FASTBEE_ENABLE_SCREEN_PANEL
+#endif
+// Generic S3 panels share the existing screenPanel lifetime. Evaluate after
+// ChipConfig.h is in scope. Each optional driver can be compiled out with =0.
+#define FASTBEE_GENERIC_S3_DISPLAY (FASTBEE_ENABLE_SCREEN_UI && CHIP_IS_ESP32S3 && !FASTBEE_BOARD_OSPTEK_4PRO)
+#ifndef FASTBEE_ENABLE_CST816D
+#define FASTBEE_ENABLE_CST816D FASTBEE_GENERIC_S3_DISPLAY
+#endif
+#ifndef FASTBEE_ENABLE_ST7796
+#define FASTBEE_ENABLE_ST7796 FASTBEE_GENERIC_S3_DISPLAY
+#endif
+#ifndef FASTBEE_ENABLE_RGB_800X480
+#define FASTBEE_ENABLE_RGB_800X480 (FASTBEE_GENERIC_S3_DISPLAY && FASTBEE_USE_PSRAM)
+#endif
+#ifndef FASTBEE_JC_V3_APP
+#define FASTBEE_JC_V3_APP 0
+#endif
+#if FASTBEE_JC_V3_APP && (!FASTBEE_JC_P4_DISPLAY || !CHIP_IS_ESP32P4 || !FASTBEE_ENABLE_AUDIO)
+#error "JC V3 requires the P4 panel and local audio"
+#endif
+
+#if FASTBEE_JC_P4_DISPLAY && (!FASTBEE_BOARD_JC1060P470C || !FASTBEE_ENABLE_SCREEN_UI)
+#error "JC display requires the JC1060 board and screen UI"
 #endif
 #ifndef FASTBEE_ENABLE_POINT_HISTORY
 #define FASTBEE_ENABLE_POINT_HISTORY 1
@@ -93,8 +137,8 @@
 
 /**
  * @brief Modbus 从站模式支持
- * 默认：启用（设为0可节省 ~440B RAM + ~10KB Flash）
- * 需要：FASTBEE_ENABLE_MODBUS=1
+ * 默认关闭。仅在专用协议构建中开放只读映射。
+ * 依赖 FASTBEE_ENABLE_MODBUS 和 FASTBEE_ENABLE_PERIPH_EXEC。
  */
 #ifndef FASTBEE_MODBUS_SLAVE_ENABLE
 #define FASTBEE_MODBUS_SLAVE_ENABLE 0
@@ -157,10 +201,9 @@
 #endif
 
 /**
- * @brief BLE 蓝牙通信支持（预设已移除；配网统一由 AP+STA 双模自动切换处理）
- * 默认：禁用（所有预设均为 0，宏仅保留用于兼容旧配置）
- * 占用：约 80KB Flash（NimBLE 库）
- * 需要：NimBLE-Arduino 库
+ * @brief ESP32-S3 F16R8 通用板可选的限时 WiFi 配网。
+ * 推荐预设均关闭。依赖 SDK 的 NimBLE、受保护 AP 和已认证的本地手动开启。
+ * 需单独测量镜像增量和控制器内部 RAM 预留。
  */
 #ifndef FASTBEE_ENABLE_BLE
     #define FASTBEE_ENABLE_BLE 0
@@ -597,6 +640,90 @@
  */
 #ifndef FASTBEE_USE_PSRAM
 #define FASTBEE_USE_PSRAM 1
+#endif
+
+// C1 仅限通用 S3-F16R8 定制镜像。目标和 SDK 的 CSI 支持在采集器中复核。
+#ifndef FASTBEE_ENABLE_WIFI_CSI
+#define FASTBEE_ENABLE_WIFI_CSI 0
+#endif
+#ifndef FASTBEE_ENABLE_ESP_NOW
+#define FASTBEE_ENABLE_ESP_NOW 0
+#endif
+#ifndef FASTBEE_ENABLE_UART_FRAMES
+#define FASTBEE_ENABLE_UART_FRAMES 0
+#endif
+#ifndef FASTBEE_ENABLE_LORA_UART
+#define FASTBEE_ENABLE_LORA_UART 0
+#endif
+#ifndef FASTBEE_ENABLE_SD_BACKGROUND
+#define FASTBEE_ENABLE_SD_BACKGROUND 0
+#endif
+#ifndef FASTBEE_ENABLE_SD_AUDIO
+#define FASTBEE_ENABLE_SD_AUDIO 0
+#endif
+#define FASTBEE_EXT_PROTOCOL (FASTBEE_MODBUS_SLAVE_ENABLE || FASTBEE_ENABLE_UART_FRAMES || FASTBEE_ENABLE_LORA_UART)
+#define FASTBEE_EXT_MEDIA (FASTBEE_ENABLE_SD_BACKGROUND || FASTBEE_ENABLE_SD_AUDIO)
+#if FASTBEE_EXT_PROTOCOL || FASTBEE_EXT_MEDIA || FASTBEE_ENABLE_BLE
+// Independent custom images only. The CLI also verifies the named capacity profile.
+#if !FASTBEE_CUSTOM_FEATURES || !FASTBEE_ENABLE_WEB_SERVER || !FASTBEE_ENABLE_WEB_API || \
+    !FASTBEE_ENABLE_WEB_STATIC || !FASTBEE_ENABLE_AUTH || !FASTBEE_ENABLE_SESSION || \
+    FASTBEE_BOARD_OSPTEK_4PRO || FASTBEE_BOARD_JC1060P470C || FASTBEE_ENABLE_WIFI_CSI || \
+    FASTBEE_ENABLE_ESP_NOW || FASTBEE_ENABLE_CAMERA || FASTBEE_ENABLE_AUDIO || FASTBEE_ENABLE_VOICE_CHAT
+#error "Optional I/O requires a dedicated authenticated general-purpose image"
+#endif
+#if (FASTBEE_EXT_PROTOCOL + FASTBEE_EXT_MEDIA + FASTBEE_ENABLE_BLE) != 1
+#error "Build media, serial protocols and BLE separately"
+#endif
+#if FASTBEE_MODBUS_SLAVE_ENABLE && FASTBEE_ENABLE_LORA_UART
+#error "Modbus slave and LoRa need separate profiles (32 feature slots)"
+#endif
+#if FASTBEE_EXT_PROFILE == 1
+#if FASTBEE_USE_PSRAM || !FASTBEE_ENABLE_UART_FRAMES || FASTBEE_MODBUS_SLAVE_ENABLE
+#error "ESP32-F8R0 only admits the serial frame profile"
+#endif
+#elif FASTBEE_EXT_PROFILE == 2
+#if !FASTBEE_USE_PSRAM || !FASTBEE_EXT_MEDIA
+#error "S3-F8R8 only admits the media profile"
+#endif
+#elif FASTBEE_EXT_PROFILE != 3 || !FASTBEE_USE_PSRAM
+#error "Missing or inconsistent device extension profile"
+#endif
+#if !defined(UNIT_TEST)
+#include "sdkconfig.h"
+#include "core/ChipConfig.h"
+#if !CHIP_HAS_EXPLICIT_TARGET || (FASTBEE_EXT_PROFILE == 1 && !CHIP_IS_CLASSIC_ESP32) || \
+    (FASTBEE_EXT_PROFILE != 1 && !CHIP_IS_ESP32S3)
+#error "Wrong target for this device extension"
+#endif
+#endif
+#if (FASTBEE_EXT_PROTOCOL && !FASTBEE_ENABLE_PERIPH_EXEC) || \
+    (FASTBEE_MODBUS_SLAVE_ENABLE && !FASTBEE_ENABLE_MODBUS) || \
+    (FASTBEE_ENABLE_LORA_UART && !FASTBEE_ENABLE_UART_FRAMES)
+#error "Serial protocol dependencies not compiled"
+#endif
+#if FASTBEE_ENABLE_SD_BACKGROUND && (!FASTBEE_ENABLE_SCREEN_PANEL || !FASTBEE_ENABLE_SCREEN_UI)
+#error "SD backgrounds require the panel renderer and editor"
+#endif
+#if FASTBEE_ENABLE_SD_AUDIO && (!defined(FASTBEE_SD_I2S_BCLK) || !defined(FASTBEE_SD_I2S_WS) || !defined(FASTBEE_SD_I2S_DOUT))
+#error "SD playback requires explicit I2S pins"
+#endif
+#if FASTBEE_ENABLE_BLE && (!defined(CORE_DEBUG_LEVEL) || CORE_DEBUG_LEVEL > 1)
+#error "Disable verbose Arduino BLE library logs before building provisioning"
+#endif
+#endif
+#if FASTBEE_ENABLE_WIFI_CSI && !FASTBEE_CSI_S3_F16R8
+#error "WiFi CSI requires the S3-F16R8 profile"
+#endif
+#if FASTBEE_ENABLE_ESP_NOW && (!FASTBEE_ESPNOW_S3_F16R8 || FASTBEE_ENABLE_WIFI_CSI || !FASTBEE_ENABLE_SERIAL_PROVISION)
+#error "ESP-NOW collector requires the dedicated S3-F16R8 profile, local serial and CSI disabled"
+#endif
+#if FASTBEE_ENABLE_WIFI_CSI || FASTBEE_ENABLE_ESP_NOW
+#if !FASTBEE_CUSTOM_FEATURES || !FASTBEE_USE_PSRAM || \
+    !FASTBEE_ENABLE_WEB_SERVER || !FASTBEE_ENABLE_WEB_API || !FASTBEE_ENABLE_WEB_STATIC || \
+    !FASTBEE_ENABLE_AUTH || !FASTBEE_ENABLE_SESSION || FASTBEE_BOARD_OSPTEK_4PRO || \
+    FASTBEE_ENABLE_CAMERA || FASTBEE_ENABLE_AUDIO || FASTBEE_ENABLE_VOICE_CHAT || FASTBEE_ENABLE_LORA_UART
+#error "Radio trials require the dedicated S3-F16R8 custom profile and authenticated Web UI"
+#endif
 #endif
 
 /**

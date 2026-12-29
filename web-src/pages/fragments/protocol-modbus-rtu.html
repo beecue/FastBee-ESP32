@@ -3,11 +3,11 @@
     <div id="master-status-section" class="modbus-master-status-bar">
         <div class="modbus-status-item">
             <span class="modbus-status-label">风险等级</span>
-            <span id="master-risk-badge" class="modbus-risk-badge modbus-risk-low">LOW</span>
+            <span id="master-risk-badge" class="modbus-risk-badge" role="status">加载中</span>
         </div>
         <div class="modbus-status-item">
             <span class="modbus-status-label">启用任务</span>
-            <strong id="master-enabled-task-count" class="modbus-status-value">0</strong>
+            <strong id="master-enabled-task-count" class="modbus-status-value">--</strong>
         </div>
         <div class="modbus-status-item">
             <span class="modbus-status-label">最小间隔</span>
@@ -19,23 +19,23 @@
         </div>
         <div class="modbus-status-item">
             <span class="modbus-status-label">超时率</span>
-            <strong id="master-timeout-rate" class="modbus-status-value">0%</strong>
+            <strong id="master-timeout-rate" class="modbus-status-value">--</strong>
         </div>
         <div class="modbus-status-item">
             <span class="modbus-status-label">总轮询</span>
-            <strong id="master-stat-total" class="modbus-status-value">0</strong>
+            <strong id="master-stat-total" class="modbus-status-value">--</strong>
         </div>
         <div class="modbus-status-item">
             <span class="modbus-status-label">成功</span>
-            <strong id="master-stat-success" class="modbus-status-value fb-text-green">0</strong>
+            <strong id="master-stat-success" class="modbus-status-value fb-text-green">--</strong>
         </div>
         <div class="modbus-status-item">
             <span class="modbus-status-label">失败</span>
-            <strong id="master-stat-failed" class="modbus-status-value fb-text-red">0</strong>
+            <strong id="master-stat-failed" class="modbus-status-value fb-text-red">--</strong>
         </div>
         <div class="modbus-status-item">
             <span class="modbus-status-label">超时</span>
-            <strong id="master-stat-timeout" class="modbus-status-value fb-text-orange">0</strong>
+            <strong id="master-stat-timeout" class="modbus-status-value fb-text-orange">--</strong>
         </div>
         <div class="modbus-status-item modbus-status-actions">
             <button type="button" class="fb-btn fb-btn-sm fb-btn-refresh" data-action="refreshMasterStatusFresh">
@@ -51,6 +51,16 @@
             <input type="checkbox" id="modbus-rtu-enabled" checked> <span>启用Modbus RTU</span>
         </label>
     </div>
+
+    <!-- ext:modbusSlave:start -->
+    <div id="rtu-role-fields" class="fb-form-group fb-hidden">
+        <div id="rtu-slave-fields" class="fb-hidden">
+            <input id="rtu-slave-address" type="number" min="1" max="247" step="1" disabled>
+            <input id="rtu-slave-source" type="text" maxlength="80" placeholder="例如 dht1_temperature" disabled>
+            <p id="rtu-slave-gate" role="status"></p>
+        </div>
+    </div>
+    <!-- ext:modbusSlave:end -->
 
     <!-- 基本配置 - 两列布局 -->
     <div class="config-form-grid">
@@ -103,7 +113,7 @@
                 <div class="add-device-menu-item" data-action="_addControlDevice">控制设备</div>
             </div>
         </div>
-        <div class="u-overflow-x">
+        <div class="u-overflow-x-auto">
             <table class="fb-table fb-table-bordered u-table-compact fb-w-full">
                 <thead><tr>
                     <th>名称</th>

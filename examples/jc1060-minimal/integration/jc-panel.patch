@@ -1,0 +1,234 @@
+--- a/include/core/ScreenPanelManager.h
++++ b/include/core/ScreenPanelManager.h
+@@ -212,6 +212,9 @@
+ };
+ 
+ struct ScreenPanelSnapshotCache;
++#if FASTBEE_JC_P4_DISPLAY
++struct DisplayConfigParams;
++#endif
+ 
+ class ScreenPanelManager {
+ public:
+@@ -250,7 +253,13 @@
+ 
+     // Called by the screen task before publishing a completed shutdown.
+     bool releaseActiveLayout();
++#if FASTBEE_JC_P4_DISPLAY
++    bool jcDisplayBound(const String& peripheralId, const DisplayConfigParams* active = nullptr) const;
++    void reportRenderedRevision(uint32_t revision, const String& peripheralId,
++                                const DisplayConfigParams* active);
++#else
+     void reportRenderedRevision(uint32_t revision);
++#endif
+     size_t snapshotPayloadBytes() const { return _snapshotPayloadBytes.load(); }
+     bool getSnapshot(ScreenPanelSnapshot& out) const;
+     // One cache and snapshot per screen worker. Web callers continue using the
+--- a/src/core/ScreenPanelManager.cpp
++++ b/src/core/ScreenPanelManager.cpp
+@@ -13,6 +13,20 @@
+ #include "utils/CheckedText.h"
+ 
+ #include <LittleFS.h>
++#if FASTBEE_JC_P4_DISPLAY && defined(ARDUINO_ARCH_ESP32)
++namespace {
++// No JC storage medium is approved. A renamed partition or a split in the
++// factory slot is still factory data. The native replay uses a mock FS only.
++// Keep the transaction path link-checked in the offline GCC probe even when
++// deployment is vetoed. This does not protect earlier framework/NVS startup.
++#if defined(__GNUC__) && !defined(__clang__)
++__attribute__((noipa))
++#endif
++bool jcPanelStorageAvailable() {
++    return false;
++}
++}  // namespace
++#endif
+ #include <algorithm>
+ #include <cctype>
+ #include <cmath>
+@@ -1120,6 +1134,9 @@
+ bool ScreenPanelManager::loadInitialLayout(String& text, uint32_t& revision, bool& persisted,
+                                             bool& recovered, bool& needsMigration) const {
+     persisted = recovered = false;
++#if FASTBEE_JC_P4_DISPLAY && defined(ARDUINO_ARCH_ESP32)
++    if (!jcPanelStorageAvailable()) return false;
++#endif
+     const LayoutRead primary = loadConfigFile(CONFIG_FILE, text, revision, &needsMigration);
+     if (primary == LayoutRead::UNAVAILABLE) return false;
+     if (primary == LayoutRead::VALID) {
+@@ -1149,6 +1166,36 @@
+     return loadConfigFile(path, text, loadedRevision) == LayoutRead::VALID && loadedRevision == _revision;
+ }
+ 
++#if FASTBEE_JC_P4_DISPLAY
++namespace {
++// Query live peripherals outside PanelLock. Teardown can hold the peripheral
++// mutex while notifying the panel, so the inverse lock order is unsafe.
++bool jcConfiguredDisplay(const String& id, const DisplayConfigParams* active) {
++    PeripheralConfig current;
++    if (id.isEmpty() || !PeripheralManager::getInstance().getPeripheralSnapshot(id, current) ||
++        current.id != id || !current.enabled || current.type != PeripheralType::SCREEN_DISPLAY ||
++        current.pinCount || !current.params.display.matchesJcBoard()) return false;
++    if (!active) return true;
++    // matchesJcBoard fixes the bus and pin map. Check the remaining live DSI
++    // options explicitly, without comparing struct padding or unused RGB fields.
++    const auto& cfg = current.params.display;
++    return active->matchesJcBoard() && active->rotation == cfg.rotation &&
++           active->brightness == cfg.brightness && active->bufferLines == cfg.bufferLines &&
++           !strncmp(active->touchBackend, cfg.touchBackend, sizeof(cfg.touchBackend));
++}
++}  // namespace
++
++bool ScreenPanelManager::jcDisplayBound(const String& peripheralId,
++                                        const DisplayConfigParams* active) const {
++    if (!_initialized) return false;
++    const uint32_t epoch = FastBee::SensorConfigEpoch::current();
++    if (!jcConfiguredDisplay(peripheralId, active)) return false;
++    PanelLock lock(_mutex);
++    return lock.locked() && _persisted && _displayRef == peripheralId &&
++           FastBee::SensorConfigEpoch::matches(epoch);
++}
++#endif
++
+ bool ScreenPanelManager::releaseActiveLayout() {
+     if (!_initialized) return true;
+     PanelLock lock(_mutex);
+@@ -1158,9 +1205,25 @@
+     return true;
+ }
+ 
++#if FASTBEE_JC_P4_DISPLAY
++void ScreenPanelManager::reportRenderedRevision(uint32_t revision, const String& peripheralId,
++                                                const DisplayConfigParams* active) {
++    if (!_initialized || !active || peripheralId.isEmpty()) return;
++    const uint32_t epoch = FastBee::SensorConfigEpoch::current();
++    const bool current = jcConfiguredDisplay(peripheralId, active);
++    PanelLock lock(_mutex);
++    if (!lock.locked() || !_persisted || _restartRequired || _revision != revision ||
++        _displayRef != peripheralId) return;
++    if (!current || !FastBee::SensorConfigEpoch::matches(epoch)) {
++        _applied = false;
++        _applicationError = "SCREEN_JC_DISPLAY_BINDING_REQUIRED";
++        return;
++    }
++#else
+ void ScreenPanelManager::reportRenderedRevision(uint32_t revision) {
+     PanelLock lock(_mutex);
+     if (!lock.locked() || _restartRequired || _revision != revision || _applied) return;
++#endif
+     _applied = true;
+     _applicationError = "";
+ }
+@@ -1877,9 +1940,13 @@
+                                                    String& error) const {
+     const char* displayRef = normalized["displayRef"] | "";
+     if (displayRef[0]) {
++#if FASTBEE_JC_P4_DISPLAY
++        if (!jcConfiguredDisplay(displayRef, nullptr)) {
++#else
+         PeripheralConfig display;
+         if (!PeripheralManager::getInstance().getPeripheralSnapshot(displayRef, display) ||
+             !display.enabled || display.type != PeripheralType::SCREEN_DISPLAY) {
++#endif
+             error = "displayRef does not reference a configured display";
+             return false;
+         }
+@@ -2073,8 +2140,15 @@
+         displayChanged = _displayRef != nextDisplayRef;
+         _displayRef = std::move(nextDisplayRef);
+         _applied = false;
++#if FASTBEE_JC_P4_DISPLAY
++        // Editing again before a pending display switch completes must not
++        // turn a restart requirement into an ordinary refresh.
++        if (displayChanged) _restartRequired = true;
++        if (!_restartRequired) _applicationError = "";
++#else
+         _restartRequired = false;
+         _applicationError = "";
++#endif
+         if (!activeFound) _activePageId = std::move(nextActivePage);
+     }
+ #if FASTBEE_ENABLE_SCREEN_UI
+@@ -2158,6 +2232,9 @@
+ 
+ bool ScreenPanelManager::writeEnvelope(JsonVariantConst config,
+                                        uint32_t revision) const {
++#if FASTBEE_JC_P4_DISPLAY && defined(ARDUINO_ARCH_ESP32)
++    if (!jcPanelStorageAvailable()) return false;
++#endif
+     JsonDocument envelope;
+     envelope["storageVersion"] = 1;
+     envelope["touchUiMigration"] = 2;
+@@ -2508,7 +2585,13 @@
+                                            const String& error) {
+     PanelLock lock(_mutex);
+     if (!lock.locked()) return;
++#if FASTBEE_JC_P4_DISPLAY
++    // A successful task start is not an acknowledgement from the renderer.
++    // Preserve a frame that arrived before the asynchronous start reply.
++    if (!applied || restartRequired || !error.isEmpty()) _applied = false;
++#else
+     _applied = applied;
++#endif
+     _restartRequired = restartRequired;
+     _applicationError = error;
+ }
+--- a/src/screen/ScreenRuntime.cpp
++++ b/src/screen/ScreenRuntime.cpp
+@@ -956,6 +956,13 @@
+         signalStarted(false, "SCREEN_DISPLAY_NOT_CONFIGURED");
+         return;
+     }
++#if FASTBEE_JC_P4_DISPLAY
++    if (!device.config() ||
++        !ScreenPanelManager::instance().jcDisplayBound(device.peripheralId(), device.config())) {
++        signalStarted(false, "SCREEN_JC_DISPLAY_BINDING_REQUIRED");
++        return;
++    }
++#endif
+     state.backlightChanging.store(true, std::memory_order_release);
+     const bool activated = device.activate(error);
+     publishBacklightResources();
+@@ -989,6 +996,11 @@
+     }
+ 
+     const size_t framebufferBytes = screenFramebufferBytes(config);
++#if FASTBEE_JC_P4_DISPLAY
++    // Clear a pending display switch before the first frame. The caller's
++    // asynchronous start result can otherwise arrive after the render.
++    ScreenPanelManager::instance().reportApplication(true, false);
++#endif
+     signalStarted(true, "");
+     updateRuntimeState(true, false, snapshotBytes + renderer.bufferBytes() + framebufferBytes);
+     char confirmationCardId[41] = {};
+@@ -1723,6 +1735,15 @@
+             }
+ #endif
+             if (captured) {
++#if FASTBEE_JC_P4_DISPLAY
++                // A peripheral edit can invalidate a binding without changing
++                // the layout revision. Recheck on each fresh snapshot.
++                if (!gesture.down &&
++                    !ScreenPanelManager::instance().jcDisplayBound(device.peripheralId(), config)) {
++                    ScreenPanelManager::instance().reportApplication(false, true, "SCREEN_JC_DISPLAY_BINDING_REQUIRED");
++                    break;
++                }
++#endif
+                 snapshotBytes = sizeof(ScreenPanelSnapshot) + snapshot->storage.bytes;
+                 if (controlSessionRevision != snapshot->revision) {
+                     controlSession.reset(); confirmationCardId[0] = '\0';
+@@ -1989,7 +2010,13 @@
+                         renderFaultFirstMs = 0;
+                         renderedFaultFlags = faultFlags;
+                         previousHash = hash;
++#if FASTBEE_JC_P4_DISPLAY
++                        if (!state.stopRequested.load(std::memory_order_acquire))
++                            ScreenPanelManager::instance().reportRenderedRevision(
++                                snapshot->revision, device.peripheralId(), config);
++#else
+                         ScreenPanelManager::instance().reportRenderedRevision(snapshot->revision);
++#endif
+ #if FASTBEE_SCREEN_WORKER_ISOLATION == 1
+                         isolation.rendered(isolationPhase);
+ #endif

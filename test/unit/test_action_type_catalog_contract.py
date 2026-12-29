@@ -26,12 +26,12 @@ ROUTE_CPP = (ROOT / 'src/network/handlers/PeriphExecRouteHandler.cpp').read_text
 ROUTE_H = (ROOT / 'include/network/handlers/PeriphExecRouteHandler.h').read_text(encoding='utf-8')
 
 PRODUCTION_CONFIG_PATHS = (
-    'docs/device-test-configs/com15-esp32s3-f16r8/config/periph_exec.json',
-    'docs/device-test-configs/com8-com9-esp32s3-touch/config/periph_exec.json',
-    'docs/device-test-configs/com4-esp32c3-f4r0/config/periph_exec.json',
-    'docs/c6-rgb-led-f4r0/periph_exec.json',
-    'docs/generic-i2c-peripherals/periph_exec.json',
-    'docs/waveshare-esp32s3-relay6ch/periph_exec.json',
+    'docs/examples/pending/ecm50-a/config/periph_exec.json',
+    'docs/examples/pending/waveshare-s3-touch/config/periph_exec.json',
+    'docs/examples/pending/esp32c3-oled/config/periph_exec.json',
+    'docs/examples/pending/esp32c6-rgb/config/periph_exec.json',
+    'docs/examples/peripherals/generic-i2c/periph_exec.json',
+    'docs/examples/pending/waveshare-s3-relay-6ch/config/periph_exec.json',
 )
 PRODUCTION_ACTIONS = [
     (path, rule['id'], action)

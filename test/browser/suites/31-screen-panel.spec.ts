@@ -516,7 +516,7 @@ test.describe('Device screen offline workflow', () => {
       const groups = await page.locator('.sp-component-library').evaluateAll(libraries =>
         libraries.map(library => {
           const heading = library.querySelector('h3')!.getBoundingClientRect();
-          const button = library.querySelector('button')!.getBoundingClientRect();
+          const button = library.querySelector('button[data-sp-add]')!.getBoundingClientRect();
           return heading.width > button.width && heading.bottom <= button.top && library.scrollWidth <= library.clientWidth + 1;
         }));
       expect(groups).toEqual([true, true, true]);

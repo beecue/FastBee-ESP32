@@ -10,22 +10,22 @@ const NON_PERIPHERAL_ACTIONS = new Set([6, 7, 8, 9, 15, 18, 21, 22, 23, 31, 32])
 const CONFIGS = [
     {
         environment: 'esp32c3-F4R0', port: 'COM4', ip: '192.168.5.55',
-        source: 'docs/device-test-configs/com4-esp32c3-f4r0/config',
+        source: 'docs/examples/pending/esp32c3-oled/config',
         peripherals: { dht11: [38, [10]], led: [12, [8]], oled: [36, [5, 6]] }
     },
     {
         environment: 'esp32c6-F4R0', port: 'COM11', ip: '192.168.5.19',
-        source: 'docs/c6-rgb-led-f4r0',
+        source: 'docs/examples/pending/esp32c6-rgb/config',
         peripherals: { rgb_led: [45, [8]] }
     },
     {
         environment: 'esp32-F4R0', port: 'COM16', ip: '192.168.5.21',
-        source: 'docs/device-test-configs/com16-esp32-f4r0/config',
+        source: 'docs/examples/pending/puzhong-esp32/config',
         peripherals: { adc_pot: [26, [34]], relay: [12, [33]] }
     },
     {
         environment: 'esp32s3-F16R8', port: 'COM15', ip: '192.168.5.22',
-        source: 'docs/device-test-configs/com15-esp32s3-f16r8/config',
+        source: 'docs/examples/pending/ecm50-a/config',
         peripherals: { ai_soil_temp: [26, [7]], ai_soil_humidity: [26, [6]], di1: [11, [4]], di2: [11, [5]], do1: [12, [15]], do2: [12, [16]], rs485: [1, [18, 17]] },
         modbus: {
             peripheralId: 'rs485', tasks: 5,
@@ -34,7 +34,7 @@ const CONFIGS = [
     },
     {
         environment: 'esp32s3-F8R0', port: 'COM7', ip: '192.168.5.67',
-        source: 'docs/waveshare-esp32s3-relay6ch',
+        source: 'docs/examples/pending/waveshare-s3-relay-6ch/config',
         peripherals: {
             relay1: [12, [1]], relay2: [12, [2]], relay3: [12, [41]],
             relay4: [12, [42]], relay5: [12, [45]], relay6: [12, [46]],
@@ -43,15 +43,15 @@ const CONFIGS = [
         modbus: { peripheralId: 'rs485', tasks: 1, devices: ['modbus_th'] }
     },
     {
-        environment: 'esp32s3-F16R8-osptek4pro', port: 'COM18', fleetMapping: false,
-        source: 'docs/device-test-configs/com18-osptek4pro/config',
+        environment: 'esp32s3-F16R8', boardProfile: 'osptek-touch-lcd-4-pro', port: 'COM18', fleetMapping: false,
+        source: 'docs/examples/pending/osptek-4-pro/config',
         peripherals: { osptek_panel: [56, []], rs485: [1, [45, 13]] },
         modbus: { peripheralId: 'rs485', tasks: 0, devices: ['motor_controller'] },
         expectNoRules: true
     },
     {
         environment: 'esp32s3-F16R8', port: 'COM8/COM9', fleetMapping: false,
-        source: 'docs/device-test-configs/com8-com9-esp32s3-touch/config',
+        source: 'docs/examples/pending/waveshare-s3-touch/config',
         peripherals: {
             panel_i2c: [2, [15, 7]], rs485: [1, [43, 44]],
             panel_display: [56, []], sht30: [38, []]
@@ -291,6 +291,7 @@ function main() {
         issues.forEach((issue) => console.error(`- ${issue}`));
         process.exit(1);
     }
+    require('./device-config-library').check(process.argv.slice(2));
     console.log(`FastBee device configuration examples OK: devices=${CONFIGS.length}, unique=${fingerprints.size}`);
 }
 

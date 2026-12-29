@@ -7,7 +7,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 CONFIG = Path(os.environ.get(
-    "FASTBEE_ECM50A_CONFIG_DIR", ROOT / "docs/device-test-configs/com15-esp32s3-f16r8/config"))
+    "FASTBEE_ECM50A_CONFIG_DIR", ROOT / "docs/examples/pending/ecm50-a/config"))
 
 
 def load(name):

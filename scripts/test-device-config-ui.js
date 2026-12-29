@@ -104,8 +104,10 @@ assert(deviceJs.includes('dev-sys-chip') && deviceJs.includes("/api/system/info"
     'hardware information loader is missing');
 assert(deviceJs.includes('d.device || d.hardware || d'),
     'hardware loader must support compact/legacy response shapes');
-assert(deviceJs.includes('return fallback || key') && otaJs.includes('return fallback || key'),
-    'runtime notification helpers must use Chinese fallback text');
+assert(deviceJs.includes("Notification.success('NTP同步成功'") &&
+    otaJs.includes("Notification.success('升级完成，设备正在重启...'") &&
+    !/return fallback \|\| key|\bwindow\.t\b/.test(deviceJs + otaJs),
+    'notification text must be a build-time literal without runtime translation helpers');
 assert(deviceJs.includes('function isExpectedAbort') && deviceJs.includes('isExpectedAbort(err) || isTransientNetworkError(err)'),
     'device time requests must ignore expected page-abort errors');
 assert(deviceJs.includes('function isTransientNetworkError') && deviceJs.includes('restoreTimeRefreshButton'),

@@ -99,6 +99,8 @@ foreach ($key in $phrases.Keys) { [void]$header.AppendLine("    $key,") }
 [void]$header.AppendLine('struct Clip { uint16_t samples; const char* data; };')
 [void]$header.AppendLine('constexpr Clip clips[] = {')
 $voice = New-Object System.Speech.Synthesis.SpeechSynthesizer
+$parts = [Collections.Generic.List[Text.StringBuilder]]::new()
+$encoding = [Text.UTF8Encoding]::new($false)
 $bytes = 0
 try {
     $voice.SelectVoice('Microsoft Huihui Desktop')
@@ -110,8 +112,20 @@ try {
             $voice.SetOutputToAudioStream($stream, $format)
             $voice.Speak($phrases[$key])
             $voice.SetOutputToNull()
-            [void]$header.AppendLine("    // $key $($phrases[$key])")
-            $samples = [LocalSpeechEncoder]::Append($header, $stream.ToArray(), $steps, $adjust)
+            $clip = [Text.StringBuilder]::new()
+            [void]$clip.AppendLine("    // $key $($phrases[$key])")
+            $samples = [LocalSpeechEncoder]::Append($clip, $stream.ToArray(), $steps, $adjust)
+            # Keep complete clips together and leave headroom below the 200 KiB source limit.
+            $text = $clip.ToString().Replace("`r", '')
+            $size = $encoding.GetByteCount($text)
+            if ($size -gt 180KB) { throw "Oversized local speech clip $key" }
+            if (!$parts.Count -or $partBytes + $size -gt 180KB) {
+                $parts.Add([Text.StringBuilder]::new())
+                $partBytes = 0
+                [void]$header.AppendLine(('#include "VoiceSpeechData{0:D2}.h"' -f $parts.Count))
+            }
+            [void]$parts[-1].Append($text)
+            $partBytes += $size
             $bytes += $samples / 2
             Write-Output "$key $samples samples"
         } finally {
@@ -125,5 +139,9 @@ try {
 [void]$header.AppendLine('} // namespace FastBee::VoiceSpeechData')
 if ($bytes -gt 768KB) { throw 'Local speech exceeds the flash budget' }
 $output = Join-Path $PSScriptRoot '../src/core/VoiceSpeechData.h'
+for ($i = 0; $i -lt $parts.Count; ++$i) {
+    $name = 'VoiceSpeechData{0:D2}.h' -f ($i + 1)
+    [IO.File]::WriteAllText((Join-Path (Split-Path $output) $name), $parts[$i].ToString(), $encoding)
+}
 [IO.File]::WriteAllText($output, $header.ToString().Replace([string][char]13, ''), [Text.UTF8Encoding]::new($false))
 Write-Output "$($phrases.Count) clips, $bytes ADPCM bytes"

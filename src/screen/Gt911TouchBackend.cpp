@@ -41,6 +41,12 @@ public:
 
     bool begin(const DisplayConfigParams& config, String& error) override {
         end();
+#if FASTBEE_JC_P4_DISPLAY
+        if (!config.matchesJcBoard()) {
+            error = "SCREEN_TOUCH_JC_WIRING";
+            return false;
+        }
+#endif
         if (strcasecmp(config.touchBackend, "gt911") != 0) {
             error = "SCREEN_TOUCH_BACKEND_UNSUPPORTED";
             return false;
@@ -79,6 +85,25 @@ public:
             }
         }
 
+#if FASTBEE_JC_P4_DISPLAY
+        // V3 has fixed wiring and no permitted RESET/INT drive. Identify a
+        // unique GT911 on the shared bus before sending even a status clear.
+        const auto first = identifyJcTouch(GT911_ADDRESS_PRIMARY);
+        const auto second = identifyJcTouch(GT911_ADDRESS_SECONDARY);
+        if (first == JcProbe::Uncertain || second == JcProbe::Uncertain) {
+            error = "SCREEN_TOUCH_GT911_PROBE_FAILED";
+            end();
+            return false;
+        }
+        const bool primary = first == JcProbe::Found;
+        const bool secondary = second == JcProbe::Found;
+        if (primary == secondary) {
+            error = primary ? "SCREEN_TOUCH_GT911_AMBIGUOUS" : "SCREEN_TOUCH_GT911_NOT_FOUND";
+            end();
+            return false;
+        }
+        _address = primary ? GT911_ADDRESS_PRIMARY : GT911_ADDRESS_SECONDARY;
+#else
         resetController(false);
         if (!probeAddress(GT911_ADDRESS_PRIMARY) &&
             !probeAddress(GT911_ADDRESS_SECONDARY)) {
@@ -93,6 +118,7 @@ public:
             }
         }
 
+#endif
         // Product ID, firmware version and the controller's reported X/Y
         // extent are consecutive read-only fields at 0x8140..0x8149.
         uint8_t productId[10] = {};
@@ -104,6 +130,12 @@ public:
             return false;
         }
 
+        // An address ACK alone cannot authorize writes to an unrelated controller.
+        if (std::memcmp(productId, "911", 4) != 0) {
+            error = "SCREEN_TOUCH_GT911_ID_INVALID";
+            end();
+            return false;
+        }
         _controllerWidth = static_cast<uint16_t>(resolution[0]) |
             (static_cast<uint16_t>(resolution[1]) << 8U);
         _controllerHeight = static_cast<uint16_t>(resolution[2]) |
@@ -148,7 +180,7 @@ public:
             end();
             return false;
         }
-        _wasPressed = false;
+        _wasPressed = _waitForIdle = false;
         _pollFailing = false;
         _lastPoint = TouchPoint{};
         if (config.touchInt >= 0) {
@@ -166,7 +198,7 @@ public:
 
     void end() override {
         _ready = false;
-        _wasPressed = false;
+        _wasPressed = _waitForIdle = false;
         _pollFailing = false;
         if (_pinsConfigured) {
             if (_config.touchInt >= 0) {
@@ -208,17 +240,21 @@ public:
             _lastDiagnosticMs = now;
         }
 
+        // An old release must never complete a gesture after a stalled controller.
+        if (_wasPressed && now - _lastPoint.timestampMs >= 500U)
+            return cancelGesture(point);
         uint8_t status = 0;
-        if (!readRegister(GT911_REG_STATUS, &status, 1)) { ++_readFailures; return failedPoll(); }
+        if (!readRegister(GT911_REG_STATUS, &status, 1)) { ++_readFailures; return failedPoll(point); }
         _lastStatus = status;
         if ((status & GT911_STATUS_READY) == 0) { _pollFailing = false; return false; }
         ++_readyReports;
 
         const uint8_t pointCount = status & GT911_STATUS_POINT_MASK;
         if (pointCount == 0) {
-            if (!clearStatus()) { ++_ackFailures; return failedPoll(); }
+            if (!clearStatus()) { ++_ackFailures; return failedPoll(point); }
             _pollFailing = false;
-            if (!_wasPressed) return false;
+            if (!_wasPressed && !_waitForIdle) return false;
+            _waitForIdle = false;
             point = _lastPoint;
             point.pressed = false;
             point.timestampMs = millis();
@@ -228,11 +264,11 @@ public:
             logPoint(point);
             return true;
         }
-        if (pointCount > GT911_MAX_POINTS) {
+        if (pointCount != 1) {
             ++_invalidReports;
-            if (!clearStatus()) { ++_ackFailures; return failedPoll(); }
+            if (!clearStatus()) { ++_ackFailures; return failedPoll(point); }
             _pollFailing = false;
-            return false;
+            return cancelGesture(point);
         }
 
         uint8_t data[8] = {};
@@ -240,14 +276,21 @@ public:
             GT911_REG_FIRST_POINT, data, sizeof(data));
         // Do not acknowledge a packet we failed to read; retry the latched
         // coordinates next poll instead of dropping the user's press.
-        if (!readOk) { ++_readFailures; return failedPoll(); }
-        if (!clearStatus()) { ++_ackFailures; return failedPoll(); }
+        if (!readOk) { ++_readFailures; return failedPoll(point); }
+        if (!clearStatus()) { ++_ackFailures; return failedPoll(point); }
         _pollFailing = false;
 
         const uint16_t rawX = static_cast<uint16_t>(data[1]) |
             (static_cast<uint16_t>(data[2]) << 8U);
         const uint16_t rawY = static_cast<uint16_t>(data[3]) |
             (static_cast<uint16_t>(data[4]) << 8U);
+        if (_waitForIdle) return false;
+        if (rawX >= _controllerWidth || rawY >= _controllerHeight ||
+            (_wasPressed && data[0] != _lastPoint.contactId)) {
+            ++_invalidReports;
+            return cancelGesture(point);
+        }
+        point = {};
         uint16_t nativeX = scaleCoordinate(rawX, _controllerWidth, _config.width);
         uint16_t nativeY = scaleCoordinate(rawY, _controllerHeight, _config.height);
         transform(nativeX, nativeY, point.x, point.y);
@@ -262,7 +305,18 @@ public:
     }
 
 private:
-    bool failedPoll() {
+    bool cancelGesture(TouchPoint& point) {
+        _waitForIdle = true;
+        if (!_wasPressed) return false;
+        _wasPressed = false;
+        _lastPoint = {};
+        point = {};
+        point.timestampMs = millis();
+        point.cancelled = true;
+        return true;
+    }
+
+    bool failedPoll(TouchPoint& point) {
         const uint32_t now = millis();
         if (!_pollFailing) {
             _pollFailing = true;
@@ -272,7 +326,7 @@ private:
             // Never fabricate a release: it could execute a stale control tap.
             _ready = false;
         }
-        return false;
+        return _wasPressed && cancelGesture(point);
     }
 
     bool configureSingleTouch(String& error) {
@@ -314,6 +368,15 @@ private:
         }
         _controllerWidth = width;
         _controllerHeight = height;
+#if FASTBEE_JC_P4_DISPLAY
+        // Preserve the vendor config. poll() rejects multiple contacts and
+        // waits for all fingers to lift before accepting another gesture.
+        if (width != _config.width || height != _config.height) {
+            error = "SCREEN_TOUCH_JC_RESOLUTION";
+            return false;
+        }
+        return true;
+#else
         const uint8_t points = (config[5] & 0xF0U) | 1U;
         const uint8_t checksum = config[GT911_CONFIG_DATA_LENGTH] + config[5] - points;
         const uint8_t fresh = 1;
@@ -343,6 +406,7 @@ private:
         }
         LOGGER.infof("GT911: single-touch config applied maxPoints=%u checksum=0x%02X", actualPoints & 0x0F, actualChecksum);
         return true;
+#endif
     }
 
     void logPoint(const TouchPoint& point) {
@@ -408,6 +472,27 @@ private:
         delay(50);
     }
 
+#if FASTBEE_JC_P4_DISPLAY
+    enum class JcProbe { Missing, Found, Uncertain };
+
+    JcProbe identifyJcTouch(uint8_t address) {
+        _address = address;
+        // ESP32 Wire defers the register pointer until requestFrom().
+        // A separate address-only STOP distinguishes NACK from a short read.
+        {
+            I2CBusLock lock(50);
+            TwoWire* wire = lock.locked() ? touchWireLocked() : nullptr;
+            if (!wire) return JcProbe::Uncertain;
+            wire->beginTransmission(address);
+            const uint8_t status = wire->endTransmission(true);
+            if (status == 2) return JcProbe::Missing;
+            if (status != 0) return JcProbe::Uncertain;
+        }
+        uint8_t id[4] = {};
+        if (!readRegister(GT911_REG_PRODUCT_ID, id, sizeof(id))) return JcProbe::Uncertain;
+        return std::memcmp(id, "911", 4) == 0 ? JcProbe::Found : JcProbe::Missing;
+    }
+#else
     bool probeAddress(uint8_t address) {
         _address = address;
         uint8_t productId[4] = {};
@@ -426,6 +511,7 @@ private:
         if (!recognizable) _address = 0;
         return recognizable;
     }
+#endif
 
     bool clearStatus() {
         const uint8_t clear = 0;
@@ -506,6 +592,7 @@ private:
     uint8_t _alternateOwner = 0;
     bool _ready = false;
     bool _wasPressed = false;
+    bool _waitForIdle = false;
     bool _pollFailing = false;
     uint32_t _pollFailureSinceMs = 0;
 };

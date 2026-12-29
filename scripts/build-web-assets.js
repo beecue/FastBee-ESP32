@@ -58,7 +58,7 @@ function deleteOldGzipAssets() {
     return stats;
 }
 
-async function gzipWebAssets() {
+async function gzipWebAssets(cacheVersion) {
     const stats = {
         files: 0,
         failed: 0,
@@ -75,7 +75,7 @@ async function gzipWebAssets() {
 
     for (const filePath of files) {
         const raw = fs.readFileSync(filePath);
-        const compressed = await gzipWebAsset(raw);
+        const compressed = await gzipWebAsset(raw, relFromWww(filePath), cacheVersion);
         try {
             fs.writeFileSync(`${filePath}.gz`, compressed);
         } catch (error) {
@@ -115,13 +115,13 @@ function deleteCompressedOriginals() {
     return stats;
 }
 
-async function runBuildUnlocked() {
+async function runBuildUnlocked({ locale } = {}) {
     console.log('Web publish build');
     console.log('=================');
-    const buildResult = buildWebModules();
+    const buildResult = buildWebModules({ locale });
 
     console.log('\nGenerating service-worker manifest...');
-    const manifest = generateManifest();
+    const manifest = generateManifest({ locale });
 
     console.log('\nRemoving stale gzip assets...');
     const staleGzipStats = deleteOldGzipAssets();
@@ -131,7 +131,7 @@ async function runBuildUnlocked() {
     }
 
     console.log('\nRefreshing gzip assets...');
-    const gzipStats = await gzipWebAssets();
+    const gzipStats = await gzipWebAssets(manifest.cacheVersion);
     const ratio = gzipStats.raw > 0
         ? ((1 - gzipStats.gzip / gzipStats.raw) * 100).toFixed(1)
         : '0.0';
@@ -159,8 +159,8 @@ async function runBuildUnlocked() {
     return { buildResult, manifest, staleGzipStats, gzipStats, cleanupStats, report };
 }
 
-function runBuild() {
-    return withWebPublishLock(runBuildUnlocked, { label: 'build-web-assets' });
+function runBuild(options = {}) {
+    return withWebPublishLock(runBuildUnlocked.bind(null, options), { label: 'build-web-assets' });
 }
 
 if (require.main === module) {

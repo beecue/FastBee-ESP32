@@ -6,16 +6,48 @@
 struct PollTask {
     bool enabled = true;
     uint8_t slaveAddress = 1, mappingCount = 1;
+    uint16_t pollInterval = 5;
     RegisterMapping mappings[8];
 };
 struct OneShotResult { uint16_t data[32] = {}, count = 2; };
-struct PollTaskCache { bool valid = true; uint16_t values[32] = {}, count = 2; };
+static uint32_t nowMs = 1000;
+struct PollMutex { bool busy = false; unsigned depth = 0; };
+using SemaphoreHandle_t = PollMutex*;
+using TickType_t = uint32_t;
+constexpr TickType_t portMAX_DELAY = UINT32_MAX;
+constexpr int pdTRUE = 1;
+static int xSemaphoreTakeRecursive(SemaphoreHandle_t lock, TickType_t wait) {
+    assert(wait == 0);  // MQTT monitor must not wait behind the Modbus worker.
+    if (lock->busy) return 0;
+    ++lock->depth;
+    return pdTRUE;
+}
+static void xSemaphoreGiveRecursive(SemaphoreHandle_t lock) {
+    assert(lock->depth);
+    --lock->depth;
+}
+struct PollTaskCache {
+    bool valid = true;
+    uint16_t values[32] = {}, count = 2;
+    uint32_t timestamp = nowMs;
+    uint8_t lastError = 0;
+};
 struct ModbusHandler {
+#include "production_modbus_backoff.inc"
     struct { uint8_t transferType = 0; struct { uint8_t taskCount = 1; PollTask tasks[8]; } master; } config;
     PollTaskCache _taskCache[8];
+    PollMutex pollMutex;
+    SemaphoreHandle_t _pollStateMutex = &pollMutex;
     String collectCachedPollData() const;
 };
+template<typename... Args> void ignoreLog(Args...) {}
+#define LOG_INFOF ignoreLog
+#define LOG_WARNINGF ignoreLog
+#define millis() nowMs
 #include "production_modbus_mapping.inc"
+#undef millis
+#undef LOG_WARNINGF
+#undef LOG_INFOF
 
 int main(int argc, char** argv) {
     assert(argc == 2);
@@ -103,6 +135,51 @@ int main(int argc, char** argv) {
         directReport(config.as<JsonObject>(), read, output.to<JsonArray>()); assert(output.size() == 0);
         read.count = 2; read.data[0] = 0; read.data[1] = 0x7fc0;
         assert(mappedReport(task, read, false, {}) == "[]");
+    } else if (mode == "recovery") {
+        ModbusHandler handler{};
+        auto& master = handler.config.master;
+        auto& first = handler._taskCache[0];
+        auto& second = handler._taskCache[1];
+        std::strcpy(master.tasks[0].mappings[0].sensorId, "first");
+        std::strcpy(master.tasks[1].mappings[0].sensorId, "second");
+        master.tasks[1].slaveAddress = 2;
+        second.values[0] = 42;
+        assert(handler.collectCachedPollData().indexOf("0.0") >= 0);
+        master.taskCount = 2;
+        assert(handler.collectCachedPollData().indexOf("42.0") >= 0);
+        assert(handler.pollMutex.depth == 0);
+        handler.pollMutex.busy = true;
+        assert(handler.collectCachedPollData() == "[]");
+        handler.pollMutex.busy = false;
+        assert(handler.collectCachedPollData().indexOf("42.0") >= 0 && handler.pollMutex.depth == 0);
+        const auto delayMs = handler._computeSlaveBackoffMs(1, 1, ModbusHandler::ONESHOT_TIMEOUT);
+        nowMs = 0U - delayMs;  // would produce the inactive deadline sentinel
+        for (int n = 0; n < handler.SLAVE_FAILURE_THRESHOLD; ++n) {
+            handler._recordSlaveOutcome(1, ModbusHandler::ONESHOT_TIMEOUT, nowMs);
+        }
+        assert(handler._shouldDeferSlaveRequest(1, nowMs));
+        assert(!handler._shouldDeferSlaveRequest(2, nowMs));
+        first.timestamp = second.timestamp = nowMs;
+        first.lastError = ModbusHandler::ONESHOT_TIMEOUT;
+        const auto oneOnline = handler.collectCachedPollData();
+        assert(oneOnline.indexOf("first") == -1 && oneOnline.indexOf("second") >= 0);
+        first.lastError = 0;
+        first.valid = false;
+        assert(handler.collectCachedPollData() == oneOnline);
+        nowMs = 1;
+        assert(!handler._shouldDeferSlaveRequest(1, nowMs));
+        auto* state = handler._findSlaveBackoffState(1, false, nowMs);
+        assert(state && state->halfOpen && state->halfOpenProbeCount == 1);
+        handler._recordSlaveOutcome(1, ModbusHandler::ONESHOT_SUCCESS, nowMs);
+        assert(!state->halfOpen && !state->consecutiveFailures && !state->backoffLevel);
+        first.valid = true;
+        first.timestamp = nowMs;
+        first.values[0] = 9;
+        assert(handler.collectCachedPollData().indexOf("9.0") >= 0);
+        nowMs += 31000;
+        assert(handler.collectCachedPollData() == "[]");
+        second.timestamp = nowMs;
+        assert(handler.collectCachedPollData() == oneOnline);
     } else if (mode == "wide") {
         uint16_t exact[] = {0x0021, 0, 0, 0};
         assert(FastBee::decodeModbusRegisterValue(exact, 4, 0, 5, 0, 1, value));

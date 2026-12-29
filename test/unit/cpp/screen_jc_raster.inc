@@ -1,0 +1,87 @@
+// Included only after the native manager. Use the production stripe renderer
+// and U8g2 glyph engine with a host-owned framebuffer and no physical backend.
+#undef malloc
+#undef free
+#include <u8g2.h>
+#include "screen/ScreenPixelFormat.h"
+
+extern "C" void u8x8_cad_vsendf(u8x8_t*, const char*, va_list) { std::abort(); }
+extern "C" void u8x8_Setup(u8x8_t*, u8x8_msg_cb, u8x8_msg_cb, u8x8_msg_cb, u8x8_msg_cb) { std::abort(); }
+extern "C" uint8_t u8x8_d_null_cb(u8x8_t*, uint8_t, uint8_t, void*) { std::abort(); }
+extern "C" uint8_t u8x8_cad_empty(u8x8_t*, uint8_t, uint8_t, void*) { std::abort(); }
+extern "C" uint8_t u8x8_DrawTile(u8x8_t*, uint8_t, uint8_t, uint8_t, uint8_t*) { std::abort(); }
+
+static size_t heap_caps_get_total_size(uint32_t) { return ESP.getPsramSize(); }
+static void* heap_caps_malloc(size_t bytes, uint32_t) { return fastbeeMockMalloc(bytes); }
+static void heap_caps_free(void* ptr) { fastbeeMockFree(ptr); }
+static tm* unavailableLocaltime(const time_t*, tm*) { return nullptr; }
+using std::isfinite;
+#define ARDUINO_ARCH_ESP32 1
+#define localtime_r unavailableLocaltime
+#include "screen/StripeRenderer.cpp"
+#undef localtime_r
+#undef ARDUINO_ARCH_ESP32
+
+namespace {
+using namespace FastBee::Screen;
+
+struct JcMemoryDisplay final : IDisplayBackend {
+    std::vector<uint16_t> pixels = std::vector<uint16_t>(1024 * 600);
+    unsigned rows = 0;
+    bool begin(const DisplayConfigParams&, String&) override { std::abort(); }
+    void end() override {}
+    bool ready() const override { return true; }
+    DisplayCapabilities capabilities() const override { return {1024, 600}; }
+    bool pushPixels(uint16_t x, uint16_t y, uint16_t w, uint16_t h,
+                    const uint16_t* rgb, size_t count) override {
+        assert(x == 0 && y == rows && w == 1024 && h && y + h <= 600 && count == size_t(w) * h);
+        std::copy_n(rgb, count, pixels.begin() + y * w);
+        rows += h;
+        return true;
+    }
+    bool fill(uint16_t) override { std::abort(); }
+    bool setBrightness(uint8_t) override { std::abort(); }
+    bool setSleep(bool) override { std::abort(); }
+    bool setBuzzer(bool) override { std::abort(); }
+};
+
+std::vector<uint16_t> renderStripes(const ScreenPanelSnapshot& snapshot, uint8_t lines) {
+    PeripheralConfig peripheral;
+    initializeDisplayDefaults(peripheral);
+    auto& display = peripheral.params.display;
+    strcpy(display.backend, "dsi");
+    strcpy(display.driver, "jd9165");
+    strcpy(display.touchBackend, "gt911");
+    display.width = 1024;
+    display.height = 600;
+    display.rst = 5;
+    display.backlight = 23;
+    display.touchSda = 7;
+    display.touchScl = 8;
+    display.i2cFrequency = 100000;
+    display.bufferLines = lines;
+    assert(display.matchesJcBoard());
+    JcMemoryDisplay memory;
+    StripeRenderer renderer;
+    String error;
+    assert(renderer.begin(&memory, display, error));
+    assert(renderer.render(snapshot, "", error) && memory.rows == 600);
+    // A second identical frame must not send any rows to the backend.
+    assert(renderer.render(snapshot, "", error) && memory.rows == 600);
+    return std::move(memory.pixels);
+}
+
+void renderPage(const ScreenPanelSnapshot& snapshot, const char* id) {
+    const auto heapBefore = __fastbeeMockHeapUsed;
+    const auto pixels = renderStripes(snapshot, 16);
+    assert(pixels == renderStripes(snapshot, 31));
+    assert(heapBefore == __fastbeeMockHeapUsed);
+    assert(std::count(pixels.begin(), pixels.end(), pixels.front()) < int(pixels.size()));
+    std::vector<uint8_t> rgb(pixels.size() * 3);
+    assert(expandRgb565(pixels.data(), pixels.size(), rgb.data(), rgb.size()));
+    std::ofstream output(std::string(id) + ".rgb", std::ios::binary);
+    output.write(reinterpret_cast<const char*>(rgb.data()), rgb.size());
+    output.close();
+    assert(output);
+}
+} // namespace

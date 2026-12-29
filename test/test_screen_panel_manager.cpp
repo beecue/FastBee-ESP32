@@ -6,7 +6,12 @@
 #define FASTBEE_ENABLE_REMOTE_RESOURCES 0
 #define FASTBEE_ENABLE_SCREEN_PANEL 1
 
+#define FASTBEE_TEST_OFFLINE_PANEL 1
 #include "helpers/ScreenPanelNativeDependencies.h"
+// Give the test separate manager instances so only MockLittleFS survives a simulated reboot.
+#define private public
+#include "core/ScreenPanelManager.h"
+#undef private
 
 // Native tests do not build src/. Compile the implementation in this one test
 // translation unit so the public validator is exercised rather than mirrored.
@@ -57,6 +62,233 @@ JsonObject addCard(JsonDocument& config, const char* id, const char* kind,
     return card;
 }
 
+void test_screen_panel_preflight_checks_live_contracts_without_persisting() {
+    ScreenPanelManager& manager = ScreenPanelManager::instance();
+    const auto revision = manager.revision();
+    const bool persisted = manager.hasPersistedConfig();
+    JsonDocument config = baseConfig(), normalized;
+    JsonObject card = addCard(config, "rssi", "data", "gauge", 0, 0, 240, 160);
+    card["sourceRef"] = "system.wifiRssi";
+    card["rangeMin"] = -110;
+    card["rangeMax"] = 0;
+    card["unit"] = "dBm";
+    String error;
+    TEST_ASSERT_TRUE_MESSAGE(manager.validateCandidate(config.as<JsonVariantConst>(), normalized, error), error.c_str());
+    card["unit"] = "V";
+    TEST_ASSERT_FALSE(manager.validateCandidate(config.as<JsonVariantConst>(), normalized, error));
+    TEST_ASSERT_TRUE(error.indexOf("unit mismatch") >= 0);
+    TEST_ASSERT_EQUAL_UINT32(revision, manager.revision());
+    TEST_ASSERT_EQUAL(persisted, manager.hasPersistedConfig());
+
+    PeriphExecRule rule;
+    rule.id = "fan";
+    rule.allowPanelControl = true;
+    rule.enabled = false;
+    ExecAction action;
+    action.actionType = static_cast<uint8_t>(ExecActionType::ACTION_HIGH);
+    action.targetPeriphId = "fanPin";
+    action.useReceivedValue = false;
+    rule.actions.push_back(action);
+    JsonDocument control;
+    control["visualType"] = "action";
+    control["bindingFingerprint"] = "00000000";
+    TEST_ASSERT_FALSE(manager.validateMigrationControl(rule, control.as<JsonObjectConst>(), error));
+    TEST_ASSERT_EQUAL_STRING("MIGRATION_PANEL_RULE_UNSAFE", error.c_str());
+    rule.enabled = true;
+    TEST_ASSERT_FALSE(manager.validateMigrationControl(rule, control.as<JsonObjectConst>(), error));
+    TEST_ASSERT_EQUAL_STRING("MIGRATION_PANEL_BINDING_CHANGED", error.c_str());
+}
+
+void test_screen_panel_normalized_byte_limit_preserves_previous_input() {
+    JsonDocument config = baseConfig(), normalized;
+    config["displayRef"] = "screen";
+    config["settings"]["homePageId"] = "p0";
+    auto pages = config["pages"].to<JsonArray>();
+    for (int index = 0; index < 8; ++index) {
+        JsonObject page = pages.add<JsonObject>();
+        page["id"] = std::string("p") + std::to_string(index);
+        page["title"] = "设备页";
+        page["logicalWidth"] = 1024;
+        page["logicalHeight"] = 600;
+        page["layoutMode"] = "canvas";
+        page["layoutId"] = "mixed-grid";
+        page["rotation"] = 0;
+        for (int i = 0; i < 3; ++i) {
+            auto card = page["cards"].add<JsonObject>();
+            card["id"] = std::string("bar") + std::to_string(index * 3 + i);
+            card["kind"] = "data";
+            card["visualType"] = "bar";
+            card["title"] = "值";
+            card["precision"] = 1;
+            card["unit"] = "V";
+            for (int j = 0; j < 4; ++j) {
+                auto ref = std::string("sensor.") + std::to_string(j) + "." + std::string(76, 's');
+                if (!j) card["sourceRef"] = ref;
+                card["sourceRefs"].add(ref);
+            }
+            card["rangeMin"] = 0;
+            card["rangeMax"] = 100;
+            card["rect"]["x"] = 8 + i * 334;
+            card["rect"]["y"] = 12;
+            card["rect"]["w"] = 320;
+            card["rect"]["h"] = 438;
+            for (auto key : {"background", "card", "text", "accent"}) card["palette"][key] = "#334455";
+        }
+    }
+    String error;
+    const auto valid = [&]() {
+        return ScreenPanelManager::validateConfig(config.as<JsonVariantConst>(), normalized, error);
+    };
+    TEST_ASSERT_TRUE(valid());
+    size_t remaining = ScreenPanelManager::MAX_CONFIG_BYTES - measureJson(normalized);
+    for (auto page : pages) {
+        for (JsonObject card : page["cards"].as<JsonArray>()) {
+            const auto extra = std::min<size_t>(60, remaining);
+            card["title"] = std::string("值") + std::string(extra, 'y');
+            remaining -= extra;
+        }
+    }
+    TEST_ASSERT_EQUAL_UINT32(0, remaining);
+    TEST_ASSERT_TRUE(valid());
+    TEST_ASSERT_EQUAL_UINT32(ScreenPanelManager::MAX_CONFIG_BYTES, measureJson(normalized));
+    auto last = pages[7]["cards"][2].as<JsonObject>();
+    const auto title = last["title"].as<std::string>();
+    last["title"] = title + "X";
+    TEST_ASSERT_FALSE(valid());
+    TEST_ASSERT_TRUE(error.indexOf("too large") >= 0);
+    last["title"] = title;
+    TEST_ASSERT_TRUE(valid());
+}
+
+// Exercise the actual save path with built-in sources only. Escaped quotes let
+// a legal UTF-8 title approach the byte limit without exceeding its 64 B cap.
+JsonDocument makePanelStorageFixture() {
+    JsonDocument config = baseConfig();
+    auto pages = config["pages"].to<JsonArray>();
+    auto decorate = [](JsonObject item) {
+        item["pixelArt"] = std::string(64, 'A');
+        for (auto key : {"background", "card", "text", "accent"}) item["palette"][key] = "#334455";
+    };
+    for (int i = 0; i < 8; ++i) {
+        const auto id = std::string(39, 'p') + std::to_string(i);
+        auto page = pages.add<JsonObject>();
+        page["id"] = id;
+        if (!i) config["settings"]["homePageId"] = id;
+        page["title"] = std::string("页") + std::string(60, '"');
+        page["layoutMode"] = "canvas";
+        page["logicalWidth"] = 1024;
+        page["logicalHeight"] = 600;
+        page["themeId"] = "high-contrast";
+        page["background"]["presetId"] = "solid";
+        decorate(page);
+        for (int j = 0; j < 3; ++j) {
+            auto card = page["cards"].add<JsonObject>();
+            card["id"] = std::string(38, 'b') + std::to_string(i) + std::to_string(j);
+            card["iconId"] = std::string(24, 'i');
+            card["kind"] = "data";
+            card["visualType"] = "value";
+            card["sourceRef"] = "system.freeHeap";
+            card["unit"] = "free heap (byte)";
+            card["title"] = "值";
+            card["rangeMin"] = 100000000;
+            card["rangeMax"] = 999999999;
+            card["highAt"] = 888888888;
+            card["highColor"] = "#CC3333";
+            card["rect"]["x"] = 8 + j * 334;
+            card["rect"]["y"] = 12;
+            card["rect"]["w"] = 320;
+            card["rect"]["h"] = 438;
+            decorate(card);
+        }
+    }
+    return config;
+}
+
+void test_screen_panel_storage_limit_preserves_and_recovers_last_commit() {
+    using Result = ScreenPanelManager::SaveResult;
+    const char* path = ScreenPanelManager::CONFIG_FILE;
+    const String backup = String(path) + ".bak";
+    LittleFS.remove(path);
+    LittleFS.remove(backup);
+    ScreenPanelManager writer;
+    writer._mutex = xSemaphoreCreateRecursiveMutex();
+    String error;
+    auto save = [&](ScreenPanelManager& manager, const JsonDocument& candidate, uint32_t revision) {
+        allowPanelNativeRuntimeDependencies() = true;
+        const auto result = manager.saveConfig(candidate.as<JsonVariantConst>(), revision, error);
+        allowPanelNativeRuntimeDependencies() = false;
+        return result;
+    };
+    JsonDocument original = baseConfig(), oldLayout;
+    TEST_ASSERT_TRUE(ScreenPanelManager::validateConfig(original.as<JsonVariantConst>(), oldLayout, error));
+    TEST_ASSERT_TRUE_MESSAGE(save(writer, original, 1) == Result::SAVED, error.c_str());
+    const auto previous = g_mockFiles.at(path);
+
+    JsonDocument config = makePanelStorageFixture(), normalized;
+    auto pages = config["pages"].as<JsonArray>();
+    JsonDocument envelope;
+    TEST_ASSERT_FALSE(static_cast<bool>(deserializeJson(envelope, previous.c_str())));
+    TEST_ASSERT_TRUE_MESSAGE(writer.validateCandidate(config.as<JsonVariantConst>(), normalized, error), error.c_str());
+    envelope["revision"] = 3;
+    envelope["config"].set(normalized);
+    size_t remaining = ScreenPanelManager::MAX_CONFIG_BYTES - measureJson(envelope);
+    for (JsonObject page : pages) {
+        for (JsonObject card : page["cards"].as<JsonArray>()) {
+            const auto extra = std::min<size_t>(120, remaining);
+            card["title"] = std::string("值") + std::string(extra / 2, '"') + std::string(extra % 2, 'x');
+            remaining -= extra;
+        }
+    }
+    TEST_ASSERT_EQUAL_UINT32(0, remaining);
+    TEST_ASSERT_TRUE_MESSAGE(writer.validateCandidate(config.as<JsonVariantConst>(), normalized, error), error.c_str());
+    TEST_ASSERT_TRUE_MESSAGE(save(writer, config, 2) == Result::SAVED, error.c_str());
+    const auto committed = g_mockFiles.at(path);
+    // Revision 3 uses one decimal digit, making the storage wrapper exactly 64 bytes.
+    TEST_ASSERT_EQUAL_UINT32(ScreenPanelManager::MAX_CONFIG_BYTES - 64, measureJson(normalized));
+    TEST_ASSERT_EQUAL_UINT32(ScreenPanelManager::MAX_CONFIG_BYTES, committed.length());
+    TEST_ASSERT_EQUAL_STRING(previous.c_str(), g_mockFiles.at(backup).c_str());
+
+    ScreenPanelManager reopened;
+    reopened._mutex = xSemaphoreCreateRecursiveMutex();
+    TEST_ASSERT_TRUE(reopened.initialize());
+    JsonDocument out;
+    bool persisted = false;
+    uint32_t revision = 0;
+    TEST_ASSERT_TRUE(reopened.copyConfig(out, revision, persisted));
+    TEST_ASSERT_TRUE(persisted && revision == 3 && out.as<JsonVariantConst>() == normalized.as<JsonVariantConst>());
+    auto last = pages[7]["cards"][2].as<JsonObject>();
+    last["title"] = last["title"].as<std::string>() + "X";
+    TEST_ASSERT_TRUE(ScreenPanelManager::validateConfig(config.as<JsonVariantConst>(), out, error));
+    TEST_ASSERT_EQUAL_UINT32(measureJson(normalized) + 1, measureJson(out));
+    TEST_ASSERT_FALSE(reopened.validateCandidate(config.as<JsonVariantConst>(), out, error));
+    TEST_ASSERT_EQUAL_STRING("Screen panel storage capacity exceeded", error.c_str());
+    TEST_ASSERT_TRUE(save(reopened, config, 3) == Result::INVALID_CONFIG);
+    TEST_ASSERT_EQUAL_STRING("Screen panel storage capacity exceeded", error.c_str());
+    TEST_ASSERT_EQUAL_UINT32(3, reopened.revision());
+    TEST_ASSERT_EQUAL_STRING(committed.c_str(), g_mockFiles.at(path).c_str());
+    TEST_ASSERT_EQUAL_STRING(previous.c_str(), g_mockFiles.at(backup).c_str());
+    TEST_ASSERT_FALSE(LittleFS.exists(String(path) + ".tmp"));
+    TEST_ASSERT_TRUE(reopened.releaseActiveLayout());
+    TEST_ASSERT_TRUE(reopened.copyConfig(out, revision, persisted));
+    TEST_ASSERT_TRUE(persisted && revision == 3 && out.as<JsonVariantConst>() == normalized.as<JsonVariantConst>());
+
+    // A user-approved rollback saves the prior layout as a new revision.
+    TEST_ASSERT_TRUE_MESSAGE(save(reopened, oldLayout, 3) == Result::SAVED, error.c_str());
+    ScreenPanelManager rolledBack;
+    TEST_ASSERT_TRUE(rolledBack.copyConfig(out, revision, persisted));
+    TEST_ASSERT_TRUE(persisted && revision == 4 && out.as<JsonVariantConst>() == oldLayout.as<JsonVariantConst>());
+    TEST_ASSERT_EQUAL_STRING(committed.c_str(), g_mockFiles.at(backup).c_str());
+
+    // A damaged primary on the next boot must recover even an exact-limit backup.
+    g_mockFiles[path] = "{";
+    ScreenPanelManager recovered;
+    TEST_ASSERT_TRUE(recovered.copyConfig(out, revision, persisted));
+    TEST_ASSERT_TRUE(persisted && revision == 3 && out.as<JsonVariantConst>() == normalized.as<JsonVariantConst>());
+    TEST_ASSERT_EQUAL_STRING(committed.c_str(), g_mockFiles.at(backup).c_str());
+    LittleFS.remove(path);
+    LittleFS.remove(backup);
+}
+
 void test_screen_panel_normalizes_a_valid_bounded_config() {
     JsonDocument config = baseConfig();
     JsonObject card = addCard(config, "temperature", "data", "value",
@@ -73,6 +305,24 @@ void test_screen_panel_normalizes_a_valid_bounded_config() {
     TEST_ASSERT_EQUAL_UINT32(60, normalized["settings"]["controlConfirmIdleSeconds"]);
     TEST_ASSERT_EQUAL_STRING(
         "value", normalized["pages"][0]["cards"][0]["visualType"]);
+    TEST_ASSERT_TRUE(normalized["settings"]["palette"].isUnbound());
+    config["settings"]["palette"]["background"] = "#102030";
+    config["pages"][0]["palette"]["text"] = "#FFffff";
+    card["palette"]["accent"] = "#00Cc88";
+    card["highAt"] = -2.5;
+    card["highColor"] = "#F00000";
+    card["pixelArt"] = "80010000000000000000000000000000000000000000000000000000000000FF";
+    TEST_ASSERT_TRUE(ScreenPanelManager::validateConfig(config.as<JsonVariantConst>(), normalized, error));
+    JsonDocument roundTrip;
+    TEST_ASSERT_TRUE(ScreenPanelManager::validateConfig(normalized.as<JsonVariantConst>(), roundTrip, error));
+    TEST_ASSERT_TRUE(normalized.as<JsonVariantConst>() == roundTrip.as<JsonVariantConst>());
+    card["highAt"] = "30";
+    TEST_ASSERT_FALSE(ScreenPanelManager::validateConfig(config.as<JsonVariantConst>(), normalized, error));
+    card.remove("highAt");
+    TEST_ASSERT_FALSE(ScreenPanelManager::validateConfig(config.as<JsonVariantConst>(), normalized, error));
+    card.remove("highColor");
+    card["palette"]["accent"] = nullptr;
+    TEST_ASSERT_FALSE(ScreenPanelManager::validateConfig(config.as<JsonVariantConst>(), normalized, error));
 }
 
 void test_screen_panel_touch_preferences_and_widgets_are_bounded() {
@@ -338,6 +588,8 @@ void test_screen_panel_received_input_requires_actual_boolean_capability() {
 
 void test_screen_panel_dynamic_refresh_clears_old_payload_without_changing_layout() {
     ScreenPanelCardSnapshot output{};
+    ScreenPanelHistoryPoint oldPoints[10]{}, newPoints[10]{};
+    output.history = {oldPoints, 10};
     snprintf(output.id, sizeof(output.id), "%s", "temperature");
     snprintf(output.title, sizeof(output.title), "%s", "Room");
     output.rect = {10, 20, 120, 80};
@@ -357,6 +609,7 @@ void test_screen_panel_dynamic_refresh_clears_old_payload_without_changing_layou
     output.operationId = 42;
 
     ScreenPanelCardSnapshot fresh{};
+    fresh.history = {newPoints, 10};
     fresh.quality = ScreenValueQuality::UNKNOWN;
     snprintf(fresh.unit, sizeof(fresh.unit), "%s", "C");
     updatePanelDynamicFields(output, fresh);
@@ -450,6 +703,9 @@ void test_screen_panel_copy_config_works_before_runtime_initialization() {
 
 void test_screen_panel_manager_group() {
 #ifdef UNIT_TEST
+    RUN_TEST(test_screen_panel_preflight_checks_live_contracts_without_persisting);
+    RUN_TEST(test_screen_panel_normalized_byte_limit_preserves_previous_input);
+    RUN_TEST(test_screen_panel_storage_limit_preserves_and_recovers_last_commit);
     RUN_TEST(test_screen_panel_normalizes_a_valid_bounded_config);
     RUN_TEST(test_screen_panel_touch_preferences_and_widgets_are_bounded);
     RUN_TEST(test_screen_panel_allows_inert_templates_but_rejects_bad_references);

@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from test.unit.screen_panel_fixture import scene_types
 
 from test.unit.test_screen_snapshot_cache import definition
 
@@ -24,7 +25,7 @@ class ScreenPanelPresentationTests(unittest.TestCase):
             self.skipTest("Requires a C++17 compiler")
         source = (ROOT / "src/core/ScreenPanelManager.cpp").read_text(encoding="utf-8")
         header = (ROOT / "include/core/ScreenPanelManager.h").read_text(encoding="utf-8")
-        snapshots = header[header.index("enum class ScreenCardKind"):header.index("struct ScreenPanelSnapshotCache;")]
+        snapshots = scene_types(header)
         restart = definition(source, 'if (cardKind == "system")')
         schema = definition(source, 'if (!card["sourceRefs"].isNull())')
         admission = source[source.index("            String seriesUnit;"):source.index('            if (kind != "control") continue;')]

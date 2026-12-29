@@ -103,6 +103,15 @@ void test_rfm_first_run_generates_defaults() {
 
     JsonDocument saved;
     TEST_ASSERT_FALSE(deserializeJson(saved, g_mockFiles["/config/features.json"]));
+    // NetworkManager can still restore a legacy selection from network.json
+    // or NVS even if no previous features.json ever existed.
+    TEST_ASSERT_FALSE(mgr.hasExplicitSetting("mdns"));
+    TEST_ASSERT_TRUE(saved["features"]["mdns"].isNull());
+    TEST_ASSERT_EQUAL(mgr.featureCount() - 1, saved["features"].size());
+    TEST_ASSERT_TRUE(mgr.migrateLegacyMDNS(false));
+    TEST_ASSERT_TRUE(mgr.saveCurrentConfig());
+    TEST_ASSERT_FALSE(deserializeJson(saved, g_mockFiles["/config/features.json"]));
+    TEST_ASSERT_FALSE(saved["features"]["mdns"]["enabled"].as<bool>());
     JsonObject savedFeatures = saved["features"];
     TEST_ASSERT_EQUAL(mgr.featureCount(), savedFeatures.size());
     for (size_t i = 0; i < mgr.featureCount(); ++i) {
@@ -311,7 +320,7 @@ void test_rfm_bundled_features_follow_primary() {
     uint32_t estimatedFlashKB = 0;
     uint32_t estimatedRamB = 0;
     mgr.estimateFromJson(legacyEstimate, estimatedFlashKB, estimatedRamB);
-    TEST_ASSERT_EQUAL_UINT32(currentFlashKB - 18, estimatedFlashKB);
+    TEST_ASSERT_EQUAL_UINT32(currentFlashKB, estimatedFlashKB);
     TEST_ASSERT_EQUAL_UINT32(currentRamB - (2548U + kRfmExpectedLogBundleRamB), estimatedRamB);
 }
 
@@ -404,8 +413,12 @@ void test_rfm_estimation() {
         enable["features"][key]["enabled"] = true;
     }
     TEST_ASSERT_TRUE(mgr.updateFromJson(enable));
-    // 显式启用后的合计: lcd20+neopixel12+sevenSegment3+ds18b20 5+modbus20+ruleScript 8 = 68KB
-    TEST_ASSERT_GREATER_OR_EQUAL(68, mgr.estimateFlashKB());
+    uint32_t compiledFlash = 0;
+    for (size_t index = 0; index < mgr.featureCount(); ++index) {
+        const auto* meta = mgr.getFeatureAt(index);
+        if (meta->compiled) compiledFlash += meta->flashKB;
+    }
+    TEST_ASSERT_EQUAL_UINT32(compiledFlash, mgr.estimateFlashKB());
     TEST_ASSERT_GREATER_THAN(0, mgr.estimateRamB());
 
     // estimateFromJson 预估新配置
@@ -413,7 +426,15 @@ void test_rfm_estimation() {
     doc["features"]["irRemote"]["enabled"] = true;
     uint32_t flashKB = 0, ramB = 0;
     mgr.estimateFromJson(doc, flashKB, ramB);
-    TEST_ASSERT_GREATER_THAN(mgr.estimateFlashKB(), flashKB);
+    TEST_ASSERT_EQUAL_UINT32(compiledFlash, flashKB);
+    TEST_ASSERT_EQUAL_UINT32(mgr.estimateRamB() + 300, ramB);
+    TEST_ASSERT_FALSE(mgr.isUserEnabled("irRemote"));
+    TEST_ASSERT_TRUE(mgr.updateFromJson(doc));
+    TEST_ASSERT_EQUAL_UINT32(compiledFlash, mgr.estimateFlashKB());
+    TEST_ASSERT_EQUAL_UINT32(ramB, mgr.estimateRamB());
+    JsonDocument summary;
+    mgr.getStatusSummaryJson(summary.to<JsonObject>());
+    TEST_ASSERT_EQUAL_UINT32(compiledFlash, summary["totalFlashKB"].as<uint32_t>());
 }
 
 // Test 6: 未编译功能不允许通过 API 开启

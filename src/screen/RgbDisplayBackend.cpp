@@ -75,12 +75,38 @@ static bool IRAM_ATTR scanFrame(esp_lcd_panel_handle_t,
     return false;
 }
 #endif
+#if FASTBEE_ENABLE_RGB_800X480 && FASTBEE_USE_PSRAM && !FASTBEE_BOARD_OSPTEK_4PRO
+// A directly wired DE panel has no controller command bus or expander.
+// pinAt(10..29) covers D0..15 and DE, VSYNC, HSYNC, PCLK. Check the
+// optional reset, backlight and touch pins for overlap before driving GPIO.
+static bool directRgbPinsValid(const DisplayConfigParams& config) {
+    uint64_t used = 0;
+    for (uint8_t slot = 4; slot < 30; ++slot) {
+        const int pin = config.pinAt(slot);
+        if (slot < 10 && pin == -1) continue;
+        if (pin < 0 || pin >= 64 || !GPIO_IS_VALID_OUTPUT_GPIO(pin)) return false;
+        const uint64_t bit = uint64_t{1} << pin;
+        if (used & bit) return false;
+        used |= bit;
+    }
+    return true;
+}
+#endif
 class RgbDisplayBackend final : public IDisplayBackend {
 public:
     ~RgbDisplayBackend() override { end(); }
 
     bool begin(const DisplayConfigParams& config, String& error) override {
         if ((_panel || _controlLease || _backlightAttached || _commandPinsActive) && !stop(error)) return false;
+#if FASTBEE_ENABLE_RGB_800X480 && FASTBEE_USE_PSRAM && !FASTBEE_BOARD_OSPTEK_4PRO
+        const bool directRgb = config.matchesRgb800();
+        if (directRgb && !directRgbPinsValid(config)) {
+            error = "SCREEN_RGB_CONTROL_PIN_INVALID";
+            return false;
+        }
+#else
+        constexpr bool directRgb = false;
+#endif
 #if FASTBEE_BOARD_OSPTEK_4PRO
         const bool supported = config.matchesOsptekBoard();
         constexpr uint32_t maxFrequency = 21000000;
@@ -89,13 +115,13 @@ public:
             !strcasecmp(config.rgbInitProfile, "st7701_type1");
         constexpr uint32_t maxFrequency = 16000000;
 #endif
-        if (!supported) {
+        if (!supported && !directRgb) {
             error = "SCREEN_RGB_PROFILE_UNSUPPORTED";
             return false;
         }
-        if (config.width != 480 || config.height != 480 || config.rotation > 3 ||
+        if (!directRgb && (config.width != 480 || config.height != 480 || config.rotation > 3 ||
             config.colorDepth != 16 || config.rgbFrequency < 1000000 ||
-            config.rgbFrequency > maxFrequency || !config.hsyncPulseWidth || !config.vsyncPulseWidth) {
+            config.rgbFrequency > maxFrequency || !config.hsyncPulseWidth || !config.vsyncPulseWidth)) {
             error = "SCREEN_RGB_TIMING_INVALID";
             return false;
         }
@@ -140,8 +166,10 @@ public:
         }
         // Configuration/resource planning validates collisions before activation.
         const int8_t commandPins[] = {config.cs, config.sclk, config.mosi};
-        for (int8_t pin : commandPins) {
-            if (!GPIO_IS_VALID_OUTPUT_GPIO(pin)) { error = "SCREEN_RGB_CONTROL_PIN_INVALID"; return false; }
+        if (!directRgb) {
+            for (int8_t pin : commandPins) {
+                if (!GPIO_IS_VALID_OUTPUT_GPIO(pin)) { error = "SCREEN_RGB_CONTROL_PIN_INVALID"; return false; }
+            }
         }
         if (_ch32 || tca) {
             const uint8_t activeMask = config.controlResetMask |
@@ -203,9 +231,26 @@ public:
         if (heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) < frameBytes + 4096) {
             error = "SCREEN_RGB_PSRAM_REQUIRED"; end(); return false;
         }
-        for (int8_t pin : commandPins) pinMode(pin, OUTPUT);
-        if (config.cs >= 0) digitalWrite(config.cs, HIGH);
-        digitalWrite(config.sclk, HIGH);
+        // Wi-Fi may restart after display allocation. Leave internal DRAM
+        // and a contiguous block for the network and worker stacks.
+        constexpr size_t internalReserve = 48U * 1024U;
+        constexpr size_t largestReserve = 20U * 1024U;
+        constexpr uint32_t internalCaps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+        const auto internalTooLow = [&]() {
+            return heap_caps_get_free_size(internalCaps) < internalReserve ||
+                   heap_caps_get_largest_free_block(internalCaps) < largestReserve;
+        };
+        // Do not pulse RESET or attach the backlight on a doomed retry.
+        // Check again below after the driver has allocated DMA descriptors.
+        if (directRgb && internalTooLow()) {
+            error = "SCREEN_RGB_INTERNAL_MEMORY_REQUIRED";
+            return false;
+        }
+        if (!directRgb) {
+            for (int8_t pin : commandPins) pinMode(pin, OUTPUT);
+            if (config.cs >= 0) digitalWrite(config.cs, HIGH);
+            digitalWrite(config.sclk, HIGH);
+        }
         _commandPinsActive = true;
         if (config.rst >= 0) {
             pinMode(config.rst, OUTPUT); digitalWrite(config.rst, LOW); delay(20);
@@ -219,7 +264,7 @@ public:
             }
             _backlightAttached = true;
         }
-        if (!initializeController()) {
+        if (!directRgb && !initializeController()) {
             error = "SCREEN_RGB_COMMAND_FAILED"; end(); return false;
         }
 
@@ -266,18 +311,17 @@ public:
         // the line count only after validating the resulting internal-RAM budget.
         constexpr size_t bounceLines = FASTBEE_RGB_BOUNCE_LINES;
         constexpr bool bounceRequired = FASTBEE_RGB_REQUIRE_BOUNCE == 1;
-        // Wi-Fi may be between driver stop/start during boot retry. Its
-        // released memory is not spare display memory: leave room for network
-        // reinitialization and peripheral worker stacks after RGB allocation.
-        constexpr size_t internalReserve = 48U * 1024U;
-        constexpr size_t largestReserve = 20U * 1024U;
         constexpr size_t driverReserve = 1536U;
         const size_t bouncePixels = static_cast<size_t>(config.width) * bounceLines;
         const size_t bounceBytes = bouncePixels * sizeof(uint16_t) * 2U;
-        const uint32_t internalCaps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
         const size_t internalBefore = heap_caps_get_free_size(internalCaps);
         const size_t largestBefore = heap_caps_get_largest_free_block(internalCaps);
+        // DMA-capable DRAM is a subset of the internal pool. Test its
+        // availability separately, without charging the bounce buffers twice.
+        const uint32_t dmaCaps = internalCaps | MALLOC_CAP_DMA;
         if (bouncePixels && cacheSafeBounce &&
+            heap_caps_get_free_size(dmaCaps) >= bounceBytes &&
+            heap_caps_get_largest_free_block(dmaCaps) >= bounceBytes / 2U &&
             internalBefore >= internalReserve + bounceBytes + driverReserve &&
             largestBefore >= largestReserve + bounceBytes) {
             panel.bounce_buffer_size_px = bouncePixels;
@@ -297,10 +341,7 @@ public:
         panel.flags.bb_invalidate_cache = false;
         esp_err_t result = esp_lcd_new_rgb_panel(&panel, &_panel);
         if (panel.bounce_buffer_size_px &&
-            (result == ESP_ERR_NO_MEM ||
-             (result == ESP_OK &&
-              (heap_caps_get_free_size(internalCaps) < internalReserve ||
-               heap_caps_get_largest_free_block(internalCaps) < largestReserve)))) {
+            (result == ESP_ERR_NO_MEM || (result == ESP_OK && internalTooLow()))) {
             if (_panel) {
                 if (esp_lcd_panel_del(_panel) != ESP_OK) {
                     error = "SCREEN_RGB_PANEL_DELETE_FAILED";
@@ -314,6 +355,12 @@ public:
                 panel.bounce_buffer_size_px = 0;
                 result = esp_lcd_new_rgb_panel(&panel, &_panel);
             }
+        }
+        // The wider scanout also needs more DMA descriptors when bounce is
+        // unavailable. Keep the same network/worker reserve on the EDMA path.
+        if (directRgb && result == ESP_OK && internalTooLow()) {
+            error = "SCREEN_RGB_INTERNAL_MEMORY_REQUIRED";
+            end(); return false;
         }
         if (result == ESP_OK) {
             LOGGER.infof("Screen RGB active: bounce=%u bytes lines=%u pclk=%u internal=%u largest=%u",
@@ -669,7 +716,11 @@ private:
 
 std::unique_ptr<IDisplayBackend> createRgbDisplayBackend(const DisplayConfigParams& config, String& error) {
 #if FASTBEE_ENABLE_SCREEN_UI && defined(ARDUINO_ARCH_ESP32) && CHIP_IS_ESP32S3
-    if (!strcasecmp(config.backend, "rgb") && !strcasecmp(config.driver, "st7701")) {
+    if ((!strcasecmp(config.backend, "rgb") && !strcasecmp(config.driver, "st7701"))
+#if FASTBEE_ENABLE_RGB_800X480 && FASTBEE_USE_PSRAM && !FASTBEE_BOARD_OSPTEK_4PRO
+        || config.matchesRgb800()
+#endif
+    ) {
         std::unique_ptr<IDisplayBackend> backend(new (std::nothrow) RgbDisplayBackend());
         if (!backend) error = "SCREEN_DISPLAY_ALLOCATION_FAILED";
         return backend;

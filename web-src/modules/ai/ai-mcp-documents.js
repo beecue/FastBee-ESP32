@@ -49,8 +49,9 @@
         }
         return H.map(function (value) { return value.toString(16).padStart(8, '0'); }).join('');
     }
-    function sha256(file) {
+    function sha256(file, signal) {
         return file.arrayBuffer().then(function (buffer) {
+            FastBeeAiMcpTools.checkSignal(signal);
             if (window.crypto && crypto.subtle) return crypto.subtle.digest('SHA-256', buffer).then(function (digest) {
                 return Array.prototype.map.call(new Uint8Array(digest), function (byte) {
                     return byte.toString(16).padStart(2, '0');
@@ -69,27 +70,40 @@
         var timeoutMs = options && Number.isInteger(options.timeoutMs) ?
             Math.min(120000, Math.max(1, options.timeoutMs)) : 60000;
         var onPageHide = function () { controller.abort(); };
+        var external = options && options.signal;
+        if (external && external.aborted) return Promise.reject(new Error('MCP_TIMEOUT'));
+        if (external) external.addEventListener('abort', onPageHide, { once: true });
         var timer = setTimeout(onPageHide, timeoutMs);
         window.addEventListener('pagehide', onPageHide, { once: true });
         return uploadConfirmed(file, options, controller.signal).catch(function (error) {
             throw new Error(FastBeeAiMcpTools.normalizeError(error, controller.signal));
         }).finally(function () {
+            if (external) external.removeEventListener('abort', onPageHide);
             clearTimeout(timer);
             window.removeEventListener('pagehide', onPageHide);
         });
+    }
+    function ticketFileName(name) {
+        // Validate the original basename before folding repeated dots for the ticket only.
+        if (typeof name !== 'string' || name.length > 255 || name !== name.trim() || name.charAt(0) === '.' ||
+            /[\\/:*?"<>|\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]|%(?:2f|5c|2e)/i.test(name) ||
+            /\.(?:exe|com|bat|cmd|msi|scr|dll|ps1|vbs|js|jar|hta|lnk|docm|xlsm)\s*\./i.test(name) ||
+            !/\.(pdf|doc|docx|xls|xlsx|png|jpe?g|txt|md|csv|json|ya?ml|xml|html|mhtml)$/i.test(name)) return '';
+        return name.replace(/\.{2,}/g, '.');
     }
     function uploadConfirmed(file, options, signal) {
         if (!file || !file.size || file.size > MAX_FILE_BYTES || !options || options.humanConfirmed !== true) {
             return Promise.reject(new Error(!file || !file.size ? 'DOCUMENT_EMPTY' :
                 file.size > MAX_FILE_BYTES ? 'DOCUMENT_TOO_LARGE' : 'AI_CONFIRMATION_REQUIRED'));
         }
-        if (!/\.(pdf|doc|docx|xls|xlsx|png|jpe?g|txt|md|csv|json|ya?ml|xml|html|mhtml)$/i.test(file.name || '')) {
+        var fileName = ticketFileName(file.name);
+        if (!fileName) {
             return Promise.reject(new Error('DOCUMENT_TYPE_UNSUPPORTED'));
         }
-        return sha256(file).then(function (digest) {
+        return sha256(file, signal).then(function (digest) {
             FastBeeAiMcpTools.checkSignal(signal);
             return FastBeeAiMcpTools.callTrustedTool('request_document_upload', {
-                fileName: file.name, sizeBytes: file.size, sha256: digest
+                fileName: fileName, sizeBytes: file.size, sha256: digest
             }, signal).then(function (ticket) {
                 FastBeeAiMcpTools.checkSignal(signal);
                 var id = ticket && (ticket.uploadTicket || ticket.ticket);
@@ -103,7 +117,7 @@
                 throw new Error('AI_INVALID_MCP_CONFIG');
             }
             return window.fetch(uploadBase.replace(/\/+$/, '') + '/upload/v1/' + encodeURIComponent(pending.ticket), {
-                method: 'POST', credentials: 'omit', headers: { 'Content-Type': 'application/octet-stream' }, body: file,
+                method: 'POST', credentials: 'omit', redirect: 'error', headers: { 'Content-Type': 'application/octet-stream' }, body: file,
                 signal: signal
             }).then(function (response) {
                 return FastBeeAiMcpTools.readJson(response, 65536, signal).then(function (body) {
@@ -111,10 +125,20 @@
                     if (typeof documentId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(documentId)) {
                         throw new Error('MCP_INVALID_RESPONSE');
                     }
+                    FastBeeAiMcpTools.checkSignal(signal);
                     return FastBeeAiMcpTools.callTrustedTool('parse_document', { documentId: documentId }, signal)
-                        .then(function () {
+                        .catch(function (error) {
+                            // 解析失败可能已持久化，仅回读本次文档，不重传或自动重试解析。
+                            if (!error || (error.message !== 'DOCUMENTS_UNAVAILABLE' &&
+                                    error.message !== 'MCP_UNAVAILABLE')) throw error;
+                        }).then(function () {
+                            FastBeeAiMcpTools.checkSignal(signal);
                             return FastBeeAiMcpTools.callTrustedTool('get_document_status',
                                 { documentId: documentId }, signal);
+                        }).then(function (status) {
+                            FastBeeAiMcpTools.checkSignal(signal);
+                            if (!status || status.documentId !== documentId) throw new Error('AI_INVALID_TOOL_RESULT');
+                            return status;
                         });
                 });
             });

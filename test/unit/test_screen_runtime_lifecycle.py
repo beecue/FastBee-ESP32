@@ -224,14 +224,15 @@ int main() {
         self.assertIn("!voiceVisible || faultFlags || renderRetryPending", runtime[start:admit])
         self.assertIn("wakeRevision && point.pressed) gesture.suppressUntilRelease", runtime)
 
-    def test_wake_consent_needs_a_second_visible_tap_on_the_same_page(self):
+    def test_wake_consent_needs_a_continuous_hold_on_the_same_visible_page(self):
         source = RUNTIME_SOURCE.read_text(encoding="utf-8")
         consent = braced_block(source, "if (gesture.handsChoice ||")
         for check in ("handsHit != gesture.handsChoice", "gesture.tapTarget != audioHit",
                       "gesture.pageIndex != snapshot->activePageIndex", "gesture.tapCancelled",
                       "state.refreshRequested.load", "handsRevision && handsDisplayed",
                       "now - handsAt < 15000U", "handsHit == 2 && confirm && !wake.handsFree",
-                      "handsHit == 4 && wake.handsFree", "localAudio.setWakeHandsFree(enable)"):
+                      "handsHit == 4 && wake.handsFree", "localAudio.setWakeHandsFree(enable, heldMs)",
+                      "now - gesture.lastHandsContact >= 500U", "heldMs >= 2000U"):
             self.assertIn(check, consent)
         self.assertNotIn("beginVoiceCapture", consent)
         self.assertIn("handsDisplayed = !faultFlags && handsRevision && !displayedTicket", source)
@@ -263,6 +264,11 @@ struct StateLock { bool acquired; StateLock():acquired(lockFailures==0){if(lockF
 void vTaskDelay(int){assert(state.task && deletes==0);++waits;}
 void vTaskDelete(void*){assert(state.task==nullptr && attempts==3);++deletes;}
 void runScreenTask(){workerReturned=true;}
+struct ScreenPanelManager {
+ static ScreenPanelManager& instance(){static ScreenPanelManager m; return m;}
+ int tries = 0;
+ bool releaseActiveLayout(){assert(attempts == 3 && state.task);return ++tries == 2;}
+};
 struct ScreenDevice {
  static ScreenDevice& instance(){static ScreenDevice device;return device;}
  bool deactivate(String* error){
@@ -273,7 +279,7 @@ struct ScreenDevice {
 };
 bool deactivateScreenDeviceResources(String* error){return ScreenDevice::instance().deactivate(error);}
 DEFINITIONS
-int main(){screenTask(nullptr);assert(attempts==3 && waits==4 && deletes==1);
+int main(){screenTask(nullptr);assert(attempts==3 && waits==5 && deletes==1);
  assert(!state.running && !state.sleeping && state.allocated==0 && state.pendingSystemValue==0);}
 '''.replace('DEFINITIONS', definitions)
         with tempfile.TemporaryDirectory(prefix="fastbee-screen-stop-") as tmp:
@@ -291,10 +297,11 @@ int main(){screenTask(nullptr);assert(attempts==3 && waits==4 && deletes==1);
         if compiler is None:
             self.skipTest("A C++17 compiler is required")
         runtime = RUNTIME_SOURCE.read_text(encoding="utf-8")
+        renderer = (ROOT / "src/screen/StripeRenderer.h").read_text(encoding="utf-8")
         definitions = []
         for constant in ("TASK_STACK_BYTES", "SCREEN_INTERNAL_RESERVE_PSRAM",
                          "SCREEN_INTERNAL_RESERVE_NO_PSRAM", "SCREEN_PSRAM_RESERVE"):
-            definitions.append(re.search(r"constexpr [^\n]+ " + constant + r" = [^;]+;", runtime).group(0))
+            definitions.append(re.search(r"constexpr [^\n]+ " + constant + r" = [^;]+;", runtime + renderer).group(0))
         for signature in ("size_t screenFramebufferBytes(const DisplayConfigParams* config)",
                           "bool screenMemoryAvailable(const DisplayConfigParams* config, String& error)"):
             definitions.append(signature + " {" + braced_block(runtime, signature) + "}")
@@ -305,8 +312,12 @@ int main(){screenTask(nullptr);assert(attempts==3 && waits==4 && deletes==1);
 #include <cstring>
 #include <string>
 using String=std::string;
-struct DisplayConfigParams { char backend[16]; uint16_t width=480,height=480; uint8_t bufferLines=16; };
+struct DisplayConfigParams { char backend[16]; uint16_t width=480,height=480; uint8_t bufferLines=16,rotation=0; };
 struct ScreenPanelSnapshot { char representativePayload[8192]; };
+struct ScreenPanelManager {
+    static ScreenPanelManager& instance(){static ScreenPanelManager m;return m;}
+    size_t snapshotPayloadBytes(){return 0;}
+};
 enum { MALLOC_CAP_INTERNAL=1, MALLOC_CAP_8BIT=2, MALLOC_CAP_SPIRAM=4 };
 size_t internalFree=128*1024,internalLargest=64*1024,psramTotal=8*1024*1024;
 size_t psramFree=1024*1024,psramLargest=1024*1024;
@@ -318,6 +329,15 @@ int main(){
     DisplayConfigParams config; std::strcpy(config.backend,"rgb"); String error;
     assert(screenFramebufferBytes(&config)==460800);
     assert(screenMemoryAvailable(&config,error));
+    for (int d : {-1,0,1}) {
+        internalFree=77824+d;
+        psramLargest=460800+4096+d;
+        assert(screenMemoryAvailable(&config,error)==(d>=0));
+        psramLargest=psramFree;
+        internalLargest=TASK_STACK_BYTES+d;
+        assert(screenMemoryAvailable(&config,error)==(d>=0));
+        internalLargest=64*1024;
+    }
     psramTotal=0; internalFree=2*1024*1024; internalLargest=1024*1024;
     assert(!screenMemoryAvailable(&config,error) && error=="SCREEN_RGB_PSRAM_REQUIRED");
     psramTotal=8*1024*1024; psramLargest=460799;
@@ -330,8 +350,33 @@ int main(){
     internalFree=SCREEN_INTERNAL_RESERVE_PSRAM+TASK_STACK_BYTES-1;
     assert(!screenMemoryAvailable(&config,error));
     ++internalFree; assert(screenMemoryAvailable(&config,error));
+    // Rotating the panel changes the stripe width, never the physical frame.
+    config.width=800;
+    assert(screenFramebufferBytes(&config)==768000);
+    for (int rotation : {0,1,2,3}) for (int lines : {1,16}) {
+        config.rotation=rotation; config.bufferLines=lines;
+        const size_t stripe=(rotation & 1 ? 480U : 800U)*lines*2U;
+        psramLargest=768000+4096;
+        psramFree=768000+sizeof(ScreenPanelSnapshot)+stripe+SCREEN_PSRAM_RESERVE-1;
+        assert(!screenMemoryAvailable(&config,error));
+        ++psramFree; assert(screenMemoryAvailable(&config,error));
+        --psramLargest; assert(!screenMemoryAvailable(&config,error));
+    }
+    config.width=480; config.rotation=0; config.bufferLines=16;
     internalFree=2*1024*1024; std::strcpy(config.backend,"spi_tft");psramTotal=0;
     assert(screenFramebufferBytes(&config)==0 && screenMemoryAvailable(&config,error));
+    for (int d : {-1,0,1}) {
+        internalLargest=480*16*2+d; // stripe is larger than the test snapshot and stack
+        assert(screenMemoryAvailable(&config,error)==(d>=0));
+    }
+    internalLargest=1024*1024;
+    config.width=240;config.height=320;config.bufferLines=8;
+    for(int i=0;i<4;++i){
+      config.rotation=i;
+      internalFree=SCREEN_INTERNAL_RESERVE_NO_PSRAM+TASK_STACK_BYTES+sizeof(ScreenPanelSnapshot)+((i&1)?5120:3840)-1;
+      assert(!screenMemoryAvailable(&config,error));
+      ++internalFree;assert(screenMemoryAvailable(&config,error));
+    }
     assert(!screenMemoryAvailable(nullptr,error));
 }
 '''.replace("DEFINITIONS", "\n".join(definitions))
@@ -503,7 +548,9 @@ int main(){
         self.assertIn("runtime.stop(&stopError)", save)
         self.assertIn("SCREEN_DISPLAY_RESTART_REQUIRED", save)
         self.assertIn("runtime.requestRefresh()", save)
-        self.assertIn("reportApplication(true, false)", save)
+        self.assertNotIn("reportApplication(true, false)", save)
+        runtime = RUNTIME_SOURCE.read_text(encoding="utf-8")
+        self.assertIn("reportRenderedRevision(snapshot->revision)", runtime)
 
     def test_resource_metadata_covers_snapshot_stripe_and_stack(self):
         feature = FEATURE_SOURCE.read_text(encoding="utf-8")

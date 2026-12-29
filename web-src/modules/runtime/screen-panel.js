@@ -7,7 +7,14 @@
 
     var helpers = AppState._screenPanelModelHelpers;
     function screenElement(id) { return document.getElementById(id); }
+    function layoutBytes(config, revision) {
+        var text = JSON.stringify({ storageVersion: 1, touchUiMigration: 2, revision: (revision + 1) >>> 0 || 1, config });
+        return typeof TextEncoder === 'function' ? new TextEncoder().encode(text).length :
+            encodeURIComponent(text).replace(/%[0-9A-F]{2}/g, '_').length;
+    }
+    // @device-only
     var STORAGE_KEY = 'fastbee.screenPanel.draft.v2.' + (typeof location !== 'undefined' ? location.host : 'device');
+    // @end-device
     var HISTORY_LIMIT = 20;
     var DEFAULT_LIMITS = { maxPages: 8, maxCards: 24, maxCardsPerPage: 12 };
     var SOURCE_KINDS = helpers.SOURCE_KINDS;
@@ -78,6 +85,7 @@
             };
         },
 
+    // @device-only
         _spPersistDraftSoon() {
             var model = this._spEnsureModel();
             if (model.draftTimer) clearTimeout(model.draftTimer);
@@ -161,6 +169,7 @@
             }
         },
 
+    // @end-device
         _spSnapshot(config) {
             var model = this._spEnsureModel();
             return { config: config || clone(model.config), page: model.selectedPageId, card: model.selectedCardId, mode: model.propertyMode };
@@ -221,6 +230,7 @@
             if (!surface) return;
             var settings = (config || this._spEnsureModel().config).settings;
             surface.dataset.theme = page && page.themeId || settings.themeId || 'dark';
+            this._spPaint(surface, settings, page);
             surface.dataset.background = page && page.background && page.background.presetId ||
                 settings.background && settings.background.presetId || 'solid';
         },
@@ -231,8 +241,6 @@
             var rotation = rotationDegrees(page.rotation);
             var output = rotatedSize(logical, rotation);
             surface.style.setProperty('--sp-aspect', output.width + ' / ' + output.height);
-            surface.style.setProperty('--sp-logical-width', String(output.width));
-            surface.style.setProperty('--sp-logical-height', String(output.height));
             surface.dataset.logicalWidth = String(logical.width);
             surface.dataset.logicalHeight = String(logical.height);
             surface.dataset.outputWidth = String(output.width);
@@ -304,6 +312,7 @@
             surface.classList.toggle('is-canvas-mode', editing && page.layoutMode === 'canvas');
             surface.innerHTML = '';
             var footerRatio = Math.min(0.3, 72 / rotatedSize(this._spReferenceSize(page, config), page.rotation).height);
+            this._spDrawArt(surface, page, footerRatio);
             {
                 var footer = document.createElement('nav'); footer.className = 'sp-device-footer';
                 footer.style.height = (footerRatio * 100) + '%';
@@ -330,11 +339,12 @@
             }
             page.cards.forEach((card) => {
                 var element = document.createElement('article');
-                element.className = 'sp-panel-card' + (editing && card.id === model.selectedCardId ? ' is-selected' : '');
+                element.className = 'sp-panel-card' + (editing && this._spSelection().includes(card) ? ' is-selected' : '');
                 element.dataset.cardId = card.id;
                 element.dataset.kind = card.kind;
                 if (card.iconId) element.dataset.iconId = card.iconId;
                 element.innerHTML = this._spCardContent(card, config);
+                this._spPaint(element, config.settings, page, card);
                 this._spApplyCardRect(element, card, page, config, 1 - footerRatio);
                 if (editing) {
                     element.setAttribute('tabindex', '0');
@@ -348,6 +358,12 @@
                         handle.setAttribute('aria-label', '调整组件大小');
                         handle.title = '调整大小';
                         element.appendChild(handle);
+                        ['n','s','w','e','nw','ne','sw'].forEach(function(direction) {
+                            var grip = document.createElement('span');
+                            grip.className = 'sp-grip';
+                            grip.dataset.spResize = direction;
+                            element.appendChild(grip);
+                        });
                     }
                 }
                 surface.appendChild(element);
@@ -403,6 +419,7 @@
             var page = this._spCurrentPage();
             var pageLimit = screenElement('sp-page-limit');
             if (pageLimit) pageLimit.textContent = model.config.pages.length + '/' + this._spLimits().maxPages + ' 页';
+            setValue('sp-rotation', page.rotation || 0);
             setValue('sp-layout-template', page.layoutId || 'mixed-grid');
             document.querySelectorAll('[data-sp-layout-mode]').forEach(function(button) {
                 button.classList.toggle('is-active', button.dataset.spLayoutMode === page.layoutMode);
@@ -413,7 +430,7 @@
         _spSystemActionSupport(kind) {
             var capabilities = this._spEnsureModel().capabilities || {};
             if (kind === 'motor') return capabilities.motorControls !== false;
-            if (kind === 'local-audio' || kind === 'voice-chat' || kind === 'volume') return Array.isArray(capabilities.systemActions) && capabilities.systemActions.includes(kind);
+            if (/* jc-still:start */kind === 'jc-snapshot' || /* jc-still:end */kind === 'local-audio' || kind === 'voice-chat' || kind === 'volume') return Array.isArray(capabilities.systemActions) && capabilities.systemActions.includes(kind);
             if (kind === 'touch-beep' && typeof capabilities.touchBeep === 'boolean') return capabilities.touchBeep;
             var direct = capabilities[capabilityKey[kind] || kind];
             if (direct !== undefined) return direct !== false;
@@ -453,6 +470,11 @@
                 var unavailable = this._spSystemActionSupport(kind) === false;
                 button.disabled = unavailable;
                 button.draggable = !unavailable;
+/* jc-still:start */                if (kind === 'jc-snapshot') {
+                    button.classList.toggle('fb-hidden', unavailable);
+                    button.title = '在触屏确认拍照，照片仅在屏上显示 8 秒';
+                    return;
+                }/* jc-still:end */
                 if (kind === 'volume') {
                     button.classList.toggle('fb-hidden', unavailable);
                     button.title = '触屏调节 1–100%，重启后恢复';
@@ -542,6 +564,7 @@
             var form = screenElement('sp-inspector-form');
             if (!empty || !form) return;
             var mode = model.propertyMode || (model.globalProperties ? 'global' : card ? 'component' : 'page');
+            this._spRenderColors(mode);
             var component = mode === 'component';
             var toggle = function(id, show) { var el = screenElement(id); if (el) el.classList.toggle('fb-hidden', !show); };
             toggle('sp-global-properties', mode === 'global');
@@ -573,7 +596,7 @@
             toggle('sp-numeric-fields', ['data', 'gauge', 'bar', 'line'].indexOf(card.kind) >= 0 || numericControl);
             toggle('sp-card-step-field', numericControl); toggle('sp-card-initial-field', numericControl);
             ['sp-card-min', 'sp-card-max'].forEach(function(id) { screenElement(id).closest('label').classList.toggle('fb-hidden', !numericControl && ['gauge', 'bar'].indexOf(card.kind) < 0); });
-            toggle('sp-confirm-field', ['control', 'motor'].concat(SYSTEM_ACTION_KINDS).indexOf(card.kind) >= 0);
+            toggle('sp-confirm-field', /* jc-still:start */card.kind !== 'jc-snapshot' && /* jc-still:end */['control', 'motor'].concat(SYSTEM_ACTION_KINDS).indexOf(card.kind) >= 0);
             [['speed','motorSpeed'], ['pulse','motorPulse'], ['speed-step','motorSpeedStep'], ['pulse-step','motorPulseStep']].forEach(function(pair) {
                 var field = screenElement('sp-motor-' + pair[0]); if (field) field.value = card[pair[1]] === undefined ? CARD_DEFAULTS.motor[pair[1]] : card[pair[1]];
             });
@@ -644,6 +667,7 @@
             root.querySelectorAll('[data-sp-add]').forEach(button =>
                 button.insertAdjacentHTML('afterbegin', this._spIcon(button.dataset.spAdd)));
 
+            this._spMountTools(root);
             root.addEventListener('click', (event) => {
                 if (Date.now() < (this._spEnsureModel().suppressClickUntil || 0) && event.target.closest('.sp-page-tab, .sp-panel-card')) { event.preventDefault(); return; }
                 if (!event.target.closest('.sp-more summary')) root.querySelector('.sp-more')?.removeAttribute('open');
@@ -677,7 +701,15 @@
                 var mode = event.target.closest('[data-sp-layout-mode]');
                 if (mode) { this._spChangeLayoutMode(mode.dataset.spLayoutMode); return; }
                 var cardElement = event.target.closest('#sp-editor-canvas .sp-panel-card[data-card-id]');
-                if (cardElement && !event.target.closest('.sp-resize-handle')) {
+                if (cardElement && !event.target.closest('[data-sp-resize]')) {
+                    if (this._spMultiGesture(event)) {
+                        var selected = this._spSelection().map(item => item.id);
+                        var key = cardElement.dataset.cardId;
+                        this._spSelect(selected.includes(key) ? selected.filter(id => id !== key) : selected.concat(key));
+                        this._spRenderAll();
+                        return;
+                    }
+                    this._spEnsureModel().groupPage = null;
                     if (Date.now() < (this._spEnsureModel().suppressClickUntil || 0)) return;
                     this._spEnsureModel().selectedCardId = cardElement.dataset.cardId;
                     this._spEnsureModel().globalProperties = false;
@@ -699,8 +731,17 @@
                     case 'sp-apply-template': this._spApplyTemplate(); break;
                     case 'sp-undo': this._spUndo(); break;
                     case 'sp-redo': this._spRedo(); break;
+                    case 'sp-copy': this._spCopy(); break;
+                    case 'sp-paste': this._spPaste(); break;
+                    case 'sp-multi': {
+                        var state = this._spEnsureModel();
+                        state.multi = !state.multi;
+                        if (!state.multi) state.groupPage = null;
+                        this._spRenderAll(); break;
+                    }
                     case 'sp-card-delete': this._spDeleteCard(); break;
                     case 'sp-import-config': screenElement('sp-import-file')?.click(); break;
+                    case 'sp-export-page': this._spExportConfig(true); break;
                     case 'sp-export-config': this._spExportConfig(); break;
                     case 'sp-reset-draft': this._spResetDraft(); break;
                     case 'sp-draft-restore': {
@@ -740,6 +781,11 @@
                     this._spEnsureModel().weatherDirty = true;
                     this._spWeatherStatus(this._spEnsureModel().weatherStatus);
                     this._spRenderDirtyState(); return;
+                }
+                if (event.target.id === 'sp-rotation') {
+                    var angle = Number(event.target.value);
+                    if (!this._spEnsureModel().preview && [0,90,180,270].includes(angle)) this._spMutate(() => { this._spCurrentPage().rotation = angle; });
+                    return;
                 }
                 if (event.target.id === 'sp-layout-template') {
                     if (this._spPageLocked()) { this._spRenderSettings(); return; }
@@ -827,8 +873,13 @@
                     event.preventDefault(); this._spDropComponent(kind, event.clientX, event.clientY);
                 });
                 canvas.addEventListener('pointerdown', (event) => {
-                    if (this._spEnsureModel().preview || this._spEnsureModel().orderPointer) return;
+                    if (this._spEnsureModel().preview || this._spEnsureModel().orderPointer || this._spEnsureModel().pointer) return;
                     var card = event.target.closest('.sp-panel-card[data-card-id]');
+                    if (this._spMultiGesture(event) && (!card || !this._spSelection().some(item => item.id === card.dataset.cardId) ||
+                        event.ctrlKey || event.shiftKey || event.metaKey)) {
+                        if (!card && event.target === canvas) this._spMarquee(event, canvas);
+                        return;
+                    }
                     if (card && this._spCurrentPage().layoutMode === 'template') this._spOrderPointerDown(event, 'card', card);
                     else this._spPointerDown(event);
                 });
@@ -841,8 +892,16 @@
                 }
                 if (event.key === 'Escape' && this._spEnsureModel().orderPointer) { event.preventDefault(); this._spOrderPointerUp({ type: 'pointercancel' }); return; }
                 if (event.key === 'Escape') { this._spShowInspector(false); root.querySelector('.sp-more')?.removeAttribute('open'); }
+                if (event.target.matches('input, textarea, select, [contenteditable]') || this._spEnsureModel().orderPointer || event.defaultPrevented) return;
+                if (event.key === 'Delete') { event.preventDefault(); this._spDeleteCard(); return; }
+                if ((event.ctrlKey || event.metaKey) && ['c','v','y'].includes(event.key.toLowerCase())) {
+                    event.preventDefault();
+                    if (event.key.toLowerCase() === 'c') this._spCopy();
+                    else if (event.key.toLowerCase() === 'v') this._spPaste();
+                    else this._spRedo();
+                    return;
+                }
                 if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') {
-                    if (event.target.matches('input, textarea, select')) return;
                     event.preventDefault();
                     if (event.shiftKey) this._spRedo(); else this._spUndo();
                 }
@@ -868,6 +927,7 @@
             var model = this._spEnsureModel(), baseline = model.config, loadId = model.loadId;
             var limits = this._spLimits(), current = this._spCurrentPage(), config;
             if (limits.maxPages < 4 || limits.maxCards < 5) return this._spSetMessage('资源不足，请单独添加页面', 'error');
+    // @device-only
             if (four) {
                 if (!model.capabilities.fourPageTemplate || model.saving) return;
                 try {
@@ -893,9 +953,12 @@
                     });
                 });
             } else {
+    // @end-device
                 config = helpers.buildThreeScreenTemplate(baseline, model.choices, this._spReferenceSize(current), current.rotation || 0);
                 config.pages.forEach(page => this._spLayoutTemplatePage(this._spSupportedTemplate(page), config));
+    // @device-only
             }
+    // @end-device
             var active = () => loadId === model.loadId && baseline === model.config && !model.saving && this.currentPage === 'screen-panel';
             if (!active()) return;
             if ((four || baseline.pages.length > 1 || baseline.pages[0].cards.length) && !await FBConfirm({
@@ -959,15 +1022,9 @@
                 sourceId: kind === 'page' ? element.dataset.pageId : element.dataset.cardId,
                 pageId: model.selectedPageId, config: model.config,
                 startX: event.clientX, startY: event.clientY, moved: false, targetId: '', element: element };
-            var move = (e) => this._spOrderPointerMove(e);
-            var up = (e) => this._spOrderPointerUp(e);
-            var cancel = () => this._spOrderPointerUp({ type: 'pointercancel' });
-            pointer.cleanup = function() {
-                document.removeEventListener('pointermove', move); document.removeEventListener('pointerup', up);
-                document.removeEventListener('pointercancel', up); window.removeEventListener('blur', cancel);
-            };
-            document.addEventListener('pointermove', move); document.addEventListener('pointerup', up);
-            document.addEventListener('pointercancel', up); window.addEventListener('blur', cancel);
+            pointer.cleanup = helpers._spTrackPointer(
+                e => this._spOrderPointerMove(e), e => this._spOrderPointerUp(e),
+                () => this._spOrderPointerUp({ type: 'pointercancel' }));
         },
 
         _spOrderPointerMove(event) {
@@ -1076,9 +1133,10 @@
             var model = this._spEnsureModel();
             var page = this._spCurrentPage();
             var card = this._spCurrentCard();
-            if (!card || card.editorLocked) return;
+            var selection = this._spSelection();
+            if (!card || selection.some(item => item.editorLocked)) return;
             this._spMutate(() => {
-                page.cards = page.cards.filter(item => item.id !== card.id);
+                page.cards = page.cards.filter(item => !selection.includes(item));
                 if (page.layoutMode === 'template') this._spLayoutTemplatePage(page);
                 model.selectedCardId = '';
             });
@@ -1221,25 +1279,35 @@
             this._spRenderAll();
         },
 
+    // @device-only
         _spLoadVisibleHistories(page) {
-            var model = this._spEnsureModel();
+            var model = this._spEnsureModel(), loadId = model.loadId, deviceMac = model.deviceMac;
+            var active = () => model === this._spModel && model.loadId === loadId && model.deviceMac === deviceMac;
+            var idle = () => this.currentPage === 'screen-panel' && !model.pointer && !model.orderPointer;
             page.cards.filter(card => card.kind === 'line' && card.sourceRef && card.sourceRef !== 'system.wifiRssi').forEach((card) => {
                 var ref = card.sourceRef, previous = model.histories[ref];
-                if (previous && (previous.loading || Date.now() - previous.loadedAt < 8000)) return;
-                var request = Object.assign({}, previous || { points: [] }, { loading: true });
+                if (previous && (previous.loading ? previous.loadId === loadId : Date.now() - previous.loadedAt < 8000)) return;
+                var request = Object.assign({}, previous || { points: [] }, { loading: true, loadId: loadId });
                 model.histories[ref] = request;
                 var getter = typeof apiGetFresh === 'function' ? apiGetFresh : apiGet;
-                getter('/api/periph-exec/history', { sourceRef: ref }).then((response) => {
-                    if (!response || !response.success || !response.data) throw new Error('history unavailable');
-                    if (model.histories[ref] === request) model.histories[ref] = Object.assign({}, response.data, { loadedAt: Date.now() });
-                }).catch(() => {
-                    if (model.histories[ref] === request) model.histories[ref] = Object.assign({}, previous || { points: [] }, { loading: false, loadedAt: Date.now(), stale: true });
-                }).finally(() => {
-                    if (this.currentPage !== 'screen-panel' || model !== this._spModel || model.pointer || model.orderPointer) return;
-                    var current = this._spCurrentPage();
-                    if (current?.cards.some(item => item.kind === 'line' && item.sourceRef === ref)) {
-                        this._spRenderSurface(screenElement('sp-editor-canvas'), current, !model.preview);
-                    }
+                getter('/api/periph-exec/history', { sourceRef: ref }).then(response => response?.success && response.data, () => null).then(data => {
+                    if (!active() || model.histories[ref] !== request) return;
+                    var entry = model.histories[ref] = Object.assign({}, data || previous || { points: [] },
+                        data ? null : { loading: false, stale: true }, { loadedAt: Date.now() });
+                    if (!idle()) return;
+                    // Only the paint is shared. A newer request replaces its entry before the frame.
+                    var frame = model.historyFrame;
+                    if (frame && frame.loadId === loadId) return frame.items.add(entry);
+                    frame = model.historyFrame = { loadId, items: new Set([entry]) };
+                    frame.id = requestAnimationFrame(() => {
+                        if (model.historyFrame !== frame) return;
+                        model.historyFrame = null;
+                        if (!active() || !idle()) return;
+                        var current = this._spCurrentPage();
+                        if (current?.cards.some(item => item.kind === 'line' && frame.items.has(model.histories[item.sourceRef]))) {
+                            this._spRenderSurface(screenElement('sp-editor-canvas'), current, !model.preview);
+                        }
+                    });
                 });
             });
         },
@@ -1265,7 +1333,8 @@
         },
 
         _spRefreshState(notify) {
-            var model = this._spEnsureModel();
+            var model = this._spEnsureModel(), loadId = model.loadId, request = model.stateRequest = {};
+            var active = () => this._spModel === model && model.loadId === loadId && request === model.stateRequest;
             if (model.weatherStatus) {
                 this._spWeatherStatus(model.weatherStatus);
                 this._spRefreshWeather(true);
@@ -1273,6 +1342,7 @@
             if (notify) Object.keys(model.histories).forEach(function(ref) { model.histories[ref].loadedAt = 0; });
             var getter = typeof apiGetFresh === 'function' ? apiGetFresh : apiGet;
             return getter('/api/screen-panel/state').then((response) => {
+                if (!active()) return null;
                 if (response && response.success && response.data) {
                     model.state = response.data;
                     this._spReadApplication(response.data);
@@ -1285,6 +1355,7 @@
                 } else throw new Error('状态不可用');
                 return response;
             }).catch((error) => {
+                if (!active()) return null;
                 if (model.state.clock) model.state.clock.quality = 'offline';
                 if (this.currentPage === 'screen-panel' && !(error && error._pageAborted)) {
                     this._spRenderPreview();
@@ -1294,7 +1365,8 @@
             });
         },
 
-        _spExportConfig() {
+    // @end-device
+        _spExportConfig(single) {
             var model = this._spEnsureModel();
             var envelope = {
                 storageVersion: 1,
@@ -1302,11 +1374,15 @@
                 revision: model.revision,
                 config: sanitizeConfig(model.config, model.choices)
             };
+            if (single) {
+                var page = envelope.config.pages.find(p => p.id === model.selectedPageId);
+                envelope = { schemaVersion: 1, pageTemplate: page };
+            }
             var blob = new Blob([JSON.stringify(envelope, null, 2) + '\n'], { type: 'application/json' });
             var url = URL.createObjectURL(blob);
             var link = document.createElement('a');
             link.href = url;
-            link.download = 'screen-panel-layout.json';
+            link.download = single ? 'screen-page.json' : 'screen-panel-layout.json';
             document.body.appendChild(link);
             link.click();
             link.remove();
@@ -1322,12 +1398,22 @@
                 if (input) input.value = '';
                 return Promise.resolve(false);
             }
+            var owner = this._spEnsureModel(), loadId = owner.loadId, baseline = JSON.stringify(owner.config);
+            var active = () => owner === this._spModel && owner.loadId === loadId && !owner.preview && !owner.saving &&
+                this.currentPage === 'screen-panel' && JSON.stringify(owner.config) === baseline;
             return file.text().then((text) => {
+                if (!active()) return false;
                 var parsed = JSON.parse(text);
                 if (!parsed || typeof parsed !== 'object') throw new Error('文件不是 JSON 对象');
                 if (parsed.storageVersion !== undefined && Number(parsed.storageVersion) !== 1) throw new Error('不支持的存储版本');
                 var rawConfig = parsed.config && typeof parsed.config === 'object' ? parsed.config : parsed;
                 if (Number(rawConfig.schemaVersion || 1) !== 1) throw new Error('不支持的布局 schemaVersion');
+                var added = parsed.pageTemplate;
+                if (added !== undefined) {
+                    if (!added || parsed !== rawConfig || parsed.pages !== undefined || !Array.isArray(added.cards))
+                        throw new Error('单页格式无效');
+                    rawConfig = { pages: [added] };
+                }
                 if (!Array.isArray(rawConfig.pages) || rawConfig.pages.length === 0) throw new Error('布局至少需要一页');
                 rawConfig.pages.forEach(function(page) {
                     if (!page || !Array.isArray(page.cards)) throw new Error('页面组件格式无效');
@@ -1335,15 +1421,37 @@
                         if (!isSupportedCardInput(card)) throw new Error('包含不支持的组件类型');
                     });
                 });
+                if (added) {
+                    var limits = this._spLimits();
+                    if (owner.config.pages.length >= limits.maxPages || added.cards.length > limits.maxCardsPerPage ||
+                        owner.config.pages.reduce((n, p) => n + p.cards.length, added.cards.length) > limits.maxCards)
+                        throw new Error('页面或组件超限');
+                    var id = safeId('page');
+                    added.cards.forEach(card => {
+                        card.id = safeId('card');
+                        var target = card.targetPageId || card.pageId;
+                        delete card.pageId;
+                        if (target) card.targetPageId = target === added.id ? id : '';
+                    });
+                    added.id = id;
+                }
                 var clean = normalizeConfig(rawConfig);
+/* jc-still:start */                if (!this._spSystemActionSupport('jc-snapshot') &&
+                    clean.pages.some(page => page.cards.some(card => card.kind === 'jc-snapshot'))) {
+                    throw new Error('当前设备不支持本机拍照');
+                }
+                if (!this._spSystemActionSupport('voice-chat') &&
+                    clean.pages.some(page => page.cards.some(card => card.kind === 'voice-chat'))) {
+                    throw new Error('当前设备不支持 AI 语音');
+                }/* jc-still:end */
+                if (added) clean = { ...owner.config, pages: owner.config.pages.concat(clean.pages) };
                 var wireConfig = sanitizeConfig(clean, this._spEnsureModel().choices);
-                var serialized = JSON.stringify(wireConfig);
-                var bytes = typeof TextEncoder === 'function' ? new TextEncoder().encode(serialized).length : serialized.length;
+                var bytes = layoutBytes(wireConfig, owner.revision);
                 if (bytes > 20 * 1024) throw new Error('布局超过 20 KiB');
                 var model = this._spEnsureModel();
                 this._spPushUndo();
                 model.config = clean;
-                model.selectedPageId = clean.settings.homePageId || clean.pages[0].id;
+                model.selectedPageId = added?.id || clean.settings.homePageId || clean.pages[0].id;
                 model.selectedCardId = '';
                 this._spMarkDirty();
                 var validation = this._spValidateConfig(clean);
@@ -1352,13 +1460,14 @@
                     : '布局已导入为草稿', validation.errors.length ? 'error' : 'success');
                 return true;
             }).catch((error) => {
-                this._spSetMessage('导入失败：' + (error && error.message || '文件格式无效'), 'error');
+                if (active()) this._spSetMessage('导入失败：' + (error && error.message || '文件格式无效'), 'error');
                 return false;
             }).finally(function() {
                 if (input) input.value = '';
             });
         },
 
+    // @device-only
         _spStartStatePolling() {
             var model = this._spEnsureModel();
             if (model.stateTimer) clearInterval(model.stateTimer);
@@ -1368,10 +1477,12 @@
         },
 
         _spStopStatePolling() {
-            this._spCancelInteraction();
-            this._spOrderPointerUp({ type: 'pointercancel' });
             var model = this._spEnsureModel();
-            model.loadId++;
+            model.loadId = (model.loadId || 0) + 1;
+            if (model.historyFrame) cancelAnimationFrame(model.historyFrame.id);
+            model.historyFrame = null;
+            this._spCancelInteraction(true);
+            this._spOrderPointerUp({ type: 'pointercancel' });
             model.weatherDirty = false;
             if (model.stateTimer) clearInterval(model.stateTimer);
             model.stateTimer = null;
@@ -1400,7 +1511,7 @@
 
         async _spSave() {
             var model = this._spEnsureModel();
-            if (model.layoutSaving) return false;
+            if (model.layoutSaving || model.preview) return false;
             var validation = this._spValidateConfig(model.config);
             if (validation.errors.length) {
                 this._spSetMessage(validation.errors[0], 'error');
@@ -1408,8 +1519,7 @@
                 return false;
             }
             var cleanConfig = sanitizeConfig(model.config, model.choices);
-            var serialized = JSON.stringify(cleanConfig);
-            var payloadBytes = typeof TextEncoder === 'function' ? new TextEncoder().encode(serialized).length : serialized.length;
+            var payloadBytes = layoutBytes(cleanConfig, model.revision);
             if (payloadBytes > 20 * 1024) {
                 this._spSetMessage('布局超过 20 KiB，请减少组件', 'error');
                 return false;
@@ -1418,7 +1528,9 @@
             if (button) { button.disabled = true; button.textContent = '保存中…'; }
             model.layoutSaving = true;
             var submittedConfig = clone(cleanConfig), baseConfig = sanitizeConfig(model.savedConfig, model.choices);
-            var expectedRevision = model.revision, deviceMac = model.deviceMac;
+            var expectedRevision = model.revision, deviceMac = model.deviceMac, loadId = model.loadId;
+            var active = () => this._spModel === model && model.deviceMac === deviceMac && model.loadId === loadId &&
+                (!this.currentPage || this.currentPage === 'screen-panel');
             var response;
             function checked(result) {
                 if (!result || result.success === false) {
@@ -1431,9 +1543,10 @@
                 try {
                     response = checked(await apiPostJson('/api/screen-panel/config', { expectedRevision: expectedRevision, config: cleanConfig }));
                 } catch (error) {
-                    if (!error || error.status !== 409) throw error;
+                    if (!active() || !error || error.status !== 409) throw error;
                     var getter = typeof apiGetFresh === 'function' ? apiGetFresh : apiGet;
                     var latest = checked(await getter('/api/screen-panel/config', { _t: Date.now() }));
+                    if (!active()) return false;
                     var current = latest.data;
                     if (!current || !current.config || !Number.isInteger(current.revision) || current.revision < 1 || model.deviceMac !== deviceMac) throw error;
                     var remoteConfig = sanitizeConfig(current.config, model.choices);
@@ -1446,17 +1559,33 @@
                     cleanConfig = merged.config;
                     var mergedValidation = this._spValidateConfig(normalizeConfig(cleanConfig));
                     if (mergedValidation.errors.length) throw new Error(mergedValidation.errors.join('；'));
-                    serialized = JSON.stringify(cleanConfig);
-                    if ((typeof TextEncoder === 'function' ? new TextEncoder().encode(serialized).length : serialized.length) > 20 * 1024) throw new Error('布局超过 20 KiB，请减少组件');
+                    if (layoutBytes(cleanConfig, current.revision) > 20 * 1024) throw new Error('布局超过 20 KiB，请减少组件');
                     expectedRevision = current.revision;
                     // A lost response may be retried even though the first save succeeded.
                     response = helpers.configEqual(cleanConfig, remoteConfig) ? latest : checked(await apiPostJson('/api/screen-panel/config', {
                         expectedRevision: expectedRevision, config: cleanConfig
                     }));
                 }
-                if (model.deviceMac !== deviceMac) throw new Error('设备已切换，请重新读取配置');
+                if (!active()) return false;
                 var data = response.data || {};
-                var saved = sanitizeConfig(data.config || cleanConfig, model.choices);
+                var saved = data.config && sanitizeConfig(data.config, model.choices);
+                if (!saved || helpers.hasScreenStyle(baseConfig) || helpers.hasScreenStyle(cleanConfig)) {
+                    var read = typeof apiGetFresh === 'function' ? apiGetFresh : apiGet;
+                    var result = checked(await read('/api/screen-panel/config', { _t: Date.now() })).data;
+                    if (!active()) return false;
+                    if (!result?.config || result.persisted === false || !Number.isInteger(data.revision) ||
+                        data.revision < 1 || result.revision !== data.revision) throw new Error('版本回读失败，已保留草稿，请重载核对');
+                    var verified = sanitizeConfig(result.config, model.choices);
+                    if (saved && !helpers.configEqual(saved, verified)) throw new Error('设备回读不一致，已保留草稿');
+                    // The firmware can add a binding fingerprint when a rule is first linked.
+                    var expected = clone(cleanConfig);
+                    expected.pages.forEach((page, i) => page.cards.forEach((card, j) => {
+                        var actual = verified.pages[i]?.cards[j];
+                        if (card.controlRef && !card.bindingFingerprint && actual?.bindingFingerprint) card.bindingFingerprint = actual.bindingFingerprint;
+                    }));
+                    if (!helpers.configEqual(expected, verified)) throw new Error('设备未完整保存布局或配色，已保留草稿');
+                    saved = verified;
+                }
                 var pending = helpers.mergeConfig(submittedConfig, sanitizeConfig(model.config, model.choices), saved);
                 model.revision = finiteNumber(data.revision, expectedRevision + 1);
                 model.config = normalizeConfig(pending.config);
@@ -1471,6 +1600,7 @@
                 this._spRenderAll();
                 return true;
             } catch (error) {
+                if (!active()) return false;
                 if (error?.status === 409) {
                     this._spConflictMessage(error.data?.currentRevision || error.data?.data?.currentRevision);
                 } else if (!error?._pageAborted) {
@@ -1512,6 +1642,7 @@
                 var mac = identity && identity.success !== false && identity.data ? String(identity.data.macAddress || '').toUpperCase() : '';
                 if (!/^(?:[0-9A-F]{2}:){5}[0-9A-F]{2}$/.test(mac) || /^(00:){5}00$|^(FF:){5}FF$/.test(mac)) mac = '';
                 var sameDevice = !!mac && model.deviceMac === mac;
+                if (!sameDevice) model.cardClipboard = null;
                 var keepSelection = sameDevice && options.preserveDraft !== false && model.loaded;
                 if (!sameDevice) {
                     model.histories = {};
@@ -1598,25 +1729,33 @@
                 return null;
             });
         }
+    // @end-device
     };
 
     Object.assign(methods, AppState._screenPanelSettingsMethods);
     if (typeof AppState.registerModule === 'function') AppState.registerModule('screen-panel', methods);
     else Object.assign(AppState, methods);
 
+    // @device-only
+    function hidePanel(event) {
+        if (AppState.currentPage === 'screen-panel') AppState._spStopStatePolling();
+        else if (!event) return;
+        AppState._spFlushDraft();
+    }
+    function showPanel(event) {
+        if ((event && !event.persisted) || AppState.currentPage !== 'screen-panel') return;
+        if (!AppState._spModel?.loaded) {
+            if (event) AppState.loadScreenPanelPage();
+            return;
+        }
+        AppState._spStartStatePolling();
+        if (event) AppState._spRenderAll();
+    }
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-        window.addEventListener('pagehide', function() { AppState._spFlushDraft(); });
+        window.addEventListener('pagehide', hidePanel);
+        window.addEventListener('pageshow', showPanel);
     }
-    if (typeof AppState.onPageHide === 'function') {
-        AppState.onPageHide('screen-panel', function() {
-            if (this.currentPage !== 'screen-panel') return;
-            this._spStopStatePolling();
-            this._spFlushDraft();
-        });
-    }
-    if (typeof AppState.onPageShow === 'function') {
-        AppState.onPageShow('screen-panel', function() {
-            if (this.currentPage === 'screen-panel' && this._spModel && this._spModel.loaded) this._spStartStatePolling();
-        });
-    }
+    AppState.onPageHide?.('screen-panel', hidePanel);
+    AppState.onPageShow?.('screen-panel', showPanel);
+    // @end-device
 })();

@@ -1,4 +1,5 @@
 #include "./network/handlers/AuthRouteHandler.h"
+#include "network/handlers/DirectRequestRoutes.h"
 #include "./network/handlers/HandlerUtils.h"
 #include "./network/WebHandlerContext.h"
 #include "./security/AuthManager.h"
@@ -125,26 +126,25 @@ AuthRouteHandler::AuthRouteHandler(WebHandlerContext* ctx)
     : ctx(ctx) {
 }
 
-void AuthRouteHandler::setupRoutes(AsyncWebServer* server) {
+void AuthRouteHandler::setupRoutes(AsyncWebServer* web) {
+#if FASTBEE_COMPACT_HTTP_ROUTES
+    using RouteOwner = std::remove_pointer_t<decltype(this)>;
+    FastBee::DirectRequestRoutes registrations{web, this};
+    auto* server = &registrations;
+#else
+    auto* server = web;
+#endif
     server->on("/api/auth/login", HTTP_POST,
-              [this](AsyncWebServerRequest* request) {
-        handleLogin(request);
-    });
+              FASTBEE_DIRECT_REQUEST(handleLogin(request)));
 
     server->on("/api/auth/logout", HTTP_POST,
-              [this](AsyncWebServerRequest* request) {
-        handleLogout(request);
-    });
+              FASTBEE_DIRECT_REQUEST(handleLogout(request)));
 
     server->on("/api/auth/session", HTTP_GET,
-              [this](AsyncWebServerRequest* request) {
-        handleVerifySession(request);
-    });
+              FASTBEE_DIRECT_REQUEST(handleVerifySession(request)));
 
     server->on("/api/auth/change-password", HTTP_POST,
-              [this](AsyncWebServerRequest* request) {
-        handleChangePassword(request);
-    });
+              FASTBEE_DIRECT_REQUEST(handleChangePassword(request)));
 }
 
 void AuthRouteHandler::handleLogin(AsyncWebServerRequest* request) {

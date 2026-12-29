@@ -1,0 +1,259 @@
+
+// The shared fixture supplies ConfigStorage, CountingAllocator, File and Filesystem.
+static const String primary = FileSystem::PROTOCOL_CONFIG_FILE;
+static const String backup = primary + ".bak";
+static const String current = R"({"version":2,"mqtt":{"enabled":false}})";
+static const String previous = R"({"version":1,"mqtt":{"enabled":true},"modbusRtu":{"enabled":false}})";
+static const String selected = R"({"mqtt":{"enabled":false}})";
+static const String recovered = R"({"mqtt":{"enabled":true}})";
+static unsigned cases = 0;
+
+struct SectionFS : Filesystem {
+    unsigned backupReads = 0, removes = 0, renames = 0, validations = 0;
+    CountingAllocator* rejectOnOpen = nullptr;
+    CountingAllocator* rejectAfterValidation = nullptr;
+    size_t callsBeforeFailure = 0;
+    size_t primarySize = SIZE_MAX, backupSize = SIZE_MAX;
+
+    File open(const String& path, int mode) {
+        if (path == backup) ++backupReads;
+        auto file = Filesystem::open(path, mode);
+        file.reportedSize = path == backup ? backupSize : primarySize;
+        if (file && rejectOnOpen) {
+            callsBeforeFailure = rejectOnOpen->calls;
+            rejectOnOpen->fail = true;
+        }
+        return file;
+    }
+    void remove(const String& path) {
+        ++removes;
+        Filesystem::remove(path);
+    }
+    bool rename(const String& from, const String& to) {
+        assert(!openHandles && from == backup && to == primary);
+        ++renames;
+        if (failRename || !files.count(from)) return false;
+        files[to] = files.at(from);
+        files.erase(from);
+        return true;
+    }
+} LittleFS;
+
+namespace FastBee {
+// Scope of this double: verify the *whole* candidate reached the protocol
+// validator and reject a scalar sibling. Schema tests live in the validator suite.
+bool validateProtocolConfigDocument(JsonVariantConst doc, String& error) {
+    ++LittleFS.validations;
+    if (LittleFS.rejectAfterValidation) {
+        auto& allocator = *LittleFS.rejectAfterValidation;
+        LittleFS.callsBeforeFailure = allocator.calls;
+        allocator.fail = true;
+    }
+    error = "";
+    if (doc["version"] != 1 || !doc["mqtt"].is<JsonObjectConst>() ||
+        !doc["modbusRtu"].is<JsonObjectConst>()) {
+        error = "INVALID_TEST_DOCUMENT";
+        return false;
+    }
+    return true;
+}
+}
+
+@PRODUCTION@
+
+struct Scenario {
+    const char* name;
+    CountingAllocator allocator;
+    JsonDocument out{&allocator};
+    ConfigStorage store;
+#if FASTBEE_ENABLE_STORAGE_CACHE
+    ConfigCacheEntry cached;
+    void cache(const String& text, bool dirty) {
+        cached.rawJson = text;
+        cached.dirty = dirty;
+        store.entry = &cached;
+    }
+#endif
+
+    Scenario(const char* label, const String& input) : name(label) {
+        LittleFS = SectionFS{};
+        LittleFS.files[primary] = input;
+        LittleFS.files[backup] = previous;
+        out["preserved"] = 42;
+    }
+
+    void check(bool ok, const char* property) const {
+        if (!ok) {
+            std::cerr << name << ": " << property << '\n';
+            std::exit(1);
+        }
+    }
+
+    // Empty expected means failure with unchanged caller state.
+    void run(const String& expected = "", unsigned reads = 0,
+             unsigned validations = 0, unsigned renames = 0) {
+        auto files = LittleFS.files;
+        const bool restore = renames && !LittleFS.failRename;
+        if (restore) {
+            files[primary] = files.at(backup);
+            files.erase(backup);
+        }
+#if FASTBEE_ENABLE_STORAGE_CACHE
+        const auto before = cached;
+#endif
+        peakBytes = 0;
+        tracking = true;
+        const bool ok = store.loadProtocolSection("mqtt", out);
+        tracking = false;
+        check(ok == !expected.empty(), "unexpected result");
+        check(!LittleFS.openHandles, "leaked file");
+        check(LittleFS.files == files, "unexpected change to primary or backup");
+        check(!LittleFS.removes, "removed a file before replacement");
+        check(LittleFS.backupReads == reads, "unexpected backup access");
+        check(LittleFS.renames == renames, "unexpected rename count");
+        check(LittleFS.validations == validations, "unexpected protocol validation count");
+        check(!out.overflowed() && out.allocator() == &allocator, "lost allocator or overflowed");
+        String json;
+        serializeJson(out, json);
+        check(json == (ok ? expected : R"({"preserved":42})"), "wrong output or changed previous value");
+#if FASTBEE_ENABLE_STORAGE_CACHE
+        if (restore && store.entry) {
+            check(cached.rawJson.empty() && !cached.lastLoadTime && !cached.dirty, "stale clean cache");
+        } else {
+            check(cached.rawJson == before.rawJson && cached.lastLoadTime == before.lastLoadTime &&
+                  cached.dirty == before.dirty, "changed cache on read or failed recovery");
+        }
+        if (before.dirty) check(!LittleFS.opens, "read disk despite a pending write");
+#endif
+        ++cases;
+    }
+};
+
+int main() {
+    Scenario("valid primary missing mqtt must not promote old generation", R"({"version":2})").run();
+    Scenario("non-object section", R"({"mqtt":[]})").run();
+    Scenario("null section", R"({"mqtt":null})").run();
+    {
+        const String payload(32768, 'x');
+        Scenario s("large skipped sibling", R"({"mqtt":{"enabled":false},"http":{"data":")" + payload + "\"}}\r\n");
+        s.run(selected);
+        s.check(LittleFS.opens == 1 && peakBytes > 0 && peakBytes < payload.size(), "unbounded primary read");
+    }
+    {
+        Scenario s("filter NoMemory", current);
+        const auto calls = s.allocator.calls;
+        s.allocator.fail = true;
+        s.run();
+        s.check(s.allocator.calls > calls && !LittleFS.opens, "filter did not use caller allocator");
+    }
+    {
+        Scenario s("result NoMemory", current);
+        LittleFS.rejectOnOpen = &s.allocator;
+        s.run();
+        s.check(LittleFS.opens == 1 && s.allocator.calls > LittleFS.callsBeforeFailure,
+                "result allocation failure not reached");
+    }
+    Scenario("TooDeep", R"({"mqtt":{"data":)" + String(24, '[') + "0" + String(24, ']') + "}}").run();
+    {
+        Scenario s("short read", current);
+        LittleFS.readLimit = 4;
+        s.run();
+    }
+    {
+        const String negative = R"({"mqtt":{"n":-123}})";
+        Scenario s("short read after minus", negative);
+        LittleFS.readLimit = negative.find('-') + 1;
+        s.run();
+    }
+    {
+        Scenario s("transient open failure", current);
+        LittleFS.failOpen = 1;
+        s.run();
+    }
+    {
+        Scenario s("invalid sibling in backup", "{");
+        LittleFS.files[backup] = R"({"version":1,"mqtt":{},"modbusRtu":42})";
+        s.run("", 1, 1);
+    }
+    {
+        Scenario s("second root after backup", "{");
+        LittleFS.files[backup] += "\n{}";
+        s.run("", 1);
+    }
+    {
+        Scenario s("missing primary", current);
+        LittleFS.files.erase(primary);
+        LittleFS.files[backup] += " \n\t";
+        s.run(recovered, 1, 1, 1);
+    }
+    {
+        Scenario s("definitely damaged primary", "{");
+#if FASTBEE_ENABLE_STORAGE_CACHE
+        s.cache(current, false);
+#endif
+        s.run(recovered, 1, 1, 1);
+    }
+    {
+        Scenario s("failed atomic replacement", "{");
+#if FASTBEE_ENABLE_STORAGE_CACHE
+        s.cache(current, false);
+#endif
+        LittleFS.failRename = true;
+        s.run("", 1, 1, 1);
+    }
+    {
+        Scenario s("malformed backup sibling", "{");
+        LittleFS.files[backup] = R"({"version":1,"mqtt":{},"modbusRtu":)";
+        s.run("", 1);
+    }
+    {
+        Scenario s("missing backup", "{");
+        LittleFS.files.erase(backup);
+        s.run("", 1);
+    }
+    {
+        Scenario s("backup missing requested section", "{");
+        LittleFS.files[backup] = R"({"version":1,"modbusRtu":{}})";
+        s.run("", 1);
+    }
+    {
+        Scenario s("recovered section copy NoMemory", "{");
+        LittleFS.rejectAfterValidation = &s.allocator;
+        s.run("", 1, 1);
+        s.check(s.allocator.calls > LittleFS.callsBeforeFailure, "copy allocation failure not reached");
+    }
+    {
+        Scenario s("short read after complete root", current + "  ");
+        LittleFS.readLimit = current.size();
+        s.run();
+    }
+    {
+        Scenario s("reported size truncates valid primary", current);
+        LittleFS.primarySize = current.size() - 1;
+        s.run();
+    }
+    {
+        Scenario s("reported backup size conceals second root", "{");
+        LittleFS.files[backup] += "{}";
+        LittleFS.backupSize = previous.size();
+        s.run("", 1);
+    }
+#if FASTBEE_ENABLE_STORAGE_CACHE
+    {
+        Scenario s("read own pending write", previous);
+        s.cache(current, true);
+        s.run(selected);
+    }
+    {
+        Scenario s("pending generation missing section", current);
+        s.cache(R"({"version":3})", true);
+        s.run();
+    }
+    {
+        Scenario s("invalid pending generation", current);
+        s.cache("{", true);
+        s.run();
+    }
+#endif
+    std::cout << "{\"cases\":" << cases << ",\"cache\":" << FASTBEE_ENABLE_STORAGE_CACHE << "}\n";
+}

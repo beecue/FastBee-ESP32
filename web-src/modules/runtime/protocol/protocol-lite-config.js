@@ -11,6 +11,8 @@
 
         _loadFullProtocolConfig: function(tabId, options) {
             var self = this;
+            this._stopMqttStatusPolling?.();
+            const load = this._mqttLoad = {};
             var liteLoader = this.loadProtocolConfig;
             var sequence = tabId === 'modbus-rtu' ? 'protocol-modbus-rtu' : 'protocol-full-config';
             if (typeof this._setProtocolFragmentLoading === 'function') {
@@ -22,6 +24,8 @@
                 (!ModuleLoader.isLoaded || !ModuleLoader.isLoaded(sequence))) {
                 return new Promise(function(resolve, reject) {
                     var timer = setTimeout(function() {
+                        if (self._mqttLoad !== load) return resolve(null);
+                        self._mqttLoad = null;
                         if (typeof self._setProtocolFragmentError === 'function') {
                             self._setProtocolFragmentError(tabId);
                         }
@@ -29,6 +33,7 @@
                     }, 30000);
                     ModuleLoader.loadModule(sequence, function() {
                         clearTimeout(timer);
+                        if (self._mqttLoad !== load) return resolve(null);
                         if (self.loadProtocolConfig === liteLoader) {
                             if (typeof self._setProtocolFragmentError === 'function') {
                                 self._setProtocolFragmentError(tabId);
@@ -56,6 +61,8 @@
             }
 
             var self = this;
+            this._stopMqttStatusPolling?.();
+            const load = this._mqttLoad = {};
             if (!this._protocolEventsBound) {
                 this.setupProtocolEvents();
             }
@@ -73,6 +80,7 @@
                     this._setProtocolFragmentLoading(tabId);
                 }
                 return PageLoader.loadFragment(fragInfo.container, fragInfo.fragment).then(function() {
+                    if (self._mqttLoad !== load) return null;
                     self.setupProtocolEvents();
                     return self._loadProtocolConfigData(tabId, options);
                 });
@@ -91,15 +99,17 @@
                 this._fillProtocolForm(tabId, this._protocolLiteConfig, options);
                 return Promise.resolve(this._protocolLiteConfig);
             }
+            const load = this._mqttLoad;
             var getter = (options && options.noCache === true && typeof apiGetFresh === 'function') ? apiGetFresh : apiGet;
             return getter('/api/protocol/config', { compact: 1, section: 'mqtt' })
                 .then(res => {
-                    if (!res || !res.success) return null;
+                    if (this._mqttLoad !== load || !res || !res.success) return null;
                     this._protocolLiteConfig = res.data || {};
                     this._fillProtocolForm(tabId, this._protocolLiteConfig, options);
                     return this._protocolLiteConfig;
                 })
                 .catch(err => {
+                    if (this._mqttLoad !== load) return null;
                     if (typeof window.isPageAbortError === 'function' && window.isPageAbortError(err)) {
                         return null;
                     }
@@ -108,23 +118,6 @@
                 });
         },
 
-        /**
-         * 存储 tlsSupported 和当前 scheme，供状态 badge 追加内存提示
-         */
-        _updateMqttsMemoryHint: function(tlsSupported, currentScheme) {
-            this._mqttTlsSupported = tlsSupported;
-            this._mqttCurrentScheme = currentScheme;
-
-            // 绑定 scheme change 事件（仅首次）
-            var schemeEl = document.getElementById('mqtt-scheme');
-            if (schemeEl && !this._mqttSchemeBound) {
-                var self = this;
-                schemeEl.addEventListener('change', function() {
-                    self._mqttCurrentScheme = this.value;
-                });
-                this._mqttSchemeBound = true;
-            }
-        },
 
         _fillProtocolForm: function(tabId, config) {
             if (tabId !== 'mqtt') return;
@@ -132,11 +125,7 @@
             if (!mqtt) return;
             this._setCheckbox('mqtt-enabled', mqtt.enabled ?? true);
             this._setValue('mqtt-scheme', mqtt.scheme || 'mqtt');
-            // 无 PSRAM 设备选择 mqtts 时在状态信息后追加内存提示
-            var schemeEl = document.getElementById('mqtt-scheme');
-            if (schemeEl) {
-                this._updateMqttsMemoryHint(mqtt.tlsSupported, schemeEl.value);
-            }
+            this._mqttTlsSupported = mqtt.tlsSupported;
             this._setValue('mqtt-broker', mqtt.server ?? '');
             this._setValue('mqtt-port', mqtt.port || 1883);
             this._setValue('mqtt-client-id', mqtt.clientId ?? '');
@@ -176,28 +165,16 @@
                 function mqttPollOnce() {
                     // 检查是否已被取消（页面离开时 _stopMqttStatusPolling 会清除标志）
                     if (self._mqttLitePollStopped) return;
-                    // 若前次轮询已检测到连接成功，立即停止后续轮询
-                    var badge = document.getElementById('mqtt-status-badge');
-                    if (badge && badge.classList.contains('mqtt-status-online')) {
-                        return;
-                    }
-                    self._loadMqttStatus();
-                    self._mqttLitePollCount++;
-                    if (self._mqttLitePollCount < mqttMaxPolls && !self._mqttLitePollStopped) {
-                        self._mqttLitePollTimer = setTimeout(mqttPollOnce, 5000);
-                    } else if (self._mqttLitePollCount >= mqttMaxPolls) {
-                        // 所有轮询耗尽，等待最后一次API响应后做最终判断
-                        self._mqttLitePollTimer = setTimeout(function() {
-                            if (self._mqttLitePollStopped) return;
-                            var finalBadge = document.getElementById('mqtt-status-badge');
-                            if (finalBadge && !finalBadge.classList.contains('mqtt-status-online')) {
-                                if (finalBadge.classList.contains('mqtt-status-connecting')) {
-                                    finalBadge.className = 'mqtt-status-badge mqtt-status-offline';
-                                    finalBadge.textContent = '连接超时';
-                                }
-                            }
-                        }, 3000);
-                    }
+                    if (self._mqttStatus?.online) return;
+                    self._loadMqttStatus().then(function(state) {
+                        if (self._mqttLitePollStopped || !state || self._mqttStatus !== state || state.online) return;
+                        self._mqttLitePollCount++;
+                        if (self._mqttLitePollCount < mqttMaxPolls) {
+                            self._mqttLitePollTimer = setTimeout(mqttPollOnce, 5000);
+                        } else if (state.connecting) {
+                            self._setMqttFailureStatus('连接超时', '连接超时');
+                        }
+                    });
                 }
                 self._mqttLitePollStopped = false;
                 self._mqttLitePollTimer = setTimeout(mqttPollOnce, 3000);
@@ -208,10 +185,8 @@
                     this._stopMqttStatusPolling();
                 }
                 var disabledSelf = this;
-                disabledSelf._mqttLitePollStopped = false;
                 disabledSelf._mqttLitePollTimer = setTimeout(function() {
                     disabledSelf._mqttLitePollTimer = null;
-                    if (disabledSelf._mqttLitePollStopped) return;
                     disabledSelf._loadMqttStatus();
                 }, 3000);
             }
@@ -241,7 +216,8 @@
                 snapshot['__publishTopicsHTML'] = pubTopics ? pubTopics.innerHTML : '';
                 snapshot['__subscribeTopicsHTML'] = subTopics ? subTopics.innerHTML : '';
             }
-            return this._loadFullProtocolConfig('mqtt').then(function() {
+            return this._loadFullProtocolConfig('mqtt').then(function(loaded) {
+                if (loaded === null) return false;
                 // 完整加载会重新挂载分片，必须重新获取当前 DOM；旧 form 已脱离页面。
                 var currentForm = document.getElementById('mqtt-form');
                 if (currentForm) {

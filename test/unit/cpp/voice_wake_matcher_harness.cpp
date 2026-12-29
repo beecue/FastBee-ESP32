@@ -3,6 +3,7 @@
 #include <cassert>
 #include <cmath>
 #include <cstring>
+#include <initializer_list>
 #include <type_traits>
 
 using Matcher = FastBee::VoiceWakeMatcher;
@@ -128,6 +129,44 @@ void backgroundTests(const Sample& ref) {
     }
 }
 
+void rejectContinuousSuffix(const Sample& reference) {
+    Matcher m;
+    Sample templates[3] = {reference, {}, {}};
+    utterance(m, word, 29, 4000);
+    assert(silence(m, 25) == 1);
+    templates[1] = m.sample();
+    utterance(m, word, 31, 6000);
+    assert(silence(m, 25) == 1);
+    templates[2] = m.sample();
+    assert(Matcher::matchesWake(templates, reference, true));
+
+    int16_t voiced[160], fan[160];
+    for (int i = 0; i < 160; ++i) {
+        const double t = tau * i / 16000;
+        voiced[i] = static_cast<int16_t>(300 * (std::sin(800*t) + std::sin(1800*t)));
+        fan[i] = static_cast<int16_t>(240 * std::sin(200*t));
+    }
+    // The 2.5 s cap is crossed during sustained structured sound. Neither
+    // a louder suffix nor a 240 ms pause constitutes a new isolated word.
+    for (int gap : {0, 24}) {
+        for (int i = 0; i < 320; ++i) assert(!m.push(voiced));
+        assert(silence(m, gap) == 0);
+        utterance(m, word, 30, 5000);
+        assert(silence(m, 10) == 0 && !m.earlyCandidate());
+        assert(silence(m, 15) == 0);
+        utterance(m, word, 30, 5000);
+        assert(silence(m, 25) == 1 && Matcher::matchesWake(templates, m.sample(), false));
+    }
+    // Do not leave the listener stuck if an actual background fan starts
+    // during the rejected phrase and continues across the next boundary.
+    for (int i = 0; i < 320; ++i) assert(!m.push(voiced));
+    for (int i = 0; i < 70; ++i) assert(!m.push(fan));
+    utterance(m, word, 30, 5000);
+    int hits = 0;
+    for (int i = 0; i < 40; ++i) hits += m.push(fan);
+    assert(hits == 1 && Matcher::matchesWake(templates, m.sample(), false));
+}
+
 void rejectNonWords() {
     Matcher m;
     assert(!m.push(nullptr));
@@ -176,6 +215,7 @@ int main() {
     assert(Matcher::similar(reference, quick, true));
     assert(Matcher::valid(reference) && Matcher::similar(reference, reference));
     backgroundTests(reference);
+    rejectContinuousSuffix(reference);
 
     unsigned char stored[sizeof(Sample)];
     std::memcpy(stored, &reference, sizeof(stored));
@@ -189,12 +229,22 @@ int main() {
     assert(!Matcher::valid(restored));
     assert(!Matcher::similar(reference, Sample{}));
 
+    const Sample enrolled[3] = {reference, quick, reference};
+    assert(Matcher::matchesWake(enrolled, reference, true));
+    utterance(m, reverse, 30, 5000);
+    assert(silence(m, 40) == 1);
+    assert(!Matcher::matchesWake(enrolled, m.sample(), false));
+    const Sample mixed[3] = {reference, quick, m.sample()};
+    assert(!Matcher::matchesWake(mixed, reference, true));
+    assert(Matcher::matchesWake(mixed, reference, false));
+
     // Different speed and gain, then brief gaps well inside one utterance.
     utterance(m, word, 21, 550);
     assert(silence(m, 10) == 0 && m.earlyCandidate());
     assert(!Matcher::similar(reference, m.sample(), true));
     assert(silence(m, 30) == 1);
     assert(Matcher::similar(reference, m.sample()) && Matcher::similar(m.sample(), reference));
+    assert(Matcher::matchesWake(enrolled, m.sample(), false));
     // A pause delimited by the early check cannot split a longer word.
     constexpr int beginning[] = {0, 1}, ending[] = {2};
     utterance(m, beginning, 30, 5000);

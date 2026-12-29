@@ -201,7 +201,8 @@ bool LCDManager::initialize(const PeripheralConfig& config)
     }
 
     if (config.type != PeripheralType::LCD || config.id.isEmpty() || config.id.length() > 40 ||
-        config.pinCount != 2 || config.pins[0] == config.pins[1] ||
+        config.pinCount != 2 || config.pins[0] == 255 || config.pins[1] == 255 ||
+        config.pins[0] == config.pins[1] ||
         config.params.lcd.interface != 2) return false;
     // A second named profile must never replace the singleton's first owner.
     if (!_activeId.isEmpty() && _activeId != config.id) return false;
@@ -213,7 +214,10 @@ bool LCDManager::initialize(const PeripheralConfig& config)
         if (!deinitialize(config.id)) return false;
     }
     _activeId = config.id;
-    if (_activeId != config.id) return false;
+    if (_activeId != config.id) {
+        _activeId = "";
+        return false;
+    }
     _configuredWidth = config.params.lcd.width;
     _configuredHeight = config.params.lcd.height;
     _configuredContrast = config.params.lcd.contrast;
@@ -251,8 +255,7 @@ bool LCDManager::initialize(const PeripheralConfig& config)
                 if (!admission.locked() || !FastBee::I2CBusManager::instance().acquire(
                         this, sda, scl, 100000, busError, FastBee::ResourceConsumerRole::Display)) {
                     LOG_WARNINGF("LCD Manager: I2C lease failed: %s", busError.c_str());
-                    _sdaPin = -1;
-                    _sclPin = -1;
+                    deinitialize();
                     return false;
                 }
                 _busAcquired = true;
@@ -274,6 +277,7 @@ bool LCDManager::initialize(const PeripheralConfig& config)
                 }
             } else {
                 LOG_WARNINGF("LCD Manager: Invalid I2C pins (SDA=%d, SCL=%d), skipping I2C init", sda, scl);
+                deinitialize();
                 return false;
             }
         }
@@ -335,6 +339,7 @@ bool LCDManager::initialize(const PeripheralConfig& config)
     _lastUpdate = millis();
     _initTime = _lastUpdate;
     _lastReassert = _lastUpdate;
+    _lastFullRecovery = _initTime;
     showSystemInfo();
     
     LOG_INFOF("LCD Manager: Initialized successfully (%dx%d, contrast=%d)", _width, _height, contrast);
@@ -975,7 +980,14 @@ bool LCDManager::probeI2cDisplay(bool logWarning)
     if (!wire) return false;
     g_lcdI2cAttempted = true;
     wire->beginTransmission(_i2cAddress);
-    const uint8_t wireStatus = wire->endTransmission();
+    uint8_t wireStatus = wire->endTransmission();
+    // A cold SSD1306 may still be powering up. Repeat only the empty address
+    // probe once on address NACK, never a failed frame or a timed-out transfer.
+    if (!_initialized && wireStatus == 2) {
+        delay(5);
+        wire->beginTransmission(_i2cAddress);
+        wireStatus = wire->endTransmission();
+    }
     if (wireStatus == 0) return true;
 
     const unsigned long now = millis();
@@ -1001,6 +1013,12 @@ bool LCDManager::refresh()
     if (!probeI2cDisplay(true)) return false;
 
     beginManagedLcdOperation();
+    if (_foregroundFailed && _forceRefresh) {
+        // Only a new, authorized frame can resume after a failed write.
+        _display->initDisplay();
+        _display->setPowerSave(0);
+        _display->setContrast(_contrast);
+    }
     _display->sendBuffer();
     if (!finishManagedLcdOperation()) {
         _contentChanged = true;
@@ -1062,6 +1080,17 @@ void LCDManager::performMaintenance(const PeripheralConfig& config)
 
     if (_interface == DisplayInterface::I2C_MODE && _sdaPin >= 0 && _sclPin >= 0) {
         if (now - _lastFullRecovery >= FULL_RECOVERY_INTERVAL_MS) {
+            // Fresh acknowledged foreground traffic proves the bus is live.
+            // Keep the charge pump awake without tearing down shared Wire,
+            // resetting the panel or resending an old sensor frame.
+            if (!_contentChanged && now - _lastUpdate < REASSERT_WINDOW_MS) {
+                _lastFullRecovery = now;
+                beginManagedLcdOperation();
+                _display->setPowerSave(0);
+                _display->setContrast(_contrast);
+                if (!finishManagedLcdOperation()) _contentChanged = true;
+                return;
+            }
             // 全局锁内恢复控制器，保留其他 I2C 使用者的租约。
             String recoveryError;
             if (!FastBee::I2CBusManager::instance().recover(this, recoveryError)) {

@@ -3,6 +3,9 @@
 
 #include <Arduino.h>
 #include "core/FeatureFlags.h"
+#if FASTBEE_ENABLE_CAMERA
+#include "camera/Slot.h"
+#endif
 
 // 外设接口类型枚举
 enum class PeripheralType {
@@ -227,8 +230,14 @@ inline uint8_t getPeripheralPinCount(PeripheralType type) {
             return 4;
             
         // 多引脚（可变）
-        case PeripheralType::LCD:
+#if FASTBEE_ENABLE_CAMERA
         case PeripheralType::CAMERA:
+            return 0;  // The board owns the wiring, never pins[].
+#endif
+        case PeripheralType::LCD:
+#if !FASTBEE_ENABLE_CAMERA
+        case PeripheralType::CAMERA:
+#endif
         case PeripheralType::ETHERNET:
         case PeripheralType::JTAG:
         case PeripheralType::SWD:
@@ -455,6 +464,10 @@ inline bool isDeviceEventType(PeripheralType type) {
 // this type. Keep this list explicit so newly added enum values fail closed.
 inline bool isPeripheralTypeImplemented(PeripheralType type) {
     switch (type) {
+#if FASTBEE_ENABLE_CAMERA
+        case PeripheralType::CAMERA:
+            return FastBee::Camera::compiledSlot() != nullptr;
+#endif
         case PeripheralType::UART:
         case PeripheralType::I2C:
         case PeripheralType::SPI:

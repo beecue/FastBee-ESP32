@@ -59,7 +59,12 @@ struct AudioService::WakeProfile {
                   validLabel(profile->word);
         nvs_close(handle);
         if (ok) for (auto& sample : profile->samples) ok &= VoiceWakeMatcher::valid(sample);
-        if (ok) return profile;
+        if (ok) {
+            // Keep legacy enrollment but never restore microphone consent
+            // from a saved template. Each activation is local and volatile.
+            profile->setHandsFree(false);
+            return profile;
+        }
         if (profile) profile->destroy();
         failed = result != ESP_ERR_NVS_NOT_FOUND;
         return nullptr;
@@ -78,7 +83,7 @@ struct AudioService::WakeProfile {
     }
     bool save() const {
         nvs_handle_t handle;
-        if (count != 3 || !validLabel(word)) return false;
+        if (handsFree() || count != 3 || !validLabel(word)) return false;
         for (const auto& sample : samples) if (!VoiceWakeMatcher::valid(sample)) return false;
         auto* check = allocate();
         if (!check) return false;

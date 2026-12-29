@@ -68,7 +68,8 @@ void vTaskGetInfo(void* task, TaskStatus_t* out, int scan, unsigned state) {
     out->uxCurrentPriority = 24;
 }
 int esp_ipc_call_nonblocking(uint32_t core, void (*callback)(void*), void* arg) {
-    assert(core < 2); ++ipcCalls[core];
+    if (core >= 2) std::abort();
+    ++ipcCalls[core];
     if (busy0 && core == 0) return ESP_FAIL;
     if (mode == "sdk_reject") return ESP_ERR_INVALID_STATE;
     if (mode == "pending" || mode == "wrong_core") { callbacks[core] = callback; arguments[core] = arg; }

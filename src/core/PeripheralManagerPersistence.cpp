@@ -5,6 +5,13 @@
  */
 
 #include "core/PeripheralManager.h"
+#include "core/UartFrameParams.h"
+#if FASTBEE_ENABLE_UART_FRAMES
+#include "core/UartFramePolicy.h"
+#endif
+#if FASTBEE_ENABLE_CAMERA
+#include "core/CameraPeripheral.h"
+#endif
 #include "core/RtcBootSeedConfig.h"
 #include "core/AsyncExecTypes.h"
 #include "core/SensorConfigSupport.h"
@@ -104,6 +111,12 @@ void serializePersistedPeripheral(JsonObject obj, const PeripheralConfig& config
 
     // 类型特定参数
     JsonObject params = obj["params"].to<JsonObject>();
+#if FASTBEE_ENABLE_CAMERA
+    if (config.type == PeripheralType::CAMERA) {
+        FastBee::Camera::serializeInstance(params, config);
+        return;
+    }
+#endif
     if (config.type == PeripheralType::PCA9685_PWM) FastBee::serializePca9685Config(params, config);
     if (config.isGPIOPeripheral() && config.isExpanderChannel()) {
         FastBee::setFixedJsonField(params, "ioSource", config.params.gpio.ioSource);
@@ -123,6 +136,14 @@ void serializePersistedPeripheral(JsonObject obj, const PeripheralConfig& config
         FastBee::setFixedJsonField(params, "dataBits", config.params.uart.dataBits);
         FastBee::setFixedJsonField(params, "stopBits", config.params.uart.stopBits);
         FastBee::setFixedJsonField(params, "parity", config.params.uart.parity);
+#if FASTBEE_ENABLE_UART_FRAMES
+        if (config.params.uart.frame.mode) {
+            // Legacy readers must never boot this binding as an active raw UART.
+            FastBee::setFixedJsonField(obj, "enabled", false);
+            FastBee::setFixedJsonField(params, "frameEnabled", config.enabled);
+            FastBee::UartFrames::writeParams(params, config.params.uart.frame);
+        }
+#endif
     }
     else if (config.type == PeripheralType::ENCODER) {
         FastBee::setFixedJsonField(params, "resolution", config.params.encoder.resolution);
@@ -307,6 +328,17 @@ void serializePersistedPeripheral(JsonObject obj, const PeripheralConfig& config
         FastBee::setFixedJsonField(namedPins, "touchScl", display.touchScl);
         FastBee::setFixedJsonField(namedPins, "touchInt", display.touchInt);
         FastBee::setFixedJsonField(namedPins, "touchRst", display.touchRst);
+#if FASTBEE_ENABLE_SCREEN_UI && CHIP_IS_ESP32S3 && !FASTBEE_BOARD_OSPTEK_4PRO
+        if (display.usesXpt2046()) {
+            FastBee::setFixedJsonField(namedPins, "touchCs", display.touchCs);
+            FastBee::setFixedJsonField(namedPins, "touchMiso", display.touchMiso);
+            FastBee::setFixedJsonField(params, "touchSwapXY", display.touchSwapXY);
+            FastBee::setFixedJsonField(params, "touchXMin", display.touchXMin);
+            FastBee::setFixedJsonField(params, "touchXMax", display.touchXMax);
+            FastBee::setFixedJsonField(params, "touchYMin", display.touchYMin);
+            FastBee::setFixedJsonField(params, "touchYMax", display.touchYMax);
+        }
+#endif
         JsonArray rgbPins = namedPins["rgbDataPins"].to<JsonArray>();
         for (uint8_t i = 0; i < 16; ++i) rgbPins.add(display.rgbDataPins[i]);
         FastBee::setFixedJsonField(namedPins, "rgbDe", display.rgbDe);
@@ -346,6 +378,19 @@ bool parsePersistedPeripheral(JsonObject obj, PeripheralConfig& config, String& 
     config.name = obj["name"] | "";
     config.type = static_cast<PeripheralType>(obj["type"] | 0);
     config.enabled = obj["enabled"] | false;
+#if FASTBEE_ENABLE_CAMERA
+    if (config.type == PeripheralType::CAMERA) {
+        // Never coerce a supplied GPIO list, or let it enter pinToPeripheral.
+        if (!FastBee::Camera::parseInstance(obj, config, parseError)) return true;
+        if (!obj["enabled"].is<bool>() || !obj["id"].is<const char*>() ||
+            !obj["name"].is<const char*>() || obj["id"].as<JsonString>().size() != config.id.length() ||
+            obj["name"].as<JsonString>().size() != config.name.length()) {
+            parseError = "CAMERA_INSTANCE_SCHEMA";
+            config.params.camera.slotId[0] = 0;
+        }
+        return true;
+    }
+#endif
 
     if (config.type == PeripheralType::RESERVED_46) {
         LOG_WARNINGF("Peripheral Manager: Skipping removed peripheral type 46 for '%s'", config.id.c_str());
@@ -444,6 +489,13 @@ bool parsePersistedPeripheral(JsonObject obj, PeripheralConfig& config, String& 
             config.params.uart.dataBits = params["dataBits"] | UART_DEFAULT_DATA_BITS;
             config.params.uart.stopBits = params["stopBits"] | UART_DEFAULT_STOP_BITS;
             config.params.uart.parity = params["parity"] | UART_DEFAULT_PARITY;
+#if FASTBEE_ENABLE_UART_FRAMES
+            if ((!params["frameMode"].isNull() || !params["frameEnabled"].isNull()) &&
+                !FastBee::UartFrames::restore(obj, config)) {
+                config.enabled = false;
+                parseError = "UART_FRAME_INVALID";
+            }
+#endif
         }
         else if (config.type == PeripheralType::ENCODER) {
             config.params.encoder.resolution = params["resolution"] | ENCODER_DEFAULT_RESOLUTION;
@@ -623,20 +675,49 @@ bool parsePersistedPeripheral(JsonObject obj, PeripheralConfig& config, String& 
 #define LOAD_DISPLAY_EXTRA(field, minimum, maximum) \
             config.params.display.field = static_cast<decltype(config.params.display.field)>( \
                 readDisplayExtra(params[#field], config.params.display.field, minimum, maximum))
-            // The writer includes zero-valued, unused timings on old SPI screens.
-            const bool spi = strcmp(backend, "spi_tft") == 0;
-            const int32_t minClock = spi && params["rgbFrequency"].is<int32_t>() &&
+            // SPI and DSI do not use the parallel RGB timing fields.
+            bool unusedRgb = strcmp(backend, "spi_tft") == 0;
+#if FASTBEE_ENABLE_RGB_800X480 || FASTBEE_ENABLE_ST7796 || FASTBEE_ENABLE_CST816D
+            // Do not let an oversized imported value wrap to a legal panel size
+            // or rotation. Reuse the same checked conversion as timing fields.
+            LOAD_DISPLAY_EXTRA(width, 128, 800);
+            LOAD_DISPLAY_EXTRA(height, 128, 480);
+            LOAD_DISPLAY_EXTRA(rotation, 0, 3);
+            LOAD_DISPLAY_EXTRA(colorDepth, 16, 16);
+            LOAD_DISPLAY_EXTRA(bufferLines, 1, 64);
+            LOAD_DISPLAY_EXTRA(brightness, 0, 100);
+            LOAD_DISPLAY_EXTRA(backlightChannel, 0, CHIP_MAX_PWM_CH > 0 ? CHIP_MAX_PWM_CH - 1 : 0);
+            LOAD_DISPLAY_EXTRA(spiFrequency, 1000000, 80000000);
+            LOAD_DISPLAY_EXTRA(i2cFrequency, 100000, 400000);
+#endif
+#if FASTBEE_JC_P4_DISPLAY
+            unusedRgb = unusedRgb || strcmp(backend, "dsi") == 0;
+            // Validate before narrowing. A large value must not wrap into a
+            // plausible 1024x600 profile during import or startup.
+            LOAD_DISPLAY_EXTRA(width, 1024, 1024);
+            LOAD_DISPLAY_EXTRA(height, 600, 600);
+            LOAD_DISPLAY_EXTRA(rotation, 0, 3);
+            LOAD_DISPLAY_EXTRA(colorDepth, 16, 16);
+            LOAD_DISPLAY_EXTRA(bufferLines, 1, 64);
+            LOAD_DISPLAY_EXTRA(brightness, 0, 100);
+            LOAD_DISPLAY_EXTRA(backlightChannel, 0, 0);
+            LOAD_DISPLAY_EXTRA(i2cFrequency, 100000, 100000);
+            if (!params["backlightActiveHigh"].is<bool>()) parseError = "DISPLAY_BOARD_WIRING_INVALID";
+#endif
+            const int32_t minClock = unusedRgb && params["rgbFrequency"].is<int32_t>() &&
                 params["rgbFrequency"].as<int32_t>() == 0 ? 0 : 1000000;
 #if FASTBEE_BOARD_OSPTEK_4PRO
             LOAD_DISPLAY_EXTRA(rgbFrequency, minClock, 21000000);
+#elif FASTBEE_ENABLE_RGB_800X480
+            LOAD_DISPLAY_EXTRA(rgbFrequency, minClock, !strcmp(driver, "rgb565") ? 18000000 : 16000000);
 #else
             LOAD_DISPLAY_EXTRA(rgbFrequency, minClock, 16000000);
 #endif
             LOAD_DISPLAY_EXTRA(hsyncFrontPorch, 0, 1023);
-            LOAD_DISPLAY_EXTRA(hsyncPulseWidth, spi ? 0 : 1, 1023);
+            LOAD_DISPLAY_EXTRA(hsyncPulseWidth, unusedRgb ? 0 : 1, 1023);
             LOAD_DISPLAY_EXTRA(hsyncBackPorch, 0, 1023);
             LOAD_DISPLAY_EXTRA(vsyncFrontPorch, 0, 1023);
-            LOAD_DISPLAY_EXTRA(vsyncPulseWidth, spi ? 0 : 1, 1023);
+            LOAD_DISPLAY_EXTRA(vsyncPulseWidth, unusedRgb ? 0 : 1, 1023);
             LOAD_DISPLAY_EXTRA(vsyncBackPorch, 0, 1023);
             LOAD_DISPLAY_EXTRA(controlAddress, 0, 127);
             LOAD_DISPLAY_EXTRA(controlResetMask, 0, 255);
@@ -647,6 +728,18 @@ bool parsePersistedPeripheral(JsonObject obj, PeripheralConfig& config, String& 
             LOAD_DISPLAY_EXTRA(controlInactiveMask, 0, 255);
             LOAD_DISPLAY_EXTRA(controlTouchIntMask, 0, 255);
             LOAD_DISPLAY_EXTRA(controlCsMask, 0, 255);
+#if FASTBEE_ENABLE_SCREEN_UI && CHIP_IS_ESP32S3 && !FASTBEE_BOARD_OSPTEK_4PRO
+            if (config.params.display.usesXpt2046()) {
+                if (params["touchSwapXY"].isNull() || params["touchXMin"].isNull() ||
+                    params["touchXMax"].isNull() || params["touchYMin"].isNull() || params["touchYMax"].isNull())
+                    parseError = "DISPLAY_XPT2046_CALIBRATION_REQUIRED";
+                LOAD_DISPLAY_EXTRA(touchSwapXY, 0, 1);
+                LOAD_DISPLAY_EXTRA(touchXMin, 0, 4095);
+                LOAD_DISPLAY_EXTRA(touchXMax, 0, 4095);
+                LOAD_DISPLAY_EXTRA(touchYMin, 0, 4095);
+                LOAD_DISPLAY_EXTRA(touchYMax, 0, 4095);
+            }
+#endif
 #undef LOAD_DISPLAY_EXTRA
             if (!config.params.display.controlMasksDisjoint()) {
                 parseError = "DISPLAY_CONTROL_INVALID: control masks must be disjoint";
@@ -658,19 +751,27 @@ bool parsePersistedPeripheral(JsonObject obj, PeripheralConfig& config, String& 
             if (namedPins.isNull()) {
                 parseError = "DISPLAY_PINS_INVALID: params.pins object required";
             } else {
-                config.params.display.mosi = namedPins["mosi"] | -1;
-                config.params.display.sclk = namedPins["sclk"] | -1;
-                config.params.display.cs = namedPins["cs"] | -1;
-                config.params.display.dc = namedPins["dc"] | -1;
-                config.params.display.rst = namedPins["rst"] | -1;
-                config.params.display.backlight = namedPins["backlight"] | -1;
-                config.params.display.touchSda = namedPins["touchSda"] | -1;
-                config.params.display.touchScl = namedPins["touchScl"] | -1;
-                config.params.display.touchInt = namedPins["touchInt"] | -1;
-                config.params.display.touchRst = namedPins["touchRst"] | -1;
 #define LOAD_DISPLAY_PIN(field) \
                 config.params.display.field = static_cast<int8_t>( \
                     readDisplayExtra(namedPins[#field], -1, -1, 127))
+                LOAD_DISPLAY_PIN(mosi);
+                LOAD_DISPLAY_PIN(sclk);
+                LOAD_DISPLAY_PIN(cs);
+                LOAD_DISPLAY_PIN(dc);
+                LOAD_DISPLAY_PIN(rst);
+                LOAD_DISPLAY_PIN(backlight);
+                LOAD_DISPLAY_PIN(touchSda);
+                LOAD_DISPLAY_PIN(touchScl);
+                LOAD_DISPLAY_PIN(touchInt);
+                LOAD_DISPLAY_PIN(touchRst);
+#if FASTBEE_ENABLE_SCREEN_UI && CHIP_IS_ESP32S3 && !FASTBEE_BOARD_OSPTEK_4PRO
+                if (config.params.display.usesXpt2046()) {
+                    LOAD_DISPLAY_PIN(touchCs);
+                    LOAD_DISPLAY_PIN(touchMiso);
+                    if (!config.params.display.xptCalibrationValid())
+                        parseError = "DISPLAY_XPT2046_INVALID";
+                }
+#endif
                 LOAD_DISPLAY_PIN(rgbDe);
                 LOAD_DISPLAY_PIN(rgbVsync);
                 LOAD_DISPLAY_PIN(rgbHsync);
@@ -788,6 +889,9 @@ bool validateImportedPeripheralRelations(const std::vector<PeripheralConfig>& ca
             if (&config == &other) continue;
             if (config.id == other.id) { error = "CONFIG_IMPORT_DUPLICATE_ID"; return false; }
             const bool singleton = config.type == PeripheralType::SDIO || config.type == PeripheralType::DS1302_RTC ||
+#if FASTBEE_ENABLE_CAMERA
+                config.type == PeripheralType::CAMERA ||
+#endif
                 config.type == PeripheralType::LCD1602 || config.type == PeripheralType::LCD ||
                 config.type == PeripheralType::RFID_MFRC522 ||
                 config.type == PeripheralType::PCA9685_PWM;
@@ -823,6 +927,45 @@ bool validateImportedPeripheralRelations(const std::vector<PeripheralConfig>& ca
     }
     return true;
 }
+
+#if FASTBEE_ENABLE_CAMERA
+// ArduinoJson writer comparing the canonical serialization to the closed
+// temporary file. A second JSON tree would double peak storage on save.
+struct PeripheralWriteVerifier {
+    File& input;
+    char buffer[128];
+    size_t pos = 0, available = 0;
+    bool valid = true;
+
+    size_t write(uint8_t byte) { return write(&byte, 1); }
+    size_t write(const uint8_t* data, size_t length) {
+        if (!valid) return 0;
+        for (size_t i = 0; i < length; ++i) {
+            if (pos == available) {
+                const size_t remaining = input.size() - input.position();
+                const size_t wanted = remaining < sizeof(buffer) ? remaining : sizeof(buffer);
+                available = wanted ? input.readBytes(buffer, wanted) : 0;
+                pos = 0;
+            }
+            if (pos == available || static_cast<uint8_t>(buffer[pos++]) != data[i]) {
+                valid = false;
+                return i;
+            }
+        }
+        return length;
+    }
+};
+
+bool verifyPeripheralWrite(const String& path, size_t expected, const JsonDocument& document) {
+    File input = LittleFS.open(path, "r");
+    if (!input) return false;
+    PeripheralWriteVerifier verifier{input, {}};
+    const bool valid = input.size() == expected && serializeJson(document, verifier) == expected &&
+        verifier.valid && verifier.pos == verifier.available && input.position() == expected;
+    input.close();
+    return valid;
+}
+#endif
 } // namespace
 
 bool PeripheralManager::configurationImportPending() const {
@@ -863,6 +1006,25 @@ bool PeripheralManager::finalizeConfigurationImport(std::vector<PeripheralConfig
         }
     }
     if (!validateImportedPeripheralRelations(candidates, error)) return false;
+#if FASTBEE_ENABLE_UART_FRAMES
+    if (!FastBee::UartFrames::importAllowed(peripherals, candidates, PeripheralType::UART)) {
+        error = "UART_FRAME_LOCAL_BINDING_REQUIRED";
+        return false;
+    }
+#endif
+#if FASTBEE_ENABLE_CAMERA
+    for (const auto& item : peripherals) {
+        if (item.second.type != PeripheralType::CAMERA) continue;
+        bool retained = false;
+        for (const auto& candidate : candidates)
+            if (candidate.type == PeripheralType::CAMERA && candidate.id == item.first) retained = true;
+        const auto* slot = FastBee::Camera::compiledSlot();
+        if (!retained && (!slot || !slot->owner->canRemove(item.first.c_str()))) {
+            error = "CAMERA_REFERENCE_IN_USE";
+            return false;
+        }
+    }
+#endif
     const auto& profile = FastBee::getCompiledBoardProfile();
     FastBee::PeripheralResourcePlanner planner(profile, context, result, candidates.data(), candidates.size());
     for (const auto& config : candidates) {
@@ -887,6 +1049,9 @@ bool PeripheralManager::prepareConfigurationImport(JsonDocument& document,
     std::lock_guard<std::recursive_mutex> transaction(FastBee::ConfigTransaction::mutex());
     RecursiveMutexGuard lock(_mutex, pdMS_TO_TICKS(50));
     candidates.clear(); result.reset(); error = "";
+    if (lock.isLocked() && _configurationReadOnly) {
+        error = "CONFIG_INCOMPATIBLE_READ_ONLY"; return false;
+    }
     if (!lock.isLocked() || _configurationImportPending || !_configurationReviewVersion) {
         error = "CONFIG_IMPORT_BUSY_OR_PENDING_RESTART"; return false;
     }
@@ -913,6 +1078,9 @@ bool PeripheralManager::prepareConfigurationImportFile(const char* path,
     std::lock_guard<std::recursive_mutex> transaction(FastBee::ConfigTransaction::mutex());
     RecursiveMutexGuard lock(_mutex, pdMS_TO_TICKS(50));
     candidates.clear(); result.reset(); error = "";
+    if (lock.isLocked() && _configurationReadOnly) {
+        error = "CONFIG_INCOMPATIBLE_READ_ONLY"; return false;
+    }
     if (!lock.isLocked() || _configurationImportPending || !_configurationReviewVersion) {
         error = "CONFIG_IMPORT_BUSY_OR_PENDING_RESTART"; return false;
     }
@@ -941,19 +1109,21 @@ bool PeripheralManager::prepareConfigurationImportFile(const char* path,
             }
             char rawLocal[512];
             std::unique_ptr<char[]> rawHeap;
-            char* raw = rawLocal;
+            char* buffer = rawLocal;
             if (entryBytes + 1 > sizeof(rawLocal)) {
                 if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) < entryBytes + 1 + 32768 ||
                     heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) < entryBytes + 1) {
                     error = "MIGRATION_MEMORY_PRESSURE"; return false;
                 }
                 rawHeap.reset(new (std::nothrow) char[entryBytes + 1]);
-                raw = rawHeap.get();
+                buffer = rawHeap.get();
             }
-            if (!raw || input.readBytes(raw, entryBytes) != entryBytes) {
+            if (!buffer || input.readBytes(buffer, entryBytes) != entryBytes) {
                 error = "MIGRATION_MEMORY_PRESSURE"; return false;
             }
-            raw[entryBytes] = '\0';
+            buffer[entryBytes] = '\0';
+            // Use the same bounded const reader as the other ArduinoJson imports.
+            const char* raw = buffer;
             FastBee::ConfigMigration::MigrationJsonDocument entry;
             const auto parsed = deserializeJson(entry,raw,entryBytes);
             if (parsed == DeserializationError::NoMemory) {
@@ -984,11 +1154,19 @@ bool PeripheralManager::prepareConfigurationImportFile(const char* path,
 bool PeripheralManager::commitConfigurationImport(JsonDocument& document, uint64_t expectedVersion, String& error) {
     std::lock_guard<std::recursive_mutex> transaction(FastBee::ConfigTransaction::mutex());
     RecursiveMutexGuard lock(_mutex, pdMS_TO_TICKS(50));
+    if (lock.isLocked() && _configurationReadOnly) {
+        error = "CONFIG_INCOMPATIBLE_READ_ONLY"; return false;
+    }
     if (!lock.isLocked() || _configurationImportPending || !expectedVersion ||
         expectedVersion != _configurationReviewVersion) {
         error = "CONFIG_IMPORT_REVISION_CONFLICT"; return false;
     }
     // Called only after prepareConfigurationImport under the same owner.
+#if FASTBEE_MODBUS_SLAVE_ENABLE
+    if (FastBee::ModbusUartBinding::active()) {
+        error = "MODBUS_UART_STOP_REQUIRED"; return false;
+    }
+#endif
     if (document.overflowed() || measureJson(document) > 24 * 1024) {
         error = "CONFIG_IMPORT_SCHEMA_OR_SIZE"; return false;
     }
@@ -1019,7 +1197,7 @@ bool PeripheralManager::commitConfigurationImport(JsonDocument& document, uint64
 
 bool PeripheralManager::saveConfiguration() {
     RecursiveMutexGuard lock(_mutex);
-    if (!lock.isLocked() || _configurationImportPending) return false;
+    if (!lock.isLocked() || _configurationImportPending || _configurationReadOnly) return false;
     FastBeeJsonDocLarge doc;
     JsonArray periphs = doc["peripherals"].to<JsonArray>();
 
@@ -1031,6 +1209,10 @@ bool PeripheralManager::saveConfiguration() {
 
         JsonObject obj = periphs.add<JsonObject>();
         serializePersistedPeripheral(obj, config);
+#if FASTBEE_ENABLE_CAMERA
+        if (config.type == PeripheralType::CAMERA && !obj["params"]["slotId"].is<const char*>())
+            return false;
+#endif
     }
 
     if (doc.overflowed()) {
@@ -1052,6 +1234,14 @@ bool PeripheralManager::saveConfiguration() {
                    static_cast<unsigned>(written), static_cast<unsigned>(expected));
         return false;
     }
+#if FASTBEE_ENABLE_CAMERA
+    // Include removal of the last instance. A short or corrupt read must
+    // leave the previous file available to the existing mutation rollback.
+    if (!verifyPeripheralWrite(tmpPath, expected, doc)) {
+        LittleFS.remove(tmpPath);
+        return false;
+    }
+#endif
     if (!FileUtils::commitAtomicWrite(tmpPath, PERIPHERAL_CONFIG_FILE)) {
         LOG_ERROR("Peripheral Manager: Failed to commit configuration atomically");
         return false;
@@ -1105,11 +1295,64 @@ bool PeripheralManager::loadConfiguration() {
 
     RecursiveMutexGuard configurationLock(_mutex, pdMS_TO_TICKS(50));
     if (!configurationLock.isLocked()) return false;
+#if FASTBEE_MODBUS_SLAVE_ENABLE
+    if (FastBee::ModbusUartBinding::active()) return false;
+#endif
     if (controlOutputIsClaimed()) return false;
+#if FASTBEE_ENABLE_CAMERA
+    // A live binding must be retired by its owner before replacing the graph.
+    for (const auto& current : peripherals)
+        if (current.second.type == PeripheralType::CAMERA && current.second.enabled) return false;
+#endif
     // Reload must never erase a live/retiring lease or orphan a checked timer.
+#if FASTBEE_ENABLE_UART_FRAMES
+    if (uartFrameReceiver.generation()) return false;
+#endif
     if (!actionTickers.empty()) return false;
     for (const auto& runtime : runtimeStates)
         if (ordinaryDigitalClaimedLocked(runtime.first)) return false;
+    // Scan before the profile capacity cutoff. Never rewrite a newer binding
+    // through a firmware that cannot represent it. Other peripherals still run.
+    _configurationReadOnly = false;
+    bool cameraIncompatible = false;
+    const auto unsupportedDisplay = [](JsonObjectConst item) {
+#if FASTBEE_ENABLE_SCREEN_UI && CHIP_IS_ESP32S3 && !FASTBEE_BOARD_OSPTEK_4PRO
+        (void)item;
+        return false;
+#else
+        return (item["type"] | 0) == static_cast<int>(PeripheralType::SCREEN_DISPLAY) &&
+               !strcasecmp(item["params"]["touchBackend"] | "", "xpt2046");
+#endif
+    };
+#if FASTBEE_ENABLE_CAMERA
+    bool seenCamera = false;
+#endif
+    for (JsonObjectConst item : periphs) {
+        if ((item["type"] | 0) == static_cast<int>(PeripheralType::UART) &&
+            (!item["params"]["frameMode"].isNull() || !item["params"]["frameEnabled"].isNull())) {
+#if FASTBEE_ENABLE_UART_FRAMES
+            const int m = item["params"]["frameMode"] | 0;
+            if (m != 1 && !(FASTBEE_ENABLE_LORA_UART && m == 2))
+#endif
+                _configurationReadOnly = true;
+        }
+        if (unsupportedDisplay(item)) {
+            _configurationReadOnly = true;
+            continue;
+        }
+        if ((item["type"] | 0) != static_cast<int>(PeripheralType::CAMERA)) continue;
+#if FASTBEE_ENABLE_CAMERA
+        if (!seenCamera && periphs.size() <= FastBee::ResourceProfile::MAX_PERIPHERALS &&
+            FastBee::Camera::restorableInstance(item, periphs)) {
+            seenCamera = true;
+            continue;
+        }
+#endif
+        cameraIncompatible = true;
+        _configurationReadOnly = true;
+        break;
+    }
+    if (_configurationReadOnly) LOG_ERROR("Peripheral Manager: CONFIG_INCOMPATIBLE_READ_ONLY");
     invalidateSensorConfigurationLocked();
     peripherals.clear();
     runtimeStates.clear();
@@ -1117,6 +1360,9 @@ bool PeripheralManager::loadConfiguration() {
 
     int loadedCount = 0;
     for (JsonObject obj : periphs) {
+        if (unsupportedDisplay(obj) ||
+            (cameraIncompatible && (obj["type"] | 0) == static_cast<int>(PeripheralType::CAMERA)))
+            continue;
         if (peripherals.size() >= FastBee::ResourceProfile::MAX_PERIPHERALS) {
             LOG_WARNINGF("Peripheral Manager: profile %s allows max %u peripherals, skipping remaining config entries",
                          FastBee::ResourceProfile::NAME,
@@ -1128,6 +1374,22 @@ bool PeripheralManager::loadConfiguration() {
         String parseError;
 
         if (!parsePersistedPeripheral(obj, config, parseError)) continue;
+#if FASTBEE_ENABLE_LORA_UART
+        // Restoring a saved binding preserves its floor but cannot re-authorize
+        // a stream. A reboot, failed rollback or disabled slot must not lower it.
+        if (config.type == PeripheralType::UART && config.params.uart.frame.mode == FastBee::UartFrames::LoRa)
+            uartFrameBatches.remember(config.params.uart.frame.batch);
+#endif
+        if (config.type == PeripheralType::UART &&
+            (!obj["params"]["frameMode"].isNull() || !obj["params"]["frameEnabled"].isNull())) {
+#if FASTBEE_ENABLE_UART_FRAMES
+            if (!parseError.isEmpty() || !config.params.uart.frame.mode)
+#endif
+            {
+                _configurationReadOnly = true;
+                continue;
+            }
+        }
 
         if (!config.id.isEmpty() && config.type != PeripheralType::UNCONFIGURED) {
             String errorMsg = parseError;

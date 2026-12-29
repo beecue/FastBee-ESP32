@@ -1,0 +1,359 @@
+// Host-only IDF/Arduino doubles. All pixel, control, selection and lifecycle
+// decisions below run the same backend that is compiled for the JC candidate.
+#include <algorithm>
+#include <cassert>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <vector>
+
+using String = std::string;
+static const char* failure = nullptr;
+static bool fail(const char* stage) {
+    if (!failure || strcmp(stage, failure)) return false;
+    failure = nullptr;
+    return true;
+}
+
+enum { ESP_OK = 0, MALLOC_CAP_SPIRAM = 1, MALLOC_CAP_DMA = 2, MALLOC_CAP_8BIT = 4,
+       ESP_CACHE_MSYNC_FLAG_DIR_C2M = 1, ESP_CACHE_MSYNC_FLAG_UNALIGNED = 2,
+       LCD_COLOR_FMT_RGB565 = 16, GPIO_MODE_INPUT = 0, GPIO_MODE_OUTPUT = 1, GPIO_PULLDOWN_ENABLE = 1,
+       ESP32_BUS_TYPE_INIT = 0, ESP32_BUS_TYPE_LEDC = 1, SOC_GPIO_PIN_COUNT = 55 };
+enum gpio_num_t { GPIO_NUM_5 = 5, GPIO_NUM_23 = 23 };
+struct gpio_config_t { uint64_t pin_bit_mask; int mode, pull_down_en; };
+using esp_ldo_channel_handle_t = int*;
+using esp_lcd_dsi_bus_handle_t = int*;
+using esp_lcd_panel_io_handle_t = int*;
+using esp_lcd_panel_handle_t = int*;
+struct esp_ldo_channel_config_t { int chan_id, voltage_mv; };
+struct esp_lcd_dsi_bus_config_t { int num_data_lanes, lane_bit_rate_mbps; };
+struct esp_lcd_dbi_io_config_t { int lcd_cmd_bits, lcd_param_bits; };
+struct esp_lcd_dpi_panel_config_t {
+    int dpi_clock_freq_mhz, in_color_format, out_color_format, num_fbs;
+    struct { bool use_dma2d; } flags;
+    struct {
+        int h_size, v_size, hsync_pulse_width, hsync_back_porch, hsync_front_porch;
+        int vsync_pulse_width, vsync_back_porch, vsync_front_porch;
+    } video_timing;
+};
+
+constexpr size_t nPixels = 1024 * 600;
+static uint16_t buffer[nPixels];
+static size_t largest = sizeof(buffer), syncedBytes = 0;
+static unsigned duty = 0, commands = 0, resetSteps = 0;
+static bool software = false, swSent = false;
+static unsigned failCommand = 0;
+static uint32_t nowMs = 0, resetAt = 0, hashValue = 0;
+static int phy = 0, bus = 0, io = 0, panel = 0;
+static bool attached = false, held = false, scanning = false, foreign = false;
+uint32_t millis() { return nowMs; }
+void delay(uint32_t ms) { nowMs += ms; }
+size_t heap_caps_get_largest_free_block(int caps) { assert(caps == 7); return largest; }
+int esp_cache_msync(void* addr, size_t len, int flags) {
+    auto p = static_cast<uint16_t*>(addr);
+    assert(scanning && flags == 3 && len > 0 && !(len & 1) && p >= buffer && p + len / 2 <= buffer + nPixels);
+    if (fail("sync")) return -1;
+    syncedBytes += len;
+    return ESP_OK;
+}
+bool perimanPinIsValid(int pin) { return pin < SOC_GPIO_PIN_COUNT; }
+int perimanGetPinBusType(int pin) {
+    return (attached && pin == 23) || (foreign && pin == 14) ? ESP32_BUS_TYPE_LEDC : ESP32_BUS_TYPE_INIT;
+}
+int perimanGetPinBusNum(int pin) { assert(perimanGetPinBusType(pin) == ESP32_BUS_TYPE_LEDC); return 0; }
+int gpio_set_level(gpio_num_t pin, int high) {
+    if (pin == 23) { assert(!high && !attached); return ESP_OK; }
+    assert(!software && pin == 5 && panel && !duty);
+    if (fail("reset")) return -1;
+    if (resetSteps == 0) resetAt = nowMs;
+    assert(resetSteps < 3 && high == (resetSteps != 1));
+    assert(nowMs - resetAt == (resetSteps == 0 ? 0U : resetSteps == 1 ? 5U : 15U));
+    ++resetSteps;
+    return ESP_OK;
+}
+int gpio_set_direction(gpio_num_t pin, int mode) {
+    assert(((!software && pin == 5) || pin == 23) && mode == GPIO_MODE_OUTPUT);
+    return fail("direction") ? -1 : ESP_OK;
+}
+int gpio_hold_en(gpio_num_t pin) { assert(pin == 23 && !held); held = true; return ESP_OK; }
+int gpio_hold_dis(gpio_num_t pin) {
+    assert(pin == 23 && held && !duty);
+    if (fail("unhold")) return -1;
+    held = false;
+    return ESP_OK;
+}
+int gpio_reset_pin(gpio_num_t pin) {
+    assert(!software && pin == 5 && !bus && !io && !panel);
+    if (fail("reset_release")) return -1;
+    resetSteps = 0;
+    return ESP_OK;
+}
+int gpio_config(const gpio_config_t* c) {
+    assert(c->pin_bit_mask == (1ULL << 23) && !attached && !duty &&
+           c->mode == GPIO_MODE_INPUT && c->pull_down_en == GPIO_PULLDOWN_ENABLE);
+    return fail("gpio_release") ? -1 : ESP_OK;
+}
+bool ledcAttachChannel(int pin, unsigned freq, unsigned bits, int channel) {
+    assert(pin == 23 && freq == 20000 && bits == 10 && channel == 0 && !attached && held);
+    if (fail("attach")) return false;
+    attached = true;
+    return true;
+}
+bool ledcWrite(int pin, unsigned d) {
+    assert(pin == 23 && d <= 1023 && attached);
+    if (d) assert(scanning && !held);
+    if (fail("duty")) return false;
+    duty = d;
+    return true;
+}
+bool ledcDetach(int pin) {
+    assert(pin == 23 && attached && !duty);
+    if (fail("detach")) return false;
+    attached = false;
+    return true;
+}
+int esp_ldo_acquire_channel(const esp_ldo_channel_config_t* c, int** out) {
+    assert(c->chan_id == 3 && c->voltage_mv == 2500 && !phy && attached && !duty);
+    if (fail("phy")) return -1;
+    phy = 1;
+    *out = &phy;
+    return ESP_OK;
+}
+int esp_lcd_new_dsi_bus(const esp_lcd_dsi_bus_config_t* c, int** out) {
+    assert(phy && !bus && c->num_data_lanes == 2 && c->lane_bit_rate_mbps == 750);
+    if (fail("bus")) return -1;
+    bus = 1;
+    *out = &bus;
+    return ESP_OK;
+}
+int esp_lcd_new_panel_io_dbi(int* b, const esp_lcd_dbi_io_config_t* c, int** out) {
+    assert(bus && b == &bus && !io && c->lcd_cmd_bits == 8 && c->lcd_param_bits == 8);
+    if (fail("io")) return -1;
+    io = 1;
+    *out = &io;
+    return ESP_OK;
+}
+int esp_lcd_new_panel_dpi(int* b, const esp_lcd_dpi_panel_config_t* c, int** out) {
+    assert(bus && io && b == &bus && !panel && c->num_fbs == 1 && !c->flags.use_dma2d);
+    assert(c->in_color_format == 16 && c->out_color_format == 16 && c->dpi_clock_freq_mhz == 52);
+    auto& t = c->video_timing;
+    assert(t.h_size == 1024 && t.v_size == 600 && t.hsync_pulse_width == 24 &&
+           t.hsync_back_porch == 136 && t.hsync_front_porch == 160 &&
+           t.vsync_pulse_width == 2 && t.vsync_back_porch == 21 && t.vsync_front_porch == 12);
+    if (fail("panel")) return -1;
+    panel = 1;
+    *out = &panel;
+    commands = 0;
+    swSent = false;
+    hashValue = 2166136261U;
+    std::fill_n(buffer, nPixels, 0);
+    return ESP_OK;
+}
+int esp_lcd_dpi_panel_get_frame_buffer(int* p, unsigned count, void** out, ...) {
+    assert(p == &panel && panel && count == 1);
+    if (fail("buffer")) return -1;
+    *out = buffer;
+    return ESP_OK;
+}
+int esp_lcd_panel_io_tx_param(int* p, int cmd, const void* arg, size_t len) {
+    assert(p == &io && io && panel && !duty && !scanning && len <= 14);
+    if (software && !swSent) {
+        assert(!commands && !resetSteps && cmd == 1 && !arg && !len);
+        if (fail("swreset")) return -1;
+        resetAt = nowMs;
+        swSent = true;
+        return ESP_OK;
+    }
+    assert(resetSteps == (software ? 0U : 3U) && len);
+    assert(nowMs - resetAt == (commands == 60 ? 240U : 120U) + (software ? 0U : 15U));
+    if (commands == failCommand && fail("command")) return -1;
+    ++commands;
+    auto mix = [](uint32_t n) { hashValue = (hashValue ^ n) * 16777619U; };
+    mix(cmd);
+    mix(len);
+    for (size_t i = 0; i < len; ++i) mix(static_cast<const uint8_t*>(arg)[i]);
+    return ESP_OK;
+}
+int esp_lcd_panel_init(int* p) {
+    // Hash of vendor v8/v9 MADCTL + 60 (register, length, payload) records.
+    assert(p == &panel && commands == 61 && hashValue == 0xe4724b23U);
+    assert(nowMs - resetAt == (software ? 260U : 275U));
+    if (fail("scan")) return -1;
+    scanning = true;
+    return ESP_OK;
+}
+int esp_lcd_panel_del(int* p) {
+    assert(p == &panel && panel && !attached && io && bus && phy);
+    if (fail("panel_release")) return -1;
+    scanning = false;
+    panel = 0;
+    return ESP_OK;
+}
+int esp_lcd_panel_io_del(int* p) {
+    assert(p == &io && io && !panel && bus && phy);
+    if (fail("io_release")) return -1;
+    io = 0;
+    return ESP_OK;
+}
+int esp_lcd_del_dsi_bus(int* p) {
+    assert(p == &bus && bus && !io && phy);
+    if (fail("bus_release")) return -1;
+    bus = 0;
+    return ESP_OK;
+}
+int esp_ldo_release_channel(int* p) {
+    assert(p == &phy && phy && !bus);
+    if (fail("phy_release")) return -1;
+    phy = 0;
+    return ESP_OK;
+}
+
+#include "JcDisplayBackend.cpp"
+#include "SpiTftDisplayBackend.cpp"
+using namespace FastBee::Screen;
+
+static DisplayConfigParams jc() {
+    DisplayConfigParams c{};
+    strcpy(c.backend, "dsi");
+    strcpy(c.driver, "jd9165");
+    strcpy(c.controlBackend, "none");
+    strcpy(c.touchBackend, "gt911");
+    c.width = 1024;
+    c.height = 600;
+    c.colorDepth = 16;
+    c.bufferLines = 16;
+    c.brightness = 80;
+    c.backlightActiveHigh = true;
+    c.rst = 5;
+    c.backlight = 23;
+    c.mosi = c.sclk = c.cs = c.dc = -1;
+    for (auto& pin : c.rgbDataPins) pin = -1;
+    c.rgbDe = c.rgbVsync = c.rgbHsync = c.rgbPclk = -1;
+    c.controlSda = c.controlScl = -1;
+    c.touchSda = 7;
+    c.touchScl = 8;
+    c.touchInt = c.touchRst = -1;
+    c.touchBuzzerDurationMs = 40;
+    c.i2cFrequency = 100000;
+    return c;
+}
+
+static void released() {
+    assert(!failure && !panel && !io && !bus && !phy && !scanning && !duty && !attached && !held && !resetSteps);
+}
+
+static void exercisePixels(unsigned rotation) {
+    auto c = jc();
+    if (software) c.rst = -1;
+    c.rotation = rotation;
+    String error;
+    auto d = createDisplayBackend(c, error);
+    assert(d && d->begin(c, error) && d->ready() && !duty);
+    const auto caps = d->capabilities();
+    assert(caps.width == (rotation & 1 ? 600 : 1024) && caps.height == (rotation & 1 ? 1024 : 600));
+    assert(caps.colorDepth == 16 && caps.partialFlush && caps.sleep && caps.brightnessContinuous && !caps.buzzer);
+    assert(!d->setBuzzer(true) && d->setBrightness(100) && !duty);
+    uint16_t pixels[] = {1, 2, 3, 4, 5, 6};
+    assert(!d->pushPixels(0, 0, 2, 3, nullptr, 6));
+    assert(!d->pushPixels(0, 0, 2, 3, pixels, 5));
+    assert(!d->pushPixels(65535, 0, 2, 3, pixels, 6));
+    assert(!d->pushPixels(0, caps.height - 2, 2, 3, pixels, 6));
+    assert(!d->pushPixels(0, 0, 0, 3, pixels, 6));
+    // Compare every physical pixel to the inverse GT911 coordinates.
+    std::vector<uint16_t> stripe(caps.width * 16);
+    syncedBytes = 0;
+    for (unsigned y = 0; y < caps.height; y += 16) {
+        unsigned rows = std::min(16U, caps.height - y);
+        for (unsigned i = 0; i < caps.width * rows; ++i)
+            stripe[i] = static_cast<uint16_t>((y + i / caps.width) * 47 + i % caps.width);
+        assert(!duty);
+        if (y + rows == caps.height) {
+            failure = "sync";
+            assert(!d->pushPixels(0, y, caps.width, rows, stripe.data(), stripe.size()) && !duty);
+        }
+        assert(d->pushPixels(0, y, caps.width, rows, stripe.data(), stripe.size()));
+    }
+    assert(syncedBytes == sizeof(buffer) && duty > 0 && duty < 1023);
+    for (unsigned y = 0; y < 600; ++y) {
+        for (unsigned x = 0; x < 1024; ++x) {
+            const unsigned lx[] = {x, y, 1023 - x, 599 - y};
+            const unsigned ly[] = {y, 1023 - x, 599 - y, x};
+            assert(buffer[y * 1024 + x] == uint16_t(ly[rotation] * 47 + lx[rotation]));
+        }
+    }
+    for (unsigned i = 0; i < 8; ++i) d->service(nowMs += 16);
+    assert(duty == 1023 && d->fill(0x4321));
+    assert(std::all_of(buffer, buffer + nPixels, [](uint16_t p) { return p == 0x4321; }));
+    syncedBytes = 0;
+    assert(d->pushPixels(caps.width - 2, caps.height - 3, 2, 3, pixels, 6));
+    assert(syncedBytes == 12 && std::count(buffer, buffer + nPixels, 0x4321) == int(nPixels - 6));
+    assert(d->setSleep(true) && !duty && d->setBrightness(0) && !duty);
+    assert(!d->fill(0) && !d->pushPixels(0, 0, 2, 3, pixels, 6) && syncedBytes == 12);
+    assert(d->setSleep(false) && duty == 102);
+    assert(d->stop(error) && !d->ready() && d->stop(error));
+    released();
+}
+
+int main() {
+    auto c = jc();
+    String error;
+    auto invalid = c;
+    invalid.rst = 33;
+    assert(!createDisplayBackend(invalid, error));
+    invalid = c;
+    strcpy(invalid.driver, "ek79007");
+    assert(!createDisplayBackend(invalid, error));
+    auto d = createDisplayBackend(c, error);
+    assert(d && !d->begin(invalid, error));
+    --largest;
+    assert(!d->begin(c, error) && error == "SCREEN_JC_DMA_PSRAM_LOW");
+    ++largest;
+    foreign = true;
+    assert(!d->begin(c, error) && error == "SCREEN_JC_PIN_OR_LEDC_BUSY");
+    foreign = false;
+    released();
+    for (auto stage : {"direction", "attach", "duty", "unhold", "phy", "bus", "io",
+                       "panel", "buffer", "reset", "scan"}) {
+        failure = stage;
+        assert(!d->begin(c, error) && !error.empty() && !d->ready());
+        released();
+    }
+    auto other = createDisplayBackend(c, error);
+    // Every failed register transfer, including Sleep Out and Display On,
+    // must abort before scanout and allow a fresh owner to replay from MADCTL.
+    for (failCommand = 0; failCommand < 61; ++failCommand) {
+        failure = "command";
+        assert(!d->begin(c, error) && error == "SCREEN_JC_COMMAND_FAILED");
+        assert(commands == failCommand && !d->ready() && !d->fill(1));
+        released();
+        assert(other->begin(c, error) && !duty && commands == 61 && other->stop(error));
+        released();
+    }
+    for (auto stage : {"detach", "gpio_release", "panel_release", "io_release",
+                       "bus_release", "reset_release", "phy_release"}) {
+        assert(d->begin(c, error) && d->fill(0x1234));
+        assert(!other->begin(c, error) && error == "SCREEN_JC_DSI_BUSY");
+        failure = stage;
+        assert(!d->stop(error) && !error.empty() && !d->ready() && !duty);
+        FastBee::BacklightResourceSnapshot state;
+        d->snapshotBacklightResource(state);
+        assert(state.available && state.retained == state.cleanupFailed);
+        assert(state.retained == (!strcmp(stage, "detach") || !strcmp(stage, "gpio_release")));
+        assert(!other->begin(c, error) && !d->begin(c, error));
+        assert(d->stop(error) && error.empty());
+        released();
+    }
+    nowMs = UINT32_MAX - 280U;
+    for (unsigned r = 0; r < 4; ++r) exercisePixels(r);
+    software = true;
+    c.rst = 0;
+    assert(!createDisplayBackend(c, error));
+    c.rst = -1;
+    failure = "swreset";
+    assert(!d->begin(c, error) && error == "SCREEN_JC_SWRESET_FAILED" && !commands);
+    released();
+    nowMs = UINT32_MAX - 80U;
+    for (unsigned r = 0; r < 4; ++r) exercisePixels(r);
+    std::puts("JC display: 4 rotations, lifecycle and faults passed");
+}

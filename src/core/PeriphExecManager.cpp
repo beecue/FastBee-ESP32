@@ -6,6 +6,9 @@
  */
 
 #include "core/FeatureFlags.h"
+#if FASTBEE_ENABLE_CAMERA && FASTBEE_ENABLE_PERIPH_EXEC
+#include "camera/Slot.h"
+#endif
 #include "network/LiteralStringMatch.h"
 #if FASTBEE_ENABLE_PERIPH_EXEC
 
@@ -683,6 +686,31 @@ bool PeriphExecManager::shouldThrottlePollIngress(const String& source, unsigned
     return false;
 }
 
+#if FASTBEE_ENABLE_CAMERA
+static bool hasCameraSource(const PeriphExecRule& rule) {
+    for (const auto& trigger : rule.triggers)
+        if (trigger.eventId.startsWith("cam:")) return true;
+    return false;
+}
+
+// Called inside the config transaction, before _rulesMutex. Never acquire a
+// peripheral lock while deciding whether another rule won the same source.
+static bool cameraTargetCurrent(const PeriphExecRule& rule) {
+    if (!hasCameraSource(rule)) return true;
+    auto& manager = PeripheralManager::getInstance();
+    RecursiveMutexGuard lock(manager.getMutex(), pdMS_TO_TICKS(50));
+    if (!lock.isLocked()) return false;
+    for (const auto& a : rule.actions) {
+        if (a.actionType != static_cast<uint8_t>(ExecActionType::ACTION_TRIGGER_EVENT)) continue;
+        const auto* target = manager.getPeripheral(a.targetPeriphId);
+        if (!target || !target->enabled || target->type != PeripheralType::DEVICE_EVENT ||
+            a.targetPeriphId.startsWith("exec_") || a.targetPeriphId.startsWith("mc:") ||
+            findStaticEvent(a.targetPeriphId.c_str())) return false;
+    }
+    return true;
+}
+#endif
+
 bool PeriphExecManager::addRule(const PeriphExecRule& rule) {
     String errorMsg;
     return addRule(rule, errorMsg);
@@ -690,6 +718,17 @@ bool PeriphExecManager::addRule(const PeriphExecRule& rule) {
 
 bool PeriphExecManager::addRule(const PeriphExecRule& rule, String& errorMsg) {
     errorMsg = "";
+#if FASTBEE_ENABLE_CAMERA
+    // RAM-only API: do not admit new references between an owner's final
+    // removal check and its detach in a concurrent configuration transaction.
+    std::unique_lock<std::recursive_mutex> transaction(FastBee::ConfigTransaction::mutex(), std::defer_lock);
+    if (hasCameraSource(rule) && !transaction.try_lock()) {
+        errorMsg = "CONFIG_CAMERA_BUSY"; return false;
+    }
+    if (transaction.owns_lock() && PeripheralManager::getInstance().configurationImportPending()) {
+        errorMsg = "CONFIG_CAMERA_PERIPHERALS_PENDING"; return false;
+    }
+#endif
     MutexGuard lock(_rulesMutex);
     if (!lock.isLocked()) {
         errorMsg = "Rule service is busy, try again";
@@ -937,6 +976,17 @@ bool PeriphExecManager::validateRuleActionsLocked(
             if (const char* error = FastBee::validateUartAction(action)) {
                 errorMsg = error; return false;
             }
+#if FASTBEE_ENABLE_UART_FRAMES
+            if (target.params.uart.frame.mode) {
+                uint8_t wire[FastBee::UartFrames::MaxWire];
+                if (action.actionType != static_cast<uint8_t>(ExecActionType::ACTION_UART_SEND) ||
+                    action.useReceivedValue || !FastBee::UartFrames::encode(target.params.uart.frame,
+                        action.actionValue.c_str(), action.actionValue.length(), wire)) {
+                    errorMsg = "UART_FRAME_TX_DENIED_OR_INVALID";
+                    return false;
+                }
+            }
+#endif
         }
         if (target.type == PeripheralType::PCA9685_PWM &&
             action.actionType == static_cast<uint8_t>(ExecActionType::ACTION_CALL_PERIPHERAL)) {
@@ -1000,6 +1050,13 @@ bool PeriphExecManager::addRuleLocked(const PeriphExecRule& rule,
     if (!validateRuleProfileLimits(newRule, "addRule", &errorMsg)) {
         return false;
     }
+#if FASTBEE_ENABLE_CAMERA
+    if (newRule.id.startsWith("exec_camera_") && (!_cameraReferencesKnown ||
+        !FastBee::PeriphExecConfig::cameraTemplate(newRule) || newRule.enabled || newRule.reportAfterExec))
+        return configError(errorMsg, "CONFIG_CAMERA_DRAFT_REQUIRED");
+    if (const char* issue = FastBee::PeriphExecConfig::cameraConflict(rules, newRule))
+        return configError(errorMsg, issue);
+#endif
     if (!validateRuleActionsLocked(newRule, errorMsg)) return false;
     sanitizeRuleForSafety(newRule);
     if (const char* issue = FastBee::validateRuleCompletionGraph(rules, &newRule)) {
@@ -1024,13 +1081,29 @@ bool PeriphExecManager::updateRule(const String& id, const PeriphExecRule& rule)
 
 bool PeriphExecManager::updateRule(const String& id, const PeriphExecRule& rule, String& errorMsg) {
     errorMsg = "";
+#if FASTBEE_ENABLE_CAMERA
+    std::unique_lock<std::recursive_mutex> transaction(FastBee::ConfigTransaction::mutex(), std::defer_lock);
+    if (hasCameraSource(rule) && !transaction.try_lock()) {
+        errorMsg = "CONFIG_CAMERA_BUSY"; return false;
+    }
+    if (transaction.owns_lock() && PeripheralManager::getInstance().configurationImportPending()) {
+        errorMsg = "CONFIG_CAMERA_PERIPHERALS_PENDING"; return false;
+    }
+#endif
     MutexGuard lock(_rulesMutex);
     if (!lock.isLocked()) {
         errorMsg = "Rule service is busy, try again";
         return false;
     }
 
+#if FASTBEE_ENABLE_CAMERA
+    const auto previous = rules.find(id);
+    const bool retainedOnDisk = previous != rules.end() && hasCameraSource(previous->second);
+#endif
     const bool updated = updateRuleLocked(id, rule, errorMsg);
+#if FASTBEE_ENABLE_CAMERA
+    if (updated && retainedOnDisk) _cameraReferencesKnown = false;
+#endif
     if (updated) refreshRuleRuntimeIndexesLocked();
     return updated;
 }
@@ -1055,6 +1128,15 @@ bool PeriphExecManager::updateRuleLocked(const String& id,
         return false;
     }
     if (!validateRuleProfileLimits(rule, "updateRule", &errorMsg)) return false;
+#if FASTBEE_ENABLE_CAMERA
+    if (hasCameraSource(it->second) && rule.runtimeRevision && rule.runtimeRevision != it->second.runtimeRevision)
+        return configError(errorMsg, "CONFIG_CAMERA_LINK_CHANGED");
+    if ((FastBee::PeriphExecConfig::cameraTemplate(it->second) || FastBee::PeriphExecConfig::cameraTemplate(rule)) &&
+        (rule.enabled || rule.reportAfterExec))
+        return configError(errorMsg, "CONFIG_CAMERA_USE_LINK");
+    if (const char* issue = FastBee::PeriphExecConfig::cameraConflict(rules, rule, &id))
+        return configError(errorMsg, issue);
+#endif
     if (!validateRuleActionsLocked(rule, errorMsg)) return false;
 
     // 字段校验：名称不能为空，至少有一个触发器和一个动作
@@ -1110,7 +1192,14 @@ bool PeriphExecManager::removeRule(const String& id) {
     if (!lock.isLocked()) return false;
 
     String errorMsg;
+#if FASTBEE_ENABLE_CAMERA
+    const auto previous = rules.find(id);
+    const bool retainedOnDisk = previous != rules.end() && hasCameraSource(previous->second);
+#endif
     const bool removed = removeRuleLocked(id, errorMsg);
+#if FASTBEE_ENABLE_CAMERA
+    if (removed && retainedOnDisk) _cameraReferencesKnown = false;
+#endif
     if (removed) refreshRuleRuntimeIndexesLocked();
     return removed;
 }
@@ -1171,11 +1260,23 @@ bool PeriphExecManager::disableRuleAndSave(const String& id, String& errorMsg) {
                                           nullptr, errorMsg);
 }
 
+#if FASTBEE_ENABLE_CAMERA
+bool PeriphExecManager::changeCameraTemplate(const PeriphExecRule& candidate, String& errorMsg) {
+    return applyRuleMutationTransactional(RuleMutationType::CAMERA_LINK, candidate.id, &candidate, errorMsg);
+}
+#endif
+
 bool PeriphExecManager::applyRuleMutationTransactional(
     RuleMutationType operation, const String& id,
     const PeriphExecRule* rule, String& errorMsg) {
     std::lock_guard<std::recursive_mutex> transaction(FastBee::ConfigTransaction::mutex());
     errorMsg = "";
+#if FASTBEE_ENABLE_CAMERA
+    if (rule && hasCameraSource(*rule) && PeripheralManager::getInstance().configurationImportPending())
+        return configError(errorMsg, "CONFIG_CAMERA_PERIPHERALS_PENDING");
+    if (rule && (operation != RuleMutationType::CAMERA_LINK || rule->enabled) && !cameraTargetCurrent(*rule))
+        return configError(errorMsg, "CONFIG_CAMERA_TARGET_UNAVAILABLE");
+#endif
     MutexGuard lock(_rulesMutex,
                     pdMS_TO_TICKS(PERIPH_EXEC_RULE_MUTATION_LOCK_TIMEOUT_MS));
     if (!lock.isLocked()) {
@@ -1191,12 +1292,37 @@ bool PeriphExecManager::applyRuleMutationTransactional(
         if (existing != rules.end()) {
             snapshot.existed = true;
             snapshot.rule = existing->second;
+#if FASTBEE_ENABLE_CAMERA
+            if ((operation == RuleMutationType::CAMERA_LINK || hasCameraSource(existing->second)) &&
+                (snapshot.id != id || !rulesMatch(existing->second, snapshot.rule)))
+                return configError(errorMsg, "CONFIG_MEMORY_PRESSURE");
+#endif
         }
     }
 
     String resultId = id;
     bool mutated = false;
     switch (operation) {
+#if FASTBEE_ENABLE_CAMERA
+        case RuleMutationType::CAMERA_LINK: {
+            if (!rule || !_cameraReferencesKnown || !snapshot.existed ||
+                !FastBee::PeriphExecConfig::sameCameraTemplate(snapshot.rule, *rule))
+                return configError(errorMsg, "CONFIG_CAMERA_LINK_CHANGED");
+            if (rule->enabled) {
+                if (!validateRuleProfileLimits(*rule, "cameraLink", &errorMsg)) return false;
+                if (const char* issue = FastBee::PeriphExecConfig::cameraConflict(rules, *rule, &id))
+                    return configError(errorMsg, issue);
+                if (const char* issue = FastBee::validateRuleCompletionGraph(rules, nullptr, nullptr, &id))
+                    return configError(errorMsg, issue);
+            }
+            // Mutate only the two authorized bits. Never replace an edited rule.
+            auto& current = rules.find(id)->second;
+            current.enabled = rule->enabled;
+            current.reportAfterExec = rule->reportAfterExec;
+            mutated = true;
+            break;
+        }
+#endif
         case RuleMutationType::ADD:
             if (!rule) {
                 errorMsg = "INVALID_RULE_MUTATION: add requires a rule";
@@ -1997,11 +2123,18 @@ void PeriphExecManager::setMqttEventPublishCallback(MqttEventPublishCallback cb)
 
 bool PeriphExecManager::notifyMqttEventPublish(const String& eventId, const String& eventName, const String& eventData,
                                              const FastBee::UartEventOrigin& uartOrigin) {
+#if FASTBEE_ENABLE_CAMERA
+    if (eventId.startsWith("cam:")) return false;
+#endif
     if (!_mqttEventPublishCb) return false;
     if (eventId.isEmpty()) return false;
     // Rule callbacks may have reconfigured the UART since event dispatch.
     if (!PeripheralManager::getInstance().isUartEventOriginCurrent(uartOrigin)) return false;
+#if FASTBEE_ENABLE_CAMERA
+    return _mqttEventPublishCb(eventId, eventName, eventData, uartOrigin.cameraSource ? &uartOrigin : nullptr);
+#else
     return _mqttEventPublishCb(eventId, eventName, eventData);
+#endif
 }
 
 void PeriphExecManager::checkButtonEvents() {
@@ -2735,6 +2868,28 @@ bool PeriphExecManager::dispatchAsync(const PeriphExecRule& rule,
     return true;
 }
 
+// A failed final OLED action is still a failed operation. When the only
+// preceding actions are successful reads, allow the next *scheduled* sample,
+// never a replay of this frame. Keep the normal backoff for other outputs,
+// short intervals, incomplete traces and all admission/deadline failures.
+static bool freshSampleAfterDisplayFailure(const PeriphExecRule& rule, const AsyncExecResult& result) {
+    if (result.errorCode != AsyncExecError::ACTION_FAILED || result.actionTraceTruncated ||
+        result.actionTraceCount < 2 || result.actionTraceCount != rule.actions.size() ||
+        rule.triggers.size() != 1) return false;
+    const auto& trigger = rule.triggers.front();
+    if ((trigger.triggerType != static_cast<uint8_t>(ExecTriggerType::POLL_TRIGGER) &&
+         trigger.triggerType != static_cast<uint8_t>(ExecTriggerType::TIMER_TRIGGER)) ||
+        trigger.timerMode != 0 || trigger.intervalSec < 10) return false;
+    for (size_t i = 0; i < rule.actions.size(); ++i) {
+        const auto& trace = result.actionTraces[i];
+        const bool display = i + 1 == rule.actions.size();
+        const auto expected = display ? ExecActionType::ACTION_OLED_DISPLAY : ExecActionType::ACTION_SENSOR_READ;
+        if (trace.index != i || trace.actionType != static_cast<uint8_t>(expected) ||
+            trace.success == display) return false;
+    }
+    return true;
+}
+
 // 单任务执行（由 PeriphExecWorkerPool 在 worker 线程内调用）
 // 等价于原 asyncExecTaskFunc 的业务体，但不再调用 vTaskDelete
 void PeriphExecManager::executeWorkerJob(AsyncExecContext* ctx) {
@@ -2822,12 +2977,12 @@ void PeriphExecManager::executeWorkerJob(AsyncExecContext* ctx) {
     // 如果执行失败，设置退避时间（30秒后才能再次触发）
     // 堆守卫：低堆时跳过 map 插入，防止 abort()
     if (FastBee::MemoryBudget::dramFree() > 10000 && ctx->manager->isRuleExecutionCurrent(ctx->ruleCopy)) {
-        if (!allOk) {
+        if (!allOk && !(completedAll && freshSampleAfterDisplayFailure(ctx->ruleCopy, result))) {
             MutexGuard runLock(ctx->manager->_runningRulesMutex);
             ctx->manager->_failureBackoff[ctx->ruleCopy.id] = millis() + 30000;
             LOGGER.infof("[PeriphExec] Rule '%s' failed, backoff for 30s", result.ruleName.c_str());
         } else {
-            // 成功时清除退避记录
+            // A display-only fault must not postpone a fresh sensor sample.
             MutexGuard runLock(ctx->manager->_runningRulesMutex);
             ctx->manager->_failureBackoff.erase(ctx->ruleCopy.id);
         }
@@ -2899,7 +3054,7 @@ bool PeriphExecManager::executeSyncWithCompletion(const PeriphExecRule& rule,
 
     // 5. 设置或清除退避记录
     if (FastBee::MemoryBudget::dramFree() > 10000 && isRuleExecutionCurrent(rule)) {
-        if (!allOk) {
+        if (!allOk && !(completedAll && freshSampleAfterDisplayFailure(rule, operation))) {
             MutexGuard runLock(_runningRulesMutex);
             _failureBackoff[rule.id] = millis() + 30000;
         } else {
@@ -2957,7 +3112,7 @@ void PeriphExecManager::checkTimerTriggers(unsigned long now, bool modbusAvailab
         if (runLock.isLocked() && !_failureBackoff.empty()) {
             size_t erasedCount = 0;
             for (auto it = _failureBackoff.begin(); it != _failureBackoff.end(); ) {
-                if (now > it->second && (now - it->second) > 300000UL) {
+                if (static_cast<int32_t>(now - it->second) > 300000) {
                     it = _failureBackoff.erase(it);
                     erasedCount++;
                 } else {
@@ -3098,7 +3253,7 @@ void PeriphExecManager::checkTimerTriggers(unsigned long now, bool modbusAvailab
             MutexGuard runLock(_runningRulesMutex, pdMS_TO_TICKS(10));
             if (runLock.isLocked()) {
                 auto it = _failureBackoff.find(c.id);
-                if (it != _failureBackoff.end() && now < it->second) {
+                if (it != _failureBackoff.end() && static_cast<int32_t>(now - it->second) < 0) {
                     skip = true;  // 仍在退避期内
                 }
                 if (!skip && _runningRuleIds.count(c.id) > 0) {
@@ -3191,8 +3346,27 @@ bool PeriphExecManager::dispatchAndCommitTrigger(const String& ruleId,
     return true;
 }
 
+#if FASTBEE_ENABLE_CAMERA
+void PeriphExecManager::cameraEvent(const char* eventId, uint32_t count, const FastBee::UartEventOrigin& origin) {
+    auto& manager = getInstance();
+    if (!manager.isInitialized() || !eventId || !FastBee::Camera::eventPrefix(eventId)) return;
+    const String id(eventId);
+    const String value(count);
+    if (id.length() != strlen(eventId) || value.isEmpty()) return;
+    manager.dispatchEventMatchedRules(id, value, origin);
+}
+#endif
+
 void PeriphExecManager::dispatchEventMatchedRules(const String& eventId, const String& eventData,
                                                 const FastBee::UartEventOrigin& uartOrigin) {
+#if FASTBEE_ENABLE_CAMERA
+    const bool cameraEvent = eventId.startsWith("cam:");
+    const auto* slot = cameraEvent ? FastBee::Camera::compiledSlot() : nullptr;
+    if (cameraEvent) {
+        if (!slot || uartOrigin.hasCameraCondition() || !FastBee::Camera::eventMatches(*slot->owner,
+                {eventId.c_str(), eventId.length()}, uartOrigin)) return;
+    }
+#endif
     // Observe before taking rulesMutex; never hold the PM lock across callbacks.
     if (!PeripheralManager::getInstance().isUartEventOriginCurrent(uartOrigin)) return;
     int motorResultIndex = -1;
@@ -3204,6 +3378,10 @@ void PeriphExecManager::dispatchEventMatchedRules(const String& eventId, const S
         String ruleId;
         size_t triggerIndex;
         uint64_t revision;
+#if FASTBEE_ENABLE_CAMERA
+        uint32_t expected;
+        uint8_t field, op;
+#endif
     };
     std::vector<MatchedRule> triggeredRules;
 
@@ -3243,6 +3421,21 @@ void PeriphExecManager::dispatchEventMatchedRules(const String& eventId, const S
                 if (trigger.triggerType != static_cast<uint8_t>(ExecTriggerType::EVENT_TRIGGER)) continue;
                 if (trigger.eventId.isEmpty()) continue;
                 if (trigger.eventId != eventId) continue;
+
+#if FASTBEE_ENABLE_CAMERA
+                // Bind a separate predicate to each OR branch. Non-camera
+                // children inherit their parent's predicate unchanged.
+                auto candidate = uartOrigin;
+                if (cameraEvent) {
+                    if (!trigger.triggerPeriphId.isEmpty() &&
+                        !slot->owner->eventBound({trigger.triggerPeriphId.c_str(), trigger.triggerPeriphId.length()}))
+                        continue;
+                    if (!FastBee::Camera::captureCondition(candidate,
+                            {trigger.compareValue.c_str(), trigger.compareValue.length()}, trigger.operatorType) ||
+                        !FastBee::Camera::conditionCurrent(*slot->owner, candidate,
+                            static_cast<uint64_t>(esp_timer_get_time()) / 1000)) continue;
+                }
+#endif
 
                 // Modbus 控制事件(mc:): 检查 compareValue 中的通道/动作是否匹配
                 if (eventId.startsWith("mc:") && !trigger.compareValue.isEmpty()) {
@@ -3366,7 +3559,12 @@ void PeriphExecManager::dispatchEventMatchedRules(const String& eventId, const S
                 LOGGER.infof("[PeriphExec] Event rule matched: '%s' (event=%s)",
                     rule.name.c_str(), eventId.c_str());
 
+#if FASTBEE_ENABLE_CAMERA
+                triggeredRules.push_back({rule.id, triggerIndex, rule.runtimeRevision,
+                                          candidate.cameraExpected, candidate.cameraField, candidate.cameraOperator});
+#else
                 triggeredRules.push_back({rule.id, triggerIndex, rule.runtimeRevision});
+#endif
                 break;  // 一个触发器匹配即可
             }
         }
@@ -3375,8 +3573,18 @@ void PeriphExecManager::dispatchEventMatchedRules(const String& eventId, const S
 
     // 阶段2: 无锁异步分发
     for (const auto& matched : triggeredRules) {
+#if FASTBEE_ENABLE_CAMERA
+        auto checked = uartOrigin;
+        checked.cameraExpected = matched.expected;
+        checked.cameraField = matched.field;
+        checked.cameraOperator = matched.op;
+        if (checked.cameraSource && !PeripheralManager::getInstance().isUartEventOriginCurrent(checked)) continue;
+        dispatchAndCommitTrigger(matched.ruleId, matched.triggerIndex,
+                                 eventData, "event", checked, matched.revision);
+#else
         dispatchAndCommitTrigger(matched.ruleId, matched.triggerIndex,
                                  eventData, "event", uartOrigin, matched.revision);
+#endif
     }
 }
 

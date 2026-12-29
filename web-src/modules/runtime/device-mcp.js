@@ -20,11 +20,13 @@
     var pairingExpireTimer = null;
     var handoffQueryId = '';
     var pairingHandoff = null;
-    var voiceAvailable = false;
     var voiceRequest = null;
+    /* mcp-voice:start */
+    var voiceAvailable = false;
     var binding = null;
     var voiceQuery = 0;
     var voiceTimer = null;
+    /* mcp-voice:end */
     var DEFAULT_MCP_CLOUD_URL = 'https://ca.fastbee.cn';
     var DEFAULT_ONLINE_URL = 'https://www.fastbee.cn/doc/ai-assistant.html';
 
@@ -96,28 +98,34 @@
         clearInterval(statusRefreshTimer);
         statusRefreshTimer = null;
     }
+    /* mcp-voice:start */
     function voiceOrigin() {
         if (!voiceAvailable || !latestConfig.mcpConfigBridge || leaving) return '';
         var base = trimUrl(latestConfig.mcpBaseUrl);
         try { return base.startsWith('https://') && new URL(base).origin === base ? base : ''; }
         catch (_) { return ''; }
     }
+    /* mcp-voice:end */
     function clearEnterpriseFields() {
-        byId('ai-voice-code').value = '';
-        byId('ai-voice-license').value = '';
+        for (var id of ['ai-voice-code', 'ai-voice-license']) {
+            var field = byId(id);
+            if (field) field.value = '';
+        }
         setStatus('ai-voice-pair-status', '');
     }
     function cancelVoiceHandoff() {
+        /* mcp-voice:start */
         voiceQuery++;
         clearTimeout(voiceTimer);
         voiceRequest = null;
+        /* mcp-voice:end */
         var read = byId('ai-voice-read-status');
         if (read) read.checked = false;
         setStatus('ai-voice-status', '');
         var connector = window.FastBeeAiMcpConnector;
         if (connector && connector.cancelEnterprisePair) connector.cancelEnterprisePair();
         if (connector && connector.cancelVoiceTrial) connector.cancelVoiceTrial();
-        if (byId('ai-voice-code')) clearEnterpriseFields();
+        clearEnterpriseFields();
     }
     function showVoice(element, show) {
         if (!element) return;
@@ -125,6 +133,7 @@
         element.classList.toggle('is-hidden', !show);
         element.disabled = !show || !!voiceRequest;
     }
+    /* mcp-voice:start */
     // Poll a pending write only. An unknown result never resubmits the authorization.
     var wakeWord = /^[\u4e00-\u9fff]{3,6}$/;
     async function refreshVoice(command, attempts, word, enabled) {
@@ -163,9 +172,8 @@
         if (!binding || binding.pending || voiceRequest || document.hidden ||
             (forget ? !binding.bound : !binding.wake || !AppState.isDeveloperModeEnabled())) return;
         var word = learn && byId('ai-wake-word').value;
-        var hands = command === 'wakeHandsFree', enabled = hands ? !binding.wake.handsFree : null;
-        if (hands && (typeof binding.wake.handsFree !== 'boolean' ||
-            (enabled && (!voiceAvailable || !binding.bound || !binding.wake.enabled || binding.wake.count !== 3)))) return;
+        var hands = command === 'wakeHandsFree', enabled = hands ? false : null;
+        if (hands && binding.wake.handsFree !== true) return;
         if (learn && (!voiceAvailable || !binding.bound)) return;
         if (learn && !wakeWord.test(word)) return setStatus('ai-wake-state', byId('ai-wake-state').dataset.invalid, true);
         var request = voiceRequest = {local:true};
@@ -182,9 +190,9 @@
             }
         }
     }
-    function syncVoice(status) {
-        var button = byId('ai-voice-trial');
-        if (!button) return;
+    function renderVoice(status, button) {
+        var panel = byId('ai-voice-enterprise');
+        if (!panel) return;
         var connector = window.FastBeeAiMcpConnector;
         var base = voiceOrigin();
         var supported = latestConfig.voiceBinding === true;
@@ -198,9 +206,8 @@
         showVoice(byId('ai-wake'), binding?.wake && AppState.isDeveloperModeEnabled());
         var hands = byId('ai-wake-handsfree'), wake = binding?.wake;
         if (hands) {
-            showVoice(hands, bound && typeof wake?.handsFree === 'boolean' && (wake.handsFree ||
-                (voiceAvailable && wake.enabled && wake.count === 3)) && AppState.isDeveloperModeEnabled());
-            hands.textContent = wake?.handsFree ? '关闭免提' : '开启免提';
+            showVoice(hands, bound && wake?.handsFree === true && AppState.isDeveloperModeEnabled());
+            hands.textContent = '关闭免提';
         }
         var learn = byId('ai-wake-learn');
         if (learn) learn.disabled = !bound || binding.pending || !voiceAvailable;
@@ -211,8 +218,8 @@
             binding.pending ? '正在核验绑定，稍后可刷新状态。' :
             bound ? (!voiceAvailable ? '本机已绑定。请先启用音频和 AI 语音助手。' :
                 binding.failed ? '本机已绑定。上次对话失败，请联网后在触屏重试。' :
-                wake?.handsFree ? '本机已绑定，免提已开启。可关闭网页，在任一页面唤醒后直接提问。' :
-                '本机已绑定，可关闭网页。进入触屏「语音对话」，按住说话，松开发送。') :
+                wake?.handsFree ? '本机已绑定，免提已开启。每次提问前请先说唤醒词。' :
+                '本机已绑定，可关闭网页。进入触屏「语音对话」，按住说话，松开发送。免提需在触屏确认。') :
             binding.failed ? '本机未绑定，请检查网络及云端授权。' :
             !voiceAvailable ? '请先在功能配置中启用音频和 AI 语音助手。' :
             ready ? '企业会话已连接。绑定一次，今后无需打开网页。' :
@@ -233,7 +240,6 @@
             voiceRequest = null;
             setStatus('ai-voice-status', '');
         }
-        var panel = byId('ai-voice-enterprise');
         panel.hidden = !free || !base || !connector || (status.paired && !status.selfService);
         panel.classList.toggle('is-hidden', panel.hidden);
         var fields = byId('ai-voice-credentials');
@@ -243,7 +249,7 @@
         }
         showVoice(fields, !status.paired);
         showVoice(byId('ai-voice-switch'), !panel.hidden && status.paired && status.selfService && !pairingBusy);
-        byId('ai-voice-pair').disabled = !!status.paired || pairingBusy;
+        byId('ai-voice-pair').disabled = !base || !!status.paired || pairingBusy;
         setStatus('ai-voice-pair-guide', '仅首次连接需要填写。配对信息将发送到 ' + base + '。');
     }
     async function pairEnterprise() {
@@ -317,6 +323,21 @@
             }
         }
     }
+    /* mcp-voice:end */
+    function syncVoice(status) {
+        /* mcp-voice:start */
+        var button = byId('ai-voice-trial');
+        if (button) return renderVoice(status, button);
+        /* mcp-voice:end */
+        // A cached fragment can outlive a firmware change. Never attach a
+        // pairing handler to stale controls or leave credentials visible.
+        if (!byId('ai-voice-panel')) return;
+        for (var id of ['ai-voice-panel', 'ai-voice-enterprise', 'ai-voice-switch', 'ai-voice-pair'])
+            showVoice(byId(id), false);
+        var fields = byId('ai-voice-credentials');
+        if (fields) fields.open = false;
+        clearEnterpriseFields();
+    }
     function syncOnlineEntry() {
         var status = connectorStatusSnapshot();
         syncVoice(status);
@@ -342,8 +363,9 @@
         }
         var mismatch = onlineDeploymentMismatch();
         var serviceChanged = connectorServiceChanged(status);
+        var unreachable = paired && status.state === 'unreachable';
         var button = byId('ai-open-online');
-        if (button) button.disabled = !(available && paired && !mismatch && !serviceChanged);
+        if (button) button.disabled = !(available && paired && !mismatch && !serviceChanged && !unreachable);
         var resume = byId('ai-mcp-resume');
         if (resume) resume.classList.toggle('is-hidden', !(available && paired && !status.running));
         var disconnect = byId('ai-mcp-disconnect');
@@ -360,9 +382,13 @@
             title.textContent = !available ? 'MCP 配置不可用'
                 : serviceChanged ? '服务地址已变更，需要重新配对'
                 : heartbeatFailed ? '云端连接异常'
+                : unreachable ? '设备暂不可达'
                 : heartbeatConfirmed ? '设备已连接，可以开始使用'
                 : paired ? (status.running === true ? '正在确认云端连接' : '已配对，连接器未运行')
-                : binding && binding.bound ? '网页助手未连接' : '先配对当前设备';
+                /* mcp-voice:start */
+                : binding && binding.bound ? '网页助手未连接'
+                /* mcp-voice:end */
+                : '先配对当前设备';
         }
         var guide = byId('ai-online-guide');
         if (guide) {
@@ -371,10 +397,13 @@
                 : mismatch ? 'onlineAssistantUrl 未同步替换，禁止打开。'
                 : serviceChanged ? '请断开旧会话，再使用新服务地址生成配对码。'
                 : heartbeatFailed ? '云端心跳失败（' + heartbeatError + '）。请检查网络，恢复当前会话或更新配对码后重试。'
+                : unreachable ? '请检查设备供电和局域网连接，恢复后再试。'
                 : paired && status.running !== true ? selfService ? '连接器未运行，请恢复当前会话；页面打开期间会自动保持后台连接。'
                 : '连接器未运行。请恢复当前会话；需要切换页面时显式允许后台保持连接。'
                 : paired ? '通过在线助手对话和管理当前设备。打开页面后，如未自动连接，请使用下方配对码完成验证。'
+                /* mcp-voice:start */
                 : binding && binding.bound ? '触屏对话无需网页连接。如需在线助手，点击下方“更新配对码”。'
+                /* mcp-voice:end */
                 : '配对码登记成功后即可打开在线助手。';
         }
         syncCustomService();
@@ -660,7 +689,10 @@
         var prepare = function () {
             if (leaving || generation !== lifecycleGeneration) return;
             restoreMcp();
-            if (!latestConfig.voiceBinding || (binding && !binding.bound && !binding.pending)) autoPairingCode();
+            /* mcp-voice:start */
+            if (latestConfig.voiceBinding && (!binding || binding.bound || binding.pending)) return;
+            /* mcp-voice:end */
+            autoPairingCode();
         };
         if (typeof ModuleLoader === 'undefined') prepare();
         else ModuleLoader.loadModule('ai-mcp', prepare);
@@ -682,13 +714,17 @@
         return apiGet('/api/ai/config').then(unwrap).then(async function (config) {
             if (leaving || generation !== lifecycleGeneration) return;
             latestConfig = config;
+            /* mcp-voice:start */
             voiceAvailable = config.voiceChat === true;
+            /* mcp-voice:end */
             preparePairingHandoff();
             byId('ai-mcp-url').value = config.mcpBaseUrl || '';
             if (config.mcpConfigBridge !== true) setMcpState('MCP_UNAVAILABLE', '当前固件未编译 MCP 配置桥。');
             else setMcpState(connectorStatusSnapshot().paired ? 'MCP_READY' : 'MCP_UNPAIRED', '');
             syncOnlineEntry();
+            /* mcp-voice:start */
             if (config.voiceBinding) await refreshVoice('status', 12);
+            /* mcp-voice:end */
             if (leaving || generation !== lifecycleGeneration) return;
             prepareMcp();
         }).catch(function (error) {
@@ -702,8 +738,10 @@
     }
     function resetView() {
         stopStatusRefresh();
+        /* mcp-voice:start */
         voiceAvailable = false;
         binding = null;
+        /* mcp-voice:end */
         latestConfig = {};
         cancelVoiceHandoff();
         syncVoice({});
@@ -738,6 +776,7 @@
         });
         byId('ai-mcp-resume').addEventListener('click', function () { restoreMcp(); });
         byId('ai-mcp-disconnect').addEventListener('click', disconnectMcp);
+        /* mcp-voice:start */
         if (byId('ai-voice-trial')) {
             byId('ai-voice-trial').addEventListener('click', function () { return startVoiceTrial(false); });
             if (byId('ai-voice-bind')) {
@@ -748,6 +787,8 @@
                 byId('ai-wake-handsfree')?.addEventListener('click', function () { return localVoice('wakeHandsFree', this); });
                 byId('ai-wake-clear')?.addEventListener('click', function () { return localVoice('wakeClear', this); });
             }
+        }
+        if (byId('ai-voice-pair')) {
             byId('ai-voice-pair').addEventListener('click', pairEnterprise);
             byId('ai-voice-switch')?.addEventListener('click', function () {
                 var status = connectorStatusSnapshot();
@@ -760,6 +801,7 @@
                 if (!this.open) clearEnterpriseFields();
             });
         }
+        /* mcp-voice:end */
         byId('ai-mcp-form').addEventListener('submit', function (event) {
             event.preventDefault();
             var form = byId('ai-mcp-form');

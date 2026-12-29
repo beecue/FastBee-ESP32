@@ -62,7 +62,7 @@ struct PeripheralConfig {
 };
 bool isServoConfigValid(const PeripheralConfig&) { return true; }
 uint16_t servoAngleToPulseUs(int,int,int,int,int,bool) { return 1500; }
-uint32_t servoPulseUsToDuty(uint16_t,uint32_t,uint8_t) { return 100; }
+uint32_t servoPulseUsToDuty(uint16_t,uint32_t,uint8_t,uint16_t,uint16_t) { return 100; }
 struct Runtime { struct {
     struct { bool signalAttached=false;int currentAngle=0;uint16_t currentPulseUs=0; } servo;
     struct { GPIOState currentState=GPIOState::STATE_LOW; } gpio;

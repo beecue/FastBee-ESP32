@@ -14,6 +14,7 @@ class VoiceWakeMatcher {
     static constexpr int kBands = 20;
     static constexpr int kMaxFrames = 250;
     static constexpr int kEndGap = 25;
+    static constexpr int kMaxFloorLevel = 640;
     static constexpr float kPi = 3.14159265f;
 
 public:
@@ -49,7 +50,7 @@ public:
         }
         level /= 160;
         const bool loud = level >= 48 && level > noise_ * (length_ ? 2 : 3);
-        if (!loud || overflow_) noise_ += (level - noise_) * 0.03125f;
+        if (!loud) noise_ += (level - noise_) * 0.03125f;
 
         bool ready = false;
         if (!loud) {
@@ -64,6 +65,16 @@ public:
                 overflow_ = false;
             }
         } else if (overflow_ || length_ + gap_ >= kMaxFrames) {
+            // Tracking loud speech as noise would manufacture a silence
+            // boundary and admit the suffix of an overlong utterance. A
+            // newly started fan can still qualify via the normal floor
+            // probe. Reuse the discarded sequence as scratch space.
+            if (level > kMaxFloorLevel) {
+                resetFloorProbe();
+            } else {
+                if (!overflow_ || gap_ || probeSpeech_ >= 2) resetFloorProbe();
+                probeFloor(level, extract(mono160, mean, sequence_[0]));
+            }
             overflow_ = true;
             gap_ = 0;
         } else {
@@ -118,7 +129,7 @@ public:
                s.voiced <= s.frames && s.voiced * 2 >= s.frames && s.check == checksum(s);
     }
 
-    static bool similar(const Sample& a, const Sample& b, bool early = false) {
+    static bool similar(const Sample& a, const Sample& b, bool early = false, bool strict = false) {
         if (!valid(a) || !valid(b) || 5 * a.frames > 9 * b.frames || 5 * b.frames > 9 * a.frames)
             return false;
         if (early && (4 * a.frames > 5 * b.frames || 4 * b.frames > 5 * a.frames ||
@@ -162,20 +173,33 @@ public:
                 diagonal = above;
             }
         }
-        return row[kSteps] <= (early ? 250 : 350) * 2 * kSteps;
+        return row[kSteps] <= (early || strict ? 250 : 350) * 2 * kSteps;
+    }
+
+    // A brief pause may be inside a longer phrase. Require unanimous
+    // evidence there. At the endpoint allow one outlier and variable
+    // speaking rates, but keep the tighter spectral threshold.
+    static bool matchesWake(const Sample (&templates)[3], const Sample& candidate, bool early) {
+        int votes = 0;
+        for (const auto& sample : templates) {
+            const bool match = similar(sample, candidate, early, true);
+            if (early && !match) return false;
+            if (match && ++votes == (early ? 3 : 2)) return true;
+        }
+        return false;
     }
 
 private:
     // 160 ms of stable, modest background energy, allowing one edge
     // transient. Two structured frames veto adaptation for this utterance.
-    // This only raises the energy gate. DTW and the two-vote policy are unchanged.
+    // This only raises the energy gate. DTW and voting are unchanged.
     void resetFloorProbe() {
         probeFrames_ = probeSpeech_ = floorMin_ = floorMax_ = 0;
     }
     bool probeFloor(int level, bool structured) {
         if (probeSpeech_ >= 2) return false;
         if (structured && ++probeSpeech_ >= 2) return false;
-        if (level > 640) {
+        if (level > kMaxFloorLevel) {
             probeFrames_ = 0;
             return false;
         }

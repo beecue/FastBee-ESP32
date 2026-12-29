@@ -78,6 +78,13 @@ public:
         return true;
     }
 
+    enum class JsonLoad : uint8_t { Ok, Missing, Invalid, Unavailable };
+    JsonLoad loadJSONConfigChecked(const String& filename, JsonDocument& config) {
+        if (loadJSONConfig(filename, config)) return JsonLoad::Ok;
+        return LittleFS.exists(filename) || LittleFS.exists(filename + ".bak")
+            ? JsonLoad::Invalid : JsonLoad::Missing;
+    }
+
 private:
     unsigned int _saveFailureCount = 0;
 

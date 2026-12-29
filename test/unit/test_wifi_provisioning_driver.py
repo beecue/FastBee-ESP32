@@ -25,6 +25,7 @@ class WifiProvisioningDriverTests(unittest.TestCase):
         source = source_path.read_text(encoding="utf-8")
         methods = "\n\n".join(definition(source, signature) for signature in (
             "bool FBNetworkManager::beginWifiProvisioning(",
+            "bool FBNetworkManager::readWifiProvisioningTrial(",
             "void FBNetworkManager::updateWifiProvisioning(",
             "void FBNetworkManager::failWifiProvisioning(",
             "bool FBNetworkManager::staRetryDue(",
@@ -39,8 +40,8 @@ class WifiProvisioningDriverTests(unittest.TestCase):
         environment["PATH"] = str(Path(compiler).parent) + os.pathsep + environment.get("PATH", "")
         cls.environment = environment
         built = subprocess.run([
-            compiler, "-std=c++17", "-Wall", "-Wextra", "-Werror", "-DUNIT_TEST",
-            "-I" + str(directory), "-I" + str(ROOT / "test/mocks"),
+            compiler, "-std=c++17", "-pthread", "-Wall", "-Wextra", "-Werror", "-DUNIT_TEST",
+            "-I" + str(directory), "-I" + str(ROOT / "test/mocks"), "-I" + str(ROOT / "include"),
             str(HERE / "cpp/wifi_provisioning_driver_harness.cpp"),
             "-o", str(cls.binary),
         ], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
@@ -58,6 +59,7 @@ class WifiProvisioningDriverTests(unittest.TestCase):
 for _mode in (
     "ap-failure-cooldown-rollover",
     "provisioning-internal-byte-heap-only",
+    "transaction-busy-retries",
     "stale-no-ssid-first-success",
     "stale-connect-failed-first-success",
     "stale-idle-is-reset",
@@ -65,6 +67,7 @@ for _mode in (
     "fresh-no-ssid-still-fails",
     "fresh-connect-failed-still-fails",
     "connecting-submission-is-single-flight",
+    "disconnected-sta-rejects-provisioning",
     "connected-state-rejects-provisioning",
     "connected-without-ip-does-not-succeed",
     "real-failure-allows-one-explicit-retry",

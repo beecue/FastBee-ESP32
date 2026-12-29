@@ -12,6 +12,79 @@
   ],
   "checks": [
     {
+      "name": "camera-capabilities",
+      "type": "capability-optional",
+      "method": "GET",
+      "path": "/api/camera/capabilities",
+      "allowedStatuses": [
+        404
+      ],
+      "skipSoak": true,
+      "skipReason": "摄像头专版只读检查或拒绝无效请求，不启流、不改变配置"
+    },
+    {
+      "name": "camera-config",
+      "type": "capability-optional",
+      "method": "GET",
+      "path": "/api/camera/config",
+      "allowedStatuses": [
+        404
+      ],
+      "skipSoak": true,
+      "skipReason": "摄像头专版只读检查或拒绝无效请求，不启流、不改变配置"
+    },
+    {
+      "name": "camera-status",
+      "type": "capability-optional",
+      "method": "GET",
+      "path": "/api/camera/status",
+      "allowedStatuses": [
+        404
+      ],
+      "skipSoak": true,
+      "skipReason": "摄像头专版只读检查或拒绝无效请求，不启流、不改变配置"
+    },
+    {
+      "name": "camera-reject-invalid-preview",
+      "type": "capability-optional",
+      "method": "POST",
+      "path": "/api/camera/preview",
+      "body": "{}",
+      "allowedStatuses": [400, 403, 404, 409],
+      "skipSoak": true,
+      "skipReason": "只拒绝空请求，不请求实拍画面"
+    },
+    {
+      "name": "camera-reject-invalid-config",
+      "type": "capability-optional",
+      "method": "POST",
+      "path": "/api/camera/config",
+      "body": "{}",
+      "allowedStatuses": [
+        400,
+        403,
+        404,
+        409
+      ],
+      "skipSoak": true,
+      "skipReason": "摄像头专版只读检查或拒绝无效请求，不启流、不改变配置"
+    },
+    {
+      "name": "camera-reject-invalid-stop",
+      "type": "capability-optional",
+      "method": "POST",
+      "path": "/api/camera/stop",
+      "body": "{}",
+      "allowedStatuses": [
+        400,
+        403,
+        404,
+        409
+      ],
+      "skipSoak": true,
+      "skipReason": "摄像头专版只读检查或拒绝无效请求，不启流、不改变配置"
+    },
+    {
       "name": "voice-reject-invalid-command",
       "type": "capability-optional",
       "method": "POST",
@@ -30,6 +103,15 @@
       "allowedStatuses": [403, 404],
       "skipSoak": true,
       "skipReason": "专版开发模式下只读查询独立语音绑定、唤醒、免提状态及无正文的播报诊断，不切换免提、不申请授权、不录音、不录入或清除唤醒词"
+    },
+    {
+      "name": "ble-provision-state",
+      "type": "capability-optional",
+      "method": "GET",
+      "path": "/api/ble/provision/status",
+      "allowedStatuses": [403, 404],
+      "skipSoak": true,
+      "skipReason": "仅查编译、启动和试连结果，不开广播、不取配对码、不写配置"
     },
     {
       "name": "audio-local-status",
@@ -187,8 +269,8 @@
       "body": {},
       "allowedStatuses": [400, 404, 405],
       "skipSoak": true,
-      "skipReason": "对话模式写操作端点只接受正文恰为 {useCloudAssistant:boolean} 的 PUT；冒烟用错误方法验证端点登记与失败关闭，不修改设备模式偏好",
-      "description": "对话模式接口只接受 PUT /api/ai/assistant-mode；错误方法或空正文必须被拒绝且不改变设备状态"
+      "skipReason": "正式环境不注册模式写入，错误方法同时兼容旧固件，不能更改模式偏好",
+      "description": "正式环境只保留在线助手，旧模式接口的错误方法必须失败关闭"
     },
     {
       "name": "ai-pairing-code",
@@ -224,6 +306,16 @@
       "name": "network-status",
       "method": "GET",
       "path": "/api/network/status"
+    },
+    {
+      "name": "wifi-csi-reject-invalid-action",
+      "type": "capability-optional",
+      "method": "POST",
+      "path": "/api/network/csi",
+      "body": "{}",
+      "allowedStatuses": [400, 403, 404, 409],
+      "skipSoak": true,
+      "skipReason": "仅验证定制版拒绝空操作，禁止开始或续期感知"
     },
     {
       "name": "network-config",

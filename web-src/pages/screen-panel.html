@@ -45,6 +45,7 @@
 </div>
 </div>
 <div id="sp-component-tools" class="sp-toolbox-section sp-component-library">
+<input id="sp-search" type="search" aria-label="搜索组件" placeholder="搜索组件" maxlength="32">
 <h3>常用组件</h3>
 <button type="button" draggable="true" data-sp-add="data">数值</button>
 <button type="button" draggable="true" data-sp-add="clock">时钟</button>
@@ -53,6 +54,7 @@
 <button type="button" draggable="true" data-sp-add="voice-chat" aria-describedby="sp-voice-hint" data-disabled-hint="请启用触摸、音频播放与采集和 AI 语音助手" data-ready-hint="点击或拖入画布，拖动右下角调整大小。">AI 语音</button>
 <button type="button" draggable="true" data-sp-add="motor">步进电机</button>
 <button type="button" draggable="true" data-sp-add="page-link">页面入口</button>
+<button type="button" class="fb-hidden" draggable="true" data-sp-add="jc-snapshot">本机拍照</button>
 <button type="button" draggable="true" data-sp-add="local-audio">本地录放</button>
 <p id="sp-voice-hint" class="sp-help"></p>
 </div>
@@ -109,18 +111,10 @@ aria-label="设备屏幕布局画布"></div>
 <div class="sp-canvas-status"><span id="sp-canvas-notice" role="status"></span><span id="sp-validation-summary" class="sp-muted"></span></div>
 <div id="sp-layout-error" class="sp-layout-error fb-hidden" role="alert"></div>
 </main>
-<div class="sp-property-tabs" role="group" aria-label="属性分类"><button id="sp-properties-toggle" type="button" class="fb-btn fb-btn-sm" aria-pressed="true">页面属性</button><button id="sp-component-properties" type="button" class="fb-btn fb-btn-sm" aria-pressed="false">组件属性</button><button id="sp-global-settings" type="button" class="fb-btn fb-btn-sm" aria-pressed="false">全局属性</button><details class="sp-more"><summary class="fb-btn sp-icon-button" title="更多" aria-label="更多">⋯</summary><div id="sp-more-actions"><button id="sp-history-settings" type="button" class="fb-btn">数据记录</button><button id="sp-weather-settings" type="button" class="fb-btn">天气配置</button><button id="sp-export-config" type="button" class="fb-btn">导出布局</button><button id="sp-import-config" type="button" class="fb-btn">导入布局</button></div></details></div>
-<aside id="sp-inspector" class="sp-inspector" aria-label="属性"><button id="sp-properties-close" type="button" class="fb-btn fb-btn-sm sp-drawer-close">完成编辑</button><div id="sp-component-inspector"> </div>
+<div class="sp-property-tabs" role="group" aria-label="属性分类"><button id="sp-properties-toggle" type="button" class="fb-btn fb-btn-sm" aria-pressed="true">页面属性</button><button id="sp-component-properties" type="button" class="fb-btn fb-btn-sm" aria-pressed="false">组件属性</button><button id="sp-global-settings" type="button" class="fb-btn fb-btn-sm" aria-pressed="false">全局属性</button><details class="sp-more"><summary class="fb-btn sp-icon-button" title="更多" aria-label="更多">⋯</summary><div id="sp-more-actions"><button id="sp-history-settings" type="button" class="fb-btn">数据记录</button><button id="sp-weather-settings" type="button" class="fb-btn">天气配置</button><button id="sp-export-config" type="button" class="fb-btn">导出布局</button><button id="sp-export-page" type="button" class="fb-btn">导出当前页</button><button id="sp-import-config" type="button" class="fb-btn">导入布局或单页</button></div></details></div>
+<aside id="sp-inspector" class="sp-inspector" aria-label="属性"><button id="sp-properties-close" type="button" class="fb-btn fb-btn-sm sp-drawer-close">完成编辑</button><details id="sp-colors" class="sp-config-section"></details><div id="sp-component-inspector"> </div>
 <section id="sp-geometry" class="sp-config-section fb-hidden">
 <div class="sp-section-heading"><span id="sp-minimum" class="sp-muted"></span><button id="sp-lock-position" type="button" class="fb-btn fb-btn-sm" aria-pressed="false">锁定位置</button></div>
-<div class="sp-align" role="group" aria-label="对齐到画布">
-<button type="button" class="fb-btn" data-sp-align="0" title="左对齐" aria-label="左对齐"></button>
-<button type="button" class="fb-btn" data-sp-align="1" title="水平居中" aria-label="水平居中"></button>
-<button type="button" class="fb-btn" data-sp-align="2" title="右对齐" aria-label="右对齐"></button>
-<button type="button" class="fb-btn" data-sp-align="3" title="顶部对齐" aria-label="顶部对齐"></button>
-<button type="button" class="fb-btn" data-sp-align="4" title="垂直居中" aria-label="垂直居中"></button>
-<button type="button" class="fb-btn" data-sp-align="5" title="底部对齐" aria-label="底部对齐"></button>
-</div>
 </section>
 <section id="sp-weather-properties" class="sp-config-section fb-hidden" aria-labelledby="sp-weather-heading">
 <div class="sp-config-section-heading"><h3 id="sp-weather-heading">天气</h3>

@@ -137,7 +137,14 @@ class PeripheralTypeIntegerContractTests(unittest.TestCase):
         implemented = function_body(
             PERIPHERAL_TYPES, r"\bisPeripheralTypeImplemented\s*\("
         )
-        for member in ("CAN", "USB", "JTAG", "SWD", "CAMERA", "ETHERNET"):
+        self.assertIn("PeripheralType::CAMERA", parser)
+        self.assertEqual(implemented.count("case PeripheralType::CAMERA:"), 1)
+        self.assertRegex(
+            implemented,
+            r"#if FASTBEE_ENABLE_CAMERA\s+case PeripheralType::CAMERA:\s+"
+            r"return FastBee::Camera::compiledSlot\(\) != nullptr;\s+#endif",
+        )
+        for member in ("CAN", "USB", "JTAG", "SWD", "ETHERNET"):
             with self.subTest(member=member):
                 self.assertIn(f"PeripheralType::{member}", parser)
                 self.assertNotIn(f"case PeripheralType::{member}", implemented)

@@ -1,0 +1,2562 @@
+{
+  "mqtt.memory.disabled": [
+    "设备内存紧张，MQTT 已自动禁用，请恢复内存后重新启用",
+    "MQTT disabled due to low memory. Free memory and enable MQTT again."
+  ],
+  "mqtt.memory.stopped": [
+    "设备内存紧张，MQTT 已暂时停止，内存恢复后将自动重连",
+    "Low memory paused MQTT. It will reconnect automatically when memory recovers."
+  ],
+  "mqtt.state.pending": [
+    "MQTT 实例切换中，运行状态暂未确认",
+    "Switching MQTT instances. Status unconfirmed."
+  ],
+  "mqtt.restore.blocked": [
+    "恢复记录已保留；存储失败或配置冲突，尚未确认恢复",
+    "Recovery record kept. Storage failed or settings conflict. Restore unconfirmed."
+  ],
+  "mqtt.connect.timeout": [
+    "异步连接超时，请检查配置或查看日志",
+    "Connection timed out. Check settings or logs."
+  ],
+  "mqtt.status.timeout": [
+    "状态接口请求超时，请检查设备响应或稍后重试",
+    "Status request timed out. Check the device or try later."
+  ],
+  "mqtt.memory.refused": [
+    "设备当前内存紧张，已暂时拒绝此操作，请稍后重试",
+    "Low memory. The device refused this operation. Try later."
+  ],
+  "import.mcp23017": [
+    "MCP23017须禁用导入，重启后复核整组再启用；Modbus外设由协议管理",
+    "Keep MCP23017 disabled during import. Recheck the whole group after restart before enabling. Manage Modbus under Protocols."
+  ],
+  "import.gpio": [
+    "GPIO、总线、型号、供电、初始化及危险输出未验证；换板须用“换板接线迁移”逐项选目标GPIO",
+    "GPIOs, buses, models, power, startup and hazardous outputs unverified. For a new board, map each GPIO in the wiring migration tool."
+  ],
+  "import.thermostat": [
+    "温控动作39需固件支持及有效摄氏来源，仅接受低电平吸合、上电高电平的独立原生数字输出",
+    "Action 39 needs thermostat support and a valid Celsius source. Use a dedicated native digital output, active low and high at power-on."
+  ],
+  "import.sd": [
+    "SD记录动作40须禁用导入；目标为已启用的SD，来源须唯一、启用且记录数值历史。启用后持续写卡，手动执行只读状态；导入不包含日志或恢复故障。",
+    "Keep SD logging action 40 disabled during import. Use an enabled SD target and one enabled source with numeric history. Enabling writes continuously. Manual runs only read status. Import excludes logs and does not clear faults."
+  ],
+  "import.serial": [
+    "通用/串口发送：UART替换后限256字节，JSON目标须匹配所选外设；旧参数须预检，失败可能已部分发送，勿自动重试",
+    "Send: UART allows 256 bytes after substitution. JSON targets must match the selected peripheral. Check legacy settings. A failed send may be partial. Never auto-retry."
+  ],
+  "mqtt.tls.check": [
+    "MQTTS 已启用，连接前将检查内部内存和最大连续块",
+    "MQTTS enabled. Internal RAM and the largest free block are checked before connecting."
+  ],
+  "mqtt.tls.enable": [
+    "请先在功能配置页启用 MQTTS 加密传输",
+    "Enable MQTTS in Features first."
+  ],
+  "mqtt.tls.absent": [
+    "MQTTS 未编入当前固件，无法使用",
+    "This build does not include MQTTS."
+  ],
+  "mqtt.time.request": [
+    "MQTT时间同步请求已发送",
+    "MQTT time sync requested."
+  ],
+  "mqtt.time.failure": [
+    "MQTT时间同步失败",
+    "MQTT time sync failed."
+  ],
+  "mqtt.tls.off": [
+    "MQTTS 功能未启用（请到功能配置页启用）",
+    "MQTTS is off. Enable it in Features."
+  ],
+  "mqtt.init.failure": [
+    "MQTT_CLIENT_INIT_FAILED（可能是内存不足或配置无效）",
+    "MQTT_CLIENT_INIT_FAILED (low memory or invalid settings)"
+  ],
+  "mqtt.invalid": [
+    "MQTT 配置未加载或格式无效，请检查网络配置",
+    "MQTT settings missing or invalid. Check network settings."
+  ],
+  "mqtt.broker.timeout": [
+    "连接 MQTT Broker 超时，请检查地址和端口",
+    "Broker timed out. Check the MQTT address and port."
+  ],
+  "mqtt.disconnected": [
+    "MQTT 连接已断开，设备正在重连",
+    "MQTT disconnected. Reconnecting…"
+  ],
+  "mqtt.broker.unreachable": [
+    "无法连接 MQTT Broker，请检查 DNS、网络和端口",
+    "Cannot reach the MQTT broker. Check DNS, network and port."
+  ],
+  "mqtt.offline": [
+    "MQTT 客户端当前未连接",
+    "MQTT client disconnected"
+  ],
+  "mqtt.broker.version": [
+    "Broker 拒绝：协议版本不支持",
+    "Broker rejected the protocol version."
+  ],
+  "mqtt.broker.id": [
+    "Broker 拒绝：客户端 ID 无效或重复",
+    "Broker rejected an invalid or duplicate client ID."
+  ],
+  "mqtt.broker.unavailable": [
+    "Broker 当前不可用，请稍后重试",
+    "Broker unavailable. Try later."
+  ],
+  "mqtt.broker.credentials": [
+    "Broker 拒绝：用户名或密码错误",
+    "Broker rejected the username or password."
+  ],
+  "mqtt.broker.unauthorized": [
+    "Broker 拒绝：客户端未授权",
+    "Broker rejected the unauthorized client."
+  ],
+  "mqtt.retry.failed": [
+    "MQTT 重连失败，请稍后重试",
+    "MQTT reconnect failed. Try later."
+  ],
+  "mqtt.cancel.pending": [
+    "重连取消已请求，等待后台任务退出；原连接资源暂时保留",
+    "Cancel requested. Waiting for the worker to stop. Connection resources are still held."
+  ],
+  "mqtt.cancel.done": [
+    "重连已取消；需要时请手动重新连接",
+    "Reconnect canceled. Reconnect manually if needed."
+  ],
+  "http.unreachable": [
+    "无法连接设备，请检查网络连接",
+    "Cannot reach device. Check the network."
+  ],
+  "auth.expired": [
+    "登录已过期，请重新登录",
+    "Session expired. Sign in again."
+  ],
+  "auth.forbidden": [
+    "请求被拒绝，请检查当前用户权限",
+    "Request denied. Check permissions."
+  ],
+  "http.busy": [
+    "服务暂时不可用，请稍后重试",
+    "Service temporarily unavailable. Try later."
+  ],
+  "mqtt.test.ok": [
+    "测试连接成功！",
+    "Test connection succeeded."
+  ],
+  "mqtt.status.unavailable": [
+    "状态接口不可用，请检查设备连接",
+    "Status unavailable. Check the device connection."
+  ],
+  "mqtt.queue.retention": [
+    "；不保留载荷，重启清零",
+    ". Payloads are not stored. Counts reset on restart."
+  ],
+  "mqtt.queue.unknown": [
+    "未确认（固件未提供完整队列状态或请求失败）",
+    "Unconfirmed (incomplete queue data or request failed)"
+  ],
+  "mqtt.queue.unverified": [
+    "（平台收件未验证）",
+    "(Platform receipt unverified)"
+  ],
+  "mqtt.disabled": [
+    "MQTT 已禁用",
+    "MQTT disabled"
+  ],
+  "mqtt.tls.restart": [
+    "设备将重启以重新连接 MQTTS",
+    "Device will restart to reconnect via MQTTS."
+  ],
+  "mqtt.retry.memory": [
+    "内存不足，已跳过 MQTT 重连，请稍后重试",
+    "Low memory. MQTT reconnect skipped. Try later."
+  ],
+  "mqtt.retry.request": [
+    "MQTT 重连请求失败，请稍后重试",
+    "MQTT reconnect request failed. Try later."
+  ],
+  "mqtt.test.restore": [
+    "测试已连接，待恢复",
+    "Test connected. Restore pending."
+  ],
+  "mqtt.test.isolated": [
+    "测试期间隔离业务上报、订阅和规则；连接不代表平台收件",
+    "Reports, subscriptions and rules are isolated during testing. Connection does not confirm platform receipt."
+  ],
+  "mqtt.tls.disabled": [
+    "MQTTS 功能未启用",
+    "MQTTS disabled"
+  ],
+  "mqtt.tls.missing": [
+    "（未编译 TLS）",
+    "(TLS not built in)"
+  ],
+  "modbus.uart.missing": [
+    "未找到已启用的UART外设，请先在外设管理中配置",
+    "No active UART. Set one up in Peripherals first."
+  ],
+  "motor.save.unconfirmed": [
+    "设备行程配置读回不一致，尚未确认保存成功",
+    "Travel settings differ on readback. Save unconfirmed."
+  ],
+  "mqtt.apply.reconnect": [
+    "配置已应用，MQTT 正在重新连接",
+    "Settings applied. MQTT reconnecting…"
+  ],
+  "mqtt.stop.queued": [
+    "MQTT 停止已排队，等待在途操作结束",
+    "MQTT stop queued. Waiting for pending operations."
+  ],
+  "mqtt.disconnect.done": [
+    "MQTT已断开连接",
+    "MQTT disconnected"
+  ],
+  "mqtt.reconnect.failed": [
+    "MQTT重连失败",
+    "MQTT reconnect failed"
+  ],
+  "protocol.save.verify": [
+    "配置已保存，正在确认状态",
+    "Settings saved. Checking status…"
+  ],
+  "protocol.save.timeout": [
+    "保存超时，设备可能正忙，请稍后重试",
+    "Save timed out. Check status before retrying."
+  ],
+  "protocol.network.failure": [
+    "设备连接失败，请检查网络后重试",
+    "Connection failed. Check the network and retry."
+  ],
+  "protocol.gateway.timeout": [
+    "设备响应超时(504)，请稍后重试",
+    "Device timed out (504). Try later."
+  ],
+  "protocol.status.unknown": [
+    "当前状态未确认，请刷新后核对。",
+    "Status unconfirmed. Refresh to check."
+  ],
+  "device.load.before.save": [
+    "配置尚未成功加载，请重新加载后再保存",
+    "Reload settings before saving."
+  ],
+  "ota.layout.single": [
+    "当前固件为 4MB 单应用分区，不支持 A/B OTA；请使用 8MB/16MB A/B 固件。",
+    "This 4 MB layout has one app slot. A/B OTA requires an 8 or 16 MB A/B build."
+  ],
+  "device.product.id": [
+    "产品编号应为 0 至 2147483647 的整数",
+    "Enter an integer product ID from 0 to 2147483647."
+  ],
+  "device.ntp.range": [
+    "同步间隔应为 60 至 86400 秒的整数",
+    "Enter a whole number of seconds from 60 to 86400."
+  ],
+  "device.rtc.boot": [
+    "RTC启动时间（未校准）",
+    "RTC boot time (uncalibrated)"
+  ],
+  "device.time.stale": [
+    "时间已失鲜，待重新同步",
+    "Time stale. Awaiting sync."
+  ],
+  "device.rtc.offline": [
+    "RTC不可用",
+    "RTC unavailable"
+  ],
+  "device.rtc.invalid": [
+    "RTC日历无效",
+    "Invalid RTC calendar"
+  ],
+  "device.rtc.stopped": [
+    "RTC已停走",
+    "RTC stopped"
+  ],
+  "device.rtc.seed": [
+    "已采用，未经校准",
+    "Applied without calibration"
+  ],
+  "device.time.quality": [
+    "秒；平台与RTC精度未验证",
+    "s. Platform and RTC accuracy unverified."
+  ],
+  "device.rtc.elapsed": [
+    "来源：RTC；距启动采用：",
+    "RTC time used at boot. Elapsed: "
+  ],
+  "device.rtc.accuracy": [
+    "秒；不是RTC校准年龄或精度证明",
+    "s. This does not verify RTC calibration age or accuracy."
+  ],
+  "device.ntp.attempt": [
+    "网络状态未确认，将尝试进行NTP同步",
+    "Network unconfirmed. Will try NTP sync."
+  ],
+  "device.restart.confirm": [
+    "确定要重启设备？将在",
+    "Restart device in"
+  ],
+  "device.restart.delay": [
+    "秒后重启。",
+    "seconds?"
+  ],
+  "device.restart.refresh": [
+    "秒后重启，请稍后刷新页面。",
+    "s. Refresh shortly."
+  ],
+  "device.restart.timeout": [
+    "重启请求超时，设备可能正在重启也可能未收到指令，请等待 30 秒后刷新页面",
+    "Restart timed out. The device may be restarting or may have missed the request. Wait 30 s, then refresh."
+  ],
+  "device.action.unknown": [
+    "连接已断开，无法确认设备是否收到指令；请核对设备状态后再操作",
+    "Disconnected. Receipt unknown. Check device status before acting again."
+  ],
+  "device.reset.confirm": [
+    "请输入 RESET 以确认操作",
+    "Type RESET to confirm."
+  ],
+  "device.reset.warning": [
+    "警告：此操作将清除所有用户配置和数据，恢复到出厂默认状态！",
+    "Warning! All user settings and data will be erased and factory defaults restored."
+  ],
+  "device.reset.ack": [
+    "我已备份必要数据，确认清除全部用户配置",
+    "I backed up essential data and agree to erase all user settings."
+  ],
+  "device.reset.done": [
+    "恢复出厂设置成功，设备正在重启...",
+    "Factory reset succeeded. Restarting…"
+  ],
+  "device.reset.timeout": [
+    "恢复出厂请求超时，设备可能正在重启也可能未收到指令，请等待 30 秒后刷新页面",
+    "Reset timed out. The device may be restarting or may have missed the request. Wait 30 s, then refresh."
+  ],
+  "device.developer.off": [
+    "确定要禁用开发环境功能吗？",
+    "Disable developer mode?"
+  ],
+  "device.developer.on": [
+    "确定要启用开发环境功能吗？",
+    "Enable developer mode?"
+  ],
+  "device.migration.slow": [
+    "配置迁移工具加载超时，请重试",
+    "Migration tools timed out. Retry."
+  ],
+  "device.migration.incomplete": [
+    "配置迁移工具不完整，请刷新页面",
+    "Migration tools incomplete. Refresh the page."
+  ],
+  "ota.choose": [
+    "请选择 .bin 固件文件",
+    "Select a .bin firmware file."
+  ],
+  "ota.unsupported": [
+    "当前分区不支持 OTA 升级",
+    "This partition layout does not support OTA."
+  ],
+  "ota.ask.file": [
+    "确认上传固件「",
+    "Upload “"
+  ],
+  "ota.ask.warning": [
+    "」并升级？升级过程中设备将重启，请勿断电。",
+    "” and update? The device will restart. Keep power on."
+  ],
+  "ota.poll.timeout": [
+    "状态轮询超时，请手动刷新页面检查设备状态",
+    "Status check timed out. Refresh to check the device."
+  ],
+  "ota.write.done": [
+    "固件写入完成，设备正在重启...",
+    "Firmware written. Restarting…"
+  ],
+  "ota.write.power": [
+    "固件写入完成，设备正在重启，请勿断电",
+    "Firmware written. Restarting. Keep power on."
+  ],
+  "ota.recovery.timeout": [
+    "设备恢复超时，请手动刷新页面",
+    "Recovery timed out. Refresh manually."
+  ],
+  "ota.recovery.check": [
+    "设备恢复超时，请手动刷新页面检查",
+    "Recovery timed out. Refresh to check."
+  ],
+  "ota.recovered": [
+    "设备已恢复，正在刷新页面...",
+    "Device back online. Refreshing…"
+  ],
+  "ota.complete": [
+    "设备升级完成，正在刷新页面",
+    "Device updated. Refreshing…"
+  ],
+  "import.preview.unverified": [
+    "结构未验证，服务端可能拒绝；预览不代表兼容",
+    "The server may reject this unverified format. Preview cannot confirm compatibility."
+  ],
+  "import.peripherals.array": [
+    "缺少 peripherals 数组，待服务端验证",
+    "Missing peripherals array. Server check pending."
+  ],
+  "import.peripherals.ids": [
+    "外设 ID 重复或缺失，依赖可能失效",
+    "Duplicate or missing peripheral IDs may break dependencies."
+  ],
+  "import.peripherals.check": [
+    "整份参与资源预检，下次重启应用；目标配置变化会阻止迁移",
+    "The whole file is checked for resources and applied on restart. Target changes block migration."
+  ],
+  "import.rules.array": [
+    "缺少 rules 数组，旧格式待服务端验证",
+    "Missing rules array. The server must check this legacy format."
+  ],
+  "import.rules.active": [
+    "已启用规则在应用或重启后可能自动执行，请先核对现场安全",
+    "Enabled rules may run automatically after apply or restart. Check site safety first."
+  ],
+  "import.rules.unknown": [
+    "启用状态未明确，不推断为禁用，默认行为待服务端核验",
+    "Enable state missing. Do not assume disabled. The server must check defaults."
+  ],
+  "import.rules.rtc": [
+    "RTC动作35/36/37可能被旧固件拒绝，禁用规则不解决版本不兼容",
+    "Older firmware may reject RTC actions 35–37 even in disabled rules."
+  ],
+  "import.rules.sd": [
+    "SD动作38需固件支持；上报带质量的文本快照，非实时容量",
+    "SD action 38 needs firmware support. It reports a text snapshot with quality, not live capacity."
+  ],
+  "import.rules.audio": [
+    "音频动作 41–44 需要支持板载音频的固件。请在功能配置启用音频，音量和静音仅在本次运行中生效。",
+    "Audio actions 41–44 need onboard audio support. Enable audio in Features. Volume and mute reset on restart."
+  ],
+  "import.rules.dependencies": [
+    "目标设备尚未解析外设/触发源/规则引用及动作能力；ID不自动修复",
+    "Target has yet to check peripherals, triggers, rule links and action support. IDs are never fixed automatically."
+  ],
+  "import.scripts.replace": [
+    "整份替换，限64条/24KB；随整组下次启动应用，暂存不改变运行中的转换",
+    "Replaces all scripts on next boot with the group (max 64 scripts, 24 KB). Staging leaves active scripts unchanged."
+  ],
+  "import.scripts.enabled": [
+    "须提供rules数组及逐条布尔启用状态，由服务端验证",
+    "The server checks that each rules array entry has a Boolean enabled flag."
+  ],
+  "import.scripts.redirect": [
+    "启用脚本会改变接收/上报内容，请核对转换和重定向目标",
+    "Active scripts alter received and reported data. Check transforms and redirect targets."
+  ],
+  "import.display.replace": [
+    "整份替换布局；目标设备须有可用显示、数据源和控制规则，由服务端校验绑定",
+    "Replaces the full layout. The target needs a display, data sources and control rules. The server checks bindings."
+  ],
+  "import.display.review": [
+    "随整组摘要确认，下次启动应用后核验屏幕",
+    "Confirm the group digest. Check the display after the next boot."
+  ],
+  "import.display.marker": [
+    "缺少触摸布局迁移标记，请在屏幕编辑器检查后重新导出",
+    "Touch migration marker missing. Review in the display editor and export again."
+  ],
+  "import.history.policy": [
+    "仅迁移配置，保留运行历史缓存，不导入样本；空白名单允许任意来源",
+    "Only settings migrate. Cached history stays. Samples are excluded. An empty allowlist permits any source."
+  ],
+  "import.history.ids": [
+    "来源ID原样保留，须在目标核验存在性和采样质量",
+    "Source IDs stay unchanged. Check sources and sample quality on target."
+  ],
+  "import.features.unverified": [
+    "固件裁剪、依赖、预算及重启后实例未验证",
+    "Build options, dependencies, budgets and instances after restart are unverified."
+  ],
+  "import.device.merged": [
+    "仅合并名称、位置、描述、时间和日志设置",
+    "Only name, location, description, time and log settings merge."
+  ],
+  "import.device.kept": [
+    "身份、产品/账号绑定、开发模式等字段保留目标值；来源身份和凭据不展示",
+    "Target identity, product and account links and developer mode stay unchanged. Source identity and credentials stay hidden."
+  ],
+  "import.sensitive.mask": [
+    "敏感配置仅显示类别，隐藏身份、地址、口令、令牌和配置值",
+    "Only categories appear. Identity, addresses, passwords, tokens and values stay hidden."
+  ],
+  "import.sensitive.exclude": [
+    "整组迁移不支持，请取消选择；保留目标网络、协议、用户和凭据。普通备份可能含秘密，须妥善保管",
+    "Deselect these files. Group migration keeps target network, protocols, users and credentials. Secure ordinary backups as they may contain secrets."
+  ],
+  "import.other.unverified": [
+    "结构、脚本和能力未检查，以服务端结果为准",
+    "Structure, scripts and capabilities unchecked. Rely on the server result."
+  ],
+  "import.preview.summary": [
+    "仅为本地摘要，非兼容证明；目标固件将校验完整候选，不自动修复",
+    "Local preview cannot prove compatibility. Target firmware checks all files without auto-fixes."
+  ],
+  "import.source.unverified": [
+    "来源声明未经设备核验，驱动/固件版本未提供；目标兼容性仍由完整候选预检决定",
+    "Source claims unverified. Driver and firmware versions missing. Compatibility depends on the full target check."
+  ],
+  "import.selection.duplicate": [
+    "选中配置存在重复文件名，请先消除歧义",
+    "Resolve duplicate filenames first."
+  ],
+  "import.selection.forbidden": [
+    "选中配置包含整组迁移不支持的文件，请取消该项；网络、协议、用户和凭据不从来源导入",
+    "Deselect unsupported files. Network, protocols, users and credentials are excluded from migration."
+  ],
+  "import.audio.target": [
+    "音频动作须留空目标，不允许接收值替换或屏幕直接控制",
+    "Leave audio targets blank. No input substitution or direct screen control."
+  ],
+  "import.logging.disabled": [
+    "SD记录规则必须明确禁用后导入",
+    "Explicitly disable SD logging rules before import."
+  ],
+  "import.logging.id": [
+    "SD记录来源标识无效",
+    "Invalid SD logging source ID"
+  ],
+  "import.logging.ambiguous": [
+    "SD记录来源对应多个采集动作，须消除歧义",
+    "Several capture actions match this SD source. Resolve the ambiguity."
+  ],
+  "import.logging.channel": [
+    "SD记录来源含隐式通道，须由目标固件精确解析后重新核验",
+    "Implicit SD channel. Recheck after target firmware identifies the exact channel."
+  ],
+  "import.logging.history": [
+    "SD记录来源规则尚未启用或未记录数值历史，启用记录器前须修正",
+    "Enable the SD source rule and numeric history before starting the logger."
+  ],
+  "import.logging.missing": [
+    "SD记录来源在所选完整规则文件中缺失",
+    "SD logging source missing from the selected rules file."
+  ],
+  "import.reference.index": [
+    "外设文件非标准数组结构，未建立引用索引",
+    "Unexpected peripheral array. No reference index built."
+  ],
+  "import.reference.rules": [
+    "执行文件非标准规则数组，未解析动作引用",
+    "Unexpected rules array. Action references unresolved."
+  ],
+  "import.reference.id": [
+    "外设 ID 重复或无效：",
+    "Invalid or duplicate peripheral IDs: "
+  ],
+  "import.reference.empty": [
+    "已知引用为空或在所选外设文件中缺失：",
+    "Missing or empty references in selected peripherals: "
+  ],
+  "import.reference.bad": [
+    "扩展器、控制引脚、I2C 总线或配对输入引用类型不符：",
+    "Wrong expander, control pin, I2C bus or paired input type: "
+  ],
+  "import.reference.type": [
+    "所选动作与目标外设类型不兼容：",
+    "Actions incompatible with target peripheral type: "
+  ],
+  "import.reference.same": [
+    "配对输入不能引用自身：",
+    "Paired inputs pointing to themselves: "
+  ],
+  "import.reference.off": [
+    "引用目标未显式启用：",
+    "Referenced targets not explicitly enabled: "
+  ],
+  "import.reference.pending": [
+    "尚未解析的引用/来源：",
+    "Unresolved references or sources: "
+  ],
+  "import.reference.found": [
+    "所选文件内已定位引用：",
+    "References found in selected files: "
+  ],
+  "import.reference.limits": [
+    "类型检查仅依据所选文件；未读取目标设备，未核验命令参数、GPIO、资源、固件版本与跨文件原子性",
+    "Only selected files were type-checked. No device query or checks of command arguments, GPIO, resources, firmware or atomic changes across files."
+  ],
+  "import.preview.failed": [
+    "迁移预览未加载，请刷新页面后重试",
+    "Migration preview unavailable. Refresh and retry."
+  ],
+  "import.preview.references": [
+    "引用预览无法完成，禁止继续导入",
+    "Reference preview failed. Import blocked."
+  ],
+  "import.preview.stage": [
+    "所选配置将先暂存到目标设备，再校验完整依赖和资源；确认后等待下次重启整组应用。目标身份、网络与凭据保持不变。此处尚未进行设备预检或接线核验。",
+    "Stage on target, then check dependencies and resources. Once confirmed, the group applies on next restart. Target identity, network and credentials stay unchanged. Device and wiring checks are still pending."
+  ],
+  "import.preview.required": [
+    "缺少内容预览，禁止继续",
+    "Preview missing. Cannot continue."
+  ],
+  "import.package.version": [
+    "可复用方案版本或来源要求缺失/无效，请重新导出方案",
+    "Missing or invalid package version or source requirements. Export again."
+  ],
+  "export.board.unknown": [
+    "无法确认来源板型与版本，未生成方案",
+    "Cannot verify source board and version. No package created."
+  ],
+  "export.script.private": [
+    "含命令脚本文本的执行配置不能直接公开，请取消选择执行文件或改用类型化动作",
+    "Rules with command text cannot be shared directly. Deselect the file or use typed actions."
+  ],
+  "export.send.private": [
+    "含通用发送或命令脚本的执行配置不能直接公开，请取消选择执行文件或改用类型化动作",
+    "Rules with generic sends or command scripts cannot be shared directly. Deselect the file or use typed actions."
+  ],
+  "export.package.size": [
+    "可复用方案最多128KB，请减少选择项",
+    "Package exceeds 128 KB. Select fewer items."
+  ],
+  "export.board.failed": [
+    "来源板型查询失败，未生成方案",
+    "Source board lookup failed. No package created."
+  ],
+  "export.changed": [
+    "导出期间配置发生变化，未生成方案；请稳定配置后重试",
+    "Settings changed. No package created. Retry after changes stop."
+  ],
+  "export.package.confirm": [
+    "方案不包含设备身份、网络、协议、用户、认证、转换脚本或红外文件，标准凭据字段已清空。 逻辑ID、名称、静态文本和数据模板仍会保留，请确认其中没有现场秘密。 所有外设与执行规则将停用；目标板须重新映射接线并完成预检。确认下载？",
+    "Identity, network, protocol, user, authentication, conversion script and IR files are excluded. Standard credential fields are cleared. Check logical IDs, names, static text and data templates for secrets. All peripherals and rules will be disabled. Remap wiring and run checks on the target. Download?"
+  ],
+  "migration.file.required": [
+    "换板需要完整的外设配置，请选择 peripherals.json",
+    "Select peripherals.json to migrate the full peripheral setup."
+  ],
+  "migration.file.incomplete": [
+    "外设结构不完整，不能重映射",
+    "Incomplete peripheral data. Cannot remap wiring."
+  ],
+  "migration.gpio.direct": [
+    "”含直接GPIO命令；换板前请在规则表单改用逻辑外设动作",
+    "” uses a direct GPIO command. Use a logical peripheral action in the rule editor before changing boards."
+  ],
+  "migration.gpio.legacy": [
+    "”含旧接线参数，请先用动作表单重新保存",
+    "” uses legacy wiring. Save it again in the action editor first."
+  ],
+  "migration.gpio.conflict": [
+    "不同源GPIO不能合并到同一个目标引脚：",
+    "Source GPIOs cannot share a target pin: "
+  ],
+  "migration.target.profile": [
+    "目标固件没有可核验的活动板型，不能换板迁移",
+    "No verified active board profile on target. Board migration blocked."
+  ],
+  "migration.target.rules": [
+    "无法核验目标规则文件，未开始迁移",
+    "Cannot verify target rules. Migration not started."
+  ],
+  "migration.form.missing": [
+    "换板接线表单未加载，请刷新页面",
+    "Wiring form unavailable. Refresh the page."
+  ],
+  "migration.board.warning": [
+    "。板型策略不能代替实物接线核验。源板引脚编号不会自动套用到目标板。",
+    ". Check physical wiring on site. Source pin numbers are never assigned automatically."
+  ],
+  "migration.board.done": [
+    "接线已填写。",
+    "Wiring entered. "
+  ],
+  "migration.board.effects": [
+    "项原启用配置将停用；所有外设及规则须在重启后单独复核再启用。下一步只暂存并预检，不重启、不启用。目标现有规则如未选入，会保留内容并停用。",
+    " enabled items will be disabled. After restart, check each peripheral and rule before enabling. Next step only stages and checks. No restart or activation. Unselected target rules are kept but disabled."
+  ],
+  "migration.staging": [
+    "配置正在暂存，尚未安排应用",
+    "Staging settings. No changes scheduled."
+  ],
+  "migration.prepared": [
+    "整组配置已准备，等待下次重启应用；重启前请核验接线与恢复条件",
+    "Group ready for next restart. Verify wiring and recovery options before restarting."
+  ],
+  "migration.recovering": [
+    "配置恢复进行中，请勿再次提交",
+    "Recovering settings. Do not resubmit."
+  ],
+  "migration.applied": [
+    "整组配置已在启动时应用；运行状态和实物效果仍须核验",
+    "Group applied at boot. Check runtime and physical results."
+  ],
+  "migration.rollback": [
+    "上次迁移未完成，已恢复整组旧配置；原暂存证据仍保留",
+    "Migration incomplete. Previous settings restored. Staging records retained."
+  ],
+  "migration.conflict": [
+    "目标配置或固件已变化，迁移未应用；请重新核对",
+    "Target settings or firmware changed. Migration skipped. Review again."
+  ],
+  "migration.invalid": [
+    "暂存内容校验失败，迁移未应用；原暂存证据仍保留",
+    "Validation failed. Migration skipped. Staging records retained."
+  ],
+  "migration.blocked": [
+    "迁移恢复受阻，须保全并修复日志，不能继续导入",
+    "Recovery blocked. Preserve and repair the journal before importing."
+  ],
+  "migration.incomplete": [
+    "迁移记录不完整，须先核验暂存状态",
+    "Incomplete record. Check staging first."
+  ],
+  "migration.cleanup.partial": [
+    "暂存清理未完成，可再次确认清理",
+    "Cleanup incomplete. You may confirm cleanup again."
+  ],
+  "migration.preserve.hint": [
+    "；可使用“处理暂存”保全未应用的残缺记录",
+    ". Use “Manage staged files” to preserve incomplete records that were never applied."
+  ],
+  "migration.preserve.other": [
+    "；另有一份残缺暂存证据已保全",
+    ". Another incomplete staging record is preserved."
+  ],
+  "migration.status.error": [
+    "无法取得迁移状态，请检查目标固件和开发者模式",
+    "Status unavailable. Check target firmware and developer mode."
+  ],
+  "migration.preserve.confirm": [
+    "该暂存记录不完整，尚未进入应用阶段。确认将整份残缺记录保全到独立目录？ 不删除原证据、不改变当前配置、不重启；保全后可重新开始迁移。",
+    "This incomplete record never reached the apply stage. Preserve it in a separate folder? Original evidence and current settings stay intact. No restart. You can then start a new migration."
+  ],
+  "migration.preserve.unknown": [
+    "保全结果未确认，请查询迁移状态，未自动重试",
+    "Preservation unconfirmed. Check migration status. No automatic retry."
+  ],
+  "migration.preserved": [
+    "残缺暂存已整份保全，原证据未删除；可重新开始迁移",
+    "Incomplete record preserved in full. Original evidence retained. You can start a new migration."
+  ],
+  "migration.cleanup.unsafe": [
+    "当前记录不能安全清理，请保全后修复",
+    "Unsafe to clear. Preserve the record and repair it first."
+  ],
+  "migration.cleanup.confirm": [
+    "确认清除该次迁移暂存内容和恢复副本？未应用的迁移将取消，当前配置保持不变。",
+    "Clear staged data and recovery copies? Any pending migration will be canceled. Current settings stay unchanged."
+  ],
+  "migration.cleanup.unknown": [
+    "清理结果未确认，请查询迁移状态，未自动重试",
+    "Cleanup unconfirmed. Check migration status. No automatic retry."
+  ],
+  "migration.cleanup.done": [
+    "该次迁移的暂存和恢复副本已清理，当前配置保持不变",
+    "Staging and recovery copies cleared. Current settings unchanged."
+  ],
+  "migration.cleanup.check": [
+    "清理结果未确认，请查询迁移状态",
+    "Cleanup unconfirmed. Check migration status."
+  ],
+  "migration.staging.bad": [
+    "整组迁移包含不支持或重复的文件，未开始暂存",
+    "Duplicate or unsupported files. Staging not started."
+  ],
+  "migration.record.review": [
+    "；请先查询并处理该记录",
+    ". Check and resolve this record first."
+  ],
+  "migration.identity.unknown": [
+    "无法读取目标设备身份，未开始迁移",
+    "Cannot read target identity. Migration not started."
+  ],
+  "migration.group.size": [
+    "整组配置最多128KB，请减少选择项后重新预览",
+    "Group exceeds 128 KB. Select fewer items and preview again."
+  ],
+  "migration.session.unknown": [
+    "暂存会话未确认，请查询迁移状态，未自动重试",
+    "Staging session unconfirmed. Check migration status. No automatic retry."
+  ],
+  "migration.rules.changed": [
+    "目标原有规则与预览基线不一致，未安排迁移；请查询并清理暂存后重新预览",
+    "Target rules changed since preview. No migration scheduled. Check and clear staging, then preview again."
+  ],
+  "migration.chunk.unknown": [
+    "暂存分片结果未确认，请查询迁移状态，未自动重试",
+    "Staged chunk unconfirmed. Check migration status. No automatic retry."
+  ],
+  "migration.precheck.unknown": [
+    "整组预检响应未确认，未安排应用",
+    "Group precheck unconfirmed. No changes scheduled."
+  ],
+  "migration.staged.only": [
+    "；暂存保留，尚未安排应用",
+    ". Staging retained. No changes scheduled."
+  ],
+  "migration.resources.unchecked": [
+    "资源预检不完整，未安排应用",
+    "Resource check incomplete. No changes scheduled."
+  ],
+  "migration.resources.unknown": [
+    "存在未支持的资源风险，请在外设页面处理后重新迁移",
+    "Unsupported resource risk. Resolve in Peripherals before migrating again."
+  ],
+  "migration.resources.confirm": [
+    "确认已核对该项接线和恢复条件？",
+    "Have you verified the wiring and recovery conditions for this item?"
+  ],
+  "migration.resources.denied": [
+    "资源风险未确认，暂存保留，尚未安排应用",
+    "Resource risk unconfirmed. Staging retained. No changes scheduled."
+  ],
+  "migration.resources.missing": [
+    "资源确认项缺失，未安排应用",
+    "Missing resource approval. No changes scheduled."
+  ],
+  "migration.resources.conflict": [
+    "配置启用后存在资源冲突，请清理本次暂存并修正接线后重新预览：",
+    "Enabling would cause a resource conflict. Clear staging, fix wiring and preview again:"
+  ],
+  "migration.limits.confirm": [
+    "确认已阅读这些限制并继续准备迁移？",
+    "Have you reviewed these limits and want to proceed with preparation?"
+  ],
+  "migration.limits.unknown": [
+    "未确认资源预检提示，暂存保留",
+    "Warnings unconfirmed. Staging retained."
+  ],
+  "migration.group.confirm": [
+    "个文件及目标配置依赖。 目标设备身份、网络和凭据保持不变。确认准备整组迁移，等待下次重启应用？ 不会自动重启；接线与实物效果仍须现场核验。",
+    "files and target dependencies. Target identity, network and credentials stay unchanged. Prepare to apply all files on next restart? No automatic restart. Verify wiring and physical results on site."
+  ],
+  "migration.apply.unknown": [
+    "未确认应用，暂存保留，可查询或清理",
+    "Apply unconfirmed. Review or clear staged data."
+  ],
+  "migration.prepare.unknown": [
+    "准备结果未确认，可能已安排下次启动应用；请先查询迁移状态，勿直接重试或重启",
+    "Preparation unconfirmed. Changes may apply at next boot. Check migration status before retrying or restarting."
+  ],
+  "migration.files.size": [
+    "配置文件总量过大，请分批导入",
+    "Files too large. Import in batches."
+  ],
+  "migration.status.review": [
+    "；请使用“迁移状态”核验，未自动重试、清理或重启",
+    ". Check “Migration status”. No automatic retry, cleanup or restart."
+  ],
+  "control.closed": [
+    "页面已关闭，已提交指令不会重发",
+    "Page closed. Submitted commands will not be resent."
+  ],
+  "control.result.unknown": [
+    "指令结果待确认，请查看设备状态",
+    "Command result unknown. Check device status."
+  ],
+  "control.sent": [
+    "指令已发送，运行状态待确认",
+    "Command sent. Runtime status unconfirmed."
+  ],
+  "control.system.confirm": [
+    "确认执行此系统操作？",
+    "Run this system action?"
+  ],
+  "control.disabled": [
+    "设备大屏功能未启用，请在功能配置中启用后重试",
+    "Enable Control panel in Features first."
+  ],
+  "control.receipt.missing": [
+    "未收到操作回执，请现场核对设备，不会自动重试输出",
+    "No receipt. Check the device on site. Output will not be retried automatically."
+  ],
+  "rule.settings.failed": [
+    "配置数据加载失败，请关闭后重试",
+    "Settings unavailable. Close and retry."
+  ],
+  "rule.temperature.invalid": [
+    "温度无效，已请求关闭",
+    "Invalid temperature. Output off requested."
+  ],
+  "rule.fault.locked": [
+    "故障锁定，检查后停用再启用",
+    "Fault locked. Inspect, then disable and re-enable."
+  ],
+  "rule.source.changed": [
+    "来源变化，检查后停用再启用",
+    "Source changed. Inspect, then disable and re-enable."
+  ],
+  "rule.output.unknown": [
+    "曾出现输出未确认，需人工检查",
+    "Past output unconfirmed. Inspect manually."
+  ],
+  "rule.memory.protection": [
+    "内存保护，已请求关闭",
+    "Low memory. Output off requested."
+  ],
+  "rule.disable.pending": [
+    "正在停用，关闭尚未确认",
+    "Disabling. Output may still be on."
+  ],
+  "rule.contents.failed": [
+    "规则数据加载失败，请关闭后重试",
+    "Rules unavailable. Close and retry."
+  ],
+  "rule.contents.retry": [
+    "规则数据加载失败，请稍后重试",
+    "Rules unavailable. Try later."
+  ],
+  "rule.delete.confirm": [
+    "确定要删除此规则吗？该操作不可恢复。",
+    "Delete this rule? This cannot be undone."
+  ],
+  "rule.list.failed": [
+    "规则加载失败，请刷新重试",
+    "Rules unavailable. Refresh and retry."
+  ],
+  "peripheral.diagnostics.failed": [
+    "外设诊断模块加载失败，请刷新页面重试",
+    "Diagnostics unavailable. Refresh and retry."
+  ],
+  "peripheral.details.failed": [
+    "外设详情加载失败，请关闭后重试",
+    "Details unavailable. Close and retry."
+  ],
+  "peripheral.capabilities.missing": [
+    "设备外设能力尚未加载，请稍后重试",
+    "Peripheral capabilities not loaded. Try later."
+  ],
+  "peripheral.capabilities.retry": [
+    "设备能力尚未加载，请重试。",
+    "Device capabilities unavailable. Retry."
+  ],
+  "peripheral.adc.ratings": [
+    "留空为单路电压/原始码。选 1～4 路按序采样，任一路失败整轮无效。满量程不代表允许输入电压，接线须遵守供电和输入额定值。共用 ADC 校准，工程换算按采集动作设置。",
+    "Leave blank for one voltage/raw input. Scan 1–4 in order. Any error invalidates the cycle. Full scale does not set safe input limits. Follow supply and input ratings. ADC calibration is shared. Set scaling per action."
+  ],
+  "peripheral.outputs.wiring": [
+    "P3 对应 DOUT1，P4 对应 DOUT2。核对初始电平后启用。",
+    "P3 drives DOUT1, P4 drives DOUT2. Check initial levels before enabling."
+  ],
+  "peripheral.outputs.unsafe": [
+    "尚未核实板卡输出安全电平，无法启用输出。",
+    "Safe output levels unknown. Outputs blocked."
+  ],
+  "peripheral.expander.off": [
+    "IO 扩展功能未启用；配置保留，启用并重启后执行。",
+    "I/O expansion off. Settings kept. Enable and restart to apply."
+  ],
+  "peripheral.expander.safety": [
+    "MCP 通道先保持禁用保存，从父设备整组启用。7、15 只允许输出；输入没有上拉，输出初始逻辑值受反相设置影响。",
+    "Save MCP channels disabled. Enable the group on the parent. Use 7 and 15 as outputs only. Inputs lack pull-ups. Inversion affects initial output levels."
+  ],
+  "peripheral.delete.failed": [
+    "删除失败，请检查连接",
+    "Delete failed. Check connection."
+  ],
+  "peripheral.group.timeout": [
+    "整组确认模块加载超时，未启用设备",
+    "Group approval timed out. Device was not enabled."
+  ],
+  "peripheral.group.closed": [
+    "页面已切换或模块不可用，未启用设备",
+    "Page changed or module unavailable. Device was not enabled."
+  ],
+  "peripheral.group.missing": [
+    "整组确认模块不可用，未启用设备",
+    "Group approval unavailable. Device was not enabled."
+  ],
+  "peripheral.group.stop": [
+    "整组禁用将停止所有通道并恢复初始电平。确认负载与接线后继续？",
+    "Disabling stops all channels and restores initial levels. Verify load and wiring. Continue?"
+  ],
+  "peripheral.resources.blocked": [
+    "资源预检未通过，外设未启用",
+    "Resource check failed. Peripheral was not enabled."
+  ],
+  "peripheral.resources.warning": [
+    "该外设将使用有风险或共享的板卡资源。",
+    "This peripheral uses risky or shared board resources."
+  ],
+  "peripheral.resources.confirm": [
+    "确认接线与资源影响后继续启用？",
+    "Have you checked wiring and resource impact? Enable now?"
+  ],
+  "diagnostic.disabled": [
+    "外设已禁用，请先在外设配置中启用后再使用诊断",
+    "Enable this peripheral in Peripherals before diagnostics."
+  ],
+  "diagnostic.memory": [
+    "外设因内存保护暂停，请恢复后重试",
+    "Low memory paused this peripheral. Retry after recovery."
+  ],
+  "diagnostic.resources": [
+    "运行记录仅覆盖部分受管租约；未探测硬件，不能据此认定引脚空闲。点击刷新读取一次。",
+    "Only some managed leases are shown. Hardware was not probed. Pin availability is unknown. Refresh for one reading."
+  ],
+  "diagnostic.counts": [
+    "配置统计（启用 / 全部 / 规划容量；不代表实际空闲）：",
+    "Configured (enabled / total / planned capacity, actual free space unknown): "
+  ],
+  "diagnostic.group.failed": [
+    "整组预览读取失败，未启用设备",
+    "Group preview failed. Device was not enabled."
+  ],
+  "diagnostic.group.disabled": [
+    "请先以禁用状态保存所有通道，再整组启用",
+    "Save all channels disabled before enabling the group."
+  ],
+  "diagnostic.group.reset": [
+    "请先启用有效的专用 RESET 输出与引用总线",
+    "Enable a dedicated RESET output and the referenced bus first."
+  ],
+  "diagnostic.group.safety": [
+    "启用会复位芯片并写入选定输出的初始电平。请核对 RESET 接线、负载与下列电平；A7、B7 必须选中。不选的通道保持禁用。",
+    "Enabling resets the chip and writes initial output levels. Verify RESET wiring, load and levels below. Select A7 and B7. Unselected channels stay disabled."
+  ],
+  "diagnostic.group.confirm": [
+    "确认接线与电平，启用所选通道",
+    "Confirm wiring and levels and enable selected channels"
+  ],
+  "diagnostic.group.browser": [
+    "当前浏览器不支持整组确认，请更换浏览器",
+    "Use a browser that supports group approval."
+  ],
+  "diagnostic.uart.uncertain": [
+    "读取未确认，RX可能已消费；轮询已停止，历史保留",
+    "Read unconfirmed. RX data may be consumed. Polling stopped. History kept."
+  ],
+  "diagnostic.output.enabled": [
+    "输出已启用（实物未验证）",
+    "Outputs enabled (physical state unverified)"
+  ],
+  "diagnostic.output.unknown": [
+    "状态未确认；仅刷新查询，不自动重试动作",
+    "Status unknown. Refresh status only. No automatic action retries."
+  ],
+  "diagnostic.pwm.enable": [
+    "启用 PCA9685 输出",
+    "Enable PCA9685 outputs"
+  ],
+  "diagnostic.pwm.confirm": [
+    "确认接线与负载安全，并启用本次 PCA9685 输出？",
+    "Have you verified safe wiring and loads? Enable PCA9685 outputs now?"
+  ],
+  "diagnostic.pwm.oe": [
+    "OE 已请求高电平；请现在对芯片重新上电，60 秒内确认",
+    "OE high requested. Power-cycle the chip now. Confirm within 60 s."
+  ],
+  "diagnostic.pwm.retry": [
+    "；不自动重试，请刷新状态",
+    ". No automatic retry. Refresh status."
+  ],
+  "diagnostic.serial.partial": [
+    "；未确认完整发送，可能已部分生效，请核对对端后再决定是否重发",
+    ". Delivery unconfirmed. Partial effects possible. Check the peer before deciding whether to resend."
+  ],
+  "diagnostic.sd.unknown": [
+    "发生过未确认的卡操作；检查接线/介质后可手动重新挂载。",
+    "Card operation unconfirmed. Check wiring and media before remounting manually."
+  ],
+  "diagnostic.sd.recovery": [
+    "恢复状态未确认（旧固件、忙碌或状态缺失）",
+    "Recovery unconfirmed (older firmware, busy or missing status)"
+  ],
+  "diagnostic.sd.list": [
+    "SD_LIST_UNCONFIRMED: 目录条目或截断状态未确认，保留原列表",
+    "SD_LIST_UNCONFIRMED: Entries or truncation unknown. Previous list kept."
+  ],
+  "diagnostic.sd.read": [
+    "SD_READ_UNCONFIRMED: 文件内容或字节数未确认，保留原草稿",
+    "SD_READ_UNCONFIRMED: Content or byte count unknown. Draft kept."
+  ],
+  "diagnostic.sd.delete": [
+    "确定删除 SD 沙箱中的",
+    "Delete this SD sandbox file:"
+  ],
+  "diagnostic.sd.remount": [
+    "检查 SD 介质和接线后重新挂载？不会重放之前失败的文件操作，也不保证文件已落盘。",
+    "Check SD media and wiring before remounting. Failed operations will not replay. Saved data is unverified. Remount?"
+  ],
+  "diagnostic.sd.write": [
+    "SD 操作结果未确认；请先核实，不要重复写入",
+    "SD result unknown. Verify first. Do not repeat writes."
+  ],
+  "diagnostic.scan.busy": [
+    "扫描未完成：总线繁忙或扫描没有进展，请稍后重试",
+    "Scan incomplete. Bus busy or stalled. Try later."
+  ],
+  "diagnostic.scan.failed": [
+    "扫描未完成，请稍后重试",
+    "Scan incomplete. Try later."
+  ],
+  "diagnostic.write.verify": [
+    "写入结果未确认，请重新读取核验",
+    "Write unconfirmed. Read back to verify."
+  ],
+  "network.services.restart": [
+    "网络配置变更需要重启网络服务才能生效，请等待约10秒...",
+    "Network services must restart to apply changes. Wait about 10 s…"
+  ],
+  "network.save.timeout": [
+    "保存请求超时，未确认是否生效，请刷新页面核对当前配置",
+    "Save timed out. Changes unconfirmed. Refresh to check settings."
+  ],
+  "network.services.wait": [
+    "配置变更需要重启网络服务才能生效，请等待约10秒...",
+    "Network services must restart to apply changes. Wait about 10 s…"
+  ],
+  "network.scan.failed": [
+    "扫描失败，请稍后重试",
+    "Scan failed. Try later."
+  ],
+  "motion.reference.unknown": [
+    "软限位已配置，参考位置未确认",
+    "Soft limits set. Reference unconfirmed."
+  ],
+  "motion.jog": [
+    "点动模式，可直接正转、反转、停止",
+    "Jog mode. Forward, reverse and stop available."
+  ],
+  "motion.site.checked": [
+    "现场确认已记录；启动前仍需重新读取脉冲",
+    "On-site check recorded. Read pulse count again before starting."
+  ],
+  "motion.site.failed": [
+    "确认失败，请刷新保护状态",
+    "Confirmation failed. Refresh travel protection status."
+  ],
+  "motion.site.check": [
+    "需要现场确认滑台静止、负载安全",
+    "Verify on site that the slide is stationary and load is safe."
+  ],
+  "motion.command.closed": [
+    "控制窗口已关闭，已提交指令不会重发",
+    "Controls closed. Submitted commands will not be resent."
+  ],
+  "motion.command.unknown": [
+    "指令结果尚未确认，请读取状态；不要重复启动",
+    "Command result unknown. Read status. Do not start again."
+  ],
+  "modbus.delete.confirm": [
+    "确定要删除此设备并保存配置？",
+    "Delete this device and save settings?"
+  ],
+  "modbus.delete.failed": [
+    "删除保存失败，已恢复列表",
+    "Could not save deletion. List restored."
+  ],
+  "modbus.motion.values": [
+    "共用控制寄存器时，正转、反转和停止值必须不同",
+    "Forward, reverse and stop values must differ for a shared register."
+  ],
+  "modbus.draft.created": [
+    "已添加禁用草稿；检查字段映射后使用页面保存。尚未保存、轮询或启用。",
+    "Disabled draft added. Check mappings and save. Nothing saved, polled or enabled yet."
+  ],
+  "peripheral.save.confirm": [
+    "确认提示信息无误后，请再次点击“确认并保存”",
+    "Check warnings, then click “Confirm and save” again."
+  ],
+  "peripheral.mcp.save": [
+    "MCP 父设备请先取消启用并保存，添加通道后从列表整组启用",
+    "Disable and save the MCP parent first. Add channels, then enable the group in the list."
+  ],
+  "peripheral.rtc.offset": [
+    "启用 RTC 启动时间须填写 -840 到 840 的整数 UTC 偏移",
+    "To use RTC at boot, enter a whole UTC offset from -840 to 840 minutes."
+  ],
+  "peripheral.lcd.address": [
+    "请确认 LCD1602 背包地址为 0x20-0x27 或 0x38-0x3F",
+    "Verify the LCD1602 backpack address is 0x20–0x27 or 0x38–0x3F."
+  ],
+  "voice.retry": [
+    "本机已绑定。上次对话失败，请联网后在触屏重试。",
+    "Device linked. Last chat failed. Reconnect to the network and retry on the touchscreen."
+  ],
+  "voice.handsfree": [
+    "本机已绑定，免提已开启。每次提问前请先说唤醒词。",
+    "Device linked. Hands-free on. Say the wake word before each question."
+  ],
+  "voice.linked": [
+    "本机已绑定，可关闭网页。进入触屏「语音对话」，按住说话，松开发送。免提需在触屏确认。",
+    "Device linked. You may close this page. Open Voice chat on the touchscreen. Hold to talk and release to send. Hands-free requires touchscreen confirmation."
+  ],
+  "voice.enable": [
+    "本机已绑定。请先启用音频和 AI 语音助手。",
+    "Device linked. Enable audio and AI voice first."
+  ],
+  "voice.company": [
+    "请确认企业会话已连接，等待云端响应。",
+    "Check the enterprise session. Wait for the cloud response."
+  ],
+  "voice.features": [
+    "请先在功能配置中启用音频和 AI 语音助手。",
+    "Enable audio and AI voice in Features first."
+  ],
+  "voice.pending": [
+    "已配对，云端连接确认后可使用语音功能。",
+    "Paired. Voice requires cloud connection confirmation."
+  ],
+  "voice.trial.readonly": [
+    "本次试用仅允许查询本机最近有效的 MQTT 连接状态和可用内存，不允许控制设备。",
+    "This trial can only read the latest valid local MQTT status and free memory. No device control."
+  ],
+  "voice.unknown": [
+    "语音授权未确认，请检查设备屏幕和云端连接。",
+    "Voice authorization unconfirmed. Check the display and cloud connection."
+  ],
+  "mcp.address.repair": [
+    "请断开旧会话，再使用新服务地址生成配对码。",
+    "Disconnect the old session before requesting a code for the new URL."
+  ],
+  "mcp.connection.retry": [
+    "）。请检查网络，恢复当前会话或更新配对码后重试。",
+    "). Check the network. Resume the session or refresh the pairing code and retry."
+  ],
+  "mcp.address.changed": [
+    "服务地址已变更，请断开旧会话并重新配对。",
+    "URL changed. Disconnect the old session and pair again."
+  ],
+  "mcp.session.closed": [
+    "会话已断开；重新生成配对码后可再次连接。",
+    "Session ended. Get a new pairing code to reconnect."
+  ],
+  "core.completed.locally.physical.load": [
+    "执行完成，本机结果不代表物理负载反馈",
+    "Completed locally. Physical load response unverified."
+  ],
+  "core.result.unknown.check.device": [
+    "执行结果未确认，请现场核对设备，不会自动重试输出",
+    "Result unknown. Check the device on site. No automatic output retry."
+  ],
+  "core.submitted.output.unconfirmed": [
+    "执行已提交，输出结果待确认",
+    "Submitted. Output unconfirmed."
+  ],
+  "core.completion.unconfirmed.no.automatic": [
+    "执行尚未确认完成，不会自动重试输出",
+    "Completion unconfirmed. No automatic output retry."
+  ],
+  "core.completion.unconfirmed.check.run": [
+    "执行尚未确认完成，可在本页查询本次结果，不会自动重试输出",
+    "Completion unconfirmed. Check this run here. No automatic output retry."
+  ],
+  "core.low.memory.device.temporarily": [
+    "设备当前内存紧张，已暂时拒绝此操作",
+    "Low memory. Device temporarily refused this action."
+  ],
+  "navigation.enable.feature.features.retry": [
+    "该功能当前未启用，请在功能配置中启用后重试",
+    "Enable this feature in Features and retry."
+  ],
+  "navigation.low.memory.page.unavailable": [
+    "设备当前内存紧张，页面暂时不可用，请稍后刷新重试",
+    "Low memory. Page unavailable. Refresh later."
+  ],
+  "navigation.low.memory.page.protection": [
+    "设备当前内存紧张，页面已进入保护模式，请稍后刷新重试",
+    "Low memory. Page in protection mode. Refresh later."
+  ],
+  "navigation.page.failed.load.refresh": [
+    "页面加载失败，请稍后刷新重试",
+    "Page failed to load. Refresh later."
+  ],
+  "navigation.module.failed.load.refresh": [
+    "模块加载失败，请刷新页面重试",
+    "Module failed to load. Refresh to retry."
+  ],
+  "navigation.load.failed.refresh.retry": [
+    "加载失败，请刷新页面重试",
+    "Load failed. Refresh to retry."
+  ],
+  "session.dialog.failed.load.try": [
+    "弹窗加载失败，请稍后重试",
+    "Dialog failed to load. Try later."
+  ],
+  "session.too.many.failed.sign": [
+    "登录失败次数过多，账号已锁定",
+    "Too many failed sign-ins. Account locked."
+  ],
+  "session.account.locked.try.later": [
+    "账号已锁定，请稍后再试",
+    "Account locked. Try later."
+  ],
+  "session.sign.blocked.from.ip": [
+    "当前 IP 不允许登录",
+    "Sign-in blocked from this IP."
+  ],
+  "session.request.timed.out.check": [
+    "请求超时，请检查设备是否在线后重试",
+    "Request timed out. Check the device is online before retrying."
+  ],
+  "session.use.least.6.characters": [
+    "新密码长度至少6位！",
+    "Use at least 6 characters for the new password."
+  ],
+  "session.password.changed.sign.again": [
+    "密码修改成功，请重新登录",
+    "Password changed. Sign in again."
+  ],
+  "session.password.change.failed.check": [
+    "密码修改失败，请检查原密码是否正确",
+    "Password change failed. Check the current password."
+  ],
+  "dashboard.fullscreen.browser.blocked.automatic.closing": [
+    "浏览器已阻止自动关闭，请手动关闭此标签页",
+    "Browser blocked automatic closing. Close this tab manually."
+  ],
+  "device.config.transfer.other.settings.hidden": [
+    "其它配置：内容未展示",
+    "Other settings hidden"
+  ],
+  "device.config.transfer.items.fix.before.importing": [
+    "项，请修正后导入",
+    " items. Fix before importing."
+  ],
+  "device.config.transfer.items.add.correct.missing": [
+    "项，请补齐或修正",
+    " items. Add or correct missing entries."
+  ],
+  "device.config.transfer.items.execution.unverified": [
+    "项，不能据此认为可执行",
+    " items. Execution is unverified."
+  ],
+  "device.config.transfer.items.no.peripherals.file": [
+    "项（未选外设文件或属于协议、规则、事件等命名空间）",
+    " items (no peripherals file selected, or protocol, rule, event or similar references)"
+  ],
+  "device.config.transfer.items.availability.target.unverified": [
+    "项；不代表目标设备可用",
+    " items. Availability on target unverified."
+  ],
+  "device.control.data.expired.reconnecting": [
+    "数据已过期，正在恢复连接",
+    "Data expired. Reconnecting…"
+  ],
+  "device.control.refreshing.values.unavailable": [
+    "正在刷新，显示值暂不可用",
+    "Refreshing. Values unavailable."
+  ],
+  "device.control.device.busy.monitoring.settings": [
+    "设备暂忙，监测配置尚未加载，请稍后刷新",
+    "Device busy. Monitoring settings not loaded. Refresh later."
+  ],
+  "device.control.modbus.stream.parse.failed.recovering": [
+    "数据流解析失败，正在恢复",
+    "Stream parse failed. Recovering…"
+  ],
+  "device.control.modbus.sensor.data.parse.failed": [
+    "传感器数据解析失败，正在恢复",
+    "Sensor data parse failed. Recovering…"
+  ],
+  "device.control.modbus.reconnecting.checking.current.status": [
+    "连接恢复中，正在核对最新状态",
+    "Reconnecting and checking current status…"
+  ],
+  "device.control.modbus.data.expired.recovering": [
+    "数据超过有效时限，正在恢复",
+    "Data expired. Recovering…"
+  ],
+  "device.control.modbus.busy.refresh.pending": [
+    "忙碌，待刷新",
+    "Busy. Refresh pending."
+  ],
+  "device.control.modbus.enter.value.from.0": [
+    "请输入0到",
+    "Enter a value from 0 to "
+  ],
+  "device.control.modbus.steps": [
+    "之间、步长为",
+    " in steps of "
+  ],
+  "device.control.modbus.parameter.write.acknowledged.readback": [
+    "参数写入已应答，但读回失败",
+    "Parameter write acknowledged. Readback failed."
+  ],
+  "device.control.modbus.relay.request.progress.wait": [
+    "继电器请求处理中，请稍后再操作",
+    "Relay request in progress. Wait before acting again."
+  ],
+  "device.control.view.sample.expired.waiting.new": [
+    "采样已失效，等待新数据",
+    "Sample expired. Waiting for new data."
+  ],
+  "device.control.view.value.set.all.value": [
+    "值=全部设为此值",
+    "Value = set all to this value"
+  ],
+  "device.control.view.actions.runs.entire.rule": [
+    "个动作，执行整条规则",
+    " actions. Runs the entire rule."
+  ],
+  "device.control.view.auto.trigger.off.manual": [
+    "自动触发已停用，可手动执行",
+    "Auto-trigger off. Manual run available."
+  ],
+  "device.mcp.device.unlinked.check.network": [
+    "本机未绑定，请检查网络及云端授权。",
+    "Device unlinked. Check network and cloud authorization."
+  ],
+  "device.mcp.enterprise.session.connected.link": [
+    "企业会话已连接。绑定一次，今后无需打开网页。",
+    "Enterprise session connected. Link once to use without this page."
+  ],
+  "device.mcp.self.service.session.switch": [
+    "当前为自助会话。首次绑定需要切换到企业会话。",
+    "Self-service session. Switch to an enterprise session for initial linking."
+  ],
+  "device.mcp.device.status.unknown.refresh": [
+    "设备状态未知，请刷新状态核对。",
+    "Device status unknown. Refresh to check."
+  ],
+  "device.mcp.required.first.connection.pairing": [
+    "仅首次连接需要填写。配对信息将发送到",
+    "Required only on first connection. Pairing details will be sent to "
+  ],
+  "device.mcp.enterprise.pairing.failed.check": [
+    "企业配对失败，请核对服务地址和配对信息。",
+    "Enterprise pairing failed. Check the service URL and pairing details."
+  ],
+  "device.mcp.once.verified.hold.screen": [
+    "设备通过核验后，在屏幕上按住说话，松开后录音将上传至",
+    "Once verified, hold the screen to talk. Releasing sends the recording to "
+  ],
+  "device.mcp.speech.recognition.ai.chat": [
+    "进行语音识别和 AI 对话。",
+    " for speech recognition and AI chat."
+  ],
+  "device.mcp.cloud.verification.requested.check": [
+    "已提交云端核验请求，请在设备屏幕查看结果。",
+    "Cloud verification requested. Check the device display for the result."
+  ],
+  "device.mcp.background.connection.while.page": [
+    "后台保持连接：页面打开期间自动开启",
+    "Background connection on while this page is open"
+  ],
+  "device.mcp.service.url.changed.pair": [
+    "服务地址已变更，需要重新配对",
+    "Service URL changed. Pair again."
+  ],
+  "device.mcp.device.connected.ready": [
+    "设备已连接，可以开始使用",
+    "Device connected and ready."
+  ],
+  "device.mcp.paired.connector.stopped": [
+    "已配对，连接器未运行",
+    "Paired. Connector stopped."
+  ],
+  "device.mcp.check.device.power.lan": [
+    "请检查设备供电和局域网连接，恢复后再试。",
+    "Check device power and LAN. Retry when restored."
+  ],
+  "device.mcp.connector.stopped.resume.session": [
+    "连接器未运行，请恢复当前会话；页面打开期间会自动保持后台连接。",
+    "Connector stopped. Resume this session. Background connection stays on while this page is open."
+  ],
+  "device.mcp.connector.stopped.resume.session.allow": [
+    "连接器未运行。请恢复当前会话；需要切换页面时显式允许后台保持连接。",
+    "Connector stopped. Resume this session. Allow background access before switching pages."
+  ],
+  "device.mcp.use.online.assistant.chat": [
+    "通过在线助手对话和管理当前设备。打开页面后，如未自动连接，请使用下方配对码完成验证。",
+    "Use the online assistant to chat and manage this device. If it does not connect automatically, enter the pairing code below."
+  ],
+  "device.mcp.touchscreen.chat.works.without": [
+    "触屏对话无需网页连接。如需在线助手，点击下方“更新配对码”。",
+    "Touchscreen chat works without this page. For the online assistant, click Refresh code below."
+  ],
+  "device.mcp.build.lacks.mcp.configuration": [
+    "当前固件未编译 MCP 配置桥。",
+    "This build lacks the MCP configuration bridge."
+  ],
+  "device.mcp.copy.failed.select.copy": [
+    "复制失败，请手动选择配对码复制。",
+    "Copy failed. Select and copy the pairing code manually."
+  ],
+  "device.mcp.copy.failed.select.copy.device": [
+    "复制失败，请手动选择设备编号复制。",
+    "Copy failed. Select and copy the device ID manually."
+  ],
+  "device.mcp.session.expired.pairing.again": [
+    "会话已过期，正在重新配对。",
+    "Session expired. Pairing again…"
+  ],
+  "device.mcp.code.registration.pending.refresh": [
+    "配对码尚未登记成功；请先更新配对码再打开在线助手。",
+    "Code registration pending. Refresh the code before opening the online assistant."
+  ],
+  "device.mcp.handoff.failed.copy.pairing": [
+    "在线交接发送失败；请手动复制配对码完成配对。",
+    "Handoff failed. Copy the pairing code manually to finish pairing."
+  ],
+  "device.mcp.service.url.saved.pair": [
+    "服务地址已保存。变更云端地址后，请重新配对。",
+    "Service URL saved. Pair again after a cloud URL change."
+  ],
+  "device.ota.cannot.read.ota.settings": [
+    "读取 OTA 设置失败",
+    "Cannot read OTA settings"
+  ],
+  "device.ota.cannot.read.ota.settings.refresh": [
+    "读取 OTA 设置失败，请刷新后重试",
+    "Cannot read OTA settings. Refresh and retry."
+  ],
+  "device.ota.cannot.save.ota.settings": [
+    "保存 OTA 设置失败",
+    "Cannot save OTA settings"
+  ],
+  "device.ota.enter.http.https.base": [
+    "请输入有效的 HTTP/HTTPS 基址，不含账号、密码、查询参数或片段；留空使用默认 HTTPS。",
+    "Enter an HTTP or HTTPS base URL without credentials, query or fragment. Leave blank for default HTTPS."
+  ],
+  "device.ota.firmware.download.started.monitor": [
+    "固件下载已开始，请关注升级进度",
+    "Firmware download started. Monitor update progress."
+  ],
+  "device.ota.select.bin.firmware.file": [
+    "请选择 .bin 格式的固件文件",
+    "Select a .bin firmware file."
+  ],
+  "device.ota.upload.firmware.update.device": [
+    "确认上传固件并升级？升级过程中设备将重启，请勿断电。",
+    "Upload firmware and update? The device will restart. Keep power on."
+  ],
+  "device.ota.update.complete.restarting": [
+    "升级完成，设备正在重启...",
+    "Update complete. Restarting…"
+  ],
+  "device.ota.update.status.timed.out": [
+    "升级状态轮询超时，请刷新页面检查设备状态",
+    "Update status timed out. Refresh to check the device."
+  ],
+  "device.ota.disconnected.update.result.unknown": [
+    "连接中断，升级结果尚未确认，正在等待设备恢复",
+    "Disconnected. Update result unknown. Waiting for the device…"
+  ],
+  "device.ota.device.back.online.refresh": [
+    "设备已恢复，刷新后请核对固件版本",
+    "Device back online. Refresh and verify firmware version."
+  ],
+  "feature.config.settings.read.back.restart": [
+    "配置已回读，请重启后确认生效",
+    "Settings read back. Restart to verify changes."
+  ],
+  "feature.config.settings.read.back.some": [
+    "配置已回读，部分功能状态待确认",
+    "Settings read back. Some feature states unconfirmed."
+  ],
+  "feature.config.saved.read.back.check": [
+    "配置已保存并回读，请核对运行状态",
+    "Saved and read back. Check runtime status."
+  ],
+  "feature.config.readback.differs.from.selection": [
+    "回读与所选不一致，已显示设备当前配置",
+    "Readback differs from selection. Showing device settings."
+  ],
+  "feature.config.device.reports.saved.readback": [
+    "设备返回保存成功，回读失败，请刷新确认",
+    "Device reports saved. Readback failed. Refresh to verify."
+  ],
+  "feature.config.feature.status.unavailable.refresh": [
+    "功能状态加载失败，请刷新重试",
+    "Feature status unavailable. Refresh and retry."
+  ],
+  "feature.config.unsaved.enable": [
+    "待保存 · 启用",
+    "Unsaved · Enable"
+  ],
+  "feature.config.unsaved.disable": [
+    "待保存 · 停用",
+    "Unsaved · Disable"
+  ],
+  "feature.config.admitted.demand": [
+    "已准入 · 按需使用",
+    "Admitted · On demand"
+  ],
+  "feature.config.compiled.locked": [
+    "已编译 · 已锁定",
+    "Compiled · Locked"
+  ],
+  "feature.config.after.disabling.web.restarting": [
+    "关闭 Web 服务并重启后，设备正常联网时将无法通过浏览器管理。请先确认能进入 AP 配置模式，或已配置重新启用 Web 服务的规则。确定关闭吗？",
+    "After disabling Web and restarting, browser management will be unavailable on the regular network. First verify AP setup access or a rule to re-enable Web. Disable Web?"
+  ],
+  "ir.remote.learning.timed.out.no": [
+    "学习超时，未捕获到编码，请重试。",
+    "Learning timed out. No code captured. Retry."
+  ],
+  "network.network.settings.failed.load": [
+    "网络配置加载失败，请重新加载",
+    "Network settings failed to load. Reload."
+  ],
+  "network.cannot.read.network.status": [
+    "无法读取设备网络状态，请检查当前访问地址",
+    "Cannot read network status. Check the device URL."
+  ],
+  "network.network.status.unavailable.refresh": [
+    "网络状态暂时不可用，请稍后刷新",
+    "Network status unavailable. Refresh later."
+  ],
+  "network.network.status.request.failed": [
+    "网络状态请求失败，请检查设备连接",
+    "Network status request failed. Check the device connection."
+  ],
+  "network.cannot.measure.check.device": [
+    "无法测量，请检查设备与 WiFi 连接后重测",
+    "Cannot measure. Check the device and Wi-Fi, then measure again."
+  ],
+  "periph.exec.device.offline.unreachable.check": [
+    "设备离线或不可达，请检查网络连接",
+    "Device offline or unreachable. Check network."
+  ],
+  "periph.exec.polling.trigger.local.data": [
+    "轮询触发 (本地数据)",
+    "Polling trigger (local data)"
+  ],
+  "periph.exec.legacy.linkage.trigger.unsupported": [
+    "旧联动触发（未支持）",
+    "Legacy linkage trigger (unsupported)"
+  ],
+  "periph.exec.form.e.g.pwm.value": [
+    "如: PWM值、闪烁间隔ms",
+    "e.g. PWM value or blink interval in ms"
+  ],
+  "periph.exec.form.supports.gpio.pin.high": [
+    "可用: GPIO pin HIGH/LOW, DELAY ms, PWM pin duty, DAC pin val, LOG msg, PERIPH id 动作",
+    "Supports GPIO pin HIGH/LOW, DELAY ms, PWM pin duty, DAC pin val, LOG msg, PERIPH id action"
+  ],
+  "periph.exec.form.enter.blink.breathing.interval": [
+    "闪烁/呼吸灯填间隔ms, PWM填占空比, DAC填0-255",
+    "Enter the blink or breathing interval in ms, PWM duty cycle, or DAC value (0–255)."
+  ],
+  "periph.exec.form.i.o.expander.channel": [
+    "该 IO 扩展通道不支持此动作",
+    "This I/O expander channel does not support this action."
+  ],
+  "periph.exec.form.send.json.plain.text": [
+    "支持 JSON 格式或纯文本发送指令。支持 $value 占位符接收平台下发的值",
+    "Send JSON or plain text. Use $value for the value sent by the platform."
+  ],
+  "periph.exec.form.choose.lighting.preset.enter": [
+    "选择预设灯效或输入自定义颜色，支持 $value 占位符接收平台下发的值",
+    "Choose a lighting preset or enter a custom color. Use $value for the value sent by the platform."
+  ],
+  "periph.exec.form.enter.forward.reverse.stop": [
+    "输入电机指令: forward(正转)、reverse(反转)、stop(停止)、数字(步数)",
+    "Enter forward, reverse, stop, or a step count."
+  ],
+  "periph.exec.form.enter.rf.code.such": [
+    "输入射频编码，如十六进制编码字符串",
+    "Enter an RF code, such as a hex string."
+  ],
+  "periph.exec.form.volume.must.be.integer": [
+    "音量须为 0 到 100 的整数",
+    "Volume must be an integer from 0 to 100."
+  ],
+  "periph.exec.form.configuration.failed.load.close": [
+    "配置数据尚未加载成功，请关闭后重试",
+    "Configuration failed to load. Close and try again."
+  ],
+  "periph.exec.form.history.available.modbus.polling": [
+    "记录历史仅适用于 Modbus 采集、传感器读取或远程读取动作",
+    "History is available only for Modbus polling, sensor reads, and remote reads."
+  ],
+  "periph.exec.form.events.failed.load.try": [
+    "事件尚未加载成功，请稍后重试",
+    "Events failed to load. Try again later."
+  ],
+  "periph.exec.form.timer.interval.must.be": [
+    "定时间隔必须为 1 到 86400 秒",
+    "Timer interval must be 1–86400 seconds."
+  ],
+  "periph.exec.form.polling.interval.must.be": [
+    "轮询间隔必须为 5 到 86400 秒",
+    "Polling interval must be 5–86400 seconds."
+  ],
+  "periph.exec.form.editor.does.not.support": [
+    "当前编辑器不支持此动作，请删除或替换后保存",
+    "This editor does not support this action. Remove or replace it before saving."
+  ],
+  "periph.exec.form.i.o.expander.channel.does": [
+    "该 IO 扩展通道不支持此动作，请选择兼容的数字 IO 操作",
+    "This I/O expander channel does not support this action. Choose a compatible digital I/O operation."
+  ],
+  "periph.exec.form.script.exceeds.1024.byte": [
+    "脚本超过最大长度限制(1024字节)",
+    "Script exceeds the 1024-byte limit."
+  ],
+  "periph.exec.form.select.modbus.subdevice": [
+    "请选择 Modbus 子设备",
+    "Select a Modbus subdevice."
+  ],
+  "periph.exec.form.enter.decimal.address.value": [
+    "请输入十进制 地址:数值，范围 0-65535",
+    "Enter decimal address:value (0–65535)."
+  ],
+  "periph.exec.form.enter.decimal.channeloffset.state": [
+    "请输入十进制 通道偏移:状态，状态为 0 或 1",
+    "Enter decimal channelOffset:state. State must be 0 or 1."
+  ],
+  "periph.exec.form.remote.channel.disabled.remove": [
+    "远程通道已停用，请删除或替换此动作后保存",
+    "The remote channel is disabled. Remove or replace this action before saving."
+  ],
+  "periph.exec.form.configuration.changed.during.validation": [
+    "检查期间配置已变化，请再次保存以重新检查",
+    "Configuration changed during validation. Save again to recheck."
+  ],
+  "periph.exec.modbus.enter.decimal.channeloffset.state": [
+    "十进制 通道偏移:状态，例如 0:1；偏移叠加设备基地址，状态为 0 或 1。功能码遵循设备线圈/寄存器模式。",
+    "Enter decimal channelOffset:state, e.g. 0:1. The offset is added to the device base address. Use 0 or 1 for state. The function code follows the device coil or register mode."
+  ],
+  "periph.exec.sensor.select.enabled.sd.peripheral": [
+    "请选择已启用的 SD 外设",
+    "Select an enabled SD peripheral."
+  ],
+  "periph.exec.sensor.minimum.time.s": [
+    "最小开启时间（秒）",
+    "Minimum on time (s)"
+  ],
+  "periph.exec.sensor.minimum.off.time.s": [
+    "最小关闭时间（秒）",
+    "Minimum off time (s)"
+  ],
+  "periph.exec.sensor.maximum.temperature.reading.age": [
+    "温度最大年龄（秒）",
+    "Maximum temperature reading age (s)"
+  ],
+  "periph.exec.sensor.fail.safe.stale.data": [
+    "失鲜 / 故障安全",
+    "Fail-safe for stale data or faults"
+  ],
+  "periph.exec.sensor.switch.off.immediately.high": [
+    "立即关闭（HIGH），不等待最小开启时间",
+    "Switch off immediately (HIGH), ignoring the minimum on time."
+  ],
+  "periph.exec.sensor.select.enabled.native.digital": [
+    "请选择符合低电平吸合、上电HIGH条件的已启用原生数字输出",
+    "Select an enabled native digital output that is active LOW and starts HIGH at power-up."
+  ],
+  "periph.exec.sensor.set.advanced.options.such": [
+    "可填写分压比、电流零点、I2C 地址等高级参数；留空则使用默认值。",
+    "Set advanced options such as voltage divider ratio, current zero point, or I2C address. Leave blank for defaults."
+  ],
+  "periph.exec.sensor.select.configured.i2c.sensor": [
+    "请选择已配置的 I2C 传感器",
+    "Select a configured I2C sensor."
+  ],
+  "periph.exec.sensor.air.pressure.temperature": [
+    "气压/温度",
+    "Air pressure / temperature"
+  ],
+  "periph.exec.sensor.digital.sensors.such.dht": [
+    "数字传感器（DHT/DS18B20等）无需高级参数",
+    "Digital sensors such as DHT and DS18B20 need no advanced settings."
+  ],
+  "periph.exec.templates.select.supported.literal.pca9685": [
+    "请选择支持的 PCA9685 字面动作，不支持初始化或附加参数",
+    "Select a supported literal PCA9685 action. Initialization and extra parameters are unsupported."
+  ],
+  "periph.exec.templates.firmware.lacks.action.parameter": [
+    "固件未提供动作参数描述，当前配置保留，暂不能保存",
+    "Firmware lacks action parameter details. Current settings are retained, but saving is unavailable."
+  ],
+  "periph.exec.templates.action.details.incomplete.result": [
+    "动作执行说明尚未完整提供；结果、超时和重试边界未知。",
+    "Action details are incomplete. Result meaning, timeout, and retry limits are unknown."
+  ],
+  "periph.exec.templates.success.means.that.driver": [
+    "成功仅表示驱动接受写入，未验证物理输出。",
+    "Success means only that the driver accepted the write. Physical output is unverified."
+  ],
+  "periph.exec.templates.success.means.that.local": [
+    "成功仅表示本机接受命令，未验证物理输出。",
+    "Success means only that the local device accepted the command. Physical output is unverified."
+  ],
+  "periph.exec.templates.samples.include.quality.freshness": [
+    "结果是带质量与时效的采样，可能复用保留原采样时间的缓存；失败或过期不能当作有效读数。",
+    "Samples include quality and freshness. Cached samples keep their original timestamp. Failed or stale readings are invalid."
+  ],
+  "periph.exec.templates.manual.execution.reads.sd": [
+    "手动执行只读取SD记录状态；规则启用后才持续记录，不启动或恢复记录器，不重放失败写入。",
+    "Manual execution only reads SD log status. Continuous logging requires an enabled rule. Manual execution cannot start or resume logging or retry failed writes."
+  ],
+  "periph.exec.templates.action.reads.temperature.control": [
+    "此动作只读取温控状态；实际输出由持续运行的温控器管理。",
+    "This action only reads temperature control status. The running controller manages actual output."
+  ],
+  "periph.exec.templates.if.stopping.fails.retry": [
+    "停止失败后只重试资源清理，不重放输出。",
+    "If stopping fails, retry only resource cleanup. Never replay output."
+  ],
+  "periph.exec.templates.numeric.data.source.continuous": [
+    "数值采集来源 → SD 持续记录",
+    "Numeric data source → Continuous SD logging"
+  ],
+  "periph.exec.templates.selection.changed.preview.again": [
+    "选择已变化，请重新预览；当前规则表单未改变。",
+    "Selection changed. Preview again. The rule form is unchanged."
+  ],
+  "periph.exec.templates.requires.enabled.modbus.json": [
+    "需要已启用、非降级的 Modbus JSON 采集配置",
+    "Requires an enabled Modbus JSON polling configuration that is not degraded."
+  ],
+  "periph.exec.templates.task.missing.disabled.reconfigured": [
+    "任务缺失、未启用或配置已变化",
+    "Task missing, disabled, or reconfigured."
+  ],
+  "periph.exec.templates.check.fc03.fc04.address": [
+    "请核对 FC03/FC04 地址和寄存器数量（1～64）",
+    "Check the FC03/FC04 address and register count (1–64)."
+  ],
+  "periph.exec.templates.verify.confirm.meter.model": [
+    "请先核对仪表型号、地址、字序、倍率和单位并确认",
+    "Verify and confirm the meter model, address, word order, scale factor, and unit."
+  ],
+  "periph.exec.templates.sampling.interval.must.be": [
+    "采集间隔须为 5～86400 秒的整数",
+    "Sampling interval must be a whole number of seconds from 5 to 86400."
+  ],
+  "periph.exec.templates.peripheral.required.feature.disabled": [
+    "外设或所需功能未启用，请先完成外设配置",
+    "The peripheral or a required feature is disabled. Complete peripheral setup first."
+  ],
+  "periph.exec.templates.requires.all.sd.logging": [
+    "需要完整 SD 记录参数及已启用的 SD 外设",
+    "Requires all SD logging settings and an enabled SD peripheral."
+  ],
+  "periph.exec.templates.use.1.63.letters": [
+    "物模型字段须为 1～63 个字母、数字或下划线，不能以数字开头",
+    "Use 1–63 letters, digits, or underscores for the model field. It cannot start with a digit."
+  ],
+  "periph.exec.templates.calendar.without.time.zone": [
+    "的未带时区日历（不证明走时准确，不写时钟）",
+    " calendar without a time zone (accuracy unverified, clock unchanged)"
+  ],
+  "periph.exec.templates.read.task.existing.mapping": [
+    "号只读任务（沿用原映射，仪表、串口和倍率需复查）",
+    " read-only task (existing mapping retained, recheck meter, serial port, and scale factor)"
+  ],
+  "peripheral.io.modbus.manages.serial.port": [
+    "此串口由 Modbus 协议管理，请到通信协议页面调试；终端收发已禁用，避免干扰总线",
+    "Modbus manages this serial port. Use the protocol page for diagnostics. Terminal I/O is disabled to avoid bus interference."
+  ],
+  "peripheral.io.encoder.isr.slots": [
+    "编码器ISR槽",
+    "Encoder ISR slots"
+  ],
+  "peripheral.io.peripheral.script.ledc": [
+    "外设/脚本LEDC",
+    "Peripheral/script LEDC"
+  ],
+  "peripheral.io.bus.retained.no.managed": [
+    "总线仍保留，无受管客户端",
+    "Bus retained with no managed clients"
+  ],
+  "peripheral.io.initialization.unconfirmed.lease.retained": [
+    "初始化未确认，租约仍保留",
+    "Initialization unconfirmed. Lease retained."
+  ],
+  "peripheral.io.channel.settings.incomplete.duplicated": [
+    "通道配置不完整或重复，请重新配置",
+    "Channel settings are incomplete or duplicated. Reconfigure the channels."
+  ],
+  "peripheral.io.first.explicitly.configure.a7": [
+    "必须先显式配置 A7（7）和 B7（15）为数字输出",
+    "First explicitly configure A7 (7) and B7 (15) as digital outputs."
+  ],
+  "peripheral.io.check.select.required.a7": [
+    "请核对并选中必需的 A7、B7 输出。",
+    "Check and select the required A7 and B7 outputs."
+  ],
+  "peripheral.io.peripheral.diagnostics.failed.load": [
+    "外设诊断加载失败，请稍后重试",
+    "Peripheral diagnostics failed to load. Try again later."
+  ],
+  "peripheral.io.bus.peripherals.scan.addresses": [
+    "总线外设仅支持地址扫描，请在传感器外设中读取数据",
+    "Bus peripherals only scan addresses. Read data from the sensor peripheral."
+  ],
+  "peripheral.io.diagnostic.panel.resources.have": [
+    "诊断面板资源尚未加载，请刷新页面重试",
+    "Diagnostic panel resources have not loaded. Refresh and try again."
+  ],
+  "peripheral.io.bytes.complete.protocol.frame": [
+    "字节；未验证完整协议帧",
+    " bytes. Complete protocol frame unverified."
+  ],
+  "peripheral.io.no.new.bytes.history": [
+    "本次无新字节；历史保留",
+    "No new bytes. History retained."
+  ],
+  "peripheral.io.reading.history.retained": [
+    "读取中；历史保留",
+    "Reading… History retained."
+  ],
+  "peripheral.io.read.failed.do.not": [
+    "读取失败；旧日历不可作为当前值",
+    "Read failed. Do not use the previous calendar reading as current."
+  ],
+  "peripheral.io.status.read.failed.polling": [
+    "状态获取失败；轮询已停止，历史保留",
+    "Status read failed. Polling stopped. History retained."
+  ],
+  "peripheral.io.reset.accumulated.encoder.count": [
+    "确定将编码器累计计数清零吗？该操作不可恢复。",
+    "Reset the accumulated encoder count to zero? This cannot be undone."
+  ],
+  "peripheral.io.unavailable.quality.unknown": [
+    "不可用／质量未知",
+    "Unavailable / quality unknown"
+  ],
+  "peripheral.io.no.recovery.advice.available": [
+    "当前没有恢复建议；挂载状态不保证介质健康。",
+    "No recovery advice available. A mounted volume does not guarantee healthy media."
+  ],
+  "peripheral.io.i.o.faults.configuration": [
+    "本配置周期：I/O故障",
+    "I/O faults in this configuration cycle "
+  ],
+  "peripheral.io.delete.sd.file": [
+    "删除 SD 文件",
+    "Delete SD file "
+  ],
+  "peripheral.io.cannot.be.undone": [
+    "吗？该操作不可恢复。",
+    "? This cannot be undone."
+  ],
+  "peripheral.io.busy.awaiting.status.refresh": [
+    "忙碌，状态待刷新",
+    "Busy, awaiting status refresh"
+  ],
+  "peripheral.io.select.regular.data.block": [
+    "请选择 1-62 之间的普通数据块，扇区尾块不可写入或读取",
+    "Select a regular data block from 1 to 62. Reading or writing sector trailers is prohibited."
+  ],
+  "peripheral.io.write.rfid.data.block": [
+    "写入 RFID 数据块",
+    "Write to RFID data block "
+  ],
+  "peripheral.io.confirm.write.rfid.data": [
+    "确定写入 RFID 数据块",
+    "Confirm write to RFID data block "
+  ],
+  "peripheral.save.controller.address.decimal": [
+    "控制器地址 (十进制)",
+    "Controller address (decimal)"
+  ],
+  "peripheral.save.buzzer.mask.ch32v003": [
+    "蜂鸣器掩码（仅 CH32V003）",
+    "Buzzer mask (CH32V003 only)"
+  ],
+  "peripheral.save.hold.low.mask.must": [
+    "保持低电平掩码（与其他掩码不重叠）",
+    "Hold-low mask (must not overlap other masks)"
+  ],
+  "peripheral.save.pixel.clock.experimental": [
+    "像素时钟（试验值）",
+    "Pixel clock (experimental)"
+  ],
+  "peripheral.save.choose.distinct.i2c.bus": [
+    "请选择不同的 I2C 总线和专用 OE；地址不得为保留地址，角度与脉宽范围须递增",
+    "Choose distinct I2C bus and dedicated OE peripherals. Use a nonreserved address and increasing angle and pulse width ranges."
+  ],
+  "peripheral.save.supported.i2c.addresses.driver": [
+    "该驱动支持的 I2C 地址为",
+    "Supported I2C addresses for this driver include "
+  ],
+  "peripheral.save.select.measurement.channel.supported": [
+    "请选择当前 ADS1115 轮询模式支持的测量通道",
+    "Select a measurement channel supported by the current ADS1115 polling mode."
+  ],
+  "peripheral.save.set.spi.frequency": [
+    "请将 SPI 频率设为",
+    "Set the SPI frequency to "
+  ],
+  "peripheral.save.check.mosi.sclk.cs": [
+    "请核对 MOSI、SCLK、CS 及 SPI TFT 的 DC 引脚",
+    "Check MOSI, SCLK, CS, and the DC pin for SPI TFT displays."
+  ],
+  "peripheral.save.check.touch.sda.scl": [
+    "请核对触摸 SDA、SCL 引脚和 I²C 频率",
+    "Check touch SDA and SCL pins and I²C frequency."
+  ],
+  "peripheral.save.reset.enable.backlight.buzzer": [
+    "复位、使能、背光、蜂鸣器、低电平和触摸 INT 掩码必须互不重叠",
+    "Reset, enable, backlight, buzzer, hold-low, and touch INT masks must not overlap."
+  ],
+  "peripheral.save.ch32v003.auxiliary.controller.supports": [
+    "蜂鸣器掩码仅支持 CH32V003 辅助控制器",
+    "Only the CH32V003 auxiliary controller supports a buzzer mask."
+  ],
+  "peripheral.save.servo.pwm.frequency.must": [
+    "舵机 PWM 频率必须在 40-400 Hz 之间",
+    "Servo PWM frequency must be 40–400 Hz."
+  ],
+  "peripheral.save.servo.pulse.widths.must": [
+    "舵机脉宽需在 100-5000 us 内，最小值小于最大值，且最大值小于 PWM 周期",
+    "Servo pulse widths must be 100–5000 us. The minimum must be below the maximum, and the maximum below the PWM period."
+  ],
+  "peripheral.save.servo.angles.must.be": [
+    "舵机角度需在 0-360 度内，启动角度必须位于配置范围",
+    "Servo angles must be 0–360°. Set the start angle within the configured range."
+  ],
+  "peripheral.save.save.failed.check.connection": [
+    "保存失败，请检查连接",
+    "Save failed. Check the connection."
+  ],
+  "peripheral.save.swap.axes.0.no": [
+    "交换轴（0 否 / 1 是）",
+    "Swap axes (0 no / 1 yes)"
+  ],
+  "peripheral.save.rgb.distinct.pins": [
+    "RGB 必须配置 D0-D15、DE、VSYNC、HSYNC 和 PCLK，且引脚不能重复",
+    "Assign a separate GPIO pin to each RGB signal (D0-D15, DE, VSYNC, HSYNC, and PCLK)."
+  ],
+  "peripheral.save.use.distinct.touch.pins": [
+    "触摸引脚不能重复，各轴跨度至少 512",
+    "Use distinct touch pins and a span of at least 512 per axis."
+  ],
+  "peripheral.save.pixel.clock.hz.fixed": [
+    "像素时钟 Hz（固定）",
+    "Pixel clock in Hz (fixed)"
+  ],
+  "peripherals.matching.gpios.comma.separated": [
+    "对应的 GPIO（逗号分隔）",
+    "Matching GPIOs (comma-separated)"
+  ],
+  "peripherals.could.not.load.referenced": [
+    "引用外设加载失败，请重新打开配置。",
+    "Could not load referenced peripherals. Reopen settings."
+  ],
+  "peripherals.pca9685.parameter.details.missing": [
+    "固件未提供 PCA9685 参数描述，请刷新并使用配套固件后保存",
+    "PCA9685 parameter details are missing. Use matching firmware and refresh before saving."
+  ],
+  "peripherals.onboard.pca9557.uses.fixed": [
+    "板载 PCA9557 固定使用 SDA 5、SCL 4，100 kHz。",
+    "The onboard PCA9557 uses fixed pins SDA 5 and SCL 4 at 100 kHz."
+  ],
+  "peripherals.safe.output.levels.unverified": [
+    "输出安全电平尚未核实，仅开放两路输入。",
+    "Safe output levels are unverified. Only two inputs are available."
+  ],
+  "peripherals.initial.state.logical.value": [
+    "初始状态按逻辑值处理；勾选反相后输出电平相反。",
+    "The initial state is a logical value. Inversion reverses the output level."
+  ],
+  "peripherals.parent.device.samples.inputs": [
+    "使用父设备采样；输入为释放高电平，不使用 MCU 内部上下拉。",
+    "The parent device samples inputs. Inputs are released high without MCU pull-ups or pull-downs."
+  ],
+  "peripherals.configure.parent.expander.before": [
+    "先配置父扩展器，再绑定逻辑通道。",
+    "Configure the parent expander before binding logical channels."
+  ],
+  "protocol.load.failed.refresh.retry": [
+    "加载失败，请刷新重试",
+    "Load failed. Refresh to retry."
+  ],
+  "protocol.modbus.control.operation.record.expired.outcome": [
+    "操作记录已失效，执行结果未知；请核对设备，勿重复启动",
+    "The operation record expired. Outcome unknown. Check the device. Do not start it again."
+  ],
+  "protocol.modbus.control.first.coil.address.default": [
+    "线圈起始地址，默认0",
+    "First coil address (default 0)"
+  ],
+  "protocol.modbus.control.service.busy.waiting.refresh": [
+    "服务忙碌，等待刷新",
+    "Service busy. Waiting for refresh."
+  ],
+  "protocol.modbus.control.travel.budget.exhausted.check": [
+    "行程预算已耗尽，请核对位置或调整软限位位置模式",
+    "Travel budget exhausted. Check the position or adjust the soft-limit position mode."
+  ],
+  "protocol.modbus.control.enter.measured.controller.count": [
+    "请输入实测的整数控制器计数，不是毫米",
+    "Enter the measured controller count as an integer. Do not use millimeters."
+  ],
+  "protocol.modbus.control.enter.integer.from.0": [
+    "参数必须是 0 到 65535 的整数",
+    "Enter an integer from 0 to 65535."
+  ],
+  "protocol.modbus.rtu.delete.modbus.device": [
+    "删除 Modbus 设备",
+    "Delete Modbus device"
+  ],
+  "protocol.modbus.rtu.up.8.acquisition.devices": [
+    "最多8个采集设备",
+    "Up to 8 acquisition devices"
+  ],
+  "protocol.modbus.rtu.up.8.control.devices": [
+    "最多8个控制设备",
+    "Up to 8 control devices"
+  ],
+  "protocol.modbus.rtu.up.8.polling.tasks": [
+    "最多8个轮询任务",
+    "Up to 8 polling tasks"
+  ],
+  "protocol.modbus.rtu.incomplete.mapping.form.reopen": [
+    "映射表单不完整，请重新打开",
+    "Incomplete mapping form. Reopen it."
+  ],
+  "protocol.modbus.rtu.mapping.out.bounds.check": [
+    "映射越界：检查寄存器、类型、字序、倍率、0～6小数位及字段字节长度",
+    "Mapping out of bounds. Check registers, type, word order, scale, decimal places (0–6) and field byte length."
+  ],
+  "protocol.modbus.rtu.refresh.failed.check.network": [
+    "刷新失败，请检查网络",
+    "Refresh failed. Check the network."
+  ],
+  "protocol.modbus.rtu.up.8.subdevices": [
+    "最多支持8个子设备",
+    "Up to 8 subdevices"
+  ],
+  "protocol.modbus.rtu.enter.valid.integers.motor": [
+    "请填写有效的电机寄存器、位置和步数整数",
+    "Enter valid integers for motor registers, positions and step counts."
+  ],
+  "protocol.modbus.rtu.check.function.code.readback": [
+    "请核对协议功能码、读回地址和动作值",
+    "Check the function code, readback address and action value."
+  ],
+  "protocol.modbus.rtu.travel.range.must.include": [
+    "行程范围必须包含零点，且最大位置大于最小位置",
+    "The travel range must include zero. Maximum position must exceed minimum."
+  ],
+  "protocol.modbus.rtu.missing.template.id.version": [
+    "模板身份/版本或资料来源不完整",
+    "Missing template ID, version or source details."
+  ],
+  "protocol.modbus.rtu.use.https.source.url": [
+    "资料来源必须是无凭据的 HTTPS 链接",
+    "Use an HTTPS source URL without credentials."
+  ],
+  "protocol.modbus.rtu.read.templates.require.fc03": [
+    "只读模板仅接受 FC03/04、1～32寄存器和1～8映射",
+    "Read-only templates require FC03 or FC04, 1–32 registers and 1–8 mappings."
+  ],
+  "protocol.modbus.rtu.invalid.mapping.type.word": [
+    "映射类型/字序/倍率/范围/单位或字段名无效",
+    "Invalid mapping type, word order, scale, range, unit or field name."
+  ],
+  "protocol.modbus.rtu.select.meter.template.json": [
+    "请选择最多16KB的仪表模板 JSON 文件",
+    "Select a meter template JSON file up to 16 KB."
+  ],
+  "protocol.modbus.rtu.limit.8.acquisition.tasks": [
+    "最多8个采集任务，请先处理现有任务",
+    "Limit of 8 acquisition tasks. Review existing tasks first."
+  ],
+  "protocol.modbus.rtu.another.task.uses.measurement": [
+    "工程量字段已被其它任务使用，请使用不同字段名的模板",
+    "Another task uses this measurement field. Choose a template with a different field name."
+  ],
+  "protocol.modbus.rtu.external.template.verify.stated": [
+    "外部模板，来源声明须人工核对",
+    "External template. Verify the stated source manually."
+  ],
+  "rf.remote.bits.pulse.width": [
+    "位, 脉宽",
+    " bits, pulse width "
+  ],
+  "rule.script.save.outcome.unknown.check": [
+    "保存结果未知；请先核验列表，关闭后重新编辑，勿重复提交",
+    "Save outcome unknown. Check the list, then close and reopen the editor. Do not resubmit."
+  ],
+  "rule.script.rule.no.longer.exists": [
+    "规则已不存在，请刷新列表",
+    "Rule no longer exists. Refresh the list."
+  ],
+  "rule.script.could.not.load.rule": [
+    "规则加载失败，请关闭后重试",
+    "Could not load the rule. Close the editor and retry."
+  ],
+  "screen.panel.touch.input.unavailable.retrying": [
+    "触摸未就绪，正在重试",
+    "Touch input unavailable. Retrying."
+  ],
+  "screen.panel.adjust.touch.from.1": [
+    "触屏调节 1–100%，重启后恢复",
+    "Adjust by touch from 1–100%. Restored after restart."
+  ],
+  "screen.panel.enabled.up.10.entries": [
+    "已启用，每个来源最多 10 条",
+    "Enabled. Up to 10 entries per source."
+  ],
+  "screen.panel.configure.modbus.motor.first": [
+    "请先配置 Modbus 电机",
+    "Configure a Modbus motor first."
+  ],
+  "screen.panel.insufficient.resources.add.pages": [
+    "资源不足，请单独添加页面",
+    "Insufficient resources. Add pages one at a time."
+  ],
+  "screen.panel.widget.limit.reached.add": [
+    "组件超限，请添加空白页",
+    "Widget limit reached. Add a blank page."
+  ],
+  "screen.panel.first.allow.device.restart": [
+    "请先在全局属性中开启“允许从屏幕重启设备”",
+    "First allow device restart from the screen in global settings."
+  ],
+  "screen.panel.saving.enables.logging.wireless": [
+    "保存时启用记录，无线信号仅临时显示",
+    "Saving enables logging. Wireless signal readings are temporary."
+  ],
+  "screen.panel.not.enough.space.move": [
+    "空间不足，请换位置或缩小组件",
+    "Not enough space. Move or shrink the widget."
+  ],
+  "screen.panel.apply.template.layout.bindings": [
+    "按模板重新排版？绑定保留。",
+    "Apply the template layout? Bindings will be kept."
+  ],
+  "screen.panel.refresh.failed.previous.data": [
+    "刷新失败，保留上次数据",
+    "Refresh failed. Previous data retained."
+  ],
+  "screen.panel.file.must.contain.json": [
+    "文件不是 JSON 对象",
+    "File must contain a JSON object."
+  ],
+  "screen.panel.layout.exceeds.20.kib": [
+    "布局超过 20 KiB，请减少组件",
+    "Layout exceeds 20 KiB. Remove some widgets."
+  ],
+  "screen.panel.version.readback.failed.draft": [
+    "版本回读失败，已保留草稿，请重载核对",
+    "Version readback failed. Draft retained. Reload to verify."
+  ],
+  "screen.panel.device.readback.mismatch.draft": [
+    "设备回读不一致，已保留草稿",
+    "Device readback mismatch. Draft retained."
+  ],
+  "screen.panel.device.saved.part.layout": [
+    "设备未完整保存布局或配色，已保留草稿",
+    "Device saved only part of the layout or colors. Draft retained."
+  ],
+  "screen.panel.saved.new.edits.remain": [
+    "已保存，新修改仍在草稿",
+    "Saved. New edits remain in the draft."
+  ],
+  "screen.panel.saved.takes.effect.after": [
+    "已保存，重启后生效",
+    "Saved. Takes effect after restart."
+  ],
+  "screen.panel.geometry.choose.valid.png.up": [
+    "请选用不超过 1 MiB、宽高均不超过 2048 的有效 PNG",
+    "Choose a valid PNG up to 1 MiB and 2048 px per side."
+  ],
+  "screen.panel.geometry.delete.bitmap.64.characters": [
+    "删除点阵图（64 字符）",
+    "Delete bitmap (64 characters)"
+  ],
+  "screen.panel.geometry.enter.rrggbb.three.rgb": [
+    "请输入 #RRGGBB 或三个 0 至 255 的 RGB 数值，用英文逗号分隔",
+    "Enter #RRGGBB or three RGB values from 0 to 255 separated by ASCII commas."
+  ],
+  "screen.panel.geometry.click.items.drag.box": [
+    "逐个点击或在空白处框选，也可按 Ctrl 或 Shift 多选",
+    "Click items or drag a box from an empty area. Use Ctrl or Shift to select multiple items."
+  ],
+  "screen.panel.geometry.align.one.widget.canvas": [
+    "单选对齐画布，多选对齐选区",
+    "Align one widget to the canvas or several to the selection."
+  ],
+  "screen.panel.geometry.preview.switches.pages.no": [
+    "预览仅可切换页面，不会执行操作",
+    "Preview only switches pages. No actions run."
+  ],
+  "screen.panel.geometry.template.layout.drag.reorder": [
+    "模板排版 · 拖动调整顺序",
+    "Template layout · Drag to reorder"
+  ],
+  "screen.panel.geometry.position.locked.edit": [
+    "位置已锁定 · 仅本次编辑有效",
+    "Position locked · This edit only"
+  ],
+  "screen.panel.geometry.drag.widgets.arrange.8": [
+    "拖动组件排版 · 边距 8 px",
+    "Drag widgets to arrange · 8 px margin"
+  ],
+  "screen.panel.geometry.unlock.widget.positions.before": [
+    "请先解除组件位置锁定，再重新排版",
+    "Unlock widget positions before rearranging."
+  ],
+  "screen.panel.geometry.snapping.off.move.one": [
+    "已关闭吸附 · 可逐像素移动",
+    "Snapping off · Move one pixel at a time"
+  ],
+  "screen.panel.geometry.8.px.snapping": [
+    "已开启 8 px 吸附",
+    "8 px snapping on"
+  ],
+  "screen.panel.geometry.unlock.selection.check.minimum": [
+    "请解除选区锁定，检查最小尺寸和 8 px 间距",
+    "Unlock the selection. Check minimum sizes and 8 px spacing."
+  ],
+  "screen.panel.geometry.bottom.area.navigation.drag": [
+    "底部为导航栏，请拖到上方画布",
+    "The bottom area is for navigation. Drag onto the canvas above."
+  ],
+  "screen.panel.geometry.not.enough.space.keep": [
+    "空间不足，请与其他组件保持 8 px 间距",
+    "Not enough space. Keep 8 px between widgets."
+  ],
+  "screen.panel.geometry.move.widget.first.allow": [
+    "请先移动组件，留出最小尺寸",
+    "Move the widget first to allow its minimum size."
+  ],
+  "screen.panel.geometry.keep.8.px.spacing": [
+    "请保留 8 px 间距，已停在上一个可用位置",
+    "Keep 8 px spacing. Stopped at the last valid position."
+  ],
+  "screen.panel.geometry.stopped.last.valid.position": [
+    "已停在上一个可用位置 · 保留 8 px 间距",
+    "Stopped at the last valid position · Keep 8 px spacing"
+  ],
+  "screen.panel.model.local.recording.playback.no": [
+    "本地录放 · 不上传",
+    "Local recording and playback · No uploads"
+  ],
+  "screen.panel.model.device.does.not.report": [
+    "设备未声明自定义配色能力，请升级配套固件",
+    "Device does not report custom color support. Upgrade to matching firmware."
+  ],
+  "screen.panel.model.screen.timeout.must.be": [
+    "自动息屏时间须为 0 到 86400 秒",
+    "Screen timeout must be 0–86400 seconds."
+  ],
+  "screen.panel.model.confirmation.interval.must.be": [
+    "操作确认间隔须为 15 到 600 秒",
+    "Confirmation interval must be 15–600 seconds."
+  ],
+  "screen.panel.model.invalid.page.id": [
+    "页面 ID 格式无效：",
+    "Invalid page ID "
+  ],
+  "screen.panel.model.duplicate.page.id": [
+    "页面 ID 重复：",
+    "Duplicate page ID "
+  ],
+  "screen.panel.model.invalid.widget.id": [
+    "的组件 ID 格式无效",
+    " has an invalid widget ID"
+  ],
+  "screen.panel.model.duplicate.widget.id": [
+    "组件 ID 重复：",
+    "Duplicate widget ID "
+  ],
+  "screen.panel.model.up.four.distinct.bars": [
+    "柱状图最多四项，首项为主来源，不可重复",
+    "Up to four distinct bars. The first is the primary source."
+  ],
+  "screen.panel.model.select.available.modbus.motor": [
+    "请选择可用的 Modbus 电机",
+    "Select an available Modbus motor."
+  ],
+  "screen.panel.model.invalid.range.step.initial": [
+    "的数值范围、步长、初始值或小数位无效",
+    " has an invalid range, step, initial value or decimal precision"
+  ],
+  "screen.panel.model.wireless.signal.temporary.samples": [
+    "无线信号 · 临时采样，不写入历史",
+    "Wireless signal · Temporary samples only, no history"
+  ],
+  "screen.panel.model.last.10.valid.samples": [
+    "最近 10 条有效采样",
+    "Last 10 valid samples"
+  ],
+  "screen.panel.model.unbound.protocols.modbus.motor": [
+    "未绑定 · 通信协议 → Modbus 电机",
+    "Unbound · Protocols → Modbus motor"
+  ],
+  "screen.panel.model.already.set.leave.blank": [
+    "已设置，留空保留",
+    "Already set. Leave blank to keep."
+  ],
+  "screen.panel.model.use.rrggbb.colors": [
+    "颜色必须使用 #RRGGBB 格式",
+    "Use #RRGGBB for colors."
+  ],
+  "users.username.must.be.3": [
+    "用户名长度3-32位！",
+    "Username must be 3–32 characters."
+  ],
+  "users.could.not.add.user": [
+    "添加用户失败，用户名可能已存在",
+    "Could not add user. Username may already exist."
+  ],
+  "core.risk.continue": [
+    "我已了解风险，确认继续",
+    "I understand the risks and want to continue."
+  ],
+  "features.sd.background.idle": [
+    "未加载背景图，请核对挂载和 /fastbee/bg.rgb",
+    "Background not loaded. Check the SD card mount and /fastbee/bg.rgb."
+  ],
+  "features.sd.background.cleanup.pending": [
+    "正在等待读卡结束并释放资源，请暂缓换卡",
+    "Waiting for the SD card read and cleanup to finish. Do not change cards yet."
+  ],
+  "features.sd.background.memory": [
+    "内存不足，请检查可用 PSRAM 和图像尺寸",
+    "Insufficient memory. Check available PSRAM and image dimensions"
+  ],
+  "features.sd.background.format": [
+    "背景图格式或尺寸不符，请按屏幕旋转后的尺寸重新生成",
+    "Wrong image format or dimensions. Regenerate the image for the rotated screen size"
+  ],
+  "features.sd.background.file": [
+    "请检查卡是否已挂载及 /fastbee/bg.rgb 是否存在",
+    "Check that the SD card is mounted and /fastbee/bg.rgb exists"
+  ],
+  "features.sd.background.timeout": [
+    "读卡超时，底层返回后释放资源",
+    "SD card read timed out. Resources will be released when the pending read returns"
+  ],
+  "features.sd.background.read": [
+    "读取中断，请检查卡和挂载状态",
+    "Read interrupted. Check the SD card and its mount status"
+  ],
+  "features.sd.background.unknown": [
+    "背景图状态未知，请刷新",
+    "Background status unknown. Refresh to check."
+  ],
+  "features.sd.background.restore": [
+    "。已回到原背景，恢复后请先关闭并保存，再重新启用。",
+    ". Previous background restored. After fixing the issue, turn this feature off, save, then turn it on again."
+  ],
+  "features.sd.audio.cleanup.pending": [
+    "释放未完成，请再次按停止",
+    "Cleanup incomplete. Press Stop playback again."
+  ],
+  "features.sd.audio.transmitted": [
+    "已完成音频发送，请核对扬声器",
+    "Audio sent. Check the speaker."
+  ],
+  "features.sd.audio.read": [
+    "读取失败，请检查文件和挂载状态",
+    "Read failed. Check the file and SD card mount."
+  ],
+  "features.sd.audio.cleanup": [
+    "通道清理未完成，请停止后刷新状态",
+    "Channel cleanup incomplete. Stop playback, then refresh the status."
+  ],
+  "features.sd.audio.unknown": [
+    "播放状态未确认。请刷新状态，不要重复发起播放。",
+    "Playback status unknown. Refresh the status. Do not start playback again."
+  ],
+  "features.sd.audio.changed": [
+    "· 功能状态已变化，请刷新功能配置",
+    "· Feature status changed. Refresh Features."
+  ],
+  "features.sd.audio.save": [
+    "· 请先保存开关变更",
+    "· Save the switch changes first."
+  ],
+  "network.ble.unknown": [
+    "状态未知，请刷新确认。",
+    "Status unknown. Refresh to check."
+  ],
+  "network.ble.start.requested": [
+    "已申请启动，请核对广播状态。",
+    "Start requested. Check the advertising status."
+  ],
+  "network.ble.check": [
+    "请核对登录、热点和配网状态。",
+    "Check your login, hotspot and Wi-Fi setup status."
+  ],
+  "network.ble.unavailable": [
+    "服务不可用，请检查启动状态",
+    "Service unavailable. Check startup status."
+  ],
+  "network.ble.committing": [
+    "正在保存，停止无法撤回",
+    "Saving. Stopping now cannot undo the save."
+  ],
+  "network.ble.cleanup.pending": [
+    "释放未确认，禁止重开",
+    "Resource release unconfirmed. Do not start again."
+  ],
+  "network.ble.saved": [
+    "已保存，未确认联网",
+    "Saved. Wi-Fi connection unconfirmed."
+  ],
+  "peripheral.io.frame.binding": [
+    "缓存响应与当前绑定不一致",
+    "The cache response does not match the current binding."
+  ],
+  "peripheral.io.frame.cache": [
+    "缓存不可用，已停止轮询",
+    "Cache unavailable. Polling stopped."
+  ],
+  "peripheral.io.frame.direct": [
+    "专用帧禁止直接发送",
+    "Direct transmission is disabled for dedicated frames."
+  ],
+  "peripheral.save.frame.format": [
+    "请确认已编入该格式，使用 8 数据位和 9600 至 115200 波特率",
+    "Check that the firmware includes this format. Use 8 data bits and 9600–115200 baud."
+  ],
+  "peripheral.save.frame.params": [
+    "请在允许范围内填写所有专用帧参数",
+    "Enter all frame parameters within the allowed ranges."
+  ],
+  "peripheral.save.frame.offset": [
+    "载荷必须能容纳偏移后的两个字节",
+    "The payload must fit two bytes starting at the specified offset."
+  ],
+  "protocol.modbus.slave.admitted": [
+    "功能已准入，运行状态见下方",
+    "Resource checks passed. See runtime status below."
+  ],
+  "protocol.modbus.slave.enable": [
+    "请先在功能配置启用 Modbus 和只读从站，并检查资源准入",
+    "Enable Modbus and the read-only slave in Features, then check resource availability."
+  ],
+  "protocol.modbus.slave.validate": [
+    "请核对从站编译能力、站号、观察键和独占串口 ID",
+    "Check firmware support for slave mode, the slave address, sourceRef and the dedicated UART ID."
+  ],
+  "protocol.modbus.slave.mismatch": [
+    "只读从站配置读回不一致，请重新加载核对",
+    "Read-only slave settings do not match the readback. Reload and check."
+  ],
+  "protocol.modbus.slave.readback": [
+    "从站配置已读回，请刷新状态确认运行结果",
+    "Slave settings verified by readback. Refresh the status to check operation."
+  ],
+  "protocol.modbus.slave.busy": [
+    "串口状态查询忙，请刷新",
+    "UART status query busy. Refresh to retry."
+  ],
+  "protocol.modbus.slave.switching": [
+    "正在切换，请稍后刷新",
+    "Switch in progress. Refresh shortly."
+  ],
+  "protocol.modbus.slave.blocked": [
+    "切换失败，新操作已阻止，请检查配置与资源",
+    "Switch failed. New operations are blocked. Check settings and resources."
+  ],
+  "protocol.modbus.slave.tx.unknown": [
+    "发送结果未知，已停止应答",
+    "Transmission outcome unknown. Replies stopped"
+  ],
+  "protocol.modbus.slave.rx.failed": [
+    "接收失败，已停止应答",
+    "Receive failed. Replies stopped"
+  ],
+  "protocol.modbus.slave.still.master": [
+    "当前仍为主站，请先核对配置和运行角色",
+    "Still in master mode. Check the settings and active role first."
+  ],
+  "protocol.modbus.slave.stale": [
+    "快照已过期，请刷新",
+    "Snapshot expired. Refresh to update."
+  ]
+}

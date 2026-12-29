@@ -8,6 +8,7 @@
 #if FASTBEE_ENABLE_RF_LEARN
 
 #include "network/handlers/RfRouteHandler.h"
+#include "network/handlers/DirectRequestRoutes.h"
 #include "network/handlers/HandlerUtils.h"
 #include "network/WebHandlerContext.h"
 #include "peripherals/drivers/RFLearnDriver.h"
@@ -25,33 +26,24 @@ RfRouteHandler::RfRouteHandler(WebHandlerContext* ctx)
 {
 }
 
-void RfRouteHandler::setupRoutes(AsyncWebServer* server)
+void RfRouteHandler::setupRoutes(AsyncWebServer* web)
 {
-    server->on("/api/rf/status", HTTP_GET, [this](AsyncWebServerRequest* request) {
-        handleStatus(request);
-    });
-    server->on("/api/rf/learn/start", HTTP_POST, [this](AsyncWebServerRequest* request) {
-        handleLearnStart(request);
-    });
-    server->on("/api/rf/learn/status", HTTP_GET, [this](AsyncWebServerRequest* request) {
-        handleLearnStatus(request);
-    });
-    server->on("/api/rf/learn/stop", HTTP_POST, [this](AsyncWebServerRequest* request) {
-        handleLearnStop(request);
-    });
+#if FASTBEE_COMPACT_HTTP_ROUTES
+    using RouteOwner = std::remove_pointer_t<decltype(this)>;
+    FastBee::DirectRequestRoutes registrations{web, this};
+    auto* server = &registrations;
+#else
+    auto* server = web;
+#endif
+    server->on("/api/rf/status", HTTP_GET, FASTBEE_DIRECT_REQUEST(handleStatus(request)));
+    server->on("/api/rf/learn/start", HTTP_POST, FASTBEE_DIRECT_REQUEST(handleLearnStart(request)));
+    server->on("/api/rf/learn/status", HTTP_GET, FASTBEE_DIRECT_REQUEST(handleLearnStatus(request)));
+    server->on("/api/rf/learn/stop", HTTP_POST, FASTBEE_DIRECT_REQUEST(handleLearnStop(request)));
     // 子路径先于父路径注册（ESPAsyncWebServer BackwardCompatible 匹配）
-    server->on("/api/rf/keys/delete", HTTP_POST, [this](AsyncWebServerRequest* request) {
-        handleDeleteKey(request);
-    });
-    server->on("/api/rf/keys/clear", HTTP_POST, [this](AsyncWebServerRequest* request) {
-        handleClearKeys(request);
-    });
-    server->on("/api/rf/keys", HTTP_GET, [this](AsyncWebServerRequest* request) {
-        handleListKeys(request);
-    });
-    server->on("/api/rf/keys", HTTP_POST, [this](AsyncWebServerRequest* request) {
-        handleSaveKey(request);
-    });
+    server->on("/api/rf/keys/delete", HTTP_POST, FASTBEE_DIRECT_REQUEST(handleDeleteKey(request)));
+    server->on("/api/rf/keys/clear", HTTP_POST, FASTBEE_DIRECT_REQUEST(handleClearKeys(request)));
+    server->on("/api/rf/keys", HTTP_GET, FASTBEE_DIRECT_REQUEST(handleListKeys(request)));
+    server->on("/api/rf/keys", HTTP_POST, FASTBEE_DIRECT_REQUEST(handleSaveKey(request)));
 }
 
 void RfRouteHandler::handleStatus(AsyncWebServerRequest* request)

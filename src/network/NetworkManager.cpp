@@ -13,10 +13,20 @@
 #include "core/AsyncExecTypes.h"
 #include "systems/LoggerSystem.h"
 #include "systems/ConfigStorage.h"
+#include "systems/ConfigTransaction.h"
 #include "systems/RestartDiagnostics.h"
 #include "systems/SystemRebooter.h"
 #include "utils/NetworkUtils.h"
+#include "utils/SharedJsonSerializer.h"
 #include "core/FeatureFlags.h"
+#if FASTBEE_ENABLE_BLE
+#include "network/BLEProvisioner.h"
+#include "network/BleProvisionWindow.h"
+#endif
+#if FASTBEE_ENABLE_WIFI_CSI || FASTBEE_ENABLE_ESP_NOW
+#include "network/WifiTrialRadio.h"
+#include <esp_wifi.h>
+#endif
 #include "core/RuntimeFeatureManager.h"  // 以太网/4G 运行时功能门控
 #include <esp_heap_caps.h>
 #include "systems/HealthMonitor.h"  // WIFI_CONNECT_MIN_DRAM
@@ -59,14 +69,14 @@ static bool normalizeUnsupportedNetworkType(WiFiConfig& config) {
     if (config.networkType == NetworkType::NET_ETHERNET) {
         config.networkType = NetworkType::NET_WIFI;
         changed = true;
-        LOG_WARNING("NetworkManager: Ethernet is not compiled; falling back to WiFi");
+        LOG_WARNING("NetworkManager: Ethernet not built, use WiFi");
     }
 #endif
 #if !FASTBEE_ENABLE_CELLULAR
     if (config.networkType == NetworkType::NET_4G) {
         config.networkType = NetworkType::NET_WIFI;
         changed = true;
-        LOG_WARNING("NetworkManager: cellular adapter is not compiled; falling back to WiFi");
+        LOG_WARNING("NetworkManager: Cellular not built, use WiFi");
     }
 #endif
     return changed;
@@ -153,7 +163,7 @@ FBNetworkManager::FBNetworkManager(AsyncWebServer* webServerPtr)
     wifiConfig = WiFiConfig();
     statusInfo = NetworkStatusInfo();
     if (!_networkTransitionLifetime.available()) {
-        LOG_ERROR("Network transition admission storage unavailable; manager recreation/restart required");
+        LOG_ERROR("Network transition admission storage unavailable. Recreate manager or restart");
     }
     
     // 初始化子模块
@@ -199,12 +209,13 @@ bool FBNetworkManager::initialize() {
 
     // 初始化Preferences（独立 namespace，避免与 ConfigStorage 的 "fastbee" 冲突）
     if (!preferences.begin("net_cfg", false)) {
-        LOG_ERROR("NetworkManager: Failed to initialize preferences");
+        LOG_ERROR("NetworkManager: Preferences init failed");
         return false;
     }
 
     // 加载网络配置
     ets_printf("[NET] Loading network config...\n");
+    std::unique_lock<std::recursive_mutex> configTransaction(FastBee::ConfigTransaction::mutex());
     bool networkConfigNeedsSave = false;
     if (!loadNetworkConfig()) {
         ets_printf("[NET] Using default network configuration\n");
@@ -219,26 +230,21 @@ bool FBNetworkManager::initialize() {
     // enableMDNS；仅当功能文件没有显式 mdns 键时迁移该旧值，之后
     // network.json 中的同名字段只作为兼容镜像。
     auto& runtimeFeatures = FastBee::RuntimeFeatureManager::instance();
-    if (!runtimeFeatures.hasExplicitSetting("mdns")) {
-        bool accepted = runtimeFeatures.setUserEnabled("mdns", wifiConfig.enableMDNS);
-        if (!accepted && wifiConfig.enableMDNS) {
-            // A configuration can move to a build without mDNS.  Persist the
-            // only usable value so the sparse migration does not repeat forever.
-            accepted = runtimeFeatures.setUserEnabled("mdns", false);
-        }
-        if (accepted) {
-            if (!runtimeFeatures.saveCurrentConfig()) {
-                LOG_WARNING("NetworkManager: failed to persist legacy mDNS feature migration");
+    if (!networkReadBlocked_ && !runtimeFeatures.configReadBlocked()) {
+        if (!runtimeFeatures.hasExplicitSetting("mdns")) {
+            if (runtimeFeatures.migrateLegacyMDNS(wifiConfig.enableMDNS) &&
+                !runtimeFeatures.saveCurrentConfig()) {
+                LOG_WARNING("NetworkManager: Legacy mDNS migration unsaved");
             }
         }
-    }
-    const bool configuredMDNS = runtimeFeatures.isUserEnabled("mdns");
-    if (wifiConfig.enableMDNS != configuredMDNS) {
-        wifiConfig.enableMDNS = configuredMDNS;
-        networkConfigNeedsSave = true;
+        const bool configuredMDNS = runtimeFeatures.isUserEnabled("mdns");
+        if (wifiConfig.enableMDNS != configuredMDNS) {
+            wifiConfig.enableMDNS = configuredMDNS;
+            networkConfigNeedsSave = true;
+        }
     }
     if (networkConfigNeedsSave && !saveNetworkConfig()) {
-        LOG_WARNING("NetworkManager: failed to persist normalized network configuration");
+        LOG_WARNING("NetworkManager: Normalized config unsaved");
     }
     
     // 同步冲突检测和故障转移配置到 IPManager
@@ -253,7 +259,7 @@ bool FBNetworkManager::initialize() {
     // 这样可以确保首次启动时用户能通过 AP 模式配网
     if (wifiConfig.networkType == NetworkType::NET_WIFI &&
         wifiConfig.staSSID.isEmpty() && wifiConfig.mode == NetworkMode::NETWORK_STA) {
-        LOG_WARNING("NetworkManager: No staSSID configured, switching from STA to AP mode");
+        LOG_WARNING("NetworkManager: No staSSID, STA -> AP");
         wifiConfig.mode = NetworkMode::NETWORK_AP;
         saveNetworkConfig();
     }
@@ -267,11 +273,12 @@ bool FBNetworkManager::initialize() {
     // 回退逻辑退回 AP 供用户重新配网，不会丢失可达性。
     if (wifiConfig.networkType == NetworkType::NET_WIFI &&
         !wifiConfig.staSSID.isEmpty() && wifiConfig.mode == NetworkMode::NETWORK_AP) {
-        LOG_WARNING("NetworkManager: staSSID present but mode=AP; preferring STA (auto-correct AP->STA)");
+        LOG_WARNING("NetworkManager: staSSID set, mode=AP -> STA");
         wifiConfig.mode = NetworkMode::NETWORK_STA;
         saveNetworkConfig();
     }
 
+    configTransaction.unlock();
     // 初始化子模块
     if (!wifiManager->initialize()) {
         LOG_ERROR("NetworkManager: Failed to initialize WiFi manager");
@@ -284,7 +291,7 @@ bool FBNetworkManager::initialize() {
     }
     
     if (!dnsManager->initialize()) {
-        LOG_ERROR("NetworkManager: Failed to initialize DNS manager");
+        LOG_ERROR("NetworkManager: DNS manager init failed");
         return false;
     }
     dnsManager->setMDNSEnabled(shouldRunMDNS());
@@ -451,7 +458,7 @@ bool FBNetworkManager::initialize() {
                         break;
                     }
                     LOG_WARNING("NetworkManager: STA connection failed, falling back to AP mode");
-                    LOG_WARNING("[NET] STA failed, switching to AP mode...");
+                    LOG_WARNING("[NET] STA failed, trying AP");
                     ets_printf("[NET] STA failed, switching to AP mode...\n");
                     wifiManager->setModeTransitioning(false);
                     // STA 失败后回退到纯 AP 模式，供用户通过 Web 重新配置
@@ -476,7 +483,7 @@ bool FBNetworkManager::initialize() {
                     }
                 }
             } else {
-                LOG_WARNING("NetworkManager: No staSSID configured, starting AP mode");
+                LOG_WARNING("NetworkManager: No staSSID, start AP");
                 wifiManager->setModeTransitioning(false);
                 wifiConfig.mode = NetworkMode::NETWORK_AP;
                 success = startAPMode();
@@ -498,7 +505,7 @@ bool FBNetworkManager::initialize() {
             break;
             
         default:
-            LOG_ERROR("NetworkManager: Unknown network mode, defaulting to AP");
+            LOG_ERROR("NetworkManager: Unknown mode, try AP");
             wifiConfig.mode = NetworkMode::NETWORK_AP;
             success = startAPMode();
             break;
@@ -510,7 +517,7 @@ bool FBNetworkManager::initialize() {
         // 初始化成功，清除连续失败计数器
         preferences.putInt("init_fail_cnt", 0);
     } else {
-        LOG_ERROR("NetworkManager: All network modes failed (check AP config)");
+        LOG_ERROR("NetworkManager: All modes failed. Check AP config");
         // === 最后保障：强制以出厂默认配置启动 AP ===
         ensureLastResortAP();
     }
@@ -519,6 +526,9 @@ bool FBNetworkManager::initialize() {
 }
 
 void FBNetworkManager::disconnect() {
+#if FASTBEE_ENABLE_WIFI_CSI || FASTBEE_ENABLE_ESP_NOW
+    FastBee::WifiTrialRadio::cancel();
+#endif
     LOG_INFO("NetworkManager: Disconnecting all network connections...");
     
     // 停止mDNS
@@ -560,7 +570,13 @@ void FBNetworkManager::disconnect() {
 void FBNetworkManager::resetBootStaRetryScan() {
     if (_bootStaRetryScanInProgress &&
         _bootStaRetryScanState == BootStaRetryScanState::SCANNING) {
+#if FASTBEE_ENABLE_WIFI_CSI || FASTBEE_ENABLE_ESP_NOW
+        esp_wifi_scan_stop();
+#endif
         WiFi.scanDelete();
+#if FASTBEE_ENABLE_WIFI_CSI || FASTBEE_ENABLE_ESP_NOW
+        FastBee::WifiTrialRadio::endScan();
+#endif
     }
     _bootStaRetryScanInProgress = false;
     _bootStaRetryScanState = BootStaRetryScanState::IDLE;
@@ -587,11 +603,11 @@ void FBNetworkManager::updateStaAuthBackoff() {
         WiFiRetryPolicy::authFailureCooldownMs(_consecutiveAuthFailures);
 
     if (_authRetryCooldownMs == 0) {
-        LOG_WARNINGF("[NET] STA auth/association failure reason=%u streak=%u; preserving one fast retry",
+        LOG_WARNINGF("[NET] STA auth/association failure reason=%u streak=%u, 1 fast retry left",
                       (unsigned int)reason,
                       (unsigned int)_consecutiveAuthFailures);
     } else {
-        LOG_WARNINGF("[NET] STA auth/association failure reason=%u streak=%u; cooling down %lums",
+        LOG_WARNINGF("[NET] STA auth/association failure reason=%u streak=%u, cooldown %lums",
                       (unsigned int)reason,
                       (unsigned int)_consecutiveAuthFailures,
                       _authRetryCooldownMs);
@@ -624,6 +640,9 @@ void FBNetworkManager::launchBootStaRetryConnection() {
 }
 
 void FBNetworkManager::startBootStaRetryScan() {
+#if FASTBEE_ENABLE_WIFI_CSI || FASTBEE_ENABLE_ESP_NOW
+    FastBee::WifiTrialRadio::cancel();
+#endif
     // Arduino MODE_NULL destroys the STA/AP esp_netif objects. Release mDNS
     // while those objects are still alive; a later restart otherwise tears
     // down PCBs referencing freed netifs (COM16 reconnect panic, 2026-09-30).
@@ -653,7 +672,7 @@ void FBNetworkManager::handleBootStaRetryScan() {
     if (_bootStaRetryScanState == BootStaRetryScanState::AUTH_COOLDOWN) {
         if (now - _bootStaRetryScanStartedAt < _authRetryCooldownMs) return;
         if (!WiFi.mode(WIFI_MODE_STA)) {
-            LOG_WARNING("NetworkManager: STA driver restart after auth cooldown reported failure");
+            LOG_WARNING("NetworkManager: STA driver restart failed after auth cooldown");
         }
         _bootStaRetryScanState = BootStaRetryScanState::DRIVER_STA_SETTLE;
         _bootStaRetryScanStartedAt = now;
@@ -664,7 +683,7 @@ void FBNetworkManager::handleBootStaRetryScan() {
     if (_bootStaRetryScanState == BootStaRetryScanState::DRIVER_NULL_SETTLE) {
         if (now - _bootStaRetryScanStartedAt < 250UL) return;
         if (!WiFi.mode(WIFI_MODE_STA)) {
-            LOG_WARNING("NetworkManager: STA driver restart reported failure; begin will retry initialization");
+            LOG_WARNING("NetworkManager: STA driver restart failed, begin retries init");
         }
         _bootStaRetryScanState = BootStaRetryScanState::DRIVER_STA_SETTLE;
         _bootStaRetryScanStartedAt = now;
@@ -673,15 +692,34 @@ void FBNetworkManager::handleBootStaRetryScan() {
 
     if (_bootStaRetryScanState == BootStaRetryScanState::DRIVER_STA_SETTLE) {
         if (now - _bootStaRetryScanStartedAt < 500UL) return;
+        // Both the cold start and auth cooldown recreate the Hosted radio.
+        // Keep the existing bounded retry/failover window on an RPC failure.
+        if (!WiFiManager::ensureHostedAutoBand()) {
+            resetBootStaRetryScan();
+            connecting = true;
+            connectingStartTime = millis();
+            return;
+        }
         WiFi.setScanMethod(WIFI_ALL_CHANNEL_SCAN);
         WiFi.setSortMethod(WIFI_CONNECT_AP_BY_SIGNAL);
         WiFi.setSleep(false);
         WiFi.setAutoReconnect(false);
 
+#if FASTBEE_ENABLE_WIFI_CSI || FASTBEE_ENABLE_ESP_NOW
+        if (!FastBee::WifiTrialRadio::beginScan()) {
+            // 预热占用或 无线试验尚未释放时，跳过可选候选扫描，仍按原退避策略重连。
+            resetBootStaRetryScan();
+            launchBootStaRetryConnection();
+            return;
+        }
+#endif
         const int16_t scanStart = WiFi.scanNetworks(true, true);
         if (scanStart == WIFI_SCAN_FAILED) {
             WiFi.scanDelete();
-            LOG_WARNING("[NET] Async boot retry scan unavailable; using automatic AP selection");
+#if FASTBEE_ENABLE_WIFI_CSI || FASTBEE_ENABLE_ESP_NOW
+            FastBee::WifiTrialRadio::endScan();
+#endif
+            LOG_WARNING("[NET] Async boot retry scan unavailable, auto-select AP");
             _bootStaRetryScanInProgress = false;
             _bootStaRetryScanState = BootStaRetryScanState::IDLE;
             _bootStaRetryScanStartedAt = 0;
@@ -703,10 +741,13 @@ void FBNetworkManager::handleBootStaRetryScan() {
     }
 
     const bool scanTimedOut = scanCount == WIFI_SCAN_RUNNING;
+#if FASTBEE_ENABLE_WIFI_CSI || FASTBEE_ENABLE_ESP_NOW
+    if (scanCount < 0) esp_wifi_scan_stop();
+#endif
     if (scanTimedOut) {
         WiFi.scanDelete();
         scanCount = WIFI_SCAN_FAILED;
-        LOG_WARNING("[NET] Async boot retry scan timed out; using automatic AP selection");
+        LOG_WARNING("[NET] Async boot retry scan timeout, auto-select AP");
     }
 
     if (scanCount >= 0) {
@@ -758,6 +799,9 @@ void FBNetworkManager::handleBootStaRetryScan() {
     _bootStaRetryScanInProgress = false;
     _bootStaRetryScanState = BootStaRetryScanState::IDLE;
     _bootStaRetryScanStartedAt = 0;
+#if FASTBEE_ENABLE_WIFI_CSI || FASTBEE_ENABLE_ESP_NOW
+    FastBee::WifiTrialRadio::endScan();
+#endif
     launchBootStaRetryConnection();
 }
 
@@ -888,7 +932,7 @@ void FBNetworkManager::update() {
             }
 #endif
         } else if (!activeConnected && wasConnected) {
-            LOG_WARNING("NetworkManager: active network disconnected");
+            LOG_WARNING("NetworkManager: Active link down");
             statusInfo.status = NetworkStatus::DISCONNECTED;
             triggerEvent(NetworkStatus::DISCONNECTED, "Network disconnected");
 #if FASTBEE_ENABLE_ETHERNET
@@ -1152,12 +1196,18 @@ void FBNetworkManager::update() {
             // 冲突确认后自动回退 DHCP 并重连（IPManager::performFailover 仅维护计数，
             // 真正的切换动作需要 NetworkManager 层持久化配置并重新发起连接）
             if (ipManager->checkIPConflict() && wifiConfig.autoFailover) {
-                LOG_WARNING("NetworkManager: Static IP conflict confirmed, falling back to DHCP");
-                LOG_WARNING("[NET] IP conflict detected! Switching to DHCP and reconnecting...");
-                statusInfo.conflictDetected = true;
-                wifiConfig.ipConfigType = IPConfigType::DHCP;
-                saveNetworkConfig();  // 持久化，避免重启后再次陷入同一冲突
-                connectToWiFi();
+                std::unique_lock<std::recursive_mutex> transaction(
+                    FastBee::ConfigTransaction::mutex(), std::try_to_lock);
+                if (transaction.owns_lock() && wifiConfig.autoFailover &&
+                    wifiConfig.ipConfigType == IPConfigType::STATIC) {
+                    LOG_WARNING("NetworkManager: Static IP conflict, use DHCP");
+                    LOG_WARNING("[NET] IP conflict, DHCP reconnect");
+                    statusInfo.conflictDetected = true;
+                    wifiConfig.ipConfigType = IPConfigType::DHCP;
+                    saveNetworkConfig();  // 持久化，避免重启后再次陷入同一冲突
+                    transaction.unlock();
+                    connectToWiFi();
+                }
             }
         }
         lastConflictCheck = currentTime;
@@ -1225,7 +1275,7 @@ void FBNetworkManager::update() {
         // 旧逻辑一次失败即回退 AP，之后探测退避过长，设备可长期卡在 AP。
         if (_bootConnectRetries < BOOT_STA_MAX_RETRIES) {
             _bootConnectRetries++;
-            LOG_WARNINGF("[NET] STA boot retry %d/%d: resetting WiFi driver and reconnecting...",
+            LOG_WARNINGF("[NET] STA boot retry %d/%d: reset WiFi driver, reconnect",
                           (int)_bootConnectRetries, (int)BOOT_STA_MAX_RETRIES);
             LOGGER.infof("NetworkManager: STA boot timeout, retry %d/%d",
                          (int)_bootConnectRetries, (int)BOOT_STA_MAX_RETRIES);
@@ -1251,7 +1301,7 @@ void FBNetworkManager::update() {
             }
             // 非阻塞模式：重试全部失败后回退到 AP 模式，供用户通过 Web 重新配置
             LOG_WARNING("NetworkManager: STA timeout (non-blocking), falling back to AP mode");
-            LOG_WARNING("[NET] STA timeout, switching to AP mode...");
+            LOG_WARNING("[NET] STA timeout, trying AP");
             ets_printf("[NET] STA timeout, switching to AP mode...\n");
             wifiManager->setModeTransitioning(false);
             if (startAPMode()) {
@@ -1339,7 +1389,7 @@ void FBNetworkManager::update() {
             wifiConfig.autoFailover &&
             (currentTime - _staDisconnectedSince) >= STA_LOST_REBOOT_MS &&
             !SystemRebooter::isScheduled()) {
-            LOG_WARNING("NetworkManager: STA disconnected too long, scheduling reboot for AP fallback");
+            LOG_WARNING("NetworkManager: STA down too long, reboot to AP pending");
             SystemRebooter::scheduleReboot(
                 "STA lost too long, reboot for AP fallback",
                 1000UL,
@@ -1444,11 +1494,14 @@ void FBNetworkManager::update() {
         }
 
         if (zombieFailCount >= 3) {
-            LOG_WARNING("NetworkManager: WiFi zombie detected! Forcing reconnect...");
+            LOG_WARNING("NetworkManager: WiFi zombie, forced reconnect");
             zombieFailCount = 0;
             wasConnected = false;               // 标记断开，供状态跳变检测
             statusInfo.reconnectAttempts = 0;   // 以最短退避间隔重连
             lastReconnectAttempt = 0;           // 允许下一次 update() 立即发起重连
+#if FASTBEE_ENABLE_WIFI_CSI || FASTBEE_ENABLE_ESP_NOW
+            FastBee::WifiTrialRadio::cancel();
+#endif
             WiFi.disconnect(false);             // 断开僵尸 STA 连接
             // 不在此阻塞等待/重连：交给 update() 的非阻塞指数退避重连分支（L755-769）
             // 处理，避免在 loopTask 上阻塞 200ms+
@@ -1470,7 +1523,18 @@ bool FBNetworkManager::loadNetworkConfig() {
     auto loadFromFile = [this](const char* path) -> bool {
         LOG_DEBUGF("NetworkManager: Trying to load config from %s", path);
         JsonDocument doc;
-        if (!ConfigStorage::getInstance().loadJSONConfig(path, doc)) {
+        auto& storage = ConfigStorage::getInstance();
+        auto result = storage.loadJSONConfigChecked(path, doc);
+        if (result == ConfigStorage::JsonLoad::Unavailable) {
+            result = storage.loadJSONConfigChecked(path, doc);
+        }
+        networkReadBlocked_ = result == ConfigStorage::JsonLoad::Unavailable;
+        if (networkReadBlocked_) {
+            LOG_WARNING("NetworkManager: Config temporarily unreadable, automatic writes blocked");
+            return false;
+        }
+        if (result == ConfigStorage::JsonLoad::Missing) return false;
+        if (result != ConfigStorage::JsonLoad::Ok) {
             LOGGER.errorf("NetworkManager: Primary and backup config invalid (%s)", path);
             return false;
         }
@@ -1566,19 +1630,12 @@ bool FBNetworkManager::loadNetworkConfig() {
         return true;
     };
 
-    // 从 /config/network.json 加载配置
-    LOG_DEBUGF("NetworkManager: Checking if %s exists", NETWORK_CONFIG_FILE);
-    if (LittleFS.exists(NETWORK_CONFIG_FILE) ||
-        LittleFS.exists(String(NETWORK_CONFIG_FILE) + ".bak")) {
-        LOG_DEBUG("NetworkManager: network.json found, loading...");
-        if (loadFromFile(NETWORK_CONFIG_FILE)) {
-            LOG_INFO("NetworkManager: Config loaded from JSON file");
-            return true;
-        }
-        LOG_WARNING("NetworkManager: Failed to load from JSON, trying NVS fallback");
-    } else {
-        LOG_DEBUG("NetworkManager: network.json not found");
+    // exists() 也可能因内存或句柄不足而返回 false，不可据此判定首次启动。
+    if (loadFromFile(NETWORK_CONFIG_FILE)) {
+        LOG_INFO("NetworkManager: Config loaded from JSON file");
+        return true;
     }
+    if (networkReadBlocked_) return false;
 
     // 回退：从 NVS 加载
     if (!preferences.isKey("initialized")) {
@@ -1654,6 +1711,7 @@ bool FBNetworkManager::loadNetworkConfig() {
 }
 
 bool FBNetworkManager::saveNetworkConfig() {
+    if (networkReadBlocked_) return false;
     // 构建 JSON内容共用
     JsonDocument doc;
     FastBee::setFixedJsonField(doc, "version", 1);
@@ -1782,6 +1840,9 @@ bool FBNetworkManager::saveNetworkConfig() {
 }
 
 bool FBNetworkManager::startAPMode() {
+#if FASTBEE_ENABLE_WIFI_CSI || FASTBEE_ENABLE_ESP_NOW
+    FastBee::WifiTrialRadio::cancel();
+#endif
     // mDNS owns sockets bound to the current Wi-Fi netif.  A direct STA -> AP
     // mode switch while the mDNS service task is still unwinding can leave it
     // dereferencing the old netif (classic ESP32 reports LoadProhibited from
@@ -1820,13 +1881,14 @@ bool FBNetworkManager::ensureLastResortAP() {
     if (WiFi.getMode() & WIFI_AP) {
         IPAddress apIP = WiFi.softAPIP();
         if (apIP != IPAddress(0, 0, 0, 0)) {
-            return true;
+            return WiFiManager::ensureHostedAutoBand();
         }
     }
 
-    LOG_WARNING("NetworkManager: All network paths failed. Starting last-resort AP...");
+    LOG_WARNING("NetworkManager: All paths failed, try last-resort AP");
     WiFi.mode(WIFI_AP);
     delay(100);
+    if (!WiFiManager::ensureHostedAutoBand()) return false;
     // 生成唯一 SSID，避免多台设备同名热点在 WiFi 列表中只显示一个
     String lastResortSSID = "fastbee-" + String(wifiManager->getChipID().substring(0, 6));
     if (WiFi.softAP(lastResortSSID.c_str(), "12345678", 6, 0, 4)) {
@@ -1841,11 +1903,11 @@ bool FBNetworkManager::ensureLastResortAP() {
     }
 
     // AP 也失败，记录失败次数并重启重试
-    LOG_ERROR("NetworkManager: CRITICAL - Last-resort AP failed, scheduling restart...");
+    LOG_ERROR("NetworkManager: CRITICAL - Last-resort AP failed, restart pending");
     int failCount = preferences.getInt("init_fail_cnt", 0) + 1;
     preferences.putInt("init_fail_cnt", failCount);
     if (failCount >= 3) {
-        LOG_ERROR("NetworkManager: 3 consecutive init failures, clearing network config to factory defaults...");
+        LOG_ERROR("NetworkManager: 3 consecutive init failures, reset network to defaults");
         preferences.clear();
         preferences.putInt("init_fail_cnt", 0);
     }
@@ -1941,6 +2003,9 @@ bool FBNetworkManager::connectToWiFi() {
     }
 
     // 重置故障转移状态
+#if FASTBEE_ENABLE_WIFI_CSI || FASTBEE_ENABLE_ESP_NOW
+    FastBee::WifiTrialRadio::cancel();
+#endif
     wifiManager->setNetworkConfig(wifiConfig);
     WiFi.disconnect(false);
     delay(150);
@@ -1950,7 +2015,7 @@ bool FBNetworkManager::connectToWiFi() {
     // 配置网络
     if (wifiConfig.ipConfigType == IPConfigType::STATIC) {
         if (!wifiManager->configureStaticIP()) {
-            LOG_WARNING("NetworkManager: Static IP configuration failed");
+            LOG_WARNING("NetworkManager: Static IP setup failed");
             return false;
         }
     } else if (wifiConfig.ipConfigType == IPConfigType::DHCP) {
@@ -2002,7 +2067,7 @@ bool FBNetworkManager::connectToWiFiBlocking() {
     // 配置 IP 模式
     if (wifiConfig.ipConfigType == IPConfigType::STATIC) {
         if (!wifiManager->configureStaticIP()) {
-            LOG_WARNING("NetworkManager: Static IP config failed, using DHCP");
+            LOG_WARNING("NetworkManager: Static IP failed, try DHCP");
             wifiManager->configureDHCP();
         }
     } else {
@@ -2034,6 +2099,9 @@ bool FBNetworkManager::connectToWiFiBlocking() {
 }
 
 void FBNetworkManager::disconnectWiFi() {
+#if FASTBEE_ENABLE_WIFI_CSI || FASTBEE_ENABLE_ESP_NOW
+    FastBee::WifiTrialRadio::cancel();
+#endif
     if (dnsManager) dnsManager->stopMDNS();
     wifiManager->disconnectWiFi();
     connecting = false;
@@ -2087,19 +2155,17 @@ void FBNetworkManager::stopMDNS() {
 // ---------------------------------------------------------------------------
 
 bool FBNetworkManager::beginWifiProvisioning(const String& ssid, const String& password,
-                                             String& error) {
+                                             String& error, uint32_t* serialTrial
+#if FASTBEE_ENABLE_BLE
+                                             , uint32_t bleWindow
+#endif
+                                             ) {
     error = "";
     if (ssid.isEmpty() || !NetworkUtils::isValidSSID(ssid)) {
         error = "invalid_ssid";
         return false;
     }
-    // 驱动状态快速查询（非阻塞），在锁外完成
-    const wifi_mode_t mode = WiFi.getMode();
-    const wl_status_t linkStatus = WiFi.status();
-    const bool provisioningContext =
-        (mode == WIFI_MODE_AP) ||
-        (mode == WIFI_MODE_APSTA && linkStatus != WL_CONNECTED) ||
-        (mode == WIFI_MODE_STA && linkStatus != WL_CONNECTED);
+    wl_status_t linkStatus;
 
     // 与 updateConfig 相同的资源互斥：试连状态检查与变更必须相对其他
     // 配置写入（updateConfig）原子，避免试连中途被并发配置保存触发整网重启。
@@ -2115,11 +2181,35 @@ bool FBNetworkManager::beginWifiProvisioning(const String& ssid, const String& p
             error = "unsupported_network";
             return false;
         }
-        if (!provisioningContext) {
+        // Sample after the bounded lock wait. Only non-blocking status reads
+        // belong here, all radio operations remain outside the lock.
+        const wifi_mode_t mode = WiFi.getMode();
+        linkStatus = WiFi.status();
+#if FASTBEE_ENABLE_BLE
+        if (bleWindow && (!serialTrial || networkReadBlocked_ || mode != WIFI_MODE_AP || _apFallbackAuto ||
+            wifiConfig.mode != NetworkMode::NETWORK_AP || !wifiConfig.staSSID.isEmpty() ||
+            !wifiConfig.staPassword.isEmpty() || !wifiConfig.networks.empty() ||
+            !BLEProvisioner::validWindow(bleWindow))) {
+            error = "invalid_state";
+            return false;
+        }
+#endif
+        if ((mode != WIFI_MODE_AP && mode != WIFI_MODE_APSTA) || linkStatus == WL_CONNECTED) {
             error = "invalid_state";
             return false;
         }
         if (_wifiProvState == WifiProvisioningState::CONNECTING) {
+#if FASTBEE_ENABLE_BLE
+            if (_wifiProvBleWindow) {
+                error = "PROVISION_IN_PROGRESS";
+                return false;
+            }
+#endif
+            // Only a new serial trial may be correlated to its request ID.
+            if (serialTrial) {
+                error = "PROVISION_IN_PROGRESS";
+                return false;
+            }
             // 单航班：试连进行中，重复提交复用当前尝试，不重启连接
             return true;
         }
@@ -2137,8 +2227,19 @@ bool FBNetworkManager::beginWifiProvisioning(const String& ssid, const String& p
         connecting = false;
         connectingStartTime = 0;
 
+        if (!++_wifiProvTrial) ++_wifiProvTrial;
+        if (serialTrial) *serialTrial = _wifiProvTrial;
         _wifiProvSsid = ssid;
         _wifiProvPassword = password;
+#if FASTBEE_ENABLE_BLE
+        if (_wifiProvSsid != ssid || _wifiProvPassword != password) {
+            _wifiProvSsid = "";
+            _wifiProvPassword = "";
+            error = "no_memory";
+            return false;
+        }
+        _wifiProvBleWindow = bleWindow;
+#endif
         _wifiProvError = "";
         _wifiProvApOnly = (mode == WIFI_MODE_AP);
         _wifiProvStartedAt = millis();
@@ -2152,6 +2253,9 @@ bool FBNetworkManager::beginWifiProvisioning(const String& ssid, const String& p
     // （见 test_source_code_no_apsta_mode_in_network_manager）。
     // STA.connect() 不会清除上一轮 NO_SSID/CONNECT_FAILED；先按常规联网入口
     // 断开并等待驱动退出旧状态，避免 update 在新一轮首个事件前误判失败。
+#if FASTBEE_ENABLE_WIFI_CSI || FASTBEE_ENABLE_ESP_NOW
+    FastBee::WifiTrialRadio::cancel();
+#endif
     if (linkStatus != WL_DISCONNECTED) {
         WiFi.disconnect(false);
         delay(100);
@@ -2160,17 +2264,83 @@ bool FBNetworkManager::beginWifiProvisioning(const String& ssid, const String& p
         wifiManager->clearLastDisconnectReason();
     }
     WiFi.begin(ssid.c_str(), password.c_str());
-    LOG_INFOF("[Provision] WiFi trial started: SSID=%s", ssid.c_str());
+    LOG_INFO("[Provision] WiFi trial started");
     return true;
 }
+
+// Serial polling and updateWifiProvisioning share the framework loop. Web
+// submissions take the same lock when replacing the trial and its error.
+bool FBNetworkManager::readWifiProvisioningTrial(uint32_t trial, WifiProvisioningState& state, String& error) const {
+    const auto mutex = PeripheralManager::getInstance().getMutex();
+    RecursiveMutexGuard lock(mutex, 0);
+    if (mutex && !lock.isLocked()) return false;
+    state = trial && trial == _wifiProvTrial ? _wifiProvState : WifiProvisioningState::IDLE;
+    if (state == WifiProvisioningState::FAILED) error = _wifiProvError;
+    return true;
+}
+
+#if FASTBEE_ENABLE_BLE
+// Called with both configuration and peripheral ownership. Preserve all
+// unrelated fields, including data owned by other versions. No NVS fallback.
+bool FBNetworkManager::commitBleTrial() {
+    if (networkReadBlocked_ || _apFallbackAuto || wifiConfig.mode != NetworkMode::NETWORK_AP ||
+        wifiConfig.networkType != NetworkType::NET_WIFI || !wifiConfig.staSSID.isEmpty() ||
+        !wifiConfig.staPassword.isEmpty() || !wifiConfig.networks.empty()) return false;
+    JsonDocument doc;
+    auto& storage = ConfigStorage::getInstance();
+    if (storage.loadJSONConfigChecked(NETWORK_CONFIG_FILE, doc) != ConfigStorage::JsonLoad::Ok ||
+        !doc.is<JsonObject>() || doc.overflowed()) return false;
+    JsonObjectConst original = doc.as<JsonObjectConst>();
+    const auto blank = [](JsonVariantConst v) {
+        return v.isNull() || (v.is<const char*>() && !v.as<JsonString>().size());
+    };
+    if (!original["mode"].is<uint8_t>() ||
+        original["mode"].as<uint8_t>() != static_cast<uint8_t>(NetworkMode::NETWORK_AP) ||
+        (!original["networkType"].isNull() && (!original["networkType"].is<uint8_t>() ||
+            original["networkType"].as<uint8_t>() != static_cast<uint8_t>(NetworkType::NET_WIFI))) ||
+        !blank(original["staSSID"]) || !blank(original["staPassword"]) ||
+        (!original["networks"].isNull() && (!original["networks"].is<JsonArrayConst>() ||
+            original["networks"].size())) ||
+        !original["apPassword"].is<const char*>() || original["apPassword"] != wifiConfig.apPassword)
+        return false;
+    String name(_wifiProvSsid), secret(_wifiProvPassword);
+    if (name != _wifiProvSsid || secret != _wifiProvPassword) return false;
+    doc["staSSID"] = name;
+    doc["staPassword"] = secret;
+    doc["mode"] = static_cast<uint8_t>(NetworkMode::NETWORK_STA);
+    if (doc.overflowed() || !BLEProvisioner::validWindow(_wifiProvBleWindow) ||
+        millis() - _wifiProvStartedAt >= FastBee::BleProvisionWindow::joinMs) return false;
+    if (!BLEProvisioner::claimCommit(_wifiProvBleWindow)) return false;
+    const bool saved = storage.saveJSONConfig(NETWORK_CONFIG_FILE, doc);
+    BLEProvisioner::committed(_wifiProvBleWindow, saved);
+    if (!saved) return false;
+    wifiConfig.staSSID = std::move(name);
+    wifiConfig.staPassword = std::move(secret);
+    wifiConfig.mode = NetworkMode::NETWORK_STA;
+    return true;
+}
+#endif
 
 void FBNetworkManager::updateWifiProvisioning(uint32_t nowMs) {
     if (_wifiProvState == WifiProvisioningState::CONNECTING) {
         const uint32_t timeoutMs = wifiConfig.connectTimeout < WIFI_PROV_MIN_TIMEOUT_MS
             ? WIFI_PROV_MIN_TIMEOUT_MS : wifiConfig.connectTimeout;
+#if FASTBEE_ENABLE_BLE
+        if (_wifiProvBleWindow && (!BLEProvisioner::validWindow(_wifiProvBleWindow) ||
+                nowMs - _wifiProvStartedAt >= FastBee::BleProvisionWindow::joinMs)) {
+            failWifiProvisioning("trial_expired", nowMs);
+            return;
+        }
+#endif
         const wl_status_t linkStatus = WiFi.status();
         if (linkStatus == WL_CONNECTED) {
             const IPAddress ip = WiFi.localIP();
+#if FASTBEE_ENABLE_BLE
+            if (_wifiProvBleWindow && WiFi.SSID() != _wifiProvSsid) {
+                failWifiProvisioning("target_mismatch", nowMs);
+                return;
+            }
+#endif
             if (ip != IPAddress(0, 0, 0, 0)) {
                 // 与 updateConfig 同一资源互斥：wifiConfig 变更与 saveNetworkConfig()
                 // 必须相对其他配置写入原子，避免并发写覆盖或中途触发整网重启。
@@ -2178,8 +2348,11 @@ void FBNetworkManager::updateWifiProvisioning(uint32_t nowMs) {
                 const auto resourceMutex = PeripheralManager::getInstance().getMutex();
                 bool saved = false;
                 {
-                    RecursiveMutexGuard resourceLock(resourceMutex, pdMS_TO_TICKS(500));
-                    if (resourceMutex && !resourceLock.isLocked()) {
+                    std::unique_lock<std::recursive_mutex> transaction(
+                        FastBee::ConfigTransaction::mutex(), std::try_to_lock);
+                    RecursiveMutexGuard resourceLock(transaction.owns_lock() ? resourceMutex : nullptr, 0);
+                    if (!transaction.owns_lock() || (resourceMutex && !resourceLock.isLocked())) {
+                        if (transaction.owns_lock()) transaction.unlock();
                         // 配置写入繁忙：下一 tick 重试；仍受同一有界超时约束
                         if (nowMs - _wifiProvStartedAt >= timeoutMs) {
                             failWifiProvisioning("timeout", nowMs);
@@ -2187,19 +2360,25 @@ void FBNetworkManager::updateWifiProvisioning(uint32_t nowMs) {
                         return;
                     }
                     // 先持久化最终 STA 配置；保存失败不进入成功
-                    WiFiConfig finalConfig = wifiConfig;
-                    finalConfig.staSSID = _wifiProvSsid;
-                    finalConfig.staPassword = _wifiProvPassword;
-                    finalConfig.mode = NetworkMode::NETWORK_STA;
-                    const WiFiConfig previousConfig = wifiConfig;
-                    wifiConfig = finalConfig;
-                    saved = saveNetworkConfig();
-                    if (!saved) {
-                        wifiConfig = previousConfig;
+#if FASTBEE_ENABLE_BLE
+                    if (_wifiProvBleWindow) saved = commitBleTrial();
+                    else
+#endif
+                    {
+                        WiFiConfig finalConfig = wifiConfig;
+                        finalConfig.staSSID = _wifiProvSsid;
+                        finalConfig.staPassword = _wifiProvPassword;
+                        finalConfig.mode = NetworkMode::NETWORK_STA;
+                        const WiFiConfig previousConfig = wifiConfig;
+                        wifiConfig = finalConfig;
+                        saved = saveNetworkConfig();
+                        if (!saved) {
+                            wifiConfig = previousConfig;
+                        }
                     }
                 }
                 if (!saved) {
-                    LOG_ERROR("[Provision] WiFi trial connected but config persist failed");
+                    LOG_ERROR("[Provision] WiFi trial connected, config save failed");
                     failWifiProvisioning("save_failed", nowMs);
                     return;
                 }
@@ -2263,7 +2442,6 @@ void FBNetworkManager::updateWifiProvisioning(uint32_t nowMs) {
 
 void FBNetworkManager::failWifiProvisioning(const char* safeCode, uint32_t nowMs) {
     LOG_WARNINGF("[Provision] WiFi trial failed: %s", safeCode);
-    _wifiProvState = WifiProvisioningState::FAILED;
     _wifiProvError = safeCode;
     _wifiProvFinishedAt = nowMs;
     _wifiProvPassword = "";  // 失败落定，立即清除内存中的试连密码
@@ -2276,6 +2454,7 @@ void FBNetworkManager::failWifiProvisioning(const char* safeCode, uint32_t nowMs
     if (statusInfo.status != NetworkStatus::CONNECTED) {
         statusInfo.status = NetworkStatus::AP_MODE;
     }
+    _wifiProvState = WifiProvisioningState::FAILED;
 }
 
 
@@ -2356,6 +2535,9 @@ bool FBNetworkManager::staRetryDue(uint32_t now, uint32_t intervalMs) const {
 }
 
 void FBNetworkManager::attemptReconnect() {
+#if FASTBEE_ENABLE_WIFI_CSI || FASTBEE_ENABLE_ESP_NOW
+    FastBee::WifiTrialRadio::cancel();
+#endif
     // 重连次数限制：达到最大次数后回退到纯 AP 模式供用户配置
     if (statusInfo.reconnectAttempts >= wifiConfig.maxReconnectAttempts) {
         if (!wifiConfig.autoFailover && !wifiConfig.staSSID.isEmpty()) {
@@ -2367,7 +2549,7 @@ void FBNetworkManager::attemptReconnect() {
             WiFi.disconnect(false);
             return;
         }
-        LOG_WARNING("NetworkManager: Max reconnect attempts reached; switching to AP mode");
+        LOG_WARNING("NetworkManager: Reconnect limit, try AP");
         
         // 断开当前 STA 连接
         if (dnsManager) dnsManager->stopMDNS();
@@ -2382,7 +2564,7 @@ void FBNetworkManager::attemptReconnect() {
                 WiFi.softAPIP().toString().c_str(),
                 wifiConfig.apSSID.c_str(),
                 wifiConfig.apPassword.length());
-            LOG_WARNING("[WiFi] AP fallback active - STA reconnect disabled until user reconfigures");
+            LOG_WARNING("[WiFi] AP fallback active. Reconfigure to resume STA retries");
             LOG_INFO("NetworkManager: AP fallback active, STA reconnect paused");
             
             // 切换到 AP 模式，停止自动重连
@@ -2395,7 +2577,7 @@ void FBNetworkManager::attemptReconnect() {
             _apProbeFailCount = 0;
             statusInfo.status = NetworkStatus::AP_MODE;
         } else {
-            LOG_ERROR("NetworkManager: Failed to start AP mode after STA failure");
+            LOG_ERROR("NetworkManager: STA failed, AP start failed");
             statusInfo.reconnectAttempts = 0;
             lastReconnectAttempt = millis();
             _apStartFailed = true;
@@ -2426,6 +2608,14 @@ void FBNetworkManager::attemptReconnect() {
 }
 
 void FBNetworkManager::resetApModeWifiProbe() {
+#if FASTBEE_ENABLE_WIFI_CSI || FASTBEE_ENABLE_ESP_NOW
+    // 仅外部中止仍处于 SCANNING 的探测。正常完成与超时均已释放占位。
+    if (_apProbeState == ApProbeState::SCANNING) {
+        esp_wifi_scan_stop();
+        WiFi.scanDelete();
+        FastBee::WifiTrialRadio::endScan();
+    }
+#endif
     _apProbeInProgress = false;
     _apProbeState = ApProbeState::IDLE;
     _apProbeCandidateCount = 0;
@@ -2462,12 +2652,21 @@ void FBNetworkManager::handleApModeWifiProbe() {
         _apProbeCandidateCount = 0;
         _apProbeAttempt = 0;
         _apProbeStateSince = now;
+#if FASTBEE_ENABLE_WIFI_CSI || FASTBEE_ENABLE_ESP_NOW
+        if (!FastBee::WifiTrialRadio::beginScan()) {
+            resetApModeWifiProbe();
+            return;
+        }
+#endif
         const int16_t scanStart = WiFi.scanNetworks(true, true);
         if (scanStart == WIFI_SCAN_FAILED) {
             WiFi.scanDelete();
             WiFi.enableSTA(false);
+#if FASTBEE_ENABLE_WIFI_CSI || FASTBEE_ENABLE_ESP_NOW
+            FastBee::WifiTrialRadio::endScan();
+#endif
             _apProbeFailCount++;
-            LOG_WARNINGF("[WiFi-AP] Async pre-scan failed (#%d), keeping AP",
+            LOG_WARNINGF("[WiFi-AP] Async pre-scan #%d failed, AP kept",
                           _apProbeFailCount);
             resetApModeWifiProbe();
             return;
@@ -2485,10 +2684,17 @@ void FBNetworkManager::handleApModeWifiProbe() {
             return;
         }
         if (scanCount < 0) {
+#if FASTBEE_ENABLE_WIFI_CSI || FASTBEE_ENABLE_ESP_NOW
+            esp_wifi_scan_stop();
+#endif
             WiFi.scanDelete();
             WiFi.enableSTA(false);  // async scan temporarily enabled APSTA
+#if FASTBEE_ENABLE_WIFI_CSI || FASTBEE_ENABLE_ESP_NOW
+            _apProbeState = ApProbeState::IDLE;
+            FastBee::WifiTrialRadio::endScan();
+#endif
             _apProbeFailCount++;
-            LOG_WARNINGF("[WiFi-AP] Async pre-scan timed out/failed (#%d), keeping AP",
+            LOG_WARNINGF("[WiFi-AP] Async pre-scan #%d timeout/failure, AP kept",
                           _apProbeFailCount);
             resetApModeWifiProbe();
             return;
@@ -2527,6 +2733,10 @@ void FBNetworkManager::handleApModeWifiProbe() {
         }
         WiFi.scanDelete();
         WiFi.enableSTA(false);  // restore pure AP after async APSTA scan
+#if FASTBEE_ENABLE_WIFI_CSI || FASTBEE_ENABLE_ESP_NOW
+        _apProbeState = ApProbeState::IDLE;
+        FastBee::WifiTrialRadio::endScan();
+#endif
         LOG_INFOF("[WiFi-AP] Pre-scan: %d networks, SSID '%s' %s (%u candidate%s)",
                       (int)scanCount,
                       wifiConfig.staSSID.c_str(),
@@ -2598,6 +2808,11 @@ void FBNetworkManager::handleApModeWifiProbe() {
 
     if (_apProbeState == ApProbeState::STA_SETTLE) {
         if ((now - _apProbeStateSince) < AP_PROBE_STA_SETTLE_MS) return;
+        if (!WiFiManager::ensureHostedAutoBand()) {
+            _apProbeState = ApProbeState::RESTORE_AP;
+            _apProbeStateSince = millis();
+            return;
+        }
         // Mesh/中继网络可能使用动态的本地管理 BSSID。第一次尝试必须让驱动
         // 自动选择，避免把扫描瞬间得到的弱/过期节点固定下来；自动选择失败
         // 后才轮换扫描到的候选，作为有界的兜底策略。
@@ -2694,7 +2909,7 @@ void FBNetworkManager::handleApModeWifiProbe() {
                          wifiConfig.apSSID.c_str(),
                          WiFi.softAPIP().toString().c_str());
         } else {
-            LOG_ERROR("[WiFi-AP] AP restart failed after probe, activating last-resort AP");
+            LOG_ERROR("[WiFi-AP] Post-probe AP restart failed, try last-resort AP");
             ensureLastResortAP();
         }
         _apProbeFailCount++;
@@ -2703,7 +2918,7 @@ void FBNetworkManager::handleApModeWifiProbe() {
                          _apProbeFailCount,
                          (unsigned long)(AP_PROBE_BACKOFF_MS / 60000));
         }
-        LOG_WARNINGF("[WiFi-AP] Probe failed (#%d), AP restored, next probe in %lumin",
+        LOG_WARNINGF("[WiFi-AP] Probe #%d failed, AP restored, retry in %lumin",
                       _apProbeFailCount,
                       (unsigned long)((_apProbeFailCount >= AP_PROBE_BACKOFF_THRESHOLD
                           ? AP_PROBE_BACKOFF_MS : AP_PROBE_INTERVAL_MS) / 60000));
@@ -2756,6 +2971,9 @@ void FBNetworkManager::patchStatusInfoWithWiFiLink(NetworkStatusInfo& info) cons
 }
 
 String FBNetworkManager::scanNetworks() {
+#if FASTBEE_ENABLE_WIFI_CSI || FASTBEE_ENABLE_ESP_NOW
+    if (!FastBee::WifiTrialRadio::beginScan()) return String();
+#endif
     // 使用异步扫描 + 定时 yield，避免阻塞 Web 服务器
     int numNetworks = WiFi.scanNetworks(true);  // async=true
     if (numNetworks == WIFI_SCAN_RUNNING || numNetworks == WIFI_SCAN_FAILED) {
@@ -2776,6 +2994,9 @@ String FBNetworkManager::scanNetworks() {
         }
     }
 
+#if FASTBEE_ENABLE_WIFI_CSI || FASTBEE_ENABLE_ESP_NOW
+    if (numNetworks < 0) esp_wifi_scan_stop();
+#endif
     if (numNetworks < 0) numNetworks = 0;
 
     StaticJsonDocument<2048> doc;
@@ -2806,6 +3027,9 @@ String FBNetworkManager::scanNetworks() {
         FastBee::setFixedJsonField(network, "bssid", WiFi.BSSIDstr(i));
     }
     WiFi.scanDelete();  // 释放扫描结果内存
+#if FASTBEE_ENABLE_WIFI_CSI || FASTBEE_ENABLE_ESP_NOW
+    FastBee::WifiTrialRadio::endScan();
+#endif
 
     // The returned String owns the only output buffer. A failed scan encoding
     // must not be confused with a valid, empty list of networks.
@@ -2820,7 +3044,7 @@ String FBNetworkManager::scanNetworks() {
             return value.concat(reinterpret_cast<const char*>(bytes), count) ? count : 0;
         }
     } writer{result};
-    const size_t written = serializeJson(doc, writer);
+    const size_t written = FastBee::serializeJsonShared(doc, writer);
     if (written != expected || result.length() != expected) return String();
     return result;
 }
@@ -2831,17 +3055,27 @@ bool FBNetworkManager::connectToNetwork(const String& ssid, const String& passwo
         return false;
     }
 
+    std::unique_lock<std::recursive_mutex> transaction(
+        FastBee::ConfigTransaction::mutex(), std::try_to_lock);
+    if (!transaction.owns_lock()) return false;
     wifiConfig.staSSID = ssid;
     wifiConfig.staPassword = password;
+    saveNetworkConfig();
+    transaction.unlock();
 
     // 同步设置 WiFiManager 的配置
     wifiManager->setNetworkConfig(wifiConfig);
 
-    saveNetworkConfig();
+#if FASTBEE_ENABLE_WIFI_CSI || FASTBEE_ENABLE_ESP_NOW
+    FastBee::WifiTrialRadio::cancel();
+#endif
     return wifiManager->connectToWiFi();
 }
 
 void FBNetworkManager::disconnectNetwork() {
+#if FASTBEE_ENABLE_WIFI_CSI || FASTBEE_ENABLE_ESP_NOW
+    FastBee::WifiTrialRadio::cancel();
+#endif
     if (dnsManager) dnsManager->stopMDNS();
     wifiManager->disconnectWiFi();
 }
@@ -2867,6 +3101,11 @@ bool FBNetworkManager::restartNetwork(bool* deferred) {
         if (deferred) *deferred = true;
         return false;
     }
+#if FASTBEE_ENABLE_WIFI_CSI || FASTBEE_ENABLE_ESP_NOW
+    FastBee::WifiTrialRadio::cancel();
+    resetBootStaRetryScan();
+    resetApModeWifiProbe();
+#endif
     char modeBuf[64];
     snprintf(modeBuf, sizeof(modeBuf), "NetworkManager: Restarting network (mode: %d)...", (int)wifiConfig.mode);
     LOG_INFO(modeBuf);
@@ -2888,7 +3127,7 @@ bool FBNetworkManager::restartNetwork(bool* deferred) {
         delay(100);
         wifiManager->setNetworkConfig(wifiConfig);
         if (!wifiManager->startAPMode()) {
-            LOG_ERROR("NetworkManager: Failed to start AP mode");
+            LOG_ERROR("NetworkManager: AP start failed");
             wifiManager->setModeTransitioning(false);
             return false;
         }
@@ -3174,6 +3413,24 @@ String FBNetworkManager::getConfigJSON() {
     return result;
 }
 
+bool FBNetworkManager::saveMDNSMirror(bool enabled, bool& changed) {
+    changed = false;
+    std::unique_lock<std::recursive_mutex> transaction(
+        FastBee::ConfigTransaction::mutex(), std::try_to_lock);
+    if (!transaction.owns_lock()) return false;
+    if (wifiConfig.enableMDNS == enabled) return true;
+    // Never copy an old WiFiConfig over a concurrently saved STA or hardware profile.
+    // No peripheral claims change here. Service callbacks run after the outer commit.
+    const bool previous = wifiConfig.enableMDNS;
+    wifiConfig.enableMDNS = enabled;
+    if (!saveNetworkConfig()) {
+        wifiConfig.enableMDNS = previous;
+        return false;
+    }
+    changed = true;
+    return true;
+}
+
 bool FBNetworkManager::updateConfig(const WiFiConfig& newConfig, bool saveToStorage,
                                     String* resourceError) {
     if (resourceError) *resourceError = "";
@@ -3204,117 +3461,119 @@ bool FBNetworkManager::updateConfig(const WiFiConfig& newConfig, bool saveToStor
         LOG_WARNINGF("NetworkManager: updateConfig rejected NETWORK_FIELD_INVALID: %s", invalidField);
         return false;
     }
-    const auto resourceMutex = PeripheralManager::getInstance().getMutex();
-    RecursiveMutexGuard resourceLock(resourceMutex, pdMS_TO_TICKS(500));
-    if (resourceMutex && !resourceLock.isLocked()) {
-        if (resourceError) *resourceError = "NETWORK_RESOURCE_BUSY: peripheral state is busy";
-        return false;
-    }
-    // Wi-Fi bootstrap may run before the peripheral mutex exists. Hardware
-    // reconfiguration must never proceed without serialized configuration state.
-    if (!resourceMutex && (effectiveConfig.networkType != NetworkType::NET_WIFI ||
-                           wifiConfig.networkType != NetworkType::NET_WIFI)) {
-        if (resourceError) *resourceError = "NETWORK_RESOURCE_BUSY: peripheral state is not initialized";
-        return false;
-    }
-    String resourceFailure;
-    if (!FastBee::validateNetworkResourceConfig(effectiveConfig, resourceFailure)) {
-        if (resourceError) *resourceError = resourceFailure;
-        LOG_WARNING(resourceFailure);
-        return false;
-    }
-    auto& runtimeFeatures = FastBee::RuntimeFeatureManager::instance();
-    const auto previousFeatureState = runtimeFeatures.captureUserConfig();
-    const bool previousFeatureMDNS = runtimeFeatures.isUserEnabled("mdns");
-    bool mdnsFeatureChanged = false;
-    if (effectiveConfig.enableMDNS != previousFeatureMDNS) {
-        if (!runtimeFeatures.setUserEnabled("mdns", effectiveConfig.enableMDNS,
-                                            &mdnsFeatureChanged)) {
-            LOG_WARNING("NetworkManager: mDNS cannot be enabled because it is not compiled into this firmware");
-            effectiveConfig.enableMDNS = previousFeatureMDNS;
-        }
-    }
-
-    const WiFiConfig previousConfig = wifiConfig;
     bool restartRequired = false;
-    
-    // 检查是否需要重启网络
-    if (effectiveConfig.mode != wifiConfig.mode ||
-        effectiveConfig.apSSID != wifiConfig.apSSID ||
-        effectiveConfig.staSSID != wifiConfig.staSSID ||
-        effectiveConfig.staPassword != wifiConfig.staPassword ||
-        effectiveConfig.ipConfigType != wifiConfig.ipConfigType ||
-        effectiveConfig.networkType != wifiConfig.networkType ||
-        effectiveConfig.ethernet.spiMosi != wifiConfig.ethernet.spiMosi ||
-        effectiveConfig.ethernet.spiMiso != wifiConfig.ethernet.spiMiso ||
-        effectiveConfig.ethernet.spiSck != wifiConfig.ethernet.spiSck ||
-        effectiveConfig.ethernet.csPin != wifiConfig.ethernet.csPin ||
-        effectiveConfig.ethernet.rstPin != wifiConfig.ethernet.rstPin ||
-        effectiveConfig.ethernet.intPin != wifiConfig.ethernet.intPin ||
-        effectiveConfig.cellular.txPin != wifiConfig.cellular.txPin ||
-        effectiveConfig.cellular.rxPin != wifiConfig.cellular.rxPin ||
-        effectiveConfig.cellular.pwrPin != wifiConfig.cellular.pwrPin ||
-        effectiveConfig.cellular.baudRate != wifiConfig.cellular.baudRate ||
-        effectiveConfig.cellular.apn != wifiConfig.cellular.apn) {
-        restartRequired = true;
-    }
-    
-    // 检查 mDNS/域名配置变更（不需要重启网络，但需立即重启 mDNS 服务）
-    bool mdnsConfigChanged = (effectiveConfig.customDomain != wifiConfig.customDomain ||
-                              effectiveConfig.enableMDNS != wifiConfig.enableMDNS);
-    
-    wifiConfig = effectiveConfig;
-    
-    // 保存配置到存储
-    bool saveSuccess = true;
-    if (saveToStorage) {
-        // 网络页面保留兼容的 enableMDNS 开关，但用户期望状态统一由
-        // features.json 持久化。任一文件保存失败都恢复内存状态，并尽力
-        // 把已经落盘的功能配置回滚，避免两个入口长期显示不同状态。
-        if (mdnsFeatureChanged && !runtimeFeatures.saveCurrentConfig()) {
-            runtimeFeatures.restoreUserConfig(previousFeatureState);
-            wifiConfig = previousConfig;
-            LOG_ERROR("NetworkManager: Failed to save mDNS feature configuration");
+    bool mdnsConfigChanged = false;
+    bool credentialsChanged = false;
+    {
+        // Same order as managed configuration. Never wait for a peripheral owner
+        // while holding the transaction that its own persistence may need.
+        std::unique_lock<std::recursive_mutex> transaction(
+            FastBee::ConfigTransaction::mutex(), std::try_to_lock);
+        if (!transaction.owns_lock()) {
+            if (resourceError) *resourceError = "NETWORK_RESOURCE_BUSY: configuration is busy";
             return false;
         }
-        saveSuccess = saveNetworkConfig();
-        if (!saveSuccess) {
-            wifiConfig = previousConfig;
-            if (mdnsFeatureChanged) {
-                runtimeFeatures.restoreUserConfig(previousFeatureState);
-                if (!runtimeFeatures.saveCurrentConfig()) {
-                    LOG_ERROR("NetworkManager: Failed to roll back mDNS feature configuration");
-                    // Re-read the authoritative on-disk generation so runtime
-                    // state cannot disagree with whatever survived the failure.
-                    runtimeFeatures.loadConfig();
-                }
+        const auto resourceMutex = PeripheralManager::getInstance().getMutex();
+        RecursiveMutexGuard resourceLock(resourceMutex, 0);
+        if (resourceMutex && !resourceLock.isLocked()) {
+            if (resourceError) *resourceError = "NETWORK_RESOURCE_BUSY: peripheral state is busy";
+            return false;
+        }
+#if FASTBEE_ENABLE_BLE
+        if (_wifiProvState == WifiProvisioningState::CONNECTING && _wifiProvBleWindow) {
+            if (resourceError) *resourceError = "NETWORK_RESOURCE_BUSY: provisioning";
+            return false;
+        }
+#endif
+        // Wi-Fi bootstrap may run before the peripheral mutex exists. Hardware
+        // reconfiguration must never proceed without serialized configuration state.
+        if (!resourceMutex && (effectiveConfig.networkType != NetworkType::NET_WIFI ||
+                               wifiConfig.networkType != NetworkType::NET_WIFI)) {
+            if (resourceError) *resourceError = "NETWORK_RESOURCE_BUSY: peripheral state is not initialized";
+            return false;
+        }
+        String resourceFailure;
+        if (!FastBee::validateNetworkResourceConfig(effectiveConfig, resourceFailure)) {
+            if (resourceError) *resourceError = resourceFailure;
+            LOG_WARNING(resourceFailure);
+            return false;
+        }
+        auto& runtimeFeatures = FastBee::RuntimeFeatureManager::instance();
+        const auto previousFeatureState = runtimeFeatures.captureUserConfig();
+        const bool previousFeatureMDNS = runtimeFeatures.isUserEnabled("mdns");
+        bool mdnsFeatureChanged = false;
+        if (effectiveConfig.enableMDNS != previousFeatureMDNS) {
+            if (!runtimeFeatures.setUserEnabled("mdns", effectiveConfig.enableMDNS,
+                                                &mdnsFeatureChanged)) {
+                LOG_WARNING("NetworkManager: mDNS not compiled, enable denied");
+                effectiveConfig.enableMDNS = previousFeatureMDNS;
             }
-            LOG_ERROR("NetworkManager: Failed to save network configuration");
-            return false;
         }
-        LOG_INFO("NetworkManager: Configuration saved successfully");
+
+        const WiFiConfig previousConfig = wifiConfig;
+
+        // 检查是否需要重启网络
+        if (effectiveConfig.mode != wifiConfig.mode ||
+            effectiveConfig.apSSID != wifiConfig.apSSID ||
+            effectiveConfig.staSSID != wifiConfig.staSSID ||
+            effectiveConfig.staPassword != wifiConfig.staPassword ||
+            effectiveConfig.ipConfigType != wifiConfig.ipConfigType ||
+            effectiveConfig.networkType != wifiConfig.networkType ||
+            effectiveConfig.ethernet.spiMosi != wifiConfig.ethernet.spiMosi ||
+            effectiveConfig.ethernet.spiMiso != wifiConfig.ethernet.spiMiso ||
+            effectiveConfig.ethernet.spiSck != wifiConfig.ethernet.spiSck ||
+            effectiveConfig.ethernet.csPin != wifiConfig.ethernet.csPin ||
+            effectiveConfig.ethernet.rstPin != wifiConfig.ethernet.rstPin ||
+            effectiveConfig.ethernet.intPin != wifiConfig.ethernet.intPin ||
+            effectiveConfig.cellular.txPin != wifiConfig.cellular.txPin ||
+            effectiveConfig.cellular.rxPin != wifiConfig.cellular.rxPin ||
+            effectiveConfig.cellular.pwrPin != wifiConfig.cellular.pwrPin ||
+            effectiveConfig.cellular.baudRate != wifiConfig.cellular.baudRate ||
+            effectiveConfig.cellular.apn != wifiConfig.cellular.apn) {
+            restartRequired = true;
+        }
+
+        // 检查 mDNS/域名配置变更（不需要重启网络，但需立即重启 mDNS 服务）
+        mdnsConfigChanged = (effectiveConfig.customDomain != wifiConfig.customDomain ||
+                             effectiveConfig.enableMDNS != wifiConfig.enableMDNS);
+
+        wifiConfig = effectiveConfig;
+
+        // 保存配置到存储
+        if (saveToStorage) {
+            // 网络页面保留兼容的 enableMDNS 开关，但用户期望状态统一由
+            // features.json 持久化。任一文件保存失败都恢复内存状态，并尽力
+            // 把已经落盘的功能配置回滚，避免两个入口长期显示不同状态。
+            if (mdnsFeatureChanged && !runtimeFeatures.saveCurrentConfig()) {
+                runtimeFeatures.restoreUserConfig(previousFeatureState);
+                wifiConfig = previousConfig;
+                LOG_ERROR("NetworkManager: mDNS feature save failed");
+                return false;
+            }
+            const bool saveSuccess = saveNetworkConfig();
+            if (!saveSuccess) {
+                wifiConfig = previousConfig;
+                if (mdnsFeatureChanged) {
+                    runtimeFeatures.restoreUserConfig(previousFeatureState);
+                    if (!runtimeFeatures.saveCurrentConfig()) {
+                        LOG_ERROR("NetworkManager: mDNS feature rollback failed");
+                        // Re-read the authoritative on-disk generation so runtime
+                        // state cannot disagree with whatever survived the failure.
+                        runtimeFeatures.loadConfig();
+                    }
+                }
+                LOG_ERROR("NetworkManager: Config save failed");
+                return false;
+            }
+            LOG_INFO("NetworkManager: Configuration saved successfully");
+        }
+        credentialsChanged = effectiveConfig.staSSID != previousConfig.staSSID ||
+                             effectiveConfig.staPassword != previousConfig.staPassword;
     }
 
-    if (effectiveConfig.staSSID != previousConfig.staSSID ||
-        effectiveConfig.staPassword != previousConfig.staPassword) {
-        resetStaAuthBackoff();
-    }
-    
-    // mDNS 配置变更：如果已有设备重启调度，跳过 mDNS 运行时重启（重启后 mDNS 会自动初始化）
-    if (mdnsConfigChanged && !restartRequired && dnsManager) {
-        dnsManager->setMDNSEnabled(shouldRunMDNS());
-        if (SystemRebooter::isScheduled()) {
-            LOG_INFO("NetworkManager: mDNS config changed but device reboot already scheduled, skipping mDNS runtime restart");
-        } else if (shouldRunMDNS()) {
-            LOG_INFOF("NetworkManager: mDNS config changed, scheduling delayed restart with hostname '%s'",
-                      wifiConfig.customDomain.c_str());
-            pendingMDNSRestart = true;
-            pendingMDNSRestartTime = 0;  // 在 update() 中记录时间戳
-        } else {
-            LOG_INFO("NetworkManager: mDNS disabled by config change, stopping mDNS");
-        }
-    }
-    
+    if (credentialsChanged) resetStaAuthBackoff();
+    if (mdnsConfigChanged && !restartRequired) applyMDNSConfig();
+
     // 如果需要重启网络，仅在无设备级重启调度时设置运行时网络重启
     if (restartRequired) {
         if (SystemRebooter::isScheduled()) {
@@ -3324,9 +3583,25 @@ bool FBNetworkManager::updateConfig(const WiFiConfig& newConfig, bool saveToStor
             pendingRestart = true;
         }
     }
-    
+
     // 返回保存结果（不等待网络重启完成）
-    return saveSuccess;
+    return true;
+}
+
+void FBNetworkManager::applyMDNSConfig() {
+    // mDNS 配置变更：如果已有设备重启调度，跳过 mDNS 运行时重启（重启后 mDNS 会自动初始化）
+    if (dnsManager) {
+        dnsManager->setMDNSEnabled(shouldRunMDNS());
+        if (SystemRebooter::isScheduled()) {
+            LOG_INFO("NetworkManager: mDNS config changed but device reboot already scheduled, skipping mDNS runtime restart");
+        } else if (shouldRunMDNS()) {
+            LOG_INFO("NetworkManager: mDNS config changed, scheduling delayed restart");
+            pendingMDNSRestart = true;
+            pendingMDNSRestartTime = 0;  // 在 update() 中记录时间戳
+        } else {
+            LOG_INFO("NetworkManager: mDNS disabled by config change, stopping mDNS");
+        }
+    }
 }
 
 bool FBNetworkManager::updateConfigFromJSON(const String& jsonConfig) {
@@ -3459,7 +3734,7 @@ bool FBNetworkManager::resetToDefaults() {
 
 bool FBNetworkManager::clearPersistentFallback() {
     if (!preferences.clear()) {
-        LOG_ERROR("NetworkManager: Failed to clear NVS fallback configuration");
+        LOG_ERROR("NetworkManager: NVS fallback clear failed");
         return false;
     }
     return true;

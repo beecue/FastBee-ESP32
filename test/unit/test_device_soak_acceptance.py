@@ -273,7 +273,7 @@ class SoakAcceptanceTests(unittest.TestCase):
 
     def _run_main_scenario(self, mode='401', seconds=120, interval=30):
         root = Path(__file__).resolve().parents[2]
-        configs = {x['id']: x for x in json.loads((root/'docs/device-test-configs/com15-esp32s3-f16r8/config/peripherals.json').read_text(encoding='utf8'))['peripherals']}
+        configs = {x['id']: x for x in json.loads((root/'docs/examples/pending/ecm50-a/config/peripherals.json').read_text(encoding='utf8'))['peripherals']}
         # The public COM15 fixture keeps do1 initialState=0 to match the real
         # device (verified from flash backup 2026-11-07).  The soak script's
         # onboard-NC-lamp check requires initialState=1, so these tests use an
@@ -285,7 +285,7 @@ class SoakAcceptanceTests(unittest.TestCase):
         # Synthetic rule id for the offline scenario; the real COM15 rule is
         # 's3_photoelectric_relay_toggle' and must not be changed on-device.
         onboard_rule_id = 'photo'
-        protocol = json.loads((root/'docs/device-test-configs/com15-esp32s3-f16r8/config/protocol.json').read_text(encoding='utf8'))
+        protocol = json.loads((root/'docs/examples/pending/ecm50-a/config/protocol.json').read_text(encoding='utf8'))
         clock = [0.0]
         session = Mock()
         def response(data, status=200):

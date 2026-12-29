@@ -34,6 +34,11 @@ otaFs 的旧宏保留分区/发布配置兼容；即使宏为 1，当前无文�
 | webServer / FASTBEE_ENABLE_WEB_SERVER | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 |
 | webStatic / FASTBEE_ENABLE_WEB_STATIC | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 |
 | webApi / FASTBEE_ENABLE_WEB_API | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 |
+| wifiMap / FASTBEE_ENABLE_WIFI_MAP | 未声明 | 未声明 | 未声明 | 未声明 | 未声明 | 未声明 | 未声明 | 未声明 | 未声明 | 包含 |
+| wifiCsi / FASTBEE_ENABLE_WIFI_CSI | 裁剪 | 裁剪 | 裁剪 | 裁剪 | 裁剪 | 裁剪 | 裁剪 | 裁剪 | 裁剪 | 裁剪 |
+| espNow / FASTBEE_ENABLE_ESP_NOW | 裁剪 | 裁剪 | 裁剪 | 裁剪 | 裁剪 | 裁剪 | 裁剪 | 裁剪 | 裁剪 | 裁剪 |
+| sensorTrends / FASTBEE_ENABLE_SENSOR_TRENDS | 未声明 | 未声明 | 未声明 | 未声明 | 未声明 | 未声明 | 未声明 | 未声明 | 未声明 | 包含 |
+| engineeringPreview / FASTBEE_ENABLE_ENGINEERING_PREVIEW | 未声明 | 未声明 | 未声明 | 未声明 | 未声明 | 未声明 | 未声明 | 未声明 | 未声明 | 包含 |
 | auth / FASTBEE_ENABLE_AUTH | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 |
 | session / FASTBEE_ENABLE_SESSION | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 |
 | mqtt / FASTBEE_ENABLE_MQTT | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 |
@@ -59,6 +64,7 @@ otaFs 的旧宏保留分区/发布配置兼容；即使宏为 1，当前无文�
 | ruleScript / FASTBEE_ENABLE_RULE_SCRIPT | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 |
 | deviceControl / FASTBEE_ENABLE_DEVICE_CONTROL | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 |
 | screenPanel / FASTBEE_ENABLE_SCREEN_PANEL | 裁剪 | 裁剪 | 裁剪 | 裁剪 | 包含 | 裁剪 | 裁剪 | 包含 | 包含 | 包含 |
+| camera / FASTBEE_ENABLE_CAMERA | 裁剪 | 裁剪 | 裁剪 | 裁剪 | 裁剪 | 裁剪 | 裁剪 | 裁剪 | 裁剪 | 裁剪 |
 | audio / FASTBEE_ENABLE_AUDIO | 裁剪 | 裁剪 | 裁剪 | 裁剪 | 裁剪 | 裁剪 | 裁剪 | 裁剪 | 裁剪 | 裁剪 |
 | voiceChat / FASTBEE_ENABLE_VOICE_CHAT | 裁剪 | 裁剪 | 裁剪 | 裁剪 | 裁剪 | 裁剪 | 裁剪 | 裁剪 | 裁剪 | 裁剪 |
 | remoteResources / FASTBEE_ENABLE_REMOTE_RESOURCES | 裁剪 | 包含 | 包含 | 裁剪 | 裁剪 | 裁剪 | 包含 | 裁剪 | 裁剪 | 包含 |
@@ -73,21 +79,26 @@ otaFs 的旧宏保留分区/发布配置兼容；即使宏为 1，当前无文�
 | ethernet / FASTBEE_ENABLE_ETHERNET | 裁剪 | 包含 | 包含 | 裁剪 | 包含 | 裁剪 | 裁剪 | 包含 | 包含 | 包含 |
 | cellular / FASTBEE_ENABLE_CELLULAR | 裁剪 | 包含 | 包含 | 裁剪 | 包含 | 裁剪 | 裁剪 | 包含 | 包含 | 包含 |
 | i18n / FASTBEE_ENABLE_I18N | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 |
-| aiAssistant / FASTBEE_ENABLE_AI | 未声明 | 未声明 | 未声明 | 未声明 | 裁剪 | 未声明 | 未声明 | 未声明 | 裁剪 | 包含 |
+| aiAssistant / FASTBEE_ENABLE_AI | 未声明 | 未声明 | 未声明 | 未声明 | 裁剪 | 未声明 | 未声明 | 未声明 | 裁剪 | 裁剪 |
 | mcpConfigBridge / FASTBEE_ENABLE_MCP_CONFIG | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 |
+| modbusSlave / FASTBEE_MODBUS_SLAVE_ENABLE | 裁剪 | 裁剪 | 裁剪 | 裁剪 | 裁剪 | 裁剪 | 裁剪 | 裁剪 | 裁剪 | 裁剪 |
+| uartFrames / FASTBEE_ENABLE_UART_FRAMES | 未声明 | 未声明 | 未声明 | 未声明 | 未声明 | 未声明 | 未声明 | 未声明 | 未声明 | 未声明 |
+| loraUart / FASTBEE_ENABLE_LORA_UART | 未声明 | 未声明 | 未声明 | 未声明 | 未声明 | 未声明 | 未声明 | 未声明 | 未声明 | 未声明 |
+| sdBackground / FASTBEE_ENABLE_SD_BACKGROUND | 未声明 | 未声明 | 未声明 | 未声明 | 未声明 | 未声明 | 未声明 | 未声明 | 未声明 | 未声明 |
+| sdAudio / FASTBEE_ENABLE_SD_AUDIO | 未声明 | 未声明 | 未声明 | 未声明 | 未声明 | 未声明 | 未声明 | 未声明 | 未声明 | 未声明 |
 
 ## AI 助手能力语义
 
 以下派生状态由上方构建宏与 Web 资产规则显式计算，不是独立构建宏。
 FASTBEE_ENABLE_AI 显示“未声明”不得读作设备没有 AI 助手：该宏在 FeatureFlags.h 的固件默认值为 0（不编译本地模型对话 job），
-与 Web resolver 的按 false 处理一致；设备配置中的 MCP 页签由 FASTBEE_ENABLE_MCP_CONFIG 承载，unified_flags 已对全部正式环境显式声明 =1。
+与 Web resolver 的按 false 处理一致。正式环境均关闭本地对话，设备配置中的 MCP 页签由 FASTBEE_ENABLE_MCP_CONFIG 承载，unified_flags 已对全部正式环境显式声明 =1。
 旧 AI 工作台菜单和页面不再发布；MCP 分片与运行时只按 mcpConfigBridge 发布。出厂 device.json 的 ai 子对象预置在线助手地址与 MCP 基地址。
 
 | 派生能力 | esp32-F4R0 | esp32-F8R0 | esp32-F8R8 | esp32c3-F4R0 | esp32s3-F8R0 | esp32c6-F4R0 | esp32c6-F8R0 | esp32s3-F8R8 | esp32s3-F16R0 | esp32s3-F16R8 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | 设备配置 MCP 页签与配置桥（mcpConfigBridge） | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 |
 | MCP 配置资产（pages/fragments/device-mcp.html、js/modules/device-mcp.js，按 Web 资产规则解析） | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 | 包含 |
-| 本地模型对话 job（FASTBEE_ENABLE_AI 编译值，未声明按固件默认 0） | 不含 | 不含 | 不含 | 不含 | 不含 | 不含 | 不含 | 不含 | 不含 | 包含 |
+| 本地模型对话 job（FASTBEE_ENABLE_AI 编译值，未声明按固件默认 0） | 不含 | 不含 | 不含 | 不含 | 不含 | 不含 | 不含 | 不含 | 不含 | 不含 |
 
 ## 可重现来源
 
@@ -95,21 +106,22 @@ FASTBEE_ENABLE_AI 显示“未声明”不得读作设备没有 AI 助手：该�
 
 | 来源 | 文本 SHA256 |
 | --- | --- |
-| platformio.ini | 7f17e5302e64edc0e9302a54f8e19b38afc6044a18d7cf0eb95bc93591d31cda |
-| scripts/web-profile.js | f70cac1fe0135834d5cf1fef680ba48bbf019267c6a0aea0c6065e18e05ac43c |
-| scripts/generate-build-capabilities.js | c1e718987293b01aa27b50c671f7e8015e32ca40bb479b1996d4b8e3e61f7561 |
+| platformio.ini | 88fd8b45a470a78719ebc2b89b39fbd8dcf0811e91d6e96b2e2964424973d734 |
+| scripts/web-profile.js | b2e19851855e16db0e9fa5bb4197ab918dbd07f98b7980dd0b955a0cba691e54 |
+| scripts/optional-device-features.js | 1b83e4cf0160c12a31b321245064694c95b4bebd4940d76cc37551a15a9534fb |
+| scripts/generate-build-capabilities.js | d7d0987a24d320db5079265cfa0b7beb54c6e841b47ab76404f1ea2187405681 |
 
 每环境指纹沿用 Web 发布清单算法，包含解析后的构建定义；不能替代候选输入/源码/镜像哈希。
 
 | 环境 | Web capabilityFingerprint |
 | --- | --- |
-| esp32-F4R0 | 35664682d8b7b613fe5eefb48ac4c2f5f40f64bdbae0f358071db26ad4146403 |
-| esp32-F8R0 | 2c2ae8e4ce83b04bb0070feb35fdec138051fe092104e42b2ea4d20842f19df2 |
-| esp32-F8R8 | 1372750152c673aafac25a5b9de3cedc6b4c1035d59e99ec0efa243663300072 |
-| esp32c3-F4R0 | a5e36c601ace14554eaac09759e59fd6816293dda5e1815274e4ceb0d724cd99 |
-| esp32s3-F8R0 | 55017f960464a2bed0d2491cf368a769d4896040ce5c06f319468f528a4a6bc0 |
-| esp32c6-F4R0 | dd9baacc9c156c322618178bf071dc627c7a399df016fdc0dfa7b0121b9d2b77 |
-| esp32c6-F8R0 | 6a74b90d6559224a971d964858b55974b5e4fd380a7e007d560386e7edc988d9 |
-| esp32s3-F8R8 | fe93d5d1a11247adc6f31aff0f0f8faab6bf65c706eae99fa280baa6940d95b8 |
-| esp32s3-F16R0 | a3dcf84b87052d5db9aaa4361a2455cce552c63d8599de62c7486e52e2446349 |
-| esp32s3-F16R8 | fb527ffa1c0f1adc1b0ddae131875ecc53df9ecf8e41233c2dc6eeafd53b9ec5 |
+| esp32-F4R0 | b11e4e74a3233d982e06c2f46bb79a967c76fd55329653612cd799b76105968e |
+| esp32-F8R0 | 8c68a6dac675c0750079defec8e7c2cf9acdeba28df5e826d009109b310e92bf |
+| esp32-F8R8 | 39b071557216d70fdcee855bbe8f0f019ca8aee5055e3a25d1905c3b6e2d37be |
+| esp32c3-F4R0 | 03b599b145815152c1d95f7ec8871318f0f7ae98979d6a2c65a81134e840cea5 |
+| esp32s3-F8R0 | a8893baed68d55566de590424e4ae2032a5c2068e98b38d22db9a34798a88741 |
+| esp32c6-F4R0 | 4e53f477f3c96441880c1cfb1038bcb37b99190a1062f74c6b363f6356126691 |
+| esp32c6-F8R0 | 8ac27426c7040a20e6ea907b9a7657d99902ab1abba4a2f999f3dd2242f3d7c9 |
+| esp32s3-F8R8 | 5cddd92c72c87f1359851796d830d608ef89635d9f90b6019db735b0b2864c81 |
+| esp32s3-F16R0 | ade6dc58c3c88369b377541bac0fd303b3b3c6a074de5620107f2785d6ca0de4 |
+| esp32s3-F16R8 | 4e7fa8f7d41806b2b57e0f2c8be1cb24882efed1b36b71ec452d97cc3cccc1a2 |

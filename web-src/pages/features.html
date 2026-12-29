@@ -17,24 +17,41 @@
                 </div>
             </div>
             <div class="fb-card-header-actions">
-                <button class="fb-btn fb-btn-refresh" id="features-refresh-btn" type="button">刷新</button>
-                <button class="fb-btn fb-btn-primary" id="features-save-btn" type="button" disabled>保存并重启</button>
+                <button class="fb-btn fb-btn-sm fb-btn-refresh" id="features-refresh-btn" type="button">刷新</button>
+                <button class="fb-btn fb-btn-sm fb-btn-primary" id="features-config-btn" type="button" disabled>保存</button>
+                <button class="fb-btn fb-btn-sm" id="features-save-btn" type="button" disabled>保存并重启</button>
             </div>
         </div>
         <div id="feature-dev-mode-hint" class="u-hint-bar u-hint-bar-warning developer-mode-hint fb-hidden">
             <span>开发环境已禁用，请到设备配置的高级配置中启用后再修改。</span>
         </div>
         <div class="fb-card-body">
+            <div class="form-hint">固件编译决定可选功能。减少 Flash 占用需重新编译。开关只调整运行配置，停用后实际回收的 RAM 取决于服务。标有「需重启」的功能请重启后确认。</div>
             <div class="fb-data-toolbar-leading">
                 <select id="features-filter" class="u-select-auto" aria-label="筛选功能">
                     <option value="">全部功能</option>
+                    <option value="compiled">已编译</option>
+                    <option value="excluded">未编译</option>
                     <option value="enabled">已选启用</option>
                     <option value="limited">运行受限</option>
+                    <option value="restart">待重启</option>
                     <option value="pending">待保存</option>
                 </select>
                 <span id="features-changes" class="form-hint" role="status"></span>
             </div>
             <div id="features-list"></div>
+            <!-- ext:sdAudio:start -->
+            <section id="feature-sd-play" class="fb-hidden fb-card-body">
+                <h3>SD 卡音乐</h3>
+                <p class="form-hint">先挂载 SD 卡并启用、保存 WAV 播放。仅播放 /fastbee/music.wav，16 kHz 单声道 PCM16，最长 5 分钟。请先调低外接功放音量。离开页面不会停止播放。</p>
+                <div class="fb-data-toolbar-leading">
+                    <button type="button" class="fb-btn" data-sd-command="sdplay" disabled>播放一次</button>
+                    <button type="button" class="fb-btn" data-sd-command="stop">停止播放</button>
+                    <button type="button" class="fb-btn" data-sd-command="status">刷新状态</button>
+                </div>
+                <p class="form-hint" role="status" aria-live="polite"></p>
+            </section>
+            <!-- ext:sdAudio:end -->
             <section id="feature-audio" class="fb-hidden fb-card-body">
                 <h3>本地音频</h3>
                 <p class="form-hint">音量和静音仅本次开机有效。触摸音请在设备屏幕中配置。</p>
@@ -49,7 +66,7 @@
                     <button type="button" class="fb-btn" data-audio="status">刷新状态</button>
                 </div>
                 <p id="audio-message" class="form-hint" role="status"></p>
-                <p class="form-hint">停止会撤销本次录音许可。重启或重新启用后可恢复唤醒监听。要持续关闭免提，请到「MCP 配置」关闭免提。</p>
+                <p class="form-hint">停止会撤销本次录音许可。重启或重新启用后可恢复唤醒监听。重启后免提默认关闭，需在触屏重新确认。</p>
                 <p class="u-hint-bar u-hint-bar-info">在设备触屏的「本地录放」点授权，60 秒内按住录音，5 秒内松开回放，移出按钮取消。录音只在内存中处理，不会上传。云端对话另需独立授权。</p>
             </section>
         </div>

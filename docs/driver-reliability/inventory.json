@@ -1,0 +1,5657 @@
+{
+  "schemaVersion": 3,
+  "types": {
+    "UNCONFIGURED": 0,
+    "UART": 1,
+    "I2C": 2,
+    "SPI": 3,
+    "CAN": 4,
+    "USB": 5,
+    "GPIO_DIGITAL_INPUT": 11,
+    "GPIO_DIGITAL_OUTPUT": 12,
+    "GPIO_DIGITAL_INPUT_PULLUP": 13,
+    "GPIO_DIGITAL_INPUT_PULLDOWN": 14,
+    "GPIO_ANALOG_INPUT": 15,
+    "GPIO_ANALOG_OUTPUT": 16,
+    "GPIO_PWM_OUTPUT": 17,
+    "GPIO_INTERRUPT_RISING": 18,
+    "GPIO_INTERRUPT_FALLING": 19,
+    "GPIO_INTERRUPT_CHANGE": 20,
+    "GPIO_TOUCH": 21,
+    "ADC": 26,
+    "DAC": 27,
+    "JTAG": 31,
+    "SWD": 32,
+    "LCD": 36,
+    "SDIO": 37,
+    "SENSOR_GENERIC": 38,
+    "CAMERA": 39,
+    "ETHERNET": 40,
+    "PWM_SERVO": 41,
+    "STEPPER_MOTOR": 42,
+    "ENCODER": 43,
+    "ONE_WIRE": 44,
+    "NEO_PIXEL": 45,
+    "RESERVED_46": 46,
+    "SEVEN_SEGMENT_TM1637": 47,
+    "RF_MODULE": 48,
+    "RADAR_SENSOR": 49,
+    "DS1302_RTC": 50,
+    "LCD1602": 52,
+    "IR_RECEIVER": 53,
+    "RFID_MFRC522": 54,
+    "IO_EXPANDER": 55,
+    "SCREEN_DISPLAY": 56,
+    "PCA9685_PWM": 57,
+    "MODBUS_DEVICE": 51,
+    "DEVICE_EVENT": 60
+  },
+  "implemented": [
+    "CAMERA",
+    "UART",
+    "I2C",
+    "SPI",
+    "GPIO_DIGITAL_INPUT",
+    "GPIO_DIGITAL_OUTPUT",
+    "GPIO_DIGITAL_INPUT_PULLUP",
+    "GPIO_DIGITAL_INPUT_PULLDOWN",
+    "GPIO_ANALOG_INPUT",
+    "GPIO_ANALOG_OUTPUT",
+    "GPIO_PWM_OUTPUT",
+    "GPIO_INTERRUPT_RISING",
+    "GPIO_INTERRUPT_FALLING",
+    "GPIO_INTERRUPT_CHANGE",
+    "ADC",
+    "DAC",
+    "SDIO",
+    "SENSOR_GENERIC",
+    "PWM_SERVO",
+    "STEPPER_MOTOR",
+    "ENCODER",
+    "ONE_WIRE",
+    "RF_MODULE",
+    "RADAR_SENSOR",
+    "DEVICE_EVENT",
+    "IO_EXPANDER",
+    "PCA9685_PWM",
+    "LCD",
+    "NEO_PIXEL",
+    "SEVEN_SEGMENT_TM1637",
+    "DS1302_RTC",
+    "LCD1602",
+    "RFID_MFRC522",
+    "MODBUS_DEVICE",
+    "IR_RECEIVER",
+    "SCREEN_DISPLAY"
+  ],
+  "legacy": {
+    "DHT11": 0,
+    "DHT22": 1,
+    "DS18B20": 2,
+    "ULTRASONIC": 3,
+    "CURRENT": 4,
+    "VOLTAGE": 5,
+    "NTC": 6,
+    "CURRENT_LOOP": 7
+  },
+  "capacity": 12,
+  "services": {
+    "WIFI": "src/network/WiFiManager.cpp",
+    "W5500": "src/network/EthernetAdapter.cpp",
+    "EC801E_CN": "src/network/CellularAdapter.cpp",
+    "BLE": "src/network/BLEProvisioner.cpp",
+    "LittleFS": "src/systems/ConfigStorage.cpp",
+    "NVS": "src/core/VoiceBindingStore.h",
+    "MOTOR": "src/core/MotorControlService.cpp",
+    "VOICE": "src/core/AudioService.cpp",
+    "SCREEN": "src/screen/ScreenRuntime.cpp",
+    "CAMERA": "include/core/CameraService.h"
+  },
+  "chips": {
+    "esp32": {
+      "candidates": 44,
+      "genericLinked": 44,
+      "boardLinked": 0,
+      "compiled": 44
+    },
+    "esp32c3": {
+      "candidates": 42,
+      "genericLinked": 0,
+      "boardLinked": 0,
+      "compiled": 0
+    },
+    "esp32c6": {
+      "candidates": 43,
+      "genericLinked": 0,
+      "boardLinked": 0,
+      "compiled": 0
+    },
+    "esp32s3": {
+      "candidates": 51,
+      "genericLinked": 51,
+      "boardLinked": 3,
+      "compiled": 54
+    },
+    "esp32p4": {
+      "candidates": null,
+      "genericLinked": null,
+      "boardLinked": null,
+      "compiled": null,
+      "offlineProbes": [
+        "GC2145",
+        "JD9165"
+      ]
+    }
+  },
+  "builds": [
+    {
+      "target": "esp32-F8R8",
+      "board": "generic",
+      "configuration": "96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+      "elfSha256": "6e3ace3ce3c1b8010d51c6ddf88d9841560b8cfb2e6e6f5f0001721a3b9dc16b",
+      "appSha256": "98dbca089a6d4399732f0b7534d7fb11cd6619303568020e44b5ea59e5845b06",
+      "log": "docs/driver-reliability/links/esp32-F8R8-generic.json",
+      "linked": [
+        "UART",
+        "I2C",
+        "SPI",
+        "GPIO_IN",
+        "GPIO_OUT",
+        "GPIO_IRQ",
+        "ADC",
+        "DAC",
+        "PWM",
+        "SD",
+        "SERVO",
+        "STEPPER",
+        "ENCODER",
+        "ONE_WIRE",
+        "RF",
+        "RADAR",
+        "NEOPIXEL",
+        "TM1637",
+        "DS1302",
+        "LCD1602",
+        "IR",
+        "MFRC522",
+        "PCF8574",
+        "MCP23017",
+        "PCA9685",
+        "MODBUS_RTU",
+        "SSD1306",
+        "SH1106",
+        "DHT11",
+        "DHT22",
+        "DS18B20",
+        "ULTRASONIC",
+        "CURRENT",
+        "VOLTAGE",
+        "NTC",
+        "CURRENT_LOOP",
+        "SHT30",
+        "SHT31",
+        "MPU6050",
+        "INA226",
+        "BMP280",
+        "BH1750",
+        "AHT20",
+        "ADS1115"
+      ],
+      "unresolved": [],
+      "inline": [
+        "ONE_WIRE",
+        "ULTRASONIC",
+        "CURRENT",
+        "VOLTAGE",
+        "CURRENT_LOOP"
+      ]
+    },
+    {
+      "target": "esp32s3-F16R8",
+      "board": "generic",
+      "configuration": "96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+      "elfSha256": "2040051693fbbc4decc8348b7abfc9d33f78873013f21e0043d07b00095532f2",
+      "appSha256": "89e10220d7fc12a955332680dcdc00558da82591a5afcd6d94e46cafbab19eb6",
+      "log": "docs/driver-reliability/links/esp32s3-F16R8-generic.json",
+      "linked": [
+        "UART",
+        "I2C",
+        "SPI",
+        "GPIO_IN",
+        "GPIO_OUT",
+        "GPIO_IRQ",
+        "ADC",
+        "PWM",
+        "SD",
+        "SERVO",
+        "STEPPER",
+        "ENCODER",
+        "ONE_WIRE",
+        "RF",
+        "RADAR",
+        "NEOPIXEL",
+        "TM1637",
+        "DS1302",
+        "LCD1602",
+        "IR",
+        "MFRC522",
+        "PCF8574",
+        "MCP23017",
+        "PCA9685",
+        "MODBUS_RTU",
+        "SSD1306",
+        "SH1106",
+        "ST7789",
+        "ILI9341",
+        "ST7796",
+        "RGB",
+        "RGB800",
+        "GT911",
+        "CST816D",
+        "XPT2046",
+        "DHT11",
+        "DHT22",
+        "DS18B20",
+        "ULTRASONIC",
+        "CURRENT",
+        "VOLTAGE",
+        "NTC",
+        "CURRENT_LOOP",
+        "SHT30",
+        "SHT31",
+        "MPU6050",
+        "INA226",
+        "BMP280",
+        "BH1750",
+        "AHT20",
+        "ADS1115"
+      ],
+      "unresolved": [],
+      "inline": [
+        "ONE_WIRE",
+        "ST7789",
+        "ILI9341",
+        "ST7796",
+        "RGB800",
+        "ULTRASONIC",
+        "CURRENT",
+        "VOLTAGE",
+        "CURRENT_LOOP"
+      ]
+    },
+    {
+      "target": "esp32s3-F16R8",
+      "board": "osptek-touch-lcd-4-pro",
+      "configuration": "9ced31aeb81a66183eccba9dd58d0e95e700ad3d226084125cc227f51bab2e4c",
+      "elfSha256": "b7edf2926e68a4d9a52e18e5f1c9184d40e58a13d9ec34c09c999f5e06558d84",
+      "appSha256": "3e822efc4b7429a8b15b56afe1af02ca217e0a22c195f8e34cfb9a8a101195f4",
+      "log": "docs/driver-reliability/links/esp32s3-F16R8-osptek-touch-lcd-4-pro.json",
+      "linked": [
+        "PCA9557",
+        "FT6336",
+        "ES8311"
+      ],
+      "unresolved": [],
+      "inline": []
+    }
+  ],
+  "summary": {
+    "drivers": 57,
+    "types": 36,
+    "registry": 8,
+    "testEntrypoints": 57,
+    "levels": [
+      0,
+      0,
+      57,
+      0,
+      0,
+      0
+    ],
+    "compiled": 55,
+    "functional": 57,
+    "fault": 57,
+    "physical": 0,
+    "business": 0,
+    "longTerm": 0,
+    "simulated": 57,
+    "targetCompiled": 57,
+    "offlineProbes": 2
+  },
+  "gaps": {
+    "noLink": [
+      "JD9165",
+      "GC2145"
+    ],
+    "noSimulation": [],
+    "noFaultTestEvidence": [],
+    "noDocReference": [],
+    "highRisk": [
+      "GPIO_OUT",
+      "DAC",
+      "PWM",
+      "SD",
+      "SERVO",
+      "STEPPER",
+      "RF",
+      "NEOPIXEL",
+      "PCF8574",
+      "MCP23017",
+      "PCA9557",
+      "PCA9685",
+      "MODBUS_RTU",
+      "RGB",
+      "RGB800",
+      "JD9165",
+      "ES8311",
+      "GC2145"
+    ],
+    "noPhysicalEvidence": [
+      "UART",
+      "I2C",
+      "SPI",
+      "GPIO_IN",
+      "GPIO_OUT",
+      "GPIO_IRQ",
+      "ADC",
+      "DAC",
+      "PWM",
+      "SD",
+      "SERVO",
+      "STEPPER",
+      "ENCODER",
+      "ONE_WIRE",
+      "RF",
+      "RADAR",
+      "NEOPIXEL",
+      "TM1637",
+      "DS1302",
+      "LCD1602",
+      "IR",
+      "MFRC522",
+      "PCF8574",
+      "MCP23017",
+      "PCA9557",
+      "PCA9685",
+      "MODBUS_RTU",
+      "SSD1306",
+      "SH1106",
+      "ST7789",
+      "ILI9341",
+      "ST7796",
+      "RGB",
+      "RGB800",
+      "JD9165",
+      "FT6336",
+      "GT911",
+      "CST816D",
+      "XPT2046",
+      "ES8311",
+      "GC2145",
+      "DHT11",
+      "DHT22",
+      "DS18B20",
+      "ULTRASONIC",
+      "CURRENT",
+      "VOLTAGE",
+      "NTC",
+      "CURRENT_LOOP",
+      "SHT30",
+      "SHT31",
+      "MPU6050",
+      "INA226",
+      "BMP280",
+      "BH1750",
+      "AHT20",
+      "ADS1115"
+    ],
+    "inventoryUnknown": [
+      "UART",
+      "I2C",
+      "SPI",
+      "GPIO_IN",
+      "GPIO_OUT",
+      "GPIO_IRQ",
+      "ADC",
+      "DAC",
+      "PWM",
+      "SD",
+      "SERVO",
+      "STEPPER",
+      "ENCODER",
+      "ONE_WIRE",
+      "RF",
+      "RADAR",
+      "NEOPIXEL",
+      "TM1637",
+      "DS1302",
+      "LCD1602",
+      "IR",
+      "MFRC522",
+      "PCF8574",
+      "MCP23017",
+      "PCA9557",
+      "PCA9685",
+      "MODBUS_RTU",
+      "SSD1306",
+      "SH1106",
+      "ST7789",
+      "ILI9341",
+      "ST7796",
+      "RGB",
+      "RGB800",
+      "JD9165",
+      "FT6336",
+      "GT911",
+      "CST816D",
+      "XPT2046",
+      "ES8311",
+      "GC2145",
+      "DHT11",
+      "DHT22",
+      "DS18B20",
+      "ULTRASONIC",
+      "CURRENT",
+      "VOLTAGE",
+      "NTC",
+      "CURRENT_LOOP",
+      "SHT30",
+      "SHT31",
+      "MPU6050",
+      "INA226",
+      "BMP280",
+      "BH1750",
+      "AHT20",
+      "ADS1115"
+    ],
+    "confirmedMissing": [],
+    "noVerifiedDatasheet": [
+      "UART",
+      "I2C",
+      "SPI",
+      "GPIO_IN",
+      "GPIO_OUT",
+      "GPIO_IRQ",
+      "ADC",
+      "DAC",
+      "PWM",
+      "SD",
+      "SERVO",
+      "STEPPER",
+      "ENCODER",
+      "ONE_WIRE",
+      "RF",
+      "RADAR",
+      "NEOPIXEL",
+      "TM1637",
+      "DS1302",
+      "LCD1602",
+      "IR",
+      "MFRC522",
+      "PCF8574",
+      "MCP23017",
+      "PCA9557",
+      "PCA9685",
+      "MODBUS_RTU",
+      "SSD1306",
+      "SH1106",
+      "ST7789",
+      "ILI9341",
+      "ST7796",
+      "RGB",
+      "RGB800",
+      "JD9165",
+      "FT6336",
+      "GT911",
+      "CST816D",
+      "XPT2046",
+      "ES8311",
+      "GC2145",
+      "DHT11",
+      "DHT22",
+      "DS18B20",
+      "ULTRASONIC",
+      "CURRENT",
+      "VOLTAGE",
+      "NTC",
+      "CURRENT_LOOP",
+      "SHT30",
+      "SHT31",
+      "MPU6050",
+      "INA226",
+      "BMP280",
+      "BH1750",
+      "AHT20",
+      "ADS1115"
+    ],
+    "noImageOrProbe": []
+  },
+  "drivers": [
+    {
+      "id": "UART",
+      "name": "串口",
+      "category": "通信",
+      "bus": "UART",
+      "types": [
+        "UART"
+      ],
+      "source": "src/core/PeripheralManagerUART.cpp",
+      "test": "test/unit/test_uart_port_lifecycle.py",
+      "resources": "RX/TX、端口、缓冲区",
+      "channels": "帧/字节",
+      "risk": "中",
+      "macros": [],
+      "feature": "",
+      "profile": "",
+      "documentation": "docs/device/v2/examples/12-uart-communication.md",
+      "defaultAddress": "NOT_APPLICABLE",
+      "allowedAddresses": "NOT_APPLICABLE",
+      "minIntervalMs": null,
+      "registration": "PeripheralManager::initHardware",
+      "environments": [
+        "esp32-F4R0",
+        "esp32-F8R0",
+        "esp32-F8R8",
+        "esp32c3-F4R0",
+        "esp32s3-F8R0",
+        "esp32c6-F4R0",
+        "esp32c6-F8R0",
+        "esp32s3-F8R8",
+        "esp32s3-F16R0",
+        "esp32s3-F16R8"
+      ],
+      "factoryEnabled": null,
+      "status": "UNVERIFIED",
+      "resourcesMeasured": {
+        "flash": null,
+        "staticRam": null,
+        "dynamicRam": null
+      },
+      "recommendedIntervalMs": null,
+      "contracts": {
+        "web": "待验证",
+        "api": "待验证",
+        "mqtt": "待验证",
+        "rule": "待验证",
+        "screen": "待验证",
+        "mcp": "待验证"
+      },
+      "stock": "待确认",
+      "purchaseItem": "H11",
+      "verification": {
+        "compiled": true,
+        "functional": true,
+        "fault": true,
+        "physical": false,
+        "business": false,
+        "longTerm": false,
+        "simulated": true,
+        "targetCompiled": true,
+        "level": 2,
+        "results": [
+          {
+            "scope": "host",
+            "evidence": {
+              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
+              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+            },
+            "level": 0
+          },
+          {
+            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
+            },
+            "level": 2
+          },
+          {
+            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
+            },
+            "level": 2
+          }
+        ]
+      },
+      "requiredHostCases": [
+        "test_uart_port_lifecycle.test_real_generic_setup_teardown_and_read_lookup",
+        "test_uart_port_lifecycle.test_generation_exclusion_cross_translation_unit_and_eight_threads"
+      ]
+    },
+    {
+      "id": "I2C",
+      "name": "主机总线",
+      "category": "通信",
+      "bus": "I2C",
+      "types": [
+        "I2C"
+      ],
+      "source": "src/core/I2CBusManager.cpp",
+      "test": "test/unit/test_i2c_bus_manager.py",
+      "resources": "SDA/SCL、频率、地址租约",
+      "channels": "事务",
+      "risk": "中",
+      "macros": [],
+      "feature": "",
+      "profile": "",
+      "documentation": "docs/device/v2/system/peripheral-management.md",
+      "defaultAddress": "NOT_APPLICABLE",
+      "allowedAddresses": "NOT_APPLICABLE",
+      "minIntervalMs": null,
+      "registration": "PeripheralManager::initHardware",
+      "environments": [
+        "esp32-F4R0",
+        "esp32-F8R0",
+        "esp32-F8R8",
+        "esp32c3-F4R0",
+        "esp32s3-F8R0",
+        "esp32c6-F4R0",
+        "esp32c6-F8R0",
+        "esp32s3-F8R8",
+        "esp32s3-F16R0",
+        "esp32s3-F16R8"
+      ],
+      "factoryEnabled": null,
+      "status": "UNVERIFIED",
+      "resourcesMeasured": {
+        "flash": null,
+        "staticRam": null,
+        "dynamicRam": null
+      },
+      "recommendedIntervalMs": null,
+      "contracts": {
+        "web": "待验证",
+        "api": "待验证",
+        "mqtt": "待验证",
+        "rule": "待验证",
+        "screen": "待验证",
+        "mcp": "待验证"
+      },
+      "stock": "待确认",
+      "purchaseItem": "H07",
+      "verification": {
+        "compiled": true,
+        "functional": true,
+        "fault": true,
+        "physical": false,
+        "business": false,
+        "longTerm": false,
+        "simulated": true,
+        "targetCompiled": true,
+        "level": 2,
+        "results": [
+          {
+            "scope": "host",
+            "evidence": {
+              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
+              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+            },
+            "level": 0
+          },
+          {
+            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
+            },
+            "level": 2
+          },
+          {
+            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
+            },
+            "level": 2
+          }
+        ]
+      },
+      "requiredHostCases": [
+        "test_i2c_bus_manager.test_real_manager_concurrency_and_leases"
+      ]
+    },
+    {
+      "id": "SPI",
+      "name": "同步串行总线",
+      "category": "通信",
+      "bus": "SPI",
+      "types": [
+        "SPI"
+      ],
+      "source": "src/core/PeripheralManagerSPI.cpp",
+      "test": "test/unit/test_generic_spi_lifecycle.py",
+      "resources": "SCK/MOSI/MISO、片选、租约",
+      "channels": "事务",
+      "risk": "中",
+      "macros": [],
+      "feature": "",
+      "profile": "",
+      "documentation": "docs/device/v2/system/peripheral-management.md",
+      "defaultAddress": "NOT_APPLICABLE",
+      "allowedAddresses": "NOT_APPLICABLE",
+      "minIntervalMs": null,
+      "registration": "PeripheralManager::initHardware",
+      "environments": [
+        "esp32-F4R0",
+        "esp32-F8R0",
+        "esp32-F8R8",
+        "esp32c3-F4R0",
+        "esp32s3-F8R0",
+        "esp32c6-F4R0",
+        "esp32c6-F8R0",
+        "esp32s3-F8R8",
+        "esp32s3-F16R0",
+        "esp32s3-F16R8"
+      ],
+      "factoryEnabled": null,
+      "status": "UNVERIFIED",
+      "resourcesMeasured": {
+        "flash": null,
+        "staticRam": null,
+        "dynamicRam": null
+      },
+      "recommendedIntervalMs": null,
+      "contracts": {
+        "web": "待验证",
+        "api": "待验证",
+        "mqtt": "待验证",
+        "rule": "待验证",
+        "screen": "待验证",
+        "mcp": "待验证"
+      },
+      "stock": "待确认",
+      "purchaseItem": "H09",
+      "verification": {
+        "compiled": true,
+        "functional": true,
+        "fault": true,
+        "physical": false,
+        "business": false,
+        "longTerm": false,
+        "simulated": true,
+        "targetCompiled": true,
+        "level": 2,
+        "results": [
+          {
+            "scope": "host",
+            "evidence": {
+              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
+              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+            },
+            "level": 0
+          },
+          {
+            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
+            },
+            "level": 2
+          },
+          {
+            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
+            },
+            "level": 2
+          }
+        ]
+      },
+      "requiredHostCases": [
+        "test_generic_spi_lifecycle.test_production_named_ownership_and_manager_io"
+      ]
+    },
+    {
+      "id": "GPIO_IN",
+      "name": "数字输入与上下拉",
+      "category": "输入",
+      "bus": "GPIO",
+      "types": [
+        "GPIO_DIGITAL_INPUT",
+        "GPIO_DIGITAL_INPUT_PULLUP",
+        "GPIO_DIGITAL_INPUT_PULLDOWN"
+      ],
+      "source": "src/core/PeripheralManagerGpio.cpp",
+      "test": "test/unit/test_digital_input_latency.py",
+      "resources": "输入与拉阻",
+      "channels": "电平",
+      "risk": "低",
+      "macros": [],
+      "feature": "",
+      "profile": "",
+      "documentation": "docs/device/v2/peripherals/gpio-input.md",
+      "defaultAddress": "NOT_APPLICABLE",
+      "allowedAddresses": "NOT_APPLICABLE",
+      "minIntervalMs": null,
+      "registration": "PeripheralManager::initHardware",
+      "environments": [
+        "esp32-F4R0",
+        "esp32-F8R0",
+        "esp32-F8R8",
+        "esp32c3-F4R0",
+        "esp32s3-F8R0",
+        "esp32c6-F4R0",
+        "esp32c6-F8R0",
+        "esp32s3-F8R8",
+        "esp32s3-F16R0",
+        "esp32s3-F16R8"
+      ],
+      "factoryEnabled": null,
+      "status": "UNVERIFIED",
+      "resourcesMeasured": {
+        "flash": null,
+        "staticRam": null,
+        "dynamicRam": null
+      },
+      "recommendedIntervalMs": null,
+      "contracts": {
+        "web": "待验证",
+        "api": "待验证",
+        "mqtt": "待验证",
+        "rule": "待验证",
+        "screen": "待验证",
+        "mcp": "待验证"
+      },
+      "stock": "待确认",
+      "purchaseItem": "H03",
+      "verification": {
+        "compiled": true,
+        "functional": true,
+        "fault": true,
+        "physical": false,
+        "business": false,
+        "longTerm": false,
+        "simulated": true,
+        "targetCompiled": true,
+        "level": 2,
+        "results": [
+          {
+            "scope": "host",
+            "evidence": {
+              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
+              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+            },
+            "level": 0
+          },
+          {
+            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
+            },
+            "level": 2
+          },
+          {
+            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
+            },
+            "level": 2
+          }
+        ]
+      },
+      "requiredHostCases": [
+        "test_digital_input_latency.test_real_sampler_and_source_cooldown"
+      ]
+    },
+    {
+      "id": "GPIO_OUT",
+      "name": "数字输出",
+      "category": "执行器",
+      "bus": "GPIO",
+      "types": [
+        "GPIO_DIGITAL_OUTPUT"
+      ],
+      "source": "src/core/PeripheralManagerGpio.cpp",
+      "test": "test/unit/test_managed_pin_io.py",
+      "resources": "输出脚、安全初值",
+      "channels": "电平",
+      "risk": "高",
+      "macros": [],
+      "feature": "",
+      "profile": "",
+      "documentation": "docs/device/v2/peripherals/gpio-output.md",
+      "defaultAddress": "NOT_APPLICABLE",
+      "allowedAddresses": "NOT_APPLICABLE",
+      "minIntervalMs": null,
+      "registration": "PeripheralManager::initHardware",
+      "environments": [
+        "esp32-F4R0",
+        "esp32-F8R0",
+        "esp32-F8R8",
+        "esp32c3-F4R0",
+        "esp32s3-F8R0",
+        "esp32c6-F4R0",
+        "esp32c6-F8R0",
+        "esp32s3-F8R8",
+        "esp32s3-F16R0",
+        "esp32s3-F16R8"
+      ],
+      "factoryEnabled": null,
+      "status": "UNVERIFIED",
+      "resourcesMeasured": {
+        "flash": null,
+        "staticRam": null,
+        "dynamicRam": null
+      },
+      "recommendedIntervalMs": null,
+      "contracts": {
+        "web": "待验证",
+        "api": "待验证",
+        "mqtt": "待验证",
+        "rule": "待验证",
+        "screen": "待验证",
+        "mcp": "待验证"
+      },
+      "stock": "待确认",
+      "purchaseItem": "H03",
+      "verification": {
+        "compiled": true,
+        "functional": true,
+        "fault": true,
+        "physical": false,
+        "business": false,
+        "longTerm": false,
+        "simulated": true,
+        "targetCompiled": true,
+        "level": 2,
+        "results": [
+          {
+            "scope": "host",
+            "evidence": {
+              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
+              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+            },
+            "level": 0
+          },
+          {
+            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
+            },
+            "level": 2
+          },
+          {
+            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
+            },
+            "level": 2
+          }
+        ]
+      },
+      "requiredHostCases": [
+        "test_managed_pin_io.test_gpio_lifecycle",
+        "test_managed_pin_io.test_write_failure",
+        "test_managed_pin_io.test_release_level_failure"
+      ]
+    },
+    {
+      "id": "GPIO_IRQ",
+      "name": "边沿中断",
+      "category": "输入",
+      "bus": "GPIO",
+      "types": [
+        "GPIO_INTERRUPT_RISING",
+        "GPIO_INTERRUPT_FALLING",
+        "GPIO_INTERRUPT_CHANGE"
+      ],
+      "source": "src/core/PeripheralManager.cpp",
+      "test": "test/unit/test_peripheral_interrupt_budget.py",
+      "resources": "ISR、去抖",
+      "channels": "边沿/次",
+      "risk": "中",
+      "macros": [],
+      "feature": "",
+      "profile": "",
+      "documentation": "docs/device/v2/examples/09-external-interrupt.md",
+      "defaultAddress": "NOT_APPLICABLE",
+      "allowedAddresses": "NOT_APPLICABLE",
+      "minIntervalMs": null,
+      "registration": "PeripheralManager::initHardware",
+      "environments": [
+        "esp32-F4R0",
+        "esp32-F8R0",
+        "esp32-F8R8",
+        "esp32c3-F4R0",
+        "esp32s3-F8R0",
+        "esp32c6-F4R0",
+        "esp32c6-F8R0",
+        "esp32s3-F8R8",
+        "esp32s3-F16R0",
+        "esp32s3-F16R8"
+      ],
+      "factoryEnabled": null,
+      "status": "UNVERIFIED",
+      "resourcesMeasured": {
+        "flash": null,
+        "staticRam": null,
+        "dynamicRam": null
+      },
+      "recommendedIntervalMs": null,
+      "contracts": {
+        "web": "待验证",
+        "api": "待验证",
+        "mqtt": "待验证",
+        "rule": "待验证",
+        "screen": "待验证",
+        "mcp": "待验证"
+      },
+      "stock": "待确认",
+      "purchaseItem": "H03",
+      "verification": {
+        "compiled": true,
+        "functional": true,
+        "fault": true,
+        "physical": false,
+        "business": false,
+        "longTerm": false,
+        "simulated": true,
+        "targetCompiled": true,
+        "level": 2,
+        "results": [
+          {
+            "scope": "host",
+            "evidence": {
+              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
+              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+            },
+            "level": 0
+          },
+          {
+            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
+            },
+            "level": 2
+          },
+          {
+            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
+            },
+            "level": 2
+          }
+        ]
+      },
+      "requiredHostCases": [
+        "test_peripheral_interrupt_budget.test_continuous_irq_slow_pm_and_callback_budget"
+      ]
+    },
+    {
+      "id": "ADC",
+      "name": "模数转换",
+      "category": "输入",
+      "bus": "ADC",
+      "types": [
+        "ADC",
+        "GPIO_ANALOG_INPUT"
+      ],
+      "source": "src/core/PeripheralManagerAnalog.cpp",
+      "test": "test/unit/test_checked_adc.py",
+      "resources": "ADC 通道、衰减、校准",
+      "channels": "原码/电压",
+      "risk": "中",
+      "macros": [],
+      "feature": "",
+      "profile": "",
+      "documentation": "docs/device/v2/peripherals/adc-input.md",
+      "defaultAddress": "NOT_APPLICABLE",
+      "allowedAddresses": "NOT_APPLICABLE",
+      "minIntervalMs": null,
+      "registration": "PeripheralManager::initHardware",
+      "environments": [
+        "esp32-F4R0",
+        "esp32-F8R0",
+        "esp32-F8R8",
+        "esp32c3-F4R0",
+        "esp32s3-F8R0",
+        "esp32c6-F4R0",
+        "esp32c6-F8R0",
+        "esp32s3-F8R8",
+        "esp32s3-F16R0",
+        "esp32s3-F16R8"
+      ],
+      "factoryEnabled": null,
+      "status": "UNVERIFIED",
+      "resourcesMeasured": {
+        "flash": null,
+        "staticRam": null,
+        "dynamicRam": null
+      },
+      "recommendedIntervalMs": null,
+      "contracts": {
+        "web": "待验证",
+        "api": "待验证",
+        "mqtt": "待验证",
+        "rule": "待验证",
+        "screen": "待验证",
+        "mcp": "待验证"
+      },
+      "stock": "待确认",
+      "purchaseItem": "H05",
+      "verification": {
+        "compiled": true,
+        "functional": true,
+        "fault": true,
+        "physical": false,
+        "business": false,
+        "longTerm": false,
+        "simulated": true,
+        "targetCompiled": true,
+        "level": 2,
+        "results": [
+          {
+            "scope": "host",
+            "evidence": {
+              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
+              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+            },
+            "level": 0
+          },
+          {
+            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
+            },
+            "level": 2
+          },
+          {
+            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
+            },
+            "level": 2
+          }
+        ]
+      },
+      "requiredHostCases": [
+        "test_checked_adc.test_zero",
+        "test_checked_adc.test_sample_failure",
+        "test_checked_adc.test_calibration",
+        "test_checked_adc.test_table_oom"
+      ]
+    },
+    {
+      "id": "DAC",
+      "name": "数模转换",
+      "category": "执行器",
+      "bus": "DAC",
+      "types": [
+        "DAC"
+      ],
+      "source": "src/core/PeripheralManagerGpio.cpp",
+      "test": "test/unit/test_dac_action.py",
+      "resources": "原生 DAC 引脚",
+      "channels": "输出码",
+      "risk": "高",
+      "macros": [],
+      "feature": "",
+      "profile": "esp32",
+      "documentation": "docs/device/v2/peripherals/adc-lifecycle.md",
+      "defaultAddress": "NOT_APPLICABLE",
+      "allowedAddresses": "NOT_APPLICABLE",
+      "minIntervalMs": null,
+      "registration": "PeripheralManager::initHardware",
+      "environments": [
+        "esp32-F4R0",
+        "esp32-F8R0",
+        "esp32-F8R8"
+      ],
+      "factoryEnabled": null,
+      "status": "UNVERIFIED",
+      "resourcesMeasured": {
+        "flash": null,
+        "staticRam": null,
+        "dynamicRam": null
+      },
+      "recommendedIntervalMs": null,
+      "contracts": {
+        "web": "待验证",
+        "api": "待验证",
+        "mqtt": "待验证",
+        "rule": "待验证",
+        "screen": "待验证",
+        "mcp": "待验证"
+      },
+      "stock": "待确认",
+      "purchaseItem": "H04",
+      "verification": {
+        "compiled": true,
+        "functional": true,
+        "fault": true,
+        "physical": false,
+        "business": false,
+        "longTerm": false,
+        "simulated": true,
+        "targetCompiled": true,
+        "level": 2,
+        "results": [
+          {
+            "scope": "host",
+            "evidence": {
+              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
+              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+            },
+            "level": 0
+          },
+          {
+            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
+            },
+            "level": 2
+          }
+        ]
+      },
+      "requiredHostCases": [
+        "test_dac_action.test_valid",
+        "test_dac_action.test_sdk_write_failure",
+        "test_dac_action.test_foreign_owner"
+      ]
+    },
+    {
+      "id": "PWM",
+      "name": "LEDC 波形输出",
+      "category": "执行器",
+      "bus": "PWM",
+      "types": [
+        "GPIO_PWM_OUTPUT",
+        "GPIO_ANALOG_OUTPUT"
+      ],
+      "source": "src/core/PeripheralManagerPwm.cpp",
+      "test": "test/unit/test_ledc_resource_lifecycle.py",
+      "resources": "LEDC 通道及共享定时器",
+      "channels": "频率 Hz、占空比",
+      "risk": "高",
+      "macros": [],
+      "feature": "",
+      "profile": "",
+      "documentation": "docs/device/v2/peripherals/pwm-output.md",
+      "defaultAddress": "NOT_APPLICABLE",
+      "allowedAddresses": "NOT_APPLICABLE",
+      "minIntervalMs": null,
+      "registration": "PeripheralManager::initHardware",
+      "environments": [
+        "esp32-F4R0",
+        "esp32-F8R0",
+        "esp32-F8R8",
+        "esp32c3-F4R0",
+        "esp32s3-F8R0",
+        "esp32c6-F4R0",
+        "esp32c6-F8R0",
+        "esp32s3-F8R8",
+        "esp32s3-F16R0",
+        "esp32s3-F16R8"
+      ],
+      "factoryEnabled": null,
+      "status": "UNVERIFIED",
+      "resourcesMeasured": {
+        "flash": null,
+        "staticRam": null,
+        "dynamicRam": null
+      },
+      "recommendedIntervalMs": null,
+      "contracts": {
+        "web": "待验证",
+        "api": "待验证",
+        "mqtt": "待验证",
+        "rule": "待验证",
+        "screen": "待验证",
+        "mcp": "待验证"
+      },
+      "stock": "待确认",
+      "purchaseItem": "H03",
+      "verification": {
+        "compiled": true,
+        "functional": true,
+        "fault": true,
+        "physical": false,
+        "business": false,
+        "longTerm": false,
+        "simulated": true,
+        "targetCompiled": true,
+        "level": 2,
+        "results": [
+          {
+            "scope": "host",
+            "evidence": {
+              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
+              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+            },
+            "level": 0
+          },
+          {
+            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
+            },
+            "level": 2
+          },
+          {
+            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
+            },
+            "level": 2
+          }
+        ]
+      },
+      "requiredHostCases": [
+        "test_ledc_resource_lifecycle.test_success_identity_capacity_and_owner_reuse",
+        "test_ledc_resource_lifecycle.test_pwm_write_failure_and_teardown_keep_failed_cleanup"
+      ]
+    },
+    {
+      "id": "SD",
+      "name": "microSD（类型名 SDIO，实际 SDSPI）",
+      "category": "存储",
+      "bus": "SPI",
+      "types": [
+        "SDIO"
+      ],
+      "source": "src/peripherals/SDCardManager.cpp",
+      "test": "test/unit/test_sd_spi_lifecycle.py",
+      "resources": "总线、CS、挂载、句柄",
+      "channels": "容量/字节",
+      "risk": "高",
+      "macros": [],
+      "feature": "",
+      "profile": "",
+      "documentation": "docs/device/v2/peripherals/storage-sd-card.md",
+      "defaultAddress": "NOT_APPLICABLE",
+      "allowedAddresses": "NOT_APPLICABLE",
+      "minIntervalMs": null,
+      "registration": "PeripheralManager::initHardware",
+      "environments": [
+        "esp32-F4R0",
+        "esp32-F8R0",
+        "esp32-F8R8",
+        "esp32c3-F4R0",
+        "esp32s3-F8R0",
+        "esp32c6-F4R0",
+        "esp32c6-F8R0",
+        "esp32s3-F8R8",
+        "esp32s3-F16R0",
+        "esp32s3-F16R8"
+      ],
+      "factoryEnabled": null,
+      "status": "UNVERIFIED",
+      "resourcesMeasured": {
+        "flash": null,
+        "staticRam": null,
+        "dynamicRam": null
+      },
+      "recommendedIntervalMs": null,
+      "contracts": {
+        "web": "待验证",
+        "api": "待验证",
+        "mqtt": "待验证",
+        "rule": "待验证",
+        "screen": "待验证",
+        "mcp": "待验证"
+      },
+      "stock": "待确认",
+      "purchaseItem": "H10",
+      "verification": {
+        "compiled": true,
+        "functional": true,
+        "fault": true,
+        "physical": false,
+        "business": false,
+        "longTerm": false,
+        "simulated": true,
+        "targetCompiled": true,
+        "level": 2,
+        "results": [
+          {
+            "scope": "host",
+            "evidence": {
+              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
+              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+            },
+            "level": 0
+          },
+          {
+            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
+            },
+            "level": 2
+          },
+          {
+            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
+            },
+            "level": 2
+          }
+        ]
+      },
+      "requiredHostCases": [
+        "test_sd_spi_lifecycle.test_production_sd_failure_recovery_and_locked_io"
+      ]
+    },
+    {
+      "id": "SERVO",
+      "name": "PWM 舵机",
+      "category": "执行器",
+      "bus": "PWM",
+      "types": [
+        "PWM_SERVO"
+      ],
+      "source": "src/core/PeripheralManagerServoControl.cpp",
+      "test": "test/unit/test_motion_ordinary.py",
+      "resources": "LEDC、行程、独立电源",
+      "channels": "角度 °、脉宽 µs",
+      "risk": "高",
+      "macros": [],
+      "feature": "",
+      "profile": "",
+      "documentation": "docs/device/v2/peripherals/servo.md",
+      "defaultAddress": "NOT_APPLICABLE",
+      "allowedAddresses": "NOT_APPLICABLE",
+      "minIntervalMs": null,
+      "registration": "PeripheralManager::initHardware",
+      "environments": [
+        "esp32-F4R0",
+        "esp32-F8R0",
+        "esp32-F8R8",
+        "esp32c3-F4R0",
+        "esp32s3-F8R0",
+        "esp32c6-F4R0",
+        "esp32c6-F8R0",
+        "esp32s3-F8R8",
+        "esp32s3-F16R0",
+        "esp32s3-F16R8"
+      ],
+      "factoryEnabled": null,
+      "status": "UNVERIFIED",
+      "resourcesMeasured": {
+        "flash": null,
+        "staticRam": null,
+        "dynamicRam": null
+      },
+      "recommendedIntervalMs": null,
+      "contracts": {
+        "web": "待验证",
+        "api": "待验证",
+        "mqtt": "待验证",
+        "rule": "待验证",
+        "screen": "待验证",
+        "mcp": "待验证"
+      },
+      "stock": "待确认",
+      "purchaseItem": "H23",
+      "verification": {
+        "compiled": true,
+        "functional": true,
+        "fault": true,
+        "physical": false,
+        "business": false,
+        "longTerm": false,
+        "simulated": true,
+        "targetCompiled": true,
+        "level": 2,
+        "results": [
+          {
+            "scope": "host",
+            "evidence": {
+              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
+              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+            },
+            "level": 0
+          },
+          {
+            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
+            },
+            "level": 2
+          },
+          {
+            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
+            },
+            "level": 2
+          }
+        ]
+      },
+      "requiredHostCases": [
+        "test_motion_ordinary.test_motion_servo_replace",
+        "test_motion_ordinary.test_motion_servo_conflict",
+        "test_motion_ordinary.test_motion_servo_timer_stop"
+      ]
+    },
+    {
+      "id": "STEPPER",
+      "name": "步进电机",
+      "category": "执行器",
+      "bus": "GPIO",
+      "types": [
+        "STEPPER_MOTOR"
+      ],
+      "source": "src/core/PeripheralManagerStepper.cpp",
+      "test": "test/unit/test_stepper_managed_lifecycle.py",
+      "resources": "脉冲脚、方向、调度",
+      "channels": "步数",
+      "risk": "高",
+      "macros": [],
+      "feature": "",
+      "profile": "",
+      "documentation": "docs/device/v2/peripherals/stepper-motor.md",
+      "defaultAddress": "NOT_APPLICABLE",
+      "allowedAddresses": "NOT_APPLICABLE",
+      "minIntervalMs": null,
+      "registration": "PeripheralManager::initHardware",
+      "environments": [
+        "esp32-F4R0",
+        "esp32-F8R0",
+        "esp32-F8R8",
+        "esp32c3-F4R0",
+        "esp32s3-F8R0",
+        "esp32c6-F4R0",
+        "esp32c6-F8R0",
+        "esp32s3-F8R8",
+        "esp32s3-F16R0",
+        "esp32s3-F16R8"
+      ],
+      "factoryEnabled": null,
+      "status": "UNVERIFIED",
+      "resourcesMeasured": {
+        "flash": null,
+        "staticRam": null,
+        "dynamicRam": null
+      },
+      "recommendedIntervalMs": null,
+      "contracts": {
+        "web": "待验证",
+        "api": "待验证",
+        "mqtt": "待验证",
+        "rule": "待验证",
+        "screen": "待验证",
+        "mcp": "待验证"
+      },
+      "stock": "待确认",
+      "purchaseItem": "H24",
+      "verification": {
+        "compiled": true,
+        "functional": true,
+        "fault": true,
+        "physical": false,
+        "business": false,
+        "longTerm": false,
+        "simulated": true,
+        "targetCompiled": true,
+        "level": 2,
+        "results": [
+          {
+            "scope": "host",
+            "evidence": {
+              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
+              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+            },
+            "level": 0
+          },
+          {
+            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
+            },
+            "level": 2
+          },
+          {
+            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
+            },
+            "level": 2
+          }
+        ]
+      },
+      "requiredHostCases": [
+        "test_stepper_managed_lifecycle.test_lifecycle",
+        "test_stepper_managed_lifecycle.test_duplicate_pin",
+        "test_stepper_managed_lifecycle.test_timer_failed"
+      ]
+    },
+    {
+      "id": "ENCODER",
+      "name": "旋转编码器",
+      "category": "输入",
+      "bus": "GPIO",
+      "types": [
+        "ENCODER"
+      ],
+      "source": "src/core/PeripheralManagerEncoder.cpp",
+      "test": "test/unit/test_encoder_checked_lifecycle.py",
+      "resources": "A/B 相、计数资源",
+      "channels": "计数",
+      "risk": "中",
+      "macros": [],
+      "feature": "",
+      "profile": "",
+      "documentation": "docs/device/v2/peripherals/encoder.md",
+      "defaultAddress": "NOT_APPLICABLE",
+      "allowedAddresses": "NOT_APPLICABLE",
+      "minIntervalMs": null,
+      "registration": "PeripheralManager::initHardware",
+      "environments": [
+        "esp32-F4R0",
+        "esp32-F8R0",
+        "esp32-F8R8",
+        "esp32c3-F4R0",
+        "esp32s3-F8R0",
+        "esp32c6-F4R0",
+        "esp32c6-F8R0",
+        "esp32s3-F8R8",
+        "esp32s3-F16R0",
+        "esp32s3-F16R8"
+      ],
+      "factoryEnabled": null,
+      "status": "UNVERIFIED",
+      "resourcesMeasured": {
+        "flash": null,
+        "staticRam": null,
+        "dynamicRam": null
+      },
+      "recommendedIntervalMs": null,
+      "contracts": {
+        "web": "待验证",
+        "api": "待验证",
+        "mqtt": "待验证",
+        "rule": "待验证",
+        "screen": "待验证",
+        "mcp": "待验证"
+      },
+      "stock": "待确认",
+      "purchaseItem": "H18",
+      "verification": {
+        "compiled": true,
+        "functional": true,
+        "fault": true,
+        "physical": false,
+        "business": false,
+        "longTerm": false,
+        "simulated": true,
+        "targetCompiled": true,
+        "level": 2,
+        "results": [
+          {
+            "scope": "host",
+            "evidence": {
+              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
+              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+            },
+            "level": 0
+          },
+          {
+            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
+            },
+            "level": 2
+          },
+          {
+            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
+            },
+            "level": 2
+          }
+        ]
+      },
+      "requiredHostCases": [
+        "test_encoder_checked_lifecycle.test_healthy",
+        "test_encoder_checked_lifecycle.test_add_failure",
+        "test_encoder_checked_lifecycle.test_remove_failure",
+        "test_encoder_checked_lifecycle.test_counter_saturation"
+      ]
+    },
+    {
+      "id": "ONE_WIRE",
+      "name": "单总线引脚准备",
+      "category": "通信",
+      "bus": "1-Wire",
+      "types": [
+        "ONE_WIRE"
+      ],
+      "source": "src/core/PeripheralManager.cpp",
+      "test": "test/unit/test_one_wire_pin.py",
+      "resources": "数据线、外部上拉",
+      "channels": "初始化仅配置引脚，采集见 DS18B20",
+      "risk": "中",
+      "macros": [],
+      "feature": "",
+      "profile": "",
+      "documentation": "docs/device/v2/peripherals/sensor-ds18b20.md",
+      "defaultAddress": "NOT_APPLICABLE",
+      "allowedAddresses": "NOT_APPLICABLE",
+      "minIntervalMs": null,
+      "registration": "PeripheralManager::initHardware",
+      "environments": [
+        "esp32-F4R0",
+        "esp32-F8R0",
+        "esp32-F8R8",
+        "esp32c3-F4R0",
+        "esp32s3-F8R0",
+        "esp32c6-F4R0",
+        "esp32c6-F8R0",
+        "esp32s3-F8R8",
+        "esp32s3-F16R0",
+        "esp32s3-F16R8"
+      ],
+      "factoryEnabled": null,
+      "status": "UNVERIFIED",
+      "resourcesMeasured": {
+        "flash": null,
+        "staticRam": null,
+        "dynamicRam": null
+      },
+      "recommendedIntervalMs": null,
+      "contracts": {
+        "web": "待验证",
+        "api": "待验证",
+        "mqtt": "待验证",
+        "rule": "待验证",
+        "screen": "待验证",
+        "mcp": "待验证"
+      },
+      "stock": "待确认",
+      "purchaseItem": "H06",
+      "verification": {
+        "compiled": true,
+        "functional": true,
+        "fault": true,
+        "physical": false,
+        "business": false,
+        "longTerm": false,
+        "simulated": true,
+        "targetCompiled": true,
+        "level": 2,
+        "results": [
+          {
+            "scope": "host",
+            "evidence": {
+              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
+              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+            },
+            "level": 0
+          },
+          {
+            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
+            },
+            "level": 2
+          },
+          {
+            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
+            },
+            "level": 2
+          }
+        ]
+      },
+      "requiredHostCases": [
+        "test_one_wire_pin.test_invalid_pin_and_release_reentry"
+      ]
+    },
+    {
+      "id": "RF",
+      "name": "射频 OOK 学习与收发",
+      "category": "通信",
+      "bus": "GPIO",
+      "types": [
+        "RF_MODULE"
+      ],
+      "source": "src/peripherals/drivers/RFLearnDriver.cpp",
+      "test": "test/unit/test_rf_receiver_lifecycle.py",
+      "resources": "收发脚、脉冲缓冲",
+      "channels": "码字",
+      "risk": "高",
+      "macros": [
+        "FASTBEE_ENABLE_RF_LEARN"
+      ],
+      "feature": "rfLearn",
+      "profile": "",
+      "documentation": "docs/device/v2/peripherals/rf-module.md",
+      "defaultAddress": "NOT_APPLICABLE",
+      "allowedAddresses": "NOT_APPLICABLE",
+      "minIntervalMs": null,
+      "registration": "PeripheralManager::initHardware",
+      "environments": [
+        "esp32-F8R0",
+        "esp32-F8R8",
+        "esp32c3-F4R0",
+        "esp32c6-F8R0",
+        "esp32s3-F16R8"
+      ],
+      "factoryEnabled": false,
+      "status": "UNVERIFIED",
+      "resourcesMeasured": {
+        "flash": null,
+        "staticRam": null,
+        "dynamicRam": null
+      },
+      "recommendedIntervalMs": null,
+      "contracts": {
+        "web": "待验证",
+        "api": "待验证",
+        "mqtt": "待验证",
+        "rule": "待验证",
+        "screen": "待验证",
+        "mcp": "待验证"
+      },
+      "stock": "待确认",
+      "purchaseItem": "H49",
+      "verification": {
+        "compiled": true,
+        "functional": true,
+        "fault": true,
+        "physical": false,
+        "business": false,
+        "longTerm": false,
+        "simulated": true,
+        "targetCompiled": true,
+        "level": 2,
+        "results": [
+          {
+            "scope": "host",
+            "evidence": {
+              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
+              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+            },
+            "level": 0
+          },
+          {
+            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
+            },
+            "level": 2
+          },
+          {
+            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
+            },
+            "level": 2
+          }
+        ]
+      },
+      "requiredHostCases": [
+        "test_rf_receiver_lifecycle.test_learning",
+        "test_rf_receiver_lifecycle.test_timeout_wrap",
+        "test_rf_receiver_lifecycle.test_old_isr_generation"
+      ]
+    },
+    {
+      "id": "RADAR",
+      "name": "雷达存在感应",
+      "category": "输入",
+      "bus": "GPIO",
+      "types": [
+        "RADAR_SENSOR"
+      ],
+      "source": "src/core/PeripheralManagerRadar.cpp",
+      "test": "test/unit/test_radar_input_lifecycle.py",
+      "resources": "输入脚、去抖",
+      "channels": "存在状态",
+      "risk": "低",
+      "macros": [],
+      "feature": "",
+      "profile": "",
+      "documentation": "docs/device/v2/examples/50-radar-sensor.md",
+      "defaultAddress": "NOT_APPLICABLE",
+      "allowedAddresses": "NOT_APPLICABLE",
+      "minIntervalMs": null,
+      "registration": "PeripheralManager::initHardware",
+      "environments": [
+        "esp32-F4R0",
+        "esp32-F8R0",
+        "esp32-F8R8",
+        "esp32c3-F4R0",
+        "esp32s3-F8R0",
+        "esp32c6-F4R0",
+        "esp32c6-F8R0",
+        "esp32s3-F8R8",
+        "esp32s3-F16R0",
+        "esp32s3-F16R8"
+      ],
+      "factoryEnabled": null,
+      "status": "UNVERIFIED",
+      "resourcesMeasured": {
+        "flash": null,
+        "staticRam": null,
+        "dynamicRam": null
+      },
+      "recommendedIntervalMs": null,
+      "contracts": {
+        "web": "待验证",
+        "api": "待验证",
+        "mqtt": "待验证",
+        "rule": "待验证",
+        "screen": "待验证",
+        "mcp": "待验证"
+      },
+      "stock": "待确认",
+      "purchaseItem": "H46",
+      "verification": {
+        "compiled": true,
+        "functional": true,
+        "fault": true,
+        "physical": false,
+        "business": false,
+        "longTerm": false,
+        "simulated": true,
+        "targetCompiled": true,
+        "level": 2,
+        "results": [
+          {
+            "scope": "host",
+            "evidence": {
+              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
+              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+            },
+            "level": 0
+          },
+          {
+            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
+            },
+            "level": 2
+          },
+          {
+            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
+            },
+            "level": 2
+          }
+        ]
+      },
+      "requiredHostCases": [
+        "test_radar_input_lifecycle.test_initial_low",
+        "test_radar_input_lifecycle.test_initial_high",
+        "test_radar_input_lifecycle.test_glitch",
+        "test_radar_input_lifecycle.test_setup_failure",
+        "test_radar_input_lifecycle.test_release_failure"
+      ]
+    },
+    {
+      "id": "NEOPIXEL",
+      "name": "可寻址灯带",
+      "category": "执行器",
+      "bus": "GPIO",
+      "types": [
+        "NEO_PIXEL"
+      ],
+      "source": "include/peripherals/NeoPixelTransport.h",
+      "test": "test/unit/test_neopixel_transport.py",
+      "resources": "时序、像素缓存、供电",
+      "channels": "RGB",
+      "risk": "高",
+      "macros": [
+        "FASTBEE_ENABLE_NEOPIXEL"
+      ],
+      "feature": "neopixel",
+      "profile": "",
+      "documentation": "docs/device/v2/peripherals/neopixel.md",
+      "defaultAddress": "NOT_APPLICABLE",
+      "allowedAddresses": "NOT_APPLICABLE",
+      "minIntervalMs": null,
+      "registration": "PeripheralManager::initHardware",
+      "environments": [
+        "esp32-F4R0",
+        "esp32-F8R0",
+        "esp32-F8R8",
+        "esp32c3-F4R0",
+        "esp32s3-F8R0",
+        "esp32c6-F4R0",
+        "esp32c6-F8R0",
+        "esp32s3-F8R8",
+        "esp32s3-F16R0",
+        "esp32s3-F16R8"
+      ],
+      "factoryEnabled": false,
+      "status": "UNVERIFIED",
+      "resourcesMeasured": {
+        "flash": null,
+        "staticRam": null,
+        "dynamicRam": null
+      },
+      "recommendedIntervalMs": null,
+      "contracts": {
+        "web": "待验证",
+        "api": "待验证",
+        "mqtt": "待验证",
+        "rule": "待验证",
+        "screen": "待验证",
+        "mcp": "待验证"
+      },
+      "stock": "待确认",
+      "purchaseItem": "H35",
+      "verification": {
+        "compiled": true,
+        "functional": true,
+        "fault": true,
+        "physical": false,
+        "business": false,
+        "longTerm": false,
+        "simulated": true,
+        "targetCompiled": true,
+        "level": 2,
+        "results": [
+          {
+            "scope": "host",
+            "evidence": {
+              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
+              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+            },
+            "level": 0
+          },
+          {
+            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
+            },
+            "level": 2
+          },
+          {
+            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
+            },
+            "level": 2
+          }
+        ]
+      },
+      "requiredHostCases": [
+        "test_neopixel_transport.test_completed_write_latch_encoding_and_release",
+        "test_neopixel_transport.test_timeout_and_late_completion_never_free_or_reuse_buffer"
+      ]
+    },
+    {
+      "id": "TM1637",
+      "name": "四位数码管",
+      "category": "显示",
+      "bus": "GPIO",
+      "types": [
+        "SEVEN_SEGMENT_TM1637"
+      ],
+      "source": "src/peripherals/SevenSegmentDriver.cpp",
+      "test": "test/unit/test_display_ordinary.py",
+      "resources": "CLK/DIO",
+      "channels": "段码",
+      "risk": "中",
+      "macros": [
+        "FASTBEE_ENABLE_SEVEN_SEGMENT"
+      ],
+      "feature": "sevenSegment",
+      "profile": "",
+      "documentation": "docs/device/v2/peripherals/display-tm1637.md",
+      "defaultAddress": "NOT_APPLICABLE",
+      "allowedAddresses": "NOT_APPLICABLE",
+      "minIntervalMs": null,
+      "registration": "PeripheralManager::initHardware",
+      "environments": [
+        "esp32-F4R0",
+        "esp32-F8R0",
+        "esp32-F8R8",
+        "esp32c3-F4R0",
+        "esp32s3-F8R0",
+        "esp32c6-F4R0",
+        "esp32c6-F8R0",
+        "esp32s3-F8R8",
+        "esp32s3-F16R0",
+        "esp32s3-F16R8"
+      ],
+      "factoryEnabled": false,
+      "status": "UNVERIFIED",
+      "resourcesMeasured": {
+        "flash": null,
+        "staticRam": null,
+        "dynamicRam": null
+      },
+      "recommendedIntervalMs": null,
+      "contracts": {
+        "web": "待验证",
+        "api": "待验证",
+        "mqtt": "待验证",
+        "rule": "待验证",
+        "screen": "待验证",
+        "mcp": "待验证"
+      },
+      "stock": "待确认",
+      "purchaseItem": "H43",
+      "verification": {
+        "compiled": true,
+        "functional": true,
+        "fault": true,
+        "physical": false,
+        "business": false,
+        "longTerm": false,
+        "simulated": true,
+        "targetCompiled": true,
+        "level": 2,
+        "results": [
+          {
+            "scope": "host",
+            "evidence": {
+              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
+              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+            },
+            "level": 0
+          },
+          {
+            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
+            },
+            "level": 2
+          },
+          {
+            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
+            },
+            "level": 2
+          }
+        ]
+      },
+      "requiredHostCases": [
+        "test_display_ordinary.test_success",
+        "test_display_ordinary.test_init_nack",
+        "test_display_ordinary.test_nack_7",
+        "test_display_ordinary.test_release_nack"
+      ]
+    },
+    {
+      "id": "DS1302",
+      "name": "实时时钟",
+      "category": "时钟",
+      "bus": "GPIO",
+      "types": [
+        "DS1302_RTC"
+      ],
+      "source": "src/peripherals/drivers/DS1302Driver.cpp",
+      "test": "test/unit/test_ds1302_datetime.py",
+      "resources": "CE/IO/SCLK",
+      "channels": "日期、时间",
+      "risk": "中",
+      "macros": [
+        "FASTBEE_ENABLE_DS1302"
+      ],
+      "feature": "ds1302",
+      "profile": "",
+      "documentation": "docs/device/v2/examples/17-ds1302-rtc.md",
+      "defaultAddress": "NOT_APPLICABLE",
+      "allowedAddresses": "NOT_APPLICABLE",
+      "minIntervalMs": null,
+      "registration": "PeripheralManager::initHardware",
+      "environments": [
+        "esp32-F4R0",
+        "esp32-F8R0",
+        "esp32-F8R8",
+        "esp32c3-F4R0",
+        "esp32s3-F8R0",
+        "esp32c6-F4R0",
+        "esp32c6-F8R0",
+        "esp32s3-F8R8",
+        "esp32s3-F16R0",
+        "esp32s3-F16R8"
+      ],
+      "factoryEnabled": false,
+      "status": "UNVERIFIED",
+      "resourcesMeasured": {
+        "flash": null,
+        "staticRam": null,
+        "dynamicRam": null
+      },
+      "recommendedIntervalMs": null,
+      "contracts": {
+        "web": "待验证",
+        "api": "待验证",
+        "mqtt": "待验证",
+        "rule": "待验证",
+        "screen": "待验证",
+        "mcp": "待验证"
+      },
+      "stock": "待确认",
+      "purchaseItem": "H44",
+      "verification": {
+        "compiled": true,
+        "functional": true,
+        "fault": true,
+        "physical": false,
+        "business": false,
+        "longTerm": false,
+        "simulated": true,
+        "targetCompiled": true,
+        "level": 2,
+        "results": [
+          {
+            "scope": "host",
+            "evidence": {
+              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
+              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+            },
+            "level": 0
+          },
+          {
+            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
+            },
+            "level": 2
+          },
+          {
+            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
+            },
+            "level": 2
+          }
+        ]
+      },
+      "requiredHostCases": [
+        "test_ds1302_datetime.test_twelve_hour_midnight_noon_and_boundaries",
+        "test_ds1302_datetime.test_invalid_read_is_not_formatted_as_a_valid_time",
+        "test_ds1302_datetime.test_invalid_write_has_no_gpio_side_effect"
+      ]
+    },
+    {
+      "id": "LCD1602",
+      "name": "字符屏（含 20×4 映射）",
+      "category": "显示",
+      "bus": "I2C",
+      "types": [
+        "LCD1602"
+      ],
+      "source": "src/peripherals/drivers/LCD1602Driver.cpp",
+      "test": "test/unit/test_lcd1602_driver.py",
+      "resources": "PCF 转接、地址",
+      "channels": "字符",
+      "risk": "中",
+      "macros": [
+        "FASTBEE_ENABLE_LCD1602"
+      ],
+      "feature": "lcd1602",
+      "profile": "",
+      "documentation": "docs/device/v2/peripherals/display-lcd1602.md",
+      "defaultAddress": "须显式指定",
+      "allowedAddresses": "0x20…0x27/0x38…0x3F",
+      "minIntervalMs": null,
+      "registration": "PeripheralManager::initHardware",
+      "environments": [
+        "esp32-F4R0",
+        "esp32-F8R0",
+        "esp32-F8R8",
+        "esp32c3-F4R0",
+        "esp32s3-F8R0",
+        "esp32c6-F4R0",
+        "esp32c6-F8R0",
+        "esp32s3-F8R8",
+        "esp32s3-F16R0",
+        "esp32s3-F16R8"
+      ],
+      "factoryEnabled": false,
+      "status": "UNVERIFIED",
+      "resourcesMeasured": {
+        "flash": null,
+        "staticRam": null,
+        "dynamicRam": null
+      },
+      "recommendedIntervalMs": null,
+      "contracts": {
+        "web": "待验证",
+        "api": "待验证",
+        "mqtt": "待验证",
+        "rule": "待验证",
+        "screen": "待验证",
+        "mcp": "待验证"
+      },
+      "stock": "待确认",
+      "purchaseItem": "H45",
+      "verification": {
+        "compiled": true,
+        "functional": true,
+        "fault": true,
+        "physical": false,
+        "business": false,
+        "longTerm": false,
+        "simulated": true,
+        "targetCompiled": true,
+        "level": 2,
+        "results": [
+          {
+            "scope": "host",
+            "evidence": {
+              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
+              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+            },
+            "level": 0
+          },
+          {
+            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
+            },
+            "level": 2
+          },
+          {
+            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
+            },
+            "level": 2
+          }
+        ]
+      },
+      "requiredHostCases": [
+        "test_lcd1602_driver.test_bootstrap",
+        "test_lcd1602_driver.test_address_conflict",
+        "test_lcd1602_driver.test_init_nack",
+        "test_lcd1602_driver.test_print_nack",
+        "test_lcd1602_driver.test_reinitialize"
+      ]
+    },
+    {
+      "id": "IR",
+      "name": "红外接收",
+      "category": "输入",
+      "bus": "GPIO",
+      "types": [
+        "IR_RECEIVER"
+      ],
+      "source": "src/peripherals/drivers/IRRemoteDriver.cpp",
+      "test": "test/unit/test_ir_receiver_lifecycle.py",
+      "resources": "接收脚、解码缓冲",
+      "channels": "码字",
+      "risk": "中",
+      "macros": [
+        "FASTBEE_ENABLE_IR_REMOTE"
+      ],
+      "feature": "irRemote",
+      "profile": "",
+      "documentation": "docs/device/v2/peripherals/ir-remote.md",
+      "defaultAddress": "NOT_APPLICABLE",
+      "allowedAddresses": "NOT_APPLICABLE",
+      "minIntervalMs": null,
+      "registration": "PeripheralManager::initHardware",
+      "environments": [
+        "esp32-F8R0",
+        "esp32-F8R8",
+        "esp32c6-F8R0",
+        "esp32s3-F16R8"
+      ],
+      "factoryEnabled": false,
+      "status": "UNVERIFIED",
+      "resourcesMeasured": {
+        "flash": null,
+        "staticRam": null,
+        "dynamicRam": null
+      },
+      "recommendedIntervalMs": null,
+      "contracts": {
+        "web": "待验证",
+        "api": "待验证",
+        "mqtt": "待验证",
+        "rule": "待验证",
+        "screen": "待验证",
+        "mcp": "待验证"
+      },
+      "stock": "待确认",
+      "purchaseItem": "H27",
+      "verification": {
+        "compiled": true,
+        "functional": true,
+        "fault": true,
+        "physical": false,
+        "business": false,
+        "longTerm": false,
+        "simulated": true,
+        "targetCompiled": true,
+        "level": 2,
+        "results": [
+          {
+            "scope": "host",
+            "evidence": {
+              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
+              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+            },
+            "level": 0
+          },
+          {
+            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
+            },
+            "level": 2
+          },
+          {
+            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
+            },
+            "level": 2
+          }
+        ]
+      },
+      "requiredHostCases": [
+        "test_ir_receiver_lifecycle.test_learning_capture",
+        "test_ir_receiver_lifecycle.test_timeout_wrap",
+        "test_ir_receiver_lifecycle.test_learn_stop_race"
+      ]
+    },
+    {
+      "id": "MFRC522",
+      "name": "射频卡读取",
+      "category": "输入",
+      "bus": "SPI",
+      "types": [
+        "RFID_MFRC522"
+      ],
+      "source": "src/peripherals/drivers/RFIDDriver.cpp",
+      "test": "test/unit/test_rfid_spi_lifecycle.py",
+      "resources": "CS/RST、共享总线",
+      "channels": "UID",
+      "risk": "中",
+      "macros": [
+        "FASTBEE_ENABLE_RFID"
+      ],
+      "feature": "rfid",
+      "profile": "",
+      "documentation": "docs/device/v2/peripherals/rfid-mfrc522.md",
+      "defaultAddress": "NOT_APPLICABLE",
+      "allowedAddresses": "NOT_APPLICABLE",
+      "minIntervalMs": null,
+      "registration": "PeripheralManager::initHardware",
+      "environments": [
+        "esp32-F4R0",
+        "esp32-F8R0",
+        "esp32-F8R8",
+        "esp32c3-F4R0",
+        "esp32s3-F8R0",
+        "esp32c6-F4R0",
+        "esp32c6-F8R0",
+        "esp32s3-F8R8",
+        "esp32s3-F16R0",
+        "esp32s3-F16R8"
+      ],
+      "factoryEnabled": false,
+      "status": "UNVERIFIED",
+      "resourcesMeasured": {
+        "flash": null,
+        "staticRam": null,
+        "dynamicRam": null
+      },
+      "recommendedIntervalMs": null,
+      "contracts": {
+        "web": "待验证",
+        "api": "待验证",
+        "mqtt": "待验证",
+        "rule": "待验证",
+        "screen": "待验证",
+        "mcp": "待验证"
+      },
+      "stock": "待确认",
+      "purchaseItem": "H41",
+      "verification": {
+        "compiled": true,
+        "functional": true,
+        "fault": true,
+        "physical": false,
+        "business": false,
+        "longTerm": false,
+        "simulated": true,
+        "targetCompiled": true,
+        "level": 2,
+        "results": [
+          {
+            "scope": "host",
+            "evidence": {
+              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
+              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+            },
+            "level": 0
+          },
+          {
+            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
+            },
+            "level": 2
+          },
+          {
+            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
+            },
+            "level": 2
+          }
+        ]
+      },
+      "requiredHostCases": [
+        "test_rfid_spi_lifecycle.test_production_lifecycle_and_reentrant_events",
+        "test_rfid_spi_lifecycle.test_manager_propagates_stop_failure_before_releasing_pins"
+      ]
+    },
+    {
+      "id": "PCF8574",
+      "name": "数字 IO 扩展",
+      "category": "扩展",
+      "bus": "I2C",
+      "types": [
+        "IO_EXPANDER"
+      ],
+      "source": "src/peripherals/IoExpanderProvider.cpp",
+      "test": "test/unit/test_io_expander.py",
+      "resources": "地址、引脚掩码、初始化电平",
+      "channels": "端口位",
+      "risk": "高",
+      "macros": [
+        "FASTBEE_ENABLE_IO_EXPANDER"
+      ],
+      "feature": "ioExpander",
+      "profile": "",
+      "documentation": "docs/device/v2/peripherals/io-expander-pcf8574.md",
+      "defaultAddress": "待验证",
+      "allowedAddresses": "0x20…0x27",
+      "minIntervalMs": null,
+      "registration": "PeripheralManager::initHardware",
+      "environments": [
+        "esp32-F4R0",
+        "esp32-F8R0",
+        "esp32-F8R8",
+        "esp32c3-F4R0",
+        "esp32s3-F8R0",
+        "esp32c6-F4R0",
+        "esp32c6-F8R0",
+        "esp32s3-F8R8",
+        "esp32s3-F16R0",
+        "esp32s3-F16R8"
+      ],
+      "factoryEnabled": false,
+      "status": "UNVERIFIED",
+      "resourcesMeasured": {
+        "flash": null,
+        "staticRam": null,
+        "dynamicRam": null
+      },
+      "recommendedIntervalMs": null,
+      "contracts": {
+        "web": "待验证",
+        "api": "待验证",
+        "mqtt": "待验证",
+        "rule": "待验证",
+        "screen": "待验证",
+        "mcp": "待验证"
+      },
+      "stock": "待确认",
+      "purchaseItem": "H37",
+      "verification": {
+        "compiled": true,
+        "functional": true,
+        "fault": true,
+        "physical": false,
+        "business": false,
+        "longTerm": false,
+        "simulated": true,
+        "targetCompiled": true,
+        "level": 2,
+        "results": [
+          {
+            "scope": "host",
+            "evidence": {
+              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
+              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+            },
+            "level": 0
+          },
+          {
+            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
+            },
+            "level": 2
+          },
+          {
+            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
+            },
+            "level": 2
+          }
+        ]
+      },
+      "requiredHostCases": [
+        "test_io_expander.test_real_driver_state_machine",
+        "test_io_expander.test_real_provider_does_not_wait_or_touch_wire_when_bus_is_busy"
+      ]
+    },
+    {
+      "id": "MCP23017",
+      "name": "数字 IO 扩展",
+      "category": "扩展",
+      "bus": "I2C",
+      "types": [
+        "IO_EXPANDER"
+      ],
+      "source": "src/peripherals/MCP23017Provider.cpp",
+      "test": "test/unit/test_mcp23017_provider.py",
+      "resources": "地址、引脚掩码、初始化电平",
+      "channels": "端口位",
+      "risk": "高",
+      "macros": [
+        "FASTBEE_ENABLE_IO_EXPANDER"
+      ],
+      "feature": "ioExpander",
+      "profile": "",
+      "documentation": "docs/device/v2/peripherals/io-expander-pcf8574.md",
+      "defaultAddress": "待验证",
+      "allowedAddresses": "0x20…0x27",
+      "minIntervalMs": null,
+      "registration": "PeripheralManager::initHardware",
+      "environments": [
+        "esp32-F4R0",
+        "esp32-F8R0",
+        "esp32-F8R8",
+        "esp32c3-F4R0",
+        "esp32s3-F8R0",
+        "esp32c6-F4R0",
+        "esp32c6-F8R0",
+        "esp32s3-F8R8",
+        "esp32s3-F16R0",
+        "esp32s3-F16R8"
+      ],
+      "factoryEnabled": false,
+      "status": "UNVERIFIED",
+      "resourcesMeasured": {
+        "flash": null,
+        "staticRam": null,
+        "dynamicRam": null
+      },
+      "recommendedIntervalMs": null,
+      "contracts": {
+        "web": "待验证",
+        "api": "待验证",
+        "mqtt": "待验证",
+        "rule": "待验证",
+        "screen": "待验证",
+        "mcp": "待验证"
+      },
+      "stock": "待确认",
+      "purchaseItem": "H08",
+      "verification": {
+        "compiled": true,
+        "functional": true,
+        "fault": true,
+        "physical": false,
+        "business": false,
+        "longTerm": false,
+        "simulated": true,
+        "targetCompiled": true,
+        "level": 2,
+        "results": [
+          {
+            "scope": "host",
+            "evidence": {
+              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
+              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+            },
+            "level": 0
+          },
+          {
+            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
+            },
+            "level": 2
+          },
+          {
+            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
+            },
+            "level": 2
+          }
+        ]
+      },
+      "requiredHostCases": [
+        "test_mcp23017_provider.test_normal",
+        "test_mcp23017_provider.test_transport_fault",
+        "test_mcp23017_provider.test_sample_fault",
+        "test_mcp23017_provider.test_release_retry"
+      ]
+    },
+    {
+      "id": "PCA9557",
+      "name": "数字 IO 扩展",
+      "category": "扩展",
+      "bus": "I2C",
+      "types": [
+        "IO_EXPANDER"
+      ],
+      "source": "src/peripherals/OsptekPca9557.cpp",
+      "test": "test/unit/test_osptek_io_provider.py",
+      "resources": "地址、引脚掩码、初始化电平",
+      "channels": "端口位",
+      "risk": "高",
+      "macros": [
+        "FASTBEE_ENABLE_IO_EXPANDER"
+      ],
+      "feature": "ioExpander",
+      "profile": "osptek",
+      "documentation": "docs/device/v2/peripherals/io-expander-pcf8574.md",
+      "defaultAddress": "0x19",
+      "allowedAddresses": "0x19",
+      "minIntervalMs": null,
+      "registration": "PeripheralManager::initHardware",
+      "environments": [],
+      "factoryEnabled": false,
+      "status": "UNVERIFIED",
+      "resourcesMeasured": {
+        "flash": null,
+        "staticRam": null,
+        "dynamicRam": null
+      },
+      "recommendedIntervalMs": null,
+      "contracts": {
+        "web": "待验证",
+        "api": "待验证",
+        "mqtt": "待验证",
+        "rule": "待验证",
+        "screen": "待验证",
+        "mcp": "待验证"
+      },
+      "stock": "待确认",
+      "purchaseItem": "H55",
+      "verification": {
+        "compiled": true,
+        "functional": true,
+        "fault": true,
+        "physical": false,
+        "business": false,
+        "longTerm": false,
+        "simulated": true,
+        "targetCompiled": true,
+        "level": 2,
+        "results": [
+          {
+            "scope": "host",
+            "evidence": {
+              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
+              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+            },
+            "level": 0
+          },
+          {
+            "scope": "esp32s3-F16R8/osptek-touch-lcd-4-pro/9ced31aeb81a66183eccba9dd58d0e95e700ad3d226084125cc227f51bab2e4c",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32s3-F16R8-osptek-touch-lcd-4-pro.json"
+            },
+            "level": 2
+          }
+        ]
+      },
+      "requiredHostCases": [
+        "test_osptek_io_provider.test_direction_safety_freshness_and_shutdown"
+      ]
+    },
+    {
+      "id": "PCA9685",
+      "name": "多通道 PWM",
+      "category": "扩展",
+      "bus": "I2C",
+      "types": [
+        "PCA9685_PWM"
+      ],
+      "source": "include/peripherals/PCA9685Provider.h",
+      "test": "test/unit/test_pca9685_session.py",
+      "resources": "地址、OE、共享频率",
+      "channels": "16 路 PWM",
+      "risk": "高",
+      "macros": [
+        "FASTBEE_ENABLE_IO_EXPANDER"
+      ],
+      "feature": "ioExpander",
+      "profile": "",
+      "documentation": "docs/device/v2/peripherals/peripheral-configuration-guide.md",
+      "defaultAddress": "待验证",
+      "allowedAddresses": "0x40…0x77，排除 0x70",
+      "minIntervalMs": null,
+      "registration": "PeripheralManager::initHardware",
+      "environments": [
+        "esp32-F4R0",
+        "esp32-F8R0",
+        "esp32-F8R8",
+        "esp32c3-F4R0",
+        "esp32s3-F8R0",
+        "esp32c6-F4R0",
+        "esp32c6-F8R0",
+        "esp32s3-F8R8",
+        "esp32s3-F16R0",
+        "esp32s3-F16R8"
+      ],
+      "factoryEnabled": false,
+      "status": "UNVERIFIED",
+      "resourcesMeasured": {
+        "flash": null,
+        "staticRam": null,
+        "dynamicRam": null
+      },
+      "recommendedIntervalMs": null,
+      "contracts": {
+        "web": "待验证",
+        "api": "待验证",
+        "mqtt": "待验证",
+        "rule": "待验证",
+        "screen": "待验证",
+        "mcp": "待验证"
+      },
+      "stock": "待确认",
+      "purchaseItem": "H21",
+      "verification": {
+        "compiled": true,
+        "functional": true,
+        "fault": true,
+        "physical": false,
+        "business": false,
+        "longTerm": false,
+        "simulated": true,
+        "targetCompiled": true,
+        "level": 2,
+        "results": [
+          {
+            "scope": "host",
+            "evidence": {
+              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
+              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+            },
+            "level": 0
+          },
+          {
+            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
+            },
+            "level": 2
+          },
+          {
+            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
+            },
+            "level": 2
+          }
+        ]
+      },
+      "requiredHostCases": [
+        "test_pca9685_session.test_wake",
+        "test_pca9685_session.test_timeout",
+        "test_pca9685_session.test_init_faults",
+        "test_pca9685_session.test_update_faults",
+        "test_pca9685_session.test_enable_and_stop"
+      ]
+    },
+    {
+      "id": "MODBUS_RTU",
+      "name": "Modbus RTU 主站",
+      "category": "协议",
+      "bus": "UART/RS485",
+      "types": [
+        "MODBUS_DEVICE"
+      ],
+      "source": "src/protocols/ModbusHandler.cpp",
+      "test": "test/unit/test_modbus_register_mapping.py",
+      "resources": "串口、站号、方向与超时",
+      "channels": "寄存器、线圈",
+      "risk": "高",
+      "macros": [
+        "FASTBEE_ENABLE_MODBUS"
+      ],
+      "feature": "modbus",
+      "profile": "",
+      "documentation": "docs/device/v2/protocols/modbus-rtu.md",
+      "defaultAddress": "NOT_APPLICABLE",
+      "allowedAddresses": "NOT_APPLICABLE",
+      "minIntervalMs": null,
+      "registration": "PeripheralManager::initHardware",
+      "environments": [
+        "esp32-F4R0",
+        "esp32-F8R0",
+        "esp32-F8R8",
+        "esp32c3-F4R0",
+        "esp32s3-F8R0",
+        "esp32c6-F4R0",
+        "esp32c6-F8R0",
+        "esp32s3-F8R8",
+        "esp32s3-F16R0",
+        "esp32s3-F16R8"
+      ],
+      "factoryEnabled": false,
+      "status": "UNVERIFIED",
+      "resourcesMeasured": {
+        "flash": null,
+        "staticRam": null,
+        "dynamicRam": null
+      },
+      "recommendedIntervalMs": null,
+      "contracts": {
+        "web": "待验证",
+        "api": "待验证",
+        "mqtt": "待验证",
+        "rule": "待验证",
+        "screen": "待验证",
+        "mcp": "待验证"
+      },
+      "stock": "待确认",
+      "purchaseItem": "H12",
+      "verification": {
+        "compiled": true,
+        "functional": true,
+        "fault": true,
+        "physical": false,
+        "business": false,
+        "longTerm": false,
+        "simulated": true,
+        "targetCompiled": true,
+        "level": 2,
+        "results": [
+          {
+            "scope": "host",
+            "evidence": {
+              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
+              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+            },
+            "level": 0
+          },
+          {
+            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
+            },
+            "level": 2
+          },
+          {
+            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
+            },
+            "level": 2
+          }
+        ]
+      },
+      "requiredHostCases": [
+        "test_modbus_register_mapping.test_legacy",
+        "test_modbus_register_mapping.test_float",
+        "test_modbus_register_mapping.test_short",
+        "test_modbus_register_mapping.test_recovery"
+      ]
+    },
+    {
+      "id": "SSD1306",
+      "name": "单色 OLED",
+      "category": "显示",
+      "bus": "I2C",
+      "types": [
+        "LCD"
+      ],
+      "source": "src/peripherals/LCDManager.cpp",
+      "test": "test/unit/test_oled_i2c_ownership.py",
+      "resources": "单例、地址、帧缓存",
+      "channels": "像素",
+      "risk": "中",
+      "macros": [
+        "FASTBEE_ENABLE_LCD"
+      ],
+      "feature": "lcd",
+      "profile": "",
+      "documentation": "docs/device/v2/peripherals/oled-usage-guide.md",
+      "defaultAddress": "0x3C",
+      "allowedAddresses": "0x3C",
+      "minIntervalMs": null,
+      "registration": "PeripheralManager::initHardware",
+      "environments": [
+        "esp32-F4R0",
+        "esp32-F8R0",
+        "esp32-F8R8",
+        "esp32c3-F4R0",
+        "esp32s3-F8R0",
+        "esp32c6-F4R0",
+        "esp32c6-F8R0",
+        "esp32s3-F8R8",
+        "esp32s3-F16R0",
+        "esp32s3-F16R8"
+      ],
+      "factoryEnabled": false,
+      "status": "UNVERIFIED",
+      "resourcesMeasured": {
+        "flash": null,
+        "staticRam": null,
+        "dynamicRam": null
+      },
+      "recommendedIntervalMs": null,
+      "contracts": {
+        "web": "待验证",
+        "api": "待验证",
+        "mqtt": "待验证",
+        "rule": "待验证",
+        "screen": "待验证",
+        "mcp": "待验证"
+      },
+      "stock": "待确认",
+      "purchaseItem": "H07",
+      "verification": {
+        "compiled": true,
+        "functional": true,
+        "fault": true,
+        "physical": false,
+        "business": false,
+        "longTerm": false,
+        "simulated": true,
+        "targetCompiled": true,
+        "level": 2,
+        "results": [
+          {
+            "scope": "host",
+            "evidence": {
+              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
+              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+            },
+            "level": 0
+          },
+          {
+            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
+            },
+            "level": 2
+          },
+          {
+            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
+            },
+            "level": 2
+          }
+        ]
+      },
+      "requiredHostCases": [
+        "test_oled_i2c_ownership.test_ssd1306",
+        "test_oled_i2c_ownership.test_normal",
+        "test_oled_i2c_ownership.test_initial_content",
+        "test_oled_i2c_ownership.test_lease_retry",
+        "test_oled_i2c_ownership.test_pin_retry",
+        "test_oled_i2c_ownership.test_initialization_error"
+      ]
+    },
+    {
+      "id": "SH1106",
+      "name": "单色 OLED",
+      "category": "显示",
+      "bus": "I2C",
+      "types": [
+        "LCD"
+      ],
+      "source": "src/peripherals/LCDManager.cpp",
+      "test": "test/unit/test_oled_i2c_ownership.py",
+      "resources": "单例、地址、帧缓存",
+      "channels": "像素",
+      "risk": "中",
+      "macros": [
+        "FASTBEE_ENABLE_LCD"
+      ],
+      "feature": "lcd",
+      "profile": "",
+      "documentation": "docs/device/v2/peripherals/oled-usage-guide.md",
+      "defaultAddress": "0x3C",
+      "allowedAddresses": "0x3C",
+      "minIntervalMs": null,
+      "registration": "PeripheralManager::initHardware",
+      "environments": [
+        "esp32-F4R0",
+        "esp32-F8R0",
+        "esp32-F8R8",
+        "esp32c3-F4R0",
+        "esp32s3-F8R0",
+        "esp32c6-F4R0",
+        "esp32c6-F8R0",
+        "esp32s3-F8R8",
+        "esp32s3-F16R0",
+        "esp32s3-F16R8"
+      ],
+      "factoryEnabled": false,
+      "status": "UNVERIFIED",
+      "resourcesMeasured": {
+        "flash": null,
+        "staticRam": null,
+        "dynamicRam": null
+      },
+      "recommendedIntervalMs": null,
+      "contracts": {
+        "web": "待验证",
+        "api": "待验证",
+        "mqtt": "待验证",
+        "rule": "待验证",
+        "screen": "待验证",
+        "mcp": "待验证"
+      },
+      "stock": "待确认",
+      "purchaseItem": "H42",
+      "verification": {
+        "compiled": true,
+        "functional": true,
+        "fault": true,
+        "physical": false,
+        "business": false,
+        "longTerm": false,
+        "simulated": true,
+        "targetCompiled": true,
+        "level": 2,
+        "results": [
+          {
+            "scope": "host",
+            "evidence": {
+              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
+              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+            },
+            "level": 0
+          },
+          {
+            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
+            },
+            "level": 2
+          },
+          {
+            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
+            },
+            "level": 2
+          }
+        ]
+      },
+      "requiredHostCases": [
+        "test_oled_i2c_ownership.test_sh1106",
+        "test_oled_i2c_ownership.test_lease_retry",
+        "test_oled_i2c_ownership.test_pin_retry",
+        "test_oled_i2c_ownership.test_initialization_error"
+      ]
+    },
+    {
+      "id": "ST7789",
+      "name": "SPI 彩屏",
+      "category": "显示",
+      "bus": "SPI",
+      "types": [
+        "SCREEN_DISPLAY"
+      ],
+      "source": "src/screen/SpiTftDisplayBackend.cpp",
+      "test": "test/unit/test_tft_spi_lifecycle.py",
+      "resources": "片选、背光、条带缓冲",
+      "channels": "RGB565",
+      "risk": "中",
+      "macros": [
+        "FASTBEE_ENABLE_SCREEN_UI"
+      ],
+      "feature": "screenPanel",
+      "profile": "",
+      "documentation": "docs/device/v2/system/screen-panel.md",
+      "defaultAddress": "NOT_APPLICABLE",
+      "allowedAddresses": "NOT_APPLICABLE",
+      "minIntervalMs": null,
+      "registration": "PeripheralManager::initHardware",
+      "environments": [
+        "esp32s3-F8R0",
+        "esp32s3-F8R8",
+        "esp32s3-F16R0",
+        "esp32s3-F16R8"
+      ],
+      "factoryEnabled": false,
+      "status": "UNVERIFIED",
+      "resourcesMeasured": {
+        "flash": null,
+        "staticRam": null,
+        "dynamicRam": null
+      },
+      "recommendedIntervalMs": null,
+      "contracts": {
+        "web": "待验证",
+        "api": "待验证",
+        "mqtt": "待验证",
+        "rule": "待验证",
+        "screen": "待验证",
+        "mcp": "待验证"
+      },
+      "stock": "待确认",
+      "purchaseItem": "H20",
+      "verification": {
+        "compiled": true,
+        "functional": true,
+        "fault": true,
+        "physical": false,
+        "business": false,
+        "longTerm": false,
+        "simulated": true,
+        "targetCompiled": true,
+        "level": 2,
+        "results": [
+          {
+            "scope": "host",
+            "evidence": {
+              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
+              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+            },
+            "level": 0
+          },
+          {
+            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
+            },
+            "level": 2
+          }
+        ]
+      },
+      "requiredHostCases": [
+        "test_tft_spi_lifecycle.test_production_tft_failure_sharing_stop_and_repeated_cycles"
+      ]
+    },
+    {
+      "id": "ILI9341",
+      "name": "SPI 彩屏",
+      "category": "显示",
+      "bus": "SPI",
+      "types": [
+        "SCREEN_DISPLAY"
+      ],
+      "source": "src/screen/SpiTftDisplayBackend.cpp",
+      "test": "test/unit/test_tft_spi_lifecycle.py",
+      "resources": "片选、背光、条带缓冲",
+      "channels": "RGB565",
+      "risk": "中",
+      "macros": [
+        "FASTBEE_ENABLE_SCREEN_UI"
+      ],
+      "feature": "screenPanel",
+      "profile": "",
+      "documentation": "docs/device/v2/system/screen-panel.md",
+      "defaultAddress": "NOT_APPLICABLE",
+      "allowedAddresses": "NOT_APPLICABLE",
+      "minIntervalMs": null,
+      "registration": "PeripheralManager::initHardware",
+      "environments": [
+        "esp32s3-F8R0",
+        "esp32s3-F8R8",
+        "esp32s3-F16R0",
+        "esp32s3-F16R8"
+      ],
+      "factoryEnabled": false,
+      "status": "UNVERIFIED",
+      "resourcesMeasured": {
+        "flash": null,
+        "staticRam": null,
+        "dynamicRam": null
+      },
+      "recommendedIntervalMs": null,
+      "contracts": {
+        "web": "待验证",
+        "api": "待验证",
+        "mqtt": "待验证",
+        "rule": "待验证",
+        "screen": "待验证",
+        "mcp": "待验证"
+      },
+      "stock": "待确认",
+      "purchaseItem": "H34",
+      "verification": {
+        "compiled": true,
+        "functional": true,
+        "fault": true,
+        "physical": false,
+        "business": false,
+        "longTerm": false,
+        "simulated": true,
+        "targetCompiled": true,
+        "level": 2,
+        "results": [
+          {
+            "scope": "host",
+            "evidence": {
+              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
+              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+            },
+            "level": 0
+          },
+          {
+            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
+            },
+            "level": 2
+          }
+        ]
+      },
+      "requiredHostCases": [
+        "test_tft_spi_lifecycle.test_production_tft_failure_sharing_stop_and_repeated_cycles"
+      ]
+    },
+    {
+      "id": "ST7796",
+      "name": "ST7796S SPI 彩屏 320×480",
+      "category": "显示",
+      "bus": "SPI",
+      "types": [
+        "SCREEN_DISPLAY"
+      ],
+      "source": "src/screen/SpiTftDisplayBackend.cpp",
+      "test": "test/unit/test_spi_touch_extensions.py",
+      "resources": "模式 0、1–12 MHz、片选、背光、条带",
+      "channels": "RGB565 / BGR 面板",
+      "risk": "中",
+      "macros": [
+        "FASTBEE_ENABLE_SCREEN_UI",
+        "FASTBEE_ENABLE_ST7796"
+      ],
+      "feature": "screenPanel",
+      "profile": "esp32s3",
+      "documentation": "docs/device/v2/system/screen-panel.md",
+      "defaultAddress": "NOT_APPLICABLE",
+      "allowedAddresses": "NOT_APPLICABLE",
+      "minIntervalMs": null,
+      "registration": "PeripheralManager::initHardware",
+      "environments": [
+        "esp32s3-F8R0",
+        "esp32s3-F8R8",
+        "esp32s3-F16R0",
+        "esp32s3-F16R8"
+      ],
+      "factoryEnabled": false,
+      "status": "UNVERIFIED",
+      "resourcesMeasured": {
+        "flash": null,
+        "staticRam": null,
+        "dynamicRam": null
+      },
+      "recommendedIntervalMs": null,
+      "contracts": {
+        "web": "待验证",
+        "api": "待验证",
+        "mqtt": "待验证",
+        "rule": "待验证",
+        "screen": "待验证",
+        "mcp": "待验证"
+      },
+      "stock": "待确认",
+      "purchaseItem": "H51",
+      "verification": {
+        "compiled": true,
+        "functional": true,
+        "fault": true,
+        "physical": false,
+        "business": false,
+        "longTerm": false,
+        "simulated": true,
+        "targetCompiled": true,
+        "level": 2,
+        "results": [
+          {
+            "scope": "host",
+            "evidence": {
+              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
+              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+            },
+            "level": 0
+          },
+          {
+            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
+            },
+            "level": 2
+          }
+        ]
+      },
+      "requiredHostCases": [
+        "test_spi_touch_extensions.test_st7796_windows_and_cleanup"
+      ]
+    },
+    {
+      "id": "RGB",
+      "name": "并行彩屏 480×480（含 ST7701S 初始化）",
+      "category": "显示",
+      "bus": "RGB",
+      "types": [
+        "SCREEN_DISPLAY"
+      ],
+      "source": "src/screen/RgbDisplayBackend.cpp",
+      "test": "test/unit/test_rgb_display_backend.py",
+      "resources": "像素时钟、PSRAM、DMA、背光",
+      "channels": "RGB565",
+      "risk": "高",
+      "macros": [
+        "FASTBEE_ENABLE_SCREEN_UI"
+      ],
+      "feature": "screenPanel",
+      "profile": "esp32s3",
+      "documentation": "docs/device/v2/system/screen-panel.md",
+      "defaultAddress": "NOT_APPLICABLE",
+      "allowedAddresses": "NOT_APPLICABLE",
+      "minIntervalMs": null,
+      "registration": "PeripheralManager::initHardware",
+      "environments": [
+        "esp32s3-F8R0",
+        "esp32s3-F8R8",
+        "esp32s3-F16R0",
+        "esp32s3-F16R8"
+      ],
+      "factoryEnabled": false,
+      "status": "UNVERIFIED",
+      "resourcesMeasured": {
+        "flash": null,
+        "staticRam": null,
+        "dynamicRam": null
+      },
+      "recommendedIntervalMs": null,
+      "contracts": {
+        "web": "待验证",
+        "api": "待验证",
+        "mqtt": "待验证",
+        "rule": "待验证",
+        "screen": "待验证",
+        "mcp": "待验证"
+      },
+      "stock": "待确认",
+      "purchaseItem": "H59",
+      "verification": {
+        "compiled": true,
+        "functional": true,
+        "fault": true,
+        "physical": false,
+        "business": false,
+        "longTerm": false,
+        "simulated": true,
+        "targetCompiled": true,
+        "level": 2,
+        "results": [
+          {
+            "scope": "host",
+            "evidence": {
+              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
+              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+            },
+            "level": 0
+          },
+          {
+            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
+            },
+            "level": 2
+          }
+        ]
+      },
+      "requiredHostCases": [
+        "test_rgb_display_backend.test_production_backend_lifecycle_rotation_and_masked_control"
+      ]
+    },
+    {
+      "id": "RGB800",
+      "name": "直连 DE 彩屏 800×480",
+      "category": "显示",
+      "bus": "RGB",
+      "types": [
+        "SCREEN_DISPLAY"
+      ],
+      "source": "src/screen/RgbDisplayBackend.cpp",
+      "test": "test/unit/test_rgb800_backend.py",
+      "resources": "20 路信号、18 MHz、PSRAM 单帧 768000 B、DMA、无扩展芯片",
+      "channels": "RGB565",
+      "risk": "高",
+      "macros": [
+        "FASTBEE_ENABLE_SCREEN_UI",
+        "FASTBEE_ENABLE_RGB_800X480"
+      ],
+      "feature": "screenPanel",
+      "profile": "esp32s3",
+      "documentation": "docs/device/v2/system/screen-panel.md",
+      "defaultAddress": "NOT_APPLICABLE",
+      "allowedAddresses": "NOT_APPLICABLE",
+      "minIntervalMs": null,
+      "registration": "PeripheralManager::initHardware",
+      "environments": [
+        "esp32s3-F8R8",
+        "esp32s3-F16R8"
+      ],
+      "factoryEnabled": false,
+      "status": "UNVERIFIED",
+      "resourcesMeasured": {
+        "flash": null,
+        "staticRam": null,
+        "dynamicRam": null
+      },
+      "recommendedIntervalMs": null,
+      "contracts": {
+        "web": "待验证",
+        "api": "待验证",
+        "mqtt": "待验证",
+        "rule": "待验证",
+        "screen": "待验证",
+        "mcp": "待验证"
+      },
+      "stock": "待确认",
+      "purchaseItem": "H53",
+      "verification": {
+        "compiled": true,
+        "functional": true,
+        "fault": true,
+        "physical": false,
+        "business": false,
+        "longTerm": false,
+        "simulated": true,
+        "targetCompiled": true,
+        "level": 2,
+        "results": [
+          {
+            "scope": "host",
+            "evidence": {
+              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
+              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+            },
+            "level": 0
+          },
+          {
+            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
+            },
+            "level": 2
+          }
+        ]
+      },
+      "requiredHostCases": [
+        "test_rgb800_backend.test_direct_rgb_profile_rotation_pressure_and_reuse"
+      ]
+    },
+    {
+      "id": "JD9165",
+      "name": "JC1060P470C 新面板候选",
+      "category": "显示",
+      "bus": "MIPI DSI",
+      "types": [
+        "SCREEN_DISPLAY"
+      ],
+      "source": "src/screen/JcDisplayBackend.cpp",
+      "test": "test/unit/test_jc_display.py",
+      "resources": "LDO3、双通道、DMA PSRAM、复位、LEDC",
+      "channels": "RGB565",
+      "risk": "高",
+      "macros": [
+        "FASTBEE_ENABLE_SCREEN_UI"
+      ],
+      "feature": "screenPanel",
+      "profile": "jc1060",
+      "documentation": "docs/device/v2/system/screen-panel.md",
+      "defaultAddress": "NOT_APPLICABLE",
+      "allowedAddresses": "NOT_APPLICABLE",
+      "minIntervalMs": null,
+      "registration": "PeripheralManager::initHardware",
+      "environments": [],
+      "factoryEnabled": false,
+      "status": "EXPERIMENTAL",
+      "resourcesMeasured": {
+        "flash": null,
+        "staticRam": null,
+        "dynamicRam": null
+      },
+      "recommendedIntervalMs": null,
+      "contracts": {
+        "web": "待验证",
+        "api": "待验证",
+        "mqtt": "待验证",
+        "rule": "待验证",
+        "screen": "待验证",
+        "mcp": "待验证"
+      },
+      "stock": "待确认",
+      "purchaseItem": "H57",
+      "verification": {
+        "compiled": false,
+        "functional": true,
+        "fault": true,
+        "physical": false,
+        "business": false,
+        "longTerm": false,
+        "simulated": true,
+        "targetCompiled": true,
+        "offlineProbe": {
+          "driver": "JD9165",
+          "target": "esp32p4-F16R32",
+          "board": "jc1060p470c-i-w-y-v3",
+          "elfSha256": "e4bdde0706d655b6de5562d2d548875fc0119a3452e2c8a5e76c128dede163b1",
+          "log": "docs/driver-reliability/links/p4-JD9165.json",
+          "applicationUnits": 197,
+          "hardware": "NOT_RUN",
+          "kind": "TEMPORARY_APPLICATION_ELF",
+          "control": "DISPLAY_OFF",
+          "revisionAssumption": 301,
+          "screenOnlyElf": "2b20c4ec593da99a720346d771d822beab7b397e4969287b98d26234b88448bb",
+          "baseElf": "4142258b9363df00c853da5d9154d119d63f94b5b7aeddd8a8ba3ad3c39ba356",
+          "screenLoadDelta": 639190,
+          "audioLoadDelta": 176854
+        },
+        "level": 2,
+        "results": [
+          {
+            "scope": "host",
+            "evidence": {
+              "functional": "artifacts/driver-reliability/dr00-2242/d3849f07039c793a48e6/driver-host/1798456889610078100/run.log",
+              "fault": "artifacts/driver-reliability/dr00-2242/d3849f07039c793a48e6/driver-host/1798456889610078100/run.log"
+            },
+            "level": 0
+          },
+          {
+            "scope": "esp32p4-F16R32/jc1060p470c-i-w-y-v3/TEMPORARY_APPLICATION_ELF",
+            "evidence": {
+              "probe": "docs/driver-reliability/links/p4-JD9165.json"
+            },
+            "level": 2
+          }
+        ]
+      },
+      "requiredHostCases": [
+        "test_jc_display.test_backend_lifecycle_rotation_and_failures",
+        "test_jc_display.test_rejected_persisted_config_cannot_release_board_pins"
+      ]
+    },
+    {
+      "id": "FT6336",
+      "name": "FT6336U 电容触摸",
+      "category": "触摸",
+      "bus": "I2C",
+      "types": [
+        "SCREEN_DISPLAY"
+      ],
+      "source": "src/screen/Ft6336TouchBackend.cpp",
+      "test": "test/unit/test_osptek_panel.py",
+      "resources": "地址、复位、面板方向",
+      "channels": "坐标 px",
+      "risk": "中",
+      "macros": [
+        "FASTBEE_ENABLE_SCREEN_UI"
+      ],
+      "feature": "screenPanel",
+      "profile": "osptek",
+      "documentation": "docs/device/v2/system/screen-panel.md",
+      "defaultAddress": "0x38",
+      "allowedAddresses": "0x38",
+      "minIntervalMs": null,
+      "registration": "PeripheralManager::initHardware",
+      "environments": [],
+      "factoryEnabled": false,
+      "status": "UNVERIFIED",
+      "resourcesMeasured": {
+        "flash": null,
+        "staticRam": null,
+        "dynamicRam": null
+      },
+      "recommendedIntervalMs": null,
+      "contracts": {
+        "web": "待验证",
+        "api": "待验证",
+        "mqtt": "待验证",
+        "rule": "待验证",
+        "screen": "待验证",
+        "mcp": "待验证"
+      },
+      "stock": "待确认",
+      "purchaseItem": "H55",
+      "verification": {
+        "compiled": true,
+        "functional": true,
+        "fault": true,
+        "physical": false,
+        "business": false,
+        "longTerm": false,
+        "simulated": true,
+        "targetCompiled": true,
+        "level": 2,
+        "results": [
+          {
+            "scope": "host",
+            "evidence": {
+              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
+              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+            },
+            "level": 0
+          },
+          {
+            "scope": "esp32s3-F16R8/osptek-touch-lcd-4-pro/9ced31aeb81a66183eccba9dd58d0e95e700ad3d226084125cc227f51bab2e4c",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32s3-F16R8-osptek-touch-lcd-4-pro.json"
+            },
+            "level": 2
+          }
+        ]
+      },
+      "requiredHostCases": [
+        "test_osptek_panel.test_display_touch_and_shared_registers"
+      ]
+    },
+    {
+      "id": "GT911",
+      "name": "电容触摸",
+      "category": "触摸",
+      "bus": "I2C",
+      "types": [
+        "SCREEN_DISPLAY"
+      ],
+      "source": "src/screen/Gt911TouchBackend.cpp",
+      "test": "test/unit/test_gt911_backend.py",
+      "resources": "地址、INT、复位",
+      "channels": "坐标 px",
+      "risk": "中",
+      "macros": [
+        "FASTBEE_ENABLE_SCREEN_UI"
+      ],
+      "feature": "screenPanel",
+      "profile": "",
+      "documentation": "docs/device/v2/system/screen-panel.md",
+      "defaultAddress": "待验证",
+      "allowedAddresses": "0x5D/0x14",
+      "minIntervalMs": null,
+      "registration": "PeripheralManager::initHardware",
+      "environments": [
+        "esp32s3-F8R0",
+        "esp32s3-F8R8",
+        "esp32s3-F16R0",
+        "esp32s3-F16R8"
+      ],
+      "factoryEnabled": false,
+      "status": "UNVERIFIED",
+      "resourcesMeasured": {
+        "flash": null,
+        "staticRam": null,
+        "dynamicRam": null
+      },
+      "recommendedIntervalMs": null,
+      "contracts": {
+        "web": "待验证",
+        "api": "待验证",
+        "mqtt": "待验证",
+        "rule": "待验证",
+        "screen": "待验证",
+        "mcp": "待验证"
+      },
+      "stock": "待确认",
+      "purchaseItem": "H54",
+      "verification": {
+        "compiled": true,
+        "functional": true,
+        "fault": true,
+        "physical": false,
+        "business": false,
+        "longTerm": false,
+        "simulated": true,
+        "targetCompiled": true,
+        "level": 2,
+        "results": [
+          {
+            "scope": "host",
+            "evidence": {
+              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
+              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+            },
+            "level": 0
+          },
+          {
+            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
+            },
+            "level": 2
+          }
+        ]
+      },
+      "requiredHostCases": [
+        "test_gt911_backend.test_production_register_protocol_and_rotation"
+      ]
+    },
+    {
+      "id": "CST816D",
+      "name": "SPI 彩屏配套单点触摸",
+      "category": "触摸",
+      "bus": "I2C",
+      "types": [
+        "SCREEN_DISPLAY"
+      ],
+      "source": "src/screen/Cst816dTouchBackend.cpp",
+      "test": "test/unit/test_spi_touch_extensions.py",
+      "resources": "地址、芯片 ID、复位、休眠、失联取消",
+      "channels": "坐标 px",
+      "risk": "中",
+      "macros": [
+        "FASTBEE_ENABLE_SCREEN_UI",
+        "FASTBEE_ENABLE_CST816D"
+      ],
+      "feature": "screenPanel",
+      "profile": "esp32s3",
+      "documentation": "docs/device/v2/system/screen-panel.md",
+      "defaultAddress": "0x15",
+      "allowedAddresses": "0x15",
+      "minIntervalMs": null,
+      "registration": "PeripheralManager::initHardware",
+      "environments": [
+        "esp32s3-F8R0",
+        "esp32s3-F8R8",
+        "esp32s3-F16R0",
+        "esp32s3-F16R8"
+      ],
+      "factoryEnabled": false,
+      "status": "UNVERIFIED",
+      "resourcesMeasured": {
+        "flash": null,
+        "staticRam": null,
+        "dynamicRam": null
+      },
+      "recommendedIntervalMs": null,
+      "contracts": {
+        "web": "待验证",
+        "api": "待验证",
+        "mqtt": "待验证",
+        "rule": "待验证",
+        "screen": "待验证",
+        "mcp": "待验证"
+      },
+      "stock": "待确认",
+      "purchaseItem": "H52",
+      "verification": {
+        "compiled": true,
+        "functional": true,
+        "fault": true,
+        "physical": false,
+        "business": false,
+        "longTerm": false,
+        "simulated": true,
+        "targetCompiled": true,
+        "level": 2,
+        "results": [
+          {
+            "scope": "host",
+            "evidence": {
+              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
+              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+            },
+            "level": 0
+          },
+          {
+            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
+            },
+            "level": 2
+          }
+        ]
+      },
+      "requiredHostCases": [
+        "test_spi_touch_extensions.test_cst816d_protocol_and_recovery"
+      ]
+    },
+    {
+      "id": "XPT2046",
+      "name": "电阻触摸",
+      "category": "触摸",
+      "bus": "SPI",
+      "types": [
+        "SCREEN_DISPLAY"
+      ],
+      "source": "src/screen/Xpt2046TouchBackend.cpp",
+      "test": "test/unit/test_xpt2046_backend.py",
+      "resources": "片选、校准、共享总线",
+      "channels": "坐标 px",
+      "risk": "中",
+      "macros": [
+        "FASTBEE_ENABLE_SCREEN_UI"
+      ],
+      "feature": "screenPanel",
+      "profile": "esp32s3",
+      "documentation": "docs/device/v2/system/screen-panel.md",
+      "defaultAddress": "NOT_APPLICABLE",
+      "allowedAddresses": "NOT_APPLICABLE",
+      "minIntervalMs": null,
+      "registration": "PeripheralManager::initHardware",
+      "environments": [
+        "esp32s3-F8R0",
+        "esp32s3-F8R8",
+        "esp32s3-F16R0",
+        "esp32s3-F16R8"
+      ],
+      "factoryEnabled": false,
+      "status": "UNVERIFIED",
+      "resourcesMeasured": {
+        "flash": null,
+        "staticRam": null,
+        "dynamicRam": null
+      },
+      "recommendedIntervalMs": null,
+      "contracts": {
+        "web": "待验证",
+        "api": "待验证",
+        "mqtt": "待验证",
+        "rule": "待验证",
+        "screen": "待验证",
+        "mcp": "待验证"
+      },
+      "stock": "待确认",
+      "purchaseItem": "H51",
+      "verification": {
+        "compiled": true,
+        "functional": true,
+        "fault": true,
+        "physical": false,
+        "business": false,
+        "longTerm": false,
+        "simulated": true,
+        "targetCompiled": true,
+        "level": 2,
+        "results": [
+          {
+            "scope": "host",
+            "evidence": {
+              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
+              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+            },
+            "level": 0
+          },
+          {
+            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
+            },
+            "level": 2
+          }
+        ]
+      },
+      "requiredHostCases": [
+        "test_xpt2046_backend.test_calibrated_touch_and_shared_spi"
+      ]
+    },
+    {
+      "id": "ES8311",
+      "name": "板载音频编解码",
+      "category": "音频",
+      "bus": "I2S/I2C",
+      "types": [],
+      "source": "src/peripherals/AudioEs8311.cpp",
+      "test": "test/unit/test_osptek_audio.py",
+      "resources": "DMA、PA、PCA9557、采录授权",
+      "channels": "PCM 16 kHz",
+      "risk": "高",
+      "macros": [
+        "FASTBEE_ENABLE_AUDIO"
+      ],
+      "feature": "audio",
+      "profile": "osptek",
+      "documentation": "docs/device/v2/peripherals/index.md",
+      "defaultAddress": "0x18",
+      "allowedAddresses": "0x18",
+      "minIntervalMs": null,
+      "registration": "AudioService",
+      "environments": [],
+      "factoryEnabled": false,
+      "status": "UNVERIFIED",
+      "resourcesMeasured": {
+        "flash": null,
+        "staticRam": null,
+        "dynamicRam": null
+      },
+      "recommendedIntervalMs": null,
+      "contracts": {
+        "web": "待验证",
+        "api": "待验证",
+        "mqtt": "待验证",
+        "rule": "待验证",
+        "screen": "待验证",
+        "mcp": "待验证"
+      },
+      "stock": "待确认",
+      "purchaseItem": "H55",
+      "verification": {
+        "compiled": true,
+        "functional": true,
+        "fault": true,
+        "physical": false,
+        "business": false,
+        "longTerm": false,
+        "simulated": true,
+        "targetCompiled": true,
+        "level": 2,
+        "results": [
+          {
+            "scope": "host",
+            "evidence": {
+              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
+              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+            },
+            "level": 0
+          },
+          {
+            "scope": "esp32s3-F16R8/osptek-touch-lcd-4-pro/9ced31aeb81a66183eccba9dd58d0e95e700ad3d226084125cc227f51bab2e4c",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32s3-F16R8-osptek-touch-lcd-4-pro.json"
+            },
+            "level": 2
+          }
+        ]
+      },
+      "requiredHostCases": [
+        "test_osptek_audio.test_real_audio_worker_with_fake_io",
+        "test_osptek_audio.test_jc_audio_worker_with_direct_amplifier"
+      ]
+    },
+    {
+      "id": "GC2145",
+      "name": "幻尔 P4+C5 摄像头",
+      "category": "视觉",
+      "bus": "MIPI CSI",
+      "types": [
+        "CAMERA"
+      ],
+      "source": "include/peripherals/drivers/P4CameraDriver.h",
+      "test": "test/unit/test_camera.py",
+      "resources": "固定槽、V4L2、帧缓存、编码器",
+      "channels": "视频帧、可选检测事件",
+      "risk": "高",
+      "macros": [
+        "FASTBEE_ENABLE_CAMERA"
+      ],
+      "feature": "camera",
+      "profile": "hiwonder",
+      "documentation": "docs/device/v2/peripherals/index.md",
+      "defaultAddress": "NOT_APPLICABLE",
+      "allowedAddresses": "NOT_APPLICABLE",
+      "minIntervalMs": null,
+      "registration": "PeripheralManager::initHardware",
+      "environments": [],
+      "factoryEnabled": null,
+      "status": "EXPERIMENTAL",
+      "resourcesMeasured": {
+        "flash": null,
+        "staticRam": null,
+        "dynamicRam": null
+      },
+      "recommendedIntervalMs": null,
+      "contracts": {
+        "web": "待验证",
+        "api": "待验证",
+        "mqtt": "待验证",
+        "rule": "待验证",
+        "screen": "待验证",
+        "mcp": "待验证"
+      },
+      "stock": "待确认",
+      "purchaseItem": "H56",
+      "verification": {
+        "compiled": false,
+        "functional": true,
+        "fault": true,
+        "physical": false,
+        "business": false,
+        "longTerm": false,
+        "simulated": true,
+        "targetCompiled": true,
+        "offlineProbe": {
+          "driver": "GC2145",
+          "target": "esp32p4-F16R32",
+          "board": "hiwonder-p4c5-cam",
+          "elfSha256": "62f8f863a63da6519120fe93d5dc3a35ce15d475102fa5bb649f699b82738814",
+          "log": "docs/driver-reliability/links/p4-GC2145.json",
+          "applicationUnits": 197,
+          "hardware": "NOT_RUN",
+          "kind": "DORMANT_COMPONENT_ELF",
+          "control": "ANCHOR_REMOVED",
+          "disabledElf": "36cca0abad8a61f9b9a7867cc73b347bef75f6534e99a63ad7bcea4f960d9ef9",
+          "componentLoadDelta": 338750,
+          "revisionAssumption": 103,
+          "minimumRevision": 100,
+          "flashMHz": 40,
+          "syntheticSyntaxUnits": 198,
+          "applicationObjectsFromSyntax": 0,
+          "detector": {
+            "mode": "STANDALONE_MODEL_ELF",
+            "inputSha256": "b21a2198f24c535738dff9cfd73b37e3c9448c1def1c924bff751bec89ac8537",
+            "logSha256": "4d489afb5ba6a66baa318950aa954980b581bc4c4e29a3c4558e5e53cd31b4a0",
+            "elfSha256": "63e6b6d779a6cb4abe8ce66a390cea885aaf9ae49701bcd6c6604990e83e10cb",
+            "modelSha256": "0bc5326cab0f004c9525a2e3e83899b3e7a68796debb2d21c13935329b8006cc",
+            "inference": "NOT_RUN",
+            "hardware": "NOT_RUN"
+          }
+        },
+        "level": 2,
+        "results": [
+          {
+            "scope": "host",
+            "evidence": {
+              "functional": "artifacts/driver-reliability/dr00-2242/d3849f07039c793a48e6/driver-host/1798456889610078100/run.log",
+              "fault": "artifacts/driver-reliability/dr00-2242/d3849f07039c793a48e6/driver-host/1798456889610078100/run.log"
+            },
+            "level": 0
+          },
+          {
+            "scope": "esp32p4-F16R32/hiwonder-p4c5-cam/DORMANT_COMPONENT_ELF",
+            "evidence": {
+              "probe": "docs/driver-reliability/links/p4-GC2145.json"
+            },
+            "level": 2
+          }
+        ]
+      },
+      "requiredHostCases": [
+        "test_camera.test_board_owner_and_detector",
+        "test_camera.test_capture_faults",
+        "test_camera.test_csi_owns_isp_until_close",
+        "test_camera.test_compile_guards",
+        "test_camera.test_camera_transitions",
+        "test_camera.test_digest_udp_registration"
+      ]
+    },
+    {
+      "id": "DHT11",
+      "name": "温湿度",
+      "category": "传感器",
+      "bus": "GPIO",
+      "types": [
+        "SENSOR_GENERIC"
+      ],
+      "source": "src/peripherals/SensorDriver.cpp",
+      "test": "test/unit/test_dht_waveform.py",
+      "resources": "数据线、上拉、时序",
+      "channels": "温度 °C、湿度 %",
+      "risk": "中",
+      "macros": [
+        "FASTBEE_ENABLE_SENSOR_DRIVER"
+      ],
+      "feature": "",
+      "profile": "",
+      "documentation": "docs/device/v2/peripherals/sensor-dht.md",
+      "defaultAddress": "NOT_APPLICABLE",
+      "allowedAddresses": "NOT_APPLICABLE",
+      "minIntervalMs": null,
+      "registration": "SensorDriverType::DHT11",
+      "environments": [
+        "esp32-F4R0",
+        "esp32-F8R0",
+        "esp32-F8R8",
+        "esp32c3-F4R0",
+        "esp32s3-F8R0",
+        "esp32c6-F4R0",
+        "esp32c6-F8R0",
+        "esp32s3-F8R8",
+        "esp32s3-F16R0",
+        "esp32s3-F16R8"
+      ],
+      "factoryEnabled": null,
+      "status": "UNVERIFIED",
+      "resourcesMeasured": {
+        "flash": null,
+        "staticRam": null,
+        "dynamicRam": null
+      },
+      "recommendedIntervalMs": null,
+      "contracts": {
+        "web": "待验证",
+        "api": "待验证",
+        "mqtt": "待验证",
+        "rule": "待验证",
+        "screen": "待验证",
+        "mcp": "待验证"
+      },
+      "stock": "待确认",
+      "purchaseItem": "H38",
+      "verification": {
+        "compiled": true,
+        "functional": true,
+        "fault": true,
+        "physical": false,
+        "business": false,
+        "longTerm": false,
+        "simulated": true,
+        "targetCompiled": true,
+        "level": 2,
+        "results": [
+          {
+            "scope": "host",
+            "evidence": {
+              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
+              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+            },
+            "level": 0
+          },
+          {
+            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
+            },
+            "level": 2
+          },
+          {
+            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
+            },
+            "level": 2
+          }
+        ]
+      },
+      "requiredHostCases": [
+        "test_dht_waveform.test_dht11_valid_frame_already_in_preamble",
+        "test_dht_waveform.test_bad_checksum_is_rejected"
+      ]
+    },
+    {
+      "id": "DHT22",
+      "name": "温湿度",
+      "category": "传感器",
+      "bus": "GPIO",
+      "types": [
+        "SENSOR_GENERIC"
+      ],
+      "source": "src/peripherals/SensorDriver.cpp",
+      "test": "test/unit/test_dht_waveform.py",
+      "resources": "数据线、上拉、时序",
+      "channels": "温度 °C、湿度 %",
+      "risk": "中",
+      "macros": [
+        "FASTBEE_ENABLE_SENSOR_DRIVER"
+      ],
+      "feature": "",
+      "profile": "",
+      "documentation": "docs/device/v2/peripherals/sensor-dht.md",
+      "defaultAddress": "NOT_APPLICABLE",
+      "allowedAddresses": "NOT_APPLICABLE",
+      "minIntervalMs": null,
+      "registration": "SensorDriverType::DHT22",
+      "environments": [
+        "esp32-F4R0",
+        "esp32-F8R0",
+        "esp32-F8R8",
+        "esp32c3-F4R0",
+        "esp32s3-F8R0",
+        "esp32c6-F4R0",
+        "esp32c6-F8R0",
+        "esp32s3-F8R8",
+        "esp32s3-F16R0",
+        "esp32s3-F16R8"
+      ],
+      "factoryEnabled": null,
+      "status": "UNVERIFIED",
+      "resourcesMeasured": {
+        "flash": null,
+        "staticRam": null,
+        "dynamicRam": null
+      },
+      "recommendedIntervalMs": null,
+      "contracts": {
+        "web": "待验证",
+        "api": "待验证",
+        "mqtt": "待验证",
+        "rule": "待验证",
+        "screen": "待验证",
+        "mcp": "待验证"
+      },
+      "stock": "待确认",
+      "purchaseItem": "H32",
+      "verification": {
+        "compiled": true,
+        "functional": true,
+        "fault": true,
+        "physical": false,
+        "business": false,
+        "longTerm": false,
+        "simulated": true,
+        "targetCompiled": true,
+        "level": 2,
+        "results": [
+          {
+            "scope": "host",
+            "evidence": {
+              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
+              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+            },
+            "level": 0
+          },
+          {
+            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
+            },
+            "level": 2
+          },
+          {
+            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
+            },
+            "level": 2
+          }
+        ]
+      },
+      "requiredHostCases": [
+        "test_dht_waveform.test_dht22_valid_frame",
+        "test_dht_waveform.test_dht22_negative_temperature",
+        "test_dht_waveform.test_bad_checksum_is_rejected"
+      ]
+    },
+    {
+      "id": "DS18B20",
+      "name": "数字温度",
+      "category": "传感器",
+      "bus": "1-Wire",
+      "types": [
+        "SENSOR_GENERIC"
+      ],
+      "source": "src/peripherals/SensorDriver.cpp",
+      "test": "test/unit/test_legacy_sensor_quality.py",
+      "resources": "数据线、上拉、时序",
+      "channels": "温度 °C",
+      "risk": "中",
+      "macros": [
+        "FASTBEE_ENABLE_SENSOR_DRIVER",
+        "FASTBEE_ENABLE_DS18B20"
+      ],
+      "feature": "ds18b20",
+      "profile": "",
+      "documentation": "docs/device/v2/peripherals/sensor-ds18b20.md",
+      "defaultAddress": "NOT_APPLICABLE",
+      "allowedAddresses": "NOT_APPLICABLE",
+      "minIntervalMs": null,
+      "registration": "SensorDriverType::DS18B20",
+      "environments": [
+        "esp32-F4R0",
+        "esp32-F8R0",
+        "esp32-F8R8",
+        "esp32c3-F4R0",
+        "esp32s3-F8R0",
+        "esp32c6-F4R0",
+        "esp32c6-F8R0",
+        "esp32s3-F8R8",
+        "esp32s3-F16R0",
+        "esp32s3-F16R8"
+      ],
+      "factoryEnabled": false,
+      "status": "UNVERIFIED",
+      "resourcesMeasured": {
+        "flash": null,
+        "staticRam": null,
+        "dynamicRam": null
+      },
+      "recommendedIntervalMs": null,
+      "contracts": {
+        "web": "待验证",
+        "api": "待验证",
+        "mqtt": "待验证",
+        "rule": "待验证",
+        "screen": "待验证",
+        "mcp": "待验证"
+      },
+      "stock": "待确认",
+      "purchaseItem": "H06",
+      "verification": {
+        "compiled": true,
+        "functional": true,
+        "fault": true,
+        "physical": false,
+        "business": false,
+        "longTerm": false,
+        "simulated": true,
+        "targetCompiled": true,
+        "level": 2,
+        "results": [
+          {
+            "scope": "host",
+            "evidence": {
+              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
+              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+            },
+            "level": 0
+          },
+          {
+            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
+            },
+            "level": 2
+          },
+          {
+            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
+            },
+            "level": 2
+          }
+        ]
+      },
+      "requiredHostCases": [
+        "test_legacy_sensor_quality.test_ds_zero",
+        "test_legacy_sensor_quality.test_ds_invalid",
+        "test_legacy_sensor_quality.test_ds_recovery",
+        "test_legacy_sensor_quality.test_ds_public_reinit"
+      ]
+    },
+    {
+      "id": "ULTRASONIC",
+      "name": "超声波测距",
+      "category": "传感器",
+      "bus": "GPIO",
+      "types": [
+        "SENSOR_GENERIC"
+      ],
+      "source": "src/peripherals/SensorDriver.cpp",
+      "test": "test/unit/test_legacy_sensor_quality.py",
+      "resources": "TRIG/ECHO、回波电平",
+      "channels": "距离 cm",
+      "risk": "中",
+      "macros": [
+        "FASTBEE_ENABLE_SENSOR_DRIVER"
+      ],
+      "feature": "",
+      "profile": "",
+      "documentation": "docs/device/v2/peripherals/sensor-ultrasonic.md",
+      "defaultAddress": "NOT_APPLICABLE",
+      "allowedAddresses": "NOT_APPLICABLE",
+      "minIntervalMs": null,
+      "registration": "SensorDriverType::ULTRASONIC",
+      "environments": [
+        "esp32-F4R0",
+        "esp32-F8R0",
+        "esp32-F8R8",
+        "esp32c3-F4R0",
+        "esp32s3-F8R0",
+        "esp32c6-F4R0",
+        "esp32c6-F8R0",
+        "esp32s3-F8R8",
+        "esp32s3-F16R0",
+        "esp32s3-F16R8"
+      ],
+      "factoryEnabled": null,
+      "status": "UNVERIFIED",
+      "resourcesMeasured": {
+        "flash": null,
+        "staticRam": null,
+        "dynamicRam": null
+      },
+      "recommendedIntervalMs": null,
+      "contracts": {
+        "web": "待验证",
+        "api": "待验证",
+        "mqtt": "待验证",
+        "rule": "待验证",
+        "screen": "待验证",
+        "mcp": "待验证"
+      },
+      "stock": "待确认",
+      "purchaseItem": "H19",
+      "verification": {
+        "compiled": true,
+        "functional": true,
+        "fault": true,
+        "physical": false,
+        "business": false,
+        "longTerm": false,
+        "simulated": true,
+        "targetCompiled": true,
+        "level": 2,
+        "results": [
+          {
+            "scope": "host",
+            "evidence": {
+              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
+              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+            },
+            "level": 0
+          },
+          {
+            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
+            },
+            "level": 2
+          },
+          {
+            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
+            },
+            "level": 2
+          }
+        ]
+      },
+      "requiredHostCases": [
+        "test_legacy_sensor_quality.test_ultrasonic_stale",
+        "test_legacy_sensor_quality.test_ultrasonic_pin",
+        "test_legacy_sensor_quality.test_busy"
+      ]
+    },
+    {
+      "id": "CURRENT",
+      "name": "模拟电流",
+      "category": "传感器",
+      "bus": "ADC",
+      "types": [
+        "SENSOR_GENERIC"
+      ],
+      "source": "src/peripherals/SensorDriver.cpp",
+      "test": "test/unit/test_legacy_sensor_quality.py",
+      "resources": "衰减、校准、分压或分流",
+      "channels": "电流 A",
+      "risk": "中",
+      "macros": [
+        "FASTBEE_ENABLE_SENSOR_DRIVER"
+      ],
+      "feature": "",
+      "profile": "",
+      "documentation": "docs/device/v2/peripherals/sensor-current.md",
+      "defaultAddress": "NOT_APPLICABLE",
+      "allowedAddresses": "NOT_APPLICABLE",
+      "minIntervalMs": null,
+      "registration": "SensorDriverType::CURRENT",
+      "environments": [
+        "esp32-F4R0",
+        "esp32-F8R0",
+        "esp32-F8R8",
+        "esp32c3-F4R0",
+        "esp32s3-F8R0",
+        "esp32c6-F4R0",
+        "esp32c6-F8R0",
+        "esp32s3-F8R8",
+        "esp32s3-F16R0",
+        "esp32s3-F16R8"
+      ],
+      "factoryEnabled": null,
+      "status": "UNVERIFIED",
+      "resourcesMeasured": {
+        "flash": null,
+        "staticRam": null,
+        "dynamicRam": null
+      },
+      "recommendedIntervalMs": null,
+      "contracts": {
+        "web": "待验证",
+        "api": "待验证",
+        "mqtt": "待验证",
+        "rule": "待验证",
+        "screen": "待验证",
+        "mcp": "待验证"
+      },
+      "stock": "待确认",
+      "purchaseItem": "H47",
+      "verification": {
+        "compiled": true,
+        "functional": true,
+        "fault": true,
+        "physical": false,
+        "business": false,
+        "longTerm": false,
+        "simulated": true,
+        "targetCompiled": true,
+        "level": 2,
+        "results": [
+          {
+            "scope": "host",
+            "evidence": {
+              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
+              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+            },
+            "level": 0
+          },
+          {
+            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
+            },
+            "level": 2
+          },
+          {
+            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
+            },
+            "level": 2
+          }
+        ]
+      },
+      "requiredHostCases": [
+        "test_legacy_sensor_quality.test_current_cache",
+        "test_legacy_sensor_quality.test_busy",
+        "test_legacy_sensor_quality.test_adc_failure"
+      ]
+    },
+    {
+      "id": "VOLTAGE",
+      "name": "分压采样",
+      "category": "传感器",
+      "bus": "ADC",
+      "types": [
+        "SENSOR_GENERIC"
+      ],
+      "source": "src/peripherals/SensorDriver.cpp",
+      "test": "test/unit/test_legacy_sensor_quality.py",
+      "resources": "衰减、校准、分压或分流",
+      "channels": "电压 V",
+      "risk": "中",
+      "macros": [
+        "FASTBEE_ENABLE_SENSOR_DRIVER"
+      ],
+      "feature": "",
+      "profile": "",
+      "documentation": "docs/device/v2/peripherals/sensor-voltage.md",
+      "defaultAddress": "NOT_APPLICABLE",
+      "allowedAddresses": "NOT_APPLICABLE",
+      "minIntervalMs": null,
+      "registration": "SensorDriverType::VOLTAGE",
+      "environments": [
+        "esp32-F4R0",
+        "esp32-F8R0",
+        "esp32-F8R8",
+        "esp32c3-F4R0",
+        "esp32s3-F8R0",
+        "esp32c6-F4R0",
+        "esp32c6-F8R0",
+        "esp32s3-F8R8",
+        "esp32s3-F16R0",
+        "esp32s3-F16R8"
+      ],
+      "factoryEnabled": null,
+      "status": "UNVERIFIED",
+      "resourcesMeasured": {
+        "flash": null,
+        "staticRam": null,
+        "dynamicRam": null
+      },
+      "recommendedIntervalMs": null,
+      "contracts": {
+        "web": "待验证",
+        "api": "待验证",
+        "mqtt": "待验证",
+        "rule": "待验证",
+        "screen": "待验证",
+        "mcp": "待验证"
+      },
+      "stock": "待确认",
+      "purchaseItem": "H05",
+      "verification": {
+        "compiled": true,
+        "functional": true,
+        "fault": true,
+        "physical": false,
+        "business": false,
+        "longTerm": false,
+        "simulated": true,
+        "targetCompiled": true,
+        "level": 2,
+        "results": [
+          {
+            "scope": "host",
+            "evidence": {
+              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
+              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+            },
+            "level": 0
+          },
+          {
+            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
+            },
+            "level": 2
+          },
+          {
+            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
+            },
+            "level": 2
+          }
+        ]
+      },
+      "requiredHostCases": [
+        "test_legacy_sensor_quality.test_voltage_calibration",
+        "test_legacy_sensor_quality.test_invalid_calibration",
+        "test_legacy_sensor_quality.test_adc_failure"
+      ]
+    },
+    {
+      "id": "NTC",
+      "name": "热敏电阻",
+      "category": "传感器",
+      "bus": "ADC",
+      "types": [
+        "SENSOR_GENERIC"
+      ],
+      "source": "src/peripherals/SensorDriver.cpp",
+      "test": "test/unit/test_legacy_sensor_quality.py",
+      "resources": "衰减、校准、分压或分流",
+      "channels": "温度 °C",
+      "risk": "中",
+      "macros": [
+        "FASTBEE_ENABLE_SENSOR_DRIVER"
+      ],
+      "feature": "",
+      "profile": "",
+      "documentation": "docs/device/v2/peripherals/sensor-ntc.md",
+      "defaultAddress": "NOT_APPLICABLE",
+      "allowedAddresses": "NOT_APPLICABLE",
+      "minIntervalMs": null,
+      "registration": "SensorDriverType::NTC",
+      "environments": [
+        "esp32-F4R0",
+        "esp32-F8R0",
+        "esp32-F8R8",
+        "esp32c3-F4R0",
+        "esp32s3-F8R0",
+        "esp32c6-F4R0",
+        "esp32c6-F8R0",
+        "esp32s3-F8R8",
+        "esp32s3-F16R0",
+        "esp32s3-F16R8"
+      ],
+      "factoryEnabled": null,
+      "status": "UNVERIFIED",
+      "resourcesMeasured": {
+        "flash": null,
+        "staticRam": null,
+        "dynamicRam": null
+      },
+      "recommendedIntervalMs": null,
+      "contracts": {
+        "web": "待验证",
+        "api": "待验证",
+        "mqtt": "待验证",
+        "rule": "待验证",
+        "screen": "待验证",
+        "mcp": "待验证"
+      },
+      "stock": "待确认",
+      "purchaseItem": "H17",
+      "verification": {
+        "compiled": true,
+        "functional": true,
+        "fault": true,
+        "physical": false,
+        "business": false,
+        "longTerm": false,
+        "simulated": true,
+        "targetCompiled": true,
+        "level": 2,
+        "results": [
+          {
+            "scope": "host",
+            "evidence": {
+              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
+              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+            },
+            "level": 0
+          },
+          {
+            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
+            },
+            "level": 2
+          },
+          {
+            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
+            },
+            "level": 2
+          }
+        ]
+      },
+      "requiredHostCases": [
+        "test_legacy_sensor_quality.test_ntc_calibration",
+        "test_legacy_sensor_quality.test_invalid_calibration",
+        "test_legacy_sensor_quality.test_busy"
+      ]
+    },
+    {
+      "id": "CURRENT_LOOP",
+      "name": "电流环",
+      "category": "传感器",
+      "bus": "ADC",
+      "types": [
+        "SENSOR_GENERIC"
+      ],
+      "source": "src/peripherals/SensorDriver.cpp",
+      "test": "test/unit/test_legacy_sensor_quality.py",
+      "resources": "衰减、校准、分压或分流",
+      "channels": "电流 mA、量程映射",
+      "risk": "中",
+      "macros": [
+        "FASTBEE_ENABLE_SENSOR_DRIVER"
+      ],
+      "feature": "",
+      "profile": "",
+      "documentation": "docs/device/v2/peripherals/adc-input.md",
+      "defaultAddress": "NOT_APPLICABLE",
+      "allowedAddresses": "NOT_APPLICABLE",
+      "minIntervalMs": null,
+      "registration": "SensorDriverType::CURRENT_LOOP",
+      "environments": [
+        "esp32-F4R0",
+        "esp32-F8R0",
+        "esp32-F8R8",
+        "esp32c3-F4R0",
+        "esp32s3-F8R0",
+        "esp32c6-F4R0",
+        "esp32c6-F8R0",
+        "esp32s3-F8R8",
+        "esp32s3-F16R0",
+        "esp32s3-F16R8"
+      ],
+      "factoryEnabled": null,
+      "status": "UNVERIFIED",
+      "resourcesMeasured": {
+        "flash": null,
+        "staticRam": null,
+        "dynamicRam": null
+      },
+      "recommendedIntervalMs": null,
+      "contracts": {
+        "web": "待验证",
+        "api": "待验证",
+        "mqtt": "待验证",
+        "rule": "待验证",
+        "screen": "待验证",
+        "mcp": "待验证"
+      },
+      "stock": "待确认",
+      "purchaseItem": "H48",
+      "verification": {
+        "compiled": true,
+        "functional": true,
+        "fault": true,
+        "physical": false,
+        "business": false,
+        "longTerm": false,
+        "simulated": true,
+        "targetCompiled": true,
+        "level": 2,
+        "results": [
+          {
+            "scope": "host",
+            "evidence": {
+              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
+              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+            },
+            "level": 0
+          },
+          {
+            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
+            },
+            "level": 2
+          },
+          {
+            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
+            },
+            "level": 2
+          }
+        ]
+      },
+      "requiredHostCases": [
+        "test_legacy_sensor_quality.test_current_loop",
+        "test_legacy_sensor_quality.test_busy"
+      ]
+    },
+    {
+      "id": "SHT30",
+      "name": "温湿度",
+      "category": "传感器",
+      "bus": "I2C",
+      "types": [
+        "SENSOR_GENERIC"
+      ],
+      "source": "src/peripherals/drivers/SHT31Driver.cpp",
+      "test": "test/unit/test_driver_reliability.py",
+      "resources": "总线租约、地址与转换间隔",
+      "channels": "temperature °C、humidity %",
+      "risk": "中",
+      "macros": [
+        "FASTBEE_ENABLE_SENSOR_DRIVER"
+      ],
+      "feature": "i2cSensors",
+      "profile": "",
+      "documentation": "docs/device/v2/peripherals/sensor-sht31.md",
+      "defaultAddress": "0x44",
+      "allowedAddresses": "0x44/0x45",
+      "minIntervalMs": 500,
+      "registration": "FASTBEE_REGISTER_SENSOR",
+      "environments": [
+        "esp32-F4R0",
+        "esp32-F8R0",
+        "esp32-F8R8",
+        "esp32c3-F4R0",
+        "esp32s3-F8R0",
+        "esp32c6-F4R0",
+        "esp32c6-F8R0",
+        "esp32s3-F8R8",
+        "esp32s3-F16R0",
+        "esp32s3-F16R8"
+      ],
+      "factoryEnabled": false,
+      "status": "UNVERIFIED",
+      "resourcesMeasured": {
+        "flash": null,
+        "staticRam": null,
+        "dynamicRam": null
+      },
+      "recommendedIntervalMs": null,
+      "contracts": {
+        "web": "driverDescriptors",
+        "api": "DriverRegistry",
+        "mqtt": "待验证",
+        "rule": "待验证",
+        "screen": "待验证",
+        "mcp": "待验证"
+      },
+      "stock": "待确认",
+      "purchaseItem": "H58",
+      "verification": {
+        "compiled": true,
+        "functional": true,
+        "fault": true,
+        "physical": false,
+        "business": false,
+        "longTerm": false,
+        "simulated": true,
+        "targetCompiled": true,
+        "level": 2,
+        "results": [
+          {
+            "scope": "host",
+            "evidence": {
+              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
+              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+            },
+            "level": 0
+          },
+          {
+            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
+            },
+            "level": 2
+          },
+          {
+            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
+            },
+            "level": 2
+          }
+        ]
+      },
+      "requiredHostCases": [
+        "test_driver_reliability.test_SHT30",
+        "test_driver_reliability.test_conflict"
+      ]
+    },
+    {
+      "id": "SHT31",
+      "name": "温湿度",
+      "category": "传感器",
+      "bus": "I2C",
+      "types": [
+        "SENSOR_GENERIC"
+      ],
+      "source": "src/peripherals/drivers/SHT31Driver.cpp",
+      "test": "test/unit/test_driver_reliability.py",
+      "resources": "总线租约、地址与转换间隔",
+      "channels": "temperature °C、humidity %",
+      "risk": "中",
+      "macros": [
+        "FASTBEE_ENABLE_SENSOR_DRIVER"
+      ],
+      "feature": "i2cSensors",
+      "profile": "",
+      "documentation": "docs/device/v2/peripherals/sensor-sht31.md",
+      "defaultAddress": "0x44",
+      "allowedAddresses": "0x44/0x45",
+      "minIntervalMs": 500,
+      "registration": "FASTBEE_REGISTER_SENSOR",
+      "environments": [
+        "esp32-F4R0",
+        "esp32-F8R0",
+        "esp32-F8R8",
+        "esp32c3-F4R0",
+        "esp32s3-F8R0",
+        "esp32c6-F4R0",
+        "esp32c6-F8R0",
+        "esp32s3-F8R8",
+        "esp32s3-F16R0",
+        "esp32s3-F16R8"
+      ],
+      "factoryEnabled": false,
+      "status": "UNVERIFIED",
+      "resourcesMeasured": {
+        "flash": null,
+        "staticRam": null,
+        "dynamicRam": null
+      },
+      "recommendedIntervalMs": null,
+      "contracts": {
+        "web": "driverDescriptors",
+        "api": "DriverRegistry",
+        "mqtt": "待验证",
+        "rule": "待验证",
+        "screen": "待验证",
+        "mcp": "待验证"
+      },
+      "stock": "待确认",
+      "purchaseItem": "H33",
+      "verification": {
+        "compiled": true,
+        "functional": true,
+        "fault": true,
+        "physical": false,
+        "business": false,
+        "longTerm": false,
+        "simulated": true,
+        "targetCompiled": true,
+        "level": 2,
+        "results": [
+          {
+            "scope": "host",
+            "evidence": {
+              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
+              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+            },
+            "level": 0
+          },
+          {
+            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
+            },
+            "level": 2
+          },
+          {
+            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
+            },
+            "level": 2
+          }
+        ]
+      },
+      "requiredHostCases": [
+        "test_driver_reliability.test_SHT31",
+        "test_driver_reliability.test_isolation"
+      ]
+    },
+    {
+      "id": "MPU6050",
+      "name": "惯性测量",
+      "category": "传感器",
+      "bus": "I2C",
+      "types": [
+        "SENSOR_GENERIC"
+      ],
+      "source": "src/peripherals/drivers/MPU6050Driver.cpp",
+      "test": "test/unit/test_sensor_backend.py",
+      "resources": "总线租约、地址与转换间隔",
+      "channels": "accelX m/s²、accelY m/s²、accelZ m/s²、gyroX rad/s、gyroY rad/s、gyroZ rad/s、temperature °C",
+      "risk": "中",
+      "macros": [
+        "FASTBEE_ENABLE_I2C_SENSORS"
+      ],
+      "feature": "i2cSensors",
+      "profile": "",
+      "documentation": "docs/device/v2/peripherals/sensor-mpu6050.md",
+      "defaultAddress": "0x68",
+      "allowedAddresses": "0x68…0x69",
+      "minIntervalMs": 100,
+      "registration": "FASTBEE_REGISTER_SENSOR",
+      "environments": [
+        "esp32-F4R0",
+        "esp32-F8R0",
+        "esp32-F8R8",
+        "esp32c3-F4R0",
+        "esp32s3-F8R0",
+        "esp32c6-F4R0",
+        "esp32c6-F8R0",
+        "esp32s3-F8R8",
+        "esp32s3-F16R0",
+        "esp32s3-F16R8"
+      ],
+      "factoryEnabled": false,
+      "status": "UNVERIFIED",
+      "resourcesMeasured": {
+        "flash": null,
+        "staticRam": null,
+        "dynamicRam": null
+      },
+      "recommendedIntervalMs": null,
+      "contracts": {
+        "web": "driverDescriptors",
+        "api": "DriverRegistry",
+        "mqtt": "待验证",
+        "rule": "待验证",
+        "screen": "待验证",
+        "mcp": "待验证"
+      },
+      "stock": "待确认",
+      "purchaseItem": "H39",
+      "verification": {
+        "compiled": true,
+        "functional": true,
+        "fault": true,
+        "physical": false,
+        "business": false,
+        "longTerm": false,
+        "simulated": true,
+        "targetCompiled": true,
+        "level": 2,
+        "results": [
+          {
+            "scope": "host",
+            "evidence": {
+              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
+              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+            },
+            "level": 0
+          },
+          {
+            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
+            },
+            "level": 2
+          },
+          {
+            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
+            },
+            "level": 2
+          }
+        ]
+      },
+      "requiredHostCases": [
+        "test_sensor_backend.test_real_cpp_sensor_backend"
+      ]
+    },
+    {
+      "id": "INA226",
+      "name": "电流功率",
+      "category": "传感器",
+      "bus": "I2C",
+      "types": [
+        "SENSOR_GENERIC"
+      ],
+      "source": "src/peripherals/drivers/INA226Driver.cpp",
+      "test": "test/unit/test_sensor_backend.py",
+      "resources": "总线租约、地址与转换间隔",
+      "channels": "voltage V、current A、power W",
+      "risk": "中",
+      "macros": [
+        "FASTBEE_ENABLE_I2C_SENSORS"
+      ],
+      "feature": "i2cSensors",
+      "profile": "",
+      "documentation": "docs/device/v2/peripherals/sensor-ina226.md",
+      "defaultAddress": "0x40",
+      "allowedAddresses": "0x40…0x4f",
+      "minIntervalMs": 100,
+      "registration": "FASTBEE_REGISTER_SENSOR",
+      "environments": [
+        "esp32-F4R0",
+        "esp32-F8R0",
+        "esp32-F8R8",
+        "esp32c3-F4R0",
+        "esp32s3-F8R0",
+        "esp32c6-F4R0",
+        "esp32c6-F8R0",
+        "esp32s3-F8R8",
+        "esp32s3-F16R0",
+        "esp32s3-F16R8"
+      ],
+      "factoryEnabled": false,
+      "status": "UNVERIFIED",
+      "resourcesMeasured": {
+        "flash": null,
+        "staticRam": null,
+        "dynamicRam": null
+      },
+      "recommendedIntervalMs": null,
+      "contracts": {
+        "web": "driverDescriptors",
+        "api": "DriverRegistry",
+        "mqtt": "待验证",
+        "rule": "待验证",
+        "screen": "待验证",
+        "mcp": "待验证"
+      },
+      "stock": "待确认",
+      "purchaseItem": "H40",
+      "verification": {
+        "compiled": true,
+        "functional": true,
+        "fault": true,
+        "physical": false,
+        "business": false,
+        "longTerm": false,
+        "simulated": true,
+        "targetCompiled": true,
+        "level": 2,
+        "results": [
+          {
+            "scope": "host",
+            "evidence": {
+              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
+              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+            },
+            "level": 0
+          },
+          {
+            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
+            },
+            "level": 2
+          },
+          {
+            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
+            },
+            "level": 2
+          }
+        ]
+      },
+      "requiredHostCases": [
+        "test_sensor_backend.test_real_cpp_sensor_backend"
+      ]
+    },
+    {
+      "id": "BMP280",
+      "name": "气压温度",
+      "category": "传感器",
+      "bus": "I2C",
+      "types": [
+        "SENSOR_GENERIC"
+      ],
+      "source": "src/peripherals/drivers/BMP280Driver.cpp",
+      "test": "test/unit/test_sensor_backend.py",
+      "resources": "总线租约、地址与转换间隔",
+      "channels": "temperature °C、pressure hPa、altitude m",
+      "risk": "中",
+      "macros": [
+        "FASTBEE_ENABLE_I2C_SENSORS"
+      ],
+      "feature": "i2cSensors",
+      "profile": "",
+      "documentation": "docs/device/v2/peripherals/sensor-bmp280.md",
+      "defaultAddress": "0x76",
+      "allowedAddresses": "0x76…0x77",
+      "minIntervalMs": 500,
+      "registration": "FASTBEE_REGISTER_SENSOR",
+      "environments": [
+        "esp32-F4R0",
+        "esp32-F8R0",
+        "esp32-F8R8",
+        "esp32c3-F4R0",
+        "esp32s3-F8R0",
+        "esp32c6-F4R0",
+        "esp32c6-F8R0",
+        "esp32s3-F8R8",
+        "esp32s3-F16R0",
+        "esp32s3-F16R8"
+      ],
+      "factoryEnabled": false,
+      "status": "UNVERIFIED",
+      "resourcesMeasured": {
+        "flash": null,
+        "staticRam": null,
+        "dynamicRam": null
+      },
+      "recommendedIntervalMs": null,
+      "contracts": {
+        "web": "driverDescriptors",
+        "api": "DriverRegistry",
+        "mqtt": "待验证",
+        "rule": "待验证",
+        "screen": "待验证",
+        "mcp": "待验证"
+      },
+      "stock": "待确认",
+      "purchaseItem": "H16",
+      "verification": {
+        "compiled": true,
+        "functional": true,
+        "fault": true,
+        "physical": false,
+        "business": false,
+        "longTerm": false,
+        "simulated": true,
+        "targetCompiled": true,
+        "level": 2,
+        "results": [
+          {
+            "scope": "host",
+            "evidence": {
+              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
+              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+            },
+            "level": 0
+          },
+          {
+            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
+            },
+            "level": 2
+          },
+          {
+            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
+            },
+            "level": 2
+          }
+        ]
+      },
+      "requiredHostCases": [
+        "test_sensor_backend.test_real_cpp_sensor_backend"
+      ]
+    },
+    {
+      "id": "BH1750",
+      "name": "光照度",
+      "category": "传感器",
+      "bus": "I2C",
+      "types": [
+        "SENSOR_GENERIC"
+      ],
+      "source": "src/peripherals/drivers/BH1750Driver.cpp",
+      "test": "test/unit/test_driver_reliability.py",
+      "resources": "总线租约、地址与转换间隔",
+      "channels": "illuminance lx",
+      "risk": "中",
+      "macros": [
+        "FASTBEE_ENABLE_SENSOR_DRIVER"
+      ],
+      "feature": "i2cSensors",
+      "profile": "",
+      "documentation": "docs/device/v2/peripherals/sensor-bh1750.md",
+      "defaultAddress": "0x23",
+      "allowedAddresses": "0x23/0x5c",
+      "minIntervalMs": 500,
+      "registration": "FASTBEE_REGISTER_SENSOR",
+      "environments": [
+        "esp32-F4R0",
+        "esp32-F8R0",
+        "esp32-F8R8",
+        "esp32c3-F4R0",
+        "esp32s3-F8R0",
+        "esp32c6-F4R0",
+        "esp32c6-F8R0",
+        "esp32s3-F8R8",
+        "esp32s3-F16R0",
+        "esp32s3-F16R8"
+      ],
+      "factoryEnabled": false,
+      "status": "UNVERIFIED",
+      "resourcesMeasured": {
+        "flash": null,
+        "staticRam": null,
+        "dynamicRam": null
+      },
+      "recommendedIntervalMs": null,
+      "contracts": {
+        "web": "driverDescriptors",
+        "api": "DriverRegistry",
+        "mqtt": "待验证",
+        "rule": "待验证",
+        "screen": "待验证",
+        "mcp": "待验证"
+      },
+      "stock": "待确认",
+      "purchaseItem": "H14",
+      "verification": {
+        "compiled": true,
+        "functional": true,
+        "fault": true,
+        "physical": false,
+        "business": false,
+        "longTerm": false,
+        "simulated": true,
+        "targetCompiled": true,
+        "level": 2,
+        "results": [
+          {
+            "scope": "host",
+            "evidence": {
+              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
+              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+            },
+            "level": 0
+          },
+          {
+            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
+            },
+            "level": 2
+          },
+          {
+            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
+            },
+            "level": 2
+          }
+        ]
+      },
+      "requiredHostCases": [
+        "test_driver_reliability.test_BH1750"
+      ]
+    },
+    {
+      "id": "AHT20",
+      "name": "温湿度",
+      "category": "传感器",
+      "bus": "I2C",
+      "types": [
+        "SENSOR_GENERIC"
+      ],
+      "source": "src/peripherals/drivers/AHT20Driver.cpp",
+      "test": "test/unit/test_driver_reliability.py",
+      "resources": "总线租约、地址与转换间隔",
+      "channels": "temperature °C、humidity %",
+      "risk": "中",
+      "macros": [
+        "FASTBEE_ENABLE_SENSOR_DRIVER"
+      ],
+      "feature": "i2cSensors",
+      "profile": "",
+      "documentation": "docs/device/v2/peripherals/sensor-aht20.md",
+      "defaultAddress": "0x38",
+      "allowedAddresses": "0x38",
+      "minIntervalMs": 1000,
+      "registration": "FASTBEE_REGISTER_SENSOR",
+      "environments": [
+        "esp32-F4R0",
+        "esp32-F8R0",
+        "esp32-F8R8",
+        "esp32c3-F4R0",
+        "esp32s3-F8R0",
+        "esp32c6-F4R0",
+        "esp32c6-F8R0",
+        "esp32s3-F8R8",
+        "esp32s3-F16R0",
+        "esp32s3-F16R8"
+      ],
+      "factoryEnabled": false,
+      "status": "UNVERIFIED",
+      "resourcesMeasured": {
+        "flash": null,
+        "staticRam": null,
+        "dynamicRam": null
+      },
+      "recommendedIntervalMs": null,
+      "contracts": {
+        "web": "driverDescriptors",
+        "api": "DriverRegistry",
+        "mqtt": "待验证",
+        "rule": "待验证",
+        "screen": "待验证",
+        "mcp": "待验证"
+      },
+      "stock": "待确认",
+      "purchaseItem": "H15",
+      "verification": {
+        "compiled": true,
+        "functional": true,
+        "fault": true,
+        "physical": false,
+        "business": false,
+        "longTerm": false,
+        "simulated": true,
+        "targetCompiled": true,
+        "level": 2,
+        "results": [
+          {
+            "scope": "host",
+            "evidence": {
+              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
+              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+            },
+            "level": 0
+          },
+          {
+            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
+            },
+            "level": 2
+          },
+          {
+            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
+            },
+            "level": 2
+          }
+        ]
+      },
+      "requiredHostCases": [
+        "test_driver_reliability.test_AHT20",
+        "test_driver_reliability.test_crc"
+      ]
+    },
+    {
+      "id": "ADS1115",
+      "name": "外置 ADC",
+      "category": "传感器",
+      "bus": "I2C",
+      "types": [
+        "SENSOR_GENERIC"
+      ],
+      "source": "src/peripherals/drivers/ADS1115Driver.cpp",
+      "test": "test/unit/test_ads1115_driver.py",
+      "resources": "总线租约、地址与转换间隔",
+      "channels": "voltage V、rawCode count、voltage_mux0 V、voltage_mux1 V、voltage_mux2 V、voltage_mux3 V、voltage_mux4 V、voltage_mux5 V、voltage_mux6 V、voltage_mux7 V",
+      "risk": "中",
+      "macros": [
+        "FASTBEE_ENABLE_I2C_SENSORS"
+      ],
+      "feature": "i2cSensors",
+      "profile": "",
+      "documentation": "docs/device/v2/peripherals/sensor-guide-complete.md",
+      "defaultAddress": "0x48",
+      "allowedAddresses": "0x48…0x4b",
+      "minIntervalMs": 100,
+      "registration": "FASTBEE_REGISTER_SENSOR",
+      "environments": [
+        "esp32-F4R0",
+        "esp32-F8R0",
+        "esp32-F8R8",
+        "esp32c3-F4R0",
+        "esp32s3-F8R0",
+        "esp32c6-F4R0",
+        "esp32c6-F8R0",
+        "esp32s3-F8R8",
+        "esp32s3-F16R0",
+        "esp32s3-F16R8"
+      ],
+      "factoryEnabled": false,
+      "status": "UNVERIFIED",
+      "resourcesMeasured": {
+        "flash": null,
+        "staticRam": null,
+        "dynamicRam": null
+      },
+      "recommendedIntervalMs": null,
+      "contracts": {
+        "web": "driverDescriptors",
+        "api": "DriverRegistry",
+        "mqtt": "待验证",
+        "rule": "待验证",
+        "screen": "待验证",
+        "mcp": "待验证"
+      },
+      "stock": "待确认",
+      "purchaseItem": "H13",
+      "verification": {
+        "compiled": true,
+        "functional": true,
+        "fault": true,
+        "physical": false,
+        "business": false,
+        "longTerm": false,
+        "simulated": true,
+        "targetCompiled": true,
+        "level": 2,
+        "results": [
+          {
+            "scope": "host",
+            "evidence": {
+              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
+              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+            },
+            "level": 0
+          },
+          {
+            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
+            },
+            "level": 2
+          },
+          {
+            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "evidence": {
+              "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
+            },
+            "level": 2
+          }
+        ]
+      },
+      "requiredHostCases": [
+        "test_ads1115_driver.test_success",
+        "test_ads1115_driver.test_timeout",
+        "test_ads1115_driver.test_short",
+        "test_ads1115_driver.test_lost_lease"
+      ]
+    }
+  ]
+}

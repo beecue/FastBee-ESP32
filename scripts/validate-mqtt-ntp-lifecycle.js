@@ -204,15 +204,25 @@ function checkMqttLifecycle() {
     assert(loadStatusFn[0].includes('requestSeq !== self._mqttStatusRequestSeq'), '_loadMqttStatus must ignore stale success and failure callbacks');
     assert(loadStatusFn[0].includes('clearTimeout(self._mqttRetryTimer)'), 'A successful MQTT status response must cancel a pending retry');
     assert(ui.includes('_getMqttStatusFailureReason(err)'), 'MQTT reconnect failures should surface a readable status reason');
-    assert(ui.includes("this._loadMqttStatus();") && ui.includes("currentBadge.textContent === '内存保护'"), 'MQTT disabled refresh should still query status and surface memory protection');
+    const refresh = balancedBlock(ui, 'refreshMqttStatus() {');
+    assert(refresh.includes('this._loadMqttStatus();') && refresh.includes('_beginMqttRefresh') &&
+        ui.includes('state.protection') && ui.includes('_finishMqttRefresh(state)'),
+        'MQTT disabled refresh should query status and surface its memory protection');
+    const lite = read('web-src/modules/runtime/protocol/protocol-lite-config.js');
+    assert(!/textContent\s*(?:===?|\.includes\()|classList\.contains\(['"]mqtt-status-/.test(ui + lite),
+        'MQTT state must not depend on translated labels or badge classes');
+    const deferred = balancedBlock(ui, '_scheduleMqttDeferredStatusPoll(pollCount, btn, resultEl) {');
+    assert(deferred.includes('await this._loadMqttStatus()') && deferred.includes('pollCount < 15') &&
+        deferred.includes('this._mqttTest !== test') && deferred.includes('_getMqttDeferredPollIntervalMs()'),
+        'MQTT test polls must await current responses within the pressure-aware 15-read limit');
+    assert(loadStatusFn[0].includes('return this._mqttStatusRequest;'),
+        'MQTT polls must reuse an in-flight status read');
 
     // _handleMqttApiFail 应存在且在连续失败时显示可读原因。
     assert(ui.includes('_handleMqttApiFail'), '_handleMqttApiFail helper should exist');
-    const handleFailFn = ui.match(/_handleMqttApiFail\(reason\)\s*\{[\s\S]{0,600}/);
-    assert(handleFailFn, '_handleMqttApiFail function should exist');
-    assert(handleFailFn[0].includes('_mqttApiFailCount'), '_handleMqttApiFail should check failure count');
-    assert(handleFailFn[0].includes('_mqttApiFailCount < 2'), '_handleMqttApiFail should tolerate one transient failure');
-    assert(handleFailFn[0].includes('_setMqttFailureStatus'), '_handleMqttApiFail should expose the failure reason after threshold');
+    const handleFailFn = balancedBlock(ui, '_handleMqttApiFail(err) {');
+    assert(handleFailFn.includes('_mqttApiFailCount < 2'), '_handleMqttApiFail should tolerate one transient failure');
+    assert(handleFailFn.includes('_setMqttFailureStatus'), '_handleMqttApiFail should expose the failure reason after threshold');
 
     // 2025-06 修复: MQTT 状态轮询应有 setInterval 定期备份，确保状态不依赖纯 SSE
     const startPollingFn = ui.match(/_startMqttStatusPolling\(options\)\s*\{[\s\S]{0,1200}/);
@@ -303,11 +313,13 @@ function checkMqttStatusPollingFix() {
             assert(interval >= 3000, '[Rule3] 快速重试间隔必须 >= 3000ms（当前: ' + interval + 'ms），防止ESP32连接池耗尽');
         }
     });
-    // 确认重试逻辑在 then 和 catch 两个分支中都存在
-    const thenRetry = loadStatusBody.match(/\.then\([\s\S]*?_mqttRetryTimer\s*=\s*setTimeout/);
-    const catchRetry = loadStatusBody.match(/\.catch\([\s\S]*?_mqttRetryTimer\s*=\s*setTimeout/);
-    assert(thenRetry, '[Rule3] 快速重试应在 .then() 分支中存在（API返回失败时）');
-    assert(catchRetry, '[Rule3] 快速重试应在 .catch() 分支中存在（网络错误时）');
+    // 失败响应与网络错误走同一个有界重试分支。
+    const load = balancedBlock(ui, '_loadMqttStatus() {');
+    const failure = balancedBlock(ui, '_handleMqttApiFail(err) {');
+    assert(load.includes('_handleMqttApiFail(res)') && load.includes('_handleMqttApiFail(err)'),
+        '[Rule3] 状态响应失败和请求异常须经过同一失败处理');
+    assert(failure.includes('_mqttRetryTimer = setTimeout') && failure.includes('!this._mqttTest') &&
+        failure.includes('!this._mqttLitePollStopped'), '[Rule3] 延迟测试及单次查询禁止追加快速重试');
 
     // ═══════════════════════════════════════════════════════════════════════
     // 规则4：protocol-lite-config.js 必须包含状态查询（防止状态卡死）

@@ -15,7 +15,15 @@
 using namespace FastBee::Screen;
 using String = std::string;
 #include "production_blend.inc"
+#define FASTBEE_ENABLE_RGB_800X480 1
+enum { MALLOC_CAP_SPIRAM = 1, MALLOC_CAP_8BIT = 2 };
+static size_t psramFree = 8U * 1024U * 1024U;
+static size_t psramAfterCache = psramFree;
 static int allocationAttempt = 0, failAllocation = 0, liveAllocations = 0;
+size_t heap_caps_get_free_size(int caps) {
+    assert(caps == (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    return liveAllocations == 2 ? psramAfterCache : psramFree;
+}
 void* allocatePreferred(size_t bytes) {
     if (++allocationAttempt == failAllocation) return nullptr;
     void* result = std::malloc(bytes);
@@ -36,7 +44,11 @@ struct Palette {
              success=6, text=7, danger=8, card=9;
 };
 Palette paletteFor(const char*) { return {}; }
-struct ScreenPanelPageSnapshot { char themeId[16] = {}, backgroundPresetId[16] = {}; };
+#include "production_palette.inc"
+struct ScreenPanelPageSnapshot {
+    char themeId[16] = {}, backgroundPresetId[16] = {};
+    ScreenPanelPalette palette{};
+};
 struct ScreenPanelSnapshot {
     uint8_t activePageIndex = 0, pageCount = 1;
     ScreenPanelPageSnapshot pages[1];
@@ -102,7 +114,7 @@ struct StripeRenderer {
     bool _navigationOpen = false;
     void drawPageMenu(StripeCanvas& c, const ScreenPanelSnapshot&, const Palette&) { c.paint(); }
     void drawBackgroundDecoration(StripeCanvas&, const char*, const Palette&) {}
-    void drawPage(StripeCanvas& c, const ScreenPanelSnapshot&, const ScreenPanelPageSnapshot&, const Palette&) { c.paint(); }
+    void drawPage(StripeCanvas& c, const ScreenPanelSnapshot&, const ScreenPanelPageSnapshot&, const Palette&, const Palette&) { c.paint(); }
     void drawEmpty(StripeCanvas& c, const Palette&) { c.paint(); }
     void drawConfirmation(StripeCanvas& c, const ScreenPanelSnapshot&, const char*, const Palette&) { c.paint(); }
     void drawFaultIndicator(StripeCanvas&, const Palette&, uint8_t) const {}
@@ -111,6 +123,8 @@ struct StripeRenderer {
 #include "production_stripe_renderer.inc"
 };
 struct Display : IDisplayBackend {
+    DisplayCapabilities dimensions{};
+    DisplayCapabilities capabilities() const override { return dimensions; }
     std::vector<uint16_t> frame = std::vector<uint16_t>(480*480, 0);
     std::vector<unsigned> rows;
     int failRow = -1;
@@ -156,7 +170,33 @@ int main() {
         desired.back()++; assert(renderer.render(snapshot,"",error) && d.rows.size()==1 && d.frame==desired);
         renderer.end(); assert(liveAllocations==0);
     }
+    // PSRAM readings here are taken after the mandatory stripe allocation.
+    cfg.bufferLines=1;
+    d.dimensions={480,800};
+    psramFree=SCREEN_PSRAM_RESERVE+800*sizeof(StripeChangeCache::Entry)-1;
+    const int before=allocationAttempt;
+    assert(renderer.begin(&d,cfg,error) && !renderer._stripeEntries && error.empty());
+    assert(allocationAttempt==before+1 && liveAllocations==1 && renderer._bufferBytes==480*2);
+    ++psramFree;
+    // If the actual allocation leaves one byte too little, release only the cache.
+    psramAfterCache=SCREEN_PSRAM_RESERVE-1;
+    assert(renderer.begin(&d,cfg,error) && !renderer._stripeEntries && error.empty());
+    assert(allocationAttempt==before+3 && liveAllocations==1 && renderer._bufferBytes==480*2);
+    psramAfterCache=SCREEN_PSRAM_RESERVE;
+    assert(renderer.begin(&d,cfg,error) && renderer._stripeEntries && liveAllocations==2);
+    assert(renderer._bufferBytes==480*2+800*sizeof(StripeChangeCache::Entry));
+    renderer.end(); assert(liveAllocations==0);
+    d.dimensions={480,480};
     cfg.bufferLines=16;
+    for (bool shortBefore : {true,false}) {
+        psramFree=SCREEN_PSRAM_RESERVE+(shortBefore ? 0 : 30*sizeof(StripeChangeCache::Entry));
+        psramAfterCache=SCREEN_PSRAM_RESERVE-1;
+        d.rows.clear();
+        assert(renderer.begin(&d,cfg,error) && !renderer._stripeEntries && liveAllocations==1);
+        assert(renderer.render(snapshot,"",error) && renderer.render(snapshot,"",error) && d.rows.size()==60);
+        renderer.end(); assert(liveAllocations==0);
+    }
+    psramAfterCache=psramFree=8U*1024U*1024U;
     // Optional metadata allocation failure preserves rendering, not a black screen.
     failAllocation=allocationAttempt+2; d.rows.clear();
     assert(renderer.begin(&d,cfg,error) && !renderer._stripeEntries);

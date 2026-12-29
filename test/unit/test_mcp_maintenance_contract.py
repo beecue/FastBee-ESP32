@@ -105,6 +105,7 @@ class McpMaintenanceContractTests(unittest.TestCase):
                 f"-I{json_headers[0].parent}", f"-I{unity}",
                 str(main), str(ROOT / "test/test_mcp_maintenance.cpp"),
                 str(ROOT / "src/core/ManagedConfigRevision.cpp"),
+                str(ROOT / "src/utils/SharedJsonSerializer.cpp"),
                 str(unity / "unity.c"),
                 "-o", str(binary),
             ], capture_output=True, text=True, encoding="utf-8", errors="replace",

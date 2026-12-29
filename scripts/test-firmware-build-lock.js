@@ -214,24 +214,16 @@ function testSourceContracts() {
 
     const deploy = fs.readFileSync(path.join(ROOT, 'scripts', 'deploy.ps1'), 'utf8');
     const deployEnter = deploy.indexOf('$firmwareLock = Enter-FastBeeFirmwareBuildLock');
-    const deployKill = deploy.indexOf('Kill-StaleProcesses', deployEnter);
+    const deployIdf = deploy.indexOf('scripts/idf/deploy.py', deployEnter);
     const deployRepair = deploy.indexOf('Repair-RequestedBuildArtifacts', deployEnter);
-    const deployExit = deploy.indexOf('Exit-FastBeeFirmwareBuildLock', deployRepair);
-    const verifyWeb = deploy.indexOf('if ($VerifyWeb -and -not $BuildOnly)', deployExit);
-    const monitor = deploy.indexOf('if ($Monitor -and -not $BuildOnly)', deployExit);
-    assert.ok(deployEnter >= 0 && deployEnter < deployKill && deployKill < deployRepair && deployRepair < deployExit,
-        'deploy must hold the lock before process cleanup through artifact repair');
-    assert.ok(deployExit < verifyWeb && deployExit < monitor,
-        'deploy must release the build lock before HTTP verification and serial monitoring');
-    // Process cleanup must spare penv pythons running long-lived repo tasks
-    // (monitor-device-candidate.py observation windows): only build activity
-    // in the command line may be killed. Regression: deploy once killed three
-    // running 2h observation monitors (2026-10-15).
-    for (const scriptName of ['deploy.ps1', 'build-all-artifacts.ps1']) {
-        const script = fs.readFileSync(path.join(ROOT, 'scripts', scriptName), 'utf8');
-        assert.ok(script.includes('Get-CimInstance Win32_Process') && script.includes('-m platformio|platformio\\.py|scons'),
-            `${scriptName} cleanup must match build activity in the python command line before killing`);
-    }
+    const verifyWeb = deploy.indexOf('if ($VerifyWeb -and -not $BuildOnly)', deployRepair);
+    const monitor = deploy.indexOf('if ($Monitor -and -not $BuildOnly)', verifyWeb);
+    const deployExit = deploy.indexOf('Exit-FastBeeFirmwareBuildLock', monitor);
+    assert.ok(deployEnter >= 0 && deployEnter < deployIdf && deployIdf < deployRepair &&
+        deployRepair < verifyWeb && verifyWeb < monitor && monitor < deployExit,
+        'deploy must keep both frameworks, verification and monitoring under one lock');
+    assert.doesNotMatch(deploy, /Kill-StaleProcesses|Stop-Process|taskkill|\.Kill\s*\(/i,
+        'deployment must never terminate unrelated build or capture processes');
 
     const config = fs.readFileSync(path.join(ROOT, 'scripts', 'deploy-config-bundle.ps1'), 'utf8');
     const configEnter = config.indexOf('$firmwareLock = Enter-FastBeeFirmwareBuildLock');
@@ -254,15 +246,16 @@ function testSourceContracts() {
 
     const artifacts = fs.readFileSync(path.join(ROOT, 'scripts', 'build-all-artifacts.ps1'), 'utf8');
     const artifactsEnter = artifacts.indexOf('$firmwareLock = Enter-FastBeeFirmwareBuildLock');
-    const artifactsKill = artifacts.indexOf('Kill-StaleProcesses', artifactsEnter);
-    const artifactsBuild = artifacts.indexOf('Invoke-PioWithRetry -Arguments', artifactsKill);
+    assert.doesNotMatch(artifacts, /Kill-StaleProcesses|Stop-Process|taskkill|\.Kill\s*\(/i,
+        'artifact packaging must never terminate other workspaces or serial sessions');
+    const artifactsBuild = artifacts.indexOf('Invoke-PioWithRetry -Arguments', artifactsEnter);
     const artifactsBuildFs = artifacts.indexOf('Invoke-PioWithRetry -Arguments @("run", "-e", $EnvName, "--target", "buildfs")', artifactsBuild);
     const artifactsWebSource = artifacts.indexOf('$EnvWebDir = Join-Path $EnvDist "www"', artifactsBuildFs);
     const artifactsWebVerify = artifacts.indexOf('Invoke-WebArchiveVerifier -Environment $EnvName', artifactsWebSource);
     const artifactsWebCopy = artifacts.indexOf('Copy-WebArtifactDirectory -SourceDirectory $EnvWebDir', artifactsWebVerify);
     const baselineWrite = artifacts.indexOf('[System.IO.File]::WriteAllText($BaselinePath', artifactsBuild);
     const artifactsExit = artifacts.indexOf('Exit-FastBeeFirmwareBuildLock', baselineWrite);
-    assert.ok(artifactsEnter >= 0 && artifactsEnter < artifactsKill && artifactsKill < artifactsBuild &&
+    assert.ok(artifactsEnter >= 0 && artifactsEnter < artifactsBuild &&
         artifactsBuild < artifactsBuildFs && artifactsBuildFs < artifactsWebSource &&
         artifactsWebSource < artifactsWebVerify && artifactsWebVerify < artifactsWebCopy &&
         artifactsBuild < baselineWrite && baselineWrite < artifactsExit,
@@ -501,7 +494,7 @@ function testConfigDryRunRestoration(tempRoot, withoutHashCommand = false) {
         '-File', entrypoint,
         '-Env', 'esp32c3-F4R0',
         '-Port', 'COM99',
-        '-BundlePath', path.join(ROOT, 'docs', 'device-test-configs', 'com4-esp32c3-f4r0', 'config'),
+        '-BundlePath', path.join(ROOT, 'docs', 'examples', 'pending', 'esp32c3-oled', 'config'),
         '-DryRun'
     ], { cwd: projectRoot, env, windowsHide: true, encoding: 'utf8', timeout: PROCESS_TIMEOUT_MS });
     assertSuccess(result, withoutHashCommand ? 'configuration dry-run without Get-FileHash' : 'configuration dry-run restoration');

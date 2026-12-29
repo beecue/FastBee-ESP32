@@ -13,8 +13,36 @@
 #include "network/TlsMemory.h"
 #include "systems/LoggerSystem.h"
 #include <esp_heap_caps.h>
+#if FASTBEE_HIWONDER_CAMERA_TRIAL
+#include <esp_log.h>
+#endif
+#if CONFIG_SOC_BT_SUPPORTED
 #include <esp_bt.h>
+#endif
 #include <esp_chip_info.h>
+#if FASTBEE_JC_V3_APP
+#include <esp_flash.h>
+#include <esp_ota_ops.h>
+#include <esp_psram.h>
+#if FASTBEE_ENABLE_OTA || FASTBEE_ENABLE_OTA_FS || FASTBEE_ENABLE_CAMERA || FASTBEE_ENABLE_VOICE_CHAT
+#error "JC factory slot has no OTA, remote camera or voice endpoint"
+#endif
+static bool jcSlotReady() {
+    esp_chip_info_t info{};
+    esp_chip_info(&info);
+    uint32_t size = 0;
+    const auto* app = esp_ota_get_running_partition();
+    const auto* nvs = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_NVS, "nvs");
+    const auto* fs = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_SPIFFS, "spiffs");
+    return info.model == CHIP_ESP32P4 && info.revision == 302 &&
+           esp_flash_get_size(nullptr, &size) == ESP_OK && size == (16U << 20) &&
+           esp_psram_get_size() == (32U << 20) &&
+           app && app->subtype == ESP_PARTITION_SUBTYPE_APP_FACTORY &&
+           app->address == 0x20000 && app->size == 0x580000 &&
+           nvs && nvs->address == 0x5a0000 && nvs->size == 0x10000 &&
+           fs && fs->address == 0x5b0000 && fs->size == 0x170000;
+}
+#endif
 #include <esp_task_wdt.h>
 #include <esp_idf_version.h>
 #include <exception>
@@ -66,6 +94,25 @@ void setup() {
     Serial.enableReboot(false);
 #endif
     Serial.begin(115200);
+#if FASTBEE_JC_V3_APP
+    if (!jcSlotReady()) {
+        Serial.println("JC_V3_SLOT_REJECTED");
+        for (;;) delay(1000);
+    }
+    Serial.println("JC_V3_SLOT_READY");
+#endif
+#if FASTBEE_HIWONDER_CAMERA_TRIAL
+    // Route both ROM putc (including ets_printf) and IDF logging to the
+    // existing HWCDC queue. Leaving ROM output active races the TX ISR
+    // at USB_SERIAL_JTAG.ep1 on rev 1.3 during Hosted startup.
+    // HWCDC uses this timeout per debug character while a host is attached.
+    // Keep a congested debug pipe from consuming the supervisor deadline.
+    Serial.setTxTimeoutMs(1);
+    Serial.setDebugOutput(true);
+    esp_log_set_vprintf([](const char* format, va_list args) -> int {
+        return static_cast<int>(Serial.vprintf(format, args));
+    });
+#endif
     delay(100);  // 115200 波特率下 100ms 足够输出 ~1150 字节
 
     // 安装全局异常终止处理器（必须在任何可能抛异常的代码之前）
@@ -75,7 +122,7 @@ void setup() {
     // 通过 device.json 的 "bleReserve":true 可保留BT内存
     // ESP32-C6 只有 BLE 无 Classic
     // FASTBEE_ENABLE_BLE=1 时保留 BT 内存供 BLE 配网使用
-#if !FASTBEE_ENABLE_BLE
+#if CONFIG_SOC_BT_SUPPORTED && !FASTBEE_ENABLE_BLE
 // 芯片 BT 能力差异（经典 BTDM vs 仅 BLE）统一由 ChipConfig.h 提供
 #if CHIP_HAS_CLASSIC_BT
     esp_bt_controller_mem_release(ESP_BT_MODE_BTDM);
@@ -154,6 +201,9 @@ void setup() {
     // 使用 try/catch 包裹初始化，防止库代码异常导致 abort()
     try {
         if (!framework->initialize()) {
+#if FASTBEE_JC_V3_APP
+            if (framework->jcLocalPanelOnly()) return;
+#endif
             LOG_ERROR("[FATAL] Failed to initialize FastBee framework!");
             LOG_ERRORF("[FATAL] Remaining heap: %lu bytes", (unsigned long)ESP.getFreeHeap());
             // OTA 后首次启动即初始化失败：标记新固件无效，由 bootloader 回滚到上一稳定分区
@@ -181,6 +231,12 @@ void setup() {
 }
 
 void loop() {
+#if FASTBEE_JC_V3_APP
+    if (framework && framework->jcLocalPanelOnly()) {
+        delay(25);
+        return;
+    }
+#endif
     // OTA 自检窗口到期后确认新固件有效（非 OTA 后启动时空转）
     OtaSelfCheck::handle();
 

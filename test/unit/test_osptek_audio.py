@@ -16,6 +16,12 @@ class OsptekAudioTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_real_audio_worker_with_fake_io(self):
+        self.run_audio_worker(["-DFASTBEE_BOARD_OSPTEK_4PRO=1"])
+
+    def test_jc_audio_worker_with_direct_amplifier(self):
+        self.run_audio_worker(["-DCONFIG_IDF_TARGET_ESP32P4=1", "-DFASTBEE_BOARD_JC1060P470C=1"])
+
+    def run_audio_worker(self, board):
         compiler = shutil.which("g++") or shutil.which("clang++")
         if not compiler:
             self.skipTest("C++17 compiler required")
@@ -23,7 +29,8 @@ class OsptekAudioTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="fastbee-audio-", dir=ROOT / "tmp") as folder:
             target = Path(folder)
             for path in ("driver/i2s_std.h", "core/I2CBusManager.h", "core/MemoryBudget.h",
-                         "Arduino.h", "esp_heap_caps.h", "peripherals/OsptekPca9557.h"):
+                         "Arduino.h", "esp_heap_caps.h", "peripherals/OsptekPca9557.h",
+                         "driver/gpio.h", "esp32-hal-periman.h"):
                 stub = target / path
                 stub.parent.mkdir(exist_ok=True)
                 stub.touch()
@@ -31,7 +38,7 @@ class OsptekAudioTests(unittest.TestCase):
             (target / "ArduinoJson.h").write_text("class JsonDocument;\n", encoding="utf-8")
             binary = target / ("audio.exe" if os.name == "nt" else "audio")
             self.execute([compiler, "-std=c++17", "-Wall", "-Wextra", "-Werror", "-DUNIT_TEST",
-                          "-DFASTBEE_ENABLE_AUDIO=1", "-DFASTBEE_BOARD_OSPTEK_4PRO=1",
+                          "-DFASTBEE_ENABLE_AUDIO=1", *board,
                           "-I" + str(target), "-Iinclude", "-I.",
                           "test/unit/cpp/osptek_audio_harness.cpp", "-o", str(binary)])
             # Fresh service and fake-driver counters for each scenario.

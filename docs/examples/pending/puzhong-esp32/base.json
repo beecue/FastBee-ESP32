@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "boardId": "puzhong-esp32",
+  "deploymentAllowed": false,
+  "environment": "esp32-F4R0",
+  "profileId": "puzhong-pz-esp32",
+  "title": "普中电位器和四个按键",
+  "features": [],
+  "select": {
+    "peripherals": [
+      "adc_pot",
+      "key1",
+      "key2",
+      "key3",
+      "key4"
+    ]
+  },
+  "limits": "复核 PZ-ESP32 V1.2，GPIO34 模拟输入，14/27/26/25 上拉输入。基础不引入输出及联动，KEY3 保留独立输入。",
+  "evidence": [
+    {
+      "date": "2026-10-01",
+      "scope": "三次返回普中档案，未核实物接线，曾出现内存降级。",
+      "reportSha256": "f57e0ad6bd82b431bf0562cce89ef867d283accde28998834d3dc12bfa1de674"
+    },
+    {
+      "date": "2026-10-16",
+      "scope": "旧机写入校验通过，仅限保全链路。",
+      "reportSha256": "10b35f8d068b34074940fd0d7ace1ecedd86db92d10e94dca78f0a103fd0a599"
+    }
+  ]
+}

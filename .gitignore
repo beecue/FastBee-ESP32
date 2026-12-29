@@ -48,6 +48,7 @@ dist/
 .qoder/
 .cursor/
 .codex/
+/.codex-attachments/
 .codex-logs/
 .superpowers/
 /docs/superpowers/
@@ -128,6 +129,10 @@ tmp-file-list.csv
 *.tmp
 *.temp
 device_*.html
+
+# Local copy of the retired demo page (repository retention manifest)
+/pelican-ride.html
+
 # Temporary debugging documentation
 TEMP-*.md
 SOLUTION.md
@@ -145,4 +150,5 @@ ehthumbs.db
 desktop.ini
 
 # Windows file locks
+~$*.xlsx
 $RECYCLE.BIN/

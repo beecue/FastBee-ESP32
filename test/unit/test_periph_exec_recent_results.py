@@ -56,7 +56,7 @@ class PeriphExecRecentResultsTests(unittest.TestCase):
         actual_control = "\n\n".join(definition(control, signature) for signature in (
             "const char* sourceName(", "const char* phaseName(", "void writeOrdinaryControlJson("))
         dependencies = "\n\n".join(definition(source, signature) for signature in (
-            "String escapePeriphExecJsonString(", "const char* asyncExecStatusName(",
+            "String escapePeriphExecJsonString(", "uint32_t executionBootId(", "const char* asyncExecStatusName(",
             "const char* asyncExecLegacyStatusName(", "const char* asyncExecErrorName(",
             "bool asyncExecStatusIsTerminal("))
         signature = "void PeriphExecRouteHandler::handleGetRecentResults("

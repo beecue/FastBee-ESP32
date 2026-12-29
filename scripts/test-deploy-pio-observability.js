@@ -47,4 +47,33 @@ expect(/refreshing factory image with current firmware/,
 expect(/Test-NonEmptyBuildArtifact\s+-Path\s+\$firmwarePath[\s\S]*Test-NonEmptyBuildArtifact\s+-Path\s+\$filesystemPath/,
   'artifact completion must reject missing or empty firmware/filesystem images');
 
+const pioSteps = source.slice(source.indexOf('if ($BuildOnly) {', source.indexOf('$swGz =')),
+  source.lastIndexOf('Repair-RequestedBuildArtifacts'));
+const [buildOnly, upload] = pioSteps.split('} else {');
+assert.match(buildOnly, /if \(-not \$SkipFirmware\) \{\s*Invoke-FastBeePioBuild -Arguments @\("run", "-e", \$Env\)\s*\}\s*if \(-not \$SkipFs\) \{\s*Invoke-FastBeePioBuild .*"buildfs"/,
+  'cold PIO builds must compile the S3 SDK dependency file before archiving LittleFS');
+assert.doesNotMatch(buildOnly, /"upload(?:fs)?"/, 'build-only must never upload');
+assert.match(upload, /if \(-not \$SkipFs\)[\s\S]*Add-UploadPort .*"uploadfs"[\s\S]*Start-Sleep -Seconds 3[\s\S]*if \(-not \$SkipFirmware\)[\s\S]*Add-UploadPort .*"upload"/,
+  'explicit PIO replacement must retain filesystem upload, reset delay and firmware upload order');
+expect(/\$refreshFilesystem = -not \$BuildOnly -and \$RequireFilesystem -and \$RequireFirmware/,
+  'only a filesystem-first upload needs an unconditional post-build refresh');
+
+expect(/\[ValidateSet\("idf", "pio"\)\]\s*\[string\]\$Framework = "idf"/,
+  'ESP-IDF must be the default and PIO must remain explicit');
+expect(/if \(\$fieldMode\)[\s\S]*"build", "compare"[\s\S]*scripts\/idf\/artifacts\.py[\s\S]*if \(-not \$BuildOnly\)[\s\S]*scripts\/idf\/deploy\.py[\s\S]*\} else \{\s*Test-BuildCacheIntegrity/,
+  'the verified IDF path must be exclusive of PlatformIO uploads');
+expect(/if \(\$isUpload\) \{\s*throw /, 'failed uploads must not automatically replay');
+expect(/if \(-not \$BuildOnly -and -not \$fieldMode -and -not \$ReplaceDeviceConfiguration\) \{\s*throw [\s\S]*"--target", "uploadfs"/,
+  'a bare PIO upload must stop before touching the device filesystem');
+expect(/if \(\$ReplaceDeviceConfiguration -and \(\$fieldMode -or \$UseExistingBuild -or \$SkipFs -or \$BuildOnly\)\) \{\s*throw /,
+  'replacement must never override a field deployment or a build-only request');
+const field = fs.readFileSync(path.join(root, 'scripts', 'idf', 'deploy.py'), 'utf8');
+assert.match(field, /check_chip\(esp, args, images\)[\s\S]*readback\(esp, len\(raw\)\) == raw[\s\S]*write_flash\(esp, SimpleNamespace[\s\S]*readback\(esp, len\(raw\)\) == expected[\s\S]*verified=True/,
+  'deployment must check the same-board backup and compare every byte after upload');
+assert.match(field, /apply\(expected, reverse\) == raw[\s\S]*apply\(damaged, reverse\) == raw/,
+  'field plans must rehearse recovery before writing');
+assert.match(fs.readFileSync(path.join(root, 'scripts', 'deploy-config-bundle.ps1'), 'utf8'),
+  /"-Framework", "pio"[\s\S]*"-SkipWeb"[\s\S]*else \{ \$deployArgs \+= "-ReplaceDeviceConfiguration" \}/,
+  'private staged bundles must stay outside IDF archives and request replacement explicitly');
+
 console.log('deploy.ps1 PIO observability contract OK');

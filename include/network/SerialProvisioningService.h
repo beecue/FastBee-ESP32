@@ -11,6 +11,10 @@ public:
     void update();
     void stop();
     bool acceptsRequests() const;
+#if FASTBEE_ENABLE_ESP_NOW
+    // A pending WiFi trial can still own the port after STA associates.
+    bool releasedConsole() const { return !active_ && !trial_; }
+#endif
     bool beginWhenStaConnected();
     String lastResultJson() const { return lastResult_; }
 
@@ -22,6 +26,7 @@ private:
     size_t rxLength_ = 0;
     bool discardFrame_ = false;
     bool terminalConnected_ = false;
+    uint32_t trial_ = 0;
     char requestId_[17] = {0};
     String lastResult_;
 

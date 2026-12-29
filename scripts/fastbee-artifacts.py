@@ -9,12 +9,14 @@ Responsibilities:
 """
 
 import csv
+import hashlib
 import json
 import os
 import secrets
 import shutil
 import subprocess
 import tempfile
+from pathlib import Path
 from datetime import datetime, timezone
 
 from SCons.Script import COMMAND_LINE_TARGETS  # type: ignore
@@ -173,6 +175,17 @@ def find_partition_offset(*subtypes):
     return None
 
 
+def osptek_profile():
+    name = pio_env_name()
+    if name == "esp32s3-F16R8-osptek4pro":
+        return True  # Read old candidate metadata without broadening compatibility.
+    if "-DFASTBEE_BOARD_OSPTEK_4PRO=1" not in resolved_build_flags():
+        return False
+    if name != "esp32s3-F16R8":
+        raise ValueError("OSPTEK requires esp32s3-F16R8")
+    return True
+
+
 def boot_selection_offset(image_path):
     # The SDK default 0xe000 overlaps phy_init on the 16 MB layout.
     entries = [row for row in partition_rows() if row[1].lower() in ("data", "1", "0x1", "0x01")
@@ -182,7 +195,7 @@ def boot_selection_offset(image_path):
     offset = parse_int(entries[0][3])
     capacity = partition_size(entries[0][4])
     actual = os.path.getsize(image_path)
-    if pio_env_name() == "esp32s3-F16R8-osptek4pro" and (offset != 0xd000 or actual != 0x2000):
+    if osptek_profile() and (offset != 0xd000 or actual != 0x2000):
         raise ValueError("OSPTEK boot selection image does not fit otadata")
     if offset <= 0 or offset % 0x1000 or actual != 0x2000 or actual > capacity:
         raise ValueError("Boot selection image does not fit otadata")
@@ -400,6 +413,22 @@ def merge_factory(output_path, firmware_path, include_fs=False):
     return True
 
 
+def s3_psram_bus():
+    # Read the SDK header selected by the compiler, not the module capacity.
+    dep = Path(normalize_path(env.subst("$BUILD_DIR"))) / "FrameworkArduino/main.cpp.d"
+    text = dep.read_text(encoding="utf-8").replace("\\:", ":").replace("\\ ", " ").replace("\\", "/")
+    headers = {Path(line.strip().rstrip("/").strip()).resolve() for line in text.splitlines()
+               if line.strip().rstrip("/").strip().endswith("/sdkconfig.h")}
+    if len(headers) != 1:
+        raise ValueError("Cannot identify the compiled ESP32-S3 SDK configuration")
+    flags = headers.pop().read_text(encoding="utf-8").splitlines()
+    quad = "#define CONFIG_SPIRAM_MODE_QUAD 1" in flags
+    octal = "#define CONFIG_SPIRAM_MODE_OCT 1" in flags
+    if quad == octal or octal != (pio_env_name() == "esp32s3-F16R8"):
+        raise ValueError("Unexpected ESP32-S3 PSRAM bus for " + pio_env_name())
+    return "opi" if octal else "qspi"
+
+
 def write_manifest(out_dir, firmware_path, include_fs=False):
     images = collect_flash_images(
         firmware_path,
@@ -414,6 +443,13 @@ def write_manifest(out_dir, firmware_path, include_fs=False):
         "filesystemOffset": find_partition_offset("spiffs", "fat", "littlefs"),
         "flashImages": archive_flash_images(out_dir, images),
     }
+    if pio_env_name() in ("esp32s3-F8R8", "esp32s3-F16R8"):
+        manifest["psramBus"] = s3_psram_bus()
+    if "-DFASTBEE_CUSTOM_FEATURES=1" in resolved_build_flags():
+        manifest["customFeatures"] = True
+    if osptek_profile():
+        manifest.update(environment="esp32s3-F16R8", boardProfile="osptek-touch-lcd-4-pro",
+                        imageId="esp32s3-F16R8/osptek4pro", releaseApproved=False)
     with open(os.path.join(out_dir, "manifest.json"), "w", encoding="utf-8") as fp:
         json.dump(manifest, fp, indent=2)
         fp.write("\n")
@@ -426,13 +462,46 @@ def archive_common_outputs(out_dir):
     copy_if_exists(os.path.join(build_dir, "ota_data_initial.bin"), out_dir)
 
 
+def application_receipt(firmware_path):
+    # Keep the raw flags local. Include exclusions and board settings even
+    # when they have no effect on the Web capability manifest.
+    flags = resolved_build_flags()
+    if not flags:
+        raise RuntimeError("Missing application build flags")
+    inputs = {
+        "environment": pio_env_name(),
+        "board": env.subst("$BOARD"),
+        "flash": configured_flash_size(),
+        "offset": env.subst("$ESP32_APP_OFFSET"),
+        "partitions": hashlib.sha256(Path(partition_table_path()).read_bytes()).hexdigest(),
+        "flags": flags,
+        "unflags": list(env.get("BUILD_UNFLAGS") or []),
+        "srcFlags": list(env.get("SRC_BUILD_FLAGS") or []),
+    }
+    return {
+        "firmwareSha256": hashlib.sha256(Path(firmware_path).read_bytes()).hexdigest(),
+        "inputsSha256": hashlib.sha256(json.dumps(inputs, sort_keys=True).encode("utf-8")).hexdigest(),
+    }
+
+
+def has_matching_application(firmware_path):
+    try:
+        previous = json.loads(Path(firmware_path + ".fastbee.json").read_text(encoding="utf-8"))
+        return previous == application_receipt(firmware_path)
+    except (OSError, ValueError):
+        return False
+
+
 def archive_firmware(target, source, env):
     firmware_path = normalize_path(target[0])
     validate_firmware_capacity(firmware_path)
+    receipt = application_receipt(firmware_path)
     out_dir = build_dist_dir()
     archive_common_outputs(out_dir)
     copy_if_exists(firmware_path, out_dir, "firmware.bin")
     write_manifest(out_dir, firmware_path, include_fs=False)
+    # Only the application post-action may attest the compiler inputs.
+    Path(firmware_path + ".fastbee.json").write_text(json.dumps(receipt), encoding="utf-8")
 
     factory_path = os.path.join(out_dir, "factory.bin")
     try:
@@ -445,13 +514,16 @@ def archive_firmware(target, source, env):
 def archive_filesystem(target, source, env):
     fs_path = normalize_path(target[0])
     firmware_path = os.path.join(normalize_path(env.subst("$BUILD_DIR")), "{}.bin".format(env.subst("$PROGNAME")))
-    available_firmware = resolve_image_path(
-        firmware_path,
-        out_dir=os.path.join(project_dir(), "dist", "firmware", pio_env_name()),
-        dest_name="firmware.bin",
-    )
-    if available_firmware:
-        validate_firmware_capacity(available_firmware)
+    if not has_matching_application(firmware_path):
+        # uploadfs can legitimately run first. Keep its LittleFS and verified
+        # Web files in the build directory, leaving any prior PIO/IDF archive
+        # intact. Never infer the identity of an old app from buildfs flags.
+        build_dir = os.path.dirname(fs_path)
+        archive_web_assets(build_dir)
+        print("[FastBee] WARNING: filesystem only in {}. No matching application receipt; "
+              "build the application and rerun buildfs for a merged archive.".format(build_dir))
+        return
+    validate_firmware_capacity(firmware_path)
     out_dir = build_dist_dir()
     archive_common_outputs(out_dir)
     copy_if_exists(fs_path, out_dir, "littlefs.bin")
@@ -475,6 +547,9 @@ def install_archive_hooks():
 
     firmware_target = "$BUILD_DIR/${PROGNAME}.bin"
     filesystem_target = "$BUILD_DIR/${ESP32_FS_IMAGE_NAME}.bin"
+    # Upgrade pre-receipt caches on the next app build, never on buildfs.
+    if not has_target(*FS_TARGETS, "nobuild") and not has_matching_application(normalize_path(firmware_target)):
+        env.AlwaysBuild(firmware_target)
     env.AddPostAction(firmware_target, archive_firmware)
     env.AddPostAction(filesystem_target, archive_filesystem)
     env.Replace(__FASTBEE_ARTIFACT_HOOKS_READY=True)

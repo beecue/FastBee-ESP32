@@ -227,7 +227,7 @@ def arduino(ctx, manifest):
     data = dict(env=target, source=ctx["source"], sdk=_sdk(ctx), pins=pins,
                 libraries=_libraries(deps, pins), commands=records, cached=bool(cache), jobLimit=job_limit())
     save(ctx["run"] / "pio-inputs.json", data)
-    _command(ctx, env, records, ["node", "scripts/run-firmware-tests.js", target], "firmware")
+    _command(ctx, env, records, ["node", "scripts/run-firmware-tests.js", "--framework=pio", target], "firmware")
     data["header"] = _archive(ctx)
     if options != _command(ctx, env, records, dump, "envdump-after"):
         raise ValueError("PlatformIO options changed during build")

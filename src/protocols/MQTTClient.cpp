@@ -225,6 +225,7 @@ const char* mqttStatusErrorClass(int code, bool tlsMemoryFailure) {
 
 const char* mqttStatusErrorMessage(int code, bool networkConnected,
                                    bool tlsMemoryFailure) {
+    if (tlsMemoryFailure && (code == -2 || code == -4)) return "TLS 内存或连续块不足，将重试";
     switch (code) {
         case 0:  return "";
         case -1: return "MQTT 客户端未连接";
@@ -232,9 +233,7 @@ const char* mqttStatusErrorMessage(int code, bool networkConnected,
                          ? "无法连接 MQTT Broker（DNS/TCP）"
                          : "网络未连接，无法访问 MQTT Broker";
         case -3: return "MQTT 连接已断开，正在重连";
-        case -4: return tlsMemoryFailure
-                         ? "TLS 内存不足，已进入慢速重试；建议切换 mqtt"
-                         : "MQTT 连接超时，请检查 Broker 地址和端口";
+        case -4: return "MQTT 连接超时，请检查 Broker 地址和端口";
         case -5: return "MQTTS 功能未启用，请在功能配置中启用";
         case -11: return "MQTT 客户端启动失败，可能是内存不足或配置无效";
         case -13: return "设备内存紧张，MQTT 已自动禁用，请恢复内存后重新启用";
@@ -538,6 +537,7 @@ bool MQTTClient::loadMqttConfig(const String& filename) {
     // 优先从 doc["mqtt"] 子对象读取；若不存在则兼容旧配置从根级别读取
     JsonVariant mqttObj = doc["mqtt"];
     bool nested = !mqttObj.isNull() && mqttObj.is<JsonObject>();
+    if (!nested && !doc["mqtt"].isUnbound()) return false;
     JsonVariant cfg = nested ? mqttObj : doc.as<JsonVariant>();
 
     if (!cfg["connectionTestOnly"].isNull() && !cfg["connectionTestOnly"].is<bool>())
@@ -549,10 +549,13 @@ bool MQTTClient::loadMqttConfig(const String& filename) {
     config.scheme      = cfg["scheme"]      | "mqtt";
     config.server      = cfg["server"]      | "";
     config.port        = cfg["port"]        | 1883;
-    // Cache the persisted memory-protection marker without another filesystem
-    // read, keeping status callbacks allocation-light on constrained targets.
-    _disabledByMemory = (cfg["disabled_by_memory"] | false) ||
-                        (cfg["disable_mqtt_by_memory"] | false);
+    // The section may have changed since manager admission. Check the actual
+    // configuration used by begin() before starting any transport worker.
+    _disabledByMemory = FastBee::mqttDisabledByMemory(cfg);
+    if (_disabledByMemory) return false;
+    // Recheck the actual section after manager admission. Only a legacy
+    // root-level MQTT file may lack the switch entirely.
+    if (!FastBee::mqttMayStart(cfg, !nested)) return false;
 
     // 向后兼容：如果配置中没有 scheme 字段但端口为 8883，自动推断为 mqtts
     // 旧版固件没有保存 scheme，用户通过 Web UI 仅更新了 port，此时应自动启用 TLS
@@ -563,7 +566,7 @@ bool MQTTClient::loadMqttConfig(const String& filename) {
     if (cfg["downgraded_by_memory"] | false) {
         const auto originalPort = FastBee::mqttLegacySecurePort(cfg);
         if (!originalPort) {
-            LOG_WARNING("MQTT: historical TLS downgrade metadata incomplete; explicit configuration required");
+            LOG_WARNING("MQTT: Legacy TLS downgrade data incomplete, configure manually");
             return false;
         }
         config.scheme = "mqtts";
@@ -684,7 +687,7 @@ bool MQTTClient::loadMqttConfig(const String& filename) {
         String mac = WiFi.macAddress();
         mac.replace(":", "");
         config.deviceNum = "FBE" + mac;
-        LOG_WARNINGF("[MQTT] deviceNum empty after loadConfig, fallback to %s (check device.json)",
+        LOG_WARNINGF("[MQTT] deviceNum empty after loadConfig, using %s (check device.json)",
                      config.deviceNum.c_str());
     }
     if (config.productId.isEmpty()) {
@@ -726,12 +729,8 @@ bool MQTTClient::begin(uint32_t taskStartupDelayMs) {
     if (!validateTransportSecurity()) return false;
     _taskStartupDelayMs = taskStartupDelayMs;
 
-    // 运行时 PSRAM 检测：无 PSRAM 时 mqtts 可能因内存不足失败
-    if (config.scheme == "mqtts" && !psramFound()) {
-        ets_printf("[MQTT] *** WARNING: No PSRAM detected. MQTTS(TLS) connection may fail due to insufficient memory.\n");
-        ets_printf("[MQTT] *** SUGGESTION: Switch to mqtt:// if mqtts connection fails.\n");
-        LOG_WARNING("[MQTT] No PSRAM detected. MQTTS(TLS) may fail due to insufficient memory. Suggest switching to mqtt://");
-    }
+    // TLS admission uses available internal RAM and the largest free block
+    // in doReconnect(), independent of whether the board has PSRAM.
 
     // 根据是否有外部 Client 注入来选择传输层
     if (_externalClient) {
@@ -756,7 +755,7 @@ bool MQTTClient::begin(uint32_t taskStartupDelayMs) {
     uint16_t mqttBufferSize = 1024;
     if (!mqttClient.setBufferSize(mqttBufferSize)) {
         lastErrorCode = -11;
-        LOG_ERRORF("MQTT: Failed to allocate %u-byte packet buffer (current=%u)",
+        LOG_ERRORF("MQTT: %u-byte packet allocation failed (current=%u)",
                    mqttBufferSize, mqttClient.getBufferSize());
         return false;
     }
@@ -825,7 +824,7 @@ bool MQTTClient::ensureReconnectTask() {
         nullptr
     );
     if (ret != pdPASS) {
-        LOG_WARNING("[MQTT] Failed to create on-demand reconnect task");
+        LOG_WARNING("[MQTT] Cannot create on-demand reconnect task");
         _reconnectLifetime.finish();
         return false;
     }
@@ -917,7 +916,7 @@ void MQTTClient::resetErrorCounters() {
 
 // A timeout is not evidence that task code has stopped accessing the object.
 void MQTTClient::recoverStuckReconnect(const char* reason) {
-    LOG_WARNINGF("[MQTT] Reconnect timeout (%s), cancellation requested; retaining worker/transport",
+    LOG_WARNINGF("[MQTT] Reconnect timeout (%s), cancel requested, keeping worker/transport",
                  reason ? reason : "unknown");
     stopped = true;
     _reconnectPending = false;
@@ -946,8 +945,7 @@ bool MQTTClient::publish(const String& topic, const String& message) {
         return false;
     }
 
-    // 查找对应的主题配置，使用其 QoS、Retain 和 autoPrefix 设置
-    uint8_t qos = 0;
+    // PubSubClient publishes at QoS 0. Historical per-topic QoS is read-only.
     bool retain = false;
     bool topicAutoPrefix = false;
     MqttTopicType topicType = MqttTopicType::DATA_REPORT;
@@ -959,7 +957,6 @@ bool MQTTClient::publish(const String& topic, const String& message) {
                 LOG_WARNING("MQTT: Publish rejected because the configured topic is disabled");
                 return false;
             }
-            qos = pt.qos;
             retain = pt.retain;
             topicAutoPrefix = pt.autoPrefix;
             topicType = pt.topicType;
@@ -1280,7 +1277,7 @@ bool MQTTClient::publishMonitorData() {
     } else {
         // No sample provider means no measurement. Random fallback values
         // would be indistinguishable from physical temperature/humidity.
-        LOG_WARNING("MQTT: Monitor unavailable: no sample provider");
+        LOG_WARNING("MQTT: Monitor lacks sample provider");
         return false;
     }
 
@@ -1344,7 +1341,7 @@ bool MQTTClient::publishReportData(const char* payload, size_t payloadLength) {
         // 校验是否为偶数长度且字符集全部为 [0-9a-fA-F]
         unsigned int hexLen = static_cast<unsigned int>(payloadLength);
         if (hexLen < 8 || (hexLen % 2) != 0) {
-            LOG_WARNINGF("MQTT: Modbus raw report must be even-length HEX (len=%u), publish rejected",
+            LOG_WARNINGF("MQTT: Raw Modbus report rejected, need even HEX (min 8, len=%u)",
                          hexLen);
             return false;
         }
@@ -1357,14 +1354,14 @@ bool MQTTClient::publishReportData(const char* payload, size_t payloadLength) {
             if (!v) { allHex = false; break; }
         }
         if (!allHex) {
-            LOG_WARNING("MQTT: Modbus raw report contains non-HEX data, publish rejected");
+            LOG_WARNING("MQTT: Non-HEX Modbus raw report rejected");
             return false;
         }
 
         // HEX ASCII 转换为字节数组
         unsigned int byteLen = hexLen / 2;
         if (byteLen > Protocols::MODBUS_BUFFER_SIZE) {
-            LOG_WARNINGF("MQTT: Modbus raw frame too large (%u > %u), publish rejected",
+            LOG_WARNINGF("MQTT: Raw Modbus frame rejected (%u > %u)",
                          byteLen, (unsigned)Protocols::MODBUS_BUFFER_SIZE);
             return false;
         }
@@ -1383,7 +1380,7 @@ bool MQTTClient::publishReportData(const char* payload, size_t payloadLength) {
         const uint16_t expectedCrc = mh->calculateCRC(buf, byteLen - 2U);
         if (buf[byteLen - 2U] != static_cast<uint8_t>(expectedCrc & 0xFFU) ||
             buf[byteLen - 1U] != static_cast<uint8_t>((expectedCrc >> 8) & 0xFFU)) {
-            LOG_WARNING("MQTT: Modbus raw report CRC mismatch, publish rejected");
+            LOG_WARNING("MQTT: Raw Modbus report rejected, bad CRC");
             return false;
         }
 
@@ -1434,7 +1431,7 @@ bool MQTTClient::publishModbusRtuReport(const char* hexPayload, size_t hexLength
     size_t frameLength = 0;
     if (!decodeModbusRtuHex(hexPayload, hexLength,
                             frame, sizeof(frame), frameLength)) {
-        LOG_WARNINGF("MQTT: Explicit Modbus RTU report rejected (invalid HEX/CRC, len=%u)",
+        LOG_WARNINGF("MQTT: Explicit Modbus RTU report rejected, bad HEX/CRC len=%u",
                      static_cast<unsigned>(hexLength));
         return false;
     }
@@ -1462,7 +1459,7 @@ bool MQTTClient::publishOtaReply(const String& payload, MqttTopicType topicType)
 
     int otaTopicIdx = findFastBeeOtaReplyTopicIndex(topicType);
     if (otaTopicIdx < 0) {
-        LOG_WARNING("MQTT: No enabled FastBee HTTPS OTA reply topic found");
+        LOG_WARNING("MQTT: No enabled FastBee HTTPS OTA reply topic");
         return false;
     }
     return publishToTopic(static_cast<size_t>(otaTopicIdx), payload);
@@ -1669,7 +1666,7 @@ bool MQTTClient::subscribe(const String& topic) {
         }
     }
     if (!topicEnabled) {
-        LOG_WARNING("MQTT: Subscribe rejected because the configured topic is disabled");
+        LOG_WARNING("MQTT: Disabled topic, subscribe rejected");
         return false;
     }
     String fullTopic = buildFullTopicWithType(topic, topicAutoPrefix, topicType);
@@ -1854,7 +1851,7 @@ void MQTTClient::handle() {
             // Previously the session silently became offline while
             // lastErrorCode stayed at 0, so the UI could only say "未连接".
             lastErrorCode = -3;
-            LOG_WARNING("MQTT: WiFi disconnected, marking MQTT offline");
+            LOG_WARNING("MQTT: WiFi disconnected, MQTT offline");
             LOG_DEBUG("[MQTT-DBG] WiFi disconnected");
             _notifyStatusChange();
         }
@@ -1989,7 +1986,7 @@ void MQTTClient::handle() {
                 if (!ensureReconnectTask()) {
                     _reconnectPending = false;
                     _reconnectScheduledMs = 0;
-                    LOG_WARNING("[MQTT] Reconnect skipped: failed to create background task");
+                    LOG_WARNING("[MQTT] Reconnect skipped, task creation failed");
                 } else {
                     LOG_INFO("[MQTT] Reconnect scheduled in background task");
                 }
@@ -2200,7 +2197,7 @@ bool MQTTClient::queueModbusRtuReport(const String& hexPayload) {
     if (!decodeModbusRtuHex(hexPayload.c_str(), hexPayload.length(),
                             validationFrame, sizeof(validationFrame),
                             validationLength)) {
-        LOG_WARNINGF("[MQTT] Invalid Modbus RTU frame rejected before enqueue (hexLen=%u)",
+        LOG_WARNINGF("[MQTT] Invalid Modbus RTU frame not queued (hexLen=%u)",
                      static_cast<unsigned>(hexPayload.length()));
         return rejectInvalidReport();
     }
@@ -2354,7 +2351,7 @@ bool MQTTClient::setTransportClient(Client* client, bool secure) {
 bool MQTTClient::validateTransportSecurity() {
     if (!_externalClient || config.scheme != "mqtts" || _externalClientSecure) return true;
     lastErrorCode = -15;
-    LOG_WARNING("MQTT: MQTTS rejected: external transport is not a known TLS provider");
+    LOG_WARNING("MQTT: MQTTS rejected, unknown external TLS provider");
     return false;
 }
 
@@ -2606,9 +2603,9 @@ void MQTTClient::mqttCallback(char* topic, byte* payload, unsigned int length) {
             buildFullTopicWithType(st.topic, st.autoPrefix, st.topicType);
         if (st.topic == topicStr || configuredTopic == topicStr) {
             if (st.topicType == MqttTopicType::OTA_BINARY) {
-                LOG_WARNING("MQTT: OTA_BINARY message dropped because subscription is disabled");
+                LOG_WARNING("MQTT: OTA_BINARY dropped, subscription disabled");
             } else {
-                LOG_WARNINGF("MQTT: Message dropped for disabled subscription topic=%s",
+                LOG_WARNINGF("MQTT: Message dropped, disabled topic=%s",
                              topicStr.c_str());
             }
             return;
@@ -2757,7 +2754,7 @@ void MQTTClient::mqttCallback(char* topic, byte* payload, unsigned int length) {
                 modbusTransferType == 1 && isRawModbusCommand;
             if (!eligibleRawFrame) {
                 LOG_WARNINGF(
-                    "MQTT: transferType=%u requires a valid JSON object/array; payload dropped (len=%u)",
+                    "MQTT: transferType=%u needs JSON object/array, dropped len=%u",
                     modbusTransferType, (unsigned)messageLength);
                 shouldEnqueue = false;
             } else {
@@ -2767,7 +2764,7 @@ void MQTTClient::mqttCallback(char* topic, byte* payload, unsigned int length) {
                     messageBytes, messageLength, rawFrame, sizeof(rawFrame), rawFrameLength);
                 if (encoding == MqttModbusPayloadEncoding::INVALID) {
                     LOG_WARNINGF(
-                        "MQTT: Modbus raw command is neither a CRC-valid binary RTU frame nor CRC-valid HEX ASCII (len=%u), dropped",
+                        "MQTT: Raw Modbus command dropped, need CRC-valid binary RTU or ASCII HEX len=%u",
                         (unsigned)messageLength);
                     shouldEnqueue = false;
                 } else {
@@ -2794,14 +2791,14 @@ void MQTTClient::mqttCallback(char* topic, byte* payload, unsigned int length) {
             // Task 4.3: 队列内存限制检查
             size_t msgLen = enqueueMsg.length();
             if (_cmdQueueTotalBytes + msgLen > MQTT_CMD_QUEUE_MAX_BYTES) {
-                LOG_WARNINGF("MQTT: DATA_COMMAND queue memory limit (%u > %u), dropping",
+                LOG_WARNINGF("MQTT: DATA_COMMAND dropped, queue memory %u > %u",
                              (unsigned)(_cmdQueueTotalBytes + msgLen),
                              (unsigned)MQTT_CMD_QUEUE_MAX_BYTES);
             } else {
                 String* cmd = new (std::nothrow) String(enqueueMsg);
                 if (cmd) {
                     if (xQueueSend(_dataCommandQueue, &cmd, 0) != pdTRUE) {
-                        LOG_WARNING("MQTT: DATA_COMMAND queue full, dropping");
+                        LOG_WARNING("MQTT: DATA_COMMAND dropped, queue full");
                         delete cmd;
                     } else {
                         _cmdQueueTotalBytes += msgLen;
@@ -2848,7 +2845,7 @@ void MQTTClient::mqttCallback(char* topic, byte* payload, unsigned int length) {
                         }
                     }
                 } else {
-                    LOG_WARNING("MQTT: time reply rejected or clock update unconfirmed");
+                    LOG_WARNING("MQTT: Time reply rejected or clock unconfirmed");
                 }
             } else {
                 LOG_DEBUG("MQTT: stale or unmatched time reply ignored");
@@ -2881,8 +2878,8 @@ bool MQTTClient::reconnect() {
         !FastBee::RuntimeFeatureManager::instance().shouldEnable("mqtts")) {
         lastErrorCode = -5;
         reconnectCount++;
-        LOG_WARNING("[MQTT] MQTTS rejected: 'mqtts' feature disabled in feature settings (TLS needs ~42KB DRAM)");
-        LOG_ERROR("[MQTT] MQTTS rejected: enable 'mqtts' in Feature Settings first (TLS needs ~42KB DRAM)");
+        LOG_WARNING("[MQTT] MQTTS rejected: enable 'mqtts' in Feature Settings (~42KB TLS DRAM)");
+        LOG_ERROR("[MQTT] MQTTS rejected: enable 'mqtts' in Feature Settings (~42KB TLS DRAM)");
         _notifyStatusChange();
         return false;
     }
@@ -2903,7 +2900,7 @@ bool MQTTClient::reconnect() {
             _lastMqttsTlsMemoryFailure = true;
             lastErrorCode = -4;
             reconnectCount++;
-            LOG_WARNING("[MQTT] MQTTS reconnect aborted: WiFiClientSecure allocation failed");
+            LOG_WARNING("[MQTT] MQTTS reconnect aborted, cannot allocate WiFiClientSecure");
             _notifyStatusChange();
             return false;
         }
@@ -2923,11 +2920,11 @@ bool MQTTClient::reconnect() {
         if (connPassword.isEmpty()) {
             if (isConnectionTestOnly()) {
                 lastErrorCode = -9;
-                LOG_WARNING("MQTT: Encrypted connection test failed; no simple-auth fallback");
+                LOG_WARNING("MQTT: Encrypted test failed, simple-auth fallback blocked");
                 _notifyStatusChange();
                 return false;
             }
-            LOG_WARNING("MQTT: AES password generation failed, falling back to simple auth");
+            LOG_WARNING("MQTT: AES password generation failed, using simple auth");
             connClientId = "S&" + config.deviceNum + "&" + config.productId + "&" + config.userId;
             connPassword = buildSimplePassword();
         }
@@ -3095,7 +3092,7 @@ void MQTTClient::ensureTlsTransport() {
         }
         const size_t caBundleSize = static_cast<size_t>(x509_crt_bundle_end - x509_crt_bundle_start);
         if (caBundleSize == 0) {
-            LOG_ERROR("[MQTT] Built-in CA certificate bundle is unavailable");
+            LOG_ERROR("[MQTT] Built-in CA bundle unavailable");
             _tlsOwner.retiring();
             delete _wifiClientSecure;
             _wifiClientSecure = nullptr;
@@ -3275,7 +3272,7 @@ void MQTTClient::doReconnect() {
     if (config.scheme == "mqtts" &&
         !FastBee::RuntimeFeatureManager::instance().shouldEnable("mqtts")) {
         ets_printf("[MQTT] Reconnect skipped: mqtts feature disabled\n");
-        LOG_WARNING("[MQTT] MQTTS reconnect skipped: 'mqtts' feature disabled in feature settings");
+        LOG_WARNING("[MQTT] MQTTS reconnect skipped: 'mqtts' disabled in settings");
         _lastMqttsTlsMemoryFailure = false;
         lastErrorCode = -5;
         _notifyStatusChange();
@@ -3498,6 +3495,10 @@ void MQTTClient::doReconnect() {
             }
         }
         if (!mqttMemoryRecovered) {
+            if (isMqtts) {
+                _lastMqttsTlsMemoryFailure = true;
+                lastErrorCode = -4;
+            }
             if (mqttsMemoryRecoverable) {
                 enterMqttsMemoryRecoveryRetry("low_dram_recovering");
             } else {
@@ -3542,6 +3543,7 @@ void MQTTClient::doReconnect() {
                 ets_printf("[MQTT] doReconnect: reclaimDramForMqtts SUCCESS\n");
             } else {
                 ets_printf("[MQTT] doReconnect: reclaimDramForMqtts FAILED, skipping\n");
+                lastErrorCode = -4;
                 enterMqttsMemoryBackoff("reclaim_failed");
                 releaseTlsTransport();
                 resumeWebServices();
@@ -3551,8 +3553,8 @@ void MQTTClient::doReconnect() {
         }
         ensureTlsTransport();
         if (!_wifiClientSecure) {
-            _lastMqttsTlsMemoryFailure = true;
-            LOG_WARNING("[MQTT] MQTTS reconnect skipped: TLS transport unavailable after reclaim");
+            lastErrorCode = -4;
+            LOG_WARNING("[MQTT] MQTTS reconnect skipped: no TLS transport after reclaim");
             enterMqttsMemoryBackoff("tls_transport_unavailable");
             resumeWebServices();
             _reconnectRunning = false;
@@ -3584,19 +3586,11 @@ void MQTTClient::doReconnect() {
     } else {
         uint32_t failDramFree = needsMqttsDramBudget ? heap_caps_get_free_size(MALLOC_CAP_INTERNAL) : 0;
         uint32_t failDramLargest = needsMqttsDramBudget ? heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) : 0;
-        // A PubSubClient -4 is a generic connection timeout.  It must not be
-        // presented as a TLS-memory failure unless the allocator/transport
-        // path explicitly reported it or the post-failure DRAM is below the
-        // MQTTS admission floor.  Otherwise a normal DNS/TCP/TLS timeout would
-        // incorrectly tell the user to switch from mqtts to mqtt.
-        const bool postHandshakeMemoryPressure =
-            isMqtts && lastErrorCode == -4 &&
-            !FastBee::MemoryBudget::canAttemptMqtts(
-                failDramFree, failDramLargest, mqttsTlsUsesPsram());
+        // Only generic transport errors can be attributed to heap pressure.
+        // Keep broker rejections and explicit security errors distinguishable.
         bool mqttsSslMemoryFailure =
-            isMqtts &&
+            isMqtts && (lastErrorCode == -2 || lastErrorCode == -4) &&
             (_lastMqttsTlsMemoryFailure ||
-             postHandshakeMemoryPressure ||
              !FastBee::MemoryBudget::canAttemptMqtts(failDramFree, failDramLargest,
                                                      mqttsTlsUsesPsram()));
 
@@ -3608,18 +3602,8 @@ void MQTTClient::doReconnect() {
             enterMqttsMemoryBackoff("tls_ssl_memory_failure");
             releaseTlsTransport();
             resumeWebServices();
-#if !defined(BOARD_HAS_PSRAM)
-            // 无 PSRAM 设备：明确提示用户切换到 mqtt
-            ets_printf("[MQTT] *** MQTTS connection FAILED: insufficient memory (no PSRAM). dram=%lu largest=%lu\n",
-                       (unsigned long)failDramFree, (unsigned long)failDramLargest);
-            ets_printf("[MQTT] *** PLEASE switch to mqtt:// in the web UI configuration.\n");
-            LOG_ERROR("[MQTT] MQTTS failed: no PSRAM, insufficient DRAM for TLS. Please switch to mqtt://");
-#else
-            LOG_WARNINGF("[MQTT] MQTTS SSL memory failure, slow retry (dram=%lu largest=%lu next=%lus)",
-                         (unsigned long)failDramFree,
-                         (unsigned long)failDramLargest,
-                         (unsigned long)(SLOW_RETRY_INTERVAL / 1000));
-#endif
+            LOG_WARNINGF("[MQTT] TLS memory backoff dram=%lu largest=%lu",
+                         (unsigned long)failDramFree, (unsigned long)failDramLargest);
             ets_printf("[MQTT] MQTTS SSL memory failure dram=%lu largest=%lu, next retry %lus\n",
                        (unsigned long)failDramFree,
                        (unsigned long)failDramLargest,
@@ -3635,7 +3619,7 @@ void MQTTClient::doReconnect() {
             consecutiveTimeouts++;
             if (consecutiveTimeouts >= DNS_FAIL_THRESHOLD) {
                 reconnectInterval = SLOW_RETRY_INTERVAL;
-                LOG_WARNINGF("[MQTT] connect failure (rc=-2 DNS/network), slow mode (next retry %lus)",
+                LOG_WARNINGF("[MQTT] connect failure (rc=-2 DNS/network), slow retry in %lus",
                              (unsigned long)(SLOW_RETRY_INTERVAL / 1000));
             }
             // 加固：连续 6 次 connect 失败 → WiFi STA 可能处于僵尸状态（RSSI 正常但 socket 不通）
@@ -3704,21 +3688,21 @@ String MQTTClient::buildEncryptedPassword() {
     // 4. AES-CBC-128加密, Base64编码
 
     if (config.mqttSecret.isEmpty() || config.mqttSecret.length() < 16) {
-        LOG_WARNING("MQTT: mqttSecret too short for AES-128 (need 16 bytes)");
+        LOG_WARNING("MQTT: mqttSecret too short for AES-128 (16 bytes)");
         return "";
     }
 
     unsigned long deviceSendTime = 0;
     String ntpJson = getNtpTime(deviceSendTime);
     if (ntpJson.isEmpty()) {
-        LOG_WARNING("MQTT: Failed to get NTP time");
+        LOG_WARNING("MQTT: NTP time unavailable");
         return "";
     }
 
     JsonDocument doc;
     DeserializationError err = deserializeJson(doc, ntpJson.c_str(), ntpJson.length());
     if (err) {
-        LOG_WARNING("MQTT: NTP response parse failed");
+        LOG_WARNING("MQTT: NTP parse failed");
         return "";
     }
 
@@ -3777,7 +3761,7 @@ String MQTTClient::buildEncryptedPassword() {
 
 String MQTTClient::getNtpTime(unsigned long& outDeviceSendTime) {
     if (config.ntpServer.isEmpty()) {
-        LOG_WARNING("MQTT: NTP server not configured");
+        LOG_WARNING("MQTT: NTP server unset");
         return "";
     }
 
@@ -3835,7 +3819,7 @@ String MQTTClient::aesEncrypt(const String& plainData, const String& key, const 
 
     uint8_t* data = new(std::nothrow) uint8_t[paddedLen];
     if (!data) {
-        LOG_ERROR("AES: Failed to allocate data buffer");
+        LOG_ERROR("AES: Cannot allocate data buffer");
         return "";
     }
     memcpy(data, plainData.c_str(), len);
@@ -3872,7 +3856,7 @@ String MQTTClient::aesEncrypt(const String& plainData, const String& key, const 
     uint8_t* b64Buf = new(std::nothrow) uint8_t[b64Len + 1];
     if (!b64Buf) {
         delete[] data;
-        LOG_ERROR("AES: Failed to allocate base64 buffer");
+        LOG_ERROR("AES: Cannot allocate base64 buffer");
         return "";
     }
     ret = mbedtls_base64_encode(b64Buf, b64Len + 1, &b64Len, data, paddedLen);

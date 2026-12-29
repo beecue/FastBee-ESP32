@@ -6,16 +6,18 @@ import importlib
 import io
 import json
 import os
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 import re
+import runpy
 import struct
 import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -43,6 +45,7 @@ class OptionalIdfBuildTests(unittest.TestCase):
         cls.images = importlib.import_module("compare_images")
         cls.sdk = importlib.import_module("compare_sdk")
         cls.compare = importlib.import_module("compare")
+        cls.field = importlib.import_module("deploy")
 
     def test_baseline_isolates_factory_inputs(self):
         baseline = importlib.import_module("baseline")
@@ -74,18 +77,53 @@ class OptionalIdfBuildTests(unittest.TestCase):
                     os.environ["PLATFORMIO_RUN_JOBS"] = value
                     baseline._environment(ctx)
 
+    def test_ninja_application_pool_matches_requested_jobs(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            (base / "CMakeFiles").mkdir()
+            rules = base / "CMakeFiles/rules.ninja"
+            graph = base / "build.ninja"
+            declaration = "pool fastbee_build\n  depth = 4\n"
+            pool = "  pool = fastbee_build\n"
+            edges = ("include CMakeFiles/rules.ninja\n"
+                     "build a.obj: C_COMPILER__app_ file.c\n  FLAGS = -O2\n" + pool +
+                     "build firmware.elf: CXX_EXECUTABLE_LINKER__firmware_ a.obj\n" + pool)
+            rules.write_text(declaration)
+            graph.write_text(edges)
+            check = self.build._check_ninja_pool
+            self.assertEqual(check(base, 4), dict(depth=4, compileEdges=1, linkEdges=1))
+            for stale in (None, 2):
+                with self.assertRaisesRegex(ValueError, "pool definition"):
+                    check(base, stale)
+            for invalid in (edges.replace(pool, "", 1), edges.replace(pool, "  pool = other\n"),
+                            edges.split("build firmware")[0]):
+                graph.write_text(invalid)
+                with self.assertRaisesRegex(ValueError, "Ninja"):
+                    check(base, 4)
+            rules.write_text("")
+            graph.write_text(edges.replace(pool, ""))
+            self.assertIsNone(check(base, None)["depth"])
+            graph.write_text(edges)
+            with self.assertRaisesRegex(ValueError, "pool assignment"):
+                check(base, None)
+
     def test_optional_npm_entries_and_default_matrix(self):
         scripts = json.loads((ROOT / "package.json").read_text(encoding="utf-8"))["scripts"]
         for mode in MODES:
             self.assertEqual(scripts[f"{mode}:idf"], f"node scripts/optional-idf.js {mode}")
         self.assertEqual("node scripts/run-firmware-tests.js", scripts["test:firmware"])
-        standalone = re.compile(r"(?:build|compare|prepare):idf|optional-idf\.js|scripts[/\\]idf[/\\]")
-        for name, command in scripts.items():
-            if not name.endswith(":idf"):
-                self.assertNotRegex(command, standalone, name)
-        for filename in (".github/workflows/ci.yml", "scripts/test-all.ps1", "scripts/deploy.ps1",
-                         "scripts/build-all-artifacts.ps1", "scripts/run-firmware-tests.js"):
-            self.assertNotRegex((ROOT / filename).read_text(encoding="utf-8"), standalone, filename)
+        self.assertIn("--framework=pio", scripts["test:firmware:pio"])
+        runner = (ROOT / "scripts/run-firmware-tests.js").read_text(encoding="utf-8")
+        self.assertIn(": 'idf'", runner)
+        self.assertIn("optional-idf.js", runner)
+        self.assertIn("resolveIdfBuild", runner)
+        self.assertIn('"--framework=pio", target', (IDF / "baseline.py").read_text(encoding="utf-8"))
+        for name in ("test-all.ps1", "deploy.ps1", "build-all-artifacts.ps1"):
+            entry = (ROOT / "scripts" / name).read_text(encoding="utf-8")
+            self.assertIn('[string]$Framework = "idf"', entry)
+            self.assertIn('[ValidateSet("idf", "pio")]', entry)
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        self.assertIn("npm run test:firmware --", workflow)
         ini = (ROOT / "platformio.ini").read_text(encoding="utf-8")
         self.assertRegex(ini, r"(?m)^default_envs\s*=\s*esp32-F4R0\s*$")
         official = re.findall(r"(?m)^\[env:(esp32[\w-]*)\]", ini)
@@ -100,13 +138,68 @@ class OptionalIdfBuildTests(unittest.TestCase):
         )
         paths = [ROOT / "scripts" / "optional-idf.js"]
         paths.extend(p for p in IDF.rglob("*") if p.is_file() and p.suffix in {
-            ".py", ".in", ".cmake", ".txt", ".json", ".yaml", ".yml", ".lock", ".ps1",
+            ".py", ".in", ".cmake", ".txt", ".json", ".yaml", ".yml", ".lock", ".ps1", ".cpp",
         })
         for path in paths:
             with self.subTest(path=path.name):
                 text = path.read_text(encoding="utf-8").replace("\\", "/")
                 self.assertNotRegex(text, forbidden)
-        self.assertFalse(list(IDF.rglob("*.cpp")), "C0 must reuse the application sources")
+        # Only the measurement project may own C++ units outside the application.
+        bench = IDF / "p4_capture"
+        allowed = {bench / "main.cpp", bench / "person.cpp"}
+        self.assertEqual(set(IDF.rglob("*.cpp")), allowed, "C0 must reuse the application sources")
+        for path in (*allowed, bench / "firmware.py"):
+            self.assertTrue(path.is_file() and not path.is_symlink() and path.resolve() == path, path)
+        main = (bench / "main.cpp").read_text(encoding="utf-8")
+        person = (bench / "person.cpp").read_text(encoding="utf-8")
+        self.assertIn('extern "C" void app_main(', main)
+        self.assertRegex(main, r"#ifdef P4_BENCH_PERSON\s+return measurePerson\(")
+        self.assertIn("uint32_t measurePerson(", person)
+        self.assertNotRegex(person, r"\bapp_main\s*\(")
+
+    def test_p4_measurement_sources_are_isolated(self):
+        # Execute the project generator in a fixture, stopping before SDK setup.
+        (ROOT / "tmp").mkdir(exist_ok=True)
+        camera = importlib.import_module("camera_bsp")
+        for person in (False, True):
+            with self.subTest(person=person), tempfile.TemporaryDirectory(dir=ROOT / "tmp") as temp:
+                root = Path(temp).resolve()
+                bench = root / "scripts/idf/p4_capture"
+                bench.mkdir(parents=True)
+                for name in ("main.cpp", "person.cpp", "firmware.py"):
+                    (bench / name).write_bytes((IDF / "p4_capture" / name).read_bytes())
+                for name in ("p4-application.lock", "camera_bsp.py", "entry.py", "build.py",
+                             "compare_images.py", "probe_camera.py"):
+                    (bench.parent / name).write_bytes((IDF / name).read_bytes())
+                for name in ("core/CameraService.h", "core/FeatureInstanceRegistry.h", "core/MemoryBudget.h",
+                             "core/BoardProfile.h", "core/ChipConfig.h", "peripherals/drivers/P4CameraDriver.h"):
+                    header = root / "include" / name
+                    header.parent.mkdir(exist_ok=True, parents=True)
+                    header.touch()
+                script = bench / "firmware.py"
+                argv = [str(script), "fixture-bsp"] + (["--person"] if person else [])
+                constraints = root / "constraints.txt"
+                constraints.touch()
+                with patch.object(sys, "argv", argv), patch.object(sys, "path", sys.path.copy()), \
+                        patch.dict(sys.modules, {"yaml": Mock()}), redirect_stdout(io.StringIO()), \
+                        patch.multiple(self.entry, ROOT=root, require_lock=Mock(), check_python=Mock(),
+                                       find_tools=Mock(return_value={"constraints": constraints})), \
+                        patch.object(camera, "audit", return_value={"inputSha256": {}}), \
+                        patch.object(self.build, "_environment", side_effect=StopIteration), \
+                        patch.object(subprocess, "run", side_effect=AssertionError("No SDK commands expected")), \
+                        self.assertRaises(StopIteration):
+                    runpy.run_path(str(script), run_name="__main__")
+                work = root / "tmp" / ("fastbee-person" if person else "fastbee-capture")
+                self.assertIn("project(p4_capture)", (work / "CMakeLists.txt").read_text(encoding="utf-8"))
+                expected = {"main.cpp", "person.cpp"} if person else {"main.cpp"}
+                self.assertEqual({p.name for p in (work / "main").glob("*.cpp")}, expected)
+                manifest, = (root / "artifacts/p4-camera").glob("*/capture/inputs.json")
+                inputs = json.loads(manifest.read_text(encoding="utf-8"))["project"]
+                self.assertEqual({p for p in inputs if p.endswith(".cpp")},
+                                 {"scripts/idf/p4_capture/" + name for name in expected})
+                cmake = (work / "main/CMakeLists.txt").read_text(encoding="utf-8")
+                self.assertEqual(set(re.findall(r'"([^"]+\.cpp)"', cmake)), expected)
+                self.assertEqual("P4_BENCH_PERSON=1" in cmake, person)
 
     def test_pio_target_settings_reuse_current_partitions_and_capabilities(self):
         resolver = """
@@ -129,7 +222,36 @@ process.stdout.write(JSON.stringify(matrix));
                 self.assertEqual("-DBOARD_HAS_PSRAM" in flags, target.endswith("R8"))
                 self.assertIn("-UASYNCWEBSERVER_REGEX", flags)
                 self.assertIn("-flto=2", flags)
+                self.assertEqual(flags.count("-msave-restore"),
+                                 int(target in ("esp32c3-F4R0", "esp32c6-F4R0")))
                 self.assertNotIn("-Wl,--wrap=dns_clear_cache", flags)
+
+    def test_custom_feature_selection_matches_idf_and_web(self):
+        configure = """
+const {plan} = require('./scripts/configure-build-features');
+const {resolveBuildFlagsFromIni} = require('./scripts/web-profile');
+const ini = require('node:fs').readFileSync('platformio.ini', 'utf8');
+const rows = process.argv.slice(1).map(env => {
+  const {text} = plan(ini, [env, '--off', 'modbus,rfid']);
+  return {text, flags: resolveBuildFlagsFromIni(text, env).buildFlags};
+});
+process.stdout.write(JSON.stringify(rows));
+"""
+        result = subprocess.run(["node", "-e", configure, *TARGETS], cwd=ROOT, check=True,
+                                capture_output=True, text=True, encoding="utf-8", timeout=20)
+        (ROOT / "tmp").mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=ROOT / "tmp", prefix="fastbee-custom-") as temp:
+            project = Path(temp)
+            for env, row in zip(TARGETS, json.loads(result.stdout), strict=True):
+                with self.subTest(env=env):
+                    (project / "platformio.ini").write_text(row["text"], encoding="utf-8", newline="")
+                    flags, _ = self.build._settings(project, env)
+                    self.assertEqual({f for f in flags if f.startswith(("-D", "-U"))},
+                                     {f for f in row["flags"] if f.startswith(("-D", "-U"))})
+                    self.assertIn("-DFASTBEE_CUSTOM_FEATURES=1", flags)
+                    for key in ("MODBUS", "RFID"):
+                        self.assertIn("-DFASTBEE_ENABLE_" + key + "=0", flags)
+                        self.assertNotIn("-DFASTBEE_ENABLE_" + key + "=1", flags)
 
     def test_node_dispatch_rejects_invalid_input_before_lock_and_propagates_failure(self):
         harness = r"""
@@ -242,6 +364,133 @@ assert.deepEqual(calls, [['lock', targets[0], ['build', targets[0]]]]);
             with self.subTest(change=change), self.assertRaisesRegex(ValueError, "inconsistent IDF build"):
                 self.compare.compare(ctx, {**initial, **change})
 
+    def test_resolve_checks_build_and_compare_receipts_before_reusing_archives(self):
+        artifacts = importlib.import_module("artifacts")
+        (ROOT / "tmp").mkdir(exist_ok=True)
+        temp = tempfile.TemporaryDirectory(dir=ROOT / "tmp", prefix="idf-receipts-")
+        self.addCleanup(temp.cleanup)
+        root, env = Path(temp.name), TARGETS[0]
+        folder = root / "artifacts/idf" / env
+        base, latest = (folder / f"20260101T00000{i}000000Z" for i in (1, 2))
+        idf, pio = base / "idf", base / "pio"
+        for path in (latest, idf, pio / "www"):
+            path.mkdir(parents=True)
+
+        def save(path, data):
+            path.write_text(json.dumps(data), encoding="utf-8")
+
+        sha, tree = self.entry.sha, self.entry.tree
+        manifest = {"src/main.cpp": "a" * 64}
+        source = self.entry.digest(manifest)
+        frameworks = dict(target="esp32", reference="platformio/arduino", candidate="espidf",
+                          component="framework-arduinoespressif32")
+        common = dict(env=env, source=source, frameworks=frameworks)
+        status = dict(common, exit=0, start=base.name, end=latest.name,
+                      analysis={p.name: sha(p) for p in IDF.glob("compare*.py")})
+        for path in (base, latest):
+            save(path / "inputs.json", manifest)
+        save(base / "status.json", dict(status, mode="build"))
+        for name in (*self.build.IMAGES, "firmware.map", "project_description.json", "build.ninja",
+                     "compile_commands.json", "c0.lock.json", "partitions.csv", "flasher_args.json", "sdkconfig"):
+            (idf / name).write_text(name)
+        for name in ("manifest.json", "firmware.elf", "firmware.map", "firmware.bin", "sdkconfig.h",
+                     "partitions.bin", "bootloader.bin", "boot_app0.bin", "littlefs.bin", "factory-with-fs.bin",
+                     "www/web-resource-manifest.json", "www/index.html.gz"):
+            (pio / name).write_text(name)
+        (pio / "build-options.txt").write_text(
+            "'CXXFLAGS': ['-std=gnu++20', '-fexceptions'],\n'CPPDEFINES': [['FASTBEE_TEST', 1]],\n"
+            "'BUILD_FLAGS': ['-DFASTBEE_TEST=1'],\n")
+        dump = dict(rc=0, seconds=1, argv=["platformio", "run", "-e", env, "-t", "envdump"])
+        firmware = dict(rc=0, seconds=2, argv=["node", "scripts/run-firmware-tests.js", "--framework=pio", env])
+        baseline = dict(env=env, source=source, cached=True, commands=[dump, firmware, dump], jobLimit=None)
+        commands = [dict(rc=0, seconds=1, log=name, argv=["gcc"] if name == "gcc.log" else
+                         ["idf.py", "-G", "Ninja", "build"]) for name in ("gcc.log", "build.log", "incremental.log")]
+        save(idf / "inputs.json", manifest)
+        save(idf / "commands.json", commands)
+        hashes = tree(idf)
+        save(idf / "outputs.json", hashes)
+        core = {name: hashes[name] for name in self.build.IMAGES}
+        summary = dict(cold=True, commands=commands, build_seconds=1, incremental_seconds=1,
+                       input_sha256=hashes["inputs.json"], build_sha256=core, incremental_sha256=core)
+        built = dict(summary, target=env, source=source, boardProfile=self.build.board_profile(env),
+                     exit=0, changed=[], jobLimit=None, ninjaPool={"depth": None}, input_count=1,
+                     hashes=hashes, defines={"FASTBEE_TEST": "1"})
+        merged = latest / "idf-factory-with-fs.bin"
+        merged.write_bytes(b"fixture")
+        pio_tree = tree(pio)
+        web = {k: v for k, v in pio_tree.items() if k.startswith("www/")}
+        digests = dict(idf=hashes, pio={k: v for k, v in pio_tree.items() if k not in web})
+        images = dict(idf=dict(mergedSHA256=sha(merged), file=merged.name, app=10, slotFree=90),
+                      pio=dict(app=10, slotFree=90), filesystem=dict(files=web, allocated=3, free=7))
+        metrics = dict(app=10, slotFree=90, fs=3, fsFree=7)
+        report = dict(common, digests=digests, images=images, build=summary, pio=metrics, idf=metrics,
+                      delta={k: 0 for k in metrics})
+
+        def publish(build=built, reference=baseline, comparison=report):
+            # Recompute outer checksums, so each negative case must be caught
+            # by the inner evidence rather than a stale pointer hash.
+            save(base / "built.json", build)
+            save(idf / "result.json", build)
+            save(base / "baseline.json", reference)
+            receipt = dict(env=env, source=source, run=base.name, idf=tree(idf), pio=tree(pio),
+                           result=sha(base / "built.json"), baseline=sha(base / "baseline.json"))
+            save(base / "receipt.json", receipt)
+            save(folder / "latest.json", receipt)
+            save(latest / "compare.json", comparison)
+            save(latest / "status.json", dict(status, mode="compare", build=base.name,
+                                              reportSHA256=sha(latest / "compare.json")))
+
+        # The independent image tests cover the SDK/LittleFS readers. Here
+        # only their audited result and the lock/source boundary are supplied.
+        with patch.object(artifacts, "ROOT", root), patch.object(artifacts, "require_lock") as lock, \
+                patch.object(artifacts, "inputs", return_value=manifest) as inputs, \
+                patch.object(artifacts, "inspect_images", return_value=images) as inspect:
+            publish()
+            self.assertEqual(artifacts.resolve(env)["sha256"], sha(merged))
+            lock.assert_called_once()
+            inspect.assert_called_once_with(dict(pio=root, artifacts=pio, env=env), idf,
+                                            ["-DFASTBEE_TEST=1"], digests)
+            publish(reference=dict(baseline, cached=False, commands=[dict(dump, argv=["install"]),
+                                                                      *baseline["commands"]]))
+            self.assertEqual(artifacts.resolve(env)["build"], base.name)
+            for key, value in (("cold", False), ("changed", ["main.cpp"]), ("exit", False),
+                               ("target", TARGETS[1]), ("incremental_sha256", {}), ("jobLimit", 3),
+                               ("input_count", 2), ("defines", {"FASTBEE_TEST": "0"})):
+                publish(build={**built, key: value})
+                with self.subTest(key=key), self.assertRaises(ValueError):
+                    artifacts.resolve(env)
+            for changes in (dict(env=TARGETS[1]), dict(jobLimit=3), dict(commands=[]),
+                            dict(commands=[dump, dict(firmware, rc=1), dump])):
+                publish(reference=dict(baseline, **changes))
+                with self.subTest(reference=changes), self.assertRaises(ValueError):
+                    artifacts.resolve(env)
+            for changes in (dict(build={}), dict(digests=dict(digests, pio={})), dict(delta={}),
+                            dict(images=dict(images, idf=dict(images["idf"], mergedSHA256="a" * 64))),
+                            dict(images=dict(images, filesystem=dict(images["filesystem"], files={}))),
+                            dict(frameworks=dict(frameworks, target="esp32c3"))):
+                publish(comparison=dict(report, **changes))
+                with self.subTest(report=list(changes)), self.assertRaises(ValueError):
+                    artifacts.resolve(env)
+            publish()
+            for path in (base, latest):
+                save(path / "inputs.json", {})
+                with self.assertRaisesRegex(ValueError, "successful IDF build"):
+                    artifacts.resolve(env)
+                save(path / "inputs.json", manifest)
+            for path in (idf / "unexpected.bin", pio / "www/unlisted.gz"):
+                path.write_bytes(b"extra")
+                with self.assertRaisesRegex(ValueError, "archive differs"):
+                    artifacts.resolve(env)
+                path.unlink()
+            inputs.side_effect = [manifest, {}]
+            with self.assertRaisesRegex(ValueError, "Inputs changed"):
+                artifacts.resolve(env)
+            inputs.side_effect = None
+            (pio / "www/index.html.gz").write_bytes(b"changed")
+            publish()
+            with self.assertRaisesRegex(ValueError, "Web archive"):
+                artifacts.resolve(env)
+
     def test_source_filter_excludes_unbuilt_units_and_rejects_stale_objects(self):
         (ROOT / "tmp").mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(dir=ROOT / "tmp", prefix="idf-sources-") as temp:
@@ -257,6 +506,9 @@ assert.deepEqual(calls, [['lock', targets[0], ['build', targets[0]]]]);
             create(project / "src/main.cpp")
             create(project / "src/network/disabled.cpp")
             create(objects / "src/main.cpp.o")
+            for unit in ("main.cpp", "person.cpp"):
+                create(project / "scripts/idf/p4_capture" / unit)
+                create(objects / "scripts/idf/p4_capture" / (unit + ".o"))
             create(deps / "AsyncTCP/src/AsyncTCP.cpp")
             create(objects / "libabc/AsyncTCP/AsyncTCP.cpp.o")
             for lib in ("WiFi", "FS", "ESPmDNS", "LittleFS", "NetworkClientSecure", "Wire"):
@@ -293,7 +545,21 @@ assert.deepEqual(calls, [['lock', targets[0], ['build', targets[0]]]]);
                     check(command + " " + change, unit, expected)
         link = ("LINK_FLAGS = -Wl,--wrap=dns_clear_cache -flto=2 "
                 "-fuse-linker-plugin -Werror=lto-type-mismatch")
+        single = link + " -flto-partition=one"
+        for flags in (link, link + " --param=lto-partitions=16",
+                      link + " --param=lto-partitions=8 --param lto-partitions=1"):
+            with self.assertRaisesRegex(ValueError, "LTO partition"):
+                check(flags, "firmware.elf")
+        link += " --param=lto-partitions=8"
         check(link, "firmware.elf")
+        with self.assertRaisesRegex(ValueError, "LTO partition"):
+            check(single + " --param=lto-partitions=8", "firmware.elf", single_partition=True)
+        check(single, "firmware.elf", single_partition=True)
+        for flags in (link, single + " -flto-partition=balanced"):
+            with self.assertRaisesRegex(ValueError, "LTO partition"):
+                check(flags, "firmware.elf", single_partition=True)
+        with self.assertRaisesRegex(ValueError, "LTO partition"):
+            check(single, "firmware.elf", single_partition=False)
         for change in ("-fno-lto", "-fno-use-linker-plugin", "-Wno-error=lto-type-mismatch"):
             with self.subTest(change=change), self.assertRaisesRegex(ValueError, "LTO"):
                 check(link + " " + change, "firmware.elf")
@@ -436,6 +702,153 @@ assert.deepEqual(calls, [['lock', targets[0], ['build', targets[0]]]]);
                     self.images.factory_ota(blob[:4096], label, slots)
                 with self.assertRaises(ValueError):
                     self.images.factory_ota(blob, "pio" if label == "idf" else "idf", slots)
+
+    def test_field_ota_ignores_rolled_back_slot_only(self):
+        def sector(seq, state):
+            crc = zlib.crc32(struct.pack("<I", seq), 0xffffffff)
+            return struct.pack("<I20xII", seq, state, crc).ljust(4096, b"\xff")
+
+        for state in (3, 4):
+            self.assertEqual(self.field.active_slot(sector(2, 2) + sector(3, state), 2), "app1")
+        corrupt = bytearray(sector(3, 2))
+        corrupt[28] ^= 1
+        for invalid in (sector(2, 3) + sector(3, 4), sector(2, 2) + sector(3, 1),
+                        sector(2, 2) + sector(3, 0), sector(2, 2) + corrupt):
+            with self.assertRaises(ValueError):
+                self.field.active_slot(invalid, 2)
+
+    def test_field_web_only_edits_web_entries_on_original_littlefs(self):
+        original = bytes([17]) * 12288
+        fs = Mock(context=SimpleNamespace(), used_block_count=2)
+        fs.open.return_value = io.BytesIO()
+        manifest = json.dumps({"environment": TARGETS[0]}).encode()
+        files = {"/config/device.json": b"original", "/config/network.json": b"{}",
+                 "/www/web-resource-manifest.json": manifest, "/www/old.gz": b"old"}
+        web = {"/www/web-resource-manifest.json": manifest, "/www/new.gz": b"new",
+               "/config/device.json": b"factory"}
+        expected = {k: v for k, v in files.items() if k.startswith("/config/")}
+        expected.update({k: v for k, v in web.items() if k.startswith("/www/")})
+        dirs = {"/", "/www", "/config"}
+        module = SimpleNamespace(LittleFS=Mock(return_value=fs))
+        with patch.dict(sys.modules, {"littlefs": module}), patch.object(
+                self.field, "contents", side_effect=[(x, dirs.copy()) for x in (files, web, expected)]):
+            self.field.preserve(original, bytes(12288), TARGETS[0])
+        self.assertFalse(module.LittleFS.call_args.kwargs["mount"])
+        self.assertEqual(fs.context.buffer, original)
+        fs.mount.assert_called_once()
+        fs.format.assert_not_called()
+        fs.remove.assert_called_once_with("/www/old.gz")
+        fs.open.assert_called_once_with("/www/new.gz", "wb")
+
+    def test_field_reset_and_no_retry_boundaries(self):
+        raw = bytes(4 << 20)
+        info = dict(build="fixture", compare="report", source="fixture")
+        mac = bytes(range(6))
+        args = SimpleNamespace(env=TARGETS[0], build="fixture", backup="dummy", port="offline",
+                               mac_hash=self.field.sha(mac), framework="idf", psram=0)
+        images = {"idf": {"revisionAdmission": {"requiredChip": dict(minFull=0, maxFull=399),
+                                                "requiredEfuseBlock": None}}}
+        loader = SimpleNamespace(WRITE_BLOCK_ATTEMPTS=3)
+        for case in ("identity", "admission", "capacity", "stale", "write", "readback", "success"):
+            esp = Mock(CHIP_NAME="ESP32", secure_download_mode=False)
+            esp.read_mac.return_value = bytes(6) if case == "identity" else mac
+            esp.get_secure_boot_enabled.return_value = case == "admission"
+            esp.get_flash_encryption_enabled.return_value = False
+            esp.get_chip_features.return_value = []
+            esp.get_major_chip_version.return_value = 3
+            esp.get_minor_chip_version.return_value = 0
+            esp.run_stub.return_value = esp
+
+            def upload(device, options):
+                self.assertEqual((device.WRITE_FLASH_ATTEMPTS, loader.WRITE_BLOCK_ATTEMPTS), (1, 1))
+                self.assertFalse(options.erase_all)
+                if case == "write":
+                    raise ValueError("write interrupted")
+
+            cmds = SimpleNamespace(detect_chip=Mock(return_value=esp), write_flash=Mock(side_effect=upload),
+                                   detect_flash_size=Mock(return_value=None if case == "capacity" else "4MB"))
+            receipt = dict(verified=False, written=False)
+            reads = [b"changed" if case == "stale" else raw, b"bad" if case == "readback" else b"expected"]
+            with self.subTest(case=case), patch.dict(sys.modules, {
+                    "esptool": SimpleNamespace(loader=loader), "esptool.cmds": cmds}), patch.multiple(
+                    self.field, check_python=Mock(), require_lock=Mock(), resolve=Mock(return_value=info),
+                    read=Mock(return_value=dict(images=images)), readback=Mock(side_effect=reads),
+                    plan=Mock(return_value=("app0", [(0x10000, bytes(4096))], b"expected"))), patch.object(
+                    Path, "read_bytes", return_value=raw):
+                if case == "success":
+                    self.field.deploy(args, receipt)
+                else:
+                    with self.assertRaises(ValueError):
+                        self.field.deploy(args, receipt)
+                self.assertEqual(receipt["verified"], case == "success")
+                self.assertEqual(receipt["written"], case in ("readback", "success"))
+                self.assertEqual(cmds.write_flash.call_count, int(case in ("write", "readback", "success")))
+                self.assertEqual(esp.hard_reset.call_count, int(case in ("admission", "capacity", "stale", "success")))
+                self.assertEqual(loader.WRITE_BLOCK_ATTEMPTS, 3)
+                esp._port.close.assert_called_once()
+
+    def test_write_plan_skips_unchanged_sectors_and_keeps_partitions_separate(self):
+        start = 0x10000
+        empty, changed = bytes(4096), bytes([42]) * 4096
+        raw = bytes(start) + empty * 8
+        planned = [(start, empty + changed * 2 + empty + changed),
+                   (start + 5 * 4096, changed + empty * 2)]
+        writes, result = self.field.changed_sectors(raw, planned)
+        self.assertEqual(writes, [(start + 4096, changed * 2), (start + 4 * 4096, changed),
+                                  (start + 5 * 4096, changed)])
+        self.assertEqual(self.field.apply(raw, planned), result)
+        self.assertEqual(self.field.changed_sectors(result, planned), ([], result))
+        for bad in ([(0, empty)], [(start, empty[:-1])], [(start, empty)] * 2,
+                    [(len(raw), empty)], [(start + 1, empty)]):
+            with self.assertRaises(ValueError):
+                self.field.changed_sectors(raw, bad)
+
+    def test_backup_supports_pinned_and_new_esptool_without_opening_a_port(self):
+        main = runpy.run_path(str(ROOT / "scripts/read-device-flash-safe.py"))["main"]
+        packet = bytes(1024)
+        (ROOT / "tmp").mkdir(exist_ok=True)
+        for modern in (False, True):
+            esp = Mock(CHIP_NAME="ESP32", ESP_READ_FLASH=0xd2)
+            esp.read_mac.return_value = bytes(range(6))
+            esp.secure_download_mode = False
+            esp.get_secure_boot_enabled.return_value = False
+            esp.get_flash_encryption_enabled.return_value = False
+            esp.run_stub.return_value = esp
+            esp.read.side_effect = [packet, hashlib.md5(packet).digest()]
+            esp.flash_md5sum.return_value = hashlib.md5(packet).hexdigest()
+            cmds = SimpleNamespace(detect_chip=Mock(return_value=esp), detect_flash_size=Mock(return_value="4MB"))
+            if modern:
+                cmds.attach_flash = Mock()
+                esp.ESP_CMDS = {"READ_FLASH": 0xd2}
+            else:
+                del esp.ESP_CMDS
+            with tempfile.TemporaryDirectory(dir=ROOT / "tmp") as temp, patch.dict(sys.modules, {
+                    "esptool": SimpleNamespace(cmds=cmds)}), patch.object(sys, "path", sys.path.copy()):
+                target = Path(temp) / "fixture.bin"
+                argv = ["backup", "--esptool-dir", temp, "--size", str(4 << 20), "--chip", "ESP32",
+                        "--port", "offline", "--length", "1024", str(target), "--expected-mac-sha256",
+                        hashlib.sha256(bytes(range(6))).hexdigest()]
+                if not modern:
+                    argv.append("--stay-in-bootloader")
+                with patch.object(sys, "argv", argv), patch.object(sys, "stdout", io.StringIO()), \
+                        patch.object(self.entry, "require_lock") as lock:
+                    esp.read_mac.return_value = bytes(6)
+                    with self.assertRaisesRegex(ValueError, "identity mismatch"):
+                        main()
+                    esp.run_stub.assert_not_called()
+                    esp.hard_reset.assert_not_called()
+                    esp._port.close.assert_called_once()
+                    esp._port.close.reset_mock()
+                    self.assertFalse(target.exists())
+                    esp.read_mac.return_value = bytes(range(6))
+                    main()
+                    self.assertEqual(lock.call_count, 2)
+                self.assertEqual(target.read_bytes(), packet)
+                esp.check_command.assert_called_once_with("read flash", 0xd2, struct.pack("<IIII", 0, 1024, 1024, 1))
+                self.assertEqual(esp.hard_reset.call_count, int(modern))
+                esp._port.close.assert_called_once()
+                if modern:
+                    cmds.attach_flash.assert_called_once_with(esp)
 
     def test_candidate_factory_export_uses_checked_artifacts_and_preserves_baseline(self):
         (ROOT / "tmp").mkdir(exist_ok=True)

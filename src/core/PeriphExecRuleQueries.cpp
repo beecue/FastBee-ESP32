@@ -5,6 +5,10 @@
 #include "core/PeriphExecManager.h"
 #include "core/PeriphExecRemoteBindings.h"
 #include "core/RuleCompletionGraph.h"
+#if FASTBEE_ENABLE_CAMERA
+#include "camera/Events.h"
+#include "core/PeriphExecConfigValidation.h"
+#endif
 #include <algorithm>
 #include <new>
 
@@ -47,6 +51,82 @@ size_t PeriphExecManager::getRuleCount() const {
     MutexGuard lock(_rulesMutex);
     return lock.isLocked() ? rules.size() : 0;
 }
+
+#if FASTBEE_ENABLE_CAMERA
+bool PeriphExecManager::cameraTriggerMask(const char* peripheralId, uint8_t& mask) const {
+    if (!_rulesMutex || !peripheralId || !*peripheralId) return false;
+    MutexGuard lock(_rulesMutex, 0);
+    if (!lock.isLocked() || !_cameraReferencesKnown || configurationWriteError()) return false;
+    uint8_t triggers = 0;
+    for (const auto& row : rules) {
+        for (const auto& trigger : row.second.triggers) {
+            const std::string_view id(trigger.eventId.c_str(), trigger.eventId.length());
+            if (!FastBee::Camera::eventPrefix(id)) continue;
+            std::string_view source;
+            FastBee::Camera::Event event;
+            if (!FastBee::Camera::parseEvent(id, source, event)) return false;
+            if (source == peripheralId) triggers |= 1U << static_cast<unsigned>(event);
+        }
+    }
+    mask = triggers;
+    return true;
+}
+
+bool PeriphExecManager::cameraRulesAllowRemoval(const char* peripheralId) const {
+    // Include disabled drafts and sources unavailable in this build. A
+    // malformed legacy camera event cannot be proved unrelated to this ID.
+    uint8_t mask;
+    return cameraTriggerMask(peripheralId, mask) && !mask;
+}
+
+bool PeriphExecManager::cameraRuleSummary(const char* peripheralId, JsonObject entry) const {
+    using namespace FastBee::Camera;
+    if (!_rulesMutex || !peripheralId || !*peripheralId) return false;
+    MutexGuard lock(_rulesMutex, 0);
+    if (!lock.isLocked() || !_cameraReferencesKnown || configurationWriteError()) return false;
+    // Exactly one slot per source. Never choose one of several user rules.
+    constexpr size_t limit = static_cast<size_t>(Event::Invalid);
+    const PeriphExecRule* first[limit] = {};
+    uint8_t mask = 0, ambiguous = 0;
+    for (const auto& row : rules) {
+        for (const auto& t : row.second.triggers) {
+            const std::string_view id(t.eventId.c_str(), t.eventId.length());
+            if (!eventPrefix(id)) continue;
+            Event event;
+            std::string_view source;
+            if (!parseEvent(id, source, event)) return false;
+            if (source != peripheralId) continue;
+            const size_t i = static_cast<size_t>(event);
+            if (first[i] && first[i] != &row.second) ambiguous |= 1U << i;
+            first[i] = &row.second;
+            mask |= 1U << i;
+        }
+    }
+    entry["eventMask"] = mask;
+    auto list = entry["eventRules"].to<JsonArray>();
+    for (size_t i = 0; i < limit; ++i) {
+        if (!first[i]) continue;
+        auto item = list.add<JsonObject>();
+        item["index"] = i;
+        if (ambiguous & (1U << i)) { item["multiple"] = true; continue; }
+        const auto& rule = *first[i];
+        item["id"] = rule.id;
+        item["name"] = rule.name;
+        item["enabled"] = rule.enabled;
+        item["reportAfterExec"] = rule.reportAfterExec;
+        if (rule.actions.size() == 1 && FastBee::PeriphExecConfig::emitsDeviceEvent(rule) &&
+            rule.actions.front().targetPeriphId.length() <= FastBee::ResourceProfile::MAX_PERIPHERAL_ID_LEN)
+            item["targetPeriphId"] = rule.actions.front().targetPeriphId;
+        if (FastBee::PeriphExecConfig::cameraTemplate(rule) && rule.runtimeRevision &&
+            rule.runtimeRevision != UINT64_MAX) {
+            char revision[21];
+            snprintf(revision, sizeof(revision), "%llu", static_cast<unsigned long long>(rule.runtimeRevision));
+            item["revision"] = revision;
+        }
+    }
+    return true;
+}
+#endif
 
 bool PeriphExecManager::getWeatherRuleReferences(std::vector<String>& references, bool reserve) const {
     references.clear();
@@ -104,6 +184,16 @@ bool PeriphExecManager::setRuleEnabledLocked(const String& id, bool enabled,
         errorMsg = "Rule not found";
         return false;
     }
+#if FASTBEE_ENABLE_CAMERA
+    if (enabled) {
+        if (FastBee::PeriphExecConfig::cameraTemplate(it->second)) {
+            errorMsg = "CONFIG_CAMERA_USE_LINK"; return false;
+        }
+        if (const char* issue = FastBee::PeriphExecConfig::cameraConflict(rules, it->second, &id, true)) {
+            errorMsg = issue; return false;
+        }
+    }
+#endif
     if (enabled) for (const auto& action : it->second.actions) {
         if (action.actionType == static_cast<uint8_t>(ExecActionType::ACTION_REMOTE_CHANNEL)) {
             errorMsg = "REMOTE_CHANNEL_RETIRED: rule remains paused"; return false;

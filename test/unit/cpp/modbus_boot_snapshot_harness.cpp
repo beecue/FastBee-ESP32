@@ -74,7 +74,9 @@ struct OneShotResult { int error=ONESHOT_SUCCESS; const char* controlReason=null
 struct ModbusHandler {
     ModbusConfig config;
     unsigned reads=0,coils=0,registers=0;
+    uint32_t snapshotCostMs=0;
     bool snapshotControlDevice(uint8_t index,ModbusSubDevice& device,FastBee::ModbusControlTarget& target) {
+        bootNow+=snapshotCostMs;
         if(index>=config.master.deviceCount)return false;
         device=config.master.devices[index];target={};
         target.instance=1;target.configuration=1;target.slave=device.slaveAddress;
@@ -222,6 +224,13 @@ int main(int argc,char** argv) {
         if(scenario=="frame_negative")action.actionValue=R"({"ctrl":[{"d":2,"v":-1}]})";
         if(scenario=="frame_pid_parameter")action.actionValue=R"({"ctrl":[{"d":3,"p":"unknown","v":1}]})";
         if(scenario=="frame_device_missing")action.actionValue=R"({"ctrl":[{"d":5,"a":"on"},{"d":0,"a":"on"}]})";
+        if(scenario=="frame_bad_mapping") {
+            handler.config.master.devices[0].channelCount=0;
+            action.actionValue=R"({"ctrl":[{"d":0,"a":"on"},{"d":2,"v":1}]})";
+        }
+        if(scenario=="frame_before_delay")handler.snapshotCostMs=29950;
+        if(scenario=="frame_before_write")handler.snapshotCostMs=28000;
+        if(scenario=="frame_no_results")action.actionValue=R"({"ctrl":[{"d":255},{"d":0,"a":"on"}]})";
         if(scenario=="frame_device_negative")action.actionValue=R"({"ctrl":[{"d":-1,"a":"on"},{"d":0,"a":"on"}]})";
         if(scenario=="frame_action_nul")action.actionValue=R"({"ctrl":[{"d":0,"a":"on\u0000extra"},{"d":0,"a":"on"}]})";
         if(scenario=="frame_pid_nul")action.actionValue=R"({"ctrl":[{"d":3,"p":"P\u0000extra","v":1},{"d":0,"a":"on"}]})";
@@ -275,7 +284,8 @@ int main(int argc,char** argv) {
     FastBee::OrdinaryControlContext control;control.request.operation=1;control.uartOrigin=origin;
     FastBee::OrdinaryControlResult controlResult;
     bool sourceUnconfirmed=true;
-    const bool ok=executor.executeModbusPollAction(action,rule,scenario=="no_results" ? nullptr : &results,mode,
+    const bool noResults=scenario=="no_results" || scenario=="frame_no_results";
+    const bool ok=executor.executeModbusPollAction(action,rule,noResults ? nullptr : &results,mode,
                                                    origin,&sourceUnconfirmed,&control,&controlResult);
     assert(action.actionValue==before); // Observation never rewrites the stored rule.
 #if !FASTBEE_ENABLE_MODBUS
@@ -288,7 +298,21 @@ int main(int argc,char** argv) {
         assert(handler.registers==attempted);
         const bool prefix=scenario=="frame_pid_failure" || scenario=="frame_prefix_bad_device";
         assert(manager.events==(prefix?1:0));
+        if(scenario=="frame_no_results") { assert(results.empty()); return 0; }
         assert(!results.empty() && !results.back().success && results.back().actualValue.isEmpty());
+        auto expectFailure=[&](const char* id,const char* reason) {
+            assert(results.size()==(prefix?2u:1u));
+            const auto& failure=results.back();
+            assert(failure.reportIdentity==FastBee::ActionReportIdentity::Peripheral);
+            const String* captured=FastBee::capturedReportId(failure);
+            assert(captured && *captured==id && failure.remark==reason);
+        };
+        if(scenario=="frame_device_missing" || scenario=="frame_prefix_bad_device")
+            expectFailure("modbus:5","invalid_device_index");
+        if(scenario=="frame_bad_mapping")expectFailure("modbus:0","CONTROL_RELAY_MAPPING_UNCONFIRMED");
+        if(scenario=="frame_negative")expectFailure("modbus:2","CONTROL_PARAMETER_INVALID");
+        if(scenario=="frame_before_delay" || scenario=="frame_before_write")
+            expectFailure("modbus:2","modbus_ctrl_deadline");
         if(prefix)assert(results.size()==2 && results[0].success && results[0].actualValue=="12");
         return 0;
     }

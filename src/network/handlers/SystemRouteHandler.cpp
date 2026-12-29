@@ -1,5 +1,6 @@
 #include "systems/A0Measurement.h"
 #include "./network/handlers/SystemRouteHandler.h"
+#include "network/handlers/DirectRequestRoutes.h"
 #include "network/handlers/TaskStackSnapshotRoute.h"
 #include "network/FixedJsonField.h"
 #include "network/RunningImageSizeJson.h"
@@ -13,6 +14,10 @@
 #include "./network/WebHandlerContext.h"
 #include "./network/NetworkManager.h"
 #include "network/NetworkResourcePins.h"
+#include "network/WifiCsiService.h"
+#if FASTBEE_ENABLE_ESP_NOW
+#include "network/EspNowService.h"
+#endif
 #include "network/DeviceConfigValidation.h"
 #include "systems/LoggerSystem.h"
 #include "systems/ConfigStorage.h"
@@ -24,6 +29,14 @@
 #include "utils/NetworkUtils.h"
 #include "utils/StaticPoolAllocator.h"
 #include "core/FeatureFlags.h"
+#include "core/ChipConfig.h"
+#if FASTBEE_ENABLE_CAMERA || CHIP_IS_ESP32P4
+#include "core/CameraSettingsStore.h"
+#include "systems/ConfigTransaction.h"
+#if FASTBEE_ENABLE_CAMERA
+#include "camera/Slot.h"
+#endif
+#endif
 #if FASTBEE_ENABLE_VOICE_CHAT
 #include "core/AudioService.h"
 #endif
@@ -393,99 +406,115 @@ SystemRouteHandler::SystemRouteHandler(WebHandlerContext* ctx)
     : ctx(ctx) {
 }
 
-void SystemRouteHandler::setupRoutes(AsyncWebServer* server) {
-    setupMigrationRoutes(server);
+void SystemRouteHandler::setupRoutes(AsyncWebServer* web) {
+#if FASTBEE_COMPACT_HTTP_ROUTES
+    using RouteOwner = std::remove_pointer_t<decltype(this)>;
+    FastBee::DirectRequestRoutes registrations{web, this};
+    auto* server = &registrations;
+#else
+    auto* server = web;
+#endif
+    setupMigrationRoutes(web);
     server->on("/api/system/info", HTTP_GET,
-              [this](AsyncWebServerRequest* request) { handleSystemInfo(request); });
+              FASTBEE_DIRECT_REQUEST(handleSystemInfo(request)));
 
     server->on("/api/system/status", HTTP_GET,
-              [this](AsyncWebServerRequest* request) { handleSystemStatus(request); });
+              FASTBEE_DIRECT_REQUEST(handleSystemStatus(request)));
 
     server->on("/api/system/restart", HTTP_POST,
-              [this](AsyncWebServerRequest* request) { handleSystemRestart(request); });
+              FASTBEE_DIRECT_REQUEST(handleSystemRestart(request)));
 
     server->on("/api/network/config", HTTP_GET,
-              [this](AsyncWebServerRequest* request) { handleNetworkConfig(request); });
+              FASTBEE_DIRECT_REQUEST(handleNetworkConfig(request)));
 
     server->on("/api/network/status", HTTP_GET,
-              [this](AsyncWebServerRequest* request) { handleNetworkStatus(request); });
+              FASTBEE_DIRECT_REQUEST(handleNetworkStatus(request)));
 
+#if FASTBEE_ENABLE_WIFI_CSI
+    auto* csi = new AsyncCallbackJsonWebHandler(AsyncURIMatcher::exact("/api/network/csi"),
+        [this](AsyncWebServerRequest* request, JsonVariant& json) {
+            FastBee::WifiCsiService::handle(*ctx, request, json);
+        });
+    csi->setMethod(HTTP_POST);
+    csi->setMaxContentLength(128);
+    web->addHandler(csi);
+#endif
     // JSON body handler for network config update
     auto* networkJsonHandler = new AsyncCallbackJsonWebHandler("/api/network/config",
         [this](AsyncWebServerRequest* request, JsonVariant& json) { handleUpdateNetworkConfig(request, json); });
     networkJsonHandler->setMethod(HTTP_POST | HTTP_PUT);
-    server->addHandler(networkJsonHandler);
+    web->addHandler(networkJsonHandler);
 
     // Legacy form fallback. Register after the JSON handler so application/json
     // POST requests are parsed instead of returning the fallback hint.
     server->on("/api/network/config", HTTP_POST,
-              [this](AsyncWebServerRequest* request) { handleSaveNetworkConfig(request); });
+              FASTBEE_DIRECT_REQUEST(handleSaveNetworkConfig(request)));
 
 #if FASTBEE_ENABLE_CONFIG_TRANSFER
     server->on("/api/config/transfer/list", HTTP_GET,
-              [this](AsyncWebServerRequest* request) { handleConfigTransferList(request); });
+              FASTBEE_DIRECT_REQUEST(handleConfigTransferList(request)));
 
     server->on("/api/config/transfer/export", HTTP_GET,
-              [this](AsyncWebServerRequest* request) { handleConfigTransferExport(request); });
+              FASTBEE_DIRECT_REQUEST(handleConfigTransferExport(request)));
 
     server->on("/api/config/transfer/import", HTTP_POST,
-              [this](AsyncWebServerRequest* request) { handleConfigTransferImport(request); });
+              FASTBEE_DIRECT_REQUEST(handleConfigTransferImport(request)));
 
     server->on("/api/config/transfer/import-begin", HTTP_POST,
-              [this](AsyncWebServerRequest* request) { handleConfigTransferImportBegin(request); });
+              FASTBEE_DIRECT_REQUEST(handleConfigTransferImportBegin(request)));
 
     server->on("/api/config/transfer/import-chunk", HTTP_POST,
-              [this](AsyncWebServerRequest* request) { handleConfigTransferImportChunk(request); });
+              FASTBEE_DIRECT_REQUEST(handleConfigTransferImportChunk(request)));
 #endif
 
 #if FASTBEE_ENABLE_FILE_MANAGER
     // Files
     server->on(AsyncURIMatcher::exact("/api/files"), HTTP_GET,
-              [this](AsyncWebServerRequest* request) { handleGetFilesList(request); });
+              FASTBEE_DIRECT_REQUEST(handleGetFilesList(request)));
 
     server->on("/api/files/content", HTTP_GET,
-              [this](AsyncWebServerRequest* request) { handleGetFileContent(request); });
+              FASTBEE_DIRECT_REQUEST(handleGetFileContent(request)));
 
     server->on("/api/files/save", HTTP_POST,
-              [this](AsyncWebServerRequest* request) { handleSaveFile(request); });
+              FASTBEE_DIRECT_REQUEST(handleSaveFile(request)));
 
     // Filesystem info
     server->on("/api/filesystem", HTTP_GET,
-              [this](AsyncWebServerRequest* request) { handleGetFilesystem(request); });
+              FASTBEE_DIRECT_REQUEST(handleGetFilesystem(request)));
 #endif // FASTBEE_ENABLE_FILE_MANAGER
 
     // Factory reset - 恢复默认配置而非删除文件，避免 Web 系统因文件缺失报错
     server->on("/api/system/factory-reset", HTTP_POST,
-              [this](AsyncWebServerRequest* request) { handleFactoryReset(request); });
+              FASTBEE_DIRECT_REQUEST(handleFactoryReset(request)));
 
     // Config
     server->on("/api/config", HTTP_GET,
-              [this](AsyncWebServerRequest* request) { handleGetWebConfig(request); });
+              FASTBEE_DIRECT_REQUEST(handleGetWebConfig(request)));
 
     server->on("/api/config", HTTP_POST,
-              [this](AsyncWebServerRequest* request) { handleSaveWebConfig(request); });
+              FASTBEE_DIRECT_REQUEST(handleSaveWebConfig(request)));
 
     // Health check
     server->on("/api/health", HTTP_GET,
-              [this](AsyncWebServerRequest* request) { handleGetHealth(request); });
+              FASTBEE_DIRECT_REQUEST(handleGetHealth(request)));
     server->on("/api/system/health", HTTP_GET,
-              [this](AsyncWebServerRequest* request) { handleGetHealth(request); });
+              FASTBEE_DIRECT_REQUEST(handleGetHealth(request)));
 
     // System metrics
     server->on("/api/system/metrics", HTTP_GET,
-              [this](AsyncWebServerRequest* request) { handleSystemMetrics(request); });
+              FASTBEE_DIRECT_REQUEST(handleSystemMetrics(request)));
 
     // 诊断包导出：一次请求聚合设备/重启/内存/文件系统/网络/最近日志快照
     server->on("/api/system/diag-bundle", HTTP_GET,
-              [this](AsyncWebServerRequest* request) { handleDiagBundle(request); });
+              FASTBEE_DIRECT_REQUEST(handleDiagBundle(request)));
 
     server->on("/api/system/web-runtime", HTTP_GET,
-              [this](AsyncWebServerRequest* request) { handleWebRuntime(request); });
+              FASTBEE_DIRECT_REQUEST(handleWebRuntime(request)));
 
     // System capabilities (no auth required - public endpoint)
     server->on("/api/system/capabilities", HTTP_GET,
-              [this](AsyncWebServerRequest* request) { handleGetCapabilities(request); });
-    FastBee::setupTaskStackSnapshotRoute(server, ctx);
+              FASTBEE_DIRECT_REQUEST(handleGetCapabilities(request)));
+    FastBee::setupTaskStackSnapshotRoute(web, ctx);
 }
 
 void SystemRouteHandler::handleSystemInfo(AsyncWebServerRequest* request) {
@@ -657,6 +686,9 @@ void SystemRouteHandler::handleSystemStatus(AsyncWebServerRequest* request) {
         request->send(response);
     };
     unsigned long now = millis();
+    // A saved feature switch must be visible even within the 5 s status TTL.
+    // Capture before serialization so a later change also forces the next refresh.
+    const uint32_t enabledMask = FastBee::RuntimeFeatureManager::instance().captureUserConfig().enabledMask;
     // Stability: invalidate the cache when memory pressure has escalated to CRITICAL
     // since the last build. Without this, the dashboard could see a stale "running"
     // response for up to STATUS_CACHE_TTL (5s) while the device is actually OOM-
@@ -669,7 +701,8 @@ void SystemRouteHandler::handleSystemStatus(AsyncWebServerRequest* request) {
             _statusCache.valid = false;
         }
     }
-    if (_statusCache.valid && (now - _statusCache.timestamp) < STATUS_CACHE_TTL) {
+    if (_statusCache.valid && _statusCache.enabledMask == enabledMask &&
+        (now - _statusCache.timestamp) < STATUS_CACHE_TTL) {
         sendCachedStatus();
         return;
     }
@@ -692,8 +725,8 @@ void SystemRouteHandler::handleSystemStatus(AsyncWebServerRequest* request) {
     FastBee::setFixedJsonField(doc, "memory", "dram8Free", FastBee::MemoryBudget::dram8Free());
     FastBee::setFixedJsonField(doc, "memory", "dram8Largest", FastBee::MemoryBudget::dram8Largest());
 
-    // 功能运行时状态：disabled=未编译或用户关闭 / no-memory=预算拒绝自动降级 / active=正常启用
-    // 统一从 RuntimeFeatureManager 遍历全部已注册功能（2026-08 审计修复：覆盖 27/27 而非原 8/27）
+    // 功能运行时状态与 /features/status.active 使用同一准入判断。active 只表示允许使用，
+    // 实例是否启动由完整接口的观测字段说明。共享 I2C 功能保存关闭后可能仍准入至重启。
     {
         auto& rfm = FastBee::RuntimeFeatureManager::instance();
         auto& budgetReg = FastBee::FeatureBudgetRegistry::instance();
@@ -702,10 +735,10 @@ void SystemRouteHandler::handleSystemStatus(AsyncWebServerRequest* request) {
             const auto* meta = rfm.getFeatureAt(i);
             if (!meta) break;
             const bool userEnabled = rfm.isUserEnabled(meta->key);
-            const char* state = (!meta->compiled || !userEnabled) ? "disabled"
-                : (rfm.isRuntimeDisabled(meta->key) ? "no-memory"
-                : (budgetReg.isDenied(meta->key) ? "no-memory"
-                : (rfm.shouldEnable(meta->key) ? "active" : "disabled")));
+            const char* state = rfm.shouldEnable(meta->key) ? "active"
+                : (!meta->compiled || !userEnabled) ? "disabled"
+                : (rfm.isRuntimeDisabled(meta->key) || budgetReg.isDenied(meta->key)) ? "no-memory"
+                : "disabled";
             features[meta->key] = state;
             // Menu visibility for a temporarily degraded panel follows the
             // user's intent. Include only these two small fields so startup
@@ -779,6 +812,7 @@ void SystemRouteHandler::handleSystemStatus(AsyncWebServerRequest* request) {
         return;
     }
     _statusCache.timestamp = millis();
+    _statusCache.enabledMask = enabledMask;
     _statusCache.valid = true;
     sendCachedStatus();
 }
@@ -1397,6 +1431,15 @@ void SystemRouteHandler::handleNetworkStatus(AsyncWebServerRequest* request) {
         FastBee::setFixedJsonField(doc, "data", "statusCode", static_cast<uint8_t>(info.status));
         FastBee::setFixedJsonField(doc, "data", "connected", (info.status == NetworkStatus::CONNECTED));
         FastBee::setFixedJsonField(doc, "data", "deviceNetworkType", static_cast<uint8_t>(cfg.networkType));
+#if FASTBEE_ENABLE_ESP_NOW
+        const auto telemetry = FastBee::EspNowService::snapshot();
+        auto nowData = doc["data"]["espNow"].to<JsonObject>();
+        nowData["state"] = telemetry.state;
+        if (!strcmp(telemetry.state, "fresh")) {
+            nowData["uptimeSeconds"] = telemetry.uptimeSeconds;
+            nowData["ageMs"] = telemetry.ageMs;
+        }
+#endif
         FastBee::setFixedJsonField(doc, "data", "ipAddress", info.ipAddress);
         FastBee::setFixedJsonField(doc, "data", "macAddress", info.macAddress.isEmpty() ? WiFi.macAddress() : info.macAddress);
         FastBee::setFixedJsonField(doc, "data", "connectedTime", info.lastConnectionTime > 0 ? (millis() - info.lastConnectionTime) / 1000 : 0);
@@ -2238,6 +2281,15 @@ SystemRouteHandler::FactoryResetResult SystemRouteHandler::executeFactoryResetFo
     }
     LOGGER.warning("Factory reset authorized by current-user password verification");
 
+#if FASTBEE_ENABLE_CAMERA || CHIP_IS_ESP32P4
+    std::unique_lock<std::recursive_mutex> configGate(FastBee::ConfigTransaction::mutex(), std::try_to_lock);
+    if (!configGate) {
+        result.status = 409;
+        result.error = "Configuration busy; retry factory reset";
+        return result;
+    }
+#endif
+
 #if FASTBEE_ENABLE_POINT_HISTORY
     if (!FastBee::PointHistory::instance().pauseWrites(2000)) {
         result.status = 503;
@@ -2255,6 +2307,15 @@ SystemRouteHandler::FactoryResetResult SystemRouteHandler::executeFactoryResetFo
         failedFiles += path;
         LOGGER.errorf("Factory reset: failed to reset %s", path);
     };
+#if FASTBEE_ENABLE_CAMERA
+    // Revoke all use of the boot snapshot and block new saves immediately.
+    // The worker drains its own buffers independently of the private NVS key.
+    if (const auto* slot = FastBee::Camera::compiledSlot(); slot && !slot->owner->shutdown())
+        LOGGER.warning("Factory reset: camera cleanup pending");
+#endif
+#if FASTBEE_ENABLE_CAMERA || CHIP_IS_ESP32P4
+    if (!FastBee::Camera::eraseChannelForFactoryReset()) recordFailure("NVS:fb_camera");
+#endif
     ConfigStorage& configStorage = ConfigStorage::getInstance();
     auto writeDefault = [&](const char* path, const char* content) -> bool {
         if (configStorage.saveFactoryJSONConfig(path, content)) {

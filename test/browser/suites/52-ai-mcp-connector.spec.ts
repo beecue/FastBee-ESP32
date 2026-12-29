@@ -799,6 +799,58 @@ test('job carrying url or method is rejected without touching the url', async ({
   expect(apiCalls.some((p: string) => p.includes('evil'))).toBe(false);
 });
 
+for (const end of ['stop', 'lease', 'limit']) {
+  test(`MQTT test stops polling at ${end} without starting another probe`, async ({ page }) => {
+    await setup(page);
+    await pair(page);
+    await page.evaluate(() => (window as any).FastBeeAiMcpConnector.start());
+    await expect.poll(() => page.evaluate(() => (window as any).pendingPolls.length)).toBe(1);
+    await page.evaluate(end => {
+      const w = window as any;
+      w.testReads = w.testStarts = 0;
+      w.apiPostJson = async () => {
+        w.testStarts++;
+        return { success: true, data: { started: true, testId: 'probe-1' } };
+      };
+      w.apiGet = async (path: string) => {
+        if (path === '/api/mcp/mqtt/test?testId=probe-1') w.testReads++;
+        return { success: true, data: { active: true } };
+      };
+      w.pendingPolls.shift()([{
+        jobId: 'test', idempotencyKey: 'test', type: 'device.mqtt.test', operations: [],
+        draftId: 'draft', baseRevision: 'rev', deadlineAt: Date.now() + 90_000,
+        leaseExpiresAt: Date.now() + (end === 'lease' ? 3000 : 90_000),
+      }]);
+    }, end);
+    await expect.poll(() => page.evaluate(() => (window as any).testReads)).toBe(1);
+    if (end === 'stop') await page.evaluate(() => (window as any).FastBeeAiMcpConnector.stop());
+    await page.clock.runFor(27_000);
+    expect(await page.evaluate(() => [(window as any).testStarts, (window as any).testReads]))
+      .toEqual([1, end === 'limit' ? 25 : 1]);
+  });
+}
+
+test('an expired lease does not access the device and mixed UTF-8 fits at exactly 96 KiB', async ({ page }) => {
+  await setup(page);
+  await pair(page);
+  await page.evaluate(() => (window as any).FastBeeAiMcpConnector.start());
+  await expect.poll(() => page.evaluate(() => (window as any).pendingPolls.length)).toBe(1);
+  await page.evaluate(() => {
+    const w = window as any;
+    w.apiCalls = [];
+    w.DEVICE_CONFIG = { success: true, data: { blob: '温'.repeat(32764) + 'x' } };
+    const job = { type: 'device.config.section.read', section: 'device', deadlineAt: Date.now() + 60_000 };
+    w.pendingPolls.shift()([
+      { ...job, jobId: 'late', idempotencyKey: 'late', leaseExpiresAt: Date.now() },
+      { ...job, jobId: 'fits', idempotencyKey: 'fits', leaseExpiresAt: Date.now() + 60_000 },
+    ]);
+  });
+  const results = () => page.evaluate(() => (window as any).cloudCalls
+    .filter((item: any) => item.path.endsWith('/result')).map((item: any) => item.body.status));
+  await expect.poll(results).toEqual(['UNKNOWN', 'SUCCEEDED']);
+  expect(await page.evaluate(() => (window as any).apiCalls)).toEqual(['/api/device/config']);
+});
+
 test('unknown section and oversized results fail explicitly without fake success', async ({ page }) => {
   await setup(page);
   await pair(page);
@@ -814,7 +866,8 @@ test('unknown section and oversized results fail explicitly without fake success
   expect(calls.find((c: any) => c.path.includes('job-bad-section')).body.status).toBe('FAILED');
 
   await page.evaluate(() => {
-    (window as any).DEVICE_CONFIG = { success: true, data: { blob: 'x'.repeat(100000) } };
+    // JSON envelope plus Chinese and ASCII is one byte above 96 KiB.
+    (window as any).DEVICE_CONFIG = { success: true, data: { blob: '温'.repeat(32764) + 'xy' } };
     (window as any).pendingPolls.shift()([
       { jobId: 'job-big', type: 'device.config.section.read', section: 'device', idempotencyKey: 'k-3', deadlineAt: Date.now() + 60_000, leaseExpiresAt: Date.now() + 60_000 },
     ]);
@@ -853,6 +906,67 @@ test('pagehide aborts polling, sends final heartbeat and stays silent afterwards
   await page.clock.runFor(120000);
   calls = await page.evaluate(() => (window as any).cloudCalls);
   expect(calls.filter((c: any) => c.path === '/connector/v1/jobs/poll').length).toBe(pollsBefore);
+});
+
+test('connector does not refresh repeatedly when the token already reaches the session cap', async ({ page }) => {
+  await setup(page);
+  await page.evaluate(() => {
+    const session = (window as any).pairResponse.body;
+    session.tokenExpiresAt = session.sessionExpiresAt = Date.now() + 45_000;
+  });
+  await pair(page);
+  await page.evaluate(() => (window as any).FastBeeAiMcpConnector.start());
+  await page.clock.runFor(30_000);
+  expect(await page.evaluate(() => (window as any).cloudCalls.filter((c: any) =>
+    c.path === '/connector/v1/token/refresh').length)).toBe(0);
+  await page.clock.runFor(16_000);
+  expect(await page.evaluate(() => (window as any).FastBeeAiMcpConnector.status().running)).toBe(false);
+});
+
+test('late 401 from an old heartbeat does not invalidate the rotated token', async ({ page }) => {
+  await setup(page);
+  await page.evaluate(() => {
+    const w = window as any;
+    w.pairResponse.body.tokenExpiresAt = Date.now() + 61_000;
+    const fetch = w.fetch;
+    w.fetch = (url: string, options: any) => {
+      if (url.endsWith('/connector/v1/heartbeat') && options.headers.Authorization === 'Bearer tok-1') {
+        return new Promise(resolve => { w.expireOldHeartbeat = () => resolve({ status: 401, json: async () => ({}) }); });
+      }
+      return fetch(url, options);
+    };
+  });
+  await pair(page);
+  await page.evaluate(() => (window as any).FastBeeAiMcpConnector.start());
+  await page.clock.runFor(2000);
+  await page.evaluate(() => (window as any).expireOldHeartbeat());
+  await expect.poll(() => page.evaluate(() => (window as any).cloudCalls.filter((c: any) =>
+    c.path === '/connector/v1/heartbeat' && c.auth === 'Bearer tok-2').length)).toBe(1);
+  expect(await page.evaluate(() => (window as any).FastBeeAiMcpConnector.status().running)).toBe(true);
+});
+
+test('a delayed refresh cannot replace credentials of a later pairing', async ({ page }) => {
+  await setup(page);
+  await page.evaluate(() => {
+    const w = window as any;
+    w.pairResponse.body.tokenExpiresAt = Date.now() + 61_000;
+    const fetch = w.fetch;
+    w.fetch = (url: string, options: any) => url.endsWith('/connector/v1/token/refresh')
+      ? new Promise(resolve => { w.completeRefresh = () => resolve(fetch(url, options)); })
+      : fetch(url, options);
+  });
+  await pair(page);
+  await page.evaluate(() => (window as any).FastBeeAiMcpConnector.start());
+  await page.clock.runFor(2000);
+  await page.evaluate(() => {
+    const w = window as any;
+    w.FastBeeAiMcpConnector.stop();
+    w.pairResponse.body.connectorToken = 'next-pair';
+  });
+  await pair(page);
+  await page.evaluate(() => (window as any).completeRefresh());
+  await page.clock.runFor(100);
+  expect(await page.evaluate(() => sessionStorage.getItem('fastbee.mcp.connector.session'))).toContain('next-pair');
 });
 
 test('token refreshes before expiry and session stops at absolute cap', async ({ page }) => {
@@ -1405,6 +1519,38 @@ test('resource heartbeat contains measured values and omits unavailable fields',
   expect(actual.failed.dramFree).toBeUndefined();
 });
 
+test('poll success cannot hide consecutive heartbeat failures', async ({ page }) => {
+  await setup(page);
+  await pair(page);
+  await page.evaluate(() => {
+    const w = window as any;
+    const original = w.fetch;
+    w.fetch = (url: string, opts: any) => url.endsWith('/heartbeat')
+      ? Promise.resolve({ status: 503, json: async () => ({}) }) : original(url, opts);
+    w.FastBeeAiMcpConnector.start();
+    w.pulse = setInterval(() => w.pendingPolls.shift()?.([]), 15_000);
+  });
+  await page.clock.runFor(9 * 60_000 + 100);
+  const status = await page.evaluate(() => (window as any).FastBeeAiMcpConnector.status());
+  expect(status).toMatchObject({ heartbeatFailures: 10, consecutiveErrors: 0, running: false, state: 'unreachable' });
+});
+
+test('all device reads fail, then a new sample restores online state', async ({ page }) => {
+  await setup(page);
+  await pair(page);
+  await page.evaluate(() => {
+    const w = window as any;
+    w.originalApiGet = w.apiGet;
+    w.apiGet = async () => { throw new Error('DEVICE_API_FAILED'); };
+    w.FastBeeAiMcpConnector.start();
+  });
+  await page.clock.runFor(60000);
+  expect(await page.evaluate(() => (window as any).FastBeeAiMcpConnector.status().state)).toBe('unreachable');
+  await page.evaluate(() => { (window as any).apiGet = (window as any).originalApiGet; });
+  await page.clock.runFor(60000);
+  expect(await page.evaluate(() => (window as any).FastBeeAiMcpConnector.status().state)).toBe('online');
+});
+
 test('heartbeat is sent while device resource sampling is still pending', async ({ page }) => {
   await setup(page);
   await pair(page);
@@ -1419,10 +1565,30 @@ test('heartbeat is sent while device resource sampling is still pending', async 
   const calls = await page.evaluate(() => (window as any).cloudCalls);
   const heartbeats = calls.filter((call: any) => call.path === '/connector/v1/heartbeat');
   expect(heartbeats).toHaveLength(2);
-  expect(heartbeats[1].body.state).toBe('online');
+  expect(heartbeats[1].body).toMatchObject({ state: 'unreachable', resources: { online: false } });
   const status = await page.evaluate(() => (window as any).FastBeeAiMcpConnector.status());
   expect(status.lastHeartbeatAt).toBeGreaterThan(0);
   expect(status.lastHeartbeatError).toBe('');
+});
+
+test('a slow revision read leaves fresh device metrics usable at the heartbeat deadline', async ({ page }) => {
+  await setup(page);
+  await pair(page);
+  await page.evaluate(() => {
+    const w = window as any;
+    w.apiGet = async (path: string) => {
+      if (path === '/api/system/metrics') return { heap: { dram_free: 12345 } };
+      if (path.includes('metadata=1')) return new Promise(() => {});
+      throw new Error('unavailable');
+    };
+    w.FastBeeAiMcpConnector.start();
+  });
+  await page.clock.runFor(60000);
+  const heartbeat = await page.evaluate(() => (window as any).cloudCalls
+    .filter((c: any) => c.path.endsWith('/heartbeat')).at(-1).body);
+  expect(heartbeat).toMatchObject({ state: 'online', resources: { online: true, dramFree: 12345 } });
+  expect(heartbeat.resources.configRevision).toBeUndefined();
+  expect(heartbeat.resources.mqttState).toBeUndefined();
 });
 
 test('a new pair discards prior heartbeat evidence and late resource samples', async ({ page }) => {
@@ -1449,14 +1615,14 @@ test('a new pair discards prior heartbeat evidence and late resource samples', a
     };
   });
   await page.clock.runFor(60000);
-  expect(await page.evaluate(() => (window as any).pendingResourceReads.length)).toBe(4);
+  expect(await page.evaluate(() => (window as any).pendingResourceReads.length)).toBe(1);
   await page.evaluate(() => { (window as any).apiGet = (window as any).originalApiGet; });
   await pair(page);
   const restored = await page.evaluate(() => (window as any).FastBeeAiMcpConnector.status());
   expect(restored.lastHeartbeatAt).toBe(0);
   expect(restored.lastHeartbeatError).toBe('');
   await page.evaluate(() => (window as any).pendingResourceReads.splice(0).forEach((resolve: any) => resolve()));
-  await page.clock.runFor(60000);
+  await page.evaluate(() => (window as any).FastBeeAiMcpConnector.start());
   calls = await page.evaluate(() => (window as any).cloudCalls);
   heartbeats = calls.filter((call: any) => call.path === '/connector/v1/heartbeat');
   expect(heartbeats).toHaveLength(5);
@@ -1484,7 +1650,7 @@ test('a hanging heartbeat request times out and schedules a bounded retry', asyn
   await page.clock.runFor(30000);
   let status = await page.evaluate(() => (window as any).FastBeeAiMcpConnector.status());
   expect(status.lastHeartbeatError).toBe('CLOUD_UNREACHABLE');
-  expect(status.consecutiveErrors).toBe(1);
+  expect(status.heartbeatFailures).toBe(1);
   await page.clock.runFor(60000);
   const calls = await page.evaluate(() => (window as any).cloudCalls);
   expect(calls.filter((call: any) => call.path === '/connector/v1/heartbeat')).toHaveLength(2);
@@ -1676,9 +1842,12 @@ test('background poll resume rechecks absolute token expiry and never polls with
   expect(await page.evaluate(() => (window as any).pendingPolls.length)).toBe(0);
   let calls = await page.evaluate(() => (window as any).cloudCalls);
   expect(calls.filter((c: any) => c.path === '/connector/v1/jobs/poll').length).toBe(pollsBefore);
-  // 云端恢复后续期成功，轮询用新 token 继续，hidden 授权仍有效
+  // 观察首个恢复轮询，避免跨过下一次 30 秒客户端请求超时。
   await page.evaluate(() => { (window as any).refreshOutage = false; });
-  await page.clock.runFor(60000);
+  for (let second = 0; second < 60; second++) {
+    await page.clock.runFor(1000);
+    if (await page.evaluate(() => (window as any).pendingPolls.length)) break;
+  }
   await expect.poll(() => page.evaluate(() => (window as any).pendingPolls.length)).toBe(1);
   calls = await page.evaluate(() => (window as any).cloudCalls);
   const polls = calls.filter((c: any) => c.path === '/connector/v1/jobs/poll');
@@ -1738,6 +1907,37 @@ test('poll resume rechecks absolute session expiry and clears the session even w
 });
 
 // ─── Task 13：设备自助配对码（生成码首次登记 / 已有会话登记 / 页面自动 UX） ───
+
+for (const event of ['stop', 'offline', 'pagehide', 'replace']) {
+  test(`pending self-service identity cannot submit its code after ${event}`, async ({ page }) => {
+    await setup(page);
+    const result = await page.evaluate(async ({ cloud, event }) => {
+      const w = window as any;
+      const original = w.apiGet;
+      const connector = w.FastBeeAiMcpConnector;
+      let release!: () => void;
+      const held = new Promise<void>(resolve => { release = resolve; });
+      const reached = new Promise<void>(resolve => {
+        w.apiGet = async (path: string) => {
+          if (path === '/api/system/capabilities') {
+            resolve();
+            await held;
+          }
+          return original(path);
+        };
+      });
+      const stale = connector.pairDeviceGenerated(cloud, 'K7X9M2PQ4R');
+      await reached;
+      w.apiGet = original;
+      if (event === 'stop') connector.stop();
+      else if (event === 'replace') await connector.pairDeviceGenerated(cloud, 'N7X9M2PQ4R');
+      else window.dispatchEvent(new Event(event));
+      release();
+      return { ok: (await stale).ok, calls: w.cloudCalls.filter((c: any) => c.path.endsWith('/device-pair')).length };
+    }, { cloud: CLOUD, event });
+    expect(result).toEqual({ ok: false, calls: event === 'replace' ? 1 : 0 });
+  });
+}
 
 test('pairDeviceGenerated collects the same device info via device-pair without a license code', async ({ page }) => {
   await setup(page);

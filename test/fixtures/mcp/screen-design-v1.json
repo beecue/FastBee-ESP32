@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "discovery": "screenDesign=1",
+  "legacyDirectory": "device-ai-tools-v1.json",
+  "tools": {
+    "get_screen_design_context": {"scope":"READ","injected":["deviceId"],"properties":["page","kind","sourceRef"],"required":[]},
+    "upsert_screen_layout": {"scope":"CLOUD_WRITE","injected":["deviceId"],"properties":["draftId","expectedVersion","layout"],"required":["draftId","expectedVersion","layout"]}
+  },
+  "errors":["CAPABILITY_UNSUPPORTED","CONFIG_REVISION_CONFLICT","DRAFT_VERSION_CONFLICT","PREFLIGHT_FAILED","CAPACITY_EXCEEDED"]
+}

@@ -39,11 +39,14 @@ const {
     CHUNK_GROUPS: APP_CHUNK_GROUPS,
 } = require('./build-app-bundle');
 const { minifyJS, minifyRuntimeJS } = require('./minify-js');
-const { minifyPrivateRuntimeJS, isPrivateRuntimeModule } = require('./web-private-properties');
+const { minifyPrivateBundleJS, minifyPrivateRuntimeJS, isPrivateRuntimeModule, selectCameraSlotSource,
+    selectScreenTouchSource, selectMeasurementSource, selectNetworkSource, selectRemotePanelSource } = require('./web-private-properties');
 const { minify_sync } = require('terser');
+const { compactDomLookups } = require('./web-dom-lookups');
 const { withWebPublishLock } = require('./web-publish-lock');
 const { generateManifest } = require('./generate-sw-manifest');
 const { stripReviewedHtmlComments } = require('./web-html-comments');
+const { selectVoiceSource } = require('./web-voice-source');
 
 function minifyCSS(css) {
     return css
@@ -78,6 +81,7 @@ const RUNTIME_DIRECT_MODULES = [
     'screen-panel-model.js',
     'screen-panel-geometry.js',
     'screen-panel.js',
+    'camera.js',
     'peripherals.js',
     'peripheral-save.js',
     'peripheral-io.js',
@@ -179,8 +183,10 @@ activeRuntimeBundles().forEach(b => (b.siblings || []).forEach(s => BUNDLED_SIBL
 const BUNDLED_SUBDIRS = new Set(RUNTIME_BUNDLES.filter(b => b.subDir).map(b => b.subDir));
 const APP_CHUNK_FILES = new Set(APP_CHUNK_GROUPS.map((chunk) => chunk.outName));
 
-function readUtf8(filePath) {
-    return fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '');
+function readUtf8(filePath, preserveOriginal = false) {
+    const content = fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '');
+    if (preserveOriginal) return content;
+    return require('./optional-device-features').selectSource(content, BUILD_CONTEXT.compiledCapabilities);
 }
 
 function writeUtf8(filePath, content) {
@@ -597,18 +603,62 @@ function stripCssForPublish(relPath, content) {
 // Only the standalone, attribute-free classic scripts in the two entry pages.
 // Keep each script boundary and the exact version assignment rewritten by
 // generate-sw-manifest.js. Terser escapes inline closing tags by default.
-function minifyEntryScripts(html) {
+function minifyEntryScripts(html, boot) {
     return html.replace(/^    <script>\r?\n([\s\S]*?)^    <\/script>$/gm, (_, source) => {
         const marker = source.match(/^\s*window\.__fastbeeAssetVersion\s*=\s*'[^']*';/);
         const prefix = marker ? marker[0] : '';
-        const code = minifyRuntimeJS(source.slice(prefix.length));
+        const code = minifyRuntimeJS(source.slice(prefix.length), boot);
         return '    <script>' + prefix + code + '</script>';
     });
 }
 
+// The same capacity profile can be built with or without a board audio driver.
+// Select by the resolved macro before both minified and debug publishing.
+function selectFeatureAudioSource(source, enabled) {
+    const block = /^ *\/\* feature-audio:start \*\/[\s\S]*?\/\* feature-audio:end \*\/\r?\n/gm;
+    if (source.match(block)?.length !== 8 || source.match(/\/\* feature-audio:/g)?.length !== 16)
+        throw new Error('Invalid feature audio markers');
+    return enabled ? source : source.replace(block, '');
+}
+
+// Learning dialogs require their matching lazy module. RF transmit settings
+// are a separate capability and stay in the peripheral form on every build.
+function selectRemotePanelHtml(html, capabilities) {
+    if (capabilities.irRemote === false) html = removeElementsByAttribute(html, 'id', 'ir-manage-section');
+    if (capabilities.rfLearn === false) html = removeElementsByAttribute(html, 'id', 'rf-manage-section');
+    return html;
+}
+
+function selectPanelMedia(file, source, context = BUILD_CONTEXT) {
+    const flags = context.definitions;
+    const still = context.environment === 'esp32p4-F16R32' &&
+        flags.FASTBEE_BOARD_JC1060P470C === '1' && flags.FASTBEE_JC_P4_DISPLAY === '1' &&
+        flags.FASTBEE_JC_V3_APP === '1' && context.compiledCapabilities.screenPanel;
+    if (file === 'pages/screen-panel.html')
+        return still ? source : removeElementsByAttribute(source, 'data-sp-add', 'jc-snapshot');
+    const regions = { 'screen-panel-model.js': 7, 'screen-panel-geometry.js': 2, 'screen-panel.js': 4 };
+    if (Object.hasOwn(regions, file)) {
+        const marker = /\/\* jc-still:start \*\/([\s\S]*?)\/\* jc-still:end \*\//g;
+        if (source.match(marker)?.length !== regions[file]) throw new Error('Unexpected JC regions: ' + file);
+        source = source.replace(marker, still ? '$1' : '');
+        if (!still && source.includes('jc-snapshot')) throw new Error('Unexpected JC action: ' + file);
+    }
+    if (file === 'screen-panel-model.js' || file === 'css/screen-panel.css') {
+        const marker = /\/\* voice-illustration:start \*\/([\s\S]*?)\/\* voice-illustration:end \*\//g;
+        if (source.match(marker)?.length !== 1) throw new Error('Missing voice illustration: ' + file);
+        // This local-only panel has no cloud microphone control. Other editors
+        // keep the illustration for existing voice-enabled drafts.
+        source = source.replace(marker, still && !context.compiledCapabilities.voiceChat ? '' : '$1');
+    }
+    return source;
+}
+
 function transformStaticAssetContent(relPath, content) {
     const normalized = normalizePath(relPath);
-    let transformed = content;
+    let transformed = selectPanelMedia(normalized, content);
+    if (normalized === 'pages/fragments/device-mcp.html') {
+        transformed = selectVoiceSource(normalized, transformed, BUILD_CONTEXT.compiledCapabilities.voiceChat);
+    }
 
     if (normalized === 'index.html') {
         Object.keys(MENU_CAPABILITY_REQUIREMENTS).forEach((pageName) => {
@@ -626,6 +676,10 @@ function transformStaticAssetContent(relPath, content) {
         });
     }
 
+    if (normalized === 'pages/peripheral-modals.html') {
+        transformed = selectRemotePanelHtml(transformed, BUILD_CONTEXT.compiledCapabilities);
+    }
+
     if (normalized === 'pages/modals.html') {
         Object.entries(MODAL_CAPABILITY_REQUIREMENTS).forEach(([modalId, rule]) => {
             if (!capabilityRuleSatisfied(rule, BUILD_CONTEXT)) {
@@ -639,7 +693,15 @@ function transformStaticAssetContent(relPath, content) {
         transformed = removeElementsByAttribute(transformed, 'id', 'dev-ota');
     }
 
+    if (normalized === 'pages/features.html' && !BUILD_CONTEXT.compiledCapabilities.audio) {
+        transformed = removeElementsByAttribute(transformed, 'id', 'feature-audio');
+    }
+
     if (normalized === 'pages/network.html') {
+        transformed = selectMeasurementSource(transformed, 'wifi-map', 1, BUILD_CONTEXT.compiledCapabilities.wifiMap);
+        transformed = selectMeasurementSource(transformed, 'wifi-csi', 1, BUILD_CONTEXT.compiledCapabilities.wifiCsi);
+        if (BUILD_CONTEXT.compiledCapabilities.ble === false)
+            transformed = removeElementsByAttribute(transformed, 'id', 'ble-provision-card');
         for (const feature of ['ethernet', 'cellular']) {
             if (BUILD_CONTEXT.compiledCapabilities[feature] !== false) continue;
             for (const suffix of ['option', 'panel', 'status-panel']) {
@@ -664,7 +726,15 @@ function transformStaticAssetContent(relPath, content) {
     }
 
     if ((normalized === 'index.html' || normalized === 'setup.html') && !process.argv.includes('--no-minify')) {
-        return minifyEntryScripts(transformed);
+        const boot = normalized === 'index.html';
+        // Only the reviewed head style. Preserve tokens, separators, rules
+        // and declarations. Standalone comments and indentation can go.
+        if (boot) transformed = transformed.replace(/<style>([\s\S]*?)<\/style>/, (tag, css) => {
+            if (/\\|url\s*\(|[;{]\s*content\s*:/i.test(css)) return tag;
+            return '<style>' + css.replace(/^[ \t]*\/\*[^*\r\n]*\*\/[ \t]*$/gm, '')
+                .replace(/\r?\n[ \t]*/g, ' ').trim() + '</style>';
+        });
+        return stripReviewedHtmlComments(normalized, minifyEntryScripts(transformed, boot), true);
     }
     return stripReviewedHtmlComments(normalized, transformed, true);
 }
@@ -699,6 +769,7 @@ function compiledModuleSequences(context = BUILD_CONTEXT) {
     if (capabilities.screenPanel) {
         sequences['screen-panel'] = ['screen-panel-model', 'screen-panel-geometry', 'screen-panel'];
     }
+    if (capabilities.camera) sequences.camera = ['camera'];
     if (capabilities.mcpConfigBridge) {
         sequences['ai-mcp'] = [];
     }
@@ -715,6 +786,11 @@ function replaceRequiredBlock(content, startMarker, endMarker, replacement, labe
 }
 
 function transformAppSourceContent(fileName, content) {
+    if (fileName === 'state.js' && !BUILD_CONTEXT.compiledCapabilities.camera) {
+        content = content.replace(/^ +\/\/ FASTBEE_CAMERA_LEAVE_BEGIN\r?\n[\s\S]*?^ +\/\/ FASTBEE_CAMERA_LEAVE_END\r?\n/m, '')
+            .replace(/^[^\n]*\/\/ FASTBEE_CAMERA\r?\n/gm, '');
+        if (/camera/i.test(content)) throw new Error('Untrimmed camera route in state.js');
+    }
     if (fileName === 'request-governor.js') {
         const limits = resolveRequestGovernorLimits(BUILD_CONTEXT);
         const replacement = [
@@ -776,6 +852,14 @@ function transformAppSourceContent(fileName, content) {
 function syncDirectRuntimeModules() {
     const results = [];
     const noMinify = process.argv.includes('--no-minify');
+    const capabilities = BUILD_CONTEXT.compiledCapabilities;
+    const jcDisplayPreview = capabilities.screenPanel && BUILD_CONTEXT.environment === 'esp32p4-F16R32' &&
+        BUILD_CONTEXT.definitions.FASTBEE_BOARD_JC1060P470C === '1' &&
+        BUILD_CONTEXT.definitions.FASTBEE_JC_P4_DISPLAY === '1';
+    const { definitions } = BUILD_CONTEXT;
+    const rgb800 = capabilities.screenPanel && BUILD_CONTEXT.environment.startsWith('esp32s3-') &&
+        definitions.FASTBEE_USE_PSRAM === '1' && definitions.FASTBEE_BOARD_OSPTEK_4PRO !== '1' &&
+        definitions.FASTBEE_ENABLE_SCREEN_UI !== '0' && definitions.FASTBEE_ENABLE_RGB_800X480 !== '0';
     const panelNameCache = {};
     // Only the lazy editor modules use these helper keys. Keep API, draft and DOM fields out.
     const panelHelperKeys = [
@@ -784,10 +868,14 @@ function syncDirectRuntimeModules() {
         'configEqual', 'mergeConfig', 'minimumCardSize', 'layoutTemplatePage', 'ensurePageRects',
         'validateConfig', 'isNumericChoice', 'choiceRef', 'choiceLabel', 'unwrapList', 'isControlChoice',
         'isWeatherChoice', 'buildThreeScreenTemplate', 'buildPageTemplate', 'rectsOverlap', 'displayStateMeta',
-        'weatherIconMarkup', 'cardIconMarkup', 'rotationDegrees', 'rotatedSize', 'rotateRect', 'unrotateRect'
+        'weatherIconMarkup', 'cardIconMarkup', 'rotationDegrees', 'rotatedSize', 'rotateRect', 'unrotateRect',
+        'isMotorChoice', 'referenceSize', 'templateMetrics', 'templatePageNeedsLayout', 'normalizeBrightnessPercent',
+        // Editor-local state only. Keep historyDraft, deviceMac and other wire/storage keys intact.
+        'weatherDirty', 'historyDirty', 'configConflict', 'orderPointer', 'propertyMode', 'flushDraft',
+        'layoutSaving', 'recoverableDraft', 'inspectorEdit', 'suppressClickUntil', 'globalProperties', 'toolSection', 'loadId'
     ];
     const panelPropertyRegex = new RegExp('^(?:_sp|_screenPanel|(?:' + panelHelperKeys.join('|') +
-        '|savedConfig|historyConfig|historyStatus|choiceCapabilities|previewPageId|selectedPageId|selectedCardId' +
+        '|savedConfig|historyConfig|historyStatus|choiceCapabilities|previewPageId' +
         '|draftTimer|stateTimer|dirty|pointer|undo|redo|histories|startX|startY|startRect|startDisplayRect|snapshot|moved)$)');
 
     // 1. Sync top-level entry files
@@ -805,23 +893,30 @@ function syncDirectRuntimeModules() {
             throw new Error(`Missing runtime module source: ${sourceFile}`);
         }
 
-        const raw = readUtf8(sourceFile);
+        let raw = readUtf8(sourceFile, !noMinify && isPrivateRuntimeModule(fileName));
+        if (fileName === 'feature-config.js')
+            raw = selectFeatureAudioSource(raw, BUILD_CONTEXT.compiledCapabilities.audio);
+        // The private minifier must see the complete audited file before trimming.
+        if (noMinify) raw = selectRemotePanelSource(fileName, raw, capabilities);
+        if (noMinify && fileName === 'periph-exec-sensor.js')
+            raw = selectMeasurementSource(raw, 'engineering-preview', 2, capabilities.engineeringPreview);
+        if (noMinify && fileName === 'network.js') raw = selectNetworkSource(raw, capabilities);
+        if (noMinify || !isPrivateRuntimeModule(fileName))
+            raw = selectScreenTouchSource(fileName, raw, capabilities.screenPanel, jcDisplayPreview, rgb800);
         const panelModule = ['screen-panel-model.js', 'screen-panel-geometry.js', 'screen-panel.js'].includes(fileName);
+        if (panelModule) raw = selectPanelMedia(fileName, raw);
         // Panel modules share a cache so private editor properties keep the same
         // names across the model and view. Cross-module/public entry points stay stable.
-        const content = noMinify ? raw : fileName === 'network.js' ?
-            minify_sync(raw, {
-                compress: { passes: 2, global_defs: {
-                    FASTBEE_WEB_ETHERNET: BUILD_CONTEXT.compiledCapabilities.ethernet !== false,
-                    FASTBEE_WEB_CELLULAR: BUILD_CONTEXT.compiledCapabilities.cellular !== false
-                } },
-                mangle: true
-            }).code : isPrivateRuntimeModule(fileName) ? minifyPrivateRuntimeJS(fileName, raw, BUILD_CONTEXT.compiledCapabilities) : ([
+        const emitted = noMinify ? selectCameraSlotSource(fileName, raw, BUILD_CONTEXT.compiledCapabilities.camera) : isPrivateRuntimeModule(fileName) ? minifyPrivateRuntimeJS(fileName, raw,
+                { ...capabilities, jcDisplayPreview, rgb800 }) : ([
             'periph-exec-form.js', 'peripherals.js', 'peripheral-io.js',
-            'feature-config.js', 'device-config-transfer.js', 'device-config.js'
+            'feature-config.js', 'camera.js'
         ].includes(fileName) || panelModule
             ? minify_sync(raw, panelModule ? {
-                compress: { passes: 3 },
+                // Only these three modules use this profile. Their anonymous callbacks
+                // are never used as constructors or accessed through .prototype.
+                ecma: 2020,
+                compress: { passes: 3, inline: false, unsafe_arrows: true },
                 // A fixed quote style compresses this model better; JS values stay identical.
                 format: fileName === 'screen-panel-model.js' ? { quote_style: 1 } : {},
                 mangle: { properties: {
@@ -831,6 +926,7 @@ function syncDirectRuntimeModules() {
                 nameCache: panelNameCache
             } : { compress: { passes: 2 }, mangle: true }).code
             : minifyRuntimeJS(raw));
+        const content = noMinify || panelModule ? emitted : compactDomLookups(emitted);
         writeUtf8(publishFile, content);
 
         results.push({
@@ -997,6 +1093,14 @@ function buildSubdirBundles() {
     activeRuntimeBundles().forEach((bundle) => {
         const parts = [];
 
+        const originals = [];
+        const readPart = file => {
+            const text = readUtf8(file, true);
+            originals.push([file, text]);
+            if (!noMinify && !bundle.subDir && isPrivateRuntimeModule(bundle.outName)) return text;
+            return require('./optional-device-features').selectSource(text, BUILD_CONTEXT.compiledCapabilities);
+        };
+
         // 1. 子目录下的按顺序子模块
         if (bundle.subDir) {
             const srcDir = path.join(RUNTIME_SOURCE_DIR, bundle.subDir);
@@ -1012,7 +1116,12 @@ function buildSubdirBundles() {
                     throw new Error(`Missing sub-module ${bundle.subDir}/${f} for bundle ${bundle.outName}`);
                 }
                 parts.push(`/* ===== ${bundle.subDir}/${f} ===== */`);
-                parts.push(readUtf8(fp).trim());
+                let sourceText = readPart(fp);
+                if (bundle.subDir === 'device-control' && (f === 'core.js' || f === 'render.js')) {
+                    sourceText = selectMeasurementSource(sourceText, 'sensor-trends', f === 'core.js' ? 4 : 2,
+                        BUILD_CONTEXT.compiledCapabilities.sensorTrends);
+                }
+                parts.push(sourceText.trim());
             });
         }
 
@@ -1024,7 +1133,11 @@ function buildSubdirBundles() {
                     throw new Error(`Missing sibling ${f} for bundle ${bundle.outName}`);
                 }
                 parts.push(`/* ===== ${f} ===== */`);
-                parts.push(readUtf8(fp).trim());
+                const raw = readPart(fp);
+                const selected = f === '../ai/ai-mcp-connector.js'
+                    ? selectVoiceSource('ai-mcp-connector.js', raw, BUILD_CONTEXT.compiledCapabilities.voiceChat)
+                    : raw;
+                parts.push(selected.trim());
             });
         }
 
@@ -1035,19 +1148,25 @@ function buildSubdirBundles() {
                 throw new Error(`Missing entry ${bundle.entry} for bundle ${bundle.outName}`);
             }
             parts.push(`/* ===== ${bundle.entry} (entry) ===== */`);
-            parts.push(readUtf8(entryPath).trim());
+            const raw = readPart(entryPath);
+            const selected = bundle.entry === 'device-mcp.js'
+                ? selectVoiceSource(bundle.entry, raw, BUILD_CONTEXT.compiledCapabilities.voiceChat)
+                : raw;
+            parts.push(selected.trim());
         }
 
         const header = `/* AUTO-GENERATED bundle: ${bundle.outName} (entry + sub-modules merged). DO NOT EDIT. */\n`;
         const raw = header + parts.join('\n\n') + '\n';
-        // Closed entry bundles mangle only local bindings so public
-        // AppState/API property names remain stable within their Flash budgets.
-        const content = noMinify ? raw : isPrivateRuntimeModule(bundle.outName) ? minifyPrivateRuntimeJS(bundle.outName, raw) : (['protocol.js', 'periph-exec.js', 'device-mcp.js', 'device-control.js', 'device-control-view.js',
-            'device-control-modbus.js', 'protocol-full-config.js', 'protocol-modbus-rtu.js', 'protocol-modbus-control.js'].includes(bundle.outName)
-            ? minify_sync(raw, { compress: { passes: 2 }, mangle: true }).code
-            : minifyRuntimeJS(raw));
+        // Verify whole source files before shortening the same private members
+        // across lazy chunks, including chunks selected by capability flags.
+        const emitted = noMinify ? selectCameraSlotSource(bundle.outName, raw, BUILD_CONTEXT.compiledCapabilities.camera === true)
+            : bundle.subDir ? minifyPrivateBundleJS(bundle.subDir, originals, raw)
+            : isPrivateRuntimeModule(bundle.outName) ? minifyPrivateRuntimeJS(bundle.outName, raw, BUILD_CONTEXT.compiledCapabilities)
+            : bundle.outName === 'device-mcp.js' ? minify_sync(raw, { compress: { passes: 2 }, mangle: true }).code
+            : minifyRuntimeJS(raw);
 
         const outPath = path.join(PUBLISH_MODULE_DIR, bundle.outName);
+        const content = noMinify ? emitted : compactDomLookups(emitted);
         writeUtf8(outPath, content);
 
         results.push({
@@ -1158,7 +1277,7 @@ function cleanObsoleteRootJs() {
 }
 
 
-function buildWebModules() {
+function buildWebModules({ locale } = {}) {
     console.log(`Web profile: ${getWebProfile(BUILD_CONTEXT)}`);
     console.log(`Compiled capability source: ${BUILD_CONTEXT.source}`);
     const removedGeneratedAssets = cleanGeneratedPublishTree();
@@ -1172,10 +1291,11 @@ function buildWebModules() {
     const removedRootJs = cleanObsoleteRootJs();
 
     validateSourceCoverage();
+    if (locale) require('./web-locale').compileTree(WWW_DIR, locale);
     // sw.js 只由 web-src/sw.js.template 生成（不再有 web-src/sw.js 开发副本）。
     // 须在资源清单遍历 data/www 之前落盘，否则清单会漏掉 sw.js。
-    generateManifest();
-    const resourceManifest = writeWebResourceManifest(WWW_DIR, BUILD_CONTEXT);
+    generateManifest({ locale });
+    const resourceManifest = writeWebResourceManifest(WWW_DIR, BUILD_CONTEXT, locale);
 
     return {
         context: BUILD_CONTEXT,
@@ -1235,8 +1355,11 @@ module.exports = {
     buildSubdirBundles,
     validateSourceCoverage,
     minifyCSS,
+    selectPanelMedia,
     stripUnreferencedCssRules,
     getCssReferenceCorpus,
+    selectFeatureAudioSource,
+    selectRemotePanelHtml,
     transformAppSourceContent,
     transformStaticAssetContent,
     RUNTIME_DIRECT_MODULES,

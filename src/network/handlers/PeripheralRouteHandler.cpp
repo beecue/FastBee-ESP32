@@ -1,4 +1,5 @@
 #include "./network/handlers/PeripheralRouteHandler.h"
+#include "network/handlers/DirectRequestRoutes.h"
 #include "network/LiteralStringMatch.h"
 #include "PeripheralRouteReadSupport.h"
 #include "./network/handlers/HandlerUtils.h"
@@ -245,69 +246,70 @@ PeripheralRouteHandler::~PeripheralRouteHandler() {
     }
 }
 
-void PeripheralRouteHandler::setupRoutes(AsyncWebServer* server) {
+void PeripheralRouteHandler::setupRoutes(AsyncWebServer* web) {
+#if FASTBEE_COMPACT_HTTP_ROUTES
+    using RouteOwner = std::remove_pointer_t<decltype(this)>;
+    FastBee::DirectRequestRoutes registrations{web, this};
+    auto* server = &registrations;
+#else
+    auto* server = web;
+#endif
     // 注意：更具体的路由必须放在通用路由之前
 
     server->on("/api/boards/profiles", HTTP_GET,
-              [this](AsyncWebServerRequest* request) {
-                  handleGetBoardProfiles(request);
-              });
+              FASTBEE_DIRECT_REQUEST(handleGetBoardProfiles(request)));
 
     server->on("/api/peripherals/resources", HTTP_GET,
-              [this](AsyncWebServerRequest* request) {
-                  handleGetPeripheralResources(request);
-              });
+              FASTBEE_DIRECT_REQUEST(handleGetPeripheralResources(request)));
 
     server->on("/api/peripherals/preflight", HTTP_POST,
-              [this](AsyncWebServerRequest* request) {
-                  handlePreflightPeripheral(request);
-              });
+              FASTBEE_DIRECT_REQUEST(handlePreflightPeripheral(request)));
 
     server->on("/api/peripherals/config/preflight", HTTP_POST,
-              [this](AsyncWebServerRequest* request) { handleImportConfiguration(request, false); });
+              FASTBEE_DIRECT_REQUEST(handleImportConfiguration(request, false)));
     server->on("/api/peripherals/config/import", HTTP_POST,
-              [this](AsyncWebServerRequest* request) { handleImportConfiguration(request, true); });
+              FASTBEE_DIRECT_REQUEST(handleImportConfiguration(request, true)));
 
     server->on("/api/peripherals/config", HTTP_GET,
-              [this](AsyncWebServerRequest* request) { handleGetPersistedConfiguration(request); });
+              FASTBEE_DIRECT_REQUEST(handleGetPersistedConfiguration(request)));
     server->on("/api/peripherals/types", HTTP_GET,
-              [this](AsyncWebServerRequest* request) { handleGetPeripheralTypes(request); });
+              FASTBEE_DIRECT_REQUEST(handleGetPeripheralTypes(request)));
 
     server->on("/api/peripherals/enable", HTTP_POST,
-              [this](AsyncWebServerRequest* request) { handleEnablePeripheral(request); });
+              FASTBEE_DIRECT_REQUEST(handleEnablePeripheral(request)));
 
     server->on("/api/peripherals/disable", HTTP_POST,
-              [this](AsyncWebServerRequest* request) { handleDisablePeripheral(request); });
+              FASTBEE_DIRECT_REQUEST(handleDisablePeripheral(request)));
 
     server->on("/api/peripherals/status", HTTP_GET,
-              [this](AsyncWebServerRequest* request) { handleGetPeripheralStatus(request); });
+              FASTBEE_DIRECT_REQUEST(handleGetPeripheralStatus(request)));
 
     server->on("/api/peripherals/read", HTTP_GET,
-              [this](AsyncWebServerRequest* request) { handleReadPeripheral(request); });
+              FASTBEE_DIRECT_REQUEST(handleReadPeripheral(request)));
 
     server->on("/api/peripherals/validate-pins", HTTP_GET,
-              [this](AsyncWebServerRequest* request) { handleValidatePins(request); });
+              FASTBEE_DIRECT_REQUEST(handleValidatePins(request)));
 
     server->on("/api/peripherals/write", HTTP_POST,
-              [this](AsyncWebServerRequest* request) { handleWritePeripheral(request); });
+              FASTBEE_DIRECT_REQUEST(handleWritePeripheral(request)));
 
     server->on("/api/peripherals/", HTTP_GET,
-              [this](AsyncWebServerRequest* request) { handleGetPeripheral(request); });
+              FASTBEE_DIRECT_REQUEST(handleGetPeripheral(request)));
 
     server->on("/api/peripherals/", HTTP_PUT,
-              [this](AsyncWebServerRequest* request) { handleUpdatePeripheral(request); });
+              FASTBEE_DIRECT_REQUEST(handleUpdatePeripheral(request)));
 
     server->on("/api/peripherals/update", HTTP_POST,
-              [this](AsyncWebServerRequest* request) { handleUpdatePeripheral(request); });
+              FASTBEE_DIRECT_REQUEST(handleUpdatePeripheral(request)));
 
     server->on("/api/peripherals/", HTTP_DELETE,
-              [this](AsyncWebServerRequest* request) { handleDeletePeripheral(request); });
+              FASTBEE_DIRECT_REQUEST(handleDeletePeripheral(request)));
 
     server->on("/api/peripherals", HTTP_GET,
-              [this](AsyncWebServerRequest* request) { handleGetPeripherals(request); });
+              FASTBEE_DIRECT_REQUEST(handleGetPeripherals(request)));
 
     server->on("/api/peripherals", HTTP_POST,
-              [this](AsyncWebServerRequest* request) { handleAddPeripheral(request); });
+              FASTBEE_DIRECT_REQUEST(handleAddPeripheral(request)));
 }
 
 
@@ -1354,7 +1356,11 @@ void PeripheralRouteHandler::handleGetPeripheralStatus(AsyncWebServerRequest* re
         if (!runtimeState.lastError.isEmpty()) {
             FastBee::setFixedJsonField(data, "lastError", runtimeState.lastError);
         }
-        if (config.type == PeripheralType::PWM_SERVO) {
+        if (config.type == PeripheralType::PWM_SERVO && config.enabled &&
+            !runtimeState.memorySuspended &&
+            (runtimeState.status == PeripheralStatus::PERIPHERAL_RUNNING ||
+             runtimeState.status == PeripheralStatus::PERIPHERAL_INITIALIZED) &&
+            runtimeState.state.servo.signalAttached && runtimeState.state.servo.currentPulseUs != 0) {
             FastBee::setFixedJsonField(data, "angle", runtimeState.state.servo.currentAngle);
             FastBee::setFixedJsonField(data, "pulseUs", runtimeState.state.servo.currentPulseUs);
         } else if (config.type == PeripheralType::UART) {
@@ -1935,6 +1941,10 @@ void PeripheralRouteHandler::handleWritePeripheral(AsyncWebServerRequest* reques
             else if (!pm.getPeripheralSnapshot(id, current, &currentVersion) ||
                      currentVersion != writeConfigVersion || current.type != PeripheralType::UART)
                 uartWriteError = "UART_CONFIG_CHANGED: no bytes submitted";
+#if FASTBEE_ENABLE_UART_FRAMES
+            else if (current.params.uart.frame.mode)
+                uartWriteError = "UART_FRAME_RAW_TX_DENIED: no bytes submitted";
+#endif
             else if (!current.enabled || !pm.getRuntimeStateSnapshot(id, runtime) ||
                      runtime.memorySuspended || !runtime.state.comm.isConnected)
                 uartWriteError = "UART_NOT_READY: no bytes submitted";

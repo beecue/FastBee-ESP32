@@ -56,6 +56,8 @@ assert.deepStrictEqual(checkOutputInventory('retain-generated', ['dist/firmware/
 const report = auditRepository();
 
 assert.deepStrictEqual(report.issues, [], 'repository retention manifest must match the live inventory');
+assert(report.references['docs/driver-reliability/purchase.xlsx'].includes('docs/driver-reliability/purchase.md'),
+    'the test bench budget must be linked from the purchasing guide');
 assert.strictEqual(report.images.length, 10, 'all tracked and committable repository images must be audited');
 assert.deepStrictEqual(report.duplicates, [], 'duplicate image assets must be removed after quarantine');
 assert(report.references['images/device.png'].includes('README.md'),
@@ -68,6 +70,16 @@ assert.deepStrictEqual(report.invalidScripts, [],
 
 const manifest = JSON.parse(fs.readFileSync(
     path.join(__dirname, '..', 'docs', 'repository-retention-manifest.json'), 'utf8'));
+// A local copy may exist. It must still fail the audit if force-added to Git.
+const demoPath = 'pelican-ride.html';
+const ignoreRules = fs.readFileSync(path.join(__dirname, '..', '.gitignore'), 'utf8').split(/\r?\n/);
+assert(ignoreRules.includes('/' + demoPath), 'only the root copy of the retired demo should be ignored');
+const demo = manifest.entries.find((entry) => entry.path === demoPath);
+assert(demo && demo.status === 'removed' && demo.tracked === false);
+const demoIssues = [];
+validateManifest({ schemaVersion: 1, entries: [demo] }, [demoPath], demoIssues);
+assert.deepStrictEqual(demoIssues, [`${demoPath}: tracked=false does not match Git inventory (true)`]);
+
 const removedEntries = new Set(
     manifest.entries.filter((entry) => entry.status === 'removed').map((entry) => entry.path));
 [...REMOVED_LEGACY_SCRIPTS, ...REMOVED_UNUSED_ASSETS].forEach((asset) => {

@@ -5,8 +5,8 @@
  *
  * package.json 的 test:static 只保留 `node scripts/run-static-checks.js`，
  * 由 scripts/run-static-checks.js 按本清单顺序逐项执行。
- * 新增、下线或调整静态检查时只改这里，数组顺序即执行顺序，
- * 最后一项固定为 git diff --check。
+ * 数组顺序即执行顺序，最后一项固定为 git diff --check。
+ * 调整命令或顺序时同步更新 test-run-static-checks.js 的独立预期。
  */
 module.exports = [
     {
@@ -15,9 +15,12 @@ module.exports = [
     },
     { name: 'validate-test-coverage', command: 'node scripts/validate-test-coverage.js' },
     { name: 'validate-device-api-matrix', command: 'node scripts/validate-device-api-matrix.js' },
+    // 配置库用例已包含全部板卡组合。test:device-config:parts 仅用于单独复验。
+    { name: 'test-device-config-library', command: 'node scripts/test-device-config-library.js' },
     { name: 'validate-device-config-examples', command: 'node scripts/validate-device-config-examples.js' },
     { name: 'validate-mqtt-ntp-lifecycle', command: 'node scripts/validate-mqtt-ntp-lifecycle.js' },
     { name: 'validate-build-matrix', command: 'node scripts/validate-build-matrix.js' },
+    { name: 'test-build-features', command: 'npm run test:build-features' },
     { name: 'validate-doc-links', command: 'node scripts/validate-doc-links.js' },
     { name: 'validate-stability-thresholds', command: 'node scripts/validate-stability-thresholds.js' },
     { name: 'validate-config-defaults', command: 'node scripts/validate-config-defaults.js' },

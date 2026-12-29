@@ -690,6 +690,14 @@ function Write-HttpRows {
     }
 }
 
+function Get-D6InputHashes {
+    return [ordered]@{
+        monitor = (Get-FileHash -LiteralPath $PSCommandPath -Algorithm SHA256 -ErrorAction Stop).Hash
+        reader = (Get-FileHash -LiteralPath (Join-Path $projectRoot 'scripts/test-device-health.js') -Algorithm SHA256 -ErrorAction Stop).Hash
+        fleet = (Get-FileHash -LiteralPath $fleetPath -Algorithm SHA256 -ErrorAction Stop).Hash
+    }
+}
+
 function Invoke-BoundCapture {
     param([object]$Device, [string[]]$Arguments)
     # Only this child receives the expected address. EOF tells it to close
@@ -709,6 +717,9 @@ function Invoke-BoundCapture {
     }) -join ' ')
     Assert-MonitorUsbIdentity -Device $Device
     $timer = [Diagnostics.Stopwatch]::StartNew()
+    $nextBeat = 60
+    $previousBeat = 0
+    $previousWall = [datetime]::UtcNow
     $child = [Diagnostics.Process]::Start($start)
     try {
         $stdout = $child.StandardOutput.ReadToEndAsync()
@@ -716,6 +727,17 @@ function Invoke-BoundCapture {
         while (!$child.WaitForExit(30000)) {
             if ($timer.Elapsed.TotalSeconds -gt $SerialSeconds + 30) { throw "Serial reader exceeded its time budget." }
             Assert-MonitorUsbIdentity -Device $Device
+            if ($pinnedSerialOnly -and $timer.Elapsed.TotalSeconds -ge $nextBeat) {
+                $now = [datetime]::UtcNow
+                $elapsed = $timer.ElapsedMilliseconds
+                Write-Event @{ t = $now.ToString('o'); type = 'd6-heartbeat'
+                    elapsedMs = $elapsed; usbMatched = $true }
+                if ($elapsed - $previousBeat -gt 90000 -or $now -le $previousWall -or
+                    ($now - $previousWall).TotalSeconds -gt 90) { throw "D6 heartbeat interrupted." }
+                $previousBeat = $elapsed
+                $previousWall = $now
+                $nextBeat += 60
+            }
         }
         if ($timer.Elapsed.TotalSeconds -gt $SerialSeconds + 30) { throw "Serial reader completed late." }
         Assert-MonitorUsbIdentity -Device $Device
@@ -748,7 +770,35 @@ function Invoke-SerialSnapshot {
         $args += "--require-sta"
         foreach ($device in $devices) { Assert-MonitorUsbIdentity -Device $device }
     }
-    if ($NoMqtt -and $PinIdentity) {
+    if ($pinnedSerialOnly) {
+        $receipt = [ordered]@{
+            started = [datetime]::UtcNow.ToString('o'); formalAcceptance = $false
+            before = Get-D6InputHashes; after = $null; inputUnchanged = $null
+            childExit = $null; resultSha256 = $null; completed = $false
+        }
+        $receiptPath = "$jsonPath.receipt.json"
+        if (Test-Path -LiteralPath $receiptPath) { throw "Capture receipt already exists." }
+        try {
+            $exitCode = Invoke-BoundCapture -Device $devices[0] -Arguments $args
+            $receipt.childExit = $exitCode
+        } finally {
+            # Parent-side evidence survives a reader failure or loss of USB.
+            # Missing end hashes mean unknown, never a claim of input drift.
+            $receipt.ended = [datetime]::UtcNow.ToString('o')
+            try {
+                $receipt.after = Get-D6InputHashes
+                $receipt.inputUnchanged = ($receipt.before | ConvertTo-Json -Compress) -ceq ($receipt.after | ConvertTo-Json -Compress)
+            } catch { $receipt.inputUnchanged = $null }
+            if (Test-Path -LiteralPath $jsonPath -PathType Leaf) {
+                try { $receipt.resultSha256 = (Get-FileHash -LiteralPath $jsonPath -Algorithm SHA256 -ErrorAction Stop).Hash }
+                catch { $receipt.resultSha256 = $null }
+            }
+            $receipt.completed = $receipt.childExit -eq 0 -and $receipt.inputUnchanged -eq $true -and !!$receipt.resultSha256
+            $receipt | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $receiptPath -Encoding UTF8
+        }
+        if (!$receipt.completed) { $exitCode = 1 }
+        $output = "Restricted serial capture exited with code $exitCode."
+    } elseif ($NoMqtt -and $PinIdentity) {
         $exitCode = Invoke-BoundCapture -Device $devices[0] -Arguments $args
         $output = "Restricted serial capture exited with code $exitCode."
     } else {
@@ -1044,7 +1094,7 @@ function Get-SerialCoverage {
         $stats[$device.Port] = [ordered]@{
             port = $device.Port; windows = 0; windowsWithoutDram = 0
             windowsWithoutLargest = 0; windowsWithoutD6 = 0
-            d6Summaries = 0; d6Skips = 0; d6MinHwmBytes = $null
+            d6Summaries = 0; d6Skips = 0; d6MinHwmBytes = $null; d6ObservedMinimumBytes = $null
             windowsWithoutD6GroupChecks = 0; windowsWithoutD6Timing = 0
             d6ValidGroups = 0; d6BadFrames = 0; d6IncompleteGroups = 0
             d6UnknownOwnerRows = 0; d6EventsOmitted = 0
@@ -1077,7 +1127,8 @@ function Get-SerialCoverage {
             }
             $stat.d6Skips += $windowSkips
             $stack = $t.taskStack
-            $lowStack = $null -ne $stack.minHwmBytes -and $stack.minHwmBytes -lt 512
+            $lowStack = ($null -ne $stack.minHwmBytes -and $stack.minHwmBytes -lt 512) -or
+                ($null -ne $stack.observedMinimumBytes -and $stack.observedMinimumBytes -lt 512)
             if ($lowStack) { $stat.d6Below512Windows++ }
             $stat.d6BootMarkers += [long]$stack.bootMarkers
             $stat.serialOverflows += [long]$t.serialOverflows
@@ -1152,6 +1203,7 @@ function Get-SerialCoverage {
             $values = @{
                 dramMinimum = $t.dramFree.min; largestMinimum = $t.largestBlock.min
                 d6MinHwmBytes = $t.taskStack.minHwmBytes
+                d6ObservedMinimumBytes = $stack.observedMinimumBytes
             }
             foreach ($key in $values.Keys) {
                 if ($null -ne $values[$key] -and ($null -eq $stat[$key] -or $values[$key] -lt $stat[$key])) {

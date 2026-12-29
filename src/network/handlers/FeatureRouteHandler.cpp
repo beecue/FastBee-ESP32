@@ -5,19 +5,20 @@
  *   GET  /api/features/status    全量功能状态 JSON
  *   POST /api/features/config    保存配置（不重启）
  *   POST /api/features/apply     保存配置 + 3 秒后重启
- *   POST /api/features/estimate  预估启用后的 Flash/RAM 占用（不保存）
+ *   POST /api/features/estimate  编译功能的 Flash 估值和配置后的 RAM 需求（不保存）
  */
 
 #include "network/handlers/FeatureRouteHandler.h"
 
 #include <ArduinoJson.h>
-#include <memory>
+#include <cstdlib>
+#include <cstring>
 #include <new>
 #include "network/FeatureStatusResponse.h"
 
 #include "core/FeatureFlags.h"
 #include "core/RuntimeFeatureManager.h"
-#if FASTBEE_ENABLE_AUDIO
+#if FASTBEE_ENABLE_AUDIO || FASTBEE_ENABLE_SD_AUDIO
 #include "core/AudioService.h"
 #endif
 #if FASTBEE_ENABLE_RULE_SCRIPT
@@ -28,23 +29,31 @@
 #endif
 #include "network/NetworkManager.h"
 #include "network/WebHandlerContext.h"
+#if FASTBEE_ENABLE_CAMERA
+#include "CameraRoutes.h"
+#endif
 #include "network/handlers/HandlerUtils.h"
 #if FASTBEE_ENABLE_SCREEN_UI
 #include "screen/ScreenRuntime.h"
 #endif
 #include "systems/LoggerSystem.h"
+#include "systems/ConfigTransaction.h"
 #include "systems/SystemRebooter.h"
 
 namespace {
-// body 缓冲区挂在 request->_tempObject 上（ESPAsyncWebServer 约定的处理器私有槽位）
-using BodyBuffer = std::unique_ptr<String>;
+// ESPAsyncWebServer calls free(_tempObject) if middleware rejects a request
+// or the client disconnects. Keep the header and payload in one allocation.
+struct BodyBuffer {
+    size_t expected;
+    size_t used;
+};
 
 BodyBuffer* bodyOf(AsyncWebServerRequest* request) {
     return static_cast<BodyBuffer*>(request->_tempObject);
 }
 
 void releaseBody(AsyncWebServerRequest* request) {
-    delete bodyOf(request);
+    free(request->_tempObject);
     request->_tempObject = nullptr;
 }
 
@@ -90,7 +99,45 @@ void appendRuleScriptApplyState(JsonObject data) {
 FeatureRouteHandler::FeatureRouteHandler(WebHandlerContext* ctx) : ctx(ctx) {}
 
 void FeatureRouteHandler::setupRoutes(AsyncWebServer* server) {
-#if FASTBEE_ENABLE_AUDIO
+#if FASTBEE_ENABLE_CAMERA
+    auto cameraGet = [this, server](const char* path, const char* action) {
+        server->on(path, HTTP_GET, [this, action](AsyncWebServerRequest* request) {
+            if (ctx->requireAuth(request)) FastBee::Camera::channelRequest(*ctx, request, action);
+        });
+    };
+    auto cameraPost = [this, server](const char* path, const char* action) {
+        server->on(path, HTTP_POST, [this, action](AsyncWebServerRequest* request) {
+            if (!ctx->requireAuth(request) || !ctx->requireSameOrigin(request) ||
+                (strcmp(action, "preview") && !ctx->requireDeveloperMode(request))) {
+                releaseBody(request);
+                return;
+            }
+            if (!request->contentLength() ||
+                request->contentLength() > FastBee::Camera::ChannelSettings::MaxBytes ||
+                !request->contentType().startsWith("application/json")) {
+                releaseBody(request);
+                ctx->sendBadRequest(request, "CAMERA_BODY_INVALID");
+                return;
+            }
+            JsonDocument doc;
+            if (!parseBody(request, doc)) return;
+            FastBee::Camera::channelRequest(*ctx, request, action, doc.as<JsonObjectConst>());
+        }, nullptr, [this](AsyncWebServerRequest* request, uint8_t* data, size_t len,
+                           size_t index, size_t total) {
+            if (request->contentLength() <= FastBee::Camera::ChannelSettings::MaxBytes)
+                accumulateBody(request, data, len, index, total);
+        });
+    };
+    cameraGet("/api/camera/capabilities", "capabilities");
+    cameraGet("/api/camera/config", "config");
+    cameraGet("/api/camera/status", "status");
+#if FASTBEE_HIWONDER_CAMERA_TRIAL && defined(ESP_PLATFORM)
+    cameraPost("/api/camera/preview", "preview");
+#endif
+    cameraPost("/api/camera/config", "save");
+    cameraPost("/api/camera/stop", "stop");
+#endif
+#if FASTBEE_ENABLE_AUDIO || FASTBEE_ENABLE_SD_AUDIO
     // Playback only. A remote caller cannot set a microphone permit, retrieve a
     // clip or simulate a physical contact. No output is retried after failure.
     server->on("/api/features/audio", HTTP_POST, [this](AsyncWebServerRequest* request) {
@@ -105,6 +152,24 @@ void FeatureRouteHandler::setupRoutes(AsyncWebServer* server) {
         }
         const String command = request->getParam("command", true)->value();
         auto& audio = FastBee::AudioService::instance();
+#if FASTBEE_ENABLE_SD_AUDIO
+        if (command == "stop") {
+            audio.stopSdPlayback();
+        } else if (command == "sdplay") {
+            if (!audio.requestSdPlayback()) {
+                ctx->sendError(request, 409, "SD_AUDIO_NOT_ACCEPTED");
+                return;
+            }
+        } else if (command != "status") {
+            ctx->sendBadRequest(request, "AUDIO_COMMAND_INVALID");
+            return;
+        }
+        JsonDocument data;
+        data["enabled"] = FastBee::RuntimeFeatureManager::instance().shouldEnable("sdAudio");
+        data["active"] = audio.sdPlaybackActive();
+        data["state"] = audio.sdPlaybackState();
+        data["accepted"] = command != "status";
+#else
         bool accepted = true;
         if (command == "stop") {
             audio.stopAndRevoke();
@@ -129,6 +194,7 @@ void FeatureRouteHandler::setupRoutes(AsyncWebServer* server) {
         data["state"] = audio.toneState();
         data["micPermitMs"] = audio.micPermitRemainingMs();
         if (const char* error = audio.error()) data["lastError"] = error;
+#endif
         ctx->sendSuccess(request, data);
     });
 #endif
@@ -175,10 +241,12 @@ void FeatureRouteHandler::setupRoutes(AsyncWebServer* server) {
                 if (enabled.length() != 1 || (enabled != "0" && enabled != "1")) {
                     ctx->sendBadRequest(request, "VOICE_INVALID_COMMAND"); return;
                 }
-                const bool allow = enabled == "1";
-                if ((allow && (!mgr.shouldEnable("voiceChat") || !mgr.shouldEnable("audio") ||
-                               !audio.enabled() || !audio.voiceBindingStatus().bound)) ||
-                    !audio.setWakeHandsFree(allow)) {
+                // A stale web toggle, queued request or retry must not grant
+                // hands-free capture. Opt out remains available immediately.
+                if (enabled == "1") {
+                    ctx->sendError(request, 409, "请在触屏语音页按住确认键 2 秒开启免提"); return;
+                }
+                if (!audio.setWakeHandsFree(false)) {
                     ctx->sendError(request, 409, "WAKE_NOT_READY"); return;
                 }
             }
@@ -283,30 +351,47 @@ void FeatureRouteHandler::setupRoutes(AsyncWebServer* server) {
 
 void FeatureRouteHandler::accumulateBody(AsyncWebServerRequest* request, uint8_t* data,
                                          size_t len, size_t index, size_t total) {
-    if (total > kMaxBodyBytes) {
-        // 超限：丢弃并标记（finalize 阶段统一报错）
+    BodyBuffer* body = bodyOf(request);
+    if (!body) {
+        const size_t expected = request->contentLength();
+        if (!expected || expected > kMaxBodyBytes) return;
+        void* block = malloc(sizeof(BodyBuffer) + expected);
+        if (!block) return;
+        body = new (block) BodyBuffer{expected, 0};
+        request->_tempObject = body;
+    }
+    // An invalid fragment poisons the whole request, even if another
+    // first fragment or the missing bytes arrive later.
+    if (!data || !len || !body->expected || total != body->expected ||
+        index != body->used || index > total || len > total - index) {
+        body->expected = 0;
         return;
     }
-    if (index == 0) {
-        request->_tempObject = new BodyBuffer(std::make_unique<String>());
-        (*bodyOf(request))->reserve(total);
-    }
-    BodyBuffer* body = bodyOf(request);
-    if (body) {
-        (*body)->concat(reinterpret_cast<const char*>(data), len);
-    }
+    memcpy(reinterpret_cast<uint8_t*>(body + 1) + index, data, len);
+    body->used += len;
 }
 
 bool FeatureRouteHandler::parseBody(AsyncWebServerRequest* request, JsonDocument& doc) {
-    BodyBuffer* body = bodyOf(request);
-    if (!body || (*body)->isEmpty()) {
-        releaseBody(request);
-        ctx->sendBadRequest(request, "Missing JSON body");
+    const BodyBuffer* body = bodyOf(request);
+    const size_t size = request->contentLength();
+    if (size && size <= kMaxBodyBytes && !body) {
+        ctx->sendError(request, 503, "Feature body unavailable");
         return false;
     }
-    DeserializationError err = deserializeJson(doc, (*body)->c_str(), (*body)->length());
-    // ArduinoJson 默认深拷贝字符串，解析完成后即可释放原始 body
+    if (!body || !size || size != body->expected || body->used != size) {
+        releaseBody(request);
+        ctx->sendBadRequest(request, "Missing or incomplete JSON body");
+        return false;
+    }
+    // Only the const ArduinoJson input overload copies strings into the
+    // document. Release the wire buffer before storage or driver callbacks.
+    const char* bytes = reinterpret_cast<const char*>(body + 1);
+    DeserializationError err = deserializeJson(doc, bytes, size);
     releaseBody(request);
+    if (err == DeserializationError::NoMemory || doc.overflowed()) {
+        ctx->sendError(request, 503, "Feature JSON unavailable");
+        return false;
+    }
     if (err) {
         ctx->sendBadRequest(request, String("Invalid JSON: ") + err.c_str());
         return false;
@@ -317,12 +402,24 @@ bool FeatureRouteHandler::parseBody(AsyncWebServerRequest* request, JsonDocument
 FeatureRouteHandler::PersistResult FeatureRouteHandler::persistFeatureUpdate(
     const JsonDocument& doc) {
     auto& mgr = FastBee::RuntimeFeatureManager::instance();
+    std::unique_lock<std::recursive_mutex> transaction(FastBee::ConfigTransaction::mutex());
+#if FASTBEE_ENABLE_CAMERA
+    const auto camera = doc["features"]["camera"];
+    if (!camera.isUnbound() && !camera["enabled"].is<bool>()) return PersistResult::NO_VALID_ENTRIES;
+    const auto* slot = camera.isUnbound() ? nullptr : FastBee::Camera::compiledSlot();
+    const bool cameraEnabled = camera["enabled"].as<bool>();
+    // Block new work before storage I/O. A failed disable remains in force
+    // until an explicit save. A tentative enable must survive both writes.
+    if (slot && (!cameraEnabled || !mgr.isUserEnabled("camera")))
+        slot->owner->holdForDisable(!cameraEnabled);
+#endif
     const bool previousMDNS = mgr.isUserEnabled("mdns");
 #if FASTBEE_ENABLE_SCREEN_UI
     const bool previousScreenPanel = mgr.isUserEnabled("screenPanel");
 #endif
-    FastBee::RuntimeFeatureManager::UserConfigSnapshot previousState;
-    const auto updateResult = mgr.updateAndSave(doc, &previousState);
+    FastBee::RuntimeFeatureManager::UserConfigSnapshot pending;
+    bool configuredMDNS = previousMDNS;
+    const auto updateResult = mgr.savePendingUpdate(doc, pending, &configuredMDNS);
     if (updateResult == FastBee::RuntimeFeatureManager::ConfigUpdateResult::NO_VALID_ENTRIES) {
         return PersistResult::NO_VALID_ENTRIES;
     }
@@ -330,7 +427,13 @@ FeatureRouteHandler::PersistResult FeatureRouteHandler::persistFeatureUpdate(
         return PersistResult::FEATURE_SAVE_FAILED;
     }
 
+    bool mirrorChanged = false;
     auto applyRuntimeSideEffects = [&]() {
+#if FASTBEE_ENABLE_CAMERA
+        if (slot) slot->owner->featureSaved(cameraEnabled);
+#endif
+        transaction.unlock();
+        if (mirrorChanged) ctx->networkManager->applyMDNSConfig();
         // Apply only after both persistent configuration writes succeed.
         // The registry changes immediately, so the logger must follow it even
         // when screenPanel did not change. shouldEnable retains memory guards.
@@ -369,28 +472,21 @@ FeatureRouteHandler::PersistResult FeatureRouteHandler::persistFeatureUpdate(
 #endif
     };
 
-    const bool configuredMDNS = mgr.isUserEnabled("mdns");
-    if (ctx && ctx->networkManager) {
-        if (ctx->networkManager->getConfig().enableMDNS == configuredMDNS) {
-            applyRuntimeSideEffects();
-            return PersistResult::SAVED;
+    const bool mirrored = ctx && ctx->networkManager
+        ? ctx->networkManager->saveMDNSMirror(configuredMDNS, mirrorChanged)
+        : configuredMDNS == previousMDNS;
+    if (mirrored) {
+        if (!mgr.restoreUserConfig(pending)) {
+            mgr.loadConfig();
+            return PersistResult::FEATURE_SAVE_FAILED;
         }
-        WiFiConfig networkConfig = ctx->networkManager->getConfig();
-        networkConfig.enableMDNS = configuredMDNS;
-        if (ctx->networkManager->updateConfig(networkConfig, true)) {
-            applyRuntimeSideEffects();
-            return PersistResult::SAVED;
-        }
-    } else if (configuredMDNS == previousMDNS) {
-        // Non-mDNS feature updates do not require the compatibility mirror.
         applyRuntimeSideEffects();
         return PersistResult::SAVED;
     }
 
-    // The feature file was already committed.  Restore it when the network
-    // compatibility mirror cannot be committed, then re-read disk if even the
-    // rollback write fails so live state always reflects the surviving file.
-    if (!mgr.restoreUserConfig(previousState) || !mgr.saveCurrentConfig()) {
+    // Live admission never changed. Restore that snapshot on disk and re-read
+    // the surviving generation only if the rollback write also failed.
+    if (!mgr.saveCurrentConfig()) {
         LOGGER.error("[FeatureCfg] Failed to roll back after mDNS mirror save failure");
         mgr.loadConfig();
     }
@@ -423,12 +519,29 @@ void FeatureRouteHandler::handleApply(AsyncWebServerRequest* request) {
 }
 
 void FeatureRouteHandler::handleUpdate(AsyncWebServerRequest* request, bool reboot) {
-    if (!ctx->requireAuth(request)) return;
+    if (!ctx->requireAuth(request)) {
+        releaseBody(request);
+        return;
+    }
 
     JsonDocument doc;
     if (!parseBody(request, doc)) return;
 
+#if FASTBEE_ENABLE_CAMERA
+    if (!doc["features"]["camera"].isUnbound() &&
+        (!ctx->requireSameOrigin(request) || !ctx->requireDeveloperMode(request))) return;
+#endif
+#if FASTBEE_ENABLE_WIFI_CSI
+    if (!doc["features"]["wifiCsi"].isUnbound() && !ctx->requireSameOrigin(request)) return;
+#elif FASTBEE_ENABLE_ESP_NOW
+    if (!doc["features"]["espNow"].isUnbound() && !ctx->requireSameOrigin(request)) return;
+#endif
     const PersistResult result = persistFeatureUpdate(doc);
+#if FASTBEE_ENABLE_CAMERA
+    const auto* stopping = doc["features"]["camera"]["enabled"].is<bool>() &&
+                           !doc["features"]["camera"]["enabled"].as<bool>()
+        ? FastBee::Camera::compiledSlot() : nullptr;
+#endif
     const char* errorMessage = nullptr;
     if (result == PersistResult::NO_VALID_ENTRIES) {
         errorMessage = "No valid feature entries";
@@ -438,6 +551,9 @@ void FeatureRouteHandler::handleUpdate(AsyncWebServerRequest* request, bool rebo
         errorMessage = "Failed to synchronize mDNS compatibility config";
     }
     if (errorMessage) {
+#if FASTBEE_ENABLE_CAMERA
+        if (stopping) errorMessage = "CAMERA_DISABLE_NOT_SAVED";
+#endif
         ctx->sendError(request, result == PersistResult::NO_VALID_ENTRIES ? 400 : 500,
                        errorMessage);
         return;
@@ -452,8 +568,18 @@ void FeatureRouteHandler::handleUpdate(AsyncWebServerRequest* request, bool rebo
     if (reboot) {
         data["rebootIn"] = 3;
     } else {
-        doc["message"] = "Feature config saved (reboot required to apply)";
-        data["requiresRestart"] = true;
+        // Report all pending owners, including an earlier save in this boot.
+        // No pending restart is not a claim that an instance was released.
+        bool restart = FastBee::RuntimeFeatureManager::instance().hasPendingRestart();
+#if FASTBEE_ENABLE_CAMERA
+        if (stopping) {
+            restart = restart || stopping->owner->releaseStuck();
+            data["camera"]["requested"] = false;
+            data["camera"]["cleanupPending"] = !stopping->owner->disableComplete();
+        }
+#endif
+        doc["message"] = restart ? "Feature config saved (reboot required to apply)" : "Feature config saved";
+        data["requiresRestart"] = restart;
     }
     appendFileLoggingApplyState(data);
 #if FASTBEE_ENABLE_RULE_SCRIPT
@@ -469,7 +595,10 @@ void FeatureRouteHandler::handleUpdate(AsyncWebServerRequest* request, bool rebo
 }
 
 void FeatureRouteHandler::handleEstimate(AsyncWebServerRequest* request) {
-    if (!ctx->requireAuth(request)) return;
+    if (!ctx->requireAuth(request)) {
+        releaseBody(request);
+        return;
+    }
 
     JsonDocument doc;
     if (!parseBody(request, doc)) return;

@@ -76,7 +76,12 @@ using ModbusDirectControlCallback = std::function<bool(const String& sensorId, c
 // Modbus 动态事件列表填充
 using ModbusDynamicEventsCallback = std::function<void(JsonArray& arr)>;
 // MQTT 设备事件上报回调：(eventId, eventName, eventData) → true=已发布
+#if FASTBEE_ENABLE_CAMERA
+using MqttEventPublishCallback = std::function<bool(const String&, const String&, const String&,
+                                                    const FastBee::UartEventOrigin* cameraOrigin)>;
+#else
 using MqttEventPublishCallback = std::function<bool(const String& eventId, const String& eventName, const String& eventData)>;
+#endif
 
 // Keep the operation lifecycle bounded without reserving six inline traces on
 // devices that have never executed a rule. Allocation is explicit and fallible;
@@ -150,6 +155,14 @@ public:
     // after dropping the remote lock; rule execution and observations continue.
     bool getWeatherRuleReferences(std::vector<String>& references, bool reserve = false) const;
     void releaseWeatherRuleReferences();
+#if FASTBEE_ENABLE_CAMERA
+    // Called by the slot owner under the configuration transaction. Never
+    // wait for a rule mutation from the peripheral/owner lock hierarchy.
+    bool cameraRulesAllowRemoval(const char* peripheralId) const;
+    bool cameraTriggerMask(const char* peripheralId, uint8_t& mask) const;
+    bool cameraRuleSummary(const char* peripheralId, JsonObject entry) const;
+    bool changeCameraTemplate(const PeriphExecRule& candidate, String& errorMsg);
+#endif
     bool enableRule(const String& id);
     bool disableRule(const String& id);
     bool enableRuleAndSave(const String& id, String& errorMsg);
@@ -415,6 +428,10 @@ public:
     void checkTimerTriggers(unsigned long now, bool modbusAvailable);
 
     // 事件匹配分发（内部使用）
+#if FASTBEE_ENABLE_CAMERA
+    // Pass to CameraSlotOwner::tick. No implicit DEVICE_EVENT publication.
+    static void cameraEvent(const char* eventId, uint32_t count, const FastBee::UartEventOrigin& origin);
+#endif
     void dispatchEventMatchedRules(const String& eventId, const String& eventData,
                                    const FastBee::UartEventOrigin& uartOrigin = {});
 
@@ -453,6 +470,9 @@ private:
     std::atomic<bool> _thermostatShutdown{false};
 
     enum class RuleMutationType : uint8_t {
+#if FASTBEE_ENABLE_CAMERA
+        CAMERA_LINK,
+#endif
         ADD,
         UPDATE,
         REMOVE,
@@ -496,6 +516,11 @@ private:
     bool writeConfigurationLocked(const RuleMap& sourceRules, const String& irKeys);
     bool _configurationRestartPending = false;
     bool _configurationLoadFailed = false;
+#if FASTBEE_ENABLE_CAMERA
+    // Protected by _rulesMutex. A RAM-only edit can remove a reference still
+    // present on flash. Only a successful load/commit restores certainty.
+    bool _cameraReferencesKnown = false;
+#endif
     mutable bool _weatherReferenceLease = false;
     const char* configurationWriteError() const {
         return _weatherReferenceLease ? "WEATHER_MIGRATION_BUSY" :

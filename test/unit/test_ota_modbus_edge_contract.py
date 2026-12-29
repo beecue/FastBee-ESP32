@@ -125,11 +125,53 @@ class OtaModbusEdgeContractTests(unittest.TestCase):
         self.assertLess(claim, update_begin)
         self.assertLess(update_begin, session_active)
         self.assertLess(session_active, release)
-        self.assertEqual(4, begin.count("releaseStartClaim();"))
+        self.assertRegex(
+            begin,
+            r"portENTER_CRITICAL\(&s_otaSpawnMux\);\s*"
+            r"const bool busy = otaInProgress \|\| s_otaSessionStarting;\s*"
+            r"if \(!busy\) s_otaSessionStarting = true;\s*"
+            r"portEXIT_CRITICAL\(&s_otaSpawnMux\);",
+        )
+        self.assertRegex(
+            begin,
+            r"portENTER_CRITICAL\(&s_otaSpawnMux\);\s*otaInProgress = true;\s*"
+            r"s_otaSessionStarting = false;\s*portEXIT_CRITICAL\(&s_otaSpawnMux\);",
+        )
         self.assertIn(
             "otaInProgress || s_otaSessionStarting || s_otaUrlTaskActive",
             async_start,
         )
+
+    def test_ota_rejections_release_only_the_callers_start_claim(self):
+        begin = function_body(
+            OTA_MANAGER, "bool OTAManager::beginOTA", "size_t OTAManager::writeData"
+        )
+        busy = function_body(begin, "if (busy)", "}")
+        self.assertIn("return false;", busy)
+        self.assertNotIn("releaseStartClaim", busy)
+        self.assertNotIn("s_otaSessionStarting = false", busy)
+        self.assertRegex(
+            function_body(begin, "auto releaseStartClaim", "}"),
+            r"portENTER_CRITICAL\(&s_otaSpawnMux\);\s*s_otaSessionStarting = false;\s*"
+            r"portEXIT_CRITICAL\(&s_otaSpawnMux\);",
+        )
+
+        # The source includes a conditional radio rejection in addition to the common paths.
+        guards = (
+            "if (rejectForWifiTrial())",
+            "if (!otaPartition)",
+            "if (!checkMemoryGate(&reason))",
+            "if (expectedSize > 0 && expectedSize > maxSketchSpace)",
+            "if (!Update.begin(",
+        )
+        claimed = function_body(begin, "auto releaseStartClaim", "otaInProgress = true")
+        for guard in guards:
+            with self.subTest(guard=guard):
+                branch = function_body(claimed, guard, "}")
+                self.assertRegex(branch, r"releaseStartClaim\(\);\s*return false;\s*$")
+        self.assertLess(claimed.index("rejectForWifiTrial()"), claimed.index("Update.begin("))
+        self.assertEqual(begin.count("releaseStartClaim();"), len(guards))
+        self.assertEqual(begin.count("return false;"), len(guards) + 1)
 
 
 if __name__ == "__main__":

@@ -39,6 +39,7 @@ private:
     struct ResponseCache {
         std::shared_ptr<String> json;
         unsigned long timestamp;
+        uint32_t enabledMask = 0;
         bool valid;
         ResponseCache() : timestamp(0), valid(false) {}
     };

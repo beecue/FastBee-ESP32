@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import pathlib
 import re
+import subprocess
 import unittest
 
 
@@ -31,6 +32,9 @@ SECTION_PATHS = {
 
 
 class AiMcpConnectorContractTests(unittest.TestCase):
+    def test_binding_and_capability_budget(self):
+        subprocess.run(["node", "test/unit/test_mcp_bindings.cjs"], cwd=ROOT, check=True)
+
     def test_token_only_lives_in_session_storage(self):
         self.assertIn("sessionStorage", SOURCE)
         self.assertIn("fastbee.mcp.connector.session", SOURCE)
@@ -118,7 +122,9 @@ class AiMcpConnectorContractTests(unittest.TestCase):
         self.assertIn("MQTT_TEST_POLL_INTERVAL_MS", pollBody)
         self.assertIn("MQTT_TEST_MAX_WAIT_MS", pollBody)
         self.assertIn("MQTT_TEST_TIMEOUT", pollBody)
-        self.assertIn("deadlineAt", pollBody)
+        self.assertIn("generation === sessionGeneration", pollBody)
+        self.assertIn("_expiresAt(job)", pollBody)
+        self.assertIn("Math.min(job.deadlineAt ?? Infinity, job.leaseExpiresAt ?? Infinity)", SOURCE)
         # 结果按真实结局表达：连接失败不等于成功
         self.assertIn("MQTT_CONNECT_FAILED", pollBody)
         # 启动响应必须有显式 started + 合法 testId
@@ -317,18 +323,19 @@ class AiMcpConnectorContractTests(unittest.TestCase):
                                  SOURCE, re.DOTALL)
         self.assertIsNotNone(pair_fn)
         self.assertIsNotNone(generated_fn)
-        self.assertIn("_collectDeviceInfo()", pair_fn.group(1))
-        self.assertIn("_collectDeviceInfo()", generated_fn.group(1))
-        self.assertIn("'/connector/v1/pair'", pair_fn.group(1))
-        self.assertIn("'/connector/v1/device-pair'", generated_fn.group(1))
+        self.assertIn("_pairRequest(cloudBase, code, false, authorizationCode)", pair_fn.group(1))
+        self.assertIn("_pairRequest(cloudBase, code, true)", generated_fn.group(1))
         self.assertNotIn("authorizationCode", generated_fn.group(1))
-        # 共享的配对请求段：配对码只进请求正文，成功响应沿用现有 pair 视图
-        # （connectorToken/tokenExpiresAt/sessionExpiresAt/deviceId）
-        self.assertIn("_pairRequest(base,", pair_fn.group(1))
-        self.assertIn("_pairRequest(base,", generated_fn.group(1))
-        request_fn = re.search(r"function _pairRequest\(base, path, code, device, selfService\)\s*\{(.*?)\n    \}",
+        request_fn = re.search(r"function _pairRequest\(cloudBase, code, selfService, authorizationCode\)\s*\{(.*?)\n    \}",
                                SOURCE, re.DOTALL)
         self.assertIsNotNone(request_fn)
+        request = request_fn.group(1)
+        self.assertIn("_collectDeviceInfo()", request)
+        self.assertIn("selfService ? '/connector/v1/device-pair' : '/connector/v1/pair'", request)
+        self.assertIn("if (!selfService) device.authorizationCode = authorizationCode;", request)
+        self.assertIn("if (pairController) pairController.abort()", request)
+        self.assertLess(request.index("controller.signal.aborted"), request.index("_cloudPost("))
+        self.assertGreater(request.rindex("controller.signal.aborted"), request.index("_cloudPost("))
         self.assertIn("origin: window.location.origin", request_fn.group(1))
         self.assertIn("_openPairSession(base, resp.body", request_fn.group(1))
 
@@ -358,9 +365,9 @@ class AiMcpConnectorContractTests(unittest.TestCase):
                                  SOURCE, re.DOTALL)
         pair_fn = re.search(r"function pair\(cloudBase, code, authorizationCode\)\s*\{(.*?)\n    \}",
                             SOURCE, re.DOTALL)
-        self.assertIn("_pairRequest(base, '/connector/v1/device-pair', code, device, true)",
+        self.assertIn("_pairRequest(cloudBase, code, true)",
                       generated_fn.group(1))
-        self.assertIn("_pairRequest(base, '/connector/v1/pair', code, device)", pair_fn.group(1))
+        self.assertIn("_pairRequest(cloudBase, code, false, authorizationCode)", pair_fn.group(1))
         self.assertNotIn("true)", pair_fn.group(1).replace("=== true", ""))
         open_session = re.search(r"function _openPairSession\(base, body, fallbackDeviceId, selfService\)\s*\{(.*?)\n    \}",
                                  SOURCE, re.DOTALL)

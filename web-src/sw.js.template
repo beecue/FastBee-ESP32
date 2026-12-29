@@ -23,10 +23,8 @@ function withCacheTimestamp(response) {
 }
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(PRECACHE_URLS))
-  );
-  self.skipWaiting();
+  // Let the page's serial queue drive every transfer, including the first visit.
+  event.waitUntil(self.skipWaiting());
 });
 
 self.addEventListener('activate', (event) => {
@@ -35,7 +33,7 @@ self.addEventListener('activate', (event) => {
       Promise.all(
         names.filter((n) => n.startsWith('fastbee-') && n !== CACHE_NAME).map((n) => caches.delete(n))
       )
-    ).then(() => self.clients.claim())
+    ).then(() => caches.open(CACHE_NAME)).then(() => self.clients.claim())
   );
 });
 
@@ -45,6 +43,11 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin || (url.search && !/^\?v=[\w.-]+$/.test(url.search))) return;
   const entry = url.pathname === '/' || url.pathname === '/index.html';
+  // An older controller may serve a freshly navigated page until activation.
+  // Never put its versioned resources in the old cache (or vice versa).
+  if (url.search && CACHE_NAME.startsWith('fastbee-static-v') &&
+      CACHE_NAME !== 'fastbee-static-v' + url.search.slice(3)) return;
+  if (!entry && !url.search && url.pathname.endsWith('.html')) return;
   // Never intercept live configuration, session or state requests. A failed
   // API call must not return a previous response or the application shell.
   if (!entry && !/^\/(?:js|css|pages|assets)\/[\w./-]+\.(?:js|css|html|png|ico)$/.test(url.pathname)) return;
@@ -52,7 +55,18 @@ self.addEventListener('fetch', (event) => {
     const cache = await caches.open(CACHE_NAME).catch(() => null);
     if (!cache) return fetch(request);
     if (entry) {
-      try { return await fetch(request); }
+      try {
+        const response = await fetch(request);
+        if (event.waitUntil && response.status === 200 && !response.redirected &&
+            !/no-store|private/i.test(response.headers.get('cache-control') || '')) {
+          const copy = response.clone();
+          // A new release can already be online while this worker is active.
+          event.waitUntil(response.clone().text().then(html => {
+            if (html.includes(CACHE_NAME.slice('fastbee-static-v'.length))) return cache.put('/', copy);
+          }).catch(() => {}));
+        }
+        return response;
+      }
       catch (error) { return (await cache.match('/')) || Promise.reject(error); }
     }
     const cached = await cache.match(request);

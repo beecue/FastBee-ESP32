@@ -1,373 +1,441 @@
-/**
- * @file BLEProvisioner.cpp
- * @brief BLE 蓝牙配网管理器实现（NimBLE-Arduino 2.x）
- *
- * 服务/特征值 UUID 与历史蓝牙配网示例保持一致（Nordic UART Service），
- * 手机端写入 RX 特征值的 JSON：
- *   {"ssid":"...","password":"...","userId":"...","deviceNum":"...","extra":"..."}
- * 配网成功后通过 TX 特征值 notify "true"/"false" 结果。
- */
-
 #include "network/BLEProvisioner.h"
 
 #if FASTBEE_ENABLE_BLE
-
-#include <NimBLEDevice.h>
-#include <LittleFS.h>
-
+#include <WiFi.h>
+#include <atomic>
+#include <mutex>
+#include <esp_heap_caps.h>
+#include <esp_random.h>
+#include <esp_wifi.h>
+#include <esp32-hal-bt-mem.h>
+#include <nimble/nimble_port.h>
+#include <host/ble_hs.h>
+#include <host/ble_sm.h>
+#include <services/gap/ble_svc_gap.h>
+#include <services/gatt/ble_svc_gatt.h>
+#include "core/RuntimeFeatureManager.h"
+#include "network/BLEProvisionTypes.h"
+#include "network/BleProvisionWindow.h"
+#include "network/BleWifiPacket.h"
 #include "network/NetworkManager.h"
-#include "network/handlers/ProvisionRouteHandler.h"
-#include "systems/LoggerSystem.h"
+#include "systems/ConfigTransaction.h"
 
-// BLE UART 透传服务 UUID（与历史示例及手机端 App 兼容）
-static const char* BLE_PROV_SERVICE_UUID = "6E400001-B5A3-F393-E0A9-E50E24DCCA9F";
-static const char* BLE_PROV_RX_CHAR_UUID = "6E400002-B5A3-F393-E0A9-E50E24DCCA9F";  // 手机写入
-static const char* BLE_PROV_TX_CHAR_UUID = "6E400003-B5A3-F393-E0A9-E50E24DCCA9F";  // 结果通知
+#if !CONFIG_BT_NIMBLE_ENABLED || !CONFIG_BT_NIMBLE_SM_SC || !CONFIG_BT_NIMBLE_GATT_SERVER
+#error "Secure provisioning requires the locked ESP-IDF NimBLE host"
+#endif
+#if CONFIG_BT_NIMBLE_LOG_LEVEL_DEBUG || CONFIG_BT_NIMBLE_SM_SC_DEBUG_KEYS
+#error "Debug logging and debug keys must be disabled"
+#endif
 
-static const char* DEVICE_CONFIG_FILE = "/config/device.json";
+namespace {
+using Window = FastBee::BleProvisionWindow;
+using State = Window::State;
+constexpr uint32_t internal8 = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+bool headroom(size_t total, size_t contiguous) {
+    return heap_caps_get_free_size(internal8) >= total &&
+           heap_caps_get_largest_free_block(internal8) >= contiguous;
+}
+bool allowed(const WiFiConfig& cfg) {
+    if (cfg.mode != NetworkMode::NETWORK_AP || cfg.networkType != NetworkType::NET_WIFI ||
+        !cfg.staSSID.isEmpty() || !cfg.staPassword.isEmpty() || !cfg.networks.empty() ||
+        cfg.apPassword.length() < 12 || WiFi.getMode() != WIFI_MODE_AP ||
+        WiFi.status() == WL_CONNECTED) return false;
+    wifi_config_t live{};
+    const bool match = esp_wifi_get_config(WIFI_IF_AP, &live) == ESP_OK &&
+        (live.ap.authmode == WIFI_AUTH_WPA2_PSK || live.ap.authmode == WIFI_AUTH_WPA3_PSK ||
+         live.ap.authmode == WIFI_AUTH_WPA2_WPA3_PSK) &&
+        strnlen(reinterpret_cast<const char*>(live.ap.password), sizeof(live.ap.password)) ==
+            cfg.apPassword.length() &&
+        !memcmp(live.ap.password, cfg.apPassword.c_str(), cfg.apPassword.length());
+    volatile uint8_t* clear = live.ap.password;
+    for (size_t i = 0; i < sizeof(live.ap.password); ++i) clear[i] = 0;
+    return match;
+}
 
-// ---------------------------------------------------------------------------
-// NimBLE 回调（运行在 NimBLE 宿主任务小栈上，仅置标志/拷贝数据）
-// ---------------------------------------------------------------------------
-class BleProvServerCallbacks : public NimBLEServerCallbacks {
+// Single controller. No SDK callback holds a pointer into a Web request, a
+// manager or a task stack. Only update() owns network changes and notification.
+portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
+class Guard {
 public:
-    explicit BleProvServerCallbacks(BLEProvisioner* owner) : owner(owner) {}
-
-    void onConnect(NimBLEServer* pServer, NimBLEConnInfo& connInfo) override {
-        (void)pServer;
-        (void)connInfo;
-        owner->_onClientConnect();
-    }
-
-    void onDisconnect(NimBLEServer* pServer, NimBLEConnInfo& connInfo, int reason) override {
-        (void)pServer;
-        (void)connInfo;
-        (void)reason;
-        owner->_onClientDisconnect();
-    }
-
-private:
-    BLEProvisioner* owner;
+    Guard() { portENTER_CRITICAL(&mux); }
+    ~Guard() { portEXIT_CRITICAL(&mux); }
+    Guard(const Guard&) = delete;
 };
-
-class BleProvRxCallbacks : public NimBLECharacteristicCallbacks {
-public:
-    explicit BleProvRxCallbacks(BLEProvisioner* owner) : owner(owner) {}
-
-    void onWrite(NimBLECharacteristic* pCharacteristic, NimBLEConnInfo& connInfo) override {
-        (void)connInfo;
-        NimBLEAttValue value = pCharacteristic->getValue();
-        if (value.size() > 0) {
-            owner->_onRxData(reinterpret_cast<const char*>(value.data()), value.size());
+Window window;
+uint32_t passkey;
+uint32_t generation, drainingSince;
+char advertised[18];
+bool subscribed, notified, retiring, cleanupPending, passkeyIssued;
+std::atomic<bool> hostDone{false};
+std::atomic<bool> sending{false};
+uint16_t txHandle;
+ble_gatt_chr_def chars[3]{};
+ble_gatt_svc_def services[2]{};
+// Nordic UART, in NimBLE's little-endian representation.
+constexpr ble_uuid128_t uuid(uint8_t last) {
+    return {{BLE_UUID_TYPE_128}, {0x9e,0xca,0xdc,0x24,0x0e,0xe5,0xa9,0xe0,
+                                  0x93,0xf3,0xa3,0xb5,last,0x00,0x40,0x6e}};
+}
+constexpr auto serviceId = uuid(1), rxId = uuid(2), txId = uuid(3);
+void closeWindow() {
+    Guard g;
+    passkey = 0;
+    window.close();
+}
+int writePacket(uint16_t id, uint16_t, ble_gatt_access_ctxt* ctx, void*) {
+    if (ctx->op != BLE_GATT_ACCESS_OP_WRITE_CHR) return BLE_ATT_ERR_WRITE_NOT_PERMITTED;
+    ble_gap_conn_desc peer{};
+    if (ble_gap_conn_find(id, &peer) || !peer.sec_state.encrypted ||
+        !peer.sec_state.authenticated || peer.sec_state.bonded || peer.sec_state.key_size != 16)
+        return BLE_ATT_ERR_INSUFFICIENT_AUTHEN;
+    uint8_t data[Window::limit];
+    const size_t n = OS_MBUF_PKTLEN(ctx->om);
+    if (!n || n > sizeof(data) || os_mbuf_copydata(ctx->om, 0, n, data))
+        return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+    bool ok;
+    {
+        Guard g;
+        ok = subscribed && passkeyIssued && window.receive(id, true, data, n, millis());
+    }
+    volatile uint8_t* wipe = data;
+    for (size_t i = 0; i < n; ++i) wipe[i] = 0;
+    return ok ? 0 : BLE_ATT_ERR_WRITE_NOT_PERMITTED;
+}
+int gap(ble_gap_event* event, void*) {
+    switch (event->type) {
+        case BLE_GAP_EVENT_CONNECT: {
+            if (event->connect.status) { closeWindow(); break; }
+            const uint16_t id = event->connect.conn_handle;
+            bool accept;
+            { Guard g; accept = window.connect(id, millis()); }
+            if (!accept || ble_gap_security_initiate(id)) {
+                ble_gap_terminate(id, BLE_ERR_REM_USER_CONN_TERM);
+                if (accept) closeWindow();
+            }
+            break;
         }
+        case BLE_GAP_EVENT_PASSKEY_ACTION: {
+            const auto& req = event->passkey;
+            ble_sm_io io{};
+            {
+                Guard g;
+                if (req.params.action != BLE_SM_IOACT_DISP || window.peer != req.conn_handle ||
+                    !passkey || window.state != State::Connected || window.expired(millis())) {
+                    window.close();
+                    return 0;
+                }
+                io.action = BLE_SM_IOACT_DISP;
+                io.passkey = passkey;
+                passkey = 0;
+                passkeyIssued = true;
+            }
+            if (ble_sm_inject_io(req.conn_handle, &io)) closeWindow();
+            break;
+        }
+        case BLE_GAP_EVENT_ENC_CHANGE:
+            if (event->enc_change.status) closeWindow();
+            break;
+        case BLE_GAP_EVENT_REPEAT_PAIRING:
+            closeWindow();
+            return BLE_GAP_REPEAT_PAIRING_IGNORE;
+        case BLE_GAP_EVENT_SUBSCRIBE: {
+            Guard g;
+            if (window.peer == event->subscribe.conn_handle && event->subscribe.attr_handle == txHandle)
+                subscribed = event->subscribe.cur_notify;
+            break;
+        }
+        case BLE_GAP_EVENT_DISCONNECT: {
+            Guard g;
+            window.disconnect(event->disconnect.conn.conn_handle);
+            break;
+        }
+        case BLE_GAP_EVENT_ADV_COMPLETE:
+            closeWindow();
+            break;
     }
-
-private:
-    BLEProvisioner* owner;
-};
-
-// ---------------------------------------------------------------------------
-// 生命周期
-// ---------------------------------------------------------------------------
-BLEProvisioner::BLEProvisioner(FBNetworkManager* netMgr) : netMgr(netMgr) {
-    rxMutex = xSemaphoreCreateMutex();
-    featureOwner_.ready();
+    return 0;
+}
+void syncHost() {
+    char name[sizeof(advertised)];
+    {
+        Guard g;
+        if (window.state != State::Starting || window.expired(millis())) { window.close(); return; }
+        memcpy(name, advertised, sizeof(name));
+    }
+    ble_addr_t address{};
+    ble_hs_adv_fields adv{}, scan{};
+    adv.flags = BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP;
+    adv.name = reinterpret_cast<uint8_t*>(name);
+    adv.name_len = strlen(name);
+    adv.name_is_complete = 1;
+    auto service = serviceId;
+    scan.uuids128 = &service;
+    scan.num_uuids128 = 1;
+    scan.uuids128_is_complete = 1;
+    ble_gap_adv_params params{};
+    params.conn_mode = BLE_GAP_CONN_MODE_UND;
+    params.disc_mode = BLE_GAP_DISC_MODE_GEN;
+    if (!headroom(48 * 1024, 20 * 1024) || ble_hs_id_gen_rnd(0, &address) ||
+        ble_hs_id_set_rnd(address.val) || ble_svc_gap_device_name_set(name) ||
+        ble_gap_adv_set_fields(&adv) || ble_gap_adv_rsp_set_fields(&scan)) {
+        closeWindow();
+        return;
+    }
+    {
+        Guard g;
+        if (window.state != State::Starting) return;
+        window.state = State::Advertising;
+    }
+    if (ble_gap_adv_start(BLE_OWN_ADDR_RANDOM, nullptr, Window::windowMs, &params, gap, nullptr))
+        closeWindow();
+}
+void runHost(void*) {
+    nimble_port_run();
+    hostDone = true;
+    vTaskDelete(nullptr);
+}
+bool configureHost() {
+    // No bond store or registration of persistent CCCDs.
+    ble_hs_cfg.sync_cb = syncHost;
+    ble_hs_cfg.reset_cb = [](int) { closeWindow(); };
+    ble_hs_cfg.sm_io_cap = BLE_SM_IO_CAP_DISP_ONLY;
+    ble_hs_cfg.sm_bonding = 0;
+    ble_hs_cfg.sm_mitm = 1;
+    ble_hs_cfg.sm_sc = 1;
+    ble_hs_cfg.sm_sc_only = 1;
+    ble_hs_cfg.sm_our_key_dist = ble_hs_cfg.sm_their_key_dist = 0;
+    ble_svc_gap_init();
+    ble_svc_gatt_init();
+    chars[0].uuid = &rxId.u;
+    chars[0].access_cb = writePacket;
+    chars[0].flags = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_NO_RSP |
+                     BLE_GATT_CHR_F_WRITE_ENC | BLE_GATT_CHR_F_WRITE_AUTHEN;
+    chars[0].min_key_size = 16;
+    chars[1].uuid = &txId.u;
+    chars[1].access_cb = writePacket;
+    chars[1].flags = BLE_GATT_CHR_F_NOTIFY | BLE_GATT_CHR_F_NOTIFY_INDICATE_ENC |
+                     BLE_GATT_CHR_F_NOTIFY_INDICATE_AUTHEN;
+    chars[1].min_key_size = 16;
+    chars[1].val_handle = &txHandle;
+    services[0].type = BLE_GATT_SVC_TYPE_PRIMARY;
+    services[0].uuid = &serviceId.u;
+    services[0].characteristics = chars;
+    hostDone = false;
+    return !ble_gatts_count_cfg(services) && !ble_gatts_add_svcs(services) &&
+        xTaskCreatePinnedToCore(runHost, "bleHost", CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE,
+            nullptr, configMAX_PRIORITIES - 4, nullptr, CONFIG_BT_NIMBLE_PINNED_TO_CORE) == pdPASS;
 }
 
+// The SDK may block stopping its host. Never wait in a Web callback or the
+// framework loop. Retain the closed slot on any unconfirmed cleanup.
+void radioWorker(void*) {
+    const bool attempt = headroom(92 * 1024, 32 * 1024);
+    const bool initialized = attempt && nimble_port_init() == ESP_OK;
+    bool clean = !attempt || initialized;
+    if (initialized && headroom(56 * 1024, 24 * 1024) && configureHost()) {
+        const uint32_t began = millis();
+        for (;;) {
+            bool done;
+            {
+                Guard g;
+                const auto now = millis();
+                if ((window.state <= State::Received && window.expired(now)) ||
+                    (window.state == State::Starting && now - began >= 8000) ||
+                    now - began >= Window::windowMs + Window::joinMs + 2000 || hostDone)
+                    window.close();
+                done = window.state == State::Closing;
+            }
+            if (done) break;
+            vTaskDelay(pdMS_TO_TICKS(50));
+        }
+        { Guard g; drainingSince = millis(); }
+        const auto until = millis();
+        while (sending && millis() - until < 1000) vTaskDelay(1);
+        clean = !sending && (hostDone || nimble_port_stop() == 0);
+        const auto stopped = millis();
+        while (clean && !hostDone && millis() - stopped < 1500) vTaskDelay(1);
+        clean = clean && hostDone;
+    }
+    if (initialized && clean) clean = nimble_port_deinit() == ESP_OK;
+    {
+        Guard g;
+        passkey = 0;
+        advertised[0] = 0;
+        window.close();
+        cleanupPending = !clean;
+        if (clean) window.released();
+    }
+    vTaskDelete(nullptr);
+}
+} // namespace
+
+BLEProvisioner::BLEProvisioner(FBNetworkManager* netMgr) : network(netMgr) { owner_.ready(); }
 BLEProvisioner::~BLEProvisioner() {
-    featureOwner_.retiring();
-    stop();
-    if (rxMutex) {
-        vSemaphoreDelete(rxMutex);
-        rxMutex = nullptr;
-    }
+    owner_.retiring();
+    shutdown();
 }
 
-bool BLEProvisioner::begin(bool manual) {
-    if (running) {
-        return true;
+bool BLEProvisioner::begin(bool manual, uint32_t& code) {
+    code = 0;
+    if (!manual || !network || !headroom(104 * 1024, 36 * 1024)) return false;
+    std::unique_lock<std::recursive_mutex> config(FastBee::ConfigTransaction::mutex(), std::try_to_lock);
+    if (!config || !FastBee::RuntimeFeatureManager::instance().shouldEnable("ble") ||
+        !allowed(network->getConfig())) return false;
+    uint32_t random;
+    do { random = esp_random(); } while (random >= 4294800000u || random % 900000 == 23456);
+    char name[sizeof(advertised)]{};
+    snprintf(name, sizeof(name), "FBDevice-%04X", static_cast<unsigned>(esp_random() & 0xffff));
+    {
+        Guard g;
+        if (retiring || cleanupPending || !window.open(millis())) return false;
+        if (!++generation) ++generation;
+        drainingSince = 0;
+        memcpy(advertised, name, sizeof(name));
+        passkey = code = 100000 + random % 900000;
+        subscribed = notified = passkeyIssued = false;
     }
-    if (!rxMutex) {
-        rxMutex = xSemaphoreCreateMutex();
-    }
-
-    advName = _readAdvName();
-
-    // 初始化协议栈并创建 GATT 服务
-    if (!NimBLEDevice::init(advName.c_str())) {
-        LOG_ERROR("[BLEProv] NimBLEDevice::init failed");
+    if (xTaskCreate(radioWorker, "bleWindow", 6144, nullptr, 2, nullptr) != pdPASS) {
+        Guard g;
+        passkey = code = 0;
+        advertised[0] = 0;
+        window.released();
         return false;
     }
-    NimBLEDevice::setPower(ESP_PWR_LVL_P9);  // 最大发射功率，提升配网距离
-    // 配网无需配对加密，保持 Just Works 开放写入
-    NimBLEDevice::setSecurityAuth(false, false, false);
-
-    server = NimBLEDevice::createServer();
-    server->setCallbacks(new BleProvServerCallbacks(this));
-
-    NimBLEService* service = server->createService(BLE_PROV_SERVICE_UUID);
-    if (!service) {
-        LOG_ERROR("[BLEProv] Failed to create BLE service");
-        NimBLEDevice::deinit();
-        server = nullptr;
-        return false;
-    }
-
-    // TX：配网结果 notify；RX：配网数据 write
-    txChar = service->createCharacteristic(BLE_PROV_TX_CHAR_UUID,
-                                           NIMBLE_PROPERTY::NOTIFY);
-    rxChar = service->createCharacteristic(BLE_PROV_RX_CHAR_UUID,
-                                           NIMBLE_PROPERTY::WRITE);
-    if (!txChar || !rxChar) {
-        LOG_ERROR("[BLEProv] Failed to create BLE characteristics");
-        NimBLEDevice::deinit();
-        server = nullptr;
-        txChar = nullptr;
-        rxChar = nullptr;
-        return false;
-    }
-    rxChar->setCallbacks(new BleProvRxCallbacks(this));
-    service->start();
-
-    NimBLEAdvertising* advertising = NimBLEDevice::getAdvertising();
-    advertising->addServiceUUID(BLE_PROV_SERVICE_UUID);
-    if (!advertising->start()) {
-        LOG_ERROR("[BLEProv] Failed to start advertising");
-        NimBLEDevice::deinit();
-        server = nullptr;
-        txChar = nullptr;
-        rxChar = nullptr;
-        return false;
-    }
-
-    running = true;
-    manualStarted = manual;
-    clientConnected = false;
-    restartAdvPending = false;
-    LOG_INFOF("[BLEProv] Started, advertising as '%s'", advName.c_str());
     return true;
 }
 
-void BLEProvisioner::stop() {
-    if (!running) {
-        return;
-    }
-    running = false;
-    manualStarted = false;
-    clientConnected = false;
-    restartAdvPending = false;
-    resultNotifyActive = false;
-
-    // 停止广播并释放协议栈（回收 ~40KB RAM）
-    NimBLEAdvertising* advertising = NimBLEDevice::getAdvertising();
-    if (advertising) {
-        advertising->stop();
-    }
-    NimBLEDevice::deinit();
-    server = nullptr;   // deinit 已释放 GATT 对象
-    txChar = nullptr;
-    rxChar = nullptr;
-    LOG_INFO("[BLEProv] Stopped, BLE stack released");
+void BLEProvisioner::stop() { closeWindow(); }
+bool BLEProvisioner::validWindow(uint32_t cycle) {
+    if (!FastBee::RuntimeFeatureManager::instance().shouldEnable("ble")) return false;
+    Guard g;
+    return cycle && generation == cycle && window.peer != Window::none &&
+        ((window.state == State::Applying && !window.expired(millis())) ||
+         (window.state == State::Joining && millis() - window.since < Window::joinMs));
+}
+bool BLEProvisioner::claimCommit(uint32_t cycle) {
+    if (!FastBee::RuntimeFeatureManager::instance().shouldEnable("ble")) return false;
+    Guard g;
+    return cycle && generation == cycle && window.claimCommit(millis());
+}
+void BLEProvisioner::committed(uint32_t cycle, bool saved) {
+    Guard g;
+    if (generation == cycle) window.committed(saved);
+}
+bool BLEProvisioner::shutdown() {
+    Guard g;
+    retiring = true;
+    passkey = 0;
+    window.close();
+    return window.state == State::Idle && !window.committing;
 }
 
-// ---------------------------------------------------------------------------
-// 主循环
-// ---------------------------------------------------------------------------
+bool BLEProvisioner::apply(char* packet, size_t count) {
+    if (!FastBee::BleWifiPacket::valid(packet, count)) return false;
+    JsonDocument doc;
+    if (deserializeJson(doc, packet, count)) return false;
+    const auto ssid = doc["ssid"].as<JsonString>();
+    const auto password = doc["password"].as<JsonString>();
+    if (!ssid || !ssid.size() || ssid.size() > 32 || !strcmp(ssid.c_str(), "null") ||
+        password.size() > 63 || (password.size() && password.size() < 8)) return false;
+    std::unique_lock<std::recursive_mutex> config(FastBee::ConfigTransaction::mutex(), std::try_to_lock);
+    if (!config || !FastBee::RuntimeFeatureManager::instance().shouldEnable("ble")) return false;
+    if (!allowed(network->getConfig())) return false;
+    const String name(ssid.c_str()), secret(password ? password.c_str() : "");
+    if (name.length() != ssid.size() || secret.length() != password.size()) return false;
+    uint32_t cycle;
+    {
+        Guard g;
+        if (window.state != State::Applying || window.expired(millis())) return false;
+        cycle = generation;
+    }
+    config.unlock();
+    String reason;
+    return network->beginWifiProvisioning(name, secret, reason, &trial, cycle);
+}
+
 void BLEProvisioner::update() {
-    if (!running) {
+    State state;
+    {
+        Guard g;
+        state = window.state;
+    }
+    if (state == State::Idle || state == State::Closing) return;
+    if (!FastBee::RuntimeFeatureManager::instance().shouldEnable("ble") ||
+        !headroom(40 * 1024, 16 * 1024)) { stop(); return; }
+    if (state == State::Received) {
+        char packet[Window::limit + 1];
+        size_t count;
+        { Guard g; count = window.take(packet, millis()); }
+        if (!count) return;
+        const bool ok = apply(packet, count);
+        volatile char* wipe = packet;
+        for (size_t i = 0; i < count; ++i) wipe[i] = 0;
+        Guard g;
+        window.submitted(ok, millis());
         return;
     }
-
-    // 1. 处理待处理的配网载荷（NimBLE 任务仅拷贝，重活在此执行）
-    if (rxPending) {
-        String rx;
-        if (rxMutex && xSemaphoreTake(rxMutex, pdMS_TO_TICKS(100)) == pdTRUE) {
-            rx = pendingRx;
-            pendingRx = "";
-            rxPending = false;
-            xSemaphoreGive(rxMutex);
-        }
-        if (rx.length() > 0) {
-            _processProvisionPayload(rx);
-            if (!running) {
-                return;  // 配网成功后可能已自动停止
-            }
-        }
-    }
-
-    // 2. 排空配网结果通知（最多 RESULT_NOTIFY_COUNT 次，间隔 100ms，
-    //    与历史示例一致：过密 notify 会导致蓝牙协议栈拥塞）
-    if (resultNotifyActive) {
-        if (resultNotifyRemain > 0 &&
-            millis() - lastNotifyMs >= RESULT_NOTIFY_INTERVAL_MS) {
-            lastNotifyMs = millis();
-            if (txChar) {
-                txChar->setValue(buildBleProvisionResult(lastResultOk));
-                txChar->notify();
-            }
-            resultNotifyRemain--;
-        }
-        if (resultNotifyRemain == 0) {
-            resultNotifyActive = false;
-            if (stopAfterNotify) {
-                stop();  // 配网完成，释放 BLE 内存
-                return;
-            }
-        }
-    }
-
-    // 3. 断连后延迟恢复广播（给协议栈留出稳定时间）
-    if (restartAdvPending && millis() - restartAdvAt >= RESTART_ADV_DELAY_MS) {
-        restartAdvPending = false;
-        NimBLEAdvertising* advertising = NimBLEDevice::getAdvertising();
-        if (advertising && !clientConnected) {
-            advertising->start();
-            LOG_INFO("[BLEProv] Advertising restarted");
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// NimBLE 回调入口（小栈上仅置标志/拷贝）
-// ---------------------------------------------------------------------------
-void BLEProvisioner::_onClientConnect() {
-    clientConnected = true;
-    restartAdvPending = false;
-    LOG_INFO("[BLEProv] Client connected");
-}
-
-void BLEProvisioner::_onClientDisconnect() {
-    clientConnected = false;
-    if (running) {
-        restartAdvPending = true;
-        restartAdvAt = millis();
-    }
-    LOG_INFO("[BLEProv] Client disconnected");
-}
-
-void BLEProvisioner::_onRxData(const char* data, size_t len) {
-    if (data == nullptr || len == 0 || len > RX_MAX_LEN) {
+    if (state == State::Joining) {
+        using Trial = FBNetworkManager::WifiProvisioningState;
+        Trial outcome;
+        String error;
+        if (!network->readWifiProvisioningTrial(trial, outcome, error)) return;
+        Guard g;
+        window.observe(outcome == Trial::CONNECTED, millis(), outcome == Trial::FAILED || outcome == Trial::IDLE);
         return;
     }
-    if (rxMutex && xSemaphoreTake(rxMutex, pdMS_TO_TICKS(50)) == pdTRUE) {
-        pendingRx = String(data, static_cast<unsigned int>(len));
-        rxPending = true;
-        xSemaphoreGive(rxMutex);
-    }
-}
-
-// ---------------------------------------------------------------------------
-// 配网数据处理（loopTask 上执行）
-// ---------------------------------------------------------------------------
-void BLEProvisioner::_processProvisionPayload(const String& rx) {
-    LOG_INFOF("[BLEProv] Provision payload received (%u bytes)",
-              static_cast<unsigned>(rx.length()));
-
-    BleProvisionPayload payload;
-    if (!parseBleProvisionPayload(rx, payload)) {
-        LOG_ERROR("[BLEProv] Invalid provision payload (missing ssid or bad JSON)");
-        _startResultNotify(false, false);
-        return;
-    }
-    LOG_INFOF("[BLEProv] SSID=%s userId=%s deviceNum=%s",
-              payload.ssid.c_str(), payload.userId.c_str(),
-              payload.deviceNum.c_str());
-
-    // 1. 扩展参数写入 device.json（与 AP 配网 /api/wifi/config 同一路径）
-    if (payload.hasUserId || payload.hasDeviceNum || payload.hasExtra) {
-        ProvisionRouteHandler::_updateDeviceConfig(payload.userId,
-                                                   payload.deviceNum,
-                                                   payload.extra);
-    }
-
-    // 2. 通过 NetworkManager 保存 WiFi 配置并触发 STA 模式切换
-    if (netMgr) {
-        WiFiConfig cfg = netMgr->getConfig();
-        cfg.staSSID = payload.ssid;
-        cfg.staPassword = payload.password;
-        cfg.mode = NetworkMode::NETWORK_STA;
-        cfg.networkType = NetworkType::NET_WIFI;
-
-        if (netMgr->updateConfig(cfg, true)) {
-            LOG_INFO("[BLEProv] WiFi configuration saved, network will restart to STA");
-            _startResultNotify(true, true);  // 成功后排空通知并自动停止
+    if (state != State::Result) return;
+    bool success;
+    uint16_t peer;
+    {
+        Guard g;
+        if (window.state != State::Result) return;
+        peer = window.peer;
+        if (millis() - window.since >= 500 || peer == Window::none) {
+            window.close();
             return;
         }
-        LOG_ERROR("[BLEProv] Failed to save WiFi configuration");
-    } else {
-        LOG_ERROR("[BLEProv] No NetworkManager available");
+        if (notified || !subscribed) return;
+        notified = true;
+        sending = true;
+        success = window.joined;
     }
-    _startResultNotify(false, false);
-}
-
-void BLEProvisioner::_startResultNotify(bool success, bool autoStop) {
-    lastResultOk = success;
-    stopAfterNotify = autoStop;
-    lastNotifyMs = millis();
-    resultNotifyRemain = RESULT_NOTIFY_COUNT;
-    resultNotifyActive = true;
-
-    // 立即发送首次通知，其余在 update() 中按间隔排空
-    if (txChar) {
-        txChar->setValue(buildBleProvisionResult(success));
-        txChar->notify();
-        resultNotifyRemain--;
-    }
-    LOG_INFOF("[BLEProv] Provision result: %s", success ? "success" : "failed");
-}
-
-// ---------------------------------------------------------------------------
-// 状态查询
-// ---------------------------------------------------------------------------
-BLEProvisionState BLEProvisioner::getState() const {
-    if (!running) {
-        return BLEProvisionState::IDLE;
-    }
-    if (lastResultOk) {
-        return BLEProvisionState::PROVISIONED;
-    }
-    if (clientConnected) {
-        return BLEProvisionState::CONNECTED;
-    }
-    return BLEProvisionState::ADVERTISING;
+    const char* reply = buildBleProvisionResult(success);
+    if (auto* body = ble_hs_mbuf_from_flat(reply, strlen(reply)))
+        ble_gatts_notify_custom(peer, txHandle, body);
+    sending = false;
 }
 
 void BLEProvisioner::fillStatusJson(JsonObject& data) const {
-    const char* stateStr = "idle";
-    switch (getState()) {
-        case BLEProvisionState::ADVERTISING: stateStr = "advertising"; break;
-        case BLEProvisionState::CONNECTED:   stateStr = "connected";   break;
-        case BLEProvisionState::PROVISIONED: stateStr = "provisioned"; break;
-        default: break;
+    State state;
+    bool connected, saved, joined, pending, committing;
+    char name[sizeof(advertised)];
+    {
+        Guard g;
+        state = window.state;
+        connected = window.peer != Window::none;
+        saved = window.persisted;
+        committing = window.committing;
+        joined = window.joined;
+        pending = cleanupPending || (drainingSince && millis() - drainingSince >= 3000);
+        memcpy(name, advertised, sizeof(name));
+    }
+    const char* label = "idle";
+    switch (state) {
+        case State::Idle: break;
+        case State::Starting: label = "starting"; break;
+        case State::Advertising: label = "advertising"; break;
+        case State::Joining: label = "joining"; break;
+        case State::Result: label = joined ? "provisioned" : "failed"; break;
+        case State::Closing: label = pending ? "cleanup_pending" : "closing"; break;
+        default: label = "connected"; break;
     }
     data["supported"] = true;
-    data["running"] = running;
-    data["state"] = stateStr;
-    data["connected"] = static_cast<bool>(clientConnected);
-    data["provisioned"] = static_cast<bool>(lastResultOk);
-    data["manual"] = manualStarted;
-    data["advName"] = advName;
+    data["running"] = state != State::Idle || committing;
+    data["state"] = committing ? "committing" : label;
+    data["connected"] = connected;
+    data["persisted"] = saved;
+    data["provisioned"] = joined;
+    data["manual"] = state != State::Idle;
+    data["advName"] = String(name);
 }
-
-String BLEProvisioner::_readAdvName() {
-    String name = "FastBee";
-    if (LittleFS.exists(DEVICE_CONFIG_FILE)) {
-        File f = LittleFS.open(DEVICE_CONFIG_FILE, "r");
-        if (f) {
-            JsonDocument doc;
-            if (!deserializeJson(doc, f) &&
-                doc["deviceName"].is<const char*>() &&
-                strlen(doc["deviceName"].as<const char*>()) > 0) {
-                name = doc["deviceName"].as<String>();
-            }
-            f.close();
-        }
-    }
-    // 传统广播包名称空间有限，截断到 20 字符
-    if (name.length() > 20) {
-        name = name.substring(0, 20);
-    }
-    return name;
-}
-
-#endif // FASTBEE_ENABLE_BLE
+#endif

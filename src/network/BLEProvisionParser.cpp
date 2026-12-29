@@ -3,7 +3,7 @@
  * @brief BLE 配网载荷解析（纯 JSON 逻辑，不依赖 BLE 协议栈）
  *
  * 独立于 BLE 库实现，便于 native 单元测试直接包含验证；
- * BLEProvisioner 与测试代码共用同一份解析契约。
+ * 当前安全配网仅复用这里的结果编码。旧版解析不用于安全配网写入。
  */
 
 #include "network/BLEProvisionTypes.h"

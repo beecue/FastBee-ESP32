@@ -36,11 +36,23 @@ class FeatureInstanceRegistryTests(unittest.TestCase):
 
     def test_every_registered_feature_is_in_the_reviewed_coverage_set(self):
         source = (ROOT / 'src/core/RuntimeFeatureManager.cpp').read_text(encoding='utf-8')
+        # Review the union of declarations. The two radio trials are mutually exclusive.
         expected = set('webServer mdns lcd neopixel sevenSegment ds18b20 modbus ruleScript '
                        'lcdGb2312 irRemote rfid ioExpander i2cSensors rfLearn ds1302 lcd1602 '
                        'commandScript mqtts deviceControl screenPanel ota otaFs logViewer '
-                       'fileLogging userAdmin ble ethernet cellular audio voiceChat'.split())
+                       'fileLogging userAdmin ble ethernet cellular audio voiceChat camera '
+                       'wifiCsi espNow modbusSlave uartFrames loraUart sdBackground sdAudio'.split())
         self.assertEqual(set(re.findall(r'registerFeature\((?:FeatureMeta)?\s*\{\s*"([^"]+)"', source)), expected)
+
+    def test_radio_trials_register_observers_for_their_own_feature_keys(self):
+        network = ROOT / 'src/network'
+        web = (network / 'WebConfigManager.cpp').read_text(encoding='utf-8')
+        for key, owner in (('wifiCsi', 'WifiCsiService'), ('espNow', 'EspNowService')):
+            with self.subTest(key=key):
+                self.assertIn(f'{owner}::registerObserver();', web)
+                service = (network / f'{owner}.cpp').read_text(encoding='utf-8')
+                self.assertRegex(service, rf'FeatureInstanceObserver\s+observer\s*\{{\s*"{key}",\s*observe,')
+                self.assertIn('FeatureInstanceRegistry::instance().registerObserver(&observer);', service)
 
 if __name__ == '__main__':
     unittest.main()

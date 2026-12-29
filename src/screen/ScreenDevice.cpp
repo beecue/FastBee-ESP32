@@ -108,7 +108,19 @@ bool ScreenDevice::activate(String& error) {
 bool ScreenDevice::initializeTouch() {
     _touchError = "";
     if (strcasecmp(_config.touchBackend, "none") == 0) return false;
-    _touch = createTouchBackend(_config, _touchError);
+#if FASTBEE_ENABLE_CST816D && FASTBEE_ENABLE_SCREEN_UI && defined(ARDUINO_ARCH_ESP32)
+    if (strcasecmp(_config.touchBackend, "cst816d") == 0) {
+        _touch = createCst816dTouchBackend(_touchError);
+    } else
+#endif
+#if FASTBEE_ENABLE_SCREEN_UI && CHIP_IS_ESP32S3 && !FASTBEE_BOARD_OSPTEK_4PRO
+    if (_config.usesXpt2046()) {
+        _touch = createXpt2046TouchBackend(_display->touchSpiOwner(), _touchError);
+    } else
+#endif
+    {
+        _touch = createTouchBackend(_config, _touchError);
+    }
     if (_touch && _touch->begin(_config, _touchError)) return true;
     if (_touchError.isEmpty()) _touchError = "SCREEN_TOUCH_INIT_FAILED";
     LOG_WARNINGF("ScreenDevice: touch unavailable (%s); keeping display visible; retry in 5s",

@@ -1,13 +1,15 @@
 # 设备 AI MCP 工具与文档契约
 
+屏幕设计复用 `screenPanel` 配置分节。先读取当前版本、显示能力、页面和已有来源，按[配色契约](screen-visual-designer-upgrade-plan-20261224.md)生成草案。只在设备声明 palette 能力后使用自定义颜色。保留页面和卡片顺序、逻辑 ID 与绑定，缺来源或硬件事实时先确认。按现有流程校验布局、容量及引用，用户确认后比较 revision 和回读内容。回读成功不能证明背光、色彩、触摸或外设动作。
+
 ## 信任边界
 
-- 出厂预置 `https://ca.fastbee.cn`，不内置 token、配对码、模型 Key 或设备凭据；配对码只在用户打开已认证的“设备配置 → MCP配置”页签时按需生成并登记（见下方设备自助配对码段），出厂配置与 Git 不预置配对码。旧 AI 工作台菜单和页面不再发布，固件旧 API 与旧配置保持兼容；MCP 页签可用性只看 `mcpConfigBridge`，不依赖 `aiAssistant` 的 `active`，裁剪环境按编译能力和资源准入降级。
+- 出厂预置 `https://ca.fastbee.cn`，不内置 token、配对码、模型 Key 或设备凭据；配对码只在用户打开已认证的“设备配置 → MCP配置”页签时按需生成并登记（见下方设备自助配对码段），出厂配置与 Git 不预置配对码。旧 AI 工作台菜单和页面不再发布，保留 MCP 接口与旧配置读取；MCP 页签可用性只看 `mcpConfigBridge`，不依赖 `aiAssistant` 的 `active`，裁剪环境按编译能力和资源准入降级。
 - AI 配置嵌套保存在 `data/config/device.json` 的 `ai` 对象。出厂 `ai` 只含非秘密默认：`baseUrl=https://api.deepseek.com`、`model=deepseek-chat`、`mcpBaseUrl=https://ca.fastbee.cn`、`onlineAssistantUrl=https://www.fastbee.cn/doc/ai-assistant.html`、`useCloudAssistant=false`，无 `apiKey` 字段，也不再打包独立 `ai.json`；升级时优先读取 `device.ai`，仅在该对象缺失时回退旧 `ai.json`，旧文件缺新字段按上述默认兼容读取，非法 `onlineAssistantUrl` 整体失败关闭。AI 保存通过同一事务锁保留设备其他字段，合并提交后删除旧 `ai.json` 及其代际。
-- `GET /api/ai/config` 返回 `onlineAssistantUrl` 与 `useCloudAssistant`，不返回 `apiKey`。`PUT /api/ai/assistant-mode` 正文恰好 `{useCloudAssistant:boolean}`，沿用设备认证、同源、开发者模式与既有有界写入；保存只改非秘密模式偏好，模型 Key、MCP 地址、在线入口与其他配置全部保留，模式偏好不写回云端或模型。
-- `useCloudAssistant=true` 时直接调用 `POST /api/ai/jobs` 以 `409 AI_CLOUD_ASSISTANT_SELECTED` 拒绝，本地模型 worker 不得启动，不能仅靠隐藏按钮；切换模式保留本地模型配置。
+- 正式环境的 `GET /api/ai/config` 返回在线助手与 MCP 地址、`localCompiled=false`、`enabled=false`、`active=false`、`useCloudAssistant=true`。旧模式偏好不改变有效入口。读取不回写设备配置，响应不包含本地模型、服务商地址或 Key。
+- 仅显式编入本地对话的兼容构建保留 `PUT /api/ai/assistant-mode` 和 `POST /api/ai/jobs`。选择在线助手时本地提交返回 `409 AI_CLOUD_ASSISTANT_SELECTED`。下文涉及本地模型、供应商或工具回合的契约仅用于这些构建。
 - 在线入口位于“设备配置 → MCP配置”：仅当 `mcpConfigBridge && 已配对 deviceId && 连接器 cloudBase 与当前配置一致` 时可打开；自助配对码建立的会话持久化 `selfService=true`，设备页不再加载 OAuth 工具目录或要求 `mcpReady`，页面打开期间自动允许 hidden 后台连接。点击以 `noopener,noreferrer` 打开 `onlineAssistantUrl` 且链接只附加 `deviceId`；默认在线页固定连接默认云 `https://ca.fastbee.cn`，设备使用其他自定义 MCP 地址而 `onlineAssistantUrl` 未同步替换时按钮禁用并提示部署不匹配，不得静默连接默认云；未配对或服务地址已变更时显示配对指引。
-- 当前仅 `esp32s3-F16R8` 编译本地对话兼容接口。`localCompiled=true` 表示代码已编入。当前启动逻辑仍查询已从注册表移除的 `aiAssistant`，因此本地 `enabled` 和 `active` 均为 false。已通过请求校验且配置可读时，本地模式提交 job 返回 `503 AI_NOT_ACTIVE`。保存模型配置或从云模式切回均不会启动 worker。此结论来自[主机复现](../test/unit/test_ai_compatibility.py)，实机待验证。在线 MCP 页签独立按 `mcpConfigBridge` 判断。
+- 十个正式环境均关闭 `FASTBEE_ENABLE_AI`，在线 MCP 页签独立按 `mcpConfigBridge` 判断。旧配置读取及本地开关两种编译路径见[主机测试](../test/unit/test_ai_compatibility.py)。
 - 模型 API Key 只保存在 `/config/device.json` 的 `ai.apiKey`，仅用于设备到模型供应商的 TLS `Authorization` 头。设备信息与批量读取响应、普通配置导出会移除该字段；Key、连接器 token、OAuth token 均不得进入模型消息、文档上下文或 MCP 工具结果。
 - 连接器 token 与 OAuth token 只保存在浏览器 `sessionStorage`，不得写入设备配置。公司授权码仅在配对时作为 `device.authorizationCode` 上报，配对成功后清空输入且不得持久化；一次性配对码也不得写入设备配置。文档字节由浏览器直接上传云端，不经过设备 API 或 LittleFS。
 - 设备自助配对码：`POST /api/ai/pairing-code` 沿用设备认证与同源准入（`admit()`），成功 data 恰为 `{code, expiresAt}`；码长 10，字符表 `ABCDEFGHJKMNPQRSTUVWXYZ23456789`（排除 0/1/I/L/O），有效期 5 分钟，固件侧由 `esp_fill_random` 生成，不写 Flash、不提供免认证读取或 GET 接口。进入已认证的设备 MCP 页签时优先恢复同标签页有效会话；未配对或会话已过期才自动生成并登记一次：未配对时经连接器 `pairDeviceGenerated(cloudBase, code)` 调 `POST /connector/v1/device-pair`（`{code, origin, device}`，设备信息与既有 `pair()` 完全一致但不携带公司授权码，响应沿用 pair 视图）；已配对时经 `registerDevicePairingCode(code)` 调 `POST /connector/v1/device-pairing-code`（沿用既有 Bearer 会话，响应含 `expiresAt`）。页面可见且到期时自动更新一次，隐藏页不周期刷新，手动“更新配对码”复用同一单航班管线并立即使旧码失效，旧异步响应不得覆盖最新码，失败只提供手动重试。配对码只作为 HTTPS 请求正文和页面内存变量，不写 URL 或任何浏览器存储；打开在线助手的链接仍只携带 `deviceId`。默认页面只展示在线助手状态、设备配对和折叠的自定义服务地址。仅当专版启用音频和语音且准入成功，才提供企业配对和语音试用。旧管理员 OAuth、PKCE、设备秘密、MQTT 草案测试或维护入口不在该页提供。
@@ -25,6 +27,19 @@
 - 普通问答返回完整文字和可选的单声道 16 kHz s16le 音频。单轮最多 640000 字节。失败丢弃全部不完整 PCM。可选响应头 `X-Voice-Speech` 表示合成结果，值为 `OK/LOCAL/TEXT/BUDGET/TIMEOUT/RATE/HTTP/TRANSPORT/EMPTY/LIMIT/AUDIO/OTHER`，`X-Voice-Synthesis-Ms` 记录毫秒数。旧服务缺少这些字段时，设备按实际音频和动作处理。服务成功合成不代表设备发声。
 - 设备开发模式、同源认证的 `POST /api/features/voice` 使用 `command=status` 可读 `speech`。其中 `turns/cloud/local/degraded` 分别为本次开机内的语音任务、云端音频传输完成、本地结果传输完成及降级计数，不作账单或实物凭证。`reason/playback` 分别记录合成或交互结果和播放阶段结果，`synthesisMs/playbackMs/released` 记录耗时及音频释放情况。仅保留固定原因和数值，不记录原话、读数、录音或凭据。
 - “MCP 服务 → 服务设置 → 板载语音 → 回复与播报字数”默认 60/60，沿用部门已保存值。保存后下一轮生效。日额度单独管理。屏幕显示原答，长回答轻触正文翻页，播报过程中可点底部按钮停止。
+
+## 显示与摄像头能力
+
+注册与刷新使用同一套精简目录。组合载荷上限为 15 KiB，按 UTF-8 字节计，刷新时连同固件版本计入。设备可在 `peripheralCatalog.hardware` 中声明芯片、GPIO 上限、保留脚和输入输出集合。类型 39 补充插槽，类型 56 补充驱动、触摸、具名引脚、页卡上限和功能状态。超过上限时先去掉扩展字段，再撤下无法容纳的目录，保留可用性标记。缺失字段表示未知。
+
+结构校验允许 `pinCount=0`、空引脚数组和 0～54 的编号。只有对应类型及有效绑定才允许空引脚，实际编号和方向按[硬件档案与实例绑定契约](hardware-profile-contract.md)复核。规划器只生成草案。运行时功能、显示外设、布局、规则按依赖预检，旧版本草案及换板后无法确认的绑定须重新读取。固件已编译、功能开关、硬件绑定、资源准入、驱动就绪和实际反馈分别取证。
+
+设备端相机 API 的出现不授权模型访问视频、读取秘密、控制开流或直接执行维护。未列入受控分节且未具备版本校验与回读的摄像头写入保持关闭。自助和企业权限分别核对，配对码、凭据及媒体数据均不得进入工具摘要。
+
+## 会话续期与空闲恢复
+
+- 设备管理页维持连接器，在线助手使用独立的 MCP 协议会话。管理页每次长轮询最多等待 20 秒，令牌续期期间暂停发起新轮询。达到配对会话总时限后停止，最后一段有效期不重复续期。旧令牌心跳在轮换后返回 401 时可用新令牌补发心跳，旧配对的续期响应不得覆盖新配对。
+- 助手离页、退出或切换连接时尝试用原凭据释放原协议会话。服务端可回收空闲会话，下一次收到明确的会话缺失响应时，工具列表和白名单只读查询最多重新初始化并重试一次。配置草案创建、写入、硬件操作、确认消息及结果不明的请求一律不自动重发。
 
 ## 设备工具循环
 
@@ -105,3 +120,11 @@ Modbus 映射的 dataType 5=uint64、6=int64、7=float64 占四个寄存器；sc
 2. 浏览器通过 `request_document_upload` 获取一次性票据，再以 `POST /upload/v1/{ticket}`、`application/octet-stream`、`credentials: omit` 直接上传原 File。不得附加 OAuth 或连接器 Authorization 头，不追随跨源地址。
 3. 解析状态通过 `get_document_status` 查询。`search_documents` 和 `extract_configuration_facts` 只返回已授权文档的有界结果与页码、表格、行列等引用。
 4. 文档上下文最大 12 KiB，并以 `untrusted_document_context` 标记。引用、差异和风险在聊天中展示；上传、检索和事实提取本身不授权配置应用。
+
+## AI 屏幕设计 v1
+
+[扩展样例](../test/fixtures/mcp/screen-design-v1.json)与[旧版目录](../test/fixtures/mcp/device-ai-tools-v1.json)分别维护。客户端在 MCP 工具发现时显式携带非秘密查询参数 `screenDesign=1`，未协商的目录保留原样。能力声明不授予权限。自助会话绑定设备，浏览器注入设备编号。缺工具、缺能力或不完整来源时保留普通助手，禁用布局提交。
+
+- `get_screen_design_context` 只读，按页获取来源和设备声明，状态按需读取。读取前后全局修订须一致。完整布局由可信客户端读 `get_device_config_section(screenPanel)` 与当前草案获取。模型只接收有界的候选摘要。
+- `upsert_screen_layout` 仅更新本人有权访问的目标设备草案。携带当前 draftId、expectedVersion 及完整 layout，服务端核对设备、基线与版本，复用注册分节校验和设备预检。成功结果包含草案标识、版本和摘要。重复提交、修订冲突和响应丢失先只读核对。
+- 模型提出局部设计，前端按稳定 ID 校验、合并选区、保留锁定项并复验容量。编辑器无设备凭据，预览不能发出实体动作。整单重新预检、差异展示、可信确认与回读仍遵循原流程。新输出默认停用，不能为屏幕自动激活。

@@ -12,7 +12,8 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 class UnifiedDeviceChecks(unittest.TestCase):
     def run_ps(self, code):
         proc = subprocess.run(
-            [shutil.which('powershell') or shutil.which('pwsh'), '-NoProfile', '-Command', code],
+            [shutil.which('powershell') or shutil.which('pwsh'), '-NoProfile',
+             '-ExecutionPolicy', 'Bypass', '-Command', code],
             cwd=ROOT, text=True, capture_output=True, encoding='utf-8', timeout=30,
         )
         self.assertEqual(0, proc.returncode, proc.stderr + proc.stdout)

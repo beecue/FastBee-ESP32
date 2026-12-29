@@ -14,7 +14,11 @@ struct TwoWire {
     void beginTransmission(uint8_t) { ++transmissions; }
     size_t write(uint8_t value) { lastWrite = value; return written; }
     size_t write(const uint8_t*, size_t length) { return written ? length : 0; }
-    uint8_t endTransmission(bool = true) { return txStatus; }
+    unsigned addressNacks = 0;
+    uint8_t endTransmission(bool = true) {
+        if (addressNacks) { --addressNacks; return 2; }
+        return txStatus;
+    }
     size_t requestFrom(uint8_t, uint8_t) { ++requests; remaining=requested; return requested; }
     int available() { return static_cast<int>(remaining); }
     int read() {

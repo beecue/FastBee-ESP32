@@ -7,19 +7,45 @@ const {stripReviewedHtmlComments: strip} = require('../../scripts/web-html-comme
 const root = path.resolve(__dirname, '../..');
 const fragment = 'pages/modals.html';
 const reviewedFragments = [
+    'index.html', 'pages/dashboard.html', 'pages/fullscreen.html',
     'pages/fragments/device-mcp.html',
     'pages/modals.html', 'pages/network.html', 'pages/admin.html',
     'pages/features.html', 'pages/peripheral.html', 'pages/peripheral-modals.html', 'pages/protocol.html',
     'pages/rule-script.html', 'pages/fragments/device-ota.html',
     'pages/device.html', 'pages/fragments/protocol-mqtt.html',
-    'pages/fragments/protocol-modbus-rtu.html'
+    'pages/fragments/protocol-modbus-rtu.html', 'setup.html', '404.html',
+    'pages/logs.html', 'pages/fragments/peripheral-io.html'
 ];
+for (const tag of ['script', 'style', 'noscript', 'title']) {
+    const body = '<' + tag + '><!-- keep -->\n  <tag></' + tag + '>';
+    assert.equal(strip('index.html', '<!-- remove -->' + body, true), body);
+}
+const icon = '<svg width="12"><circle cx="4" cy="5" r="1"/></svg>';
+assert.equal(strip('pages/dashboard.html', '<!-- card -->' + icon), icon);
+for (const changed of ['<svg><text> example </text></svg>', '<script>load()</script>']) {
+    const page = '<!-- keep -->' + changed;
+    assert.equal(strip('pages/fullscreen.html', page, true), page);
+}
 
 const text = '\n  <!-- description -->\n<button title="a > <!--keep-->" data-label=\'<!--also keep-->\'> x </button>\n';
 assert.equal(strip(fragment, text), text.replace('<!-- description -->', ''));
 assert.equal(strip('pages/other.html', text), text);
 const indented = '<div title=">\n  <">\r\n   <span> a\n   b </span> <b>X</b>\n  </div>';
-assert.equal(strip(fragment, indented, true), '<div title=">\n  <">\r\n<span> a\n   b </span> <b>X</b>\n</div>');
+assert.equal(strip(fragment, '<input\n    title="x\n  y"\n\tvalue=" a ">', true),
+    '<input title="x\n  y" value=" a ">');
+assert.equal(strip(fragment, indented, true), '<div title=">\n  <">\n<span> a\n   b </span> <b>X</b>\n</div>');
+assert.equal(strip(fragment, '<p>\n <!-- label -->\n\n <b> X </b> <i> Y </i></p>', true),
+    '<p>\n<b> X </b> <i> Y </i></p>');
+for (const gap of [' ', '\u00a0\n ', 'x\n\n  ', '\n  <!-- ko if: ok -->\n ']) {
+    const source = '<p>' + gap + '<i> Y </i></p>';
+    assert.equal(strip(fragment, source, true), source);
+}
+for (const name of ['pages/logs.html', 'pages/fragments/peripheral-io.html']) {
+    const pre = '<pre class="log-content">\n\n   raw\n  bytes</pre>';
+    assert.equal(strip(name, '<p>\n  ' + pre + '</p>', true), '<p>\n' + pre + '</p>');
+    const nested = '<!-- keep --><pre><b>\n    nested</b></pre>';
+    assert.equal(strip(name, nested, true), nested);
+}
 for (const sensitive of ['<pre>', '<div style="white-space: pre-wrap">', '<textarea>']) {
     assert.equal(strip(fragment, sensitive + indented, true), sensitive + indented);
 }
@@ -31,6 +57,11 @@ for (const value of [' ', '<!-- user text -->', 'abc']) {
 }
 assert.equal(strip(fragment, '<!--[if IE]>legacy<![endif]--><!-- ko if: ok --><!-- /ko -->'),
     '<!--[if IE]>legacy<![endif]--><!-- ko if: ok --><!-- /ko -->');
+// Capability trimming can leave only indentation after the WiFi panel marker.
+const panelEnd = '</div><!-- /wifi-panel -->';
+const panelGap = '\n  <!-- optional panel -->\n  \n    ';
+assert.equal(strip('pages/network.html', panelEnd + panelGap + '</div>', true), panelEnd + '\n</div>');
+assert.equal(strip('pages/network.html', '<!-- /ko -->\n  </div>', true), '<!-- /ko -->\n  </div>');
 for (const tag of ['script','style','textarea','title','xmp','iframe','noembed','noframes','plaintext','svg','math']) {
     const html = '<!-- keep all --><' + tag + '>literal <!-- content --></' + tag + '>';
     assert.equal(strip(fragment, html), html, tag);
@@ -72,15 +103,24 @@ function captureWriter(removeComments) {
         const optimized = published.get(name);
         if (!reviewedFragments.includes(name)) assert.equal(optimized, html, name);
         else {
-            if (name === 'pages/fragments/device-mcp.html') {
-                assert.ok(!html.includes('<!--') && optimized.length < html.length, 'MCP indent should shrink');
+            if (['pages/fragments/device-mcp.html', '404.html', 'setup.html', 'pages/logs.html'].includes(name)) {
+                assert.ok(!html.includes('<!--') && optimized.length < html.length, 'indent should shrink: ' + name);
             } else {
                 assert.ok(html.includes('<!--') && optimized.length < html.length, 'real writer did not remove comments: ' + name);
             }
             assert.equal(strip(name, html).replace(/<!--[\s\S]*?-->/g, ''), html.replace(/<!--[\s\S]*?-->/g, ''),
                 'changed non-comment bytes: ' + name);
-            const expected = html.replace(/>([ \t\r\n]*\n)[ \t]+</g, '>$1<');
-            assert.equal(optimized, strip(name, expected), 'only remove reviewed indentation: ' + name);
+            if (name === 'index.html' || name === 'setup.html') {
+                const opaque = value => value.match(/<(script|style|title|noscript)>[\s\S]*?<\/\1>/gi);
+                assert.deepEqual(opaque(optimized), opaque(html));
+                if (name === 'index.html') assert.ok(optimized.includes('window.__fastbeeAssetVersion'));
+                rows.push({name, html, optimized});
+                continue;
+            }
+            const expected = strip(name, html).replace(/>[ \t\r\n]*\n[ \t\r\n]*</g, '>\n<')
+                .replace(/<[a-z][^<>"']*(?:"[^"]*"[^<>"']*|'[^']*'[^<>"']*)*>/gi,
+                    tag => tag.replace(/"[^"]*"|'[^']*'|\r?\n[ \t]*/g, part => /^[\r\n]/.test(part) ? ' ' : part));
+            assert.equal(optimized, expected, 'only remove reviewed indentation: ' + name);
             rows.push({name, html, optimized});
         }
     }
@@ -108,8 +148,8 @@ function captureWriter(removeComments) {
                         else merged.push(child);
                     }
                     for (const child of merged) {
-                        if (child[0] === 'text' && /^[ \t\n]+$/.test(child[1]))
-                            child[1] = child[1].replace(/\n[ \t]+/g, '\n');
+                        if (child[0] === 'text' && /^[ \t\n]*\n[ \t\n]*$/.test(child[1]) &&
+                            !['pre', 'textarea', 'style', 'script'].includes(node.localName)) child[1] = '\n';
                     }
                     return [node.localName, [...node.attributes].map(a => [a.name, a.value]),
                         'value' in node ? node.value : null, 'checked' in node ? node.checked : null, merged];

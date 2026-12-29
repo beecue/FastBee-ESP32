@@ -28,10 +28,10 @@ public:
         deinit();
         JsonDocument doc;
         if (!_bus.open(this, getName(), params, doc)) return false;
-        if (!writeCommand(0x01)) return false;
+        if (!writeCommand(0x01)) return failInit();
         delay(10);
-        if (!writeCommand(0x07)) return false;
-        _ready = writeCommand(0x10);
+        if (!writeCommand(0x07) || !writeCommand(0x10)) return failInit();
+        _ready = true;
         delay(180);
         return _ready;
     }
@@ -56,6 +56,7 @@ public:
     const char* getLastError() const override { return _bus.error(); }
 
 private:
+    bool failInit() { deinit(); return false; }
     bool writeCommand(uint8_t cmd) {
         return _bus.write(&cmd, 1);
     }

@@ -5,6 +5,7 @@
 #include <ArduinoJson.h>
 #include <cstring>
 #include "protocols/ModbusRegisterMapping.h"
+#include "protocols/ModbusReadOnlySlave.h"
 #include "protocols/MqttTopicPath.h"
 #include "systems/ConfigMigrationModbus.h"
 
@@ -16,7 +17,17 @@ inline bool protocolError(String& error, const char* code) {
 }
 
 inline bool protocolBoolean(JsonObjectConst object, const char* key) {
-    return !object.containsKey(key) || object[key].is<bool>();
+    const auto value = object[key];
+    return value.isUnbound() || value.is<bool>();
+}
+
+// Partial updates may omit fields. Present nulls, strings, booleans, floats
+// and out-of-range integers must never silently select a default.
+inline bool protocolUint16(JsonVariantConst value, uint16_t minimum, uint16_t maximum) {
+    if (value.isUnbound()) return true;
+    if (!value.is<uint16_t>()) return false;
+    const auto number = value.as<uint16_t>();
+    return number >= minimum && number <= maximum;
 }
 
 inline bool protocolText(JsonVariantConst value, size_t maxBytes = 4096, bool allowEmpty = true) {
@@ -42,8 +53,8 @@ inline bool protocolMqttTopics(JsonObjectConst mqtt, const char* key, String& er
         if (!entry.is<JsonObjectConst>()) return protocolError(error, "MQTT_TOPICS_INVALID");
         const auto topic = entry.as<JsonObjectConst>();
         if (!validOptionalMqttTopic(topic["topic"], std::strcmp(key, "publishTopics") == 0, true) ||
-            (topic.containsKey("qos") && (!topic["qos"].is<uint8_t>() || topic["qos"].as<uint8_t>() > 2)) ||
-            (topic.containsKey("topicType") && (!topic["topicType"].is<uint8_t>() || topic["topicType"].as<uint8_t>() > 7)) ||
+            !protocolUint16(topic["qos"], 0, 2) ||
+            !protocolUint16(topic["topicType"], 0, 7) ||
             !protocolBoolean(topic, "retain") || !protocolBoolean(topic, "enabled") ||
             !protocolBoolean(topic, "autoPrefix")) return protocolError(error, "MQTT_TOPICS_INVALID");
         for (JsonPairConst field : topic) {
@@ -53,6 +64,37 @@ inline bool protocolMqttTopics(JsonObjectConst mqtt, const char* key, String& er
         }
     }
     return true;
+}
+
+// Storage and rollback can contain legacy QoS values. On writes only carry
+// them over once per matching topic, even when the list has been reordered.
+inline bool mqttTopicQosAllowed(JsonArrayConst topics, JsonArrayConst previous, bool publish) {
+    if (topics.size() > 32) return false;
+    uint32_t used = 0;
+    for (JsonObjectConst topic : topics) {
+        if (topic.isNull() || (topic.containsKey("qos") && !topic["qos"].is<uint8_t>())) return false;
+        const uint8_t qos = topic["qos"] | 0;
+        if (qos <= (publish ? 0 : 1)) continue;
+        uint32_t bit = 1, match = 0;
+        for (JsonObjectConst old : previous) {
+            if (!(used & bit) && old["qos"] == qos && old["topic"] == topic["topic"]) {
+                match = bit;
+                break;
+            }
+            bit <<= 1;
+        }
+        if (!match) return false;
+        used |= match;
+    }
+    return true;
+}
+
+inline bool mqttQosUpdateAllowed(JsonVariantConst mqtt, JsonVariantConst previous) {
+    return ((mqtt["publishQos"] | 0) == 0 ||
+            (mqtt["publishQos"] == previous["publishQos"] &&
+             mqtt["publishTopic"] == previous["publishTopic"])) &&
+           mqttTopicQosAllowed(mqtt["publishTopics"], previous["publishTopics"], true) &&
+           mqttTopicQosAllowed(mqtt["subscribeTopics"], previous["subscribeTopics"], false);
 }
 
 inline bool validateMqttCandidate(JsonVariantConst value, String& error) {
@@ -78,13 +120,13 @@ inline bool validateMqttCandidate(JsonVariantConst value, String& error) {
         if (!scheme || (std::strcmp(scheme, "mqtt") && std::strcmp(scheme, "mqtts")))
             return protocolError(error, "MQTT_SCHEME_INVALID");
     }
-    if (mqtt.containsKey("port") && (!mqtt["port"].is<uint16_t>() || mqtt["port"].as<uint16_t>() == 0))
+    if (!protocolUint16(mqtt["port"], 1, UINT16_MAX))
         return protocolError(error, "MQTT_PORT_INVALID");
-    if (mqtt.containsKey("authType") && (!mqtt["authType"].is<uint8_t>() || mqtt["authType"].as<uint8_t>() > 1))
+    if (!protocolUint16(mqtt["authType"], 0, 1))
         return protocolError(error, "MQTT_AUTH_TYPE_INVALID");
-    if (mqtt.containsKey("keepAlive") && (!mqtt["keepAlive"].is<uint16_t>() || mqtt["keepAlive"].as<uint16_t>() == 0))
+    if (!protocolUint16(mqtt["keepAlive"], 1, UINT16_MAX))
         return protocolError(error, "MQTT_KEEP_ALIVE_INVALID");
-    if (mqtt.containsKey("willQos") && (!mqtt["willQos"].is<uint8_t>() || mqtt["willQos"].as<uint8_t>() > 2))
+    if (!protocolUint16(mqtt["willQos"], 0, 2))
         return protocolError(error, "MQTT_WILL_QOS_INVALID");
     for (const char* key : {"enabled","autoReconnect","willRetain","retain","connectionTestOnly",
                             "disabled_by_memory","disable_mqtt_by_memory","downgraded_by_memory"}) {
@@ -107,8 +149,7 @@ inline bool validateMqttCandidate(JsonVariantConst value, String& error) {
         if (!scheme || (std::strcmp(scheme, "mqtt") && std::strcmp(scheme, "mqtts")))
             return protocolError(error, "MQTT_SCHEME_INVALID");
     }
-    if (mqtt.containsKey("downgraded_original_port") &&
-        (!mqtt["downgraded_original_port"].is<uint16_t>() || mqtt["downgraded_original_port"].as<uint16_t>() == 0))
+    if (!protocolUint16(mqtt["downgraded_original_port"], 1, UINT16_MAX))
         return protocolError(error, "MQTT_PORT_INVALID");
     if ((mqtt["connectionTestOnly"] | false) && String(mqtt["connectionTestId"] | "").isEmpty())
         return protocolError(error, "MQTT_TEST_ID_REQUIRED");
@@ -116,7 +157,7 @@ inline bool validateMqttCandidate(JsonVariantConst value, String& error) {
         return protocolError(error, "MQTT_TYPE_INVALID");
     if ((mqtt.containsKey("longitude") && !mqtt["longitude"].is<double>()) ||
         (mqtt.containsKey("latitude") && !mqtt["latitude"].is<double>()) ||
-        (mqtt.containsKey("publishQos") && (!mqtt["publishQos"].is<uint8_t>() || mqtt["publishQos"].as<uint8_t>() > 2)) ||
+        !protocolUint16(mqtt["publishQos"], 0, 2) ||
         (mqtt.containsKey("publishRetain") && !mqtt["publishRetain"].is<bool>()))
         return protocolError(error, "MQTT_TYPE_INVALID");
     return protocolMqttTopics(mqtt, "publishTopics", error) &&
@@ -128,13 +169,27 @@ inline bool validateModbusCandidate(JsonVariantConst value, String& error) {
     if (!value.is<JsonObjectConst>()) return protocolError(error, "MODBUS_SCHEMA_INVALID");
     const auto rtu = value.as<JsonObjectConst>();
     if (!protocolBoolean(rtu, "enabled")) return protocolError(error, "MODBUS_TYPE_INVALID");
+    if (!rtu.containsKey("mode") && rtu.containsKey("slaveSourceRef"))
+        return protocolError(error, "MODBUS_MODE_INVALID");
     if (rtu.containsKey("mode")) {
         const char* mode = rtu["mode"].as<const char*>();
-        if (!mode || (std::strcmp(mode, "master") && std::strcmp(mode, "slave")))
+        if (!mode || !protocolText(rtu["mode"], 6, false) ||
+            (std::strcmp(mode, "master") && std::strcmp(mode, "slave")))
             return protocolError(error, "MODBUS_MODE_INVALID");
+        // Keep inactive profiles readable on a downgraded device. Capability
+        // and runtime admission are enforced at update/start, not on reads.
+        if (!std::strcmp(mode, "slave") && (rtu["enabled"] | true)) {
+            const auto source = rtu["slaveSourceRef"].as<JsonString>();
+            if (!rtu.containsKey("slaveAddress") || !protocolUint16(rtu["slaveAddress"], 1, 247))
+                return protocolError(error, "MODBUS_SLAVE_ADDRESS_INVALID");
+            if (!source || !RtuSlave::validSource(source.c_str(), source.size()))
+                return protocolError(error, "MODBUS_SLAVE_SOURCE_INVALID");
+            if ((rtu.containsKey("dePin") && rtu["dePin"] != -1) ||
+                !rtu["peripheralId"].is<JsonString>() || !protocolText(rtu["peripheralId"], 80, false))
+                return protocolError(error, "MODBUS_SLAVE_UART_INVALID");
+        }
     }
-    if (rtu.containsKey("transferType") &&
-        (!rtu["transferType"].is<uint8_t>() || rtu["transferType"].as<uint8_t>() > 1))
+    if (!protocolUint16(rtu["transferType"], 0, 1))
         return protocolError(error, "MODBUS_TRANSFER_TYPE_INVALID");
     if (!protocolText(rtu["peripheralId"], 80)) return protocolError(error, "MODBUS_TYPE_INVALID");
     for (const char* key : {"dePin","txPin","rxPin"}) {
@@ -152,14 +207,11 @@ inline bool validateModbusCandidate(JsonVariantConst value, String& error) {
     for (JsonVariantConst entry : tasks) {
         if (!entry.is<JsonObjectConst>()) return protocolError(error, "MODBUS_TASK_INVALID");
         const auto task = entry.as<JsonObjectConst>();
-        if ((task.containsKey("slaveAddress") && (!task["slaveAddress"].is<uint8_t>() ||
-             task["slaveAddress"].as<uint8_t>() == 0 || task["slaveAddress"].as<uint8_t>() > 247)) ||
-            (task.containsKey("functionCode") && (!task["functionCode"].is<uint8_t>() ||
-             task["functionCode"].as<uint8_t>() < 1 || task["functionCode"].as<uint8_t>() > 4)) ||
-            (task.containsKey("pollInterval") && !task["pollInterval"].is<uint16_t>()) ||
-            (task.containsKey("startAddress") && !task["startAddress"].is<uint16_t>()) ||
-            (task.containsKey("quantity") && (!task["quantity"].is<uint16_t>() ||
-             task["quantity"].as<uint16_t>() == 0 || task["quantity"].as<uint16_t>() > Protocols::MODBUS_MAX_REGISTERS_PER_READ)) ||
+        if (!protocolUint16(task["slaveAddress"], 1, 247) ||
+            !protocolUint16(task["functionCode"], 1, 4) ||
+            !protocolUint16(task["pollInterval"], 0, UINT16_MAX) ||
+            !protocolUint16(task["startAddress"], 0, UINT16_MAX) ||
+            !protocolUint16(task["quantity"], 1, Protocols::MODBUS_MAX_REGISTERS_PER_READ) ||
             !protocolBoolean(task, "enabled") || !protocolText(task["name"], 96) ||
             !protocolText(task["label"], 96) || !validModbusTaskMappings(task))
             return protocolError(error, "MODBUS_TASK_INVALID");
@@ -171,14 +223,10 @@ inline bool validateModbusCandidate(JsonVariantConst value, String& error) {
         const auto device = entry.as<JsonObjectConst>();
         if (!protocolText(device["name"], 96) || !protocolText(device["sensorId"], 80) ||
             !protocolText(device["deviceType"], 16, false) || !protocolBoolean(device, "enabled") ||
-            (device.containsKey("slaveAddress") && (!device["slaveAddress"].is<uint8_t>() ||
-             device["slaveAddress"].as<uint8_t>() == 0 || device["slaveAddress"].as<uint8_t>() > 247)) ||
-            (device.containsKey("channelCount") && (!device["channelCount"].is<uint8_t>() ||
-             device["channelCount"].as<uint8_t>() == 0)) ||
-            (device.containsKey("controlProtocol") && (!device["controlProtocol"].is<uint8_t>() ||
-             device["controlProtocol"].as<uint8_t>() > 1)) ||
-            (device.containsKey("pwmResolution") && (!device["pwmResolution"].is<uint8_t>() ||
-             device["pwmResolution"].as<uint8_t>() == 0 || device["pwmResolution"].as<uint8_t>() > 16)))
+            !protocolUint16(device["slaveAddress"], 1, 247) ||
+            !protocolUint16(device["channelCount"], 1, UINT8_MAX) ||
+            !protocolUint16(device["controlProtocol"], 0, 1) ||
+            !protocolUint16(device["pwmResolution"], 1, 16))
             return protocolError(error, "MODBUS_DEVICE_INVALID");
     }
     return true;

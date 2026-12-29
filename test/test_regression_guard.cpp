@@ -1202,7 +1202,7 @@ void test_regression_network_config_json_handler_precedes_legacy_post() {
     TEST_ASSERT_TRUE_MESSAGE(setMethod != std::string::npos,
         "Network config JSON handler must accept POST and PUT");
 
-    size_t addHandler = src.find("server->addHandler(networkJsonHandler)", setMethod);
+    size_t addHandler = src.find("web->addHandler(networkJsonHandler)", setMethod);
     TEST_ASSERT_TRUE_MESSAGE(addHandler != std::string::npos,
         "Network config JSON handler must be added to the server");
 
@@ -1305,19 +1305,29 @@ void test_regression_mqtt_save_content_action_autoPrefix() {
     size_t pubSavePos = saveBody.find("GP(\"mqtt_publishTopics\"");
     TEST_ASSERT_TRUE_MESSAGE(pubSavePos != std::string::npos,
         "publishTopics save block not found");
-    std::string pubSaveBlock = saveBody.substr(pubSavePos, 1200);
+    TEST_ASSERT_TRUE(saveBody.find("updateMqttTopics(mqtt, \"publishTopics\"") != std::string::npos);
+    const auto copyStart = src.find("void copyMqttTopicList(");
+    const auto updateStart = src.find("bool updateMqttTopics(", copyStart);
+    TEST_ASSERT_TRUE(copyStart != std::string::npos && updateStart != std::string::npos);
+    TEST_ASSERT_TRUE(src.find("copyMqttTopicList(mqtt[key].to<JsonArray>(), topics, publish)", updateStart)
+                     != std::string::npos);
+    const std::string pubSaveBlock = src.substr(copyStart, updateStart - copyStart);
     TEST_ASSERT_TRUE_MESSAGE(pubSaveBlock.find("\"content\"") == std::string::npos,
         "Save path must NOT include 'content' field (implicit by topicType)");
+    TEST_ASSERT_TRUE(pubSaveBlock.find("\"action\"") == std::string::npos);
     TestLog::step("Save path does NOT include 'content' (implicit)");
 
-    // autoPrefix 默认值必须为 true (与读取路径一致)
-    size_t pubAutoPrefix = pubSaveBlock.find("autoPrefix");
-    TEST_ASSERT_TRUE_MESSAGE(pubAutoPrefix != std::string::npos,
-        "autoPrefix not found in save path");
-    std::string autoPrefixLine = pubSaveBlock.substr(pubAutoPrefix, 50);
-    TEST_ASSERT_TRUE_MESSAGE(autoPrefixLine.find("true") != std::string::npos,
-        "autoPrefix default must be 'true' in save path (matching read path default)");
-    TestLog::step("autoPrefix default is 'true' in save path");
+    // Legacy rows omit autoPrefix. Reading or saving an unrelated setting
+    // must preserve their effective topic, including subscriptions.
+    TEST_ASSERT_TRUE_MESSAGE(pubSaveBlock.find("\"autoPrefix\", topicIn[\"autoPrefix\"] | false") != std::string::npos,
+        "Compact GET and save must default missing autoPrefix to false");
+    const std::string runtime = readRegressionSrcFile("src/protocols/MQTTClient.cpp");
+    const std::string fallback = "topic.autoPrefix = v[\"autoPrefix\"] | false;";
+    const auto first = runtime.find(fallback);
+    TEST_ASSERT_TRUE_MESSAGE(first != std::string::npos &&
+        runtime.find(fallback, first + fallback.size()) != std::string::npos,
+        "Publish and subscribe runtime defaults must match the form");
+    TestLog::step("Missing autoPrefix preserves the unprefixed MQTT topic");
 
     TestLog::testEnd(true);
 }
@@ -2241,20 +2251,27 @@ static void test_regression_modbus_deferred_restart_before_heap_guard() {
     TEST_ASSERT_TRUE_MESSAGE(handlePos != std::string::npos,
                              "ProtocolManager::handle() not found");
     const auto handleEnd = pm.find("void ProtocolManager::handleMessage", handlePos);
-    const std::string handleBlock = pm.substr(
-        handlePos, handleEnd == std::string::npos ? std::string::npos : handleEnd - handlePos);
-    const auto pendingPos = handleBlock.find("if (modbusRestartPending)");
+    TEST_ASSERT_TRUE_MESSAGE(handleEnd != std::string::npos, "handle() boundary not found");
+    const std::string handleBlock = pm.substr(handlePos, handleEnd - handlePos);
+    const auto pendingPos = handleBlock.find("if (modbusRestartPending");
+    const auto roleRestart = handleBlock.find(
+        "|| modbusRoleGate.state() == FastBee::RtuSlave::RoleGate::State::Restart", pendingPos);
+    const auto readyPos = handleBlock.find("if (modbusRestartReady", pendingPos);
+    const auto clearPos = handleBlock.find("modbusRestartPending = false;", readyPos);
+    const auto restartPos = handleBlock.find("const ModbusRestartResult result = restartModbus();", clearPos);
     const auto heapGuardPos = handleBlock.find("if (!heapSufficient)");
     TEST_ASSERT_TRUE_MESSAGE(pendingPos != std::string::npos,
                              "handle() must consume Modbus deferred restart");
     TEST_ASSERT_TRUE_MESSAGE(heapGuardPos != std::string::npos,
                              "handle() must retain the general heap guard");
-    TEST_ASSERT_TRUE_MESSAGE(pendingPos < heapGuardPos,
-                             "Modbus deferred restart must be considered before general heap early return");
-    TEST_ASSERT_TRUE_MESSAGE(handleBlock.find("MODBUS_RESTART_MIN_DRAM") != std::string::npos,
-                             "Modbus deferred restart must use a dedicated DRAM admission gate");
-    TEST_ASSERT_TRUE_MESSAGE(handleBlock.find("MODBUS_RESTART_MIN_LARGEST") != std::string::npos,
-                             "Modbus deferred restart must check largest contiguous block");
+    TEST_ASSERT_TRUE_MESSAGE(pendingPos < roleRestart && roleRestart < readyPos &&
+                             readyPos < clearPos && clearPos < restartPos && restartPos < heapGuardPos,
+                             "Deferred restart and slave role changes must precede the general heap return");
+    const auto admission = handleBlock.substr(pendingPos, readyPos - pendingPos);
+    TEST_ASSERT_TRUE_MESSAGE(
+        admission.find("modbusFree >= FastBee::MemoryBudget::MODBUS_RESTART_MIN_DRAM &&") != std::string::npos &&
+        admission.find("modbusLargest >= FastBee::MemoryBudget::MODBUS_RESTART_MIN_LARGEST") != std::string::npos,
+        "Deferred restart must check both available DRAM and the largest contiguous block");
     TestLog::step("Deferred Modbus restart is consumed before the heavy-protocol early return with DRAM gates");
     TestLog::testEnd(true);
 }
@@ -2291,10 +2308,13 @@ static void test_regression_modbus_restart_distinguishes_intentional_idle() {
                              "restartModbus implementation block must be discoverable");
     const std::string restartBlock = manager.substr(restartPos, restartEnd - restartPos);
     const auto noTargetsPos = restartBlock.find("!hasEnabledPollTask && !hasEnabledSubDevice");
-    const auto idleReturnPos = restartBlock.find("ModbusRestartResult::IdleNoEnabledTargets");
+    const auto idleReturnPos = restartBlock.find(
+        "return completeRestart(ModbusRestartResult::IdleNoEnabledTargets);", noTargetsPos);
+    const auto branchEnd = restartBlock.find('}', noTargetsPos);
     TEST_ASSERT_TRUE_MESSAGE(noTargetsPos != std::string::npos && idleReturnPos != std::string::npos,
                              "all-disabled master templates must return intentional idle");
-    TEST_ASSERT_TRUE_MESSAGE(noTargetsPos < idleReturnPos,
+    TEST_ASSERT_TRUE_MESSAGE(noTargetsPos < idleReturnPos && idleReturnPos < branchEnd &&
+                             branchEnd != std::string::npos,
                              "intentional idle must be returned from the no-enabled-target branch");
 
     const auto bootPos = framework.find("[STEP11.2] Starting Modbus handler");
@@ -2356,7 +2376,7 @@ static void test_regression_factory_modbus_disabled_and_com15_explicit_topology(
     TEST_ASSERT_EQUAL_UINT(0, factory["modbusRtu"]["master"]["devices"].size());
 
     const std::string configText =
-        readRegressionSrcFile("docs/device-test-configs/com15-esp32s3-f16r8/config/protocol.json");
+        readRegressionSrcFile("docs/examples/pending/ecm50-a/config/protocol.json");
     TEST_ASSERT_FALSE_MESSAGE(configText.empty(), "Cannot read F16R8 protocol template");
 
     JsonDocument doc;
@@ -2391,7 +2411,7 @@ static void test_regression_factory_modbus_disabled_and_com15_explicit_topology(
     }
 
     JsonDocument execution;
-    const std::string executionText = readRegressionSrcFile("docs/device-test-configs/com15-esp32s3-f16r8/config/periph_exec.json");
+    const std::string executionText = readRegressionSrcFile("docs/examples/pending/ecm50-a/config/periph_exec.json");
     TEST_ASSERT_FALSE_MESSAGE(executionText.empty(), "COM15 execution configuration is required");
     TEST_ASSERT_FALSE_MESSAGE(deserializeJson(execution, executionText), "COM15 execution configuration must be valid JSON");
     size_t relayRules = 0;
@@ -3993,7 +4013,7 @@ void test_regression_unified_web_bundles_rule_script() {
     TEST_ASSERT_TRUE_MESSAGE(
         webMod.find("resolveWebBuildContext()") != std::string::npos &&
         webMod.find("shouldIncludeAsset(relPath, BUILD_CONTEXT)") != std::string::npos &&
-        webMod.find("writeWebResourceManifest(WWW_DIR, BUILD_CONTEXT)") != std::string::npos,
+        webMod.find("writeWebResourceManifest(WWW_DIR, BUILD_CONTEXT, locale)") != std::string::npos,
         "web build must filter resources and emit a manifest from one compiled context");
 
     std::string adminB = readRegressionSrcFile("scripts/build-admin-bundle.js");

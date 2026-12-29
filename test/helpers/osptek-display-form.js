@@ -72,6 +72,57 @@ async function main() {
                 [0, 12, 11, 10, 9, 46, 3, 20, 19, 8, 18, 17, 16, 15, 7, 6]);
         }
         console.log('PASS: OSPTEK preset, fixed wiring, touch off/on, clock and rotation');
+        const xpt = await page.evaluate(async () => {
+            const app = window.AppState, el = id => document.getElementById(id);
+            const descriptor = {
+                driverOptions: [{ backend: 'spi_tft', driver: 'ili9341' }],
+                touchOptions: [{ backend: 'none' }, { backend: 'gt911' },
+                    { backend: 'xpt2046', displayBackend: 'spi_tft', requiresCalibration: true }]
+            };
+            const records = [], errors = [];
+            Object.assign(app, {
+                _periphFormSession: {},
+                _getPeripheralTypeDescriptor: () => descriptor,
+                showInlineError(_, message) { errors.push(message); },
+                _runPeripheralPreflight(data) { records.push(data); return false; }
+            });
+            const params = {
+                backend: 'spi_tft', driver: 'ili9341', touchBackend: 'xpt2046',
+                width: 240, height: 320, rotation: 1,
+                pins: { mosi: 1, sclk: 2, cs: 3, dc: 4, rst: -1, backlight: -1,
+                    touchCs: 5, touchMiso: 6, touchInt: 7 },
+                touchSwapXY: 0, touchXMin: 3700, touchXMax: 250, touchYMin: 220, touchYMax: 3850
+            };
+            app._updateDisplayFields(params);
+            if (el('display-xpt-fields').classList.contains('is-hidden') || !el('display-touch-sda').disabled)
+                throw new Error('wrong transport controls');
+            await app.savePeripheralConfig();
+            for (const [key, invalid] of [['touchXMax', 3600], ['touchCs', 3], ['touchSwapXY', ''], ['touchMiso', '']]) {
+                el('display-xpt-' + key).value = invalid;
+                await app.savePeripheralConfig();
+                app._updateDisplayFields(params);
+            }
+            el('display-touch-backend').value = 'none';
+            app._updateDisplayFields();
+            await app.savePeripheralConfig();
+            app._periphFormSession = {};
+            app._updateDisplayFields();
+            el('display-touch-backend').value = 'xpt2046';
+            app._updateDisplayFields();
+            const blank = el('display-xpt-touchXMin').value;
+            descriptor.touchOptions.pop();
+            app._updateDisplayFields();
+            return { blank, records, errors, disabled: !el('display-touch-backend').querySelector('[value="xpt2046"]') };
+        });
+        assert.equal(xpt.errors.length, 4);
+        assert.equal(xpt.records.length, 2);
+        assert.deepEqual(['touchBackend','touchCs','touchMiso','touchInt','touchSda','touchScl','touchSwapXY',
+            'touchXMin','touchXMax','touchYMin','touchYMax'].map(key => xpt.records[0][key]),
+            ['xpt2046', 5, 6, 7, -1, -1, 0, 3700, 250, 220, 3850]);
+        assert.equal(xpt.records[1].touchCs, undefined);
+        assert.equal(xpt.blank, '');
+        assert.equal(xpt.disabled, true);
+        console.log('PASS: XPT2046 calibration, incompatible pins, feature and session boundaries');
         await page.setContent(fs.readFileSync(path.join(root, 'pages/features.html'), 'utf8'));
         await page.evaluate(() => {
             window.AppState = {

@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "boardId": "esp32c3-oled",
+  "deploymentAllowed": false,
+  "extensions": [
+    {
+      "id": "led",
+      "title": "板载 LED 平台开关",
+      "features": [],
+      "select": {
+        "peripherals": [
+          "led"
+        ],
+        "rules": [
+          "exec_388533",
+          "exec_410743"
+        ]
+      },
+      "limits": "来自旧版。确认 GPIO8 低有效及启动状态，先核对已有 led_1，禁止重复占脚或直接开启。"
+    }
+  ]
+}

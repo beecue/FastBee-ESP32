@@ -8,6 +8,7 @@ static unsigned reads=0,conversions=0,releases=0;
 unsigned long millis(){return 123456;}
 static uint16_t values[16]{};
 static bool calibrationWorks=true;
+static float calibratedVoltage=1.886f;
 static FastBee::AdcStatus acquireStatus=FastBee::AdcStatus::Ok,
     readStatus=FastBee::AdcStatus::Ok,releaseStatus=FastBee::AdcStatus::Ok;
 namespace FastBee {
@@ -24,7 +25,7 @@ AdcStatus readAdcBatch(const ResourceConsumerIdentity&,uint16_t* samples,uint8_t
 }
 bool checkedAdcVoltage(uint8_t,uint8_t,uint8_t,uint16_t raw,float& volts) {
     assert(managerHeld && raw==2238);++conversions;
-    volts=calibrationWorks?1.886f:NAN;return calibrationWorks;
+    volts=calibrationWorks?calibratedVoltage:NAN;return calibrationWorks;
 }
 const char* adcStatusName(AdcStatus status) {
     return status==AdcStatus::ReleaseFailed?"ADC_RELEASE_FAILED":"ADC_READ_FAILED";
@@ -67,6 +68,53 @@ int main(int argc,char** argv) {
         assert(pm.readAnalogSample("adc",sample) && sample.raw==2238 && sample.quality==AnalogInputQuality::READ_FAILED && isnan(sample.value));
         AnalogInputQuality quality;
         assert(formatAnalogReportValue(pm.config,pm,&quality).empty() && quality==AnalogInputQuality::READ_FAILED);
+    } else if(mode=="loop_fault" || mode=="calibrated_loop_fault") {
+        auto& adc=pm.config.params.adc;
+        adc.conversionEnabled=true;
+        adc.signalMode=static_cast<uint8_t>(AnalogSignalMode::CURRENT_4_20MA);
+        adc.calibratedVoltage=mode=="calibrated_loop_fault";
+        auto inject=[&](float ma) {
+            calibratedVoltage=ma*adc.shuntResistance/1000.0f;
+            values[0]=adc.calibratedVoltage ? 2238 : uint16_t(std::lround(calibratedVoltage*4095/adc.vRef));
+        };
+        for(bool clamp : {false,true}) {
+            adc.clampEnabled=clamp;
+            for(float ma : {0.0f,21.5f}) {
+                inject(ma);
+                const auto fault=ma==0 ? AnalogInputQuality::DISCONNECTED : AnalogInputQuality::SHORT_CIRCUIT;
+                assert(pm.readAnalogSample("adc",sample) && sample.sampled && sample.raw==values[0]);
+                assert(sample.quality==fault && isnan(sample.value));
+                assert(std::fabs(sample.calculatedCurrentMa-ma)<.01f);
+                assert(isnan(pm.readAnalogValueByCStr("adc")));
+                assert(isnan(pm.convertAnalogRawValue("adc",values[0])));
+                float volts=NAN;
+                AnalogInputQuality quality=AnalogInputQuality::VALID;
+                assert(isnan(pm.convertAnalogRawValue("adc",values[0],&quality,&volts)));
+                assert(quality==fault && std::fabs(volts-calibratedVoltage)<.001f);
+                assert(formatAnalogReportValue(pm.config,pm,&quality).empty() && quality==fault);
+                pm.config.type=PeripheralType::GPIO_ANALOG_INPUT;
+                assert(pm.readAnalogGpioBranch(pm.config)==GPIOState::STATE_UNDEFINED);
+                inject(12.0f);
+                assert(pm.readAnalogSample("adc",sample) && sample.quality==AnalogInputQuality::VALID);
+                assert(std::fabs(sample.value-20.0f)<.05f);
+                assert(pm.readAnalogGpioBranch(pm.config)==GPIOState::STATE_HIGH);
+                pm.config.type=PeripheralType::ADC;
+            }
+        }
+    } else if(mode=="loop_clamp") {
+        auto& adc=pm.config.params.adc;
+        adc.conversionEnabled=true;
+        adc.signalMode=static_cast<uint8_t>(AnalogSignalMode::CURRENT_4_20MA);
+        for(bool clamp : {false,true}) {
+            adc.clampEnabled=clamp;
+            for(float ma : {3.5f,20.5f}) {
+                values[0]=uint16_t(std::lround(ma*adc.shuntResistance*4095/(1000*adc.vRef)));
+                assert(pm.readAnalogSample("adc",sample) && sample.sampled);
+                assert(sample.quality==(ma<4 ? AnalogInputQuality::BELOW_RANGE : AnalogInputQuality::ABOVE_RANGE));
+                if(clamp)assert(sample.value==(ma<4 ? -40.0f : 80.0f));
+                else assert(isnan(sample.value));
+            }
+        }
     } else if(mode=="init") {
         acquireStatus=AdcStatus::CreateFailed;
         assert(!pm.setupAnalogInput(pm.config) && !reads && !releases);

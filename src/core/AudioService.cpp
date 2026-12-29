@@ -124,7 +124,6 @@ struct AudioService::VoiceTrial final : VoiceAuthority {
     char challenge[65]{};
     char* const answer;
     bool textOnly = false;
-    bool followup = false;
     std::atomic<bool> stopPlayback{false};
     Feedback feedback = Feedback::None;
     uint32_t feedbackAt = 0;
@@ -254,28 +253,18 @@ bool AudioService::learnWakeWord(const char* word) {
     return true;
 }
 
-bool AudioService::setWakeHandsFree(bool enabled) {
+bool AudioService::setWakeHandsFree(bool enabled, uint32_t heldMs) {
     std::lock_guard<std::mutex> lock(state_);
-    if (enabled && (!voiceEnabled_ || !bound_ || !acceptsTones())) return false;
+    if (enabled && (heldMs < 2000U || heldMs > 5000U || !voiceEnabled_ || !bound_ ||
+                    !acceptsTones() || captureId_ || wakeReplying_ || wakeRecent_ ||
+                    !wake_ || wake_->count != 3 || wakeFailed_)) return false;
     if (!enabled) cancelHandsFreeLocked();
-    bool failed = false;
-    auto* profile = wake_ ? wake_ : WakeProfile::load(failed);
-    if (!profile || profile->count != 3) return false;
-    const bool prior = profile->handsFree();
-    if (enabled != prior) {
-        // Discard wake events and partially matched words from before consent.
-        if (active_ == Job::Wake) ++generation_;
-        wakeEvent_ = wakeRecent_ = handsFreeArmed_ = false;
-    }
-    profile->setHandsFree(enabled);
-    const bool ok = prior == enabled || profile->save();
-    if (!ok) profile->setHandsFree(false);
-    if (profile != wake_) profile->destroy();
-    if (!ok) {
-        releaseWakeLocked();
-        wakeFailed_ = true;
-    }
-    return ok;
+    if (!wake_ || wake_->handsFree() == enabled) return true;
+    // A partial match or a pending acknowledgement belongs to the old mode.
+    if (active_ == Job::Wake) ++generation_;
+    wakeEvent_ = wakeRecent_ = handsFreeArmed_ = false;
+    wake_->setHandsFree(enabled);
+    return true;
 }
 
 bool AudioService::clearWakeWord() {
@@ -295,8 +284,8 @@ bool AudioService::serviceWakePage(bool eligible) {
         if (active_ == Job::Wake && current()) ++generation_;
         wakeEvent_ = wakeRecent_ = false;
     }
-    // Follow-ups keep a brief echo guard after TX has stopped completely.
-    if (!wakeEvent_ || (followups_ && wakePageAt_ - wakeAt_ < 120)) return false;
+    // One physical match authorizes at most one question.
+    if (!wakeEvent_) return false;
     wakeEvent_ = false;
     const bool fresh = wakeRecent_ && wakePageAt_ - wakeAt_ < kWakeEventMs &&
                        acceptsTones() && bound_ && voiceEnabled_;
@@ -313,9 +302,7 @@ bool AudioService::handsFreeAllowedLocked(uint32_t now) const {
 void AudioService::cancelHandsFreeLocked() {
     if (wake_ && wake_->handsFree()) wakeRecent_ = false;
     handsFreeArmed_ = wakeEvent_ = false;
-    followups_ = 0;
     if (wakeReplying_ && current()) ++generation_;
-    if (voice_) voice_->followup = false;
     if (voice_ && voice_->handsFree) stopVoiceLocked();
 }
 
@@ -354,7 +341,7 @@ void AudioService::learnLocalClip(const int16_t* mono, size_t count) {
         if (wake_ && wake_->count < 3 && current() && permitLocked(millis()) &&
             millis() - wakeStart_ < WakeProfile::LearnMs) {
             for (unsigned i = 0; found && i < wake_->count; ++i)
-                found = VoiceWakeMatcher::similar(work->learned, wake_->samples[i]);
+                found = VoiceWakeMatcher::similar(work->learned, wake_->samples[i], false, true);
             wakeFailed_ = !found;
             if (found) {
                 wake_->samples[wake_->count++] = work->learned;
@@ -386,10 +373,7 @@ const char* AudioService::listenWake(AudioEs8311& codec, bool& sent) {
         if (early && !work->matcher.earlyCandidate()) continue;
         std::lock_guard<std::mutex> lock(state_);
         if (!current() || !wakeAllowedLocked(millis())) break;
-        int votes = 0;
-        for (const auto& sample : wake_->samples)
-            if (VoiceWakeMatcher::similar(sample, work->matcher.sample(), early) && ++votes == 2) break;
-        if (votes >= 2) {
+        if (VoiceWakeMatcher::matchesWake(wake_->samples, work->matcher.sample(), early)) {
             wakeReplying_ = true;
             // The listener may have run for hours. Age the prompt from the
             // actual match, independently of the next question's deadline.
@@ -579,9 +563,12 @@ bool AudioService::openVoice(const char* challenge, bool persistent) {
 }
 
 void AudioService::stopVoiceLocked() {
+    if (queued_ == Job::VoiceWait) {
+        queued_ = Job::None;
+        captureId_ = 0;
+    }
     if (!voice_ || voice_->phase == VoiceTrial::Phase::Closing) return;
     voice_->feedback = Feedback::None;
-    voice_->followup = false;
     if (voice_->phase == VoicePhase::Speaking) diagnostics_.playback = "CANCELLED";
     voice_->phase = VoiceTrial::Phase::Closing;
     voice_->action = {};
@@ -607,6 +594,10 @@ bool AudioService::cancelVoice(const char* challenge) {
 }
 
 bool AudioService::cancelVoiceCaptureLocked(uint32_t id, uint32_t now) {
+    if (id && queued_ == Job::VoiceWait && id == captureId_) {
+        stopVoiceLocked();
+        return true;
+    }
     // A stray touch, cancelled contact, or old screen must never interrupt a
     // pending binding, a different press, or a turn whose release was accepted.
     if (!id || !voice_ || id != captureId_ || id != voice_->physicalPress || released_ ||
@@ -699,10 +690,8 @@ void AudioService::setVoiceCardVisible(bool visible) {
         if (!visible) {
             if (voice_) voice_->controls.reset();
             voiceCardVisible_ = false;
-            if (voice_) {
-                feedbackLocked(Feedback::None);
-                voice_->followup = false;
-            }
+            if (queued_ == Job::VoiceWait) stopVoiceLocked();
+            if (voice_) feedbackLocked(Feedback::None);
             if (voice_ && voice_->handsFree) cancelHandsFreeLocked();
             if (voice_ && voice_->phase == VoicePhase::Bound) stopVoiceLocked();
             else if (voice_) cancelVoiceCaptureLocked(voice_->physicalPress, millis());
@@ -786,27 +775,37 @@ uint32_t AudioService::beginVoiceLocked(bool handsFree) {
     // press stop the wake listener before poll() checks the full worker
     // budget. Checking while its stack and DMA are live can reject every
     // press without ever giving the listener a chance to retire.
+    const bool waitForWake = !voice_ && !handsFree && active_ == Job::Wake && !voiceResources();
     if (!voice_) {
         if (!bound_) return 0;
-        if (!voiceResources()) { voiceFailureLocked("AUDIO_NO_MEMORY"); return 0; }
-        voice_ = allocateVoiceLocked();
-        if (!voice_) { voiceFailureLocked("AUDIO_PSRAM"); return 0; }
-        voice_->persistent = true;
+        if (!waitForWake) {
+            if (!voiceResources()) { voiceFailureLocked("AUDIO_NO_MEMORY"); return 0; }
+            voice_ = allocateVoiceLocked();
+            if (!voice_) { voiceFailureLocked("AUDIO_PSRAM"); return 0; }
+            voice_->persistent = true;
+        }
     } else if (voice_->phase == VoicePhase::Bound) {
         if (!bound_) return 0;
     } else if (voice_->phase != VoiceTrial::Phase::Ready ||
                (!voice_->persistent && !voice_->client.sessionReady())) return 0;
     permitted_ = false;
     wakeRecent_ = wakeEvent_ = handsFreeArmed_ = false;
-    if (!handsFree) followups_ = 0;
     voiceNotice_ = VoicePhase::Disabled;
     voiceFailed_ = false;
     if (!++nextCapture_) ++nextCapture_;
     captureId_ = nextCapture_;
     pressedAt_ = heldAt_ = millis();
     released_ = false;
+    // A manual press can arrive while the listener still owns DMA and its
+    // task stack. Hold only the contact ID until it has stopped. No PCM,
+    // worker, microphone or transport is acquired by this pending state.
+    if (waitForWake) enqueueLocked(Job::VoiceWait);
+    else queueVoiceTurnLocked(handsFree);
+    return captureId_;
+}
+
+void AudioService::queueVoiceTurnLocked(bool handsFree) {
     voice_->feedback = Feedback::None;
-    voice_->followup = false;
     voice_->stopPlayback.store(false);
     voice_->resultAction = {};
     voice_->physicalPress = captureId_;
@@ -822,7 +821,7 @@ uint32_t AudioService::beginVoiceLocked(bool handsFree) {
     voice_->phase = handsFree ? VoicePhase::Listening : VoicePhase::Starting;
     if (!handsFree) memset(voice_->answer, 0, kAnswerBytes);
     enqueueLocked(Job::VoiceTurn);
-    return captureId_;
+    queuedAt_ = pressedAt_;
 }
 
 uint32_t AudioService::choiceRemainingLocked(uint32_t now) const {
@@ -841,7 +840,6 @@ void AudioService::dismissChoiceLocked(const char* message) {
     voice_->confirmed = false;
     voice_->phase = VoicePhase::Ready;
     voiceCopy(voice_->answer, kAnswerBytes, message);
-    voice_->followup = false;
     feedbackLocked(!strcmp(message, "已取消") ? Feedback::Cancelled :
                    !strcmp(message, "确认已过期") ? Feedback::Expired : Feedback::Unavailable);
 }
@@ -965,19 +963,9 @@ AudioService::VoiceDiagnostics AudioService::voiceDiagnostics() const {
 void AudioService::stopPlayback() {
     std::lock_guard<std::mutex> lock(state_);
     if (voice_ && voice_->phase == VoicePhase::Speaking) {
-        voice_->followup = false;
         if (active_ == Job::Feedback) ++generation_;
         else if (active_ == Job::VoiceTurn) voice_->stopPlayback.store(true);
     }
-}
-
-void AudioService::followupLocked() {
-    if (voice_->followup && followups_ < 2 && handsFreeAllowedLocked(millis())) {
-        ++followups_;
-        wakeAt_ = millis();
-        wakeRecent_ = wakeEvent_ = true;
-    }
-    voice_->followup = false;
 }
 
 void AudioService::feedbackLocked(Feedback kind) {
@@ -1068,6 +1056,7 @@ AudioService::VoicePhase AudioService::voicePresentation(char* answer, size_t ca
     const auto now = millis();
     if (voiceNotice_ != VoicePhase::Disabled && now - voiceNoticeAt_ < kVoiceNoticeMs &&
         !voiceFailed_ && voiceNetworkReady() && !muted() && volume()) return voiceNotice_;
+    if (queued_ == Job::VoiceWait) return VoicePhase::Starting;
     if (!voice_) {
         if (!bound_) return voiceFailed_ ? VoicePhase::Failed : VoicePhase::Unpaired;
         if (muted() || !volume()) return VoicePhase::Muted;
@@ -1140,6 +1129,28 @@ void AudioService::voiceLabel(char* out, size_t capacity) const {
 }
 
 void AudioService::scheduleVoiceLocked(uint32_t now) {
+    if (queued_ == Job::VoiceWait) {
+        if (!bound_ || !voiceEnabled_ || !acceptsTones() || !voiceNetworkReady() ||
+            time(nullptr) < 1577836800 || !captureId_ || released_ || now - heldAt_ >= kHoldMs) {
+            stopVoiceLocked();
+        } else if (now - pressedAt_ > kMaxToneAgeMs) {
+            stopVoiceLocked();
+            if (active_ == Job::None && !voiceResources()) voiceFailureLocked("AUDIO_NO_MEMORY");
+            // Failure timestamps may be newer than this poll's 'now'.
+            // Do not expire a fresh notice via unsigned subtraction.
+            return;
+        } else if (active_ == Job::None && voiceResources()) {
+            voice_ = allocateVoiceLocked();
+            if (voice_) {
+                voice_->persistent = true;
+                queueVoiceTurnLocked(false);
+            } else {
+                stopVoiceLocked();
+                voiceFailureLocked("AUDIO_PSRAM");
+                return;
+            }
+        }
+    }
     if (draft_.kind != VoiceLocalAction::None &&
         (!bound_ || !voiceEnabled_ || !enabled() || now - draftAt_ >= kDraftMs)) draft_ = {};
     if (voiceNotice_ != VoicePhase::Disabled && now - voiceNoticeAt_ >= kVoiceNoticeMs)
@@ -1161,7 +1172,6 @@ void AudioService::scheduleVoiceLocked(uint32_t now) {
     // hold the listener off for the longer manual "awake" display period.
     if (wakeRecent_ && wake_ && wake_->handsFree() && now - wakeAt_ >= kWakeEventMs) {
         wakeRecent_ = wakeEvent_ = handsFreeArmed_ = false;
-        followups_ = 0;
         if (handsFreeAllowedLocked(now) && !voiceResources(voice_ != nullptr)) {
             voiceFailureLocked("AUDIO_NO_MEMORY");
             stopVoiceLocked();
@@ -1216,6 +1226,10 @@ void AudioService::releaseVoice() {
 
 void AudioService::configure(bool enabled) {
     std::lock_guard<std::mutex> lock(state_);
+#if FASTBEE_BOARD_JC1060P470C && defined(ESP_PLATFORM) && !FASTBEE_JC_V3_APP
+    // A linked probe cannot certify the amplifier polarity or microphone wiring.
+    enabled = false;
+#endif
     const bool prior = enabled_.exchange(enabled);
 #if FASTBEE_ENABLE_VOICE_CHAT
     if (enabled && !prior && voiceEnabled_) loadWakeLocked();
@@ -1377,6 +1391,7 @@ uint32_t AudioService::remainingLocked(uint32_t now) const {
     const uint32_t age = now - pressedAt_;
     if (!captureId_ || released_ || now - heldAt_ >= kHoldMs) return 0;
 #if FASTBEE_ENABLE_VOICE_CHAT
+    if (queued_ == Job::VoiceWait) return age <= kMaxToneAgeMs ? kMaxToneAgeMs + 1 - age : 0;
     if (active_ == Job::VoiceTurn || queued_ == Job::VoiceTurn) {
         if (!voice_ || voice_->handsFree || voice_->physicalPress != captureId_) return 0;
         const uint32_t limit = voice_->inputWindow ? kCaptureMs : kVoiceStartMs;
@@ -1417,7 +1432,8 @@ bool AudioService::finishLocalCapture(uint32_t id) {
     std::lock_guard<std::mutex> lock(state_);
     if (!id || id != captureId_ || !remainingLocked(millis())) return false;
 #if FASTBEE_ENABLE_VOICE_CHAT
-    if (voice_ && voice_->phase == VoicePhase::Starting && cancelVoiceCaptureLocked(id, millis()))
+    if ((queued_ == Job::VoiceWait || (voice_ && voice_->phase == VoicePhase::Starting)) &&
+        cancelVoiceCaptureLocked(id, millis()))
         return false;
 #endif
     if (queued_ == Job::Local || queued_ == Job::VoiceTurn) {
@@ -1461,6 +1477,7 @@ void AudioService::poll() {
         }
 #if FASTBEE_ENABLE_VOICE_CHAT
         scheduleVoiceLocked(now);
+        if (queued_ == Job::VoiceWait) return;
         if (wake_ && wake_->count < 3 && now - wakeStart_ >= WakeProfile::LearnMs) loadWakeLocked();
         if (wakeRecent_ && now - wakeAt_ >= 8000) wakeRecent_ = wakeEvent_ = false;
         if (active_ == Job::None && queued_ == Job::None && wakeAllowedLocked(now))
@@ -1926,7 +1943,8 @@ void AudioService::worker(void* self) {
             error = "AUDIO_CLEANUP_PENDING";
             service.lastCleanupAttemptMs_ = millis();
 #if FASTBEE_ENABLE_VOICE_CHAT
-            if (service.queued_ == Job::VoiceTurn) service.stopVoiceLocked();
+            if (service.queued_ == Job::VoiceTurn || service.queued_ == Job::VoiceWait)
+                service.stopVoiceLocked();
 #endif
             if (service.queued_ == Job::Local) service.captureId_ = 0;
             service.queued_ = Job::None;
@@ -1942,7 +1960,6 @@ void AudioService::worker(void* self) {
                 v.phase = VoicePhase::Ready;
                 if (sent && !error && !cancelled) {
                     if (!strcmp(diag.playback, "LOCAL")) ++diag.local;
-                    if (released) service.followupLocked();
                 } else if (!v.textOnly) {
                     v.textOnly = true;
                     ++diag.degraded;
@@ -1955,14 +1972,12 @@ void AudioService::worker(void* self) {
             service.wakeFailed_ = error != nullptr;
             if (service.wakeFailed_) service.wakeRetryAt_ = millis();
             if (sent && !cancelled && released && service.wakeAllowedLocked(millis())) {
-                // A new wake word starts a new question. Follow-ups below
-                // keep their preceding reply visible until the next answer.
+                // Only a newly matched wake word can start another question.
                 if (service.voice_) {
                     memset(service.voice_->answer, 0, kAnswerBytes);
                     service.voice_->textOnly = false;
                 }
                 service.voiceFailed_ = false;
-                service.followups_ = 0;
                 service.wakeAt_ = millis();
                 service.wakeRecent_ = service.wakeEvent_ = true;
             }
@@ -2016,7 +2031,6 @@ void AudioService::worker(void* self) {
             if (!released || error || (!sent && !idle) || trial->phase == VoiceTrial::Phase::Closing ||
                 !trial->client.sessionReady()) service.stopVoiceLocked();
             else if (job == Job::VoiceTurn && trial->action.kind != VoiceLocalAction::None) {
-                trial->followup = automatic;
                 trial->textOnly = false;
                 trial->phase = VoicePhase::Confirm;
                 if (trial->action.kind == VoiceLocalAction::Draft && (!service.bound_ || !trial->persistent)) {
@@ -2031,10 +2045,8 @@ void AudioService::worker(void* self) {
                 }
             } else {
                 trial->phase = VoiceTrial::Phase::Ready;
-                trial->followup = automatic && !cancelled && sent && !trial->stopPlayback.load();
                 if (sent && trial->textOnly && !strcmp(service.diagnostics_.playback, "NONE") &&
                     strcmp(service.diagnostics_.reason, "TEXT")) service.feedbackLocked(Feedback::Fallback);
-                else service.followupLocked();
             }
         }
 #endif
@@ -2052,4 +2064,6 @@ void AudioService::worker(void* self) {
 }
 
 } // namespace FastBee
+#elif FASTBEE_ENABLE_SD_AUDIO
+#include "SdPlayback.inc"
 #endif

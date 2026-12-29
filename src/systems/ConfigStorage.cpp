@@ -20,15 +20,34 @@
 #include "utils/SharedJsonSerializer.h"
 #include <LittleFS.h>
 #include <core/SystemConstants.h>
+#include <cerrno>
+#include <cstring>
 
 namespace {
-bool verifyJsonFile(const String& path, JsonDocument* out = nullptr) {
+bool verifyJsonFile(const String& path, JsonDocument* out = nullptr,
+                    ConfigStorage::JsonLoad* failure = nullptr) {
+    using Result = ConfigStorage::JsonLoad;
+    if (failure) *failure = Result::Unavailable;
+    errno = 0;
     File file = LittleFS.open(path, FILE_READ);
-    if (!file) return false;
+    if (!file) {
+        // exists() also opens the file on ESP32 and can fail for the same
+        // reason. Only a confirmed absent path allows backup replacement.
+        if (failure && errno == ENOENT) *failure = Result::Missing;
+        return false;
+    }
     // Parse with the caller's allocator so ownership can be transferred without
     // a second DOM. Keep the caller's valid document intact on parse/OOM failure.
     JsonDocument parsed(out ? out->allocator() : JsonDocument().allocator());
+    errno = 0;
     DeserializationError error = deserializeJson(parsed, file);
+    if (failure && error && errno != EIO && errno != ENOMEM &&
+        error != DeserializationError::NoMemory && error != DeserializationError::TooDeep) {
+        // EOF before the advertised end of the file is a read failure.
+        if (error == DeserializationError::InvalidInput || file.position() == file.size()) {
+            *failure = Result::Invalid;
+        }
+    }
     file.close();
     if (error) return false;
     if (out) swap(*out, parsed);
@@ -401,7 +420,15 @@ bool ConfigStorage::loadJSONConfig(const String& filename, JsonDocument& config)
     return guard && loadJSONConfigImpl(filename, config);
 }
 
-bool ConfigStorage::loadJSONConfigImpl(const String& filename, JsonDocument& config) {
+ConfigStorage::JsonLoad ConfigStorage::loadJSONConfigChecked(const String& filename, JsonDocument& config) {
+    std::lock_guard<std::recursive_mutex> transaction(transactionMutex());
+    FastBee::ProtocolConfigGuard guard(filename == FileSystem::PROTOCOL_CONFIG_FILE);
+    JsonLoad failure = JsonLoad::Unavailable;
+    return guard && loadJSONConfigImpl(filename, config, &failure) ? JsonLoad::Ok : failure;
+}
+
+bool ConfigStorage::loadJSONConfigImpl(const String& filename, JsonDocument& config, JsonLoad* failure) {
+    if (failure) *failure = JsonLoad::Unavailable;
     if (!_initialized && !initializeInternal()) return false;
 #if FASTBEE_ENABLE_STORAGE_CACHE
     // 1. 查询缓存（加锁）
@@ -427,11 +454,15 @@ bool ConfigStorage::loadJSONConfigImpl(const String& filename, JsonDocument& con
                     // 缓存命中：从 rawJson 反序列化到调用方 Doc
                     // （相比旧实现 config = *entry->cachedDoc 的 DOM 深拷贝，
                     //   绕行缓存是小文件 <=4KB，临时峰值几乎可忽）
-                    DeserializationError err = deserializeJson(config, entry->rawJson.c_str(), entry->rawJson.length());
+                    JsonDocument parsed(config.allocator());
+                    DeserializationError err = deserializeJson(parsed, entry->rawJson.c_str(), entry->rawJson.length());
                     if (!err) {
+                        swap(config, parsed);
                         entry->accessCount++;
                         return true;
                     }
+                    // Never discard pending writes or read an older generation on OOM.
+                    if (entry->dirty || err == DeserializationError::NoMemory) return false;
                     // 缓存文本损坏，清除后走文件 I/O
                     entry->rawJson = "";
                     entry->lastLoadTime = 0;
@@ -444,11 +475,18 @@ bool ConfigStorage::loadJSONConfigImpl(const String& filename, JsonDocument& con
 
     // 文件 I/O（不需要锁）。主槽损坏或缺失时回退到上一代备份。
     String loadPath = filename;
+    if (!filename.length() || loadPath.length() != filename.length()) return false;
     bool recoveredFromBackup = false;
-    if (!verifyJsonFile(loadPath, &config)) {
+    JsonLoad primary;
+    if (!verifyJsonFile(loadPath, &config, &primary)) {
+        if (primary == JsonLoad::Unavailable) return false;
         loadPath = filename + ".bak";
-        config.clear();
-        if (!verifyJsonFile(loadPath, &config)) {
+        if (loadPath.length() != filename.length() + 4) return false;
+        JsonLoad backup;
+        if (!verifyJsonFile(loadPath, &config, &backup)) {
+            if (backup == JsonLoad::Unavailable) return false;
+            if (failure) *failure = (primary == JsonLoad::Missing && backup == JsonLoad::Missing)
+                ? JsonLoad::Missing : JsonLoad::Invalid;
             LOG_ERRORF("ConfigStorage: No valid primary or backup JSON for %s", filename.c_str());
             return false;
         }
@@ -468,6 +506,8 @@ bool ConfigStorage::loadJSONConfigImpl(const String& filename, JsonDocument& con
         LittleFS.remove(filename);
         if (!LittleFS.rename(loadPath, filename)) {
             LOG_ERRORF("ConfigStorage: Failed to restore recovered primary %s", filename.c_str());
+            // A subsequent migration must not rotate over the only valid copy.
+            if (failure) return false;
         }
     }
 
@@ -508,7 +548,7 @@ bool ConfigStorage::loadProtocolConfig(JsonDocument& config)        { return loa
 
 // 使用 ArduinoJson Filter 仅反序列化 protocol.json 的单个顶层子节点
 // 优势：堆峰值从 ~15KB 降至对应子节点实际体积（如 mqtt ~3KB, coap/tcp/http <0.5KB）
-// 注意：本方法绕过 StorageCache（protocol.json > 4KB 阈值），直接走 LittleFS
+// 注意：普通读取直接过滤主文件。只有确认缺失或损坏后才完整校验备份
 bool ConfigStorage::loadProtocolSection(const String& section, JsonDocument& outDoc) {
     return loadConfigSection(FileSystem::PROTOCOL_CONFIG_FILE, section, outDoc);
 }
@@ -517,41 +557,103 @@ bool ConfigStorage::loadProtocolSection(const String& section, JsonDocument& out
 // 使用 ArduinoJson Filter 机制，堆峰值仅为对应子节点实际体积，而非整文件
 bool ConfigStorage::loadConfigSection(const char* filename, const String& section, JsonDocument& outDoc) {
     std::lock_guard<std::recursive_mutex> transaction(transactionMutex());
-    FastBee::ProtocolConfigGuard guard(String(filename) == FileSystem::PROTOCOL_CONFIG_FILE);
-    if (!guard) return false;
-    if (!_initialized && !initializeInternal()) {
-        return false;
-    }
+    if (!filename || !*filename || !section.length() || section == "*") return false;
+    const String primaryPath(filename);
+    if (primaryPath.length() != strlen(filename)) return false;
+    const bool protocol = primaryPath == FileSystem::PROTOCOL_CONFIG_FILE;
+    FastBee::ProtocolConfigGuard guard(protocol);
+    if (!guard || (!_initialized && !initializeInternal())) return false;
 
-    // 构造 Filter：{ "<section>": true }，只保留匹配子节点，其它全部跳过
-    JsonDocument filter;
-    filter[section] = true;
-
-    auto loadSectionFrom = [&](const String& path) -> bool {
-        File file = LittleFS.open(path, FILE_READ);
-        if (!file) return false;
-        outDoc.clear();
-        DeserializationError error = deserializeJson(outDoc, file, DeserializationOption::Filter(filter));
-        file.close();
-        return !error && outDoc[section].is<JsonObject>();
+    JsonDocument filter(outDoc.allocator()), parsed(outDoc.allocator());
+    if (!filter[section].set(true) || filter.overflowed()) return false;
+    auto publish = [&]() {
+        if (parsed.overflowed() || !parsed[section].is<JsonObjectConst>()) return false;
+        swap(outDoc, parsed);
+        return true;
     };
 
-    const String primaryPath(filename);
-    if (loadSectionFrom(primaryPath)) return true;
-
-    const String backupPath = primaryPath + ".bak";
-    if (!loadSectionFrom(backupPath)) {
-        LOG_ERRORF("ConfigStorage: No valid '%s' section in primary or backup %s",
-                   section.c_str(), filename);
-        return false;
+#if FASTBEE_ENABLE_STORAGE_CACHE
+    // A pending write is the authoritative generation, even if it omits this section.
+    CacheLock lock(_cacheMutex);
+    if (!lock) return false;
+    ConfigCacheEntry* entry = findInCache(primaryPath);
+    if (entry && entry->dirty) {
+        return !deserializeJson(parsed, entry->rawJson.c_str(), entry->rawJson.length(),
+                                DeserializationOption::Filter(filter)) && publish();
     }
+#endif
 
-    LOG_WARNINGF("ConfigStorage: Recovered section '%s' from backup %s",
-                 section.c_str(), filename);
-    LittleFS.remove(primaryPath);
+    auto readFile = [&](const String& path) -> JsonLoad {
+        errno = 0;
+        File file = LittleFS.open(path, FILE_READ);
+        if (!file) return errno == ENOENT ? JsonLoad::Missing : JsonLoad::Unavailable;
+
+        // Even InvalidInput can mean a short read, for example after a minus sign.
+        struct Reader {
+            File& file;
+            size_t left;
+            bool failed;
+            int read() {
+                if (!left) return -1;
+                const int c = file.read();
+                if (c < 0) {
+                    failed = true;
+                    return -1;
+                }
+                --left;
+                return c;
+            }
+        };
+        errno = 0;
+        Reader input{file, file.size(), false};
+        const auto error = deserializeJson(parsed, input, DeserializationOption::Filter(filter));
+        bool trailing = false;
+        while (!error && input.left) {
+            const int c = input.read();
+            if (c < 0) break;
+            if (c != ' ' && c != '\t' && c != '\r' && c != '\n') {
+                trailing = true;
+                break;
+            }
+        }
+        // A stale stat can understate the length. Never promote a truncated view of either slot.
+        const bool extraBytes = !input.left && file.read() >= 0;
+        const bool unavailable = input.failed || extraBytes || errno == EIO || errno == ENOMEM || parsed.overflowed()
+            || error == DeserializationError::NoMemory || error == DeserializationError::TooDeep;
+        file.close();
+        if (unavailable) return JsonLoad::Unavailable;
+        return error || trailing ? JsonLoad::Invalid : JsonLoad::Ok;
+    };
+
+    const auto primary = readFile(primaryPath);
+    if (primary == JsonLoad::Ok) return publish();
+    if (primary == JsonLoad::Unavailable) return false;
+
+    // Only the recovery path may allocate a full document. A true root filter
+    // validates all siblings, including fields skipped by the normal section read.
+    if (!filter.set(true)) return false;
+    if (primary == JsonLoad::Invalid && readFile(primaryPath) != JsonLoad::Invalid) return false;
+    const String backupPath = primaryPath + ".bak";
+    if (backupPath.length() != primaryPath.length() + 4 || readFile(backupPath) != JsonLoad::Ok ||
+        !parsed[section].is<JsonObjectConst>()) return false;
+    String validationError;
+    if (protocol && !FastBee::validateProtocolConfigDocument(parsed, validationError)) return false;
+
+    JsonDocument recovered(outDoc.allocator());
+    if (!recovered[section].set(parsed[section].as<JsonObjectConst>()) || recovered.overflowed()) return false;
+    // A failed replacement must leave the backup and the caller's document intact.
     if (!LittleFS.rename(backupPath, primaryPath)) {
         LOG_ERRORF("ConfigStorage: Failed to restore recovered primary %s", filename);
+        return false;
     }
+#if FASTBEE_ENABLE_STORAGE_CACHE
+    if (entry) {
+        entry->rawJson = "";
+        entry->lastLoadTime = 0;
+    }
+#endif
+    swap(outDoc, recovered);
+    LOG_WARNINGF("ConfigStorage: Recovered %s from backup slot", filename);
     return true;
 }
 

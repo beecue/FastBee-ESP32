@@ -169,15 +169,26 @@ int main(int argc,char** argv) {
         assert(q.frames[0]=="raw" && transforms==1 && q.getQueueDepth()==0); return 0;
     }
     if(mode=="topic_flush_guards") {
-        q.isConnected=false; assert(q.queueTopicMessage(1,"raw")); q.processQueuedReports();
-        assert(q.getReportQueueSnapshot().pendingReport && q.calls==0);
-        q.isConnected=true; webBusy=true; fakeNow+=1000; q.processQueuedReports(); assert(q.calls==0);
-        webBusy=false; fakeNow+=1000; q.processQueuedReports(); assert(q.calls==1 && q.getQueueDepth()==0);
+        for (unsigned cycle=0;cycle<50;++cycle) {
+            const auto frame=std::to_string(cycle);
+            q.isConnected=false; assert(q.queueTopicMessage(1,frame.c_str()));
+            if (cycle) {
+                fakeNow+=999; q.processQueuedReports();
+                assert(!q.getReportQueueSnapshot().pendingReport && q.getQueueDepth()==1 && q.calls==cycle);
+                ++fakeNow;
+            }
+            q.processQueuedReports();
+            assert(q.getReportQueueSnapshot().pendingReport && q.calls==cycle);
+            q.isConnected=true; webBusy=true; fakeNow+=1000; q.processQueuedReports(); assert(q.calls==cycle);
+            webBusy=false; fakeNow+=1000; q.processQueuedReports();
+            assert(q.calls==cycle+1 && q.getQueueDepth()==0 && q.frames.back()==frame);
+            q.processQueuedReports(); assert(q.calls==cycle+1);
+        }
         assert(!q.publishPreparedTopic(999,"raw"));
         q.config.publishTopics[1].topic=""; assert(!q.publishPreparedTopic(1,"raw"));
         q.config.publishTopics[1].topic="bad/#"; assert(!q.publishPreparedTopic(1,"raw"));
         q.config.publishTopics[1].topic="topic"; q.config.publishTopics[1].topicType=MqttTopicType::NTP_SYNC;
-        assert(!q.publishPreparedTopic(1,"raw") && q.calls==1); return 0;
+        assert(!q.publishPreparedTopic(1,"raw") && q.calls==50); return 0;
     }
     if(mode=="topic_transform_failure") {
         transformOk=false; assert(!q.queueTopicMessage(1,"raw"));

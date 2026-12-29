@@ -188,7 +188,30 @@ static void sensorRoundTrip() {
     FastBee::RuntimeFeatureManager::instance().enabled = true;
 }
 
+static void explicitLcdAddress() {
+    PeripheralConfig config;
+    config.type = PeripheralType::LCD1602;
+    AsyncWebServerRequest request;
+    HarnessFormFields form(&request);
+    String error;
+    assert(!applyLcdRequest(form, config, true, error));
+    for (const char* valid : {"32", "39", "56", "63"}) {
+        request.fields["address"] = valid;
+        assert(applyLcdRequest(form, config, true, error));
+        assert(config.params.lcd1602.address == atoi(valid));
+    }
+    for (const char* invalid : {"", "0", "31", "40", "55", "64", "39x", "295", "-1"}) {
+        request.fields["address"] = invalid;
+        assert(!applyLcdRequest(form, config, false, error));
+        assert(config.params.lcd1602.address == 63);
+    }
+    request.fields.clear();
+    assert(applyLcdRequest(form, config, false, error));
+    assert(config.params.lcd1602.address == 63);
+}
+
 int main() {
+    explicitLcdAddress();
     parentRoundTrip();
     logicalOutputRoundTrip();
     sensorRoundTrip();

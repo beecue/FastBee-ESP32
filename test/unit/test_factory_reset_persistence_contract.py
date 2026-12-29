@@ -119,6 +119,17 @@ class FactoryResetPersistenceContractTests(unittest.TestCase):
         self.assertIn("networkManager->clearPersistentFallback()", self.web_reset)
         self.assertIn('"/config/screen_panel.json.touch-v1.bak"', self.web_reset)
 
+    def test_camera_credentials_removed_on_authorized_factory_reset(self):
+        reset = self.web_reset
+        gate = reset.index("ConfigTransaction::mutex()")
+        retire = reset.index("slot->owner->shutdown()")
+        erase = reset.index("eraseChannelForFactoryReset()")
+        self.assertLess(reset.index("verifyCurrentUserPassword"), gate)
+        self.assertLess(gate, retire)
+        self.assertLess(retire, erase)
+        self.assertIn('#if FASTBEE_ENABLE_CAMERA || CHIP_IS_ESP32P4', reset[:gate])
+        self.assertIn('recordFailure("NVS:fb_camera")', reset[erase:])
+
     def test_web_reset_reports_partial_failure_without_scheduling_reboot(self):
         self.assertIn("result.success = resetFailureCount == 0", self.web_reset)
         self.assertIn("Factory reset incomplete; retry before rebooting", self.web_reset)

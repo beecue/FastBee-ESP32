@@ -13,7 +13,14 @@ const ROOT = path.resolve(__dirname, '..');
 const FAMILY_FILES = Object.freeze({
     execution: Object.freeze(['periph-exec.js', 'periph-exec-form.js', 'periph-exec-sensor.js',
         'periph-exec-templates.js', 'periph-exec-modbus.js', 'periph-exec-effects.js']),
-    peripherals: Object.freeze(['peripherals.js', 'peripheral-io.js', 'peripheral-save.js'])
+    peripherals: Object.freeze(['peripherals.js', 'peripheral-io.js', 'peripheral-save.js']),
+    ota: Object.freeze(['device-ota.js']),
+    transfer: Object.freeze(['device-config-transfer.js']),
+    fullscreen: Object.freeze(['dashboard-fullscreen.js']),
+    ir: Object.freeze(['ir-remote.js']),
+    rf: Object.freeze(['rf-remote.js']),
+    config: Object.freeze(['device-config.js']),
+    network: Object.freeze(['network.js'])
 });
 const PRIVATE_NAMES = Object.freeze({
     execution: Object.freeze([
@@ -308,13 +315,159 @@ const PRIVATE_NAMES = Object.freeze({
         '_updateSdContentCount',
         '_updateSdcardPinHints',
         '_validatePinsInline',
-        '_restoreRtcBootSeed'
-    ])
+        '_restoreRtcBootSeed',
+        '_displaySpiMin', '_xptCalibration', '_refreshAdsScanFields'
+    ]),
+    // Fixed names shared by all lazy chunks in the same directory. Keep
+    // reflected dispatch keys, browser hooks and wire fields out of these lists.
+    protocol: Object.freeze(`
+        _applyProtocolMotorState _bindMqttBinaryOtaTopicGuard _buildMasterDataCard
+        _buildModbusInstrumentDraft _buildMqttTopicItemHtml _clearMqttDeferredTestTimer
+        _collectMqttPublishTopics _collectMqttSubscribeTopics _collectMqttTopics _confirmMotorTravel
+        _createMqttPublishTopicElement _createMqttSubscribeTopicElement _createMqttTopicElement
+        _ctrlModalCommandsBlocked _deleteDevice _devicePidCache _devicePwmCache _editDevice
+        _editingDeviceIdx _editingTaskIdx _formatMasterAge _formatMasterPercent
+        _formatMqttReportQueueStatus _formatMqttReportRetirementStatus _getCoilParams _getMasterRiskMeta
+        _getMasterTaskStatusMeta _getModbusControlRefreshInterval _getMotorDevParams
+        _getMqttDeferredPollIntervalMs _getMqttPublishTopicOptions _getMqttStatusFailureReason
+        _getMqttSubscribeTopicOptions _getPidParams _getProtocolBadgeTone _getProtocolControlDeviceInfo
+        _getProtocolIndexedItem _getProtocolSaveEndpoint _getPwmParams _handleCoilGridClick
+        _handleMappingTableClick _handleMqttApiFail _handlePidGridClick _handleProtocolActionClick
+        _handlePublishTopicClick _handlePwmGridChange _handlePwmGridInput _handleSubscribeTopicClick
+        _hasProtocolConfigSection _isModbusControlDevice _loadFullProtocolConfig _loadModbusDevices
+        _loadMqttPublishTopics _loadMqttSubscribeTopics _loadUartPeripherals _masterStatusTimer
+        _mbInstrumentNonce _mbInstrumentReview _modbusControlLoadTimer _modbusControlModuleLoading
+        _modbusControlPendingButton _modbusControlPendingIndex _modbusCtrlGeneration _modbusCtrlOffline
+        _modbusEditSavePending _modbusInstrumentInputs _modbusRtuLoaded _modbusStatusSSEHandler
+        _motorRequestError _motorTravelDraftSupported _motorUnknownRunState _mqttAutoReconnPollTimer
+        _mqttAutoReconnectTriggered _mqttConnectingStartTime _mqttDeferredTestTimer _mqttErrorCodeToText
+        _mqttLitePollCount _mqttLitePollStopped _mqttLitePollTimer _mqttPollInterval _mqttRetryTimer
+        _mqttStatusRequestSeq _mqttStatusTimer _mqttStatusRequest _mqttTlsSupported
+        _mqttTopicTypeOptions _onPidInputChange _onPwmNumChange _onPwmSliderChange _onPwmSliderInput
+        _openCtrlModal _openEditModal _openTaskEditModal _pidAutoRefreshErrors _pidAutoRefreshTimer
+        _pidValues _protocolFragmentMap _protocolLiteConfig _protocolMotorAcknowledged
+        _protocolMotorHasDraft _protocolMotorPending _protocolMotorRequest _protocolMotorSequence
+        _protocolMotorSyncTimer _protocolMotorTravel _protocolMotorViewCurrent _pwmStates
+        _reindexMqttTopicItems _removeDevice _renderAllDeviceControlRow _renderAllDeviceSensorRow
+        _renderAllDevices _renderDeviceTable _renderModbusDeviceRow _renderMqttQosOptions _renderPidGrid
+        _renderProtocolActionButton _renderProtocolActionCell _renderProtocolBadge _renderProtocolEmptyRow
+        _renderProtocolStatus _renderPwmGrid _scheduleCoilAutoRefresh _scheduleMqttDeferredStatusPoll
+        _schedulePidAutoRefresh _setMqttFailureStatus _setMqttPendingStatus _setMqttStatusReason
+        _setProtocolActionLoading _setProtocolFragmentError _startMqttStatusPolling _startProtocolMotorSync
+        _stopCoilAutoRefresh _stopPidAutoRefreshOnErrors _syncMqttBinaryOtaTopicState _uartPeripherals
+        _updateDelayChannelSelect _updateModbusStatusUI _updateMqttReportQueueUI
+        _beginMqttRefresh _finishMqttRefresh _mqttFeedback _mqttTest _mqttSave _mqttStatus _mqttLoad _mqttStatusRead
+        _protocolLoad _renderMasterHealth _masterLastGood _masterStatusRequest _masterPolls
+        _clearMasterSnapshot _renderMasterDataGrid
+    `.trim().split(/\s+/)),
+    control: Object.freeze(`
+        _DC_DEVICE_ICON_SVG _DC_POWER_ICON_SVG _buildMonitorGroupsFromModbus _dcAutoGridLayout
+        _dcBatchPending _dcBatchPwm _dcBindLayoutDocumentEvents _dcCancelCoilRetry
+        _dcCancelLayoutInteraction _dcCancelPendingDelays _dcClearRuntimeState _dcCoilReads
+        _dcCoilRetryDelays _dcControlRules _dcEventAbort _dcEventsTarget _dcFullscreenEventsBound
+        _dcGetCoilParams _dcGetMotorParams _dcGetPidParams _dcGetPwmParams _dcGetZoom
+        _dcGroupExecutionRules _dcInitCancelled _dcKeyboardEventsBound _dcLastModbusEventAt
+        _dcLastSensorEventAt _dcLayoutDocumentEventsBound _dcMarkSnapshotStale _dcModbusInitGeneration
+        _dcModbusInitRunning _dcMonitorPresentation _dcMotorAcknowledgements _dcMotorAction _dcMotorPending
+        _dcMotorRequest _dcMotorSequence _dcMotorSet _dcMotorSyncToken _dcOnPwmSliderInput _dcRecoveryDelay
+        _dcRefreshMotorStatus _dcRefreshPidStatus _dcRefreshPwmStatus _dcRelayRequestGeneration
+        _dcRerenderCoilGrid _dcRerenderPidGrid _dcRerenderPwmGrid _dcRuntimeLoadPromise _dcSampleNow
+        _dcSampleRemaining _dcSaveLayout _dcScheduleSnapshotRecovery _dcSetPidParam _dcSetPwmChannel
+        _dcSetRuleBusy _dcSetZoom _dcStartMotorSync _dcTrendId _dcTrendSources _dcUpdateFullscreenBtn
+        _dcUpdateMotorRunUI _dcUpdateMotorUIFromSSE _dcZoomIn _dcZoomLevel _dcZoomOut _dcZoomReset
+        _deviceName _formatDcAge _formatDcModbusWarning _formatDcPercent _formatDcScaledValue
+        _getDcPidCards _getDcRiskMeta _getMonitorIcon _getMonitorToneClass _getMonitorUnit
+        _isDeviceControlFeatureActive _isDeviceControlRuntimeReady _parseSensorId _renderControlButton
+        _renderControlGroup _renderControlSection _renderDcActionBar _renderDcActionButton
+        _renderDcCardHeader _renderDcCoilCard _renderDcMotorPanel _renderDcMotorParamsSection
+        _renderDcMotorStatusCard _renderDcPidCard _renderDcPidGrid _renderDcPidPanel _renderDcPwmGrid
+        _renderDcPwmPanel _renderDcPwmRow _renderDcRelayDelaySection _renderDcRelayPanel
+        _renderDcRuleActions _renderEmptyState _renderGenericSidTag _renderModbusHealthBanner
+        _renderMonitorCard _renderMonitorSection _shouldShowModbusHealthBanner _sseConnection
+        _sseDebounceTimer _sseResyncHandler _tempControlsRes _tempModbusRes _updatePidUIFromSSE
+        _updatePwmUIFromSSE
+        _dcMaxZoom _dcMinZoom _dcPageAborted _dcTargetText _dcZoomStep _findDevIdxBySlaveAddress
+        _getSystemActionDesc _renderDcLoadingPlaceholder _renderModbusDevicePanels
+    `.trim().split(/\s+/)),
+    // Each lazy asset owns its own names. DOM fields, module hooks, migration
+    // entry points and methods used by the browser harness remain public.
+    ota: Object.freeze(`
+        _applyNetworkState _applyOtaCapability _handleFileSelect _otaConfigLoaded _otaConfigLoading
+        _otaConfigSaving _otaEpoch _otaFreeSketchSpace _otaNetworkOnline _otaRead _otaReadController
+        _otaRecoveryTimer _otaReloadTimer _pageShown _resetProgress _setBusy _setProgress
+        _stopAllTimers _updateOtaStatusUI _updateProgressBar
+    `.trim().split(/\s+/)),
+    transfer: Object.freeze(`
+        _configMigrationStatusText _configTransferByteLength _getConfigTransferLabel _normalizeConfigFileName
+        _readConfigMigration _readReusablePlanRequirements _splitConfigTransferChunks _validateConfigTransferEntry
+        _applyBoardMigrationPins _buildReusableConfigPlan _detectConfigFileName _matchesConfigTransferActionTarget
+    `.trim().split(/\s+/)),
+    fullscreen: Object.freeze(`
+        _destroyed _fetchJson _getAutoRefreshIntervalMs _getEventRefreshIntervalMs _getPressureState
+        _lastMonitorRefreshAt _lastNetworkRefreshAt _monitorLoadPromise _networkLoadPromise _refreshTimer
+        _requestMonitorRefresh _requestNetworkRefresh _scheduleAutoRefresh _setupAutoRefresh _showCloseNotice _suspend
+    `.trim().split(/\s+/)),
+    ir: Object.freeze(['_irPanelActive']),
+    rf: Object.freeze(['_rfPanelActive']),
+    config: Object.freeze(`
+        _configTransferLoading _deviceCommandPending _deviceConfigBound _deviceConfigButtons
+        _deviceConfigEpoch _deviceConfigLoadSequence _deviceConfigReady _deviceConfigSavePending
+        _deviceConfigSelect _deviceConfigStatus _deviceHardwareTimer _loadOtaFragment
+        _mcpFragmentLoading _otaFragmentLoading _pollOTAStatus _renderDeveloperModeState
+        _renderDeviceTime _runConfigTransferAction _syncInProgress _toBoolean
+    `.trim().split(/\s+/)),
+    network: Object.freeze(`
+        _ensureWifiModalEvents _escapeHtml _filterNetworkTypesByCapabilities _isAnyStatusPanelConnected
+        _loadNetworkStatusFallback _networkCanSave _networkConfigSeq _networkLoadState
+        _networkStatusPollingRemaining _onNetworkTypeChange _refreshNetworkStatusSoon
+        _renderWifiNote _renderWifiScanState _scheduleNetworkPageTask _setNetworkStatusLoading
+        _setWifiModeNotice _showBleProvisionMessage _showNetworkStatusFailure _stopNetworkPageWork
+        _stopNetworkStatusPolling _toggleStaticIPFields _updateBleProvisionUI _updateCellularStatus
+        _updateEthernetStatus _updateMDNSUrlPreview _updateNetworkStatus _updateWifiStatus
+    `.trim().split(/\s+/)),
+    // Fixed boot-only names. Keep public loader APIs, dispatch keys,
+    // request profile constants and all cross-family members intact.
+    boot: Object.freeze(`
+        _loadedModules _moduleCallbacks _loadedFiles _sequenceLoading _moduleLoadQueue
+        _moduleLoadingCount _MAX_CONCURRENT_LOADS _completeModuleLoad _loadScriptFile
+        _processQueue _startSequenceLoad _fragmentTemplates _opChain _dedupePageRoot
+        _requestContext _inflightWeight _heavyInflight _cooldownUntil _backoffMs _cooldownTimer
+        _seq _activeEntries _batchQueue _batchTimer _pressureState _invalidatePathCache
+        _trackRequest _drain _canStartEntry _getEffectiveLimits _pickNextQueueIndex
+        _getCooldownDelayMs _getActivePressureRank _flushBatch _authSeq _tryAutoLogin
+        _ensurePeripheralModalTemplates _loadSidebarLogo _loginErrorText _sseReconnectTimer
+        _sseReconnectDelay _sseWatchdogTimer _sseLastEventAt _sseRecoveryPending
+        _sseNotifyRecovery _sseRetry _sseWatch _rebindSSEHandlers _modalKeyHandler
+        _modalOverlayHandler _modalCloseHandler _ensurePeriphExecRunValueModal
+        _submitPeriphExecRunValuePrompt _setPeriphExecRunValuePromptError
+    `.trim().split(/\s+/))
 });
+// Decoded voice data occupies these slots. Uppercase suffixes are outside
+// the base-36 alphabet, so later indices and new family entries stay stable.
+const SLOT_REPLACEMENTS = Object.freeze({$pw: '$pW', $B2: '$BC', $B3: '$BD', $Bw: '$BW'});
+const PREFIX = {execution: 'e', peripherals: 'p', protocol: 'r', control: 'g',
+    ota: 'O', transfer: 'V', fullscreen: 'J', ir: 'I', rf: 'U', config: 'K', network: 'N', boot: 'B'};
+const BOOT_FILES = new Set(['module-loader.js', 'page-loader.js', 'request-governor.js',
+    'state-session.js', 'state-sse.js', 'state-ui.js', 'utils.js']);
+// All other remote methods moved into closures. Keep the two surviving
+// slots fixed, and start any new names after the original family sizes.
+function privateSlot(family, index) {
+    if (family === 'ir') return index ? index + 19 : 9;
+    if (family === 'rf') return index ? index + 17 : 7;
+    return index;
+}
 const MAPPING = Object.freeze(Object.fromEntries(Object.entries(PRIVATE_NAMES).flatMap(([family, names]) =>
-    names.map((name, index) => [name, '$' + (family === 'execution' ? 'e' : 'p') + index.toString(36)]))));
+    names.map((name, index) => {
+        const slot = '$' + PREFIX[family] + privateSlot(family, index).toString(36);
+        return [name, SLOT_REPLACEMENTS[slot] || slot];
+    }))));
 const NAME_SETS = Object.fromEntries(Object.entries(PRIVATE_NAMES).map(([family, names]) => [family, new Set(names)]));
 const FILE_FAMILY = Object.fromEntries(Object.entries(FAMILY_FILES).flatMap(([family, files]) => files.map(file => [file, family])));
+const BUNDLE_FAMILIES = new Map([['protocol', 'protocol'], ['device-control', 'control']]);
+function bundleFamily(relative) {
+    if (!relative.endsWith('.js')) return undefined;
+    return BUNDLE_FAMILIES.get(relative.split(path.sep)[0].replace(/\.js$/, ''));
+}
 const PRIVATE_TOKEN = /\b_[A-Za-z][A-Za-z0-9_]*/g;
 
 function walk(root, accept, result) {
@@ -362,6 +515,7 @@ function parseSource(source, file) {
 }
 
 function conditionalLiteralKeys(node) {
+    if (!node) return false;
     return node.type === 'Literal' && typeof node.value === 'string' ||
         node.type === 'ConditionalExpression' && conditionalLiteralKeys(node.consequent) && conditionalLiteralKeys(node.alternate);
 }
@@ -382,7 +536,7 @@ function decodeInlineEscapes(text) {
 function auditPrivateRuntimeSources(records, rootDir = ROOT) {
     const runtimeDir = path.join(rootDir, 'web-src/modules/runtime');
     const mappedNames = Object.keys(MAPPING), generated = Object.values(MAPPING);
-    if (new Set(generated).size !== generated.length) throw new Error('Private property mapping collision');
+    if (mappedNames.length !== Object.values(PRIVATE_NAMES).flat().length || new Set(generated).size !== generated.length) throw new Error('Private property mapping collision');
     const found = new Set();
     for (const record of records) {
         const decodedText = decodeInlineEscapes(record.text);
@@ -390,7 +544,8 @@ function auditPrivateRuntimeSources(records, rootDir = ROOT) {
         for (const name of generated) if (decodedText.includes(name))
             throw new Error('Generated private name already exists: ' + name + ' in ' + record.file);
         const relative = path.relative(runtimeDir, record.file);
-        const family = !relative.includes(path.sep) ? FILE_FAMILY[relative] : undefined;
+        const boot = BOOT_FILES.has(path.relative(path.join(rootDir, 'web-src/js'), record.file));
+        const family = boot ? 'boot' : bundleFamily(relative) || FILE_FAMILY[relative];
         const tokens = [...decodedText.matchAll(PRIVATE_TOKEN)].map(match => match[0]);
         for (const token of tokens) {
             for (const name of mappedNames) if (name === token) {
@@ -420,9 +575,13 @@ function auditPrivateRuntimeSources(records, rootDir = ROOT) {
         }
         const tree = parseSource(record.text, record.file);
         traverse(tree, (node, ancestors) => {
+            if (node.type === 'Identifier' && Object.prototype.hasOwnProperty.call(MAPPING, node.name) &&
+                !NAME_SETS[family].has(node.name))
+                throw new Error('External private member consumer: ' + node.name + ' in ' + record.file);
             if (node.type === 'CallExpression' && node.callee.type === 'MemberExpression' && !node.callee.computed &&
-                ['_initPeripheralRemotePanel', '_showPeripheralRemoteManagement', '_getPeriphExecEventCatalog'].includes(node.callee.property.name)) {
-                const index = node.callee.property.name === '_getPeriphExecEventCatalog' ? 0 : 1;
+                ['_initPeripheralRemotePanel', '_showPeripheralRemoteManagement', '_getPeriphExecEventCatalog',
+                    '_runConfigTransferAction'].includes(node.callee.property.name)) {
+                const index = ['_getPeriphExecEventCatalog', '_runConfigTransferAction'].includes(node.callee.property.name) ? 0 : 1;
                 const argument = node.arguments[index];
                 if (argument?.type !== 'Literal' || typeof argument.value !== 'string' ||
                     mappedNames.some(name => name.startsWith(argument.value)))
@@ -431,23 +590,46 @@ function auditPrivateRuntimeSources(records, rootDir = ROOT) {
             if ((node.type === 'Literal' && typeof node.value === 'string') || node.type === 'TemplateElement') {
                 const text = node.type === 'Literal' ? node.value : (node.value.cooked ?? node.value.raw);
                 const tokens = [...text.matchAll(PRIVATE_TOKEN)].map(match => match[0]);
-                for (const token of tokens) for (const name of PRIVATE_NAMES[family])
+                for (const token of tokens) for (const name of mappedNames)
                     if (name.startsWith(token)) throw new Error('Reflected private name/prefix must stay public: ' + token + ' in ' + record.file);
             }
             if (node.type !== 'MemberExpression' || !node.computed ||
                 !(node.object.type === 'ThisExpression' ||
-                  (node.object.type === 'Identifier' && ['self', 'AppState'].includes(node.object.name)))) return;
+                  (node.object.type === 'Identifier' && (['self', 'AppState', 'ModuleLoader', 'PageLoader', 'RequestGovernor'].includes(node.object.name) ||
+                    (family === 'fullscreen' && node.object.name === 'FS'))))) return;
             const property = ancestors.slice().reverse().find(parent => parent.type === 'Property' &&
                 ['FunctionExpression', 'ArrowFunctionExpression'].includes(parent.value?.type));
             const method = property?.key?.name;
-            // The only dynamic AppState key family in these modules is the
-            // event cache. Its quoted base keys and both suffixes are excluded.
+            // Event cache base keys and both suffixes stay public.
             if (relative === 'periph-exec-form.js' &&
                 ['_clearPeriphExecEventCatalogCache', '_getPeriphExecEventCatalog'].includes(method)) return;
             if (relative === 'periph-exec-templates.js' && method === '_renderPeriphExecLazyActionPanel' &&
                 conditionalLiteralKeys(node.property)) return; // Every literal is audited above.
             if (relative === 'peripherals.js' &&
                 ['_initPeripheralRemotePanel', '_showPeripheralRemoteManagement'].includes(method)) return;
+            // Form dispatch and timer cleanup iterate closed lists of literal keys.
+            if (relative === 'network.js' && node.object.type === 'ThisExpression' &&
+                ['method', 'key'].includes(node.property.name) && ancestors.some(a =>
+                    a.type === 'CallExpression' && a.callee.property?.name === 'forEach' &&
+                    a.callee.object?.type === 'ArrayExpression' && a.callee.object.elements.every(item =>
+                        (node.property.name === 'method' ? item.elements : [item])?.every(key =>
+                            key?.type === 'Literal' && typeof key.value === 'string')))) return;
+            // All transfer wrappers pass one of the audited public action literals.
+            if (relative === 'device-config.js' && method === '_runConfigTransferAction' &&
+                node.object.type === 'ThisExpression' && node.property.name === 'action') return;
+            // The delete key is one of two literal, non-mangled collections.
+            if (relative === path.join('protocol', 'modbus-config.js') && method === '_deleteDevice' &&
+                node.object.type === 'ThisExpression' && node.property.name === 'key' && property.value.body.body.some(item =>
+                    item.type === 'VariableDeclaration' && item.declarations.some(decl =>
+                        decl.id.name === 'key' && conditionalLiteralKeys(decl.init)))) return;
+            // Both relay wrappers iterate literal [publicMethod, isWrite] pairs.
+            if ((relative === path.join('device-control', 'modbus-ctrl.js') ||
+                 relative === path.join('protocol', 'modbus-relay-motor.js')) &&
+                node.object.name === 'AppState' && node.property.object?.name === 'entry' && node.property.property?.value === 0 &&
+                ancestors.some(a => a.type === 'CallExpression' && a.callee.property?.name === 'forEach' &&
+                    a.arguments[0]?.params?.[0]?.name === 'entry' &&
+                    a.callee.object?.elements?.every(row => row?.elements?.[0]?.type === 'Literal' &&
+                        typeof row.elements[0].value === 'string'))) return;
             throw new Error('Unreviewed computed AppState access in ' + record.file + ':' + node.start);
         });
     }
@@ -456,28 +638,141 @@ function auditPrivateRuntimeSources(records, rootDir = ROOT) {
     return {members: mappedNames.length, generatedNames: generated.length};
 }
 
+// Apply after the original source has passed the private-property audit.
+function selectCameraSlotSource(fileName, source, enabled) {
+    if (fileName === 'periph-exec-form.js') {
+        const block = /^ *\/\* camera-condition:start \*\/[\s\S]*?\/\* camera-condition:end \*\/\r?\n/gm;
+        if (source.match(block)?.length !== 9) throw new Error('Invalid camera condition markers');
+        return enabled ? source : source.replace(block, '');
+    }
+    if (fileName === 'periph-exec.js') {
+        const block = /^ *\/\* camera-draft:start \*\/[\s\S]*?\/\* camera-draft:end \*\/\r?\n/gm;
+        if (source.match(block)?.length !== 7) throw new Error('Invalid camera draft markers');
+        return enabled ? source : source.replace(block, '');
+    }
+    if (fileName === 'peripherals.js') {
+        const block = /^ *\/\* camera-event:start \*\/[\s\S]*?\/\* camera-event:end \*\/\r?\n/gm;
+        if (source.match(block)?.length !== 2) throw new Error('Invalid camera event markers');
+        if (!enabled) source = source.replace(block, '');
+    }
+    if (enabled || !['peripherals.js', 'peripheral-save.js'].includes(fileName)) return source;
+    const begin = '            // FASTBEE_CAMERA_SLOT_BEGIN';
+    const end = '            // FASTBEE_CAMERA_SLOT_END';
+    const start = source.indexOf(begin);
+    const stop = source.indexOf(end);
+    if (start < 0 || stop < start || source.lastIndexOf(begin) !== start || source.lastIndexOf(end) !== stop)
+        throw new Error('Invalid camera slot markers in ' + fileName);
+    return source.slice(0, start) + source.slice(stop + end.length).replace(/^\r?\n/, '');
+}
+
+// Opt-in measurement tools live in existing page bundles. Strip the complete
+// sections before minification (including debug builds), with no empty placeholder.
+function selectMeasurementSource(source, name, count, enabled) {
+    const block = new RegExp('^ *(?:/\\*|<!--) ' + name + ':start (?:\\*/|-->)[\\s\\S]*?' +
+        '(?:/\\*|<!--) ' + name + ':end (?:\\*/|-->)\\r?\\n', 'gm');
+    if (source.match(block)?.length !== count || source.split(name + ':').length !== 2 * count + 1)
+        throw new Error('Invalid ' + name + ' markers');
+    return enabled ? source : source.replace(block, '');
+}
+
+function selectNetworkSource(source, capabilities) {
+    if (!capabilities) return source;
+    source = selectMeasurementSource(source, 'wifi-map', 6, capabilities.wifiMap);
+    source = selectMeasurementSource(source, 'wifi-csi', 6, capabilities.wifiCsi);
+    return selectMeasurementSource(source, 'network-ble', 2, capabilities.ble !== false);
+}
+
+// Preview/test writers without a capability profile retain the complete source.
+function selectRemotePanelSource(fileName, source, capabilities) {
+    if (fileName !== 'peripherals.js') return source;
+    const ir = capabilities?.irRemote !== false, rf = capabilities?.rfLearn !== false;
+    source = selectMeasurementSource(source, 'remote-manager', 3, ir || rf);
+    source = selectMeasurementSource(source, 'remote-ir', 4, ir);
+    return selectMeasurementSource(source, 'remote-rf', 4, rf);
+}
+
+// Preserve the complete source for the private-name audit. Select optional
+// screen calibration fields only after checking the audited source identity.
+function selectScreenTouchSource(fileName, source, enabled, jcDisplayPreview = false, rgb800 = false) {
+    if (fileName === 'peripheral-save.js') {
+        const direct = /^ *\/\* screen-rgb800:start \*\/[\s\S]*?\/\* screen-rgb800:end \*\/\r?\n/gm;
+        if (source.match(direct)?.length !== 5) throw new Error('Missing direct RGB section in ' + fileName);
+        if (!enabled || !rgb800) source = source.replace(direct, '');
+    }
+    if (fileName === 'peripheral-save.js' || fileName === 'peripherals.js') {
+        const board = /^ *\/\* screen-dsi:start \*\/[\s\S]*?\/\* screen-dsi:end \*\/\r?\n/gm;
+        if (source.match(board)?.length !== (fileName === 'peripheral-save.js' ? 5 : 1))
+            throw new Error('Missing JC display section in ' + fileName);
+        if (!enabled || !jcDisplayPreview) source = source.replace(board, '');
+    }
+    if (!['peripheral-save.js', 'device-config-transfer.js'].includes(fileName)) return source;
+    const section = /\/\* screen-xpt:start \*\/[\s\S]*?\/\* screen-xpt:end \*\//g;
+    if (source.match(section)?.length !== (fileName === 'peripheral-save.js' ? 3 : 1))
+        throw new Error('Missing XPT2046 section in ' + fileName);
+    return enabled ? source : source.replace(section, '');
+}
+
 function createPrivateRuntimeMinifier(rootDir = ROOT, records = readAuditSources(rootDir)) {
     auditPrivateRuntimeSources(records, rootDir);
     const inputs = new Map(records.filter(record => path.dirname(record.file) === path.join(rootDir, 'web-src/modules/runtime'))
         .map(record => [path.basename(record.file), record.text]));
+    const runtimeDir = path.join(rootDir, 'web-src/modules/runtime');
+    const bundled = new Map(records.filter(r => bundleFamily(path.relative(runtimeDir, r.file)))
+        .map(r => [r.file, r.text.replace(/^\uFEFF/, '')]));
+    const mangleFamily = family => ({properties: {
+        regex: new RegExp('^(?:' + PRIVATE_NAMES[family].join('|') + ')$'), keep_quoted: true
+    }});
     // The same predetermined cache serves direct and bundled runtime writers.
     const nameCache = {props: {props: Object.fromEntries(Object.entries(MAPPING).map(([key, value]) => ['$' + key, value]))}};
     return {
+        bootOptions() {
+            return {properties: mangleFamily('boot').properties, nameCache};
+        },
+        minifyBundle(directory, files, source) {
+            const family = BUNDLE_FAMILIES.get(directory);
+            if (!family || !files.length) throw new Error('Unknown runtime bundle: ' + directory);
+            for (const [file, text] of files) {
+                const relative = path.relative(runtimeDir, file);
+                if (family !== bundleFamily(relative) || bundled.get(file) !== text)
+                    throw new Error('Bundle input changed after private-member audit: ' + relative);
+            }
+            return minify_sync(source, {
+                compress: {passes: 2},
+                format: {quote_style: family === 'control' ? 1 : 0},
+                mangle: mangleFamily(family),
+                nameCache
+            }).code;
+        },
         minify(fileName, source, capabilities) {
             const family = FILE_FAMILY[fileName];
             if (!family) throw new Error('No reviewed private runtime family: ' + fileName);
             const original = inputs.get(fileName);
             if (!original || !source.includes(original.trim()))
                 throw new Error('Runtime input changed after private-member audit: ' + fileName);
-            const ordinary = ['periph-exec.js', 'periph-exec-form.js', 'peripherals.js', 'peripheral-io.js'].includes(fileName);
+            if (capabilities) source = require('./optional-device-features').selectSource(source, capabilities);
+            if (fileName === 'network.js') source = selectNetworkSource(source, capabilities);
+            if (fileName === 'periph-exec-sensor.js')
+                source = selectMeasurementSource(source, 'engineering-preview', 2, capabilities?.engineeringPreview === true);
+            source = selectScreenTouchSource(fileName, source, capabilities?.screenPanel === true,
+                capabilities?.jcDisplayPreview === true, capabilities?.rgb800 === true);
+            source = selectCameraSlotSource(fileName, source, capabilities?.camera === true);
+            source = selectRemotePanelSource(fileName, source, capabilities);
+            const ordinary = ['periph-exec.js', 'periph-exec-form.js', 'peripherals.js', 'peripheral-io.js',
+                'device-config-transfer.js', 'device-config.js', 'network.js', 'peripheral-save.js', 'periph-exec-templates.js'].includes(fileName);
             return minify_sync(source, {
                 compress: {passes: 2, global_defs: fileName === 'periph-exec-templates.js' && capabilities
-                    ? {FASTBEE_WEB_VOICE_DRAFT: capabilities.voiceChat === true} : {}},
+                    ? {FASTBEE_WEB_VOICE_DRAFT: capabilities.voiceChat === true}
+                    : fileName === 'network.js' && capabilities ? {
+                        FASTBEE_WEB_ETHERNET: capabilities.ethernet !== false,
+                        FASTBEE_WEB_CELLULAR: capabilities.cellular !== false
+                    } : {}},
                 // Reviewed printer-only choices. They change literal delimiters,
                 // never values, public keys, compression safety or function names.
                 format: {quote_style: ({'periph-exec.js': 2, 'periph-exec-form.js': 1,
-                    'periph-exec-modbus.js': 1, 'peripherals.js': 2, 'peripheral-io.js': 1})[fileName] || 0},
-                mangle: {properties: {regex: new RegExp('^(?:' + PRIVATE_NAMES[family].join('|') + ')$'), keep_quoted: true}},
+                    'periph-exec-modbus.js': 1, 'peripherals.js': 2, 'peripheral-io.js': 1,
+                    'periph-exec-sensor.js': 1, 'device-config.js': 1, 'network.js': 1,
+                    'peripheral-save.js': 1})[fileName] || 0},
+                mangle: mangleFamily(family),
                 ...(ordinary ? {} : {keep_fnames: true}),
                 nameCache
             }).code;
@@ -486,11 +781,19 @@ function createPrivateRuntimeMinifier(rootDir = ROOT, records = readAuditSources
 }
 
 let sharedMinifier;
+function privateBootOptions() {
+    if (!sharedMinifier) sharedMinifier = createPrivateRuntimeMinifier();
+    return sharedMinifier.bootOptions();
+}
 function minifyPrivateRuntimeJS(fileName, source, capabilities) {
     if (!sharedMinifier) sharedMinifier = createPrivateRuntimeMinifier();
     return sharedMinifier.minify(fileName, source, capabilities);
 }
+function minifyPrivateBundleJS(directory, files, source) {
+    if (!sharedMinifier) sharedMinifier = createPrivateRuntimeMinifier();
+    return sharedMinifier.minifyBundle(directory, files, source);
+}
 function isPrivateRuntimeModule(fileName) { return Object.prototype.hasOwnProperty.call(FILE_FAMILY, fileName); }
 
-module.exports = {minifyPrivateRuntimeJS, isPrivateRuntimeModule, createPrivateRuntimeMinifier,
-    auditPrivateRuntimeSources, readAuditSources, PRIVATE_NAMES, FAMILY_FILES, MAPPING};
+module.exports = {minifyPrivateRuntimeJS, minifyPrivateBundleJS, privateBootOptions, isPrivateRuntimeModule, createPrivateRuntimeMinifier, selectCameraSlotSource, selectScreenTouchSource,
+    selectMeasurementSource, selectNetworkSource, selectRemotePanelSource, auditPrivateRuntimeSources, readAuditSources, PRIVATE_NAMES, FAMILY_FILES, MAPPING};

@@ -58,6 +58,10 @@ public:
     virtual bool setBuzzer(bool enabled) = 0;
     // Optional housekeeping on the display-owning task, never from an ISR.
     virtual void service(uint32_t nowMs) { (void)nowMs; }
+#if FASTBEE_ENABLE_SCREEN_UI && CHIP_IS_ESP32S3 && !FASTBEE_BOARD_OSPTEK_4PRO
+    // The display acquires both chip selects before sending its first command.
+    virtual const void* touchSpiOwner() const { return nullptr; }
+#endif
 };
 
 class ITouchBackend {
@@ -73,8 +77,18 @@ std::unique_ptr<IDisplayBackend> createDisplayBackend(
     const DisplayConfigParams& config, String& error);
 std::unique_ptr<IDisplayBackend> createRgbDisplayBackend(
     const DisplayConfigParams& config, String& error);
+#if FASTBEE_JC_P4_DISPLAY
+std::unique_ptr<IDisplayBackend> createJcDisplayBackend(
+    const DisplayConfigParams& config, String& error);
+#endif
 std::unique_ptr<ITouchBackend> createTouchBackend(
     const DisplayConfigParams& config, String& error);
+#if FASTBEE_ENABLE_SCREEN_UI && FASTBEE_ENABLE_CST816D
+std::unique_ptr<ITouchBackend> createCst816dTouchBackend(String& error);
+#endif
+#if FASTBEE_ENABLE_SCREEN_UI && CHIP_IS_ESP32S3 && !FASTBEE_BOARD_OSPTEK_4PRO
+std::unique_ptr<ITouchBackend> createXpt2046TouchBackend(const void* owner, String& error);
+#endif
 #if FASTBEE_BOARD_OSPTEK_4PRO
 std::unique_ptr<ITouchBackend> createFt6336TouchBackend(String& error);
 #endif

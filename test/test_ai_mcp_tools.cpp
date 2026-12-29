@@ -47,6 +47,37 @@ void test_peripheral_schema_matches_shared_fixture() {
     JsonDocument generated;
     TEST_ASSERT_TRUE(AiMcpToolBridge::writeToolSchema("upsert_peripheral", generated.to<JsonObject>()));
     TEST_ASSERT_TRUE(jsonEqual(fixture["tools"]["upsert_peripheral"]["inputSchema"], generated.as<JsonVariantConst>()));
+    JsonDocument request;
+    String error;
+    auto valid = [&](int type, const char* params) {
+        request.clear();
+        request["draftId"] = "d";
+        request["expectedVersion"] = 0;
+        auto item = request["peripheral"].to<JsonObject>();
+        item["name"] = "sensor";
+        item["type"] = type;
+        item["pinCount"] = 0;
+        item["pins"].to<JsonArray>();
+        JsonDocument parsed;
+        if (deserializeJson(parsed, params)) return false;
+        item["params"].set(parsed.as<JsonObjectConst>());
+        return AiMcpToolBridge::validateCall("upsert_peripheral", request.as<JsonVariantConst>(), error);
+    };
+    TEST_ASSERT_FALSE(valid(12, "{}"));
+    TEST_ASSERT_TRUE(valid(38, R"({"busPeripheralId":"bus1"})"));
+    TEST_ASSERT_FALSE(valid(55, "{}"));
+    TEST_ASSERT_TRUE(valid(39, R"({"slotId":"board/slot"})"));
+    TEST_ASSERT_FALSE(valid(39, R"({"slotId":"board/slot/other"})"));
+    TEST_ASSERT_FALSE(valid(39, R"({"slotId":"board/slot","gpio":12})"));
+    TEST_ASSERT_TRUE(valid(56, R"({"backend":"spi_tft","driver":"st7789","pins":{"mosi":12,"sclk":13,"cs":14,"dc":15}})"));
+    TEST_ASSERT_FALSE(valid(56, R"({"backend":"spi_tft","driver":"st7789","pins":{"mosi":54,"sclk":13,"cs":14,"dc":15}})"));
+    TEST_ASSERT_FALSE(valid(56, R"({"backend":"spi_tft","driver":"ili9341","touchBackend":"xpt2046","pins":{"mosi":12,"sclk":13,"cs":14,"dc":15}})"));
+    TEST_ASSERT_FALSE(valid(56, R"({"backend":"spi_tft","driver":"st7789","pins":{"mosi":12,"sclk":13,"cs":14,"dc":14}})"));
+    TEST_ASSERT_FALSE(valid(56, R"({"backend":"spi_tft","driver":"st7789","pins":{"mosi":12,"sclk":13,"cs":14,"dc":15,"rgbDataPins":999}})"));
+    TEST_ASSERT_TRUE(valid(56, R"({"backend":"spi_tft","driver":"st7789","pins":{"mosi":12,"sclk":13,"cs":14,"dc":15,"rgbDataPins":[-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1]}})"));
+    TEST_ASSERT_TRUE(valid(56, R"({"backend":"spi_tft","driver":"ili9341","touchBackend":"xpt2046","touchXMin":3500,"touchXMax":90,"touchYMin":100,"touchYMax":3900,"touchSwapXY":1,"pins":{"mosi":12,"sclk":13,"cs":14,"dc":15,"touchCs":16,"touchMiso":17}})"));
+    TEST_ASSERT_FALSE(valid(56, R"({"backend":"spi_tft","driver":"ili9341","touchBackend":"xpt2046","touchXMin":3500,"touchXMax":90,"touchYMin":100,"touchYMax":3900,"touchSwapXY":1,"pins":{"mosi":12,"sclk":13,"cs":14,"dc":15,"touchCs":16,"touchMiso":17,"touchSda":18}})"));
+    TEST_ASSERT_FALSE(valid(56, R"({"backend":"rgb","driver":"st7701","rgbInitProfile":"st7701_type1","controlBackend":"tca9554","pins":{"mosi":12,"sclk":13,"cs":14,"rgbDe":15,"rgbHsync":16,"rgbVsync":17,"rgbPclk":18,"rgbDataPins":[0,1,2,3,4,5,19,20,21,22,23,24,25,26,27,28]}})"));
 }
 
 class FakeMcpTransport : public AiProviderTransport {

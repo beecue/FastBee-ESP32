@@ -1,5 +1,6 @@
 """P1 source-level contracts for the peripheral Web workspace."""
 
+import json
 import pathlib
 import re
 import unittest
@@ -108,8 +109,22 @@ class P1PeripheralWebContractTests(unittest.TestCase):
         self.assertIn("data.confirmWarnings = 1", SAVE)
         self.assertIn("data.acknowledgements = this._periphPreflightAcknowledgements", SAVE)
         self.assertIn("this._periphPreflightFingerprint === fingerprint", SAVE)
-        self.assertIn("t('peri-confirm-save', '确认并保存')", SAVE)
-        self.assertIn("请再次点击“确认并保存”", SAVE)
+        # Confirmation is driven by the preflight fingerprint, never the translated label.
+        self.assertRegex(SAVE[preflight:post], (
+            r"if \(!allowed\) \{[^{}]*if \(saveBtn\) \{\s*"
+            r"saveBtn\.textContent = this\._periphPreflightFingerprint\s*"
+            r"\? '确认并保存' : origText;\s*\}\s*return;"
+        ))
+        self.assertNotIn("peri-confirm-save", SAVE)
+        hint = "确认提示信息无误后，请再次点击“确认并保存”"
+        self.assertIn(f"if (result.allowed && result.requiresConfirmation) {{ details.push('{hint}'); }}",
+                      " ".join(SAVE.split()))
+        locales = ROOT / "web-src/locales"
+        labels = json.loads((locales / "io.json").read_text(encoding="utf-8"))
+        messages = json.loads((locales / "messages.json").read_text(encoding="utf-8"))
+        self.assertEqual(labels["确认并保存"], "Confirm and save")
+        self.assertEqual(messages["peripheral.save.confirm"],
+                         [hint, "Check warnings, then click “Confirm and save” again."])
         self.assertNotIn("peripheral-preflight-confirm", MODALS + WEB + SAVE)
         self.assertIn("data.valid !== false", SAVE)
         self.assertIn("data.errors", SAVE)

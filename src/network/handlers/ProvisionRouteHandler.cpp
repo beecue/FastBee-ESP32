@@ -1,10 +1,15 @@
 #include "./network/handlers/ProvisionRouteHandler.h"
+#include "network/handlers/DirectRequestRoutes.h"
 #include "./network/handlers/HandlerUtils.h"
 #include "./network/WebHandlerContext.h"
 #include "./network/NetworkManager.h"
 #include "./systems/LoggerSystem.h"
 #include "./systems/ConfigStorage.h"
 #include "./core/FeatureFlags.h"
+#if FASTBEE_ENABLE_WIFI_CSI || FASTBEE_ENABLE_ESP_NOW
+#include "network/WifiTrialRadio.h"
+#include <esp_wifi.h>
+#endif
 #include "./core/RuntimeFeatureManager.h"
 #if FASTBEE_ENABLE_PERIPH_EXEC
 #include "./core/PeriphExecManager.h"
@@ -46,38 +51,51 @@ ProvisionRouteHandler::ProvisionRouteHandler(WebHandlerContext* ctx)
     }
 }
 
-void ProvisionRouteHandler::setupRoutes(AsyncWebServer* server) {
+void ProvisionRouteHandler::setupRoutes(AsyncWebServer* web) {
+#if FASTBEE_COMPACT_HTTP_ROUTES
+    using RouteOwner = std::remove_pointer_t<decltype(this)>;
+    FastBee::DirectRequestRoutes registrations{web, this};
+    auto* server = &registrations;
+#else
+    auto* server = web;
+#endif
     server->on("/setup", HTTP_GET,
-              [this](AsyncWebServerRequest* request) { handleSetupPage(request); });
+              FASTBEE_DIRECT_REQUEST(handleSetupPage(request)));
 
     server->on("/api/wifi/scan", HTTP_GET,
-              [this](AsyncWebServerRequest* request) { handleWiFiScan(request); });
+              FASTBEE_DIRECT_REQUEST(handleWiFiScan(request)));
 
     server->on("/api/wifi/connect", HTTP_POST,
-              [this](AsyncWebServerRequest* request) { handleWiFiConnect(request); });
+              FASTBEE_DIRECT_REQUEST(handleWiFiConnect(request)));
 
     // AP 配网公开接口（无需身份认证，供手机端 App 直接调用）
     server->on("/api/wifi/status", HTTP_GET,
-              [this](AsyncWebServerRequest* request) { handleWiFiStatus(request); });
+              FASTBEE_DIRECT_REQUEST(handleWiFiStatus(request)));
 
     server->on("/api/wifi/config", HTTP_POST,
-              [this](AsyncWebServerRequest* request) { handleWiFiConfig(request); });
+              FASTBEE_DIRECT_REQUEST(handleWiFiConfig(request)));
 
     // BLE 蓝牙配网管理接口（WebUI 调用，需身份认证）
     server->on("/api/ble/provision/status", HTTP_GET,
-              [this](AsyncWebServerRequest* request) { handleBleProvisionStatus(request); });
+              FASTBEE_DIRECT_REQUEST(handleBleProvisionStatus(request)));
 
     server->on("/api/ble/provision/start", HTTP_POST,
-              [this](AsyncWebServerRequest* request) { handleBleProvisionStart(request); });
+              FASTBEE_DIRECT_REQUEST(handleBleProvisionStart(request)));
 
     server->on("/api/ble/provision/stop", HTTP_POST,
-              [this](AsyncWebServerRequest* request) { handleBleProvisionStop(request); });
+              FASTBEE_DIRECT_REQUEST(handleBleProvisionStop(request)));
 
+    // P4 Remote 的 scanNetworks() 会隐式启用 STA，不能与 NetworkManager
+    // 的首次 WiFi.mode() 并行初始化驱动。保留首次请求时的按需扫描。
+#if !(CHIP_IS_ESP32P4 && CONFIG_ESP_WIFI_REMOTE_ENABLED)
     // 启动时预热扫描缓存：确保首次 /api/wifi/scan 命中缓存。
     // STA 模式下冷扫描会让射频离开当前信道数秒，HTTP 连接因 ACK 超时被
     // AsyncTCP 强制关闭（ERR_CONNECTION_RESET）；开机预热时尚无用户连接，无副作用。
     if (scanMutex && xSemaphoreTake(scanMutex, pdMS_TO_TICKS(100)) == pdTRUE) {
         bool needPrewarm = !scanTaskRunning && !scanResultReady;
+#if FASTBEE_ENABLE_WIFI_CSI || FASTBEE_ENABLE_ESP_NOW
+        if (needPrewarm) needPrewarm = FastBee::WifiTrialRadio::beginScan();
+#endif
         if (needPrewarm) {
             scanTaskRunning = true;
         }
@@ -86,6 +104,7 @@ void ProvisionRouteHandler::setupRoutes(AsyncWebServer* server) {
             _launchScanTask();
         }
     }
+#endif
 }
 
 void ProvisionRouteHandler::handleSetupPage(AsyncWebServerRequest* request) {
@@ -111,6 +130,14 @@ void ProvisionRouteHandler::handleWiFiScan(AsyncWebServerRequest* request) {
         bool cacheFresh = scanResultReady &&
                           (millis() - scanLastCompleteMs < SCAN_CACHE_TTL_MS);
         if (!cacheFresh && !scanTaskRunning) {
+#if FASTBEE_ENABLE_WIFI_CSI || FASTBEE_ENABLE_ESP_NOW
+            // 只有真正启动射频扫描才占位。复用缓存或等待同一任务不影响无线试验。
+            if (!FastBee::WifiTrialRadio::beginScan()) {
+                xSemaphoreGive(scanMutex);
+                ctx->sendError(request, 409, "WiFi scan busy, retry shortly");
+                return;
+            }
+#endif
             scanTaskRunning = true;   // 置位去重并发请求
             // 注意：不作废 scanResultReady —— 保留旧结果供扫描期间重试请求使用
             needLaunch = true;
@@ -181,6 +208,9 @@ void ProvisionRouteHandler::_launchScanTask() {
             _wifiScanTask, "fb_wifi_scan", 6144, this, 1, nullptr);
 #endif
     if (ok != pdPASS) {
+#if FASTBEE_ENABLE_WIFI_CSI || FASTBEE_ENABLE_ESP_NOW
+        FastBee::WifiTrialRadio::endScan();
+#endif
         // 创建失败：直接置一个失败结果并清除运行标志，避免后续请求被永久阻塞
         if (scanMutex && xSemaphoreTake(scanMutex, pdMS_TO_TICKS(1000)) == pdTRUE) {
             scanResultJson = F("{\"success\":false,\"error\":\"scan_failed\","
@@ -231,6 +261,10 @@ void ProvisionRouteHandler::_wifiScanTask(void* arg) {
 
     String json;
     if (n < 0) {
+#if FASTBEE_ENABLE_WIFI_CSI || FASTBEE_ENABLE_ESP_NOW
+        // Arduino 的 scanDelete 只回收结果，阻塞等待超时后仍须停止驱动扫描。
+        if (n == WIFI_SCAN_FAILED) esp_wifi_scan_stop();
+#endif
         // 审计 P2-5：失败/超时路径也必须释放驱动内残留的扫描结果，
         // 否则残留缓存随多次失败扫描累积，且下次 scanNetworks 行为不可预期
         WiFi.scanDelete();
@@ -258,6 +292,10 @@ void ProvisionRouteHandler::_wifiScanTask(void* arg) {
     if (wasPureAP && WiFi.getMode() != WIFI_MODE_AP) {
         WiFi.mode(WIFI_MODE_AP);
     }
+#if FASTBEE_ENABLE_WIFI_CSI || FASTBEE_ENABLE_ESP_NOW
+    // 两条结果路径在此汇合，不能依赖 vTaskDelete 触发析构。
+    FastBee::WifiTrialRadio::endScan();
+#endif
 
     // 结果写入共享缓存并通知 HTTP chunked 回调取走
     if (self->scanMutex &&
@@ -366,6 +404,9 @@ void ProvisionRouteHandler::handleWiFiConnect(AsyncWebServerRequest* request) {
     // 回退：直接连接（不保存配置）
     ctx->sendSuccess(request, "Connecting to WiFi...");
     delay(100);
+#if FASTBEE_ENABLE_WIFI_CSI || FASTBEE_ENABLE_ESP_NOW
+    FastBee::WifiTrialRadio::cancel();
+#endif
     WiFi.begin(ssid.c_str(), password.c_str());
 }
 
@@ -613,6 +654,9 @@ void ProvisionRouteHandler::handleWiFiConfig(AsyncWebServerRequest* request) {
     LOG_WARNING("[Provision] No NetworkManager, falling back to direct WiFi.begin");
     ctx->sendSuccess(request, "Connecting to WiFi...");
     delay(100);
+#if FASTBEE_ENABLE_WIFI_CSI || FASTBEE_ENABLE_ESP_NOW
+    FastBee::WifiTrialRadio::cancel();
+#endif
     WiFi.begin(ssid.c_str(), password.c_str());
 }
 
@@ -637,8 +681,12 @@ void ProvisionRouteHandler::handleBleProvisionStatus(AsyncWebServerRequest* requ
     const bool enabled = FastBee::RuntimeFeatureManager::instance().shouldEnable("ble");
     data["compiled"] = true;
     data["enabled"] = enabled;
-    if (enabled && ctx->bleProvisioner) {
+    if (ctx->bleProvisioner) {
         ctx->bleProvisioner->fillStatusJson(data);
+        if (!enabled) {
+            data["supported"] = false;
+            if (!data["running"].as<bool>()) data["state"] = "disabled";
+        }
     } else {
         data["supported"] = false;
         data["running"] = false;
@@ -673,16 +721,30 @@ void ProvisionRouteHandler::handleBleProvisionStart(AsyncWebServerRequest* reque
         return;
     }
 
-    if (ctx->bleProvisioner->isRunning()) {
-        ctx->sendSuccess(request, "BLE provisioning already running");
+    if (!ctx->requireSameOrigin(request)) return;
+    if (!request->hasHeader("Origin") || request->header("Origin").isEmpty() || !request->client() ||
+        request->client()->localIP() != WiFi.softAPIP() || uint32_t(WiFi.softAPIP()) == 0) {
+        ctx->sendError(request, 403, "Local AP session required");
         return;
     }
-    if (ctx->bleProvisioner->begin(true)) {
-        LOG_INFO("[Provision] BLE provisioning started manually");
-        ctx->sendSuccess(request, "BLE provisioning started");
-    } else {
-        ctx->sendError(request, 500, "Failed to start BLE provisioning");
+    uint32_t code = 0;
+    if (!ctx->bleProvisioner->begin(true, code)) {
+        ctx->sendError(request, 409, "BLE provisioning unavailable or busy");
+        return;
     }
+    // One authenticated response, never reflected in status, URLs or logs.
+    char body[96];
+    snprintf(body, sizeof(body), "{\"success\":true,\"data\":{\"pairing\":\"%06u\",\"expiresIn\":120}}",
+             static_cast<unsigned>(code));
+    auto* response = request->beginResponse(202, "application/json", body);
+    if (!response) {
+        ctx->bleProvisioner->stop();
+        ctx->sendError(request, 503, "Insufficient memory");
+        return;
+    }
+    response->addHeader("Cache-Control", "no-store");
+    response->addHeader("Cross-Origin-Resource-Policy", "same-origin");
+    request->send(response);
 #else
     ctx->sendBadRequest(request, "BLE provisioning is not supported in this build");
 #endif
@@ -695,14 +757,14 @@ void ProvisionRouteHandler::handleBleProvisionStop(AsyncWebServerRequest* reques
     if (!ctx->requireAuth(request)) return;
 
 #if FASTBEE_ENABLE_BLE
+    if (!ctx->requireSameOrigin(request)) return;
     if (!ctx->bleProvisioner) {
         ctx->sendSuccess(request, "BLE provisioning already stopped");
         return;
     }
 
     ctx->bleProvisioner->stop();
-    LOG_INFO("[Provision] BLE provisioning stopped");
-    ctx->sendSuccess(request, "BLE provisioning stopped");
+    ctx->sendSuccess(request, "BLE provisioning stop requested");
 #else
     ctx->sendBadRequest(request, "BLE provisioning is not supported in this build");
 #endif

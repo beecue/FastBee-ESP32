@@ -8,6 +8,7 @@ struct ReviewContext {
     PreflightContext resources;
     JsonDocument* report = nullptr;
     bool requireAcknowledgements = false;
+    bool preserveManagedFeatureIntent = false;
 };
 // Uses the real persisted parsers and action validators; no driver is created,
 // no live configuration is replaced and no peripheral action is executed.

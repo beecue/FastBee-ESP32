@@ -132,7 +132,7 @@ public:
     // ============ 工具方法 ============
     String formatUptime(unsigned long ms);
     void   loadCacheDuration();
-    void   noteWebRequestActivity(unsigned long holdMs = 3500UL);
+    void   noteWebRequestActivity(unsigned long holdMs = 3500UL, bool staticRequest = false);
     void   maintainWebForegroundTaskBudget();
     // 是否有静态文件响应正在传输中（MQTT publish 门控用：
     // TLS publish 与在途响应竞争 lwIP/WiFi TX 会把响应卡死）

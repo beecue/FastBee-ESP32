@@ -35,6 +35,7 @@ const char* ioExpanderUnavailableReason() { return unavailable; }
 struct PeripheralManager {
     int _mutex = 0;
     bool _configurationImportPending = false;
+    bool _configurationReadOnly = false;
     std::map<String, PeripheralConfig> peripherals;
     std::map<String, PeripheralRuntimeState> runtimeStates;
     std::map<String, bool> disk;
@@ -121,6 +122,11 @@ int main() {
       assert((m.events == std::vector<int>{1, 2})); assert(m.disk["parent"] && m.disk["a7"] && m.disk["b7"]);
       assert(!m.disk["input"] && !m.peripherals["input"].enabled);
       assert(!m.enableIoExpanderGroupAndSave("parent", pair, error)); assert(m.starts == 1); }
+    { auto m = fixture(); m._configurationReadOnly = true;
+      assert(!m.enableIoExpanderGroupAndSave("parent", pair, error));
+      assert(!m.disableIoExpanderGroupAndSave("parent", error));
+      assert(error == "CONFIG_INCOMPATIBLE_READ_ONLY");
+      assert(!m.starts && !m.stops && !m.saves); }
     { auto m = fixture(); m.saveOk = false;
       assert(!m.enableIoExpanderGroupAndSave("parent", pair, error)); disabled(m);
       assert((m.events == std::vector<int>{1, 2, 3})); assert(m.stoppedMask == 0x8080);

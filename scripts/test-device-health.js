@@ -71,7 +71,8 @@ function createStackTracker(start = null) {
         badFrameMissingPrefix: 0, badFrameMultiplePrefixes: 0, badFrameMissingEnd: 0,
         badFrameUnterminated: 0, lastBadFrame: null,
         gateSamples: 0, gateChanges: 0, lastGateMs: null, lastGateFlags: null,
-        gateOutputFailures: 0, gateFlagErrors: 0, gateFlagMask: 0,
+        gateOutputFailures: 0, gateFlagErrors: 0, gateFlagMask: 0, initialGateFlags: null,
+        observedMinimumBytes: null,
         timingAvailable: timed, firstValidMs: null, lastValidMs: null, validSpanMs: null,
         firstValidWallMs: null, lastValidWallMs: null, wallSpanMs: null,
         wallMinGapMs: null, wallMaxGapMs: null, wallGapsOver600s: 0, wallGapsUnder300s: 0,
@@ -111,6 +112,8 @@ function createStackTracker(start = null) {
             stack.gateSamples++;
             if (stack.lastGateMs === uptimeMs && stack.lastGateFlags !== flags) stack.gateFlagErrors++;
             if (stack.lastGateMs !== uptimeMs) {
+                // This first observation can refer to a sample before the window.
+                if (stack.gateSamples === 1) stack.initialGateFlags = flags;
                 if (flags) stack.gateOutputFailures++;
                 stack.lastGateFlags = flags;
                 stack.gateFlagMask |= flags ?? 0;
@@ -125,7 +128,7 @@ function createStackTracker(start = null) {
                 stack.lastGateMs = uptimeMs;
             }
         }
-        if (!STACK_MARKER.test(line) || /mqtt|proto-alive|reconnect|auth|secret|password|token|cookie/i.test(line)) return false;
+        if (!STACK_MARKER.test(line) || /^\[(?:MQTT|PROTO-ALIVE)/i.test(line)) return false;
         const offsetMs = timed ? performance.now() - start.mono : null;
         const wallOffsetMs = timed ? Date.now() - start.wall : null;
         const event = terminated && parseStackRecord(line.replace(/\r$/, ''));
@@ -149,6 +152,10 @@ function createStackTracker(start = null) {
             if (tasks.size) stack.incompleteGroups++;
             endGroup();
             return true;
+        }
+        if (!event.skip) {
+            stack.observedMinimumBytes = Math.min(stack.observedMinimumBytes ?? Infinity,
+                event.hwmBytes ?? event.minHwmBytes);
         }
         if (timed) {
             if (stack.events.length < 4096) stack.events.push({ offsetMs, wallOffsetMs, boot: stack.bootMarkers, ...event });
@@ -495,6 +502,7 @@ class DeviceHealthChecker {
             const telemetry = this.extractTelemetry('');
             let carry = '', discard = false, present = false, bootFailure = false;
             let timedOut = false, captureFailed = false, stoppedOnIdentity = false;
+            let failure = null, stderrTail = '', frames = 0;
             let firstSampleMs = null, lastSampleMs = null;
             let staAddress = null;
             telemetry.staAddressChanged = false;
@@ -534,7 +542,7 @@ class DeviceHealthChecker {
             const env = { ...process.env, PYTHONUNBUFFERED: '1' };
             for (const key of Object.keys(env)) if (key.toUpperCase() === 'FASTBEE_EXPECTED_STA') delete env[key];
             const child = spawn(python, ['-m', 'platformio', ...args], {
-                windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'],
+                windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
                 env
             });
             const timer = setTimeout(() => {
@@ -557,7 +565,23 @@ class DeviceHealthChecker {
                 stopCapture();
             };
             const parentEvents = ['end', 'error', 'close', 'data'];
-            child.on('error', () => { captureFailed = true; });
+            // Keep only a fixed classification. Driver diagnostics can contain
+            // private data, and tokens may straddle two pipe reads on Windows.
+            const fail = reason => {
+                failure ??= reason;
+                captureFailed = true;
+                clearTimeout(timer);
+                child.kill();
+            };
+            child.on('error', () => { captureFailed = true; failure ??= 'processError'; });
+            child.stdout.on('error', () => fail('stdoutError'));
+            child.stderr?.on('error', () => fail('stderrError'));
+            child.stderr?.on('data', chunk => {
+                const text = stderrTail + chunk.toString();
+                stderrTail = text.slice(-32);
+                if (/ClearCommError/i.test(text)) fail('ClearCommError');
+                else if (/SerialException|Disconnected \(/i.test(text)) fail('serialError');
+            });
             child.stdout.setEncoding('utf8');
             child.stdout.on('data', chunk => {
                 if (stoppedOnIdentity) return;
@@ -565,7 +589,11 @@ class DeviceHealthChecker {
                 carry = lines.pop();
                 for (const line of lines) {
                     if (discard) { discard = false; continue; }
-                    if (protocolLine.test(line)) continue;
+                    frames++;
+                    if (protocolLine.test(line)) {
+                        if (STACK_MARKER.test(line)) tracker.record(line, false);
+                        continue;
+                    }
                     if (BOOT_MARKER.test(line) || /^\s*(?:ESP-ROM:|\[BOOT\])/i.test(line) ||
                         findBootFailurePatterns(line).length) {
                         bootFailure = true;
@@ -643,14 +671,14 @@ class DeviceHealthChecker {
                     discard = true;
                 }
             });
-            child.on('close', () => {
+            child.on('close', code => {
                 clearTimeout(timer);
                 clearInterval(heartbeatTimer);
                 if (parent) {
                     for (const event of parentEvents) parent.off(event, onParentLost);
                     parent.pause();
                 }
-                const failed = captureFailed || (!timedOut && !stoppedOnIdentity);
+                const failed = captureFailed || (!timedOut && !stoppedOnIdentity) || (Number.isInteger(code) && code !== 0);
                 if (!discard && carry && !protocolLine.test(carry)) {
                     tracker.record(carry, false);
                     if (this.requireSta && /^(?:\[STATUS\]\s+WiFi=|\[WiFi\]\s+(?:Disconnected|Connected)!)/i.test(carry)) {
@@ -671,14 +699,17 @@ class DeviceHealthChecker {
                 const unhealthy = interrupted || telemetry.serialOverflows || telemetry.serialDecodeErrors ||
                     stack.bootMarkers || stack.badFrames || stack.incompleteGroups || Object.keys(stack.skips).length ||
                     stack.gateOutputFailures || stack.gateFlagErrors ||
-                    (stack.minHwmBytes !== null && stack.minHwmBytes < 512) ||
+                    (stack.observedMinimumBytes !== null && stack.observedMinimumBytes < 512) ||
                     (this.serialTimeoutMs >= D6_WINDOW_MS && !stack.continuous24h);
                 if (failed || unhealthy) this.errors.push(`${port}: restricted capture failed`);
                 const report = {
                     port, telemetry,
                     status: failed ? 'error' : unhealthy ? 'failed' : telemetry.dramFree.samples ? 'success' : 'unknown',
                     bootLog: present || bootFailure ? `capture present; bootFailure=${bootFailure}` : '',
-                    capture: { processMs: elapsed(), firstSampleMs, lastSampleMs,
+                    capture: { processMs: elapsed(), wallMs: Date.now() - wallStarted, startedAtMs: wallStarted,
+                        completed: timedOut && !failed && !stoppedOnIdentity, frames,
+                        failure: failure ?? (failed ? 'earlyExit' : stoppedOnIdentity ? 'interrupted' : null),
+                        firstSampleMs, lastSampleMs,
                         dramSpanMs: firstSampleMs === null ? null : lastSampleMs - firstSampleMs }
                 };
                 this.results.push(report);

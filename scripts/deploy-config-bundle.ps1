@@ -864,8 +864,9 @@ try {
     } else {
         $script:status = if ($BuildOnly) { "building" } else { "deploying" }
         $psExe = if (Test-Path Variable:IsWindows) { if ($IsWindows) { "powershell" } else { "pwsh" } } else { "powershell" }
-        $deployArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", (Join-Path $projectRoot "scripts\deploy.ps1"), "-Env", $Env, "-Port", $Port, "-SkipDoctor", "-SkipWeb")
+        $deployArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", (Join-Path $projectRoot "scripts\deploy.ps1"), "-Env", $Env, "-Framework", "pio", "-Port", $Port, "-SkipDoctor", "-SkipWeb")
         if ($BuildOnly) { $deployArgs += "-BuildOnly" }
+        else { $deployArgs += "-ReplaceDeviceConfiguration" }
         if ($SkipFirmware) { $deployArgs += "-SkipFirmware" }
         & $psExe @deployArgs
         if ($LASTEXITCODE -ne 0) { throw "scripts/deploy.ps1 failed with exit code $LASTEXITCODE" }

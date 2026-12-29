@@ -100,6 +100,9 @@ class PeripheralResourcePlannerTests(unittest.TestCase):
     def test_focused_cpp_harness(self):
         self.compile_and_run()
 
+    def test_s3_extended_display_claims(self):
+        self.compile_and_run("CONFIG_IDF_TARGET_ESP32S3")
+
     def test_c3_compiled_profile_and_resource_limits(self):
         self.compile_and_run("CONFIG_IDF_TARGET_ESP32C3")
 

@@ -1,0 +1,121 @@
+<div id="camera-page" class="page page-layout-flat">
+    <div class="fb-card" style="overflow-wrap:anywhere">
+        <div class="fb-card-header fb-card-header-toolbar">
+            <strong id="cam-title">摄像头</strong>
+            <span id="cam-link" class="fb-text-muted">状态未知</span>
+            <button type="button" class="fb-btn fb-btn-refresh" id="cam-refresh" title="重新读取配置并停止本页预览">刷新</button>
+        </div>
+        <div class="fb-card-body">
+            <section id="cam-local" class="fb-hidden" aria-labelledby="cam-local-title" style="margin-bottom:20px">
+                <div style="display:flex;flex-wrap:wrap;align-items:center;gap:16px">
+                    <div style="position:relative;flex:2 1 320px;min-width:0;max-width:560px;overflow:hidden;border-radius:12px;background:#122032;color:#d8e6f4">
+                        <canvas id="cam-screen" width="320" height="240" style="display:block;width:100%;height:auto" aria-label="摄像头实时画面"></canvas>
+                        <div id="cam-cover" style="position:absolute;inset:0;display:grid;place-content:center;text-align:center;gap:12px">
+                            <span id="cam-caption">预览已关闭</span>
+                        </div>
+                    </div>
+                    <div style="flex:1 1 220px;min-width:0">
+                        <strong id="cam-local-title">本地实时预览</strong>
+                        <p id="cam-live-state" role="status" style="margin:8px 0">等待设备状态</p>
+                        <p class="fb-text-muted">320 × 240 · <span id="cam-rate">— 帧/秒</span></p>
+                        <button type="button" id="cam-watch" class="fb-btn fb-btn-primary" style="min-height:44px;min-width:120px" disabled aria-controls="cam-screen" aria-describedby="cam-live-state">开始预览</button>
+                        <p class="fb-text-muted">刷新、切到后台或离页仅停止预览。</p>
+                    </div>
+                </div>
+                <div id="cam-live-controls" class="fb-hidden" style="margin-top:16px">
+                    <div style="display:flex;flex-wrap:wrap;gap:12px">
+                        <div style="flex:1 1 240px;min-width:0">
+                            <strong>国标点播</strong>
+                            <p id="cam-video-state" role="status" style="margin:8px 0"></p>
+                            <button type="button" id="cam-toggle-video" class="fb-btn fb-btn-secondary" style="min-height:44px" aria-describedby="cam-video-state" disabled>启用国标</button>
+                        </div>
+                        <div style="flex:1 1 240px;min-width:0">
+                            <strong>人形检测</strong>
+                            <p id="cam-person-state" role="status" style="margin:8px 0"></p>
+                            <button type="button" id="cam-toggle-person" class="fb-btn fb-btn-secondary" style="min-height:44px" aria-describedby="cam-person-state" disabled>启用检测</button>
+                        </div>
+                    </div>
+                    <p id="cam-application" class="fb-text-muted" role="status" style="margin:12px 0 8px"></p>
+                    <button type="button" id="cam-status" class="fb-btn fb-btn-secondary" style="min-height:44px" disabled>更新状态</button>
+                </div>
+            </section>
+            <div class="config-tabs" role="tablist" aria-label="摄像头配置">
+                <button class="config-tab active" type="button" role="tab" id="cam-tab0" data-tab="cam-platform" aria-controls="cam-platform" aria-selected="true">通道与平台</button>
+                <button class="config-tab" type="button" role="tab" id="cam-tab1" data-tab="cam-events" aria-controls="cam-events" aria-selected="false" tabindex="-1">事件与联动</button>
+                <button class="config-tab" type="button" role="tab" id="cam-tab2" data-tab="cam-diagnostics" aria-controls="cam-diagnostics" aria-selected="false" tabindex="-1">运行诊断</button>
+            </div>
+            <div id="cam-message" role="status" aria-live="polite">正在读取配置…</div>
+            <div id="cam-modes" role="status" aria-live="polite"></div>
+            <div id="cam-dev" class="fb-text-muted"></div>
+            <div class="fb-form" id="cam-editor">
+                <section id="cam-platform" class="config-content active" role="tabpanel" aria-labelledby="cam-tab0">
+                    <div class="config-form-grid" id="cam-basic"></div>
+                    <button class="fb-btn fb-btn-secondary" type="button" id="cam-bind">去外设配置</button>
+                    <button class="fb-btn fb-btn-danger" type="button" id="cam-unlink" disabled>解除通道绑定</button>
+                    <p class="fb-form-group"><label class="fb-checkbox"><input id="cam-video" type="checkbox">启用国标视频</label></p>
+                    <p id="cam-standby" class="fb-text-muted">仅启用人形检测时也会采集。</p>
+                    <div id="cam-sip" class="fb-hidden">
+                        <p>单路 H.264，在 FastBee 视频中心取号和观看。</p>
+                        <div class="config-form-grid" id="cam-account"></div>
+                        <details id="cam-advanced">
+                            <summary>高级设置 · UDP 与注册</summary>
+                            <div class="config-form-grid" id="cam-network"></div>
+                        </details>
+                    </div>
+                        <div class="config-form-grid" id="cam-credentials">
+                            <div class="fb-form-group">
+                                <label for="cam-secret">SIP 认证密码</label>
+                                <input id="cam-secret" type="password" autocomplete="new-password" spellcheck="false">
+                                <small id="cam-secret-state"></small>
+                            </div>
+                            <div class="fb-form-group">
+                                <label class="fb-checkbox"><input type="checkbox" id="cam-clear">清除密码（先关闭视频）</label>
+                            </div>
+                        </div>
+                </section>
+                <section id="cam-events" class="config-content" role="tabpanel" aria-labelledby="cam-tab1">
+                    <div id="cam-person-options" class="fb-hidden">
+                        <label class="fb-checkbox"><input type="checkbox" id="cam-person">启用人形检测</label>
+                        <p>布防后无人观看也采集。离开再出现才重复计数。</p>
+                        <div id="cam-counter">
+                            <div class="config-form-grid" id="cam-limits"></div>
+                            <p class="fb-text-muted">首次出现起算，每期触发一次达标。重启、撤防或修改统计后重计。</p>
+                            <p id="cam-count"></p>
+                        </div>
+                    </div>
+                    <p id="cam-no-person"></p>
+                    <details id="cam-wizard">
+                        <summary>模板 · 摄像头事件 → 设备事件</summary>
+                        <p>按物模型添加，默认禁用。</p>
+                        <button type="button" id="cam-sources" class="fb-btn fb-btn-secondary" disabled>读取事件</button>
+                        <button type="button" id="cam-add" class="fb-btn fb-btn-secondary" disabled>新建设备事件</button>
+                        <div class="config-form-grid">
+                            <div class="fb-form-group">
+                                <label for="cam-source">摄像头事件</label>
+                                <select id="cam-source"></select>
+                            </div>
+                            <div class="fb-form-group">
+                                <label for="cam-target">设备事件</label>
+                                <select id="cam-target"></select>
+                            </div>
+                        </div>
+                        <p id="cam-preview" role="status"></p>
+                        <p class="fb-text-muted">到外设执行保存，返回重读后再启用。</p>
+                        <button class="fb-btn fb-btn-secondary" type="button" id="cam-create" disabled>填入禁用草稿</button>
+                    </details>
+                    <button type="button" class="fb-btn fb-btn-secondary" id="cam-rules">去外设执行</button>
+                </section>
+                <section id="cam-diagnostics" class="config-content" role="tabpanel" aria-labelledby="cam-tab2">
+                    <div id="cam-state" class="config-form-grid"></div>
+                    <p class="fb-text-muted">平台收流和播放请在 FastBee 核对。</p>
+                    <button type="button" class="fb-btn fb-btn-danger" id="cam-stop" disabled>停止当前上行</button>
+                    <button type="button" class="fb-btn fb-btn-danger" id="cam-disable" disabled>停用摄像头功能</button>
+                </section>
+                <div class="fb-mt-3" id="cam-actions">
+                    <p id="cam-save-hint" class="fb-text-muted">修改前请停用，保存后重启生效。</p>
+                    <button type="button" id="cam-save" class="fb-btn fb-btn-primary" disabled>保存</button>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>

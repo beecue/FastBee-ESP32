@@ -1,5 +1,6 @@
 #include "./network/WebHandlerContext.h"
 #include "./security/AuthManager.h"
+#include "core/ChipConfig.h"
 #include "core/MemoryBudget.h"
 #include "./network/handlers/HandlerUtils.h"
 #include "network/JsonFragmentsResponse.h"
@@ -106,7 +107,7 @@ int WebHandlerContext::getParamInt(AsyncWebServerRequest* request, const char* p
 // ============ 认证辅助方法 ============
 
 bool WebHandlerContext::requiresAuth(AsyncWebServerRequest* request) {
-    static const char* publicPaths[] = {
+    static const char* const publicPaths[] = {
         "/api/auth/login",
         "/api/health",
         "/login",
@@ -796,7 +797,7 @@ bool WebHandlerContext::serveStaticFile(AsyncWebServerRequest* request, const St
     bool isServiceWorker = (logicalPath == "/www/sw.js" || logicalPath == "/sw.js");
     bool isCacheableStatic = !isCoreEntry && !isServiceWorker;
     unsigned long staticHoldMs = isCoreEntry ? 3000UL : (isCompressible ? 5000UL : 1500UL);
-    noteWebRequestActivity(staticHoldMs);
+    noteWebRequestActivity(staticHoldMs, true);
 
     // 入口内存门控：largestBlock < 2KB 时拒接静态文件请求（历史经验：不要设太高造成 503 风暴）
     // 避免 AsyncFileResponse 内部分配出错造成 lwIP 死锁
@@ -1074,7 +1075,7 @@ void WebHandlerContext::loadCacheDuration() {
     }
 }
 
-void WebHandlerContext::noteWebRequestActivity(unsigned long holdMs) {
+void WebHandlerContext::noteWebRequestActivity(unsigned long holdMs, bool staticRequest) {
     const uint32_t now = millis();
     // Compare durations, not absolute timestamps. A longer hold may end
     // just after millis() wraps, and an inactive deadline can be stale.
@@ -1115,9 +1116,23 @@ void WebHandlerContext::noteWebRequestActivity(unsigned long holdMs) {
     // Use the existing execution floor, not the global warning watermark:
     // COM15 is healthy near 30KB and continuous reads otherwise starve timers.
     HealthMonitor* monitor = framework ? framework->getHealthMonitor() : nullptr;
-    const bool allowBackgroundSampling = FastBee::psramAvailableForJson() &&
-        FastBee::MemoryBudget::dram8Free() >= FastBee::MemoryBudget::PERIPH_EXEC_MIN_DRAM &&
-        FastBee::MemoryBudget::dram8Largest() >= FastBee::MemoryBudget::PERIPH_EXEC_MIN_LARGEST &&
+    using Budget = FastBee::MemoryBudget;
+    const uint32_t freeBytes = Budget::dram8Free();
+    const uint32_t largestBytes = Budget::dram8Largest();
+    bool hasReserve = FastBee::psramAvailableForJson();
+#if CHIP_IS_ESP32C3
+    // On C3, a stream of API reads can renew the hold faster than maintenance
+    // can resume the timer. Require internal headroom for both Web and rule
+    // execution. The first static request precedes its transfer counter.
+    hasReserve = hasReserve || (!staticRequest && !isStaticTransferActive() &&
+        freeBytes >= Budget::GUARD_WARN_DRAM_FREE &&
+        largestBytes >= CHIP_WEB_RESERVE_RESUME_LARGEST_BLOCK);
+#else
+    (void)staticRequest;
+#endif
+    const bool allowBackgroundSampling = hasReserve &&
+        freeBytes >= Budget::PERIPH_EXEC_MIN_DRAM &&
+        largestBytes >= Budget::PERIPH_EXEC_MIN_LARGEST &&
         (!monitor || !monitor->isMemorySevere());
     if (webForegroundModeActive) {
         if (allowBackgroundSampling) taskManager->enableTask("periph_exec_timer");

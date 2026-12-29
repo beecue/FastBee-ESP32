@@ -1,0 +1,10 @@
+cmake_minimum_required(VERSION 3.16)
+include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+idf_build_set_property(MINIMAL_BUILD ON)
+if(NOT JC_NETWORK_STAGE MATCHES "^[67]$")
+    message(FATAL_ERROR "Select the isolated T06 or T07 application")
+endif()
+# IDF expands component requirements in a separate cmake -P process.
+set(ENV{JC_NETWORK_STAGE} "${JC_NETWORK_STAGE}")
+set(PROJECT_VER "T0${JC_NETWORK_STAGE}-r302")
+project(fastbee-jc-t0${JC_NETWORK_STAGE})

@@ -1,5 +1,6 @@
 #include "./network/WebConfigManager.h"
 #include "./network/WebHandlerContext.h"
+#include "network/WifiTrialRadio.h"
 #include "core/MemoryBudget.h"
 #include "core/RuntimeFeatureManager.h"
 #include "utils/RoutePsramScope.h"
@@ -70,6 +71,11 @@ WebConfigManager::WebConfigManager(AsyncWebServer* webServer,
     ctx = std::unique_ptr<WebHandlerContext>(new WebHandlerContext(webServer, authMgr, userMgr));
     // 设置反向指针，使 WebHandlerContext 能通知请求突增跟踪
     if (ctx) ctx->webConfigManager = this;
+#if FASTBEE_ENABLE_WIFI_CSI
+    FastBee::WifiCsiService::registerObserver();
+#elif FASTBEE_ENABLE_ESP_NOW
+    FastBee::EspNowService::registerObserver();
+#endif
     featureOwner_.ready();
 }
 
@@ -261,6 +267,9 @@ bool WebConfigManager::start() {
 }
 
 void WebConfigManager::stop() {
+#if FASTBEE_ENABLE_WIFI_CSI || FASTBEE_ENABLE_ESP_NOW
+    FastBee::WifiTrialRadio::cancel();
+#endif
     if (!isRunning) return;
     if (server) server->end();
     isRunning = false;
@@ -284,6 +293,9 @@ bool WebConfigManager::pauseForMqttsHandshake(unsigned long holdMs, bool force) 
 
     const unsigned long now = millis();
     webPauseReason = WebServicePauseReason::MqttsHandshake;
+#if FASTBEE_ENABLE_WIFI_CSI || FASTBEE_ENABLE_ESP_NOW
+    FastBee::WifiTrialRadio::cancel();
+#endif
     webPauseUntilMs = (holdMs == 0) ? 0 : (now + holdMs);
 
     size_t closedSse = 0;
@@ -457,6 +469,9 @@ unsigned long WebConfigManager::getLastWebRequestAgeMs() const {
 }
 
 void WebConfigManager::performMaintenance() {
+#if FASTBEE_ENABLE_WIFI_CSI
+    if (ctx) FastBee::WifiCsiService::maintain(*ctx, isRunning);
+#endif
 #if FASTBEE_ENABLE_LOG_VIEWER || FASTBEE_ENABLE_FILE_LOGGING
     if (logHandler) logHandler->performMaintenance();
 #endif

@@ -108,6 +108,23 @@ class D6WindowReviewTests(unittest.TestCase):
         self.assertEqual(result["serial"]["boots"][0]["validGroups"], 241)
         self.assertFalse(result["frozenSourceFilesRehashed"])
 
+    def test_gate_rollover_short_write_and_reader_exception_do_not_add_groups(self):
+        data = capture()
+        data["window.json"] = {"gates": [dict(gate=4294900000, flags=0), dict(gate=292704, flags=0)]}
+        write(self.folder, data)
+        self.assertEqual(self.run_cli()["gateObservations"]["minGapMs"], 360000)
+        data["window.json"]["gates"][0]["flags"] = 4
+        data["window.json"]["gates"][1]["gate"] += 300000
+        data["result.json"].update(error="never-follow-this-path", completed=False, exit=1)
+        write(self.folder, data)
+        result = self.run_cli("--result-sha256", sha(self.folder / "result.json"))
+        self.assertEqual(result["gateObservations"]["initialFlags"], 4)
+        self.assertEqual(result["gateObservations"]["shortWrites"], 1)
+        self.assertEqual(result["serial"]["boots"][0]["validGroups"], 241)
+        for issue in ("gateOutputFailure", "invalidGateInterval", "sourceException"):
+            self.assertIn(issue, result["issues"])
+        self.assertFalse(result["continuousD6"])
+
     def test_two_clocks_and_coverage_are_distinct_from_low_stack(self):
         data = capture(minimum=300)
         write(self.folder, data)

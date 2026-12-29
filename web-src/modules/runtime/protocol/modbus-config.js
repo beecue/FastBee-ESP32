@@ -2,8 +2,6 @@
  * protocol/modbus-config.js — Modbus Master 任务、设备管理、编辑弹窗、寄存器映射
  */
 (function() {
-    // This lazy module must also work when protocol is the first page opened.
-    const t = typeof window.t === 'function' ? window.t : (key, fallback) => fallback;
     Object.assign(AppState, {
 
         // Modbus-only table rendering is loaded with the RTU editor.
@@ -72,14 +70,14 @@
             var label = task.name || task.label || ('Slave ' + (task.slaveAddress || 1));
             var info = (fcNames[task.functionCode] || 'FC03') + ' @' + (task.startAddress || 0) + ' x' + (task.quantity || 10);
             var mappingCount = (task.mappings && task.mappings.length) || 0;
-            if (mappingCount > 0) info += ' [' + mappingCount + ' ' + t('proto-mapping-count', '映射') + ']';
+            if (mappingCount > 0) info += ' [' + mappingCount + ' ' + '映射' + ']';
             // 采集任务始终允许打开寄存器映射配置：
             // - JSON 模式：映射用于解析寄存器为物模型属性
             // - 透传模式：映射仍可用于本地缓存展示（device-control/render.js 依赖 mappings）
             var actions = [
-                this._renderProtocolActionButton(t('proto-btn-edit', '编辑'), 'primary', 'edit-device', index, 'sensor'),
-                this._renderProtocolActionButton(t('proto-btn-mapping', '映射'), 'warning', 'open-mapping', index),
-                this._renderProtocolActionButton(t('proto-btn-delete', '删除'), 'danger', 'delete-device', index, 'sensor')
+                this._renderProtocolActionButton('编辑', 'primary', 'edit-device', index, 'sensor'),
+                this._renderProtocolActionButton('映射', 'warning', 'open-mapping', index),
+                this._renderProtocolActionButton('删除', 'danger', 'delete-device', index, 'sensor')
             ];
             return '<tr>' +
                 '<td>' + escapeHtml(label) + '</td>' +
@@ -100,9 +98,9 @@
                 '<td><small>' + escapeHtml(this._getProtocolControlDeviceInfo(device)) + '</small></td>' +
                 '<td>' + this._renderProtocolStatus(device.enabled) + '</td>' +
                 this._renderProtocolActionCell([
-                    this._renderProtocolActionButton(t('proto-btn-edit', '编辑'), 'primary', 'edit-device', index, 'control'),
-                    this._renderProtocolActionButton(t('proto-btn-control', '控制'), 'warning', 'open-control-modal', index),
-                    this._renderProtocolActionButton(t('proto-btn-delete', '删除'), 'danger', 'delete-device', index, 'control')
+                    this._renderProtocolActionButton('编辑', 'primary', 'edit-device', index, 'control'),
+                    this._renderProtocolActionButton('控制', 'warning', 'open-control-modal', index),
+                    this._renderProtocolActionButton('删除', 'danger', 'delete-device', index, 'control')
                 ]) +
                 '</tr>';
         },
@@ -119,9 +117,9 @@
                 '<td>' + (protocolLabels[controlProtocol] || 'Coil') + '</td>' +
                 '<td>' + (device.ncMode ? 'ON' : '-') + '</td>' +
                 this._renderProtocolActionCell([
-                    this._renderProtocolActionButton(t('proto-btn-edit', '编辑'), 'primary', 'open-edit-modal', index),
-                    this._renderProtocolActionButton(t('proto-btn-control', '控制'), 'warning', 'open-control-modal', index),
-                    this._renderProtocolActionButton(t('proto-btn-delete', '删除'), 'danger', 'remove-device', index)
+                    this._renderProtocolActionButton('编辑', 'primary', 'open-edit-modal', index),
+                    this._renderProtocolActionButton('控制', 'warning', 'open-control-modal', index),
+                    this._renderProtocolActionButton('删除', 'danger', 'remove-device', index)
                 ]) +
                 '</tr>';
         },

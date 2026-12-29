@@ -97,6 +97,7 @@ struct DisplayConfigParams {
     int sclk = SCK, mosi = MOSI, cs = 11, dc = 12, rst = 13, backlight = 14;
     bool backlightActiveHigh = true;
 };
+// @TFT_SUPPORT_BEGIN@
 struct SpiTftDisplayBackend {
     DisplayConfigParams _config;
     bool _leaseAcquired = false;

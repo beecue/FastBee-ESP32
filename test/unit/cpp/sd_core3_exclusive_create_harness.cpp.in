@@ -95,6 +95,8 @@ private: VFSImpl* _impl;
 
 #define DEFAULT_FILE_BUFFER_SIZE 4096
 #define log_e(...) ((void)0)
+#undef S_ISREG
+#undef S_ISDIR
 #define S_ISREG(mode) ((mode) == 1)
 #define S_ISDIR(mode) ((mode) == 2)
 #define stat probeStat
@@ -103,7 +105,10 @@ private: VFSImpl* _impl;
 #define opendir probeOpendir
 #define closedir probeClosedir
 #define setvbuf probeSetvbuf
+// Match the SDK's C strchr signature. VFSImpl only reads the returned path.
+#define strchr(path, ch) const_cast<char*>(std::strchr((path), (ch)))
 @SDK_METHODS@
+#undef strchr
 #undef setvbuf
 #undef closedir
 #undef opendir

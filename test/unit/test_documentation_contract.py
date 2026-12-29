@@ -47,13 +47,13 @@ class DocumentationContractTests(unittest.TestCase):
 
     def test_docs_index_keeps_seven_distinct_public_device_examples(self):
         expected = {
-            "docs/device-test-configs/com4-esp32c3-f4r0/config",
-            "docs/c6-rgb-led-f4r0",
-            "docs/device-test-configs/com16-esp32-f4r0/config",
-            "docs/device-test-configs/com15-esp32s3-f16r8/config",
-            "docs/waveshare-esp32s3-relay6ch",
-            "docs/device-test-configs/com8-com9-esp32s3-touch/config",
-            "docs/device-test-configs/com18-osptek4pro/config",
+            "docs/examples/pending/esp32c3-oled/config",
+            "docs/examples/pending/esp32c6-rgb/config",
+            "docs/examples/pending/puzhong-esp32/config",
+            "docs/examples/pending/ecm50-a/config",
+            "docs/examples/pending/waveshare-s3-relay-6ch/config",
+            "docs/examples/pending/waveshare-s3-touch/config",
+            "docs/examples/pending/osptek-4-pro/config",
         }
         normalized = DOCS_INDEX.replace("\\", "/")
         for source in expected:
@@ -61,7 +61,7 @@ class DocumentationContractTests(unittest.TestCase):
                 self.assertIn(source.removeprefix("docs/"), normalized)
 
     def test_osptek_public_example_is_consistent_and_offline_only(self):
-        folder = ROOT / "docs/device-test-configs/com18-osptek4pro"
+        folder = ROOT / "docs/examples/pending/osptek-4-pro"
 
         def load(name):
             return json.loads((folder / name).read_text(encoding="utf-8"))
@@ -135,7 +135,7 @@ class DocumentationContractTests(unittest.TestCase):
 
     def test_upgrade_checks_precede_flash_in_both_quick_starts(self):
         for readme in (README_ZH, README_EN):
-            flash = readme.index("-Port <serial-port>")
+            flash = readme.index('-Port "<serial-port>"')
             for marker in ("-BuildOnly", "-SkipFs", "0x350000", "0x710000", "0x750000", "704 KiB"):
                 with self.subTest(marker=marker):
                     self.assertIn(marker, readme[:flash])

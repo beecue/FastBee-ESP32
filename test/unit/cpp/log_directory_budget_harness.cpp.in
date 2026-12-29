@@ -83,6 +83,10 @@ struct FileSystem {
 }LittleFS;
 // Real Arduino VFS opens every File wrapper with stat + fopen. The metadata
 // path does not open contents; these separate costs are deterministic mocks.
+// MinGW can pull in sys/stat.h through the C++ standard library.
+#undef S_ISREG
+#undef stat
+#define stat LogProbeStat
 struct stat {unsigned int st_mode=1;long st_size=123;};
 bool S_ISREG(unsigned int value){return value==1;}
 struct dirent {char d_name[256]{};};

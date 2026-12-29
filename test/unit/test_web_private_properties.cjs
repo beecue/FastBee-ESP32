@@ -10,8 +10,15 @@ const {createRequire} = require('node:module');
 const {chromium} = require('../browser/node_modules/playwright');
 const root = path.resolve(__dirname, '../..');
 const helper = require('../../scripts/web-private-properties');
+const {shouldIncludeAsset} = require('../../scripts/web-profile');
 const m = helper.MAPPING;
 const records = helper.readAuditSources(root);
+const lazyKeys = {
+    'network.js': '_networkConfigSeq',
+    'device-config.js': '_deviceConfigLoadSequence',
+    'device-ota.js': '_otaReadController', 'device-config-transfer.js': '_normalizeConfigFileName',
+    'dashboard-fullscreen.js': '_requestMonitorRefresh', 'ir-remote.js': '_irPanelActive', 'rf-remote.js': '_rfPanelActive'
+};
 
 function checkAuditor() {
     // The mapping is a published contract: the pending-report/uart-text
@@ -19,9 +26,30 @@ function checkAuditor() {
     // leaving 288 mappings and shifting execution-family indices after the
     // gaps. The first 288 entries below are pinned so a future extension
     // cannot rename already reviewed members by inserting/reordering.
+    // Within those first 288, only _loadPeripheralProviders moved from $pw to $pW.
+    assert.equal(m._loadPeripheralProviders, '$pW');
+    assert.ok(!Object.values(m).includes('$pw'));
     const first288 = JSON.stringify(Object.entries(m).slice(0, 288));
     assert.equal(crypto.createHash('sha256').update(first288).digest('hex'),
-        '965b6718a64a29ad108b8ec6be0c08acb3125501a1559a6fc585a50957fff273');
+        '359f1e6c89ecbcca5994afa354a7e026179a7f10407882c7bf2e238a991d1f2b');
+    const embedded = {file: path.join(root, 'src/core/fixture.h'), text: String.raw`"\x24\x70\x57"`};
+    assert.throws(() => helper.auditPrivateRuntimeSources([embedded], root), /Generated private name already exists: \$pW/);
+    // Escaped bytes in VoiceSpeechData05/07/09/16 occupy three boot slots.
+    // Adjacent names stay fixed and the replacements must still be audited.
+    assert.equal(m._moduleCallbacks, '$B1');
+    assert.equal(m._moduleLoadQueue, '$B4');
+    assert.equal(m._flushBatch, '$Bx');
+    for (const [key, retired, replacement] of [
+        ['_loadedFiles', '$B2', '$BC'],
+        ['_sequenceLoading', '$B3', '$BD'],
+        ['_getActivePressureRank', '$Bw', '$BW']
+    ]) {
+        assert.equal(m[key], replacement);
+        assert.ok(!Object.values(m).includes(retired));
+        const text = [...replacement].map(c => '\\x' + c.charCodeAt(0).toString(16)).join('');
+        assert.throws(() => helper.auditPrivateRuntimeSources([{...embedded, text}], root),
+            err => err.message.includes('Generated private name already exists: ' + replacement + ' in '));
+    }
     assert.equal(m._restoreRtcBootSeed, '$p38');
     assert.equal(helper.auditPrivateRuntimeSources(records, root).members, Object.keys(m).length);
     assert.equal(new Set(Object.values(m)).size, Object.keys(m).length);
@@ -29,6 +57,21 @@ function checkAuditor() {
         '_peEventCategoriesPromise', '_renderSdRecorderPanel', '_renderThermostatPanel', '_initIrManagePanel',
         '_initRfManagePanel', '_peLazyLoadToken', '_h1ConfigSession', '_category']) assert.equal(m[key], undefined, key);
     const external = path.join(root, 'web-src/js/new-consumer.js');
+    for (const name of ['_moduleLoadingCount', '_flushBatch', '_refreshAdsScanFields', '_masterStatusRequest']) {
+        assert.ok(m[name]);
+        assert.throws(() => helper.auditPrivateRuntimeSources([{file: external,
+            text: 'AppState.' + name}], root), /External private member consumer/);
+    }
+    const moduleLoader = path.join(root, 'web-src/js/module-loader.js');
+    // The computed access is rejected before its literal child is visited.
+    assert.throws(() => helper.auditPrivateRuntimeSources([{file: moduleLoader,
+        text: 'this["_moduleLoadingCount"]'}], root), /Unreviewed computed AppState access/);
+    assert.throws(() => helper.auditPrivateRuntimeSources([{file: moduleLoader,
+        text: 'const key = "_moduleLoadingCount"; this[key]'}], root), /Reflected private name/);
+    assert.throws(() => helper.auditPrivateRuntimeSources([{file: moduleLoader,
+        text: 'ModuleLoader[key]'}], root), /Unreviewed computed/);
+    assert.throws(() => helper.auditPrivateRuntimeSources([{file: moduleLoader,
+        text: 'AppState._pePer\\u0069pherals'}], root), /External private member consumer/);
     assert.throws(() => helper.auditPrivateRuntimeSources([...records, {file: external,
         text: 'AppState._restoreRtcBootSeed({});'}], root), /External private member consumer/);
     assert.throws(() => helper.auditPrivateRuntimeSources([...records, {file: external,
@@ -53,6 +96,29 @@ function checkAuditor() {
         : record);
     assert.throws(() => helper.auditPrivateRuntimeSources(conditional, root), /Unreviewed computed AppState access/);
     const first = helper.createPrivateRuntimeMinifier(root, records), second = helper.createPrivateRuntimeMinifier(root, records);
+    const core = path.join(root, 'web-src/modules/runtime/device-control/core.js');
+    const source = records.find(item => item.file === core).text;
+    for (const key of ['_dcControlRules', '_getProtocolIndexedItem']) {
+        assert.ok(m[key]);
+        assert.throws(() => helper.auditPrivateRuntimeSources([{file: external,
+            text: 'AppState.' + key + '();'}], root), /External private member consumer/);
+    }
+    assert.throws(() => first.minifyBundle('device-control', [[core, source + ' ']], source),
+        /Bundle input changed/);
+    assert.throws(() => first.minifyBundle('protocol', [[core, source]], source), /Bundle input changed/);
+    assert.throws(() => helper.auditPrivateRuntimeSources([{file: core, text: 'AppState[key]()'}], root),
+        /Unreviewed computed AppState/);
+    for (const key of ['_executeRule', '_dcBindTrends', '_setProtocolFragmentLoading', '_masterTasks',
+        '_modbusDevices', '_dcRefreshCoilStatus', '_dcToggleCoil', '_dcBatchCoil', '_dcStartCoilDelay'])
+        assert.equal(m[key], undefined, key);
+    const sensor = 'periph-exec-sensor.js';
+    const full = fs.readFileSync(path.join(root, 'web-src/modules/runtime', sensor), 'utf8');
+    const trimmed = helper.selectMeasurementSource(full, 'engineering-preview', 2, false);
+    assert.throws(() => first.minify(sensor, trimmed), /Runtime input changed/);
+    assert.throws(() => first.minify(sensor, full.replace('pe-engineering-preview', 'changed-preview')),
+        /Runtime input changed/);
+    assert.ok(first.minify(sensor, full, {engineeringPreview: true}).includes('pe-engineering-preview'));
+    assert.ok(!first.minify(sensor, full, {engineeringPreview: false}).includes('pe-engineering-preview'));
     const names = Object.values(helper.FAMILY_FILES).flat();
     const published = new Map();
     for (const name of names) {
@@ -63,6 +129,41 @@ function checkAuditor() {
         const source = fs.readFileSync(path.join(root, 'web-src/modules/runtime', name), 'utf8');
         assert.equal(second.minify(name, source), published.get(name), 'fixed map must be order-independent: ' + name);
     }
+    for (const key of ['_hideTimer', '_otaBound', '_otaBusy', '_hideDeviceOta', '_pollDeviceRecovery',
+        '_setText', '_configTransferFetch', '_boardMigrationModel', '_configTransferReady', '_sseSource',
+        '_rfOnCaptured', '_rfLoadKeys', '_rfLoadStatus', '_networkConfigLoaded']) assert.equal(m[key], undefined, key);
+    for (const [name, key] of Object.entries(lazyKeys)) {
+        assert.ok(m[key] && published.get(name).includes(m[key]) && !published.get(name).includes(key), key);
+        assert.throws(() => helper.auditPrivateRuntimeSources([{file: external, text: 'AppState.' + key}], root),
+            /External private member consumer/);
+    }
+    const transfer = 'device-config-transfer.js';
+    const original = fs.readFileSync(path.join(root, 'web-src/modules/runtime', transfer), 'utf8');
+    assert.throws(() => first.minify(transfer, helper.selectScreenTouchSource(transfer, original, false)), /Runtime input changed/);
+    assert.ok(!published.get(transfer).includes('touchMiso'));
+    assert.ok(first.minify(transfer, original, {screenPanel: true}).includes('touchMiso'));
+    checkLazyModules(published);
+}
+
+function checkLazyModules(published) {
+    const app = {registerModule(name, methods) { Object.assign(this, methods); }};
+    const stopped = [];
+    const context = vm.createContext({AppState: app, clearTimeout() {}, clearInterval() {},
+        apiPostSilent(url) { stopped.push(url); }});
+    for (const name of ['device-ota.js', 'device-config-transfer.js', 'ir-remote.js', 'rf-remote.js'])
+        vm.runInContext(published.get(name), context);
+    assert.equal(app[m._normalizeConfigFileName]('fastbee-config-device (1).json'), 'device.json');
+    let aborted = false;
+    app[m._otaReadController] = {abort() { aborted = true; }};
+    app._otaBusy = true;
+    app._hideDeviceOta();
+    assert.ok(aborted && !app._otaBusy);
+    assert.equal(typeof app._rfOnCaptured, 'function');
+    app[m._irPanelActive] = app[m._rfPanelActive] = true;
+    app.teardownIrManage();
+    assert.equal(app[m._rfPanelActive], true);
+    app.teardownRfManage();
+    assert.deepEqual(stopped, ['/api/ir/learn/stop', '/api/rf/learn/stop']);
 }
 
 function captureProductionWriters() {
@@ -78,7 +179,9 @@ function captureProductionWriters() {
             mangle: {properties: {regex: new RegExp('^(?:' + helper.PRIVATE_NAMES[family].join('|') + ')$'), keep_quoted: true}},
             ...(name === 'periph-exec-modbus.js' ? {keep_fnames: true} : {}),
             nameCache: {props: {props: Object.fromEntries(Object.entries(m).map(([key,value]) => ['$' + key,value]))}}}).code;
-        assert.deepEqual(ast(printer.minify(name, source)), ast(baseline), 'printer changed parsed behavior: ' + name);
+        // The printer baseline includes the UART frame blocks in both peripheral modules.
+        const allSections = {camera: true, screenPanel: true, jcDisplayPreview: true, uartFrames: true};
+        assert.deepEqual(ast(printer.minify(name, source, allSections)), ast(baseline), 'printer changed parsed behavior: ' + name);
     }
     const script = path.join(root, 'scripts/build-web-modules.js'), requireFromBuild = createRequire(script);
     const output = new Map(), publishRoot = path.join(root, 'data/www');
@@ -106,17 +209,167 @@ function captureProductionWriters() {
     mod.exports.buildSubdirBundles();
     for (const name of Object.values(helper.FAMILY_FILES).flat()) {
         const code = output.get('js/modules/' + name);
+        if (lazyKeys[name] && !shouldIncludeAsset('js/modules/' + name)) {
+            assert.equal(code, undefined, 'disabled module was published: ' + name);
+            continue;
+        }
         assert.ok(code?.length > 0, 'production writer omitted ' + name);
+        if (lazyKeys[name]) assert.ok(code.includes(m[lazyKeys[name]]) && !code.includes(lazyKeys[name]), name);
     }
     assert.ok(output.get('js/modules/periph-exec-form.js').includes(m._collectPeriphExecActions));
     assert.ok(output.get('js/modules/periph-exec.js').includes(m._pePeripherals));
     assert.ok(!output.get('js/modules/periph-exec.js').includes('_pePeripherals'));
+    // The same property spans the core, the lazy view and the Modbus event bundle.
+    for (const name of ['device-control', 'device-control-view', 'device-control-modbus']) {
+        const code = output.get('js/modules/' + name + '.js');
+        assert.ok(code.includes(m._dcControlRules) && !code.includes('_dcControlRules'), name);
+    }
+    assert.ok(output.get('js/modules/protocol.js').includes(m._getProtocolIndexedItem));
+    assert.ok(output.get('js/modules/protocol.js').includes('_setProtocolFragmentLoading'));
+    assert.ok(output.get('js/modules/device-control-modbus.js').includes('_dcRefreshCoilStatus'));
     return output;
+}
+
+async function checkCameraSlot(browser, output) {
+    const printer = helper.createPrivateRuntimeMinifier(root, records);
+    const modules = ['peripherals.js', 'peripheral-save.js'].map(name => {
+        const source = fs.readFileSync(path.join(root, 'web-src/modules/runtime', name), 'utf8');
+        const trimmed = output.get('js/modules/' + name);
+        assert.ok(!trimmed.includes('slotId') && !trimmed.includes('摄像头插槽'));
+        const code = printer.minify(name, source, {camera:true});
+        assert.ok(code.includes('slotId'));
+        return code;
+    });
+    for (const width of [390, 1440]) {
+        const page = await browser.newPage({viewport:{width, height:844}});
+        await page.setContent(fs.readFileSync(path.join(root, 'web-src/pages/peripheral-modals.html'), 'utf8'));
+        await page.evaluate(() => {
+            window.AppState = {registerModule(name, methods) {Object.assign(this, methods);}};
+            window.fetch = () => {throw new Error('No network access');};
+        });
+        for (const content of modules) await page.addScriptTag({content});
+        const result = await page.evaluate(async map => {
+            const a = AppState, key = name => map[name] || name;
+            const get = id => document.getElementById('peripheral-' + id);
+            const slotId = 'test-board/front';
+            const descriptor = {value:39, displayName:'摄像头', implemented:true, configurable:true,
+                slotId, fixedPins:[3, 4], featureActive:false};
+            a[key('_periphTypeCatalog')] = [descriptor];
+            a[key('_periphFormSession')] = {};
+            a.currentPage = 'peripheral';
+            a.guardDeveloperModeAction = () => true;
+            a.clearInlineError = () => {};
+            let message = '';
+            a.showInlineError = (el, error) => {message = error;};
+            const requests = [];
+            a[key('_runPeripheralPreflight')] = async data => {requests.push(data);return false;};
+            const select = get('type-input');
+            select.add(new Option('摄像头', '39'));
+            select.value = '39';
+            get('name-input').value = '入口';
+            get('id-input').value = 'cam1';
+            const pins = get('pins-input');
+            pins.value = '12,13';
+            a[key('_updatePeripheralPinRoleHint')](39);
+            const wiring = [pins.disabled, pins.required, pins.placeholder, get('pin-role-hint').textContent];
+            await a.savePeripheralConfig();
+            get('original-id').value = 'cam1';
+            a[key('_periphFormConfig')] = {params:{slotId:'other/front'}};
+            await a.savePeripheralConfig();
+            return {requests, wiring, message};
+        }, m);
+        assert.equal(result.requests.length, 1);
+        assert.equal(result.requests[0].slotId, 'test-board/front');
+        assert.equal(result.requests[0].pins, '');
+        assert.deepEqual(result.wiring.slice(0, 3), [true, false, 'test-board/front']);
+        assert.match(result.wiring[3], /固定 GPIO 3、4/);
+        assert.match(result.message, /插槽不可用或已变更/);
+        await page.close();
+    }
+}
+
+async function checkJcDisplay(browser) {
+    const printer = helper.createPrivateRuntimeMinifier(root, records);
+    const compiled = {screenPanel: true, jcDisplayPreview: true};
+    const modules = ['peripherals.js', 'peripheral-save.js'].map(name => {
+        const source = fs.readFileSync(path.join(root, 'web-src/modules/runtime', name), 'utf8');
+        for (const flags of [{screenPanel: true}, {jcDisplayPreview: true}]) {
+            assert.doesNotMatch(printer.minify(name, source, flags), /jcDisplayCandidate|jc1060p470c|jd9165/i);
+        }
+        const minified = printer.minify(name, source, compiled);
+        assert.match(minified, /jcDisplayCandidate/);
+        return {source, minified};
+    });
+    for (const mode of ['source', 'minified']) {
+        const page = await browser.newPage({viewport: {width: mode === 'source' ? 390 : 1440, height: 844}});
+        await page.setContent(fs.readFileSync(path.join(root, 'web-src/pages/peripheral-modals.html'), 'utf8'));
+        await page.evaluate(() => {
+            window.AppState = {registerModule(_, methods) { Object.assign(this, methods); }};
+            window.escapeHtml = String;
+            window.t = (_, fallback) => fallback;
+            window.fetch = () => { throw Error('No network access'); };
+        });
+        for (const module of modules) await page.addScriptTag({content: module[mode]});
+        const result = await page.evaluate(async map => {
+            const a = AppState, key = name => map[name] || name, el = id => document.getElementById(id);
+            const jc = {backend: 'dsi', driver: 'jd9165', minWidth: 1024, maxWidth: 1024,
+                minHeight: 600, maxHeight: 600, requiresPsram: true, verificationStatus: 'UNVERIFIED'};
+            const descriptor = {value: 56, driverOptions: [jc]};
+            const errors = [], preflight = [], writes = [];
+            const group = el('display-params'), save = el('save-peripheral-btn'), original = el('display-driver');
+            a[key('_periphTypeCatalog')] = [descriptor, {value: 1}];
+            a[key('_periphFormSession')] = {};
+            a.currentPage = 'peripheral';
+            a.guardDeveloperModeAction = () => true;
+            a.clearInlineError = () => {};
+            a.showInlineError = (_, text) => errors.push(text);
+            a[key('_runPeripheralPreflight')] = async data => { preflight.push(data.displayDriver); return false; };
+            window.apiPost = async url => { writes.push(url); return {success: false}; };
+            el('peripheral-type-input').value = '56';
+            el('peripheral-name-input').value = '屏幕';
+            const refresh = () => a[key('_updateDisplayFields')]();
+            const available = type => a[key('_updatePeripheralTypeAvailability')](type);
+            refresh();
+            refresh();
+            available(56);
+            const text = group.textContent, locked = save.disabled, inputs = group.querySelectorAll('input, select').length;
+            save.disabled = false;
+            await a.savePeripheralConfig();
+            el('peripheral-original-id').value = 'test-display';
+            descriptor.driverOptions = [{...jc, minHeight: 480}];
+            refresh();
+            const invalid = group.textContent;
+            await a.savePeripheralConfig();
+            available(1);
+            const otherEnabled = !save.disabled;
+            descriptor.driverOptions = [{backend: 'spi_tft', driver: 'st7789'}];
+            // The restored SPI panel must advertise an allowed touch mode to reach preflight.
+            descriptor.touchOptions = [{backend: 'none', displayBackend: 'spi_tft'}];
+            await a.savePeripheralConfig(); // The previous read-only panel is still on screen.
+            refresh();
+            const restored = original === el('display-driver') && !save.disabled;
+            await a.savePeripheralConfig();
+            a[key('_runPeripheralPreflight')] = async () => { descriptor.driverOptions = [jc]; return true; };
+            await a.savePeripheralConfig();
+            return {text, locked, inputs, errors, preflight, writes, invalid, otherEnabled, restored};
+        }, mode === 'source' ? {} : m);
+        assert.match(result.text, /UNVERIFIED.*面板修订和复位脚待核验/);
+        assert.match(result.text, /JD9165.*1024 × 600.*GPIO5.*GPIO23.*SPI.*-1.*GT911.*GPIO7.*GPIO8.*100 kHz.*INT、RST 均为 -1/);
+        assert.doesNotMatch(result.invalid, /GPIO5/);
+        assert.deepEqual([result.locked, result.inputs, result.otherEnabled, result.restored], [true, 0, true, true]);
+        assert.equal(result.errors.length, 4);
+        assert.ok(result.errors.every(message => message.includes('UNVERIFIED')));
+        assert.deepEqual(result.preflight, ['st7789']);
+        assert.deepEqual(result.writes, []);
+        await page.close();
+    }
 }
 
 async function browserCheck(output) {
     const browser = await chromium.launch({headless: true});
     try {
+        await checkCameraSlot(browser, output);
+        await checkJcDisplay(browser);
         const page = await browser.newPage();
         await page.setContent('<div id="periph-exec-actions"></div><div id="periph-exec-triggers"></div>' +
             '<input id="periph-exec-original-id" value="record"><input id="periph-exec-name" value="SD">' +

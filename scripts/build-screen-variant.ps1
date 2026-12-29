@@ -1,4 +1,4 @@
-# 触控屏 RGB 固件变体（esp32s3-F16R8-screen）构建入口。
+# esp32s3-F16R8 触控屏 RGB 档案构建入口。历史候选使用各自的原始回执。
 #
 # 该变体不在 platformio.ini 正式矩阵内：custom_sdkconfig（XIP from PSRAM、
 # LCD RGB ISR IRAM_SAFE 等）要求独立 SDK 编译，SDK 已重编一次并冻结在仓内

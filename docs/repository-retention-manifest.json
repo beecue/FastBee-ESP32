@@ -13,6 +13,13 @@
   },
   "entries": [
     {
+      "path": "docs/driver-reliability/purchase.xlsx",
+      "classification": "driver-test-budget",
+      "status": "retain",
+      "owner": "firmware-maintainers",
+      "reason": "外设实验台采购说明引用的动态预算表，供到货和台架测试规划使用"
+    },
+    {
       "path": "pelican-ride.html",
       "classification": "unrelated-demo-page",
       "status": "removed",
@@ -351,7 +358,7 @@
       ]
     },
     {
-      "path": "images/case-esp32c3.png",
+      "path": "docs/examples/pending/esp32c3-oled/images/case.png",
       "classification": "documentation-asset",
       "status": "retain",
       "owner": "documentation",
@@ -361,7 +368,7 @@
       ]
     },
     {
-      "path": "images/case-esp32c6.png",
+      "path": "docs/examples/pending/esp32c6-rgb/images/case.png",
       "classification": "documentation-asset",
       "status": "retain",
       "owner": "documentation",
@@ -371,7 +378,7 @@
       ]
     },
     {
-      "path": "images/case-ecm50a.png",
+      "path": "docs/examples/pending/ecm50-a/images/case.png",
       "classification": "documentation-asset",
       "status": "retain",
       "owner": "documentation",
@@ -381,7 +388,7 @@
       ]
     },
     {
-      "path": "images/case-puzhong.png",
+      "path": "docs/examples/pending/puzhong-esp32/images/case.png",
       "classification": "documentation-asset",
       "status": "retain",
       "owner": "documentation",
@@ -391,7 +398,7 @@
       ]
     },
     {
-      "path": "images/case-weixue.png",
+      "path": "docs/examples/pending/waveshare-s3-relay-6ch/images/case.png",
       "classification": "documentation-asset",
       "status": "retain",
       "owner": "documentation",

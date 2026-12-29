@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "boardId": "ecm50-a",
+  "deploymentAllowed": false,
+  "environment": "esp32s3-F16R8",
+  "profileId": "ecm50",
+  "title": "站 5 空气温湿度只读采集",
+  "features": [
+    "modbus"
+  ],
+  "select": {
+    "peripherals": [
+      "rs485"
+    ],
+    "tasks": [
+      4
+    ],
+    "rules": [
+      "s3_modbus_environment"
+    ]
+  },
+  "limits": "RX18/TX17、9600。仅复用历史 FC04 起始 0 长度 2。核实仪表与倍率后方可使用，不绑定有争议的 A1/A2。只读基础版不能套入要求两路模拟输入的通用档案。",
+  "evidence": [
+    {
+      "date": "2026-09-22",
+      "scope": "历史五项轮询同参数，299 次成功。站 4 后有超时，单站派生组合未实测。",
+      "reportSha256": "c8bf53b9a23ffd5a5269b1ea9987a7868fd0bb7af416c5d9610eba1be3ab8fc0"
+    }
+  ]
+}

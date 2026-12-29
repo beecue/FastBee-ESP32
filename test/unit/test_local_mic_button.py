@@ -48,8 +48,13 @@ struct Fake {
     unsigned beginVoiceCapture() { ++attempts; if (!ready) return 0; permit=false; recording=true; return ++starts; }
     void cancelHandsFree() {}
     struct Wake { bool enabled=false, handsFree=false; };
-    Wake wakeStatus() const { return {}; }
-    bool setWakeHandsFree(bool) { assert(false); return false; }
+    Wake wake{true,false};
+    unsigned enables=0;
+    Wake wakeStatus() const { return wake; }
+    bool setWakeHandsFree(bool on, unsigned held) {
+        if(on) { assert(held>=2000 && held<=5000); ++enables; }
+        wake.handsFree=on; return true;
+    }
     void poll() { ++polls; }
     void cancelVoiceCapture(unsigned id) { assert(id && id==starts); ++voiceCancels; recording=false; }
     bool acceptsTones() const { return ready; }
@@ -83,7 +88,7 @@ struct Route {
         int hitTest(const Snapshot&, int x, int) const { return x; }
         bool actionHitTest(const Snapshot&, const Card&, int, int) const { return true; }
         int cardBounds(const Snapshot&,const Card&) const { return 1; }
-        int handsFreeChoice(int,int,int) const { return 0; }
+        int choice=0; int handsFreeChoice(int,int,int) const { return choice; }
         unsigned voiceChoiceTicket() const { return ticket; }
         int voiceChoice(int,int,int) const { return 2; }
         void setPressed(const char*,int=0,int=0) {}
@@ -149,6 +154,35 @@ int main(){
     r.touch(0,true,670);
     r.touch(0,false,750);
     assert(r.executed==1 && r.localAudio.accepted==1 && r.localAudio.attempts==2);
+    for(unsigned scenario=0;scenario<8;++scenario) {
+        Route x;
+        x.renderer.choice=3;
+        x.touch(0,true,10); x.touch(0,false,70);
+        assert(x.handsRevision && !x.localAudio.enables);
+        x.handsDisplayed=scenario!=1;
+        x.renderer.choice=2;
+        const unsigned start=scenario==2 ? 110 : scenario==3 ? 16000 : 600;
+        x.touch(0,true,start);
+        x.handsDisplayed=true;
+        if(scenario==6) x.layout.revision++;
+        if(scenario==7) x.state.refreshRequested.store(true);
+        const unsigned duration=scenario==0 ? 200 : scenario==4 ? 5500 : 2100;
+        if(scenario!=5) for(unsigned dt=100; dt<duration; dt+=100) x.touch(0,true,start+dt);
+        x.touch(0,false,start+duration);
+        assert(!x.localAudio.enables && !x.localAudio.starts);
+    }
+    Route confirmed;
+    confirmed.renderer.choice=3;
+    confirmed.touch(0,true,10); confirmed.touch(0,false,70);
+    confirmed.handsDisplayed=true;
+    confirmed.renderer.choice=2;
+    for(unsigned t=500;t<2500;t+=100) confirmed.touch(0,true,t);
+    assert(!confirmed.localAudio.enables);
+    confirmed.touch(0,false,2500);
+    assert(confirmed.localAudio.enables==1 && confirmed.localAudio.wake.handsFree);
+    confirmed.renderer.choice=4;
+    confirmed.touch(0,true,2600); confirmed.touch(0,false,2710);
+    assert(!confirmed.localAudio.wake.handsFree && !confirmed.localAudio.starts);
     Fake a;
     FastBee::Screen::LocalAudioButton b;
     auto arm=[&](){

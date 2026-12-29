@@ -21,7 +21,8 @@ class ScreenDraftIdentityTests(unittest.TestCase):
         program = r'''
 const assert=require('node:assert/strict'), fs=require('node:fs'), vm=require('node:vm');
 const store=new Map(),timers=new Map(),events=new Map();let next=0;
-const context=vm.createContext({AppState:{},location:{host:'offline'},console,
+const appHost={onPageHide(name,fn){events.set(name,fn);}};
+const context=vm.createContext({AppState:appHost,location:{host:'offline'},console,
  setTimeout(fn){timers.set(++next,fn);return next;},clearTimeout(id){timers.delete(id);},
  addEventListener(name,fn){events.set(name,fn);},
  localStorage:{getItem:k=>store.get(k)||null,setItem:(k,v)=>store.set(k,v),removeItem:k=>store.delete(k)}});
@@ -29,22 +30,33 @@ context.window=context;
 for(const name of ['screen-panel-model','screen-panel-geometry','screen-panel'])vm.runInContext(fs.readFileSync('web-src/modules/runtime/'+name+'.js','utf8'),context);
 const app=context.AppState,m=app._spEnsureModel();
 m.deviceMac='A';m.config=app._screenPanelModelHelpers.defaultConfig();m.savedConfig=structuredClone(m.config);
+// Window dispatch carries a PageTransitionEvent. The app calls all route hooks without it.
+const leave=(persisted=false)=>events.get('pagehide')({type:'pagehide',persisted});
+const hide=events.get('screen-panel');
+app.currentPage='screen-panel';m.loaded=true;m.loadId=1;
 m.revision=3;m.dirty=true;
 m.config.pages[0].title='earlier';app._spPersistDraftSoon();
 for(const fn of timers.values())fn();timers.clear();
 m.config.pages[0].title='latest';app._spPersistDraftSoon();
 assert.equal(timers.size,1);assert.ok(events.has('pagehide'),'browser departure must flush pending edits');
-events.get('pagehide')();
+leave();assert.equal(m.loadId,2);
 const key=[...store.keys()][0],draft=JSON.parse(store.get(key));
 assert.equal(draft.config.pages[0].title,'latest');assert.equal(draft.baseRevision,3);
 assert.equal(draft.baseConfig.pages[0].title,m.savedConfig.pages[0].title);assert.equal(timers.size,0);
-m.dirty=false;m.historyDirty=true;m.historyDraft={enabled:true};app._spPersistDraftSoon();events.get('pagehide')();
+m.dirty=false;m.historyDirty=true;m.historyConfig={revision:7};m.historyDraft={enabled:true};
+app._spPersistDraftSoon();hide.call(app);
+assert.equal(m.loadId,3);assert.equal(timers.size,0);
+assert.equal(JSON.parse(store.get(key)).historyRevision,7);
 assert.equal(JSON.parse(store.get(key)).historyDraft.enabled,true);
-const saved=store.get(key);m.deviceMac='';events.get('pagehide')();assert.equal(store.get(key),saved);
-m.deviceMac='A';app._spPersistDraftSoon();m.deviceMac='B';events.get('pagehide')();
+app.currentPage='dashboard';app._spPersistDraftSoon();hide.call(app);
+assert.equal(timers.size,1,'unrelated route changes must not flush the editor');
+leave(true);assert.equal(m.loadId,3);assert.equal(timers.size,0);
+assert.equal(JSON.parse(store.get(key)).historyDraft.enabled,true);
+const saved=store.get(key);m.deviceMac='';leave();assert.equal(store.get(key),saved);
+m.deviceMac='A';app._spPersistDraftSoon();m.deviceMac='B';leave();
 assert.equal(store.size,1,'a stale A timer must not create a B draft');assert.equal(store.get(key),saved);
 context.localStorage.setItem=()=>{throw Error('storage disabled');};
-m.deviceMac='A';app._spPersistDraftSoon();events.get('pagehide')();
+m.deviceMac='A';app._spPersistDraftSoon();leave();
 assert.equal(timers.size,0,'storage failure cannot leave a dangling timer');
 console.log('departure draft scenarios passed');
 '''

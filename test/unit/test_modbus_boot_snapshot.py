@@ -61,6 +61,7 @@ class ModbusBootSnapshotTests(unittest.TestCase):
 
 for _case in ('frame_pwm_failure','frame_pid_failure','frame_pwm_overflow','frame_negative','frame_pid_parameter',
               'frame_device_missing','frame_device_negative','frame_action_nul','frame_pid_nul','frame_prefix_bad_device',
+              'frame_bad_mapping','frame_before_delay','frame_before_write','frame_no_results',
               'mixed', 'normal', 'raw', 'normal_raw', 'ctrl_only', 'empty', 'legacy',
               'malformed', 'incomplete', 'poll_only', 'malformed_ctrl', 'invalid_mode',
               'no_results', 'normal_then_snapshot', 'source_initial', 'source_malformed',

@@ -26,6 +26,9 @@
 #include "core/SensorConfigEpoch.h"
 #include "core/MotorControlService.h"
 #include "core/PeriphExecManager.h"
+#if FASTBEE_ENABLE_CAMERA
+#include "core/PeriphExecConfigValidation.h"
+#endif
 #if FASTBEE_ENABLE_REMOTE_RESOURCES
 #include "protocols/RemoteResourceManager.h"
 #endif
@@ -45,6 +48,7 @@
 #endif
 #include "systems/LoggerSystem.h"
 #include "systems/ConfigStorage.h"
+#include "systems/ConfigTransaction.h"
 #include "systems/HealthMonitor.h"
 #include "systems/SystemRebooter.h"
 #include "core/MemoryBudget.h"
@@ -884,6 +888,28 @@ std::vector<ActionExecResult> PeriphExecExecutor::executeAllActions(
                 if (triggerEventId.isEmpty()) {
                     triggerEventId = effectiveValue.isEmpty() ? rule.id : effectiveValue;
                 }
+#if FASTBEE_ENABLE_CAMERA
+                const bool shortcut = FastBee::PeriphExecConfig::cameraTemplate(rule);
+                const auto validCameraTarget = [&]() {
+                    if (shortcut && (!rule.enabled || !traceOut || !traceOut->uartOrigin.cameraSource))
+                        return false;
+                    if (!traceOut || !traceOut->uartOrigin.cameraSource) return true;
+                    PeripheralConfig target;
+                    return !action.targetPeriphId.isEmpty() &&
+                           PeripheralManager::getInstance().getPeripheralSnapshot(triggerEventId, target) &&
+                           target.enabled && target.type == PeripheralType::DEVICE_EVENT;
+                };
+                if (triggerEventId.startsWith("cam:")) {
+                    ok = false;
+                    appendActionResult(actionResults, triggerEventId, effectiveValue, false,
+                        "CONFIG_RULE_CAMERA_SOURCE_RESERVED");
+                } else if (!validCameraTarget()) {
+                    ok = false;
+                    appendActionResult(actionResults, triggerEventId, effectiveValue, false,
+                        "CONFIG_RULE_CAMERA_DEVICE_EVENT_REQUIRED");
+                } else
+#endif
+                {
                 LOGGER.infof("[PeriphExec] Trigger device event: id=%s name=%s (data=%s)",
                              triggerEventId.c_str(), rule.name.c_str(), effectiveValue.c_str());
                 // 分发给规则（供其他规则订阅事件作为触发源），不受 reportAfterExec 控制
@@ -904,6 +930,7 @@ std::vector<ActionExecResult> PeriphExecExecutor::executeAllActions(
                     ok,
                     "event_triggered"
                 );
+                }
             }
         } else {
             // 将原始 receivedValue 透传给下层动作，便于 OLED_DISPLAY 等动作中 $value 占位符替换
@@ -2773,6 +2800,10 @@ bool PeriphExecExecutor::executeSystemAction(const ExecAction& action, const Fas
             if (!doc["features"][key.c_str()]["enabled"].set(enable) || doc.overflowed()) return false;
             auto& fm = FastBee::RuntimeFeatureManager::instance();
             FastBee::RuntimeFeatureManager::UserConfigSnapshot previousState;
+            // A rule worker must never wait on a writer that can be retiring this rule.
+            std::unique_lock<std::recursive_mutex> transaction(
+                FastBee::ConfigTransaction::mutex(), std::try_to_lock);
+            if (!transaction.owns_lock()) return false;
             if (!sourceCurrent()) return false;
             const auto updateResult = fm.updateAndSave(doc, &previousState);
             if (updateResult == FastBee::RuntimeFeatureManager::ConfigUpdateResult::NO_VALID_ENTRIES) {
@@ -2786,9 +2817,11 @@ bool PeriphExecExecutor::executeSystemAction(const ExecAction& action, const Fas
 
             // Retirement does not undo prior persistence or replay this action.
             if (!sourceCurrent()) return false;
+            FBNetworkManager* network = nullptr;
+            bool mirrorChanged = false;
             if (key == "mdns") {
                 FastBeeFramework* framework = FastBeeFramework::getInstance();
-                FBNetworkManager* network = framework
+                network = framework
                     ? static_cast<FBNetworkManager*>(framework->getNetworkManager())
                     : nullptr;
                 if (!network) {
@@ -2797,18 +2830,16 @@ bool PeriphExecExecutor::executeSystemAction(const ExecAction& action, const Fas
                     LOGGER.error("[PeriphExec] Feature toggle: network manager unavailable for mDNS mirror");
                     return false;
                 }
-                WiFiConfig networkConfig = network->getConfig();
                 if (!sourceCurrent()) return false;
-                if (networkConfig.enableMDNS != enable) {
-                    networkConfig.enableMDNS = enable;
-                    if (!network->updateConfig(networkConfig, true)) {
-                        fm.restoreUserConfig(previousState);
-                        if (!fm.saveCurrentConfig()) fm.loadConfig();
-                        LOGGER.error("[PeriphExec] Feature toggle: failed to save mDNS network mirror");
-                        return false;
-                    }
+                if (!network->saveMDNSMirror(enable, mirrorChanged)) {
+                    fm.restoreUserConfig(previousState);
+                    if (!fm.saveCurrentConfig()) fm.loadConfig();
+                    LOGGER.error("[PeriphExec] Feature toggle: failed to save mDNS network mirror");
+                    return false;
                 }
             }
+            transaction.unlock();
+            if (mirrorChanged && sourceCurrent()) network->applyMDNSConfig();
             LOGGER.infof("[PeriphExec] Feature '%s' %s, rebooting to apply...", key.c_str(), enable ? "enabled" : "disabled");
             if (!sourceCurrent()) return false;
             PeriphExecManager::getInstance().triggerEvent(EventType::EVENT_SYS_RESTART, "", uartOrigin);

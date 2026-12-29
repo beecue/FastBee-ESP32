@@ -1,4 +1,5 @@
 #include "core/ManagedConfigRevision.h"
+#include "utils/SharedJsonSerializer.h"
 
 #include <algorithm>
 #include <cstring>
@@ -134,7 +135,7 @@ bool canonicalString(const char* value, std::string& output) {
     document.set(value);
     if (document.overflowed()) return false;
     StringWriter writer{output};
-    return serializeJson(document, writer) > 0;
+    return serializeJsonShared(document, writer) > 0;
 }
 
 bool canonicalApproval(const char* domain, JsonVariantConst first,
@@ -174,7 +175,7 @@ bool ManagedConfigRevision::canonicalJson(JsonVariantConst value, std::string& o
             name.set(key);
             if (name.overflowed()) return false;
             StringWriter writer{output};
-            if (serializeJson(name, writer) != key.size() + 2) return false;
+            if (serializeJsonShared(name, writer) != key.size() + 2) return false;
             output.push_back(':');
             if (!canonicalJson(value[key.c_str()], output, depth + 1)) return false;
         }
@@ -193,7 +194,7 @@ bool ManagedConfigRevision::canonicalJson(JsonVariantConst value, std::string& o
         return true;
     }
     StringWriter writer{output};
-    const size_t written = serializeJson(value, writer);
+    const size_t written = serializeJsonShared(value, writer);
     return written > 0 || value.isNull();
 }
 

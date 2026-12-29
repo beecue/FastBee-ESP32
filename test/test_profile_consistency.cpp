@@ -371,7 +371,7 @@ void test_web_build_device_control_gate() {
         buildJs.find("shouldIncludeAsset(relPath, BUILD_CONTEXT)") != std::string::npos,
         "module and static-asset publishing must use the resolved compiled context");
     TEST_ASSERT_TRUE_MESSAGE(
-        buildJs.find("writeWebResourceManifest(WWW_DIR, BUILD_CONTEXT)") != std::string::npos,
+        buildJs.find("writeWebResourceManifest(WWW_DIR, BUILD_CONTEXT, locale)") != std::string::npos,
         "published resource manifest must use the same compiled context as the asset build");
 
     std::string framework = readProjectFile("src/core/FastBeeFramework.cpp");

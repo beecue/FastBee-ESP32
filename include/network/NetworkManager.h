@@ -91,6 +91,10 @@ public:
     bool updateConfig(const WiFiConfig& newConfig, bool saveToStorage = true,
                       String* resourceError = nullptr);
 
+    // 功能页与规则在同一配置事务内只同步 mDNS 字段，提交解锁后再更新服务。
+    bool saveMDNSMirror(bool enabled, bool& changed);
+    void applyMDNSConfig();
+
     /**
      * @brief 清除待处理的网络重启标志
      * 用于配置保存后改为设备重启时，取消运行时 restartNetwork()
@@ -110,7 +114,13 @@ public:
      * @param error 拒绝时的安全错误码（invalid_ssid/invalid_state/unsupported_network/no_memory）
      * @return 试连已受理（或已在进行）为 true
      */
-    bool beginWifiProvisioning(const String& ssid, const String& password, String& error);
+    bool beginWifiProvisioning(const String& ssid, const String& password, String& error,
+                               uint32_t* serialTrial = nullptr
+#if FASTBEE_ENABLE_BLE
+                               , uint32_t bleWindow = 0
+#endif
+                               );
+    bool readWifiProvisioningTrial(uint32_t trial, WifiProvisioningState& state, String& error) const;
 
     /**
      * @brief 非阻塞推进配网试连状态机（由现有 update() 调用）
@@ -361,6 +371,7 @@ private:
     unsigned long connectingStartTime; // 连接开始时间
     unsigned long pendingRestartTime;  // 延迟重启时间
     bool pendingMDNSRestart;      // 是否有待处理的 mDNS 重启
+    bool networkReadBlocked_ = false; // 文件暂时不可读时，禁止用恢复模式配置覆盖原文件
     unsigned long pendingMDNSRestartTime; // mDNS 延迟重启时间
 
     // 以太网自动重连
@@ -458,6 +469,11 @@ private:
     // 以 max(connectTimeout, 45s) 为有界上限；成功后经 saveNetworkConfig() 持久化
     // 最终 STA 配置并保留 AP 60s 供页面读取结果；失败恢复原 AP 与有效配置。
     WifiProvisioningState _wifiProvState = WifiProvisioningState::IDLE;
+    uint32_t _wifiProvTrial = 0;
+#if FASTBEE_ENABLE_BLE
+    uint32_t _wifiProvBleWindow = 0;
+    bool commitBleTrial();
+#endif
     String _wifiProvSsid;                  // 试连目标 SSID（成功前不写入持久化）
     String _wifiProvPassword;              // 试连密码：仅内存，落定后立即清除，绝不记录日志
     String _wifiProvError;                 // 安全错误码（timeout/auth_failed/...），不含秘密

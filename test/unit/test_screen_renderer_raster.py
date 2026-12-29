@@ -12,22 +12,135 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from test.unit.screen_panel_fixture import scene_types
 
 
 ROOT = Path(__file__).resolve().parents[2]
+U8G2_FILES = ("u8g2_font.c", "u8g2_fonts.c", "u8g2_setup.c", "u8g2_hvline.c", "u8g2_intersection.c",
+              "u8g2_ll_hvline.c", "u8g2_kerning.c", "u8x8_8x8.c")
+
+
+def renderer_toolchain():
+    candidates = [Path(os.environ.get("FASTBEE_U8G2_CLIB", "missing")),
+                  ROOT / ".pio/libdeps/esp32s3-F16R8/U8g2/src/clib",
+                  ROOT / "fastbee-u8g2-fallback/.pio/libdeps/esp32s3-F16R8/U8g2/src/clib"]
+    library = next((p.resolve() for p in candidates if (p / "u8g2.h").exists()), None)
+    compiler = shutil.which("g++")
+    fallback = Path("D:/msys64/ucrt64/bin/g++.exe")
+    if not compiler and fallback.exists():
+        compiler = str(fallback)
+    return compiler, library
+
+
+def save_rgb_png(path, width, height, rgb):
+    import struct
+    import zlib
+
+    def chunk(tag, data):
+        return (struct.pack(">I", len(data)) + tag + data
+                + struct.pack(">I", zlib.crc32(tag + data)))
+
+    stride = width * 3
+    rows = b"".join(b"\0" + rgb[i:i + stride] for i in range(0, len(rgb), stride))
+    path.write_bytes(
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+
+class JcScreenLayoutTests(unittest.TestCase):
+    def exercise_layout(self, raster, v3=False):
+        compiler, library = renderer_toolchain()
+        if raster and not library:
+            self.skipTest("JC raster requires U8g2 or FASTBEE_U8G2_CLIB")
+        self.assertIsNotNone(compiler, "g++ required for native screen tests")
+        (ROOT / "tmp").mkdir(exist_ok=True)
+        temporary = tempfile.TemporaryDirectory(prefix="fastbee-jc-layout-", dir=ROOT / "tmp")
+        self.addCleanup(temporary.cleanup)
+        work = Path(temporary.name)
+        sample = ROOT / "docs/examples/pending/jc1060p470c/screen-layout.json"
+        shutil.copyfile(sample, work / "layout.json")
+        json_header = next((ROOT / ".pio/libdeps").glob("*/ArduinoJson/src/ArduinoJson.h"))
+        env = dict(os.environ)
+        env["PATH"] = str(Path(compiler).parent) + os.pathsep + env.get("PATH", "")
+        binary = work / ("panel.exe" if os.name == "nt" else "panel")
+        args = [compiler, "-std=c++17", "-DUNIT_TEST", "-DCONFIG_IDF_TARGET_ESP32P4=1",
+                "-DARDUINOJSON_ENABLE_STD_STRING=1", "-DARDUINOJSON_ENABLE_ARDUINO_STRING=0",
+                "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections",
+                *[f"-I{p}" for p in (work, ROOT / "test/mocks", ROOT / "test/helpers", ROOT / "include",
+                                     ROOT / "src", json_header.parent)],
+                str(ROOT / "test/unit/cpp/screen_jc_layout_harness.cpp"), "-o", str(binary)]
+        if v3:
+            args.extend(["-DFASTBEE_JC_V3_APP=1", "-DFASTBEE_ENABLE_AUDIO=1"])
+            (work / "core").mkdir()
+            (work / "core/AudioService.h").write_text("""#pragma once
+namespace FastBee {
+struct AudioService {
+    static AudioService& instance() { static AudioService service; return service; }
+    bool enabled() const { return true; }
+    bool acceptsTones() const { return true; }
+    unsigned volume() const { return 50; }
+};
+namespace Camera::JcStill {
+const char* caption() { return "本机拍照"; }
+const uint16_t* pixels() { return nullptr; }
+}
+}
+""", encoding="utf8")
+        if raster:
+            # StripeRenderer only uses U8g2's C glyph functions.
+            (work / "U8g2lib.h").write_text("#pragma once\n#include <u8g2.h>\n", encoding="utf-8")
+            args.extend(["-O2", "-DFASTBEE_TEST_JC_RASTER", "-DU8G2_USE_LARGE_FONTS", f"-I{library}",
+                         *[str(library / name) for name in U8G2_FILES]])
+        for command in (args, [str(binary), "save"], [str(binary), "boot"]):
+            result = subprocess.run(command, cwd=work, env=env, capture_output=True, text=True,
+                                    encoding="utf-8", errors="replace", timeout=180 if command is args else 20)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("JC revision=2 pages=5 cards=20", result.stdout)
+        draft = json.loads((work / "starter.json").read_text(encoding="utf-8"))
+        pages = ["desk", "health", "display"] + (["media"] if v3 else [])
+        self.assertEqual(draft["settings"]["bottomNavPageIds"], pages)
+        self.assertEqual(draft["pages"][2]["cards"][3]["visualType"], "switch")
+        self.assertEqual(draft["pages"][2]["cards"][3]["systemActionId"], "sleep-time")
+        if os.environ.get("FASTBEE_JC_EVIDENCE") and raster:
+            evidence = Path(os.environ["FASTBEE_JC_EVIDENCE"]) / ("v3" if v3 else ".")
+            evidence.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(work / "starter.json", evidence / "starter.json")
+            frames = set()
+            for name in draft["settings"]["bottomNavPageIds"]:
+                rgb = (work / (name + ".rgb")).read_bytes()
+                self.assertEqual(len(rgb), 1024 * 600 * 3)
+                frames.add(rgb)
+                save_rgb_png(evidence / (name + "-host.png"), 1024, 600, rgb)
+            self.assertEqual(len(frames), len(pages))
+        print(result.stdout.strip())
+        return work
+
+    def test_v3_four_page_layout(self):
+        self.exercise_layout(raster=True, v3=True)
+
+    def test_validate_save_and_cold_boot(self):
+        self.exercise_layout(raster=False)
+
+    def test_five_pages_render_offline_after_cold_boot(self):
+        work = self.exercise_layout(raster=True)
+        evidence = os.environ.get("FASTBEE_JC_EVIDENCE")
+        if evidence:
+            Path(evidence).mkdir(parents=True, exist_ok=True)
+        frames = set()
+        for name in ("jc-home", "jc-monitor", "jc-camera", "jc-voice", "jc-settings"):
+            rgb = (work / (name + ".rgb")).read_bytes()
+            self.assertEqual(len(rgb), 1024 * 600 * 3)
+            frames.add(rgb)
+            if evidence:
+                save_rgb_png(Path(evidence) / (name + "-host.png"), 1024, 600, rgb)
+        self.assertEqual(len(frames), 5)
 
 
 class ScreenRendererRasterTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        candidates = [Path(os.environ.get("FASTBEE_U8G2_CLIB", "missing")),
-                      ROOT / ".pio/libdeps/esp32s3-F16R8/U8g2/src/clib",
-                      ROOT / "fastbee-u8g2-fallback/.pio/libdeps/esp32s3-F16R8/U8g2/src/clib"]  # 2026-10-16 由仓外 ../fb-panel-check-20260917 迁入仓根 fastbee-* 目录
-        library = next((p for p in candidates if (p / "u8g2.h").exists()), None)
-        compiler = shutil.which("g++")
-        fallback = Path("D:/msys64/ucrt64/bin/g++.exe")
-        if not compiler and fallback.exists():
-            compiler = str(fallback)
+        compiler, library = renderer_toolchain()
         if library is None or compiler is None:
             raise unittest.SkipTest("Requires g++ and installed U8g2 (or FASTBEE_U8G2_CLIB)")
 
@@ -62,7 +175,7 @@ class ScreenRendererRasterTests(unittest.TestCase):
         if mutant == production:
             raise AssertionError("Card culling sensitivity mutation was not applied")
         manager = (ROOT / "include/core/ScreenPanelManager.h").read_text(encoding="utf-8")
-        snapshots = manager[manager.index("enum class ScreenCardKind"):manager.index("class ScreenPanelManager")]
+        snapshots = scene_types(manager)
         audio = (ROOT / "include/core/AudioService.h").read_text(encoding="utf-8")
         phase = audio[audio.index("enum class VoicePhase"):audio.index("};", audio.index("enum class VoicePhase")) + 2]
         config = (ROOT / "include/core/PeripheralConfig.h").read_text(encoding="utf-8")
@@ -104,14 +217,12 @@ class ScreenRendererRasterTests(unittest.TestCase):
         cpp.write_text(harness, encoding="utf-8")
         cls.environment = dict(os.environ)
         cls.environment["PATH"] = str(Path(compiler).parent) + os.pathsep + cls.environment.get("PATH", "")
-        names = ["u8g2_font.c", "u8g2_fonts.c", "u8g2_setup.c", "u8g2_hvline.c", "u8g2_intersection.c",
-                 "u8g2_ll_hvline.c", "u8g2_kerning.c", "u8x8_8x8.c"]
         build = subprocess.run([
             compiler, "-std=c++17", "-O2", "-DU8G2_USE_LARGE_FONTS",
             "-DFASTBEE_SCREEN_WORKER_ISOLATION=0", "-ffunction-sections",
             "-fdata-sections", "-Wl,--gc-sections", f"-I{library}",
             f"-I{ROOT / 'include'}", f"-I{ROOT / 'test/mocks'}", str(cpp),
-            *[str(library / name) for name in names], "-o", str(cls.executable)
+            *[str(library / name) for name in U8G2_FILES], "-o", str(cls.executable)
         ], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300,
             env=cls.environment)
         if build.returncode:
@@ -155,31 +266,21 @@ class ScreenRendererRasterTests(unittest.TestCase):
         directory = os.environ.get("FASTBEE_SCREEN_PREVIEW_DIR")
         if not directory:
             return
-        import struct
-        import zlib
-
-        def chunk(tag, data):
-            return (struct.pack(">I", len(data)) + tag + data
-                    + struct.pack(">I", zlib.crc32(tag + data)))
-
         names = [page + "-" + theme for page in ("overview", "voice", "motor", "home")
                  for theme in ("dark", "light", "high-contrast")]
         names.extend(("handsfree-dark", "listening-dark", "consent-dark", "confirmation-dark", "legacy-voice-dark",
                       "legacy-home-dark", "legacy-motor-dark", "waveshare-dark", "status-dark", "settings-dark",
                       "weather-loading-dark", "weather-offline-dark", "weather-stale-dark", "unbound-dark",
-                      "brightness-min-dark", "brightness-70-dark"))
+                      "brightness-min-dark", "brightness-70-dark", "palette-dark", "industrial-1024"))
         for name in names:
             path = Path(directory) / ("r24-" + name + ".ppm")
-            header = b"P6\n480 480\n255\n"
+            width, height = (1024, 600) if name == "industrial-1024" else (480, 480)
+            header = f"P6\n{width} {height}\n255\n".encode()
             frame = path.read_bytes()
             self.assertTrue(frame.startswith(header))
             rgb = frame[len(header):]
-            self.assertEqual(len(rgb), 480 * 480 * 3)
-            rows = b"".join(b"\0" + rgb[i:i + 1440] for i in range(0, len(rgb), 1440))
-            path.with_suffix(".png").write_bytes(
-                b"\x89PNG\r\n\x1a\n"
-                + chunk(b"IHDR", struct.pack(">IIBBBBB", 480, 480, 8, 2, 0, 0, 0))
-                + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+            self.assertEqual(len(rgb), width * height * 3)
+            save_rgb_png(path.with_suffix(".png"), width, height, rgb)
 
     def test_navigation_menu_and_history_discontinuities(self):
         self.run_group("navigation-history")
@@ -218,6 +319,7 @@ HARNESS = r'''
 #include <type_traits>
 #include <vector>
 #include "screen/ScreenBacklight.h"
+#include "screen/ScreenPixelFormat.h"
 #include "core/RuntimeResourceSnapshot.h"
 #include <Arduino.h>
 #undef malloc
@@ -329,9 +431,9 @@ struct WeatherTrace {
 @PRODUCTION@
 #undef Serial
 
+template<int Width = 480, int Height = 480>
 class MemoryDisplay final : public IDisplayBackend {
 public:
-    static constexpr int Width = 480, Height = 480;
     std::vector<uint16_t> pixels = std::vector<uint16_t>(Width * Height + 2, 0xBEEF);
     std::vector<uint8_t> rows = std::vector<uint8_t>(Height, 0);
     size_t pushes = 0;
@@ -358,12 +460,12 @@ public:
     bool setBuzzer(bool) override { std::abort(); }
 };
 
-template<class Renderer>
+template<class Renderer, int Width = 480, int Height = 480>
 std::vector<uint16_t> raster(const ScreenPanelSnapshot& snapshot, int lines,
                              const char* confirmation = "", bool menu = false, AudioService* audio = nullptr,
                              uint8_t brightness = 100) {
     const size_t allocationsBefore = allocations.size();
-    MemoryDisplay display;
+    MemoryDisplay<Width, Height> display;
     {
         DisplayConfigParams config{};
         std::strcpy(config.backend, "rgb");
@@ -385,11 +487,11 @@ std::vector<uint16_t> raster(const ScreenPanelSnapshot& snapshot, int lines,
         if (lines > 255) {
             // Visibility-only test seam: full-frame oracle, same render loop.
             heap_caps_free(renderer._buffer);
-            renderer._buffer = static_cast<uint16_t*>(allocatePreferred(480 * lines * sizeof(uint16_t)));
+            renderer._buffer = static_cast<uint16_t*>(allocatePreferred(Width * lines * sizeof(uint16_t)));
             renderer._lines = static_cast<uint16_t>(lines);
         }
         assert(renderer.render(snapshot, confirmation, error));
-        assert(display.pushes == static_cast<size_t>((480 + lines - 1) / lines));
+        assert(display.pushes == static_cast<size_t>((Height + lines - 1) / lines));
         for (auto count : display.rows) assert(count == 1);
         const auto first = display.pixels;
         const size_t firstPushes = display.pushes;
@@ -552,8 +654,27 @@ void weather() {
     for (int kind : {0, 1, 2}) {
         auto snapshot = scene(ScreenVisualType::ACTION, 132, 169);
         snapshot.cards[0].kind = kind ? ScreenCardKind::SYSTEM : ScreenCardKind::CONTROL;
+        if (kind) std::strcpy(snapshot.cards[0].systemActionId, "restart");
         if (kind == 2) std::strcpy(snapshot.cards[0].error, "history_save_failed");
         compare(snapshot, "confirmation=" + std::to_string(kind), "target", true);
+        const auto base = raster<optimized::StripeRenderer>(snapshot, 16, "target");
+        const auto ordinary = raster<optimized::StripeRenderer>(snapshot, 16);
+        snapshot.pages[1].palette = {0, 0, 0, 0, 15};
+        snapshot.cards[0].palette = {0, 0, 0, 0, 15};
+        const auto styled = raster<optimized::StripeRenderer>(snapshot, 7, "target", true);
+        const auto controls = raster<optimized::StripeRenderer>(snapshot, 7);
+        // Dialog bounds are (50,134,380,212). Ignore partially rounded corners.
+        for (int y = 141; y < 339; ++y)
+            for (int x = 57; x < 423; ++x)
+                assert(styled[y * 480 + x] == base[y * 480 + x]);
+        // Check the same physical control with the dialog closed.
+        optimized::StripeRenderer layout;
+        layout._width = layout._height = 480;
+        const auto rect = layout.mapRect(snapshot.cards[0].rect, snapshot.pages[1]);
+        assert(rect.w > 32 && rect.h > 32);
+        for (int y = rect.y + 16; y < rect.y + rect.h - 16; ++y)
+            for (int x = rect.x + 16; x < rect.x + rect.w - 16; ++x)
+                assert(controls[y * 480 + x] == ordinary[y * 480 + x]);
     }
 }
 
@@ -697,6 +818,43 @@ void themes() {
     std::strcpy(snapshot.themeId, "high-contrast");
     std::strcpy(snapshot.backgroundPresetId, "solid");
     const auto solid = raster<optimized::StripeRenderer>(snapshot, 7);
+    {
+        auto styled = snapshot;
+        auto& page = styled.pages[1];
+        page.palette.mask = ScreenPanelPalette::BACKGROUND | ScreenPanelPalette::CARD;
+        page.palette.background = 0x1234;
+        page.palette.card = 0x4321;
+        auto& card = styled.cards[0];
+        card.palette.mask = ScreenPanelPalette::CARD;
+        card.palette.card = 0x3366;
+        card.hasHighColor = true;
+        card.highAt = 27.5f;
+        card.highColor = 0xfa50;
+        const auto high = raster<optimized::StripeRenderer>(styled, 7);
+        assert(std::count(high.begin(), high.end(), 0x1234) > 1000);
+        assert(std::count(high.begin(), high.end(), 0x3366) > 1000);
+        assert(std::count(high.begin(), high.end(), 0xfa50) > 10);
+        compare(styled, "custom-palette-high-boundary");
+        card.highAt = 28;
+        assert(high != raster<optimized::StripeRenderer>(styled, 7));
+        card.highAt = 27.5f;
+        page.pixelArt.visible = true;
+        page.pixelArt.rows[0] = 0x8001;
+        page.palette.mask |= ScreenPanelPalette::ACCENT;
+        page.palette.accent = 0x4a41;
+        const auto art = raster<optimized::StripeRenderer>(styled, 16);
+        assert(art[0] == 0x4a41 && art[29] == 0x4a41 && art[30] == 0x1234 && art[479] == 0x4a41);
+        card.interactive = false;
+        card.pixelArt.visible = true;
+        card.pixelArt.rows[7] = 0xffff;
+        assert(art != raster<optimized::StripeRenderer>(styled, 16));
+        compare(styled, "pixel-art-transparent");
+        card.highAt = 28;
+        card.quality = ScreenValueQuality::STALE;
+        const auto stale = raster<optimized::StripeRenderer>(styled, 7);
+        card.highAt = 20;
+        equalPixels(stale, raster<optimized::StripeRenderer>(styled, 7), "stale-ignores-high", 7);
+    }
     std::strcpy(snapshot.backgroundPresetId, "grid");
     const auto grid = raster<optimized::StripeRenderer>(snapshot, 7);
     assert(solid != grid);
@@ -1133,6 +1291,100 @@ void osptekLayout() {
         return pixels;
     };
     std::strcpy(snapshot.themeId, "dark");
+    {
+        ScreenPanelSnapshot industrial{};
+        industrial.pageCount = 1;
+        auto& panel = industrial.pages[0];
+        panel.logicalWidth = 1024;
+        panel.logicalHeight = 600;
+        panel.palette = {0x0845, 0x1109, 0xefff, 0x2efb, 15};
+        panel.cardCount = industrial.cardCount = 6;
+        const char* labels[] = {u8"设备温度", u8"空气湿度", u8"电机转速", u8"网络状态", u8"运行时间", u8"无线信号"};
+        const char* readings[] = {"32.8", "58.2", "1450", "connected", "126", "-56"};
+        const char* units[] = {"C", "%", "rpm", "", "h", "dBm"};
+        for (unsigned i = 0; i < 6; ++i) {
+            auto& card = industrial.cards[i];
+            card.rect = {static_cast<uint16_t>(14 + i % 3 * 336), static_cast<uint16_t>(14 + i / 3 * 278), 324, 266};
+            card.quality = ScreenValueQuality::GOOD;
+            std::strcpy(card.title, labels[i]);
+            std::strcpy(card.value, readings[i]);
+            std::strcpy(card.unit, units[i]);
+            if (i < 3) {
+                card.visualType = ScreenVisualType::GAUGE;
+                card.hasRange = true;
+                card.rangeMax = i == 2 ? 2000 : 100;
+            }
+            if (i == 3) {
+                card.visualType = ScreenVisualType::STATUS;
+                std::strcpy(card.sourceRef, "system.network");
+            }
+        }
+        industrial.cards[0].hasHighColor = true;
+        industrial.cards[0].highAt = 30;
+        industrial.cards[0].highColor = 0xfb48;
+        {
+            MemoryDisplay<1024, 600> display;
+            DisplayConfigParams cfg{};
+            std::strcpy(cfg.backend, "rgb");
+            cfg.bufferLines = 16;
+            Renderer probe;
+            String error;
+            assert(probe.begin(&display, cfg, error));
+            auto& first = industrial.cards[0];
+            for (uint16_t rotation : {0, 90, 180, 270}) {
+                panel.rotation = rotation;
+                const auto b = probe.cardBounds(industrial, first);
+                assert(b.w > 0 && b.h > 0 && b.x >= 0 && b.y >= 0);
+                assert(probe.hitTest(industrial, b.x + b.w / 2, b.y + b.h / 2) == -1);
+                first.visualType = ScreenVisualType::LINE;
+                assert(probe.hitTest(industrial, b.x, b.y) == 0);
+                assert(probe.hitTest(industrial, b.x + b.w - 1, b.y + b.h - 1) == 0);
+                assert(probe.hitTest(industrial, b.x + b.w, b.y) == -1);
+                assert(probe.hitTest(industrial, b.x, b.y + b.h) == -1);
+                assert(probe.hitTest(industrial, b.x, 599) == -1);
+                first.visualType = ScreenVisualType::GAUGE;
+            }
+            panel.rotation = 0;
+            probe.end();
+        }
+        auto pixels = raster<Renderer, 1024, 600>(industrial, 16);
+        equalPixels(raster<Renderer, 1024, 600>(industrial, 600), pixels, "industrial-1024", 16);
+        industrial.cards[0].unit[0] = 0;
+        const auto withoutUnit = raster<Renderer, 1024, 600>(industrial, 16);
+        assert(withoutUnit != pixels);
+        industrial.cards[0].quality = ScreenValueQuality::OFFLINE;
+        const auto offline = raster<Renderer, 1024, 600>(industrial, 16);
+        std::strcpy(industrial.cards[0].value, "0");
+        equalPixels(raster<Renderer, 1024, 600>(industrial, 16), offline, "offline-gauge", 16);
+        assert(std::count(pixels.begin(), pixels.end(), 0xfb48) > 10);
+        uint8_t scanline[1024 * 3 + 2] = {};
+        scanline[0] = scanline[sizeof(scanline) - 1] = 0xBE;
+        const uint16_t primaries[] = {0xf800, 0x07e0, 0x001f, 0xffff};
+        assert(!FastBee::Screen::expandRgb565(primaries, 4, scanline + 1, 11));
+        assert(scanline[1] == 0);
+        assert(FastBee::Screen::expandRgb565(primaries, 4, scanline + 1, 12));
+        const uint8_t expected[] = {255,0,0, 0,255,0, 0,0,255, 255,255,255};
+        assert(!std::memcmp(scanline + 1, expected, sizeof(expected)));
+        for (size_t y = 0; y < 600; ++y) {
+            assert(FastBee::Screen::expandRgb565(pixels.data() + 1024 * y, 1024, scanline + 1, 3072));
+            for (size_t x = 0; x < 1024; ++x) {
+                const uint8_t* rgb = scanline + 1 + 3 * x;
+                assert(optimized::rgb565(rgb[0], rgb[1], rgb[2]) == pixels[y * 1024 + x]);
+            }
+            assert(scanline[0] == 0xBE && scanline[sizeof(scanline) - 1] == 0xBE);
+        }
+        if (const char* directory = std::getenv("FASTBEE_SCREEN_PREVIEW_DIR")) {
+            const std::string file = std::string(directory) + "/r24-industrial-1024.ppm";
+            FILE* output = std::fopen(file.c_str(), "wb");
+            assert(output);
+            std::fprintf(output, "P6\n1024 600\n255\n");
+            for (size_t y = 0; y < 600; ++y) {
+                assert(FastBee::Screen::expandRgb565(pixels.data() + 1024 * y, 1024, scanline + 1, 3072));
+                assert(std::fwrite(scanline + 1, 1, 3072, output) == 3072);
+            }
+            assert(std::fclose(output) == 0);
+        }
+    }
     // A populated but stale/failed reading must not leak a previous temperature.
     const auto live = weather;
     weather.quality = ScreenValueQuality::UNKNOWN;
@@ -1223,6 +1475,14 @@ void osptekLayout() {
         }
     }
     std::strcpy(snapshot.themeId, "dark");
+    // Keep extra live weather frames after the first-publication assertions.
+    snapshot.pages[0].palette = {0x0845, 0x1109, 0xefff, 0x2efb, 15};
+    signal.hasHighColor = true;
+    signal.highAt = -60;
+    signal.highColor = 0x5fd3;
+    frame("palette", 0);
+    snapshot.pages[0].palette = {};
+    signal.hasHighColor = false;
     audio.handsFree = true;
     frame("handsfree", 1);
     audio.state = AudioService::VoicePhase::Listening;
@@ -1311,6 +1571,12 @@ void faults() {
         for (int x = 480 - 108; x < 480 - 8; ++x)
             if (touchFault[1 + y * 480 + x] == palette.warning) { foundWarning = true; break; }
     assert(foundWarning);
+    snapshot.pages[1].palette = {palette.warning, palette.warning, palette.warning, palette.warning, 15};
+    renderer.toggleNavigation();
+    assert(renderer.render(snapshot, "", error, optimized::SCREEN_FAULT_TOUCH));
+    for (int y = 2; y < 18; ++y)
+        for (int x = 480 - 8 - 48; x < 480 - 8; ++x)
+            assert(display.pixels[1 + y * 480 + x] == touchFault[1 + y * 480 + x]);
 }
 
 

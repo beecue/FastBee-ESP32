@@ -27,19 +27,19 @@
           "expectedVersion": { "type": "integer", "description": "期望草案版本（乐观锁，取自最近草案响应）", "minimum": 0, "maximum": 1000000 },
           "peripheral": {
             "type": "object",
-            "description": "外设定义：id/type/name/enabled/pins/params",
+            "description": "按当前设备目录校验 GPIO。普通外设须提供引脚。56 使用空 pins 和 params.backend/driver/pins，39 使用空 pins 和唯一的 params.slotId。共享 I2C 传 params.busPeripheralId。",
             "additionalProperties": false,
             "properties": {
               "id": { "type": "string", "maxLength": 40, "pattern": "^[A-Za-z0-9_-]{1,40}$" },
               "name": { "type": "string", "maxLength": 64 },
               "type": { "type": "integer", "minimum": 1, "maximum": 60 },
               "enabled": { "type": "boolean" },
-              "pinCount": { "type": "integer", "minimum": 1, "maximum": 8 },
+              "pinCount": { "type": "integer", "minimum": 0, "maximum": 8 },
               "pins": {
                 "type": "array",
-                "minItems": 1,
+                "minItems": 0,
                 "maxItems": 8,
-                "items": { "type": "integer", "minimum": 0, "maximum": 48 }
+                "items": { "type": "integer", "minimum": 0, "maximum": 54 }
               },
               "activeHigh": { "type": "boolean" },
               "sampleInterval": { "type": "integer", "minimum": 20, "maximum": 3600000 },

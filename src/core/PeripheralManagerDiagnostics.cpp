@@ -86,6 +86,10 @@ bool PeripheralManager::isValidPin(uint8_t pin) const {
 
 // 检查引脚是否为系统保留引脚
 bool PeripheralManager::isReservedPin(uint8_t pin) const {
+#if FASTBEE_ENABLE_CAMERA
+    const auto* camera = FastBee::getCompiledBoardProfile().camera;
+    if (camera && camera->owns(pin)) return true;
+#endif
     for (uint8_t i = 0; i < CHIP_RESERVED_PIN_COUNT; i++) {
         if (CHIP_RESERVED_PINS[i] == pin) {
             return true;

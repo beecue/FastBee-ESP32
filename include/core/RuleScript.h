@@ -2,6 +2,9 @@
 #define RULE_SCRIPT_H
 
 #include "core/FeatureFlags.h"
+// 裁剪规则引擎后，配置快照仍需只读识别已有文件及其版本。
+#define RULE_SCRIPT_CONFIG_FILE "/config/rule_scripts.json"
+
 #if FASTBEE_ENABLE_RULE_SCRIPT
 
 #include <Arduino.h>
@@ -33,9 +36,6 @@ struct RuleScript {
     unsigned long lastTriggerTime = 0;
     uint32_t triggerCount = 0;
 };
-
-// 配置文件路径
-#define RULE_SCRIPT_CONFIG_FILE "/config/rule_scripts.json"
 
 #endif // FASTBEE_ENABLE_RULE_SCRIPT
 

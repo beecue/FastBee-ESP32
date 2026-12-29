@@ -125,6 +125,88 @@ static bool run(unsigned state, bool present, unsigned allocationLimit) {
     return complete;
 }
 
+static void verifyBootGates() {
+    auto& manager = FastBee::RuntimeFeatureManager::instance();
+    auto& budget = FastBee::FeatureBudgetRegistry::instance();
+    manager.loaded_ = true;
+    manager.networkReady_ = true;
+    manager.count_ = 1;
+    auto& feature = manager.features_[0];
+    auto expect = [&](const char* expected) {
+        JsonDocument wrapper;
+        RequestProbe request;
+        serializeFeatureBlock(wrapper, &request);
+        assert(request.status == 200 && !wrapper.overflowed());
+        assert(wrapper["data"]["features"][feature.meta.key] == expected);
+        assert(manager.shouldEnable(feature.meta.key) == (strcmp(expected, "active") == 0));
+    };
+    for (const char* key : {"ioExpander", "i2cSensors"}) {
+        feature = {};
+        feature.meta = {key, key, "peripheral", 1, 16, true, false, nullptr, nullptr, 0, false, true};
+        budget.deniedCount_ = 0;
+        feature.budgetPassed = true;
+        manager.bootEnabledMask_ = 1;
+        feature.userEnabled = true;
+        expect("active");
+        feature.userEnabled = false;   // save only, bus still admitted
+        expect("active");
+        manager.bootEnabledMask_ = 0;  // boot with the saved switch off
+        expect("disabled");
+        feature.userEnabled = true;   // save only, cold start still required
+        expect("disabled");
+        manager.bootEnabledMask_ = 1;
+        expect("active");
+        feature.budgetPassed = false;
+        budget.denied_[budget.deniedCount_++] = key;
+        expect("no-memory");
+        feature.userEnabled = false;
+        expect("disabled");           // avoid a false memory warning for disabled intent
+    }
+}
+
+static void verifyBoardAudioGate() {
+    configure(0, false);
+    auto& manager = FastBee::RuntimeFeatureManager::instance();
+    auto& budget = FastBee::FeatureBudgetRegistry::instance();
+    auto& audio = manager.features_[1];
+    auto& voice = manager.features_[2];
+    audio.meta.key = "audio";
+    voice.meta.key = "voiceChat";
+    voice.meta.dependsOn = "audio";
+    auto expect = [&](const char* admission, const char* compact) {
+        JsonDocument wrapper;
+        RequestProbe request;
+        serializeFeatureBlock(wrapper, &request);
+        assert(request.status == 200);
+        assert(wrapper["data"]["features"]["audio"] == compact);
+        assert(!strcmp(manager.admissionState(audio), admission));
+        assert(manager.shouldEnable("voiceChat") == !strcmp(admission, "admitted"));
+    };
+    const auto off = manager.captureUserConfig();
+    auto on = off;
+    on.set(1, true);
+    expect("user_disabled", "disabled");
+    assert(manager.restoreUserConfig(on));
+#if FASTBEE_BOARD_JC1060P470C
+    expect("dependency_blocked", "disabled");
+#else
+    expect("admitted", "active");
+#endif
+    audio.budgetPassed = false;
+    budget.denied_[budget.deniedCount_++] = "audio";
+    expect("budget_denied", "no-memory");
+    budget.deniedCount_ = 0;
+    audio.budgetPassed = true;
+    assert(manager.restoreUserConfig(off));
+    expect("user_disabled", "disabled");
+    assert(manager.restoreUserConfig(on));
+#if FASTBEE_BOARD_JC1060P470C
+    expect("dependency_blocked", "disabled");
+#else
+    expect("admitted", "active");
+#endif
+}
+
 int main(int argc, char** argv) {
     assert(argc == 2);
     const std::string mode(argv[1]);
@@ -132,6 +214,10 @@ int main(int argc, char** argv) {
         for (unsigned state = 0; state < 8; ++state) assert(run(state, true, 256));
     } else if (mode == "absent") {
         assert(run(0, false, 256));
+    } else if (mode == "boot-gated") {
+        verifyBootGates();
+    } else if (mode == "board-audio") {
+        verifyBoardAudioGate();
     } else if (mode == "allocation") {
         for (unsigned state = 0; state < 8; ++state) {
             bool sawFailure = false, sawSuccess = false;

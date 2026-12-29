@@ -128,9 +128,20 @@ void AiRouteHandler::handleConfigGet(AsyncWebServerRequest* request) {
     }
     JsonDocument data;
     auto output = data.to<JsonObject>();
+#if FASTBEE_ENABLE_AI || FASTBEE_ENABLE_VOICE_CHAT
     auto& features = FastBee::RuntimeFeatureManager::instance();
+#endif
+#if FASTBEE_ENABLE_AI
     AiConfigStore::writePublicJson(config, output, features.isUserEnabled("aiAssistant"),
         features.shouldEnable("aiAssistant"), features.runtimeDisableReason("aiAssistant"));
+#else
+    // Report the effective mode without rewriting a legacy provider or its saved preference.
+    output["useCloudAssistant"] = true;
+    output["enabled"] = false;
+    output["active"] = false;
+    output["mcpBaseUrl"] = config.mcpBaseUrl;
+    output["onlineAssistantUrl"] = config.onlineAssistantUrl;
+#endif
     output["localCompiled"] = FASTBEE_ENABLE_AI != 0;
 #if FASTBEE_ENABLE_VOICE_CHAT
     output["voiceChat"] = features.shouldEnable("voiceChat") && features.shouldEnable("audio");
@@ -212,6 +223,7 @@ void AiRouteHandler::handleMcpConfigPut(AsyncWebServerRequest* request) {
     ctx_->sendSuccess(request, data);
 }
 
+#if FASTBEE_ENABLE_AI
 void AiRouteHandler::handleAssistantModePut(AsyncWebServerRequest* request) {
     if (!admit(request, true)) return;
     JsonDocument input;
@@ -232,6 +244,8 @@ void AiRouteHandler::handleAssistantModePut(AsyncWebServerRequest* request) {
     data["saved"] = true;
     ctx_->sendSuccess(request, data);
 }
+
+#endif
 
 void AiRouteHandler::handlePairingCodePost(AsyncWebServerRequest* request) {
     if (!admit(request)) return;
@@ -425,14 +439,14 @@ void AiRouteHandler::setupRoutes(AsyncWebServer* server) {
         [this](AsyncWebServerRequest* request, uint8_t* data, size_t len, size_t index, size_t total) {
             accumulateBody(request, data, len, index, total);
         });
+    server->on(AsyncURIMatcher::exact("/api/ai/pairing-code"), HTTP_POST,
+        [this](AsyncWebServerRequest* request) { handlePairingCodePost(request); });
+#if FASTBEE_ENABLE_AI
     server->on(AsyncURIMatcher::exact("/api/ai/assistant-mode"), HTTP_PUT,
         [this](AsyncWebServerRequest* request) { handleAssistantModePut(request); }, nullptr,
         [this](AsyncWebServerRequest* request, uint8_t* data, size_t len, size_t index, size_t total) {
             accumulateBody(request, data, len, index, total);
         });
-    server->on(AsyncURIMatcher::exact("/api/ai/pairing-code"), HTTP_POST,
-        [this](AsyncWebServerRequest* request) { handlePairingCodePost(request); });
-#if FASTBEE_ENABLE_AI
     server->on(AsyncURIMatcher::exact("/api/ai/config"), HTTP_PUT,
         [this](AsyncWebServerRequest* request) { handleConfigPut(request); }, nullptr,
         [this](AsyncWebServerRequest* request, uint8_t* data, size_t len, size_t index, size_t total) {

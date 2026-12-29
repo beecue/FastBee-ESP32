@@ -10,6 +10,7 @@ import json
 import os
 import tempfile
 import types
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 
@@ -40,6 +41,200 @@ class TestFastBeeArtifacts(unittest.TestCase):
         hook = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(hook)
         return hook
+
+    def test_osptek_is_an_isolated_profile_of_the_s3_capacity_environment(self):
+        import importlib.util
+        path = Path(__file__).resolve().parents[2] / 'scripts/build-osptek-candidate.py'
+        spec = importlib.util.spec_from_file_location('osptek', path)
+        builder = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(builder)
+        base = (path.parents[1] / 'platformio.ini').read_text(encoding='utf-8-sig')
+        defaults = ['-DFASTBEE_ENABLE_' + name + '=1' for name in
+                    ('WIFI_MAP', 'SENSOR_TRENDS', 'ENGINEERING_PREVIEW')]
+        inherited = ['-DFASTBEE_ENABLE_WIFI_CSI=0', '-DFASTBEE_ENABLE_ESP_NOW=0']
+        self.assertEqual(builder.board_flags(inherited + defaults), builder.board_flags(inherited))
+        for flag in inherited:
+            self.assertIn(flag, builder.board_flags(inherited + defaults))
+        flags = ['-DFASTBEE_BOARD_OSPTEK_4PRO=1', '-DFASTBEE_ENABLE_VOICE_CHAT=1']
+        ini = builder.profile_ini(base, flags, 'CONFIG_SPIRAM_MODE_OCT=y')
+        before, after = configparser.RawConfigParser(), configparser.RawConfigParser()
+        before.read_string(base)
+        after.read_string(ini)
+        self.assertEqual(before.sections(), after.sections())
+        self.assertEqual(builder.ENV, 'esp32s3-F16R8')
+        self.assertEqual(builder.IMAGE_ID, 'esp32s3-F16R8/osptek4pro')
+        for section in after:
+            if section != 'env:' + builder.ENV:
+                self.assertEqual(dict(before[section]), dict(after[section]))
+                continue
+            self.assertEqual(after[section]['build_flags'].split(), flags)
+            self.assertEqual(after[section]['custom_sdkconfig'].strip(), 'CONFIG_SPIRAM_MODE_OCT=y')
+            for key in ('board', 'board_build.partitions', 'board_upload.arduino.boot_app0'):
+                self.assertEqual(before[section][key], after[section][key])
+        with self.assertRaises(RuntimeError):
+            builder.profile_ini(base + '\n[env:esp32s3-F16R8]\n', flags, '')
+        marker = '\n\t-DFASTBEE_CUSTOM_FEATURES=1 ; fastbee-feature-override'
+        selected = base.replace('[env:esp32s3-F16R8]', '[env:esp32s3-F16R8]' + marker)
+        with self.assertRaisesRegex(RuntimeError, 'Reset custom'):
+            builder.profile_ini(selected, flags, '')
+        with self.assertRaisesRegex(RuntimeError, 'Reset custom'):
+            builder.profile_ini(base, flags + ['-DFASTBEE_CUSTOM_FEATURES=1'], '')
+        sibling = base.replace('[env:esp32s3-F16R0]', '[env:esp32s3-F16R0]' + marker)
+        self.assertIn(marker, builder.profile_ini(sibling, flags, 'CONFIG_SPIRAM_MODE_OCT=y'))
+        hook = self.load_hook()
+        hook.resolved_build_flags = lambda: flags
+        hook.pio_env_name = lambda: builder.ENV
+        self.assertTrue(hook.osptek_profile())
+        hook.pio_env_name = lambda: 'esp32s3-F8R8'
+        with self.assertRaisesRegex(ValueError, 'OSPTEK'):
+            hook.osptek_profile()
+
+    def test_manifest_marks_developer_feature_selection(self):
+        hook = self.load_hook()
+        hook.env = MagicMock()
+        hook.env.subst.return_value = '0x10000'
+        hook.pio_env_name = lambda: 'esp32s3-F16R0'
+        hook.collect_flash_images = MagicMock(return_value=[])
+        hook.archive_flash_images = MagicMock(return_value=[])
+        hook.find_partition_offset = MagicMock(return_value=0)
+        hook.project_relative_path = MagicMock(return_value='partitions/16MB.csv')
+        hook.partition_table_path = MagicMock(return_value='partitions/16MB.csv')
+        tmp = Path(__file__).resolve().parents[2] / 'tmp'
+        tmp.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=tmp) as folder:
+            manifest = Path(folder) / 'manifest.json'
+            hook.resolved_build_flags = lambda: ['-DFASTBEE_CUSTOM_FEATURES=1', '-DFASTBEE_ENABLE_MODBUS=0']
+            hook.write_manifest(folder, 'firmware.bin')
+            self.assertIs(json.loads(manifest.read_text('utf-8'))['customFeatures'], True)
+            hook.resolved_build_flags = lambda: ['-DFASTBEE_ENABLE_MODBUS=1']
+            hook.write_manifest(folder, 'firmware.bin')
+            self.assertNotIn('customFeatures', json.loads(manifest.read_text('utf-8')))
+
+    def paired_archive(self, flags):
+        """Run the real app and filesystem hooks, without esptool or Node."""
+        tmp = Path(__file__).resolve().parents[2] / 'tmp'
+        tmp.mkdir(exist_ok=True)
+        work = tempfile.TemporaryDirectory(dir=tmp)
+        self.addCleanup(work.cleanup)
+        root = Path(work.name)
+        environment = 'esp32s3-F16R8'
+        build = root / '.pio/build' / environment
+        build.mkdir(parents=True)
+        (build / 'firmware.bin').write_bytes(b'app')
+        (build / 'littlefs.bin').write_bytes(b'web')
+        table = root / 'partitions.csv'
+        table.write_text('app0,app,ota_0,0x10000,7M\nspiffs,data,littlefs,0xe10000,1M\n', encoding='utf-8')
+        substitutions = {
+            '$PROJECT_DIR': str(root), '$BUILD_DIR': str(build), '$PIOENV': environment,
+            '$BUILD_DIR/${PROGNAME}.bin': str(build / 'firmware.bin'),
+            '$BOARD': 'esp32-s3-devkitc1-n16r8', '$PROGNAME': 'firmware',
+            '$ESP32_FS_IMAGE_NAME': 'littlefs', '$PARTITIONS_TABLE_CSV': str(table), '$ESP32_APP_OFFSET': '0x10000',
+        }
+        options = {'BUILD_FLAGS': flags}
+        hook = self.load_hook()
+        hook.env = MagicMock()
+        hook.env.subst.side_effect = lambda value: substitutions.get(value, value)
+        hook.env.get.side_effect = options.get
+        hook.env.BoardConfig.return_value = {'upload.flash_size': '16MB'}
+        hook.archive_web_assets = MagicMock()
+        hook.merge_factory = MagicMock(return_value=False)
+        hook.s3_psram_bus = lambda: 'opi'
+        hook.archive_firmware([build / 'firmware.bin'], [], hook.env)
+        hook.archive_filesystem([build / 'littlefs.bin'], [], hook.env)
+        hook.archive_web_assets.reset_mock()
+        hook.merge_factory.reset_mock()
+        return hook, build, root / 'dist/firmware' / environment, options
+
+    def test_application_post_action_is_forced_only_for_unverified_app_builds(self):
+        hook, build, _, options = self.paired_archive(['-DFASTBEE_ENABLE_MODBUS=1'])
+        options['BUILDERS'] = {'ElfToBin': True}
+        hook.install_archive_hooks()
+        hook.env.AlwaysBuild.assert_not_called()
+        (build / 'firmware.bin.fastbee.json').unlink()
+        for command in ('buildfs', 'uploadfs', 'uploadfsota', 'nobuild'):
+            hook.COMMAND_LINE_TARGETS = [command]
+            hook.install_archive_hooks()
+            hook.env.AlwaysBuild.assert_not_called()
+        hook.COMMAND_LINE_TARGETS = []
+        hook.install_archive_hooks()
+        hook.env.AlwaysBuild.assert_called_once_with('$BUILD_DIR/${PROGNAME}.bin')
+
+    def test_matching_cache_replaces_previous_application_before_combining_images(self):
+        for framework in ('idf', 'pio'):
+            with self.subTest(framework=framework):
+                hook, build, dist, _ = self.paired_archive(['-DFASTBEE_ENABLE_MODBUS=1'])
+                (dist / 'firmware.bin').write_bytes(b'previous app')
+                (dist / 'manifest.json').write_text(json.dumps({'framework': framework}), encoding='utf-8')
+                fs = build / 'littlefs.bin'
+                fs.write_bytes(b'new web')
+
+                def merge(destination, app, include_fs):
+                    self.assertTrue(include_fs)
+                    self.assertEqual(Path(app), build / 'firmware.bin')
+                    self.assertEqual((dist / 'firmware.bin').read_bytes(), Path(app).read_bytes())
+                    Path(destination).write_bytes(Path(app).read_bytes() + fs.read_bytes())
+                    return True
+
+                hook.merge_factory.side_effect = merge
+                hook.archive_filesystem([fs], [], hook.env)
+                self.assertEqual((dist / 'factory-with-fs.bin').read_bytes(), b'appnew web')
+                manifest = json.loads((dist / 'manifest.json').read_text(encoding='utf-8'))
+                self.assertEqual(manifest.get('framework', 'pio'), 'pio')
+                self.assertEqual([entry['file'] for entry in manifest['flashImages']], ['firmware.bin', 'littlefs.bin'])
+
+    def test_matching_application_can_refresh_web_and_preserve_restrictions(self):
+        for flags, field, value in (
+            (['-DFASTBEE_ENABLE_MODBUS=1'], 'customFeatures', None),
+            (['-DFASTBEE_CUSTOM_FEATURES=1', '-DFASTBEE_ENABLE_MODBUS=0'], 'customFeatures', True),
+            (['-DFASTBEE_BOARD_OSPTEK_4PRO=1'], 'boardProfile', 'osptek-touch-lcd-4-pro'),
+        ):
+            with self.subTest(flags=flags):
+                hook, build, dist, _ = self.paired_archive(flags)
+                fs = build / 'littlefs.bin'
+                fs.write_bytes(b'new web')
+                hook.archive_filesystem([fs], [], hook.env)
+                hook.archive_web_assets.assert_called_once_with(str(dist))
+                hook.merge_factory.assert_called_once()
+                self.assertEqual((dist / 'littlefs.bin').read_bytes(), b'new web')
+                manifest = json.loads((dist / 'manifest.json').read_text(encoding='utf-8'))
+                self.assertEqual(manifest.get(field), value)
+                if field == 'boardProfile':
+                    self.assertIs(manifest['releaseApproved'], False)
+
+    def test_buildfs_alone_cannot_relabel_an_application_or_replace_an_old_archive(self):
+        default = ['-DFASTBEE_ENABLE_MODBUS=1']
+        custom = ['-DFASTBEE_CUSTOM_FEATURES=1', '-DFASTBEE_ENABLE_MODBUS=0']
+        osptek = default + ['-DFASTBEE_BOARD_OSPTEK_4PRO=1']
+        for change, flags, after in (
+            ('reset', custom, default), ('custom', default, custom),
+            ('other custom', custom, ['-DFASTBEE_CUSTOM_FEATURES=1', '-DFASTBEE_ENABLE_RFID=0']),
+            ('generic', osptek, default), ('board', default, osptek),
+            ('unflags', default, default), ('tamper', default, default),
+            ('legacy cache', default, default), ('bad receipt', default, default), ('dist only', default, default),
+        ):
+            with self.subTest(change=change):
+                hook, build, dist, options = self.paired_archive(flags)
+                options['BUILD_FLAGS'] = after
+                receipt = build / 'firmware.bin.fastbee.json'
+                if change == 'unflags':
+                    options['BUILD_UNFLAGS'] = default
+                elif change == 'tamper':
+                    (build / 'firmware.bin').write_bytes(b'different app')
+                elif change == 'legacy cache':
+                    receipt.unlink()
+                elif change == 'bad receipt':
+                    receipt.write_bytes(b'{')
+                elif change == 'dist only':
+                    (build / 'firmware.bin').unlink()
+                    (dist / 'manifest.json').write_bytes(b'{"framework":"idf"}')
+                before = {path: path.read_bytes() for path in dist.iterdir()}
+                fs = build / 'littlefs.bin'
+                fs.write_bytes(b'new web only')
+                hook.archive_filesystem([fs], [], hook.env)
+                hook.archive_web_assets.assert_called_once_with(str(build))
+                hook.merge_factory.assert_not_called()
+                self.assertEqual({path: path.read_bytes() for path in dist.iterdir()}, before)
+                self.assertFalse(hook.has_matching_application(str(build / 'firmware.bin')))
 
     def test_partition_parser_detects_littlefs(self):
         """Validate that partition table parser correctly identifies LittleFS partitions"""
@@ -232,6 +427,28 @@ spiffs,   data, spiffs,  0x300000,0x100000,
         # Should return valid path when exists
         result = esptool_path()
         self.assertIsNotNone(result)
+
+    def test_s3_psram_bus_requires_matching_compiler_evidence(self):
+        hook = self.load_hook()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            folder = Path(temp_dir)
+            header = folder / 'sdkconfig.h'
+            dep = folder / 'FrameworkArduino/main.cpp.d'
+            dep.parent.mkdir()
+            hook.env = MagicMock()
+            hook.env.subst.side_effect = lambda s: temp_dir if s == '$BUILD_DIR' else s
+            dep.write_text(f'main.o: \\\n {header.as_posix()} \\\n other.h\n', encoding='utf-8')
+            for name, flag, expected in [('esp32s3-F8R8', 'QUAD', 'qspi'), ('esp32s3-F16R8', 'OCT', 'opi')]:
+                hook.pio_env_name = lambda: name
+                header.write_text(f'#define CONFIG_SPIRAM_MODE_{flag} 1\n', encoding='utf-8')
+                self.assertEqual(hook.s3_psram_bus(), expected)
+                for invalid in ('', 'OCT' if flag == 'QUAD' else 'QUAD', 'QUAD 1\n#define CONFIG_SPIRAM_MODE_OCT'):
+                    header.write_text(f'#define CONFIG_SPIRAM_MODE_{invalid} 1\n', encoding='utf-8')
+                    with self.assertRaises(ValueError):
+                        hook.s3_psram_bus()
+            dep.write_text('main.o: other.h\n', encoding='utf-8')
+            with self.assertRaises(ValueError):
+                hook.s3_psram_bus()
 
     def test_manifest_json_structure(self):
         """Manifest must archive and describe the exact collected flash inputs."""

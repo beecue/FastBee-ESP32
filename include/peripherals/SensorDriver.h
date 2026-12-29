@@ -129,7 +129,7 @@ public:
      * @return 读取值，失败返回 NAN
      */
     float readDHT(uint8_t pin, SensorDriverType type, const String& field,
-                  FastBee::SensorSampleMetadata* sample = nullptr);
+                  FastBee::SensorSampleMetadata* sample = nullptr, bool nonBlocking = false);
 
     /**
      * @brief 读取 DS18B20 温度
@@ -208,6 +208,7 @@ private:
         void* dht;          // DHT* (避免头文件暴露)
         SensorDriverType type;
         SensorReadResult lastRead;
+        uint64_t readyAtMs = 0;
         uint32_t nextRetryAt = 0;       // 失败退避截止时间 (millis)
         uint8_t consecutiveFailures = 0;
     };

@@ -3,7 +3,6 @@
  * 仅在选择 NeoPixel/OLED 动作时按需加载。
  */
 (function() {
-    var t = typeof window.t === 'function' ? window.t : function(key, fallback) { return fallback || key; };
     AppState.registerModule('periph-exec-effects', {
         _buildPeriphExecEffectsDisplayPanel(actionType, actionValue) {
             if (actionType === 27) {
@@ -28,7 +27,7 @@
         _formatOledCounterStats(text) {
             var len = (text || '').length;
             var lines = text ? text.split('\n').length : 0;
-            return t('pef-oled-input', '已输入') + ' ' + len + '/512 ' + t('pef-oled-chars', '字符，') + lines + '/6 ' + t('pef-oled-lines', '行');
+            return '已输入' + ' ' + len + '/512 ' + '字符，' + lines + '/6 ' + '行';
         },
 
         _updateNeoPixelPresetVisibility(block) {

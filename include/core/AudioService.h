@@ -94,7 +94,9 @@ public:
     };
     WakeStatus wakeStatus(bool includeSaved = false) const;
     bool learnWakeWord(const char* word);
-    bool setWakeHandsFree(bool enabled);
+    // Enabling requires the continuous hold measured by the touch handler.
+    // Status, Web and cancellation paths cannot supply consent.
+    bool setWakeHandsFree(bool enabled, uint32_t heldMs = 0);
     bool clearWakeWord();
     // Renewed only by the screen task, including while this page sleeps.
     bool serviceWakePage(bool eligible);
@@ -109,7 +111,7 @@ public:
 #endif
 
 private:
-    enum class Job : uint8_t { None, Tone, Alert, Phrase, Local, Cleanup, VoiceOpen, VoiceTurn, VoiceClose, Feedback, Wake };
+    enum class Job : uint8_t { None, Tone, Alert, Phrase, Local, Cleanup, VoiceOpen, VoiceTurn, VoiceClose, Feedback, Wake, VoiceWait };
     AudioService() = default;
     static FeatureInstanceSnapshot observe(const void* self);
     static void worker(void* self);
@@ -124,8 +126,8 @@ private:
     std::atomic<bool> wakeEvent_{false};
     bool wakePage_ = false, wakeFailed_ = false, wakeRecent_ = false, wakePaused_ = false;
     bool handsFreeArmed_ = false, wakeReplying_ = false;
-    uint8_t followups_ = 0;
     uint32_t beginVoiceLocked(bool handsFree);
+    void queueVoiceTurnLocked(bool handsFree);
     bool handsFreeAllowedLocked(uint32_t now) const;
     void cancelHandsFreeLocked();
     const char* recordQuestion(AudioEs8311& codec, int16_t* samples, size_t& count);
@@ -161,7 +163,6 @@ private:
     VoiceDiagnostics diagnostics_;
     enum class Feedback : uint8_t { None, Result, Confirm, Cancelled, Expired, Fallback, Unavailable };
     void feedbackLocked(Feedback kind);
-    void followupLocked();
     const char* playFeedback(AudioEs8311& codec, bool& sent);
     static bool voiceJob(Job job) {
         return job == Job::VoiceOpen || job == Job::VoiceTurn || job == Job::Feedback || job == Job::VoiceClose;
@@ -200,5 +201,35 @@ private:
     uint32_t requestedAt_ = 0;
 };
 
+} // namespace FastBee
+#elif FASTBEE_ENABLE_SD_AUDIO
+#include <atomic>
+#include <cstdint>
+
+namespace FastBee {
+// Mutually exclusive playback-only backend. No microphone, voice transport,
+// extra codec control, amplifier GPIO or automatic replay.
+class AudioService {
+public:
+    static AudioService& instance();
+    bool requestSdPlayback();
+    void stopSdPlayback();
+    // Final shutdown only. Returns true once the worker has released the DAC.
+    bool shutdownSdPlayback();
+    bool sdPlaybackActive() const;
+    const char* sdPlaybackState() const;
+private:
+    enum class Phase : uint8_t { Idle, Starting, Playing, Stopping, Cleaning, Pending };
+    AudioService() = default;
+    static void worker(void* context);
+    bool launch(bool cleanup);
+    const char* play();
+    std::atomic<Phase> phase_{Phase::Idle};
+    std::atomic<const char*> result_{"idle"};
+    std::atomic<bool> shutdown_{false};
+    uint64_t generation_ = 0;
+    uint32_t revision_ = 0;
+    uint32_t requestedAt_ = 0;
+};
 } // namespace FastBee
 #endif

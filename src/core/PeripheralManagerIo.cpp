@@ -94,6 +94,9 @@ bool PeripheralManager::writeData(const String& id, const uint8_t* data, size_t 
 
         // UART 发送
         case PeripheralType::UART: {
+#if FASTBEE_ENABLE_UART_FRAMES
+            if (config->params.uart.frame.mode) return false;
+#endif
             auto state = runtimeStates.find(id);
             if (state == runtimeStates.end() || state->second.memorySuspended) {
                 if (state != runtimeStates.end()) state->second.lastError = "UART_NOT_READY";
@@ -242,6 +245,9 @@ bool PeripheralManager::readData(const String& id, uint8_t* buffer, size_t& len)
 
         // UART 接收
         case PeripheralType::UART: {
+#if FASTBEE_ENABLE_UART_FRAMES
+            if (config->params.uart.frame.mode) { len = 0; return false; }
+#endif
             auto state = runtimeStates.find(id);
             if (state == runtimeStates.end() || state->second.memorySuspended) {
                 if (state != runtimeStates.end()) state->second.lastError = "UART_NOT_READY";

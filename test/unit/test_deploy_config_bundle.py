@@ -101,7 +101,7 @@ class MultiDeviceDeployTests(unittest.TestCase):
     def test_s3_f16_is_deployed_first_and_s3_f8_bundle_is_explicit(self):
         self.assertLess(self.source.index('Name = "ESP32-S3-F16R8"'),
                         self.source.index('Name = "ESP32-C3-F4R0"'))
-        self.assertIn('"docs\\waveshare-esp32s3-relay6ch"', self.source)
+        self.assertIn('"docs\\examples\\pending\\waveshare-s3-relay-6ch\\config"', self.source)
         self.assertIn('[switch]$DeployS3F8', self.source)
 
     def test_fleet_refuses_identical_configuration_sources(self):
@@ -151,11 +151,11 @@ class MultiDeviceDeployTests(unittest.TestCase):
         self.assertNotIn('Resolve-ExternalConfig', self.source)
         self.assertNotIn('GetFolderPath("Desktop")', self.source)
         for source in (
-            'docs\\device-test-configs\\com4-esp32c3-f4r0\\config',
-            'docs\\c6-rgb-led-f4r0',
-            'docs\\device-test-configs\\com16-esp32-f4r0\\config',
-            'docs\\device-test-configs\\com15-esp32s3-f16r8\\config',
-            'docs\\waveshare-esp32s3-relay6ch',
+            'docs\\examples\\pending\\esp32c3-oled\\config',
+            'docs\\examples\\pending\\esp32c6-rgb\\config',
+            'docs\\examples\\pending\\puzhong-esp32\\config',
+            'docs\\examples\\pending\\ecm50-a\\config',
+            'docs\\examples\\pending\\waveshare-s3-relay-6ch\\config',
         ):
             self.assertIn(source, self.source)
 

@@ -159,7 +159,7 @@ int xTaskGetSchedulerState();
 
     def test_full_scan_callers_are_explicit_post_and_gated_health_sampler(self):
         source = (ROOT / 'src/network/handlers/SystemRouteHandler.cpp').read_text(encoding='utf-8')
-        self.assertIn('FastBee::setupTaskStackSnapshotRoute(server, ctx);', source)
+        self.assertIn('FastBee::setupTaskStackSnapshotRoute(web, ctx);', source)
         self.assertNotIn('captureTaskStackSnapshot(', source)
         health = (ROOT / 'src/systems/HealthMonitor.cpp').read_text(encoding='utf-8')
         # D6 \u9636\u6bb5\u4e00\uff1aHealthMonitor \u5185\u552f\u4e00\u8c03\u7528\u70b9\u5c31\u662f\u95e8\u63a7\u91c7\u6837\u65b9\u6cd5\u672c\u8eab\u3002

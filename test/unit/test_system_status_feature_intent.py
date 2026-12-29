@@ -123,6 +123,8 @@ class SystemStatusFeatureIntentTests(SerializerFixtureBase):
             "bool RuntimeFeatureManager::isRuntimeDisabled(",
             "bool RuntimeFeatureManager::shouldEnable(",
             "const char* RuntimeFeatureManager::admissionState(",
+            "bool RuntimeFeatureManager::restoreUserConfig(",
+            "RuntimeFeatureManager::UserConfigSnapshot RuntimeFeatureManager::captureUserConfig(",
         )
         (cls.temp / "system_status_feature_methods.inc").write_text(
             "\n\n".join(definition(manager, signature) for signature in signatures), encoding="utf-8")
@@ -134,6 +136,15 @@ class SystemStatusFeatureIntentTests(SerializerFixtureBase):
 
     def test_absent_panel_does_not_fabricate_intent_or_change_other_features(self):
         self.check(self.binary, "absent")
+
+    def test_shared_bus_admission_matches_current_boot_across_saved_edits(self):
+        self.check(self.binary, "boot-gated")
+
+    def test_board_audio_gate_survives_saved_edits_without_a_false_memory_warning(self):
+        self.check(self.binary, "board-audio")
+        jc = self.compile("system_status_feature_intent_harness.cpp", "system-feature-intent-jc",
+                          ["-DARDUINOJSON_ENABLE_ARDUINO_STRING=0", "-DFASTBEE_BOARD_JC1060P470C=1"])
+        self.check(jc, "board-audio")
 
     def test_allocation_limits_reject_overflow_instead_of_valid_status(self):
         self.check(self.binary, "allocation")

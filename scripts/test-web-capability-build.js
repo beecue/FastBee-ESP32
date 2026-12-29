@@ -13,6 +13,7 @@ const {
     MODAL_CAPABILITY_REQUIREMENTS,
     PAGE_ROOT_CAPABILITY_REQUIREMENTS,
     PROTOCOL_TAB_CAPABILITY_REQUIREMENTS,
+    capabilitiesFromBuildFlags,
     capabilityRuleSatisfied,
     shouldIncludeMenu,
     shouldIncludeAsset
@@ -34,10 +35,21 @@ assert.strictEqual(shouldIncludeMenu('ai', {
     compiledCapabilities: { aiAssistant: false, mcpConfigBridge: true }
 }), false, 'The retired AI workspace must not expose a sidebar menu');
 
+// Unprofiled BLE must be rejected before any publish step.
+const unprofiledBleFlags = [
+    '-DFASTBEE_ENABLE_WEB_SERVER=1',
+    '-DFASTBEE_ENABLE_WEB_STATIC=1',
+    '-DFASTBEE_ENABLE_WEB_API=1',
+    '-DFASTBEE_ENABLE_BLE=1'
+];
+assert.throws(() => capabilitiesFromBuildFlags(unprofiledBleFlags, 'synthetic-ble-only'),
+    /设备扩展要求独立通用板/);
+
 const CASES = [
     {
         environment: 'esp32s3-F16R8',
-        expected: { ota: true, irRemote: true, rfLearn: true },
+        expected: { ota: true, irRemote: true, rfLearn: true,
+            wifiMap: true, sensorTrends: true, engineeringPreview: true, wifiCsi: false, espNow: false },
         expectedRequestConcurrency: 2
     },
     {
@@ -108,6 +120,48 @@ const CASES = [
             '-DFASTBEE_ENABLE_WEB_STATIC=1',
             '-DFASTBEE_ENABLE_WEB_API=1',
             '-DFASTBEE_ENABLE_REMOTE_RESOURCES=1'
+        ],
+        expectedRequestConcurrency: 1
+    },
+    {
+        environment: 'synthetic-camera',
+        expected: { mqtt: false, modbus: false, camera: true, periphExec: true },
+        buildFlags: [
+            '-DFASTBEE_ENABLE_WEB_SERVER=1',
+            '-DFASTBEE_ENABLE_WEB_STATIC=1',
+            '-DFASTBEE_ENABLE_WEB_API=1',
+            '-DFASTBEE_ENABLE_CAMERA=1',
+            '-DFASTBEE_ENABLE_PERIPH_EXEC=1'
+        ],
+        expectedRequestConcurrency: 1
+    },
+    {
+        environment: 'esp32s3-F16R8',
+        expected: {
+            ble: true, auth: true, session: true, webServer: true, webStatic: true, webApi: true,
+            mqtt: false, modbus: false, periphExec: false, wifiCsi: false, espNow: false
+        },
+        buildFlags: [
+            ...unprofiledBleFlags,
+            '-DFASTBEE_ENABLE_AUTH=1',
+            '-DFASTBEE_ENABLE_SESSION=1',
+            '-DFASTBEE_USE_PSRAM=1',
+            '-DFASTBEE_CUSTOM_FEATURES=1',
+            '-DFASTBEE_EXT_PROFILE=3',
+            '-DCORE_DEBUG_LEVEL=1'
+        ],
+        expectedRequestConcurrency: 2
+    },
+    {
+        environment: 'synthetic-measurements',
+        expected: { wifiMap: true, sensorTrends: true, engineeringPreview: true },
+        buildFlags: [
+            '-DFASTBEE_CUSTOM_FEATURES=1', '-DFASTBEE_ENABLE_WEB_SERVER=1',
+            '-DFASTBEE_ENABLE_WEB_STATIC=1', '-DFASTBEE_ENABLE_WEB_API=1',
+            '-DFASTBEE_ENABLE_DEVICE_CONTROL=1', '-DFASTBEE_ENABLE_PERIPH_EXEC=1',
+            '-DFASTBEE_ENABLE_MODBUS=1', '-DFASTBEE_ENABLE_WIFI_MAP=1',
+            '-DFASTBEE_ENABLE_SENSOR_TRENDS=1', '-DFASTBEE_ENABLE_SENSOR_DRIVER=1',
+            '-DFASTBEE_ENABLE_ENGINEERING_PREVIEW=1'
         ],
         expectedRequestConcurrency: 1
     },
@@ -240,6 +294,31 @@ function verifyCase({ environment, expected, buildFlags, expectedRequestConcurre
     assert.deepStrictEqual(extractMenuPages(indexHtml), expectedMenus,
         `${environment}: sidebar menus must match compiled capabilities`);
 
+    const networkHtml = readGzipText('pages/network.html');
+    const networkJs = readGzipText('js/modules/network.js');
+    const ble = manifest.compiledCapabilities.ble;
+    assert.strictEqual(networkHtml.includes('id="ble-provision-card"'), ble, `${environment}: BLE provisioning card`);
+    for (const token of ['setupBleProvision', '/api/ble/provision/status', '/api/ble/provision/start', '/api/ble/provision/stop']) {
+        assert.strictEqual(networkJs.includes(token), ble, `${environment}: BLE provisioning ${token}`);
+    }
+    assert.ok(networkHtml.includes('id="wifi-measure"') && networkJs.includes('wifi-measure'),
+        `${environment}: missing signal comparison`);
+    assert.ok(networkHtml.includes('id="wifi-channels"') && networkJs.includes('wifi-channels'),
+        `${environment}: missing scan channel chart`);
+    const { wifiMap, wifiCsi, sensorTrends, deviceControl } = manifest.compiledCapabilities;
+    assert.strictEqual(networkHtml.includes('id="wifi-csi"'), wifiCsi, environment + ': CSI panel');
+    assert.strictEqual(networkHtml.includes('id="wifi-csi-assist"'), wifiCsi, environment + ': CSI idle assist');
+    assert.strictEqual(networkJs.includes('wifi-csi-assist'), wifiCsi, environment + ': CSI assist handlers');
+    assert.strictEqual(networkJs.includes('/api/network/csi'), wifiCsi, environment + ': CSI actions');
+    assert.strictEqual(networkHtml.includes('id="wifi-map"'), wifiMap, `${environment}: map panel`);
+    assert.strictEqual(networkJs.includes('wifi-points'), wifiMap, `${environment}: map handlers`);
+    if (deviceControl) {
+        for (const moduleId of ['device-control', 'device-control-view']) {
+            const script = readGzipText(`js/modules/${moduleId}.js`);
+            assert.strictEqual(script.includes('_dcBindTrends'), sensorTrends, `${environment}: trends in ${moduleId}`);
+        }
+    }
+
     const peripheralHtml = readGzipText('pages/peripheral.html');
     Object.entries(PAGE_ROOT_CAPABILITY_REQUIREMENTS).forEach(([rootId, rule]) => {
         assert.strictEqual(
@@ -355,6 +434,8 @@ function verifyCase({ environment, expected, buildFlags, expectedRequestConcurre
     assert.deepStrictEqual(moduleSequences['ai-mcp'], manifest.compiledCapabilities.mcpConfigBridge ? [] : undefined,
         `${environment}: MCP initialization must use the scripts already bundled with device-mcp.js`);
     if (manifest.compiledCapabilities.periphExec) {
+        assert.strictEqual(readGzipText('js/modules/periph-exec-sensor.js').includes('pe-engineering-preview'),
+            manifest.compiledCapabilities.engineeringPreview, environment + ': engineering preview');
         const editorSequence = moduleSequences['periph-exec-editor'] || [];
         assert.ok(editorSequence.includes('periph-exec-form'),
             `${environment}: periph exec editor must load the core form`);
@@ -367,6 +448,8 @@ function verifyCase({ environment, expected, buildFlags, expectedRequestConcurre
         assert.ok(!editorSequence.includes('periph-exec-sensor') && !editorSequence.includes('periph-exec-effects'),
             `${environment}: sensor/effects modules must remain on demand`);
         const periphExecCore = readGzipText('js/modules/periph-exec.js');
+        assert.strictEqual(periphExecCore.includes('openCameraRuleDraft'), environment === 'synthetic-camera',
+            environment + ': camera draft must follow the compiled camera capability');
         assert.ok(periphExecCore.includes('periph-exec-sensor') && periphExecCore.includes('periph-exec-effects'),
             `${environment}: periph exec core must route lazy action modules`);
         assert.ok(/registerModule\(["']periph-exec-sensor["']\s*,/.test(readGzipText('js/modules/periph-exec-sensor.js')),
@@ -375,6 +458,16 @@ function verifyCase({ environment, expected, buildFlags, expectedRequestConcurre
             `${environment}: effects extension must register with ModuleLoader`);
     }
     const chunk3 = readGzipText('js/chunk-3-state.js');
+    const camera = environment === 'synthetic-camera';
+    assert.strictEqual(manifest.compiledCapabilities.camera, camera);
+    assert.deepStrictEqual(moduleSequences.camera, camera ? ['camera'] : undefined);
+    for (const token of ['camera-page', 'confirmCameraLeave', 'loadCameraPage', 'updateCameraDeveloperMode']) {
+        assert.strictEqual(chunk3.includes(token), camera, environment + ': ' + token);
+    }
+    if (camera) {
+        assert.ok(readGzipText('pages/camera.html').includes('camera-page'));
+        assert.ok(readGzipText('js/modules/camera.js').includes('loadCameraPage'));
+    }
     assert.ok(!chunk3.includes('peripheral-experiments'),
         `${environment}: state bundle must not reference the removed experiment workspace`);
     const expectedPreloads = ['device-page', 'network-page', 'peripheral-page'];

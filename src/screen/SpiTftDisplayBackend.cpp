@@ -3,7 +3,7 @@
 
 #include "core/FeatureFlags.h"
 
-#if FASTBEE_ENABLE_SCREEN_UI && defined(ARDUINO_ARCH_ESP32)
+#if FASTBEE_ENABLE_SCREEN_UI && defined(ARDUINO_ARCH_ESP32) && !FASTBEE_JC_P4_DISPLAY
 #include <SPI.h>
 #include "core/SpiBusInitializer.h"
 #include <esp_idf_version.h>
@@ -16,7 +16,7 @@
 namespace FastBee {
 namespace Screen {
 
-#if FASTBEE_ENABLE_SCREEN_UI && defined(ARDUINO_ARCH_ESP32)
+#if FASTBEE_ENABLE_SCREEN_UI && defined(ARDUINO_ARCH_ESP32) && !FASTBEE_JC_P4_DISPLAY
 
 namespace {
 
@@ -33,17 +33,34 @@ constexpr uint8_t CMD_RAMWR = 0x2C;
 constexpr uint8_t CMD_MADCTL = 0x36;
 constexpr uint8_t CMD_COLMOD = 0x3A;
 
+bool supportedSpiPanel(const DisplayConfigParams& config) {
+    return strcasecmp(config.backend, "spi_tft") == 0 &&
+           (strcasecmp(config.driver, "st7789") == 0 ||
+#if FASTBEE_ENABLE_ST7796
+            strcasecmp(config.driver, "st7796") == 0 ||
+#endif
+            strcasecmp(config.driver, "ili9341") == 0);
+}
+
 class SpiTftDisplayBackend final : public IDisplayBackend {
 public:
     bool begin(const DisplayConfigParams& config, String& error) override {
-        if (strcasecmp(config.backend, "spi_tft") != 0 ||
-            (strcasecmp(config.driver, "st7789") != 0 &&
-             strcasecmp(config.driver, "ili9341") != 0)) {
+        if (!supportedSpiPanel(config)) {
             error = "SCREEN_DISPLAY_BACKEND_UNSUPPORTED";
             return false;
         }
         const uint16_t shortSide = std::min(config.width, config.height);
         const uint16_t longSide = std::max(config.width, config.height);
+#if FASTBEE_ENABLE_ST7796
+        const bool st7796 = strcasecmp(config.driver, "st7796") == 0;
+        if (st7796) {
+            // The shared profile also checks the clock (TSCYCW >=66 ns).
+            if (!config.matchesSt7796() || config.rotation > 3 || config.colorDepth != 16) {
+                error = "SCREEN_DISPLAY_ST7796_PROFILE_INVALID";
+                return false;
+            }
+        } else
+#endif
         if (shortSide == 0 || shortSide > 240 || longSide > 320) {
             error = "SCREEN_DISPLAY_DIMENSIONS_UNSUPPORTED";
             return false;
@@ -58,14 +75,39 @@ public:
             error = "SCREEN_DISPLAY_ACTIVE: stop before reinitialization";
             return false;
         }
+        int8_t miso = -1;
+#if FASTBEE_ENABLE_SCREEN_UI && CHIP_IS_ESP32S3 && !FASTBEE_BOARD_OSPTEK_4PRO
+        if (config.usesXpt2046()) {
+            if (!config.xptCalibrationValid()) {
+                error = "DISPLAY_XPT2046_INVALID";
+                return false;
+            }
+            miso = config.touchMiso;
+        }
+#endif
         if (!SpiBusInitializer::instance().acquire(
-                this, static_cast<int8_t>(config.sclk), -1,
+                this, static_cast<int8_t>(config.sclk), miso,
                 static_cast<int8_t>(config.mosi), static_cast<int8_t>(config.cs), error,
                 ResourceConsumerRole::Display)) {
             return false;
         }
         _leaseAcquired = true;
         _config = config;
+#if FASTBEE_ENABLE_SCREEN_UI && CHIP_IS_ESP32S3 && !FASTBEE_BOARD_OSPTEK_4PRO
+        if (config.usesXpt2046()) {
+            if (!SpiBusInitializer::instance().acquire(
+                    &_touchLease, config.sclk, miso, config.mosi, config.touchCs,
+                    error, ResourceConsumerRole::Touch)) {
+                String cleanup;
+                if (SpiBusInitializer::instance().release(this, cleanup)) _leaseAcquired = false;
+                return false;
+            }
+            _touchLease = true;
+            pinMode(config.touchCs, OUTPUT);
+            digitalWrite(config.touchCs, HIGH);
+            if (config.touchInt >= 0) pinMode(config.touchInt, INPUT);
+        }
+#endif
         _sleeping = false;
         _st7789 = strcasecmp(config.driver, "st7789") == 0;
         _nativeWidth = config.width;
@@ -97,7 +139,11 @@ public:
         }
 
         hardwareReset();
-        const bool initialized = _st7789 ? initializeSt7789() : initializeIli9341();
+        const bool initialized =
+#if FASTBEE_ENABLE_ST7796
+            st7796 ? initializeSt7796() :
+#endif
+            _st7789 ? initializeSt7789() : initializeIli9341();
         if (!initialized) {
             error = "SCREEN_CONTROLLER_INIT_FAILED";
             end();
@@ -145,8 +191,15 @@ public:
             _backlightAttached = false;
             _backlightCleanupFailed = false;
         }
+#if FASTBEE_ENABLE_SCREEN_UI && CHIP_IS_ESP32S3 && !FASTBEE_BOARD_OSPTEK_4PRO
+        if (_touchLease) {
+            if (!SpiBusInitializer::instance().release(&_touchLease, error)) return false;
+            pinMode(_config.touchCs, INPUT);
+            _touchLease = false;
+        }
+#endif
         if (!SpiBusInitializer::instance().release(this, error)) return false;
-        releaseExclusivePins();
+        if (_spi) releaseExclusivePins();  // An early CS lease failure never touched these pins.
         // Do not call SPI.end(): W5500 host ownership is not coordinated.
         _leaseAcquired = false;
         _ready = false;
@@ -155,6 +208,9 @@ public:
         return true;
     }
 
+#if FASTBEE_ENABLE_SCREEN_UI && CHIP_IS_ESP32S3 && !FASTBEE_BOARD_OSPTEK_4PRO
+    const void* touchSpiOwner() const override { return _touchLease ? &_touchLease : nullptr; }
+#endif
     bool ready() const override { return _ready; }
     void snapshotBacklightResource(BacklightResourceSnapshot& result) const override {
         result = {}; result.available = true; result.retained = _backlightAttached;
@@ -242,7 +298,7 @@ public:
         if (!operation.locked() || !canTransfer() || !_ready) return false;
         if (!writeCommand(sleeping ? CMD_SLPIN : CMD_SLPOUT, nullptr, 0)) return false;
         delay(sleeping ? 5 : 120);
-        if (!applyBrightness(_brightness, sleeping)) {
+        if (_config.backlight >= 0 && !applyBrightness(_brightness, sleeping)) {
             writeCommand(_sleeping ? CMD_SLPIN : CMD_SLPOUT, nullptr, 0);
             delay(_sleeping ? 5 : 120);
             return false;
@@ -381,6 +437,26 @@ private:
         return true;
     }
 
+#if FASTBEE_ENABLE_ST7796
+    bool initializeSt7796() {
+        // ST7796S, 320x480 BGR glass. Keep the controller's 480-line default
+        // and panel-specific factory voltages/gamma. This path uses DCS only.
+        if (!writeCommand(CMD_SWRESET, nullptr, 0)) return false;
+        delay(150);
+        if (!writeCommand(CMD_SLPOUT, nullptr, 0)) return false;
+        delay(120);
+        const uint8_t memoryAccess = madctl();
+        const uint8_t colorMode = 0x55;  // 16-bit RGB565, MSB first.
+        if (!writeCommand(CMD_MADCTL, &memoryAccess, 1) ||
+            !writeCommand(CMD_COLMOD, &colorMode, 1) ||
+            !writeCommand(CMD_INVOFF, nullptr, 0) ||
+            !writeCommand(CMD_NORON, nullptr, 0) ||
+            !writeCommand(CMD_DISPON, nullptr, 0)) return false;
+        delay(120);
+        return canTransfer();
+    }
+#endif
+
     bool initializeIli9341() {
         if (!writeCommand(CMD_SWRESET, nullptr, 0)) return false;
         delay(120);
@@ -442,6 +518,9 @@ private:
     bool _sleeping = false;
     uint8_t _brightness = 100;
     bool _ready = false;
+#if FASTBEE_ENABLE_SCREEN_UI && CHIP_IS_ESP32S3 && !FASTBEE_BOARD_OSPTEK_4PRO
+    bool _touchLease = false;
+#endif
     bool _leaseAcquired = false;
 };
 
@@ -452,17 +531,20 @@ private:
 std::unique_ptr<IDisplayBackend> createDisplayBackend(
         const DisplayConfigParams& config, String& error) {
 #if FASTBEE_ENABLE_SCREEN_UI && defined(ARDUINO_ARCH_ESP32)
+#if FASTBEE_JC_P4_DISPLAY
+    // Fixed wiring. Never fall back to an SPI/RGB pin map on this board.
+    return createJcDisplayBackend(config, error);
+#else
     if (strcasecmp(config.backend, "rgb") == 0) {
         return createRgbDisplayBackend(config, error);
     }
-    if (strcasecmp(config.backend, "spi_tft") == 0 &&
-        (strcasecmp(config.driver, "st7789") == 0 ||
-         strcasecmp(config.driver, "ili9341") == 0)) {
+    if (supportedSpiPanel(config)) {
         std::unique_ptr<IDisplayBackend> backend(new (std::nothrow) SpiTftDisplayBackend());
         if (!backend) error = "SCREEN_DISPLAY_ALLOCATION_FAILED";
         return backend;
     }
     error = "SCREEN_DISPLAY_BACKEND_UNSUPPORTED";
+#endif
 #else
     (void)config;
     error = "SCREEN_UI_NOT_AVAILABLE_ON_TARGET";

@@ -1,0 +1,136 @@
+{
+  "schemaVersion": 1,
+  "boardId": "ecm50-a",
+  "deploymentAllowed": false,
+  "extensions": [
+    {
+      "id": "air",
+      "title": "TVOC、甲醛及颗粒物",
+      "features": [
+        "modbus"
+      ],
+      "select": {
+        "tasks": [
+          1,
+          2,
+          3
+        ]
+      },
+      "limits": "复用同一环境采集规则，独立核实 2～4 站，重点复查站 4 超时。"
+    },
+    {
+      "id": "leak",
+      "title": "漏水控制器",
+      "features": [
+        "modbus"
+      ],
+      "select": {
+        "tasks": [
+          0
+        ],
+        "rules": [
+          "s3_modbus_water_leak"
+        ]
+      },
+      "limits": "仅包含站 1 只读轮询。"
+    },
+    {
+      "id": "soil",
+      "title": "土壤湿度与温度",
+      "features": [],
+      "select": {
+        "peripherals": [
+          "ai_soil_humidity",
+          "ai_soil_temp"
+        ],
+        "rules": [
+          "s3_collect_inputs"
+        ]
+      },
+      "limits": "样例 GPIO6/7 与部分资料 GPIO1/11 冲突，必须先实测，禁止自动绑定。4～20 mA、150 Ω 均待实物标定。",
+      "evidence": [
+        {
+          "date": "2026-09-30",
+          "scope": "历史 ADC 与换算通过，不证明湿度精度。",
+          "reportSha256": "f37297836637cf3eaeb1b0a3c52c663d00b773c800dda7f87326497fc1be6334"
+        }
+      ]
+    },
+    {
+      "id": "di",
+      "title": "互补数字输入",
+      "features": [],
+      "select": {
+        "peripherals": [
+          "di1",
+          "di2"
+        ]
+      },
+      "limits": "GPIO4/5 历史静态值不等于已验边沿或接线。"
+    },
+    {
+      "id": "do",
+      "title": "光电联动与平台输出",
+      "features": [],
+      "select": {
+        "peripherals": [
+          "do1",
+          "do2"
+        ],
+        "rules": [
+          "s3_photoelectric_relay_toggle",
+          "s3_platform_do1",
+          "s3_platform_do2"
+        ]
+      },
+      "limits": "需选择 di 并核实 GPIO15/16 极性、上电和负载。光电只联动 DO1。",
+      "requires": [
+        "di"
+      ],
+      "evidence": [
+        {
+          "date": "2026-10-16",
+          "scope": "原 DO1 初值已更正，原始配置重启后可读回。",
+          "reportSha256": "1d5b66af3245cb3f56e30d4e64f2192816079ca53e4e91b007c25f42cfb1bb7f"
+        }
+      ]
+    },
+    {
+      "id": "nc",
+      "title": "站 6 常闭负载参考",
+      "features": [
+        "modbus"
+      ],
+      "select": {
+        "devices": [
+          "modbus_relay"
+        ],
+        "rules": [
+          "s3_modbus_relay",
+          "s3_modbus_relay_boot_off",
+          "s3_modbus_relay_nc_keep_off",
+          "s3_modbus_relay_off"
+        ]
+      },
+      "limits": "开关及两条保护规则成组保留。启动触发曾丢失，不能依赖轮询兜底证明灯已熄灭。",
+      "evidence": [
+        {
+          "date": "2026-10-16",
+          "scope": "60 秒兜底和持久化已验，仅限原机，灯实物待验。",
+          "reportSha256": "fbb5e72a7c1289408ba2a70ed837777a1e2c9503865e3f523d23750b5c673278"
+        }
+      ]
+    },
+    {
+      "id": "run-led",
+      "title": "运行指示灯",
+      "features": [],
+      "select": {
+        "peripherals": [
+          "run_led"
+        ]
+      },
+      "limits": "确认 GPIO21 及上电极性。"
+    }
+  ]
+}

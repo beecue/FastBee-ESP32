@@ -36,6 +36,11 @@ class LegacySensorQualityTests(unittest.TestCase):
         guard = cpp_function(source, 'struct LegacyAdcPinGuard')
         production = production.replace(guard, guard + ';', 1)
         template = (ROOT/'test/unit/cpp/legacy_sensor_quality_harness.cpp.in').read_text(encoding='utf-8')
+        for name in ('DHT_STALE_CACHE_WINDOW_MS', 'SENSOR_FAILURE_BACKOFF_INITIAL_MS',
+                     'SENSOR_FAILURE_BACKOFF_MAX_MS'):
+            prefix = 'static constexpr uint32_t ' + name + ' = '
+            declaration, = (line for line in source.splitlines() if line.startswith(prefix))
+            template = template.replace('// @' + name + '@', declaration)
         cls.temp = tempfile.TemporaryDirectory(prefix='fastbee-legacy-quality-')
         cls.addClassCleanup(cls.temp.cleanup)
         folder = Path(cls.temp.name)
@@ -53,7 +58,7 @@ class LegacySensorQualityTests(unittest.TestCase):
         self.assertEqual(run.returncode,0,run.stdout+run.stderr)
 
 
-for _mode in ('dht_cache','dht_stale','dht_type','dht_wrap','dht_invalid_field','ds_index',
+for _mode in ('dht_try_lock','adc_overflow','node_failure','dht_replacement_failure','dht_cache','dht_stale','dht_failed_pair','dht_type','dht_wrap','dht_invalid_field','ds_index',
               'ds_stale','ds_zero','ds_wrap','ds_invalid','ds_pending','ds_release','ds_rollback',
               'ds_removed','ds_address','ds_slow','ds_disabled','ds_recovery',
               'ds_public_wait','ds_public_release','ds_public_reinit','ds_public_slow','ds_public_multiple',

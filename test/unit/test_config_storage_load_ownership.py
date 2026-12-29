@@ -21,7 +21,8 @@ class ConfigStorageLoadOwnershipTests(unittest.TestCase):
         before = hashlib.sha256(source.read_bytes()).hexdigest()
         text = source.read_text(encoding='utf-8')
         production = '\n'.join(method(text, signature) for signature in (
-            'bool verifyJsonFile(', 'bool ConfigStorage::loadJSONConfigImpl('))
+            'bool verifyJsonFile(', 'bool ConfigStorage::loadJSONConfigImpl(',
+            'ConfigStorage::JsonLoad ConfigStorage::loadJSONConfigChecked('))
         oracle = (ROOT / 'test/unit/cpp/config_storage_load_before.inc').read_text(encoding='utf-8')
         template = (ROOT / 'test/unit/cpp/config_storage_load_ownership_harness.cpp.in').read_text(encoding='utf-8')
         with tempfile.TemporaryDirectory(prefix='fastbee-config-load-') as temporary:
@@ -41,7 +42,7 @@ class ConfigStorageLoadOwnershipTests(unittest.TestCase):
                     run = subprocess.run([str(binary)], capture_output=True, text=True, env=environment, timeout=20)
                     self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
                     result = json.loads(run.stdout)
-                    self.assertEqual(result['cases'], 7)
+                    self.assertEqual(result['cases'], 8)
                     self.assertEqual(result['coldReadOpens'], 1 + cache)
                     self.assertLess(result['ownershipPeakBytes'], result['copyPeakBytes'])
                     print(run.stdout.strip())

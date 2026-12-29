@@ -11,6 +11,9 @@
 #include "core/FeatureFlags.h"
 #include "core/ResourceProfile.h"
 #include "core/PeripheralConfig.h"
+#if FASTBEE_ENABLE_CAMERA
+#include "core/CameraPeripheral.h"
+#endif
 #include "core/PeripheralResourcePlanner.h"
 #include "core/Pca9685ConfigSupport.h"
 #include "core/RtcBootSeedConfig.h"
@@ -48,7 +51,7 @@ struct FileUtils {
  }
 };
 struct PeripheralManager {
- int _mutex=0;bool _configurationImportPending=false;uint64_t _configurationReviewVersion=7;
+ int _mutex=0;bool _configurationImportPending=false;bool _configurationReadOnly=false;uint64_t _configurationReviewVersion=7;
  std::map<String,PeripheralConfig> peripherals;
  bool validateConfig(const PeripheralConfig& config,String&,bool running){
   assert(!running);return !config.id.isEmpty()&&!config.name.isEmpty();
@@ -63,8 +66,16 @@ struct PeripheralManager {
 };
 HELPERS
 METHODS
+#if FASTBEE_ENABLE_CAMERA
+#include "camera_slot.h"
+#endif
 int main(int argc,char**argv){
  assert(argc==2);const std::string mode=argv[1];
+#if FASTBEE_ENABLE_CAMERA
+ if(mode=="camera"){checkCameraSlot();return 0;}
+#else
+ assert(!isPeripheralTypeImplemented(PeripheralType::CAMERA));
+#endif
  PeripheralManager manager;JsonDocument doc;String error;
  assert(!deserializeJson(doc,R"({"peripherals":[{"id":"out","name":"Output","type":12,"enabled":false,"pins":[4],"params":{}}]})"));
  auto entry=doc["peripherals"][0].as<JsonObject>();
@@ -88,6 +99,14 @@ int main(int argc,char**argv){
  if(mode=="busy")busy=true;
  FastBee::PreflightContext context;context.uart0ConsoleActive=false;context.usbSerialJtagActive=false;
  FastBee::PreflightResult result;std::vector<PeripheralConfig> candidates;
+ if(mode=="readonly"){
+  manager._configurationReadOnly=true;
+  assert(!manager.prepareConfigurationImport(doc,candidates,context,result,error));
+  assert(error=="CONFIG_INCOMPATIBLE_READ_ONLY");
+  assert(!manager.commitConfigurationImport(doc,7,error));
+  assert(error=="CONFIG_INCOMPATIBLE_READ_ONLY"&&!manager.saveConfiguration());
+  assert(LittleFS.files.at(PERIPHERAL_CONFIG_FILE)=="OLD");return 0;
+ }
  const bool prepared=manager.prepareConfigurationImport(doc,candidates,context,result,error);
  const bool invalid=mode=="unknown"||mode=="narrow"||mode=="nul"||mode=="duplicate"||mode=="pin_conflict"||
                     mode=="capacity"||mode=="external_conflict"||mode=="missing_reference"||mode=="busy";

@@ -10,6 +10,9 @@
 #include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
+#if FASTBEE_ENABLE_SD_AUDIO || FASTBEE_ENABLE_SD_BACKGROUND
+#include <strings.h>
+#endif
 
 namespace {
 constexpr const char* SD_SANDBOX_ROOT = "/fastbee";
@@ -66,6 +69,9 @@ void SDCardManager::setErrorLocked(const String& errorMsg) {
 }
 
 void SDCardManager::recordIoFailureLocked(const String& errorMsg) {
+#if FASTBEE_ENABLE_SD_AUDIO || FASTBEE_ENABLE_SD_BACKGROUND
+    if (!_status.recoverySuggested) invalidateAllMediaLocked();
+#endif
     _status.capacityValid = false;
     _status.recoverySuggested = true;
     if (_status.ioFailures != UINT32_MAX) ++_status.ioFailures;
@@ -141,6 +147,9 @@ bool SDCardManager::configureAndMount(const String& ownerId, uint8_t sckPin,
         errorMsg = "SPI_BUSY: SD configuration retained";
         return false;
     }
+#if FASTBEE_ENABLE_SD_AUDIO || FASTBEE_ENABLE_SD_BACKGROUND
+    invalidateAllMediaLocked();
+#endif
     if (_status.mounted) SD.end();
     _status.capacityValid = false;
     _status.mounted = false;
@@ -258,6 +267,9 @@ bool SDCardManager::recover(const String& ownerId, String& errorMsg) {
     if (_recordingGeneration == UINT64_MAX || _recordingRecovery == UINT64_MAX) {
         errorMsg = "SD_RECORD_GENERATION_EXHAUSTED"; return false;
     }
+#if FASTBEE_ENABLE_SD_AUDIO || FASTBEE_ENABLE_SD_BACKGROUND
+    invalidateAllMediaLocked();
+#endif
     ++_recordingGeneration;
     _status.recoverySuggested = true;
     _status.capacityValid = false;
@@ -302,6 +314,9 @@ bool SDCardManager::unmount(const String& ownerId, String* errorMsg,
         if (errorMsg) *errorMsg = "SPI_BUSY: SD mount retained";
         return false;
     }
+#if FASTBEE_ENABLE_SD_AUDIO || FASTBEE_ENABLE_SD_BACKGROUND
+    invalidateAllMediaLocked();
+#endif
     if (_status.mounted) SD.end();
     _status.capacityValid = false;
     _status.mounted = false;
@@ -537,6 +552,9 @@ bool SDCardManager::writeFile(const String& path, const uint8_t* data,
             return false;
         }
     }
+#if FASTBEE_ENABLE_SD_AUDIO || FASTBEE_ENABLE_SD_BACKGROUND
+    invalidateMediaLocked(normalized);
+#endif
     _status.capacityValid = false; // A failed/partial write may already have changed storage.
     File file = SD.open(normalized, append ? FILE_APPEND : FILE_WRITE, true);
     if (!file) {
@@ -590,6 +608,9 @@ bool SDCardManager::removeFile(const String& path, String& errorMsg, const Strin
     }
     const bool directory = target && target.isDirectory();
     target.close();
+#if FASTBEE_ENABLE_SD_AUDIO || FASTBEE_ENABLE_SD_BACKGROUND
+    invalidateMediaLocked(normalized);
+#endif
     _status.capacityValid = false;
     const bool removed = directory ? SD.rmdir(normalized) : SD.remove(normalized);
     if (!removed) {
@@ -601,3 +622,138 @@ bool SDCardManager::removeFile(const String& path, String& errorMsg, const Strin
     _status.lastError = "";
     return true;
 }
+
+#if FASTBEE_ENABLE_SD_AUDIO || FASTBEE_ENABLE_SD_BACKGROUND
+namespace {
+// Writers hold the SD mutex. UINT32_MAX permanently blocks new use until
+// reboot, rather than making an old queued request current again on wrap.
+void revokeMedia(std::atomic<uint32_t>& revision) {
+    const auto current = revision.load(std::memory_order_relaxed);
+    if (current != UINT32_MAX) revision.store(current + 1U, std::memory_order_release);
+}
+}
+
+uint32_t SDCardManager::mediaRevision(FastBee::SdMedia::Kind kind) const {
+    switch (kind) {
+#if FASTBEE_ENABLE_SD_BACKGROUND
+        case FastBee::SdMedia::Kind::Background: return _backgroundRevision.load(std::memory_order_acquire);
+#endif
+#if FASTBEE_ENABLE_SD_AUDIO
+        case FastBee::SdMedia::Kind::Music: return _musicRevision.load(std::memory_order_acquire);
+#endif
+        default: return 0;
+    }
+}
+
+void SDCardManager::invalidateAllMediaLocked() {
+#if FASTBEE_ENABLE_SD_BACKGROUND
+    revokeMedia(_backgroundRevision);
+#endif
+#if FASTBEE_ENABLE_SD_AUDIO
+    revokeMedia(_musicRevision);
+#endif
+}
+
+void SDCardManager::invalidateMediaLocked(const String& path) {
+    // Only the two fixed root files are media. Ignore FAT case, /./ and
+    // trailing periods, but don't invalidate a root song for /album/music.wav.
+    constexpr size_t prefix = sizeof("/fastbee/") - 1;
+    if (path.length() <= prefix || !path.startsWith("/fastbee/")) return;
+    const char* leaf = path.c_str() + prefix;
+    while (leaf[0] == '.' && leaf[1] == '/') leaf += 2;
+    size_t size = std::strlen(leaf);
+    while (size && leaf[size - 1] == '.') --size;
+#if FASTBEE_ENABLE_SD_BACKGROUND
+    if (size == 6 && !strncasecmp(leaf, "bg.rgb", size)) revokeMedia(_backgroundRevision);
+#endif
+#if FASTBEE_ENABLE_SD_AUDIO
+    if (size == 9 && !strncasecmp(leaf, "music.wav", size)) revokeMedia(_musicRevision);
+#endif
+}
+
+bool SDCardManager::bindMedia(FastBee::SdMedia::Source& source, bool* busyBeforeIo) const {
+    if (busyBeforeIo) *busyBeforeIo = false;
+    if (source.generation || source.revision || source.bytes || !mutexHandle()) return false;
+    SDMutexGuard guard(mutexHandle(), 0);
+    if (!guard.locked()) {
+        if (busyBeforeIo) *busyBeforeIo = true;
+        return false;
+    }
+    if (!_status.configured || !_status.mounted ||
+        _status.ownerId.isEmpty() || _status.recoverySuggested || _recordingGeneration == UINT64_MAX)
+        return false;
+    const uint32_t revision = mediaRevision(source.kind);
+    if (!revision || revision == UINT32_MAX) return false;
+    FastBee::SpiBusObservation bus;
+    if (!bus.locked()) {
+        if (busyBeforeIo) *busyBeforeIo = !bus.unused();
+        return false;
+    }
+    if (!FastBee::SpiBusInitializer::instance().isAcquired(this, 0) || !SPI.bus()) return false;
+    source = {source.kind, _recordingGeneration, revision};
+    return true;
+}
+
+bool SDCardManager::mediaCurrent(const FastBee::SdMedia::Source& source) const {
+    // Every mount transition revokes both revisions before touching the card.
+    return source.generation && source.revision && source.revision != UINT32_MAX &&
+           mediaRevision(source.kind) == source.revision;
+}
+
+bool SDCardManager::readMedia(FastBee::SdMedia::Source& source, uint32_t offset,
+                              uint8_t* out, size_t len, bool* busyBeforeIo) {
+    using namespace FastBee::SdMedia;
+    if (busyBeforeIo) *busyBeforeIo = false;
+    if (!out || !len || len > MaxChunk || !mutexHandle()) return false;
+    const char* path = nullptr;
+    switch (source.kind) {
+#if FASTBEE_ENABLE_SD_BACKGROUND
+        case Kind::Background: path = "/fastbee/bg.rgb"; break;
+#endif
+#if FASTBEE_ENABLE_SD_AUDIO
+        case Kind::Music: path = "/fastbee/music.wav"; break;
+#endif
+        default: return false;
+    }
+    // The background reader can defer contention without blocking touch. A busy
+    // result means no file call was made, never retry after an uncertain read.
+    const uint32_t waitMs = source.kind == Kind::Background ? 0 : 15;
+    SDMutexGuard guard(mutexHandle(), waitMs);
+    if (!guard.locked()) {
+        if (busyBeforeIo) *busyBeforeIo = true;
+        return false;
+    }
+    const uint32_t revision = mediaRevision(source.kind);
+    const bool fresh = !source.generation && !source.revision && !source.bytes && !offset;
+    if (_status.ownerId.isEmpty() || _status.recoverySuggested ||
+        _recordingGeneration == UINT64_MAX || !revision || revision == UINT32_MAX ||
+        (!fresh && (source.generation != _recordingGeneration || source.revision != revision)) ||
+        (!source.bytes && offset)) return false;
+    FastBee::SpiBusOperation operation(waitMs);
+    if (!operation.locked()) {
+        if (busyBeforeIo) *busyBeforeIo = true;
+        return false;
+    }
+    String error;
+    if (!requireMountedLocked(error)) return false;
+    File file = SD.open(path, FILE_READ);
+    if (!file) return false;
+    const size_t bytes = file.size();
+    const int64_t modified = file.getLastWrite();
+    const size_t limit = source.kind == Kind::Music ? MaxPcm + MaxChunk : MaxPixels * 2 + HeaderBytes;
+    const bool match = !file.isDirectory() && bytes <= limit && offset <= bytes && len <= bytes - offset &&
+                       (!source.bytes || (source.bytes == bytes && source.modified == modified));
+    const bool complete = match && (!offset || file.seek(offset)) &&
+                          file.read(out, len) == len && file.size() == bytes;
+    file.close();
+    if (!complete) {
+        if (match) recordIoFailureLocked("SD_MEDIA_READ_INCOMPLETE");
+        return false;
+    }
+    source.generation = _recordingGeneration;
+    source.revision = revision;
+    source.bytes = bytes;
+    source.modified = modified;
+    return true;
+}
+#endif

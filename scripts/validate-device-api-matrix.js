@@ -158,19 +158,30 @@ function normalizeApiPath(value) {
     return pathOnly;
 }
 
-function collectRegisteredApiPaths() {
+function collectRegisteredApiPaths(dir = HANDLER_DIR) {
     const files = [];
-    walk(HANDLER_DIR, files);
+    walk(dir, files);
     const exact = new Set();
     const prefixes = new Set();
+    const methods = new Set();
 
     files.forEach((filePath) => {
         const text = fs.readFileSync(filePath, 'utf8');
+        // Camera routes are registered through local lambdas. Match the
+        // actual server call and its method, not arbitrary URL literals.
+        const wrappers = new Map();
+        for (const match of text.matchAll(/^\s*auto\s+(cameraGet|cameraPost)\s*=\s*\[[^\]]*\]\([^)]*\)\s*\{\s*server->on\(\s*path\s*,\s*HTTP_(GET|POST)\s*,/gm)) {
+            wrappers.set(match[1], match[2]);
+        }
+        for (const match of text.matchAll(/^\s*(cameraGet|cameraPost)\(\s*"(\/api\/camera\/[^"]+)"\s*,/gm)) {
+            if (wrappers.has(match[1])) methods.add(wrappers.get(match[1]) + ' ' + match[2]);
+        }
         const patterns = [
             { regex: /server->on\s*\(\s*"([^"]+)"/g, prefix: false },
             { regex: /server->on\s*\(\s*AsyncURIMatcher::exact\s*\(\s*"([^"]+)"/g, prefix: false },
             { regex: /server->on\s*\(\s*AsyncURIMatcher::prefix\s*\(\s*"([^"]+)"/g, prefix: true },
             { regex: /new\s+AsyncCallbackJsonWebHandler\s*\(\s*"([^"]+)"/g, prefix: false },
+            { regex: /new\s+AsyncCallbackJsonWebHandler\s*\(\s*AsyncURIMatcher::exact\s*\(\s*"([^"]+)"\s*\)\s*,/g, prefix: false },
             { regex: /AsyncEventSource\s+\w+\s*\(\s*"([^"]+)"/g, prefix: false }
         ];
 
@@ -186,11 +197,12 @@ function collectRegisteredApiPaths() {
         });
     });
 
-    return { exact, prefixes };
+    return { exact, prefixes, methods };
 }
 
-function routeExists(pathValue, registered) {
+function routeExists(pathValue, registered, method) {
     const matrixPath = normalizeApiPath(pathValue);
+    if (registered.methods.has(method + ' ' + matrixPath)) return true;
     if (registered.exact.has(matrixPath)) return true;
     for (const prefix of registered.prefixes) {
         if (matrixPath === prefix || matrixPath.startsWith(prefix)) return true;
@@ -221,7 +233,7 @@ function validateCheck(check, index, issues, registered, names) {
     }
     if (!pathValue.startsWith('/api/')) {
         issues.push(`${label} (${name || 'unnamed'}): path must start with /api/`);
-    } else if (!routeExists(pathValue, registered)) {
+    } else if (!routeExists(pathValue, registered, method)) {
         issues.push(`${label} (${name}): path '${normalizeApiPath(pathValue)}' is not registered by network handlers`);
     }
 
@@ -383,4 +395,5 @@ function main() {
     console.log(`FastBee device API matrix OK: checks=${checks.length}, semantics=${semanticCount}, capabilityConditions=${REQUIRED_CAPABILITY_CHECKS.length}`);
 }
 
-main();
+if (require.main === module) main();
+module.exports = { collectRegisteredApiPaths, routeExists };

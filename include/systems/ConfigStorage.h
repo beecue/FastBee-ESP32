@@ -60,6 +60,9 @@ public:
     // a dirty debounced cache entry. Does not apply a live runtime graph.
     bool saveImportedJSONConfig(const String& filename, const JsonDocument& config);
     bool loadJSONConfig(const String& filename, JsonDocument& config);
+    // 仅 Missing / Invalid 允许调用方初始化或重建配置。Unavailable 须保留两代文件。
+    enum class JsonLoad : uint8_t { Ok, Missing, Invalid, Unavailable };
+    JsonLoad loadJSONConfigChecked(const String& filename, JsonDocument& config);
     // Compare and replace only MQTT, preserving the latest sibling sections.
     // Busy, conflict, malformed/failed storage return false without a new write.
     bool compareExchangeMqttConfig(JsonVariantConst expected, JsonVariantConst desired);
@@ -84,7 +87,8 @@ public:
     bool loadProtocolSection(const String& section, JsonDocument& outDoc);
 
     // 通用分段加载：从任意 JSON 文件中仅反序列化指定顶层 section（使用 ArduinoJson Filter）
-    // 适用于任何大配置文件的按需加载，降低堆峰值
+    // 文件正常时按需解析。缺节、类型不符或资源不足不回滚，失败保留原 outDoc。
+    // 主文件缺失或损坏时才尝试恢复，恢复需额外内存验证整份备份。
     // 返回 outDoc 结构保持 { "<section>": { ... } }，调用方按 outDoc[section] 访问
     bool loadConfigSection(const char* filename, const String& section, JsonDocument& outDoc);
 
@@ -96,7 +100,7 @@ public:
 
 private:
     bool saveJSONConfigImpl(const String& filename, const JsonDocument& config, bool forceImmediate = false);
-    bool loadJSONConfigImpl(const String& filename, JsonDocument& config);
+    bool loadJSONConfigImpl(const String& filename, JsonDocument& config, JsonLoad* failure = nullptr);
     ConfigStorage();  // 私有构造（Meyers' Singleton）
     bool initializeInternal();
 

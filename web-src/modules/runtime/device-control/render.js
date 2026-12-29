@@ -141,6 +141,157 @@
             return html;
         },
 
+        /* sensor-trends:start */
+        // The controls snapshot holds one configuration generation. SSE events
+        // lack that identity, so they may update plots but never form a pair.
+        _dcTrendSources(data, snapshotStart) {
+            const groups = new Map();
+            for (const rule of this._dcControlRules(data)) {
+                for (const s of rule.sensors || []) {
+                    const id = s.periphId;
+                    const channel = ['temperature', 'humidity'].findIndex(k => s.key === id + '_' + k);
+                    if (!id || channel < 0) continue;
+                    if (!groups.has(id)) groups.set(id, [null, null]);
+                    groups.get(id)[channel] = { ...s, _dcSampleReceivedAt: snapshotStart };
+                }
+            }
+            return groups;
+        },
+
+        _dcBindTrends(content, groups, snapshotStart) {
+            const header = content.querySelector('.dc-header-card');
+            if (!header || !groups.size) return;
+            const panel = document.createElement('details');
+            panel.style.padding = '10px';
+            panel.innerHTML = '<summary style="cursor:pointer">温湿度波形与露点</summary><select aria-label="监测外设" style="max-width:100%"></select> <output></output><div></div><div></div><button type="button" class="fb-btn fb-btn-sm" disabled>导出波形 CSV</button>';
+            header.append(panel);
+            const [, select, dew, temp, humidity, csv] = panel.children;
+            const note = document.createElement('small');
+            note.setAttribute('role', 'status');
+            panel.append(note);
+            for (const id of groups.keys()) select.add(new Option(id, id));
+            let plots = [[], []], expiry;
+            const freshUntil = [0, 0];
+            csv.onclick = () => {
+                if (!panel.open || !panel.isConnected || document.hidden) return;
+                // 按设备采样时刻排列，缺测留空，不插值或用 SSE 计算露点。
+                const rows = new Map();
+                const now = this._dcSampleNow();
+                note.textContent = '';
+                plots.forEach((points, i) => {
+                    if (now >= freshUntil[i]) {
+                        if (points.length) note.textContent = '已忽略过期通道';
+                        return;
+                    }
+                    for (const {time, v} of points) {
+                        if (!rows.has(time)) rows.set(time, [time, null, null]);
+                        rows.get(time)[i + 1] = v;
+                    }
+                });
+                if (!rows.size) {
+                    note.textContent = '无有效样本，请等待新数据';
+                    csv.disabled = true;
+                    return;
+                }
+                const a = document.createElement('a');
+                a.download = 'sensor-trends.csv';
+                const data = [...rows.values()].sort((a, b) => a[0] - b[0]).slice(-120);
+                a.href = URL.createObjectURL(new Blob(['sample_ms,temperature_C,humidity_pct\r\n', data.join('\r\n')], {type: 'text/csv'}));
+                try { a.click(); } finally { setTimeout(() => URL.revokeObjectURL(a.href), 0); }
+            };
+            const clearDew = () => {
+                clearTimeout(expiry);
+                dew.textContent = groups.get(select.value).includes(null)
+                    ? '露点 -- · 需温湿度双通道' : '露点 -- · 刷新查看同帧读数';
+            };
+            const draw = (i, s) => {
+                const points = plots[i];
+                const target = i ? humidity : temp;
+                const text = this._dcMonitorValue(s);
+                const v = /^-?\d+(?:\.\d+)?$/.test(text) ? Number(text) : NaN;
+                const time = s.sampledAtMs;
+                const last = points.at(-1);
+                const remaining = this._dcSampleRemaining(s);
+                const valid = Number.isSafeInteger(time) && time >= 0 && remaining > 0 &&
+                    s.valid === true && s.quality === 'good' &&
+                    (i ? ['%', '%RH'].includes(s.unit) && v > 0 && v <= 100 :
+                        ['°C', '℃'].includes(s.unit) && v >= -45 && v <= 60);
+                if (!valid || time < last?.time) {
+                    points.length = 0;
+                    csv.disabled = !plots[1 - i].length;
+                    target.textContent = '等待有效读数';
+                    return;
+                }
+                if (last?.time === time) return;
+                if (time - last?.time > s.maxAgeMs) points.length = 0;
+                points.push({ time, v });
+                freshUntil[i] = this._dcSampleNow() + remaining;
+                note.textContent = '';
+                csv.disabled = false;
+                if (points.length > 120) points.shift();
+                const values = points.map(p => p.v);
+                const min = Math.min(...values), max = Math.max(...values);
+                const y = value => max === min ? 24 : 44 - (value - min) * 40 / (max - min);
+                const path = points.map(p => (400 * (p.time - points[0].time) / (time - points[0].time || 1)) +
+                    ',' + y(p.v)).join(' ');
+                target.innerHTML = `<small>${i ? '湿度' : '温度'} ${min} ~ ${max} ${i ? '%RH' : '°C'} · ${points.length} 点</small>` +
+                    `<svg width="100%" height="48" viewBox="0 0 400 48" preserveAspectRatio="none" stroke="${i ? '#1681ef' : '#e66b41'}" stroke-width="2"><polyline fill="none" points="${path}"/><circle cx="${points.length > 1 ? 398 : 2}" cy="${y(v)}" r="2"/></svg>`;
+                return v;
+            };
+            const reset = () => {
+                plots = [[], []];
+                note.textContent = '';
+                csv.disabled = true;
+                clearDew();
+                temp.textContent = humidity.textContent = '';
+                if (!panel.open || snapshotStart === null) return;
+                const pair = groups.get(select.value);
+                const [t, rh] = pair.map((s, i) => s && draw(i, s));
+                if (!Number.isFinite(t) || !rh || pair[0].sampledAtMs !== pair[1].sampledAtMs) return;
+                const gamma = Math.log(rh / 100) + 17.62 * t / (243.12 + t);
+                const d = rh === 100 ? t : 243.12 * gamma / (17.62 - gamma);
+                if (d >= -45 && d <= 60) {
+                    dew.textContent = '快照露点 ' + d.toFixed(1) + ' °C';
+                    expiry = setTimeout(clearDew, Math.min(...pair.map(s => this._dcSampleRemaining(s))));
+                }
+            };
+            panel.ontoggle = select.onchange = reset;
+            if (!document.hidden && groups.has(this._dcTrendId)) {
+                select.value = this._dcTrendId;
+                panel.open = true;
+            }
+            const hide = () => {
+                panel.open = false;
+                snapshotStart = null;
+                for (const pair of groups.values()) {
+                    pair.forEach((s, i) => { if (s) pair[i] = { key: s.key }; });
+                }
+                reset();
+            };
+            if (document.hidden) hide();
+            document.addEventListener('visibilitychange', hide);
+            this._dcTrend = (key, sample) => {
+                if (!key) {
+                    const selected = panel.open && select.value;
+                    hide();
+                    document.removeEventListener('visibilitychange', hide);
+                    panel.remove();
+                    this._dcTrend = null;
+                    return selected;
+                }
+                for (const [id, pair] of groups) {
+                    const i = pair.findIndex(s => s?.key === key);
+                    if (i < 0) continue;
+                    pair[i].valid = false;
+                    if (panel.open && id === select.value) {
+                        clearDew();
+                        draw(i, sample);
+                    }
+                }
+            };
+        },
+        /* sensor-trends:end */
+
         _dcSampleNow: function() {
             return typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now();
         },
@@ -174,6 +325,9 @@
         },
 
         _dcUpdateMonitorCard: function(card, sample) {
+            /* sensor-trends:start */
+            this._dcTrend?.(card.dataset.id, sample);
+            /* sensor-trends:end */
             var presentation = this._dcMonitorPresentation(sample, card.dataset.id);
             var value = card.querySelector('.dc-monitor-value');
             if (value) value.textContent = presentation.value;

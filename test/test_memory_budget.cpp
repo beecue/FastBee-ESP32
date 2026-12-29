@@ -6,6 +6,7 @@
 #include <unity.h>
 #include <Arduino.h>
 #include "core/MemoryBudget.h"
+#include "core/FeatureFlags.h"
 #include "helpers/TestLogger.h"
 #include <string>
 #include <fstream>
@@ -32,6 +33,17 @@ void test_mqtts_budget_gate_boundaries() {
     TestLog::testStart("MemoryBudget: MQTTS Gate Boundaries");
 
     using FastBee::MemoryBudget;
+
+    // A Web response or a first rule allocation can reduce either pool
+    // between boot and reconnect. Gate on the remaining sample, including R0.
+    for (bool psram : {false, true}) {
+        const uint32_t free = psram ? 36000U : 52224U;
+        const uint32_t block = psram ? 16384U : 17408U;
+        for (int delta : {-1, 0, 1}) {
+            TEST_ASSERT_EQUAL(delta >= 0, MemoryBudget::canAttemptMqtts(free + delta, block, psram));
+            TEST_ASSERT_EQUAL(delta >= 0, MemoryBudget::canAttemptMqtts(free, block + delta, psram));
+        }
+    }
 
     TEST_ASSERT_FALSE(MemoryBudget::canAttemptMqtts(
         MemoryBudget::MQTTS_MIN_DRAM_FREE - 1,
@@ -580,10 +592,39 @@ void test_static_max_inflight_guard() {
     TestLog::testEnd(true);
 }
 
+// Check all 16 combinations of the board inputs using the actual default
+// expressions from FeatureFlags.h. Only the four input macros are substituted.
+#pragma push_macro("FASTBEE_ENABLE_SCREEN_UI")
+#pragma push_macro("CHIP_IS_ESP32S3")
+#pragma push_macro("FASTBEE_BOARD_OSPTEK_4PRO")
+#pragma push_macro("FASTBEE_USE_PSRAM")
+#undef FASTBEE_ENABLE_SCREEN_UI
+#undef CHIP_IS_ESP32S3
+#undef FASTBEE_BOARD_OSPTEK_4PRO
+#undef FASTBEE_USE_PSRAM
+#define FASTBEE_ENABLE_SCREEN_UI screen
+#define CHIP_IS_ESP32S3 s3
+#define FASTBEE_BOARD_OSPTEK_4PRO osptek
+#define FASTBEE_USE_PSRAM psram
+static void checkDisplayDriverDefaults() {
+    for (unsigned mask = 0; mask < 16; ++mask) {
+        const bool screen = mask & 1, s3 = mask & 2, osptek = mask & 4, psram = mask & 8;
+        const bool generic = screen && s3 && !osptek;
+        TEST_ASSERT_EQUAL_INT_MESSAGE(generic, FASTBEE_ENABLE_CST816D, "CST816D requires a generic S3 screen");
+        TEST_ASSERT_EQUAL_INT_MESSAGE(generic, FASTBEE_ENABLE_ST7796, "ST7796 requires a generic S3 screen");
+        TEST_ASSERT_EQUAL_INT_MESSAGE(generic && psram, FASTBEE_ENABLE_RGB_800X480,
+                                      "RGB 800x480 requires a generic S3 screen with PSRAM");
+    }
+}
+#pragma pop_macro("FASTBEE_USE_PSRAM")
+#pragma pop_macro("FASTBEE_BOARD_OSPTEK_4PRO")
+#pragma pop_macro("CHIP_IS_ESP32S3")
+#pragma pop_macro("FASTBEE_ENABLE_SCREEN_UI")
+
 /**
- * FeatureFlags 完整性守卫：新增宏必须在 platformio.ini 中至少一个
+ * FeatureFlags 完整性守卫：新增独立开关必须在 platformio.ini 中至少一个
  * profile/base 段显式配置，避免新宏遗漏导致各版本行为漂移。
- * 例外：按需覆盖宏（DS1302/LCD1602）设计上不写入 ini。
+ * DS1302/LCD1602 按需覆盖，通用屏幕驱动的派生默认值和独立定制扩展另验。
  */
 void test_feature_flags_ini_coverage() {
     TestLog::testStart("MemoryBudget: FeatureFlags platformio coverage");
@@ -593,7 +634,38 @@ void test_feature_flags_ini_coverage() {
     TEST_ASSERT_FALSE_MESSAGE(flags.empty(), "FeatureFlags.h must be readable");
     TEST_ASSERT_FALSE_MESSAGE(pio.empty(), "platformio.ini must be readable");
 
+    checkDisplayDriverDefaults();
+    TEST_ASSERT_TRUE_MESSAGE(pio.find("-DFASTBEE_USE_PSRAM=0") != std::string::npos &&
+                             pio.find("-DFASTBEE_USE_PSRAM=1") != std::string::npos,
+                             "Screen driver profiles must specify PSRAM availability");
     static const char* kOnDemand[] = { "FASTBEE_ENABLE_DS1302", "FASTBEE_ENABLE_LCD1602" };
+
+    // configure-build-features requires these keys to be absent from recommended flags.
+    const std::string extensions = readProjectFile("scripts/optional-device-features.js");
+    TEST_ASSERT_TRUE_MESSAGE(
+        !FASTBEE_EXT_PROTOCOL && !FASTBEE_EXT_MEDIA &&
+        flags.find("#if FASTBEE_EXT_PROTOCOL || FASTBEE_EXT_MEDIA || FASTBEE_ENABLE_BLE") != std::string::npos &&
+        flags.find("#if !FASTBEE_CUSTOM_FEATURES || !FASTBEE_ENABLE_WEB_SERVER") != std::string::npos,
+        "serial and media extensions must default off and require a dedicated custom image");
+    const struct { const char* name; const char* key; int value; } customOnly[] = {
+        {"FASTBEE_ENABLE_UART_FRAMES", "uartFrames", FASTBEE_ENABLE_UART_FRAMES},
+        {"FASTBEE_ENABLE_LORA_UART", "loraUart", FASTBEE_ENABLE_LORA_UART},
+        {"FASTBEE_ENABLE_SD_BACKGROUND", "sdBackground", FASTBEE_ENABLE_SD_BACKGROUND},
+        {"FASTBEE_ENABLE_SD_AUDIO", "sdAudio", FASTBEE_ENABLE_SD_AUDIO}
+    };
+    for (const auto& feature : customOnly) {
+        const std::string name = feature.name;
+        TEST_ASSERT_EQUAL_INT_MESSAGE(0, feature.value, feature.name);
+        TEST_ASSERT_TRUE_MESSAGE(extensions.find(std::string(feature.key) + ": '" + name + "'") != std::string::npos,
+                                 "custom extension must have a named build switch");
+        std::istringstream ini(pio);
+        std::string setting;
+        while (std::getline(ini, setting)) {
+            if (setting.find("-D" + name + "=") != std::string::npos)
+                TEST_ASSERT_TRUE_MESSAGE(setting.find(" ; fastbee-feature-override") != std::string::npos,
+                                         "custom extension must stay out of recommended flags");
+        }
+    }
 
     std::istringstream ss(flags);
     std::string line;
@@ -608,7 +680,12 @@ void test_feature_flags_ini_coverage() {
         for (const char* name : kOnDemand) {
             if (macro == name) { onDemand = true; break; }
         }
+        for (const auto& feature : customOnly) {
+            if (macro == feature.name) { onDemand = true; break; }
+        }
         if (onDemand) continue;
+        if (macro == "FASTBEE_ENABLE_CST816D" || macro == "FASTBEE_ENABLE_ST7796" ||
+            macro == "FASTBEE_ENABLE_RGB_800X480") continue;  // Checked above against all board inputs.
         std::string flag = "-D" + macro + "=";
         TEST_ASSERT_TRUE_MESSAGE(
             pio.find(flag) != std::string::npos,

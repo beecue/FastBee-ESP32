@@ -376,7 +376,9 @@
         var self = this;
         var btn = document.getElementById('sidebar-toggle');
         if (btn) btn.addEventListener('click', function() { self.toggleSidebar(); });
-        if (localStorage.getItem('sidebarCollapsed') === 'true') this.collapseSidebar();
+        var collapsed;
+        try { collapsed = localStorage.getItem('sidebarCollapsed'); } catch (_) {}
+        if (collapsed === 'true') this.collapseSidebar();
     };
 
     AppState.toggleSidebar = function() {
@@ -412,7 +414,7 @@
             sidebar.classList.add('collapsed');
             sidebar.classList.remove('expanded');
             this.sidebarCollapsed = true;
-            localStorage.setItem('sidebarCollapsed', 'true');
+            try { localStorage.setItem('sidebarCollapsed', 'true'); } catch (_) {}
             var btn = document.getElementById('sidebar-toggle');
             if (btn) btn.textContent = '☰';
         }
@@ -423,7 +425,7 @@
         if (sidebar) {
             sidebar.classList.remove('collapsed');
             this.sidebarCollapsed = false;
-            localStorage.setItem('sidebarCollapsed', 'false');
+            try { localStorage.setItem('sidebarCollapsed', 'false'); } catch (_) {}
             var btn = document.getElementById('sidebar-toggle');
             if (btn) btn.textContent = '✕';
         }

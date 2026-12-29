@@ -23,12 +23,14 @@ class OledI2COwnershipTests(unittest.TestCase):
         cls.hashes = [hashlib.sha256(p.read_bytes()).hexdigest() for p in cls.inputs]
         source = cls.inputs[0].read_text(encoding='utf-8')
         callbacks = source[source.index('const void* g_lcdI2cOwner'):source.index('}  // namespace')]
-        admission = block(source, 'if (pinsValid)')
+        # Include the owner assignment and all early returns preceding display allocation.
+        admission = source[source.index('    // 如果已初始化'):source.index('    // 创建显示屏对象')]
         probe = 'bool LCDManager::probeI2cDisplay(bool logWarning)' + block(source, 'bool LCDManager::probeI2cDisplay(')
         methods = '\n'.join(signature + block(source, signature) for signature in (
             'bool LCDManager::refresh()', 'bool LCDManager::setContrast(uint8_t contrast)',
             'bool LCDManager::setDisplayOn(bool on)', 'void LCDManager::performMaintenance(const PeripheralConfig& config)'))
         foreground = '\n'.join(cpp_function(source, signature) for signature in (
+            'bool LCDManager::createDisplay(const PeripheralConfig& config)',
             'bool LCDManager::matchesConfig(const PeripheralConfig& config) const',
             'bool LCDManager::quiescent(const PeripheralConfig& config) const',
             'FastBee::DisplayWriteResult LCDManager::write(const PeripheralConfig& config,',
@@ -69,7 +71,8 @@ class OledI2COwnershipTests(unittest.TestCase):
         result = subprocess.run([str(self.exe), mode], capture_output=True, text=True, timeout=8)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
-for mode in ('initial_content', 'sensor_entry', 'foreground_identity', 'foreground_busy', 'foreground_font', 'foreground_throttle',
+for mode in ('boot_nack_once', 'boot_absent', 'boot_timeout', 'active_recovery', 'idle_recovery',
+             'lease_retry', 'pin_retry', 'ssd1306', 'sh1106', 'initial_content', 'sensor_entry', 'foreground_identity', 'foreground_busy', 'foreground_font', 'foreground_throttle',
              'foreground_commands', 'foreground_short', 'foreground_nack', 'foreground_deadline', 'collision', 'reserved', 'normal', 'short', 'nack', 'wrong_address',
              'lost_lease', 'lost_during_transfer', 'null_payload', 'end_without_start', 'probe_lost',
              'refresh_error', 'contrast_error', 'power_error', 'initialization_error',

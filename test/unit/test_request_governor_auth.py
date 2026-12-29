@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[2]
 MODULE = ROOT / "web-src" / "js" / "request-governor.js"
 
 
-NODE_PROBE = r"""
+NODE_SETUP = r"""
 const fs = require('fs');
 const vm = require('vm');
 
@@ -57,6 +57,9 @@ const sandbox = {
 };
 sandbox.window = sandbox;
 vm.runInNewContext(source, sandbox, { filename: sourcePath });
+"""
+
+NODE_PROBE = NODE_SETUP + r"""
 
 (async () => {
   await sandbox.window.apiGet('/api/health');
@@ -71,6 +74,59 @@ vm.runInNewContext(source, sandbox, { filename: sourcePath });
 """
 
 
+NODE_401_PROBE = NODE_SETUP + r"""
+const mode = process.argv[2];
+let current = 'old';
+let reads = 0, requests = 0, warnings = 0, closed = 0;
+const removed = [], timers = [];
+const login = {style: {display: 'none'}};
+const container = {classList: {add: name => { if (name === 'fb-hidden') container.hidden = true; }}};
+sandbox.document.getElementById = id => id === 'login-page' ? login : id === 'app-container' ? container : null;
+sandbox.Notification.warning = () => { warnings++; };
+sandbox.AppState = {closeAllOverlays: () => { closed++; }};
+sandbox.setTimeout = (callback, ms) => {
+  if (ms !== 1500) return setTimeout(callback, ms);
+  timers.push(callback);
+  return null;
+};
+storage.getItem = key => {
+  if (key !== 'auth_token') return null;
+  reads++;
+  if (mode === 'blocked-read' || (mode === 'blocked-redirect' && reads === 2))
+    throw new Error('storage blocked');
+  return current;
+};
+storage.removeItem = key => {
+  if (mode === 'blocked-remove') throw new Error('storage blocked');
+  removed.push(key);
+  if (key === 'auth_token') current = null;
+};
+sandbox.fetch = async () => {
+  requests++;
+  if (mode === 'rotated') current = 'new';
+  return {ok: false, status: 401, headers: {get: () => null}, json: async () => ({})};
+};
+
+(async () => {
+  let status, handled;
+  try {
+    await sandbox.__testRequest('POST', '/api/fixture', {
+      headers: {Authorization: 'Bearer old'}, body: '{}',
+    });
+  } catch (error) {
+    status = error.status;
+    handled = error._handled;
+  }
+  if (mode === 'new-login') current = 'new';
+  for (const callback of timers) callback();
+  process.stdout.write(JSON.stringify({
+    status, handled, requests, warnings, closed, removed, timers: timers.length,
+    hidden: !!container.hidden, login: login.style.display, preserved: current === 'new',
+  }));
+})().catch(() => { process.exitCode = 1; });
+"""
+
+
 class RequestGovernorAuthTests(unittest.TestCase):
     def run_probe(self):
         result = subprocess.run(
@@ -81,6 +137,42 @@ class RequestGovernorAuthTests(unittest.TestCase):
             text=True,
         )
         return json.loads(result.stdout)
+
+    def run_unauthorized(self, mode):
+        result = subprocess.run(
+            ["node", "-e", NODE_401_PROBE, str(MODULE), mode],
+            cwd=ROOT,
+            timeout=12,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        state = json.loads(result.stdout)
+        self.assertEqual(401, state["status"])
+        self.assertTrue(state["handled"])
+        self.assertEqual(1, state["requests"], "never replay the rejected operation")
+        return state
+
+    def test_401_from_rotated_credential_keeps_new_session(self):
+        state = self.run_unauthorized("rotated")
+        self.assertTrue(state["preserved"])
+        self.assertEqual([], state["removed"])
+        self.assertEqual((0, 0, 0), (state["closed"], state["warnings"], state["timers"]))
+        self.assertEqual(("none", False), (state["login"], state["hidden"]))
+
+    def test_401_redirect_does_not_replace_new_login(self):
+        state = self.run_unauthorized("new-login")
+        self.assertEqual(["auth_token", "sessionId"], state["removed"])
+        self.assertEqual((1, 1, 1), (state["closed"], state["warnings"], state["timers"]))
+        self.assertTrue(state["preserved"])
+        self.assertEqual(("none", False), (state["login"], state["hidden"]))
+
+    def test_401_handles_unavailable_storage_without_losing_http_error(self):
+        for mode in ("blocked-read", "blocked-remove", "blocked-redirect"):
+            with self.subTest(mode=mode):
+                state = self.run_unauthorized(mode)
+                self.assertEqual((1, 1, 1), (state["closed"], state["warnings"], state["timers"]))
+                self.assertEqual(("flex", True), (state["login"], state["hidden"]))
 
     def test_legacy_local_storage_token_is_not_sent(self):
         calls = self.run_probe()

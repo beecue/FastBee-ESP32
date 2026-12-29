@@ -1,0 +1,434 @@
+{
+  "schemaVersion": 1,
+  "resources": [
+    {
+      "id": "ecm50-a",
+      "name": "ECM50-A",
+      "environment": "esp32s3-F16R8",
+      "kind": "board",
+      "state": "testing",
+      "note": "核对 A1/A2 冲突与仪表寄存器",
+      "image": "images/case.png",
+      "files": [
+        {
+          "name": "device.json",
+          "sha256": "623bc7864743bf9e2d59cd9f8cb06dfe67d22e9c5949410742a103d3805c8f2f"
+        },
+        {
+          "name": "features.json",
+          "sha256": "76cf1a40632cee4610ecb24d13ed7c861d40211d41df6b4d186c699d17e7aa1b"
+        },
+        {
+          "name": "network.json",
+          "sha256": "a8e2b43283bd1a420a4a80be38eb241b97cdf081801b3f9923783d3f6aa8504e"
+        },
+        {
+          "name": "periph_exec.json",
+          "sha256": "a91b39d782de2c0d267ef15d83d3725bbf54edf7d3af6b77c45fa454cdc315cb"
+        },
+        {
+          "name": "peripherals.json",
+          "sha256": "ef90d8a546f01a21854c5963e4552a3a48d21d230d0a1b8a31a7c65e748fad02"
+        },
+        {
+          "name": "protocol.json",
+          "sha256": "10a2b354f72a8952826f49ab379fdbed67a59fb447c8fb64f573aaa64cf7900f"
+        },
+        {
+          "name": "rule_scripts.json",
+          "sha256": "ba570c88aa87ac6a8d4ea8bb08498313fed3a677ee051fcc76d0997463adf8b7"
+        },
+        {
+          "name": "screen_panel.json",
+          "sha256": "7ccd0300cb0257d74028a76f8aa1a3a669e22baec7483c4ebad39d31e0212f97"
+        }
+      ],
+      "parts": {
+        "profileId": "ecm50",
+        "deploymentAllowed": false,
+        "extensions": [
+          "air",
+          "leak",
+          "soil",
+          "di",
+          "do",
+          "nc",
+          "run-led"
+        ],
+        "files": [
+          {
+            "name": "base.json",
+            "sha256": "bf03eb64fcbd6dcbbdec377bb6978c7c1f701e091d508c0ff278f2b425d2801b"
+          },
+          {
+            "name": "extensions.json",
+            "sha256": "e50ddf5a527edb5f9ffca50e934c6ec68e4992832622c570cc156187b16b1b8c"
+          }
+        ]
+      }
+    },
+    {
+      "id": "esp32c3-oled",
+      "name": "ESP32-C3 OLED",
+      "environment": "esp32c3-F4R0",
+      "kind": "board",
+      "state": "testing",
+      "note": "需核对板本、温湿度传感器接线及 OLED 控制器",
+      "image": "images/case.png",
+      "files": [
+        {
+          "name": "device.json",
+          "sha256": "03453b23bc9eaf67e9b94d950fabb5a5c99ae4916060d64744f38af4737589b8"
+        },
+        {
+          "name": "features.json",
+          "sha256": "b2dc6cfb766eaafda2d6baae29c2ab1432c735647484839b23d9e538be1cc537"
+        },
+        {
+          "name": "network.json",
+          "sha256": "0d1192fa6c9f91d938ebbd2aaae8cf689f0242d2dc2b50bc8154218c8510e393"
+        },
+        {
+          "name": "periph_exec.json",
+          "sha256": "98bfc297ee318433beeca4a78b13cb0719eddad8309c4f3ca15c051f7f525b73"
+        },
+        {
+          "name": "peripherals.json",
+          "sha256": "bb352474c332fdb116f2f37fbb433aab4ea6ebc65a536503c246edee2d4e7f9c"
+        },
+        {
+          "name": "protocol.json",
+          "sha256": "b6147f83cee05a32f182a47f20f1f0953511bb11190c22f615e0daaefcc63639"
+        }
+      ],
+      "parts": {
+        "profileId": "c3fh4-oled",
+        "deploymentAllowed": false,
+        "extensions": [
+          "led"
+        ],
+        "files": [
+          {
+            "name": "base.json",
+            "sha256": "6f83e122553b504a0c15642fe538652ec35d557dee33ee2957c307d6023681ac"
+          },
+          {
+            "name": "extensions.json",
+            "sha256": "c02abe2fb0a8cd721ab12d8b4726ab62bd143b157868f68f5be1fc7a507b5e2b"
+          }
+        ]
+      }
+    },
+    {
+      "id": "esp32c6-rgb",
+      "name": "ESP32-C6 RGB",
+      "environment": "esp32c6-F4R0",
+      "kind": "board",
+      "state": "testing",
+      "note": "核对板型及 GPIO8 上的 RGB 器件",
+      "image": "images/case.png",
+      "files": [
+        {
+          "name": "device.json",
+          "sha256": "1fea1d3e91f35deeefa357130b982c4c43b53addf0afbc655e3bfb327d13c03f"
+        },
+        {
+          "name": "network.json",
+          "sha256": "a2184d8bffc440576130b3802fe5e1f33ce95531cc03ffbdd3a7bd71741ee784"
+        },
+        {
+          "name": "periph_exec.json",
+          "sha256": "1df0fc28be51546b17578a66668578bcdf51265469f924744b71edb4176530ea"
+        },
+        {
+          "name": "peripherals.json",
+          "sha256": "a7dd6d409deeae6e477a5932127f102097f7a523350a5389749d32f272542f74"
+        },
+        {
+          "name": "protocol.json",
+          "sha256": "81d0977a4c799cd90fd63b931c626e5ee272224a48de2d027903b4b8d32d41b2"
+        }
+      ],
+      "parts": {
+        "profileId": "esp32-c6-devkitc-1",
+        "deploymentAllowed": false,
+        "extensions": [
+          "platform"
+        ],
+        "files": [
+          {
+            "name": "base.json",
+            "sha256": "8c7a7fb9eea06cc321252d6eb54194a140aaf09056e6e62a1c24ab183df0de4a"
+          },
+          {
+            "name": "extensions.json",
+            "sha256": "a0245abbf1b0ff56a7aa33d4a9b244cc368ecfdd4ceaa35044c241f30408e7d8"
+          }
+        ]
+      }
+    },
+    {
+      "id": "jc1060p470c",
+      "name": "JC1060P470C",
+      "environment": null,
+      "kind": "layout",
+      "state": "reference",
+      "note": "仅屏幕布局，不能部署为整机方案",
+      "files": [
+        {
+          "name": "screen-layout.json",
+          "sha256": "11c695cf88ae03be24810f464edd4b1383e79052ca8c9af8ec1212e0b0cda401"
+        }
+      ]
+    },
+    {
+      "id": "osptek-4-pro",
+      "name": "OSPTEK 4 Pro",
+      "environment": "esp32s3-F16R8",
+      "kind": "board",
+      "state": "reference",
+      "note": "离线样例，核对 RGB、触摸及语音档案",
+      "files": [
+        {
+          "name": "device.json",
+          "sha256": "6d9eaa300eca56357d33781c3dd16f4468b9cc13ee99c58c0af80155d2057955"
+        },
+        {
+          "name": "features.json",
+          "sha256": "d2355bac133de6cbd0112a9ac7540edb7bb5e754a2fd8a37d49d80eb019f16f6"
+        },
+        {
+          "name": "network.json",
+          "sha256": "211c89c785881658e1b35778c2d3503722c0a74377a6cab9f9ae667a81a05577"
+        },
+        {
+          "name": "periph_exec.json",
+          "sha256": "e1095bab5e6ca59b7c8d3fa2b164bfe7f831c9eb6c81a66bff22811276e35d99"
+        },
+        {
+          "name": "peripherals.json",
+          "sha256": "3b5c42a08fae33ce2b25479606e66c589fd92e0283b6a1466cc12ff60dbe8bad"
+        },
+        {
+          "name": "protocol.json",
+          "sha256": "1a127b8f57ec1d8efe7695abccbf1dca579765dbcdd93936ed9f810074b06a64"
+        },
+        {
+          "name": "rule_scripts.json",
+          "sha256": "e1095bab5e6ca59b7c8d3fa2b164bfe7f831c9eb6c81a66bff22811276e35d99"
+        },
+        {
+          "name": "screen_panel.json",
+          "sha256": "359a12f3ff9f8ea1b485a0c0faedc8b71f2d08e889d979c206760a4e6582f9f4"
+        }
+      ],
+      "parts": {
+        "profileId": "osptek-touch-lcd-4-pro",
+        "deploymentAllowed": false,
+        "extensions": [
+          "weather",
+          "settings",
+          "audio",
+          "voice",
+          "motor",
+          "room-sht30"
+        ],
+        "files": [
+          {
+            "name": "base.json",
+            "sha256": "0188cadc3c4911f7dd9601f9ce2c6a34798360e1a367907291a8af8a7820a42c"
+          },
+          {
+            "name": "extensions.json",
+            "sha256": "d0855fe8afea0b8dd8a8fe409e2b1ac906d25bcf508995b77b824b66949ede93"
+          }
+        ]
+      }
+    },
+    {
+      "id": "puzhong-esp32",
+      "name": "普中 ESP32",
+      "environment": "esp32-F4R0",
+      "kind": "board",
+      "state": "testing",
+      "note": "核对实际电路版本与上电状态",
+      "image": "images/case.png",
+      "files": [
+        {
+          "name": "device.json",
+          "sha256": "23d43a74ba7ddc5eb7855a442a14e0d47db7475dace181051bf7e8bff96839a6"
+        },
+        {
+          "name": "features.json",
+          "sha256": "89b65dab3eeb031fe02ba53ed57d5dbd36bd4d400b23ce2c79d2212674554ace"
+        },
+        {
+          "name": "network.json",
+          "sha256": "24628d40bbfd904b8ac84faab8eeaddc684f0b80b1b5d080b62a886fb20c24a3"
+        },
+        {
+          "name": "periph_exec.json",
+          "sha256": "9384393e941ecb30d177b9f6d6a935be5b94121ebea1ea5acad9c257e0e9d123"
+        },
+        {
+          "name": "peripherals.json",
+          "sha256": "25e2d8c66860097a80f0b14ab1e450574a54110c6f9e27a0fb792d6187dd5a83"
+        },
+        {
+          "name": "protocol.json",
+          "sha256": "75831265473500a30649bf74603e7e62ea76679d9c661e55197ea1427e70390f"
+        },
+        {
+          "name": "rule_scripts.json",
+          "sha256": "4888db0b02a55e4a4cef609bb93ed5234ca22e7f02db35b8f8c2d048b5c9beae"
+        }
+      ],
+      "parts": {
+        "profileId": "puzhong-pz-esp32",
+        "deploymentAllowed": false,
+        "extensions": [
+          "relay",
+          "buzzer",
+          "led",
+          "platform-relay",
+          "platform-buzzer",
+          "platform-led"
+        ],
+        "files": [
+          {
+            "name": "base.json",
+            "sha256": "d2bc268c1cb118445a8a7223d2f7e0597c0ce4f561f85178a9a597548237c5e6"
+          },
+          {
+            "name": "extensions.json",
+            "sha256": "f95ecaaca620dfcccf074f9b7728dd61ebee766e6755bce529786940709d0dab"
+          }
+        ]
+      }
+    },
+    {
+      "id": "waveshare-s3-relay-6ch",
+      "name": "微雪 S3 六路继电器",
+      "environment": "esp32s3-F8R0",
+      "kind": "board",
+      "state": "testing",
+      "note": "核对输出极性、上电状态与 RS485 设备",
+      "image": "images/case.png",
+      "files": [
+        {
+          "name": "device.json",
+          "sha256": "524ad287ae229a48991e1ce4272b63d399ecf93eda325c73c7c82a56842b452e"
+        },
+        {
+          "name": "network.json",
+          "sha256": "a8dbf601c9f87b6d3e82198f5400c72ae39d97885ce119a25859f622912c2149"
+        },
+        {
+          "name": "periph_exec.json",
+          "sha256": "bc1e5c25aea4ad1363e676dd9e37f377acac13eb4ae030915613b754e100dc66"
+        },
+        {
+          "name": "peripherals.json",
+          "sha256": "7b0c0111700a1c4d5331863800eeea188abd397fab412e85febedde23eca8e6e"
+        },
+        {
+          "name": "protocol.json",
+          "sha256": "84dd7c5e9b7b0ff754f0088d9d0e427b3d9b5cf04e4f531b315c84c19e518bbc"
+        }
+      ],
+      "parts": {
+        "profileId": "waveshare-relay-6ch",
+        "deploymentAllowed": false,
+        "extensions": [
+          "sensor",
+          "ch1",
+          "ch2",
+          "ch3",
+          "ch4",
+          "ch5",
+          "ch6",
+          "rgb"
+        ],
+        "files": [
+          {
+            "name": "base.json",
+            "sha256": "3e42b4b6bc850086583bba3e3c141bcce1c897966608b2126b3a73d21297cb8e"
+          },
+          {
+            "name": "extensions.json",
+            "sha256": "9159d0a82713b79a480d0cba84bada08ae0a0267ab0089748287d4fe29c28100"
+          }
+        ]
+      }
+    },
+    {
+      "id": "waveshare-s3-touch",
+      "name": "微雪 S3 触摸屏",
+      "environment": "esp32s3-F16R8",
+      "kind": "board",
+      "state": "testing",
+      "note": "同一台设备的双端口，依赖专用 RGB 与触摸合同",
+      "files": [
+        {
+          "name": "device.json",
+          "sha256": "5b68ea4f54c7a4cd966fb95d8f72a227965abc6a64507f3f0e9effca2d30fa58"
+        },
+        {
+          "name": "features.json",
+          "sha256": "fdbfa3bb33f947889d6f461129cae1b13d0807c1e4286692eac7c372321e5667"
+        },
+        {
+          "name": "network.json",
+          "sha256": "fdb61edce5174ad46a0608a7f3d9a9fcb0669f007d1462554f72b8e14022471c"
+        },
+        {
+          "name": "periph_exec.json",
+          "sha256": "7226e78f025ca9537a2b88c81ee0dc29574b2f1b5c89f42bb4d9135823860449"
+        },
+        {
+          "name": "peripherals.json",
+          "sha256": "362cac28982f4f6d8d1fda4aeaf4ce26e7eab1255865d8f1226633f1dd47268e"
+        },
+        {
+          "name": "point_history.json",
+          "sha256": "08ea6b2728f35753a19e245ae652f9f6b71af068eaf9f94b35e4a9cba11ab36b"
+        },
+        {
+          "name": "protocol.json",
+          "sha256": "f89e48e6b7d0eb79ca053830a676ed5b3bb6ce8e71e4e5b0e547f3df9157348b"
+        },
+        {
+          "name": "rule_scripts.json",
+          "sha256": "ba570c88aa87ac6a8d4ea8bb08498313fed3a677ee051fcc76d0997463adf8b7"
+        },
+        {
+          "name": "screen_panel.json",
+          "sha256": "8c66e77d7a3de9424dff5497c60028984bce6328a525cef8af9180fc3362d83c"
+        }
+      ],
+      "parts": {
+        "profileId": "touch-v4",
+        "deploymentAllowed": false,
+        "extensions": [
+          "weather",
+          "manual",
+          "settings",
+          "pm",
+          "motor",
+          "bus"
+        ],
+        "files": [
+          {
+            "name": "base.json",
+            "sha256": "d93a28b83d9b5e46e2b2a531ce1ebe9b9a48a9fa89c433f67316598b535868a5"
+          },
+          {
+            "name": "extensions.json",
+            "sha256": "854bb9de190ab5f96e3dbe82f305870dd3b741c67d27cdba168a43aa9ac3db8a"
+          }
+        ]
+      }
+    }
+  ],
+  "schemes": []
+}

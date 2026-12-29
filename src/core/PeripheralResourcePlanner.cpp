@@ -44,6 +44,7 @@ uint8_t i2cAddress(const PeripheralConfig& config) {
     if (config.type == PeripheralType::PCA9685_PWM) return config.params.pca9685.address;
     if (config.type == PeripheralType::IO_EXPANDER) return config.params.ioExpander.address;
     if (isLocalI2cSensor(config)) return config.params.sensor.address;
+    if (config.type == PeripheralType::LCD && config.params.lcd.interface == 2) return 0x3C;
     if (config.type == PeripheralType::LCD1602) {
         return config.params.lcd1602.address;
     }
@@ -591,6 +592,11 @@ bool PeripheralResourcePlanner::claimConflicts(
         case ResourceKind::CONTROL_OUTPUT:
             code = PreflightIssueCode::CONTROL_OUTPUT_CONFLICT;
             return true;
+#if FASTBEE_ENABLE_CAMERA
+        case ResourceKind::CAMERA_SLOT:
+            code = PreflightIssueCode::CAMERA_SLOT_BUSY;
+            return true;
+#endif
         case ResourceKind::SPI_CS:
             code = PreflightIssueCode::SPI_CS_CONFLICT;
             return true;
@@ -704,6 +710,39 @@ bool PeripheralResourcePlanner::addPeripheral(
         const PeripheralConfig& config, ClaimState state,
         const char* overrideId) {
     const char* ownerId = ownerFor(config, overrideId);
+#if FASTBEE_ENABLE_CAMERA
+    if (config.type == PeripheralType::CAMERA) {
+        const auto* slot = Camera::slotFor(_profile);
+        if (!slot || config.pinCount || !slot->matches(config.params.camera.slotId)) {
+            addIssue(PreflightSeverity::ERROR, PreflightIssueCode::CAMERA_SLOT_INVALID,
+                     ResourceKind::CAMERA_SLOT, 0, 0, ownerId, nullptr, "Verified camera slot required");
+            return false;
+        }
+        // Reserve the logical instance and fixed board wiring even when
+        // disabled. Do not claim a DMA buffer or a running video encoder.
+        ResourceClaim camera;
+        camera.kind = ResourceKind::CAMERA_SLOT;
+        camera.state = ClaimState::ACTIVE;
+        camera.ownerId = ownerId;
+        if (!addClaim(camera)) return false;
+        for (size_t i = 0; i < slot->count; ++i) {
+            addGpioClaim(slot->pins[i].gpio, PinRole::GENERIC, ClaimState::ACTIVE, ownerId,
+                         ResourceShareMode::EXCLUSIVE, ResourceKind::GPIO, 0);
+        }
+        return _result.allowed;
+    }
+#endif
+#if FASTBEE_BOARD_JC1060P470C
+    if (config.pinCount || (config.type == PeripheralType::SCREEN_DISPLAY && config.enabled
+#if FASTBEE_JC_V3_APP
+                            && !config.params.display.matchesJcV3()
+#endif
+                            )) {
+        addIssue(PreflightSeverity::ERROR, PreflightIssueCode::PIN_HARD_FORBIDDEN,
+                 ResourceKind::GPIO, 0, 0, ownerId, nullptr, "JC_BOARD_UNVERIFIED");
+        return false;
+    }
+#endif
 #if FASTBEE_BOARD_OSPTEK_4PRO
     if (!config.osptekPeripheralAllowed()) {
         addIssue(PreflightSeverity::ERROR, PreflightIssueCode::PIN_HARD_FORBIDDEN,
@@ -786,6 +825,7 @@ bool PeripheralResourcePlanner::addPeripheral(
         };
         const auto& display = config.params.display;
         const bool rgb = strcasecmp(display.backend, "rgb") == 0;
+        const bool dsi = display.matchesJcBoard();
         const bool hasControl = rgb && strcasecmp(display.controlBackend, "none") != 0;
         if (!display.boardWiringValid() || (hasControl && !display.controlMasksDisjoint())) {
             addIssue(PreflightSeverity::ERROR, PreflightIssueCode::DISPLAY_CONTROL_INVALID,
@@ -797,7 +837,14 @@ bool PeripheralResourcePlanner::addPeripheral(
                      ResourceKind::I2C_ADDRESS, display.controlAddress, 0, ownerId, nullptr,
                      "Touch INT reset control requires one expander bit, GT911 and external reset");
         }
-        const bool hasTouch = strcasecmp(config.params.display.touchBackend, "none") != 0;
+        const bool hasTouch = display.usesI2cTouch();
+#if FASTBEE_ENABLE_SCREEN_UI && CHIP_IS_ESP32S3 && !FASTBEE_BOARD_OSPTEK_4PRO
+        if (display.usesXpt2046() && !display.xptCalibrationValid()) {
+            addIssue(PreflightSeverity::ERROR, PreflightIssueCode::DISPLAY_CONTROL_INVALID,
+                     ResourceKind::SPI_BUS, 0, 0, ownerId, nullptr,
+                     "XPT2046 requires a shared SPI display and explicit calibration");
+        }
+#endif
         const DisplayPinClaim displayPins[] = {
             {config.params.display.mosi, PinRole::SPI_MOSI, PIN_CAP_OUTPUT,
              rgb ? ResourceShareMode::EXCLUSIVE : ResourceShareMode::SHARED_IF_COMPATIBLE,
@@ -819,9 +866,15 @@ bool PeripheralResourcePlanner::addPeripheral(
             {hasTouch ? config.params.display.touchScl : static_cast<int8_t>(-1),
              PinRole::I2C_SCL, static_cast<uint16_t>(PIN_CAP_INPUT | PIN_CAP_OUTPUT),
              ResourceShareMode::SHARED_IF_COMPATIBLE, ResourceKind::I2C_BUS},
-            {hasTouch ? config.params.display.touchInt : static_cast<int8_t>(-1),
+            {hasTouch || display.usesXpt2046() ? config.params.display.touchInt : static_cast<int8_t>(-1),
              PinRole::INPUT_SIGNAL, PIN_CAP_INPUT,
              ResourceShareMode::EXCLUSIVE, ResourceKind::GPIO},
+#if FASTBEE_ENABLE_SCREEN_UI && CHIP_IS_ESP32S3 && !FASTBEE_BOARD_OSPTEK_4PRO
+            {display.usesXpt2046() ? display.touchCs : static_cast<int8_t>(-1),
+             PinRole::SPI_CS, PIN_CAP_OUTPUT, ResourceShareMode::EXCLUSIVE, ResourceKind::GPIO},
+            {display.usesXpt2046() ? display.touchMiso : static_cast<int8_t>(-1),
+             PinRole::SPI_MISO, PIN_CAP_INPUT, ResourceShareMode::SHARED_IF_COMPATIBLE, ResourceKind::SPI_BUS},
+#endif
             {hasTouch ? config.params.display.touchRst : static_cast<int8_t>(-1),
              PinRole::OUTPUT_SIGNAL, PIN_CAP_OUTPUT,
              ResourceShareMode::EXCLUSIVE, ResourceKind::GPIO}
@@ -834,8 +887,10 @@ bool PeripheralResourcePlanner::addPeripheral(
             hasTouch ? config.params.display.touchSda : static_cast<int8_t>(0),
             hasTouch ? config.params.display.touchScl : static_cast<int8_t>(0)
         };
-        for (uint8_t i = 0; i < sizeof(requiredPins) / sizeof(requiredPins[0]); ++i) {
-            if (requiredPins[i] < 0) {
+        // A direct RGB panel has no command bus. Its 20 parallel signals are
+        // checked below. Do not waive any I2C touch requirements.
+        for (uint8_t i = display.matchesRgb800() ? 4 : 0; i < sizeof(requiredPins) / sizeof(requiredPins[0]); ++i) {
+            if (!dsi && requiredPins[i] < 0) {
                 addIssue(PreflightSeverity::ERROR, PreflightIssueCode::PIN_REQUIRED,
                          ResourceKind::GPIO, 0, i, ownerId, nullptr,
                          "A required display/touch pin has no GPIO assignment");
@@ -853,7 +908,9 @@ bool PeripheralResourcePlanner::addPeripheral(
                     break;
                 }
             }
-            validatePin(gpio, displayPins[i].capabilities, ownerId);
+            // The fixed DSI draft has already been checked against every named pin.
+            // The generic pin table remains hard-forbidden even when it is stopped.
+            if (!dsi) validatePin(gpio, displayPins[i].capabilities, ownerId);
             addGpioClaim(gpio, displayPins[i].role, state, ownerId,
                          displayPins[i].shareMode, displayPins[i].shareDomain, 0);
         }
@@ -902,18 +959,18 @@ bool PeripheralResourcePlanner::addPeripheral(
                 timer.state = state;
                 timer.shareMode = ResourceShareMode::SHARED_IF_COMPATIBLE;
                 timer.unit = static_cast<uint8_t>(channel.unit / 2U);
-                timer.parameterA = 5000U;
-                timer.parameterB = 8U;
+                timer.parameterA = dsi ? 20000U : 5000U;
+                timer.parameterB = dsi ? 10U : 8U;
                 timer.ownerId = ownerId;
                 addClaim(timer);
             }
         }
 
-        if (!rgb && _profile.resources.spiBusCount == 0) {
+        if (!rgb && !dsi && _profile.resources.spiBusCount == 0) {
             addIssue(PreflightSeverity::ERROR, PreflightIssueCode::SPI_BUS_UNAVAILABLE,
                      ResourceKind::SPI_BUS, 0, 0, ownerId, nullptr,
                      "The selected board profile has no user SPI bus");
-        } else if (!rgb) {
+        } else if (!rgb && !dsi) {
             ResourceClaim bus;
             bus.kind = ResourceKind::SPI_BUS;
             bus.state = state;
@@ -921,6 +978,9 @@ bool PeripheralResourcePlanner::addPeripheral(
             bus.unit = 0;
             bus.pinCount = 3;
             bus.pins[0] = BOARD_PIN_NONE;
+#if FASTBEE_ENABLE_SCREEN_UI && CHIP_IS_ESP32S3 && !FASTBEE_BOARD_OSPTEK_4PRO
+            if (display.usesXpt2046()) bus.pins[0] = static_cast<uint8_t>(display.touchMiso);
+#endif
             bus.pins[1] = config.params.display.mosi < 0
                 ? BOARD_PIN_NONE : static_cast<uint8_t>(config.params.display.mosi);
             bus.pins[2] = config.params.display.sclk < 0
@@ -938,6 +998,12 @@ bool PeripheralResourcePlanner::addPeripheral(
             cs.pinRole = PinRole::SPI_CS;
             cs.ownerId = ownerId;
             addClaim(cs);
+#if FASTBEE_ENABLE_SCREEN_UI && CHIP_IS_ESP32S3 && !FASTBEE_BOARD_OSPTEK_4PRO
+            if (display.usesXpt2046()) {
+                cs.index = static_cast<uint8_t>(display.touchCs);
+                addClaim(cs);
+            }
+#endif
         }
 
         if (hasTouch || hasControl) {
@@ -963,7 +1029,11 @@ bool PeripheralResourcePlanner::addPeripheral(
                 // GT911 commonly uses 0x5D. The driver can probe 0x14 as a
                 // fallback, so conservatively reserve both possible addresses.
                 if (hasTouch) for (uint8_t addressValue : {static_cast<uint8_t>(0x5D),
-                                             static_cast<uint8_t>(0x14), static_cast<uint8_t>(0x38)}) {
+                                             static_cast<uint8_t>(0x14), static_cast<uint8_t>(0x38),
+#if FASTBEE_ENABLE_CST816D
+                                             static_cast<uint8_t>(0x15),
+#endif
+                                             }) {
                     if (!display.claimsTouchAddress(addressValue)) continue;
                     ResourceClaim address;
                     address.kind = ResourceKind::I2C_ADDRESS;
@@ -1337,6 +1407,10 @@ const char* preflightIssueCodeName(PreflightIssueCode code) {
         case PreflightIssueCode::IO_CHANNEL_CONFLICT: return "IO_CHANNEL_CONFLICT";
         case PreflightIssueCode::CONTROL_REFERENCE_INVALID: return "CONTROL_REFERENCE_INVALID";
         case PreflightIssueCode::CONTROL_OUTPUT_CONFLICT: return "CONTROL_OUTPUT_CONFLICT";
+#if FASTBEE_ENABLE_CAMERA
+        case PreflightIssueCode::CAMERA_SLOT_INVALID: return "CAMERA_SLOT_INVALID";
+        case PreflightIssueCode::CAMERA_SLOT_BUSY: return "CAMERA_SLOT_BUSY";
+#endif
         case PreflightIssueCode::I2C_ADDRESS_CONFLICT: return "I2C_ADDRESS_CONFLICT";
         case PreflightIssueCode::SPI_BUS_UNAVAILABLE: return "SPI_BUS_UNAVAILABLE";
         case PreflightIssueCode::SPI_BUS_PINS_MISMATCH: return "SPI_BUS_PINS_MISMATCH";
@@ -1377,6 +1451,9 @@ const char* resourceKindName(ResourceKind kind) {
         case ResourceKind::I2C_ADDRESS: return "i2c_address";
         case ResourceKind::IO_CHANNEL: return "io_channel";
         case ResourceKind::CONTROL_OUTPUT: return "control_output";
+#if FASTBEE_ENABLE_CAMERA
+        case ResourceKind::CAMERA_SLOT: return "camera_slot";
+#endif
         case ResourceKind::SPI_BUS: return "spi_bus";
         case ResourceKind::SPI_CS: return "spi_cs";
         case ResourceKind::UART_PORT: return "uart_port";

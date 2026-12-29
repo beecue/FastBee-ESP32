@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from test.unit.screen_panel_fixture import scene_types
 
 
 ROOT = pathlib.Path(os.environ.get("FASTBEE_TEST_PANEL_SOURCE", pathlib.Path(__file__).resolve().parents[2]))
@@ -62,7 +63,7 @@ class ScreenPanelContractTests(unittest.TestCase):
         runtime = (ROOT / "src/screen/ScreenRuntime.cpp").read_text(encoding="utf-8")
         start = runtime.index("struct VoicePanelControl {")
         function = runtime[start:runtime.index("\n}\n#endif", start) + 2]
-        snapshots = HEADER[HEADER.index("enum class ScreenCardKind"):HEADER.index("class ScreenPanelManager")]
+        snapshots = scene_types(HEADER)
         code = r'''
 #include <array>
 #include <cassert>
@@ -666,19 +667,20 @@ int main(){
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
-    def test_renderer_snapshot_is_fixed_capacity_and_not_stack_duplicated(self):
+    def test_renderer_snapshot_is_bounded_and_not_stack_duplicated(self):
         for token in (
             "MAX_PAGES = 8",
             "MAX_CARDS = 24",
             "MAX_HISTORY = 10",
-            "std::array<ScreenPanelBarValue, 4>",
+            "ScreenPanelSlice<ScreenPanelBarValue, 4>",
             "uint8_t brightnessPercent",
             "uint32_t idleSleepSeconds",
         ):
             self.assertIn(token, HEADER)
         self.assertNotIn("ScreenPanelSnapshot snapshot;", MANAGER)
         self.assertIn("new (std::nothrow) ScreenPanelSnapshot()", MANAGER)
-        self.assertIn("memset(&out, 0, sizeof(out))", MANAGER)
+        self.assertIn("rebuildPanelLayout(out,", MANAGER)
+        self.assertNotIn("memset(&out, 0, sizeof(out))", MANAGER)
 
     def test_config_save_serializes_revision_check_write_and_publish(self):
         save = braced_block(

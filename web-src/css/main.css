@@ -676,7 +676,7 @@ input[readonly]:focus, input[disabled]:focus, textarea[readonly]:focus, textarea
 .mqtt-status-reason-row .mqtt-status-value { overflow-wrap: anywhere; word-break: break-word; }
 
 /* Periph Exec Dynamic Config Items */
-.periph-exec-config-item { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--rounded); padding: var(--space-3); margin-bottom: var(--space-2); position: relative; transition: border-color 0.2s ease, box-shadow 0.2s ease; }
+.periph-exec-config-item { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--rounded); padding: var(--space-8) var(--space-3) var(--space-3); margin-bottom: var(--space-2); position: relative; transition: border-color 0.2s ease, box-shadow 0.2s ease; }
 .periph-exec-config-item:hover { border-color: var(--primary); box-shadow: var(--shadow-sm); }
 .pe-add-btn { font-size: 12px; padding: 4px 10px; }
 #periph-exec-triggers, #periph-exec-actions { margin-bottom: var(--space-4); }
@@ -1044,17 +1044,10 @@ body.fullscreen-page .fullscreen-toolbar-actions { display: flex; align-items: c
 #dev-advanced.active { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
 #dev-advanced > .u-flex-wrap-gap-20 { display: contents; }
 #dev-advanced > .u-flex-wrap-gap-20.u-mt-20 { margin-top: 0 !important; }
-#dev-advanced .dev-restart-panel { order: 1; }
-#dev-advanced .dev-cache-panel { order: 2; }
-#dev-advanced .dev-factory-panel { order: 3; }
-#dev-advanced .dev-config-transfer-panel { order: 4; }
 #dev-advanced .fb-panel { margin-bottom: 0; min-width: 0; }
 #dev-advanced .factory-reset-actions { display: grid; grid-template-columns: max-content minmax(72px, 90px) minmax(140px, 1fr) minmax(132px, 148px); gap: 8px; align-items: center; }
 #dev-advanced .factory-reset-actions .factory-reset-input { width: 100% !important; min-width: 0; }
 #dev-advanced .factory-reset-actions .fb-btn { width: 100% !important; min-width: 0 !important; }
-#dev-advanced .config-transfer-scope { display: grid; grid-template-columns: 72px minmax(180px, 1fr); align-items: center; gap: 10px; }
-#dev-advanced .config-transfer-scope label { margin: 0; font-size: 13px; color: var(--text-secondary); white-space: nowrap; }
-#dev-advanced .config-transfer-scope select { min-height: 38px; }
 @media (max-width: 900px) {
     #dev-advanced.active { grid-template-columns: 1fr; }
     #dev-advanced .factory-reset-actions { grid-template-columns: 1fr; align-items: stretch; }
@@ -1512,18 +1505,11 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .progress-fill[style*="width:"] { transition: width 0.5s ease; }
 
 /* === Modbus Coil Control Grid === */
-.modbus-layout { display: flex; gap: 50px; }
-.modbus-device-bar { display: flex; gap: 8px; align-items: center; margin-bottom: 12px; padding: 8px 12px; background: var(--bg-base, #f5f7fa); border: 1px solid var(--border-color, #e4e7ed); border-radius: 6px; }
-.modbus-device-bar select { flex: 1; min-width: 120px; }
-.modbus-panel-left { flex: 1; min-width: 0; }
-.modbus-panel-right { width: 33%; flex-shrink: 0; min-width: 250px; }
 .modbus-master-status-bar { display: flex; flex-wrap: wrap; align-items: center; padding: var(--space-3); margin-bottom: var(--space-3); background: var(--primary-light); border: 1px solid var(--primary); border-radius: var(--rounded-md); font-size: 13px; }
 .modbus-status-item { flex: 1; min-width: 70px; display: flex; flex-direction: column; align-items: center; gap: 2px; }
 .modbus-status-label,
 .motor-status-unit { font-size: 11px; color: var(--text-muted); }
 .modbus-status-actions { justify-content: center; }
-.modbus-health-summary { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3); width: 100%; margin-top: var(--space-3); padding-top: var(--space-3); border-top: 1px solid var(--border); }
-.modbus-health-main { display: flex; align-items: center; gap: var(--space-2); min-width: 140px; }
 .modbus-health-metrics { display: flex; flex-wrap: wrap; gap: var(--space-3); }
 .modbus-health-metric { display: flex; flex-direction: column; gap: 2px; min-width: 72px; }
 .modbus-risk-badge { display: inline-flex; align-items: center; justify-content: center; min-width: 58px; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; letter-spacing: 0; }
@@ -1553,7 +1539,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .modbus-debug-tx { color: var(--warning); }
 .modbus-debug-rx { color: var(--primary); }
 .modbus-debug-err { color: var(--danger); }
-@media (max-width: 768px) { .modbus-layout { flex-direction: column; } .modbus-panel-right { width: 100%; } .modbus-debug-log { height: 200px; } }
+@media (max-width: 768px) { .modbus-debug-log { height: 200px; } }
 @media (max-width: 768px) {
     #modbus-device-ctrl-modal .modal-body { flex-direction: column; }
     #modbus-device-ctrl-modal .modal-body > .fb-w-fixed { width: 100% !important; }
@@ -1625,12 +1611,8 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .pwm-pct { font-size: 12px; color: var(--text-muted); min-width: 36px; }
 
 /* ===== Sensor (模拟量传感器) ===== */
-.sensor-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: var(--space-3); }
 .sensor-card, .pid-card { background: var(--gray-2); border: 1px solid var(--border); border-radius: var(--rounded-lg); padding: var(--space-4); text-align: center; transition: border-color 0.2s; }
 .sensor-card:hover, .pid-card:hover { border-color: var(--primary); }
-.sensor-card-name { font-size: 12px; color: var(--text-muted); margin-bottom: var(--space-2); }
-.sensor-card-value { font-size: 28px; font-weight: 700; color: var(--text-primary); }
-.sensor-card-unit { font-size: 13px; color: var(--text-muted); margin-left: 4px; font-weight: 400; }
 
 /* Collected data display */
 #master-data-grid { display: flex; gap: var(--space-2); overflow-x: auto; padding: var(--space-3) 0 var(--space-1); margin-top: var(--space-3); border-top: 1px solid var(--border); }
@@ -1646,23 +1628,6 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .master-data-status.is-stale { color: var(--warning-dark); background: color-mix(in srgb, var(--warning) 14%, white); }
 .master-data-status.is-error { color: var(--danger-dark); background: color-mix(in srgb, var(--danger) 12%, white); }
 .master-data-status.is-pending { color: var(--text-secondary); background: color-mix(in srgb, var(--gray-5) 28%, white); }
-
-/* Sensor 通道配置行 */
-.sensor-ch-header { display: flex; gap: var(--space-2); align-items: center; margin-bottom: var(--space-1); padding-bottom: var(--space-1); border-bottom: 1px solid var(--border); }
-.sensor-ch-header span { font-size: 11px; color: var(--text-muted); font-weight: 600; text-align: center; }
-.sensor-ch-header .sensor-ch-h-label { min-width: 36px; }
-.sensor-ch-header .sensor-ch-h-name { flex: 2; min-width: 60px; }
-.sensor-ch-header .sensor-ch-h-unit { width: 60px; }
-.sensor-ch-header .sensor-ch-h-dec { width: 70px; }
-.sensor-ch-header .sensor-ch-h-scale { width: 80px; }
-.sensor-ch-row { display: flex; gap: var(--space-2); align-items: center; margin-bottom: var(--space-2); }
-.sensor-ch-row input, .sensor-ch-row select { font-size: 13px; padding: var(--space-2); border: 1px solid var(--border); border-radius: var(--rounded); height: 32px; box-sizing: border-box; }
-.sensor-ch-row input:focus, .sensor-ch-row select:focus { border-color: var(--primary); outline: none; }
-.sensor-ch-row .sensor-ch-name { flex: 2; min-width: 60px; }
-.sensor-ch-row .sensor-ch-unit { width: 60px; }
-.sensor-ch-row .sensor-ch-decimals { width: 70px; }
-.sensor-ch-row .sensor-ch-scale { width: 80px; }
-.sensor-ch-label { min-width: 36px; font-size: 12px; color: var(--text-muted); font-weight: 600; }
 
 /* ===== PID 控制器 ===== */
 .pid-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: var(--space-3); }

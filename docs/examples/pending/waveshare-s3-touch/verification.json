@@ -1,0 +1,8 @@
+{
+  "id": "waveshare-s3-touch",
+  "name": "微雪 S3 触摸屏",
+  "environment": "esp32s3-F16R8",
+  "kind": "board",
+  "state": "testing",
+  "note": "同一台设备的双端口，依赖专用 RGB 与触摸合同"
+}

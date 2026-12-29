@@ -1,6 +1,7 @@
 #include "core/FeatureFlags.h"
 #if FASTBEE_ENABLE_AI || defined(UNIT_TEST)
 #include "core/AiMcpToolBridge.h"
+#include "core/ChipConfig.h"
 
 #include <cstring>
 
@@ -49,19 +50,135 @@ bool identifier(JsonVariantConst args, const char* key, bool required, size_t ma
     }
     return true;
 }
+bool validPin(JsonVariantConst pin) {
+    return pin.is<int>() && pin.as<int>() >= 0 && pin.as<int>() <= CHIP_MAX_GPIO &&
+           !chipIsAbsoluteForbiddenPin(static_cast<uint8_t>(pin.as<int>()));
+}
+bool validCameraSlot(JsonVariantConst params) {
+    if (params.size() != 1 || !text(params, "slotId", true, 63)) return false;
+    const char* name = params["slotId"].as<const char*>();
+    const size_t board = std::strspn(name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-");
+    if (!board || name[board] != '/' || !name[board + 1]) return false;
+    const char* slot = name + board + 1;
+    return !slot[std::strspn(slot, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-")];
+}
+// Validate the transport shape. Driver availability, pin roles, resource
+// conflicts and the current slot binding are rechecked by device preflight.
+bool validDisplayBinding(JsonVariantConst params) {
+    const auto pins = params["pins"];
+    if (!pins.is<JsonObjectConst>() || !text(params, "driver", true, 32)) return false;
+    const bool rgb = params["backend"] == "rgb";
+#if FASTBEE_ENABLE_RGB_800X480
+    const bool directRgb = rgb && params["driver"] == "rgb565" && params["rgbInitProfile"] == "rgb_800x480";
+#else
+    constexpr bool directRgb = false;
+#endif
+#if FASTBEE_ENABLE_ST7796
+    const bool st7796 = !rgb && params["driver"] == "st7796";
+#else
+    constexpr bool st7796 = false;
+#endif
+    if (!directRgb && (!validPin(pins["mosi"]) || !validPin(pins["sclk"]))) return false;
+    const bool osptek = rgb && params["rgbInitProfile"] == "osptek_395_st7701s";
+    const auto ctrl = params["controlBackend"];
+    const auto touch = params["touchBackend"];
+    const bool control = !ctrl.isUnbound() && ctrl != "none";
+    const bool touched = !touch.isUnbound() && touch != "none";
+    const bool xpt = touch == "xpt2046";
+    if (control && (!rgb || (osptek ? ctrl != "pca9557" : (ctrl != "tca9554" && ctrl != "ch32v003")) ||
+                    !validPin(pins["controlSda"]) || !validPin(pins["controlScl"]) ||
+                    (touched && (pins["touchSda"] != pins["controlSda"] || pins["touchScl"] != pins["controlScl"]))))
+        return false;
+    if (directRgb || st7796) {
+        if (control || params["width"] != (directRgb ? 800 : 320) || params["height"] != 480) return false;
+        if (directRgb && (params["rgbFrequency"] != 18000000 || (touched && touch != "gt911"))) return false;
+        if (st7796 && !integer(params, "spiFrequency", true, touched ? 8000000 : 1000000, 12000000)) return false;
+    } else {
+        for (const char* key : {"width", "height"}) {
+            if (!params[key].isUnbound() && !integer(params, key, true, rgb ? 480 : 128, rgb ? 480 : 320)) return false;
+        }
+        if (!rgb && params["width"] > 240 && params["height"] > 240) return false;
+    }
+    uint64_t used = 0;
+    auto claim = [&](JsonVariantConst pin) {
+        if (!validPin(pin)) return false;
+        const uint64_t bit = uint64_t{1} << pin.as<int>();
+        if (used & bit) return false;
+        used |= bit;
+        return true;
+    };
+    static_assert(CHIP_MAX_GPIO < 64, "GPIO mask too small");
+    const auto data = pins["rgbDataPins"].as<JsonArrayConst>();
+    if (rgb) {
+        if ((!directRgb && params["driver"] != "st7701") || data.size() != 16 ||
+            (!directRgb && !osptek && (params["rgbInitProfile"] != "st7701_type1" || !validPin(pins["cs"]))) ||
+            !validPin(pins["rgbDe"]) || !validPin(pins["rgbHsync"]) ||
+            !validPin(pins["rgbVsync"]) || !validPin(pins["rgbPclk"])) return false;
+        for (auto gpio : data) if (!claim(gpio)) return false;
+    } else if (params["backend"] != "spi_tft" ||
+               (params["driver"] != "st7789" && params["driver"] != "ili9341" && !st7796) ||
+               !validPin(pins["cs"]) || !validPin(pins["dc"])) return false;
+    if (!rgb && !pins["rgbDataPins"].isUnbound()) {
+        if (data.size() != 16) return false;
+        for (auto gpio : data) if (!gpio.is<int>() || gpio != -1) return false;
+    }
+    for (JsonPairConst field : pins.as<JsonObjectConst>()) {
+        const auto named = [&](const char* key) { return !std::strcmp(field.key().c_str(), key); };
+        if (named("rgbDataPins")) continue;
+        const bool unused = field.value().is<int>() && field.value() == -1;
+        if (directRgb && !unused && (named("cs") || named("dc") || named("mosi") || named("sclk"))) return false;
+        if (named("controlSda") || named("controlScl")) {
+            // A controller and an I2C touch panel must share both bus lines.
+            if (unused || (control && touched)) continue;
+            if (!control) return false;
+        } else if (named("touchSda") || named("touchScl") || named("touchRst")) {
+            if (!unused && (!touched || xpt)) return false;
+        } else if (named("touchCs") || named("touchMiso")) {
+            if (!unused && !xpt) return false;
+        } else if (named("touchInt")) {
+            if (!unused && !touched) return false;
+        } else if (named("rgbPclk") || named("rgbDe") || named("rgbHsync") || named("rgbVsync")) {
+            if (!unused && !rgb) return false;
+        } else if (named("dc") || named("cs")) {
+            if (!unused && (osptek || (rgb && named("dc")))) return false;
+        } else if (!named("mosi") && !named("sclk") && !named("rst") && !named("backlight")) return false;
+        if (!unused && !claim(field.value())) return false;
+    }
+    if (!touched) return true;
+#if FASTBEE_ENABLE_CST816D
+    if (!rgb && touch == "cst816d")
+        return integer(params, "spiFrequency", false, 4000000, 80000000) &&
+            validPin(pins["touchSda"]) && validPin(pins["touchScl"]);
+#endif
+    if (touch == "gt911" ||
+        (touch == "ft6336u" && rgb && params["rgbInitProfile"] == "osptek_395_st7701s"))
+        return validPin(pins["touchSda"]) && validPin(pins["touchScl"]);
+    if (rgb || touch != "xpt2046" || !validPin(pins["touchCs"]) || !validPin(pins["touchMiso"]) ||
+        !integer(params, "touchSwapXY", true, 0, 1)) return false;
+    const auto axis = [&](const char* low, const char* high) {
+        if (!integer(params, low, true, 0, 4095) || !integer(params, high, true, 0, 4095)) return false;
+        const int delta = params[low].as<int>() - params[high].as<int>();
+        return delta >= 512 || delta <= -512;
+    };
+    return axis("touchXMin", "touchXMax") && axis("touchYMin", "touchYMax");
+}
 bool validPeripheral(JsonVariantConst peripheral) {
     const char* keys[] = {"id", "name", "type", "enabled", "pinCount", "pins", "activeHigh", "sampleInterval", "params"};
     if (!peripheral.is<JsonObjectConst>() || !keysAre(peripheral, keys, 9) ||
         measureJson(peripheral) > 2048 || !text(peripheral, "name", true, 64) ||
         !identifier(peripheral, "id", false, 40) || !integer(peripheral, "type", true, 1, 60) ||
-        !integer(peripheral, "pinCount", false, 1, 8) ||
+        !integer(peripheral, "pinCount", false, 0, 8) ||
         !integer(peripheral, "sampleInterval", false, 20, 3600000) ||
         !peripheral["pins"].is<JsonArrayConst>()) return false;
     JsonArrayConst pins = peripheral["pins"];
-    if (pins.size() < 1 || pins.size() > 8) return false;
-    for (JsonVariantConst pin : pins) {
-        if (!pin.is<int>() || pin.as<int>() < 0 || pin.as<int>() > 48) return false;
-    }
+    if (pins.size() > 8) return false;
+    const int type = peripheral["type"].as<int>();
+    const auto params = peripheral["params"];
+    if (type == 39 || type == 56) {
+        if (pins.size() || !(type == 39 ? validCameraSlot(params) : validDisplayBinding(params))) return false;
+    } else if (!pins.size() && type != 51 && type != 57 && type != 60 &&
+               !((type == 38 || type == 55) && identifier(params, "busPeripheralId", true, 40))) return false;
+    for (JsonVariantConst pin : pins) if (!validPin(pin)) return false;
     if (!peripheral["enabled"].isNull() && !peripheral["enabled"].is<bool>()) return false;
     if (!peripheral["activeHigh"].isNull() && !peripheral["activeHigh"].is<bool>()) return false;
     if (!peripheral["params"].isNull() && !peripheral["params"].is<JsonObjectConst>()) return false;
@@ -190,7 +307,7 @@ bool AiMcpToolBridge::writeToolSchema(const String& name, JsonObject output) {
         properties["expectedVersion"]["description"] = "期望草案版本（乐观锁，取自最近草案响应）";
         JsonObject peripheral = properties["peripheral"].to<JsonObject>();
         peripheral["type"] = "object";
-        peripheral["description"] = "外设定义：id/type/name/enabled/pins/params";
+        peripheral["description"] = "按当前设备目录校验 GPIO。普通外设须提供引脚。56 使用空 pins 和 params.backend/driver/pins，39 使用空 pins 和唯一的 params.slotId。共享 I2C 传 params.busPeripheralId。";
         peripheral["additionalProperties"] = false;
         JsonObject values = peripheral["properties"].to<JsonObject>();
         values["id"]["type"] = "string";
@@ -203,14 +320,14 @@ bool AiMcpToolBridge::writeToolSchema(const String& name, JsonObject output) {
         values["type"]["maximum"] = 60;
         values["enabled"]["type"] = "boolean";
         values["pinCount"]["type"] = "integer";
-        values["pinCount"]["minimum"] = 1;
+        values["pinCount"]["minimum"] = 0;
         values["pinCount"]["maximum"] = 8;
         values["pins"]["type"] = "array";
-        values["pins"]["minItems"] = 1;
+        values["pins"]["minItems"] = 0;
         values["pins"]["maxItems"] = 8;
         values["pins"]["items"]["type"] = "integer";
         values["pins"]["items"]["minimum"] = 0;
-        values["pins"]["items"]["maximum"] = 48;
+        values["pins"]["items"]["maximum"] = 54;
         values["activeHigh"]["type"] = "boolean";
         values["sampleInterval"]["type"] = "integer";
         values["sampleInterval"]["minimum"] = 20;

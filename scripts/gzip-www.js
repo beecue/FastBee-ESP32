@@ -455,13 +455,13 @@ function deleteOldGzFiles() {
     }
 }
 
-async function compressFile(filePath) {
+async function compressFile(filePath, cacheVersion) {
     const ext = path.extname(filePath).toLowerCase();
     if (!COMPRESS_EXTENSIONS.has(ext)) return;
     if (!shouldTouchWwwFile(filePath)) return;
 
     const content = fs.readFileSync(filePath);
-    const compressed = await gzipWebAsset(content);
+    const compressed = await gzipWebAsset(content, relativeFromWww(filePath), cacheVersion);
     const gzPath = `${filePath}.gz`;
 
     try {
@@ -485,12 +485,12 @@ async function compressFile(filePath) {
     console.log(`  Compressed: ${path.relative(WWW_DIR, filePath)} (${originalSize} -> ${compressedSize}, -${ratio}%)`);
 }
 
-async function compressAllFiles() {
+async function compressAllFiles(cacheVersion) {
     console.log('\n[Step 2] Compressing HTML/JS/CSS files...');
 
     const files = [];
     walkDir(WWW_DIR, (filePath) => files.push(filePath));
-    for (const filePath of files) await compressFile(filePath);
+    for (const filePath of files) await compressFile(filePath, cacheVersion);
 
     const totalRatio = stats.totalOriginalSize > 0
         ? ((1 - stats.totalCompressedSize / stats.totalOriginalSize) * 100).toFixed(1)
@@ -621,12 +621,12 @@ async function buildPublishStage() {
     }
 
     console.log('\n[Step 1] Generating SW manifest...');
-    generateManifest();
+    const { cacheVersion } = generateManifest();
 
     // 统一架构：始终生成 SW，能力差异由设备状态控制。
 
     deleteOldGzFiles();
-    await compressAllFiles();
+    await compressAllFiles(cacheVersion);
     if (stats.failedCompress > 0) {
         throw new Error(`Failed to create ${stats.failedCompress} gzip publish artifact(s)`);
     }

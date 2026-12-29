@@ -268,7 +268,10 @@ def run(mode, env):
             built = read(base / "built.json")
             status["build"] = base.name
         status["frameworks"] = check_frameworks(ctx, base)
-        verify_baseline(ctx, read(base / "baseline.json"))
+        baseline = read(base / "baseline.json")
+        if baseline["jobLimit"] != built["jobLimit"] or built["ninjaPool"]["depth"] != built["jobLimit"]:
+            raise ValueError("PlatformIO and IDF job limits differ")
+        verify_baseline(ctx, baseline)
         if mode == "compare":
             ctx["build_run"] = base
             report = compare(ctx, built)
@@ -283,6 +286,7 @@ def run(mode, env):
             save(pointer, info)
         else:
             write_report(ctx, report)
+            status["reportSHA256"] = sha(run_dir / "compare.json")
         status["exit"] = 0
     except Exception:
         (run_dir / "failure.txt").write_text(traceback.format_exc(), encoding="utf-8")

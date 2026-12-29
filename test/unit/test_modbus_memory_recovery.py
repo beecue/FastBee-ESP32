@@ -149,6 +149,8 @@ int main(){
             mutant = cpp.replace("_modbusStoppedForMemory && !_modbusRestorePendingForMemory",
                                  "_modbusStoppedForMemory")
             self.assertNotEqual(mutant, cpp, "Mutation must alter the recovery admission condition")
+            # Windows can still hold the previous image open after the child exits.
+            executable = base / ("requeue" + executable.suffix)
             source.write_text(mutant, encoding="utf-8")
             compiled = subprocess.run([compiler, "-std=c++17", str(source), "-o", str(executable)],
                                       capture_output=True, text=True, timeout=40)
@@ -161,6 +163,7 @@ int main(){
             mutant = cpp.replace("static_cast<int32_t>(now - _modbusRestoreRetryAtMs) < 0",
                                  "_modbusRestoreRetryAtMs != 0 && now < _modbusRestoreRetryAtMs")
             self.assertNotEqual(mutant, cpp)
+            executable = base / ("rollover" + executable.suffix)
             source.write_text(mutant, encoding="utf-8")
             compiled = subprocess.run([compiler, "-std=c++17", str(source), "-o", str(executable)],
                                       capture_output=True, text=True, timeout=40)

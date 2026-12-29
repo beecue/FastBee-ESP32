@@ -39,6 +39,7 @@ class MqttTestRecoveryTests(unittest.TestCase):
             "include/network/FixedJsonField.h", "src/network/FixedJsonField.cpp",
             "test/unit/cpp/mqtt_test_recovery_harness.cpp.in", "test/unit/test_mqtt_test_recovery.py",
             "include/systems/ProtocolConfigGuard.h", "include/core/ReportInstanceBinding.h",
+            "include/protocols/MqttSecureIntent.h",
             "include/core/InternalAtomicWord.h", "include/protocols/MqttClientLease.h")]
         cls.hashes = [hashlib.sha256(path.read_bytes()).hexdigest() for path in cls.inputs]
         methods = '#include "network/FixedJsonField.h"\n' + "\n".join(method(storage, signature) for signature in (
@@ -121,7 +122,7 @@ for _case in ("roundtrip", "backup_open", "backup_short", "backup_read", "preser
               "legacy", "corrupt", "save_fail", "restore_fail", "cleanup_fail", "conflict",
               "sibling_edit", "busy", "concurrent_save", "malformed", "cas_load_fail",
               "loop_retry", "loop_reboot", "loop_other_client", "loop_matching_probe",
-              "loop_busy", "loop_disabled"):
+              "loop_busy", "loop_disabled", "loop_protected", "loop_invalid", "loop_missing"):
     setattr(MqttTestRecoveryTests, "test_"+_case, lambda self, case=_case: self.check(case))
 
 

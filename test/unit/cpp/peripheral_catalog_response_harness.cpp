@@ -69,6 +69,11 @@ public:
 #define CHIP_HAS_DAC 1
 #define CHIP_HAS_TOUCH 1
 
+struct ScreenPanelSnapshot {
+    static constexpr size_t MAX_PAGES = 8;
+    static constexpr size_t MAX_CARDS = 24;
+};
+
 struct AsyncWebServerRequest {
     std::unique_ptr<AsyncAbstractResponse> response;
     int error = 0;
@@ -165,23 +170,66 @@ std::string consume(AsyncAbstractResponse& response, size_t step) {
 // production serializer, or table omissions could pass route self-equivalence.
 void checkScreenDescriptor() {
     const std::string expected =
-        R"json({"minPinCount":0,"maxPinCount":0,"usesNamedPins":true,"featureKey":"screenPanel","uiRuntimeCompiled":)json"
+        R"json({"minPinCount":0,"maxPinCount":0,"usesNamedPins":true,"featureKey":"screenPanel")json"
+#if FASTBEE_ENABLE_SCREEN_UI
+        R"json(,"featureActive":false,"maxPages":8,"maxCards":24,"palette":true,"pixelArt":true)json"
+#endif
+        R"json(,"uiRuntimeCompiled":)json"
 #if FASTBEE_ENABLE_SCREEN_UI
         "true"
 #else
         "false"
 #endif
         R"json(,"driverOptions":[{"backend":"spi_tft","driver":"st7789","label":"ST7789 SPI TFT","minWidth":128,"maxWidth":320,"minHeight":128,"maxHeight":320},{"backend":"spi_tft","driver":"ili9341","label":"ILI9341 SPI TFT","minWidth":128,"maxWidth":320,"minHeight":128,"maxHeight":320})json"
+#if FASTBEE_ENABLE_ST7796
+        R"json(,{"backend":"spi_tft","driver":"st7796","label":"ST7796 SPI TFT 320×480","minWidth":320,"maxWidth":320,"minHeight":480,"maxHeight":480,"verificationStatus":"UNVERIFIED","spiFrequencyMax":12000000,"touchSpiFrequencyMin":8000000})json"
+#endif
 #if CHIP_IS_ESP32S3
         R"json(,{"backend":"rgb","driver":"st7701","label":"ST7701 RGB565 (type1)","minWidth":480,"maxWidth":480,"minHeight":480,"maxHeight":480,"rgbInitProfile":"st7701_type1","requiresPsram":true})json"
 #endif
-        R"json(],"touchOptions":[{"backend":"none","label":"No touch"},{"backend":"gt911","label":"GT911 I2C","addresses":[93,20]}],"requiredNamedPins":["mosi","sclk","cs","dc"],"optionalNamedPins":["rst","backlight","touchSda","touchScl","touchInt","touchRst"],"capabilities":{"colorDepth":16,"partialFlush":true,"brightness":true,"sleep":true,"touch":true,"singleActiveDisplay":true},"configLimits":{"widthMin":128,"widthMax":320,"heightMin":128,"heightMax":320,"rotationMin":0,"rotationMax":3,"colorDepth":16,"bufferLinesMin":1,"bufferLinesMax":64,"brightnessMin":0,"brightnessMax":100,"spiFrequencyMin":1000000,"spiFrequencyMax":80000000,"rgbFrequencyMin":1000000,"rgbFrequencyMax":16000000,"i2cFrequencies":[100000,400000]}})json";
+#if FASTBEE_ENABLE_RGB_800X480
+        R"json(,{"backend":"rgb","driver":"rgb565","label":"RGB565 DE 800×480","minWidth":800,"maxWidth":800,"minHeight":480,"maxHeight":480,"verificationStatus":"UNVERIFIED","requiresCommandBus":false,"rgbInitProfile":"rgb_800x480","requiresPsram":true})json"
+#endif
+        R"json(],"touchOptions":[{"backend":"none","label":"No touch"},{"backend":"gt911","label":"GT911 I2C","addresses":[93,20]})json"
+#if FASTBEE_ENABLE_CST816D
+        R"json(,{"backend":"cst816d","label":"CST816D I2C","displayBackend":"spi_tft","verificationStatus":"UNVERIFIED","touchSpiFrequencyMin":4000000,"addresses":[21]})json"
+#endif
+#if FASTBEE_ENABLE_SCREEN_UI && CHIP_IS_ESP32S3 && !FASTBEE_BOARD_OSPTEK_4PRO
+        R"json(,{"backend":"xpt2046","label":"XPT2046 SPI（实验，需校准）","displayBackend":"spi_tft","requiresCalibration":true})json"
+#endif
+        R"json(],"requiredNamedPins":["mosi","sclk","cs","dc"],"optionalNamedPins":["rst","backlight","touchSda","touchScl","touchInt","touchRst")json"
+#if FASTBEE_ENABLE_SCREEN_UI && CHIP_IS_ESP32S3 && !FASTBEE_BOARD_OSPTEK_4PRO
+        R"json(,"touchCs","touchMiso")json"
+#endif
+        R"json(],"capabilities":{"colorDepth":16,"partialFlush":true,"brightness":true,"sleep":true,"touch":true,"singleActiveDisplay":true},"configLimits":{"widthMin":128,)json"
+#if FASTBEE_ENABLE_RGB_800X480
+        R"json("widthMax":800,"heightMin":128,"heightMax":480,)json"
+#elif FASTBEE_ENABLE_ST7796
+        R"json("widthMax":480,"heightMin":128,"heightMax":480,)json"
+#else
+        R"json("widthMax":320,"heightMin":128,"heightMax":320,)json"
+#endif
+        R"json("rotationMin":0,"rotationMax":3,"colorDepth":16,"bufferLinesMin":1,"bufferLinesMax":64,"brightnessMin":0,"brightnessMax":100,"spiFrequencyMin":1000000,"spiFrequencyMax":80000000,"rgbFrequencyMin":1000000,)json"
+#if FASTBEE_ENABLE_RGB_800X480
+        R"json("rgbFrequencyMax":18000000,"i2cFrequencies":[100000,400000]}})json";
+#else
+        R"json("rgbFrequencyMax":16000000,"i2cFrequencies":[100000,400000]}})json";
+#endif
     JsonDocument doc;
     addScreenDisplayDescriptor(doc.to<JsonObject>());
     std::string actual;
     serializeJson(doc, actual);
     assert(!doc.overflowed() && actual == expected);
     assert(doc["usesNamedPins"].is<bool>() && doc["uiRuntimeCompiled"].is<bool>());
+#if FASTBEE_ENABLE_SCREEN_UI
+    FastBee::RuntimeFeatureManager::instance().enabled = true;
+    JsonDocument active;
+    addScreenDisplayDescriptor(active.to<JsonObject>());
+    assert(active["featureActive"].is<bool>() && active["featureActive"].as<bool>());
+    assert(active["maxPages"] == 8 && active["maxCards"] == 24);
+    assert(active["palette"] == true && active["pixelArt"] == true);
+    FastBee::RuntimeFeatureManager::instance().enabled = false;
+#endif
     const JsonObjectConst limits = doc["configLimits"].as<JsonObjectConst>();
     for (JsonPairConst field : limits) {
         if (field.key() == "i2cFrequencies") continue;

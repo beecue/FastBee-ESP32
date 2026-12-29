@@ -1,0 +1,388 @@
+{
+  "environment": "esp32-F8R8",
+  "board": "generic",
+  "elfSha256": "6e3ace3ce3c1b8010d51c6ddf88d9841560b8cfb2e6e6f5f0001721a3b9dc16b",
+  "appSha256": "98dbca089a6d4399732f0b7534d7fb11cd6619303568020e44b5ea59e5845b06",
+  "tool": "xtensa-esp-elf-nm.exe",
+  "linked": {
+    "UART": [
+      {
+        "start": 1074986572,
+        "size": 59,
+        "section": ".flash.text",
+        "name": "PeripheralManager::getUartSerial(String const&)"
+      }
+    ],
+    "I2C": [
+      {
+        "start": 1074678200,
+        "size": 501,
+        "section": ".flash.text",
+        "name": "FastBee::I2CBusManager::acquire(void const*, signed char, signed char, unsigned long, String&, FastBee::ResourceConsumerRole, char const*)"
+      }
+    ],
+    "SPI": [
+      {
+        "start": 1075040996,
+        "size": 666,
+        "section": ".flash.text",
+        "name": "PeripheralManager::setupSpiHardware(PeripheralConfig const&)"
+      }
+    ],
+    "GPIO_IN": [
+      {
+        "start": 1075001140,
+        "size": 314,
+        "section": ".flash.text",
+        "name": "PeripheralManager::setupManagedDigital(PeripheralConfig const&)"
+      }
+    ],
+    "GPIO_OUT": [
+      {
+        "start": 1075001140,
+        "size": 314,
+        "section": ".flash.text",
+        "name": "PeripheralManager::setupManagedDigital(PeripheralConfig const&)"
+      }
+    ],
+    "GPIO_IRQ": [
+      {
+        "start": 1074272640,
+        "size": 90,
+        "section": ".iram0.text",
+        "name": "PeripheralManager::isrHandler(void*)"
+      }
+    ],
+    "ADC": [
+      {
+        "start": 1075069704,
+        "size": 284,
+        "section": ".flash.text",
+        "name": "PeripheralManager::setupAnalogInput(PeripheralConfig const&)"
+      }
+    ],
+    "DAC": [
+      {
+        "start": 1074823600,
+        "size": 286,
+        "section": ".flash.text",
+        "name": "FastBee::ManagedPinIo::writeDac(char const*, bool, unsigned char, unsigned char)"
+      }
+    ],
+    "PWM": [
+      {
+        "start": 1075100808,
+        "size": 439,
+        "section": ".flash.text",
+        "name": "PeripheralManager::setupPWMPin(PeripheralConfig const&)"
+      }
+    ],
+    "SD": [
+      {
+        "start": 1075682356,
+        "size": 916,
+        "section": ".flash.text",
+        "name": "SDCardManager::ensureMountedLocked(String&)"
+      }
+    ],
+    "SERVO": [
+      {
+        "start": 1075097872,
+        "size": 978,
+        "section": ".flash.text",
+        "name": "PeripheralManager::submitOrdinaryServo(String const&, long long, bool, FastBee::OrdinaryControlContext const*, FastBee::OrdinaryControlResult*)"
+      }
+    ],
+    "STEPPER": [
+      {
+        "start": 1075101640,
+        "size": 780,
+        "section": ".flash.text",
+        "name": "PeripheralManager::setupStepperHardware(PeripheralConfig const&)"
+      }
+    ],
+    "ENCODER": [
+      {
+        "start": 1075000248,
+        "size": 728,
+        "section": ".flash.text",
+        "name": "PeripheralManager::setupEncoderHardware(PeripheralConfig const&)"
+      }
+    ],
+    "ONE_WIRE": [
+      {
+        "start": 1075102420,
+        "size": 8351,
+        "section": ".flash.text",
+        "name": "PeripheralManager::setupHardware(PeripheralConfig const&)",
+        "source": "src/core/PeripheralManager.cpp",
+        "line": 3373,
+        "pc": 1075110452
+      },
+      {
+        "start": 1075113296,
+        "size": 4462,
+        "section": ".flash.text",
+        "name": "PeripheralManager::teardownHardware(PeripheralConfig const&)",
+        "source": "src/core/PeripheralManager.cpp",
+        "line": 3738,
+        "pc": 1075117726
+      }
+    ],
+    "RF": [
+      {
+        "start": 1074272732,
+        "size": 178,
+        "section": ".iram0.text",
+        "name": "RFLearnDriver::_isrHandler(void*)"
+      }
+    ],
+    "RADAR": [
+      {
+        "start": 1075005076,
+        "size": 546,
+        "section": ".flash.text",
+        "name": "PeripheralManager::setupRadarHardware(PeripheralConfig const&)"
+      }
+    ],
+    "NEOPIXEL": [
+      {
+        "start": 1074982692,
+        "size": 194,
+        "section": ".flash.text",
+        "name": "(anonymous namespace)::showNeoPixelChecked(Adafruit_NeoPixel*)"
+      }
+    ],
+    "TM1637": [
+      {
+        "start": 1076019544,
+        "size": 140,
+        "section": ".flash.text",
+        "name": "SevenSegmentDriver::writeSegments(SevenSegmentDriver::Instance const&, unsigned char const*, unsigned char, unsigned char)"
+      }
+    ],
+    "DS1302": [
+      {
+        "start": 1075792224,
+        "size": 82,
+        "section": ".flash.text",
+        "name": "DS1302Driver::_writeByte(unsigned char)"
+      }
+    ],
+    "LCD1602": [
+      {
+        "start": 1075783792,
+        "size": 128,
+        "section": ".flash.text",
+        "name": "LCD1602Driver::_write4bits(unsigned char)"
+      }
+    ],
+    "IR": [
+      {
+        "start": 1075853872,
+        "size": 536,
+        "section": ".flash.text",
+        "name": "IRRemoteDriver::stop()"
+      }
+    ],
+    "MFRC522": [
+      {
+        "start": 1075799108,
+        "size": 266,
+        "section": ".flash.text",
+        "name": "RFIDDriver::selectCard(String&)"
+      }
+    ],
+    "PCF8574": [
+      {
+        "start": 1074977388,
+        "size": 8,
+        "section": ".flash.text",
+        "name": "FastBee::Pcf8574ProviderSession::channelMask() const"
+      }
+    ],
+    "MCP23017": [
+      {
+        "start": 1075519128,
+        "size": 59,
+        "section": ".flash.text",
+        "name": "FastBee::MCP23017Provider::fault(FastBee::MCP23017Provider::Error)"
+      }
+    ],
+    "PCA9685": [
+      {
+        "start": 1074991620,
+        "size": 49,
+        "section": ".flash.text",
+        "name": "FastBee::PCA9685Provider::recordFailure(FastBee::PCA9685Provider::Error)"
+      }
+    ],
+    "MODBUS_RTU": [
+      {
+        "start": 1075878308,
+        "size": 925,
+        "section": ".flash.text",
+        "name": "ModbusHandler::readRegistersOnce(unsigned char, unsigned char, unsigned short, unsigned short, bool, unsigned short, unsigned char, String*, ModbusReadDiagnostics*)"
+      }
+    ],
+    "SSD1306": [
+      {
+        "start": 1074615244,
+        "size": 67,
+        "section": ".flash.text",
+        "name": "u8x8_d_ssd1306_128x64_noname"
+      }
+    ],
+    "SH1106": [
+      {
+        "start": 1074615312,
+        "size": 69,
+        "section": ".flash.text",
+        "name": "u8x8_d_sh1106_128x64_noname"
+      }
+    ],
+    "DHT11": [
+      {
+        "start": 1075914972,
+        "size": 2579,
+        "section": ".flash.text",
+        "name": "SensorDriver::readDHT(unsigned char, SensorDriverType, String const&, FastBee::SensorSampleMetadata*, bool)"
+      }
+    ],
+    "DHT22": [
+      {
+        "start": 1075914972,
+        "size": 2579,
+        "section": ".flash.text",
+        "name": "SensorDriver::readDHT(unsigned char, SensorDriverType, String const&, FastBee::SensorSampleMetadata*, bool)"
+      }
+    ],
+    "DS18B20": [
+      {
+        "start": 1075917552,
+        "size": 2183,
+        "section": ".flash.text",
+        "name": "SensorDriver::readDS18B20Step(unsigned char, unsigned char, FastBee::SensorSampleMetadata*, unsigned char const*, unsigned long long, unsigned long long*, unsigned long*)"
+      }
+    ],
+    "ULTRASONIC": [
+      {
+        "start": 1076139128,
+        "size": 14348,
+        "section": ".flash.text",
+        "name": "PeriphExecExecutor::executeSensorReadAction(ExecAction const&, ActionExecResult&, bool, unsigned long const*, PreparedSensorRead*, FastBee::UartEventOrigin const&, bool*)",
+        "source": "src/peripherals/SensorDriver.cpp",
+        "line": 767,
+        "pc": 1076143341
+      }
+    ],
+    "CURRENT": [
+      {
+        "start": 1076139128,
+        "size": 14348,
+        "section": ".flash.text",
+        "name": "PeriphExecExecutor::executeSensorReadAction(ExecAction const&, ActionExecResult&, bool, unsigned long const*, PreparedSensorRead*, FastBee::UartEventOrigin const&, bool*)",
+        "source": "src/peripherals/SensorDriver.cpp",
+        "line": 863,
+        "pc": 1076145005
+      }
+    ],
+    "VOLTAGE": [
+      {
+        "start": 1076139128,
+        "size": 14348,
+        "section": ".flash.text",
+        "name": "PeriphExecExecutor::executeSensorReadAction(ExecAction const&, ActionExecResult&, bool, unsigned long const*, PreparedSensorRead*, FastBee::UartEventOrigin const&, bool*)",
+        "source": "src/peripherals/SensorDriver.cpp",
+        "line": 1047,
+        "pc": 1076148645
+      }
+    ],
+    "NTC": [
+      {
+        "start": 1075919736,
+        "size": 1155,
+        "section": ".flash.text",
+        "name": "SensorDriver::readNTC(unsigned char, NTCSensorCalibration const&, FastBee::SensorSampleMetadata*)"
+      }
+    ],
+    "CURRENT_LOOP": [
+      {
+        "start": 1076139128,
+        "size": 14348,
+        "section": ".flash.text",
+        "name": "PeriphExecExecutor::executeSensorReadAction(ExecAction const&, ActionExecResult&, bool, unsigned long const*, PreparedSensorRead*, FastBee::UartEventOrigin const&, bool*)",
+        "source": "src/peripherals/SensorDriver.cpp",
+        "line": 950,
+        "pc": 1076147009
+      }
+    ],
+    "SHT30": [
+      {
+        "start": 1075757852,
+        "size": 46,
+        "section": ".flash.text",
+        "name": "_fastbee_create_SHT30Driver()"
+      }
+    ],
+    "SHT31": [
+      {
+        "start": 1075783260,
+        "size": 283,
+        "section": ".flash.text",
+        "name": "SHT31Driver::read(SensorReading&)"
+      }
+    ],
+    "MPU6050": [
+      {
+        "start": 1075782336,
+        "size": 376,
+        "section": ".flash.text",
+        "name": "MPU6050Driver::read(SensorReading&)"
+      }
+    ],
+    "INA226": [
+      {
+        "start": 1075780316,
+        "size": 498,
+        "section": ".flash.text",
+        "name": "FastBee::INA226Driver::read(SensorReading&)"
+      }
+    ],
+    "BMP280": [
+      {
+        "start": 1075780904,
+        "size": 1430,
+        "section": ".flash.text",
+        "name": "BMP280Driver::read(SensorReading&)"
+      }
+    ],
+    "BH1750": [
+      {
+        "start": 1075783088,
+        "size": 169,
+        "section": ".flash.text",
+        "name": "(anonymous namespace)::BH1750Driver::read(SensorReading&)"
+      }
+    ],
+    "AHT20": [
+      {
+        "start": 1075782788,
+        "size": 297,
+        "section": ".flash.text",
+        "name": "(anonymous namespace)::AHT20Driver::read(SensorReading&)"
+      }
+    ],
+    "ADS1115": [
+      {
+        "start": 1075779628,
+        "size": 686,
+        "section": ".flash.text",
+        "name": "FastBee::ADS1115Driver::read(SensorReading&)"
+      }
+    ]
+  },
+  "unresolved": [],
+  "snapshotSha256": "96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+  "configuration": "96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5"
+}

@@ -203,6 +203,9 @@ test.describe('Generic peripheral published Web integration', () => {
       await expect(modal.locator('label[for="generic-driver-shuntResistance"]')).toContainText('分流电阻');
       await expect(modal.locator('label[for="generic-driver-maxCurrent"]')).toContainText('预期最大电流');
       await modal.locator('#generic-driver-shuntResistance').fill('0.02');
+      await modal.locator('#generic-driver-maxCurrent').fill('5');
+      await modal.locator('#save-peripheral-btn').click();
+      await expect(modal.locator('#peripheral-error')).toContainText('分流压降超过');
       await modal.locator('#generic-driver-maxCurrent').fill('3');
       await modal.locator('#generic-driver-averaging').selectOption('4');
       expect(await modal.locator('.modal-content').evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
@@ -236,6 +239,10 @@ test.describe('Generic peripheral published Web integration', () => {
     await block.locator('.pe-sensor-category').selectOption('configured');
     await block.locator('.pe-target-periph').selectOption('offline_ina');
     await expect(block.locator('.pe-sensor-channel-field option')).toHaveCount(3);
+    for (const [channel, unit] of [['current', 'A'], ['power', 'W'], ['voltage', 'V']]) {
+      await block.locator('.pe-sensor-channel-field').selectOption(channel);
+      await expect(block.locator('.pe-sensor-unit')).toHaveValue(unit);
+    }
     await block.locator('.pe-sensor-channel-field').selectOption('current');
     await block.locator('.pe-sensor-property').fill('loadCurrent');
     await expect(block.locator('.pe-sensor-unit')).toHaveValue('A');

@@ -37,6 +37,6 @@ class ScreenPanelMigrationTests(unittest.TestCase):
         for scenario in ('legacy', 'custom', 'already', 'bad-backup', 'recover', 'interrupted', 'sample', 'settings', 'system-template', 'system-custom'):
             with self.subTest(scenario=scenario):
                 result = subprocess.run([self.binary, scenario,
-                    str(ROOT / 'docs/device-test-configs/com8-com9-esp32s3-touch/config/screen_panel.json')],
+                    str(ROOT / 'docs/examples/pending/waveshare-s3-touch/config/screen_panel.json')],
                     capture_output=True, text=True, encoding='utf-8', errors='replace', env=self.env, timeout=15)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

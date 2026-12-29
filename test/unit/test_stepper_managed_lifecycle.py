@@ -32,7 +32,7 @@ class StepperManagedLifecycleTests(unittest.TestCase):
         config = (ROOT / 'include/core/PeripheralConfig.h').read_text(encoding='utf-8')
         dispatch = (ROOT / 'include/core/NativeOutputDispatch.h').read_text(encoding='utf-8')
         helper_code = '\n'.join(cpp_function(config, signature) for signature in (
-            'inline bool isServoConfigValid(', 'inline uint16_t servoAngleToPulseUs(',
+            'inline bool servoDutyRange(', 'inline bool isServoConfigValid(', 'inline uint16_t servoAngleToPulseUs(',
             'inline uint32_t servoPulseUsToDuty('))
         helper_code += '\nnamespace FastBee {\n' + '\n'.join(cpp_function(dispatch, signature)
             for signature in ('inline bool isOrdinaryScalarTarget(', 'inline void rememberOrdinaryControlResult(',

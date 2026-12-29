@@ -15,7 +15,12 @@
 
 using FastBee::I2CBusManager;
 static LCD1602Driver& lcd() { return LCD1602Driver::getInstance(); }
-static void start(const LCD1602Config& config = LCD1602Config()) {
+static LCD1602Config confirmedLcd() {
+    LCD1602Config config;
+    config.i2cAddress = 0x27;
+    return config;
+}
+static void start(const LCD1602Config& config = confirmedLcd()) {
     assert(lcd().begin(4, 5, config));
     assert(lcd().isInitialized());
     Wire.resetTrace(); lcdDelaysUs.clear();
@@ -40,7 +45,7 @@ static std::vector<uint8_t> decode(size_t offset, bool data, bool backlight = tr
     return result;
 }
 static void bootstrap() {
-    assert(lcd().begin(4, 5));
+    assert(lcd().begin(4, 5, confirmedLcd()));
     assert(Wire.transfers.size() == 43);
     assert(Wire.transfers[0].bytes == std::vector<uint8_t>{8});
     const uint8_t expected[] = {0x38, 0x38, 0x38, 0x28};
@@ -58,7 +63,7 @@ static void initFailures(bool shortWrite) {
     for (size_t index = 1; index <= 43; ++index) {
         lcd().end(); Wire.resetTrace();
         if (shortWrite) Wire.shortAt = index; else Wire.failAt = index;
-        assert(!lcd().begin(4, 5));
+        assert(!lcd().begin(4, 5, confirmedLcd()));
         assert(!lcd().isInitialized());
         assert(Wire.transfers.size() == index);
         assert(I2CBusManager::instance().clientCount() == 0);
@@ -93,7 +98,7 @@ static void lineFailures() {
 }
 static void dataPulses() {
     for (bool light : {true, false}) {
-        LCD1602Config config; config.backlight = light;
+        auto config = confirmedLcd(); config.backlight = light;
         start(config);
         assert(lcd().print("Az0"));
         assert(decode(0, true, light) == std::vector<uint8_t>({'A', 'z', '0'}));
@@ -101,7 +106,7 @@ static void dataPulses() {
     }
 }
 static void dimensions() {
-    LCD1602Config config;
+    auto config = confirmedLcd();
     for (const auto size : std::vector<std::pair<uint8_t,uint8_t>>{{0,2},{16,0},{16,5},{20,2},{255,255}}) {
         config.cols = size.first; config.rows = size.second;
         assert(!lcd().begin(4, 5, config));
@@ -151,32 +156,45 @@ static void busyAndRetirement() {
         assert(std::chrono::steady_clock::now() - began < std::chrono::milliseconds(500));
     }
     assert(I2CBusManager::instance().clientCount() == 0);
-    assert(lcd().begin(18, 19));
+    assert(lcd().begin(18, 19, confirmedLcd()));
 }
 static void reinitialize() {
     start(); Wire.failAt = 2;
     assert(!lcd().print("partial"));
     Wire.resetTrace();
-    assert(lcd().begin(18, 19));
+    assert(lcd().begin(18, 19, confirmedLcd()));
     assert(I2CBusManager::instance().sda() == 18);
     assert(I2CBusManager::instance().clientCount() == 1);
 }
 static void featureDisabled() {
     FastBee::RuntimeFeatureManager::instance().enabled = false;
-    assert(!lcd().begin(4, 5));
+    assert(!lcd().begin(4, 5, confirmedLcd()));
     assert(Wire.transfers.empty());
     assert(I2CBusManager::instance().clientCount() == 0);
 }
 static void autoDetect() {
-    LCD1602Config config; config.i2cAddress = 0;
+    LCD1602Config config;
+    assert(!config.i2cAddress && !lcd().begin(4, 5));
+    for (uint8_t candidate : {0x27, 0x3f, 0x38, 0x3c, 0x7e}) {
+        Wire.detectedAddress = candidate;
+        assert(!lcd().begin(4, 5, config));
+        assert(!Wire.begins && Wire.transfers.empty());
+        assert(I2CBusManager::instance().clientCount() == 0);
+    }
     Wire.detectedAddress = 0x3f;
-    assert(lcd().begin(4, 5, config));
-    assert(Wire.transfers[0].address == 0x27 && Wire.transfers[0].status == 2);
-    assert(Wire.transfers[1].address == 0x3f && Wire.transfers[1].status == 0);
-    lcd().end(); Wire.resetTrace(); Wire.detectedAddress = 0x7e;
-    assert(!lcd().begin(4, 5, config));
-    assert(I2CBusManager::instance().clientCount() == 0);
-    assert(Wire.transfers.size() == 16);
+    config.i2cAddress = 0x3f;
+    start(config);
+    config.i2cAddress = 0;
+    assert(!lcd().begin(4, 5, config) && lcd().isInitialized());
+    assert(Wire.transfers.empty() && I2CBusManager::instance().clientCount() == 1);
+    assert(lcd().detectAddress() == 0x3f);
+    assert(Wire.transfers.size() == 2);
+    for (const auto& transaction : Wire.transfers) assert(transaction.bytes.empty());
+    Wire.resetTrace(); Wire.detectedAddress = 0x7e;
+    assert(!lcd().detectAddress() && Wire.transfers.size() == 16);
+    for (const auto& transaction : Wire.transfers) assert(transaction.bytes.empty());
+    Wire.detectedAddress = 0x3f;
+    lcd().end();
 }
 static void characterFailure() {
     uint8_t pixels[8] = {1, 2, 3, 4, 5, 6, 7, 8};
@@ -200,7 +218,7 @@ static void sharedLease() {
     assert(bus.acquire(&peer, 4, 5, 100000, error));
     const unsigned begins = Wire.begins, ends = Wire.ends;
     Wire.failAt = 5;
-    assert(!lcd().begin(4, 5));
+    assert(!lcd().begin(4, 5, confirmedLcd()));
     assert(bus.clientCount() == 1 && bus.isAcquired(&peer));
     assert(Wire.begins == begins && Wire.ends == ends);
     Wire.resetTrace(); start();
@@ -282,7 +300,7 @@ static void byteTransactionLock() {
 }
 static void busBeginFailure() {
     Wire.beginResult = false;
-    assert(!lcd().begin(4,5));
+    assert(!lcd().begin(4,5, confirmedLcd()));
     assert(!lcd().isInitialized() && Wire.transfers.empty());
     assert(I2CBusManager::instance().clientCount() == 0);
     Wire.beginResult = true; start();
@@ -302,14 +320,14 @@ static void concurrentBusyFailure() {
     assert(!firstResult.load() && !lcd().isInitialized());
     assert(Wire.transfers.size() == 1);
     Wire.resetTrace();
-    assert(lcd().begin(4,5));
+    assert(lcd().begin(4,5, confirmedLcd()));
 }
 static void addressConflict() {
     int peer = 0; String error;
     auto& manager = I2CBusManager::instance();
     assert(manager.acquire(&peer, 4, 5, 100000, error));
     assert(manager.claimAddress(&peer, 0x27, error));
-    assert(!lcd().begin(4, 5));
+    assert(!lcd().begin(4, 5, confirmedLcd()));
     assert(Wire.transfers.empty() && manager.clientCount() == 1);
     assert(manager.ownsAddress(&peer, 0x27));
     assert(manager.release(&peer));

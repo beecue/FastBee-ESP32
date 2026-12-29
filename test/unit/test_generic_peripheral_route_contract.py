@@ -66,6 +66,10 @@ class GenericPeripheralRouteContractTests(unittest.TestCase):
             "String& error,\n                       bool allowHex)",
             "String& error,\n                       bool allowHex = false)")
         p1 = body("applyP1PeripheralParams")
+        lcd = p1.index("else if (config.type == PeripheralType::LCD1602)")
+        definitions.append("bool applyLcdRequest(const FastBee::PeripheralFormFields& form, "
+                           "PeripheralConfig& config, bool resetDefaults, String& errorMsg) " +
+                           braced(p1, p1.index("{", lcd))[:-1] + "return true;\n}")
         sensor = p1.index("else if (config.type == PeripheralType::SENSOR_GENERIC)")
         definitions.append("bool applySensorRequest(const FastBee::PeripheralFormFields& form, "
                            "PeripheralConfig& config, bool resetDefaults, String& errorMsg) " +

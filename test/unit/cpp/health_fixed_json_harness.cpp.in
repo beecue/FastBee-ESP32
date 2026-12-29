@@ -44,7 +44,6 @@ struct EspFixture {
     uint32_t getPsramSize() const { calls.push_back("psram-size");return total; }
     uint32_t getFreePsram() const { calls.push_back("psram-free");return free; }
 } espFixture;
-static bool psramFoundFixture() { calls.push_back("psram-found");return espFixture.found; }
 struct PeripheralManager {
     static PeripheralManager& getInstance() { static PeripheralManager p;return p; }
     uint32_t getIsrQueueOverrunCount() { calls.push_back("isr-overrun");return UINT32_MAX; }
@@ -70,11 +69,9 @@ struct HealthState {
 struct HealthOracle:HealthState {void fillDegradationJson(JsonObject) const;void fillMetricsJson(String&);};
 struct HealthCurrent:HealthState {void fillDegradationJson(JsonObject) const;void fillMetricsJson(String&);};
 #define ESP espFixture
-#define psramFound psramFoundFixture
 #define serializeJson captureMetrics
 @HEALTH_METHODS@
 #undef serializeJson
-#undef psramFound
 #undef ESP
 struct Outcome {
     Shape shape;

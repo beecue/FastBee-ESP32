@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from test.unit.screen_panel_fixture import scene_types
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -28,7 +29,7 @@ class PanelRuntimeRegressionTests(unittest.TestCase):
     def test_redraw_hash_tracks_visual_changes_not_receipt_time(self):
         runtime = (ROOT / 'src/screen/ScreenRuntime.cpp').read_text(encoding='utf-8')
         header = (ROOT / 'include/core/ScreenPanelManager.h').read_text(encoding='utf-8')
-        types = header[header.index('enum class ScreenCardKind'):header.index('class ScreenPanelManager')]
+        types = scene_types(header)
         production = runtime[runtime.index('uint32_t hashBytes('):runtime.index('void updateRuntimeState(')]
         self.compile_run(r'''
 #include <algorithm>
@@ -84,18 +85,21 @@ int main() {
         manager = (ROOT / 'src/core/ScreenPanelManager.cpp').read_text(encoding='utf-8')
         runtime = (ROOT / 'src/screen/ScreenRuntime.cpp').read_text(encoding='utf-8')
         header = (ROOT / 'include/core/ScreenPanelManager.h').read_text(encoding='utf-8')
-        types = header[header.index('enum class ScreenCardKind'):header.index('class ScreenPanelManager')]
+        types = scene_types(header)
         snapshot_body = block(manager, 'bool ScreenPanelManager::getSnapshotImpl(')
         begin = snapshot_body.index('copyText(cardOut.id,')
         end = snapshot_body.index('cardOut.rect.x', begin)
         populate = snapshot_body[begin:end]
-        parse_kind = 'bool parseKind(const String& value, ScreenCardKind& out)' + block(manager, 'bool parseKind(')
-        parse_visual = 'bool parseVisual(const String& value, ScreenVisualType& out)' + block(manager, 'bool parseVisual(')
+        card_helpers = []
+        for marker in ('bool parseKind(', 'bool parseVisual(', 'bool panelColor565(',
+                       'bool decodePanelPixelArt(', 'void overlayPanelPalette('):
+            start = manager.index(marker)
+            card_helpers.append(manager[start:manager.index('{', start)] + block(manager, marker))
         handle = runtime[runtime.index('void handleTap('):runtime.index('void changePage(')]
         # The preserved layout uses the four-tab footer. Navigation is
         # deliberately independent from page cards, so there are no nested
         # page-link controls to dispatch.
-        layout = (ROOT / 'docs/device-test-configs/com8-com9-esp32s3-touch/config/screen_panel.json').read_text(encoding='utf-8')
+        layout = (ROOT / 'docs/examples/pending/waveshare-s3-touch/config/screen_panel.json').read_text(encoding='utf-8')
         pages = jsonlib.loads(layout)['config']['pages']
         self.assertEqual(4, len(pages))
         self.assertFalse(any(card['kind'] == 'page-link' for page in pages for card in page['cards']))
@@ -114,8 +118,7 @@ using String=std::string;
 TYPES
 template<size_t N>void copyText(char(&to)[N],const String& from){snprintf(to,N,"%s",from.c_str());}
 size_t strlcpy(char* to,const char* from,size_t n){if(n)snprintf(to,n,"%s",from);return strlen(from);}
-PARSE_KIND
-PARSE_VISUAL
+CARD_HELPERS
 void populateCard(JsonObjectConst page,JsonObjectConst card,ScreenPanelCardSnapshot& cardOut){POPULATE}
 enum class NumericControlHit : uint8_t { NONE = 0, DECREMENT, INCREMENT, EXECUTE };
 class StripeRenderer {
@@ -246,18 +249,18 @@ int main(){
  handleTap(renderer,snapshot,30,100,confirmation,sizeof(confirmation),nullptr,0,true);
  assert(!confirmation[0]&&dispatched==5);
 }
-'''.replace('TYPES', types).replace('PARSE_KIND', parse_kind).replace('PARSE_VISUAL', parse_visual).replace('POPULATE', populate).replace('HANDLE', handle).replace('LAYOUT', layout)
+'''.replace('TYPES', types).replace('CARD_HELPERS', '\n'.join(card_helpers)).replace('POPULATE', populate).replace('HANDLE', handle).replace('LAYOUT', layout)
         json = ROOT / '.pio/libdeps/esp32s3-F16R8/ArduinoJson/src'
         self.compile_run(source, [json, ROOT / "include"])
 
     def test_state_owns_all_snapshot_strings_after_snapshot_destruction(self):
         manager = (ROOT / 'src/core/ScreenPanelManager.cpp').read_text(encoding='utf-8')
         header = (ROOT / 'include/core/ScreenPanelManager.h').read_text(encoding='utf-8')
-        types = header[header.index('enum class ScreenCardKind'):header.index('class ScreenPanelManager')]
+        types = scene_types(header)
         # Poison temporary storage before delete to make the original dangling
         # string bug reproducible without depending on allocator reuse timing.
-        types = types.replace('std::array<ScreenPanelCardSnapshot, MAX_CARDS> cards{};',
-            'std::array<ScreenPanelCardSnapshot, MAX_CARDS> cards{};\n'
+        types = types.replace('ScreenPanelSlice<ScreenPanelCardSnapshot, MAX_CARDS> cards{};',
+            'ScreenPanelSlice<ScreenPanelCardSnapshot, MAX_CARDS> cards{};\n'
             '~ScreenPanelSnapshot(){std::memset(static_cast<void*>(cards.data()),0,sizeof(cards));}')
         production = 'void ScreenPanelManager::appendState(JsonObject out) const ' + block(
             manager, 'void ScreenPanelManager::appendState(JsonObject out) const')

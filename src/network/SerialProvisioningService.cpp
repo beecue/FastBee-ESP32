@@ -3,6 +3,8 @@
 #include "network/NetworkManager.h"
 #include "network/DNSManager.h"
 #include "core/FeatureFlags.h"
+#include "core/ChipConfig.h"
+#include "core/SystemConstants.h"
 #include <ArduinoJson.h>
 #include <LittleFS.h>
 #include <WiFi.h>
@@ -38,6 +40,7 @@ bool SerialProvisioningService::begin(FBNetworkManager& manager) {
     manager_ = &manager;
     active_ = true;
     terminalConnected_ = false;
+    trial_ = 0;
     startedMs_ = millis();
     rxLength_ = 0;
     discardFrame_ = false;
@@ -53,7 +56,7 @@ bool SerialProvisioningService::begin(FBNetworkManager& manager) {
 bool SerialProvisioningService::allowed() const {
     if (!active_ || WiFi.status() == WL_CONNECTED) return false;
     const wifi_mode_t mode = WiFi.getMode();
-    return mode == WIFI_MODE_STA || mode == WIFI_MODE_AP || mode == WIFI_MODE_APSTA;
+    return mode == WIFI_MODE_AP || mode == WIFI_MODE_APSTA;
 }
 
 bool SerialProvisioningService::acceptsRequests() const {
@@ -62,32 +65,18 @@ bool SerialProvisioningService::acceptsRequests() const {
 }
 
 bool SerialProvisioningService::beginWhenStaConnected() {
-    return WiFi.status() != WL_CONNECTED;
+    return acceptsRequests();
 }
 
 void SerialProvisioningService::update() {
 #if FASTBEE_ENABLE_SERIAL_PROVISION
     if (!active_ || terminalConnected_) return;
-    if (manager_ && manager_->getWifiProvisioningState() == FBNetworkManager::WifiProvisioningState::CONNECTED) {
-        respondStatus();
-        return;
-    }
-    if (manager_ && manager_->getWifiProvisioningState() == FBNetworkManager::WifiProvisioningState::CONNECTING) {
+    if (trial_) {
         respondStatus();
         return;
     }
     if (!acceptsRequests()) {
-        if (requestId_[0] != '\0' && lastResult_.indexOf("\"state\":\"failed\"") < 0) {
-            JsonDocument doc;
-            doc["fastbee"] = "serial-provision-v1";
-            doc["requestId"] = requestId_;
-            doc["state"] = "failed";
-            doc["errorCode"] = "TIMEOUT";
-            finish(jsonText(doc), true);
-        }
-        else {
-            stop();
-        }
+        stop();
         return;
     }
     size_t budget = 128;
@@ -114,6 +103,7 @@ void SerialProvisioningService::update() {
             }
             rxLength_ = 0;
             std::memset(rx_, 0, sizeof(rx_));
+            if (trial_ || !active_) return;
             continue;
         }
         if (discardFrame_) continue;
@@ -145,6 +135,8 @@ String SerialProvisioningService::frame(const char* requestId, const char* state
     if (errorCode) doc["errorCode"] = errorCode;
     if (identity) {
         doc["deviceId"] = deviceIdFromConfig();
+        doc["chip"] = CHIP_NAME;
+        doc["firmwareVersion"] = SystemInfo::VERSION;
         doc["mdnsDomain"] = mdnsDomain();
     }
     if (ipAddress) doc["ipAddress"] = WiFi.localIP().toString();
@@ -152,6 +144,10 @@ String SerialProvisioningService::frame(const char* requestId, const char* state
 }
 
 void SerialProvisioningService::respond(const SerialProvisionPayload& payload, bool accepted, const String& errorCode) {
+    if (!acceptsRequests()) {
+        stop();
+        return;
+    }
     if (std::strcmp(requestId_, payload.requestId) == 0 && !lastResult_.isEmpty()) {
         Serial.println(lastResult_);
         return;
@@ -162,10 +158,6 @@ void SerialProvisioningService::respond(const SerialProvisionPayload& payload, b
         finish(frame(requestId_, "ready", nullptr, true));
         return;
     }
-    if (accepted && manager_->getWifiProvisioningState() == FBNetworkManager::WifiProvisioningState::CONNECTING) {
-        Serial.println(frame(payload.requestId, "failed", "PROVISION_IN_PROGRESS"));
-        return;
-    }
     std::strncpy(requestId_, payload.requestId, sizeof(requestId_) - 1);
     requestId_[sizeof(requestId_) - 1] = '\0';
     if (!accepted) {
@@ -173,7 +165,7 @@ void SerialProvisioningService::respond(const SerialProvisionPayload& payload, b
         return;
     }
     String error;
-    if (!manager_->beginWifiProvisioning(payload.ssid, payload.password, error)) {
+    if (!manager_->beginWifiProvisioning(payload.ssid, payload.password, error, &trial_)) {
         finish(frame(requestId_, "failed", error.isEmpty() ? "PROVISION_REJECTED" : error.c_str()));
         return;
     }
@@ -182,10 +174,14 @@ void SerialProvisioningService::respond(const SerialProvisionPayload& payload, b
 }
 
 void SerialProvisioningService::respondStatus() {
-    if (!manager_ || terminalConnected_) return;
-    const auto state = manager_->getWifiProvisioningState();
-    if (state == FBNetworkManager::WifiProvisioningState::IDLE || lastResult_.isEmpty() &&
-        state != FBNetworkManager::WifiProvisioningState::CONNECTING) return;
+    if (!manager_ || terminalConnected_ || !trial_) return;
+    FBNetworkManager::WifiProvisioningState state;
+    String failure;
+    if (!manager_->readWifiProvisioningTrial(trial_, state, failure)) return;
+    if (state == FBNetworkManager::WifiProvisioningState::IDLE) {
+        finish(frame(requestId_, "failed", "RESULT_UNKNOWN"), true);
+        return;
+    }
     if (state == FBNetworkManager::WifiProvisioningState::CONNECTING && !lastResult_.isEmpty()) return;
     if (state == FBNetworkManager::WifiProvisioningState::FAILED &&
         lastResult_.indexOf("\"state\":\"failed\"") >= 0) return;
@@ -199,7 +195,7 @@ void SerialProvisioningService::respondStatus() {
         return;
     }
     if (state == FBNetworkManager::WifiProvisioningState::FAILED) {
-        finish(frame(requestId_, "failed", manager_->getWifiProvisioningError().c_str()));
+        finish(frame(requestId_, "failed", failure.c_str()));
     }
 }
 
@@ -210,6 +206,7 @@ String SerialProvisioningService::mdnsDomain() const {
 }
 
 void SerialProvisioningService::finish(const String& result, bool stop) {
+    trial_ = 0;
     lastResult_ = result;
     Serial.println(lastResult_);
     terminalConnected_ = stop && result.indexOf("\"state\":\"connected\"") >= 0;
@@ -217,6 +214,7 @@ void SerialProvisioningService::finish(const String& result, bool stop) {
 }
 
 void SerialProvisioningService::stop() {
+    trial_ = 0;
     active_ = false;
     rxLength_ = 0;
     discardFrame_ = false;

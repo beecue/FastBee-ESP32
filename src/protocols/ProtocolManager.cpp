@@ -14,6 +14,10 @@
 #include "core/MemoryBudget.h"
 #include "core/FeatureBudget.h"
 #include "core/RuntimeFeatureManager.h"
+#if FASTBEE_MODBUS_SLAVE_ENABLE
+#include "core/UartPortPolicy.h"
+#include "network/ProtocolConfigValidation.h"
+#endif
 #include "network/NetworkManager.h"
 #include "network/handlers/MqttRouteHandler.h"
 #include "protocols/FastBeeOTAProtocol.h"
@@ -32,6 +36,7 @@
 #include <LittleFS.h>
 #include <esp_heap_caps.h>
 #include <esp_timer.h>
+#include <cstring>
 #include <memory>
 #include <new>
 
@@ -70,7 +75,7 @@ static bool configureMqttTransport(MQTTClient* mqttClient) {
     }
 
     if (!netMgr->isNetworkConnected()) {
-        LOG_WARNING("Protocol Manager: MQTT transport unavailable, active network is offline");
+        LOG_WARNING("Protocol Manager: MQTT blocked: network offline");
         return false;
     }
 
@@ -106,12 +111,12 @@ static bool configureMqttTransport(MQTTClient* mqttClient) {
     }
 #endif
     if (wantsMqtts) {
-        LOG_WARNING("Protocol Manager: MQTTS rejected, active network has no TLS provider");
+        LOG_WARNING("Protocol Manager: MQTTS rejected: no TLS provider");
         return false;
     }
     transport = netMgr->getActiveClient();
     if (!transport) {
-        LOG_WARNING("Protocol Manager: MQTT transport unavailable, active Client is null");
+        LOG_WARNING("Protocol Manager: MQTT blocked: null active Client");
         return false;
     }
 
@@ -153,7 +158,7 @@ ProtocolManager::ProtocolManager()
 #endif
 #if FASTBEE_ENABLE_MQTT
     if (!mqttLifetime.available()) {
-        LOG_ERROR("MQTT admission storage unavailable; manager recreation/restart required");
+        LOG_ERROR("MQTT admission storage unavailable. Recreate manager or restart");
     }
 #endif
 }
@@ -187,6 +192,14 @@ ProtocolManager::ModbusHandlerLease ProtocolManager::acquireModbusHandlerInterna
     ModbusLifecycleGuard lifecycle(modbusLifecycleMutex, timeout);
     if (!lifecycle.isLocked() || !modbusHandler) return ModbusHandlerLease();
     if (modbusShutdownPending) return ModbusHandlerLease();
+#if FASTBEE_MODBUS_SLAVE_ENABLE
+    // Even maintenance is fenced during a committed role change. Reservation
+    // requires all outstanding operations and timed outputs to have drained.
+    if (modbusRoleGate.closed()) return ModbusHandlerLease();
+    if (!allowPending && (!FastBee::RuntimeFeatureManager::instance().shouldEnable("modbus") ||
+        FastBee::FeatureBudgetRegistry::instance().isDenied("modbus")))
+        return ModbusHandlerLease();
+#endif
     if (!allowPending && (modbusRestartPending || modbusStopPending)) {
         return ModbusHandlerLease();
     }
@@ -359,7 +372,7 @@ void ProtocolManager::shutdown() {
     {
         ModbusLifecycleGuard lifecycle(modbusLifecycleMutex, portMAX_DELAY);
         if (!lifecycle.isLocked()) {
-            LOG_ERROR("Protocol Manager: Cannot lock Modbus lifecycle for shutdown");
+            LOG_ERROR("Protocol Manager: Modbus shutdown: lifecycle lock failed");
             return;
         }
         modbusShutdownPending = true;
@@ -423,12 +436,8 @@ bool ProtocolManager::sendData(ProtocolType type, const String& topic, const Str
                 // into a different slave/register/value. Use a bound entry.
                 return false;
             }
-            // Slave模式: topic为寄存器地址
-#if FASTBEE_MODBUS_SLAVE_ENABLE
-            return lease->writeData(topic.toInt(), data);
-#else
+            // A slave exposes published observations only. No generic writes.
             return false;
-#endif
         }
 #else
             return false;
@@ -566,14 +575,14 @@ void ProtocolManager::handle() {
             {
                 JsonDocument d;
                 if (ConfigStorage::getInstance().loadProtocolSection("mqtt", d)) {
-                    stillEnabled = d["mqtt"]["enabled"].as<bool>();
+                    stillEnabled = FastBee::mqttMayStart(d["mqtt"]);
                 }
             }
             if (stillEnabled) {
                 // 热重建失败（DRAM 不足/碎片化/无可用传输）：
                 // 回退到设备重启获得干净堆，与旧版"保存即重启"行为等价，
                 // 确保配置必定生效且不会因碎片化堆强行 TLS 握手导致长期不可用
-                LOG_WARNING("[MQTT] Hot-restart failed, falling back to device reboot");
+                LOG_WARNING("[MQTT] Hot-restart failed, rebooting device");
                 SystemRebooter::scheduleConfigReboot("MQTT hot-restart failed");
             }
         }
@@ -584,17 +593,30 @@ void ProtocolManager::handle() {
     // 30KB/16KB 的保守阈值，而 Modbus 重建只需受控的 JSON/UART 资源；
     // 在满足专用准入线时仍可安全重建，否则保留 pending 供下一轮重试。
 #if FASTBEE_ENABLE_MODBUS
-    if (modbusStopPending && getActiveModbusLeaseCount() == 0) {
+    if ((modbusStopPending
+#if FASTBEE_MODBUS_SLAVE_ENABLE
+         || modbusRoleGate.state() == FastBee::RtuSlave::RoleGate::State::Stop
+#endif
+        ) && getActiveModbusLeaseCount() == 0) {
         stopModbus();
     }
 
-    if (modbusRestartPending) {
+    if (modbusRestartPending
+#if FASTBEE_MODBUS_SLAVE_ENABLE
+        || modbusRoleGate.state() == FastBee::RtuSlave::RoleGate::State::Restart
+#endif
+    ) {
         const uint32_t modbusFree = FastBee::MemoryBudget::dram8Free();
         const uint32_t modbusLargest = FastBee::MemoryBudget::dram8Largest();
         const bool modbusRestartReady =
             modbusFree >= FastBee::MemoryBudget::MODBUS_RESTART_MIN_DRAM &&
             modbusLargest >= FastBee::MemoryBudget::MODBUS_RESTART_MIN_LARGEST;
-        if (modbusRestartReady) {
+        if (modbusRestartReady
+#if FASTBEE_MODBUS_SLAVE_ENABLE
+            // Retire the previous owner even if the replacement cannot fit.
+            || modbusRoleGate.state() == FastBee::RtuSlave::RoleGate::State::Restart
+#endif
+        ) {
             modbusRestartPending = false;
             LOG_INFO("[Modbus] Executing deferred restart in loopTask...");
             const ModbusRestartResult result = restartModbus();
@@ -603,7 +625,7 @@ void ProtocolManager::handle() {
             } else if (result == ModbusRestartResult::Failed) {
                 // HealthMonitor will retain/requeue its recovery state when a
                 // configuration or runtime feature gate still rejects start.
-                LOG_WARNING("[Modbus] Deferred restart was rejected; recovery remains pending");
+                LOG_WARNING("[Modbus] Deferred restart rejected, recovery pending");
             } else if (result == ModbusRestartResult::IdleNoEnabledTargets) {
                 LOG_INFO("[Modbus] Deferred restart completed: no enabled targets, transport remains idle");
             }
@@ -612,12 +634,36 @@ void ProtocolManager::handle() {
             const unsigned long now = millis();
             if (now - lastModbusRestartWaitMs > 10000UL) {
                 lastModbusRestartWaitMs = now;
-                LOG_WARNINGF("[Modbus] Deferred restart waiting for DRAM (free=%lu largest=%lu)",
+                LOG_WARNINGF("[Modbus] Restart awaits DRAM (free=%lu largest=%lu)",
                              (unsigned long)modbusFree,
                              (unsigned long)modbusLargest);
             }
         }
     }
+#endif
+
+#if FASTBEE_ENABLE_MODBUS && FASTBEE_MODBUS_SLAVE_ENABLE
+    // Refuse new work immediately. Keep previously accepted timed operations
+    // and their receipts available to maintenance and status until settled.
+    bool retire = false;
+    {
+        auto lease = acquireModbusHandlerInternal(0, true);
+        if (lease) {
+            auto& features = FastBee::RuntimeFeatureManager::instance();
+            auto& budget = FastBee::FeatureBudgetRegistry::instance();
+            const bool disabled = !features.shouldEnable("modbus") || budget.isDenied("modbus") ||
+                (lease->getMode() == MODBUS_SLAVE &&
+                 (!features.shouldEnable("modbusSlave") || budget.isDenied("modbusSlave")));
+            if (disabled || modbusStopPending) {
+                if (!lease->canLeaveMaster()) {
+                    lease->handle();
+                    return;
+                }
+                retire = true;
+            }
+        }
+    }
+    if (retire) { stopModbus(); return; }
 #endif
 
     // 堆保护：低于阈值时跳过其余重型协议处理
@@ -626,7 +672,7 @@ void ProtocolManager::handle() {
         unsigned long now = millis();
         if (now - lastWarnMs > 10000) {
             lastWarnMs = now;
-            LOG_WARNINGF("[PROTO] Heap low (%lu), skipping heavy protocol handlers", (unsigned long)freeHeap);
+            LOG_WARNINGF("[PROTO] Low heap (%lu), skip heavy handlers", (unsigned long)freeHeap);
         }
         return;
     }
@@ -637,6 +683,9 @@ void ProtocolManager::handle() {
         // long operation to drain. This keeps software-timed coil shutoffs and
         // control-priority handling responsive during that window.
         auto lease = acquireModbusHandlerInternal(0, true);
+#if FASTBEE_MODBUS_SLAVE_ENABLE
+        if (lease && lease->getMode() == MODBUS_SLAVE && (modbusRestartPending || modbusStopPending)) return;
+#endif
         if (lease) lease->handle();
     }
 #endif
@@ -678,31 +727,31 @@ void ProtocolManager::handleFastBeeOtaCommand(const String& message,
     // A disconnected broker or disabled/misconfigured canonical reply topic
     // would otherwise leave FastBee waiting forever for status 3/4.
     if (!mqttClient) {
-        LOG_WARNING("FastBee OTA: MQTT client unavailable; command ignored before Flash write");
+        LOG_WARNING("FastBee OTA: No MQTT client. Ignored, no Flash write");
         return;
     }
     if (!mqttClient->getIsConnected()) {
-        LOG_WARNING("FastBee OTA: MQTT disconnected; command ignored before Flash write");
+        LOG_WARNING("FastBee OTA: MQTT offline. Ignored, no Flash write");
         return;
     }
     if (!mqttClient->hasUsableFastBeeOtaReplyTopic(topicType)) {
-        LOG_WARNING("FastBee OTA: Canonical reply topic disabled or missing; command ignored before Flash write");
+        LOG_WARNING("FastBee OTA: Canonical reply topic off/missing. Ignored, no Flash write");
         return;
     }
     auto replyStorage = fastBeeOtaReplyQueues.ensureAndAcquire();
     if (!replyStorage) {
-        LOG_WARNING("FastBee OTA: Reply storage unavailable or busy; command ignored before Flash write");
+        LOG_WARNING("FastBee OTA: Reply storage busy/unavailable. Ignored, no Flash write");
         return;
     }
     const auto fastBeeOtaActiveTerminalQueue = replyStorage.terminal();
     const auto fastBeeOtaReplyQueue = replyStorage.replies();
     const auto fastBeeOtaProgressQueue = replyStorage.progress();
     if (!fastBeeOtaReplyQueue || !fastBeeOtaProgressQueue) {
-        LOG_WARNING("FastBee OTA: Reply queues unavailable; command ignored before Flash write");
+        LOG_WARNING("FastBee OTA: No reply queues. Ignored, no Flash write");
         return;
     }
     if (!fastBeeOtaActiveTerminalQueue) {
-        LOG_WARNING("FastBee OTA: Active terminal queue unavailable; command ignored before Flash write");
+        LOG_WARNING("FastBee OTA: No active terminal queue. Ignored, no Flash write");
         return;
     }
     uint8_t cachedTerminalStatus = 0;
@@ -843,7 +892,7 @@ void ProtocolManager::queueFastBeeOtaReply(int32_t taskId,
     // This lease also keeps storage safe across idle retirement/destruction.
     auto replyStorage = fastBeeOtaReplyQueues.acquire();
     if (!replyStorage) {
-        LOG_ERROR("FastBee OTA: Reply storage unavailable");
+        LOG_ERROR("FastBee OTA: No reply storage");
         return;
     }
     const auto fastBeeOtaActiveTerminalQueue = replyStorage.terminal();
@@ -902,7 +951,7 @@ void ProtocolManager::queueFastBeeOtaReply(int32_t taskId,
         // one task can own the OTA slot, and repeated events are idempotent.
         if (!fastBeeOtaActiveTerminalQueue ||
             xQueueOverwrite(fastBeeOtaActiveTerminalQueue, &event) != pdTRUE) {
-            LOG_ERROR("FastBee OTA: Active terminal queue unavailable");
+            LOG_ERROR("FastBee OTA: No active terminal queue");
             return;
         }
     } else {
@@ -1028,7 +1077,7 @@ void ProtocolManager::processFastBeeOtaReplies() {
         event.taskId, String(event.version), event.status, event.progress);
     fastBeeOtaLastPublishAttemptMs = now;
     if (!mqttClient->publishOtaReply(payload, event.topicType)) {
-        LOG_WARNINGF("FastBee OTA: Reply publish deferred for task %ld",
+        LOG_WARNINGF("FastBee OTA: Task %ld reply publish deferred",
                      static_cast<long>(event.taskId));
         return;
     }
@@ -1153,14 +1202,14 @@ bool ProtocolManager::restartMQTT() {
     {
         JsonDocument enabledDoc;
         bool sectionOk = ConfigStorage::getInstance().loadProtocolSection("mqtt", enabledDoc);
-        bool mqttEnabled = sectionOk && enabledDoc["mqtt"]["enabled"].as<bool>();
+        bool mqttEnabled = sectionOk && FastBee::mqttMayStart(enabledDoc["mqtt"]);
         if (!sectionOk) {
             // 配置节缺失/解析失败：按禁用处理。若放行，MQTT 会以空 host 反复
             // DNS 重连，每次数 KB 堆分配，最终耗尽内存并锁死 WebMemoryGuard
-            LOG_WARNING("Protocol Manager: MQTT config section missing/unreadable, fail-closed as disabled");
+            LOG_WARNING("Protocol Manager: MQTT off: config missing/unreadable");
         } else if (mqttEnabled && enabledDoc["mqtt"]["server"].as<String>().length() == 0) {
             // 启用但 server 为空同样是死循环重连，第二道防线一并按禁用处理
-            LOG_WARNING("Protocol Manager: MQTT enabled but server is empty, fail-closed as disabled");
+            LOG_WARNING("Protocol Manager: MQTT forced off: empty server");
             mqttEnabled = false;
         }
         if (!mqttEnabled) {
@@ -1282,12 +1331,12 @@ bool ProtocolManager::restartMQTTDeferred(bool forceRebuild, FastBee::MqttRestar
     {
         JsonDocument enabledDoc;
         bool sectionOk = ConfigStorage::getInstance().loadProtocolSection("mqtt", enabledDoc);
-        bool mqttEnabled = sectionOk && enabledDoc["mqtt"]["enabled"].as<bool>();
+        bool mqttEnabled = sectionOk && FastBee::mqttMayStart(enabledDoc["mqtt"]);
         if (!sectionOk) {
             // 配置节缺失/解析失败：按禁用处理（fail-closed），避免空 host 重连环
-            LOG_WARNING("Protocol Manager: MQTT config section missing/unreadable, fail-closed as disabled (deferred)");
+            LOG_WARNING("Protocol Manager: Deferred MQTT off: config missing/unreadable");
         } else if (mqttEnabled && enabledDoc["mqtt"]["server"].as<String>().length() == 0) {
-            LOG_WARNING("Protocol Manager: MQTT enabled but server is empty, fail-closed as disabled (deferred)");
+            LOG_WARNING("Protocol Manager: Deferred MQTT forced off: empty server");
             mqttEnabled = false;
         }
         if (!mqttEnabled) {
@@ -1391,7 +1440,7 @@ bool ProtocolManager::restartMQTTDeferred(bool forceRebuild, FastBee::MqttRestar
         handleMqttMessage(topic, message, tType);
     });
     if (!configureMqttTransport(mqttClient.get())) {
-        LOG_WARNING("Protocol Manager: MQTT deferred restart aborted, no usable transport");
+        LOG_WARNING("Protocol Manager: MQTT deferred restart blocked: no transport");
         mqttClient->setReportRetirementReason(FastBee::MqttRetirementReason::InitializationFailed);
         mqttClient.reset();
         return false;
@@ -1522,10 +1571,84 @@ void ProtocolManager::requestMqttRestartAsync() {
 #endif // FASTBEE_ENABLE_MQTT (restartMQTT + restartMQTTDeferred + stopMQTT)
 
 #if FASTBEE_ENABLE_MODBUS
+#if FASTBEE_MODBUS_SLAVE_ENABLE
+bool ProtocolManager::canSwitchModbusRole() const {
+    ModbusLifecycleGuard lifecycle(modbusLifecycleMutex, pdMS_TO_TICKS(50));
+    if (!lifecycle.isLocked() || modbusShutdownPending || modbusStopPending ||
+        modbusRestartPending || !modbusRoleGate.reservable() || getActiveModbusLeaseCount()) return false;
+    return !modbusHandler || modbusHandler->canLeaveMaster();
+}
+
+bool ProtocolManager::persistModbusChange(const JsonDocument& document, String& error) {
+    const auto rtu = document["modbusRtu"];
+    if (document.overflowed() || !rtu.is<JsonObjectConst>() || !rtu["enabled"].is<bool>()) {
+        error = "MODBUS_TYPE_INVALID";
+        return false;
+    }
+    {
+        // The caller may hold the protocol config transaction. Never wait for
+        // the lifecycle lock here and never hold it during file I/O.
+        ModbusLifecycleGuard lifecycle(modbusLifecycleMutex, 0);
+        const bool stopping = !rtu["enabled"].as<bool>();
+        if (!lifecycle.isLocked() || modbusShutdownPending || modbusStopPending ||
+            (modbusRestartPending && !stopping) ||
+            !modbusRoleGate.reserve(getActiveModbusLeaseCount() != 0,
+                modbusHandler && !modbusHandler->canLeaveMaster(), stopping)) {
+            error = "MODBUS_ROLE_CHANGE_BUSY";
+            return false;
+        }
+    }
+    const bool saved = ConfigStorage::getInstance().saveProtocolConfig(document);
+    modbusRoleGate.publish(saved, rtu["enabled"] | false);
+    if (!saved) error = "SAVE_FAILED";
+    return saved;
+}
+
+const char* ProtocolManager::modbusUnavailableReason() const {
+    ModbusLifecycleGuard lifecycle(modbusLifecycleMutex, 0);
+    if (!lifecycle.isLocked()) return "busy";
+    using State = FastBee::RtuSlave::RoleGate::State;
+    const auto state = modbusRoleGate.state();
+    if (state == State::Blocked) return "blocked";
+    if (state != State::Ready || modbusShutdownPending || modbusStopPending ||
+        modbusRestartPending) return "pending";
+    return modbusHandler ? "busy" : "stopped";
+}
+
+bool ProtocolManager::retireModbusLocked() {
+    if (getActiveModbusLeaseCount() || (modbusHandler && !modbusHandler->canLeaveMaster()))
+        return false;
+    PeriphExecManager::getInstance().setModbusReadCallback(nullptr);
+    PeriphExecManager::getInstance().setModbusRawSendCallback(nullptr);
+    if (modbusHandler) {
+        modbusHandler->end();
+        modbusHandler.reset();
+    }
+    return PeripheralManager::getInstance().retireModbusSubDevices();
+}
+#endif
+
+ModbusRestartResult ProtocolManager::startModbusIfAbsent() {
+    ModbusLifecycleGuard lifecycle(modbusLifecycleMutex, pdMS_TO_TICKS(100));
+    if (!lifecycle.isLocked()) return ModbusRestartResult::Failed;
+    if (modbusHandler || modbusShutdownPending || modbusStopPending || modbusRestartPending)
+        return ModbusRestartResult::DeferredBusy;
+#if FASTBEE_MODBUS_SLAVE_ENABLE
+    if (modbusRoleGate.closed()) return ModbusRestartResult::DeferredBusy;
+#endif
+    // The lifecycle mutex is recursive. Recheck and start in one critical section.
+    return restartModbus();
+}
+
 ModbusRestartResult ProtocolManager::restartModbus() {
     LOG_INFO("Protocol Manager: Restarting Modbus...");
     modbusRestartResultAvailable = false;
     const auto completeRestart = [this](ModbusRestartResult result) {
+#if FASTBEE_MODBUS_SLAVE_ENABLE
+        if (modbusRoleGate.closed())
+            modbusRoleGate.complete(result == ModbusRestartResult::Started ||
+                                    result == ModbusRestartResult::IdleNoEnabledTargets);
+#endif
         modbusLastRestartResult = result;
         modbusRestartResultAvailable = true;
         return result;
@@ -1540,6 +1663,11 @@ ModbusRestartResult ProtocolManager::restartModbus() {
         LOG_INFO("Protocol Manager: Modbus restart deferred; operation still active");
         return ModbusRestartResult::DeferredBusy;
     }
+#if FASTBEE_MODBUS_SLAVE_ENABLE
+    using State = FastBee::RtuSlave::RoleGate::State;
+    if (modbusRoleGate.state() == State::Saving || modbusRoleGate.state() == State::Stop)
+        return ModbusRestartResult::DeferredBusy;
+#endif
     if (modbusShutdownPending) {
         LOG_INFO("Protocol Manager: Modbus restart rejected during shutdown");
         return completeRestart(ModbusRestartResult::Failed);
@@ -1552,15 +1680,27 @@ ModbusRestartResult ProtocolManager::restartModbus() {
     modbusStopPending = false;
     modbusRestartPending = false;
 
+#if FASTBEE_MODBUS_SLAVE_ENABLE
+    // Same-role replacement must preserve unresolved master outputs too.
+    if (modbusHandler && !modbusHandler->canLeaveMaster())
+        return completeRestart(ModbusRestartResult::Failed);
+    if (modbusRoleGate.state() == State::Restart) {
+        if (!retireModbusLocked()) return completeRestart(ModbusRestartResult::Failed);
+    } else if (modbusHandler && modbusHandler->getMode() == MODBUS_SLAVE && !modbusHandler->isRunning()) {
+        // A transport fault requires an explicit local reconfiguration.
+        return completeRestart(ModbusRestartResult::Failed);
+    }
+#endif
+
     // 运行时功能门控：用户可在 Web UI 禁用 modbus
     if (!FastBee::RuntimeFeatureManager::instance().shouldEnable("modbus")) {
-        LOG_WARNING("Protocol Manager: Modbus disabled by runtime feature config, skipping");
+        LOG_WARNING("Protocol Manager: Modbus disabled by runtime config");
         return completeRestart(ModbusRestartResult::Failed);
     }
 
     // 内存预算门控：编译启用但启动时 DRAM 不足则自动降级
     if (FastBee::FeatureBudgetRegistry::instance().isDenied("modbus")) {
-        LOG_WARNING("Protocol Manager: Modbus disabled by memory budget, skipping");
+        LOG_WARNING("Protocol Manager: Modbus disabled by memory budget");
         return completeRestart(ModbusRestartResult::Failed);
     }
 
@@ -1570,7 +1710,7 @@ ModbusRestartResult ProtocolManager::restartModbus() {
     const uint32_t largestBlock = FastBee::MemoryBudget::dram8Largest();
     if (freeHeap < FastBee::MemoryBudget::MODBUS_RESTART_MIN_DRAM ||
         largestBlock < FastBee::MemoryBudget::MODBUS_RESTART_MIN_LARGEST) {
-        LOG_WARNINGF("Protocol Manager: Heap too low for Modbus restart (free=%lu largest=%lu), skipping",
+        LOG_WARNINGF("Protocol Manager: Low heap, skip Modbus restart (free=%lu largest=%lu)",
                      (unsigned long)freeHeap, (unsigned long)largestBlock);
         return completeRestart(ModbusRestartResult::Failed);
     }
@@ -1589,7 +1729,7 @@ ModbusRestartResult ProtocolManager::restartModbus() {
 
     // 读取 protocol.json 配置
     if (!LittleFS.exists("/config/protocol.json")) {
-        LOG_WARNING("Protocol Manager: No protocol config found for Modbus");
+        LOG_WARNING("Protocol Manager: No Modbus protocol config");
         return completeRestart(ModbusRestartResult::Failed);
     }
 
@@ -1597,7 +1737,7 @@ ModbusRestartResult ProtocolManager::restartModbus() {
     // （modbusRtu 占比最大，但掉 mqtt/publishTopics/subscribeTopics 仍可省数 KB）
     JsonDocument doc;
     if (!ConfigStorage::getInstance().loadProtocolSection("modbusRtu", doc)) {
-        LOG_WARNING("Protocol Manager: modbusRtu section missing/invalid, fallback to full load");
+        LOG_WARNING("Protocol Manager: modbusRtu missing/invalid, full load");
         File f = LittleFS.open("/config/protocol.json", "r");
         if (!f) {
             LOG_ERROR("Protocol Manager: Failed to open protocol config");
@@ -1613,8 +1753,14 @@ ModbusRestartResult ProtocolManager::restartModbus() {
 
     JsonVariant rtu = doc["modbusRtu"];
     if (!rtu.is<JsonObject>()) {
-        LOG_WARNING("Protocol Manager: No modbusRtu config found");
+        LOG_WARNING("Protocol Manager: No modbusRtu config");
         return completeRestart(ModbusRestartResult::Failed);
+    }
+    // Legacy master profiles may omit enabled/mode. Explicitly disabled or
+    // malformed values must never fall through to UART acquisition on boot.
+    if (rtu.containsKey("enabled")) {
+        if (!rtu["enabled"].is<bool>()) return completeRestart(ModbusRestartResult::Failed);
+        if (!rtu["enabled"].as<bool>()) return completeRestart(ModbusRestartResult::IdleNoEnabledTargets);
     }
 
     // 从嵌套的 modbusRtu 配置构建 ModbusConfig
@@ -1623,21 +1769,36 @@ ModbusRestartResult ProtocolManager::restartModbus() {
     // 从外设管理器获取串口配置（引脚 + 波特率）
     String peripheralId = rtu["peripheralId"] | "";
     if (peripheralId.isEmpty()) {
-        LOG_ERROR("Modbus RTU: No peripheralId configured, cannot start");
+        LOG_ERROR("Modbus RTU: No peripheralId, cannot start");
         return completeRestart(ModbusRestartResult::Failed);
     }
 
     PeripheralConfig periph;
-    if (!PeripheralManager::getInstance().getPeripheralSnapshot(peripheralId, periph)) {
+    auto& peripheralManager = PeripheralManager::getInstance();
+#if FASTBEE_MODBUS_SLAVE_ENABLE
+    FastBee::ModbusUartBinding binding;
+    const bool snapshot = rtu["mode"] == "slave"
+        ? peripheralManager.bindModbusUartSnapshot(peripheralId, periph, binding)
+        : peripheralManager.getPeripheralSnapshot(peripheralId, periph);
+#else
+    const bool snapshot = peripheralManager.getPeripheralSnapshot(peripheralId, periph);
+#endif
+    if (!snapshot) {
         LOG_ERRORF("Modbus RTU: Peripheral '%s' not found", peripheralId.c_str());
         return completeRestart(ModbusRestartResult::Failed);
     }
 
-    if (periph.type != PeripheralType::UART) {
-        LOG_ERRORF("Modbus RTU: Peripheral '%s' is not UART type", peripheralId.c_str());
+    if (!periph.enabled || periph.type != PeripheralType::UART || periph.pinCount < 2) {
+        LOG_ERRORF("Modbus RTU: Peripheral '%s' is not UART", peripheralId.c_str());
         return completeRestart(ModbusRestartResult::Failed);
     }
 
+#if FASTBEE_ENABLE_UART_FRAMES
+    if (periph.params.uart.frame.mode != 0) {
+        LOG_WARNING("Modbus RTU: UART_FRAME_ROLE_CONFLICT");
+        return completeRestart(ModbusRestartResult::Failed);
+    }
+#endif
     // 引脚约定: pins[0]=RX, pins[1]=TX
     modbusConfig.rxPin = periph.pins[0];
     modbusConfig.txPin = periph.pins[1];
@@ -1660,13 +1821,46 @@ ModbusRestartResult ProtocolManager::restartModbus() {
     modbusConfig.transferType = rtu["transferType"] | (uint8_t)0;
     // workMode 已移除：由 ModbusHandler::getWorkMode() 根据轮询任务配置动态推导
 
-    String modeStr = rtu["mode"] | "slave";
-    modbusConfig.mode = (modeStr == "master") ? MODBUS_MASTER : MODBUS_SLAVE;
+    // Never infer a serving role from an absent/unknown mode. A slave requires
+    // explicit enablement and a dedicated protocol UART. Master configuration
+    // stays in storage when the role changes, never in the live slave.
+    const char* modeStr = rtu["mode"] | "master";
+    if (!rtu.containsKey("mode") && rtu.containsKey("slaveSourceRef"))
+        return completeRestart(ModbusRestartResult::Failed);
+    if (rtu.containsKey("mode") && (!rtu["mode"].is<JsonString>() ||
+        rtu["mode"].as<JsonString>().size() != std::strlen(modeStr)))
+        return completeRestart(ModbusRestartResult::Failed);
+    if (!std::strcmp(modeStr, "slave")) {
+#if FASTBEE_MODBUS_SLAVE_ENABLE
+        String error;
+        if (!rtu["enabled"].is<bool>() || !rtu["enabled"].as<bool>() ||
+            !FastBee::validateModbusCandidate(rtu, error) ||
+            !FastBee::isProtocolUartId(peripheralId.c_str()) || !periph.enabled ||
+            periph.pinCount != 2 || periph.pins[0] == periph.pins[1] ||
+            uartFramingName(periph) != "8N1" || periph.params.uart.baudRate < 9600 ||
+            periph.params.uart.baudRate > 115200 || dePin != -1 ||
+            !FastBee::RuntimeFeatureManager::instance().shouldEnable("modbusSlave") ||
+            FastBee::FeatureBudgetRegistry::instance().isDenied("modbusSlave")) {
+            LOG_WARNING("Modbus RTU: slave source, UART or feature gate rejected");
+            return completeRestart(ModbusRestartResult::IdleNoEnabledTargets);
+        }
+        modbusConfig.mode = MODBUS_SLAVE;
+        modbusConfig.transferType = 0;
+        modbusConfig.slaveSourceRef = rtu["slaveSourceRef"].as<const char*>();
+        if (modbusConfig.slaveSourceRef.length() != rtu["slaveSourceRef"].as<JsonString>().size())
+            return completeRestart(ModbusRestartResult::Failed);
+#else
+        LOG_WARNING("Modbus RTU: MODBUS_SLAVE_NOT_COMPILED");
+        return completeRestart(ModbusRestartResult::IdleNoEnabledTargets);
+#endif
+    } else if (!std::strcmp(modeStr, "master")) {
+        modbusConfig.mode = MODBUS_MASTER;
+    } else return completeRestart(ModbusRestartResult::Failed);
 
     // 解析 Master 配置
     bool hasEnabledPollTask = false;
     bool hasEnabledSubDevice = false;
-    if (rtu.containsKey("master")) {
+    if (modbusConfig.mode == MODBUS_MASTER && rtu.containsKey("master")) {
         JsonObject masterObj = rtu["master"];
         modbusConfig.master.responseTimeout = masterObj["responseTimeout"] | (uint16_t)1000;
         modbusConfig.master.maxRetries = masterObj["maxRetries"] | (uint8_t)2;
@@ -1787,6 +1981,17 @@ ModbusRestartResult ProtocolManager::restartModbus() {
         return completeRestart(ModbusRestartResult::Failed);
     }
     modbusHandler.reset(freshModbus);
+#if FASTBEE_MODBUS_SLAVE_ENABLE
+    if (modbusConfig.mode == MODBUS_SLAVE) {
+        if (!binding.transferTo(modbusHandler->_protocolUart)) {
+            modbusHandler.reset();
+            return completeRestart(ModbusRestartResult::Failed);
+        }
+        if (modbusHandler->begin(modbusConfig)) return completeRestart(ModbusRestartResult::Started);
+        modbusHandler.reset();
+        return completeRestart(ModbusRestartResult::Failed);
+    }
+#endif
 
     modbusHandler->setDataCallback([this](uint8_t address, const String& data) {
         // 统一通过 dispatchModbusData 分发（LiveCallback 路径：MQTT + SSE + 规则匹配）
@@ -1825,13 +2030,16 @@ ModbusRestartResult ProtocolManager::restartModbus() {
         registerModbusSubDevices(modbusConfig);
     } else {
         LOG_WARNING("Protocol Manager: Modbus restart failed");
+        PeriphExecManager::getInstance().setModbusReadCallback(nullptr);
+        PeriphExecManager::getInstance().setModbusRawSendCallback(nullptr);
+        modbusHandler.reset();
     }
     return completeRestart(ok ? ModbusRestartResult::Started
                               : ModbusRestartResult::Failed);
 }
 
 void ProtocolManager::stopModbus() {
-    LOG_INFO("Protocol Manager: Stopping Modbus...");
+    if (!modbusStopPending) LOG_INFO("Protocol Manager: Stopping Modbus...");
     // Publish the stop intent before taking the lifecycle lock so new public
     // operations stop entering while an existing lease drains.
     modbusStopPending = true;
@@ -1841,6 +2049,9 @@ void ProtocolManager::stopModbus() {
         LOG_INFO("Protocol Manager: Modbus stop deferred; lifecycle busy");
         return;
     }
+#if FASTBEE_MODBUS_SLAVE_ENABLE
+    if (modbusRoleGate.state() == FastBee::RtuSlave::RoleGate::State::Saving) return;
+#endif
     const uint16_t activeLeases = getActiveModbusLeaseCount();
     if (activeLeases > 0) {
         LOG_INFOF("Protocol Manager: Modbus stop deferred; %u active lease(s)",
@@ -1848,6 +2059,9 @@ void ProtocolManager::stopModbus() {
         return;
     }
     modbusRestartResultAvailable = false;
+#if FASTBEE_MODBUS_SLAVE_ENABLE
+    if (!retireModbusLocked()) return;
+#else
     PeriphExecManager::getInstance().setModbusReadCallback(nullptr);
     PeriphExecManager::getInstance().setModbusRawSendCallback(nullptr);
 
@@ -1858,7 +2072,11 @@ void ProtocolManager::stopModbus() {
         modbusHandler->end();
         modbusHandler.reset();
     }
+#endif
     modbusStopPending = false;
+#if FASTBEE_MODBUS_SLAVE_ENABLE
+    modbusRoleGate.complete(true);
+#endif
 }
 
 bool ProtocolManager::restartModbusDeferred() {
@@ -1866,6 +2084,9 @@ bool ProtocolManager::restartModbusDeferred() {
     ModbusLifecycleGuard lifecycle(modbusLifecycleMutex, pdMS_TO_TICKS(100));
     if (!lifecycle.isLocked()) return false;
     if (modbusShutdownPending) return false;
+#if FASTBEE_MODBUS_SLAVE_ENABLE
+    if (!modbusRoleGate.reservable()) return false;
+#endif
     modbusStopPending = false;
     modbusRestartResultAvailable = false;
     modbusRestartPending = true;
@@ -1875,12 +2096,19 @@ bool ProtocolManager::restartModbusDeferred() {
 bool ProtocolManager::requestModbusStopAsync() {
     ModbusLifecycleGuard lifecycle(modbusLifecycleMutex, pdMS_TO_TICKS(100));
     if (!lifecycle.isLocked() || modbusShutdownPending) return false;
+#if FASTBEE_MODBUS_SLAVE_ENABLE
+    if (!modbusRoleGate.reservable()) return false;
+#endif
     modbusRestartPending = false;
     modbusStopPending = true;
     return true;
 }
 
 bool ProtocolManager::consumeModbusRestartResult(ModbusRestartResult& result) {
+#if FASTBEE_MODBUS_SLAVE_ENABLE
+    ModbusLifecycleGuard lifecycle(modbusLifecycleMutex, 0);
+    if (!lifecycle.isLocked()) return false;
+#endif
     if (!modbusRestartResultAvailable) {
         return false;
     }
@@ -2012,7 +2240,7 @@ String ProtocolManager::executeModbusRead(const String& paramsJson) {
         // 读取成功，根据传输类型决定上报格式
         if (rawTransfer) {
             // 原始字符串分配失败时不能用解析值伪造一个响应帧。
-            LOG_WARNING("[Modbus] OneShot: validated raw ADU unavailable, report skipped");
+            LOG_WARNING("[Modbus] OneShot: no validated raw ADU, skip report");
         } else if (t.containsKey("mappings") && t["mappings"].is<JsonArray>()) {
             // JSON模式 + 有映射：应用映射转换
             JsonArray mappings = t["mappings"].as<JsonArray>();
@@ -2316,11 +2544,18 @@ bool ProtocolManager::initModbus(void* config) {
 
     // 运行时功能门控：用户可在 Web UI 禁用 modbus
     if (!FastBee::RuntimeFeatureManager::instance().shouldEnable("modbus")) {
-        LOG_WARNING("Protocol Manager: Modbus disabled by runtime feature config, skipping");
+        LOG_WARNING("Protocol Manager: Modbus disabled by runtime config");
         return false;
     }
 
     ModbusConfig* modbusConfig = static_cast<ModbusConfig*>(config);
+    // Generic callers do not supply a validated protocol UART or source.
+    // A slave must use restartModbus() and the persisted profile.
+#if FASTBEE_MODBUS_SLAVE_ENABLE
+    if (modbusRoleGate.closed() || (modbusHandler && !modbusHandler->canLeaveMaster())) return false;
+#endif
+    if (modbusConfig->mode != MODBUS_MASTER || getActiveModbusLeaseCount() ||
+        (modbusHandler && modbusHandler->getMode() != MODBUS_MASTER)) return false;
     ModbusHandler* freshModbus = new (std::nothrow) ModbusHandler();
     if (!freshModbus) {
         LOG_WARNING("Protocol Manager: Modbus init allocation failed (nothrow)");
