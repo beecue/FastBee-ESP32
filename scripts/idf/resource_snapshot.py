@@ -9,7 +9,13 @@ import re
 
 import entry
 from compare_elf import memory_layout, linked_members
-from compare_images import decode_partitions, check_layout
+from compare_images import check_layout, decode_partitions, factory_image, image_header
+
+
+# Keep this list and the aggregate limit aligned with scripts/web-quality-gate.js.
+PANEL_ASSETS = {"pages/screen-panel.html", "css/screen-panel.css", "js/modules/screen-panel.js",
+                "js/modules/screen-panel-geometry.js", "js/modules/screen-panel-model.js"}
+PANEL_BYTES = 55 * 1024
 
 
 def web_snapshot(image, env):
@@ -37,7 +43,11 @@ def web_snapshot(image, env):
         if manifest["environment"] != env or "/www/index.html.gz" not in web:
             raise ValueError("Web environment mismatch")
         allocated = fs.used_block_count * 4096
-        return dict(allocated=allocated, free=len(image) - allocated,
+        declared = manifest.get("compiledCapabilities", {}).get("screenPanel") is True
+        panel = [web.get(f"/www/{key}.gz", {}) for key in PANEL_ASSETS]
+        return dict(capacity=len(image), allocated=allocated, free=len(image) - allocated,
+                    panel=sum(asset.get("bytes", 0) for asset in panel),
+                    panelDeclared=declared and PANEL_ASSETS.issubset(manifest.get("resources", [])),
                     gzip=sum(v["bytes"] for k, v in web.items() if k.endswith(".gz")),
                     web=sum(v["bytes"] for v in web.values()), assets=web)
     finally:
@@ -50,7 +60,9 @@ def symbol_groups(elf, sections):
     # of the complete binary to individual source files.
     groups = Counter()
     seen = set()
+    draw_code = 0
     matches = {
+        "lvgl": r"^_?lv_|LvglDesktop|^fastbee_lv_pool",
         "p4": r"esp_video_|esp_hosted_|esp_h264_|esp_lcd_new_panel_ek79007|WaveshareP4Touch7B",
         "xpt": r"Xpt2046|XPT2046|xpt2046",
         "fonts": r"u8g2_font|FontData|BitmapFont|font_data|FontRenderer|ScreenFont",
@@ -69,16 +81,49 @@ def symbol_groups(elf, sections):
         address = (sid, symbol["st_value"])
         if sid not in section_ids or not symbol["st_size"] or address in seen:
             continue
+        if symbol["st_info"]["type"] == "STT_FUNC" and symbol.name.startswith("lv_draw_"):
+            draw_code += symbol["st_size"]
         for group, pattern in matches.items():
             if re.search(pattern, symbol.name):
                 groups[group] += symbol["st_size"]
                 seen.add(address)
                 break
-    return {key: groups[key] for key in matches}
+    return {key: groups[key] for key in matches}, draw_code
+
+
+def linked_profile(elf_file, map_file, chip):
+    from elftools.elf.elffile import ELFFile
+    link_map = map_file.read_text(encoding="utf-8", errors="replace").replace("\\", "/")
+    with elf_file.open("rb") as stream:
+        elf = ELFFile(stream)
+        expected = "EM_XTENSA" if chip in {"esp32", "esp32s3"} else "EM_RISCV"
+        if elf["e_machine"] != expected or elf.elfclass != 32 or not elf.little_endian:
+            raise ValueError("ELF target mismatch")
+        profile, sections = memory_layout(elf, link_map, chip)
+        members = linked_members(link_map, sections)
+        groups, draw_code = symbol_groups(elf, sections)
+    return dict(**profile, sections=sections, members=members, symbols=groups, lvglDrawCode=draw_code)
+
+
+def check_desktop(report):
+    # The compiler flag alone cannot prove that the renderer survived LTO.
+    if report["environment"] not in ("esp32s3-F8R8", "esp32s3-F16R8", "esp32p4-F16R32"):
+        raise ValueError("Unsupported LVGL desktop profile")
+    if not report["lvglDrawCode"]:
+        raise ValueError("No linked LVGL drawing functions")
+    fs = report["filesystem"]
+    complete = all(fs["assets"].get(f"/www/{key}.gz", {}).get("rawBytes") for key in PANEL_ASSETS)
+    if not fs["panelDeclared"] or not complete:
+        raise ValueError("Incomplete Web screen designer")
+    if fs["panel"] > PANEL_BYTES:
+        raise ValueError("Web screen designer exceeds 55 KiB")
+    if report["environment"] == "esp32p4-F16R32" and fs["free"] < 128 * 1024:
+        raise ValueError("Less than 128 KiB left in the JC filesystem")
+    if report["meetsF8Reserve"] is False:
+        raise ValueError("Less than 128 KiB left in an 8 MiB application slot")
 
 
 def snapshot(folder, env):
-    from elftools.elf.elffile import ELFFile
     if env not in entry.TARGETS:
         raise ValueError("Expected an official build environment")
     chip, size = env.split("-F")
@@ -88,31 +133,64 @@ def snapshot(folder, env):
     parts = decode_partitions((folder / "partitions.bin").read_bytes(), flash << 20)
     slots = check_layout(parts, (entry.ROOT / f"partitions/{flash}MB.csv").read_text(encoding="utf-8-sig"), flash)
     slot = min(item["size"] for item in parts.values() if item["type"] == 0)
-    app = (folder / "firmware.bin").stat().st_size
-    fs = (folder / "littlefs.bin").read_bytes()
+    offsets = {"bootloader.bin": 0x1000 if chip == "esp32" else 0, "partitions.bin": 0x8000,
+               "boot_app0.bin": parts["otadata"]["offset"], "firmware.bin": parts["app0"]["offset"],
+               "littlefs.bin": parts["spiffs"]["offset"]}
+    images = {name: (folder / name).read_bytes() for name in offsets}
+    fs = images["littlefs.bin"]
+    app = len(images["firmware.bin"])
     if app > slot or len(fs) != parts["spiffs"]["size"]:
         raise ValueError("Invalid image sizes")
-    link_map = (folder / "firmware.map").read_text(encoding="utf-8", errors="replace").replace("\\", "/")
-    with (folder / "firmware.elf").open("rb") as stream:
-        elf = ELFFile(stream)
-        profile, sections = memory_layout(elf, link_map, chip)
-        members = linked_members(link_map, sections)
-        groups = symbol_groups(elf, sections)
-    files = ("firmware.bin", "firmware.map", "firmware.elf", "littlefs.bin", "partitions.bin", "factory-with-fs.bin")
+    if factory_image(flash << 20, offsets, images) != (folder / "factory-with-fs.bin").read_bytes():
+        raise ValueError("Factory image differs from its components")
+    files = [*offsets, "firmware.map", "firmware.elf", "factory-with-fs.bin"]
     hashes = {name: entry.sha(folder / name) for name in files}
-    with (folder / "firmware.bin").open("rb") as stream:
-        stream.seek(0xb0)
-        if stream.read(32).hex() != hashes["firmware.elf"]:
-            raise ValueError("ESP application descriptor does not match the ELF")
-    return dict(environment=env, app=app, slot=slot, free=slot-app, slots=slots,
-                meetsF8Reserve=slot-app >= 128 * 1024 if flash == 8 else None,
-                **profile, sections=sections, members=members, symbols=groups,
-                filesystem=web_snapshot(fs, env), hashes=hashes)
+    image_header(images["firmware.bin"], chip, flash, hashes["firmware.elf"])
+    profile = linked_profile(folder / "firmware.elf", folder / "firmware.map", chip)
+    return dict(environment=env, app=app, slot=slot, free=slot - app, slots=slots,
+                meetsF8Reserve=slot - app >= 128 * 1024 if flash == 8 else None,
+                **profile, filesystem=web_snapshot(fs, env), hashes=hashes)
+
+
+def jc_snapshot(folder, build):
+    """Verify the JC V3 private slot, never treat it as a complete flash dump."""
+    import jc1060_slot as slot
+    import probe_jc1060 as jc
+    receipt = entry.read(folder / "slot.json")
+    if (receipt["environment"], receipt["board"], receipt["rev"]) != (jc.ENVIRONMENT, jc.PROFILE, 302):
+        raise ValueError("Expected the P4 JC V3 board receipt")
+    elf = build / jc.ELF
+    app = elf.with_suffix(".bin").read_bytes()
+    blob = (folder / "jc-v3.factory-slot").read_bytes()
+    fs = blob[slot.PARTS["spiffs"]["offset"] - slot.PARTS["factory"]["offset"]:]
+    rebuilt, expected = slot.pack(app, fs, entry.sha(elf))
+    if blob != rebuilt or any(receipt.get(k) != v for k, v in expected.items()):
+        raise ValueError("JC slot or build receipt mismatch")
+    filesystem = web_snapshot(fs, jc.ENVIRONMENT)
+    if (receipt["web"]["sha256"] != expected["fsSha"] or
+            any(filesystem[k] != receipt["web"][k] for k in ("allocated", "free"))):
+        raise ValueError("JC filesystem usage mismatch")
+    profile = linked_profile(elf, elf.with_suffix(".map"), "esp32p4")
+    capacity = slot.PARTS["factory"]["size"]
+    hashes = {file.name: entry.sha(file) for file in (elf, elf.with_suffix(".map"), elf.with_suffix(".bin"))}
+    hashes["jc-v3.factory-slot"] = expected["slotSha"]
+    hashes["littlefs"] = expected["fsSha"]
+    return dict(environment=jc.ENVIRONMENT, board=jc.PROFILE, app=len(app), slot=capacity,
+                slots=1, free=capacity - len(app), appSectorSlack=expected["appSectorSlack"],
+                meetsF8Reserve=None, **profile, filesystem=filesystem, hashes=hashes)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path, help="Archive containing firmware.elf, firmware.map and dist binaries")
-    parser.add_argument("environment", choices=entry.TARGETS)
+    import probe_jc1060 as jc
+    parser.add_argument("environment", choices=(*entry.TARGETS, jc.ENVIRONMENT))
+    parser.add_argument("--jc-build", type=Path, help="JC V3 Ninja build with ELF, MAP and BIN")
+    parser.add_argument("--require-lvgl", action="store_true", help="Check linked LVGL, Web panel and F8 margin")
     args = parser.parse_args()
-    print(json.dumps(snapshot(args.folder, args.environment), indent=2))
+    if bool(args.jc_build) != (args.environment == jc.ENVIRONMENT):
+        parser.error("Use --jc-build only and always with the P4 JC V3 slot archive")
+    report = jc_snapshot(args.folder, args.jc_build) if args.jc_build else snapshot(args.folder, args.environment)
+    if args.require_lvgl:
+        check_desktop(report)
+    print(json.dumps(report, indent=2))

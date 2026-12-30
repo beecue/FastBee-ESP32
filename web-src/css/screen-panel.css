@@ -111,8 +111,9 @@
 .sp-checkbox input { width:auto; }
 .sp-capability-list { margin-top:8px; color:var(--text-secondary); font-size:12px; }
 .sp-capability-list,.sp-screen-settings-grid output,#sp-beep-capability { min-width:0; max-width:100%; overflow-wrap:anywhere; }
-.sp-capability-chip { border:1px solid var(--border); padding:4px; border-radius:4px; font-size:10px; color:var(--text-secondary); }
-.sp-capability-chip strong { margin-right:4px; }
+#sp-page-properties button.sp-render-surface {
+    width:48%; min-height:56px; aspect-ratio:auto; border:0; cursor:pointer; color:white; text-shadow:0 1px 3px #000;
+}
 .sp-align { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px; }
 .sp-align button::before { content:""; width:18px; height:18px; background:linear-gradient(currentColor,currentColor) left center/2px 100%, linear-gradient(currentColor,currentColor) 5px 3px/13px 4px, linear-gradient(currentColor,currentColor) 5px 11px/8px 4px; background-repeat:no-repeat; }
 .sp-align button:nth-child(3n+2)::before { background-position:center,center 3px,center 11px; }

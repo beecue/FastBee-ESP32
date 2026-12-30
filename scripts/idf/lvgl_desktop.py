@@ -17,6 +17,10 @@ def stage(archive, dest):
     dest.mkdir()
     with zipfile.ZipFile(archive) as package:
         for name in package.namelist():
+            # Only C units are built. ThorVG's unused C++ RapidJSON headers
+            # contain "$ref", which conflicts with the Web property audit in src/.
+            if name.startswith("src/libs/thorvg/rapidjson/"):
+                continue
             if name not in ("lvgl.h", "lv_version.h", "LICENCE.txt") and not (
                     name.startswith("src/") and name.endswith((".h", ".c"))):
                 continue

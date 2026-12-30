@@ -7,6 +7,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 SPEC = importlib.util.spec_from_file_location("screen_probe", ROOT / "scripts/screen-probe/run.py")
@@ -40,6 +42,18 @@ class ScreenProbeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "SHA-256"):
             lvgl_desktop.stage(archive, self.path / "lvgl")
         self.assertFalse((self.path / "lvgl").exists())
+
+    def test_lvgl_stage_keeps_c_headers_without_cpp_rapidjson(self):
+        archive = self.path / "fixture.zip"
+        with zipfile.ZipFile(archive, "w") as package:
+            package.writestr("src/libs/thorvg/rapidjson/error/en.h", '"$ref"')
+            package.writestr("src/libs/thorvg/thorvg_capi.h", "/* API */")
+            package.writestr("src/core/lv_obj.c", "/* unit */")
+        dest = self.path / "lvgl"
+        with patch.object(lvgl_desktop, "DIGEST", lvgl_desktop.entry.sha(archive)):
+            self.assertEqual(lvgl_desktop.stage(archive, dest), [dest / "src/core/lv_obj.c"])
+        self.assertTrue((dest / "src/libs/thorvg/thorvg_capi.h").is_file())
+        self.assertFalse((dest / "src/libs/thorvg/rapidjson").exists())
 
     def test_renderer_build_matrix(self):
         compiler = shutil.which("g++") or shutil.which("clang++")

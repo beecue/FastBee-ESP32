@@ -45,11 +45,18 @@ const CRITICAL_REGRESSION_CONTRACTS = [
             'package.json': ['node scripts/run-unit-tests.js --screen-lvgl'],
             'scripts/run-unit-tests.js': ['test.unit.test_screen_renderer_raster.ScreenRendererRasterTests',
                 'test.unit.test_screen_renderer_raster.JcScreenLayoutTests.test_v3_four_page_layout',
-                'env.FASTBEE_LVGL_ARCHIVE = archive'],
+                'test.unit.test_screen_resource_snapshot', 'env.FASTBEE_LVGL_ARCHIVE = archive'],
             'test/unit/test_screen_panel_layout.py': ['test_desktop_roundtrip_and_touch_size'],
             'test/unit/test_screen_probe.py': ['test_package_mismatch_stops_before_extraction',
                 'test_launcher_fixture_and_icons', 'test_incomplete_capture_fails_closed',
-                'test_renderer_build_matrix', 'test_firmware_and_probe_use_same_verified_archive'],
+                'test_renderer_build_matrix', 'test_firmware_and_probe_use_same_verified_archive',
+                'test_lvgl_stage_keeps_c_headers_without_cpp_rapidjson'],
+            'test/unit/test_screen_resource_snapshot.py': [
+                'test_linked_drawing_excludes_pool_discarded_objects_and_aliases',
+                'test_designer_payload_and_budget_are_required',
+                'test_two_ota_slots_reject_bad_factory_and_one_byte_over_reserve',
+                'test_jc_private_slot_identity_padding_and_filesystem_receipt'
+            ],
             'test/unit/test_screen_renderer_raster.py': ['test_desktop_icons_and_hit_areas', 'desktop-boot',
                 'FASTBEE_LVGL_CACHE', 'renderer.animationDue', 'baseline+96*1024',
                 'test_lvgl_reentry_and_pool_recovery', 'lv_mem_test()==LV_RESULT_OK',
@@ -59,7 +66,8 @@ const CRITICAL_REGRESSION_CONTRACTS = [
             'test/unit/cpp/screen_jc_raster.inc': ['renderer.hitTest(snapshot, 208, 265) == -1',
                 'snapshot.cards[hit].targetPageId'],
             'test/unit/test_panel_runtime_regressions.py': ['test_config_page_link_snapshot_dispatches_its_target', 'app-local-audio'],
-            'test/browser/suites/57-screen-designer.spec.ts': ['WEB-PANEL-DESKTOP', 'expect(writes).toEqual([])']
+            'test/browser/suites/57-screen-designer.spec.ts': ['WEB-PANEL-DESKTOP', 'expect(writes).toEqual([])',
+                "await expect(wallpaper).toHaveValue('')", "await expect(lake).toHaveCSS('background-image'"]
         }
     },
     {

@@ -387,10 +387,10 @@
         },
 
         _spMountTools(root) {
-            ['sp-background-id', 'sp-page-background'].forEach(id => {
-                var select = screenElement(id);
-                select.add(new Option('暮山 · 深色', 'dusk'));
-                select.add(new Option('月湖 · 深色', 'lake'));
+            root.querySelectorAll('#sp-page-properties button[data-background]').forEach(button => {
+                for (const id of ['sp-background-id', 'sp-page-background']) {
+                    screenElement(id).add(new Option(button.textContent, button.dataset.background));
+                }
             });
             var presets = screenElement('sp-page-preset');
             Object.keys(layouts).forEach(key => presets.add(new Option(layouts[key], key)));
@@ -580,7 +580,12 @@
             }
             if (model.preview) return !event.target.closest('[data-sp-editor-page]');
             if (!button) return false;
-            if (button.dataset.spSection) {
+            if (button.dataset.background) {
+                // One undo restores both page overrides, including inheritance.
+                this._spMutate(() => Object.assign(this._spCurrentPage(), {
+                    themeId: 'dark', background: { presetId: button.dataset.background }
+                }));
+            } else if (button.dataset.spSection) {
                 this._spShowInspector(false, button);
                 var content = screenElement('screen-panel-page').querySelector('.sp-toolbox-content');
                 content.scrollTop = screenElement(button.dataset.spSection).offsetTop;

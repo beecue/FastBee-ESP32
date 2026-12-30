@@ -77,6 +77,7 @@ if (process.argv[2] === '--screen-lvgl') {
     if (status !== null) process.exit(status);
     env.FASTBEE_LVGL_ARCHIVE = archive;
     args = ['-m', 'unittest', '-v', 'test.unit.test_screen_probe', 'test.unit.test_screen_panel_layout',
+        'test.unit.test_screen_resource_snapshot',
         'test.unit.test_screen_renderer_raster.JcScreenLayoutTests.test_v3_four_page_layout',
         'test.unit.test_screen_renderer_raster.ScreenRendererRasterTests',
         'test.unit.test_screen_stripe_cache', 'test.unit.test_touch_screen_interactions'];

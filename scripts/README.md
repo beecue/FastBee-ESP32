@@ -217,6 +217,18 @@ node scripts/configure-build-features.js esp32s3-F16R0 --reset --write
 
 覆盖情形包括同名入口重排、移动触区、旧版修订冲突、无效目标和壁纸拒绝、两处可正常保存但违背原始选择的错误注入、中文渲染和条带对照。另对 480×480、1024×600 各做 1000 次渲染器启停，检查重复释放、双实例争用、内存池完整性和剩余空间。主机数据不证明板级触控、刷新带宽或长期稳定性。
 
+**完整镜像的离线复核**
+
+持仓库锁，用安装了 `pyelftools` 和 `littlefs-python` 的 IDF Python 执行。S3 目录须同时包含本次的 `firmware.elf`、`firmware.map` 和由 PlatformIO 归档的清单、引导、分区、应用、文件系统及 `factory-with-fs.bin`。JC V3 使用同次生成的槽收据目录和 Ninja 构建目录。先将下列变量设为各自的归档或构建目录。
+
+```powershell
+python scripts/idf/resource_snapshot.py $s3F8Archive esp32s3-F8R8 --require-lvgl
+python scripts/idf/resource_snapshot.py $s3F16Archive esp32s3-F16R8 --require-lvgl
+python scripts/idf/resource_snapshot.py $jcArchive esp32p4-F16R32 --jc-build $jcBuild --require-lvgl
+```
+
+输出 JSON 中 `app` 和 `free` 按单个应用槽核算，`filesystem.free` 按 LittleFS 已分配块核算。`staticDRAM` 统计 data 和 bss，`dramOrSharedFree` 是链接区余量。它们无法代表运行时可用堆。符号分组受内联与合并影响，仅供定位。严格模式 `--require-lvgl` 检查链接后的绘图函数、编译能力声明、屏幕五件套的路径、内容和 55 KiB 预算，并检查 S3 F8R8 单槽及 JC V3 文件系统各自的 128 KiB 余量。普通 S3 构建省略此开关。P4 仅支持 JC V3 专板单槽，此工具不会写设备。
+
 `npm run test:screen-panel-soak` 使用 Node 内置测试框架、虚拟时钟和注入的 HTTP 响应，直接测试 `test-screen-panel-soak.mjs`。不访问设备、不读取串口，也不使用真实登录凭据；已经纳入 `test:contracts`，因此 `npm test` 会自动执行。覆盖身份不符/过期邻居、认证及续期、初始化失败、HTTP 429、触摸未就绪、内存/运行异常、重启、版本与配置变化、天气/历史过期、中断和不足时长等边界。
 
 屏幕浏览器回归在离线 mock 上验证布局、拖拽、即时尺寸、可选数据源、折线、草稿、保存冲突和移动端属性抽屉。`31-screen-panel.spec.ts` 在认证 fixture 前检查 loopback 地址，拒绝把重置/写入测试用于实机；截图使用每个测试独立的 `testInfo.outputPath()`，不再覆盖发布目录的验收图片。
