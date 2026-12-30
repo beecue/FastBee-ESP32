@@ -51,10 +51,19 @@ if(tinyusb_archive)
     target_link_libraries(${core} PUBLIC fastbee_arduino_tinyusb)
 endif()
 
+# Match the PIO pre-hook. GCC LTO needs the option during compilation.
+# Restrict it to application/Arduino sources, never the installed SDK.
+set(fastbee_codegen_options "")
+if(IDF_TARGET STREQUAL "esp32c6" AND CONFIG_ESPTOOLPY_FLASHSIZE_8MB)
+    list(APPEND fastbee_codegen_options -msave-restore)
+elseif(CONFIG_ESPTOOLPY_FLASHSIZE_4MB AND (IDF_TARGET STREQUAL "esp32c3" OR IDF_TARGET STREQUAL "esp32c6"))
+    list(APPEND fastbee_codegen_options -malign-data=natural -mstrict-align)
+endif()
+
 # PIO project flags must never override per-file newlib atomic instructions.
 foreach(comp main framework-arduinoespressif32)
     idf_component_get_property(lib ${comp} COMPONENT_LIB)
-    target_compile_options(${lib} PRIVATE @FLAGS@)
+    target_compile_options(${lib} PRIVATE @FLAGS@ ${fastbee_codegen_options})
 endforeach()
 foreach(comp main framework-arduinoespressif32 cxx nvs_flash)
     idf_component_get_property(lib ${comp} COMPONENT_LIB)
@@ -67,7 +76,7 @@ list(REMOVE_ITEM app_link_options "-fno-lto")
 set_property(TARGET firmware.elf PROPERTY LINK_OPTIONS "${app_link_options}")
 target_link_options(firmware.elf PRIVATE
     -Wl,--wrap=dns_clear_cache -Wl,-u,__wrap_dns_clear_cache
-    -flto=2 -fuse-linker-plugin -Werror=lto-type-mismatch)
+    -flto=2 -fuse-linker-plugin -Werror=lto-type-mismatch ${fastbee_codegen_options})
 if(CONFIG_ESPTOOLPY_FLASHSIZE_4MB AND (IDF_TARGET STREQUAL "esp32c3" OR IDF_TARGET STREQUAL "esp32c6"))
     target_link_options(firmware.elf PRIVATE -flto-partition=one)
 else()

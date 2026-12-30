@@ -72,6 +72,7 @@ class OledI2COwnershipTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 for mode in ('boot_nack_once', 'boot_absent', 'boot_timeout', 'active_recovery', 'idle_recovery',
+             'c3_template_cycles', 'c3_automatic_page', 'c3_template_nack', 'c3_template_short', 'c3_template_deadline',
              'lease_retry', 'pin_retry', 'ssd1306', 'sh1106', 'initial_content', 'sensor_entry', 'foreground_identity', 'foreground_busy', 'foreground_font', 'foreground_throttle',
              'foreground_commands', 'foreground_short', 'foreground_nack', 'foreground_deadline', 'collision', 'reserved', 'normal', 'short', 'nack', 'wrong_address',
              'lost_lease', 'lost_during_transfer', 'null_payload', 'end_without_start', 'probe_lost',

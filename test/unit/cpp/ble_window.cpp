@@ -86,6 +86,14 @@ int main() {
              "{\"ssid\":\"\xe0\x80\x80\"}", "{\"ssid\":\"\xed\xa0\x80\"}",
              "{\"ssid\":\"\xf4\x90\x80\x80\"}", "{\"ssid\":\"\xe4\xbc\"}",
              "{\"ssid\":\"\xf0\x90"}) assert(!valid(bad));
+    assert(valid(R"({"ssid":"\ud83C\uDf0d"})"));
+    assert(valid(R"({"ssid":"\uD800\uDC00\uDBFF\uDFFF"})"));
+    assert(valid(R"({"ssid":"\\uD800"})"));  // Literal backslash, no escape pair.
+    for (const auto* bad : {R"({"ssid":"\uDC00"})", R"({"ssid":"\uDC00\uD800"})",
+             R"({"ssid":"\uD800 \uDC00"})", R"({"ssid":"\uD800\uDBFF"})",
+             R"({"ssid":"\uD800\uE000"})", R"({"ssid":"\uD800\uDCXY"})",
+             R"({"ssid":"\uD800\uDC0)", R"({"ssid":"\uD800\uDC00\uDC00"})",
+             R"({"ssid":"\uD800","password":"\uDC00"})"}) assert(!valid(bad));
     assert(valid(R"({"ssid":"demo"})"));
     assert(valid(R"( { "password" : "" , "ssid":"lab\"\\\u4e00" } )"));
     for (const auto* s : {"", "{}", "[]", R"({"ssid":"x" ,})", R"({"ssid":null})",

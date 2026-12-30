@@ -345,6 +345,32 @@ void LoggerSystem::verbose(const char* message, const char* module) { log(LOG_VE
 
 // ── printf 风格格式化接口 ─────────────────────────────────────────────────
 
+#if !defined(ARDUINO_PARTITION_16MB) && \
+    ((defined(ARDUINO_PARTITION_4MB) && ARDUINO_PARTITION_4MB == 1) || \
+     (defined(ARDUINO_PARTITION_8MB) && ARDUINO_PARTITION_8MB == 1))
+void LoggerSystem::emitError(const char* message) {
+    getInstance().log(LOG_ERROR, message, "");
+}
+
+void LoggerSystem::emitWarning(const char* message) {
+    getInstance().log(LOG_WARNING, message, "");
+}
+
+void LoggerSystem::emitErrorf(const char* format, ...) {
+    va_list args;
+    va_start(args, format);
+    getInstance().logFormatted(LOG_ERROR, format, args);
+    va_end(args);
+}
+
+void LoggerSystem::emitWarningf(const char* format, ...) {
+    va_list args;
+    va_start(args, format);
+    getInstance().logFormatted(LOG_WARNING, format, args);
+    va_end(args);
+}
+#endif
+
 void LoggerSystem::errorf(const char* format, ...) {
     va_list args; va_start(args, format);
     logFormatted(LOG_ERROR, format, args);

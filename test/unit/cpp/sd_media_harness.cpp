@@ -62,16 +62,26 @@ static void storage() {
     assert(card.readMedia(media, 0, b, 1));
     sdMediaSeekFail = true;
     assert(!card.readMedia(media, 1, b, 1) && card.getStatus().recoverySuggested);
+    assert(card.getStatus().lastFailureCode == "SD_MEDIA_READ_INCOMPLETE");
     assert(!card.mediaCurrent(imageFile) && !card.mediaCurrent(media));
     sdMediaSeekFail = false;
     assert(!card.readMedia(media, 1, b, 1));
     assert(card.recover("sd", error));
     assert(!card.readMedia(media, 0, b, 1));
+    assert(card.getStatus().lastFailureCode == "SD_MEDIA_READ_INCOMPLETE");
+    imageFile = {Kind::Background};
+    assert(card.bindMedia(imageFile));
     media = {Kind::Music};
+    assert(card.bindMedia(media));
+    const auto failures = card.getStatus().ioFailures;
     sdReadFailAt = 1;
     assert(!card.readMedia(media, 0, b, 2) && card.getStatus().recoverySuggested);
+    assert(!card.mediaCurrent(imageFile) && !card.mediaCurrent(media));
+    assert(card.getStatus().ioFailures == failures + 1);
+    assert(card.getStatus().lastFailureCode == "SD_MEDIA_READ_INCOMPLETE");
     sdReadFailAt = -1;
     assert(card.recover("sd", error));
+    assert(card.getStatus().lastFailureCode == "SD_MEDIA_READ_INCOMPLETE");
 }
 
 template<class Predicate>

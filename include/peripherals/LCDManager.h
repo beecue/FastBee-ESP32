@@ -187,7 +187,8 @@ private:
      */
 public:
     void updateSensorEntry(const String& id, const String& label, float value, 
-                           const String& unit, uint8_t decimals = 1, uint32_t configVersion = 0);
+                           const String& unit, uint8_t decimals = 1, uint32_t configVersion = 0,
+                           const String* pendingOledTarget = nullptr);
     
     /**
      * @brief 标记传感器数据无效（读取失败时调用）

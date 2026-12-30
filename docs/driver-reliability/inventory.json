@@ -147,9 +147,9 @@
     {
       "target": "esp32-F8R8",
       "board": "generic",
-      "configuration": "96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
-      "elfSha256": "6e3ace3ce3c1b8010d51c6ddf88d9841560b8cfb2e6e6f5f0001721a3b9dc16b",
-      "appSha256": "98dbca089a6d4399732f0b7534d7fb11cd6619303568020e44b5ea59e5845b06",
+      "configuration": "88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
+      "elfSha256": "6b4d41ca75a7af71350cc5da39e1ec717078f0c653f6b71deb52ca7979838f8a",
+      "appSha256": "9f78c666d88ea8a81fd0c4fa291c3f084acedebc4b6654560f10d84f132ae5c7",
       "log": "docs/driver-reliability/links/esp32-F8R8-generic.json",
       "linked": [
         "UART",
@@ -209,9 +209,9 @@
     {
       "target": "esp32s3-F16R8",
       "board": "generic",
-      "configuration": "96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
-      "elfSha256": "2040051693fbbc4decc8348b7abfc9d33f78873013f21e0043d07b00095532f2",
-      "appSha256": "89e10220d7fc12a955332680dcdc00558da82591a5afcd6d94e46cafbab19eb6",
+      "configuration": "88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
+      "elfSha256": "4150d6cded2c882be21e88bb79446323f4cd0432e9d87789021e619e76c77854",
+      "appSha256": "441d9d39702cb70b64f5c94306b3f74da0b27d1a574016702db0cee7a87d7ea5",
       "log": "docs/driver-reliability/links/esp32s3-F16R8-generic.json",
       "linked": [
         "UART",
@@ -283,8 +283,8 @@
       "target": "esp32s3-F16R8",
       "board": "osptek-touch-lcd-4-pro",
       "configuration": "9ced31aeb81a66183eccba9dd58d0e95e700ad3d226084125cc227f51bab2e4c",
-      "elfSha256": "b7edf2926e68a4d9a52e18e5f1c9184d40e58a13d9ec34c09c999f5e06558d84",
-      "appSha256": "3e822efc4b7429a8b15b56afe1af02ca217e0a22c195f8e34cfb9a8a101195f4",
+      "elfSha256": "dcf5d46a33071595ed0c433928d79144531eb47d27db812e3d641bdf7c938428",
+      "appSha256": "f891ecbc6c81b791d3313d54ce15cfba10323bd79b1264eb920c744943248be5",
       "log": "docs/driver-reliability/links/esp32s3-F16R8-osptek-touch-lcd-4-pro.json",
       "linked": [
         "PCA9557",
@@ -592,20 +592,20 @@
           {
             "scope": "host",
             "evidence": {
-              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
-              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+              "functional": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log",
+              "fault": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log"
             },
             "level": 0
           },
           {
-            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32-F8R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
             },
             "level": 2
           },
           {
-            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32s3-F16R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
             },
@@ -683,20 +683,20 @@
           {
             "scope": "host",
             "evidence": {
-              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
-              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+              "functional": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log",
+              "fault": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log"
             },
             "level": 0
           },
           {
-            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32-F8R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
             },
             "level": 2
           },
           {
-            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32s3-F16R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
             },
@@ -773,20 +773,20 @@
           {
             "scope": "host",
             "evidence": {
-              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
-              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+              "functional": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log",
+              "fault": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log"
             },
             "level": 0
           },
           {
-            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32-F8R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
             },
             "level": 2
           },
           {
-            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32s3-F16R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
             },
@@ -865,20 +865,20 @@
           {
             "scope": "host",
             "evidence": {
-              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
-              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+              "functional": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log",
+              "fault": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log"
             },
             "level": 0
           },
           {
-            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32-F8R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
             },
             "level": 2
           },
           {
-            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32s3-F16R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
             },
@@ -955,20 +955,20 @@
           {
             "scope": "host",
             "evidence": {
-              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
-              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+              "functional": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log",
+              "fault": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log"
             },
             "level": 0
           },
           {
-            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32-F8R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
             },
             "level": 2
           },
           {
-            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32s3-F16R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
             },
@@ -1049,20 +1049,20 @@
           {
             "scope": "host",
             "evidence": {
-              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
-              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+              "functional": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log",
+              "fault": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log"
             },
             "level": 0
           },
           {
-            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32-F8R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
             },
             "level": 2
           },
           {
-            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32s3-F16R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
             },
@@ -1140,20 +1140,20 @@
           {
             "scope": "host",
             "evidence": {
-              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
-              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+              "functional": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log",
+              "fault": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log"
             },
             "level": 0
           },
           {
-            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32-F8R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
             },
             "level": 2
           },
           {
-            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32s3-F16R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
             },
@@ -1226,13 +1226,13 @@
           {
             "scope": "host",
             "evidence": {
-              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
-              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+              "functional": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log",
+              "fault": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log"
             },
             "level": 0
           },
           {
-            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32-F8R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
             },
@@ -1312,20 +1312,20 @@
           {
             "scope": "host",
             "evidence": {
-              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
-              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+              "functional": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log",
+              "fault": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log"
             },
             "level": 0
           },
           {
-            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32-F8R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
             },
             "level": 2
           },
           {
-            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32s3-F16R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
             },
@@ -1403,20 +1403,20 @@
           {
             "scope": "host",
             "evidence": {
-              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
-              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+              "functional": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log",
+              "fault": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log"
             },
             "level": 0
           },
           {
-            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32-F8R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
             },
             "level": 2
           },
           {
-            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32s3-F16R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
             },
@@ -1493,20 +1493,20 @@
           {
             "scope": "host",
             "evidence": {
-              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
-              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+              "functional": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log",
+              "fault": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log"
             },
             "level": 0
           },
           {
-            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32-F8R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
             },
             "level": 2
           },
           {
-            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32s3-F16R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
             },
@@ -1585,20 +1585,20 @@
           {
             "scope": "host",
             "evidence": {
-              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
-              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+              "functional": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log",
+              "fault": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log"
             },
             "level": 0
           },
           {
-            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32-F8R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
             },
             "level": 2
           },
           {
-            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32s3-F16R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
             },
@@ -1677,20 +1677,20 @@
           {
             "scope": "host",
             "evidence": {
-              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
-              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+              "functional": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log",
+              "fault": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log"
             },
             "level": 0
           },
           {
-            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32-F8R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
             },
             "level": 2
           },
           {
-            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32s3-F16R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
             },
@@ -1770,20 +1770,20 @@
           {
             "scope": "host",
             "evidence": {
-              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
-              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+              "functional": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log",
+              "fault": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log"
             },
             "level": 0
           },
           {
-            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32-F8R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
             },
             "level": 2
           },
           {
-            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32s3-F16R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
             },
@@ -1857,20 +1857,20 @@
           {
             "scope": "host",
             "evidence": {
-              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
-              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+              "functional": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log",
+              "fault": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log"
             },
             "level": 0
           },
           {
-            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32-F8R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
             },
             "level": 2
           },
           {
-            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32s3-F16R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
             },
@@ -1949,20 +1949,20 @@
           {
             "scope": "host",
             "evidence": {
-              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
-              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+              "functional": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log",
+              "fault": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log"
             },
             "level": 0
           },
           {
-            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32-F8R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
             },
             "level": 2
           },
           {
-            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32s3-F16R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
             },
@@ -2045,20 +2045,20 @@
           {
             "scope": "host",
             "evidence": {
-              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
-              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+              "functional": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log",
+              "fault": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log"
             },
             "level": 0
           },
           {
-            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32-F8R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
             },
             "level": 2
           },
           {
-            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32s3-F16R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
             },
@@ -2138,20 +2138,20 @@
           {
             "scope": "host",
             "evidence": {
-              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
-              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+              "functional": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log",
+              "fault": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log"
             },
             "level": 0
           },
           {
-            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32-F8R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
             },
             "level": 2
           },
           {
-            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32s3-F16R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
             },
@@ -2233,20 +2233,20 @@
           {
             "scope": "host",
             "evidence": {
-              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
-              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+              "functional": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log",
+              "fault": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log"
             },
             "level": 0
           },
           {
-            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32-F8R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
             },
             "level": 2
           },
           {
-            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32s3-F16R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
             },
@@ -2327,20 +2327,20 @@
           {
             "scope": "host",
             "evidence": {
-              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
-              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+              "functional": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log",
+              "fault": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log"
             },
             "level": 0
           },
           {
-            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32-F8R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
             },
             "level": 2
           },
           {
-            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32s3-F16R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
             },
@@ -2417,20 +2417,20 @@
           {
             "scope": "host",
             "evidence": {
-              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
-              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+              "functional": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log",
+              "fault": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log"
             },
             "level": 0
           },
           {
-            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32-F8R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
             },
             "level": 2
           },
           {
-            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32s3-F16R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
             },
@@ -2511,20 +2511,20 @@
           {
             "scope": "host",
             "evidence": {
-              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
-              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+              "functional": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log",
+              "fault": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log"
             },
             "level": 0
           },
           {
-            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32-F8R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
             },
             "level": 2
           },
           {
-            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32s3-F16R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
             },
@@ -2604,20 +2604,20 @@
           {
             "scope": "host",
             "evidence": {
-              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
-              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+              "functional": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log",
+              "fault": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log"
             },
             "level": 0
           },
           {
-            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32-F8R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
             },
             "level": 2
           },
           {
-            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32s3-F16R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
             },
@@ -2697,20 +2697,20 @@
           {
             "scope": "host",
             "evidence": {
-              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
-              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+              "functional": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log",
+              "fault": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log"
             },
             "level": 0
           },
           {
-            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32-F8R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
             },
             "level": 2
           },
           {
-            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32s3-F16R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
             },
@@ -2781,8 +2781,8 @@
           {
             "scope": "host",
             "evidence": {
-              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
-              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+              "functional": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log",
+              "fault": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log"
             },
             "level": 0
           },
@@ -2866,20 +2866,20 @@
           {
             "scope": "host",
             "evidence": {
-              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
-              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+              "functional": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log",
+              "fault": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log"
             },
             "level": 0
           },
           {
-            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32-F8R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
             },
             "level": 2
           },
           {
-            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32s3-F16R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
             },
@@ -2962,20 +2962,20 @@
           {
             "scope": "host",
             "evidence": {
-              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
-              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+              "functional": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log",
+              "fault": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log"
             },
             "level": 0
           },
           {
-            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32-F8R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
             },
             "level": 2
           },
           {
-            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32s3-F16R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
             },
@@ -3057,20 +3057,20 @@
           {
             "scope": "host",
             "evidence": {
-              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
-              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+              "functional": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log",
+              "fault": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log"
             },
             "level": 0
           },
           {
-            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32-F8R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
             },
             "level": 2
           },
           {
-            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32s3-F16R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
             },
@@ -3154,20 +3154,20 @@
           {
             "scope": "host",
             "evidence": {
-              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
-              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+              "functional": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log",
+              "fault": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log"
             },
             "level": 0
           },
           {
-            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32-F8R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
             },
             "level": 2
           },
           {
-            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32s3-F16R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
             },
@@ -3243,13 +3243,13 @@
           {
             "scope": "host",
             "evidence": {
-              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
-              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+              "functional": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log",
+              "fault": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log"
             },
             "level": 0
           },
           {
-            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32s3-F16R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
             },
@@ -3322,13 +3322,13 @@
           {
             "scope": "host",
             "evidence": {
-              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
-              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+              "functional": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log",
+              "fault": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log"
             },
             "level": 0
           },
           {
-            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32s3-F16R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
             },
@@ -3402,13 +3402,13 @@
           {
             "scope": "host",
             "evidence": {
-              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
-              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+              "functional": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log",
+              "fault": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log"
             },
             "level": 0
           },
           {
-            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32s3-F16R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
             },
@@ -3481,13 +3481,13 @@
           {
             "scope": "host",
             "evidence": {
-              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
-              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+              "functional": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log",
+              "fault": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log"
             },
             "level": 0
           },
           {
-            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32s3-F16R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
             },
@@ -3559,13 +3559,13 @@
           {
             "scope": "host",
             "evidence": {
-              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
-              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+              "functional": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log",
+              "fault": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log"
             },
             "level": 0
           },
           {
-            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32s3-F16R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
             },
@@ -3632,25 +3632,25 @@
           "driver": "JD9165",
           "target": "esp32p4-F16R32",
           "board": "jc1060p470c-i-w-y-v3",
-          "elfSha256": "e4bdde0706d655b6de5562d2d548875fc0119a3452e2c8a5e76c128dede163b1",
+          "elfSha256": "2157e8b7f1a4134a5d05a4859e457555e9eba7eff16d3ac412567ca6d4a85b22",
           "log": "docs/driver-reliability/links/p4-JD9165.json",
-          "applicationUnits": 197,
+          "applicationUnits": 198,
           "hardware": "NOT_RUN",
           "kind": "TEMPORARY_APPLICATION_ELF",
           "control": "DISPLAY_OFF",
           "revisionAssumption": 301,
-          "screenOnlyElf": "2b20c4ec593da99a720346d771d822beab7b397e4969287b98d26234b88448bb",
-          "baseElf": "4142258b9363df00c853da5d9154d119d63f94b5b7aeddd8a8ba3ad3c39ba356",
-          "screenLoadDelta": 639190,
-          "audioLoadDelta": 176854
+          "screenOnlyElf": "6ac3a59e33943ec07124f9b14a8b1a05e69dc9de1fb3a75147edd8a6ab9a7b2b",
+          "baseElf": "295bfbcb269f47e70ce5542abdc7a00e503b5e1e50ea2d465931f673d3d69b15",
+          "screenLoadDelta": 577998,
+          "audioLoadDelta": 242720
         },
         "level": 2,
         "results": [
           {
             "scope": "host",
             "evidence": {
-              "functional": "artifacts/driver-reliability/dr00-2242/d3849f07039c793a48e6/driver-host/1798456889610078100/run.log",
-              "fault": "artifacts/driver-reliability/dr00-2242/d3849f07039c793a48e6/driver-host/1798456889610078100/run.log"
+              "functional": "artifacts/driver-reliability/b11-renew/22afdd9d3f810c7f80ff6dd0123395aeaddf01d471ddca0669b34b6791a50a6c/driver-host.log",
+              "fault": "artifacts/driver-reliability/b11-renew/22afdd9d3f810c7f80ff6dd0123395aeaddf01d471ddca0669b34b6791a50a6c/driver-host.log"
             },
             "level": 0
           },
@@ -3724,8 +3724,8 @@
           {
             "scope": "host",
             "evidence": {
-              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
-              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+              "functional": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log",
+              "fault": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log"
             },
             "level": 0
           },
@@ -3803,13 +3803,13 @@
           {
             "scope": "host",
             "evidence": {
-              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
-              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+              "functional": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log",
+              "fault": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log"
             },
             "level": 0
           },
           {
-            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32s3-F16R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
             },
@@ -3883,13 +3883,13 @@
           {
             "scope": "host",
             "evidence": {
-              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
-              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+              "functional": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log",
+              "fault": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log"
             },
             "level": 0
           },
           {
-            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32s3-F16R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
             },
@@ -3962,13 +3962,13 @@
           {
             "scope": "host",
             "evidence": {
-              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
-              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+              "functional": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log",
+              "fault": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log"
             },
             "level": 0
           },
           {
-            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32s3-F16R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
             },
@@ -4034,8 +4034,8 @@
           {
             "scope": "host",
             "evidence": {
-              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
-              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+              "functional": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log",
+              "fault": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log"
             },
             "level": 0
           },
@@ -4108,24 +4108,24 @@
           "driver": "GC2145",
           "target": "esp32p4-F16R32",
           "board": "hiwonder-p4c5-cam",
-          "elfSha256": "62f8f863a63da6519120fe93d5dc3a35ce15d475102fa5bb649f699b82738814",
+          "elfSha256": "baebeb05eff540e96f798536283dc9f2713bdbca2841a9a7d1b44142b1cee43b",
           "log": "docs/driver-reliability/links/p4-GC2145.json",
-          "applicationUnits": 197,
+          "applicationUnits": 198,
           "hardware": "NOT_RUN",
           "kind": "DORMANT_COMPONENT_ELF",
           "control": "ANCHOR_REMOVED",
-          "disabledElf": "36cca0abad8a61f9b9a7867cc73b347bef75f6534e99a63ad7bcea4f960d9ef9",
-          "componentLoadDelta": 338750,
+          "disabledElf": "053f614ad12d2e2496be2e1e484ec34f6476e2028c0cafe626f3bc3a764240a1",
+          "componentLoadDelta": 338586,
           "revisionAssumption": 103,
           "minimumRevision": 100,
           "flashMHz": 40,
-          "syntheticSyntaxUnits": 198,
+          "syntheticSyntaxUnits": 199,
           "applicationObjectsFromSyntax": 0,
           "detector": {
             "mode": "STANDALONE_MODEL_ELF",
-            "inputSha256": "b21a2198f24c535738dff9cfd73b37e3c9448c1def1c924bff751bec89ac8537",
-            "logSha256": "4d489afb5ba6a66baa318950aa954980b581bc4c4e29a3c4558e5e53cd31b4a0",
-            "elfSha256": "63e6b6d779a6cb4abe8ce66a390cea885aaf9ae49701bcd6c6604990e83e10cb",
+            "inputSha256": "34d6c1299257328297df1e051c795f287d8d04cdf391999f730be1bbb0f76f9b",
+            "logSha256": "0a889476f6b12681fae761db6a552ec2d8f8df85b1165d417f35d35daa88f61d",
+            "elfSha256": "41be75f3958fb089e87a826a95e4ac45a5ceb8664120333b84cae7a8cb53499a",
             "modelSha256": "0bc5326cab0f004c9525a2e3e83899b3e7a68796debb2d21c13935329b8006cc",
             "inference": "NOT_RUN",
             "hardware": "NOT_RUN"
@@ -4136,8 +4136,8 @@
           {
             "scope": "host",
             "evidence": {
-              "functional": "artifacts/driver-reliability/dr00-2242/d3849f07039c793a48e6/driver-host/1798456889610078100/run.log",
-              "fault": "artifacts/driver-reliability/dr00-2242/d3849f07039c793a48e6/driver-host/1798456889610078100/run.log"
+              "functional": "artifacts/driver-reliability/b11-renew/22afdd9d3f810c7f80ff6dd0123395aeaddf01d471ddca0669b34b6791a50a6c/driver-host.log",
+              "fault": "artifacts/driver-reliability/b11-renew/22afdd9d3f810c7f80ff6dd0123395aeaddf01d471ddca0669b34b6791a50a6c/driver-host.log"
             },
             "level": 0
           },
@@ -4226,20 +4226,20 @@
           {
             "scope": "host",
             "evidence": {
-              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
-              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+              "functional": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log",
+              "fault": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log"
             },
             "level": 0
           },
           {
-            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32-F8R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
             },
             "level": 2
           },
           {
-            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32s3-F16R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
             },
@@ -4319,20 +4319,20 @@
           {
             "scope": "host",
             "evidence": {
-              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
-              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+              "functional": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log",
+              "fault": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log"
             },
             "level": 0
           },
           {
-            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32-F8R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
             },
             "level": 2
           },
           {
-            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32s3-F16R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
             },
@@ -4414,20 +4414,20 @@
           {
             "scope": "host",
             "evidence": {
-              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
-              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+              "functional": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log",
+              "fault": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log"
             },
             "level": 0
           },
           {
-            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32-F8R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
             },
             "level": 2
           },
           {
-            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32s3-F16R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
             },
@@ -4509,20 +4509,20 @@
           {
             "scope": "host",
             "evidence": {
-              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
-              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+              "functional": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log",
+              "fault": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log"
             },
             "level": 0
           },
           {
-            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32-F8R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
             },
             "level": 2
           },
           {
-            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32s3-F16R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
             },
@@ -4603,20 +4603,20 @@
           {
             "scope": "host",
             "evidence": {
-              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
-              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+              "functional": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log",
+              "fault": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log"
             },
             "level": 0
           },
           {
-            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32-F8R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
             },
             "level": 2
           },
           {
-            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32s3-F16R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
             },
@@ -4697,20 +4697,20 @@
           {
             "scope": "host",
             "evidence": {
-              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
-              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+              "functional": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log",
+              "fault": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log"
             },
             "level": 0
           },
           {
-            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32-F8R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
             },
             "level": 2
           },
           {
-            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32s3-F16R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
             },
@@ -4791,20 +4791,20 @@
           {
             "scope": "host",
             "evidence": {
-              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
-              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+              "functional": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log",
+              "fault": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log"
             },
             "level": 0
           },
           {
-            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32-F8R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
             },
             "level": 2
           },
           {
-            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32s3-F16R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
             },
@@ -4885,20 +4885,20 @@
           {
             "scope": "host",
             "evidence": {
-              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
-              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+              "functional": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log",
+              "fault": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log"
             },
             "level": 0
           },
           {
-            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32-F8R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
             },
             "level": 2
           },
           {
-            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32s3-F16R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
             },
@@ -4978,20 +4978,20 @@
           {
             "scope": "host",
             "evidence": {
-              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
-              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+              "functional": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log",
+              "fault": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log"
             },
             "level": 0
           },
           {
-            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32-F8R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
             },
             "level": 2
           },
           {
-            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32s3-F16R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
             },
@@ -5071,20 +5071,20 @@
           {
             "scope": "host",
             "evidence": {
-              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
-              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+              "functional": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log",
+              "fault": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log"
             },
             "level": 0
           },
           {
-            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32-F8R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
             },
             "level": 2
           },
           {
-            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32s3-F16R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
             },
@@ -5164,20 +5164,20 @@
           {
             "scope": "host",
             "evidence": {
-              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
-              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+              "functional": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log",
+              "fault": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log"
             },
             "level": 0
           },
           {
-            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32-F8R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
             },
             "level": 2
           },
           {
-            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32s3-F16R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
             },
@@ -5256,20 +5256,20 @@
           {
             "scope": "host",
             "evidence": {
-              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
-              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+              "functional": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log",
+              "fault": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log"
             },
             "level": 0
           },
           {
-            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32-F8R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
             },
             "level": 2
           },
           {
-            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32s3-F16R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
             },
@@ -5348,20 +5348,20 @@
           {
             "scope": "host",
             "evidence": {
-              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
-              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+              "functional": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log",
+              "fault": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log"
             },
             "level": 0
           },
           {
-            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32-F8R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
             },
             "level": 2
           },
           {
-            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32s3-F16R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
             },
@@ -5440,20 +5440,20 @@
           {
             "scope": "host",
             "evidence": {
-              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
-              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+              "functional": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log",
+              "fault": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log"
             },
             "level": 0
           },
           {
-            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32-F8R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
             },
             "level": 2
           },
           {
-            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32s3-F16R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
             },
@@ -5532,20 +5532,20 @@
           {
             "scope": "host",
             "evidence": {
-              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
-              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+              "functional": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log",
+              "fault": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log"
             },
             "level": 0
           },
           {
-            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32-F8R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
             },
             "level": 2
           },
           {
-            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32s3-F16R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
             },
@@ -5625,20 +5625,20 @@
           {
             "scope": "host",
             "evidence": {
-              "functional": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log",
-              "fault": "artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/r29-1033/host/pair-01/driver120/console.log"
+              "functional": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log",
+              "fault": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log"
             },
             "level": 0
           },
           {
-            "scope": "esp32-F8R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32-F8R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32-F8R8-generic.json"
             },
             "level": 2
           },
           {
-            "scope": "esp32s3-F16R8/generic/96bb1aa8df73b20bac6860d1ed95f433310db1a5918ddd54df5f93c2e8c912f5",
+            "scope": "esp32s3-F16R8/generic/88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
             "evidence": {
               "compiled": "docs/driver-reliability/links/esp32s3-F16R8-generic.json"
             },

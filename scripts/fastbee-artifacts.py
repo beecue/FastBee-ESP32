@@ -35,6 +35,22 @@ def pio_env_name():
     return env.subst("$PIOENV")
 
 
+def configure_riscv_codegen(build_env):
+    # PlatformIO clones the project and library environments before post:
+    # hooks run. Set the option in pre: so LTO sees it when compiling too.
+    # Keep it in BUILD_FLAGS for the normal artifact identity check.
+    target = build_env.get("PIOENV")
+    if target == "esp32c6-F8R0":
+        flags = ["-msave-restore"]
+    elif target in ("esp32c3-F4R0", "esp32c6-F4R0"):
+        # Reduce static data padding while retaining aligned memory accesses.
+        # These targets already compile with -msave-restore in platformio.ini.
+        flags = ["-malign-data=natural", "-mstrict-align"]
+    else:
+        return
+    build_env.AppendUnique(BUILD_FLAGS=flags, LINKFLAGS=flags)
+
+
 def configured_flash_size():
     """Return the flash size PlatformIO encodes into bootable image headers."""
     value = env.BoardConfig().get("upload.flash_size", "4MB")
@@ -559,5 +575,6 @@ def install_archive_hooks():
 # import-time work guarded also lets host-side unit tests load helper
 # functions without a live SCons environment.
 if "env" in globals():
+    configure_riscv_codegen(env)
     prepare_filesystem_staging()
     install_archive_hooks()

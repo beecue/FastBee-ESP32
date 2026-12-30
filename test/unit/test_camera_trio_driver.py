@@ -77,6 +77,9 @@ class CameraTrioDriver(unittest.TestCase):
     def test_capture_and_encoder_failures_are_distinct(self):
         self.scenario("io")
 
+    def test_in_place_packing_matches_independent_full_frame(self):
+        self.scenario("packed")
+
 
 if __name__ == "__main__":
     unittest.main()

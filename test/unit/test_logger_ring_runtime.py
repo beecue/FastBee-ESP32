@@ -30,6 +30,8 @@ class LoggerRingRuntimeTests(unittest.TestCase):
             "void LoggerSystem::logToBuffer(", "size_t LoggerSystem::bufferedDataSize(",
             "void LoggerSystem::flushBufferInternal(", "void LoggerSystem::flushBuffer(",
             "void LoggerSystem::flushBufferIfDue(",
+            "void LoggerSystem::emitError(", "void LoggerSystem::emitWarning(",
+            "void LoggerSystem::emitErrorf(", "void LoggerSystem::emitWarningf(",
             "void LoggerSystem::log(", "void LoggerSystem::logFormatted(",
             "const char* LoggerSystem::getLevelString(", "int LoggerSystem::espLogCallback(",
             "void LoggerSystem::captureRecentLine(", "size_t LoggerSystem::snapshotRecentLogs(",
@@ -46,13 +48,17 @@ class LoggerRingRuntimeTests(unittest.TestCase):
                 definition(interface, "class ILoggerSystem") + ";\n" +
                 definition(header, "class LoggerSystem").replace("private:", "public:") + ";\n",
                 encoding="utf-8")
+            macros = [line for line in header.splitlines()
+                      if line.startswith("#define LOG_") and "LoggerSystem::emit" in line]
+            self.assertEqual(len(macros), 4)
+            (temporary / "logger_compact.inc").write_text("\n".join(macros) + "\n", encoding="utf-8")
             (temporary / "logger_methods.inc").write_text(
                 "\n\n".join(definition(source, signature) for signature in signatures), encoding="utf-8")
             degradation = definition(health, "if (logger.isFileLoggingRequested())")
             (temporary / "logger_degradation.inc").write_text(
                 "void degradeFileLogging(LoggerSystem& logger) {\n" + degradation + "\n}", encoding="utf-8")
             executable = temporary / ("logger.exe" if os.name == "nt" else "logger")
-            command = [compiler, "-std=c++17", "-Wall", "-Wextra", "-Werror", f"-I{temporary}", f"-I{ROOT / 'include'}",
+            command = [compiler, "-std=c++17", "-DARDUINO_PARTITION_8MB", "-Wall", "-Wextra", "-Werror", f"-I{temporary}", f"-I{ROOT / 'include'}",
                        str(ROOT / "test/unit/cpp/logger_ring_runtime_harness.cpp"), "-o", str(executable)]
             result = subprocess.run(
                 command,

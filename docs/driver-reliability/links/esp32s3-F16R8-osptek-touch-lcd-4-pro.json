@@ -1,8 +1,8 @@
 {
   "environment": "esp32s3-F16R8",
   "board": "osptek-touch-lcd-4-pro",
-  "elfSha256": "b7edf2926e68a4d9a52e18e5f1c9184d40e58a13d9ec34c09c999f5e06558d84",
-  "appSha256": "3e822efc4b7429a8b15b56afe1af02ca217e0a22c195f8e34cfb9a8a101195f4",
+  "elfSha256": "dcf5d46a33071595ed0c433928d79144531eb47d27db812e3d641bdf7c938428",
+  "appSha256": "f891ecbc6c81b791d3313d54ce15cfba10323bd79b1264eb920c744943248be5",
   "tool": "xtensa-esp32s3-elf-nm.exe",
   "profile": {
     "boardProfile": "osptek-touch-lcd-4-pro",
@@ -17,16 +17,16 @@
     "resolvedSdkconfigSha256": "93deffaba89a3a73338f53ca0b7af372c541c6e270076e3a753a4c3742c62898",
     "files": {
       "bootloader.bin": "b68c1ed33c43a4290375213f24d608c125e31e22880d16d4a5dcba89e083716d",
-      "firmware.bin": "3e822efc4b7429a8b15b56afe1af02ca217e0a22c195f8e34cfb9a8a101195f4",
-      "firmware.elf": "b7edf2926e68a4d9a52e18e5f1c9184d40e58a13d9ec34c09c999f5e06558d84",
-      "firmware.map": "1d5c4748cabeb150f0f2272ef264bbdfe2ec58c287f7c10e4becc45b077692d5",
+      "firmware.bin": "f891ecbc6c81b791d3313d54ce15cfba10323bd79b1264eb920c744943248be5",
+      "firmware.elf": "dcf5d46a33071595ed0c433928d79144531eb47d27db812e3d641bdf7c938428",
+      "firmware.map": "8f7601ba802cc93c8160abc91f2d6414152732fe527384db98c34bc6eaf2ccc8",
       "partitions.bin": "b51abbba08aefb425ff4ef1f6e4710896a1fbfb9b4211f78881160a2d50277d4"
     }
   },
   "linked": {
     "PCA9557": [
       {
-        "start": 1108492368,
+        "start": 1108488804,
         "size": 89,
         "section": ".flash.text",
         "name": "FastBee::OsptekPca9557::initialize(void const*)"
@@ -34,7 +34,7 @@
     ],
     "FT6336": [
       {
-        "start": 1108690192,
+        "start": 1108686724,
         "size": 248,
         "section": ".flash.text",
         "name": "FastBee::Screen::(anonymous namespace)::Ft6336TouchBackend::begin(DisplayConfigParams const&, String&)"
@@ -42,14 +42,14 @@
     ],
     "ES8311": [
       {
-        "start": 1108918288,
-        "size": 788,
+        "start": 1108914940,
+        "size": 804,
         "section": ".flash.text",
         "name": "FastBee::AudioEs8311::start(bool (*)(void const*), void const*)"
       }
     ]
   },
   "unresolved": [],
-  "snapshotSha256": "38d77820bb4f023747e2713a2b9a4838a6982b2b1e7f33c955e0da7e3962529e",
+  "snapshotSha256": "4905ccac7c745f6e0a8f40ee626fe9979614fa1a5a5d150ac6364b956ea75fb9",
   "configuration": "9ced31aeb81a66183eccba9dd58d0e95e700ad3d226084125cc227f51bab2e4c"
 }

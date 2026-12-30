@@ -1957,6 +1957,26 @@ def apply_to_library(library_dir: Path, *, log: Callable[[str], None] = print) -
     return changed
 
 
+def apply_to_wqy_library(library_dir: Path, project_dir: Path, pio_env: str) -> bool:
+    """Generate a matched WQY decoder and glyph tables before dependency freeze."""
+    import runpy
+
+    if not library_dir.is_dir():
+        return False  # No U8g2 in this profile or dependencies not yet installed.
+    codec = runpy.run_path(str(project_dir / "scripts/compact_wqy.py"))
+    if pio_env not in codec["TARGETS"]:
+        return False
+    try:
+        if "version=2.36.18" not in _read(library_dir / "library.properties").splitlines():
+            raise PatchError("WQY patch requires U8g2 2.36.18")
+        changed = codec["apply"](library_dir / "src/clib", shared=pio_env in codec["SHARED_TARGETS"])
+    except (OSError, ValueError) as exc:
+        raise PatchError(f"U8g2 WQY patch failed: {exc}") from exc
+    if changed:
+        print("[FastBee] U8g2 2.36.18: installed compact WQY fonts")
+    return changed
+
+
 def _resolve_libdeps_dir(project_dir: Path, configured) -> Path:
     """Resolve PlatformIO's libdeps directory without assuming .pio layout."""
     raw = str(configured or "").strip()
@@ -2022,6 +2042,7 @@ def main() -> int:
         apply_to_library(dependency_root / "ESPAsyncWebServer")
         apply_to_async_tcp_library(dependency_root / "AsyncTCP")
         apply_to_neopixel_library(dependency_root / "Adafruit NeoPixel", project_dir=project_dir)
+        apply_to_wqy_library(dependency_root / "U8g2", project_dir, pio_env)
     except PatchError as exc:
         print(f"[FastBee] ERROR: {exc}")
         return 1
@@ -2040,6 +2061,7 @@ else:
             apply_to_library(_dependency_root / "ESPAsyncWebServer")
             apply_to_async_tcp_library(_dependency_root / "AsyncTCP")
             apply_to_neopixel_library(_dependency_root / "Adafruit NeoPixel", project_dir=_project_dir)
+            apply_to_wqy_library(_dependency_root / "U8g2", _project_dir, _pio_env)
         except PatchError as exc:
             print(f"[FastBee] ERROR: {exc}")
             raise

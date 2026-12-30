@@ -522,6 +522,43 @@ assert.deepEqual(calls, [['lock', targets[0], ['build', targets[0]]]]);
             with self.assertRaises(FileNotFoundError):
                 self.build._sources(*args)
 
+    def test_f4_riscv_alignment_at_compile_and_link(self):
+        check = self.compare.check_options
+        for env in TARGETS + ("esp32p4-F16R32", "esp32c6-F4R0-custom"):
+            with self.subTest(env=env):
+                self.assertEqual(self.compare.riscv_options(env),
+                                 dict(shared_spills=env == "esp32c6-F8R0",
+                                      riscv_f4=env in ("esp32c3-F4R0", "esp32c6-F4R0")))
+        flags = " -malign-data=natural -mstrict-align"
+        compile_cmd = "-flto=2 -std=gnu++20 -fexceptions -msave-restore"
+        link = "-flto=2 -fuse-linker-plugin -Werror=lto-type-mismatch -flto-partition=one"
+        for cmd, unit, expected in ((compile_cmd, "main.cpp", {}), (link, "firmware.elf", None)):
+            check(cmd + flags, unit, expected, single_partition=True, riscv_f4=True)
+            for wrong in ("", " -mstrict-align", " -malign-data=natural", flags + " -mno-strict-align",
+                          flags + " -malign-data=xlen", flags + " -malign-data=natural"):
+                with self.subTest(unit=unit, flags=wrong), self.assertRaisesRegex(ValueError, "alignment"):
+                    check(cmd + wrong, unit, expected, single_partition=True, riscv_f4=True)
+        with self.assertRaisesRegex(ValueError, "save/restore"):
+            check(compile_cmd.replace("-msave-restore", "") + flags, "main.cpp", {}, riscv_f4=True)
+
+    def test_pio_f4_riscv_checks_effective_options_and_cpp_overrides(self):
+        alignment = ["-malign-data=natural", "-mstrict-align"]
+        compile_flags = ["-msave-restore"] + alignment
+        options = dict(CPPDEFINES=[], CXXFLAGS=["-std=gnu++20", "-fexceptions"],
+                       BUILD_FLAGS=compile_flags, CCFLAGS=compile_flags, LINKFLAGS=alignment)
+
+        def inspect(**changes):
+            text = "".join(f"'{key}': {value!r},\n" for key, value in (options | changes).items())
+            with patch.object(Path, "read_text", return_value=text):
+                return self.compare.pio_options(ROOT, riscv_f4=True)
+
+        self.assertEqual(inspect(), (compile_flags, {}))
+        for name in ("BUILD_FLAGS", "CCFLAGS", "LINKFLAGS", "CXXFLAGS"):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "alignment"):
+                inspect(**{name: options[name] + ["-mno-strict-align"]})
+        with self.assertRaisesRegex(ValueError, "save/restore"):
+            inspect(CXXFLAGS=options["CXXFLAGS"] + ["-mno-save-restore"])
+
     def test_compiler_uses_final_macro_and_lto_options(self):
         expected = {"FASTBEE_ENABLE_MQTT": "1", "ARDUINO_USB_CDC_ON_BOOT": "0",
                     "NDEBUG": "1", "F_CPU": "160000000L"}
@@ -530,6 +567,14 @@ assert.deepEqual(calls, [['lock', targets[0], ['build', targets[0]]]]);
                    '-U FASTBEE_ENABLE_MQTT -DFASTBEE_ENABLE_MQTT=1 -DNDEBUG '
                    '-D ARDUINO_USB_CDC_ON_BOOT=0 -DF_CPU=160000000L '
                    '-DASYNCWEBSERVER_REGEX -UASYNCWEBSERVER_REGEX -fno-lto -flto=2 -std=gnu++20 -fexceptions')
+        spills = self.compare.check_shared_spills
+        spills(["-Os", "-msave-restore"])
+        for args in ([], ["-mno-save-restore"], ["-msave-restore", "-msave-restore"],
+                     ["-msave-restore", "-mno-save-restore"]):
+            with self.assertRaisesRegex(ValueError, "save/restore"):
+                spills(args)
+        with self.assertRaisesRegex(ValueError, "save/restore"):
+            self.compare.check_options("-flto=2", "main.cpp", {}, shared_spills=True)
         check = self.compare.check_options
         for unit in ("main.cpp", "AsyncTCP/src/AsyncTCP.cpp", "WiFi/src/WiFi.cpp"):
             check(command, unit, expected)

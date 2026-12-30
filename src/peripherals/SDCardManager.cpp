@@ -747,7 +747,7 @@ bool SDCardManager::readMedia(FastBee::SdMedia::Source& source, uint32_t offset,
                           file.read(out, len) == len && file.size() == bytes;
     file.close();
     if (!complete) {
-        if (match) recordIoFailureLocked("SD_MEDIA_READ_INCOMPLETE");
+        if (match) recordIoFailureLocked("SD_MEDIA_READ_INCOMPLETE: media read could not be verified");
         return false;
     }
     source.generation = _recordingGeneration;

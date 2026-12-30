@@ -62,6 +62,15 @@ class LocalPreviewRefresh(unittest.TestCase):
     def test_clear_during_offer_discards_orphan_frame(self):
         self.scenario("epoch")
 
+    def test_last_reader_recycles_only_in_current_lease_with_headroom(self):
+        self.scenario("recycle")
+
+    def test_slow_reader_returns_empty_storage_until_lease_expires(self):
+        self.scenario("slow-reader")
+
+    def test_new_lease_inherits_only_unexpired_allocation_backoff(self):
+        self.scenario("lease-backoff")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -980,17 +980,21 @@ FastBee::RtuSlave::Sample ModbusHandler::readSlaveSample() const {
     if (!PeriphExecManager::getInstance().getObservation(config.slaveSourceRef, observation))
         return sample;
     const int64_t nowUs = esp_timer_get_time();
+    uint64_t age = UINT64_MAX;
     if (nowUs >= 0 && observation.sampledAtMs <= uint64_t(nowUs) / 1000) {
-        const uint64_t age = uint64_t(nowUs) / 1000 - observation.sampledAtMs;
+        age = uint64_t(nowUs) / 1000 - observation.sampledAtMs;
         sample.ageMs = age >= UINT32_MAX ? UINT32_MAX - 1 : static_cast<uint32_t>(age);
     }
-    if (!observation.bindingValid || observation.sourceRef != config.slaveSourceRef ||
+    if (observation.sourceRef != config.slaveSourceRef ||
         observation.quality == ObservationQuality::ERROR) sample.quality = Quality::Fault;
+    // invalidateObservation marks the binding invalid when taking a source offline.
     else if (observation.quality == ObservationQuality::OFFLINE) sample.quality = Quality::Offline;
+    else if (!observation.bindingValid) sample.quality = Quality::Fault;
     else if (observation.quality == ObservationQuality::UNKNOWN) sample.quality = Quality::Unknown;
+    // getObservation includes the last millisecond. Compare before wire saturation.
     else if (observation.stale || observation.quality == ObservationQuality::STALE ||
-             sample.ageMs >= (observation.maxAgeMs ? observation.maxAgeMs :
-                              PeriphExecManager::SENSOR_CACHE_TTL_MS)) sample.quality = Quality::Stale;
+             age > (observation.maxAgeMs ? observation.maxAgeMs :
+                    PeriphExecManager::SENSOR_CACHE_TTL_MS)) sample.quality = Quality::Stale;
     else if (observation.quality != ObservationQuality::GOOD || !observation.hasValue ||
              observation.valueType != "number" || !observation.error.isEmpty() ||
              observation.value.length() > 48 || observation.value.isEmpty() ||

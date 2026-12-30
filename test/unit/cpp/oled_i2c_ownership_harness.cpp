@@ -3,7 +3,10 @@
 #include "core/DisplayOutputTypes.h"
 #include "core/SensorConfigEpoch.h"
 #include <atomic>
+#include <chrono>
+#include <string>
 #include <thread>
+#include <vector>
 #define FASTBEE_ENABLE_LCD_GB2312 0
 enum class PeripheralType { LCD };
 struct PeripheralConfig {
@@ -57,8 +60,14 @@ struct Display {
     virtual ~Display() = default;
     bool failOnce=false, nackOnce=false, unfinished=false, timeoutFirst=false;
     unsigned clears=0,draws=0;
-    void clearBuffer() { ++clears; }
-    void drawUTF8(uint8_t,uint8_t,const char*) { ++draws; }
+    // A clear changes only the drawing buffer. Track every attempted frame
+    // separately from frames whose complete set of callbacks succeeded.
+    using Frame = std::vector<std::string>;
+    Frame buffer;
+    std::vector<Frame> submitted, acknowledged;
+    unsigned inits=0,powerChanges=0,contrastChanges=0;
+    void clearBuffer() { ++clears; buffer.clear(); }
+    void drawUTF8(uint8_t,uint8_t,const char* text) { ++draws; buffer.emplace_back(text); }
     unsigned getUTF8Width(const char* text) { return std::strlen(text)*5; }
     void drawLine(uint8_t,uint8_t,uint8_t,uint8_t) {}
     void setFont(const uint8_t*) {}
@@ -79,17 +88,23 @@ struct Display {
         }
     }
     void begin() { transfer(); }
-    void initDisplay() { transfer(); }
-    void sendBuffer() { transfer(); }
-    void setPowerSave(bool) { transfer(); }
-    void setContrast(uint8_t) { transfer(); }
+    void initDisplay() { ++inits; transfer(); }
+    void sendBuffer() {
+        submitted.push_back(buffer);
+        transfer();
+        if(!g_lcdI2cOperationFailed && !g_lcdI2cTransferLocked) acknowledged.push_back(buffer);
+    }
+    void setPowerSave(bool) { ++powerChanges; transfer(); }
+    void setContrast(uint8_t) { ++contrastChanges; transfer(); }
 };
 enum class DisplayController { SSD1306, SH1106 };
 constexpr int U8G2_R0=0;
 template<int width, int height, DisplayController controller=DisplayController::SSD1306>
 struct Panel : Display {
     Panel(int rotation,int reset,int clock,int data) {
-        CHECK(rotation==U8G2_R0 && reset==-1 && clock==22 && data==21);
+        CHECK(rotation==U8G2_R0 && reset==-1);
+        if constexpr(width==72 && height==40) { CHECK(clock==6 && data==5); }
+        else { CHECK(clock==22 && data==21); }
     }
 };
 using U8G2_SSD1306_128X64_NONAME_F_HW_I2C=Panel<128,64>;
@@ -118,7 +133,8 @@ struct LCDManager {
     bool printLine(const String&,uint8_t);
     bool printLines(const String[],uint8_t);
     bool showCustomText(const String&);
-    void updateSensorEntry(const String&, const String&, float, const String&, uint8_t=1, uint32_t=0);
+    void updateSensorEntry(const String&, const String&, float, const String&, uint8_t=1,
+                           uint32_t=0, const String* pendingOledTarget=nullptr);
     bool showSensorPage(int8_t);
     bool showSystemInfo();
     void setDefaultFont();
@@ -182,6 +198,102 @@ public:
     }) { while(!held.load()) std::this_thread::yield(); }
     ~BusHolder() { stop=true; worker.join(); }
 };
+
+static void c3Frames(LCDManager& lcd,const std::string& mode) {
+    using Command=FastBee::LcdOutputCommand;
+    PeripheralConfig config;
+    config.pins[0]=5; config.pins[1]=6;
+    config.params.lcd.width=72; config.params.lcd.height=40;
+    CHECK(lcd.admit(config) && lcd.createDisplay(config));
+    CHECK(dynamic_cast<U8G2_SSD1306_72X40_ER_F_HW_I2C*>(lcd._display));
+    lcd.setDefaultFont();
+    auto& panel=*lcd._display;
+    const String target=config.id;
+    const auto epoch=FastBee::SensorConfigEpoch::current();
+    __fastbeeMockStartTime-=std::chrono::seconds(40); // Past startup reassertion.
+
+    if(mode=="c3_automatic_page") {
+        // No pending command, an empty target and a different target must all
+        // retain the ordinary sensor-page behavior.
+        const String empty,other="second";
+        lcd.updateSensorEntry("temp","T",21.0f,"C",1,epoch);
+        CHECK(panel.acknowledged.size()==1 && panel.buffer.size()==2);
+        lcd.updateSensorEntry("humidity","H",48.0f,"%",1,epoch,&empty);
+        CHECK(panel.acknowledged.size()==2 && panel.buffer.size()==3);
+        lcd.updateSensorEntry("temp","T",22.0f,"C",1,epoch,&other);
+        CHECK(panel.acknowledged.size()==3 && panel.submitted==panel.acknowledged && panel.buffer.size()==3);
+        CHECK(panel.buffer[1].find("22.0C")!=std::string::npos);
+        CHECK(panel.buffer[2].find("48.0%")!=std::string::npos);
+        return;
+    }
+
+    FastBee::LcdOutputRequest output;
+    output.command=Command::CustomText;
+    auto collect=[&](float temp,float humidity) {
+        const auto previous=panel.buffer;
+        const auto frames=panel.submitted.size();
+        const auto tx=Wire.transmissions;
+        const auto last=lcd._lastUpdate;
+        lcd.updateSensorEntry("temp","T",temp,"C",1,epoch,&target);
+        CHECK(Wire.transmissions==tx && panel.buffer==previous);
+        lcd.updateSensorEntry("humidity","H",humidity,"%",1,epoch,&target);
+        CHECK(Wire.transmissions==tx && panel.buffer==previous && panel.submitted.size()==frames);
+        CHECK(lcd._lastUpdate==last);
+        CHECK(lcd._sensorEntries.size()==2 && lcd._sensorEntries[0].value==temp &&
+              lcd._sensorEntries[1].value==humidity);
+    };
+    const Display::Frame first={"FASTBEE","T 21.5 C","H 48.0 %"};
+    const Display::Frame next={"FASTBEE","T 22.5 C","H 49.0 %"};
+    collect(21.5f,48.0f);
+    output.text="# FASTBEE\nT 21.5 C\nH 48.0 %";
+    if(mode=="c3_template_cycles") {
+        const auto result=lcd.write(config,output);
+        CHECK(result.attempted && result.acknowledged);
+        CHECK(panel.submitted.size()==1 && panel.submitted.front()==first);
+        CHECK(panel.acknowledged==panel.submitted);
+    } else {
+        panel.nackOnce=mode=="c3_template_nack";
+        panel.failOnce=mode=="c3_template_short";
+        panel.timeoutFirst=mode=="c3_template_deadline";
+        CHECK(panel.nackOnce || panel.failOnce || panel.timeoutFirst);
+        const auto result=lcd.write(config,output);
+        CHECK(result.attempted && !result.acknowledged && lcd._foregroundFailed);
+        CHECK(panel.submitted.size()==1 && panel.submitted.front()==first);
+        CHECK(panel.acknowledged.empty() && panel.buffer.empty());
+        const auto tx=Wire.transmissions;
+        __fastbeeMockStartTime-=std::chrono::seconds(300);
+        lcd.performMaintenance(config);
+        CHECK(Wire.transmissions==tx && panel.submitted.size()==1);
+    }
+    __fastbeeMockStartTime-=std::chrono::seconds(10);
+    collect(22.5f,49.0f);
+    output.text="# FASTBEE\nT 22.5 C\nH 49.0 %";
+    const auto result=lcd.write(config,output);
+    CHECK(result.attempted && result.acknowledged && !lcd._foregroundFailed);
+    CHECK(panel.submitted.size()==2 && panel.submitted.back()==next);
+    const unsigned recoveries=mode=="c3_template_cycles" ? 0U : 1U;
+    CHECK(panel.acknowledged.size()==2-recoveries && panel.acknowledged.back()==next);
+    CHECK(panel.inits==recoveries && panel.powerChanges==recoveries &&
+          panel.contrastChanges==recoveries);
+    CHECK(!lcd._forceRefresh && !g_lcdForegroundActive && !g_lcdI2cTransferLocked);
+    // A recent ACK allows the five-minute keepalive without replaying the page.
+    lcd._lastFullRecovery=millis()-300001UL;
+    lcd.performMaintenance(config);
+    CHECK(panel.submitted.size()==2 && panel.buffer==next && panel.inits==recoveries);
+    CHECK(panel.powerChanges==recoveries+1 && panel.contrastChanges==recoveries+1);
+    lcd.performMaintenance(config);
+    CHECK(panel.submitted.size()==2 && panel.powerChanges==recoveries+1);
+
+    // Explicit clearing is still a real command. An independent automatic
+    // update afterwards must render both entries, including the cached one.
+    output.command=Command::Clear; output.text="";
+    CHECK(lcd.write(config,output).acknowledged);
+    CHECK(panel.submitted.size()==3 && panel.acknowledged.back().empty());
+    lcd.updateSensorEntry("temp","T",23.0f,"C",1,epoch);
+    CHECK(panel.submitted.size()==4 && panel.acknowledged.back().size()==3);
+    CHECK(panel.acknowledged.back()[2].find("49.0%")!=std::string::npos);
+}
+
 int main(int argc,char** argv) {
     CHECK(argc==2);
     const std::string mode=argv[1];
@@ -190,6 +302,11 @@ int main(int argc,char** argv) {
     auto call=[&](uint8_t msg,uint8_t n=0,void* data=nullptr) {
         return managedU8g2I2cByte(&u,msg,n,data);
     };
+    if(mode.rfind("c3_",0)==0) {
+        c3Frames(lcd,mode);
+        CHECK(!g_lcdI2cTransferLocked && lcd.deinitialize() && !bus.clientCount());
+        return 0;
+    }
     if(mode=="sh1106" || mode=="ssd1306") {
         PeripheralConfig config;
         if(mode=="sh1106") { config.params.lcd.width=64; config.params.lcd.height=128; }

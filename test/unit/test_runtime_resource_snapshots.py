@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class RuntimeResourceSnapshotTests(unittest.TestCase):
-    def compile_run(self, name, route=False, send=False):
+    def compile_run(self, name, route=False, send=False, flags=()):
         compiler = shutil.which('g++') or shutil.which('clang++')
         if not compiler:
             raise RuntimeError('C++17 compiler required')
@@ -31,7 +31,7 @@ class RuntimeResourceSnapshotTests(unittest.TestCase):
                 body = braced_block(source, signature)
                 (temp / 'resource_send_under_test.inc').write_text(signature + ' {' + body + '}\n', encoding='utf-8')
             executable = temp / ('resources.exe' if os.name == 'nt' else 'resources')
-            built = subprocess.run([compiler, '-std=c++17', '-Wall', '-Wextra', '-Werror',
+            built = subprocess.run([compiler, *flags, '-std=c++17', '-Wall', '-Wextra', '-Werror',
                 '-DARDUINOJSON_ENABLE_ARDUINO_STRING=0', '-DARDUINOJSON_ENABLE_ARDUINO_STREAM=0',
                 '-DCHIP_UART_COUNT=2', '-I' + str(temp), '-I' + str(ROOT / 'test/mocks'),
                 '-I' + str(ROOT / 'include'), '-I' + str(json_header.parent),
@@ -44,6 +44,12 @@ class RuntimeResourceSnapshotTests(unittest.TestCase):
 
     def test_real_json_busy_retained_retiring_max_capacity_and_copied_ids(self):
         self.compile_run('runtime_resource_json_harness.cpp')
+
+    def test_compact_field_writes_preserve_forwarding_and_allocation_failures(self):
+        for partition in ('4MB', '8MB'):
+            with self.subTest(partition=partition):
+                self.compile_run('runtime_resource_json_harness.cpp',
+                                 flags=('-DARDUINO_PARTITION_' + partition,))
 
     def test_real_route_separates_configuration_runtime_busy_and_comparison(self):
         self.compile_run('runtime_resource_route_harness.cpp', route=True)

@@ -6,7 +6,6 @@
 #include "core/UartFrameParams.h"
 #include "core/UartFramePolicy.h"
 #include "core/PeriphExecManager.h"
-#include "peripherals/BoundedStreamRead.h"
 #include <esp_timer.h>
 #endif
 #if FASTBEE_ENABLE_CAMERA
@@ -466,41 +465,39 @@ void PeripheralManager::pollUartFrameReceiver(bool suspend) {
             if (!initHardware(c.id)) rt.lastError = lastEnableError;
             return;
         }
-        if (!uartPortById.count(c.id)) continue;
+        const auto binding = uartPortById.find(c.id);
+        if (binding == uartPortById.end()) continue;
+        const uint8_t port = binding->second;
         auto* serial = getUartSerial(c.id);
-        const uint32_t generation = getUartReceiveGeneration(c.id);
+        const uint32_t generation = uartReceiveGenerations.current(port);
         const uint64_t now = frameClockMs();
         const uint32_t tick = static_cast<uint32_t>(now);
+        // The manager lock pins the lease and binding. Only read atomics in
+        // the byte loop; never reacquire the lock or look up the map there.
         const auto current = [&]() {
             return generation && generation == uartFrameReceiver.generation() &&
-                   generation == getUartReceiveGeneration(c.id);
+                   generation == uartReceiveGenerations.current(port) &&
+                   FastBee::UartReceiveFault::healthy(port, generation);
         };
         if (!serial || !current()) {
-            uartFrameReceiver.loss(tick);
+            if (generation && generation == uartFrameReceiver.generation()) uartFrameReceiver.loss(tick);
             if (deinitHardware(c.id)) rt.lastError = "UART_FRAME_RX_FAULT_RESTART_REQUIRED";
             return;
         }
         const uint64_t gap = now - uartFrameLastPoll;
         uartFrameLastPoll = now;
-        uint8_t bytes[128];
         size_t n = 0;
-        if (suspend || rt.memorySuspended || !frameHeadroom() ||
-            gap > uartFrameReceiver.sample().ttlMs || serial->available() > static_cast<int>(sizeof(bytes))) {
-            uartFrameReceiver.loss(tick);
-            FastBee::discardBufferedStream(*serial);
-            rt.lastError = "UART_FRAME_BACKLOG_DISCARDED";
+        const bool blocked = suspend || rt.memorySuspended || !frameHeadroom() ||
+                             gap > uartFrameReceiver.sample().ttlMs;
+        using Poll = FastBee::UartFrames::Receiver::Poll;
+        const auto result = uartFrameReceiver.poll(*serial, now, blocked, n, current);
+        if (result != Poll::Ready) {
+            rt.lastError = result == Poll::Discarded ? "UART_FRAME_BACKLOG_DISCARDED" : "UART_FRAME_READ_FAILED";
             return;
         }
-        if (!FastBee::readBufferedStreamChecked<sizeof(bytes)>(*serial, bytes, sizeof(bytes), n, current)) {
-            uartFrameReceiver.loss(tick);
-            rt.lastError = "UART_FRAME_READ_FAILED";
-            return;
-        }
-        if (!n) uartFrameReceiver.idle(tick);
-        for (size_t i = 0; i < n; ++i) uartFrameReceiver.push(bytes[i], now);
-        if (!current()) { uartFrameReceiver.loss(tick); return; }
         accountFrameBytes(rt.state.comm.bytesReceived, n);
-        rt.state.comm.rxAvailable = boundedUartAvailable(serial);
+        // The entire snapshot was consumed. Live status samples the driver separately.
+        rt.state.comm.rxAvailable = 0;
         if (n) rt.lastActivity = tick;
         if (uartFrameReceiver.sample().fresh(now)) rt.lastError = "";
         return;

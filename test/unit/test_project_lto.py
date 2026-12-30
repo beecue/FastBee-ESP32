@@ -44,11 +44,14 @@ class ProjectLtoHookTests(unittest.TestCase):
                   "esp32p4-F32R32", "custom-F4R0", "native")
         for target in small + others:
             with self.subTest(target=target):
-                env = ScriptEnvironment(PIOENV=target, LINKFLAGS=["-fno-lto", "-Wl,--gc-sections"])
+                alignment = ["-malign-data=natural", "-mstrict-align"] if target in small else []
+                env = ScriptEnvironment(PIOENV=target, LINKFLAGS=["-fno-lto", "-Wl,--gc-sections"] + alignment)
                 run_actual_hook(env)
                 run_actual_hook(env)
                 self.assert_lto(env)
                 self.assertIn("-Wl,--gc-sections", env["LINKFLAGS"])
+                prefixes = ("-malign-data=", "-mstrict-align", "-mno-strict-align")
+                self.assertEqual([f for f in env["LINKFLAGS"] if f.startswith(prefixes)], alignment)
                 self.assertEqual(env["LINKFLAGS"].count("-flto-partition=one"), int(target in small))
 
     def test_only_the_other_eight_regular_targets_limit_balanced_lto_partitions(self):

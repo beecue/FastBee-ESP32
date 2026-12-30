@@ -300,3 +300,9 @@ node scripts/driver-inventory-p4.js JD9165 $jcStatus $date $jcCommand $jcDir
 [驱动矩阵](driver-reliability/inventory.md)及[七组收据](driver-reliability/inventory-evidence.json)按各组实际输入登记。会话 B 完成两组主机、三组应用和两个 P4 临时探针，A 核对每组输入、日志与五份链接清单，接收八份文件，沿用原基线。ESP32 F8R8 链接 44 项，S3 F16R8 链接 51 项，专板 3 项，合计去重 55 类。另有两类只到离线探针，合计 57 类达到 L2。
 
 本机交接凭据为 `artifacts/driver-reliability/dr00-2242/d3849f07039c793a48e6/gate-pass.json`，摘要前缀 `7be686bf0f92`。隔离候选的驱动检查退出 0，其中离线 HIL 用例 175 项全过。各组收据已回到待人工复核状态，不再缺少绑定。实物、业务及长期稳定的通过数均为 0。
+
+### 12 月 30 日专板与采集代码合流后的七组复验
+
+输入 `39d23ff2f204` 对应的[七组收据](driver-reliability/inventory-evidence.json)已全部更新。补齐两份 ADS1115 样例及锁定的离线浏览器和脚本依赖后，主机复验实际运行 128 个方法，含一个额外成对故障回归。ESP32 F8R8、S3 F16R8 的双链收据均已核对，链接取证使用同次 PIO 应用及 ELF，分别覆盖 44、51 项。OSPTek 专板另有 3 项。GC2145、JD9165 保留为离线探针，未纳入通用发布。
+
+[候选验证](../artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/after-r8-2041/driver-selection.json)的 175 项离线 HIL 全部通过。[主仓复核](../artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/after-r8-2041/driver-main/review.json)确认 7 组无缺失绑定，保留原基线。两个主机组共用一份本机日志，独立复核时需同时保留该日志和 `links/`内的五份记录。去重后 55 类完成实编，2 类只有探针，57 类达到 L2，L3 至 L5 均未确认。

@@ -58,9 +58,9 @@ PeripheralType 共 44 个枚举槽，isPeripheralTypeImplemented 有 36 个条�
 
 |目标|板级范围|已链接|其中通过源码行定位|范围内未定位|可复核证据|
 |---|---|---:|---|---|---|
-|esp32-F8R8|generic|44|ONE_WIRE、ULTRASONIC、CURRENT、VOLTAGE、CURRENT_LOOP|无|[6e3ace3ce3c1](links/esp32-F8R8-generic.json)|
-|esp32s3-F16R8|generic|51|ONE_WIRE、ST7789、ILI9341、ST7796、RGB800、ULTRASONIC、CURRENT、VOLTAGE、CURRENT_LOOP|无|[2040051693fb](links/esp32s3-F16R8-generic.json)|
-|esp32s3-F16R8|osptek-touch-lcd-4-pro|3|无|无|[b7edf2926e68](links/esp32s3-F16R8-osptek-touch-lcd-4-pro.json)|
+|esp32-F8R8|generic|44|ONE_WIRE、ULTRASONIC、CURRENT、VOLTAGE、CURRENT_LOOP|无|[6b4d41ca75a7](links/esp32-F8R8-generic.json)|
+|esp32s3-F16R8|generic|51|ONE_WIRE、ST7789、ILI9341、ST7796、RGB800、ULTRASONIC、CURRENT、VOLTAGE、CURRENT_LOOP|无|[4150d6cded2c](links/esp32s3-F16R8-generic.json)|
+|esp32s3-F16R8|osptek-touch-lcd-4-pro|3|无|无|[dcf5d46a3307](links/esp32s3-F16R8-osptek-touch-lcd-4-pro.json)|
 
 各行范围有重叠。专用板只核算专用驱动。通用镜像不能证明专用板可用。仍缺少匹配应用镜像的驱动为 JD9165、GC2145。
 
@@ -70,8 +70,8 @@ ELF 与应用头中的芯片、入口和完整 ELF 摘要交叉核验。仅采�
 
 |驱动|板级范围|可复核证据|对照与限制|
 |---|---|---|---|
-|JD9165|esp32p4-F16R32 / jc1060p470c-i-w-y-v3|[临时应用 ELF · e4bdde0706d6](links/p4-JD9165.json)，应用 197 单元|显示相对关闭显示的加载段差值 639190 B，叠加音频差值 176854 B。修订号 301 为构建假设|
-|GC2145|esp32p4-F16R32 / hiwonder-p4c5-cam|[组件 ELF · 62f8f863a63d](links/p4-GC2145.json)，应用 197 单元|按修订号 103、40 MHz 构建。组件相对移除强制引用的加载段差值 338750 B，对照保留 SDK 探测。相机开启仅做 198 单元语法检查，使用模拟预算，应用对象 0。独立模型 ELF 63e6b6d779a6，推理 NOT_RUN|
+|JD9165|esp32p4-F16R32 / jc1060p470c-i-w-y-v3|[临时应用 ELF · 2157e8b7f1a4](links/p4-JD9165.json)，应用 198 单元|显示相对关闭显示的加载段差值 577998 B，叠加音频差值 242720 B。修订号 301 为构建假设|
+|GC2145|esp32p4-F16R32 / hiwonder-p4c5-cam|[组件 ELF · baebeb05eff5](links/p4-GC2145.json)，应用 198 单元|按修订号 103、40 MHz 构建。组件相对移除强制引用的加载段差值 338586 B，对照保留 SDK 探测。相机开启仅做 199 单元语法检查，使用模拟预算，应用对象 0。独立模型 ELF 41be75f3958f，推理 NOT_RUN|
 
 JD9165 对应 P4+C6，GC2145 对应 P4+C5，两份档案均为 UNVERIFIED。GC2145 组件未由应用启动。仅语法检查、SDK 探测函数、目标文件或静态库均不授予 L1。加载段差值按 ELF 各 PT_LOAD 的 p_filesz 求和后相减，包含相关依赖，不能作为独立驱动 Flash、运行堆或任务栈测量值。实物、发布及长稳待验证。
 

@@ -42,6 +42,28 @@ class TestFastBeeArtifacts(unittest.TestCase):
         spec.loader.exec_module(hook)
         return hook
 
+    def test_riscv_codegen_applies_before_library_cloning_and_is_idempotent(self):
+        hook = self.load_hook()
+
+        class Environment(dict):
+            def AppendUnique(self, **flags):
+                for key, values in flags.items():
+                    self[key].extend(item for item in values if item not in self[key])
+
+        small = ("esp32c6-F4R0", "esp32c3-F4R0")
+        for name in small + ("esp32c6-F8R0", "esp32-F4R0", "esp32-F8R0", "esp32s3-F8R8",
+                             "esp32p4-F16R32", "esp32c6-F4R0-custom", "custom-F8R0", "native"):
+            with self.subTest(name=name):
+                base = ["-Os", "-fexceptions"] + (["-msave-restore"] if name in small else [])
+                env = Environment(PIOENV=name, BUILD_FLAGS=base.copy(), LINKFLAGS=["-flto=2"])
+                hook.configure_riscv_codegen(env)
+                hook.configure_riscv_codegen(env)
+                extra = ["-msave-restore"] if name == "esp32c6-F8R0" else []
+                if name in small:
+                    extra = ["-malign-data=natural", "-mstrict-align"]
+                self.assertEqual(env["BUILD_FLAGS"], base + extra)
+                self.assertEqual(env["LINKFLAGS"], ["-flto=2"] + extra)
+
     def test_osptek_is_an_isolated_profile_of_the_s3_capacity_environment(self):
         import importlib.util
         path = Path(__file__).resolve().parents[2] / 'scripts/build-osptek-candidate.py'

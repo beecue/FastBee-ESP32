@@ -1,7 +1,7 @@
 {
-  "anchorSha256": "e26eaa19e042b25e407f5250200303117890fdaafef9957ddb96d6ae5018e251",
-  "applicationUnits": 197,
-  "archiveSha256": "c6c04f18e6bdb90a614057b40835d5f4433a7868e3c0937e6761360738048a87",
+  "anchorSha256": "eef1de04a1eae8cbcd5b64c828c188d108dd6ba93127e15e8c5d6e5e4366f42e",
+  "applicationUnits": 198,
+  "archiveSha256": "3a0d753a63bfcedd8875401f8f49e0a88f62877ab82577ae92489e27312146d6",
   "bsp": "4a4ab1ac92f84f7b54000b1e8992b71b4e5866f1425a49c09ff1b1178bfe4e30",
   "buildFlags": [
     "-DFASTBEE_BOARD_HIWONDER_P4C5_CAM=1",
@@ -14,12 +14,12 @@
   ],
   "camera": false,
   "cmakeSha256": "7ec742249fb8409c8a1af0127d091da0a0399358cfe5b38bf2313213077aa4d4",
-  "compiledUnits": 456,
+  "compiledUnits": 457,
   "coprocessor": "esp32c5",
   "disabled": {
     "cmakeSha256": "9848a44670da63f95e0774775f4e3e634b9a0dd7f6eb001da2b8a1dda24a1857",
-    "elfSha256": "36cca0abad8a61f9b9a7867cc73b347bef75f6534e99a63ad7bcea4f960d9ef9",
-    "ninjaSha256": "30364696eed0600a7d3adf85cea55fe324a0d136e963fbf5de6b3176fba7e5a9",
+    "elfSha256": "053f614ad12d2e2496be2e1e484ec34f6476e2028c0cafe626f3bc3a764240a1",
+    "ninjaSha256": "5853f114c1aea526fcd917b80a62cd2a3e1705a5091c535feb2a6e2d9886c0e9",
     "witness": {
       "loads": [
         [
@@ -29,12 +29,12 @@
         ],
         [
           1073741856,
-          2925918,
+          2920066,
           5
         ],
         [
           1073741856,
-          4403448,
+          4401908,
           6
         ],
         [
@@ -61,7 +61,7 @@
       "machine": "EM_RISCV",
       "symbols": [
         {
-          "address": 1075850100,
+          "address": 1075844248,
           "kind": "STT_FUNC",
           "name": "app_main",
           "section": ".flash.text",
@@ -85,7 +85,7 @@
           "size": 794
         },
         {
-          "address": 1075715930,
+          "address": 1075710078,
           "kind": "STT_FUNC",
           "name": "esp_hosted_init",
           "section": ".flash.text",
@@ -112,21 +112,21 @@
     }
   },
   "effective": {
-    "build/compile_commands.json": "95c0f11f31ce130cbd4fd4b5b14f3dfe453100a429f5ff8ea8a45ce779a701d3",
+    "build/compile_commands.json": "58e5ac1dc21acfcc957e882b0cc183ff82f3d82691312658431d4295dbc18d34",
     "camera_anchor.cpp": "6925556b9f8741bd2079f407c532e9033c6199a01c65ec2796aa1561f038c3e1",
     "dependencies.lock": "4397bb8875ac01a84c1fa050e901a4701a9e22af782a39eedee74a3310fcc1a8",
-    "main/CMakeLists.txt": "3543e63dac7c1cebe139ac192e4b4fac49ca311c3d37e174572b45ba2dbe37fa",
+    "main/CMakeLists.txt": "55ac71f9407800a3f1d493f275e73aad00ed68dd463db20460e852dbc4929651",
     "sdkconfig": "dfd15b1f19c0a6ebc78e6780e945e3faad2c2e5958bd93cc442656c669118eba",
     "sdkconfig.defaults": "b105f92c52935c55a67d1363a8d4774278f6a9218467a60a91e77232609342c0"
   },
-  "elfSha256": "62f8f863a63da6519120fe93d5dc3a35ce15d475102fa5bb649f699b82738814",
+  "elfSha256": "baebeb05eff540e96f798536283dc9f2713bdbca2841a9a7d1b44142b1cee43b",
   "environment": "esp32p4-F16R32",
   "flashMHz": 40,
   "hardware": "NOT_RUN",
-  "inputs": "efb266536864a2453ad9b778ca1b5416a2bbce20d2b1fd218f6d8782dd228550",
+  "inputs": "ea6221ed4a28488cabeff38d0e9599326518770a963b8990afd4b54b52ccaf48",
   "minimumRevision": 100,
   "mode": "component",
-  "ninjaSha256": "e9f9f10a9487902ed836ead5def87434eb124f64f177b914ec000776212df4e8",
+  "ninjaSha256": "fe0c5c04cfee337172c15c39199d86119d14ba359f8c8b5f058df23c0c990970",
   "profile": "hiwonder-p4c5-cam",
   "profileStatus": "UNVERIFIED",
   "releaseApproved": false,
@@ -143,12 +143,12 @@
       ],
       [
         1073741856,
-        3076936,
+        3070920,
         5
       ],
       [
         1073741856,
-        4586720,
+        4585180,
         6
       ],
       [
@@ -175,7 +175,7 @@
     "machine": "EM_RISCV",
     "symbols": [
       {
-        "address": 1075887658,
+        "address": 1075881640,
         "kind": "STT_FUNC",
         "name": "app_main",
         "section": ".flash.text",
@@ -199,7 +199,7 @@
         "size": 794
       },
       {
-        "address": 1075753488,
+        "address": 1075747470,
         "kind": "STT_FUNC",
         "name": "esp_hosted_init",
         "section": ".flash.text",
@@ -223,7 +223,7 @@
         "size": 18
       },
       {
-        "address": 1073817900,
+        "address": 1073817850,
         "kind": "STT_FUNC",
         "name": "fastbee_camera_link_probe",
         "section": ".flash.text",
@@ -231,7 +231,7 @@
         "size": 78
       },
       {
-        "address": 1073818480,
+        "address": 1073818430,
         "kind": "STT_FUNC",
         "name": "_ZL8csiProbeRN7FastBee6Camera2P49CsiSourceINS0_6Boards15HiwonderP4C5CamEEE",
         "section": ".flash.text",
@@ -239,7 +239,7 @@
         "size": 44
       },
       {
-        "address": 1073847174,
+        "address": 1073847124,
         "kind": "STT_FUNC",
         "name": "_ZL13endpointProbeRN7FastBee6Camera2Gb8EndpointINS0_13CameraServiceINS0_2P412CameraDriverI5BoardLNS4_12VideoCapture6LayoutE2ELb0EEE8FeaturesEENS1_3UdpEEEmybSt17basic_string_viewIcSt11char_traitsIcEEmy",
         "section": ".flash.text",
@@ -247,7 +247,7 @@
         "size": 132
       },
       {
-        "address": 1073840398,
+        "address": 1073840348,
         "kind": "STT_FUNC",
         "name": "_ZN7FastBee6Camera2P412CameraDriverI5BoardLNS1_12VideoCapture6LayoutE2ELb0EE4nextEbbyRNS0_10AccessUnitE",
         "section": ".flash.text",
@@ -255,7 +255,7 @@
         "size": 216
       },
       {
-        "address": 1073839598,
+        "address": 1073839548,
         "kind": "STT_FUNC",
         "name": "_ZN7FastBee6Camera2P412CameraDriverI5BoardLNS1_12VideoCapture6LayoutE2ELb0EE5startENS0_5StageE",
         "section": ".flash.text",
@@ -263,7 +263,7 @@
         "size": 182
       },
       {
-        "address": 1073840614,
+        "address": 1073840564,
         "kind": "STT_FUNC",
         "name": "_ZN7FastBee6Camera2P412CameraDriverI5BoardLNS1_12VideoCapture6LayoutE2ELb0EE7releaseENS0_5StageE",
         "section": ".flash.text",
@@ -271,7 +271,7 @@
         "size": 102
       },
       {
-        "address": 1073818334,
+        "address": 1073818284,
         "kind": "STT_FUNC",
         "name": "_ZN7FastBee6Camera2P49CsiSourceINS0_6Boards15HiwonderP4C5CamEE8openSlotEv",
         "section": ".flash.text",
@@ -279,7 +279,7 @@
         "size": 90
       },
       {
-        "address": 1073818424,
+        "address": 1073818374,
         "kind": "STT_FUNC",
         "name": "_ZN7FastBee6Camera2P49CsiSourceINS0_6Boards15HiwonderP4C5CamEE9closeSlotEv",
         "section": ".flash.text",
@@ -287,7 +287,7 @@
         "size": 56
       },
       {
-        "address": 1076001534,
+        "address": 1075995516,
         "kind": "STT_FUNC",
         "name": "esp_video_init",
         "section": ".flash.text",
@@ -295,7 +295,7 @@
         "size": 18
       },
       {
-        "address": 1076052806,
+        "address": 1076046790,
         "kind": "STT_FUNC",
         "name": "esp_h264_enc_hw_new",
         "section": ".flash.text",
@@ -307,7 +307,7 @@
   "written": false,
   "syntax": {
     "applicationObjects": 0,
-    "applicationUnits": 197,
+    "applicationUnits": 198,
     "bsp": "4a4ab1ac92f84f7b54000b1e8992b71b4e5866f1425a49c09ff1b1178bfe4e30",
     "buildFlags": [
       "-DFASTBEE_BOARD_HIWONDER_P4C5_CAM=1",
@@ -324,12 +324,12 @@
       "-fsyntax-only"
     ],
     "camera": false,
-    "compiledUnits": 198,
+    "compiledUnits": 199,
     "coprocessor": "esp32c5",
     "effective": {
-      "build/compile_commands.json": "78b2a766dc8bf54cee748d2e25a7f48b6ca188237e54785f456eca5d8bd009e3",
+      "build/compile_commands.json": "34cf4faddda47b040d61a56cf36b3827879c8cda53e8452a1ef6651df4b9d292",
       "dependencies.lock": "4397bb8875ac01a84c1fa050e901a4701a9e22af782a39eedee74a3310fcc1a8",
-      "main/CMakeLists.txt": "7a4bde3db1981682109bf557263c2040313f50c34b3e00185b2b4d6913415ac7",
+      "main/CMakeLists.txt": "272ef05b5ef54c507f7f36267a056ca1f0f7971751235d450ff63463149a457d",
       "main_person.cpp": "ce5fe3828acc9ce1ae371a29c9012c65bb4130810ae4fac2708e1f02db1314d5",
       "sdkconfig": "0720c305a3987d535a44c03344f734549690e1dbf5110f8b3ea5728e5a6d3994",
       "sdkconfig.defaults": "b51c81a0020396ff951a30247e715323f881d98d950173e4906900eb66789c4c"
@@ -337,7 +337,7 @@
     "environment": "esp32p4-F16R32",
     "flashMHz": 40,
     "hardware": "NOT_RUN",
-    "inputs": "2b90600fd1de7322e367400b8d1507d9e13d6e146e2cbf292c803375c381eeaf",
+    "inputs": "4152f6a5ccd8c65a94c33ea104cc078acd388ad187b7f5224eef4c5c60dcd905",
     "linked": false,
     "minimumRevision": 100,
     "mode": "syntax",
@@ -352,9 +352,9 @@
   },
   "detector": {
     "mode": "STANDALONE_MODEL_ELF",
-    "inputSha256": "b21a2198f24c535738dff9cfd73b37e3c9448c1def1c924bff751bec89ac8537",
-    "logSha256": "4d489afb5ba6a66baa318950aa954980b581bc4c4e29a3c4558e5e53cd31b4a0",
-    "elfSha256": "63e6b6d779a6cb4abe8ce66a390cea885aaf9ae49701bcd6c6604990e83e10cb",
+    "inputSha256": "34d6c1299257328297df1e051c795f287d8d04cdf391999f730be1bbb0f76f9b",
+    "logSha256": "0a889476f6b12681fae761db6a552ec2d8f8df85b1165d417f35d35daa88f61d",
+    "elfSha256": "41be75f3958fb089e87a826a95e4ac45a5ceb8664120333b84cae7a8cb53499a",
     "modelSha256": "0bc5326cab0f004c9525a2e3e83899b3e7a68796debb2d21c13935329b8006cc",
     "inference": "NOT_RUN",
     "hardware": "NOT_RUN"

@@ -40,6 +40,19 @@ private:
         if (end - it >= 10 && !memcmp(it, "\"password\"", 10)) { it += 10; return 2; }
         return 0;
     }
+    bool hexUnit(unsigned& unit) {
+        if (end - it < 4) return false;
+        unit = 0;
+        for (int i = 0; i < 4; ++i) {
+            const char h = *it++;
+            unit <<= 4;
+            if (h >= '0' && h <= '9') unit += h - '0';
+            else if (h >= 'A' && h <= 'F') unit += h - 'A' + 10;
+            else if (h >= 'a' && h <= 'f') unit += h - 'a' + 10;
+            else return false;
+        }
+        return true;
+    }
     bool value() {
         if (!take('"')) return false;
         while (it < end) {
@@ -63,17 +76,16 @@ private:
             if (it == end) return false;
             const char escaped = *it++;
             if (escaped == '\\' || escaped == '"' || escaped == '/') continue;
-            if (escaped != 'u' || end - it < 4) return false;
-            unsigned value = 0;
-            for (int i = 0; i < 4; ++i) {
-                const char h = *it++;
-                value <<= 4;
-                if (h >= '0' && h <= '9') value += h - '0';
-                else if (h >= 'A' && h <= 'F') value += h - 'A' + 10;
-                else if (h >= 'a' && h <= 'f') value += h - 'a' + 10;
-                else return false;
+            unsigned unit;
+            if (escaped != 'u' || !hexUnit(unit) || unit < 32 || unit == 127) return false;
+            // A supplementary character may be sent as UTF-8 or two adjacent
+            // JSON escapes. Never let a lone surrogate reach the decoder.
+            if (unit >= 0xd800 && unit <= 0xdfff) {
+                if (unit >= 0xdc00 || end - it < 6 || it[0] != '\\' || it[1] != 'u')
+                    return false;
+                it += 2;
+                if (!hexUnit(unit) || unit < 0xdc00 || unit > 0xdfff) return false;
             }
-            if (value < 32 || value == 127 || (value >= 0xd800 && value <= 0xdfff)) return false;
         }
         return false;
     }

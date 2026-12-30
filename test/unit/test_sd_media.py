@@ -52,6 +52,33 @@ class SdMediaTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 PREPARE['canonical_wav'](value)
 
+    def test_wav_checks_source_format_before_repacking(self):
+        convert = PREPARE['canonical_wav']
+        source = wav()
+        # Include a fake fmt signature inside odd-length metadata, with padding.
+        extra = struct.pack('<4sI', b'JUNK', 5) + b'fmt x\0'
+        tagged = bytearray(source[:12] + extra + source[12:])
+        struct.pack_into('<I', tagged, 4, len(tagged) - 8)
+        self.assertEqual(convert(tagged), source)
+        for offset, code, value in ((34, 'H', 12), (32, 'H', 4), (28, 'I', 1)):
+            with self.subTest(offset=offset):
+                broken = tagged.copy()
+                struct.pack_into('<' + code, broken, offset + len(extra), value)
+                with self.assertRaises(ValueError):
+                    convert(broken)
+
+    def test_wav_duration(self):
+        for frames, valid in ((0, False), (1, True), (16000 * 300, True), (16000 * 300 + 1, False)):
+            with self.subTest(frames=frames):
+                source = bytearray(wav()[:44]) + bytes(frames * 2)
+                struct.pack_into('<I', source, 4, len(source) - 8)
+                struct.pack_into('<I', source, 40, frames * 2)
+                if valid:
+                    self.assertEqual(PREPARE['canonical_wav'](source), source)
+                else:
+                    with self.assertRaises(ValueError):
+                        PREPARE['canonical_wav'](source)
+
     def test_pin_guards(self):
         for pins, valid in (((14, 15, 16), True), ((14, 14, 16), False), ((), False),
                             ((19, 15, 16), False), ((14, 0, 16), False), ((14, 15, 37), False),

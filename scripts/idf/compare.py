@@ -60,7 +60,11 @@ def check_cpp(flags, unit):
         raise ValueError(f"Expected GNU C++20 with exceptions for {unit}")
 
 
-def pio_options(archive):
+def riscv_options(env):
+    return dict(shared_spills=env == "esp32c6-F8R0", riscv_f4=env in ("esp32c3-F4R0", "esp32c6-F4R0"))
+
+
+def pio_options(archive, *, shared_spills=False, riscv_f4=False):
     text = (archive / "build-options.txt").read_text(encoding="utf-8-sig")
 
     def items(name):
@@ -69,19 +73,48 @@ def pio_options(archive):
             raise ValueError(f"Missing {name} in PIO options")
         return ast.literal_eval(match[1])
 
-    check_cpp(items("CXXFLAGS"), "Arduino baseline")
+    build = items("BUILD_FLAGS")
+    cxx = items("CXXFLAGS")
+    check_cpp(cxx, "Arduino baseline")
     defines = {}
     for item in items("CPPDEFINES"):
         key, value = (item, 1) if isinstance(item, str) else item
         if project_define(key):
             defines[key] = str(value)
-    return items("BUILD_FLAGS"), defines
+    if shared_spills or riscv_f4:
+        cc, link = items("CCFLAGS"), items("LINKFLAGS")
+        # On F4 platformio.ini sets save/restore only for compilation.
+        for options in (build, cc, cc + cxx):
+            check_shared_spills(options)
+        if shared_spills:
+            check_shared_spills(link)
+        if riscv_f4:
+            for options in (build, cc, cc + cxx, link):
+                check_alignment(options)
+    return build, defines
 
 
-def check_options(command, unit, expected=None, *, single_partition=False):
+def check_shared_spills(options):
+    flags = [x for x in options if x in ("-msave-restore", "-mno-save-restore")]
+    if flags != ["-msave-restore"]:
+        raise ValueError("RISC-V LTO save/restore mismatch")
+
+
+def check_alignment(options):
+    data = [x for x in options if x.startswith("-malign-data=")]
+    access = [x for x in options if x in ("-mstrict-align", "-mno-strict-align")]
+    if data != ["-malign-data=natural"] or access != ["-mstrict-align"]:
+        raise ValueError("RISC-V data or access alignment mismatch")
+
+
+def check_options(command, unit, expected=None, *, single_partition=False, shared_spills=False, riscv_f4=False):
     # GCC applies -D/-U and conflicting LTO switches in command-line order.
     # Only consume options here. Use compile_commands.file for Windows paths.
     options = shlex.split(command)
+    if shared_spills or (riscv_f4 and expected is not None):
+        check_shared_spills(options)
+    if riscv_f4:
+        check_alignment(options)
     args = iter(options)
     actual = {}
     lto = plugin = type_check = None
@@ -173,6 +206,7 @@ def source_units(ctx, built, pio_map, idf_map, idf_dir, defines):
     project_units, third, bundled = set(), set(), set()
     atomic_command = None
     arduino_main = 0
+    codegen = riscv_options(ctx["env"])
     for entry in read_json(idf_dir / "compile_commands.json"):
         path = Path(entry["file"])
         command = entry["command"]
@@ -180,15 +214,15 @@ def source_units(ctx, built, pio_map, idf_map, idf_dir, defines):
             atomic_command = command
         if path == ctx["tools"]["arduino"] / "cores/esp32/main.cpp":
             arduino_main += 1
-            check_options(command, "cores/esp32/main.cpp", defines)
+            check_options(command, "cores/esp32/main.cpp", defines, **codegen)
         if path.is_relative_to(source):
             unit = path.relative_to(source).as_posix()
             project_units.add(unit)
-            check_options(command, unit, defines)
+            check_options(command, unit, defines, **codegen)
         elif path.is_relative_to(deps) or path.is_relative_to(core):
             local = path.is_relative_to(deps)
             relative = path.relative_to(deps if local else core).as_posix()
-            check_options(command, relative, defines)
+            check_options(command, relative, defines, **codegen)
             (third if local else bundled).add(relative.replace("/src/", "/", 1))
     if arduino_main != 1:
         raise ValueError("Missing or duplicate Arduino component startup")
@@ -208,7 +242,7 @@ def source_units(ctx, built, pio_map, idf_map, idf_dir, defines):
             raise ValueError("Missing newlib per-file hardware atomic option")
     ninja = (idf_dir / "build.ninja").read_text(encoding="utf-8")
     flags = next((line for line in ninja.splitlines() if "LINK_FLAGS" in line and "--wrap=dns_clear_cache" in line), "")
-    check_options(flags, "firmware.elf", single_partition=ctx["env"] in ("esp32c3-F4R0", "esp32c6-F4R0"))
+    check_options(flags, "firmware.elf", single_partition=codegen["riscv_f4"], **codegen)
     stacks = source_stack_sizes((source / "main.cpp").read_text(encoding="utf-8-sig"),
                                 (deps / "AsyncTCP/src/AsyncTCP.h").read_text(encoding="utf-8-sig"), defines)
     return {"project": sorted(project_units), "thirdParty": sorted(third), "framework": sorted(bundled),
@@ -342,7 +376,7 @@ def compare(ctx, built):
         if Path(name).name != name or digest(idf / name) != expected:
             raise ValueError(f"IDF artifact checksum mismatch: {name}")
     digests = {"pio": {name: digest(pio / name) for name in sorted(files)}, "idf": built["hashes"]}
-    build_flags, defines = pio_options(pio)
+    build_flags, defines = pio_options(pio, **riscv_options(env))
     if not defines or {k: v for k, v in built["defines"].items() if project_define(k)} != defines:
         raise ValueError("Build capability definitions differ")
     ota = str(int(profile["flashMiB"] > 4))

@@ -20,8 +20,8 @@ void* heap_caps_malloc(size_t n, int caps) {
     CHECK(n == 153600 && caps == (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     CHECK(live == 0);
     ++calls;
-    if (failAllocation) return nullptr;
     if (duringAllocation) duringAllocation();
+    if (failAllocation) return nullptr;
     void* p = std::malloc(n);
     CHECK(p);
     ++live;
@@ -56,13 +56,15 @@ static void slowPoll() {
             offer(uint8_t(16 * round + i));
         }
         nowMs += 100;
-        CHECK(p.wanted() && live == 1 && calls == round + 1);
+        CHECK(p.wanted() && live == 1);
         auto f = p.request();
         if (f) {
             CHECK(f.get()[642] == 16 * round + 11);
             ++received;
         }
     }
+    // The optional frozen r8 reference discards a stale frame every round.
+    CHECK(calls == (received ? 1u : 6u));
     std::printf("%u/6\n", received);
 }
 
@@ -83,7 +85,7 @@ static void cadence() {
     offer(4);
     nowMs += 500;
     offer(5);
-    CHECK(calls == 2 && live == 1);
+    CHECK(calls == 1 && live == 1);
     f = p.request();
     CHECK(f && f.get()[642] == 5 && f.get()[643] == uint8_t(~5));
 }
@@ -162,10 +164,97 @@ static void epoch() {
     };
     offer(20);
     CHECK(!live && !p.request());
+    failAllocation = true;
+    offer(20);
+    CHECK(!live && !p.request() && !p.limited());
+    failAllocation = false;
     duringAllocation = nullptr;
     offer(21);
     auto f = p.request();
     CHECK(f && f.get()[642] == 21);
+}
+
+static void recycle() {
+    auto& p = localPreview();
+    CHECK(!p.request());
+    offer(30);
+    auto first = p.request();
+    CHECK(first && first.get()[642] == 30);
+    auto reader = first;
+    first.reset();
+    nowMs += 500;
+    offer(31);
+    CHECK(!p.request() && reader.get()[642] == 30);
+    reader.reset();
+    CHECK(live == 1 && !p.request());
+    offer(32);
+    auto next = p.request();
+    CHECK(calls == 1 && next && next.get()[642] == 32);
+    next.reset();
+    nowMs += 500;
+    largest = 5 * MiB - 1;
+    offer(33);
+    CHECK(p.limited() && !live && calls == 1 && !p.request());
+    largest = 5 * MiB;
+    nowMs += 1000;
+    offer(34);
+    auto late = p.request();
+    CHECK(late && !p.limited() && calls == 2);
+    nowMs += 2500;
+    CHECK(!p.request());
+    late.reset();
+    CHECK(!live);
+    offer(35);
+    CHECK(p.request() && calls == 3);
+    nowMs += 2500;
+    CHECK(!p.wanted() && !live);
+}
+
+static void slowReader() {
+    auto& p = localPreview();
+    CHECK(!p.request());
+    offer(40);
+    auto reader = p.request();
+    CHECK(reader && reader.get()[642] == 40);
+    nowMs += 1200;
+    reader.reset();
+    // A new poll beats the next capture. No stale pixels or second allocation.
+    CHECK(live == 1 && !p.request() && live == 1);
+    failAllocation = true;
+    offer(41);
+    auto fresh = p.request();
+    CHECK(fresh && fresh.get()[642] == 41 && calls == 1 && !p.limited());
+    fresh.reset();
+    nowMs += 2500;
+    CHECK(!p.request() && !live);
+    offer(42);
+    CHECK(calls == 2 && p.limited() && !p.request());
+}
+
+static void leaseBackoff() {
+    auto& p = localPreview();
+    CHECK(!p.request());
+    failAllocation = true;
+    offer(50);
+    CHECK(p.limited() && calls == 1);
+    nowMs += 2500;
+    CHECK(!p.wanted() && !p.request() && !p.limited());
+    // A failure late in this lease must still block the next lease.
+    nowMs += 2400;
+    offer(51);
+    CHECK(calls == 2 && p.limited());
+    nowMs += 100;
+    CHECK(!p.request() && p.limited());
+    failAllocation = false;
+    nowMs += 899;
+    p.clear();
+    CHECK(!p.wanted() && !p.request() && p.limited());
+    offer(52);
+    CHECK(!p.request() && p.limited() && calls == 2);
+    nowMs += 1;
+    offer(53);
+    auto frame = p.request();
+    CHECK(frame && frame.get()[642] == 53 && calls == 3 && !p.limited());
 }
 
 int main(int argc, char** argv) {
@@ -176,6 +265,9 @@ int main(int argc, char** argv) {
     else if (!std::strcmp(argv[1], "expiry")) expiry();
     else if (!std::strcmp(argv[1], "pressure")) pressure();
     else if (!std::strcmp(argv[1], "epoch")) epoch();
+    else if (!std::strcmp(argv[1], "recycle")) recycle();
+    else if (!std::strcmp(argv[1], "slow-reader")) slowReader();
+    else if (!std::strcmp(argv[1], "lease-backoff")) leaseBackoff();
     else return 2;
     localPreview().clear();
     CHECK(!live);

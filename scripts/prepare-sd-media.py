@@ -28,7 +28,39 @@ def rgb565(src, width, height):
     return struct.pack("<4sHHI", b"FBG1", width, height, checksum) + payload
 
 
+def check_pcm_header(src):
+    # wave reports rounded sample widths in bytes and ignores the declared
+    # byte rate and block alignment. Inspect the actual fmt chunk before use.
+    if len(src) < 12 or src[:4] != b"RIFF" or src[8:12] != b"WAVE":
+        raise ValueError("expected RIFF WAVE")
+    end = struct.unpack_from("<I", src, 4)[0] + 8
+    if end > len(src):
+        raise ValueError("incomplete WAV")
+    pos, found = 12, False
+    while pos + 8 <= end:
+        name, size = struct.unpack_from("<4sI", src, pos)
+        pos += 8
+        if size > end - pos:
+            raise ValueError("incomplete WAV chunk")
+        if name == b"fmt ":
+            if found or size < 16:
+                raise ValueError("invalid WAV format chunk")
+            tag, channels, rate, byte_rate, align, bits = struct.unpack_from("<HHIIHH", src, pos)
+            if (channels, rate, byte_rate, align, bits) != (1, 16000, 32000, 2, 16):
+                raise ValueError("expected mono PCM16 16 kHz WAV")
+            if tag == 0xfffe and (size < 40 or struct.unpack_from("<H", src, pos + 18)[0] != 16):
+                raise ValueError("expected 16 valid PCM bits")
+            found = True
+        elif name == b"data":
+            if not found or not size or size % 2:
+                raise ValueError("invalid WAV sample data")
+            return
+        pos += size + (size & 1)  # RIFF pads odd-sized metadata chunks.
+    raise ValueError("missing WAV sample data")
+
+
 def canonical_wav(src):
+    check_pcm_header(src)
     with wave.open(io.BytesIO(src), "rb") as reader:
         if (reader.getcomptype() != "NONE" or reader.getnchannels() != 1 or reader.getframerate() != 16000
                 or reader.getsampwidth() != 2 or not 0 < reader.getnframes() <= 16000 * 300):

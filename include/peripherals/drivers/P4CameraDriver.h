@@ -23,18 +23,22 @@ struct Rgb {
     uint8_t y() const noexcept { return 16 + ((66 * r + 129 * g + 25 * b + 128) >> 8); }
 };
 
-// Private DMA copy. Compress in place with BT.601 limited
-// range and a 2x2 chroma average. The next UYY row can overlap already-read
-// input, so defer VYY until every pixel of the first row has been consumed.
+// Private DMA copy. Compress in place with BT.601 limited range and a
+// 2x2 chroma average. Each four input bytes produce three output bytes.
 inline bool packRgb565LE(uint8_t* frame, uint32_t size) noexcept {
     constexpr unsigned width = H264Encoder::Width, height = H264Encoder::Height;
     if (!frame || size != width * height * 2 || (reinterpret_cast<uintptr_t>(frame) & 63))
         return false;
-    uint8_t v[width / 2];
+    constexpr unsigned packedRow = 3 * width / 2;
     uint8_t* out = frame;
     for (unsigned row = 0; row < height; row += 2) {
-        const auto* top = frame + row * width * 2;
-        const auto* bottom = top + width * 2;
+        auto* top = frame + row * width * 2;
+        auto* bottom = top + width * 2;
+        // For the first two pairs, VYY would overwrite unread top pixels.
+        // Compact it into the consumed part of the bottom row instead.
+        // From row 4 onwards both writes trail the top read pointer.
+        auto* vyy = out + packedRow;
+        auto* lower = vyy > top ? bottom : vyy;
         for (unsigned i = 0; i < width / 2; ++i) {
             const auto a = Rgb::read(top + 4 * i), b = Rgb::read(top + 4 * i + 2);
             const auto c = Rgb::read(bottom + 4 * i), d = Rgb::read(bottom + 4 * i + 2);
@@ -44,14 +48,12 @@ inline bool packRgb565LE(uint8_t* frame, uint32_t size) noexcept {
             *out++ = (bias - 38 * red - 74 * green + 112 * blue) >> 10;
             *out++ = a.y();
             *out++ = b.y();
-            v[i] = (bias + 112 * red - 94 * green - 18 * blue) >> 10;
+            *lower++ = (bias + 112 * red - 94 * green - 18 * blue) >> 10;
+            *lower++ = c.y();
+            *lower++ = d.y();
         }
-        for (unsigned i = 0; i < width / 2; ++i) {
-            const auto c = Rgb::read(bottom + 4 * i), d = Rgb::read(bottom + 4 * i + 2);
-            *out++ = v[i];
-            *out++ = c.y();
-            *out++ = d.y();
-        }
+        if (vyy > top) std::memmove(vyy, bottom, packedRow);
+        out += packedRow;
     }
     return true;
 }

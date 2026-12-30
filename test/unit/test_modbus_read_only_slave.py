@@ -107,6 +107,114 @@ class ModbusReadOnlySlaveTests(unittest.TestCase):
                            check=True, timeout=90)
             subprocess.run([str(output)], check=True, timeout=15)
 
+    def test_observation_quality_on_wire(self):
+        source = (ROOT / "src/protocols/ModbusHandler.cpp").read_text(encoding="utf-8")
+        start = source.index("FastBee::RtuSlave::Sample ModbusHandler::readSlaveSample() const")
+        method = source[start:source.index("\n}", start) + 2]
+        header = (ROOT / "include/core/PeriphExecManager.h").read_text(encoding="utf-8")
+        types = header[header.index("enum class ObservationQuality"):
+                       header.index("\n};", header.index("struct ObservationSnapshot :")) + 3]
+        program = r"""
+#include "protocols/ModbusReadOnlySlave.h"
+#include <cassert>
+#include <cerrno>
+#include <cstdlib>
+#include <string>
+using namespace FastBee::RtuSlave;
+namespace FastBee { struct UartEventOrigin {}; }
+struct String : std::string {
+    using std::string::string;
+    using std::string::operator=;
+    bool isEmpty() const { return empty(); }
+};
+""" + types + r"""
+static int64_t clockUs;
+static int64_t esp_timer_get_time() { return clockUs; }
+struct PeriphExecManager {
+    static constexpr unsigned long SENSOR_CACHE_TTL_MS = 120000;
+    ObservationSnapshot snapshot;
+    bool found = true;
+    static PeriphExecManager& getInstance() { static PeriphExecManager m; return m; }
+    bool getObservation(const String&, ObservationSnapshot& out) const {
+        out = snapshot;
+        return found;
+    }
+};
+struct ModbusHandler {
+    struct { String slaveSourceRef = "probe"; } config;
+    Sample readSlaveSample() const;
+};
+""" + method + r"""
+int main() {
+    ModbusHandler handler;
+    auto& cache = PeriphExecManager::getInstance();
+    auto& obs = cache.snapshot;
+    obs.sourceRef = handler.config.slaveSourceRef;
+    obs.hasValue = true;
+    obs.value = "12.5";
+    obs.sampledAtMs = 0;
+    obs.maxAgeMs = 10;
+    const auto read = [&] { return handler.readSlaveSample(); };
+    const auto query = [&](uint8_t fn, uint8_t address, uint8_t count) {
+        uint8_t bytes[] = {1,fn,0,address,0,count,0,0};
+        const auto crc = crc16(bytes, 6);
+        bytes[6] = uint8_t(crc);
+        bytes[7] = uint8_t(crc >> 8);
+        Reply out;
+        assert(respond(bytes, 8, 1, read, out) == Result::ReplyReady);
+        assert(!crc16(out.bytes, out.length));
+        return out;
+    };
+    clockUs = 9999;
+    assert(read().quality == Quality::Good);
+    clockUs = 10999;
+    assert(read().quality == Quality::Good && read().value == 12.5f);
+    assert(query(3, 0, 5).length == 15);
+    clockUs = 11000;
+    assert(read().quality == Quality::Stale && query(4, 3, 2).bytes[2] == 4);
+    obs.maxAgeMs = 0;
+    clockUs = 120000000;
+    assert(read().quality == Quality::Good);
+    clockUs += 1000;
+    assert(read().quality == Quality::Stale);
+    obs.maxAgeMs = UINT32_MAX;
+    clockUs = (int64_t(UINT32_MAX) + 1) * 1000;
+    assert(read().quality == Quality::Stale && read().ageMs == UINT32_MAX - 1);
+    clockUs = -1;
+    assert(read().quality == Quality::Stale && read().ageMs == UINT32_MAX);
+    clockUs = 1000;
+    obs.sampledAtMs = 2;
+    assert(read().quality == Quality::Stale && read().ageMs == UINT32_MAX);
+    obs.sampledAtMs = 0;
+    obs.stale = true;
+    assert(read().quality == Quality::Stale);
+    obs.bindingValid = false;
+    assert(read().quality == Quality::Fault);
+    obs.quality = ObservationQuality::OFFLINE;
+    obs.error = "removed";
+    for (auto fn : {1, 2}) assert(query(fn, 0, 4).bytes[3] == 4);
+    for (auto fn : {3, 4}) {
+        assert(query(fn, 0, 1).bytes[4] == 3);
+        const auto denied = query(fn, 3, 2);
+        assert(denied.length == 5 && denied.bytes[1] == (fn | 0x80) && denied.bytes[2] == 4);
+    }
+    obs.sourceRef = "other";
+    assert(read().quality == Quality::Fault);
+    cache.found = false;
+    assert(read().quality == Quality::Unknown && read().ageMs == UINT32_MAX);
+}
+"""
+        compiler = shutil.which("g++") or "D:/msys64/ucrt64/bin/g++.exe"
+        scratch = ROOT / "tmp"
+        scratch.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=scratch, prefix="fastbee-rtu-sample-") as work:
+            fixture, output = Path(work) / "sample.cpp", Path(work) / "sample.exe"
+            fixture.write_text(program, encoding="utf-8")
+            subprocess.run([compiler, "-std=c++17", "-Wall", "-Wextra", "-Werror",
+                            "-I", str(ROOT / "include"), str(fixture), "-o", str(output)],
+                           check=True, timeout=90)
+            subprocess.run([str(output)], check=True, timeout=15)
+
     def test_read_only_boundary(self):
         source = (ROOT / "src/protocols/ModbusHandler.cpp").read_text(encoding="utf-8")
         body = source[source.index("ModbusHandler::readSlaveSample()"):

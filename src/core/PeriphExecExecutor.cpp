@@ -117,6 +117,22 @@ void invalidateSensorReadDisplay(const char* periphId, const char* dataField) {
 #endif
 #endif
 
+#if FASTBEE_ENABLE_LCD
+// Only an uninterrupted sequence of reads followed by an explicit OLED
+// frame owns the display. The borrowed target never outlives this rule.
+const String* pendingSensorOledTarget(const PeriphExecRule& rule, size_t first) {
+    for (size_t i = first; i < rule.actions.size(); ++i) {
+        const auto& action = rule.actions[i];
+        if (action.syncDelayMs || action.useReceivedValue) return nullptr;
+        if (action.actionType == static_cast<uint8_t>(ExecActionType::ACTION_SENSOR_READ)) continue;
+        if (i > first && action.actionType == static_cast<uint8_t>(ExecActionType::ACTION_OLED_DISPLAY) &&
+            !action.targetPeriphId.isEmpty() && !action.actionValue.isEmpty()) return &action.targetPeriphId;
+        break;
+    }
+    return nullptr;
+}
+#endif
+
 size_t sensorReadGroupSize(const PeriphExecRule& rule, size_t first) {
     const auto& initial = rule.actions[first];
     if (first + 1 >= rule.actions.size() || initial.syncDelayMs || initial.useReceivedValue ||
@@ -824,8 +840,12 @@ std::vector<ActionExecResult> PeriphExecExecutor::executeAllActions(
                 continue;
             }
             ActionExecResult ar;
+            const String* pendingOledTarget = nullptr;
+#if FASTBEE_ENABLE_LCD
+            pendingOledTarget = pendingSensorOledTarget(rule, actionIndex);
+#endif
             ok = executeSensorReadAction(action, ar, rule.recordHistory, &collectionStartedAt, nullptr,
-                traceOut ? traceOut->uartOrigin : FastBee::UartEventOrigin{}, &sourceUnconfirmed);
+                traceOut ? traceOut->uartOrigin : FastBee::UartEventOrigin{}, &sourceUnconfirmed, pendingOledTarget);
             ar.success = ok;
             if (ar.remark.isEmpty()) ar.remark = ok ? "success" : "sensor_read_failed";
             actionResults.push_back(ar);
@@ -2267,6 +2287,9 @@ bool PeriphExecExecutor::executeSensorReadGroup(const PeriphExecRule& rule,
     const bool committed = ready && sourceCurrent() && !operationDeadlineReached(deadlineAt) &&
         PeriphExecManager::getInstance().upsertSensorObservationBatch(
             updates, count, prepared[0].configVersion);
+#if FASTBEE_ENABLE_LCD
+    const String* pendingOledTarget = committed ? pendingSensorOledTarget(rule, first) : nullptr;
+#endif
     for (size_t i = 0; i < count; ++i) {
         results[i].success = committed;
         results[i].remark = sourceRejected ? "uart_source_unconfirmed" :
@@ -2277,7 +2300,7 @@ bool PeriphExecExecutor::executeSensorReadGroup(const PeriphExecRule& rule,
             !prepared[i].observation.label.isEmpty()) {
             const auto& value = prepared[i].observation;
             LCDManager::getInstance().updateSensorEntry(value.sourceRef, value.label,
-                prepared[i].processed, value.unit, prepared[i].decimals, prepared[i].configVersion);
+                prepared[i].processed, value.unit, prepared[i].decimals, prepared[i].configVersion, pendingOledTarget);
         }
 #endif
     }
@@ -2289,7 +2312,8 @@ bool PeriphExecExecutor::executeSensorReadAction(const ExecAction& action, Actio
                                                  const uint32_t* collectionStartedAt,
                                                  PreparedSensorRead* prepared,
                                                  const FastBee::UartEventOrigin& uartOrigin,
-                                                 bool* sourceUnconfirmed) {
+                                                 bool* sourceUnconfirmed,
+                                                 [[maybe_unused]] const String* pendingOledTarget) {
     if (sourceUnconfirmed) *sourceUnconfirmed = false;
     result = ActionExecResult{};
     result.hasSensorSample = true;
@@ -2764,7 +2788,7 @@ bool PeriphExecExecutor::executeSensorReadAction(const ExecAction& action, Actio
     if (LCDManager::getInstance().isInitialized() && strlen(label) > 0) {
         String entryId = String(periphId) + "_" + String(dataField);
         LCDManager::getInstance().updateSensorEntry(entryId, String(label), processed,
-            String(unit), decimals, sensorConfigVersion);
+            String(unit), decimals, sensorConfigVersion, pendingOledTarget);
     }
 #endif
 

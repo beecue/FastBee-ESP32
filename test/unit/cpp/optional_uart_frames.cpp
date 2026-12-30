@@ -104,8 +104,157 @@ static void admissionAndImports() {
     assert(!context.code && dispatches == 2);
 }
 
+struct SnapshotStream {
+    std::string data;
+    size_t pos = 0;
+    int snapshots = 0, reads = 0, failAt = -1;
+    int failSnapshot = -1, firstSnapshotLimit = -1;
+    bool badCount = false;
+    int available() {
+        ++snapshots;
+        if (badCount || snapshots == failSnapshot) return -1;
+        const int pending = static_cast<int>(data.size() - pos);
+        if (snapshots == 1 && firstSnapshotLimit >= 0 && firstSnapshotLimit < pending)
+            return firstSnapshotLimit;
+        return pending;
+    }
+    int read() {
+        assert(pos < data.size());
+        if (reads++ == failAt) return -1;
+        return static_cast<unsigned char>(data[pos++]);
+    }
+};
+
+static void pollSnapshots() {
+    using Poll = Receiver::Poll;
+    Settings s{};
+    s.mode = Binary;
+    s.head = 0xa5;
+    s.periodSec = 1;
+    Receiver rx;
+    assert(rx.begin(s, 1));
+    uint8_t wire[MaxWire];
+    const size_t length = encode(s, "frame:0005", 10, wire);
+    assert(length == 6);
+    const std::string frame(reinterpret_cast<const char*>(wire), length);
+    SnapshotStream input;
+    size_t n = 0;
+    uint64_t now = 0;
+    const auto poll = [&](Poll expected, bool suspended = false, int snapshots = 1) {
+        const int calls = input.snapshots, reads = input.reads;
+        now += 1000;
+        n = 999;
+        assert(rx.poll(input, now, suspended, n, [] { return true; }) == expected);
+        assert(input.snapshots == calls + snapshots && input.reads - reads <= 255);
+        if (expected != Poll::Ready) assert(!n && !rx.sample().known);
+    };
+    input.data = frame + std::string(128 - length, 'x');
+    poll(Poll::Ready);
+    assert(n == 128 && rx.sample().value == 5 && rx.sample().accepted == 1);
+    input.data += frame + std::string(129 - length, 'x');
+    poll(Poll::Discarded, false, 2);
+    assert(rx.sample().accepted == 1 && input.pos == input.data.size());
+    poll(Poll::Ready);
+    assert(!n);
+    input.data += frame + frame;
+    input.failAt = input.reads + static_cast<int>(length);
+    poll(Poll::Failed);
+    assert(input.reads == input.failAt + 1 && rx.sample().accepted == 1);
+    poll(Poll::Discarded, false, 2);
+    input.badCount = true;
+    poll(Poll::Failed);
+    input.badCount = false;
+    poll(Poll::Ready);
+    input.data += frame;
+    poll(Poll::Ready);
+    assert(rx.sample().known && rx.sample().accepted == 2);
+    input.data += frame;
+    poll(Poll::Discarded, true, 2);
+    assert(rx.sample().accepted == 2);
+
+    // A stale owner cannot even inspect the stream. A fault observed with
+    // the final byte must invalidate the entire staged frame before decoding.
+    assert(rx.begin(s, 2));
+    input = {};
+    input.data = frame;
+    assert(rx.poll(input, now, false, n, [] { return false; }) == Poll::Failed);
+    assert(!n && !input.snapshots && !input.reads);
+    assert(rx.begin(s, 3));
+    assert(rx.poll(input, now, false, n, [&] { return input.pos < length; }) == Poll::Failed);
+    assert(!n && !rx.sample().accepted && !rx.sample().known && input.pos == length);
+    assert(rx.begin(s, 4));
+    input = {};
+    input.data = std::string(300, 'x');
+    assert(rx.poll(input, now, false, n, [&] { return !input.pos; }) == Poll::Failed);
+    assert(input.pos == 1 && !n);
+    assert(rx.begin(s, 5));
+    input = {};
+    input.data = frame;
+    poll(Poll::Ready);
+    assert(rx.sample().known && rx.sample().accepted == 1 && !rx.sample().lost);
+
+    // Additional bytes appeared after the snapshot. A failed check at the
+    // end of the next drain still cannot release the input barrier.
+    input = {};
+    input.firstSnapshotLimit = 129;
+    input.data = std::string(129, 'x') + frame;
+    poll(Poll::Discarded, false, 2);
+    assert(input.pos == 129);
+    input.failSnapshot = input.snapshots + 2;
+    poll(Poll::Failed, false, 2);
+    input.data += frame;
+    poll(Poll::Discarded, false, 2);
+    assert(rx.sample().accepted == 1);
+    // The binary decoder requires a separately observed idle interval.
+    input.data += frame;
+    poll(Poll::Ready);
+    assert(!rx.sample().known && rx.sample().accepted == 1);
+    poll(Poll::Ready);
+    input.data += frame;
+    poll(Poll::Ready);
+    assert(rx.sample().known && rx.sample().accepted == 2);
+
+#if FASTBEE_ENABLE_LORA_UART
+    s.mode = LoRa;
+    s.head = 0;
+    s.node = 7;
+    s.batch = 42;
+    s.newBatch = true;
+    assert(rx.begin(s, 6));
+    const std::string tail = "\nT1,7,42,1,0*67BA\n";
+    input = {};
+    input.data = std::string(255, 'x') + tail;
+    poll(Poll::Discarded);
+    assert(input.pos == 255);
+    input.failAt = input.reads;
+    poll(Poll::Failed);
+    assert(input.pos == 255 && input.reads == 256);
+    poll(Poll::Discarded, false, 2);
+    assert(input.pos == input.data.size() && !rx.sample().accepted);
+    poll(Poll::Ready);
+    assert(!n && !rx.sample().known);
+    input.data += tail;
+    poll(Poll::Ready);
+    assert(rx.sample().known && rx.sample().accepted == 1 && rx.sample().sequence == 1);
+
+    // A one-second sender has a fresh record before every scheduler turn.
+    // Recover without an empty turn, only after seeing a new LF.
+    assert(rx.begin(s, 7));
+    input = {};
+    input.data = std::string(129, 'x');
+    poll(Poll::Discarded, false, 2);
+    input.data += tail.substr(1);
+    poll(Poll::Ready);
+    assert(n && !rx.sample().known && !rx.sample().accepted);
+    input.data += tail.substr(1);
+    poll(Poll::Ready);
+    assert(n && rx.sample().known && rx.sample().accepted == 1 && rx.sample().sequence == 1);
+#endif
+}
+
 int main() {
     admissionAndImports();
+    pollSnapshots();
     Receiver rx;
     uint8_t wire[MaxWire] = {};
     Settings c{};

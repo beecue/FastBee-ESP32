@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 #include "network/BleProvisionWindow.h"
+#include "network/BleWifiPacket.h"
 
 using String = std::string;
 using Window = FastBee::BleProvisionWindow;
@@ -67,6 +68,13 @@ struct FBNetworkManager {
 #undef isEmpty
 
 int main() {
+    // Exercise the actual mutable-buffer ArduinoJson decoder used by apply().
+    char escaped[] = R"({"ssid":"\u4e2d\uD83C\uDF0D"})";
+    assert(FastBee::BleWifiPacket::valid(escaped, sizeof(escaped) - 1));
+    JsonDocument decoded;
+    assert(!deserializeJson(decoded, escaped, sizeof(escaped) - 1));
+    const auto name = decoded["ssid"].as<JsonString>();
+    assert(name.size() == 7 && std::string(name.c_str()) == "\xe4\xb8\xad\xf0\x9f\x8c\x8d");
     for (int scenario = 0; scenario < 18; ++scenario) {
         auto& storage = ConfigStorage::getInstance();
         storage.disk.clear();

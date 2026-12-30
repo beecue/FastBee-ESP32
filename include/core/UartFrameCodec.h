@@ -115,7 +115,7 @@ class Receiver {
     uint32_t generation_ = 0, lastByte_ = 0;
     uint8_t bytes_[MaxWire] = {};
     size_t size_ = 0;
-    bool discard_ = false;
+    bool discard_ = false, draining_ = false;
     Sample sample_;
 #if FASTBEE_ENABLE_LORA_UART
     TemperatureProbe probe_;
@@ -151,6 +151,60 @@ public:
 #if FASTBEE_ENABLE_LORA_UART
         if (settings_.mode == LoRa) probe_.lostBytes(now);
 #endif
+    }
+    enum class Poll { Ready, Discarded, Failed };
+
+    // Driver backlog and decoder synchronization are separate. Once a read
+    // is uncertain, even a valid LF-delimited tail is old until an empty
+    // snapshot is observed. Discard at most 255 bytes per scheduler turn.
+    template<class Stream, class Current>
+    Poll poll(Stream& stream, uint64_t now, bool suspend, size_t& received, Current current) {
+        received = 0;
+        const auto owner = generation_;
+        const auto tick = static_cast<uint32_t>(now);
+        const auto live = [&] { return owner && generation_ == owner && current(); };
+        const auto failed = [&] {
+            if (owner && generation_ == owner) {
+                if (!draining_) loss(tick);
+                draining_ = true;
+                lastByte_ = tick;
+            }
+            return Poll::Failed;
+        };
+        if (!live()) return failed();
+        const int available = stream.available();
+        if (available < 0 || !live()) return failed();
+        uint8_t staged[128];
+        const bool drop = suspend || available > static_cast<int>(sizeof(staged)) ||
+                          (draining_ && available != 0);
+        if (drop) {
+            if (!draining_) loss(tick);
+            draining_ = true;
+            lastByte_ = tick;
+        }
+        const int count = available > 255 ? 255 : available;
+        for (int i = 0; i < count; ++i) {
+            const int byte = stream.read();
+            if (byte < 0 || byte > 255 || !live()) return failed();
+            if (!drop) staged[i] = static_cast<uint8_t>(byte);
+        }
+        if (drop) {
+            // An empty queue immediately after draining is already a boundary.
+            // Waiting for the next scheduler turn can starve periodic senders.
+            // Keep the decoder's independent LF or idle resynchronization.
+            if (count && count == available) {
+                const int pending = stream.available();
+                if (pending < 0 || !live()) return failed();
+                draining_ = pending != 0;
+            }
+            return Poll::Discarded;
+        }
+        draining_ = false;
+        if (!count) idle(tick);
+        for (int i = 0; i < count; ++i) push(staged[i], now);
+        if (!live()) return failed();
+        received = static_cast<size_t>(count);
+        return Poll::Ready;
     }
     // Empty driver read only. Lora always waits for LF, even after an idle.
     void idle(uint32_t now) {

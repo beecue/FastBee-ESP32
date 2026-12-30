@@ -17,26 +17,49 @@ public:
     using Image = std::shared_ptr<uint8_t>;
 
     Image request() {
-        std::lock_guard<std::mutex> guard(lock_);
-        const auto now = clock();
-        if (now >= until_ || now - captured_ > 1100) image_.reset();
-        until_ = now + 2500;
-        return std::move(image_);
+        Buffer frame;
+        uint32_t epoch;
+        {
+            std::lock_guard<std::mutex> guard(lock_);
+            const auto now = clock();
+            if (now >= until_) {
+                expire();
+                // Only an outstanding allocation backoff carries into a new lease.
+                limited_.store(now < retry_);
+            } else if (ready_ && now - captured_ > 1100) {
+                // Age applies to a pending frame, not empty storage returned by HTTP.
+                buffer_.reset();
+                ready_ = false;
+            }
+            until_ = now + 2500;
+            if (!ready_) return {};
+            ready_ = false;
+            loaned_ = true;
+            epoch = epoch_;
+            frame = std::move(buffer_);
+        }
+        // Only the last HTTP reader can return the allocation. A returned
+        // buffer has no publishable frame until a full downsample completes.
+        return Image(frame.release(), [this, epoch](uint8_t* p) {
+            Buffer returned(p);
+            std::lock_guard<std::mutex> guard(lock_);
+            if (epoch == epoch_ && clock() < until_) buffer_ = std::move(returned);
+            else returned.reset();
+            loaned_ = false;
+        });
     }
 
     bool wanted() {
         std::lock_guard<std::mutex> guard(lock_);
         if (clock() < until_) return true;
-        image_.reset();
+        expire();
         return false;
     }
 
     void clear() {
         std::lock_guard<std::mutex> guard(lock_);
-        until_ = 0;
-        ++epoch_;
+        expire();
         limited_.store(false);
-        image_.reset();
     }
 
     bool limited() const { return limited_.load(); }
@@ -44,35 +67,32 @@ public:
     // Called only by the owner after successful QBUF, before RGB conversion.
     void offer(const uint8_t* rgb, size_t bytes) {
         if (!rgb || bytes != 4 * Bytes) return;
-        Image sample;
+        Buffer sample;
         uint32_t epoch;
+        bool refresh;
         const auto now = clock();
         {
             std::lock_guard<std::mutex> guard(lock_);
-            if (now >= until_ || now - captured_ < 500 || now < retry_) return;
-            // request() moves the only queued reference to HTTP. While a
-            // sender holds it, neither overwrite it nor allocate a second one.
-            // Otherwise refresh the queued frame before a slow poll can find
-            // it stale. The resize stays outside the lock.
-            if (held_.load() && !image_) return;
-            sample = std::move(image_);
+            if (now >= until_ || now - captured_ < 500 || now < retry_ || loaned_) return;
+            refresh = ready_;
+            ready_ = false;
+            sample = std::move(buffer_);
             epoch = epoch_;
         }
-        if (!sample) {
+        if (!refresh) {
+            // Recheck the original allocation gates even for returned storage.
             const bool room = heap_caps_get_free_size(MALLOC_CAP_SPIRAM) >= 9U * 1024 * 1024 &&
                               heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) >= 5U * 1024 * 1024;
-            auto* memory = room ? static_cast<uint8_t*>(heap_caps_malloc(Bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)) : nullptr;
-            if (!memory) {
-                limited_.store(true);
-                retry_ = now + 1000;
+            if (room && !sample)
+                sample.reset(static_cast<uint8_t*>(heap_caps_malloc(Bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)));
+            if (!room || !sample) {
+                std::lock_guard<std::mutex> guard(lock_);
+                if (epoch_ == epoch && clock() < until_) {
+                    limited_.store(true);
+                    retry_ = now + 1000;
+                }
                 return;
             }
-            limited_.store(false);
-            held_.store(true);
-            sample.reset(memory, [this](uint8_t* p) {
-                heap_caps_free(p);
-                held_.store(false);
-            });
         }
         auto* raw = sample.get();
         for (size_t y = 0; y < 240; ++y) {
@@ -86,19 +106,33 @@ public:
         std::lock_guard<std::mutex> guard(lock_);
         if (epoch_ == epoch && clock() < until_) {
             captured_ = now;
-            image_ = std::move(sample);
+            buffer_ = std::move(sample);
+            ready_ = true;
+            limited_.store(false);
         }
     }
 
 private:
+    struct Free {
+        void operator()(uint8_t* p) const { heap_caps_free(p); }
+    };
+    using Buffer = std::unique_ptr<uint8_t, Free>;
+
+    void expire() {
+        if (until_) ++epoch_;
+        until_ = 0;
+        ready_ = false;
+        buffer_.reset();
+    }
+
     static int64_t clock() { return esp_timer_get_time() / 1000; }
     std::mutex lock_;
-    std::atomic<bool> held_{false};
+    bool ready_ = false, loaned_ = false;
     std::atomic<bool> limited_{false};
-    int64_t retry_ = 0; // written only by the capture worker
+    int64_t retry_ = 0; // Keep the allocation backoff across rapid reentry.
     uint32_t epoch_ = 0;
     int64_t until_ = 0, captured_ = 0;
-    Image image_;
+    Buffer buffer_;
 };
 // A namespace-scope RAII object adds a guarded constructor to every unit
 // that includes Slot.h. Only the trial owner and its route need this object.

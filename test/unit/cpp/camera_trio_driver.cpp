@@ -399,6 +399,46 @@ void entropy() {
     f.finish();
 }
 
+// Independent out-of-place reference, including rows where UYY/VYY
+// overlap input. Exercise all 65536 colors and nonuniform chroma blocks.
+void packedRows() {
+    using P4::Detail::packRgb565LE;
+    assert(!packRgb565LE(nullptr, sizeof(rgb)));
+    assert(!packRgb565LE(privateRgb + 1, sizeof(rgb)));
+    assert(!packRgb565LE(privateRgb, sizeof(rgb) - 1));
+    for (unsigned i = 0; i < sizeof(rgb) / 2; ++i) {
+        const unsigned word = (i * 40503u + 137u) & 65535u;
+        rgb[2 * i] = uint8_t(word);
+        rgb[2 * i + 1] = uint8_t(word >> 8);
+    }
+    std::memcpy(privateRgb, rgb, sizeof(rgb));
+    assert(packRgb565LE(privateRgb, sizeof(rgb)));
+    for (unsigned y = 0; y < 480; y += 2) {
+        for (unsigned x = 0; x < 640; x += 2) {
+            int red = 0, green = 0, blue = 0;
+            const unsigned pos = y * 960 + x / 2 * 3;
+            for (unsigned dy : {0u, 1u}) {
+                for (unsigned dx : {0u, 1u}) {
+                    const unsigned src = ((y + dy) * 640 + x + dx) * 2;
+                    const int pixel = rgb[src] + 256 * rgb[src + 1];
+                    const int r = (pixel / 2048) * 8 + (pixel / 8192);
+                    const int g = (pixel / 32 % 64) * 4 + (pixel / 512 % 4);
+                    const int b = (pixel % 32) * 8 + (pixel / 4 % 8);
+                    red += r;
+                    green += g;
+                    blue += b;
+                    const int luma = 16 + (66 * r + 129 * g + 25 * b + 128) / 256;
+                    assert(privateRgb[pos + dy * 960 + 1 + dx] == luma);
+                }
+            }
+            assert(privateRgb[pos] == (131584 - 38 * red - 74 * green + 112 * blue) / 1024);
+            assert(privateRgb[pos + 960] == (131584 + 112 * red - 94 * green - 18 * blue) / 1024);
+        }
+    }
+    constexpr size_t used = 640 * 480 * 3 / 2;
+    assert(std::memcmp(privateRgb + used, rgb + used, sizeof(rgb) - used) == 0);
+}
+
 void io() {
     Fixture f;
     f.start(Stage::Capture);
@@ -427,6 +467,7 @@ int main(int argc, char** argv) {
     else if (!std::strcmp(argv[1], "failure")) failure();
     else if (!std::strcmp(argv[1], "period")) period();
     else if (!std::strcmp(argv[1], "entropy")) entropy();
+    else if (!std::strcmp(argv[1], "packed")) packedRows();
     else if (!std::strcmp(argv[1], "io")) io();
     else return 1;
 }

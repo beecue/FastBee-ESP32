@@ -207,6 +207,8 @@ void verifyDeferredFileIO(LoggerSystem& logger, int producer) {
     logger.enableFileLogging(false);
 }
 
+#include "logger_compact.inc"
+
 int main() {
     {
         LoggerSystem logger;
@@ -416,6 +418,28 @@ int main() {
         verifyDeferredFileIO(logger, 1);
     }
     verifyDeferredFileIO(LoggerSystem::getInstance(), 2);
+    {
+        auto& logger = LoggerSystem::getInstance();
+        Stream port;
+        logger.setOutputStream(port);
+        logger.enableSerialLogging(true);
+        logger.setLogLevel(LOG_WARNING);
+        LOG_WARNING(String("temporary"));
+        assert(port.last == "[1970-01-01 00:00:00] [WARN ] temporary\r\n");
+        LOG_ERROR("literal %s");
+        assert(port.last == "[1970-01-01 00:00:00] [ERROR] literal %s\r\n");
+        int n = 0;
+        LOG_WARNINGF("value=%d / %s", ++n, "end");
+        assert(n == 1 && port.last == "[1970-01-01 00:00:00] [WARN ] value=1 / end\r\n");
+        logger.setLogLevel(LOG_ERROR);
+        LOG_WARNINGF("filtered");
+        LOG_WARNING("filtered");
+        LOG_ERROR(static_cast<const char*>(nullptr));
+        assert(port.writes == 3);
+        LOG_ERRORF("%s %u", "error", 123u);
+        assert(port.writes == 4 && port.last == "[1970-01-01 00:00:00] [ERROR] error 123\r\n");
+        logger.setOutputStream(Serial);
+    }
     assert(!ringAllocation && allocationCount == releaseCount);
     {
         using FastBee::FeatureInstanceState;
