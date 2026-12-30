@@ -2,6 +2,9 @@
 import importlib.util
 import json
 from pathlib import Path
+import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -9,6 +12,11 @@ ROOT = Path(__file__).resolve().parents[2]
 SPEC = importlib.util.spec_from_file_location("screen_probe", ROOT / "scripts/screen-probe/run.py")
 probe = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(probe)
+sys.path.insert(0, str(ROOT / "scripts/idf"))
+try:
+    import lvgl_desktop
+finally:
+    sys.path.pop(0)
 
 
 class ScreenProbeTests(unittest.TestCase):
@@ -23,6 +31,39 @@ class ScreenProbeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "9.2.2"):
             probe.extract(self.path)
         self.assertFalse((self.path / "lvgl").exists())
+
+    def test_firmware_and_probe_use_same_verified_archive(self):
+        _, version, digest = probe.ARCHIVES["lvgl"]
+        self.assertEqual((version, digest), (lvgl_desktop.VERSION, lvgl_desktop.DIGEST))
+        archive = self.path / "lvgl.zip"
+        archive.write_bytes(b"partial download")
+        with self.assertRaisesRegex(ValueError, "SHA-256"):
+            lvgl_desktop.stage(archive, self.path / "lvgl")
+        self.assertFalse((self.path / "lvgl").exists())
+
+    def test_renderer_build_matrix(self):
+        compiler = shutil.which("g++") or shutil.which("clang++")
+        self.assertIsNotNone(compiler, "screen regression requires a host C++ compiler")
+        json_header = next((ROOT / ".pio/libdeps").glob("*/ArduinoJson/src/ArduinoJson.h"))
+        for target, ram, screen, enable, supported in (
+                ("ESP32S3", 1, 1, None, True), ("ESP32S3", 1, 1, 1, True),
+                ("ESP32P4", 1, 1, 1, True), ("ESP32S3", 0, 1, 1, False),
+                ("ESP32P4", 0, 1, 1, False), ("ESP32C6", 1, 1, 1, False),
+                ("ESP32S3", 1, 0, 1, False), ("ESP32S3", 0, 1, 0, True)):
+            with self.subTest(target=target, ram=ram, screen=screen, enable=enable):
+                flags = [] if enable is None else [f"-DFASTBEE_SCREEN_LVGL={enable}"]
+                cmd = [compiler, "-std=c++17", "-E", "-x", "c++", "-DUNIT_TEST",
+                       f"-I{ROOT / 'include'}", f"-I{ROOT / 'test/mocks'}", f"-I{json_header.parent}",
+                       f"-DCONFIG_IDF_TARGET_{target}=1", f"-DFASTBEE_USE_PSRAM={ram}",
+                       f"-DFASTBEE_ENABLE_SCREEN_UI={screen}", *flags, "-"]
+                source = ('#include "core/FeatureFlags.h"\n'
+                          f'#if !defined(FASTBEE_SCREEN_LVGL) || FASTBEE_SCREEN_LVGL != {enable or 0}\n'
+                          '#error unexpected default renderer\n#endif\n')
+                check = subprocess.run(cmd, input=source, text=True, stderr=subprocess.PIPE,
+                                       stdout=subprocess.DEVNULL, timeout=20)
+                self.assertEqual(check.returncode == 0, supported, check.stderr)
+                if not supported:
+                    self.assertIn("LVGL desktop requires", check.stderr)
 
     def test_launcher_fixture_and_icons(self):
         cards = [{"kind": "page-link", "visualType": "navigation", "id": f"card{i}",

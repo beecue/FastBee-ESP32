@@ -66,7 +66,21 @@ if (runtimeDir) {
 
 let args = ['-m', 'unittest', 'discover', '-s', 'test/unit', '-p', 'test_*.py', '-v'];
 const p4Only = process.argv[2] === '--drivers-p4';
-if (process.argv[2] === '--drivers' || p4Only) {
+if (process.argv[2] === '--screen-lvgl') {
+    const archive = path.resolve(env.FASTBEE_LVGL_ARCHIVE || path.join(root, 'tmp/fastbee-gui/lvgl.zip'));
+    if (!fs.existsSync(archive)) {
+        console.error('Missing pinned LVGL 9.2.2 archive. Set FASTBEE_LVGL_ARCHIVE or supply tmp/fastbee-gui/lvgl.zip.');
+        process.exit(1);
+    }
+    const { runNodeScriptUnderFirmwareLock } = require('./firmware-build-lock-runner');
+    const status = runNodeScriptUnderFirmwareLock({ label: 'screen-lvgl-regression' });
+    if (status !== null) process.exit(status);
+    env.FASTBEE_LVGL_ARCHIVE = archive;
+    args = ['-m', 'unittest', '-v', 'test.unit.test_screen_probe', 'test.unit.test_screen_panel_layout',
+        'test.unit.test_screen_renderer_raster.JcScreenLayoutTests.test_v3_four_page_layout',
+        'test.unit.test_screen_renderer_raster.ScreenRendererRasterTests',
+        'test.unit.test_screen_stripe_cache', 'test.unit.test_touch_screen_interactions'];
+} else if (process.argv[2] === '--drivers' || p4Only) {
     const { runNodeScriptUnderFirmwareLock } = require('./firmware-build-lock-runner');
     const status = runNodeScriptUnderFirmwareLock({ label: 'driver-host-regression' });
     if (status !== null) process.exit(status);

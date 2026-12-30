@@ -203,9 +203,19 @@ node scripts/configure-build-features.js esp32s3-F16R0 --reset --write
 
 真实设备观察仍由 test-device-soak.py / test-device-monitor-soak.mjs 的显式设备命令执行，本入口不会调用它们的实机main。不可将离线PASS当作设备部署、物理标定、灯光反馈或八小时稳定性验收。历史 artifacts 内的运行快照和失败报告不可随工作区脚本更新而修改。
 
+### 跨模块防回归
+
+修复缺陷时先保留能重现问题的最小输入，再用独立的业务预期验证结果。例如屏幕布局跨过编辑、保存和重启后，要核对原始目标页面 ID 和实际命中坐标。读写两端都可能把同一字段改错。给正常输入加一个仍能被解析的错误变体，确认测试能发现差异。将关键场景登记到 `scripts/validate-test-coverage.js` 的 `CRITICAL_REGRESSION_CONTRACTS`。
+
+`npm run test:unit` 会执行 `test_regression_discovery.py`。它用 Python 语法树检查主机测试类和测试方法重名，核对登记的完整 Python 方法名是否仍有实现。注释、文档字符串和空函数不能代替用例。该检查只负责发现登记或定义丢失，行为仍需运行对应测试。静态覆盖门禁及其自测分别用 `node scripts/validate-test-coverage.js` 和 `node scripts/test-test-coverage-validator.js` 复核。
+
 ### 屏幕编辑器与观察脚本回归
 
 `npm run test:screen-design` 在本地验证屏幕上下文分页、修订隔离、编辑器序列化与双实例生命周期。使用 `test/browser` 的 Chromium 和本地拦截路由，已纳入 `test:contracts`。`test:unit` 另运行跨分节候选依赖的 C++ 主机测试，需要 C++17 和 ArduinoJson。手动运行时同样遵守固件仓库锁约定。
+
+`npm run test:screen-lvgl` 持仓库锁在主机上构建真实 LVGL 9.2.2。准备 CMake、Ninja、g++、Native 依赖和 U8g2 2.36.18。U8g2 从 S3 F16R8 或 native 环境查找，也可指定 `FASTBEE_U8G2_CLIB`。将[固定版本的组件包](https://components-file.espressif.com/components/lvgl/lvgl/9.2.2/lvgl__lvgl-v9.2.2.zip) 放在 `tmp/fastbee-gui/lvgl.zip` 或通过 `FASTBEE_LVGL_ARCHIVE` 指定路径。脚本校验 SHA-256 后在独立临时目录重新构建，缺少依赖或摘要不符直接失败。CI 在主机与 Native 回归之后单独运行该命令。
+
+覆盖情形包括同名入口重排、移动触区、旧版修订冲突、无效目标和壁纸拒绝、两处可正常保存但违背原始选择的错误注入、中文渲染和条带对照。另对 480×480、1024×600 各做 1000 次渲染器启停，检查重复释放、双实例争用、内存池完整性和剩余空间。主机数据不证明板级触控、刷新带宽或长期稳定性。
 
 `npm run test:screen-panel-soak` 使用 Node 内置测试框架、虚拟时钟和注入的 HTTP 响应，直接测试 `test-screen-panel-soak.mjs`。不访问设备、不读取串口，也不使用真实登录凭据；已经纳入 `test:contracts`，因此 `npm test` 会自动执行。覆盖身份不符/过期邻居、认证及续期、初始化失败、HTTP 429、触摸未就绪、内存/运行异常、重启、版本与配置变化、天气/历史过期、中断和不足时长等边界。
 

@@ -80,6 +80,19 @@ std::vector<uint16_t> renderStripes(const ScreenPanelSnapshot& snapshot, uint8_t
     memory.rows = 0;
 #endif
     assert(renderer.render(snapshot, "", error) && memory.rows == 600);
+    const auto& page = snapshot.pages[snapshot.activePageIndex];
+    if (!strcmp(page.id, "apps") && !strcmp(page.backgroundPresetId, "lake")) {
+        // Physical coordinates from the edited 1024x600 fixture, independent
+        // of the production rectangle mapper. Exercise the title and icon.
+        for (const int y : {75, 125}) {
+            const int hit = renderer.hitTest(snapshot, 96, y);
+            assert(hit == page.firstCard && !strcmp(snapshot.cards[hit].targetPageId, "media"));
+        }
+        assert(renderer.hitTest(snapshot, 208, 265) == -1); // old rectangle
+        const int hit = renderer.hitTest(snapshot, 408, 265);
+        assert(hit == page.firstCard + 1 && !strcmp(snapshot.cards[hit].targetPageId, "display"));
+        assert(renderer.hitTest(snapshot, 96, 585) == -1); // navigation bar
+    }
     // A second identical frame must not send any rows to the backend.
     assert(renderer.render(snapshot, "", error) && memory.rows == 600);
     return std::move(memory.pixels);

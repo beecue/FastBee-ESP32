@@ -63,6 +63,13 @@ jobs:
         run: npm run test:drivers
       - name: Run host and native regressions
         run: npm run test:regression
+      - name: Check LVGL desktop with real Chinese glyphs and simulated displays
+        run: |
+          pio pkg install -e native --library "olikraus/U8g2@2.36.18" --no-save --skip-dependencies
+          mkdir -p tmp/fastbee-gui
+          curl --fail --location --retry 2 --max-time 180 -o tmp/fastbee-gui/lvgl.zip \
+            https://components-file.espressif.com/components/lvgl/lvgl/9.2.2/lvgl__lvgl-v9.2.2.zip
+          npm run test:screen-lvgl
       - name: Validate PowerShell scripts
         shell: pwsh
         run: ./scripts/validate-powershell-syntax.ps1

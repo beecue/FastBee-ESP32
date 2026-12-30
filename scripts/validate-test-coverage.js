@@ -32,14 +32,32 @@ const CRITICAL_REGRESSION_CONTRACTS = [
         }
     },
     {
+        name: 'host regression discovery across subsystems',
+        files: {
+            'test/unit/test_regression_discovery.py': ['test_registered_methods_and_no_shadowed_tests',
+                'test_shadowing_comments_and_stubs_are_detected']
+        }
+    },
+    {
         name: 'S3 and P4 editable desktop, touch targets and persistence',
         files: {
+            '.github/workflows/ci.yml': ['npm run test:screen-lvgl'],
+            'package.json': ['node scripts/run-unit-tests.js --screen-lvgl'],
+            'scripts/run-unit-tests.js': ['test.unit.test_screen_renderer_raster.ScreenRendererRasterTests',
+                'test.unit.test_screen_renderer_raster.JcScreenLayoutTests.test_v3_four_page_layout',
+                'env.FASTBEE_LVGL_ARCHIVE = archive'],
             'test/unit/test_screen_panel_layout.py': ['test_desktop_roundtrip_and_touch_size'],
             'test/unit/test_screen_probe.py': ['test_package_mismatch_stops_before_extraction',
-                'test_launcher_fixture_and_icons', 'test_incomplete_capture_fails_closed'],
+                'test_launcher_fixture_and_icons', 'test_incomplete_capture_fails_closed',
+                'test_renderer_build_matrix', 'test_firmware_and_probe_use_same_verified_archive'],
             'test/unit/test_screen_renderer_raster.py': ['test_desktop_icons_and_hit_areas', 'desktop-boot',
-                'FASTBEE_LVGL_CACHE', 'renderer.animationDue', 'baseline+96*1024'],
-            'test/unit/cpp/screen_jc_layout_harness.cpp': ['desktop-save', 'renderPage(snapshot, "apps")'],
+                'FASTBEE_LVGL_CACHE', 'renderer.animationDue', 'baseline+96*1024',
+                'test_lvgl_reentry_and_pool_recovery', 'lv_mem_test()==LV_RESULT_OK',
+                'self.assertEqual(business(saved), business(original))', 'desktop {fault} mismatch'],
+            'test/unit/cpp/screen_jc_layout_harness.cpp': ['desktop-save', 'renderPage(snapshot, "apps")',
+                'edited-boot', 'Result::REVISION_CONFLICT', 'desktop target mismatch'],
+            'test/unit/cpp/screen_jc_raster.inc': ['renderer.hitTest(snapshot, 208, 265) == -1',
+                'snapshot.cards[hit].targetPageId'],
             'test/unit/test_panel_runtime_regressions.py': ['test_config_page_link_snapshot_dispatches_its_target', 'app-local-audio'],
             'test/browser/suites/57-screen-designer.spec.ts': ['WEB-PANEL-DESKTOP', 'expect(writes).toEqual([])']
         }

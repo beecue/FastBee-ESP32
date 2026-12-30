@@ -161,12 +161,13 @@ static void checkStarter(ScreenPanelManager& manager) {
 int main(int argc, char** argv) {
     assert(argc == 2);
     const std::string mode(argv[1]);
-    const bool desktop = mode == "desktop-save" || mode == "desktop-boot";
-    const char* envelopeFile = desktop ? "desktop-envelope.json" : "envelope.json";
+    const bool edited = mode == "edited-save" || mode == "edited-boot";
+    const bool desktop = edited || mode == "desktop-save" || mode == "desktop-boot";
+    const char* envelopeFile = edited ? "edited-envelope.json" : desktop ? "desktop-envelope.json" : "envelope.json";
     const char* path = ScreenPanelManager::CONFIG_FILE;
     JsonDocument input, normalized;
     String error;
-    assert(!deserializeJson(input, readFile(desktop ? "desktop.json" : "layout.json")));
+    assert(!deserializeJson(input, readFile(edited ? "edited.json" : desktop ? "desktop.json" : "layout.json")));
     if (!ScreenPanelManager::validateConfig(input.as<JsonVariantConst>(), normalized, error)) {
         fprintf(stderr, "JC validation: %s\n", error.c_str());
         return 1;
@@ -175,6 +176,28 @@ int main(int argc, char** argv) {
     assert(measureJson(normalized) <= ScreenPanelManager::MAX_CONFIG_BYTES);
     auto& manager = ScreenPanelManager::instance();
     allowPanelNativeRuntimeDependencies() = true;
+    if (mode == "edited-save") {
+        using Result = ScreenPanelManager::SaveResult;
+        g_mockFiles[path] = readFile("desktop-envelope.json").c_str();
+        const auto original = g_mockFiles;
+        assert(manager.initialize());
+        assert(manager.saveConfig(input.as<JsonVariantConst>(), 1, error) == Result::REVISION_CONFLICT);
+        assert(g_mockFiles == original);
+        for (const char* field : {"background", "target"}) {
+            JsonDocument bad(input);
+            if (!strcmp(field, "background")) bad["pages"][4]["background"]["presetId"] = "broken";
+            else bad["pages"][4]["cards"][0]["pageId"] = "removed";
+            assert(manager.saveConfig(bad.as<JsonVariantConst>(), 2, error) == Result::INVALID_CONFIG);
+            assert(g_mockFiles == original);
+        }
+        assert(manager.saveConfig(input.as<JsonVariantConst>(), 2, error) == Result::SAVED);
+        const auto& bytes = g_mockFiles.at(path);
+        std::ofstream output(envelopeFile, std::ios::binary);
+        output.write(bytes.c_str(), bytes.length());
+        output.close();
+        assert(output);
+        return 0;
+    }
     if (mode == "save" || mode == "desktop-save") {
         const auto before = g_mockFiles;
         assert(manager.initialize());
@@ -200,14 +223,14 @@ int main(int argc, char** argv) {
         assert(output);
         return 0;
     }
-    assert(mode == "boot" || mode == "desktop-boot");
+    assert(mode == "boot" || mode == "desktop-boot" || mode == "edited-boot");
     g_mockFiles[path] = readFile(envelopeFile).c_str();
     const auto before = g_mockFiles;
     assert(manager.initialize());
     JsonDocument loaded;
     uint32_t revision = 0;
     bool persisted = false;
-    assert(manager.copyConfig(loaded, revision, persisted) && persisted && revision == 2);
+    assert(manager.copyConfig(loaded, revision, persisted) && persisted && revision == (edited ? 3U : 2U));
     assert(loaded.as<JsonVariantConst>() == normalized.as<JsonVariantConst>());
     assert(!manager.setActivePage("missing"));
     ScreenPanelSnapshot snapshot;
@@ -217,6 +240,34 @@ int main(int argc, char** argv) {
         assert(snapshot.pageCount == 5 && snapshot.activePageIndex == 4 && snapshot.cardCount == 21);
         const auto& page = snapshot.pages[4];
         assert(page.cardCount == 4 && !strcmp(page.id, "apps"));
+        if (edited) {
+            if (strcmp(page.backgroundPresetId, "lake") || strcmp(snapshot.backgroundPresetId, "grid")) {
+                fprintf(stderr, "desktop background mismatch\n");
+                return 4;
+            }
+            const auto& first = snapshot.cards[page.firstCard];
+            const auto& second = snapshot.cards[page.firstCard + 1];
+            assert(!strcmp(first.title, "查看详情") && !strcmp(second.title, first.title));
+            assert(!strcmp(first.iconId, "app-clock") && !strcmp(second.iconId, "app-line"));
+            if (strcmp(first.targetPageId, "media") || strcmp(second.targetPageId, "display")) {
+                fprintf(stderr, "desktop target mismatch\n");
+                return 3;
+            }
+            assert(!first.controlRef[0] && !first.systemActionId[0]);
+#ifdef FASTBEE_TEST_JC_RASTER
+            renderPage(snapshot, "edited");
+#endif
+            for (const auto* target : {"media", "display"}) {
+                assert(manager.setActivePage(target));
+                assert(manager.getActiveSnapshot(snapshot, cache));
+                assert(!strcmp(snapshot.pages[snapshot.activePageIndex].id, target));
+                assert(manager.setActivePage("apps") && manager.getActiveSnapshot(snapshot, cache));
+                assert(snapshot.activePageIndex == 4 && snapshot.revision == 3);
+            }
+            assert(g_mockFiles == before && cache.rebuildCount() == 1);
+            printf("edited revision=%u\n", revision);
+            return 0;
+        }
         assert(!strcmp(page.backgroundPresetId, "dusk"));
 #ifdef FASTBEE_TEST_JC_RASTER
         renderPage(snapshot, "apps");

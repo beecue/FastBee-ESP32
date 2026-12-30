@@ -11,6 +11,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import sys
 import unittest
 from test.unit.screen_panel_fixture import scene_types
 
@@ -20,9 +21,31 @@ U8G2_FILES = ("u8g2_font.c", "u8g2_fonts.c", "u8g2_setup.c", "u8g2_hvline.c", "u
               "u8g2_ll_hvline.c", "u8g2_kerning.c", "u8x8_8x8.c")
 
 
+def build_lvgl(directory, archive, env):
+    # Same archive verification and source selection as the firmware builds.
+    # A private build prevents stale object files from satisfying the check.
+    sys.path.insert(0, str(ROOT / "scripts/idf"))
+    try:
+        import lvgl_desktop
+    finally:
+        sys.path.pop(0)
+    lvgl_desktop.stage(Path(archive), directory / "lvgl")
+    build = directory / "desktop"
+    for args in (["-S", ROOT / "scripts/screen-probe", "-B", build, "-G", "Ninja",
+                  "-DFASTBEE_DESKTOP=ON", f"-DDEPS={directory.as_posix()}"],
+                 ["--build", build, "--target", "desktop", "--parallel", "4"]):
+        result = subprocess.run(["cmake", *args], env=env, cwd=directory, timeout=360,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                text=True, encoding="utf8", errors="replace")
+        if result.returncode:
+            raise AssertionError(result.stdout[-4000:])
+    return directory
+
+
 def renderer_toolchain():
     candidates = [Path(os.environ.get("FASTBEE_U8G2_CLIB", "missing")),
                   ROOT / ".pio/libdeps/esp32s3-F16R8/U8g2/src/clib",
+                  ROOT / ".pio/libdeps/native/U8g2/src/clib",
                   ROOT / "fastbee-u8g2-fallback/.pio/libdeps/esp32s3-F16R8/U8g2/src/clib"]
     library = next((p.resolve() for p in candidates if (p / "u8g2.h").exists()), None)
     compiler = shutil.which("g++")
@@ -117,6 +140,16 @@ config.pages.push(page);
 config.settings.homePageId = page.id;
 config.settings.bottomNavPageIds.unshift(page.id);
 fs.writeFileSync('desktop.json', JSON.stringify(h.sanitizeConfig(config)));
+// A later edit after reloading must not bind by label, page position or icon.
+const edited = h.normalizeConfig(JSON.parse(fs.readFileSync('desktop.json', 'utf8')));
+const desk = edited.pages[4];
+desk.background.presetId = 'lake';
+edited.settings.background.presetId = 'geometry';
+[edited.pages[1], edited.pages[3]] = [edited.pages[3], edited.pages[1]];
+Object.assign(desk.cards[0], { title:'查看详情', targetPageId:'media', iconId:'app-clock',
+                              rect:{ x:16, y:32, w:176, h:144 } });
+Object.assign(desk.cards[1], { title:'查看详情', targetPageId:'display' });
+fs.writeFileSync('edited.json', JSON.stringify(h.sanitizeConfig(edited)));
 """
             model = ROOT / "web-src/modules/runtime/screen-panel-model.js"
             for command in (["node", "-e", script, str(model)], [str(binary), "desktop-save"],
@@ -125,6 +158,42 @@ fs.writeFileSync('desktop.json', JSON.stringify(h.sanitizeConfig(config)));
                                         encoding="utf-8", errors="replace", timeout=20)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("JC desktop revision=2 cards=21", result.stdout)
+            for mode in ("edited-save", "edited-boot"):
+                result = subprocess.run([str(binary), mode], cwd=work, env=env, capture_output=True,
+                                        text=True, encoding="utf8", errors="replace", timeout=20)
+                self.assertEqual(result.returncode, 0, mode + ": " + result.stdout + result.stderr)
+            self.assertIn("edited revision=3", result.stdout)
+            saved = json.loads((work / "edited-envelope.json").read_text(encoding="utf8"))
+            self.assertEqual(saved["revision"], 3)
+            # Compare the saved business pages, including control bindings and confirmations,
+            # by logical id. Reordering is allowed, incidental edits are not.
+            original = json.loads((work / "desktop-envelope.json").read_text(encoding="utf8"))
+            business = lambda data: {p["id"]: p for p in data["config"]["pages"] if p["id"] != "apps"}
+            self.assertEqual(business(saved), business(original))
+            self.assertEqual(saved["config"]["settings"]["bottomNavPageIds"], ["apps", *pages])
+            self.assertEqual(saved["config"]["settings"]["background"]["presetId"], "grid")
+            self.assertEqual(saved["config"]["pages"][4]["background"]["presetId"], "lake")
+            if raster:
+                self.assertNotEqual((work / "edited.rgb").read_bytes(), (work / "apps.rgb").read_bytes())
+            # Both mutations are legal layouts. Even if the reader agrees with
+            # the writer, the original user intent must still be checked.
+            original_edit = (work / "edited.json").read_text(encoding="utf8")
+            for fault, code in (("target", 3), ("background", 4)):
+                broken = json.loads(original_edit)
+                desk = broken["pages"][4]
+                if fault == "target":
+                    desk["cards"][0]["pageId"] = "health"
+                else:
+                    desk["background"]["presetId"] = "dusk"
+                (work / "edited.json").write_text(json.dumps(broken, ensure_ascii=False), encoding="utf8")
+                for mode in ("edited-save", "edited-boot"):
+                    check = subprocess.run([str(binary), mode], cwd=work, env=env, capture_output=True,
+                                           text=True, encoding="utf8", errors="replace", timeout=20)
+                    self.assertEqual(check.returncode, code if mode == "edited-boot" else 0,
+                                     (fault, mode, check.stdout, check.stderr))
+                self.assertIn(f"desktop {fault} mismatch", check.stderr)
+            (work / "edited.json").write_text(original_edit, encoding="utf8")
+            (work / "edited-envelope.json").write_text(json.dumps(saved, ensure_ascii=False), encoding="utf8")
         if os.environ.get("FASTBEE_JC_EVIDENCE") and raster:
             evidence = Path(os.environ["FASTBEE_JC_EVIDENCE"]) / ("v3" if v3 else ".")
             evidence.mkdir(parents=True, exist_ok=True)
@@ -148,7 +217,11 @@ fs.writeFileSync('desktop.json', JSON.stringify(h.sanitizeConfig(config)));
         return work
 
     def test_v3_four_page_layout(self):
-        self.exercise_layout(raster=True, v3=True)
+        # Exercise persistence even on a minimal Native install without U8g2.
+        have_font = renderer_toolchain()[1] is not None
+        if os.environ.get("FASTBEE_LVGL_ARCHIVE"):
+            self.assertTrue(have_font, "LVGL regression requires the actual U8g2 library")
+        self.exercise_layout(raster=have_font, v3=True)
 
     def test_validate_save_and_cold_boot(self):
         self.exercise_layout(raster=False)
@@ -173,6 +246,8 @@ class ScreenRendererRasterTests(unittest.TestCase):
     def setUpClass(cls):
         compiler, library = renderer_toolchain()
         if library is None or compiler is None:
+            if os.environ.get("FASTBEE_LVGL_ARCHIVE"):
+                raise AssertionError("LVGL regression requires g++ and the U8g2 library")
             raise unittest.SkipTest("Requires g++ and installed U8g2 (or FASTBEE_U8G2_CLIB)")
 
         renderer_header = (ROOT / "src/screen/StripeRenderer.h").read_text(encoding="utf-8")
@@ -250,8 +325,10 @@ class ScreenRendererRasterTests(unittest.TestCase):
         cls.environment = dict(os.environ)
         cls.environment["PATH"] = str(Path(compiler).parent) + os.pathsep + cls.environment.get("PATH", "")
         extra = []
-        if os.environ.get("FASTBEE_LVGL_CACHE"):
-            cache = Path(os.environ["FASTBEE_LVGL_CACHE"]).resolve()
+        archive = os.environ.get("FASTBEE_LVGL_ARCHIVE")
+        cached = os.environ.get("FASTBEE_LVGL_CACHE")
+        if archive or cached:
+            cache = build_lvgl(directory, archive, cls.environment) if archive else Path(cached).resolve()
             json_header = next((ROOT / ".pio/libdeps").glob("*/ArduinoJson/src/ArduinoJson.h"))
             (directory / "esp_heap_caps.h").write_text("""
 #pragma once
@@ -282,6 +359,10 @@ void heap_caps_free(void*);
                              encoding="utf-8", errors="replace", timeout=60, env=self.environment)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         self.assertIn(group + " raster comparisons passed", run.stdout)
+        if group == "lvgl-reentry":
+            for size in ("480x480", "1024x600"):
+                self.assertIn(size + " reentries=1000", run.stdout)
+            print(run.stdout.strip())
 
     def test_every_visual_small_cards_and_final_row(self):
         self.run_group("visuals")
@@ -333,6 +414,11 @@ void heap_caps_free(void*);
 
     def test_navigation_menu_and_history_discontinuities(self):
         self.run_group("navigation-history")
+
+    @unittest.skipUnless(os.environ.get("FASTBEE_LVGL_ARCHIVE") or os.environ.get("FASTBEE_LVGL_CACHE"),
+                         "Run npm run test:screen-lvgl with the pinned archive")
+    def test_lvgl_reentry_and_pool_recovery(self):
+        self.run_group("lvgl-reentry")
 
     def test_desktop_icons_and_hit_areas(self):
         self.run_group("desktop")
@@ -457,9 +543,11 @@ void heap_caps_free(void* pointer) {
 
 #if FASTBEE_SCREEN_LVGL
 #include <esp_heap_caps.h>
+#include <lvgl.h>
 int deny = 0;
 unsigned attempts = 0;
 size_t heap_caps_get_free_size(unsigned caps) {
+    if (deny == 4 && fastbee_lv_pool && (caps & MALLOC_CAP_SPIRAM)) return 4096;
     return deny == 1 && (caps & MALLOC_CAP_INTERNAL) ? 8192 : 1024 * 1024;
 }
 size_t heap_caps_get_largest_free_block(unsigned caps) {
@@ -992,6 +1080,48 @@ void bars() {
     }
 }
 
+#if FASTBEE_SCREEN_LVGL
+void desktopReentry(int width, int height) {
+    std::vector<uint16_t> stripe(width*16+4,0xbeef);
+    LvglDesktop owner;
+    size_t expectedFree=0, peak=0;
+    for (unsigned n=0;n<1000;++n) {
+        const uint32_t now=0xffffff80u+n*260;
+        for (unsigned step=0;step<4;++step) {
+            owner.prepare(stripe.data()+2,width,16,0,now+step*45,true);
+            assert(owner.bytes()==98304 && owner.inset()==3-step);
+            assert(allocations.size()==1 && lv_is_initialized());
+            const int side=(width==480?68:96)-2*owner.inset();
+            const int y=height/3+owner.inset();
+            for (int col=0;col<4;++col) {
+                const int x=width*(2*col+1)/8-side/2;
+                for (int i=y/16;i<=(y+side-1)/16;++i)
+                    assert(owner.tile(x,y-i*16,side,0x149a+n%3));
+            }
+        }
+        // An accidental second renderer must never tear down the first one.
+        LvglDesktop other;
+        other.prepare(stripe.data()+2,width,16,0,now,true);
+        assert(!other.bytes() && !other.tile(0,0,40,0xff00));
+        other.end();
+        assert(lv_is_initialized() && owner.bytes()==98304);
+        assert(stripe[0]==0xbeef && stripe[1]==0xbeef &&
+               stripe[stripe.size()-2]==0xbeef && stripe.back()==0xbeef);
+        assert(std::any_of(stripe.begin(),stripe.end(),[](uint16_t c){return c!=0xbeef;}));
+        lv_mem_monitor_t m{};
+        lv_mem_monitor(&m);
+        assert(lv_mem_test()==LV_RESULT_OK);
+        if (!n) expectedFree=m.free_size;
+        assert(m.free_size==expectedFree && m.free_biggest_size>=32768);
+        peak=std::max(peak,m.max_used);
+        owner.end();
+        owner.end();
+        assert(!lv_is_initialized() && !fastbee_lv_pool && !owner.bytes() && allocations.empty());
+    }
+    std::printf("%dx%d reentries=1000 hostPeak=%zu stableFree=%zu\n",width,height,peak,expectedFree);
+}
+#endif
+
 template<int W, int H>
 void desktop(int count = 7) {
     auto s = scene(ScreenVisualType::NAVIGATION);
@@ -1063,11 +1193,11 @@ void desktop(int count = 7) {
     equalPixels(lake,raster<largefont::StripeRenderer,W,H>(s,H),"lake",H);
     const size_t baseline = renderer.bufferBytes();
 #if FASTBEE_SCREEN_LVGL
-    for (deny=1; deny<=3; ++deny) {
+    for (deny=1; deny<=4; ++deny) {
         const unsigned before = attempts;
         assert(renderer.render(s,"",error) && renderer.bufferBytes()==baseline);
         assert(renderer.render(s,"",error) && !renderer.animationDue(screenTime+45));
-        assert(attempts==before+(deny==3 ? 1 : 0));
+        assert(attempts==before+(deny>=3 ? 1 : 0));
         assert(!std::equal(lake.begin(),lake.end(),display.pixels.begin()+1));
         std::strcpy(page.backgroundPresetId, "solid");
         assert(renderer.render(s,"",error));
@@ -2300,6 +2430,12 @@ int main(int argc, char** argv) {
     else if (group == "preview") preview();
     else if (group == "osptek") osptekLayout();
     else if (group == "navigation-history") navigationHistory();
+#if FASTBEE_SCREEN_LVGL
+    else if (group == "lvgl-reentry") {
+        desktopReentry(480,480);
+        desktopReentry(1024,600);
+    }
+#endif
     else if (group == "desktop") {
         desktop<320,240>(); desktop<480,480>(); desktop<480,480>(4); desktop<800,480>(); desktop<1024,600>();
     }

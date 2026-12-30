@@ -123,6 +123,8 @@ assert.equal(new Set(CRITICAL_REGRESSION_CONTRACTS.map((contract) => contract.na
     CRITICAL_REGRESSION_CONTRACTS.length);
 
 const newlyRegisteredContractNames = [
+    'host regression discovery across subsystems',
+    'S3 and P4 editable desktop, touch targets and persistence',
     'panel navigation cancellation excludes genuine device request failures',
     'log route waits for concurrent flush and preserves lock ownership',
     'S3 fixed slab actual storage diagnostics',
@@ -147,7 +149,7 @@ for (const name of newlyRegisteredContractNames) {
         const missingRegisteredMarkerIssues = [];
         validateCriticalRegressionContracts(missingRegisteredMarkerIssues, (rel) => {
             const source = fs.readFileSync(path.join(__dirname, '..', rel), 'utf8');
-            return rel === file ? source.replace(marker, 'removed_new_contract_marker') : source;
+            return rel === file ? source.replaceAll(marker, 'removed_new_contract_marker') : source;
         });
         assert.ok(missingRegisteredMarkerIssues.some((issue) =>
             issue.includes(name) && issue.includes(marker)));
