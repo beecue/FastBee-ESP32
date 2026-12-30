@@ -7,6 +7,7 @@ import subprocess
 
 import camera_bsp
 import entry
+import lvgl_desktop
 import jc1060_host as host
 import jc1060_slot as slot
 import jc_dsi_patch
@@ -60,13 +61,16 @@ def inputs(libraries):
     return {**jc.inputs(ROOT, libraries), **{p.relative_to(ROOT).as_posix(): entry.sha(p) for p in fixed}}
 
 
-def prepare(work, tools, libraries, flags):
+def prepare(work, tools, libraries, flags, lvgl=None):
     includes = [ROOT / "include", ROOT / "src", *app.library_headers(
         libraries, entry.read(entry.HERE / "libraries.json")["common"])]
     app.verify_patches(work, libraries)
     check = work / "board_check.cpp"
     check.write_text(jc.PIN_CHECK, encoding="utf8")
     units = [*app.units(ROOT / "src"), *app.stage_onewire(work, app.third_party(includes[2:])), check]
+    if lvgl:
+        units.extend(lvgl_desktop.stage(lvgl, work / "lvgl"))
+        includes.append(work / "lvgl")
     for name in ("t", "tools"):
         (work / name).mkdir()
     shutil.copyfile(tools["constraints"], work / "tools/espidf.constraints.v5.5.txt")
@@ -85,6 +89,8 @@ def prepare(work, tools, libraries, flags):
     for name in ("board_check.cpp", "partitions.csv", "sdkconfig.defaults", "CMakeLists.txt",
                  "main/CMakeLists.txt", "components/framework-arduinoespressif32/CMakeLists.txt"):
         expected[name] = entry.sha(work / name)
+    if lvgl:
+        expected.update({"lvgl/" + name: sha for name, sha in entry.tree(work / "lvgl").items()})
     return dict(units=list(map(str, units)), dsi=dsi, expected=expected)
 
 
@@ -169,6 +175,7 @@ def main():
     parser.add_argument("--libraries", type=Path, required=True)
     parser.add_argument("--resume", type=Path, help="Same prepared work directory after an interrupted build")
     parser.add_argument("--cache-dir", type=Path, help="Dedicated empty parent for build objects")
+    parser.add_argument("--lvgl", type=Path, help="Opt in with the pinned LVGL 9.2.2 ZIP")
     args = parser.parse_args()
     entry.require_lock()
     entry.check_python()
@@ -176,6 +183,8 @@ def main():
     libraries = entry.local(args.libraries.resolve())
     flags = jc.options((ROOT / "platformio.ini").read_text(encoding="utf-8-sig"), True, True)
     flags.append("-DFASTBEE_JC_V3_APP=1")
+    if args.lvgl:
+        flags.extend(lvgl_desktop.FLAGS)
     before = inputs(libraries)
     out = entry.local(ROOT / "artifacts/jc1060" / entry.stamp())
     out.mkdir(parents=True)
@@ -187,6 +196,8 @@ def main():
             raise ValueError("Expected a private JC V3 build directory")
         plan = entry.read(work / "jc-plan.json")
         entry.validate_inputs(plan["inputs"], before)
+        if plan.get("flags") != flags:
+            raise ValueError("Cannot switch renderers during resume")
     else:
         work = entry.local(ROOT / "tmp" / ("fastbee-jv3-" + out.name))
         work.mkdir()
@@ -196,7 +207,8 @@ def main():
             raise ValueError("Build parent must be a real directory")
         build_dir = cache_dir / (work.name + "-build")
         build_dir.mkdir()
-        plan = dict(inputs=before, build_dir=str(build_dir), **prepare(work, tools, libraries, flags))
+        plan = dict(inputs=before, flags=flags, build_dir=str(build_dir),
+                    **prepare(work, tools, libraries, flags, args.lvgl))
         entry.save(work / "jc-plan.json", plan)
     # Build and check the filesystem before the expensive full application link.
     cache = work / "jc-fs.bin"

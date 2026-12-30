@@ -161,10 +161,12 @@ static void checkStarter(ScreenPanelManager& manager) {
 int main(int argc, char** argv) {
     assert(argc == 2);
     const std::string mode(argv[1]);
+    const bool desktop = mode == "desktop-save" || mode == "desktop-boot";
+    const char* envelopeFile = desktop ? "desktop-envelope.json" : "envelope.json";
     const char* path = ScreenPanelManager::CONFIG_FILE;
     JsonDocument input, normalized;
     String error;
-    assert(!deserializeJson(input, readFile("layout.json")));
+    assert(!deserializeJson(input, readFile(desktop ? "desktop.json" : "layout.json")));
     if (!ScreenPanelManager::validateConfig(input.as<JsonVariantConst>(), normalized, error)) {
         fprintf(stderr, "JC validation: %s\n", error.c_str());
         return 1;
@@ -173,10 +175,10 @@ int main(int argc, char** argv) {
     assert(measureJson(normalized) <= ScreenPanelManager::MAX_CONFIG_BYTES);
     auto& manager = ScreenPanelManager::instance();
     allowPanelNativeRuntimeDependencies() = true;
-    if (mode == "save") {
+    if (mode == "save" || mode == "desktop-save") {
         const auto before = g_mockFiles;
         assert(manager.initialize());
-        checkStarter(manager);
+        if (!desktop) checkStarter(manager);
         assert(g_mockFiles == before);
         using Result = ScreenPanelManager::SaveResult;
         if (manager.saveConfig(input.as<JsonVariantConst>(), 1, error) != Result::SAVED) {
@@ -192,14 +194,14 @@ int main(int argc, char** argv) {
         assert(!deserializeJson(envelope, bytes.c_str(), bytes.length()));
         assert(envelope["storageVersion"] == 1 && envelope["revision"] == 2);
         assert(envelope["config"].as<JsonVariantConst>() == normalized.as<JsonVariantConst>());
-        std::ofstream output("envelope.json", std::ios::binary);
+        std::ofstream output(envelopeFile, std::ios::binary);
         output.write(bytes.c_str(), bytes.length());
         output.close();
         assert(output);
         return 0;
     }
-    assert(mode == "boot");
-    g_mockFiles[path] = readFile("envelope.json").c_str();
+    assert(mode == "boot" || mode == "desktop-boot");
+    g_mockFiles[path] = readFile(envelopeFile).c_str();
     const auto before = g_mockFiles;
     assert(manager.initialize());
     JsonDocument loaded;
@@ -210,6 +212,33 @@ int main(int argc, char** argv) {
     assert(!manager.setActivePage("missing"));
     ScreenPanelSnapshot snapshot;
     ScreenPanelSnapshotCache cache;
+    if (desktop) {
+        assert(manager.getActiveSnapshot(snapshot, cache));
+        assert(snapshot.pageCount == 5 && snapshot.activePageIndex == 4 && snapshot.cardCount == 21);
+        const auto& page = snapshot.pages[4];
+        assert(page.cardCount == 4 && !strcmp(page.id, "apps"));
+        assert(!strcmp(page.backgroundPresetId, "dusk"));
+#ifdef FASTBEE_TEST_JC_RASTER
+        renderPage(snapshot, "apps");
+#endif
+        constexpr const char* icons[] = {"app-home", "app-line", "app-settings", "app-local-audio"};
+        for (unsigned i = 0; i < 4; ++i) {
+            const auto& entry = snapshot.cards[page.firstCard + i];
+            assert(entry.kind == ScreenCardKind::PAGE_LINK && entry.interactive);
+            assert(!strcmp(entry.iconId, icons[i]) && !strcmp(entry.targetPageId, snapshot.pages[i].id));
+            assert(!entry.controlRef[0] && !entry.systemActionId[0]);
+            assert(manager.setActivePage(entry.targetPageId));
+            assert(manager.getActiveSnapshot(snapshot, cache) && snapshot.activePageIndex == i);
+#ifdef FASTBEE_TEST_JC_RASTER
+            renderPage(snapshot, (std::string("apps-") + snapshot.pages[i].id).c_str());
+#endif
+            assert(manager.setActivePage("apps"));
+            assert(manager.getActiveSnapshot(snapshot, cache) && snapshot.activePageIndex == 4);
+        }
+        assert(g_mockFiles == before && cache.rebuildCount() == 1);
+        printf("JC desktop revision=%u cards=%u normalized=%zu\n", revision, snapshot.cardCount, measureJson(normalized));
+        return 0;
+    }
     for (size_t index = 0; index < 5; ++index) {
         if (index) assert(manager.setActivePage(snapshot.bottomNavPageIds[index].data()));
         assert(manager.getActiveSnapshot(snapshot, cache));

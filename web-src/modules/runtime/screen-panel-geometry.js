@@ -7,6 +7,7 @@
     if (typeof AppState === 'undefined') return;
     var h = AppState._screenPanelModelHelpers;
     var edge = 8;
+    const blockedNotice = '请保留 8 px 间距，已停在上一个可用位置';
     // Share one set of line drawings across the library, page list and canvas.
     // Paths are local constants, never values supplied by a layout or sensor.
     var paths = {
@@ -88,7 +89,7 @@
     function minimum(card, size) {
         var min = h.minimumCardSize(card);
         // Keep small displays and existing compact voice buttons editable.
-        var target = recommended[card.kind];
+        var target = !h.isApp(card) && recommended[card.kind];
         if (target && size.width >= 480 && size.height >= 480 &&
             !(card.kind === 'voice-chat' && card.rect && card.rect.h < 148)) {
             return { w: target[0], h: target[1] };
@@ -351,7 +352,7 @@
                 art.innerHTML = '<label>' + (mode === 'page' ? '点阵背景' : '点阵角标') +
                     ' · 16×16 PNG<input id="sp-art-file" type="file" accept="image/png"></label>' +
                     '<label><input type="checkbox"> 居中裁剪</label><label><input type="checkbox"> 提取亮色</label>' +
-                    '<small>用强调色绘制，透明区域保留。先选处理方式再选图。</small>';
+                    '<small>使用强调色并保留透明区域。先选处理方式再选图。</small>';
                 var fileInput = art.querySelector('input'), flags = art.querySelectorAll('[type=checkbox]');
                 fileInput.onchange = async () => {
                     var file = fileInput.files[0], loadId = model.loadId;
@@ -362,7 +363,7 @@
                         var bits = await convertArt(file, flags[0].checked, flags[1].checked);
                         if (active()) change(target => { target.pixelArt = bits; });
                     } catch (_) {
-                        if (active()) this._spSetMessage('请选用不超过 1 MiB、宽高均不超过 2048 的有效 PNG', 'error');
+                        if (active()) this._spSetMessage('请选择有效 PNG，最大 1 MiB、2048 × 2048', 'error');
                     }
                 };
                 if (item.pixelArt) {
@@ -382,18 +383,18 @@
 
         _spPageIcon(page, config) {
             if (page.id === '__more__') return this._spIcon('more');
-            var kinds = page.cards.map(card => card.kind);
-            var primary = ['voice-chat', 'motor', 'local-audio'].find(kind => kinds.includes(kind));
-            if (primary) return this._spIcon(primary);
-            if (page.id === config.settings.homePageId) return this._spIcon('home');
-            if (kinds.includes('line')) return this._spIcon('line');
-            return this._spIcon(kinds.some(kind => h.SYSTEM_ACTION_KINDS.includes(kind)) ? 'settings' : 'page');
+            return this._spIcon(h.pageIcon(page, config));
         },
 
         _spMountTools(root) {
+            ['sp-background-id', 'sp-page-background'].forEach(id => {
+                var select = screenElement(id);
+                select.add(new Option('暮山 · 深色', 'dusk'));
+                select.add(new Option('月湖 · 深色', 'lake'));
+            });
             var presets = screenElement('sp-page-preset');
             Object.keys(layouts).forEach(key => presets.add(new Option(layouts[key], key)));
-            root.querySelector('.sp-canvas-stage').insertAdjacentHTML('beforebegin', "<div class=\"sp-edit-tools\" role=\"group\" aria-label=\"画布编辑\"><button id=\"sp-multi\" type=\"button\" class=\"fb-btn fb-btn-sm\" aria-pressed=\"false\" title=\"逐个点击或在空白处框选，也可按 Ctrl 或 Shift 多选\">多选</button><button id=\"sp-copy\" type=\"button\" class=\"fb-btn fb-btn-sm\" disabled>复制</button><button id=\"sp-paste\" type=\"button\" class=\"fb-btn fb-btn-sm\" disabled>粘贴</button><select id=\"sp-zoom\" aria-label=\"画布缩放\"><option value=\"0.75\">75%</option><option value=\"1\" selected>适合窗口</option><option value=\"1.25\">125%</option><option value=\"1.5\">150%</option><option value=\"2\">200%</option></select><button id=\"sp-fullscreen\" type=\"button\" class=\"fb-btn fb-btn-sm\">全屏预览</button></div>");
+            root.querySelector('.sp-canvas-stage').insertAdjacentHTML('beforebegin', "<div class=\"sp-edit-tools\" role=\"group\" aria-label=\"画布编辑\"><button id=\"sp-multi\" type=\"button\" class=\"fb-btn fb-btn-sm\" aria-pressed=\"false\" title=\"点击或框选，也可用 Ctrl 或 Shift 多选\">多选</button><button id=\"sp-copy\" type=\"button\" class=\"fb-btn fb-btn-sm\" disabled>复制</button><button id=\"sp-paste\" type=\"button\" class=\"fb-btn fb-btn-sm\" disabled>粘贴</button><select id=\"sp-zoom\" aria-label=\"画布缩放\"><option value=\"0.75\">75%</option><option value=\"1\" selected>适合窗口</option><option value=\"1.25\">125%</option><option value=\"1.5\">150%</option><option value=\"2\">200%</option></select><button id=\"sp-fullscreen\" type=\"button\" class=\"fb-btn fb-btn-sm\">全屏预览</button></div>");
             screenElement('sp-page-properties').querySelector('h3').insertAdjacentHTML('afterend', "<label class=\"sp-field-stack\">页面旋转<select id=\"sp-rotation\"><option value=\"0\">0°</option><option value=\"90\">90°</option><option value=\"180\">180°</option><option value=\"270\">270°</option></select></label>");
             var geometry = screenElement('sp-geometry');
             geometry.insertAdjacentHTML('beforeend', '<label class="sp-checkbox"><input type="checkbox" id="sp-ratio">等比缩放</label>' +
@@ -490,7 +491,7 @@
 
         _spMountInspector() {
             var host = screenElement('sp-component-inspector');
-            if (host && !host.children.length) host.innerHTML = " <div id=\"sp-inspector-empty\" class=\"sp-inspector-empty\">选择画布组件设置属性</div> <form id=\"sp-inspector-form\" class=\"fb-hidden\" novalidate> <div class=\"sp-inspector-heading\"> <div><span id=\"sp-inspector-kind\" class=\"fb-tag fb-tag-primary\">组件</span></div> <button id=\"sp-card-delete\" type=\"button\" class=\"fb-btn fb-btn-sm fb-text-danger\">删除</button> </div> <label class=\"sp-field-stack\">名称 <input id=\"sp-card-title\" type=\"text\" maxlength=\"64\" autocomplete=\"off\"> </label> <label id=\"sp-source-field\" class=\"sp-field-stack\">数据来源 <select id=\"sp-card-source\"></select> </label> <div id=\"sp-bar-sources-field\" class=\"sp-field-stack fb-hidden\"> <label>对比来源 2<select id=\"sp-card-source-1\"></select></label> <label>对比来源 3<select id=\"sp-card-source-2\"></select></label> <label>对比来源 4<select id=\"sp-card-source-3\"></select></label> </div> <label id=\"sp-control-field\" class=\"sp-field-stack fb-hidden\">控制来源 <select id=\"sp-card-control\"></select> </label> <label id=\"sp-page-link-field\" class=\"sp-field-stack fb-hidden\">目标页面 <select id=\"sp-card-target-page\"></select> </label>  <label id=\"sp-display-field\" class=\"sp-field-stack\">显示形式 <select id=\"sp-card-display\"></select> </label> <div id=\"sp-motor-fields\" class=\"sp-inspector-grid fb-hidden\"> <label>初始速度<input id=\"sp-motor-speed\" type=\"number\" min=\"0\" max=\"65535\" value=\"50\"></label> <label>初始脉冲<input id=\"sp-motor-pulse\" type=\"number\" min=\"0\" max=\"65535\" value=\"1600\"></label> <label>速度步长<input id=\"sp-motor-speed-step\" type=\"number\" min=\"1\" max=\"65535\" value=\"1\"></label> <label>脉冲步长<input id=\"sp-motor-pulse-step\" type=\"number\" min=\"1\" max=\"65535\" value=\"100\"></label> </div> <div id=\"sp-numeric-fields\" class=\"sp-inspector-grid\"> <label>单位<input id=\"sp-card-unit\" type=\"text\" maxlength=\"16\"></label> <label>小数位<input id=\"sp-card-precision\" type=\"number\" min=\"0\" max=\"6\" value=\"1\"></label> <label>下限<input id=\"sp-card-min\" type=\"number\" step=\"any\" value=\"0\"></label> <label>上限<input id=\"sp-card-max\" type=\"number\" step=\"any\" value=\"100\"></label> <label id=\"sp-card-step-field\" class=\"fb-hidden\">步长<input id=\"sp-card-step\" type=\"number\" step=\"any\" value=\"1\"></label> <label id=\"sp-card-initial-field\" class=\"fb-hidden\">初始值<input id=\"sp-card-initial\" type=\"number\" step=\"any\" value=\"0\"></label> </div> <label id=\"sp-size-field\" class=\"sp-field-stack\">尺寸 <select id=\"sp-card-size\"><option value=\"small\">小</option><option value=\"wide\">宽</option><option value=\"large\">大</option></select> </label> <label id=\"sp-confirm-field\" class=\"sp-checkbox fb-hidden\"><input id=\"sp-card-confirm\" type=\"checkbox\">执行前确认</label> </form>";
+            if (host && !host.children.length) host.innerHTML = " <div id=\"sp-inspector-empty\" class=\"sp-inspector-empty\">选择画布组件设置属性</div> <form id=\"sp-inspector-form\" class=\"fb-hidden\" novalidate> <div class=\"sp-inspector-heading\"> <div><span id=\"sp-inspector-kind\" class=\"fb-tag fb-tag-primary\">组件</span></div> <button id=\"sp-card-delete\" type=\"button\" class=\"fb-btn fb-btn-sm fb-text-danger\">删除</button> </div> <label class=\"sp-field-stack\">名称 <input id=\"sp-card-title\" type=\"text\" maxlength=\"64\" autocomplete=\"off\"></label> <label id=\"sp-source-field\" class=\"sp-field-stack\">数据来源 <select id=\"sp-card-source\"></select></label> <div id=\"sp-bar-sources-field\" class=\"sp-field-stack fb-hidden\"> <label>对比来源 2<select id=\"sp-card-source-1\"></select></label> <label>对比来源 3<select id=\"sp-card-source-2\"></select></label> <label>对比来源 4<select id=\"sp-card-source-3\"></select></label> </div> <label id=\"sp-control-field\" class=\"sp-field-stack fb-hidden\">控制来源 <select id=\"sp-card-control\"></select></label> <label id=\"sp-page-link-field\" class=\"sp-field-stack fb-hidden\">目标页面 <select id=\"sp-card-target-page\"></select></label>  <label id=\"sp-display-field\" class=\"sp-field-stack\">显示形式 <select id=\"sp-card-display\"></select></label> <div id=\"sp-motor-fields\" class=\"sp-inspector-grid fb-hidden\"> <label>初始速度<input id=\"sp-motor-speed\" type=\"number\" min=\"0\" max=\"65535\" value=\"50\"></label> <label>初始脉冲<input id=\"sp-motor-pulse\" type=\"number\" min=\"0\" max=\"65535\" value=\"1600\"></label> <label>速度步长<input id=\"sp-motor-speed-step\" type=\"number\" min=\"1\" max=\"65535\" value=\"1\"></label> <label>脉冲步长<input id=\"sp-motor-pulse-step\" type=\"number\" min=\"1\" max=\"65535\" value=\"100\"></label> </div> <div id=\"sp-numeric-fields\" class=\"sp-inspector-grid\"> <label>单位<input id=\"sp-card-unit\" type=\"text\" maxlength=\"16\"></label> <label>小数位<input id=\"sp-card-precision\" type=\"number\" min=\"0\" max=\"6\" value=\"1\"></label> <label>下限<input id=\"sp-card-min\" type=\"number\" step=\"any\" value=\"0\"></label> <label>上限<input id=\"sp-card-max\" type=\"number\" step=\"any\" value=\"100\"></label> <label id=\"sp-card-step-field\" class=\"fb-hidden\">步长<input id=\"sp-card-step\" type=\"number\" step=\"any\" value=\"1\"></label> <label id=\"sp-card-initial-field\" class=\"fb-hidden\">初始值<input id=\"sp-card-initial\" type=\"number\" step=\"any\" value=\"0\"></label> </div> <label id=\"sp-size-field\" class=\"sp-field-stack\">尺寸 <select id=\"sp-card-size\"></select></label> <label id=\"sp-confirm-field\" class=\"sp-checkbox fb-hidden\"><input id=\"sp-card-confirm\" type=\"checkbox\">执行前确认</label> </form>";
             if (host && !screenElement('sp-card-x')) {
                 host.querySelector('form').insertAdjacentHTML('beforeend', '<fieldset class="sp-geometry"><legend>位置与尺寸 · px</legend><div class="sp-inspector-grid">' + [['x', '横向位置'], ['y', '纵向位置'], ['w', '宽度'], ['h', '高度']].map(function(pair) {
                     return '<label>' + pair[1] + '<input id="sp-card-' + pair[0] + '" type="number" min="' + (pair[0] === 'x' || pair[0] === 'y' ? '0' : '1') + '" step="1"></label>';
@@ -559,7 +560,7 @@
 
         _spPageLocked() {
             if (!this._spCurrentPage().cards.some(card => card.editorLocked)) return false;
-            this._spSetLayoutError('请先解除组件位置锁定，再重新排版');
+            this._spSetLayoutError('请先解除位置锁定');
             return true;
         },
 
@@ -669,7 +670,7 @@
                 changes.set(item.card, h.unrotateRect(rect, size, page.rotation));
             });
             if (!this._spBatchFits(page, changes)) {
-                this._spSetLayoutError('请解除选区锁定，检查最小尺寸和 8 px 间距'); return;
+                this._spSetLayoutError('请检查位置锁、最小尺寸和 8 px 间距'); return;
             }
             if (items.some(item => !same(item.card.rect, changes.get(item.card)))) this._spMutate(() => {
                 changes.forEach((rect, card) => { card.rect = rect; if (direction >= 8) card.size = 'custom'; });
@@ -783,7 +784,7 @@
             fit(rect, size);
             if (!this._spCanPlace(page, card, rect)) {
                 if (commit) writeRect(card.rect);
-                this._spSetLayoutError('请保留 8 px 间距，已保留上一个可用位置');
+                this._spSetLayoutError(blockedNotice);
                 return true;
             }
             this._spSetLayoutError('');
@@ -975,7 +976,7 @@
                 }
             } else p.blocked = !this._spCanPlace(page, card, rect);
             p.element.classList.toggle('is-invalid', p.blocked);
-            if (p.blocked) { notice('请保留 8 px 间距，已停在上一个可用位置'); return; }
+            if (p.blocked) { notice(blockedNotice); return; }
             p.last = rect;
             p.element.classList.toggle('is-aligning', page.cards.some(function(other) {
                 var r = other.rect;
@@ -1009,7 +1010,7 @@
                 });
             } else this._spRenderAll();
             if (valid && !p.moved) this._spOpenProperties(false);
-            if (valid && p.blocked) notice('已停在上一个可用位置 · 保留 8 px 间距');
+            if (valid && p.blocked) notice(blockedNotice);
         }
     };
     if (typeof AppState.registerModule === 'function') AppState.registerModule('screen-panel-geometry', methods);

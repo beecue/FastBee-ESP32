@@ -54,7 +54,66 @@ const detail = helpers.normalizeConfig({ pages: [{ id: 'system', layoutMode: 'te
   cards: ['brightness', 'sleep-time', 'touch-beep', 'confirm-idle', 'sleep'].map((kind, index) => ({ id: 'system-' + index, kind })) }] });
 helpers.layoutTemplatePage(detail.pages[0], detail, layoutContext);
 
-process.stdout.write(JSON.stringify({ dense: check(dense.pages[0]), stale: check(stale.pages[0]), detail: check(detail.pages[0]) }));
+const assert = require('node:assert/strict');
+const semantic = helpers.defaultConfig();
+semantic.pages = ['clock','brightness','line','local-audio','motor'].map((kind,i) =>
+  ({id: i ? 'p'+i : 'home', title:'同名', cards:[{kind}]}));
+const picked = helpers.buildPageTemplate('desktop',semantic,[],{width:480,height:480},0,'desk');
+assert.equal(picked.cards.map(c=>c.iconId).join(','),'app-home,app-settings,app-line,app-local-audio,app-control');
+assert.equal(helpers.validateConfig({...semantic,pages:[]},{
+  _spEnsureModel:()=>({}), _spLimits:()=>({})
+}).errors[0], '至少保留一个页面');
+let desktops = 0;
+for (const [width, height] of [[320,240], [240,320], [480,480], [800,480], [1024,600]]) {
+  for (let n = 1; n <= 7; ++n) {
+    const config = helpers.defaultConfig();
+    config.pages = Array.from({length:n}, (_,i) => ({...config.pages[0], id:i?'p'+i:'home', title:'同名'}));
+    const before = JSON.stringify(config);
+    const page = helpers.buildPageTemplate('desktop', config, [], {width,height}, 0, 'desk');
+    helpers.layoutTemplatePage(page,config,{_spReferenceSize:()=>({width,height})});
+    assert.equal(JSON.stringify(config), before);
+    assert.equal(page.cards.length, n);
+    assert.equal(page.layoutMode, 'canvas');
+    assert.equal(check(page).nonOverlapping, true);
+    config.pages.push(page);
+    const wire = helpers.sanitizeConfig(config);
+    const loaded = helpers.normalizeConfig(wire);
+    const restored = loaded.pages[n];
+    const limits = {maxPages:8, maxCardsPerPage:12, maxCards:24};
+    const validation = {
+      _spEnsureModel: () => ({config:loaded, choices:[], displays:[]}),
+      _spLimits: () => limits, _spReferenceSize: p => p.canvas,
+      _spEnsurePageRects: p => helpers.ensurePageRects(p, loaded, validation),
+    };
+    const errors = () => helpers.validateConfig(loaded, validation).errors;
+    assert.equal(errors().join(), '');
+    const valid = JSON.stringify(loaded);
+    limits.maxCards = n - 1;
+    assert.ok(errors().some(message => message.includes('组件总数超过')));
+    limits.maxCards = 24;
+    restored.cards[0].targetPageId = 'missing';
+    assert.ok(errors().some(message => message.includes('有效目标页')));
+    restored.cards[0].targetPageId = 'home';
+    assert.equal(JSON.stringify(loaded), valid);
+    assert.equal(wire.settings.homePageId, 'home');
+    assert.equal(wire.pages[n].background.presetId, 'dusk');
+    loaded.settings.background.presetId = 'lake';
+    assert.equal(helpers.sanitizeConfig(loaded).settings.background.presetId, 'lake');
+    for (const [index, card] of restored.cards.entries()) {
+      const {x,y,w,h} = card.rect;
+      assert.ok([x,y,w,h].every(v => v % 8 === 0));
+      assert.ok(x >= 8 && y >= 8 && x+w <= width-8 && y+h <= height-8);
+      assert.ok(w >= 72 && h >= 56 && h * (1 - Math.min(.3,72/height)) >= 44);
+      assert.equal(card.kind, 'page-link');
+      assert.equal(card.targetPageId, config.pages[index].id);
+      assert.equal(card.iconId, page.cards[index].iconId);
+      assert.ok(Object.hasOwn(helpers.appIcons, card.iconId));
+      assert.ok(!card.controlRef && !card.sourceRef && !card.systemActionId);
+    }
+    ++desktops;
+  }
+}
+process.stdout.write(JSON.stringify({ desktops, dense: check(dense.pages[0]), stale: check(stale.pages[0]), detail: check(detail.pages[0]) }));
 """
 
 
@@ -70,6 +129,9 @@ class ScreenPanelLayoutTests(unittest.TestCase):
     def test_dense_template_cards_fit_above_navigation_footer_without_overlap(self):
         self.assertTrue(self.results["dense"]["withinContent"])
         self.assertTrue(self.results["dense"]["nonOverlapping"])
+
+    def test_desktop_roundtrip_and_touch_size(self):
+        self.assertEqual(self.results["desktops"], 35)
 
     def test_existing_overlapping_template_rects_are_rebuilt(self):
         self.assertTrue(self.results["stale"]["withinContent"])

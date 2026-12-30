@@ -514,7 +514,13 @@ assert(!volume.feedback&&m.writes==writes&&pages==previousPages&&taps==previousT
         renderer = (ROOT / 'src/screen/StripeRenderer.h').read_text(encoding='utf-8')
         header = (ROOT / 'include/core/ScreenPanelManager.h').read_text(encoding='utf-8')
         types = scene_types(header)
-        action = 'bool actionHitTest(const ScreenPanelSnapshot& snapshot, const ScreenPanelCardSnapshot& card, uint16_t x, uint16_t y) const' + block(renderer, 'bool actionHitTest(')
+        def method(signature):
+            start = renderer.index(signature)
+            return renderer[start:renderer.index('{', start)] + block(renderer, signature)
+
+        action = (method('static PixelRect navigationButton(') +
+                  renderer[renderer.index('struct AppIcon {'):renderer.index('void drawApp(')] +
+                  method('bool actionHitTest('))
         self.compile_run(r'''
 #include <algorithm>
 #include <array>
@@ -532,11 +538,20 @@ struct Renderer{
  int _width=480,_height=480; PixelRect fixed{16,16,448,208};
  PixelRect cardBounds(const ScreenPanelSnapshot&, const ScreenPanelCardSnapshot&) const { return fixed; }
  NumericControlHit numericControlHitTest(const ScreenPanelSnapshot&, const ScreenPanelCardSnapshot&, uint16_t, uint16_t) const { return NumericControlHit::NONE; }
- static PixelRect navigationButton(const PixelRect& r){return r;}
+ static __RGB565__
  __ACTION_METHOD__
 };
 int main(){
  ScreenPanelSnapshot snapshot; ScreenPanelCardSnapshot card; Renderer r;
+ card.kind=ScreenCardKind::PAGE_LINK; card.visualType=ScreenVisualType::NAVIGATION;
+ assert(!r.actionHitTest(snapshot,card,120,40));
+ assert(r.actionHitTest(snapshot,card,120,194));
+ std::strcpy(card.iconId,"app-unknown");
+ assert(!r.actionHitTest(snapshot,card,120,40));
+ std::strcpy(card.iconId,"app-control");
+ assert(r.actionHitTest(snapshot,card,120,40));
+ assert(!r.actionHitTest(snapshot,card,15,40));
+ // Leaving the same icon on a data or control card cannot enlarge its target.
  card.kind=ScreenCardKind::DATA; card.visualType=ScreenVisualType::VALUE; assert(!r.actionHitTest(snapshot,card,120,80));
  card.kind=ScreenCardKind::CHART; card.visualType=ScreenVisualType::LINE;
  // F6: a trend chart's whole surface selects the nearest plotted sample;
@@ -560,7 +575,8 @@ int main(){
  const auto forward=layout.direction(0);
  assert(!r.actionHitTest(snapshot,card,forward.x+forward.w+5,forward.y+20));
 }
-'''.replace('__TYPES__', types).replace('__ACTION_METHOD__', action), [ROOT / 'test/mocks', ROOT / 'include'])
+'''.replace('__TYPES__', types).replace('__RGB565__', method('constexpr uint16_t rgb565('))
+           .replace('__ACTION_METHOD__', action), [ROOT / 'test/mocks', ROOT / 'include'])
 
     def test_line_chart_tap_writes_nearest_sample_sequence(self):
         runtime = (ROOT / 'src/screen/ScreenRuntime.cpp').read_text(encoding='utf-8')

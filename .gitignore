@@ -120,6 +120,14 @@ managed_components/
 !/data/www/assets/logo.png
 !/data/www/assets/favicon.ico
 
+# Screen renderer captures and local GUI component archives
+/scripts/screen-probe/*.zip
+/scripts/screen-probe/*.rgb565
+/scripts/screen-probe/*.rgb
+/scripts/screen-probe/build/
+/scripts/screen-probe/CMakeFiles/
+/scripts/screen-probe/CMakeCache.txt
+
 # Temporary files
 /tmp/
 

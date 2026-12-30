@@ -24,6 +24,9 @@
 #include "screen/WeatherStatusText.h"
 #include "screen/PanelStatusText.h"
 #include "screen/ScreenThemeVocabulary.h"
+#if FASTBEE_SCREEN_LVGL
+#include "screen/LvglDesktop.h"
+#endif
 #if FASTBEE_ENABLE_SD_BACKGROUND
 #include "screen/SdBackground.h"
 #endif
@@ -148,6 +151,66 @@ public:
             std::fill(_pixels + static_cast<size_t>(localY) * _width,
                       _pixels + static_cast<size_t>(localY + 1U) * _width,
                       color);
+        }
+    }
+
+    uint16_t stripeY() const { return _stripeY; }
+
+    // Intersect the wallpaper contours with the current scanline. The entire
+    // image is described by three silhouettes and two palettes in flash.
+    void landscape(uint16_t base, bool lake = false) {
+        static constexpr uint8_t ridge[][17] = {
+            {56, 52, 57, 60, 58, 62, 64, 63, 58, 56, 51, 54, 50, 53, 57, 58, 54},
+            {61, 63, 67, 65, 62, 65, 69, 70, 67, 68, 63, 61, 63, 60, 56, 59, 58},
+            {66, 68, 72, 73, 71, 73, 75, 77, 76, 72, 71, 68, 66, 68, 65, 64, 61}
+        };
+        static constexpr uint16_t colors[] = {rgb565(55, 53, 94), rgb565(33, 39, 72), rgb565(15, 24, 47)};
+        static constexpr uint16_t jade[] = {rgb565(30, 104, 119), rgb565(12, 69, 86), rgb565(8, 33, 53)};
+        const auto* layers = lake ? jade : colors;
+        const uint16_t sky = lake ? rgb565(17, 87, 109) : rgb565(40, 68, 113);
+        const uint16_t horizon = lake ? rgb565(74, 147, 148) : rgb565(96, 73, 119);
+        for (unsigned row = 0; row < _stripeHeight; ++row) {
+            const int t = (_stripeY + row) * 1000 / _fullHeight;
+            const auto shade = t < 400 ? blend565(sky, base, t * 255 / 400)
+                                       : blend565(horizon, sky, std::min(t - 400, 180) * 255 / 180);
+            auto* line = _pixels + size_t(row) * _width;
+            if (lake && t >= 670) {
+                const int depth = t - 670;
+                const auto water = blend565(jade[2], sky, depth * 255 / 330);
+                std::fill(line, line + _width, water);
+                if (depth % 17 < 3) {
+                    const int center = _width * (76 + depth % 9) / 100;
+                    const int span = _width * (1 + depth % 5) / 100;
+                    std::fill(line + center - span, line + center + span, blend565(horizon, water, 70));
+                }
+                continue;
+            }
+            std::fill(line, line + _width, t >= 770 ? layers[2] : shade);
+            if (t < 500 || t >= 770) continue;
+            for (unsigned layer = 0; layer < 3; ++layer) {
+                for (int i = 0; i < 16; ++i) {
+                    const int a = ridge[layer][i] * 10, b = ridge[layer][i + 1] * 10;
+                    if (t < std::min(a, b)) continue;
+                    int left = i * _width / 16, right = (i + 1) * _width / 16;
+                    if (t < std::max(a, b)) {
+                        const int cross = left + (right - left) * (t - a) / (b - a);
+                        if (a < b) right = cross;
+                        else left = cross;
+                    }
+                    if (lake) std::fill(line + _width - right, line + _width - left, layers[layer]);
+                    else std::fill(line + left, line + right, layers[layer]);
+                }
+            }
+        }
+        if (lake) {
+            const int radius = std::min(_width, _fullHeight) / 26;
+            const int x = _width * 4 / 5, y = _fullHeight / 11;
+            circle(x, y, radius, rgb565(157, 211, 209), true);
+            circle(x - radius / 3, y - radius / 3, radius * 4 / 5, blend565(sky, base, 54), true);
+            static constexpr uint8_t stars[][2] = {{7, 17}, {13, 9}, {27, 19}, {44, 6}, {58, 14},
+                                                     {69, 7}, {71, 16}, {86, 12}, {93, 21}};
+            for (const auto& star : stars)
+                pixel(_width * star[0] / 100, _fullHeight * star[1] / 100, rgb565(97, 154, 162));
         }
     }
 
@@ -488,6 +551,9 @@ public:
     }
 
     void end() {
+#if FASTBEE_SCREEN_LVGL
+        _desktop.end();
+#endif
 #if FASTBEE_ENABLE_SD_BACKGROUND
         _background.reset();
 #endif
@@ -504,13 +570,23 @@ public:
 
     ~StripeRenderer() { end(); }
 
+    size_t bufferBytes() const {
+        size_t bytes = _bufferBytes;
+#if FASTBEE_SCREEN_LVGL
+        bytes += _desktop.bytes();
+#endif
 #if FASTBEE_ENABLE_SD_BACKGROUND
-    size_t bufferBytes() const { return _bufferBytes + _background.bytes(); }
+        bytes += _background.bytes();
+#endif
+        return bytes;
+    }
+#if FASTBEE_SCREEN_LVGL
+    bool animationDue(uint32_t now) const { return _desktop.due(now); }
+#endif
+#if FASTBEE_ENABLE_SD_BACKGROUND
     bool pollSdBackground(uint32_t now, bool sleeping) {
         return _background.poll(now, _width, _height, sleeping);
     }
-#else
-    size_t bufferBytes() const { return _bufferBytes; }
 #endif
     uint16_t width() const { return _width; }
     uint16_t height() const { return _height; }
@@ -671,19 +747,44 @@ public:
             std::min<uint8_t>(snapshot.activePageIndex, snapshot.pageCount - 1U);
         const ScreenPanelPageSnapshot* page = snapshot.pageCount > 0
             ? &snapshot.pages[pageIndex] : nullptr;
-        const Palette safety = paletteFor(
-            page && page->themeId[0] ? page->themeId : snapshot.themeId);
+        const char* theme = page && page->themeId[0] ? page->themeId : snapshot.themeId;
+        const Palette safety = paletteFor(theme);
         Palette palette = safety;
         if (page) applyPanelPalette(palette, page->palette);
+        const char* background = page && page->backgroundPresetId[0]
+            ? page->backgroundPresetId : snapshot.backgroundPresetId;
+        const bool gradient = background && !strcmp(background, kScreenBackgroundSoftGradient);
+        const bool lake = !strcmp(background, kScreenBackgroundLake);
+        const bool wallpaper = lake || !strcmp(background, kScreenBackgroundDusk);
+        const bool dark = !strcmp(theme, kScreenThemeDark);
+        bool apps = false;
+        if (page && (gradient || wallpaper) && dark) {
+            for (unsigned i = page->firstCard; i < page->firstCard + page->cardCount && i < snapshot.cardCount; ++i) {
+                const auto& card = snapshot.cards[i];
+                if (card.kind == ScreenCardKind::PAGE_LINK && appIcon(card.iconId)) {
+                    apps = true;
+                    break;
+                }
+            }
+        }
 #if FASTBEE_RGB_SCAN_TELEMETRY == 1 && (FASTBEE_BOARD_OSPTEK_4PRO || FASTBEE_RGB_REQUIRE_BOUNCE)
         _weatherVisible = false;
+#endif
+#if FASTBEE_SCREEN_LVGL
+        if (apps && wallpaper) {
+            _desktop.prepare(_buffer, _width, _lines, pageIndex, millis(),
+                             !faultFlags && !_pressedCard[0] && !_navigationOpen &&
+                             !(confirmationCardId && confirmationCardId[0]));
+        } else {
+            _desktop.end();
+        }
 #endif
         for (uint16_t stripeY = 0; stripeY < _height; stripeY += _lines) {
             const uint16_t stripeHeight = std::min<uint16_t>(_lines, _height - stripeY);
             StripeCanvas canvas(_buffer, _width, _height, stripeY, stripeHeight);
-            const char* background = page && page->backgroundPresetId[0]
-                ? page->backgroundPresetId : snapshot.backgroundPresetId;
-            if (background && strcmp(background, kScreenBackgroundSoftGradient) == 0) {
+            if (dark && (wallpaper || apps)) {
+                canvas.landscape(palette.background, lake);
+            } else if (gradient) {
                 canvas.gradient(palette.background, palette.backgroundAlt);
             } else {
                 canvas.clear(palette.background);
@@ -843,7 +944,9 @@ public:
                        const ScreenPanelCardSnapshot& card,
                        uint16_t x, uint16_t y) const {
         const PixelRect bounds = cardBounds(snapshot, card);
-        if (card.kind == ScreenCardKind::PAGE_LINK) return screenRectContains(navigationButton(bounds), x, y);
+        if (card.kind == ScreenCardKind::PAGE_LINK) {
+            return screenRectContains(appIcon(card.iconId) ? bounds : navigationButton(bounds), x, y);
+        }
         if (card.visualType == ScreenVisualType::MOTOR_CONTROL) {
             if (!card.controlRef[0]) return false;
             const ScreenMotorLayout layout{bounds};
@@ -1328,6 +1431,12 @@ private:
         // existing pixel clipping instead of dropping visible overflow.
         if (rect.h >= 96 && !canvas.intersectsRows(rect.y,
                 static_cast<int32_t>(rect.y) + rect.h)) return;
+        if (card.kind == ScreenCardKind::PAGE_LINK) {
+            if (const auto* icon = appIcon(card.iconId)) {
+                drawApp(canvas, card, rect, inherited, *icon);
+                return;
+            }
+        }
 #if FASTBEE_JC_V3_APP
         if (card.kind == ScreenCardKind::SYSTEM && !strcmp(card.systemActionId, "jc-snapshot")) {
             canvas.roundedRect(rect.x, rect.y, rect.w, rect.h, 14, safety.card, safety.accent);
@@ -2358,6 +2467,107 @@ private:
                     executeW - 16, 1);
     }
 
+    struct AppIcon {
+        const char* id;
+        uint16_t color;
+    };
+
+    // Same closed set as the designer. Unrecognised icons retain the old
+    // navigation button. Never enlarge the hit area of an output control.
+    static const AppIcon* appIcon(const char* id) {
+        static constexpr AppIcon icons[] = {
+            {"app-home", rgb565(19, 126, 214)}, {"app-line", rgb565(0, 142, 133)},
+            {"app-control", rgb565(115, 85, 202)}, {"app-settings", rgb565(70, 98, 128)},
+            {"app-brightness", rgb565(214, 106, 34)}, {"app-clock", rgb565(189, 70, 110)},
+            {"app-local-audio", rgb565(8, 123, 158)}
+        };
+        for (const auto& icon : icons) if (!strcmp(id, icon.id)) return &icon;
+        return nullptr;
+    }
+
+    void drawApp(StripeCanvas& canvas, const ScreenPanelCardSnapshot& card,
+                 const PixelRect& rect, const Palette& palette, const AppIcon& icon) const {
+        if (!canvas.intersectsRows(rect.y, rect.y + rect.h)) return;
+        const uint8_t tier = rect.h >= 120 && rect.w >= 140 ? 2 : rect.h >= 66 ? 4 : 1;
+        const int label = tier == 2 ? 24 : StripeCanvas::renderedTier(tier) == 4 ? 16 : 12;
+        const int gap = rect.h < 80 ? 4 : 10;
+        int side = std::min({96, rect.w - 4, rect.h - label - gap - 2, std::min(rect.w, rect.h) * 2 / 3});
+        const int cx = rect.x + rect.w / 2;
+        int y = rect.y + (rect.h - side - gap - label) / 2;
+        if (rect.h < label || rect.w < 8) return;
+        const int textY = side >= 16 ? y + side + gap : rect.y + (rect.h - label) / 2;
+        // U8g2 glyph bearings can extend beyond the nominal line height.
+        if (canvas.intersectsRows(textY - 4, textY + label + 4)) {
+            const char* title = card.title[0] ? card.title : "页面";
+            const char* end = title;
+            const int width = canvas.lineWidth(end, rect.w - 4, tier);
+            const auto ink = card.palette.mask & ScreenPanelPalette::TEXT ? card.palette.text : palette.text;
+            if (inkLuma(ink) > 155 && palette.background != 0)
+                canvas.text(cx - width / 2, textY + 1, title, rgb565(6, 20, 32), rect.w - 4, tier);
+            canvas.text(cx - width / 2, textY, title, ink, rect.w - 4, tier);
+        }
+        if (side < 16 || !canvas.intersectsRows(y, y + side)) return;
+        uint16_t fill = card.palette.mask & ScreenPanelPalette::ACCENT ? card.palette.accent : icon.color;
+        const uint16_t ink = textOn565(fill);
+        if (controlPressed(card, rect)) fill = blend565(0, fill, 70);
+#if FASTBEE_SCREEN_LVGL
+        const int inset = std::min<int>(_desktop.inset(), (side - 16) / 2);
+        side -= 2 * inset;
+        y += inset;
+        if (!_desktop.tile(cx - side / 2, y - canvas.stripeY(), side, fill))
+#endif
+        {
+            canvas.roundedRect(cx - side / 2, y, side, side, side / 4, fill, blend565(0xffff, fill, 65));
+        }
+
+        // All coordinates are relative to a 24-unit tile. Clip the work to
+        // the current stripe, with no icon bitmap or full-screen allocation.
+        const int cy = y + side / 2;
+        const auto px = [side](int n) { return n * side / 24; };
+        const int pen = std::max(1, side / 46);
+        auto stroke = [&](int x0, int y0, int x1, int y1) {
+            const int x = cx + px(x0), top = cy + px(y0);
+            const int dx = px(x1) - px(x0), dy = px(y1) - px(y0);
+            const int steps = std::max({1, std::abs(dx), std::abs(dy)});
+            for (int i = 0; i <= steps; ++i)
+                canvas.circle(x + dx * i / steps, top + dy * i / steps, pen, ink, true);
+        };
+        auto ring = [&](int x, int yOffset, int radius) {
+            canvas.circle(cx + px(x), cy + px(yOffset), px(radius) + pen, ink, true);
+            canvas.circle(cx + px(x), cy + px(yOffset), std::max(1, px(radius) - pen), fill, true);
+        };
+        if (!strcmp(icon.id, "app-home")) {
+            stroke(-7, -1, 0, -7); stroke(0, -7, 7, -1);
+            stroke(-5, -2, -5, 6); stroke(5, -2, 5, 6);
+            stroke(-5, 6, 5, 6); stroke(0, 6, 0, 1);
+        } else if (!strcmp(icon.id, "app-line")) {
+            stroke(-7, -6, -7, 6); stroke(-7, 6, 7, 6);
+            stroke(-4, 2, -1, -2); stroke(-1, -2, 2, 0); stroke(2, 0, 7, -6);
+        } else if (!strcmp(icon.id, "app-control")) {
+            canvas.roundedRect(cx - px(8), cy - px(5), px(16), px(10), px(5), ink, ink);
+            canvas.circle(cx - px(3), cy, px(3), fill, true);
+        } else if (!strcmp(icon.id, "app-settings")) {
+            for (int i : {-1, 1}) {
+                stroke(-7, 4*i, 7, 4*i);
+                ring(-3*i, 4*i, 2);
+            }
+        } else if (!strcmp(icon.id, "app-brightness")) {
+            ring(0, 0, 3);
+            for (int i : {-1, 1}) {
+                stroke(0, 6*i, 0, 8*i); stroke(6*i, 0, 8*i, 0);
+                stroke(4*i, 4, 5*i, 5); stroke(4*i, -4, 5*i, -5);
+            }
+        } else if (!strcmp(icon.id, "app-clock")) {
+            ring(0, 0, 7);
+            stroke(0, -4, 0, 0); stroke(0, 0, 3, 2);
+        } else {
+            for (int i = -2; i <= 2; ++i) {
+                const int h = 7 - std::abs(i) * 3;
+                stroke(i*3, -h, i*3, h);
+            }
+        }
+    }
+
     static PixelRect navigationButton(const PixelRect& bounds) {
         const int top = std::max(34, static_cast<int>(bounds.h) - 50);
         return {static_cast<int16_t>(bounds.x + 10), static_cast<int16_t>(bounds.y + top),
@@ -2614,6 +2824,9 @@ private:
         }
     }
 
+#if FASTBEE_SCREEN_LVGL
+    LvglDesktop _desktop;
+#endif
     IDisplayBackend* _display = nullptr;
 #if FASTBEE_ENABLE_SD_BACKGROUND
     SdBackground _background;

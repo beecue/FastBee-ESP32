@@ -16,8 +16,11 @@ inline constexpr const char* kScreenThemeIds[] = {
 inline constexpr const char* kScreenBackgroundSolid = "solid";
 inline constexpr const char* kScreenBackgroundGrid = "grid";
 inline constexpr const char* kScreenBackgroundSoftGradient = "soft-gradient";
+inline constexpr const char* kScreenBackgroundDusk = "dusk";
+inline constexpr const char* kScreenBackgroundLake = "lake";
 inline constexpr const char* kScreenBackgroundPresetIds[] = {
     kScreenBackgroundSolid, kScreenBackgroundGrid, kScreenBackgroundSoftGradient,
+    kScreenBackgroundDusk, kScreenBackgroundLake,
 };
 
 inline bool isKnownScreenThemeId(const char* theme) {

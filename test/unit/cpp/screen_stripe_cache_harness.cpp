@@ -45,16 +45,20 @@ struct Palette {
 };
 Palette paletteFor(const char*) { return {}; }
 #include "production_palette.inc"
+enum class ScreenCardKind { CONTROL, SYSTEM, PAGE_LINK };
+bool appIcon(const char*) { return false; }
 struct ScreenPanelPageSnapshot {
+    unsigned firstCard = 0, cardCount = 0;
     char themeId[16] = {}, backgroundPresetId[16] = {};
     ScreenPanelPalette palette{};
 };
 struct ScreenPanelSnapshot {
+    unsigned cardCount = 0;
+    struct { ScreenCardKind kind; char iconId[16]; } cards[1]{};
     uint8_t activePageIndex = 0, pageCount = 1;
     ScreenPanelPageSnapshot pages[1];
     char themeId[16] = {}, backgroundPresetId[16] = {};
 };
-enum class ScreenCardKind { CONTROL, SYSTEM };
 enum class ScreenValueQuality { UNKNOWN, GOOD, STALE };
 struct ScreenPanelCardSnapshot {
     char id[41] = "test-card";
@@ -85,6 +89,7 @@ struct StripeCanvas {
     StripeCanvas(uint16_t* p, uint16_t w, uint16_t, uint16_t y, uint16_t h)
         : pixels(p), width(w), row(y), height(h) {}
     void clear(uint16_t v) { std::fill_n(pixels, width*height, v); }
+    void landscape(uint16_t a, bool) { clear(a); }
     void gradient(uint16_t a, uint16_t) { clear(a); }
     void paint() { std::copy_n(desired.data()+row*width, width*height, pixels); }
     void roundedRect(int,int,int,int,int,uint16_t color,uint16_t border) { buttonColor=color; buttonBorder=border; }

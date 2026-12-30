@@ -42,9 +42,10 @@
     var rotationDegrees = helpers.rotationDegrees;
     var rotatedSize = helpers.rotatedSize;
     var rotateRect = helpers.rotateRect;
+    var motorFields = [['speed','motorSpeed'], ['pulse','motorPulse'], ['speed-step','motorSpeedStep'], ['pulse-step','motorPulseStep']];
+    var numbers = { precision: 1, min: 0, max: 100, step: 1 };
     var methods = {
         _spModel: null,
-        _screenPanelEventsBound: false,
 
         _spEnsureModel() {
             if (this._spModel) return this._spModel;
@@ -76,12 +77,12 @@
         },
 
         _spLimits() {
-            var model = this._spEnsureModel();
-            var raw = model.capabilities && (model.capabilities.limits || model.capabilities);
+            var caps = this._spEnsureModel().capabilities;
+            var raw = caps?.limits || caps || {};
             return {
-                maxPages: finiteNumber(raw && (raw.maxPages || raw.pageLimit), DEFAULT_LIMITS.maxPages),
-                maxCards: finiteNumber(raw && (raw.maxCards || raw.cardLimit), DEFAULT_LIMITS.maxCards),
-                maxCardsPerPage: finiteNumber(raw && (raw.maxCardsPerPage || raw.pageCardLimit), DEFAULT_LIMITS.maxCardsPerPage)
+                maxPages: finiteNumber(raw.maxPages || raw.pageLimit, DEFAULT_LIMITS.maxPages),
+                maxCards: finiteNumber(raw.maxCards || raw.cardLimit, DEFAULT_LIMITS.maxCards),
+                maxCardsPerPage: finiteNumber(raw.maxCardsPerPage || raw.pageCardLimit, DEFAULT_LIMITS.maxCardsPerPage)
             };
         },
 
@@ -120,8 +121,7 @@
         },
 
         _spFlushDraft() {
-            var model = this._spModel;
-            if (model && model.flushDraft) model.flushDraft();
+            this._spModel?.flushDraft?.();
         },
 
         _spClearDraft() {
@@ -231,8 +231,8 @@
             var settings = (config || this._spEnsureModel().config).settings;
             surface.dataset.theme = page && page.themeId || settings.themeId || 'dark';
             this._spPaint(surface, settings, page);
-            surface.dataset.background = page && page.background && page.background.presetId ||
-                settings.background && settings.background.presetId || 'solid';
+            surface.dataset.background = page && page.background?.presetId ||
+                settings.background?.presetId || 'solid';
         },
 
         _spApplySurfaceSize(surface, page, config) {
@@ -316,8 +316,8 @@
             {
                 var footer = document.createElement('nav'); footer.className = 'sp-device-footer';
                 footer.style.height = (footerRatio * 100) + '%';
-                var ids = [config.settings.homePageId].concat(config.settings.bottomNavPageIds || []).concat(config.pages.map(item => item.id));
-                var navPages = ids.filter(function(id, index) { return ids.indexOf(id) === index; }).map(function(id) { return config.pages.find(item => item.id === id); }).filter(Boolean);
+                var ids = new Set([config.settings.homePageId, ...config.settings.bottomNavPageIds || [], ...config.pages.map(item => item.id)]);
+                var navPages = Array.from(ids, id => config.pages.find(item => item.id === id)).filter(Boolean);
                 var more = config.pages.length > 5;
                 navPages = navPages.slice(0, more ? 4 : 5);
                 if (more) navPages.push({ id: '__more__', title: '更多' });
@@ -401,7 +401,7 @@
             var settings = model.config.settings;
             var setValue = function(id, value) { var el = screenElement(id); if (el) el.value = value; };
             setValue('sp-theme-id', settings.themeId || 'dark');
-            setValue('sp-background-id', settings.background && settings.background.presetId || 'solid');
+            setValue('sp-background-id', settings.background?.presetId || 'solid');
             setValue('sp-brightness', finiteNumber(settings.brightnessPercent, 70));
             setValue('sp-confirm-idle', finiteNumber(settings.controlConfirmIdleSeconds, 60));
             var beep = screenElement('sp-touch-beep');
@@ -438,7 +438,7 @@
             if (kind === 'sleep-time') kind = 'sleep';
             if (kind === 'touch-beep') kind = 'buzzer';
             if (Array.isArray(actions)) return actions.indexOf(kind) >= 0;
-            return Object.prototype.hasOwnProperty.call(actions, kind) ? actions[kind] !== false : null;
+            return Object.hasOwn(actions, kind) ? actions[kind] !== false : null;
         },
 
         _spSystemActionReason(kind) {
@@ -543,8 +543,8 @@
             var selected = Array.from(screenElement('sp-history-sources').options).filter(function(option) {
                 return option.selected || option.dataset.preserve === 'true';
             }).map(option => option.value);
-            model.historyDraft = Object.assign({}, model.historyConfig, { enabled: screenElement('sp-history-enabled').checked,
-                sourceAllowlist: selected.indexOf('__all__') >= 0 ? [] : selected });
+            model.historyDraft = { ...model.historyConfig, enabled: screenElement('sp-history-enabled').checked,
+                sourceAllowlist: selected.includes('__all__') ? [] : selected };
             model.historyDirty = JSON.stringify(model.historyDraft) !== JSON.stringify(model.historyConfig);
             this._spRenderDirtyState(); this._spPersistDraftSoon();
         },
@@ -578,7 +578,7 @@
             });
             var page = this._spCurrentPage();
             screenElement('sp-page-theme').value = page.themeId || '';
-            screenElement('sp-page-background').value = page.background && page.background.presetId || '';
+            screenElement('sp-page-background').value = page.background?.presetId || '';
             empty.classList.toggle('fb-hidden', !!card);
             form.classList.toggle('fb-hidden', !card);
             if (!card) return;
@@ -597,7 +597,7 @@
             toggle('sp-card-step-field', numericControl); toggle('sp-card-initial-field', numericControl);
             ['sp-card-min', 'sp-card-max'].forEach(function(id) { screenElement(id).closest('label').classList.toggle('fb-hidden', !numericControl && ['gauge', 'bar'].indexOf(card.kind) < 0); });
             toggle('sp-confirm-field', /* jc-still:start */card.kind !== 'jc-snapshot' && /* jc-still:end */['control', 'motor'].concat(SYSTEM_ACTION_KINDS).indexOf(card.kind) >= 0);
-            [['speed','motorSpeed'], ['pulse','motorPulse'], ['speed-step','motorSpeedStep'], ['pulse-step','motorPulseStep']].forEach(function(pair) {
+            motorFields.forEach(function(pair) {
                 var field = screenElement('sp-motor-' + pair[0]); if (field) field.value = card[pair[1]] === undefined ? CARD_DEFAULTS.motor[pair[1]] : card[pair[1]];
             });
             var dataChoices = model.choices.filter(function(item) {
@@ -607,7 +607,7 @@
             this._spChoiceOptions(screenElement('sp-card-source'), dataChoices, card.sourceRef, '请选择数据来源');
             for (var seriesIndex = 1; seriesIndex < 4; seriesIndex++) {
                 this._spChoiceOptions(screenElement('sp-card-source-' + seriesIndex), dataChoices,
-                    card.sourceRefs && card.sourceRefs[seriesIndex] || '', '不添加对比来源');
+                    card.sourceRefs?.[seriesIndex] || '', '不添加对比来源');
             }
             var motor = card.kind === 'motor';
             var controls = model.choices.filter(motor ? helpers.isMotorChoice : choice => isControlChoice(choice) && choice.type !== 'motor');
@@ -617,24 +617,24 @@
             this._spChoiceOptions(screenElement('sp-card-target-page'), model.config.pages, card.targetPageId, '选择目标页');
 
             var display = screenElement('sp-card-display');
+            var link = card.kind === 'page-link';
             if (display) {
-                var displayOptions = card.kind === 'control' ? [['switch', '开关'], ['action', '执行一次'], ['number', '数值调节']] : [[card.display || CARD_DEFAULTS[card.kind].display, CARD_LABELS[card.kind]]];
-                display.innerHTML = displayOptions.map(option => '<option value="' + option[0] + '">' + option[1] + '</option>').join('');
-                display.value = card.display || '';
+                var displayOptions = link ? [['', '普通按钮'], ...Object.entries(helpers.appIcons).map(([id, [name]]) => [id, name])] :
+                    [['switch', '开关'], ['action', '执行一次'], ['number', '数值调节']];
+                display.replaceChildren(...displayOptions.map(([id, name]) => new Option(name, id)));
+                display.value = link ? card.iconId || '' : card.display || '';
                 display.disabled = card.kind === 'control' && model.choices.some(choice => choiceRef(choice) === card.controlRef);
             }
             var values = {
-                'sp-card-unit': card.unit || '', 'sp-card-precision': finiteNumber(card.precision, 1),
-                'sp-card-min': finiteNumber(card.min, 0), 'sp-card-max': finiteNumber(card.max, 100),
-                'sp-card-step': finiteNumber(card.step, 1), 'sp-card-initial': finiteNumber(card.initialValue, card.min || 0),
-                'sp-card-size': card.size || CARD_DEFAULTS[card.kind].size
+                'sp-card-unit': card.unit || '', 'sp-card-initial': finiteNumber(card.initialValue, card.min || 0)
             };
             this._spRenderCardSize(card);
-            ['x', 'y', 'w', 'h'].forEach(function(key) { values['sp-card-' + key] = card.rect && card.rect[key]; });
+            for (var key of Object.keys(numbers)) values['sp-card-' + key] = finiteNumber(card[key], numbers[key]);
+            ['x', 'y', 'w', 'h'].forEach(function(key) { values['sp-card-' + key] = card.rect?.[key]; });
             Object.keys(values).forEach(function(key) { var input = screenElement(key); if (input) input.value = values[key]; });
             var confirm = screenElement('sp-card-confirm');
             if (confirm) confirm.checked = card.confirm === true;
-            toggle('sp-display-field', card.kind === 'control');
+            toggle('sp-display-field', card.kind === 'control' || link);
         },
 
         _spRenderAll() {
@@ -669,39 +669,39 @@
 
             this._spMountTools(root);
             root.addEventListener('click', (event) => {
-                if (Date.now() < (this._spEnsureModel().suppressClickUntil || 0) && event.target.closest('.sp-page-tab, .sp-panel-card')) { event.preventDefault(); return; }
-                if (!event.target.closest('.sp-more summary')) root.querySelector('.sp-more')?.removeAttribute('open');
+                const model = this._spEnsureModel();
+                const closest = selector => event.target.closest(selector);
+                if (Date.now() < (model.suppressClickUntil || 0) && closest('.sp-page-tab, .sp-panel-card')) { event.preventDefault(); return; }
+                if (!closest('.sp-more summary')) root.querySelector('.sp-more')?.removeAttribute('open');
                 if (this._spCanvasClick(event)) return;
-                var nav = event.target.closest('[data-sp-nav]');
-                if (nav) { this._spNavigate(nav.dataset.spNav, nav.dataset.spTargetTab); return; }
-                var pageTab = event.target.closest('.sp-page-tab[data-page-id]');
-                if (pageTab) {
-                    this._spEnsureModel().selectedPageId = pageTab.dataset.pageId;
-                    this._spEnsureModel().selectedCardId = '';
-                    this._spEnsureModel().propertyMode = 'page';
-                    this._spRenderAll();
+                if (closest('[data-sp-nav="peripheral"]')) {
+                    this._spPersistDraftSoon();
+                    this.changePage('peripheral');
                     return;
                 }
-                var previewPage = event.target.closest('[data-sp-editor-page]');
+                var previewPage = closest('.sp-page-tab[data-page-id], [data-sp-editor-page]');
                 if (previewPage) {
-                    var id = previewPage.dataset.spEditorPage;
-                    if (id === '__more__') {
+                    var id = previewPage.dataset.spEditorPage || previewPage.dataset.pageId;
+                    if (previewPage.dataset.spEditorPage === '__more__') {
                         var surface = previewPage.closest('.sp-render-surface'), existing = surface.querySelector('.sp-nav-more');
                         if (existing) existing.remove(); else {
                             var menu = document.createElement('div'); menu.className = 'sp-nav-more';
-                            menu.innerHTML = this._spEnsureModel().config.pages.map(function(page) {
+                            menu.innerHTML = model.config.pages.map(function(page) {
                                 return '<button type="button" data-sp-editor-page="' + escapeHtml(page.id) + '">' + escapeHtml(page.title) + '</button>';
                             }).join(''); surface.appendChild(menu);
                         }
-                    } else { this._spEnsureModel().selectedPageId = id; this._spEnsureModel().selectedCardId = ''; this._spEnsureModel().propertyMode = 'page'; this._spRenderAll(); }
+                    } else {
+                        Object.assign(model, { selectedPageId: id, selectedCardId: '', propertyMode: 'page' });
+                        this._spRenderAll();
+                    }
                     return;
                 }
-                var add = event.target.closest('[data-sp-add]');
+                var add = closest('[data-sp-add]');
                 if (add) { this._spAddCard(add.dataset.spAdd); return; }
-                var mode = event.target.closest('[data-sp-layout-mode]');
+                var mode = closest('[data-sp-layout-mode]');
                 if (mode) { this._spChangeLayoutMode(mode.dataset.spLayoutMode); return; }
-                var cardElement = event.target.closest('#sp-editor-canvas .sp-panel-card[data-card-id]');
-                if (cardElement && !event.target.closest('[data-sp-resize]')) {
+                var cardElement = closest('#sp-editor-canvas .sp-panel-card[data-card-id]');
+                if (cardElement && !closest('[data-sp-resize]')) {
                     if (this._spMultiGesture(event)) {
                         var selected = this._spSelection().map(item => item.id);
                         var key = cardElement.dataset.cardId;
@@ -709,14 +709,14 @@
                         this._spRenderAll();
                         return;
                     }
-                    this._spEnsureModel().groupPage = null;
-                    if (Date.now() < (this._spEnsureModel().suppressClickUntil || 0)) return;
-                    this._spEnsureModel().selectedCardId = cardElement.dataset.cardId;
-                    this._spEnsureModel().globalProperties = false;
+                    model.groupPage = null;
+                    model.selectedCardId = cardElement.dataset.cardId;
+                    model.globalProperties = false;
                     this._spRenderAll(); this._spOpenProperties(false);
                     return;
                 }
-                switch (event.target.closest('button')?.id || event.target.id) {
+                const buttonId = closest('button')?.id || event.target.id;
+                switch (buttonId) {
                     case 'sp-refresh-btn': this.loadScreenPanelPage({ noCache: true, preserveDraft: true }); break;
                     case 'sp-preview-refresh-btn': this._spRefreshState(true); break;
                     case 'sp-generate-three-screen': this._spGenerateThreeScreenTemplate(); break;
@@ -734,9 +734,8 @@
                     case 'sp-copy': this._spCopy(); break;
                     case 'sp-paste': this._spPaste(); break;
                     case 'sp-multi': {
-                        var state = this._spEnsureModel();
-                        state.multi = !state.multi;
-                        if (!state.multi) state.groupPage = null;
+                        model.multi = !model.multi;
+                        if (!model.multi) model.groupPage = null;
                         this._spRenderAll(); break;
                     }
                     case 'sp-card-delete': this._spDeleteCard(); break;
@@ -744,11 +743,12 @@
                     case 'sp-export-page': this._spExportConfig(true); break;
                     case 'sp-export-config': this._spExportConfig(); break;
                     case 'sp-reset-draft': this._spResetDraft(); break;
-                    case 'sp-draft-restore': {
-                        this._spRecoverDraft();
-                        screenElement('sp-draft-recovery').classList.add('fb-hidden'); break;
-                    }
-                    case 'sp-draft-discard': this._spClearDraft(); screenElement('sp-draft-recovery').classList.add('fb-hidden'); break;
+                    case 'sp-draft-restore':
+                    case 'sp-draft-discard':
+                        if (buttonId === 'sp-draft-restore') this._spRecoverDraft();
+                        else this._spClearDraft();
+                        screenElement('sp-draft-recovery').classList.add('fb-hidden');
+                        break;
                     case 'sp-global-settings': this._spOpenProperties('global'); break;
                     case 'sp-properties-toggle': this._spOpenProperties('page'); break;
                     case 'sp-component-properties': this._spOpenProperties('component'); break;
@@ -762,34 +762,41 @@
             });
 
             root.addEventListener('change', (event) => {
+                const { target } = event;
+                const { id, checked, value } = target;
                 if (this._spEditCoordinate(event)) return;
-                if (event.target.id === 'sp-auto-sleep-enabled') { this._spSetAutoSleepEnabled(event.target.checked); return; }
-                if (event.target.id === 'sp-idle-sleep' && Number(event.target.value) > 0 && this._spSystemActionSupport('sleep-time') === false) { this._spRenderAutoSleep(); return; }
-                if (event.target.id.startsWith('sp-history-')) { this._spChangeHistoryDraft(); return; }
-                if (event.target.id === 'sp-bottom-nav') {
-                    this._spMutate(function(config) { config.settings.bottomNavPageIds = Array.from(event.target.selectedOptions).map(option => option.value).slice(0, 5); }); return;
+                if (id === 'sp-auto-sleep-enabled') { this._spSetAutoSleepEnabled(checked); return; }
+                if (id === 'sp-idle-sleep' && Number(value) > 0 && this._spSystemActionSupport('sleep-time') === false) { this._spRenderAutoSleep(); return; }
+                if (id.startsWith('sp-history-')) { this._spChangeHistoryDraft(); return; }
+                if (id === 'sp-bottom-nav') {
+                    this._spMutate(function(config) { config.settings.bottomNavPageIds = Array.from(target.selectedOptions).map(option => option.value).slice(0, 5); }); return;
                 }
-                if (event.target.id === 'sp-page-theme' || event.target.id === 'sp-page-background') {
-                    this._spMutate(() => { var page = this._spCurrentPage(); if (event.target.id === 'sp-page-theme') { if (event.target.value) page.themeId = event.target.value; else delete page.themeId; }
-                        else { if (event.target.value) page.background = { presetId: event.target.value }; else delete page.background; } }); return;
+                if (id === 'sp-page-theme' || id === 'sp-page-background') {
+                    this._spMutate(() => {
+                        var page = this._spCurrentPage();
+                        var key = id === 'sp-page-theme' ? 'themeId' : 'background';
+                        if (value) page[key] = key === 'themeId' ? value : { presetId: value };
+                        else delete page[key];
+                    });
+                    return;
                 }
-                if (event.target.closest('#sp-inspector-form')) { this._spApplyInspector(true, event.target); if (event.target.tagName === 'SELECT') this._spRenderInspector(); return; }
-                if (event.target.id.startsWith('sp-weather-')) {
-                    if (event.target.id === 'sp-weather-provider') this._spWeatherProviderChanged();
-                    if (event.target.id === 'sp-weather-clear-key' && event.target.checked) screenElement('sp-weather-enabled').checked = false;
-                    if (event.target.id === 'sp-weather-enabled' && event.target.checked) screenElement('sp-weather-clear-key').checked = false;
+                if (target.closest('#sp-inspector-form')) { this._spApplyInspector(true, target); if (target.tagName === 'SELECT') this._spRenderInspector(); return; }
+                if (id.startsWith('sp-weather-')) {
+                    if (id === 'sp-weather-provider') this._spWeatherProviderChanged();
+                    if (id === 'sp-weather-clear-key' && checked) screenElement('sp-weather-enabled').checked = false;
+                    if (id === 'sp-weather-enabled' && checked) screenElement('sp-weather-clear-key').checked = false;
                     this._spEnsureModel().weatherDirty = true;
                     this._spWeatherStatus(this._spEnsureModel().weatherStatus);
                     this._spRenderDirtyState(); return;
                 }
-                if (event.target.id === 'sp-rotation') {
-                    var angle = Number(event.target.value);
+                if (id === 'sp-rotation') {
+                    var angle = Number(value);
                     if (!this._spEnsureModel().preview && [0,90,180,270].includes(angle)) this._spMutate(() => { this._spCurrentPage().rotation = angle; });
                     return;
                 }
-                if (event.target.id === 'sp-layout-template') {
+                if (id === 'sp-layout-template') {
                     if (this._spPageLocked()) { this._spRenderSettings(); return; }
-                    this._spMutate(() => { var page = this._spCurrentPage(); page.layoutId = event.target.value; this._spLayoutTemplatePage(page); });
+                    this._spMutate(() => { var page = this._spCurrentPage(); page.layoutId = value; this._spLayoutTemplatePage(page); });
                     return;
                 }
                 var settingMap = {
@@ -797,31 +804,24 @@
                     'sp-idle-sleep': 'idleSleepSeconds', 'sp-allow-restart': 'allowSystemRestart',
                     'sp-touch-beep': 'touchBeepEnabled', 'sp-confirm-idle': 'controlConfirmIdleSeconds'
                 };
-                if (event.target.id === 'sp-background-id') {
-                    this._spMutate(function(config) { config.settings.background.presetId = event.target.value; });
-                } else if (settingMap[event.target.id]) {
-                    var key = settingMap[event.target.id];
-                    var value = event.target.type === 'checkbox' ? event.target.checked : event.target.value;
-                    if (key === 'idleSleepSeconds' || key === 'controlConfirmIdleSeconds') value = Number(value);
+                if (id === 'sp-background-id') {
+                    this._spMutate(function(config) { config.settings.background.presetId = value; });
+                } else if (settingMap[id]) {
+                    var key = settingMap[id];
+                    var setting = target.type === 'checkbox' ? checked : value;
+                    if (key === 'idleSleepSeconds' || key === 'controlConfirmIdleSeconds') setting = Number(setting);
                     this._spMutate((config) => {
                         if (key === 'displayRef') {
-                            config.displayRef = value || null;
-                            var selectedDisplay = this._spEnsureModel().displays.find(function(display) {
-                                return String(display.id || display.ref || '') === String(config.displayRef || '');
-                            });
-                            var params = selectedDisplay && (selectedDisplay.params || selectedDisplay.config || selectedDisplay);
+                            config.displayRef = setting || null;
+                            var params = helpers.displayParams(this._spEnsureModel(), config.displayRef);
                             if (params && Number(params.width) > 0 && Number(params.height) > 0) {
-                                var rotation = Number(params.rotation) || 0;
-                                var degrees = rotation >= 0 && rotation <= 3 ? rotation * 90 : rotation;
-                                var width = Number(params.width);
-                                var height = Number(params.height);
-                                config.pages.forEach(function(page) {
-                                    page.canvas = { width: width, height: height };
-                                    page.rotation = [0, 90, 180, 270].indexOf(degrees) >= 0 ? degrees : 0;
-                                });
+                                for (const page of config.pages) {
+                                    page.canvas = { width: Number(params.width), height: Number(params.height) };
+                                    page.rotation = rotationDegrees(params.rotation);
+                                }
                             }
                         }
-                        else config.settings[key] = value;
+                        else config.settings[key] = setting;
                         if (key === 'displayRef') config.pages.forEach((page) => {
                             if (page.layoutMode === 'template') this._spLayoutTemplatePage(page);
                         });
@@ -905,16 +905,6 @@
                     event.preventDefault();
                     if (event.shiftKey) this._spRedo(); else this._spUndo();
                 }
-            });
-        },
-
-        _spNavigate(target, targetTab) {
-            var pageMap = { features: 'features', peripheral: 'peripheral', 'periph-exec': 'periph-exec', protocol: 'protocol' };
-            var page = pageMap[target];
-            if (!page) return;
-            this._spPersistDraftSoon();
-            Promise.resolve(this.changePage(page)).then(() => {
-                if (targetTab && page === 'protocol') this.showConfigTab('protocol-page', targetTab);
             });
         },
 
@@ -1086,7 +1076,7 @@
                 this._spSetMessage('组件超限，请添加空白页', 'error');
                 return;
             }
-            if (!Object.prototype.hasOwnProperty.call(CARD_DEFAULTS, kind)) return;
+            if (!Object.hasOwn(CARD_DEFAULTS, kind)) return;
             if (kind === 'restart' && model.config.settings.allowSystemRestart !== true) {
                 this._spOpenProperties('global');
                 this._spSetMessage('请先在全局属性中开启“允许从屏幕重启设备”', 'error');
@@ -1179,7 +1169,10 @@
                 if (card.kind === 'bar') card.sourceRefs = barRefs.length > 1 ? barRefs : [];
                 card.controlRef = get('sp-card-control')?.value || '';
                 card.targetPageId = get('sp-card-target-page')?.value || '';
-                card.display = get('sp-card-display')?.value || card.display;
+                var display = get('sp-card-display');
+                if (card.kind === 'page-link') {
+                    if (display?.selectedIndex >= 0) card.iconId = display.value;
+                } else if (card.kind === 'control') card.display = display?.value || card.display;
                 if (card.kind === 'control') {
                     var selectedControl = this._spEnsureModel().choices.find(function(choice) {
                         return choiceRef(choice) === card.controlRef;
@@ -1187,12 +1180,10 @@
                     var controlType = String(selectedControl && selectedControl.type || '').toLowerCase();
                     if (controlType === 'switch' || controlType === 'action' || controlType === 'number') card.display = controlType;
                 }
-                if (card.kind === 'motor') [['speed','motorSpeed'], ['pulse','motorPulse'], ['speed-step','motorSpeedStep'], ['pulse-step','motorPulseStep']].forEach(function(pair) { card[pair[1]] = Number(get('sp-motor-' + pair[0]).value); });
+                if (card.kind === 'motor') motorFields.forEach(function(pair) { card[pair[1]] = Number(get('sp-motor-' + pair[0]).value); });
                 card.unit = String(get('sp-card-unit')?.value || '').trim().slice(0, 16);
-                card.precision = clamp(finiteNumber(get('sp-card-precision')?.value, 1), 0, 6);
-                card.min = finiteNumber(get('sp-card-min')?.value, 0);
-                card.max = finiteNumber(get('sp-card-max')?.value, 100);
-                card.step = finiteNumber(get('sp-card-step')?.value, 1);
+                for (var key of Object.keys(numbers)) card[key] = finiteNumber(get('sp-card-' + key)?.value, numbers[key]);
+                card.precision = clamp(card.precision, 0, 6);
                 card.initialValue = finiteNumber(get('sp-card-initial')?.value, card.min);
                 card.size = get('sp-card-size')?.value || card.size || CARD_DEFAULTS[card.kind].size;
                 if (card.kind === 'control' && card.display === 'number' && card.size === 'small') card.size = 'large';
@@ -1343,7 +1334,7 @@
             var getter = typeof apiGetFresh === 'function' ? apiGetFresh : apiGet;
             return getter('/api/screen-panel/state').then((response) => {
                 if (!active()) return null;
-                if (response && response.success && response.data) {
+                if (response?.success && response.data) {
                     model.state = response.data;
                     this._spReadApplication(response.data);
                     if (this.currentPage === 'screen-panel') {
@@ -1357,10 +1348,10 @@
             }).catch((error) => {
                 if (!active()) return null;
                 if (model.state.clock) model.state.clock.quality = 'offline';
-                if (this.currentPage === 'screen-panel' && !(error && error._pageAborted)) {
+                if (this.currentPage === 'screen-panel' && !error?._pageAborted) {
                     this._spRenderPreview();
                 }
-                if (notify && !(error && error._pageAborted)) this._spSetMessage('刷新失败，保留上次数据', 'error');
+                if (notify && !error?._pageAborted) this._spSetMessage('刷新失败，保留上次数据', 'error');
                 return null;
             });
         },
@@ -1460,7 +1451,7 @@
                     : '布局已导入为草稿', validation.errors.length ? 'error' : 'success');
                 return true;
             }).catch((error) => {
-                if (active()) this._spSetMessage('导入失败：' + (error && error.message || '文件格式无效'), 'error');
+                if (active()) this._spSetMessage('导入失败：' + (error?.message || '文件格式无效'), 'error');
                 return false;
             }).finally(function() {
                 if (input) input.value = '';
@@ -1494,7 +1485,7 @@
             var capabilities = {};
             var loadPage = function(page) {
                 return getter('/api/screen-panel/choices', { kind: 'all', page: page, pageSize: 50, q: '' }).then(function(response) {
-                    var data = response && response.data || {};
+                    var data = response?.data || {};
                     if (page === 1 && data.capabilities && typeof data.capabilities === 'object') capabilities = data.capabilities;
                     unwrapList(response).forEach(function(item) {
                         var ref = choiceRef(item);
@@ -1653,7 +1644,7 @@
                     model.recoverableDraft = null;
                 }
                 model.deviceMac = mac;
-                var keepDraft = sameDevice && options.preserveDraft !== false && model.loaded && model.dirty;
+                var keepDraft = keepSelection && model.dirty;
                 if (!keepDraft) model.revision = finiteNumber(payload.revision, 0);
                 model.persisted = payload.persisted !== false && !!payload.config && model.revision > 0;
                 model.capabilities = payload.capabilities || {};
@@ -1674,9 +1665,9 @@
                 if (!keepDraft) model.config = serverConfig;
                 model.recoverableDraft = restored;
                 model.dirty = !helpers.configEqual(sanitizeConfig(model.config, model.choices), sanitizeConfig(serverConfig, model.choices));
-                if (!keepDraft && !keepSelection) model.selectedPageId = restored && model.config.pages.some(page => page.id === restored.selectedPageId) ? restored.selectedPageId :
+                if (!keepSelection) model.selectedPageId = restored && model.config.pages.some(page => page.id === restored.selectedPageId) ? restored.selectedPageId :
                     (model.config.settings.homePageId || model.config.pages[0].id);
-                if (!keepDraft && !keepSelection) model.selectedCardId = restored ? restored.selectedCardId || '' : '';
+                if (!keepSelection) model.selectedCardId = restored ? restored.selectedCardId || '' : '';
                 var choicePayload = responses[1] || {};
                 model.choices = Array.isArray(choicePayload.items) ? choicePayload.items : [];
                 model.choiceCapabilities = choicePayload.capabilities || {};
@@ -1721,8 +1712,8 @@
                 return payload;
             }).catch((error) => {
                 if (loadId !== model.loadId) return null;
-                if (!(error && error._pageAborted)) {
-                    this._spSetMessage('读取配置失败：' + (error && error.message || '设备暂不可用'), 'error');
+                if (!error?._pageAborted) {
+                    this._spSetMessage('读取配置失败：' + (error?.message || '设备暂不可用'), 'error');
                     model.config = model.config || defaultConfig();
                     this._spRenderAll();
                 }

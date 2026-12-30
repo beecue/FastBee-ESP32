@@ -1814,6 +1814,10 @@ void runScreenTask() {
             controlSession.reset();
             forceRender = true;
         }
+#if FASTBEE_SCREEN_LVGL
+        if (!sleeping && !gesture.down && !renderRetryPending && renderer.animationDue(now))
+            forceRender = true;
+#endif
         // Keep periodic and requested snapshots alive for revision wakes.
         // A hidden frame must not drive snapshots at the touch poll rate.
         if (sleeping) forceRender = false;

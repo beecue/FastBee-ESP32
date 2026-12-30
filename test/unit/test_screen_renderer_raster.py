@@ -102,6 +102,29 @@ const uint16_t* pixels() { return nullptr; }
         self.assertEqual(draft["settings"]["bottomNavPageIds"], pages)
         self.assertEqual(draft["pages"][2]["cards"][3]["visualType"], "switch")
         self.assertEqual(draft["pages"][2]["cards"][3]["systemActionId"], "sleep-time")
+        if v3:
+            # Feed the actual firmware starter through the Web editor, then
+            # validate, save and reload its new home in independent processes.
+            script = r"""
+const fs = require('node:fs'), vm = require('node:vm');
+const box = {AppState:{}, structuredClone};
+vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), box);
+const h = box.AppState._screenPanelModelHelpers;
+const config = h.normalizeConfig(JSON.parse(fs.readFileSync('starter.json', 'utf8')));
+const page = h.buildPageTemplate('desktop', config, [], config.pages[0].canvas, 0, 'apps');
+h.layoutTemplatePage(page, config, {_spReferenceSize:p => p.canvas});
+config.pages.push(page);
+config.settings.homePageId = page.id;
+config.settings.bottomNavPageIds.unshift(page.id);
+fs.writeFileSync('desktop.json', JSON.stringify(h.sanitizeConfig(config)));
+"""
+            model = ROOT / "web-src/modules/runtime/screen-panel-model.js"
+            for command in (["node", "-e", script, str(model)], [str(binary), "desktop-save"],
+                            [str(binary), "desktop-boot"]):
+                result = subprocess.run(command, cwd=work, env=env, capture_output=True, text=True,
+                                        encoding="utf-8", errors="replace", timeout=20)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("JC desktop revision=2 cards=21", result.stdout)
         if os.environ.get("FASTBEE_JC_EVIDENCE") and raster:
             evidence = Path(os.environ["FASTBEE_JC_EVIDENCE"]) / ("v3" if v3 else ".")
             evidence.mkdir(parents=True, exist_ok=True)
@@ -113,6 +136,14 @@ const uint16_t* pixels() { return nullptr; }
                 frames.add(rgb)
                 save_rgb_png(evidence / (name + "-host.png"), 1024, 600, rgb)
             self.assertEqual(len(frames), len(pages))
+            if v3:
+                for name in ["apps", *("apps-" + page for page in pages)]:
+                    rgb = (work / (name + ".rgb")).read_bytes()
+                    self.assertEqual(len(rgb), 1024 * 600 * 3)
+                    self.assertNotIn(rgb, frames, name)
+                    frames.add(rgb)
+                    save_rgb_png(evidence / (name + "-host.png"), 1024, 600, rgb)
+                shutil.copyfile(work / "desktop.json", evidence / "desktop.json")
         print(result.stdout.strip())
         return work
 
@@ -190,6 +221,7 @@ class ScreenRendererRasterTests(unittest.TestCase):
             "#undef FASTBEE_BOARD_OSPTEK_4PRO\n"
             "#define FASTBEE_BOARD_OSPTEK_4PRO " + ("1" if name == "largefont" else "0") + "\n"
             "namespace " + name + " {\n"
+            "uint32_t millis() { return screenTime; }\n"
             "time_t time(time_t* p) { return fixedTime(p); }\n"
             "tm* localtime_r(const time_t* p, tm* out) { return fixedLocaltime(p, out); }\n"
             + code + "\n}\n"
@@ -217,11 +249,28 @@ class ScreenRendererRasterTests(unittest.TestCase):
         cpp.write_text(harness, encoding="utf-8")
         cls.environment = dict(os.environ)
         cls.environment["PATH"] = str(Path(compiler).parent) + os.pathsep + cls.environment.get("PATH", "")
+        extra = []
+        if os.environ.get("FASTBEE_LVGL_CACHE"):
+            cache = Path(os.environ["FASTBEE_LVGL_CACHE"]).resolve()
+            json_header = next((ROOT / ".pio/libdeps").glob("*/ArduinoJson/src/ArduinoJson.h"))
+            (directory / "esp_heap_caps.h").write_text("""
+#pragma once
+#include <cstddef>
+constexpr unsigned MALLOC_CAP_SPIRAM = 1, MALLOC_CAP_INTERNAL = 2, MALLOC_CAP_8BIT = 4;
+size_t heap_caps_get_free_size(unsigned);
+size_t heap_caps_get_largest_free_block(unsigned);
+void* heap_caps_malloc(size_t, unsigned);
+void heap_caps_free(void*);
+""", encoding="utf8")
+            extra = ["-DFASTBEE_SCREEN_LVGL=1", "-DLV_KCONFIG_IGNORE", "-DCONFIG_IDF_TARGET_ESP32S3=1",
+                     f"-I{directory}", f"-I{cache / 'lvgl'}", f"-I{ROOT / 'include/screen/lvgl'}",
+                     f"-I{json_header.parent}", str(ROOT / "src/screen/LvglDesktop.cpp"),
+                     str(cache / "desktop/libdesktop.a")]
         build = subprocess.run([
             compiler, "-std=c++17", "-O2", "-DU8G2_USE_LARGE_FONTS",
             "-DFASTBEE_SCREEN_WORKER_ISOLATION=0", "-ffunction-sections",
             "-fdata-sections", "-Wl,--gc-sections", f"-I{library}",
-            f"-I{ROOT / 'include'}", f"-I{ROOT / 'test/mocks'}", str(cpp),
+            f"-I{ROOT / 'include'}", *extra[:-2], f"-I{ROOT / 'test/mocks'}", str(cpp), *extra[-2:],
             *[str(library / name) for name in U8G2_FILES], "-o", str(cls.executable)
         ], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300,
             env=cls.environment)
@@ -285,6 +334,19 @@ class ScreenRendererRasterTests(unittest.TestCase):
     def test_navigation_menu_and_history_discontinuities(self):
         self.run_group("navigation-history")
 
+    def test_desktop_icons_and_hit_areas(self):
+        self.run_group("desktop")
+        directory = os.environ.get("FASTBEE_SCREEN_PREVIEW_DIR")
+        if directory:
+            for name, width, height in [("320", 320, 240), ("480", 480, 480), ("800", 800, 480),
+                                        ("1024", 1024, 600), ("480-four", 480, 480)]:
+                for style in ("desktop", "lake"):
+                    path = Path(directory) / f"{style}-{name}.rgb"
+                    pixels = path.read_bytes()
+                    self.assertEqual(len(pixels), width * height * 3)
+                    save_rgb_png(path.with_suffix(".png"), width, height, pixels)
+                    path.unlink()
+
     def test_real_control_targets_and_local_pressed_pixels(self):
         self.run_group("control-targets")
 
@@ -332,6 +394,8 @@ HARNESS = r'''
 #include "screen/WeatherStatusText.h"
 #include "screen/PanelStatusText.h"
 #include "screen/ScreenThemeVocabulary.h"
+#include "screen/LvglDesktop.h"
+static uint32_t screenTime = 0;
 using namespace FastBee::Screen;
 using FastBee::BacklightResourceSnapshot;
 using std::isfinite;
@@ -391,6 +455,22 @@ void heap_caps_free(void* pointer) {
     allocations.erase(item);
 }
 
+#if FASTBEE_SCREEN_LVGL
+#include <esp_heap_caps.h>
+int deny = 0;
+unsigned attempts = 0;
+size_t heap_caps_get_free_size(unsigned caps) {
+    return deny == 1 && (caps & MALLOC_CAP_INTERNAL) ? 8192 : 1024 * 1024;
+}
+size_t heap_caps_get_largest_free_block(unsigned caps) {
+    return deny == 2 && (caps & MALLOC_CAP_SPIRAM) ? 4096 : 512 * 1024;
+}
+void* heap_caps_malloc(size_t bytes, unsigned caps) {
+    assert(bytes == 96*1024 && caps == (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    ++attempts;
+    return deny == 3 ? nullptr : allocatePreferred(bytes);
+}
+#endif
 #undef FASTBEE_ENABLE_VOICE_CHAT
 #define FASTBEE_ENABLE_VOICE_CHAT 1
 struct AudioService {
@@ -910,6 +990,156 @@ void bars() {
         card.rect.h = 8;
         compare(snapshot, "small-multi-bars-" + std::to_string(count));
     }
+}
+
+template<int W, int H>
+void desktop(int count = 7) {
+    auto s = scene(ScreenVisualType::NAVIGATION);
+    s.activePageIndex = 0;
+    auto& page = s.pages[0];
+    page.logicalWidth = W; page.logicalHeight = H;
+    std::strcpy(page.id, "desktop");
+    std::strcpy(page.title, u8"应用桌面");
+    s.pageCount = count+1; s.cardCount = page.cardCount = count;
+    const char* icons[] = {"app-home", "app-line", "app-control", "app-settings",
+                           "app-brightness", "app-clock", "app-local-audio"};
+    const char* names[] = {u8"智能家居", u8"环境趋势", u8"设备控制", u8"系统设置",
+                           u8"灯光", u8"定时任务", u8"本地录音"};
+    std::strcpy(page.backgroundPresetId, "soft-gradient");
+    if (count == 4) {
+        // Compare the JC launcher at S3 size without loading any JC peripheral configuration.
+        icons[2] = "app-settings"; icons[3] = "app-local-audio";
+        names[0] = u8"日常首页"; names[1] = u8"运行状态";
+        names[2] = u8"屏幕设置"; names[3] = u8"相机与声音";
+        std::strcpy(s.homePageId, page.id);
+    }
+    const int cols = std::min(4,(W-8)/80), rows = (count+cols-1)/cols;
+    const int w = std::min(200, (W-8)/cols/8*8), h = std::min(176, (H-8)/rows/8*8);
+    MemoryDisplay<W,H> display;
+    largefont::StripeRenderer renderer;
+    DisplayConfigParams cfg{}; cfg.bufferLines = 16;
+    String error;
+    assert(renderer.begin(&display, cfg, error));
+    for (int i=0; i<count; ++i) {
+        auto& c=s.cards[i];
+        c.kind=ScreenCardKind::PAGE_LINK; c.visualType=ScreenVisualType::NAVIGATION;
+        c.interactive=true; c.pending=false;
+        std::snprintf(c.id,sizeof(c.id),"icon%d",i);
+        std::snprintf(c.targetPageId,sizeof(c.targetPageId),"p%d",i);
+        std::strcpy(c.pageId,page.id); std::strcpy(c.iconId,icons[i]); std::strcpy(c.title,names[i]);
+        std::strcpy(s.pages[i+1].title,c.title); std::strcpy(s.pages[i+1].id,c.targetPageId);
+        c.rect.x=(W-w*std::min(cols,count-i/cols*cols)+8)/16*8 + i%cols*w;
+        c.rect.y=(H-rows*h+8)/16*8 + i/cols*h;
+        c.rect.w=w-8; c.rect.h=h-8;
+        if (count == 4) {
+            assert(c.rect.x == 16 + 112*i && c.rect.y == 152 && c.rect.w == 104 && c.rect.h == 168);
+        }
+        auto r=renderer.cardBounds(s,c);
+        assert(r.y+r.h<=renderer.contentHeight() && r.w>=44 && r.h>=44);
+        assert(renderer.actionHitTest(s,c,r.x+1,r.y+1));
+        assert(renderer.actionHitTest(s,c,r.x+r.w/2,r.y+r.h-1));
+        assert(!renderer.actionHitTest(s,c,r.x+r.w,r.y));
+        assert(renderer.hitTest(s,r.x+r.w/2,r.y+r.h/2)==i);
+    }
+    const auto pixels=raster<largefont::StripeRenderer,W,H>(s,16);
+    equalPixels(pixels,raster<largefont::StripeRenderer,W,H>(s,H),"desktop",H);
+    equalPixels(pixels,raster<largefont::StripeRenderer,W,H>(s,7),"desktop",7);
+    if (W==320) equalPixels(raster<optimized::StripeRenderer,W,H>(s,H),
+                            raster<optimized::StripeRenderer,W,H>(s,7),"small-font",7);
+    if (const char* directory=std::getenv("FASTBEE_SCREEN_PREVIEW_DIR")) {
+        const std::string path=std::string(directory)+"/desktop-"+std::to_string(W)+(count==4 ? "-four.rgb" : ".rgb");
+        FILE* output=std::fopen(path.c_str(),"wb"); assert(output);
+        uint8_t line[W*3];
+        for (int y=0; y<H; ++y) {
+            assert(FastBee::Screen::expandRgb565(pixels.data()+y*W,W,line,sizeof(line)));
+            assert(std::fwrite(line,1,sizeof(line),output)==sizeof(line));
+        }
+        assert(std::fclose(output)==0);
+    }
+    std::strcpy(page.backgroundPresetId, "lake");
+    const auto lake=raster<largefont::StripeRenderer,W,H>(s,16);
+    assert(lake!=pixels);
+    equalPixels(lake,raster<largefont::StripeRenderer,W,H>(s,7),"lake",7);
+    equalPixels(lake,raster<largefont::StripeRenderer,W,H>(s,H),"lake",H);
+    const size_t baseline = renderer.bufferBytes();
+#if FASTBEE_SCREEN_LVGL
+    for (deny=1; deny<=3; ++deny) {
+        const unsigned before = attempts;
+        assert(renderer.render(s,"",error) && renderer.bufferBytes()==baseline);
+        assert(renderer.render(s,"",error) && !renderer.animationDue(screenTime+45));
+        assert(attempts==before+(deny==3 ? 1 : 0));
+        assert(!std::equal(lake.begin(),lake.end(),display.pixels.begin()+1));
+        std::strcpy(page.backgroundPresetId, "solid");
+        assert(renderer.render(s,"",error));
+        std::strcpy(page.backgroundPresetId, "lake");
+    }
+    deny=0;
+    screenTime=0xffffffe0u;
+    assert(renderer.render(s,"",error) && renderer.bufferBytes()==baseline+96*1024);
+    assert(std::equal(lake.begin(),lake.end(),display.pixels.begin()+1));
+    assert(!renderer.animationDue(screenTime+44));
+    for (int i=0;i<3;++i) {
+        const auto first=display.pixels;
+        screenTime+=45;
+        assert(renderer.animationDue(screenTime) && renderer.render(s,"",error));
+        assert(first!=display.pixels);
+    }
+    assert(!renderer.animationDue(screenTime+500));
+    const auto last=display.pixels;
+    assert(renderer.render(s,"",error) && display.pixels==last);
+    assert(renderer.hitTest(s,s.cards[0].rect.x+2,s.cards[0].rect.y+2)==0);
+    deny=1;
+    assert(renderer.render(s,"",error) && renderer.bufferBytes()==baseline);
+    deny=0;
+    std::strcpy(page.backgroundPresetId,"solid");
+    assert(renderer.render(s,"",error));
+    std::strcpy(page.backgroundPresetId,"lake");
+    assert(renderer.render(s,"",error,largefont::SCREEN_FAULT_TOUCH));
+    assert(!renderer.animationDue(screenTime+50));
+#endif
+    assert(renderer.render(s,"",error));
+    if (const char* directory=std::getenv("FASTBEE_SCREEN_PREVIEW_DIR")) {
+        const std::string path=std::string(directory)+"/lake-"+std::to_string(W)+(count==4 ? "-four.rgb" : ".rgb");
+        FILE* output=std::fopen(path.c_str(),"wb"); assert(output);
+        uint8_t line[W*3];
+        for (int y=0; y<H; ++y) {
+            assert(FastBee::Screen::expandRgb565(display.pixels.data()+1+y*W,W,line,sizeof(line)));
+            assert(std::fwrite(line,1,sizeof(line),output)==sizeof(line));
+        }
+        assert(std::fclose(output)==0);
+    }
+    std::strcpy(page.backgroundPresetId, "soft-gradient");
+    assert(renderer.render(s,"",error) && renderer.bufferBytes()==baseline);
+    auto& c=s.cards[0];
+    auto r=renderer.cardBounds(s,c);
+    renderer.setPressed(c.id,r.x+1,r.y+1);
+    assert(renderer.render(s,"",error));
+    assert(!std::equal(pixels.begin(),pixels.end(),display.pixels.begin()+1));
+    if (W==480) {
+        auto custom=s;
+        std::strcpy(custom.cards[0].title,u8"长标题不应进入旁边的图标区域");
+        custom.cards[0].palette.mask=ScreenPanelPalette::ACCENT;
+        custom.cards[0].palette.accent=0xffff;
+        for (const char* theme : {"light","high-contrast","dark"}) {
+            std::strcpy(custom.pages[0].themeId,theme);
+            const auto frame=raster<largefont::StripeRenderer,W,H>(custom,H);
+            equalPixels(frame,raster<largefont::StripeRenderer,W,H>(custom,7),theme,7);
+            assert(frame!=pixels);
+        }
+        for (const char* preset : {"solid","grid"}) {
+            std::strcpy(custom.pages[0].backgroundPresetId,preset);
+            const auto frame=raster<largefont::StripeRenderer,W,H>(custom,16);
+            assert(frame[H/2*W]!=pixels[H/2*W]);
+        }
+    }
+    std::strcpy(c.iconId,"app-custom");
+    assert(!renderer.actionHitTest(s,c,r.x+1,r.y+1));
+    const auto b=renderer.navigationButton(r);
+    assert(renderer.actionHitTest(s,c,b.x,b.y));
+    std::strcpy(c.iconId,"app-home");
+    c.kind=ScreenCardKind::CONTROL; c.visualType=ScreenVisualType::ACTION;
+    assert(!renderer.actionHitTest(s,c,r.x+1,r.y+1));
+    renderer.end();
 }
 
 void navigationHistory() {
@@ -2070,6 +2300,9 @@ int main(int argc, char** argv) {
     else if (group == "preview") preview();
     else if (group == "osptek") osptekLayout();
     else if (group == "navigation-history") navigationHistory();
+    else if (group == "desktop") {
+        desktop<320,240>(); desktop<480,480>(); desktop<480,480>(4); desktop<800,480>(); desktop<1024,600>();
+    }
     else if (group == "control-targets") controlTargets();
     else if (group == "faults") faults();
     else if (group == "ellipsis") ellipsis();

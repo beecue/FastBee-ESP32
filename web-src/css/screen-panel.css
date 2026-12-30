@@ -168,6 +168,22 @@
 .sp-render-surface[data-background="gradient"] {
     background: linear-gradient(145deg, var(--sp-stage) 12%, var(--sp-surface) 100%);
 }
+.sp-render-surface[data-theme="dark"]:is([data-background="gradient"]:has(.sp-app),[data-background="dusk"]) {
+    background:linear-gradient(var(--sp-stage),#284471 40%,#604977 58%,#37355e 62%,#212748 69%);
+}
+
+.sp-render-surface[data-theme="dark"][data-background="lake"] {
+    background:radial-gradient(circle at 79% 8%,#0b2432 2%,transparent 2.2%),
+        radial-gradient(circle at 80% 9%,#9dd3d1 2.5%,transparent 2.7%),
+        linear-gradient(var(--sp-stage),#11576d 40%,#4a9394 58%,#0c4556 66%,#11576d 67%,#082135);
+}
+
+/* Keep the snap grid in edit mode. Paint a non-interactive ridge behind the preview. */
+.is-preview [data-theme="dark"]:is([data-background="gradient"]:has(.sp-app),[data-background="dusk"])::before {
+    content:""; position:absolute; inset:0; pointer-events:none;
+    background:linear-gradient(#212748 65%,#0f182f 77%);
+    clip-path:polygon(0 61%,13% 67%,25% 62%,44% 70%,69% 61%,75% 63%,88% 56%,100% 58%,100% 100%,0 100%);
+}
 
 .sp-render-surface[data-background="geometry"] {
     background-color: var(--sp-stage);
@@ -632,6 +648,20 @@
 #sp-config.is-preview #sp-draft-recovery { display:none; }
 #sp-config.is-preview .sp-canvas-toolbar { grid-template-columns:minmax(0,1fr) minmax(124px,60%); }
 #sp-config.is-preview .sp-panel-card { cursor:default; pointer-events:none; }
+.sp-panel-card:has(> .sp-app) { background:none; border:none; box-shadow:none; padding:0; }
+.sp-app {
+    display:flex; flex-direction:column; align-items:center; justify-content:center;
+    width:100%; height:100%; border:0; padding:0; gap:5cqh; background:none;
+    color:inherit; font-size:clamp(8px,13cqmin,20px); pointer-events:none;
+}
+.sp-app:enabled { pointer-events:auto; cursor:pointer; }
+.sp-app .sp-icon {
+    width:64cqmin; height:64cqmin; padding:12cqmin; box-sizing:border-box;
+    border-radius:16cqmin; color:white; background:linear-gradient(#fff2,#0001) var(--tile);
+}
+.sp-app .sp-icon { transition:transform .13s; }
+.sp-app:active .sp-icon { transform:scale(.94); }
+.sp-app span { max-width:96%; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
 #sp-colors { border-bottom:1px solid var(--border); margin-bottom:8px; font-size:13px; }
 #sp-colors[hidden],.is-preview #sp-colors,.is-preview .sp-edit-tools > :not(#sp-fullscreen) { display:none!important; }
 #sp-colors summary { cursor:pointer; font-weight:600; color:var(--primary); }

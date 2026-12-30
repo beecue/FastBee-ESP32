@@ -725,6 +725,10 @@ function transformStaticAssetContent(relPath, content) {
         });
     }
 
+    if (normalized === 'pages/screen-panel.html' && !process.argv.includes('--no-minify')) {
+        // Inter-element line breaks between flex/grid children carry no text.
+        transformed = transformed.replace(/>\s*\n\s*</g, '><');
+    }
     if ((normalized === 'index.html' || normalized === 'setup.html') && !process.argv.includes('--no-minify')) {
         const boot = normalized === 'index.html';
         // Only the reviewed head style. Preserve tokens, separators, rules
@@ -872,7 +876,11 @@ function syncDirectRuntimeModules() {
         'isMotorChoice', 'referenceSize', 'templateMetrics', 'templatePageNeedsLayout', 'normalizeBrightnessPercent',
         // Editor-local state only. Keep historyDraft, deviceMac and other wire/storage keys intact.
         'weatherDirty', 'historyDirty', 'configConflict', 'orderPointer', 'propertyMode', 'flushDraft',
-        'layoutSaving', 'recoverableDraft', 'inspectorEdit', 'suppressClickUntil', 'globalProperties', 'toolSection', 'loadId'
+        'layoutSaving', 'recoverableDraft', 'inspectorEdit', 'suppressClickUntil', 'globalProperties', 'toolSection', 'loadId',
+        'appIcons', 'pageIcon', 'displayParams', 'hasScreenStyle', 'validHex', 'colorKeys', 'parseColor', 'checkStyle', 'safeId',
+        'freePixels', 'cardClipboard', 'historyFrame', 'stateRequest', 'autoSleepDelaySeconds',
+        'groupIds', 'groupPage', 'marquee', 'rowSpan', 'colSpan', 'rowHeight', 'contentHeight',
+        'isApp', 'multi', 'expanded', 'original', 'changes', 'element', 'ratio'
     ];
     const panelPropertyRegex = new RegExp('^(?:_sp|_screenPanel|(?:' + panelHelperKeys.join('|') +
         '|savedConfig|historyConfig|historyStatus|choiceCapabilities|previewPageId' +
@@ -916,7 +924,8 @@ function syncDirectRuntimeModules() {
                 // Only these three modules use this profile. Their anonymous callbacks
                 // are never used as constructors or accessed through .prototype.
                 ecma: 2020,
-                compress: { passes: 3, inline: false, unsafe_arrows: true },
+                // Keeping shared locals in the layout model reduces repetition after gzip.
+                compress: { passes: 3, inline: false, unsafe_arrows: true, reduce_vars: fileName !== 'screen-panel-model.js' },
                 // A fixed quote style compresses this model better; JS values stay identical.
                 format: fileName === 'screen-panel-model.js' ? { quote_style: 1 } : {},
                 mangle: { properties: {

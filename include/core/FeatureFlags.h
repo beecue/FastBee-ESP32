@@ -642,6 +642,18 @@
 #define FASTBEE_USE_PSRAM 1
 #endif
 
+// Optional custom desktop builds only. Screen enablement still belongs to screenPanel.
+#ifndef FASTBEE_SCREEN_LVGL
+#define FASTBEE_SCREEN_LVGL 0
+#endif
+#if FASTBEE_SCREEN_LVGL
+#include "core/ChipConfig.h"
+#if (!FASTBEE_ENABLE_SCREEN_UI || !FASTBEE_USE_PSRAM || \
+    (!CHIP_IS_ESP32S3 && !CHIP_IS_ESP32P4))
+#error "LVGL desktop requires a P4 or S3 screen with PSRAM"
+#endif
+#endif
+
 // C1 仅限通用 S3-F16R8 定制镜像。目标和 SDK 的 CSI 支持在采集器中复核。
 #ifndef FASTBEE_ENABLE_WIFI_CSI
 #define FASTBEE_ENABLE_WIFI_CSI 0

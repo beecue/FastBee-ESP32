@@ -1,12 +1,20 @@
 import { env, expect, test } from '../fixtures/base.fixture';
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import path from 'node:path';
-import type { Page } from '@playwright/test';
+import type { Page, Request } from '@playwright/test';
 import { offlineSuiteDir } from '../evidence-paths';
 
 const source = process.env.FASTBEE_PANEL_SOURCE === '1';
 const out = offlineSuiteDir('screen-gallery');
 const canvas = '#sp-editor-canvas';
+
+// The dashboard timer can finish during a long gallery capture. Match its
+// exact read pair. Unknown, mixed or malformed batches must still fail.
+function isDashboardRead(req: Request) {
+  return req.method() === 'POST' && req.url() === new URL('/api/batch', env.baseURL).href &&
+    req.postData() === JSON.stringify({ requests: [{ url: '/api/system/info' }, { url: '/api/network/status' }] });
+}
+
 const temp = 'modbus.boiler.temperature', rh = 'i2c.room.humidity', speed = 'can.motor.rpm';
 const captions = [
   '桌面工作区', '手机工作区 · 390 px', '组件库', '自定义颜色', '组件属性', '数据来源 · Modbus',
@@ -419,6 +427,77 @@ test('WEB-PANEL-DESIGN-11 三种预设只创建可撤销的草稿页', async ({ 
   expect(writes).toEqual([]);
 });
 
+test('WEB-PANEL-DESKTOP 应用桌面可编辑、预览只切页、保存后目标不变', async ({ authPage: page }) => {
+  await open(page, [scene('home', '智能家居', room), scene('trend', '环境趋势', dial),
+    scene('lights', '灯光控制', []), scene('system', '系统设置', [])]);
+  const writes: string[] = [];
+  page.on('request', req => {
+    if (req.method() !== 'GET' && !isDashboardRead(req)) writes.push(new URL(req.url()).pathname);
+  });
+  const add = async () => {
+    await page.locator('#sp-page-preset').selectOption('desktop');
+    await page.locator('#sp-page-add').click();
+    await expect(page.locator(canvas + ' .sp-app')).toHaveCount(4);
+  };
+  await add();
+  await page.locator('#sp-undo').click();
+  await expect(page.locator('#sp-page-tabs .sp-page-tab')).toHaveCount(4);
+  await add();
+  const first = page.locator(canvas + ' [data-kind="page-link"]').first();
+  await first.click();
+  mkdirSync(out, { recursive: true });
+  await page.locator(canvas).screenshot({ path: path.join(out, 'desktop.png'), animations: 'disabled' });
+  for (const handle of [first, first.locator('.sp-resize-handle')]) {
+    const old = (await first.boundingBox())!, box = (await handle.boundingBox())!;
+    const x = box.x + box.width / 2, y = box.y + box.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x, y - 24, { steps: 8 });
+    await page.mouse.up();
+    const next = (await first.boundingBox())!;
+    expect(handle === first ? old.y - next.y : old.height - next.height).toBeGreaterThan(5);
+  }
+  await page.locator('#sp-card-display').selectOption('');
+  await expect(first.locator('.sp-page-link-preview')).toBeVisible();
+  await page.locator('#sp-card-display').selectOption('app-brightness');
+  await page.locator('#sp-card-target-page').selectOption('lights');
+  await edit(page, '#sp-card-title', '阅读灯');
+  await expect(first.locator('.sp-app')).toHaveText('阅读灯');
+  await page.locator('#sp-preview-toggle').click();
+  await expect(first.locator('.sp-app')).toBeEnabled();
+  await expect(page.locator(canvas)).toHaveAttribute('data-background', 'dusk');
+  const ridge = await page.locator(canvas).evaluate(el => {
+    const style = getComputedStyle(el, '::before');
+    return [style.clipPath, style.pointerEvents];
+  });
+  expect(ridge[0]).toContain('polygon(');
+  expect(ridge[1]).toBe('none');
+  await page.locator(canvas).screenshot({ path: path.join(out, 'desktop-preview.png'), animations: 'disabled' });
+  await first.locator('.sp-app').click();
+  await expect(page.locator('#sp-page-tabs .is-active')).toContainText('灯光控制');
+  await page.locator('#sp-preview-toggle').click();
+  await page.locator('#sp-page-tabs .sp-page-tab').last().click();
+  await page.locator('#sp-properties-toggle').click();
+  for (const preset of ['lake', 'gradient', 'dusk', 'lake']) {
+    await page.locator('#sp-page-background').selectOption(preset);
+    await expect(page.locator(canvas)).toHaveAttribute('data-background', preset);
+  }
+  await expect(page.locator('#sp-background-id')).toHaveValue('solid');
+  expect(writes).toEqual([]);
+  await page.locator('#sp-save-config').click();
+  await expect(page.locator('#sp-dirty-state')).toHaveText('已保存');
+  const {data: {config}} = await (await page.request.get('/api/screen-panel/config')).json();
+  expect(config.settings.homePageId).toBe('home');
+  expect(config.pages[4].background.presetId).toBe('lake');
+  expect(config.pages[4].cards[0]).toMatchObject({kind:'page-link', iconId:'app-brightness',
+    title:'阅读灯', visualType:'navigation', pageId:'lights'});
+  expect(writes).toEqual(['/api/screen-panel/config']);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(first.locator('.sp-icon')).toBeVisible();
+  await expect(page.locator(canvas + ' .sp-app')).toHaveCount(4);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
+});
+
 test('WEB-PANEL-DESIGN-08 导入容量限制保护旧配置', async ({ authPage: page }) => {
   await open(page, [scene('home', '环境监测', dial)]);
   const old = await page.evaluate(() => JSON.stringify((window as any).AppState._spModel.config));
@@ -516,7 +595,8 @@ test.describe('WEB-PANEL-JC 1024 × 600', () => {
     page.on('request', request => {
       const url = new URL(request.url());
       if (/^\/api\/(camera|video|voice|audio)(\/|$)/.test(url.pathname)) media.push(url.pathname);
-      if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method())) writes.push(request.method() + ' ' + url.pathname);
+      if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method()) && !isDashboardRead(request))
+        writes.push(request.method() + ' ' + url.pathname);
     });
     // Mirror the four built-in sources from ScreenPanelManager::appendChoices.
     // No display ID, user rules, remote sources or camera slot are required.

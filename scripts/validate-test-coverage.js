@@ -32,6 +32,19 @@ const CRITICAL_REGRESSION_CONTRACTS = [
         }
     },
     {
+        name: 'S3 and P4 editable desktop, touch targets and persistence',
+        files: {
+            'test/unit/test_screen_panel_layout.py': ['test_desktop_roundtrip_and_touch_size'],
+            'test/unit/test_screen_probe.py': ['test_package_mismatch_stops_before_extraction',
+                'test_launcher_fixture_and_icons', 'test_incomplete_capture_fails_closed'],
+            'test/unit/test_screen_renderer_raster.py': ['test_desktop_icons_and_hit_areas', 'desktop-boot',
+                'FASTBEE_LVGL_CACHE', 'renderer.animationDue', 'baseline+96*1024'],
+            'test/unit/cpp/screen_jc_layout_harness.cpp': ['desktop-save', 'renderPage(snapshot, "apps")'],
+            'test/unit/test_panel_runtime_regressions.py': ['test_config_page_link_snapshot_dispatches_its_target', 'app-local-audio'],
+            'test/browser/suites/57-screen-designer.spec.ts': ['WEB-PANEL-DESKTOP', 'expect(writes).toEqual([])']
+        }
+    },
+    {
         name: 'S3 display and touch compatibility',
         files: {
             'test/unit/test_spi_touch_extensions.py': ['test_st7796_windows_and_cleanup', 'test_cst816d_protocol_and_recovery',

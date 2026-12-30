@@ -189,12 +189,18 @@ int main(){
  assert(std::string(pageLink.targetPageId)=="second");
  handleTap(renderer,snapshot,30,100,confirmation,sizeof(confirmation));
  assert(manager.selected=="second"&&manager.selectedCount==8&&dispatched==0);
+ // The desktop skin survives the same snapshot path and carries no output.
+ link["iconId"]="app-local-audio";
+ populateCard(doc["config"]["pages"][0].as<JsonObjectConst>(),link.as<JsonObjectConst>(),pageLink);
+ assert(std::string(pageLink.iconId)=="app-local-audio"&&!pageLink.systemActionId[0]&&!pageLink.controlRef[0]);
+ handleTap(renderer,snapshot,30,100,confirmation,sizeof(confirmation));
+ assert(manager.selected=="second"&&manager.selectedCount==9&&dispatched==0);
  // An unconfigured target must not select a page or submit a control action.
  link.remove("pageId");
  populateCard(doc["config"]["pages"][0].as<JsonObjectConst>(),link.as<JsonObjectConst>(),pageLink);
  assert(!pageLink.targetPageId[0]);
  handleTap(renderer,snapshot,30,100,confirmation,sizeof(confirmation));
- assert(manager.selected=="second"&&manager.selectedCount==8&&dispatched==0);
+ assert(manager.selected=="second"&&manager.selectedCount==9&&dispatched==0);
  // Numeric +/- edits retain precision and bounds; only Execute submits.
  auto& numeric=snapshot.cards[0]; numeric={}; strcpy(numeric.id,"numeric");
  numeric.kind=ScreenCardKind::CONTROL; numeric.visualType=ScreenVisualType::NUMBER_CONTROL;

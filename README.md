@@ -152,18 +152,21 @@ compiled（编译进固件）
 
 “设备配置”等基础菜单始终显示。设备大屏、规则脚本、设备日志和用户管理等可选菜单只在对应功能处于 `active` 状态时显示。
 
-## 控制台预览
+## 自定义触控桌面
+
+在「屏幕面板」中先创建业务页面，再从「新增页面模板」选择「应用桌面」。已有页面会生成可拖动的入口。选中图标可以修改中文标题、图标和跳转目标，也能与仪表、曲线和控制组件混排。预览时点图标只切换页面。确认返回路径后，可将桌面设为首页并保存。
+
+深色主题可选「暮山」和「月湖」，每页可单独设置或继承全局背景。下图由固件渲染代码在主机离屏绘制，分别展示轻量路径和可选的 LVGL 图标效果。
 
 <table>
-  <tr>
-    <td><img src="./images/device_01.png" alt="设备监控首页"/></td>
-    <td><img src="./images/device_07.png" alt="设备大屏"/></td>
-  </tr>
-  <tr>
-    <td><img src="./images/device_11.png" alt="中英文适配"/></td>
-    <td><img src="./images/device_12.png" alt="全屏显示"/></td>
-  </tr>
+<tr><th>1024 × 600 · 暮山</th><th>480 × 480 · 月湖</th></tr>
+<tr>
+<td width="63%"><img src="./images/screen-desktop-1024.png" alt="横屏桌面和页面导航"/></td>
+<td><img src="./images/screen-lake-480.png" alt="方屏桌面和月湖壁纸"/></td>
+</tr>
 </table>
+
+P4 和带 PSRAM 的 S3 可定制编译 LVGL 9.2.2，复用分条缓冲区和中文字库，入场过渡最长 135 毫秒。常规构建仍使用轻量渲染。LVGL 在板卡上的内存峰值、触摸延迟和长稳表现待验证。详见[屏幕设计、构建与验证计划](docs/screen-visual-designer-upgrade-plan-20261224.md)。
 
 ## 案例展示
 
