@@ -12,6 +12,7 @@ typedef enum { MIPI_DSI_DT_DCS_SHORT_WRITE_0 = 0x05, MIPI_DSI_DT_DCS_SHORT_WRITE
                MIPI_DSI_DT_DCS_LONG_WRITE = 0x39 } mipi_dsi_data_type_t;
 typedef struct {
     bool powered;
+    struct { bool gen_buff_cmd_full, gen_buff_pld_full; } cmd_pkt_status;
     unsigned pll_at, lanes_at, payload_at, header_at, cmd_empty_at, data_empty_at;
     unsigned limit, words, headers;
     uint32_t data[4];
@@ -25,13 +26,13 @@ typedef struct {
 } esp_lcd_dsi_bus_t;
 
 static uint64_t clock_us;
-static unsigned ticks;
+static unsigned ticks, busy_us, wake_latency;
 static bool stalled;
 static int64_t esp_timer_get_time(void) { return (int64_t)clock_us; }
 static void vTaskDelay(unsigned delay) {
     assert(delay == 1 && ticks < 102);
     ++ticks;
-    if (!stalled) clock_us += 1000;
+    if (!stalled) clock_us += 1000 + wake_latency;
 }
 static bool mipi_dsi_phy_ll_is_pll_locked(Host *h) { return ticks >= h->pll_at; }
 static bool mipi_dsi_phy_ll_are_lanes_stopped(Host *h, unsigned n) { return n == 2 && ticks >= h->lanes_at; }
@@ -39,7 +40,14 @@ static bool mipi_dsi_host_ll_gen_is_write_fifo_full(Host *h) {
     return ticks < h->payload_at || h->words >= h->limit;
 }
 static bool mipi_dsi_host_ll_gen_is_cmd_fifo_full(Host *h) { return ticks < h->header_at; }
-static bool mipi_dsi_host_ll_gen_is_cmd_fifo_empty(Host *h) { return ticks >= h->cmd_empty_at; }
+static bool mipi_dsi_host_ll_gen_is_cmd_fifo_empty(Host *h) {
+    if (busy_us) {
+        --busy_us;
+        ++clock_us;
+        return false;
+    }
+    return ticks >= h->cmd_empty_at;
+}
 static bool mipi_dsi_host_ll_gen_is_write_fifo_empty(Host *h) { return ticks >= h->data_empty_at; }
 static void mipi_dsi_host_ll_power_on_off(Host *h, bool on) { assert(h->powered && !on); h->powered = on; }
 static void mipi_dsi_host_ll_gen_write_payload_fifo(Host *h, uint32_t data) {
@@ -61,7 +69,7 @@ static esp_lcd_dsi_bus_t fresh(Host *h) {
     memset(h, 0, sizeof(*h));
     h->powered = true;
     h->limit = 4;
-    ticks = 0;
+    ticks = busy_us = wake_latency = 0;
     stalled = false;
     clock_us = 42000;
     return (esp_lcd_dsi_bus_t){{h}, false, false};
@@ -83,6 +91,28 @@ int main(void) {
     }
 
     const uint8_t payload[] = {0xff, 0xe7, 0x80, 0xa0, 0x81, 0, 51, 52, 53, 54, 55, 56, 57, 0xfa};
+    // Host FIFOs already empty, but a downstream buffer is still full.
+    for (unsigned flags = 1; flags <= 3; ++flags) {
+        bus = fresh(&host);
+        host.cmd_pkt_status.gen_buff_cmd_full = flags & 1;
+        host.cmd_pkt_status.gen_buff_pld_full = flags & 2;
+        const uint8_t unlock[] = {0x49, 0x61, 0x02, 0};
+        assert(jc_dsi_write(&bus, 0, 8, 8, 0xf7, unlock, 4) == ESP_ERR_TIMEOUT);
+        assert(ticks == 20 && !host.powered && host.headers == 1 && host.words == 2);
+        assert(host.data[0] == 0x026149f7 && host.data[1] == 0 && host.type == 0x39 && host.low == 5);
+        assert(jc_dsi_begin_scan(&bus) == ESP_ERR_INVALID_STATE);
+    }
+    // A short hardware drain must not require a scheduler round-trip.
+    bus = fresh(&host);
+    busy_us = 45;
+    wake_latency = 22000;
+    assert(jc_dsi_write(&bus, 0, 8, 8, 0xf7, payload, 4) == ESP_OK);
+    assert(!ticks && host.headers == 1 && clock_us == 42045);
+    bus = fresh(&host);
+    busy_us = 90;
+    wake_latency = 22000;
+    assert(jc_dsi_write(&bus, 0, 8, 8, 0xf7, payload, 4) == ESP_ERR_TIMEOUT);
+    assert(ticks == 1 && !host.powered && host.headers == 1);
     for (unsigned n = 1; n <= sizeof(payload); ++n) {
         bus = fresh(&host);
         assert(jc_dsi_write(&bus, 0, 8, 8, 0xab, payload, n) == ESP_OK && !ticks);

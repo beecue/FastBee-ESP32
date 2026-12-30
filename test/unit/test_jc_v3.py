@@ -1,5 +1,6 @@
 """JC V3 control bus and migration rehearsal. No hardware or serial traffic."""
 import os
+from copy import deepcopy
 from pathlib import Path
 import shutil
 import struct
@@ -11,6 +12,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts/idf"))
 try:
+    import jc1060_acceptance as acceptance
     import jc1060_fit as layout
     import jc1060_slot as slot
     import jc1060_firmware as firmware
@@ -19,6 +21,300 @@ finally:
 
 
 class JcV3Tests(unittest.TestCase):
+    def test_c6_live_acceptance(self):
+        # Production collects only these non-sensitive fields for one reset.
+        samples = acceptance.link_samples(
+            "JC_V3_C6_LINK ms=30001 tx=1 peer=1 ram=1\r\n"
+            "JC_V3_C6_LINK ms=60002 tx=1 peer=1 ram=1\n"
+            "JC_V3_C6_LINK ms=90003 tx=1 peer=1 ram=1\n")
+        self.assertEqual(len(samples), 3)
+        for ver, mode in (("2.3.2", "legacy232"), ("2.12.3", "native2123")):
+            boot = dict(seconds=135.02, panic=False, resetReason=["USB"],
+                        signals={"Loaded app from partition at offset 0x20000": 1,
+                                 "JC_V3_SLOT_READY": 1, "JC_V3_BOOT_DRAWN": 1,
+                                 "ESP-ROM:esp32p4": 1, "[STEP3]": 1,
+                                 "[Hosted] RPC ready": 1, "[STEP13]": 2},
+                        startup=["JC_V3_C6_EN_RELEASED", "JC_V3_SDIO_FIRST base=0 count=35 poll=0",
+                                 f"JC_V3_C6_PROFILE host=2.12.3 mode={mode}"],
+                        hostedEvents=[f"[Hosted] RPC ready, slave={ver} elapsed=2533 ms"],
+                        rpcFailures=[], transportDetails=[], linkSamples=samples)
+            self.assertTrue(acceptance.hosted(boot)["ready"])
+            boot["hostedEvents"].append("Transport active")
+            boot["startup"].append("JC_V3_WIFI_RAM_READY")
+            self.assertTrue(acceptance.hosted(boot)["ready"])
+            for overrides in (dict(seconds=129), dict(panic=True), dict(resetReason=["USB", "WDT"]),
+                              dict(startup=boot["startup"][1:]), dict(rpcFailures=["RPC timeout"]),
+                              dict(transportDetails=["SDIO_STOP"]), dict(linkSamples=[]),
+                              dict(startup=boot["startup"] + ["Transport TX not ready"]),
+                              dict(hostedEvents=boot["hostedEvents"] + ["No response from slave"]),
+                              dict(hostedEvents=["[Hosted] RPC ready, slave=2.3.1 elapsed=30 ms"]),
+                              dict(hostedEvents=boot["hostedEvents"] * 2),
+                              dict(linkSamples=samples[::-1]), dict(linkSamples=samples[:2]),
+                              dict(linkSamples=samples + [[180000, 1, 1, 1]]),
+                              dict(linkSamples=[samples[2], samples[2]])):
+                self.assertFalse(acceptance.hosted({**boot, **overrides})["ready"], overrides)
+            for index in range(1, 4):
+                failed = deepcopy(boot)
+                failed["linkSamples"][1][index] = 0
+                self.assertFalse(acceptance.hosted(failed)["ready"])
+            for marker in ("JC_V3_LOCAL_ONLY", "[Hosted] RPC unavailable", "Rebooting"):
+                failed = deepcopy(boot)
+                failed["signals"][marker] = 1
+                self.assertFalse(acceptance.hosted(failed)["ready"])
+            boot["startup"][2] = "JC_V3_C6_PROFILE host=2.12.3 mode=unsupported"
+            self.assertFalse(acceptance.hosted(boot)["ready"])
+
+    def test_c6_versioned_requests(self):
+        framework = (ROOT / "src/core/FastBeeFramework.cpp").read_text(encoding="utf8")
+        link = framework.split("bool startHostedLink()", 1)[1].split("\n}", 1)[0]
+        self.assertLess(link.index("hostedGetSlaveVersion"), link.index("jc_v3_c6_select"))
+        self.assertLess(link.index("if (!profile)"), link.index('Serial.printf("[Hosted] RPC ready'))
+        self.assertIn("JC_V3_C6_VERSION_REJECTED", link)
+        with self.assertRaisesRegex(ValueError, "Hosted RPC schema"):
+            firmware.host.adapt_rpc("changed source", "", "")
+        cc = shutil.which("gcc") or shutil.which("clang") or shutil.which("g++")
+        self.assertIsNotNone(cc, "C11 compiler required")
+        program = r"""
+#include <assert.h>
+#include "jc1060-c6-rpc.inc"
+static void start(unsigned version) {
+    jc_c6_peer=0;
+    assert(!jc_v3_c6_permit(350,0));
+    assert(jc_c6_announce(version));
+    assert(jc_c6_announce(version));
+    assert(jc_v3_c6_permit(350,0) && !jc_v3_c6_permit(350,1));
+    assert(!jc_v3_c6_permit(278,0) && !jc_v3_c6_permit(313,0));
+}
+int main(void) {
+    const unsigned common[]={257,258,259,260,270,271,275,276,277,278,279,280,281,282,283,284,285,
+        286,287,288,289,290,291,292,293,294,297,298,299,300,301,302,303,304,311,312,313,325,326,
+        334,335,338,339,341,342,343,344,345,346,347,348,349,350,351,352,354,355,356,357,358,359,360};
+    for(unsigned absent=0;absent<2;++absent) {
+        start(absent?0:JC_C6_232);
+        assert(jc_v3_c6_select(2,3,2)==1);
+        for(unsigned id=0;id<=400;++id) {
+            int found=0;
+            for(unsigned i=0;i<sizeof(common)/sizeof(*common);++i)
+                found |= common[i]==id;
+            assert(jc_v3_c6_permit(id,0)==found);
+        }
+        assert(!jc_v3_c6_permit(350,1));
+        assert(jc_c6_announce(JC_C6_232) && jc_v3_c6_permit(313,0));
+        assert(!jc_c6_announce(JC_C6_2123) && !jc_v3_c6_permit(313,0));
+        start(absent?0:JC_C6_2123);
+        assert(jc_v3_c6_select(2,12,3)==2);
+        assert(jc_v3_c6_permit(350,1) && jc_v3_c6_permit(269,0) && jc_v3_c6_permit(385,0));
+        assert(!jc_v3_c6_permit(266,0) && !jc_v3_c6_permit(272,0) && !jc_v3_c6_permit(274,0));
+        assert(!jc_v3_c6_permit(397,0) && !jc_v3_c6_permit(UINT32_MAX,0));
+    }
+    start(JC_C6_232);
+    assert(!jc_v3_c6_select(2,12,3) && !jc_v3_c6_permit(350,0));
+    assert(!jc_v3_c6_select(2,3,2));
+    start(0);
+    assert(!jc_v3_c6_select(2,3,1));
+    start(0);
+    assert(!jc_v3_c6_select(2,3,258));
+    start(JC_C6_2123);
+    assert(!jc_c6_announce(0x020c04) && !jc_v3_c6_select(2,12,3));
+    jc_c6_peer=0;
+    assert(!jc_c6_announce(UINT32_MAX) && !jc_v3_c6_permit(350,0));
+}
+"""
+        (ROOT / "tmp").mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=ROOT / "tmp", prefix="fastbee-jc-version-") as work:
+            exe = Path(work) / ("rpc.exe" if os.name == "nt" else "rpc")
+            subprocess.run([cc, "-x", "c", "-std=c11", "-Wall", "-Wextra", "-Werror",
+                            f"-I{firmware.host.C6_RPC.parent}", "-", "-o", str(exe)],
+                           input=program, text=True, check=True, timeout=30)
+            subprocess.run([str(exe)], check=True, timeout=5)
+
+    def test_c6_enable_once_before_hosted(self):
+        framework = (ROOT / "src/core/FastBeeFramework.cpp").read_text(encoding="utf8")
+        start = framework.index("bool startJcC6()")
+        pulse = framework[start:framework.index("\n}", start) + 2]
+        link = framework.split("bool startHostedLink()", 1)[1].split("\n}", 1)[0]
+        self.assertLess(link.index("if (!startJcC6())"), link.index("Network.begin()"))
+        self.assertLess(link.index("JC_V3_C6_EN_RELEASED"), link.index("hostedInitWiFi()"))
+        program = r"""
+#include <cassert>
+#include <cstdlib>
+#include <string>
+using gpio_num_t = int;
+namespace FastBee::Camera::Boards::Jc1060P470C { constexpr int c6Reset = 54; }
+constexpr int GPIO_NUM_54=54, BOARD_SDIO_ESP_HOSTED_RESET=54, CONFIG_ESP_HOSTED_CP_TARGET_ESP32C6=1,
+    CONFIG_ESP_HOSTED_SDIO_RESET_ACTIVE_HIGH=1, CONFIG_ESP_HOSTED_SDIO_RESET_DELAY_MS=1500,
+    CONFIG_ESP_HOSTED_SDIO_SLOT=1, ESP32_BUS_TYPE_INIT=0, GPIO_MODE_INPUT_OUTPUT_OD=7,
+    GPIO_PULLUP_ENABLE=1, ESP_OK=0;
+struct gpio_config_t { unsigned long long pin_bit_mask; int mode,pull_up_en; };
+int fault, reads, writes;
+std::string events;
+bool perimanPinIsValid(int pin) { assert(pin==54);return fault!=1; }
+int perimanGetPinBusType(int pin) { assert(pin==54);return fault==2; }
+int gpio_config(gpio_config_t* cfg) {
+    assert(cfg->pin_bit_mask==(1ULL<<54) && cfg->mode==7 && cfg->pull_up_en==1);
+    events+='C';return fault==4;
+}
+int gpio_reset_pin(int pin) { assert(pin==54);events+='Z';return fault==10; }
+int gpio_get_level(int pin) {
+    assert(pin==54);events+='R';++reads;
+    return (reads!=2) != (fault==3+reads*2);
+}
+int gpio_set_level(int pin,int level) {
+    assert(pin==54);events+=level?'H':'L';++writes;
+    return fault==(writes==1?3:writes==2?6:8);
+}
+void delay(int ms) { assert(ms==10 || ms==1500);events+=ms==10?'d':'w'; }
+""" + pulse + r"""
+int main(int argc,char** argv) {
+    assert(argc==2);fault=std::atoi(argv[1]);
+    assert(startJcC6()==(fault==0));
+    const auto first=events;
+    assert(!startJcC6() && events==first);
+    if(fault==1 || fault==2) assert(events.empty());
+    else if(fault==3) assert(events=="HZ");
+    else if(fault==4) assert(events=="HCZ");
+    else if(fault==5) assert(events=="HCdRHdRZ");
+    else if(fault==6) assert(events=="HCdRLHdRZ");
+    else assert(events==(fault?"HCdRLdRHdRZ":"HCdRLdRHdRZw"));
+}
+"""
+        cc = shutil.which("g++") or shutil.which("clang++")
+        self.assertIsNotNone(cc, "C++17 compiler required")
+        (ROOT / "tmp").mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=ROOT / "tmp", prefix="fastbee-jc-c6-") as work:
+            exe = Path(work) / ("enable.exe" if os.name == "nt" else "enable")
+            subprocess.run([cc, "-x", "c++", "-std=c++17", "-Wall", "-Wextra", "-Werror",
+                            "-", "-o", str(exe)], input=program, text=True, check=True, timeout=30)
+            for fault in range(11):
+                subprocess.run([str(exe), str(fault)], check=True, timeout=5)
+
+    def test_bounded_sdio_rx(self):
+        with self.assertRaisesRegex(ValueError, "streaming SDIO"):
+            firmware.host.adapt_sdio("unreviewed driver")
+        cc = shutil.which("gcc") or shutil.which("clang") or shutil.which("g++")
+        self.assertIsNotNone(cc, "C11 compiler required")
+        (ROOT / "tmp").mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=ROOT / "tmp", prefix="fastbee-jc-sdio-") as work:
+            exe = Path(work) / ("rx.exe" if os.name == "nt" else "rx")
+            subprocess.run([cc, "-x", "c", "-std=c11", "-Wall", "-Wextra", "-Werror",
+                            f"-I{firmware.host.SDIO_RX.parent}", str(ROOT / "test/unit/cpp/jc_sdio_rx.c"),
+                            "-o", str(exe)], check=True, timeout=30)
+            subprocess.run([str(exe)], check=True, timeout=5)
+
+    def test_local_display_precedes_hosted_and_suppresses_boot_touches(self):
+        framework = (ROOT / "src/core/FastBeeFramework.cpp").read_text(encoding="utf8")
+        init = framework.split("bool FastBeeFramework::initialize()", 1)[1]
+        startup = init.index("const bool jcPanelStarted = startJcBootPanel()")
+        self.assertLess(init.index("PeripheralManager::getInstance().initialize()"), startup)
+        self.assertLess(startup, init.index("if (!startHostedLink())"))
+        offline = init.split("if (!startHostedLink())", 1)[1].split("return false;", 1)[0]
+        self.assertIn("_jcLocalPanelOnly = screen.running()", offline)
+        self.assertIn("holdJcBootPage(false)", offline)
+        self.assertNotIn(".start(", offline)
+        self.assertEqual(init.count("holdJcBootPage(false)"), 2)
+        runtime = (ROOT / "src/screen/ScreenRuntime.cpp").read_text(encoding="utf8")
+        task = runtime.split("void runScreenTask()", 1)[1].split("void screenTask(", 1)[0]
+        self.assertLess(task.index("renderer.renderJcBootPage()"), task.index("signalStarted(true"))
+        self.assertLess(task.index("holdBootBacklight(true)"), task.index("renderer.renderJcBootPage()"))
+        self.assertLess(task.index("JC_V3_BOOT_DARK"), task.index("signalStarted(true"))
+        self.assertLess(task.index("waitForJcPanel("), task.index("holdBootBacklight(false)"))
+        self.assertIn("!handedOff || (bootDark && !device.display()->holdBootBacklight(false))", task)
+        self.assertLess(task.index("waitForJcPanel("), task.index("LocalAudioButton micButton"))
+        begin = runtime.index("bool waitForJcPanel(")
+        wait = runtime[begin:runtime.index("\n}", begin) + 2]
+        program = r"""
+#include <atomic>
+#include <cassert>
+#include <cstdint>
+struct RuntimeState {
+    std::atomic<bool> holdBootPage{true}, stopRequested{false};
+} state;
+struct TouchGesture { bool suppressUntilRelease=false; };
+struct TouchPoint { bool pressed=false, cancelled=false; };
+uint32_t tick=UINT32_MAX-10, polls=0, releaseAt=0;
+struct ITouchBackend {
+    bool ready() { return true; }
+    bool poll(TouchPoint& p) { p.pressed = ++polls != releaseAt; return true; }
+};
+struct ScreenDevice {
+    unsigned calls=0;
+    ITouchBackend controller;
+    ITouchBackend* touch() { return &controller; }
+    ScreenDevice* display() { return this; }
+    void service(uint32_t) { ++calls; }
+};
+uint32_t millis() { return tick; }
+struct Console { unsigned warnings=0; void println(const char*) { ++warnings; } } Serial;
+constexpr uint32_t TOUCH_POLL_MS=20;
+#define pdMS_TO_TICKS(x) (x)
+unsigned handoffAfter=2;
+void vTaskDelay(unsigned ms) {
+    tick += ms;
+    if (polls == handoffAfter) state.holdBootPage = false;
+}
+""" + wait + r"""
+int main() {
+    ScreenDevice device;
+    TouchGesture gesture;
+    assert(waitForJcPanel(state, device, gesture));
+    assert(gesture.suppressUntilRelease && device.calls == 2 && polls == 2);
+    state.holdBootPage=true;
+    releaseAt=handoffAfter=3;
+    assert(waitForJcPanel(state, device, gesture) && !gesture.suppressUntilRelease);
+    state.holdBootPage=state.stopRequested=true;
+    assert(!waitForJcPanel(state, device, gesture) && polls==3);
+    state.stopRequested=false;
+    tick=UINT32_MAX-35;
+    assert(!waitForJcPanel(state, device, gesture));
+    assert(Serial.warnings==1 && polls==3003);
+}
+"""
+        with tempfile.TemporaryDirectory(dir=ROOT / "tmp", prefix="fastbee-jc-boot-") as work:
+            exe = Path(work) / "gate.exe"
+            subprocess.run(["g++", "-std=c++17", "-x", "c++", "-", "-o", str(exe)],
+                           input=program.encode(), check=True, timeout=40)
+            subprocess.run([str(exe)], check=True, timeout=5)
+
+    def test_v3_usb_uses_guarded_component(self):
+        cdc = firmware.p4_hwcdc
+        core = Path(os.environ.get("PLATFORMIO_CORE_DIR") or Path.home() / ".platformio")
+        sdk = core / "packages/framework-arduinoespressif32/cores/esp32/HWCDC.cpp"
+        if not sdk.is_file():
+            self.skipTest("Requires the reviewed Arduino P4 component")
+        (ROOT / "tmp").mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=ROOT / "tmp", prefix="fastbee-jc-usb-") as td:
+            work = Path(td).resolve()
+            target = work / cdc.CDC
+            target.parent.mkdir(parents=True)
+            shutil.copyfile(sdk, target)
+            row = dict(file=str(target), command="cc -DARDUINO_USB_MODE=1 -DARDUINO_USB_CDC_ON_BOOT=1")
+            with self.assertRaises(ValueError):
+                firmware.verify_cdc(work, [row])
+            cdc.stage_cdc(work)
+            firmware.verify_cdc(work, [row])
+            for bad in ([], [row, row], [dict(row, file=str(sdk))], [dict(row, command="cc")]):
+                with self.assertRaises(ValueError):
+                    firmware.verify_cdc(work, bad)
+            with self.assertRaises(ValueError):
+                cdc.stage_cdc(work)
+            self.assertEqual(firmware.entry.sha(sdk), cdc.CDC_SOURCE)
+
+    def test_v3_usb_boot_and_panel_signals(self):
+        main = (ROOT / "src/main.cpp").read_text(encoding="utf8")
+        setup = main.split("Serial.begin(115200);", 1)[1].split("JC_V3_SLOT_READY", 1)[0]
+        self.assertIn("#if FASTBEE_HIWONDER_CAMERA_TRIAL || FASTBEE_JC_V3_APP", setup)
+        self.assertLess(setup.index("Serial.setDebugOutput(true)"), setup.index("esp_log_set_vprintf"))
+        self.assertLess(setup.index("esp_log_set_vprintf"), setup.index("jcSlotReady()"))
+        logger = (ROOT / "src/systems/LoggerSystem.cpp").read_text(encoding="utf8")
+        guards = logger.split("#if !FASTBEE_HIWONDER_CAMERA_TRIAL && !FASTBEE_JC_V3_APP")
+        self.assertEqual(sum("Serial.begin(" in block.split("#endif", 1)[0] for block in guards[1:]), 2)
+        runtime = (ROOT / "src/screen/ScreenRuntime.cpp").read_text(encoding="utf8")
+        drawn = runtime.index('Serial.println("JC_V3_PANEL_DRAWN")')
+        normal = runtime.index("if (firstRender && !faultFlags && snapshot->cardCount)")
+        self.assertLess(drawn, normal)
+        self.assertLess(normal, runtime.index('Serial.println("JC_V3_RENDERED")'))
+        self.assertIn("now - lastPanelReportMs >= 30000U", runtime)
+
     def test_v3_physical_table_unchanged(self):
         oem, logical = slot.maps()
         self.assertNotEqual(logical, oem)

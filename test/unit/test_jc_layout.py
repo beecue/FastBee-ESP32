@@ -49,6 +49,9 @@ int main() {
     auto& p=c.params.display;
     strcpy(p.backend,"dsi");strcpy(p.driver,"jd9165");strcpy(p.touchBackend,"gt911");
     p.width=1024;p.height=600;p.rst=5;p.backlight=23;
+#if FASTBEE_JC_V3_APP
+    p.rst=-1;
+#endif
     p.touchSda=7;p.touchScl=8;p.i2cFrequency=100000;
     PreflightResult result;
     PreflightContext context{};
@@ -63,7 +66,7 @@ int main() {
         const auto& r=result.claims[i];
         assert(r.kind!=ResourceKind::SPI_BUS && r.kind!=ResourceKind::SPI_CS);
         if (r.kind==ResourceKind::LEDC_TIMER) {
-            ++timers;assert(r.parameterA==20000 && r.parameterB==10);
+            ++timers;assert(r.parameterA==(FASTBEE_JC_V3_APP ? 19531U : 20000U) && r.parameterB==10);
         }
         if (r.kind==ResourceKind::I2C_ADDRESS) {
             ++addr;assert(r.index==0x5d || r.index==0x14);
@@ -82,13 +85,17 @@ int main() {
 }
 """, encoding="utf-8")
             binary = Path(work)/"draft.exe"
-            subprocess.run([compiler, "-std=c++17", "-DUNIT_TEST", "-DFASTBEE_BOARD_JC1060P470C=1",
+            command = [compiler, "-std=c++17", "-DUNIT_TEST", "-DFASTBEE_BOARD_JC1060P470C=1",
                             "-DFASTBEE_JC_P4_DISPLAY=1", "-DCONFIG_IDF_TARGET_ESP32P4=1",
                             "-DARDUINOJSON_ENABLE_STD_STRING=1", "-DARDUINOJSON_ENABLE_ARDUINO_STRING=0",
                             "-Itest/unit/cpp/mocks", "-Itest/mocks", "-Iinclude", src,
                             "src/core/BoardProfile.cpp", "src/core/PeripheralResourcePlanner.cpp",
-                            "src/core/PeripheralNetworkResources.cpp", "-o", binary], check=True, cwd=ROOT)
-            subprocess.run([binary], check=True)
+                            "src/core/PeripheralNetworkResources.cpp", "-o", binary]
+            for mode in (0, 1):
+                with self.subTest(v3=mode):
+                    flags = ["-DCHIP_IS_ESP32P4=1", "-DFASTBEE_ENABLE_AUDIO=1"] if mode else []
+                    subprocess.run([*command, f"-DFASTBEE_JC_V3_APP={mode}", *flags], check=True, cwd=ROOT)
+                    subprocess.run([binary], check=True)
 
     def test_reject_c5_storage_overwrite(self):
         boot = dict(offset="0x2000", bytes=24896)

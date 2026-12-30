@@ -110,6 +110,9 @@ struct RuntimeState {
     TaskHandle_t task = nullptr;
     std::atomic<bool> stopRequested{false};
     std::atomic<bool> refreshRequested{false};
+#if FASTBEE_JC_V3_APP
+    std::atomic<bool> holdBootPage{false};
+#endif
     bool running = false;
     bool sleeping = false;
     bool startSucceeded = false;
@@ -717,6 +720,27 @@ void handleTap(StripeRenderer& renderer, ScreenPanelSnapshot& snapshot,
         strlcpy(confirmationCardId, card.id, confirmationCapacity);
         return;
     }
+#if FASTBEE_JC_V3_APP
+    // Factory pages exist before the first save. Only a local tap on their
+    // sleep buttons may blank the display without a persisted action binding.
+    if (card.kind == ScreenCardKind::SYSTEM && card.visualType == ScreenVisualType::ACTION &&
+        !strcmp(card.systemActionId, "sleep")) {
+        if (!card.interactive || snapshot.activePageIndex >= snapshot.pageCount ||
+            runtimeState().refreshRequested.load(std::memory_order_acquire)) return;
+        const bool builtIn = ScreenPanelManager::instance().isDefaultSleepTarget(
+            snapshot.revision, snapshot.pages[snapshot.activePageIndex].id, card.id);
+        bool accepted;
+        if (builtIn) {
+            String error;
+            accepted = ScreenRuntime::instance().requestSystemAction(ScreenSystemAction::SLEEP, 0, error);
+            strlcpy(card.error, error.c_str(), sizeof(card.error));
+        } else {
+            accepted = dispatchCardAction(card, false, snapshot.revision);
+        }
+        Serial.printf("JC_V3_SLEEP_REQUEST source=%s accepted=%u\n", builtIn ? "default" : "saved", unsigned(accepted));
+        return;
+    }
+#endif
     dispatchCardAction(card, false, snapshot.revision);
 }
 
@@ -955,6 +979,29 @@ void applyLocalVoiceChoice(const VoiceLocalAction& a, const ScreenPanelSnapshot&
 }
 #endif
 
+#if FASTBEE_JC_V3_APP
+// Keep the startup page read-only while the rest of the framework initializes.
+// Discard contacts here so a held finger cannot activate an action on handoff.
+bool waitForJcPanel(RuntimeState& state, ScreenDevice& device, TouchGesture& gesture) {
+    const uint32_t started = millis();
+    while (state.holdBootPage.load(std::memory_order_acquire)) {
+        if (state.stopRequested.load(std::memory_order_acquire)) return false;
+        const uint32_t now = millis();
+        if (now - started >= 60000U) {
+            Serial.println("JC_V3_BOOT_HANDOFF_TIMEOUT");
+            return false;
+        }
+        device.display()->service(now);
+        ITouchBackend* touch = device.touch();
+        TouchPoint point;
+        if (touch && touch->ready() && touch->poll(point))
+            gesture.suppressUntilRelease = point.pressed || point.cancelled;
+        vTaskDelay(pdMS_TO_TICKS(TOUCH_POLL_MS));
+    }
+    return !state.stopRequested.load(std::memory_order_acquire);
+}
+#endif
+
 void runScreenTask() {
     RuntimeState& state = runtimeState();
     ScreenDevice& device = ScreenDevice::instance();
@@ -999,14 +1046,37 @@ void runScreenTask() {
         return;
     }
 
+    TouchGesture gesture;
+#if FASTBEE_JC_V3_APP
+    const bool bootDark = state.holdBootPage.load(std::memory_order_acquire);
+    if (bootDark) {
+        if (!device.display()->holdBootBacklight(true) || !renderer.renderJcBootPage()) {
+            snapshot->~ScreenPanelSnapshot();
+            heap_caps_free(snapshotMemory);
+            signalStarted(false, "SCREEN_JC_BOOT_RENDER_FAILED");
+            return;
+        }
+        Serial.println("JC_V3_BOOT_DRAWN");
+        Serial.println("JC_V3_BOOT_DARK");
+    }
+#endif
     const size_t framebufferBytes = screenFramebufferBytes(config);
     signalStarted(true, "");
     updateRuntimeState(true, false, snapshotBytes + renderer.bufferBytes() + framebufferBytes);
+#if FASTBEE_JC_V3_APP
+    const bool handedOff = waitForJcPanel(state, device, gesture);
+    if (!handedOff || (bootDark && !device.display()->holdBootBacklight(false))) {
+        if (handedOff) Serial.println("JC_V3_LIGHT_RELEASE_FAILED");
+        snapshot->~ScreenPanelSnapshot();
+        heap_caps_free(snapshotMemory);
+        return;
+    }
+    if (bootDark) Serial.println("JC_V3_LIGHT_RELEASE");
+#endif
     char confirmationCardId[41] = {};
     bool confirmationDisplayed = false;
     ScreenControlSession controlSession;
     uint32_t controlSessionRevision = snapshot->revision;
-    TouchGesture gesture;
 #if FASTBEE_ENABLE_AUDIO
     LocalAudioButton micButton;
     auto& localAudio = AudioService::instance();
@@ -1049,6 +1119,8 @@ void runScreenTask() {
     bool forceRender = true;
 #if FASTBEE_JC_V3_APP
     bool firstRender = true, firstTouch = true, firstFrame = true;
+    bool panelDrawn = false;
+    uint32_t lastPanelReportMs = lastInteractionMs;
 #endif
 #if FASTBEE_SCREEN_WORKER_ISOLATION != 1
     bool snapshotRetryPending = false;
@@ -1294,6 +1366,9 @@ void runScreenTask() {
                 AudioService::instance().cancel();
 #endif
                 applied = device.display()->setSleep(true);
+#if FASTBEE_JC_V3_APP
+                Serial.printf("JC_V3_SLEEP_APPLY ok=%u\n", unsigned(applied));
+#endif
                 if (applied) {
                     sleeping = true;
 #if FASTBEE_ENABLE_VOICE_CHAT
@@ -1739,6 +1814,9 @@ void runScreenTask() {
             controlSession.reset();
             forceRender = true;
         }
+        // Keep periodic and requested snapshots alive for revision wakes.
+        // A hidden frame must not drive snapshots at the touch poll rate.
+        if (sleeping) forceRender = false;
 #if FASTBEE_SCREEN_WORKER_ISOLATION == 1
         if (isolation.allowSnapshot(isolationPhase) &&
             (isolationPhaseFrame || requestedRefresh || now - lastSnapshotMs >= snapshotIntervalMs(*snapshot))) {
@@ -1993,18 +2071,21 @@ void runScreenTask() {
                         ? SCREEN_FAULT_RENDER_RETRY : 0) |
                     (device.touchError().length() > 0 ? SCREEN_FAULT_TOUCH : 0));
                 if (faultFlags != renderedFaultFlags) forceRender = true;
+                // A revision change above can wake us in this same pass. Only
+                // submit pixels after wake succeeds, in either worker mode.
+                // Leave real transfer failures pending until an awake retry.
+                const bool canSubmitFrame = !sleeping &&
+                    (!renderRetryPending || now - lastRenderAttemptMs >= 250U);
 #if FASTBEE_SCREEN_WORKER_ISOLATION == 1
-                if (isolation.allowRender(isolationPhase) &&
-                    (isolationPhaseFrame || forceRender || hash != previousHash) &&
-                    (!renderRetryPending || now - lastRenderAttemptMs >= 250U)) {
+                if (canSubmitFrame && isolation.allowRender(isolationPhase) &&
+                    (isolationPhaseFrame || forceRender || hash != previousHash)) {
                     const uint8_t pageIndex = snapshot->pageCount == 0 ? 0 :
                         std::min<uint8_t>(snapshot->activePageIndex, snapshot->pageCount - 1U);
                     ScreenIsolationTitle<sizeof(snapshot->pages[0].title)> isolationTitle(
                         snapshot->pageCount ? snapshot->pages[pageIndex].title : nullptr,
                         ScreenWorkerIsolation::title(isolationPhase));
 #else
-                if ((forceRender || hash != previousHash) &&
-                    (!renderRetryPending || now - lastRenderAttemptMs >= 250U)) {
+                if (canSubmitFrame && (forceRender || hash != previousHash)) {
 #endif
 #if FASTBEE_SCREEN_PERF_TELEMETRY == 1
                     const int64_t renderStarted = esp_timer_get_time();
@@ -2029,6 +2110,12 @@ void runScreenTask() {
                         renderRetryPending = false;
                         confirmationDisplayed = confirmationCardId[0] && !faultFlags;
 #if FASTBEE_JC_V3_APP
+                        // A completed display transfer can include the touch fault banner.
+                        // Preserve the stricter normal-page marker for acceptance.
+                        if (!panelDrawn && snapshot->cardCount) {
+                            panelDrawn = true;
+                            Serial.println("JC_V3_PANEL_DRAWN");
+                        }
                         if (firstRender && !faultFlags && snapshot->cardCount) {
                             firstRender = false;
                             Serial.println("JC_V3_RENDERED");
@@ -2097,9 +2184,23 @@ void runScreenTask() {
         // A panel without touch has no local wake source. Keep it visible
         // instead of allowing the default idle timeout to black it permanently.
         const bool canWakeLocally = device.touch() && device.touch()->ready();
+#if FASTBEE_JC_V3_APP
+        // Rate-limited screen task state for a host attached after startup.
+        if (now - lastPanelReportMs >= 30000U) {
+            lastPanelReportMs = now;
+            Serial.printf("JC_V3_PANEL drawn=%u sleep=%u touch=%u retry=%u stack=%u\n",
+                          unsigned(panelDrawn), unsigned(sleeping), unsigned(canWakeLocally),
+                          unsigned(renderRetryPending), unsigned(uxTaskGetStackHighWaterMark(nullptr)));
+        }
+#endif
         if (
 #if FASTBEE_SCREEN_WORKER_ISOLATION == 1
             ScreenWorkerIsolation::allowTouch(isolationPhase) &&
+#endif
+#if FASTBEE_JC_V3_APP
+            // A responding controller alone does not prove the user can
+            // wake this panel. Keep the first page visible until a contact.
+            !firstTouch &&
 #endif
             canWakeLocally && !sleeping && idleSleepSeconds > 0 &&
             now - lastInteractionMs >= idleSleepSeconds * 1000UL) {
@@ -2271,6 +2372,12 @@ FeatureInstanceSnapshot ScreenRuntime::observeFeatureInstance() const {
         FeatureInstanceReason::BackendUnavailable, FeatureInstanceScope::ServiceLifecycle);
 #endif
 }
+
+#if FASTBEE_JC_V3_APP
+void ScreenRuntime::holdJcBootPage(bool hold) {
+    runtimeState().holdBootPage.store(hold, std::memory_order_release);
+}
+#endif
 
 bool ScreenRuntime::start(String& error) {
 #if !FASTBEE_ENABLE_SCREEN_UI || !defined(ARDUINO_ARCH_ESP32)

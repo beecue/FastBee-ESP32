@@ -95,6 +95,15 @@
 #if CHIP_IS_ESP32P4 && CONFIG_ESP_WIFI_REMOTE_ENABLED
 #include <esp32-hal-hosted.h>
 #include <esp_hosted.h>
+#if FASTBEE_JC_V3_APP
+#include "camera/boards/Jc1060P470C.h"
+#include <driver/gpio.h>
+#include <esp32-hal-periman.h>
+extern "C" int jc_v3_c6_select(unsigned major, unsigned minor, unsigned patch);
+extern "C" int jc_v3_c6_permit(unsigned request, int extended);
+extern "C" unsigned jc_v3_ram_ack(void);
+extern "C" uint8_t is_transport_tx_ready(void);
+#endif
 #endif
 #include <ESPmDNS.h>
 #include <Arduino.h>
@@ -119,12 +128,89 @@
 // ============================================================================
 namespace {
 
+#if FASTBEE_JC_V3_APP
+// Start the V3 panel while the display still has its full boot-time memory
+// budget. The screen worker owns DSI and touch throughout the Hosted handshake.
+bool startJcBootPanel() {
+    auto& features = FastBee::RuntimeFeatureManager::instance();
+    auto& panel = ScreenPanelManager::instance();
+    if (!panel.initialize()) {
+        Serial.println("JC_V3_BOOT_LAYOUT_FAILED");
+        return false;
+    }
+    if (!features.shouldEnable("screenPanel")) {
+        Serial.printf("JC_V3_BOOT_PANEL_BLOCKED enabled=%u budgetDenied=%u\n",
+                      unsigned(features.isUserEnabled("screenPanel")),
+                      unsigned(FastBee::FeatureBudgetRegistry::instance().isDenied("screenPanel")));
+        return false;
+    }
+    auto& screen = FastBee::Screen::ScreenRuntime::instance();
+    screen.holdJcBootPage(true);
+    String error;
+    const bool started = screen.start(error);
+    panel.reportApplication(started, false, error);
+    if (!started) {
+        screen.holdJcBootPage(false);
+        // Only the leading driver error code is public. Do not log text from a layout.
+        const char* code = error.c_str();
+        const size_t n = strspn(code, "ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789");
+        if (n >= 8 && n <= 64 && !strncmp(code, "SCREEN_", 7))
+            Serial.printf("JC_V3_BOOT_PANEL_FAILED %.*s\n", int(n), code);
+        else Serial.println("JC_V3_BOOT_PANEL_FAILED");
+    }
+    return started;
+}
+#endif
+
 #if CHIP_IS_ESP32P4 && CONFIG_ESP_WIFI_REMOTE_ENABLED
+#if FASTBEE_JC_V3_APP
+// The V3 P4's USB reset does not restart the C6. Start both ends of
+// ESP-Hosted in the same session, before SDIO or RPC can own any traffic.
+// GPIO54 is reserved for CHIP_PU. Only pull it low, never drive it high.
+bool startJcC6() {
+    constexpr auto pin = static_cast<gpio_num_t>(FastBee::Camera::Boards::Jc1060P470C::c6Reset);
+    static_assert(pin == GPIO_NUM_54 && BOARD_SDIO_ESP_HOSTED_RESET == pin &&
+                  CONFIG_ESP_HOSTED_CP_TARGET_ESP32C6 && CONFIG_ESP_HOSTED_SDIO_SLOT == 1 &&
+                  CONFIG_ESP_HOSTED_SDIO_RESET_ACTIVE_HIGH && CONFIG_ESP_HOSTED_SDIO_RESET_DELAY_MS == 1500);
+    static bool attempted = false;
+    if (attempted) return false;
+    attempted = true;
+    if (!perimanPinIsValid(pin) || perimanGetPinBusType(pin) != ESP32_BUS_TYPE_INIT) return false;
+    gpio_config_t enable{};
+    enable.pin_bit_mask = 1ULL << pin;
+    enable.mode = GPIO_MODE_INPUT_OUTPUT_OD;
+    enable.pull_up_en = GPIO_PULLUP_ENABLE;
+    if (gpio_set_level(pin, 1) != ESP_OK || gpio_config(&enable) != ESP_OK) {
+        gpio_reset_pin(pin);
+        return false;
+    }
+    delay(10);
+    const bool asserted = gpio_get_level(pin) == 1 && gpio_set_level(pin, 0) == ESP_OK;
+    if (asserted) delay(10);
+    const bool low = asserted && gpio_get_level(pin) == 0;
+    // Always release EN, including failures while it was held low.
+    const bool released = gpio_set_level(pin, 1) == ESP_OK;
+    delay(10);
+    const bool high = gpio_get_level(pin) == 1;
+    const bool detached = gpio_reset_pin(pin) == ESP_OK;
+    if (!low || !released || !high || !detached) return false;
+    delay(CONFIG_ESP_HOSTED_SDIO_RESET_DELAY_MS);
+    return true;
+}
+#endif
+
 // Arduino sets lowLevelInitDone before SDIO is up. Only this boot path may
 // enter the first handshake. A successful init alone does not prove RPC
 // readiness (ESP-Hosted 2.12.3 logs but swallows a transport setup error).
 bool startHostedLink() {
     const uint32_t started = millis();
+#if FASTBEE_JC_V3_APP
+    if (!startJcC6()) {
+        Serial.println("JC_V3_C6_START_FAILED");
+        return false;
+    }
+    Serial.println("JC_V3_C6_EN_RELEASED");
+#endif
     if (!Network.begin() || !hostedInitWiFi()) return false;
 
     // hostedInitWiFi already waits for SDIO with bounded SDK retries and
@@ -138,9 +224,23 @@ bool startHostedLink() {
         if (esp_hosted_get_coprocessor_fwversion(&version) != ESP_OK) version = {};
     }
     if (!version.major1) return false;
+#if FASTBEE_JC_V3_APP
+    const int profile = jc_v3_c6_select(version.major1, version.minor1, version.patch1);
+    if (!profile) {
+        Serial.println("JC_V3_C6_VERSION_REJECTED");
+        return false;
+    }
+    // The V3 build strips LOG_INFOF. Keep an auditable, nonsecret version
+    // marker after the RPC response and INIT have selected the same peer.
+    Serial.printf("[Hosted] RPC ready, slave=%u.%u.%u elapsed=%lu ms\n",
+                  unsigned(version.major1), unsigned(version.minor1), unsigned(version.patch1),
+                  static_cast<unsigned long>(millis() - started));
+    Serial.printf("JC_V3_C6_PROFILE host=2.12.3 mode=%s\n", profile == 1 ? "legacy232" : "native2123");
+#else
     LOG_INFOF("[Hosted] RPC ready, slave=%u.%u.%u elapsed=%lu ms",
               unsigned(version.major1), unsigned(version.minor1), unsigned(version.patch1),
               static_cast<unsigned long>(millis() - started));
+#endif
     return true;
 }
 #endif
@@ -534,6 +634,9 @@ bool FastBeeFramework::initialize() {
 #if defined(FASTBEE_A0_MEASURE) && FASTBEE_A0_MEASURE
     FastBee::A0::boot("peripherals");
 #endif
+#if FASTBEE_JC_V3_APP
+    const bool jcPanelStarted = startJcBootPanel();
+#endif
 #if CHIP_IS_ESP32P4 && CONFIG_ESP_WIFI_REMOTE_ENABLED
     if (!startHostedLink()) {
         LOG_ERROR("[Hosted] RPC unavailable, stopping before network startup");
@@ -543,11 +646,10 @@ bool FastBeeFramework::initialize() {
         auto& features = FastBee::RuntimeFeatureManager::instance();
         features.setNetworkReady(false);
         FastBee::AudioService::instance().configure(features.shouldEnable("audio"));
-        auto& panel = ScreenPanelManager::instance();
-        if (features.shouldEnable("screenPanel") && panel.initialize()) {
-            String error;
-            _jcLocalPanelOnly = FastBee::Screen::ScreenRuntime::instance().start(error);
-            panel.reportApplication(_jcLocalPanelOnly, false, error);
+        if (jcPanelStarted) {
+            auto& screen = FastBee::Screen::ScreenRuntime::instance();
+            _jcLocalPanelOnly = screen.running();
+            screen.holdJcBootPage(false);
             if (_jcLocalPanelOnly) Serial.println("JC_V3_LOCAL_ONLY");
         }
 #endif
@@ -1343,6 +1445,9 @@ bool FastBeeFramework::initialize() {
         });
     }
 
+#if FASTBEE_JC_V3_APP
+    if (jcPanelStarted) FastBee::Screen::ScreenRuntime::instance().holdJcBootPage(false);
+#else
 #if FASTBEE_ENABLE_SCREEN_PANEL
     if (!ScreenPanelManager::instance().initialize()) {
         LOG_WARNING("Screen panel configuration could not be loaded");
@@ -1354,6 +1459,7 @@ bool FastBeeFramework::initialize() {
         const bool started=FastBee::Screen::ScreenRuntime::instance().start(screenError);
         ScreenPanelManager::instance().reportApplication(started,false,screenError);
     }
+#endif
 #endif
 
 #if defined(FASTBEE_A0_MEASURE) && FASTBEE_A0_MEASURE
@@ -1988,6 +2094,13 @@ void FastBeeFramework::run() {
 #endif
     if (nowMs - lastStatusPrint > 30000) {
         lastStatusPrint = nowMs;
+#if FASTBEE_JC_V3_APP && CHIP_IS_ESP32P4 && CONFIG_ESP_WIFI_REMOTE_ENABLED
+        // Sample the live TX state and the accepted Wi-Fi storage response.
+        // No new request or network change is needed for this observation.
+        Serial.printf("JC_V3_C6_LINK ms=%lu tx=%u peer=%u ram=%u\n", nowMs,
+                      unsigned(is_transport_tx_ready()), unsigned(jc_v3_c6_permit(313, 0)),
+                      jc_v3_ram_ack());
+#endif
         // Match HealthMonitor's serial uptime beyond the 32-bit millis wrap.
         unsigned long uptimeSec = static_cast<unsigned long>(esp_timer_get_time() / 1000000);
         unsigned long hours = uptimeSec / 3600;

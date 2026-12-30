@@ -11,6 +11,7 @@ import jc1060_host as host
 import jc1060_slot as slot
 import jc_dsi_patch
 import p4_firmware
+import p4_hwcdc
 import probe_jc1060 as jc
 import probe_p4_application as app
 import probe_p4_atomic
@@ -72,17 +73,28 @@ def prepare(work, tools, libraries, flags):
     shutil.copyfile(jc.LOCK, work / "dependencies.lock")
     defaults = "".join(f"CONFIG_{key}={value}\n" for key, value in SETTINGS.items())
     app.prepare_project(work, tools, [*includes, MODE], units, defaults, flags, jc.BOARD, elf=True)
+    p4_hwcdc.stage_cdc(work)
     with (work / "components/framework-arduinoespressif32/CMakeLists.txt").open("a", encoding="utf8") as f:
         f.write("\ntarget_compile_definitions(${COMPONENT_LIB} PUBLIC ARDUINO_USB_MODE=1 ARDUINO_USB_CDC_ON_BOOT=1)\n")
     with (work / "main/CMakeLists.txt").open("a", encoding="utf8") as f:
         f.write('\nidf_build_set_property(COMPILE_OPTIONS "-g0" APPEND)\n')
     (work / "partitions.csv").write_text(p4_firmware.partition_csv(slot.PARTS), encoding="ascii")
     dsi = jc_dsi_patch.stage(work, tools["idf"])
-    expected = {**slot.stage(work, tools["idf"]), **host.stage(work)}
+    expected = {**slot.stage(work, tools["idf"]), **host.stage(work),
+                p4_hwcdc.CDC.as_posix(): p4_hwcdc.CDC_PATCHED}
     for name in ("board_check.cpp", "partitions.csv", "sdkconfig.defaults", "CMakeLists.txt",
                  "main/CMakeLists.txt", "components/framework-arduinoespressif32/CMakeLists.txt"):
         expected[name] = entry.sha(work / name)
     return dict(units=list(map(str, units)), dsi=dsi, expected=expected)
+
+
+def verify_cdc(work, database):
+    # A staged file alone does not prove that CMake selected this copy.
+    units = [row for row in database if Path(row["file"]).name == "HWCDC.cpp"]
+    if (len(units) != 1 or Path(units[0]["file"]).resolve() != work / p4_hwcdc.CDC or
+            not {"-DARDUINO_USB_MODE=1", "-DARDUINO_USB_CDC_ON_BOOT=1"}.issubset(units[0]["command"].split()) or
+            entry.sha(work / p4_hwcdc.CDC) != p4_hwcdc.CDC_PATCHED):
+        raise ValueError("Expected the guarded V3 HWCDC component")
 
 
 def build(work, tools, plan, flags):
@@ -112,6 +124,7 @@ def build(work, tools, plan, flags):
     app.check_inventory(database, units)
     jc_dsi_patch.verify(work, tools["idf"], plan["dsi"], build_dir=build_dir)
     host.verify(work, database)
+    verify_cdc(work, database)
     early = {"JcStill.cpp", "JcDisplayBackend.cpp", "Gt911TouchBackend.cpp", "AudioEs8311.cpp",
              "ScreenRuntime.cpp", "ScreenPanelManager.cpp", "main.cpp", "RuntimeFeatureManager.cpp",
              "PeripheralManagerPersistence.cpp", "PeripheralManagerValidation.cpp", "PeripheralResourcePlanner.cpp",

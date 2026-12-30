@@ -20,12 +20,22 @@ enum { ESP_OK = 0, MALLOC_CAP_SPIRAM = 1, MALLOC_CAP_DMA = 2, MALLOC_CAP_8BIT = 
        ESP_CACHE_MSYNC_FLAG_DIR_C2M = 1, ESP_CACHE_MSYNC_FLAG_UNALIGNED = 2,
        LCD_COLOR_FMT_RGB565 = 16, GPIO_MODE_INPUT = 0, GPIO_MODE_OUTPUT = 1, GPIO_PULLDOWN_ENABLE = 1,
        ESP32_BUS_TYPE_INIT = 0, ESP32_BUS_TYPE_LEDC = 1, SOC_GPIO_PIN_COUNT = 55 };
-enum gpio_num_t { GPIO_NUM_5 = 5, GPIO_NUM_23 = 23 };
+enum gpio_num_t { GPIO_NUM_0 = 0, GPIO_NUM_5 = 5, GPIO_NUM_23 = 23 };
+constexpr int expectedReset = FASTBEE_JC_V3_APP ? 0 : 5;
+static bool resetBusy = false;
 struct gpio_config_t { uint64_t pin_bit_mask; int mode, pull_down_en; };
 using esp_ldo_channel_handle_t = int*;
 using esp_lcd_dsi_bus_handle_t = int*;
 using esp_lcd_panel_io_handle_t = int*;
 using esp_lcd_panel_handle_t = int*;
+#if FASTBEE_JC_V3_APP
+#define IRAM_ATTR
+struct esp_lcd_dpi_panel_event_data_t {};
+struct esp_lcd_dpi_panel_event_callbacks_t {
+    bool (*on_refresh_done)(int*, esp_lcd_dpi_panel_event_data_t*, void*);
+};
+static esp_lcd_dpi_panel_event_callbacks_t callbacks{};
+#endif
 struct esp_ldo_channel_config_t { int chan_id, voltage_mv; };
 struct esp_lcd_dsi_bus_config_t { int num_data_lanes, lane_bit_rate_mbps; };
 struct esp_lcd_dbi_io_config_t { int lcd_cmd_bits, lcd_param_bits; };
@@ -59,12 +69,13 @@ int esp_cache_msync(void* addr, size_t len, int flags) {
 }
 bool perimanPinIsValid(int pin) { return pin < SOC_GPIO_PIN_COUNT; }
 int perimanGetPinBusType(int pin) {
+    if (resetBusy && pin == expectedReset) return ESP32_BUS_TYPE_LEDC;
     return (attached && pin == 23) || (foreign && pin == 14) ? ESP32_BUS_TYPE_LEDC : ESP32_BUS_TYPE_INIT;
 }
 int perimanGetPinBusNum(int pin) { assert(perimanGetPinBusType(pin) == ESP32_BUS_TYPE_LEDC); return 0; }
 int gpio_set_level(gpio_num_t pin, int high) {
     if (pin == 23) { assert(!high && !attached); return ESP_OK; }
-    assert(!software && pin == 5 && panel && !duty);
+    assert(!software && pin == expectedReset && panel && !duty);
     if (fail("reset")) return -1;
     if (resetSteps == 0) resetAt = nowMs;
     assert(resetSteps < 3 && high == (resetSteps != 1));
@@ -73,7 +84,7 @@ int gpio_set_level(gpio_num_t pin, int high) {
     return ESP_OK;
 }
 int gpio_set_direction(gpio_num_t pin, int mode) {
-    assert(((!software && pin == 5) || pin == 23) && mode == GPIO_MODE_OUTPUT);
+    assert(pin == 23 && mode == GPIO_MODE_OUTPUT);
     return fail("direction") ? -1 : ESP_OK;
 }
 int gpio_hold_en(gpio_num_t pin) { assert(pin == 23 && !held); held = true; return ESP_OK; }
@@ -84,19 +95,46 @@ int gpio_hold_dis(gpio_num_t pin) {
     return ESP_OK;
 }
 int gpio_reset_pin(gpio_num_t pin) {
-    assert(!software && pin == 5 && !bus && !io && !panel);
+    assert(!software && pin == expectedReset && !bus && !io && !panel);
     if (fail("reset_release")) return -1;
     resetSteps = 0;
     return ESP_OK;
 }
 int gpio_config(const gpio_config_t* c) {
+    if (c->mode == GPIO_MODE_OUTPUT) {
+        assert(c->pin_bit_mask == (1ULL << expectedReset) && resetSteps == 1 && !duty);
+        return fail("reset_mux") ? -1 : ESP_OK;
+    }
     assert(c->pin_bit_mask == (1ULL << 23) && !attached && !duty &&
            c->mode == GPIO_MODE_INPUT && c->pull_down_en == GPIO_PULLDOWN_ENABLE);
     return fail("gpio_release") ? -1 : ESP_OK;
 }
+static unsigned writes = 0;
+#if FASTBEE_JC_V3_APP
+static unsigned reports = 0;
+static std::string lastReport, scanReport;
+struct LightSerial {
+    template<typename... Args> void printf(const char* fmt, Args... args) {
+        char line[128];
+        std::snprintf(line, sizeof(line), fmt, args...);
+        if (std::strstr(fmt, "JC_V3_SCAN")) {
+            scanReport = line;
+            return;
+        }
+        lastReport = line;
+        ++reports;
+    }
+} Serial;
+uint32_t ledcRead(int pin) { assert(pin == 23 && attached); return duty == 1023 ? 1024 : duty; }
+static uint32_t frequency = 0;
+uint32_t ledcReadFreq(int pin) { return ledcRead(pin) ? frequency : 0; }
+#endif
 bool ledcAttachChannel(int pin, unsigned freq, unsigned bits, int channel) {
-    assert(pin == 23 && freq == 20000 && bits == 10 && channel == 0 && !attached && held);
+    assert(pin == 23 && freq == (FASTBEE_JC_V3_APP ? 19531 : 20000) && bits == 10 && channel == 0 && !attached && held);
     if (fail("attach")) return false;
+#if FASTBEE_JC_V3_APP
+    frequency = freq;
+#endif
     attached = true;
     return true;
 }
@@ -104,6 +142,7 @@ bool ledcWrite(int pin, unsigned d) {
     assert(pin == 23 && d <= 1023 && attached);
     if (d) assert(scanning && !held);
     if (fail("duty")) return false;
+    ++writes;
     duty = d;
     return true;
 }
@@ -166,7 +205,9 @@ int esp_lcd_panel_io_tx_param(int* p, int cmd, const void* arg, size_t len) {
         return ESP_OK;
     }
     assert(resetSteps == (software ? 0U : 3U) && len);
-    assert(nowMs - resetAt == (commands == 60 ? 240U : 120U) + (software ? 0U : 15U));
+    const unsigned spacing = (software ? 0U : 15U) +
+                             ((software || FASTBEE_JC_V3_APP) ? (commands < 59 ? commands : 59U) : 0U);
+    assert(nowMs - resetAt == (commands == 60 ? 240U : 120U) + spacing);
     if (commands == failCommand && fail("command")) return -1;
     ++commands;
     auto mix = [](uint32_t n) { hashValue = (hashValue ^ n) * 16777619U; };
@@ -175,10 +216,18 @@ int esp_lcd_panel_io_tx_param(int* p, int cmd, const void* arg, size_t len) {
     for (size_t i = 0; i < len; ++i) mix(static_cast<const uint8_t*>(arg)[i]);
     return ESP_OK;
 }
+#if FASTBEE_JC_V3_APP
+int esp_lcd_dpi_panel_register_event_callbacks(int* p, const esp_lcd_dpi_panel_event_callbacks_t* cb, void* ctx) {
+    assert(p == &panel && panel && !scanning && !callbacks.on_refresh_done && cb->on_refresh_done && !ctx);
+    if (fail("scan_callback")) return -1;
+    callbacks = *cb;
+    return ESP_OK;
+}
+#endif
 int esp_lcd_panel_init(int* p) {
     // Hash of vendor v8/v9 MADCTL + 60 (register, length, payload) records.
     assert(p == &panel && commands == 61 && hashValue == 0xe4724b23U);
-    assert(nowMs - resetAt == (software ? 260U : 275U));
+    assert(nowMs - resetAt == (FASTBEE_JC_V3_APP ? 334U : software ? 319U : 275U));
     if (fail("scan")) return -1;
     scanning = true;
     return ESP_OK;
@@ -186,6 +235,9 @@ int esp_lcd_panel_init(int* p) {
 int esp_lcd_panel_del(int* p) {
     assert(p == &panel && panel && !attached && io && bus && phy);
     if (fail("panel_release")) return -1;
+#if FASTBEE_JC_V3_APP
+    callbacks = {};
+#endif
     scanning = false;
     panel = 0;
     return ESP_OK;
@@ -245,7 +297,7 @@ static void released() {
 
 static void exercisePixels(unsigned rotation) {
     auto c = jc();
-    if (software) c.rst = -1;
+    if (software || FASTBEE_JC_V3_APP) c.rst = -1;
     c.rotation = rotation;
     String error;
     auto d = createDisplayBackend(c, error);
@@ -275,6 +327,9 @@ static void exercisePixels(unsigned rotation) {
         assert(d->pushPixels(0, y, caps.width, rows, stripe.data(), stripe.size()));
     }
     assert(syncedBytes == sizeof(buffer) && duty > 0 && duty < 1023);
+#if FASTBEE_JC_V3_APP
+    assert(duty == 102 && callbacks.on_refresh_done);
+#endif
     for (unsigned y = 0; y < 600; ++y) {
         for (unsigned x = 0; x < 1024; ++x) {
             const unsigned lx[] = {x, y, 1023 - x, 599 - y};
@@ -284,19 +339,69 @@ static void exercisePixels(unsigned rotation) {
     }
     for (unsigned i = 0; i < 8; ++i) d->service(nowMs += 16);
     assert(duty == 1023 && d->fill(0x4321));
+#if FASTBEE_JC_V3_APP
+    const auto steady = writes;
+    d->service(nowMs += 60);
+    assert(lastReport.find("hz=19531 level=100 duty=1024 target=1024") != std::string::npos);
+    const auto count = reports;
+    for (int i = 0; i < 100; ++i) {
+        assert(d->setBrightness(100));
+        d->service(nowMs += 16);
+    }
+    assert(reports == count && writes == steady);
+    for (unsigned i = 0; i < 914; ++i) assert(!callbacks.on_refresh_done(&panel, nullptr, nullptr));
+    duty = 500;
+    d->service(nowMs += 15000);
+    assert(scanReport.find("frames=914 sleep=0") != std::string::npos);
+    assert(lastReport.find("sleep=0 ok=0") != std::string::npos);
+    assert(d->setBrightness(100) && duty == 1023 && writes == steady + 1);
+    failure = "duty";
+    assert(!d->setBrightness(55) && duty == 1023);
+    assert(d->setBrightness(55) && duty == 609 && writes == steady + 2);
+    assert(d->setBrightness(55) && writes == steady + 2);
+    for (unsigned level = 0; level <= 100; ++level) {
+        assert(d->setBrightness(level));
+        assert(duty == ((1000U + 90U * level) * 1023U + 5000U) / 10000U);
+    }
+    assert(d->setBrightness(54) && duty == 599);
+    assert(d->setSleep(true) && !duty);
+    failure = "duty";
+    assert(!d->setSleep(false) && !duty);
+    d->service(nowMs += 15000);
+    assert(scanReport.find("frames=0 sleep=1") != std::string::npos);
+    assert(d->setSleep(false) && duty == 102);
+    for (unsigned step = 1; step < 8; ++step) {
+        const auto previous = duty;
+        d->service(nowMs += 16);
+        assert(duty > previous && duty <= 599);
+    }
+    assert(duty == 599);
+#endif
     assert(std::all_of(buffer, buffer + nPixels, [](uint16_t p) { return p == 0x4321; }));
     syncedBytes = 0;
     assert(d->pushPixels(caps.width - 2, caps.height - 3, 2, 3, pixels, 6));
     assert(syncedBytes == 12 && std::count(buffer, buffer + nPixels, 0x4321) == int(nPixels - 6));
     assert(d->setSleep(true) && !duty && d->setBrightness(0) && !duty);
+#if FASTBEE_JC_V3_APP
+    d->service(nowMs += 60);
+    assert(lastReport.find("hz=0 level=0 duty=0 target=0") != std::string::npos);
+    assert(lastReport.find("sleep=1 ok=1") != std::string::npos);
+#endif
     assert(!d->fill(0) && !d->pushPixels(0, 0, 2, 3, pixels, 6) && syncedBytes == 12);
     assert(d->setSleep(false) && duty == 102);
+#if FASTBEE_JC_V3_APP
+    for (int i = 0; i < 7; ++i) d->service(nowMs += 16);
+    d->service(nowMs += 60);
+    assert(lastReport.find("hz=19531 level=0 duty=102 target=102") != std::string::npos);
+    assert(lastReport.find("sleep=0 ok=1") != std::string::npos);
+#endif
     assert(d->stop(error) && !d->ready() && d->stop(error));
     released();
 }
 
 int main() {
     auto c = jc();
+    if (FASTBEE_JC_V3_APP) c.rst = -1;
     String error;
     auto invalid = c;
     invalid.rst = 33;
@@ -313,12 +418,21 @@ int main() {
     assert(!d->begin(c, error) && error == "SCREEN_JC_PIN_OR_LEDC_BUSY");
     foreign = false;
     released();
+    resetBusy = true;
+    assert(!d->begin(c, error) && error == "SCREEN_JC_PIN_OR_LEDC_BUSY");
+    resetBusy = false;
+    released();
     for (auto stage : {"direction", "attach", "duty", "unhold", "phy", "bus", "io",
-                       "panel", "buffer", "reset", "scan"}) {
+                       "panel", "buffer", "reset", "reset_mux", "scan"}) {
         failure = stage;
         assert(!d->begin(c, error) && !error.empty() && !d->ready());
         released();
     }
+#if FASTBEE_JC_V3_APP
+    failure = "scan_callback";
+    assert(!d->begin(c, error) && error == "SCREEN_JC_SCAN_CALLBACK_FAILED");
+    released();
+#endif
     auto other = createDisplayBackend(c, error);
     // Every failed register transfer, including Sleep Out and Display On,
     // must abort before scanout and allow a fresh owner to replay from MADCTL.
@@ -345,6 +459,36 @@ int main() {
         released();
     }
     nowMs = UINT32_MAX - 280U;
+#if FASTBEE_JC_V3_APP
+    exercisePixels(0);
+    assert(!d->holdBootBacklight(true));
+    assert(d->begin(c, error) && d->holdBootBacklight(true));
+    const auto beforeBoot = writes;
+    assert(d->fill(0x4321) && d->setBrightness(54));
+    for (int i = 0; i < 200; ++i) d->service(nowMs += 20);
+    assert(!duty && writes == beforeBoot);
+    duty = 1;
+    assert(!d->holdBootBacklight(false));
+    duty = 0;
+    assert(d->holdBootBacklight(false) && !duty);
+    std::vector<uint16_t> row(1024);
+    assert(d->pushPixels(0, 599, 1024, 1, row.data(), row.size()) && !duty);
+    failure = "sync";
+    assert(!d->fill(0x1111) && !duty);
+    assert(d->fill(0x1111) && duty == 102 && !d->holdBootBacklight(true));
+    for (int i = 0; i < 7; ++i) d->service(nowMs += 16);
+    assert(duty == 599 && d->stop(error));
+    assert(d->begin(c, error) && d->holdBootBacklight(true) && d->fill(0) && !duty);
+    assert(d->stop(error) && d->begin(c, error) && d->fill(0) && duty == 102);
+    assert(d->stop(error));
+    released();
+    for (int pin : {0, 5}) {
+        c.rst = pin;
+        assert(!d->begin(c, error) && error == "SCREEN_JC_PROFILE_MISMATCH");
+        released();
+    }
+    std::puts("JC V3: board reset 0, conflicts, cleanup and command order passed");
+#else
     for (unsigned r = 0; r < 4; ++r) exercisePixels(r);
     software = true;
     c.rst = 0;
@@ -356,4 +500,5 @@ int main() {
     nowMs = UINT32_MAX - 80U;
     for (unsigned r = 0; r < 4; ++r) exercisePixels(r);
     std::puts("JC display: 4 rotations, lifecycle and faults passed");
+#endif
 }

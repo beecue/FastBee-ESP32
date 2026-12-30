@@ -28,6 +28,7 @@ using namespace FastBee::Screen;
 struct JcMemoryDisplay final : IDisplayBackend {
     std::vector<uint16_t> pixels = std::vector<uint16_t>(1024 * 600);
     unsigned rows = 0;
+    bool failTransfer = false;
     bool begin(const DisplayConfigParams&, String&) override { std::abort(); }
     void end() override {}
     bool ready() const override { return true; }
@@ -35,6 +36,7 @@ struct JcMemoryDisplay final : IDisplayBackend {
     bool pushPixels(uint16_t x, uint16_t y, uint16_t w, uint16_t h,
                     const uint16_t* rgb, size_t count) override {
         assert(x == 0 && y == rows && w == 1024 && h && y + h <= 600 && count == size_t(w) * h);
+        if (failTransfer && y > 0) return false;
         std::copy_n(rgb, count, pixels.begin() + y * w);
         rows += h;
         return true;
@@ -65,6 +67,18 @@ std::vector<uint16_t> renderStripes(const ScreenPanelSnapshot& snapshot, uint8_t
     StripeRenderer renderer;
     String error;
     assert(renderer.begin(&memory, display, error));
+#if FASTBEE_JC_V3_APP
+    memory.failTransfer = true;
+    assert(!renderer.renderJcBootPage() && memory.rows == lines);
+    memory.failTransfer = false;
+    memory.rows = 0;
+    assert(renderer.renderJcBootPage() && memory.rows == 600);
+    assert(std::count(memory.pixels.begin(), memory.pixels.end(), 0xFFFF) > 100);
+    assert(std::count(memory.pixels.begin(), memory.pixels.end(), 0x5F3B) > 100);
+    static const auto bootFrame = memory.pixels;
+    assert(memory.pixels == bootFrame);
+    memory.rows = 0;
+#endif
     assert(renderer.render(snapshot, "", error) && memory.rows == 600);
     // A second identical frame must not send any rows to the backend.
     assert(renderer.render(snapshot, "", error) && memory.rows == 600);

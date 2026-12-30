@@ -633,6 +633,28 @@ public:
             screenRectContains(bounds, _pressedX, _pressedY);
     }
 
+#if FASTBEE_JC_V3_APP
+    // The normal page cache must stay cold until the application takes over.
+    bool renderJcBootPage() {
+        if (!_display || !_buffer || !_display->ready()) return false;
+        invalidate();
+        for (uint16_t y = 0; y < _height; y += _lines) {
+            const uint16_t rows = std::min<uint16_t>(_lines, _height - y);
+            StripeCanvas canvas(_buffer, _width, _height, y, rows);
+            canvas.clear(0x10E4);
+            const auto centered = [&](const char* label, int offset, uint16_t color, uint8_t scale) {
+                const char* cursor = label;
+                const int width = canvas.lineWidth(cursor, _width, scale);
+                canvas.text((_width - width) / 2, _height / 2 + offset, label, color, _width, scale);
+            };
+            centered("FastBee", -42, 0xFFFF, 3);
+            centered("正在启动", 12, 0x5F3B, 2);
+            if (!_display->pushPixels(0, y, _width, rows, _buffer, size_t(_width) * rows)) return false;
+        }
+        return true;
+    }
+#endif
+
     bool render(const ScreenPanelSnapshot& snapshot,
                 const char* confirmationCardId, String& error) {
         return render(snapshot, confirmationCardId, error, SCREEN_FAULT_NONE);

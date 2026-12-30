@@ -3757,6 +3757,17 @@ bool ScreenPanelManager::consumeRestartWithoutHistorySave() {
     return true;
 }
 
+#if FASTBEE_JC_V3_APP
+bool ScreenPanelManager::isDefaultSleepTarget(uint32_t revision, const char* pageId, const char* cardId) const {
+    if (!pageId || !cardId) return false;
+    PanelLock lock(_mutex, 0);
+    if (!lock.locked() || !_initialized || _persisted || _recoveredFromBackup || _restartRequired ||
+        revision != 1 || revision != _revision || _activePageId != pageId) return false;
+    return (!strcmp(pageId, "desk") && !strcmp(cardId, "desk-sleep")) ||
+           (!strcmp(pageId, "display") && !strcmp(cardId, "display-sleep"));
+}
+#endif
+
 bool ScreenPanelManager::setActivePage(const String& pageId) {
     if (!validIdentifier(pageId)) return false;
     JsonDocument config;

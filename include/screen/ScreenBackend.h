@@ -55,6 +55,10 @@ public:
     virtual bool fill(uint16_t color) = 0;
     virtual bool setBrightness(uint8_t percent) = 0;
     virtual bool setSleep(bool sleeping) = 0;
+#if FASTBEE_JC_V3_APP
+    // Screen worker only. Keep DSI active while the C6 starts with the LEDs off.
+    virtual bool holdBootBacklight(bool) { return false; }
+#endif
     virtual bool setBuzzer(bool enabled) = 0;
     // Optional housekeeping on the display-owning task, never from an ISR.
     virtual void service(uint32_t nowMs) { (void)nowMs; }

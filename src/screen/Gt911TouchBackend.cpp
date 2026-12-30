@@ -6,6 +6,10 @@
 #include "core/I2CBusManager.h"
 #include "systems/LoggerSystem.h"
 #include <Wire.h>
+#if FASTBEE_JC_V3_APP
+#include <esp32-hal-i2c.h>
+#include <mbedtls/sha256.h>
+#endif
 #endif
 
 #include <cstring>
@@ -26,9 +30,17 @@ constexpr uint16_t GT911_REG_CONFIG_START = 0x8047;
 constexpr uint16_t GT911_REG_TOUCH_NUMBER = 0x804C;
 constexpr uint16_t GT911_REG_CONFIG_CHECKSUM = 0x80FF;
 constexpr uint16_t GT911_REG_CONFIG_FRESH = 0x8100;
-constexpr size_t GT911_CONFIG_DATA_LENGTH = 184;
+constexpr size_t GT911_CONFIG_DATA_LENGTH = GT911_REG_CONFIG_CHECKSUM - GT911_REG_CONFIG_START;
 constexpr size_t GT911_CONFIG_LENGTH = GT911_CONFIG_DATA_LENGTH + 2;
+static_assert(GT911_CONFIG_DATA_LENGTH == 184 && GT911_REG_CONFIG_FRESH == GT911_REG_CONFIG_CHECKSUM + 1);
 constexpr uint16_t GT911_REG_PRODUCT_ID = 0x8140;
+#if FASTBEE_JC_V3_APP
+constexpr uint16_t GT911_REG_MODULE_ID = 0x814A;
+// The same 184 bytes were read on F18 and F19. This identifies a measured
+// report-only exception, not a manufacturer-approved configuration.
+constexpr char kObservedV3Parameters[] =
+    "077654285c48afaeaa0bed4f0a450e08074f425d865ed32250033f28c6c1c4a5";
+#endif
 constexpr uint16_t GT911_REG_STATUS = 0x814E;
 constexpr uint16_t GT911_REG_FIRST_POINT = 0x814F;
 constexpr uint8_t GT911_STATUS_READY = 0x80;
@@ -167,10 +179,27 @@ public:
             _controllerHeight = config.height;
         }
 
-        for (uint8_t attempt = 0; !configureSingleTouch(error); ++attempt) {
+        for (uint8_t attempt = 0; !configureSingleTouch(error, attempt); ++attempt) {
+#if FASTBEE_JC_V3_APP
+            // A corrected checksum does not change the live coordinate range.
+            if (attempt == 2 && _profileReads == 3 && beginReportStream(productId)) {
+                _lastPoint = TouchPoint{};
+                _lastPollMs = _lastDiagnosticMs = millis();
+                _ready = true;
+                LOGGER.infof("JC_V3_GT911_REPORT_ONLY width=%u height=%u configRejected=%u reads=3 live=1",
+                             unsigned(_controllerWidth), unsigned(_controllerHeight),
+                             unsigned(_configSnapshot[GT911_CONFIG_DATA_LENGTH] != _localChecksum));
+                LOGGER.infof("JC_V3_GT911_CACHE device=%02X local=%02X verified=1",
+                             unsigned(_configSnapshot[GT911_CONFIG_DATA_LENGTH]), unsigned(_localChecksum));
+                error = "";
+                return true;
+            }
+#endif
             // An address/product ACK may precede a usable power-on config.
             // Retry only reads/validation: never repeat a partially staged write.
             const bool retryable = error == "SCREEN_TOUCH_GT911_CONFIG_READ_FAILED" ||
+                error == "SCREEN_TOUCH_GT911_CONFIG_CONFIRM" ||
+                error == "SCREEN_TOUCH_GT911_CONFIG_PENDING" ||
                 error == "SCREEN_TOUCH_GT911_CONFIG_CHECKSUM_INVALID" ||
                 error == "SCREEN_TOUCH_GT911_CONFIG_INVALID";
             if (!retryable || attempt == 2) {
@@ -213,6 +242,16 @@ public:
 
     void end() override {
         _ready = false;
+#if FASTBEE_JC_V3_APP
+        _reportOnly = false;
+        _profileReads = 0;
+        _localChecksum = _burstChecksum = 0;
+        _snapshotHash = 0;
+        _auditStep = _auditFailures = _stepFailures = 0;
+        _auditSum = 0;
+        _moduleId = 0xff;
+        _workingReady = _auditMismatch = false;
+#endif
         _wasPressed = _waitForIdle = false;
         _pollFailing = false;
         if (_pinsConfigured) {
@@ -249,6 +288,17 @@ public:
         _lastPollMs = now;
         ++_polls;
         if (now - _lastDiagnosticMs >= 30000U) {
+#if FASTBEE_JC_V3_APP
+            if (_reportOnly) {
+                const bool intact = localConfigIntact();
+                LOGGER.infof("JC_V3_GT911_IO bus=%u changed=%u retry=%u recovered=%u cache=%u",
+                             _busErrors, _changedReports, _readRetries, _recoveredReads, unsigned(intact));
+                if (!intact) {
+                    _ready = false;
+                    return cancelGesture(point);
+                }
+            }
+#endif
             LOGGER.infof("GT911: polls=%u ready=%u down=%u up=%u readFail=%u ackFail=%u invalid=%u maxGap=%ums status=0x%02X",
                       _polls, _readyReports, _downReports, _upReports, _readFailures,
                       _ackFailures, _invalidReports, _maxPollGapMs, _lastStatus);
@@ -258,16 +308,35 @@ public:
         // An old release must never complete a gesture after a stalled controller.
         if (_wasPressed && now - _lastPoint.timestampMs >= 500U)
             return cancelGesture(point);
-        uint8_t status = 0;
-        if (!readRegister(GT911_REG_STATUS, &status, 1)) { ++_readFailures; return failedPoll(point); }
+        uint8_t status = 0, data[8] = {};
+#if FASTBEE_JC_V3_APP
+        if (_reportOnly) {
+            if (!readLiveReport(status, data)) return failedPoll(point);
+        } else
+#endif
+        {
+            if (!readRegister(GT911_REG_STATUS, &status, 1)) { ++_readFailures; return failedPoll(point); }
+            if (status & GT911_STATUS_READY) {
+                // Never acknowledge a partial or unread packet.
+                if ((status & GT911_STATUS_POINT_MASK) == 1 &&
+                    !readRegister(GT911_REG_FIRST_POINT, data, sizeof(data))) {
+                    ++_readFailures;
+                    return failedPoll(point);
+                }
+                if (!clearStatus()) { ++_ackFailures; return failedPoll(point); }
+            }
+        }
         _lastStatus = status;
         if ((status & GT911_STATUS_READY) == 0) { _pollFailing = false; return false; }
+        if (_wasPressed && millis() - _lastPoint.timestampMs >= 500U) return cancelGesture(point);
+        _pollFailing = false;
         ++_readyReports;
 
         const uint8_t pointCount = status & GT911_STATUS_POINT_MASK;
         if (pointCount == 0) {
-            if (!clearStatus()) { ++_ackFailures; return failedPoll(point); }
-            _pollFailing = false;
+#if FASTBEE_JC_V3_APP
+            if (_reportOnly && !_wasPressed && !_waitForIdle) auditIdleConfig(now);
+#endif
             if (!_wasPressed && !_waitForIdle) return false;
             _waitForIdle = false;
             point = _lastPoint;
@@ -281,19 +350,8 @@ public:
         }
         if (pointCount != 1) {
             ++_invalidReports;
-            if (!clearStatus()) { ++_ackFailures; return failedPoll(point); }
-            _pollFailing = false;
             return cancelGesture(point);
         }
-
-        uint8_t data[8] = {};
-        const bool readOk = readRegister(
-            GT911_REG_FIRST_POINT, data, sizeof(data));
-        // Do not acknowledge a packet we failed to read; retry the latched
-        // coordinates next poll instead of dropping the user's press.
-        if (!readOk) { ++_readFailures; return failedPoll(point); }
-        if (!clearStatus()) { ++_ackFailures; return failedPoll(point); }
-        _pollFailing = false;
 
         const uint16_t rawX = static_cast<uint16_t>(data[1]) |
             (static_cast<uint16_t>(data[2]) << 8U);
@@ -301,6 +359,9 @@ public:
             (static_cast<uint16_t>(data[4]) << 8U);
         if (_waitForIdle) return false;
         if (rawX >= _controllerWidth || rawY >= _controllerHeight ||
+#if FASTBEE_JC_V3_APP
+            (_reportOnly && data[0] >= GT911_MAX_POINTS) ||
+#endif
             (_wasPressed && data[0] != _lastPoint.contactId)) {
             ++_invalidReports;
             return cancelGesture(point);
@@ -344,32 +405,389 @@ private:
         return _wasPressed && cancelGesture(point);
     }
 
-    bool configureSingleTouch(String& error) {
+    bool readTouchConfig(uint8_t (&config)[GT911_CONFIG_LENGTH]) {
+#if FASTBEE_JC_V3_APP
+        // Keep one snapshot under the recursive bus lock. Do not cross the
+        // 0x80ff page boundary or mix the update flag into a data transfer.
+        I2CBusLock lock(50);
+        if (!lock.locked()) return false;
+        constexpr size_t length = GT911_CONFIG_DATA_LENGTH;
+        // Verify a suspect read with different transfer boundaries and a
+        // separate refresh check. Return the actual on-chip checksum.
+        const size_t chunk = _profileReads == 1 ? 11 : _profileReads == 2 ? 8 : 16;
+        if (_profileReads) {
+            uint8_t pending = 0;
+            if (!readRegister(GT911_REG_CONFIG_FRESH, &pending, 1) || pending) return false;
+        }
+#else
+        constexpr size_t length = GT911_CONFIG_LENGTH;
+        constexpr size_t chunk = 32;
+#endif
+        for (size_t offset = 0; offset < length; offset += chunk) {
+            const size_t count = length - offset < chunk ? length - offset : chunk;
+            if (!readRegister(GT911_REG_CONFIG_START + offset, config + offset, count)) return false;
+        }
+#if FASTBEE_JC_V3_APP
+        return readRegister(GT911_REG_CONFIG_CHECKSUM, config + length, 1) &&
+               readRegister(GT911_REG_CONFIG_FRESH, config + length + 1, 1);
+#else
+        return true;
+#endif
+    }
+
+#if FASTBEE_JC_V3_APP
+    enum class LiveRead { Ok, Bus, Changed, Interrupted, Invalid, Ack };
+
+    LiveRead sampleLiveReport(uint8_t& status, uint8_t (&data)[8]) {
+        // Hold the recursive lease through the ACK. Read the status and the
+        // first point together, so an intervening refresh cannot splice them.
+        I2CBusLock lock(8);
+        if (!lock.locked() || !readRegister(GT911_REG_STATUS, &status, 1)) return LiveRead::Bus;
+        if (!status) return LiveRead::Ok;
+        if (!validReportStatus(status)) return LiveRead::Invalid;
+        if ((status & GT911_STATUS_POINT_MASK) == 1) {
+            uint8_t a[9] = {}, b[9] = {};
+            if (!readRegister(GT911_REG_STATUS, a, sizeof(a)) ||
+                !readRegister(GT911_REG_STATUS, b, sizeof(b))) return LiveRead::Bus;
+            if (a[0] != status || b[0] != status || a[1] != b[1]) return LiveRead::Interrupted;
+            if (std::memcmp(a, b, sizeof(a))) return LiveRead::Changed;
+            std::memcpy(data, a + 1, sizeof(data));
+        } else {
+            uint8_t confirm = 0;
+            if (!readRegister(GT911_REG_STATUS, &confirm, 1)) return LiveRead::Bus;
+            if (confirm != status) return LiveRead::Interrupted;
+        }
+        return clearStatus() ? LiveRead::Ok : LiveRead::Ack;
+    }
+
+    bool readLiveReport(uint8_t& status, uint8_t (&data)[8]) {
+        const uint32_t start = millis();
+        for (unsigned attempt = 0; ; ++attempt) {
+            const LiveRead result = sampleLiveReport(status, data);
+            if (result == LiveRead::Ok) {
+                // A release following an ambiguous sample must not complete
+                // an earlier press. Require a fresh contact after cancellation.
+                if (attempt && _wasPressed && status != (GT911_STATUS_READY | 1)) {
+                    ++_readFailures;
+                    return false;
+                }
+                if (attempt) ++_recoveredReads;
+                return true;
+            }
+            if (result == LiveRead::Ack) { ++_ackFailures; return false; }
+            // A different finger, or two contacts collapsing into one,
+            // cannot be retried as a new tap until we observe a release.
+            if (result == LiveRead::Interrupted) {
+                ++_changedReports;
+                _waitForIdle = true;
+                return false;
+            }
+            if (result == LiveRead::Invalid) {
+                ++_invalidReports;
+                _ready = false;
+                return false;
+            }
+            if (result == LiveRead::Bus) ++_busErrors;
+            else ++_changedReports;
+            if (status > (GT911_STATUS_READY | 1)) _waitForIdle = true;
+            if (attempt || status > (GT911_STATUS_READY | 1) || millis() - start >= 8U) {
+                ++_readFailures;
+                return false;
+            }
+            ++_readRetries;
+        }
+    }
+
+    uint32_t snapshotHash() const {
+        // FNV-1a also detects compensating changes that the byte sum misses.
+        // This is a fingerprint for comparison, not an OEM signature.
+        uint32_t hash = 2166136261U;
+        for (uint8_t byte : _configSnapshot) hash = (hash ^ byte) * 16777619U;
+        return hash;
+    }
+
+    bool sourceIntact() const {
+        uint8_t sum = _localChecksum;
+        for (size_t i = 0; i < GT911_CONFIG_DATA_LENGTH; ++i) sum += _configSnapshot[i];
+        return !sum && _localChecksum == 0xc9 && snapshotHash() == _snapshotHash &&
+               !_configSnapshot[GT911_CONFIG_DATA_LENGTH + 1];
+    }
+
+    bool localConfigIntact() const {
+        return _workingReady && sourceIntact() && workingConfigIntact();
+    }
+
+    bool workingConfigIntact() const {
+        constexpr size_t n = GT911_CONFIG_DATA_LENGTH;
+        uint8_t sum = 0;
+        for (size_t i = 0; i <= n; ++i) sum += _workingConfig[i];
+        return !sum && _workingConfig[n] == _localChecksum && !_workingConfig[n+1] &&
+               !std::memcmp(_workingConfig, _configSnapshot, n);
+    }
+
+    static bool parameterDigest(const uint8_t* data, size_t length, char (&text)[65]) {
+        uint8_t digest[32];
+        if (mbedtls_sha256(data, length, digest, 0) != 0) return false;
+        constexpr char hex[] = "0123456789abcdef";
+        for (size_t i = 0; i < sizeof(digest); ++i) {
+            text[i * 2] = hex[digest[i] >> 4];
+            text[i * 2 + 1] = hex[digest[i] & 15];
+        }
+        text[64] = 0;
+        return true;
+    }
+
+    void reportParameterBlocks() const {
+        // Keep reserved bytes in the checksum. Include each channel map's
+        // trailing padding so all three ranges cover the source exactly once.
+        constexpr uint16_t edges[] = {GT911_REG_CONFIG_START, 0x80b7, 0x80d5, GT911_REG_CONFIG_CHECKSUM};
+        for (size_t i = 0; i < 3; ++i) {
+            const size_t length = edges[i + 1] - edges[i];
+            const auto* bytes = _configSnapshot + (edges[i] - GT911_REG_CONFIG_START);
+            char text[65];
+            if (!parameterDigest(bytes, length, text)) return;
+            unsigned sum = 0;
+            for (size_t j = 0; j < length; ++j) sum += bytes[j];
+            LOGGER.infof("JC_V3_GT911_BLOCK reg=%04X bytes=%u sum=%u sha256=%s",
+                         unsigned(edges[i]), unsigned(length), sum, text);
+        }
+    }
+
+    bool prepareWorkingConfig() {
+        // Read through 0x80ff in one transaction without resizing shared Wire
+        // buffers. Use the same HAL as Wire under the existing bus lease.
+        constexpr size_t n = GT911_CONFIG_DATA_LENGTH;
+        constexpr uint8_t pointer[] = {uint8_t(GT911_REG_CONFIG_START >> 8), uint8_t(GT911_REG_CONFIG_START)};
+        size_t received = 0;
+        bool complete = false;
+        {
+            I2CBusLock lock(50);
+            TwoWire* wire = lock.locked() ? touchWireLocked() : nullptr;
+            if (!wire || _address != GT911_ADDRESS_PRIMARY) return false;
+            complete = i2cWriteReadNonStop(wire->getBusNum(), _address, pointer, sizeof(pointer),
+                                            _workingConfig, n + 1, wire->getTimeOut(), &received) == ESP_OK &&
+                       received == n + 1;
+        }
+        if (complete && std::memcmp(_workingConfig, _configSnapshot, n + 1)) {
+            LOGGER.warningf("JC_V3_GT911_LINEAR conflict=1");
+            return false;
+        }
+        // A failed extra transfer contributes no bytes. The three matching
+        // snapshots, overlapping reads and full digest are still required.
+        if (!complete) std::memcpy(_workingConfig, _configSnapshot, n + 1);
+        const uint8_t device = _workingConfig[n];
+        _workingConfig[n] = _localChecksum;
+        _workingConfig[n + 1] = 0;
+        _workingReady = sourceIntact() && workingConfigIntact();
+        LOGGER.infof("JC_V3_GT911_LINEAR bytes=%u matched=%u chip=%02X ram=%02X ready=%u",
+                     unsigned(complete ? n + 1 : 0), unsigned(complete), unsigned(device),
+                     unsigned(_workingConfig[n]), unsigned(_workingReady));
+        return _workingReady;
+    }
+
+    void finishConfigAudit() {
+        // This pass is independent of the validated working copy. Never
+        // replace that copy with a partial read or validate the chip from RAM.
+        constexpr size_t n = GT911_CONFIG_DATA_LENGTH;
+        const uint8_t device = _configSnapshot[n];
+        char text[65];
+        if (_moduleId != 0 || device != _burstChecksum || !localConfigIntact() ||
+            static_cast<uint8_t>(_auditSum + _localChecksum) != 0 ||
+            !parameterDigest(_workingConfig, n, text) || std::strcmp(text, kObservedV3Parameters)) {
+            LOGGER.warningf("JC_V3_GT911_PROFILE module=%02X consistent=0", unsigned(_moduleId));
+            return;
+        }
+        LOGGER.infof("JC_V3_GT911_PROFILE module=%02X bytes=184 sum=%u chip=%02X ram=%02X valid=%u fresh=0",
+                     unsigned(_moduleId), unsigned(_auditSum), unsigned(device), unsigned(_workingConfig[n]),
+                     unsigned(_workingReady));
+        LOGGER.infof("JC_V3_GT911_PARAMS sha256=%s", text);
+        reportParameterBlocks();
+    }
+
+    bool verifyConfigReads() {
+        // Repeat the New Panel demo's 3-byte ID and 1-byte version reads.
+        // Also read 0x80ff at the end of two transfers without crossing Fresh.
+        I2CBusLock lock(50);
+        uint8_t product[3] = {}, version = 0;
+        uint8_t pair[2] = {}, tail[16] = {}, fresh = 0;
+        const size_t n = GT911_CONFIG_DATA_LENGTH;
+        if (!lock.locked() ||
+            !readRegister(GT911_REG_PRODUCT_ID, product, sizeof(product)) ||
+            std::memcmp(product, "911", sizeof(product)) != 0 ||
+            !readRegister(GT911_REG_CONFIG_START, &version, 1)) return false;
+        LOGGER.infof("JC_V3_GT911_VENDOR version=%02X bulk=%02X",
+                     unsigned(version), unsigned(_configSnapshot[0]));
+        if (version != _configSnapshot[0] ||
+            !readRegister(GT911_REG_CONFIG_CHECKSUM - 1, pair, sizeof(pair)) ||
+            !readRegister(GT911_REG_CONFIG_CHECKSUM - 15, tail, sizeof(tail)) ||
+            !readRegister(GT911_REG_CONFIG_FRESH, &fresh, 1) || fresh ||
+            pair[0] != _configSnapshot[n - 1] ||
+            std::memcmp(tail, _configSnapshot + n - 15, 15) != 0) return false;
+        const uint8_t single = _configSnapshot[n];
+        _burstChecksum = tail[15];
+        LOGGER.infof("JC_V3_GT911_CHECK single=%02X pair=%02X tail=%02X calculated=%02X fresh=%u tag=%08X",
+                     unsigned(single), unsigned(pair[1]), unsigned(tail[15]),
+                     unsigned(_localChecksum), unsigned(fresh), unsigned(_snapshotHash));
+        // A conflicting tail is not evidence of repair. All physical reads
+        // must agree, even if one of them equals the calculated checksum.
+        return pair[1] == single && tail[15] == single;
+    }
+
+    void auditIdleConfig(uint32_t now) {
+        // One transfer per idle poll. Check 5 + 12*15 bytes in bursts,
+        // then read each register individually between two module ID reads.
+        constexpr uint8_t burstEnd = 14, firstByte = burstEnd + 2;
+        constexpr size_t last = firstByte + GT911_CONFIG_LENGTH;
+        static_assert(last < 255);
+        if (_auditStep > last || static_cast<int32_t>(now - _auditAt) < 0) return;
+        const bool single = _auditStep > burstEnd;
+        _auditAt = now + (single ? 50U : 250U);
+        const bool module = _auditStep == firstByte - 1 || _auditStep == last;
+        const bool flag = _auditStep == 0 || _auditStep == burstEnd;
+        const size_t offset = module ? 0 : single ? _auditStep - firstByte :
+                              flag ? GT911_CONFIG_DATA_LENGTH + 1 :
+                              _auditStep == 1 ? 0 : 5U + (_auditStep - 2U) * 15U;
+        const size_t length = single || flag ? 1 : _auditStep == 1 ? 5 : 15;
+        uint8_t data[15] = {};
+        const bool received = readRegister(module ? GT911_REG_MODULE_ID : GT911_REG_CONFIG_START + offset,
+                                           data, length);
+        const bool finalBlock = _auditStep == burstEnd - 1;
+        const bool same = received && (module ? data[0] == _moduleId :
+                          (!std::memcmp(data, _configSnapshot + offset, length - unsigned(finalBlock)) &&
+                           (!finalBlock || data[length - 1] == _burstChecksum)));
+        if (!same) {
+            _auditMismatch |= received;
+            ++_auditFailures;
+            if (++_stepFailures < 3) return;
+            LOGGER.warningf("JC_V3_GT911_AUDIT matched=0 step=%u received=%u",
+                            unsigned(_auditStep), unsigned(received));
+            _auditStep = last + 1;
+            // A read error cannot authorize a configuration change. A
+            // confirmed difference requires re-identification before a tap.
+            if (_auditMismatch) _ready = false;
+            return;
+        }
+        _auditMismatch = false;
+        _stepFailures = 0;
+        if (_auditStep == burstEnd)
+            LOGGER.infof("JC_V3_GT911_AUDIT matched=1 bytes=184 checksum=%02X fresh=0 retries=%u",
+                         unsigned(_burstChecksum), unsigned(_auditFailures));
+        if (single) {
+            if (_auditStep == last) finishConfigAudit();
+            else if (!module && offset < GT911_CONFIG_DATA_LENGTH) _auditSum += data[0];
+        }
+        ++_auditStep;
+    }
+
+    static bool validReportStatus(uint8_t value) {
+        return (value & 0xf0) == GT911_STATUS_READY &&
+               (value & GT911_STATUS_POINT_MASK) <= GT911_MAX_POINTS;
+    }
+
+    bool beginReportStream(const uint8_t (&id)[10]) {
+        // This is the measured V3 controller and its read-only output
+        // extent (0x8140..0x8149). Never derive scaling from rejected RAM.
+        constexpr uint8_t measured[] = {'9','1','1',0, 0x60,0x10, 0x3d,0x04, 0x58,0x02};
+        if (_profileReads != 3 || std::memcmp(id, measured, sizeof(id)) != 0) return false;
+        // Never overwrite the raw configuration to make it pass a checksum.
+        _snapshotHash = snapshotHash();
+        _localChecksum = 0;
+        for (size_t i = 0; i < GT911_CONFIG_DATA_LENGTH; ++i) _localChecksum -= _configSnapshot[i];
+        if (!sourceIntact() || !verifyConfigReads()) return false;
+        // A matching header and modulo-256 sum cannot identify a panel.
+        // Check the whole parameter image before accepting the first contact.
+        char text[65];
+        if (!readRegister(GT911_REG_MODULE_ID, &_moduleId, 1) || _moduleId != 0 ||
+            !parameterDigest(_configSnapshot, GT911_CONFIG_DATA_LENGTH, text) ||
+            std::strcmp(text, kObservedV3Parameters)) {
+            LOGGER.warningf("JC_V3_GT911_SOURCE matched=0");
+            return false;
+        }
+        const uint8_t residue = _configSnapshot[GT911_CONFIG_DATA_LENGTH] - _localChecksum;
+        LOGGER.infof("JC_V3_GT911_SOURCE module=%02X matched=1 residue=%02X valid=%u",
+                     unsigned(_moduleId), unsigned(residue), unsigned(residue == 0));
+        if (!prepareWorkingConfig()) return false;
+        _auditAt = millis() + 5000U;
+        // F13 confirmed taps on this specific controller. Require a real
+        // latched report (including idle), not just an ACK or a zero byte.
+        // Wait for at most three refresh periods without holding the bus.
+        uint8_t status = 0;
+        for (unsigned n = 0; n < 4; ++n) {
+            if (n) delay(20);
+            if (!readRegister(GT911_REG_STATUS, &status, 1)) return false;
+            if (status) break;
+        }
+        if (!validReportStatus(status)) return false;
+        uint8_t current[10] = {}, confirmed = 0, fresh = 0;
+        I2CBusLock lock(50);
+        if (!lock.locked() ||
+            !readRegister(GT911_REG_PRODUCT_ID, current, sizeof(current)) ||
+            std::memcmp(id, current, sizeof(current)) != 0 ||
+            !readRegister(GT911_REG_CONFIG_FRESH, &fresh, 1) || fresh ||
+            !readRegister(GT911_REG_STATUS, &confirmed, 1) || confirmed != status) return false;
+        _reportOnly = true;
+        // Do not send a mode command or acknowledge a nonexistent report.
+        // Discard any startup contact and require lift before a new gesture.
+        if (!clearStatus()) return false;
+        _waitForIdle = (status & GT911_STATUS_POINT_MASK) != 0;
+        _controllerWidth = id[6] | (uint16_t(id[7]) << 8U);
+        _controllerHeight = id[8] | (uint16_t(id[9]) << 8U);
+        return true;
+    }
+#endif
+
+    bool configureSingleTouch(String& error, uint8_t attempt) {
         // Match SensorLib's setMaxTouchPoint/reloadConfig sequence, while
         // retaining the panel vendor's electrode/timing configuration. Read
         // everything before the first write; keep each transfer within Wire's
         // existing buffer rather than reallocating a shared I2C bus buffer.
         uint8_t config[GT911_CONFIG_LENGTH] = {};
-        for (size_t offset = 0; offset < sizeof(config); offset += 32) {
-            const size_t remaining = sizeof(config) - offset;
-            const size_t count = remaining < 32 ? remaining : 32;
-            if (!readRegister(GT911_REG_CONFIG_START + offset, config + offset, count)) {
-                error = "SCREEN_TOUCH_GT911_CONFIG_READ_FAILED";
-                return false;
-            }
+        if (!readTouchConfig(config)) {
+            error = "SCREEN_TOUCH_GT911_CONFIG_READ_FAILED";
+            return false;
         }
         uint8_t sum = 0;
         for (size_t i = 0; i <= GT911_CONFIG_DATA_LENGTH; ++i) sum += config[i];
-        LOGGER.infof("GT911: config version=0x%02X maxPoints=%u switch1=0x%02X refresh=%ums checksum=0x%02X fresh=0x%02X valid=%u command=write-only",
-                     config[0], config[5] & 0x0F, config[6], 5U + (config[15] & 0x0F),
+        LOGGER.infof("GT911: config attempt=%u version=0x%02X maxPoints=%u switch1=0x%02X refresh=%ums checksum=0x%02X fresh=0x%02X valid=%u command=write-only",
+                     attempt + 1U, config[0], config[5] & 0x0F, config[6], 5U + (config[15] & 0x0F),
                      config[GT911_CONFIG_DATA_LENGTH], config[GT911_CONFIG_DATA_LENGTH + 1], sum == 0);
+        const uint16_t width = config[1] | (static_cast<uint16_t>(config[2]) << 8U);
+        const uint16_t height = config[3] | (static_cast<uint16_t>(config[4]) << 8U);
+        const uint8_t maxPoints = config[5] & 0x0F;
+#if FASTBEE_JC_V3_APP
+        const uint8_t checksum = config[GT911_CONFIG_DATA_LENGTH];
+        const uint8_t fresh = config[GT911_CONFIG_DATA_LENGTH + 1];
+        const uint8_t expected = static_cast<uint8_t>(checksum - sum);
+        if (fresh != 0) {
+            error = "SCREEN_TOUCH_GT911_CONFIG_PENDING";
+            return false;
+        }
+        // Only the measured header and checksum pair qualify for independent
+        // live reports. A matching additive residue alone is insufficient.
+        if (_profileReads && std::memcmp(_configSnapshot, config, sizeof(config)) != 0) {
+            error = "SCREEN_TOUCH_GT911_CONFIG_CHANGED";
+            return false;
+        }
+        if ((checksum == 0xeb || checksum == 0xc9) && expected == 0xc9 && _profileReads == attempt &&
+            width == _config.width &&
+            height == _config.height && maxPoints == 5 && config[0] == 0x63 &&
+            config[6] == 0x0d && (config[15] & 0x0f) == 15) {
+            if (!attempt) std::memcpy(_configSnapshot, config, sizeof(config));
+            ++_profileReads;
+            if (!sum) {
+                error = "SCREEN_TOUCH_GT911_CONFIG_CONFIRM";
+                return false;
+            }
+        }
+        if (attempt == 2 && sum) {
+            LOGGER.warningf("GT911: V3 config=%ux%u points=%u version=%02X checksum=%02X expected=%02X fresh=%02X",
+                            width, height, maxPoints, config[0], checksum, expected, fresh);
+        }
+#endif
         if (sum != 0) {
             error = "SCREEN_TOUCH_GT911_CONFIG_CHECKSUM_INVALID";
             return false;
         }
-        const uint16_t width = config[1] | (static_cast<uint16_t>(config[2]) << 8U);
-        const uint16_t height = config[3] | (static_cast<uint16_t>(config[4]) << 8U);
-        const uint8_t maxPoints = config[5] & 0x0F;
         // Zero-filled/uninitialized memory has a valid additive checksum too.
         // Never commit that as a vendor configuration merely by changing its
         // touch-count byte. The mapping/electrode data must come from a valid
@@ -578,6 +996,13 @@ private:
     }
 
     bool writeRegister(uint16_t reg, const uint8_t* data, size_t length) {
+#if FASTBEE_JC_V3_APP
+        // V3 never stages or commits configuration, including the checksum.
+        // Only a status ACK and the normal, validated coordinate-mode command
+        // are permitted. Report-only operation cannot change the mode.
+        if (!data || length != 1 || data[0] ||
+            (reg != GT911_REG_STATUS && (_reportOnly || reg != GT911_REG_COMMAND))) return false;
+#endif
         if (!_leased || _address == 0 || !data || length == 0 || length > 29) {
             return false;
         }
@@ -606,6 +1031,19 @@ private:
     bool _pinsConfigured = false;
     uint8_t _alternateOwner = 0;
     bool _ready = false;
+#if FASTBEE_JC_V3_APP
+    uint8_t _configSnapshot[GT911_CONFIG_LENGTH] = {};
+    uint8_t _workingConfig[GT911_CONFIG_LENGTH] = {};
+    uint8_t _moduleId = 0xff;
+    bool _workingReady = false, _auditMismatch = false;
+    uint32_t _snapshotHash = 0, _auditAt = 0;
+    uint8_t _localChecksum = 0, _burstChecksum = 0;
+    uint8_t _auditStep = 0, _stepFailures = 0;
+    uint16_t _auditFailures = 0, _auditSum = 0;
+    uint32_t _busErrors = 0, _changedReports = 0, _readRetries = 0, _recoveredReads = 0;
+    uint8_t _profileReads = 0;
+    bool _reportOnly = false;
+#endif
     bool _wasPressed = false;
     bool _waitForIdle = false;
     bool _pollFailing = false;

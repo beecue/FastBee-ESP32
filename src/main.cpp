@@ -13,7 +13,7 @@
 #include "network/TlsMemory.h"
 #include "systems/LoggerSystem.h"
 #include <esp_heap_caps.h>
-#if FASTBEE_HIWONDER_CAMERA_TRIAL
+#if FASTBEE_HIWONDER_CAMERA_TRIAL || FASTBEE_JC_V3_APP
 #include <esp_log.h>
 #endif
 #if CONFIG_SOC_BT_SUPPORTED
@@ -94,17 +94,10 @@ void setup() {
     Serial.enableReboot(false);
 #endif
     Serial.begin(115200);
-#if FASTBEE_JC_V3_APP
-    if (!jcSlotReady()) {
-        Serial.println("JC_V3_SLOT_REJECTED");
-        for (;;) delay(1000);
-    }
-    Serial.println("JC_V3_SLOT_READY");
-#endif
-#if FASTBEE_HIWONDER_CAMERA_TRIAL
+#if FASTBEE_HIWONDER_CAMERA_TRIAL || FASTBEE_JC_V3_APP
     // Route both ROM putc (including ets_printf) and IDF logging to the
-    // existing HWCDC queue. Leaving ROM output active races the TX ISR
-    // at USB_SERIAL_JTAG.ep1 on rev 1.3 during Hosted startup.
+    // existing HWCDC queue before any application output. The staged EP1
+    // guard covers HWCDC callers, not direct ROM/IDF writes to the FIFO.
     // HWCDC uses this timeout per debug character while a host is attached.
     // Keep a congested debug pipe from consuming the supervisor deadline.
     Serial.setTxTimeoutMs(1);
@@ -112,6 +105,13 @@ void setup() {
     esp_log_set_vprintf([](const char* format, va_list args) -> int {
         return static_cast<int>(Serial.vprintf(format, args));
     });
+#endif
+#if FASTBEE_JC_V3_APP
+    if (!jcSlotReady()) {
+        Serial.println("JC_V3_SLOT_REJECTED");
+        for (;;) delay(1000);
+    }
+    Serial.println("JC_V3_SLOT_READY");
 #endif
     delay(100);  // 115200 波特率下 100ms 足够输出 ~1150 字节
 

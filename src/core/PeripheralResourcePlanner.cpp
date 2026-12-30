@@ -6,6 +6,9 @@
 #include "core/PeripheralConfig.h"
 #include "core/PeripheralResourcePlanner.h"
 #include "core/UartPortPolicy.h"
+#if FASTBEE_JC_V3_APP
+#include "screen/JcV3Panel.h"
+#endif
 
 namespace FastBee {
 namespace {
@@ -856,7 +859,11 @@ bool PeripheralResourcePlanner::addPeripheral(
              ResourceShareMode::EXCLUSIVE, ResourceKind::GPIO},
             {config.params.display.dc, PinRole::OUTPUT_SIGNAL, PIN_CAP_OUTPUT,
              ResourceShareMode::EXCLUSIVE, ResourceKind::GPIO},
+#if FASTBEE_JC_V3_APP
+            {display.matchesJcV3() ? Screen::kJcV3LcdReset : display.rst, PinRole::OUTPUT_SIGNAL, PIN_CAP_OUTPUT,
+#else
             {config.params.display.rst, PinRole::OUTPUT_SIGNAL, PIN_CAP_OUTPUT,
+#endif
              ResourceShareMode::EXCLUSIVE, ResourceKind::GPIO},
             {config.params.display.backlight, PinRole::OUTPUT_SIGNAL, PIN_CAP_OUTPUT,
              ResourceShareMode::EXCLUSIVE, ResourceKind::GPIO},
@@ -959,7 +966,11 @@ bool PeripheralResourcePlanner::addPeripheral(
                 timer.state = state;
                 timer.shareMode = ResourceShareMode::SHARED_IF_COMPATIBLE;
                 timer.unit = static_cast<uint8_t>(channel.unit / 2U);
+#if FASTBEE_JC_V3_APP
+                timer.parameterA = display.matchesJcV3() ? Screen::kJcV3BacklightHz : (dsi ? 20000U : 5000U);
+#else
                 timer.parameterA = dsi ? 20000U : 5000U;
+#endif
                 timer.parameterB = dsi ? 10U : 8U;
                 timer.ownerId = ownerId;
                 addClaim(timer);

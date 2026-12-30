@@ -9,6 +9,9 @@
 #endif
 
 #include "JcJd9165Init.h"
+#if FASTBEE_JC_V3_APP
+#include "screen/JcV3Panel.h"
+#endif
 #include <algorithm>
 #include <atomic>
 #include <cstring>
@@ -27,10 +30,27 @@ namespace {
 
 constexpr uint16_t kWidth = 1024, kHeight = 600;
 constexpr size_t kPixels = size_t(kWidth) * kHeight;
-constexpr gpio_num_t kReset = GPIO_NUM_5, kLight = GPIO_NUM_23;
+#if FASTBEE_JC_V3_APP
+constexpr gpio_num_t kReset = static_cast<gpio_num_t>(kJcV3LcdReset);
+constexpr uint32_t kPwmHz = kJcV3BacklightHz;
+#else
+constexpr gpio_num_t kReset = GPIO_NUM_5;
+constexpr uint32_t kPwmHz = 20000;
+#endif
+constexpr gpio_num_t kLight = GPIO_NUM_23;
 // IDF 5.5 does not arbitrate its single fixed DSI bus. Recreating the bus
 // while teardown is pending would reset a DMA engine still using its buffer.
 std::atomic<uint32_t> dsiOwner{0};
+#if FASTBEE_JC_V3_APP
+// The single DSI owner is exclusive. Keep ISR state independent of the
+// dynamically allocated backend, including during teardown.
+static_assert(std::atomic<uint32_t>::is_always_lock_free);
+std::atomic<uint32_t> scanFrames{0};
+bool IRAM_ATTR countRefresh(esp_lcd_panel_handle_t, esp_lcd_dpi_panel_event_data_t*, void*) {
+    scanFrames.fetch_add(1, std::memory_order_relaxed);
+    return false;
+}
+#endif
 
 bool pinsAvailable(uint8_t channel, bool softwareReset) {
     if ((!softwareReset && perimanGetPinBusType(kReset) != ESP32_BUS_TYPE_INIT) ||
@@ -48,7 +68,11 @@ public:
     ~JcDisplayBackend() override { end(); }
 
     bool begin(const DisplayConfigParams& config, String& error) override {
+#if FASTBEE_JC_V3_APP
+        if (!config.matchesJcV3()) {
+#else
         if (!config.matchesJcBoard()) {
+#endif
             error = "SCREEN_JC_PROFILE_MISMATCH";
             return false;
         }
@@ -71,7 +95,11 @@ public:
         _rows = 0;
         _ramp = 0;
         _sleeping = false;
-        if (const char* failure = initialize(config.rst == -1)) {
+#if FASTBEE_JC_V3_APP
+        _lightWrites = 0;
+        _bootDark = false;
+#endif
+        if (const char* failure = initialize(config.rst == -1 && !FASTBEE_JC_V3_APP)) {
             String cleanup;
             error = failure;
             if (!stop(cleanup)) {
@@ -164,16 +192,61 @@ public:
         return true;
     }
 
+#if FASTBEE_JC_V3_APP
+    bool holdBootBacklight(bool hold) override {
+        if (!_ready || _sleeping || _ramp || !ownsLight() || ledcRead(kLight) != 0) return false;
+        _bootDark = hold;
+        // Discard stripe coverage from the boot page. Only a complete new
+        // frame after handoff may start the ramp, even on the offline path.
+        _rows = 0;
+        return true;
+    }
+#endif
+
     bool setSleep(bool sleeping) override {
         if (!_ready) return false;
         if (_sleeping == sleeping) return true;
         // Like RGB, blank the panel while preserving scanout and its image.
+#if FASTBEE_JC_V3_APP
+        // A completed image is required on wake just as at cold start.
+        const bool restart = !sleeping && _ramp;
+        if (!writeLight(_brightness, restart ? 1 : 0)) return false;
+        if (restart) {
+            _ramp = 1;
+            _lastStep = millis();
+        }
+#else
         if (!writeLight(_brightness, sleeping ? 0 : _ramp)) return false;
+#endif
         _sleeping = sleeping;
         return true;
     }
 
     void service(uint32_t now) override {
+#if FASTBEE_JC_V3_APP
+        const uint32_t elapsed = now - _lastScanMs;
+        if (_ready && elapsed >= 15000U && elapsed < 0x80000000U) {
+            const uint32_t frames = scanFrames.load(std::memory_order_relaxed);
+            Serial.printf("JC_V3_SCAN ms=%u frames=%u sleep=%u\n", unsigned(elapsed),
+                          unsigned(frames - _lastScanFrames), unsigned(_sleeping));
+            _lastScanFrames = frames;
+            _lastScanMs = now;
+        }
+        if (_ready && (_sleeping || _ramp == kSteps) &&
+            now - _lastLightWrite >= 50U && (_lightChanged || now - _lastLightReport >= 15000U)) {
+            _lastLightReport = now;
+            _lightChanged = false;
+            const bool owned = ownsLight();
+            const uint32_t actual = owned ? ledcRead(kLight) : 0;
+            // Arduino reports zero frequency at zero duty.
+            const uint32_t hz = owned ? ledcReadFreq(kLight) : 0;
+            const bool match = owned && actual == _targetDuty &&
+                (_sleeping ? actual == 0 : actual > 0 && hz == kPwmHz);
+            Serial.printf("JC_V3_LIGHT hz=%u level=%u duty=%u target=%u writes=%u sleep=%u ok=%u\n",
+                          unsigned(hz), unsigned(_brightness), unsigned(actual), unsigned(_targetDuty),
+                          unsigned(_lightWrites), unsigned(_sleeping), unsigned(match));
+        }
+#endif
         if (!_ready || _sleeping || !_ramp || _ramp >= kSteps || now - _lastStep < 16U) return;
         _lastStep = now;
         if (writeLight(_brightness, _ramp + 1)) ++_ramp;
@@ -233,18 +306,43 @@ private:
             ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED) == ESP_OK;
     }
 
-    bool writeLight(uint8_t percent, unsigned step) const {
-        if (!_attached || perimanGetPinBusType(kLight) != ESP32_BUS_TYPE_LEDC ||
-            perimanGetPinBusNum(kLight) != _channel) return false;
+    bool ownsLight() const {
+        return _attached && perimanGetPinBusType(kLight) == ESP32_BUS_TYPE_LEDC &&
+               perimanGetPinBusNum(kLight) == _channel;
+    }
+
+    bool writeLight(uint8_t percent, unsigned step) {
+        if (!ownsLight()) return false;
         const uint32_t duty = (MIN_VISIBLE_BRIGHTNESS_PERCENT * 100U +
             percent * (100U - MIN_VISIBLE_BRIGHTNESS_PERCENT)) * 1023U;
-        return ledcWrite(kLight, (duty * step + 5000U * kSteps) / (10000U * kSteps));
+#if FASTBEE_JC_V3_APP
+        // Use the same visible floor for the first frame and touch wake.
+        constexpr uint32_t floorDuty = (MIN_VISIBLE_BRIGHTNESS_PERCENT * 1023U + 50U) / 100U;
+        const uint32_t full = (duty + 5000U) / 10000U;
+        const uint32_t requested = !step ? 0U :
+            floorDuty + ((full - floorDuty) * (step - 1U) + (kSteps - 1U) / 2U) / (kSteps - 1U);
+        // Arduino maps full brightness to a constant high output (1024 ticks).
+        const uint32_t target = requested == 1023U ? 1024U : requested;
+        if (target && target == _targetDuty && ledcRead(kLight) == target) return true;
+        if (!ledcWrite(kLight, requested)) return false;
+        _targetDuty = target;
+        _lastLightWrite = millis();
+        _lightChanged = true;
+        ++_lightWrites;
+        return true;
+#else
+        const uint32_t requested = (duty * step + 5000U * kSteps) / (10000U * kSteps);
+        return ledcWrite(kLight, requested);
+#endif
     }
 
     bool completeThrough(uint16_t rows, uint16_t total) {
         // The renderer submits full-width stripes in ascending order. Gaps
         // and failed cache writes must never expose an incomplete first page.
         if (!_ramp && rows == total) {
+#if FASTBEE_JC_V3_APP
+            if (_bootDark) return true;
+#endif
             if (!writeLight(_brightness, 1)) return false;
             _ramp = 1;
             _lastStep = millis();
@@ -276,7 +374,7 @@ private:
         if (gpio_set_level(kLight, 0) != ESP_OK || gpio_set_direction(kLight, GPIO_MODE_OUTPUT) != ESP_OK ||
             gpio_hold_en(kLight) != ESP_OK) return "SCREEN_JC_BACKLIGHT_HOLD_FAILED";
         _held = true;
-        _attached = ledcAttachChannel(kLight, 20000, 10, _channel);
+        _attached = ledcAttachChannel(kLight, kPwmHz, 10, _channel);
         if (!writeLight(0, 0) || gpio_hold_dis(kLight) != ESP_OK) return "SCREEN_JC_BACKLIGHT_INIT_FAILED";
         _held = false;
 
@@ -314,14 +412,17 @@ private:
             !frame) return "SCREEN_JC_FRAME_UNAVAILABLE";
         _frame = static_cast<uint16_t*>(frame);
 
-        // V3 New Panel without an assigned reset pin. Never fall back to
-        // toggling GPIO0 or GPIO5 when a DCS short write times out.
+        // Hardware and software reset are mutually exclusive. Never try
+        // another GPIO or replay a command after a partial transfer.
         if (softwareReset) {
             if (esp_lcd_panel_io_tx_param(_io, 0x01, nullptr, 0) != ESP_OK)
                 return "SCREEN_JC_SWRESET_FAILED";
         } else {
             _resetPin = true;
-            if (gpio_set_level(kReset, 1) != ESP_OK || gpio_set_direction(kReset, GPIO_MODE_OUTPUT) != ESP_OK)
+            gpio_config_t reset{};
+            reset.pin_bit_mask = 1ULL << kReset;
+            reset.mode = GPIO_MODE_OUTPUT;
+            if (gpio_set_level(kReset, 1) != ESP_OK || gpio_config(&reset) != ESP_OK)
                 return "SCREEN_JC_RESET_FAILED";
             delay(5);
             if (gpio_set_level(kReset, 0) != ESP_OK) return "SCREEN_JC_RESET_FAILED";
@@ -329,14 +430,36 @@ private:
             if (gpio_set_level(kReset, 1) != ESP_OK) return "SCREEN_JC_RESET_FAILED";
         }
         delay(120);
+#if FASTBEE_JC_V3_APP && defined(ESP_PLATFORM)
+        Serial.println("JC_V3_LCD_RESET_DONE");
+#endif
         // IDF 5.5.4's DCS read can wait forever for a missing panel. A panel
         // revision must be verified separately before authorizing a trial.
         for (const auto& cmd : kJcNewPanelInit) {
-            if (esp_lcd_panel_io_tx_param(_io, cmd.command, cmd.bytes, cmd.length) != ESP_OK)
+            const auto result = esp_lcd_panel_io_tx_param(_io, cmd.command, cmd.bytes, cmd.length);
+            if (result != ESP_OK) {
+#if FASTBEE_JC_V3_APP && defined(ESP_PLATFORM)
+                Serial.printf("JC_V3_DSI_COMMAND index=%u cmd=%u len=%u err=%d\n",
+                              unsigned(&cmd - kJcNewPanelInit), unsigned(cmd.command), unsigned(cmd.length), int(result));
+#endif
                 return "SCREEN_JC_COMMAND_FAILED";
+            }
             if (cmd.delayMs) delay(cmd.delayMs);
+            // DRAIN describes the host FIFOs. Allow the PHY to finish the
+            // preceding LP transfer before submitting another V3 command.
+            else if (softwareReset || FASTBEE_JC_V3_APP) delay(1);
         }
+#if FASTBEE_JC_V3_APP
+        esp_lcd_dpi_panel_event_callbacks_t callbacks{};
+        callbacks.on_refresh_done = countRefresh;
+        if (esp_lcd_dpi_panel_register_event_callbacks(_panel, &callbacks, nullptr) != ESP_OK)
+            return "SCREEN_JC_SCAN_CALLBACK_FAILED";
+#endif
         if (esp_lcd_panel_init(_panel) != ESP_OK) return "SCREEN_JC_SCAN_INIT_FAILED";
+#if FASTBEE_JC_V3_APP
+        _lastScanFrames = scanFrames.load(std::memory_order_relaxed);
+        _lastScanMs = millis();
+#endif
         return nullptr;
     }
 
@@ -346,6 +469,12 @@ private:
     esp_lcd_panel_handle_t _panel = nullptr;
     uint16_t* _frame = nullptr;
     uint32_t _lastStep = 0;
+#if FASTBEE_JC_V3_APP
+    uint32_t _targetDuty = 0, _lightWrites = 0, _lastLightWrite = 0, _lastLightReport = 0;
+    uint32_t _lastScanFrames = 0, _lastScanMs = 0;
+    bool _lightChanged = false;
+    bool _bootDark = false;
+#endif
     uint16_t _rows = 0;
     uint8_t _channel = 0, _rotation = 0, _brightness = 0, _ramp = 0;
     bool _owned = false, _ready = false, _sleeping = false;

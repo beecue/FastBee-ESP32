@@ -271,6 +271,9 @@ public:
     void notifyRestartSaveFailure();
     bool consumeRestartWithoutHistorySave();
     bool setActivePage(const String& pageId);
+#if FASTBEE_JC_V3_APP
+    bool isDefaultSleepTarget(uint32_t revision, const char* pageId, const char* cardId) const;
+#endif
 
     uint32_t revision() const { return _revision; }
     bool hasPersistedConfig() const { return _persisted; }

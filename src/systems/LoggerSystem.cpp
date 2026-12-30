@@ -159,7 +159,7 @@ bool LoggerSystem::initialize() {
 
     // Serial 由 main.cpp::setup() 初始化，LoggerSystem 直接使用已有串口实例。
     // 仅在 Serial 尚未就绪时（独立单元测试或忘记在 setup() 中调用 Serial.begin）才补充初始化。
-#if !FASTBEE_HIWONDER_CAMERA_TRIAL
+#if !FASTBEE_HIWONDER_CAMERA_TRIAL && !FASTBEE_JC_V3_APP
     if (serialEnabled && !Serial) {
         Serial.begin(Hardware::SERIAL_BAUDRATE);
         delay(100);
@@ -223,7 +223,7 @@ void LoggerSystem::setLogLevel(LogLevel level) {
 
 void LoggerSystem::enableSerialLogging(bool enable) {
     serialEnabled = enable;
-#if !FASTBEE_HIWONDER_CAMERA_TRIAL
+#if !FASTBEE_HIWONDER_CAMERA_TRIAL && !FASTBEE_JC_V3_APP
     // On HWCDC, !Serial means the host is offline, not that setup was skipped.
     if (initialized && enable && !Serial) {
         Serial.begin(115200);

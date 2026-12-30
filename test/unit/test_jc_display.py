@@ -106,18 +106,22 @@ int main() {
                 "#pragma once\nstruct DisplayConfigParams {" + braced_block(config, "struct DisplayConfigParams") +
                 "};\n", encoding="utf-8")
             binary = work / ("panel.exe" if os.name == "nt" else "panel")
-            build = subprocess.run([
+            command = [
                 compiler, "-std=c++17", "-Wall", "-Wextra", "-Werror",
                 "-DFASTBEE_JC_P4_DISPLAY=1", "-DFASTBEE_BOARD_JC1060P470C=1",
                 "-DCONFIG_IDF_TARGET_ESP32P4=1", "-DCHIP_IS_ESP32P4=1",
                 "-DFASTBEE_ENABLE_SCREEN_UI=1", "-DARDUINO_ARCH_ESP32=1", "-DCHIP_MAX_PWM_CH=8",
                 f"-I{work}", f"-I{ROOT / 'src/screen'}", f"-I{ROOT / 'include'}",
-                str(ROOT / "test/unit/cpp/jc_display_harness.cpp"), "-o", str(binary)],
-                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
-            self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
-            run = subprocess.run([str(binary)], capture_output=True, text=True, timeout=15)
-            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-            self.assertIn("JC display: 4 rotations, lifecycle and faults passed", run.stdout)
+                str(ROOT / "test/unit/cpp/jc_display_harness.cpp"), "-o", str(binary)]
+            for mode, marker in [(0, "JC display: 4 rotations, lifecycle and faults passed"),
+                                 (1, "JC V3: board reset 0, conflicts, cleanup and command order passed")]:
+                with self.subTest(v3=mode):
+                    build = subprocess.run([*command, f"-DFASTBEE_JC_V3_APP={mode}"],
+                                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+                    self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
+                    run = subprocess.run([str(binary)], capture_output=True, text=True, timeout=15)
+                    self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+                    self.assertIn(marker, run.stdout)
 
 
 if __name__ == "__main__":

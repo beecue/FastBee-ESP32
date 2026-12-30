@@ -39,6 +39,9 @@ public:
     FeatureInstanceSnapshot observeFeatureInstance() const;
     static void snapshotBacklightResources(BacklightResourceSnapshot& result);
 
+#if FASTBEE_JC_V3_APP
+    void holdJcBootPage(bool hold);
+#endif
     bool start(String& error);
     // Requests task-owned renderer/backend shutdown and waits for completion.
     // A false result means callers must leave ScreenDevice configured and
