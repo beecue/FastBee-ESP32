@@ -18,20 +18,20 @@
     function encodePhoto(image) {
         const data = image.data;
         const bytes = new Uint8Array(data.length / 8);
+        const rgb = i => (data[i] >> 3 << 11) | (data[i+1] >> 2 << 5) | (data[i+2] >> 3);
+        // Two farthest-point passes preserve boundaries between colors of equal brightness.
+        const distance = (a, b) => (data[a] - data[b]) ** 2 + 2 * (data[a+1] - data[b+1]) ** 2 +
+            (data[a+2] - data[b+2]) ** 2;
+        const far = (at, i) => {
+            let p = at(0), best = distance(i, p);
+            for (let j = 1; j < 16; ++j) {
+                const d = distance(i, at(j));
+                if (d > best) { p = at(j); best = d; }
+            }
+            return p;
+        };
         h._spPhotoGrid(image, bytes, (view, offset, at) => {
-            const rgb = i => (data[i] >> 3 << 11) | (data[i+1] >> 2 << 5) | (data[i+2] >> 3);
-            // Two farthest-point passes preserve boundaries between colors of equal brightness.
-            const distance = (a, b) => (data[a] - data[b]) ** 2 + 2 * (data[a+1] - data[b+1]) ** 2 +
-                (data[a+2] - data[b+2]) ** 2;
-            const far = i => {
-                let p = at(0), best = distance(i, p);
-                for (let j = 1; j < 16; ++j) {
-                    const d = distance(i, at(j));
-                    if (d > best) { p = at(j); best = d; }
-                }
-                return p;
-            };
-            const lo = far(at(0)), hi = far(lo), span = distance(lo,hi);
+            const lo = far(at, at(0)), hi = far(at, lo), span = distance(lo,hi);
             view.setUint16(offset, rgb(lo));
             view.setUint16(offset + 2, rgb(hi));
             for (let j = 0; j < 16; ++j) {
@@ -72,7 +72,7 @@
             var defaults = theme === 'light' ? ['#f4f7f9','#ffffff','#1c2226','#007a74'] :
                 theme === 'high-contrast' ? ['#000000','#080808','#ffffff','#00a8ff'] :
                 ['#0b111b','#1a2636','#eef6fc','#45c9da'];
-            var colors = Object.assign({}, model.config.settings.palette, mode !== 'global' && page.palette, item.palette);
+            const colors = { ...model.config.settings.palette, ...(mode !== 'global' && page.palette), ...item.palette };
             var keys = mode === 'component' ? colorKeys.slice(1) : colorKeys;
             box.insertAdjacentHTML('beforeend', '<select id="sp-palette-template" aria-label="配色模板"><option value="">选择配色模板</option>' +
                 Object.keys(swatches).map(key => '<option value="' + key + '">' + swatches[key][0] + '</option>').join('') + '</select>');
@@ -111,7 +111,7 @@
             keys.forEach(key => {
                 var index = colorKeys.indexOf(key);
                 row(key, ['背景','卡片','文字','强调'][index], validHex(colors[key]) ? colors[key] : defaults[index],
-                    value => paint(target => { target.palette = Object.assign({}, target.palette, { [key]: value }); }));
+                    value => paint(target => { target.palette = { ...target.palette, [key]: value }; }));
             });
             if (mode === 'component' && ['data','bar','gauge'].includes(item.kind) && !item.sourceRefs?.length) {
                 var limit = create('label');
@@ -153,6 +153,12 @@
                         if (active()) this._spSetMessage('PNG 限 1 MiB、2048×2048', 'error');
                     }
                 };
+                const addRemove = (key, title, field) => {
+                    if (!item[key]) return;
+                    const button = action(title);
+                    button.onclick = () => change(target => { delete target[key]; });
+                    field.after(button);
+                };
                 fileInput.onchange = load(fileInput, false);
                 if (mode === 'page' && model.capabilities.photo) {
                     const label = create('label');
@@ -165,17 +171,9 @@
                     input.disabled = !size || model.config.pages.some(p => p !== item && p.photo);
                     input.onchange = load(input, size);
                     art.prepend(label);
-                    if (item.photo) {
-                        const remove = action('删除彩色背景');
-                        remove.onclick = () => change(target => { delete target.photo; });
-                        label.after(remove);
-                    }
+                    addRemove('photo', '删除彩色背景', label);
                 }
-                if (item.pixelArt) {
-                    var remove = action('删除点阵图');
-                    remove.onclick = () => change(target => { delete target.pixelArt; });
-                    art.appendChild(remove);
-                }
+                addRemove('pixelArt', '删除点阵图', art.lastElementChild);
                 box.appendChild(art);
             }
         }

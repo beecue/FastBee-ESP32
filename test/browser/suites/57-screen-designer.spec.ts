@@ -1047,14 +1047,31 @@ test.describe('WEB-PANEL-JC 1024 × 600', () => {
     const rect = () => page.evaluate(() => (window as any).AppState._spModel.config.pages[0].cards
       .find((card: { id: string }) => card.id === 'home-network').rect);
     const drag = async (target: typeof network, dx: number, dy: number) => {
-      await network.scrollIntoViewIfNeeded();
-      const start = (await target.boundingBox())!, card = (await network.boundingBox())!;
+      // A periodic state refresh replaces the preview. Scroll and sample both
+      // boxes in the same frame. Never replay pointer input on a failed read.
       const current = await rect();
-      const x = start.x + start.width / 2, y = start.y + start.height / 2;
+      let point!: { x: number; y: number; width: number; height: number };
+      await expect.poll(async () => {
+        const sample = await page.evaluate(({ canvas, resize }) => {
+          const node = document.querySelector(canvas)?.querySelector('[data-card-id="home-network"]');
+          const grip = resize ? node?.querySelector('.sp-resize-handle') : node;
+          if (!node || !grip) return null;
+          node.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+          const card = node.getBoundingClientRect(), start = grip.getBoundingClientRect();
+          if (!card.width || !card.height || !start.width || !start.height) return null;
+          return { x: start.x + start.width / 2, y: start.y + start.height / 2, width: card.width, height: card.height };
+        }, { canvas, resize: target === handle });
+        if (sample) point = sample;
+        return !!sample;
+      }, { message: '等待网络卡片与拖动目标同时可见' }).toBe(true);
+      const { x, y, width, height } = point;
       await page.mouse.move(x, y);
       await page.mouse.down();
-      await page.mouse.move(x + dx * card.width / current.w, y + dy * card.height / current.h, { steps: 8 });
-      await page.mouse.up();
+      try {
+        await page.mouse.move(x + dx * width / current.w, y + dy * height / current.h, { steps: 8 });
+      } finally {
+        await page.mouse.up();
+      }
     };
     await drag(handle, -64, -48);
     await expect.poll(rect).toEqual({ x: 16, y: 352, w: 256, h: 184 });

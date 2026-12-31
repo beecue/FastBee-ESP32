@@ -66,6 +66,21 @@ async function run(minified) {
  assert.equal(page.layoutMode,'canvas');assert.equal(card.kind,'volume');
  assert.equal(app._spCanPlace(page,card,{x:8,y:8,w:179,h:80}),false);
  assert.equal(app._spCanPlace(page,card,{x:8,y:8,w:180,h:80}),true);
+ // A group can cross a member's original position. Check the final rectangles
+ // together, including the exact 8 px clearance and a stationary obstacle.
+ const at=x=>({x,y:8,w:180,h:80});
+ const left={...card,id:'left',rect:at(8)},right={...card,id:'right',rect:at(196)};
+ const group={...page,cards:[left,right]};
+ const snapshot=JSON.stringify(group);
+ const swap=new Map([[left,at(196)],[right,at(8)]]);
+ assert.equal(app._spBatchFits(group,swap),true);
+ assert.equal(app._spBatchFits(group,new Map([[left,at(196)]])),false);
+ assert.equal(app._spBatchFits(group,new Map([[left,at(195)],[right,at(8)]])),false);
+ assert.equal(app._spBatchFits(group,new Map([[left,at(7)]])),false);
+ assert.equal(app._spBatchFits(group,new Map([[{...right},at(196)]])),false);
+ assert.equal(JSON.stringify(group),snapshot);
+ right.editorLocked=true;
+ assert.equal(app._spBatchFits(group,swap),false);
  const preview=app._spSystemPreview(card,m.config.settings);
  assert.match(preview,/1–100%/);assert.match(preview,/min="1" max="100"/);
  assert.doesNotMatch(preview,/52%| value=|亮度/);

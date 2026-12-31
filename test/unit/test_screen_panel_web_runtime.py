@@ -121,6 +121,33 @@ async function probe(minified) {
   const originalModelPage = app._spCurrentPage().id;
   // Exercise the lazy modules together before replacing the editor's message hook.
   const assert = require('assert/strict');
+  // Single-page controls default to confirmation. The starter uses the
+  // choices' policy instead. Neither route may add hidden or denied controls.
+  const screenSize = { width: 480, height: 480 };
+  const single = helpers.buildPageTemplate('control', draft, templateChoices, screenSize, 0, 'manual');
+  const generated = helpers.buildThreeScreenTemplate(draft, templateChoices, screenSize, 0);
+  const group = generated.pages.find(p => p.id === 'controls');
+  for (const page of [single, group]) {
+    assert.equal(page.cards.map(c => c.controlRef).join(','), 'switch:lamp,exec:scene');
+    assert.equal(page.cards[1].confirm, true);
+  }
+  assert.equal(single.cards[0].confirm, true);
+  assert.equal(group.cards[0].confirm, false);
+  group.canvas.width = 320;
+  assert.equal(generated.pages[0].canvas.width, 480);
+  assert.equal(screenSize.width, 480);
+  const requestedPages = [];
+  const choices = await app._spLoadAllChoices(async (url, { page }) => {
+    assert.equal(url, '/api/screen-panel/choices');
+    requestedPages.push(page);
+    return { success: true, data: { hasMore: true, capabilities: { page },
+      items: [{ ref: 'repeated', page }, { ref: 'item-' + page }] } };
+  });
+  assert.equal(requestedPages.join(','), '1,2,3,4,5,6,7,8');
+  assert.equal(choices.capabilities.page, 1);
+  assert.equal(choices.items.length, 9);
+  assert.equal(choices.items[0].page, 1);
+  assert.equal(choices.items[8].ref, 'item-8');
   const notices = {};
   sandbox.document.getElementById = id => notices[id] || null;
   app._spSetMessage('before mount', 'error');

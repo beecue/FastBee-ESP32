@@ -57,6 +57,18 @@
         events.forEach(([target, type, fn]) => target.addEventListener(type, fn));
         return () => events.forEach(([target, type, fn]) => target.removeEventListener(type, fn));
     };
+    function capture(editor, pointerId, element, gesture, move, up, cleanup) {
+        const cancel = () => editor._spCancelInteraction();
+        const release = h._spTrackPointer(move, up, cancel, element);
+        gesture.pointerId = pointerId;
+        gesture.cleanup = () => {
+            release();
+            cleanup();
+            if (element.hasPointerCapture?.(pointerId)) element.releasePointerCapture(pointerId);
+        };
+        editor._spEnsureModel().pointer = gesture;
+        try { element.setPointerCapture?.(pointerId); } catch (_) { cancel(); }
+    }
     function create(tag) { return document.createElement(tag); }
     function makeButton(label, className = '') {
         var button = create('button');
@@ -85,6 +97,21 @@
         rect.x = h.clamp(rect.x, edge, size.width - edge - rect.w);
         rect.y = h.clamp(rect.y, edge, size.height - edge - rect.h);
         return rect;
+    }
+    function guide(canvas, rect, guides, key, span, total, ratio) {
+        let offset = 5, line;
+        for (const target of guides[key]) {
+            for (let i = 0; i < 3; i++) {
+                const delta = Math.round(target - i * span / 2 - rect[key]);
+                const next = rect[key] + delta;
+                if (Math.abs(delta) < Math.abs(offset) && next >= edge && next + span <= total - edge) {
+                    offset = delta;
+                    line = target;
+                }
+            }
+        }
+        if (line !== undefined) rect[key] += offset;
+        canvas.style.setProperty('--sp-guide-' + key, line === undefined ? '-10px' : (100 * line / total * ratio) + '%');
     }
     function minimum(card, size) {
         var min = h.minimumCardSize(card);
@@ -125,9 +152,12 @@
     // The encoder itself is only fetched on demand.
     h._spPhotoGrid = function({width, height}, bytes, visit) {
         const view = new DataView(bytes.buffer);
-        let offset = 0;
+        // One pixel accessor per image, shared by synchronous block visits.
+        let offset = 0, base;
+        const at = j => base + ((j >> 2) * width + j % 4) * 4;
         for (let y = 0; y < height; y += 4) for (let x = 0; x < width; x += 4) {
-            visit(view, offset, j => ((y + (j >> 2)) * width + x + j % 4) * 4);
+            base = (y * width + x) * 4;
+            visit(view, offset, at);
             offset += 8;
         }
     };
@@ -274,7 +304,7 @@
         },
 
         _spPaint(element, settings, page, card) {
-            var palette = Object.assign({}, settings.palette, page && page.palette, card && card.palette);
+            const palette = { ...settings.palette, ...page?.palette, ...card?.palette };
             if (card?.palette?.background && !card.palette.card) palette.card = card.palette.background;
             if (card?.pixelArt) this._spDrawArt(element, card);
             if (card && Number.isFinite(card.highAt) && validHex(card.highColor)) {
@@ -424,7 +454,7 @@
         _spPaste() {
             var model = this._spEnsureModel(), page = this._spCurrentPage(), limits = this._spLimits();
             if (!model.cardClipboard || !model.loaded || model.saving || model.preview) return;
-            var copies = h.clone(model.cardClipboard), trial = Object.assign({}, page, { cards: page.cards.slice() });
+            var copies = h.clone(model.cardClipboard), trial = { ...page, cards: page.cards.slice() };
             if (trial.cards.length + copies.length > limits.maxCardsPerPage ||
                 model.config.pages.reduce((sum, p) => sum + p.cards.length, copies.length) > limits.maxCards) {
                 this._spSetLayoutError('组件数量超限'); return;
@@ -557,14 +587,10 @@
         _spCanvasClick(event) {
             var model = this._spEnsureModel(), button = event.target.closest('button');
             if (model.pointer || model.orderPointer) return true;
-            if (button && button.id === 'sp-fullscreen') {
-                model.expanded = !model.expanded;
-                model.preview = model.expanded;
-                this._spRenderAll();
-                return true;
-            }
-            if (button && button.id === 'sp-preview-toggle') {
-                model.preview = !model.preview;
+            const id = button?.id;
+            if (id === 'sp-fullscreen' || id === 'sp-preview-toggle') {
+                if (id === 'sp-fullscreen') model.expanded = !model.expanded;
+                model.preview = id === 'sp-fullscreen' ? model.expanded : !model.preview;
                 this._spRenderAll();
                 return true;
             }
@@ -583,18 +609,18 @@
                 var content = screenElement('screen-panel-page').querySelector('.sp-toolbox-content');
                 content.scrollTop = screenElement(button.dataset.spSection).offsetTop;
                 if (screenElement('sp-mobile-properties').offsetWidth) button.scrollIntoView({ block: 'start' });
-            } else if (button.id === 'sp-mobile-properties') {
+            } else if (id === 'sp-mobile-properties') {
                 this._spOpenProperties(false);
                 button.scrollIntoView({ block: 'start' });
-            } else if (button.id === 'sp-grid-switch' || button.id === 'sp-grid-snap') {
+            } else if (id === 'sp-grid-switch' || id === 'sp-grid-snap') {
                 model.freePixels = !model.freePixels;
                 this._spRenderCanvasTools();
                 notice(model.freePixels ? '已关闭吸附' : '已开启 8 px 吸附');
-            } else if (button.id === 'sp-lock-position' || button.hasAttribute('data-sp-align')) {
+            } else if (id === 'sp-lock-position' || button.hasAttribute('data-sp-align')) {
                 var card = this._spCurrentCard(), page = this._spCurrentPage();
                 if (!card || page.layoutMode !== 'canvas') return true;
                 this._spSetLayoutError('');
-                if (button.id === 'sp-lock-position') {
+                if (id === 'sp-lock-position') {
                     this._spMutate(function() { card.editorLocked = !card.editorLocked; });
                 } else if (this._spSelection().length > 1) this._spArrange(Number(button.dataset.spAlign));
                 else if (!card.editorLocked) this._spMoveTo(page, card, Number(button.dataset.spAlign));
@@ -632,23 +658,19 @@
                 this._spSelect(ids);
                 this._spRenderAll();
             };
-            var cancel = () => this._spCancelInteraction();
-            var release = h._spTrackPointer(move, up, cancel, canvas);
-            model.pointer = { pointerId: event.pointerId, marquee: true, cleanup() {
-                release();
-                box.remove();
-                if (canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
-            } };
-            try { canvas.setPointerCapture(event.pointerId); } catch (_) { cancel(); }
+            capture(this, event.pointerId, canvas, { marquee: true }, move, up, () => box.remove());
         },
 
         // Test the final group together. Intermediate positions can intersect
         // another selected component even when the final layout is valid.
         _spBatchFits(page, changes) {
-            var trial = Object.assign({}, page, { cards: page.cards.map(card => changes.has(card) ?
-                Object.assign({}, card, { rect: changes.get(card) }) : card) });
-            return trial.cards.every((card, i) => !changes.has(page.cards[i]) ||
-                (!card.editorLocked && this._spCanPlace(trial, card, card.rect)));
+            // Look up proposed rectangles directly. A drag never mutates or
+            // clones the other cards just to check their future positions.
+            for (const [card, rect] of changes) {
+                if (card.editorLocked || !page.cards.includes(card) ||
+                    !this._spCanPlace(page, card, rect, changes)) return false;
+            }
+            return true;
         },
 
         _spArrange(direction) {
@@ -675,12 +697,17 @@
             });
         },
 
-        _spCanPlace(page, card, rect) {
+        _spCanPlace(page, card, rect, changes) {
             var size = this._spReferenceSize(page), min = h.minimumCardSize(card);
             if (rect.w < min.w || rect.h < min.h || rect.x < edge || rect.y < edge ||
                 rect.x + rect.w > size.width - edge || rect.y + rect.h > size.height - edge) return false;
             var padded = { x: rect.x - edge, y: rect.y - edge, w: rect.w + edge * 2, h: rect.h + edge * 2 };
-            return !page.cards.some(other => other !== card && (!other.rect || h.rectsOverlap(padded, other.rect)));
+            for (const other of page.cards) {
+                if (other === card) continue;
+                const box = changes?.get(other) || other.rect;
+                if (!box || h.rectsOverlap(padded, box)) return false;
+            }
+            return true;
         },
 
         _spPresetRect(card, page) {
@@ -765,7 +792,7 @@
             var page = this._spCurrentPage(), card = this._spCurrentCard();
             if (!card || !card.rect || card.editorLocked) return true;
             var key = input.id.slice(-1), size = this._spReferenceSize(page), min = minimum(card, size);
-            var rect = h.clone(card.rect), commit = event.type === 'change';
+            var rect = { ...card.rect }, commit = event.type === 'change';
             var value = input.valueAsNumber;
             if (!Number.isFinite(value)) {
                 if (commit) { input.value = rect[key]; notice('像素值无效'); }
@@ -786,8 +813,9 @@
                 return true;
             }
             this._spSetLayoutError('');
-            if (commit) writeRect(rect);
-            if (!same(rect, card.rect)) {
+            if (same(rect, card.rect)) {
+                if (commit) writeRect(rect);
+            } else {
                 var edit = model.inspectorEdit;
                 if (!edit || edit.element !== input || !edit.saved) this._spPushUndo();
                 if (edit && edit.element === input) edit.saved = true;
@@ -871,35 +899,34 @@
             model.propertyMode = 'component';
             this._spRenderInspector();
             this._spSetLayoutError('');
-            canvas.querySelectorAll('.sp-panel-card').forEach(function(item) { item.classList.toggle('is-selected', selected.some(c => c.id === item.dataset.cardId)); });
+            const group = selected.length > 1 && !resize ? selected : null;
+            const peers = [];
+            for (const el of canvas.querySelectorAll('.sp-panel-card')) {
+                const item = selected.find(c => c.id === el.dataset.cardId);
+                el.classList.toggle('is-selected', !!item);
+                if (group && item && item !== card) peers.push([item, el]);
+            }
             canvas.classList.add('is-dragging');
-            var cancel = () => this._spCancelInteraction();
-            var release = h._spTrackPointer(e => this._spPointerMove(e), e => this._spPointerUp(e), cancel, element);
-            model.pointer = {
-                pointerId: event.pointerId, page: page, card: card, element: element,
-                resize: !!resize,
-                direction: resize?.dataset.spResize || '',
+            capture(this, event.pointerId, element, {
+                page, card, element, group, peers, size, output: h.rotatedSize(size, page.rotation),
+                resize: !!resize, direction: resize?.dataset.spResize || '',
                 ratio: screenElement('sp-ratio')?.checked,
-                group: selected.length > 1 && !resize ? selected : null,
                 startX: event.clientX, startY: event.clientY, original: card.rect,
-                size: size, display: h.rotateRect(card.rect, size, page.rotation),
-                last: card.rect, moved: false,
-                cleanup() {
-                    release();
-                    canvas.classList.remove('is-dragging');
-                    canvas.style.removeProperty('--sp-guide-x');
-                    canvas.style.removeProperty('--sp-guide-y');
-                    if (element.hasPointerCapture?.(event.pointerId)) element.releasePointerCapture(event.pointerId);
-                }
-            };
-            try { element.setPointerCapture?.(event.pointerId); } catch (_) { cancel(); }
+                display: h.rotateRect(card.rect, size, page.rotation),
+                last: card.rect, moved: false
+            }, e => this._spPointerMove(e), e => this._spPointerUp(e), () => {
+                canvas.classList.remove('is-dragging');
+                canvas.style.removeProperty('--sp-guide-x');
+                canvas.style.removeProperty('--sp-guide-y');
+            });
         },
 
         _spPointerMove(event) {
             var model = this._spEnsureModel(), p = model.pointer;
             if (!p || event.pointerId !== p.pointerId) return;
-            var page = p.page, card = p.card, output = h.rotatedSize(p.size, page.rotation);
-            var bounds = p.element.parentElement?.getBoundingClientRect();
+            const { page, card, output, element } = p;
+            const canvas = element.parentElement;
+            var bounds = canvas?.getBoundingClientRect();
             if (!bounds || !bounds.width || !bounds.height) return;
             var dx = event.clientX - p.startX, dy = event.clientY - p.startY;
             if (!p.moved && Math.abs(dx) + Math.abs(dy) < 3) return;
@@ -933,55 +960,46 @@
                 display.x = h.snap(display.x + dx, step);
                 display.y = h.snap(display.y + dy, step);
                 if (!model.freePixels) {
-                    var canvas = p.element.parentElement;
-                    ['x','y'].forEach(function(key) {
-                        var span = key === 'x' ? 'w' : 'h', total = key === 'x' ? output.width : output.height;
-                        var targets = [total / 2];
-                        page.cards.forEach(function(other) {
-                            if (other === card || p.group?.includes(other)) return;
-                            var r = h.rotateRect(other.rect, p.size, page.rotation);
-                            targets.push(r[key], r[key] + r[span] / 2, r[key] + r[span]);
-                        });
-                        var offset = 5, guide;
-                        targets.forEach(function(target) {
-                            [0,display[span] / 2,display[span]].forEach(function(anchor) {
-                                var delta = Math.round(target - anchor - display[key]);
-                                if (Math.abs(delta) < Math.abs(offset) && display[key] + delta >= edge &&
-                                    display[key] + display[span] + delta <= total - edge) {
-                                    offset = delta; guide = target;
-                                }
-                            });
-                        });
-                        if (guide !== undefined) display[key] += offset;
-                        canvas.style.setProperty('--sp-guide-' + key, guide === undefined ? '-10px' :
-                            (100 * guide / total * (key === 'x' ? 1 : scale(output))) + '%');
-                    });
+                    // The layout stays unchanged until pointerup. Project the
+                    // other cards once per drag, excluding the entire selection.
+                    if (!p.guides) {
+                        const x = [output.width / 2], y = [output.height / 2];
+                        for (const other of page.cards) {
+                            if (other === card || p.group?.includes(other)) continue;
+                            const r = h.rotateRect(other.rect, p.size, page.rotation);
+                            x.push(r.x, r.x + r.w / 2, r.x + r.w);
+                            y.push(r.y, r.y + r.h / 2, r.y + r.h);
+                        }
+                        p.guides = { x, y };
+                    }
+                    guide(canvas, display, p.guides, 'x', display.w, output.width, 1);
+                    guide(canvas, display, p.guides, 'y', display.h, output.height, scale(output));
                 }
             }
             var rect = h.unrotateRect(fit(display, output), p.size, page.rotation);
             if (p.group) {
-                var changes = new Map(p.group.map(item => [item, Object.assign({}, item.rect, {
-                    x: item.rect.x + rect.x - p.original.x, y: item.rect.y + rect.y - p.original.y
-                })]));
+                const changes = new Map();
+                for (const item of p.group) {
+                    const r = item.rect;
+                    changes.set(item, { ...r, x: r.x + rect.x - p.original.x, y: r.y + rect.y - p.original.y });
+                }
                 p.blocked = !this._spBatchFits(page, changes);
                 if (!p.blocked) {
                     p.changes = changes;
-                    p.element.parentElement.querySelectorAll('[data-card-id]').forEach(el => {
-                        if (el === p.element) return;
-                        var item = p.group.find(candidate => candidate.id === el.dataset.cardId);
-                        if (item) this._spApplyCardRect(el, { kind: item.kind, rect: changes.get(item) }, page, undefined, scale(output));
-                    });
+                    for (const [item, el] of p.peers) {
+                        this._spApplyCardRect(el, { kind: item.kind, rect: changes.get(item) }, page, undefined, scale(output));
+                    }
                 }
             } else p.blocked = !this._spCanPlace(page, card, rect);
-            p.element.classList.toggle('is-invalid', p.blocked);
+            element.classList.toggle('is-invalid', p.blocked);
             if (p.blocked) { notice(blockedNotice); return; }
             p.last = rect;
-            p.element.classList.toggle('is-aligning', page.cards.some(function(other) {
+            element.classList.toggle('is-aligning', page.cards.some(function(other) {
                 var r = other.rect;
                 return other !== card && (r.x === rect.x || r.y === rect.y ||
                     r.x + r.w === rect.x + rect.w || r.y + r.h === rect.y + rect.h);
             }));
-            this._spApplyCardRect(p.element, { kind: card.kind, rect: rect }, page, undefined, scale(output));
+            this._spApplyCardRect(element, { kind: card.kind, rect: rect }, page, undefined, scale(output));
             writeRect(rect);
             notice(position(rect));
         },

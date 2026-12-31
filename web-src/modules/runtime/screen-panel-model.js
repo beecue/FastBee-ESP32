@@ -9,7 +9,6 @@
     // over the last row and makes a valid-looking layout appear overlapped.
     var DEVICE_FOOTER_HEIGHT = 72;
     var MAX_BOTTOM_NAV_PAGES = 5;
-    var MIN_VISIBLE_BRIGHTNESS_PERCENT = 10;
     // Only these page-link icons opt in to a full touch target. Existing
     // custom icon IDs keep their button, including during unrelated edits.
     var appIcons = {
@@ -65,16 +64,10 @@
     });
     var THEME_IDS = ['dark', 'light', 'high-contrast'];
 
-    function uiBackgroundPreset(value) {
-        if (value === 'soft-gradient') return 'gradient';
-        if (value === 'grid') return 'geometry';
-        return value === 'gradient' || value === 'geometry' || value === 'dusk' || value === 'lake' ? value : 'solid';
-    }
-
-    function wireBackgroundPreset(value) {
-        if (value === 'gradient') return 'soft-gradient';
-        if (value === 'geometry') return 'grid';
-        return value === 'soft-gradient' || value === 'grid' || value === 'dusk' || value === 'lake' ? value : 'solid';
+    function backgroundPreset(value, wire) {
+        if (value === 'soft-gradient' || value === 'gradient') return wire ? 'soft-gradient' : 'gradient';
+        if (value === 'grid' || value === 'geometry') return wire ? 'grid' : 'geometry';
+        return value === 'dusk' || value === 'lake' ? value : 'solid';
     }
 
     function uiLayoutId(value) {
@@ -128,8 +121,7 @@
     }
 
     function normalizeBrightnessPercent(value) {
-        var rounded = clamp(Math.round(finiteNumber(value, 70)), 0, 100);
-        return rounded;
+        return clamp(Math.round(finiteNumber(value, 70)), 0, 100);
     }
 
     function validIdentifier(value) {
@@ -188,7 +180,7 @@
         delete config.settings.accentId;
         if (!THEME_IDS.includes(config.settings.themeId)) config.settings.themeId = 'dark';
         config.settings.background = { ...fallback.settings.background, ...config.settings.background };
-        config.settings.background.presetId = uiBackgroundPreset(config.settings.background.presetId);
+        config.settings.background.presetId = backgroundPreset(config.settings.background.presetId);
         if (!Array.isArray(config.pages) || config.pages.length === 0) config.pages = clone(fallback.pages);
         config.pages = config.pages.map(function(page, index) {
             var normalized = { layoutMode: 'template', ...page };
@@ -197,7 +189,7 @@
             normalized.layoutId = uiLayoutId(normalized.layoutId);
             if (!THEME_IDS.includes(normalized.themeId)) delete normalized.themeId;
             if (normalized.background && typeof normalized.background === 'object') {
-                normalized.background = { presetId: uiBackgroundPreset(normalized.background.presetId) };
+                normalized.background = { presetId: backgroundPreset(normalized.background.presetId) };
             }
             normalized.canvas = {
                 width: finiteNumber(normalized.logicalWidth, 480),
@@ -210,19 +202,19 @@
             normalized.cards = Array.isArray(normalized.cards) ? normalized.cards.map(function(card) {
                 card = card || {};
                 var kind = uiCardKind(card);
+                const defaults = CARD_DEFAULTS[kind];
                 var item = {
                     sourceRef: '', controlRef: '', initialValue: 0,
-                    confirm: false, actionValue: 70, ...CARD_DEFAULTS[kind], ...card
+                    confirm: false, actionValue: 70, ...defaults, ...card
                 };
                 item.id = String(item.id || safeId('card'));
                 delete item.editorLocked;
                 item.kind = kind;
-                item.title = String(item.title || CARD_DEFAULTS[kind].title).slice(0, 64);
+                item.title = String(item.title || defaults.title).slice(0, 64);
                 item.unit = String(item.unit || '').slice(0, 16);
                 item.precision = clamp(Math.round(finiteNumber(item.precision, 1)), 0, 6);
-                item.display = String(card.display || card.visualType || card.displayMode || CARD_DEFAULTS[kind].display);
-                if (kind === 'line') item.display = 'recent10';
-                if (kind === 'page-link') item.display = 'page-link';
+                item.display = kind === 'line' || kind === 'page-link' ? defaults.display :
+                    String(card.display || card.visualType || card.displayMode || defaults.display);
                 if (SYSTEM_ACTION_KINDS.includes(kind)) {
                     item.systemActionId = kind;
                     item.display = kind === 'sleep-time' && item.display === 'switch' ? 'switch' : kind;
@@ -249,7 +241,7 @@
                 }
                 // The wire format stores rectangles, not editor size presets.
                 item.size = ['small', 'wide', 'large', 'custom'].includes(card.size)
-                    ? card.size : item.rect ? 'custom' : CARD_DEFAULTS[kind].size;
+                    ? card.size : item.rect ? 'custom' : defaults.size;
                 return item;
             }) : [];
             return normalized;
@@ -265,26 +257,26 @@
     function sanitizeConfig(input, choices) {
         // normalizeConfig already clones the draft and bounds text, numeric
         // values and rectangles. Project that copy onto the wire allowlist.
-        var config = normalizeConfig(input);
+        const { settings, pages, displayRef } = normalizeConfig(input);
         function copyStyle(target, source, keys) {
             for (const key of keys) if (source[key] !== undefined) target[key] = source[key];
         }
         return {
             schemaVersion: 1,
-            displayRef: config.displayRef,
+            displayRef,
             settings: {
-                brightnessPercent: config.settings.brightnessPercent,
-                ...(config.settings.palette !== undefined ? { palette: config.settings.palette } : {}),
-                idleSleepSeconds: finiteNumber(config.settings.idleSleepSeconds, 120),
-                touchBeepEnabled: config.settings.touchBeepEnabled !== false,
-                controlConfirmIdleSeconds: finiteNumber(config.settings.controlConfirmIdleSeconds, 60),
-                homePageId: config.settings.homePageId,
-                themeId: String(config.settings.themeId),
-                background: { presetId: wireBackgroundPreset(config.settings.background.presetId) },
-                allowSystemRestart: config.settings.allowSystemRestart === true,
-                bottomNavPageIds: config.settings.bottomNavPageIds
+                brightnessPercent: settings.brightnessPercent,
+                ...(settings.palette !== undefined ? { palette: settings.palette } : {}),
+                idleSleepSeconds: finiteNumber(settings.idleSleepSeconds, 120),
+                touchBeepEnabled: settings.touchBeepEnabled !== false,
+                controlConfirmIdleSeconds: finiteNumber(settings.controlConfirmIdleSeconds, 60),
+                homePageId: settings.homePageId,
+                themeId: settings.themeId,
+                background: { presetId: backgroundPreset(settings.background.presetId, true) },
+                allowSystemRestart: settings.allowSystemRestart === true,
+                bottomNavPageIds: settings.bottomNavPageIds
             },
-            pages: config.pages.map(function(page) {
+            pages: pages.map(function(page) {
                 var cleanPage = {
                     id: page.id,
                     title: page.title,
@@ -339,7 +331,7 @@
                 copyStyle(cleanPage, page, ['palette', 'pixelArt', 'photo']);
                 if (THEME_IDS.includes(page.themeId)) cleanPage.themeId = page.themeId;
                 if (page.background && page.background.presetId) {
-                    cleanPage.background = { presetId: wireBackgroundPreset(page.background.presetId) };
+                    cleanPage.background = { presetId: backgroundPreset(page.background.presetId, true) };
                 }
                 return cleanPage;
             })
@@ -505,28 +497,41 @@
         return choice.type === 'motor' && choice.available === true && choice.allowPanelControl !== false && !!choiceRef(choice);
     }
 
+    function controlCards(choices, template) {
+        return (choices || []).filter(item => isControlChoice(item) && item.type !== 'motor' &&
+            item.available !== false && item.allowPanelControl !== false && (template !== 'execute' || item.type === 'action'))
+            .slice(0, template ? 3 : 4).map((item, index) => ({
+                ...CARD_DEFAULTS.control, kind: 'control', title: choiceLabel(item),
+                controlRef: choiceRef(item), display: item.type || 'action',
+                // A single new page keeps the conservative confirmation default.
+                ...(template ? {} : { id: 'control-' + index, confirm: item.requiresConfirmation === true })
+            }));
+    }
 
     function buildThreeScreenTemplate(currentConfig, choices, size, rotation) {
-        var available = (choices || []).filter(function(choice) { return choice && choice.available !== false; });
+        var available = (choices || []).filter(choice => choice && choice.available !== false);
         var weather = (choices || []).find(isWeatherChoice);
-        var numeric = available.filter(function(choice) { return isNumericChoice(choice) && !choiceRef(choice).startsWith('system.') && !choiceRef(choice).startsWith('weather.'); });
-        var climate = numeric.filter(function(choice) { return /温|湿|temperature|humidity/i.test(choiceLabel(choice) + ' ' + choiceRef(choice)); });
+        var numeric = available.filter(choice => isNumericChoice(choice) && !/^(system|weather)\./.test(choiceRef(choice)));
+        var climate = numeric.filter(choice => /温|湿|temperature|humidity/i.test(choiceLabel(choice) + ' ' + choiceRef(choice)));
         numeric = (climate.length ? climate : numeric).slice(0, 2);
-        function card(kind, id, choice) { return Object.assign(clone(CARD_DEFAULTS[kind]), { id: id, kind: kind }, choice ? {
-            title: kind === 'weather' ? CARD_LABELS.weather : choiceLabel(choice), sourceRef: choiceRef(choice), unit: choice.unit || '', precision: finiteNumber(choice.precision, 1)
-        } : {}); }
-        function page(id, title, cards) { return { id: id, title: title, layoutId: 'mixed-grid', layoutMode: 'template', rotation: rotation, canvas: clone(size), cards: cards }; }
-        var home = [card('clock', 'home-clock')].concat(numeric.map(function(item, i) { return card('data', 'home-data-' + i, item); }));
+        // normalizeConfig clones the result, applies card defaults and fills
+        // template layout fields. Each page still needs its own canvas.
+        function card(kind, id, choice) {
+            return choice ? { id, kind, title: kind === 'weather' ? CARD_LABELS.weather : choiceLabel(choice),
+                sourceRef: choiceRef(choice), unit: choice.unit || '', precision: finiteNumber(choice.precision, 1) } : { id, kind };
+        }
+        function page(id, title, cards) { return { id, title, rotation, canvas: { ...size }, cards }; }
+        var home = [card('clock', 'home-clock'), ...numeric.map((item, i) => card('data', 'home-data-' + i, item))];
         if (weather) home.push(card('weather', 'home-weather', weather));
         var pages = [page('home', '首页', home)];
-        if (numeric.length) pages.push(page('trend', '温湿度趋势', numeric.map(function(item, i) { return card('line', 'trend-' + i, item); })));
+        if (numeric.length) pages.push(page('trend', '温湿度趋势', numeric.map((item, i) => card('line', 'trend-' + i, item))));
         if (available.filter(isMotorChoice).length === 1) pages.push(page('motor', CARD_LABELS.motor, [card('motor', 'motor-main')]));
-        var actions = available.filter(function(item) { return isControlChoice(item) && item.type !== 'motor' && item.allowPanelControl !== false; }).slice(0, 4);
-        if (actions.length) pages.push(page('controls', '外设执行', actions.map(function(item, index) { return Object.assign(card('control', 'control-' + index), { title: choiceLabel(item), controlRef: choiceRef(item), display: item.type || 'action', confirm: item.requiresConfirmation === true }); })));
-        var system = page('system', '系统设置', ['brightness', 'sleep-time', 'touch-beep', 'confirm-idle', 'sleep'].map(function(kind) { return card(kind, 'system-' + kind); }));
+        var actions = controlCards(available);
+        if (actions.length) pages.push(page('controls', '外设执行', actions));
+        var system = page('system', '系统设置', ['brightness', 'sleep-time', 'touch-beep', 'confirm-idle', 'sleep'].map(kind => card(kind, 'system-' + kind)));
         system.layoutId = 'data-detail';
         pages.push(system);
-        var config = normalizeConfig({ schemaVersion: 1, displayRef: currentConfig.displayRef || null, settings: clone(currentConfig.settings), pages: pages });
+        var config = normalizeConfig({ displayRef: currentConfig.displayRef, settings: currentConfig.settings, pages });
         config.settings.homePageId = 'home'; return config;
     }
 
@@ -548,11 +553,9 @@
     }
 
     function buildPageTemplate(template, currentConfig, choices, size, rotation, id) {
-        var starter = buildThreeScreenTemplate(currentConfig, choices, size, rotation);
         var sourceId = { weather: 'home', data: 'home', trend: 'trend', system: 'system' }[template];
-        var page = clone(starter.pages.find(function(item) { return item.id === sourceId; }) || {
-            title: '自定义页面', layoutId: 'mixed-grid', layoutMode: 'template', rotation: rotation, canvas: clone(size), cards: []
-        });
+        var page = sourceId && buildThreeScreenTemplate(currentConfig, choices, size, rotation).pages.find(item => item.id === sourceId);
+        if (!page) page = { title: '自定义页面', layoutId: 'mixed-grid', layoutMode: 'template', rotation, canvas: clone(size), cards: [] };
         if (template === 'desktop') {
             page.title = '应用桌面';
             page.layoutMode = 'canvas';
@@ -573,9 +576,7 @@
         }
         if (template === 'control' || template === 'execute') {
             page.title = template === 'execute' ? '快捷执行' : '已绑定控制';
-            page.cards = (choices || []).filter(function(choice) { return isControlChoice(choice) && choice.type !== 'motor' && choice.available !== false && choice.allowPanelControl !== false && (template !== 'execute' || choice.type === 'action'); }).slice(0, 3).map(function(choice) {
-                return Object.assign(clone(CARD_DEFAULTS.control), { kind: 'control', title: choiceLabel(choice), controlRef: choiceRef(choice), display: choice.type || 'action' });
-            });
+            page.cards = controlCards(choices, template);
         }
         page.id = id;
         page.cards.forEach(function(card, index) { card.id = id + '-card-' + index; }); return page;
@@ -767,7 +768,7 @@
         });
     }
 
-    function templateRectIsUsable(rect, size, contentHeight) {
+    function fitsCanvas(rect, size, contentHeight = size.height) {
         return !!rect && [rect.x, rect.y, rect.w, rect.h].every(Number.isInteger) &&
             rect.x >= 0 && rect.y >= 0 && rect.w > 0 && rect.h > 0 &&
             rect.x + rect.w <= size.width && rect.y + rect.h <= contentHeight;
@@ -777,23 +778,26 @@
         if (!page || page.layoutMode !== 'template') return false;
         var size = context._spReferenceSize(page, config);
         var contentHeight = Math.max(64, size.height - DEVICE_FOOTER_HEIGHT);
-        for (var index = 0; index < page.cards.length; index++) {
-            if (!templateRectIsUsable(page.cards[index].rect, size, contentHeight)) return true;
-            var minimum = minimumCardSize(page.cards[index]);
-            if (page.cards[index].rect.w < minimum.w || page.cards[index].rect.h < minimum.h) return true;
-            for (var compare = index + 1; compare < page.cards.length; compare++) {
-                if (!templateRectIsUsable(page.cards[compare].rect, size, contentHeight) ||
-                    rectsOverlap(page.cards[index].rect, page.cards[compare].rect)) return true;
+        for (let index = 0; index < page.cards.length; index++) {
+            const card = page.cards[index], rect = card.rect;
+            if (!fitsCanvas(rect, size, contentHeight)) return true;
+            const minimum = minimumCardSize(card);
+            if (rect.w < minimum.w || rect.h < minimum.h) return true;
+            // Earlier cards have already passed the bounds check.
+            for (let other = 0; other < index; other++) {
+                if (rectsOverlap(rect, page.cards[other].rect)) return true;
             }
         }
         return false;
     }
 
     function ensurePageRects(page, config, context) {
-        if (!page) return;
-        if (page.layoutMode === 'template' && templatePageNeedsLayout(page, config, context)) {
-            context._spLayoutTemplatePage(page, config);
-        }
+        if (templatePageNeedsLayout(page, config, context)) context._spLayoutTemplatePage(page, config);
+    }
+
+    const interactiveKinds = ['control', 'motor', 'page-link', ...SYSTEM_ACTION_KINDS];
+    function integerInRange(value, min, max) {
+        return Number.isInteger(value) && value >= min && value <= max;
     }
 
     function validateConfig(config, context) {
@@ -808,8 +812,8 @@
         }
         checkStyle(config.settings, false, errors);
         const {idleSleepSeconds, controlConfirmIdleSeconds} = config.settings;
-        if (!Number.isInteger(idleSleepSeconds) || idleSleepSeconds < 0 || idleSleepSeconds > 86400) errors.push('自动息屏限 0–86400 秒');
-        if (!Number.isInteger(controlConfirmIdleSeconds) || controlConfirmIdleSeconds < 15 || controlConfirmIdleSeconds > 600) errors.push('确认间隔限 15–600 秒');
+        if (!integerInRange(idleSleepSeconds, 0, 86400)) errors.push('自动息屏限 0–86400 秒');
+        if (!integerInRange(controlConfirmIdleSeconds, 15, 600)) errors.push('确认间隔限 15–600 秒');
         if (config.pages.length > limits.maxPages) errors.push('页面上限 ' + limits.maxPages);
         var photos = config.pages.filter(page => page.photo !== undefined);
         if (photos.length && (!model.capabilities?.photo || photos.length > 1 || !validPhoto(photos[0].photo, model.capabilities.photoWidth || 48)))
@@ -821,9 +825,7 @@
             pageIds.add(id);
         }
 /* jc-still:start */        var snapshotCount = 0;/* jc-still:end */
-        if (config.displayRef && !model.displays.some(function(display) {
-            return String(display.id || display.ref || '') === String(config.displayRef);
-        })) errors.push('显示设备引用已不可用');
+        if (config.displayRef && !displayParams(model, config.displayRef)) errors.push('显示设备引用已不可用');
         (config.settings.bottomNavPageIds || []).forEach(function(id) {
             if (!validIdentifier(id) || !pageIds.has(id)) errors.push('底栏页面引用无效：' + id);
         });
@@ -838,9 +840,7 @@
                 var label = '“' + page.title + ' / ' + (card.title || CARD_LABELS[card.kind]) + '”';
                 const problem = message => errors.push(label + message);
                 var rect = card.rect || {};
-                var interactive = ['control', 'motor', 'page-link'].concat(SYSTEM_ACTION_KINDS).includes(card.kind);
-                if (![rect.x, rect.y, rect.w, rect.h].every(Number.isInteger) || rect.x < 0 || rect.y < 0 || rect.w < 1 || rect.h < 1 ||
-                    rect.x + rect.w > size.width || rect.y + rect.h > size.height || (interactive && (rect.w < 44 || rect.h < 44))) {
+                if (!fitsCanvas(rect, size) || (interactiveKinds.includes(card.kind) && (rect.w < 44 || rect.h < 44))) {
                     problem('超出画布或尺寸过小');
                 }
                 var minimum = minimumCardSize(card, true);
@@ -873,7 +873,7 @@
                         return isMotorChoice(choice) && choiceRef(choice) === card.controlRef;
                     })) problem('请选择 Modbus 电机');
                     ['motorSpeed', 'motorPulse', 'motorSpeedStep', 'motorPulseStep'].forEach(function(key) {
-                        var value = card[key]; if (!Number.isInteger(value) || value < (key.endsWith('Step') ? 1 : 0) || value > 65535) problem('电机参数无效');
+                        if (!integerInRange(card[key], key.endsWith('Step') ? 1 : 0, 65535)) problem('电机参数无效');
                     });
                 }
                 if (['gauge', 'bar'].includes(card.kind) && !(Number(card.max) > Number(card.min))) {
@@ -891,7 +891,7 @@
                     var aligned = value => Number.isFinite(value) &&
                         Math.abs(value - Math.round(value)) <= 1e-7 * Math.max(1, Math.abs(value));
                     var positions = (numericValues[3] - numericValues[0]) / numericValues[2];
-                    if (!numericValues.every(Number.isFinite) || !Number.isInteger(precision) || precision < 0 || precision > 6 ||
+                    if (!numericValues.every(Number.isFinite) || !integerInRange(precision, 0, 6) ||
                         !(numericValues[1] > numericValues[0]) || !(numericValues[2] > 0) ||
                         numericValues[2] > numericValues[1] - numericValues[0] ||
                         numericValues[3] < numericValues[0] || numericValues[3] > numericValues[1] ||
