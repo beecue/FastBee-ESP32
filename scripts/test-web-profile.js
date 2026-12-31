@@ -184,7 +184,7 @@ function assertFourMbCompileBoundary(iniText) {
         [
             'pages/screen-panel.html', 'css/screen-panel.css',
             'js/modules/screen-panel.js', 'js/modules/screen-panel-model.js',
-            'js/modules/screen-panel-geometry.js',
+            'js/modules/screen-panel-geometry.js', 'js/modules/screen-panel-style.js',
             'pages/fragments/protocol-remote-resources.html'
         ].forEach((asset) => {
             const expected = asset.includes('protocol-remote-resources') ? false : screenSupported;

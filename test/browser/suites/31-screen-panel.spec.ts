@@ -27,6 +27,7 @@ async function openPanel(page: Page): Promise<void> {
       'js/modules/screen-panel.js': 'web-src/modules/runtime/screen-panel.js',
       'js/modules/screen-panel-model.js': 'web-src/modules/runtime/screen-panel-model.js',
       'js/modules/screen-panel-geometry.js': 'web-src/modules/runtime/screen-panel-geometry.js',
+      'js/modules/screen-panel-style.js': 'web-src/modules/runtime/screen-panel-style.js',
     };
     for (const [url, file] of Object.entries(assets)) await page.route('**/' + url + '*', route => route.fulfill({ body: readFileSync(path.join(root, file)), contentType: file.endsWith('.js') ? 'application/javascript' : file.endsWith('.css') ? 'text/css' : 'text/html' }));
   }
@@ -377,6 +378,11 @@ test.describe('Device screen offline workflow', () => {
   test('WEB-PANEL-032: settings slider meets device minimum and custom size survives reload and text edits', async ({ authPage: page }, testInfo) => {
     await resetPanel(page); await openPanel(page); await generateThreeScreens(page);
     await selectComponent(page, 'system', 'brightness');
+    // In a compressed build, disabled preview inputs must not intercept selection.
+    const preview = page.locator('#sp-editor-canvas [data-kind="brightness"] input[type=range]');
+    await expect(preview).toBeDisabled();
+    await expect(preview).toHaveCSS('pointer-events', 'none');
+    await expect(page.locator('#sp-component-properties')).toHaveAttribute('aria-pressed', 'true');
     await savePanel(page);
     const saved = (await smartState(page)).screenPanelConfig;
     const slider = saved.pages.flatMap((p: any) => p.cards).find((c: any) => c.visualType === 'slider');
@@ -384,6 +390,7 @@ test.describe('Device screen offline workflow', () => {
     expect(slider.rect.h).toBeGreaterThanOrEqual(80);
     await page.locator('#sp-refresh-btn').click();
     await selectComponent(page, 'system', 'brightness');
+    await expect(page.locator('#sp-component-properties')).toHaveAttribute('aria-pressed', 'true');
     await expect(page.locator('#sp-card-size')).toHaveValue('custom');
     const original = { w: await page.locator('#sp-card-w').inputValue(), h: await page.locator('#sp-card-h').inputValue() };
     await page.locator('#sp-card-title').fill('Display brightness');

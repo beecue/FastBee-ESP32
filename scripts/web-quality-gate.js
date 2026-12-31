@@ -53,28 +53,9 @@ const DEFAULT_WEB_ASSET_BUDGETS = Object.freeze({
     singleHtmlNodes: 920
 });
 
-// esp32s3-F16R8 measured 2026-09-17 after rotation, three-page templates,
-// forecast and history configuration: screenPanel's four lazy assets are
-// 31004 B gzip. Touch optimization reallocates 4.5 KiB of the shared reserve to
-// the four lazy assets after retiring remote-resource UI. The industrial UI
-// snapshot measures base/shared 285149 B, below the 279 KiB base allowance;
-// the remaining 0.5 KiB shared reserve is sufficient. Combined allowance
-// stays 36 KiB before the base reservation below; total, boot, per-asset and
-// DOM limits remain unchanged. Configuration conflict recovery and slider-size
-// validation measure 38788 B lazy, 279373 B base/shared, and 318161 B total.
-// Reserve 3 KiB from base/shared headroom: the resulting 276.5 KiB base/shared
-// ceiling still exceeds the measured base by 3763 B. The combined ceiling
-// was 315 KiB. The separately measured recovery reserve above makes the
-// pre-plan combined ceiling 317 KiB and base/shared ceiling 278.5 KiB.
-// The system-plan shared reserve above applies in addition to this history.
-// 2026-10-16: the screen UI refresh (theme variables, status-dot glow and
-// layout edge metrics) measures 40539 B lazy gzip on esp32s3-F16R8
-// (screen-panel.js 16380 + screen-panel-model.js 15702 + screen-panel.html
-// 3784 + screen-panel.css 4673). The B7 build-time CSS strip already removes
-// every provably dead rule and both panel modules are terser-minified with
-// property mangling, so no behavior-preserving slimming remains; the extra
-// space is borrowed from base/shared headroom (measured 313363 B, about
-// 2.0 KiB below the resulting allowance) per the note at the allocation below.
+// Screen resources are outside boot. Count the stylesheet, page and
+// runtime scripts together, even when the palette is never requested.
+// resolveWebAssetBudgets redistributes shared space without growing the total.
 const CAPABILITY_WEB_ASSET_BUDGETS = Object.freeze({
     screenPanel: Object.freeze({
         assets: Object.freeze([
@@ -82,16 +63,18 @@ const CAPABILITY_WEB_ASSET_BUDGETS = Object.freeze({
             'js/modules/screen-panel-model.js',
             'js/modules/screen-panel-geometry.js',
             'pages/screen-panel.html',
-            'css/screen-panel.css'
+            'css/screen-panel.css',
+            'js/modules/screen-panel-style.js'
         ]),
-        // Ordering, the sleep switch and the 2026-10-16 screen UI refresh
-        // (measured 40539 B lazy, 91 B over the old allowance) borrow 2.5 KiB
-        // from base/shared headroom; combined publish, boot and per-bundle
-        // ceilings remain unchanged.
         lazyGzip: 41 * 1024,
         sharedGzip: 0.5 * 1024,
         reallocatedBaseGzip: 5.5 * 1024,
-        gzipFiles: 5,
+        // One base file slot is assigned to the disclosure, without changing
+        // the published file count or the total screen allowance.
+        gzipFiles: 6,
+        reallocatedBaseFiles: 1,
+        deferred: 'js/modules/screen-panel-style.js',
+        initialGzip: 53 * 1024,
         staticHtmlNodesTotal: 220
     }),
     // MCP 配置沿用 42 KiB 上限；回调导航额外划转 128 B，总资源额度不增加。
@@ -164,11 +147,11 @@ function resolveWebAssetBudgets(manifest, baseBudgets = DEFAULT_WEB_ASSET_BUDGET
         if (!compiled || !allocation.assets.every((asset) => manifest.resources.includes(asset))) return;
         budgets.capabilityAllocations.push({ capability, ...allocation });
         budgets.totalGzip += allocation.lazyGzip + allocation.sharedGzip - (allocation.reallocatedBaseGzip || 0);
-        budgets.gzipFiles += allocation.gzipFiles;
+        budgets.gzipFiles += allocation.gzipFiles - (allocation.reallocatedBaseFiles || 0);
         budgets.staticHtmlNodesTotal += allocation.staticHtmlNodesTotal;
     });
-    // The three editor modules plus page and styles now measure ~54 KiB.
-    // Transfer 8 KiB from the bridge allocation (or base without a bridge).
+    // The initial page and optional style editor share one budget.
+    // Transfer 14 KiB from the bridge allocation (or base without a bridge).
     // Keep combined, boot, per-file, file count and DOM limits unchanged.
     const panel = budgets.capabilityAllocations.find(item => item.capability === 'screenPanel');
     const bridge = budgets.capabilityAllocations.find(item => item.capability === 'mcpConfigBridge');
@@ -239,6 +222,16 @@ function evaluateWebAssetReport(report, budgets = DEFAULT_WEB_ASSET_BUDGETS, log
         const files = assets.filter((item) => item.hasGzip).length;
         if (assets.length !== allocation.assets.length) {
             issues.push(`${allocation.capability} lazy asset set is incomplete`);
+        }
+        if (allocation.deferred) {
+            const deferred = assets.find(item => item.path === allocation.deferred);
+            const extra = (report.assets || []).filter(item =>
+                /(^|\/)screen-panel[.-]/.test(item.path) && !allocation.assets.includes(item.path));
+            if (extra.length) issues.push('Undeclared screen assets: ' + extra.map(item => item.path).join(', '));
+            const initial = size - (deferred?.gzip || 0);
+            if (initial > allocation.initialGzip) {
+                issues.push(`${allocation.capability} initial gzip ${formatBytes(initial)} exceeds ${formatBytes(allocation.initialGzip)}`);
+            }
         }
         if (size > allocation.lazyGzip) {
             issues.push(`${allocation.capability} lazy gzip ${formatBytes(size)} exceeds ${formatBytes(allocation.lazyGzip)}`);

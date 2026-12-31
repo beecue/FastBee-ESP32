@@ -5,7 +5,7 @@ import { resolve } from 'node:path';
 
 export function screenSource(repo = fileURLToPath(new URL('../', import.meta.url))) {
     const read = name => readFileSync(resolve(repo, 'web-src', name), 'utf8').replaceAll('\r\n', '\n');
-    const shared = ['screen-panel-model', 'screen-panel-geometry', 'screen-panel'].map(name => {
+    const shared = ['screen-panel-model', 'screen-panel-geometry', 'screen-panel', 'screen-panel-style'].map(name => {
         const source = read('modules/runtime/' + name + '.js');
         const code = source.replace(/ *\/\/ @device-only\n[\s\S]*? *\/\/ @end-device\n/g, '');
         if (/@device-only|@end-device|\bapi(?:Get|Post)|localStorage|\/api\//.test(code)) {

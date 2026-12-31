@@ -52,7 +52,10 @@ function minifyCSS(css) {
     return css
         .replace(/\/\*[\s\S]*?\*\//g, '')    // 删除注释
         .replace(/\s+/g, ' ')                 // 多空白合并
-        .replace(/\s*([{}:;,>~+])\s*/g, '$1') // 符号周围空白
+        .replace(/\s*([{};,>~+])\s*/g, '$1')
+        // A space before a pseudo-class is a descendant combinator.
+        // Removing it turns ".card :disabled" into ".card:disabled".
+        .replace(/:\s+/g, ':')
         .replace(/;}/g, '}')                  // 末尾分号
         .replace(/^\s+|\s+$/gm, '')           // 行首尾空白
         .trim();
@@ -81,6 +84,7 @@ const RUNTIME_DIRECT_MODULES = [
     'screen-panel-model.js',
     'screen-panel-geometry.js',
     'screen-panel.js',
+    'screen-panel-style.js',
     'camera.js',
     'peripherals.js',
     'peripheral-save.js',
@@ -815,6 +819,10 @@ function transformAppSourceContent(fileName, content) {
     }
 
     if (fileName === 'module-loader.js') {
+        if (!BUILD_CONTEXT.compiledCapabilities.screenPanel) {
+            content = replaceRequiredBlock(content, '    // FASTBEE_SCREEN_OPTIONAL',
+                '    _startSequenceLoad(name)', '', 'optional screen loader');
+        }
         const sequenceMap = JSON.stringify(compiledModuleSequences(BUILD_CONTEXT), null, 4)
             .split('\n')
             .map((line, index) => index === 0 ? line : `    ${line}`)
@@ -872,8 +880,8 @@ function syncDirectRuntimeModules() {
         'configEqual', 'mergeConfig', 'minimumCardSize', 'layoutTemplatePage', 'ensurePageRects',
         'validateConfig', 'isNumericChoice', 'choiceRef', 'choiceLabel', 'unwrapList', 'isControlChoice',
         'isWeatherChoice', 'buildThreeScreenTemplate', 'buildPageTemplate', 'rectsOverlap', 'displayStateMeta',
-        'weatherIconMarkup', 'cardIconMarkup', 'rotationDegrees', 'rotatedSize', 'rotateRect', 'unrotateRect',
-        'isMotorChoice', 'referenceSize', 'templateMetrics', 'templatePageNeedsLayout', 'normalizeBrightnessPercent',
+        'rotationDegrees', 'rotatedSize', 'rotateRect', 'unrotateRect',
+        'isMotorChoice', 'referenceSize', 'templatePageNeedsLayout', 'designCatalog',
         // Editor-local state only. Keep historyDraft, deviceMac and other wire/storage keys intact.
         'weatherDirty', 'historyDirty', 'configConflict', 'orderPointer', 'propertyMode', 'flushDraft',
         'layoutSaving', 'recoverableDraft', 'inspectorEdit', 'suppressClickUntil', 'globalProperties', 'toolSection', 'loadId',
@@ -911,7 +919,7 @@ function syncDirectRuntimeModules() {
         if (noMinify && fileName === 'network.js') raw = selectNetworkSource(raw, capabilities);
         if (noMinify || !isPrivateRuntimeModule(fileName))
             raw = selectScreenTouchSource(fileName, raw, capabilities.screenPanel, jcDisplayPreview, rgb800);
-        const panelModule = ['screen-panel-model.js', 'screen-panel-geometry.js', 'screen-panel.js'].includes(fileName);
+        const panelModule = ['screen-panel-model.js', 'screen-panel-geometry.js', 'screen-panel.js', 'screen-panel-style.js'].includes(fileName);
         if (panelModule) raw = selectPanelMedia(fileName, raw);
         // Panel modules share a cache so private editor properties keep the same
         // names across the model and view. Cross-module/public entry points stay stable.
@@ -921,7 +929,7 @@ function syncDirectRuntimeModules() {
             'feature-config.js', 'camera.js'
         ].includes(fileName) || panelModule
             ? minify_sync(raw, panelModule ? {
-                // Only these three modules use this profile. Their anonymous callbacks
+                // Only the screen modules use this profile. Their anonymous callbacks
                 // are never used as constructors or accessed through .prototype.
                 ecma: 2020,
                 // Keeping shared locals in the layout model reduces repetition after gzip.

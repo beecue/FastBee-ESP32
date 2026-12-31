@@ -7,6 +7,7 @@ import { offlineSuiteDir } from '../evidence-paths';
 const source = process.env.FASTBEE_PANEL_SOURCE === '1';
 const out = offlineSuiteDir('screen-gallery');
 const canvas = '#sp-editor-canvas';
+const styleModule = /\/js\/modules\/screen-panel-style\.js(?:\?|$)/;
 
 // The dashboard timer can finish during a long gallery capture. Match its
 // exact read pair. Unknown, mixed or malformed batches must still fail.
@@ -73,7 +74,8 @@ async function open(page: Page, pages: object[] = [], photoWidth?: number) {
   }
   if (source) {
     for (const file of ['pages/screen-panel.html', 'css/screen-panel.css',
-      'js/modules/screen-panel.js', 'js/modules/screen-panel-model.js', 'js/modules/screen-panel-geometry.js']) {
+      'js/modules/screen-panel.js', 'js/modules/screen-panel-model.js', 'js/modules/screen-panel-geometry.js',
+      'js/modules/screen-panel-style.js']) {
       const input = path.resolve(__dirname, '../../../web-src', file.replace('js/modules/', 'modules/runtime/'));
       await page.route('**/' + file + '*', route => route.fulfill({ body: readFileSync(input),
         contentType: file.endsWith('.js') ? 'application/javascript' : file.endsWith('.css') ? 'text/css' : 'text/html' }));
@@ -249,6 +251,7 @@ async function edit(page: Page, selector: string, value: string) {
 
 async function palette(page: Page) {
   if (await page.locator('#sp-colors').getAttribute('open') === null) await page.locator('#sp-colors summary').click();
+  await expect(page.locator('#sp-colors #sp-color-accent')).toBeVisible();
 }
 
 test('WEB-PANEL-DESIGN-04 配色继承、动态阈值与保存回读', async ({ authPage: page }) => {
@@ -563,6 +566,127 @@ test('WEB-PANEL-DESIGN-16 属性栏反复切换后仍能编辑坐标并回读', 
   await expect(page.locator('#sp-dirty-state')).toHaveText('已保存');
   const { data } = await (await page.request.get('/api/screen-panel/config')).json();
   expect(data.config.pages[0].cards[0].rect).toEqual({ x: 40, y: 24, w: 224, h: 168 });
+});
+
+function watchStyle(page: Page) {
+  const requests: Request[] = [], writes: string[] = [];
+  page.on('request', req => {
+    if (styleModule.test(req.url())) requests.push(req);
+    if (req.method() !== 'GET' && !isDashboardRead(req)) writes.push(new URL(req.url()).pathname);
+  });
+  return { requests, writes };
+}
+
+// Hold only the first attempt. Successful requests use the source route or
+// the offline server's actual gzip file, including on retry and re-entry.
+async function holdStyle(page: Page, fail = false) {
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  await page.route(styleModule, async route => {
+    await gate;
+    if (fail) await route.fulfill({ status: 503, body: 'busy' });
+    else await route.fallback();
+  }, { times: 1 });
+  return release;
+}
+
+test('WEB-PANEL-DESIGN-17 已有背景免加载编辑器，展开合并请求，失败可原地重试', async ({ authPage: page }) => {
+  const { requests, writes } = watchStyle(page);
+  const photo = Buffer.from([0,128,255]).toString('base64').repeat(48 * 32);
+  const home = scene('home', '客厅', [room[0]], 480, 480, { photo });
+  home.cards[0].rect = { x: 24, y: 24, w: 212, h: 152 };
+  await open(page, [home]);
+  const image = page.locator(canvas + ' > canvas[width="48"]');
+  await expect(image).toHaveCount(1);
+  await page.locator('#sp-preview-toggle').click();
+  await expect(page.locator('#sp-config')).toHaveClass(/is-preview/);
+  await expect(image).toHaveCount(1);
+  await page.locator('#sp-preview-toggle').click();
+  await page.locator(canvas + ' [data-card-id="home_0"]').click();
+  await expect(page.locator('#sp-card-x')).toHaveValue('24');
+  await page.locator('#sp-properties-toggle').click();
+  const box = page.locator('#sp-colors'), summary = box.locator('summary');
+  await expect(summary).toHaveText('配色与图片');
+  await expect(box.locator('input,select')).toHaveCount(0);
+  expect(requests).toHaveLength(0);
+
+  const release = await holdStyle(page, true);
+  try {
+    await summary.click();
+    await expect.poll(() => requests.length).toBe(1);
+    await expect(box.getByRole('status')).toBeVisible();
+    await summary.click();
+    await expect(box.getByRole('status', { includeHidden: true })).toHaveCount(0);
+    await summary.click();
+    await expect(box.getByRole('status')).toBeVisible();
+    expect(requests).toHaveLength(1);
+  } finally {
+    release();
+  }
+  const retry = box.locator('#sp-style-retry');
+  await expect(retry).toBeVisible();
+  await expect(box).toContainText('失败');
+  await expect(image).toHaveCount(1);
+  expect(requests).toHaveLength(1);
+  const [response] = await Promise.all([page.waitForResponse(styleModule), retry.click()]);
+  expect(response.ok()).toBeTruthy();
+  if (!source) expect(response.headers()['content-encoding']).toBe('gzip');
+  await expect(box.locator('#sp-color-accent')).toBeVisible();
+  await expect(retry).toHaveCount(0);
+  await summary.click();
+  await expect(box.locator('input,select')).toHaveCount(0);
+  await palette(page);
+  expect(requests).toHaveLength(2);
+  expect(await page.evaluate(() => (window as any).AppState._spModel.config.pages[0].photo)).toBe(photo);
+  expect(writes).toEqual([]);
+});
+
+test('WEB-PANEL-DESIGN-18 配色模块迟到不回写已卸载页面，重入仍可编辑', async ({ authPage: page }) => {
+  const { requests, writes } = watchStyle(page);
+  await open(page, [scene('home', '客厅', dial)]);
+  await page.locator('#sp-properties-toggle').click();
+  const box = page.locator('#sp-colors');
+  const original = (await box.elementHandle())!;
+  const release = await holdStyle(page);
+  let detachedMarkup: string;
+  try {
+    await box.locator('summary').click();
+    await expect.poll(() => requests.length).toBe(1);
+    await page.locator('.menu-item[data-page="dashboard"]').click();
+    await expect(box).toHaveCount(0);
+    detachedMarkup = await original.evaluate(el => el.innerHTML);
+  } finally {
+    release();
+  }
+  await page.waitForFunction(() => (window as any).ModuleLoader.isLoaded('screen-panel-style'));
+  expect(await original.evaluate(el => el.innerHTML)).toBe(detachedMarkup);
+  await page.waitForFunction(() => (window as any).AppState.currentPage === 'dashboard');
+  await page.locator('.menu-item[data-page="screen-panel"]').click();
+  await expect(page.locator(canvas + ' [data-card-id="home_0"]')).toBeVisible();
+  await page.locator('#sp-properties-toggle').click();
+  await palette(page);
+  await edit(page, '#sp-hex-accent', '#ec7614');
+  await expect(page.locator('#sp-color-accent')).toHaveValue('#ec7614');
+  expect(requests).toHaveLength(1);
+  expect(writes).toEqual([]);
+});
+
+test('WEB-PANEL-DESIGN-19 配色脚本返回 200 却未注册时可重新加载', async ({ authPage: page }) => {
+  const { requests, writes } = watchStyle(page);
+  await open(page, [scene('home', '客厅', dial)]);
+  await page.route(styleModule, route => route.fulfill({
+    status: 200, contentType: 'application/javascript', body: '/* missing module registration */',
+  }), { times: 1 });
+  await page.locator('#sp-global-settings').click();
+  await page.locator('#sp-colors summary').click();
+  const retry = page.locator('#sp-style-retry');
+  await expect(retry).toBeVisible();
+  expect(requests).toHaveLength(1);
+  await retry.click();
+  await expect(page.locator('#sp-palette-template')).toBeVisible();
+  await expect(retry).toHaveCount(0);
+  expect(requests).toHaveLength(2);
+  expect(writes).toEqual([]);
 });
 
 test('WEB-PANEL-DESKTOP 应用桌面可编辑、预览只切页、保存后目标不变', async ({ authPage: page }) => {

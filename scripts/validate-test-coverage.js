@@ -86,6 +86,19 @@ const CRITICAL_REGRESSION_CONTRACTS = [
         }
     },
     {
+        name: 'screen style editor loads on demand, retries and ignores detached pages',
+        files: {
+            'test/browser/suites/57-screen-designer.spec.ts': [
+                'WEB-PANEL-DESIGN-17', 'WEB-PANEL-DESIGN-18', 'WEB-PANEL-DESIGN-19',
+                'js/modules/screen-panel-style.js', 'expect(requests).toHaveLength(0)',
+                'expect(requests).toHaveLength(1)', 'expect(requests).toHaveLength(2)',
+                "expect(response.headers()['content-encoding']).toBe('gzip')", 'status: 503',
+                '#sp-style-retry', 'missing module registration', 'toBe(detachedMarkup)',
+                'expect(writes).toEqual([])'
+            ]
+        }
+    },
+    {
         name: 'S3 display and touch compatibility',
         files: {
             'test/unit/test_spi_touch_extensions.py': ['test_st7796_windows_and_cleanup', 'test_cst816d_protocol_and_recovery',

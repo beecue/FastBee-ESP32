@@ -480,33 +480,25 @@
         };
     }
 
-    function weatherIconMarkup(iconId, condition, escape) {
-        var requested = String(iconId || '').toLowerCase();
-        var normalized = requested || String(condition || '').toLowerCase();
-        var glyph = '&#9675;';
-        if (/night|moon/.test(normalized)) glyph = '&#9790;';
-        else if (/thunder|storm|lightning/.test(normalized)) glyph = '&#9889;';
-        else if (/rain|shower|雨/.test(normalized)) glyph = '&#9748;';
-        else if (/snow|雪|cold/.test(normalized)) glyph = '&#10052;';
-        else if (/clear|sun|晴|hot/.test(normalized)) glyph = '&#9728;';
-        else if (/cloud|overcast|fog|阴|云|雾/.test(normalized)) glyph = '&#9729;';
-        else if (/wind/.test(normalized)) glyph = '&#8776;';
-        else if (requested) glyph = '&#9670;';
-        return '<span class="sp-weather-icon" aria-hidden="true" data-icon-id="' +
-            escape(requested || String(condition || 'unknown')) + '">' + glyph + '</span>';
-    }
-
-    function cardIconMarkup(iconId, escape) {
-        var id = String(iconId || '').toLowerCase();
-        if (!id) return '';
-        var glyphs = {
-            home: '&#8962;', data: '123', chart: '&#9585;', switch: '&#9679;', action: '&#9654;',
-            scene: '&#10022;', clock: '&#9716;', weather: '&#9728;', link: '&#8594;', brightness: '&#9728;',
-            sleep: '&#9680;', buzzer: '&#9834;', restart: '&#8635;',
-            info: 'i', warning: '!'
-        };
-        return '<span class="sp-card-icon" aria-hidden="true" data-icon-id="' + escape(id) + '">' +
-            (glyphs[id] || '&#9670;') + '</span>';
+    const cardGlyphs = {
+        home: '⌂', data: '123', chart: '╱', switch: '●', action: '▶', scene: '✦', clock: '◴',
+        weather: '☀', link: '→', brightness: '☀', sleep: '◐', buzzer: '♫', restart: '↻',
+        info: 'i', warning: '!'
+    };
+    const weatherGlyphs = [
+        [/night|moon/, '☾'], [/thunder|storm|lightning/, '⚡'], [/rain|shower|雨/, '☔'],
+        [/snow|雪|cold/, '❄'], [/clear|sun|晴|hot/, '☀'], [/cloud|overcast|fog|阴|云|雾/, '☁'], [/wind/, '≈']
+    ];
+    function iconMarkup(iconId, kind, condition) {
+        const id = String(iconId || '').toLowerCase();
+        if (!id && kind === 'card') return '';
+        const key = id || String(condition || 'unknown');
+        const glyph = kind === 'weather'
+            ? weatherGlyphs.find(([pattern]) => pattern.test(key.toLowerCase()))?.[1] || (id ? '◆' : '○')
+            : Object.hasOwn(cardGlyphs, id) ? cardGlyphs[id] : '◆';
+        const iconClass = kind === 'weather' ? 'sp-weather-icon' : 'sp-card-icon';
+        return '<span class="' + iconClass + '" aria-hidden="true" data-icon-id="' +
+            escapeHtml(key) + '">' + glyph + '</span>';
     }
 
     function isMotorChoice(choice) {
@@ -822,20 +814,21 @@
         var photos = config.pages.filter(page => page.photo !== undefined);
         if (photos.length && (!model.capabilities?.photo || photos.length > 1 || !validPhoto(photos[0].photo, model.capabilities.photoWidth || 48)))
             errors.push('仅支持一张有效彩色背景');
-        var pageIds = Object.create(null);
-        var cardIds = Object.create(null);
+        const pageIds = new Set(), cardIds = new Set();
+        for (const {id} of config.pages) {
+            if (!validIdentifier(id)) errors.push('页面 ID 格式无效：' + id);
+            if (pageIds.has(id)) errors.push('页面 ID 重复：' + id);
+            pageIds.add(id);
+        }
 /* jc-still:start */        var snapshotCount = 0;/* jc-still:end */
         if (config.displayRef && !model.displays.some(function(display) {
             return String(display.id || display.ref || '') === String(config.displayRef);
         })) errors.push('显示设备引用已不可用');
         (config.settings.bottomNavPageIds || []).forEach(function(id) {
-            if (!validIdentifier(id) || !config.pages.some(function(page) { return page.id === id; })) errors.push('底栏页面引用无效：' + id);
+            if (!validIdentifier(id) || !pageIds.has(id)) errors.push('底栏页面引用无效：' + id);
         });
         config.pages.forEach((page) => {
             checkStyle(page, false, errors);
-            if (!validIdentifier(page.id)) errors.push('页面 ID 格式无效：' + page.id);
-            if (pageIds[page.id]) errors.push('页面 ID 重复：' + page.id);
-            pageIds[page.id] = true;
             cardCount += page.cards.length;
             if (page.cards.length > limits.maxCardsPerPage) errors.push('“' + page.title + '”组件上限 ' + limits.maxCardsPerPage);
             context._spEnsurePageRects(page, config);
@@ -843,53 +836,54 @@
             page.cards.forEach((card, index) => {
                 checkStyle(card, true, errors);
                 var label = '“' + page.title + ' / ' + (card.title || CARD_LABELS[card.kind]) + '”';
+                const problem = message => errors.push(label + message);
                 var rect = card.rect || {};
                 var interactive = ['control', 'motor', 'page-link'].concat(SYSTEM_ACTION_KINDS).includes(card.kind);
                 if (![rect.x, rect.y, rect.w, rect.h].every(Number.isInteger) || rect.x < 0 || rect.y < 0 || rect.w < 1 || rect.h < 1 ||
                     rect.x + rect.w > size.width || rect.y + rect.h > size.height || (interactive && (rect.w < 44 || rect.h < 44))) {
-                    errors.push(label + '超出画布或尺寸过小');
+                    problem('超出画布或尺寸过小');
                 }
                 var minimum = minimumCardSize(card, true);
                 if (minimum && (rect.w < minimum.w || rect.h < minimum.h)) {
-                    errors.push(label + '至少 ' + minimum.w + ' × ' + minimum.h);
+                    problem('至少 ' + minimum.w + ' × ' + minimum.h);
                 }
-                if (!validIdentifier(card.id)) errors.push(label + '的组件 ID 格式无效');
-                if (cardIds[card.id]) errors.push('组件 ID 重复：' + card.id);
-                cardIds[card.id] = true;
-                if (SOURCE_KINDS.includes(card.kind) && card.kind !== 'weather' && !card.sourceRef) errors.push(label + '未选择来源');
+                if (!validIdentifier(card.id)) problem('的组件 ID 格式无效');
+                if (cardIds.has(card.id)) errors.push('组件 ID 重复：' + card.id);
+                cardIds.add(card.id);
+                if (SOURCE_KINDS.includes(card.kind) && card.kind !== 'weather' && !card.sourceRef) problem('未选择来源');
                 if (card.sourceRef && !model.choices.some(function(choice) { return choiceRef(choice) === card.sourceRef && !isControlChoice(choice); })) {
-                    errors.push(label + '数据来源不可用');
+                    problem('数据来源不可用');
                 }
                 if (['gauge', 'bar', 'line'].includes(card.kind) && card.sourceRef) {
                     var dataChoice = findChoice(model.choices, card.sourceRef);
-                    if (dataChoice && !isNumericChoice(dataChoice)) errors.push(label + '需要数值来源');
+                    if (dataChoice && !isNumericChoice(dataChoice)) problem('需要数值来源');
                 }
                 if (Array.isArray(card.sourceRefs) && card.sourceRefs.length) {
                     if (card.kind !== 'bar' || card.sourceRefs.length > 4 ||
                         card.sourceRefs[0] !== card.sourceRef || new Set(card.sourceRefs).size !== card.sourceRefs.length) {
-                        errors.push(label + '柱状图最多四项，首项为主来源，不可重复');
+                        problem('柱状图最多四项，首项为主来源，不可重复');
                     }
                     if (!validSeries(model.choices, card.sourceRefs)) {
-                        errors.push(label + '对比需同单位数值');
+                        problem('对比需同单位数值');
                     }
                 }
                 if (card.kind === 'motor') {
                     // A missing reference is an inert layout. Never silently drop a stale binding.
                     if (model.capabilities?.motorControls === false || card.controlRef && !model.choices.some(function(choice) {
                         return isMotorChoice(choice) && choiceRef(choice) === card.controlRef;
-                    })) errors.push(label + '请选择 Modbus 电机');
+                    })) problem('请选择 Modbus 电机');
                     ['motorSpeed', 'motorPulse', 'motorSpeedStep', 'motorPulseStep'].forEach(function(key) {
-                        var value = card[key]; if (!Number.isInteger(value) || value < (key.endsWith('Step') ? 1 : 0) || value > 65535) errors.push(label + '电机参数无效');
+                        var value = card[key]; if (!Number.isInteger(value) || value < (key.endsWith('Step') ? 1 : 0) || value > 65535) problem('电机参数无效');
                     });
                 }
                 if (['gauge', 'bar'].includes(card.kind) && !(Number(card.max) > Number(card.min))) {
-                    errors.push(label + '量程上限须大于下限');
+                    problem('量程上限须大于下限');
                 }
-                if (card.kind === 'control' && !card.controlRef) errors.push(label + '未选择控制项');
+                if (card.kind === 'control' && !card.controlRef) problem('未选择控制项');
                 if (card.kind === 'control' && card.controlRef && !model.choices.some(function(choice) {
                     return choiceRef(choice) === card.controlRef && isControlChoice(choice) &&
                         choice.available !== false && choice.allowPanelControl !== false;
-                })) errors.push(label + '控制项已不可用');
+                })) problem('控制项已不可用');
                 if (card.kind === 'control' && card.display === 'number') {
                     var numericValues = [card.min, card.max, card.step, card.initialValue].map(Number);
                     var precision = Number(card.precision);
@@ -902,15 +896,15 @@
                         numericValues[2] > numericValues[1] - numericValues[0] ||
                         numericValues[3] < numericValues[0] || numericValues[3] > numericValues[1] ||
                         !numericValues.every(value => aligned(value * scale)) || !aligned(positions)) {
-                        errors.push(label + '范围、步长、初值或精度无效');
+                        problem('范围、步长、初值或精度无效');
                     }
                     var numericChoice = findChoice(model.choices, card.controlRef);
                     if (numericChoice && String(numericChoice.type || '').toLowerCase() !== 'number') {
-                        errors.push(label + '规则不支持数值控制');
+                        problem('规则不支持数值控制');
                     }
                 }
-                if (card.kind === 'page-link' && !pageIds[card.targetPageId] && !config.pages.some(function(item) { return item.id === card.targetPageId; })) errors.push(label + '未选择有效目标页');
-                if (card.kind === 'brightness' && !(Number(card.actionValue) >= 0 && Number(card.actionValue) <= 100)) errors.push(label + '亮度范围 0–100');
+                if (card.kind === 'page-link' && !pageIds.has(card.targetPageId)) problem('未选择有效目标页');
+                if (card.kind === 'brightness' && !(Number(card.actionValue) >= 0 && Number(card.actionValue) <= 100)) problem('亮度范围 0–100');
 /* jc-still:start */                if (card.kind === 'jc-snapshot') {
                     if (!context._spSystemActionSupport(card.kind)) errors.push('当前设备不支持本机拍照');
                     if (++snapshotCount > 1) errors.push('本机拍照限一个');
@@ -918,10 +912,10 @@
                 }
                 if (card.kind === 'voice-chat' && !context._spSystemActionSupport(card.kind))
                     errors.push('当前设备不支持 AI 语音');/* jc-still:end */
-                if (card.kind === 'restart' && config.settings.allowSystemRestart !== true) errors.push(label + '请先开启重启许可');
-                if (card.kind === 'restart' && card.confirm !== true) errors.push(label + '须开启二次确认');
+                if (card.kind === 'restart' && config.settings.allowSystemRestart !== true) problem('请先开启重启许可');
+                if (card.kind === 'restart' && card.confirm !== true) problem('须开启二次确认');
                 for (var compare = index + 1; compare < page.cards.length; compare++) {
-                    if (rectsOverlap(rect, page.cards[compare].rect || {})) errors.push(label + '与“' + (page.cards[compare].title || CARD_LABELS[page.cards[compare].kind]) + '”重叠');
+                    if (rectsOverlap(rect, page.cards[compare].rect || {})) problem('与“' + (page.cards[compare].title || CARD_LABELS[page.cards[compare].kind]) + '”重叠');
                 }
             });
         });
@@ -986,7 +980,6 @@
         finiteNumber,
         clamp,
         snap,
-        normalizeBrightnessPercent,
         normalizeBottomNavPageIds,
         safeId,
         defaultConfig,
@@ -996,7 +989,6 @@
         mergeConfig,
         minimumCardSize, pageIcon, displayParams,
         referenceSize,
-        templateMetrics,
         layoutTemplatePage,
         templatePageNeedsLayout,
         ensurePageRects,
@@ -1012,8 +1004,6 @@
         buildPageTemplate,
         rectsOverlap,
         displayStateMeta,
-        weatherIconMarkup,
-        cardIconMarkup,
         rotationDegrees,
         rotatedSize,
         rotateRect,
@@ -1091,15 +1081,19 @@
             var uptimeAxis = points.every(function(point, i) { return (point.bootId || !point.restored) && Number.isFinite(point.uptimeMs) && (!i || sameBoot(points[i - 1], point) && point.uptimeMs >= points[i - 1].uptimeMs); });
             var timeKey = uptimeAxis ? 'uptimeMs' : epochAxis ? 'epochMs' : '';
             var span = timeKey ? points[points.length - 1][timeKey] - points[0][timeKey] : 0;
-            var coords = points.map(function(point, i) {
-                var fraction = span > 0 ? (point[timeKey] - points[0][timeKey]) / span : points.length > 1 ? i / (points.length - 1) : .5;
-                return (4 + fraction * 92).toFixed(1) + ',' + (92 - (Number(point.value) - min) * 78 / (max - min)).toFixed(1);
-            });
-            var drawing = points.map(function(point, i) {
+            let previous;
+            const drawing = points.map((point, i) => {
                 if (!valid(point)) return '';
-                var xy = coords[i].split(','), elapsed = i ? delta(points[i - 1], point) : 0;
-                return (elapsed && cadence && elapsed <= cadence * 3 ? '<polyline points="' + coords[i - 1] + ' ' + coords[i] + '"></polyline>' : '') +
-                    '<circle cx="' + xy[0] + '" cy="' + xy[1] + '" r="2"></circle>';
+                const fraction = span > 0 ? (point[timeKey] - points[0][timeKey]) / span :
+                    points.length > 1 ? i / (points.length - 1) : .5;
+                const x = (4 + fraction * 92).toFixed(1);
+                const y = (92 - (Number(point.value) - min) * 78 / (max - min)).toFixed(1);
+                const elapsed = i ? delta(points[i - 1], point) : 0;
+                const next = x + ',' + y;
+                const line = elapsed && cadence && elapsed <= cadence * 3 ?
+                    '<polyline points="' + previous + ' ' + next + '"></polyline>' : '';
+                previous = next;
+                return line + '<circle cx="' + x + '" cy="' + y + '" r="2"></circle>';
             }).join('');
             return '<svg class="sp-line-chart" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">' +
                 '<line x1="0" y1="92" x2="100" y2="92"></line><line x1="0" y1="53" x2="100" y2="53"></line>' +
@@ -1141,7 +1135,7 @@
             var meta = ({ stale: '数据已过期', offline: '离线', error: '读取失败' })[quality] || '';
             var icon = card.kind === 'data' && card.sourceRef === 'system.wifiRssi' ? 'status' :
                 card.kind === 'touch-beep' ? 'buzzer' : card.kind;
-            var titleIcon = card.kind === 'weather' ? '' : cardIconMarkup(card.iconId, escapeHtml) ||
+            var titleIcon = card.kind === 'weather' ? '' : iconMarkup(card.iconId, 'card') ||
                 (['brightness', 'volume', 'sleep-time', 'confirm-idle', 'buzzer', 'restart'].includes(card.kind) ? '' : this._spIcon(icon));
             var content = '<div class="sp-card-title">' + titleIcon + '<span>' + title + '</span></div>';
             const series = card.kind === 'bar' && card.sourceRefs?.length;
@@ -1205,7 +1199,7 @@
                 var condition = state.condition || state.conditionCode;
                 var temperature = state.temperature ?? value;
                 var weatherMeta = !card.sourceRef ? '请配置天气' : state.description || state.city || (temperature === undefined ? '暂无天气数据' : '');
-                content += '<div class="sp-weather-main">' + weatherIconMarkup(card.iconId, condition, escapeHtml) +
+                content += '<div class="sp-weather-main">' + iconMarkup(card.iconId, 'weather', condition) +
                     '<div class="sp-weather-copy"><div class="sp-card-value">' + escapeHtml(state.text || this._spFormatValue(temperature, card.precision)) +
                     (unit ? ' ' + escapeHtml(unit) : '') + '</div><div class="sp-card-meta">' + escapeHtml(weatherMeta) + '</div></div></div>';
             } else if (card.kind === 'page-link') {

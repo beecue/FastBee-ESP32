@@ -93,6 +93,7 @@ const ASSET_CAPABILITY_REQUIREMENTS = Object.freeze({
 
     'js/modules/screen-panel-model.js': ['screenPanel'],
     'js/modules/screen-panel-geometry.js': ['screenPanel'],
+    'js/modules/screen-panel-style.js': ['screenPanel'],
     'js/modules/screen-panel.js': ['screenPanel'],
     'pages/screen-panel.html': ['screenPanel'],
     'pages/camera.html': ['camera'],

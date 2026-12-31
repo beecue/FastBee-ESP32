@@ -261,7 +261,8 @@ async function exercise(browser, dir, lang, assets) {
                         probe.calls.push('GET ' + url);
                         if (url === '/api/screen-panel/config') {
                             if (mode === 'failure') throw new Error(raw);
-                            return { success: true, data: { revision: 7, config, application } };
+                            return { success: true, data: { revision: 7, config, application,
+                                capabilities: { pixelArt: true, photo: true, photoWidth: 120 } } };
                         }
                         if (url === '/api/screen-panel/state') return { success: true, data: { items: {}, application } };
                         if (url === '/api/screen-panel/choices') return { success: true, data: { items: [], hasMore: false } };
@@ -281,6 +282,27 @@ async function exercise(browser, dir, lang, assets) {
                     await label('lowMemory', status, /内存不足/, /insufficient memory/i);
                     assert.equal(await page.locator('#sp-apply-summary').textContent(), 'SCREEN_INTERNAL_RAM_LOW');
                     await shot('screen-memory');
+                    const editor = 'js/modules/screen-panel-style.js';
+                    assert.ok(!hashes[editor], 'preview must not load the color editor');
+                    // This fixture mounts the panel without invoking the site router.
+                    const previous = await page.evaluate(() => {
+                        const old = AppState.currentPage;
+                        AppState.currentPage = 'screen-panel';
+                        return old;
+                    });
+                    await page.locator('#sp-mobile-properties').click();
+                    await label('colors', '#sp-colors summary', /^配色与图片$/, /^Colors and images$/);
+                    await page.locator('#sp-colors summary').click();
+                    await page.locator('#sp-photo').waitFor({ state: 'visible' });
+                    assert.ok(hashes[editor], 'the palette must use the published lazy module');
+                    await label('palette', '#sp-palette-template option:first-child', /^选择配色模板$/, /^Select palette$/);
+                    await label('photo', 'label:has(> #sp-photo)', /彩色背景.*120×72/, /Color background.*120×72/);
+                    await fit('screen-palette', '#sp-palette-template');
+                    await fit('screen-photo', '#sp-photo');
+                    await shot('screen-photo');
+                    await page.locator('#sp-colors summary').click();
+                    await page.locator('#sp-properties-close').click();
+                    await page.evaluate(old => { AppState.currentPage = old; }, previous);
                 } else {
                     await label('screenFailure', '#sp-page-message.is-error', /读取配置失败/, /cannot read settings/i);
                     assert.ok(ui.screenFailure.endsWith(raw), 'screen diagnostic changed');
@@ -317,7 +339,7 @@ async function exercise(browser, dir, lang, assets) {
     assert.deepEqual(a.compiledCapabilities, b.compiledCapabilities);
     assert.deepEqual(a.resources, b.resources);
     for (const file of ['pages/screen-panel.html', 'css/screen-panel.css', 'js/modules/screen-panel-model.js',
-        'js/modules/screen-panel-geometry.js', 'js/modules/screen-panel.js']) {
+        'js/modules/screen-panel-geometry.js', 'js/modules/screen-panel.js', 'js/modules/screen-panel-style.js']) {
         assert.equal(a.resources.includes(file), a.compiledCapabilities.screenPanel, file);
     }
     if (shots) fs.mkdirSync(shots);

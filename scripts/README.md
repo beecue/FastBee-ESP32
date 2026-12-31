@@ -227,7 +227,7 @@ python scripts/idf/resource_snapshot.py $s3F16Archive esp32s3-F16R8 --require-lv
 python scripts/idf/resource_snapshot.py $jcArchive esp32p4-F16R32 --jc-build $jcBuild --require-lvgl
 ```
 
-输出 JSON 中 `app` 和 `free` 按单个应用槽核算，`filesystem.free` 按 LittleFS 已分配块核算。`staticDRAM` 统计 data 和 bss，`dramOrSharedFree` 是链接区余量。它们无法代表运行时可用堆。符号分组受内联与合并影响，仅供定位。严格模式 `--require-lvgl` 检查链接后的绘图函数、编译能力声明、屏幕五件套的路径、内容和 55 KiB 预算，并检查 S3 F8R8 单槽及 JC V3 文件系统各自的 128 KiB 余量。普通 S3 构建省略此开关。P4 仅支持 JC V3 专板单槽，此工具不会写设备。
+输出 JSON 中 `app` 和 `free` 按单个应用槽核算，`filesystem.free` 按 LittleFS 已分配块核算。`staticDRAM` 统计 data 和 bss，`dramOrSharedFree` 是链接区余量。它们无法代表运行时可用堆。符号分组受内联与合并影响，仅供定位。严格模式 `--require-lvgl` 校验绘图函数、编译能力、屏幕资源清单和挂载内容，并检查 S3 F8R8 单槽及 JC V3 文件系统各自的 128 KiB 余量。屏幕资源按 `filesystem.panelInitial`（首开五项）、`panelDeferred`（展开「配色与图片」时加载的 `screen-panel-style.js`）和 `panel`（合计）分别统计 gzip 字节。拆分包首开上限 53 KiB，合计上限 55 KiB。旧版五项包按原 55 KiB 上限校验。普通 S3 构建省略此开关。P4 仅支持 JC V3 专板单槽，此工具不会写设备。
 
 `npm run test:screen-panel-soak` 使用 Node 内置测试框架、虚拟时钟和注入的 HTTP 响应，直接测试 `test-screen-panel-soak.mjs`。不访问设备、不读取串口，也不使用真实登录凭据；已经纳入 `test:contracts`，因此 `npm test` 会自动执行。覆盖身份不符/过期邻居、认证及续期、初始化失败、HTTP 429、触摸未就绪、内存/运行异常、重启、版本与配置变化、天气/历史过期、中断和不足时长等边界。
 

@@ -42,7 +42,8 @@
 | 现有文件 | 复用点与本轮改动 |
 |---|---|
 | [screen-panel-model.js](../web-src/modules/runtime/screen-panel-model.js) | 保留 `normalizeConfig`、`sanitizeConfig`、模板、尺寸与校验。拆出依赖 DOM、天气请求和联合保存的部分。 |
-| [screen-panel-geometry.js](../web-src/modules/runtime/screen-panel-geometry.js) | 复用拖拽、缩放、多选、对齐、吸附、配色、点阵图和预览切换。事件和选区归属到当前实例。 |
+| [screen-panel-geometry.js](../web-src/modules/runtime/screen-panel-geometry.js) | 复用拖拽、缩放、多选、对齐、吸附、已有图片解码和预览切换。事件和选区归属到当前实例。 |
+| [screen-panel-style.js](../web-src/modules/runtime/screen-panel-style.js) | 处理配色、阈值、点阵图和 PNG 编码。设备 Web 在首次展开时加载，独立设计器导出时内嵌。 |
 | [screen-panel.js](../web-src/modules/runtime/screen-panel.js) | 抽取 `_spRenderSurface`、页面管理、编辑历史与属性交互。保留 `loadScreenPanelPage`、轮询、草稿恢复和设备保存适配。 |
 | [页面结构](../web-src/pages/screen-panel.html)与[样式](../web-src/css/screen-panel.css) | 共用组件库、画布、属性面板和移动抽屉。隔离设备导航、全局样式和按钮行为。 |
 | [ScreenPanelManager.cpp](../src/core/ScreenPanelManager.cpp)、[ScreenPanelManager.h](../include/core/ScreenPanelManager.h)、[StripeRenderer.h](../src/screen/StripeRenderer.h) | 核对字段、布局、导航、来源与控制绑定、实际渲染上限。优先沿用 `schemaVersion=1`。 |

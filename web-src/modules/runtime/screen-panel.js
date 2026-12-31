@@ -14,6 +14,13 @@
     function freshGetter() { return typeof apiGetFresh === 'function' ? apiGetFresh : apiGet; }
     // @end-device
     function screenElement(id) { return document.getElementById(id); }
+    function setField(id, value, property = 'value') {
+        const field = screenElement(id);
+        if (field) field[property] = value;
+    }
+    function cardCount(config) {
+        return config.pages.reduce((sum, page) => sum + page.cards.length, 0);
+    }
     function showLayoutMode(page) {
         document.querySelectorAll('[data-sp-layout-mode]').forEach(button =>
             button.classList.toggle('is-active', button.dataset.spLayoutMode === page.layoutMode));
@@ -39,6 +46,9 @@
     var capabilityKey = { motor: 'motorControls', 'sleep-time': 'sleep', 'touch-beep': 'buzzer', 'confirm-idle': 'controlConfirmIdle', brightness: 'brightnessContinuous', restart: 'systemRestart' };
     var motorFields = [['speed','motorSpeed'], ['pulse','motorPulse'], ['speed-step','motorSpeedStep'], ['pulse-step','motorPulseStep']];
     const seriesInputs = ['sp-card-source', 'sp-card-source-1', 'sp-card-source-2', 'sp-card-source-3'];
+    const resizeHandles = '<button type="button" class="sp-resize-handle" data-sp-resize="true" aria-label="调整组件大小" title="调整大小"></button>' +
+        ['n','s','w','e','nw','ne','sw'].map(direction => '<span class="sp-grip" data-sp-resize="' + direction + '"></span>').join('');
+    const propertyTabs = { 'sp-properties-toggle': 'page', 'sp-component-properties': 'component', 'sp-global-settings': 'global' };
     var numbers = { precision: 1, min: 0, max: 100, step: 1 };
     var methods = {
         _spModel: null,
@@ -177,8 +187,8 @@
             model.config.settings.bottomNavPageIds = helpers.normalizeBottomNavPageIds(model.config.settings, model.config.pages);
             model.dirty = !helpers.configEqual(sanitizeConfig(model.config, model.choices), sanitizeConfig(model.savedConfig, model.choices));
             this._spPersistDraftSoon();
-            this._spRenderDirtyState();
-            if (!options || options.render !== false) this._spRenderAll();
+            if (options?.render === false) this._spRenderDirtyState();
+            else this._spRenderAll();
         },
 
         _spMutate(callback, options) {
@@ -191,14 +201,13 @@
             var model = this._spEnsureModel();
             var dirty = screenElement('sp-dirty-state');
             if (dirty) {
-                dirty.textContent = (model.dirty || model.weatherDirty || model.historyDirty) ? '有未保存修改' :
+                var pending = model.dirty || model.weatherDirty || model.historyDirty;
+                dirty.textContent = pending ? '有未保存修改' :
                     model.persisted === false ? '默认布局' : '已保存';
-                dirty.classList.toggle('is-dirty', model.dirty || model.weatherDirty || model.historyDirty);
+                dirty.classList.toggle('is-dirty', pending);
             }
-            var undo = screenElement('sp-undo');
-            var redo = screenElement('sp-redo');
-            if (undo) undo.disabled = model.undo.length === 0;
-            if (redo) redo.disabled = model.redo.length === 0;
+            setField('sp-undo', !model.undo.length, 'disabled');
+            setField('sp-redo', !model.redo.length, 'disabled');
         },
 
         _spApplyStatus() {
@@ -326,9 +335,10 @@
                 surface.appendChild(empty);
                 return;
             }
+            const selection = editing && this._spSelection();
             page.cards.forEach((card) => {
                 var element = document.createElement('article');
-                element.className = 'sp-panel-card' + (editing && this._spSelection().includes(card) ? ' is-selected' : '');
+                element.className = 'sp-panel-card' + (selection && selection.includes(card) ? ' is-selected' : '');
                 element.dataset.cardId = card.id;
                 element.dataset.kind = card.kind;
                 if (card.iconId) element.dataset.iconId = card.iconId;
@@ -339,21 +349,7 @@
                     element.setAttribute('tabindex', '0');
                     element.setAttribute('aria-label', (card.title || CARD_LABELS[card.kind]) + '，' + CARD_LABELS[card.kind]);
                     element.classList.toggle('is-locked', !!card.editorLocked);
-                    if (page.layoutMode === 'canvas' && !card.editorLocked) {
-                        var handle = document.createElement('button');
-                        handle.type = 'button';
-                        handle.className = 'sp-resize-handle';
-                        handle.dataset.spResize = 'true';
-                        handle.setAttribute('aria-label', '调整组件大小');
-                        handle.title = '调整大小';
-                        element.appendChild(handle);
-                        ['n','s','w','e','nw','ne','sw'].forEach(function(direction) {
-                            var grip = document.createElement('span');
-                            grip.className = 'sp-grip';
-                            grip.dataset.spResize = direction;
-                            element.appendChild(grip);
-                        });
-                    }
+                    if (page.layoutMode === 'canvas' && !card.editorLocked) element.insertAdjacentHTML('beforeend', resizeHandles);
                 }
                 surface.appendChild(element);
             });
@@ -371,10 +367,8 @@
                     (page.id === model.config.settings.homePageId && page.title !== '首页' ? '<span class="sp-home-mark">首页</span>' : '') + '</button>';
             }).join('');
             var currentIndex = model.config.pages.findIndex(page => page.id === model.selectedPageId);
-            var moveUp = screenElement('sp-page-up');
-            var moveDown = screenElement('sp-page-down');
-            if (moveUp) moveUp.disabled = currentIndex <= 0;
-            if (moveDown) moveDown.disabled = currentIndex < 0 || currentIndex >= model.config.pages.length - 1;
+            setField('sp-page-up', currentIndex <= 0, 'disabled');
+            setField('sp-page-down', currentIndex < 0 || currentIndex >= model.config.pages.length - 1, 'disabled');
         },
 
         _spRenderPreview() {
@@ -388,17 +382,14 @@
         _spRenderSettings() {
             var model = this._spEnsureModel();
             var settings = model.config.settings;
-            var setValue = function(id, value) { var el = screenElement(id); if (el) el.value = value; };
-            setValue('sp-theme-id', settings.themeId || 'dark');
-            setValue('sp-background-id', settings.background?.presetId || 'solid');
-            setValue('sp-brightness', finiteNumber(settings.brightnessPercent, 70));
-            setValue('sp-confirm-idle', finiteNumber(settings.controlConfirmIdleSeconds, 60));
-            var beep = screenElement('sp-touch-beep');
-            if (beep) beep.checked = settings.touchBeepEnabled !== false;
+            setField('sp-theme-id', settings.themeId || 'dark');
+            setField('sp-background-id', settings.background?.presetId || 'solid');
+            setField('sp-brightness', finiteNumber(settings.brightnessPercent, 70));
+            setField('sp-confirm-idle', finiteNumber(settings.controlConfirmIdleSeconds, 60));
+            setField('sp-touch-beep', settings.touchBeepEnabled !== false, 'checked');
             var nav = screenElement('sp-bottom-nav');
             if (nav) nav.innerHTML = model.config.pages.map(page => '<option value="' + escapeHtml(page.id) + '"' + ((settings.bottomNavPageIds || []).includes(page.id) ? ' selected' : '') + '>' + escapeHtml(page.title) + '</option>').join('');
-            var allowRestart = screenElement('sp-allow-restart');
-            if (allowRestart) allowRestart.checked = settings.allowSystemRestart === true;
+            setField('sp-allow-restart', settings.allowSystemRestart === true, 'checked');
             this._spRenderSystemCapabilities();
             this._spChoiceOptions(screenElement('sp-display-ref'), model.displays.map(function(display) {
                 var params = display.params || display.config || display;
@@ -406,10 +397,9 @@
                     (params.width && params.height ? ' · ' + params.width + '×' + params.height : '') };
             }), model.config.displayRef, '未绑定屏幕');
             var page = this._spCurrentPage();
-            var pageLimit = screenElement('sp-page-limit');
-            if (pageLimit) pageLimit.textContent = model.config.pages.length + '/' + this._spLimits().maxPages + ' 页';
-            setValue('sp-rotation', page.rotation || 0);
-            setValue('sp-layout-template', page.layoutId || 'mixed-grid');
+            setField('sp-page-limit', model.config.pages.length + '/' + this._spLimits().maxPages + ' 页', 'textContent');
+            setField('sp-rotation', page.rotation || 0);
+            setField('sp-layout-template', page.layoutId || 'mixed-grid');
             showLayoutMode(page);
             this._spRenderHistorySettings();
         },
@@ -470,9 +460,8 @@
                 button.title = unavailable ? this._spSystemActionReason(kind) : CARD_LABELS[kind];
                 if (unavailable && !reasons.includes(button.title)) reasons.push(button.title);
                 if (kind === 'voice-chat') {
-                    var hint = screenElement('sp-voice-hint');
                     button.title = unavailable ? button.dataset.disabledHint : button.dataset.readyHint;
-                    if (hint) hint.textContent = button.title;
+                    setField('sp-voice-hint', button.title, 'textContent');
                 }
             });
             if (container) {
@@ -484,8 +473,7 @@
                 if (!input) return;
                 input.disabled = this._spSystemActionSupport(kind) === false;
                 input.title = input.disabled ? this._spSystemActionReason(kind) : '';
-                const info = kind === 'touch-beep' && screenElement('sp-beep-capability');
-                if (info) info.textContent = input.title;
+                if (kind === 'touch-beep') setField('sp-beep-capability', input.title, 'textContent');
             });
             this._spBrightness(model.config.settings.brightnessPercent);
             this._spRenderAutoSleep();
@@ -559,40 +547,40 @@
             toggle('sp-weather-properties', mode === 'weather' || component && card?.kind === 'weather');
             toggle('sp-history-properties', mode === 'history' || component && card?.kind === 'line');
             toggle('sp-page-properties', mode === 'page');
-            [['sp-properties-toggle', 'page'], ['sp-component-properties', 'component'], ['sp-global-settings', 'global']].forEach(function(pair) {
-                var button = screenElement(pair[0]); if (button) { button.setAttribute('aria-pressed', String(mode === pair[1])); button.classList.toggle('is-active', mode === pair[1]); }
-            });
+            for (const [id, tab] of Object.entries(propertyTabs)) {
+                const button = screenElement(id);
+                if (button) {
+                    button.setAttribute('aria-pressed', String(mode === tab));
+                    button.classList.toggle('is-active', mode === tab);
+                }
+            }
             var page = this._spCurrentPage();
-            screenElement('sp-page-theme').value = page.themeId || '';
-            screenElement('sp-page-background').value = page.background?.presetId || '';
+            setField('sp-page-theme', page.themeId || '');
+            setField('sp-page-background', page.background?.presetId || '');
             empty.classList.toggle('fb-hidden', !!card);
             form.classList.toggle('fb-hidden', !card);
             if (!card) return;
-            var kind = screenElement('sp-inspector-kind');
-            var title = screenElement('sp-card-title');
-            if (kind) kind.textContent = CARD_LABELS[card.kind] || card.kind;
-            if (title) title.value = card.title || '';
+            setField('sp-inspector-kind', CARD_LABELS[card.kind] || card.kind, 'textContent');
+            setField('sp-card-title', card.title || '');
 
-            var numericControl = card.kind === 'control' && card.display === 'number';
-            toggle('sp-source-field', card.kind !== 'weather' && SOURCE_KINDS.includes(card.kind));
-            toggle('sp-bar-sources-field', card.kind === 'bar');
-            toggle('sp-control-field', card.kind === 'control' || card.kind === 'motor');
-            toggle('sp-page-link-field', card.kind === 'page-link');
-            toggle('sp-motor-fields', card.kind === 'motor');
-            toggle('sp-numeric-fields', ['data', 'gauge', 'bar', 'line'].includes(card.kind) || numericControl);
+            const { kind } = card;
+            const control = kind === 'control', motor = kind === 'motor', link = kind === 'page-link';
+            const numericControl = control && card.display === 'number';
+            const bounded = kind === 'bar' || kind === 'gauge', numericSource = bounded || kind === 'line';
+            toggle('sp-source-field', kind !== 'weather' && SOURCE_KINDS.includes(kind));
+            toggle('sp-bar-sources-field', kind === 'bar');
+            toggle('sp-control-field', control || motor);
+            toggle('sp-page-link-field', link);
+            toggle('sp-motor-fields', motor);
+            toggle('sp-numeric-fields', kind === 'data' || numericSource || numericControl);
             toggle('sp-card-step-field', numericControl); toggle('sp-card-initial-field', numericControl);
-            ['sp-card-min', 'sp-card-max'].forEach(function(id) { screenElement(id).closest('label').classList.toggle('fb-hidden', !numericControl && !['gauge', 'bar'].includes(card.kind)); });
-            toggle('sp-confirm-field', /* jc-still:start */card.kind !== 'jc-snapshot' && /* jc-still:end */['control', 'motor'].concat(SYSTEM_ACTION_KINDS).includes(card.kind));
-            motorFields.forEach(function(pair) {
-                var field = screenElement('sp-motor-' + pair[0]); if (field) field.value = card[pair[1]] === undefined ? CARD_DEFAULTS.motor[pair[1]] : card[pair[1]];
-            });
-            var dataChoices = model.choices.filter(function(item) {
-                if (['bar', 'gauge', 'line'].includes(card.kind)) return helpers.isNumericChoice(item);
-                return !isControlChoice(item) && !isWeatherChoice(item) && String(item.kind || '').toLowerCase() !== 'system';
-            });
+            ['sp-card-min', 'sp-card-max'].forEach(id => screenElement(id).closest('label').classList.toggle('fb-hidden', !numericControl && !bounded));
+            toggle('sp-confirm-field', /* jc-still:start */kind !== 'jc-snapshot' && /* jc-still:end */(control || motor || SYSTEM_ACTION_KINDS.includes(kind)));
+            motorFields.forEach(([id, key]) => setField('sp-motor-' + id, card[key] === undefined ? CARD_DEFAULTS.motor[key] : card[key]));
+            var dataChoices = model.choices.filter(numericSource ? helpers.isNumericChoice :
+                item => !isControlChoice(item) && !isWeatherChoice(item) && String(item.kind || '').toLowerCase() !== 'system');
             seriesInputs.forEach((id, i) => this._spChoiceOptions(screenElement(id), dataChoices,
                 i ? card.sourceRefs?.[i] || '' : card.sourceRef, i ? '不添加对比来源' : '请选择数据来源'));
-            var motor = card.kind === 'motor';
             var controls = model.choices.filter(motor ? helpers.isMotorChoice : choice => isControlChoice(choice) && choice.type !== 'motor');
             this._spChoiceOptions(screenElement('sp-card-control'), controls, card.controlRef,
                 motor ? (controls.length ? '选择电机' : '请先配置 Modbus 电机') : '请选择控制项');
@@ -600,24 +588,20 @@
             this._spChoiceOptions(screenElement('sp-card-target-page'), model.config.pages, card.targetPageId, '选择目标页');
 
             var display = screenElement('sp-card-display');
-            var link = card.kind === 'page-link';
             if (display) {
                 var displayOptions = link ? [['', '普通按钮'], ...Object.entries(helpers.appIcons).map(([id, [name]]) => [id, name])] :
                     [['switch', '开关'], ['action', '执行一次'], ['number', '数值调节']];
                 display.replaceChildren(...displayOptions.map(([id, name]) => new Option(name, id)));
                 display.value = link ? card.iconId || '' : card.display || '';
-                display.disabled = card.kind === 'control' && model.choices.some(choice => choiceRef(choice) === card.controlRef);
+                display.disabled = control && model.choices.some(choice => choiceRef(choice) === card.controlRef);
             }
-            var values = {
-                'sp-card-unit': card.unit || '', 'sp-card-initial': finiteNumber(card.initialValue, card.min || 0)
-            };
             this._spRenderCardSize(card);
-            for (var key of Object.keys(numbers)) values['sp-card-' + key] = finiteNumber(card[key], numbers[key]);
-            ['x', 'y', 'w', 'h'].forEach(function(key) { values['sp-card-' + key] = card.rect?.[key]; });
-            Object.keys(values).forEach(function(key) { var input = screenElement(key); if (input) input.value = values[key]; });
-            var confirm = screenElement('sp-card-confirm');
-            if (confirm) confirm.checked = card.confirm === true;
-            toggle('sp-display-field', card.kind === 'control' || link);
+            setField('sp-card-unit', card.unit || '');
+            setField('sp-card-initial', finiteNumber(card.initialValue, card.min || 0));
+            for (var key of Object.keys(numbers)) setField('sp-card-' + key, finiteNumber(card[key], numbers[key]));
+            for (var axis of ['x', 'y', 'w', 'h']) setField('sp-card-' + axis, card.rect?.[axis]);
+            setField('sp-card-confirm', card.confirm === true, 'checked');
+            toggle('sp-display-field', control || link);
         },
 
         _spRenderAll() {
@@ -631,7 +615,7 @@
             this._spMountInspector();
             this._spRenderCanvasTools();
             this._spRenderPreview();
-            var title = screenElement('sp-editor-title'); if (title) title.textContent = page.title;
+            setField('sp-editor-title', page.title, 'textContent');
             this._spRenderDirtyState();
             this._spApplyStatus();
             var validation = this._spValidateConfig(model.config);
@@ -699,6 +683,7 @@
                     return;
                 }
                 const buttonId = closest('button')?.id || event.target.id;
+                if (Object.hasOwn(propertyTabs, buttonId)) return this._spOpenProperties(propertyTabs[buttonId]);
                 switch (buttonId) {
                     case 'sp-refresh-btn': this.loadScreenPanelPage({ noCache: true, preserveDraft: true }); break;
                     case 'sp-preview-refresh-btn': this._spRefreshState(true); break;
@@ -732,9 +717,6 @@
                         else this._spClearDraft();
                         screenElement('sp-draft-recovery').classList.add('fb-hidden');
                         break;
-                    case 'sp-global-settings': this._spOpenProperties('global'); break;
-                    case 'sp-properties-toggle': this._spOpenProperties('page'); break;
-                    case 'sp-component-properties': this._spOpenProperties('component'); break;
                     case 'sp-history-settings': this._spOpenProperties('history'); break;
                     case 'sp-weather-settings': this._spOpenProperties('weather'); break;
                     case 'sp-properties-close': this._spShowInspector(false); screenElement('sp-properties-toggle').focus({ preventScroll: true }); break;
@@ -748,11 +730,22 @@
                 const { target } = event;
                 const { id, checked, value } = target;
                 if (this._spEditCoordinate(event)) return;
+                const model = this._spEnsureModel();
+                if (id === 'sp-import-file') {
+                    if (!model.preview) this._spImportConfig(target.files?.[0]);
+                    return;
+                }
+                if (id === 'sp-brightness') {
+                    const brightness = finiteNumber(value, 70);
+                    if (!model.preview && model.config.settings.brightnessPercent !== brightness)
+                        this._spMutate(config => { config.settings.brightnessPercent = brightness; });
+                    return;
+                }
                 if (id === 'sp-auto-sleep-enabled') { this._spSetAutoSleepEnabled(checked); return; }
                 if (id === 'sp-idle-sleep' && Number(value) > 0 && this._spSystemActionSupport('sleep-time') === false) { this._spRenderAutoSleep(); return; }
                 if (id.startsWith('sp-history-')) { this._spChangeHistoryDraft(); return; }
                 if (id === 'sp-bottom-nav') {
-                    this._spMutate(function(config) { config.settings.bottomNavPageIds = Array.from(target.selectedOptions).map(option => option.value).slice(0, 5); }); return;
+                    this._spMutate(config => { config.settings.bottomNavPageIds = Array.from(target.selectedOptions, option => option.value).slice(0, 5); }); return;
                 }
                 if (id === 'sp-page-theme' || id === 'sp-page-background') {
                     this._spMutate(() => {
@@ -769,13 +762,13 @@
                     if (id === 'sp-weather-provider') this._spWeatherProviderChanged();
                     if (id === 'sp-weather-clear-key' && checked) screenElement('sp-weather-enabled').checked = false;
                     if (id === 'sp-weather-enabled' && checked) screenElement('sp-weather-clear-key').checked = false;
-                    this._spEnsureModel().weatherDirty = true;
-                    this._spWeatherStatus(this._spEnsureModel().weatherStatus);
+                    model.weatherDirty = true;
+                    this._spWeatherStatus(model.weatherStatus);
                     this._spRenderDirtyState(); return;
                 }
                 if (id === 'sp-rotation') {
                     var angle = Number(value);
-                    if (!this._spEnsureModel().preview && [0,90,180,270].includes(angle)) this._spMutate(() => { this._spCurrentPage().rotation = angle; });
+                    if (!model.preview && [0,90,180,270].includes(angle)) this._spMutate(() => { this._spCurrentPage().rotation = angle; });
                     return;
                 }
                 if (id === 'sp-layout-template') {
@@ -795,20 +788,22 @@
                     var setting = target.type === 'checkbox' ? checked : value;
                     if (key === 'idleSleepSeconds' || key === 'controlConfirmIdleSeconds') setting = Number(setting);
                     this._spMutate((config) => {
-                        if (key === 'displayRef') {
-                            config.displayRef = setting || null;
-                            var params = helpers.displayParams(this._spEnsureModel(), config.displayRef);
-                            if (params && Number(params.width) > 0 && Number(params.height) > 0) {
-                                for (const page of config.pages) {
-                                    page.canvas = { width: Number(params.width), height: Number(params.height) };
-                                    page.rotation = rotationDegrees(params.rotation);
-                                }
+                        if (key !== 'displayRef') {
+                            config.settings[key] = setting;
+                            return;
+                        }
+                        config.displayRef = setting || null;
+                        const params = helpers.displayParams(model, config.displayRef);
+                        const width = Number(params?.width), height = Number(params?.height);
+                        if (width > 0 && height > 0) {
+                            for (const page of config.pages) {
+                                page.canvas = { width, height };
+                                page.rotation = rotationDegrees(params.rotation);
                             }
                         }
-                        else config.settings[key] = setting;
-                        if (key === 'displayRef') config.pages.forEach((page) => {
+                        for (const page of config.pages) {
                             if (page.layoutMode === 'template') this._spLayoutTemplatePage(page);
-                        });
+                        }
                     });
                 }
             });
@@ -822,21 +817,11 @@
             root.addEventListener('focusin', (event) => {
                 if (event.target.closest('#sp-inspector-form')) this._spEnsureModel().inspectorEdit = { element: event.target, saved: false };
             });
-            var brightness = screenElement('sp-brightness');
-            if (brightness) brightness.addEventListener('change', (event) => {
-                var model = this._spEnsureModel(), value = finiteNumber(event.target.value, 70);
-                if (model.preview || model.config.settings.brightnessPercent === value) return;
-                this._spMutate(function(config) { config.settings.brightnessPercent = value; });
-            });
             root.addEventListener('submit', (event) => {
                 if (event.target.id === 'sp-inspector-form') {
                     event.preventDefault();
                     if (!this._spEnsureModel().preview) this._spApplyInspector();
                 }
-            });
-            var importFile = screenElement('sp-import-file');
-            if (importFile) importFile.addEventListener('change', (event) => {
-                if (!this._spEnsureModel().preview) this._spImportConfig(event.target.files && event.target.files[0]);
             });
             root.addEventListener('dragstart', (event) => {
                 var button = event.target.closest('[data-sp-add]');
@@ -870,25 +855,23 @@
                 canvas.addEventListener('keydown', (event) => this._spCanvasKeydown(event));
             }
             root.addEventListener('keydown', (event) => {
-                if (this._spEnsureModel().preview || this._spEnsureModel().pointer) {
+                const model = this._spEnsureModel();
+                if (model.preview || model.pointer) {
                     if (event.key === 'Escape') this._spCancelInteraction();
                     return;
                 }
-                if (event.key === 'Escape' && this._spEnsureModel().orderPointer) { event.preventDefault(); this._spOrderPointerUp({ type: 'pointercancel' }); return; }
+                if (event.key === 'Escape' && model.orderPointer) { event.preventDefault(); this._spOrderPointerUp({ type: 'pointercancel' }); return; }
                 if (event.key === 'Escape') { this._spShowInspector(false); root.querySelector('.sp-more')?.removeAttribute('open'); }
-                if (event.target.matches('input, textarea, select, [contenteditable]') || this._spEnsureModel().orderPointer || event.defaultPrevented) return;
+                if (event.target.matches('input, textarea, select, [contenteditable]') || model.orderPointer || event.defaultPrevented) return;
                 if (event.key === 'Delete') { event.preventDefault(); this._spDeleteCard(); return; }
-                if ((event.ctrlKey || event.metaKey) && ['c','v','y'].includes(event.key.toLowerCase())) {
-                    event.preventDefault();
-                    if (event.key.toLowerCase() === 'c') this._spCopy();
-                    else if (event.key.toLowerCase() === 'v') this._spPaste();
-                    else this._spRedo();
-                    return;
-                }
-                if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') {
-                    event.preventDefault();
-                    if (event.shiftKey) this._spRedo(); else this._spUndo();
-                }
+                if (!event.ctrlKey && !event.metaKey) return;
+                const key = event.key.toLowerCase();
+                if (!['c','v','y','z'].includes(key)) return;
+                event.preventDefault();
+                if (key === 'c') this._spCopy();
+                else if (key === 'v') this._spPaste();
+                else if (key === 'z' && !event.shiftKey) this._spUndo();
+                else this._spRedo();
             });
         },
 
@@ -960,8 +943,7 @@
             var newPage = helpers.buildPageTemplate(template, model.config, model.choices,
                 this._spReferenceSize(currentPage), currentPage.rotation || 0, id);
             this._spSupportedTemplate(newPage);
-            var existingCards = model.config.pages.reduce(function(total, page) { return total + page.cards.length; }, 0);
-            if (newPage.cards.length > limits.maxCardsPerPage || existingCards + newPage.cards.length > limits.maxCards) {
+            if (newPage.cards.length > limits.maxCardsPerPage || cardCount(model.config) + newPage.cards.length > limits.maxCards) {
                 this._spSetMessage('组件超限，请添加空白页', 'error');
                 return;
             }
@@ -1055,8 +1037,7 @@
             var model = this._spEnsureModel();
             var page = this._spCurrentPage();
             var limits = this._spLimits();
-            var total = model.config.pages.reduce(function(sum, item) { return sum + item.cards.length; }, 0);
-            if (total >= limits.maxCards || page.cards.length >= limits.maxCardsPerPage) {
+            if (cardCount(model.config) >= limits.maxCards || page.cards.length >= limits.maxCardsPerPage) {
                 this._spSetMessage('组件超限，请添加空白页', 'error');
                 return;
             }
@@ -1074,7 +1055,7 @@
             var historyRequired = kind === 'line' && (!model.historyConfig || model.historyConfig.enabled !== true);
             var card = Object.assign({
                 id: safeId('card'), kind: kind, sourceRef: '', controlRef: '', targetPageId: '',
-                unit: '', precision: 1, min: 0, max: 100, step: 1, initialValue: 0,
+                unit: '', ...numbers, initialValue: 0,
                 confirm: false
             }, clone(CARD_DEFAULTS[kind]));
             if (kind === 'weather') {
@@ -1391,7 +1372,7 @@
                 if (added) {
                     var limits = this._spLimits();
                     if (owner.config.pages.length >= limits.maxPages || added.cards.length > limits.maxCardsPerPage ||
-                        owner.config.pages.reduce((n, p) => n + p.cards.length, added.cards.length) > limits.maxCards)
+                        cardCount(owner.config) + added.cards.length > limits.maxCards)
                         throw new Error('页面或组件超限');
                     var id = safeId('page');
                     added.cards.forEach(card => {

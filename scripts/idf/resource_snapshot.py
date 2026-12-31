@@ -12,10 +12,36 @@ from compare_elf import memory_layout, linked_members
 from compare_images import check_layout, decode_partitions, factory_image, image_header
 
 
-# Keep this list and the aggregate limit aligned with scripts/web-quality-gate.js.
-PANEL_ASSETS = {"pages/screen-panel.html", "css/screen-panel.css", "js/modules/screen-panel.js",
-                "js/modules/screen-panel-geometry.js", "js/modules/screen-panel-model.js"}
+# First visit to the designer, separate from device Web boot. Older firmware
+# contains all style tools here. A split build must also ship its lazy module.
+PANEL_GEOMETRY = "js/modules/screen-panel-geometry.js"
+PANEL_STYLE = "js/modules/screen-panel-style.js"
+PANEL_INITIAL = {"pages/screen-panel.html", "css/screen-panel.css", "js/modules/screen-panel.js",
+                 PANEL_GEOMETRY, "js/modules/screen-panel-model.js"}
+PANEL_ASSETS = PANEL_INITIAL | {PANEL_STYLE}
 PANEL_BYTES = 55 * 1024
+
+
+def panel_payload(web):
+    # Include unexpected designer chunks in the total even when unlisted.
+    # Reject them at the gate until their loading phase has been reviewed.
+    return {key[len("/www/"):-3]: asset for key, asset in web.items()
+            if key.startswith("/www/") and key.endswith(".gz") and key.rsplit("/", 1)[-1].startswith("screen-panel")}
+
+
+def panel_snapshot(web, manifest, split):
+    expected = PANEL_ASSETS if split else PANEL_INITIAL
+    resources = manifest.get("resources", [])
+    if not isinstance(resources, list) or not all(isinstance(key, str) for key in resources):
+        raise ValueError("Invalid Web resource manifest")
+    declared = [key for key in resources if key.rsplit("/", 1)[-1].startswith("screen-panel")]
+    assets = panel_payload(web)
+    complete = (manifest.get("compiledCapabilities", {}).get("screenPanel") is True
+                and len(declared) == len(expected) and set(declared) == assets.keys() == expected
+                and all(item["bytes"] and item["rawBytes"] for item in assets.values()))
+    initial = sum(asset["bytes"] for key, asset in assets.items() if key in PANEL_INITIAL)
+    total = sum(asset["bytes"] for asset in assets.values())
+    return dict(panelInitial=initial, panelDeferred=total - initial, panel=total, panelDeclared=complete)
 
 
 def web_snapshot(image, env):
@@ -25,6 +51,7 @@ def web_snapshot(image, env):
     fs.mount()
     try:
         web = {}
+        split = False
         for root, _, names in fs.walk("/www"):
             for name in names:
                 key = root.rstrip("/") + "/" + name
@@ -36,6 +63,10 @@ def web_snapshot(image, env):
                     contents = payload
                 else:
                     raise ValueError("Unexpected published asset " + key)
+                if key == f"/www/{PANEL_GEOMETRY}.gz":
+                    # A dangling import must not pass as an intact five-file image
+                    # if both the lazy file and its manifest entry are missing.
+                    split = b"screen-panel-style" in contents
                 web[key] = {"bytes": len(payload), "rawBytes": len(contents),
                             "sha256": hashlib.sha256(contents).hexdigest()}
         with fs.open("/www/web-resource-manifest.json", "rb") as stream:
@@ -43,11 +74,8 @@ def web_snapshot(image, env):
         if manifest["environment"] != env or "/www/index.html.gz" not in web:
             raise ValueError("Web environment mismatch")
         allocated = fs.used_block_count * 4096
-        declared = manifest.get("compiledCapabilities", {}).get("screenPanel") is True
-        panel = [web.get(f"/www/{key}.gz", {}) for key in PANEL_ASSETS]
         return dict(capacity=len(image), allocated=allocated, free=len(image) - allocated,
-                    panel=sum(asset.get("bytes", 0) for asset in panel),
-                    panelDeclared=declared and PANEL_ASSETS.issubset(manifest.get("resources", [])),
+                    **panel_snapshot(web, manifest, split),
                     gzip=sum(v["bytes"] for k, v in web.items() if k.endswith(".gz")),
                     web=sum(v["bytes"] for v in web.values()), assets=web)
     finally:
@@ -112,11 +140,18 @@ def check_desktop(report):
     if not report["lvglDrawCode"]:
         raise ValueError("No linked LVGL drawing functions")
     fs = report["filesystem"]
-    complete = all(fs["assets"].get(f"/www/{key}.gz", {}).get("rawBytes") for key in PANEL_ASSETS)
-    if not fs["panelDeclared"] or not complete:
+    panel = panel_payload(fs["assets"])
+    if (not fs["panelDeclared"] or panel.keys() not in (PANEL_INITIAL, PANEL_ASSETS)
+            or not all(item.get("bytes") and item.get("rawBytes") for item in panel.values())):
         raise ValueError("Incomplete Web screen designer")
-    if fs["panel"] > PANEL_BYTES:
+    total = sum(item["bytes"] for item in panel.values())
+    deferred = panel.get(PANEL_STYLE, {}).get("bytes", 0)
+    if (fs["panel"] != total or fs["panelInitial"] != total - deferred or fs["panelDeferred"] != deferred):
+        raise ValueError("Web screen designer byte counts disagree")
+    if total > PANEL_BYTES:
         raise ValueError("Web screen designer exceeds 55 KiB")
+    if deferred and fs["panelInitial"] > 53 * 1024:
+        raise ValueError("Initial Web screen designer exceeds 53 KiB")
     if report["environment"] == "esp32p4-F16R32" and fs["free"] < 128 * 1024:
         raise ValueError("Less than 128 KiB left in the JC filesystem")
     if report["meetsF8Reserve"] is False:

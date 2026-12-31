@@ -78,7 +78,7 @@ var ModuleLoader = {
         self._completeModuleLoad(name);
     },
 
-    _loadScriptFile(fileName, onSuccess, onFailure) {
+    _loadScriptFile(fileName, onSuccess, onFailure, timeoutMs) {
         var self = this;
 
         if (self._loadedFiles[fileName]) {
@@ -88,7 +88,7 @@ var ModuleLoader = {
 
         if (self._moduleLoadingCount >= self._MAX_CONCURRENT_LOADS) {
             setTimeout(function() {
-                self._loadScriptFile(fileName, onSuccess, onFailure);
+                self._loadScriptFile(fileName, onSuccess, onFailure, timeoutMs);
             }, 60);
             return;
         }
@@ -104,11 +104,18 @@ var ModuleLoader = {
                 var script = document.createElement('script');
                 script.src = self._resolveAssetUrl('/js/modules/' + fileName + '.js');
                 script.dataset.module = fileName;
-                script.onload = resolve;
+                var timer;
+                script.onload = function() {
+                    clearTimeout(timer);
+                    resolve();
+                };
                 script.onerror = function() {
+                    clearTimeout(timer);
                     script.remove();
                     reject(new Error('module script load failed: ' + fileName));
                 };
+                // Start the clock only once the static asset queue grants a slot.
+                if (timeoutMs) timer = setTimeout(script.onerror, timeoutMs);
                 document.head.appendChild(script);
             });
         }
@@ -132,6 +139,16 @@ var ModuleLoader = {
                 self._processQueue();
             }, 60);
         });
+    },
+
+    // FASTBEE_SCREEN_OPTIONAL
+    // A user-triggered, single-file tool owns its retry UI. An HTTP 200
+    // without module registration must also allow a new attempt.
+    loadOptional(name, complete) {
+        this._loadScriptFile(name, () => {
+            if (!this.isLoaded(name)) delete this._loadedFiles[name];
+            complete();
+        }, complete, 15000);
     },
 
     _startSequenceLoad(name) {

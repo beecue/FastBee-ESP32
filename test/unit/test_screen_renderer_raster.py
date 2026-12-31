@@ -134,7 +134,9 @@ const box = {AppState:{}, structuredClone, atob, btoa};
 vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), box);
 const h = box.AppState._screenPanelModelHelpers;
 const geometry = fs.readFileSync(process.argv[1].replace('-model.js','-geometry.js'), 'utf8');
-vm.runInNewContext(geometry.replace('h.packArt = packArt;', 'h.blocks = photoBlocks; h.fit = fitPhoto;'), box);
+vm.runInNewContext(geometry.replace('var methods = {', 'h.decode = decodePhoto; var methods = {'), box);
+const style = fs.readFileSync(process.argv[1].replace('-model.js','-style.js'), 'utf8');
+vm.runInNewContext(style.replace('const methods = {', 'h.encode = encodePhoto; h.fit = fitPhoto; const methods = {'), box);
 const check = require('node:assert/strict');
 for (const [cap,left,w] of [[180,12480,180],[180,12479,144],[144,8447,120],[120,5759,undefined],
                             [undefined,6144,48],[undefined,6143,undefined],[120,20000,120]]) {
@@ -150,17 +152,17 @@ for (const [width, height, length] of h.photoSizes.slice(0,3)) {
         data.set(v > ridge ? [12, 38+v*32, 84+u*50, 255] :
             [36+108*glow,42+125*v+86*glow,130+90*u,255], i);
     }
-    const encoded = h.blocks(image);
+    const encoded = h.encode(image);
     if (encoded.length !== length || !h.validPhoto(encoded,width) || h.validPhoto(encoded,width-1))
         throw Error('wrong profile');
     fs.writeFileSync('hd'+width, encoded);
     data.fill(0);
-    h.blocks(image,encoded);
+    h.decode(image,encoded);
     fs.writeFileSync('hd'+width+'.raw',data);
     // A brightness-only compressor collapses these neighboring red and blue samples.
     data.fill(0);
     data.set([255,0,0,255,0,0,255,255]);
-    h.blocks(image,h.blocks(image));
+    h.decode(image,h.encode(image));
     check.deepEqual(Array.from(data.slice(0,8)),[144,0,0,255,0,0,144,255]);
 }
 const config = h.normalizeConfig(JSON.parse(fs.readFileSync('starter.json', 'utf8')));

@@ -46,6 +46,36 @@ async function probe(minified) {
   // 一律按取消处理。桩为"确认并采用默认输入值"（Promise<boolean|string|null>）。
   sandbox.FBConfirm = async (opts) => (opts && opts.input ? (opts.input.value ?? '') : true);
   sandbox.AppState.registerModule = (name, methods) => sandbox.ModuleLoader.registerModule(name, methods);
+  // Stall the optional script in a separate loader. Its timeout must release
+  // the only transfer slot, ignore a late completion, and allow one retry.
+  const assertLoader = require('node:assert/strict');
+  const timers = new Map(), scripts = [];
+  const stalled = {
+    setTimeout(fn, ms) { timers.set(fn, ms); return fn; },
+    clearTimeout(fn) { timers.delete(fn); },
+    document: { querySelector() { return null; },
+      createElement() { return {dataset: {}, remove() { this.removed = true; }}; },
+      head: {appendChild(el) { scripts.push(el); }} }
+  };
+  vm.runInNewContext(fs.readFileSync('web-src/js/module-loader.js', 'utf8'), stalled);
+  const loader = stalled.ModuleLoader, name = 'screen-panel-style';
+  let completed = 0;
+  const request = () => loader.loadOptional(name, () => completed++);
+  request();
+  assertLoader.equal(timers.get(scripts[0].onerror), 15000);
+  scripts[0].onerror();
+  await Promise.resolve();
+  assertLoader.ok(scripts[0].removed);
+  assertLoader.equal(loader._moduleLoadingCount, 0);
+  request();
+  scripts[0].onload();
+  loader.registerModule(name, {}, {});
+  scripts[1].onload();
+  await Promise.resolve();
+  assertLoader.equal(completed, 2);
+  assertLoader.equal(loader._moduleLoadingCount, 0);
+  assertLoader.ok(![...timers.values()].includes(15000));
+
   const beforeNavigation = [...requests];
   const load = () => new Promise(resolve => sandbox.ModuleLoader.loadModule('screen-panel', resolve));
   await Promise.all([load(), load()]);
@@ -241,9 +271,9 @@ async function probe(minified) {
   interactionConfig.pages = [systemPage]; interactionConfig.settings.homePageId = 'system'; interactionConfig.settings.bottomNavPageIds = ['system'];
   const systemWire = helpers.sanitizeConfig(interactionConfig, []);
   const systemValidation = editor._spValidateConfig(interactionConfig);
-  const invalidIntervals = [0,14,601,30.5].map(seconds => {
+  const intervalErrors = [0,14,601,30.5,15,600].map(seconds => {
     const test = helpers.normalizeConfig(interactionConfig); test.settings.controlConfirmIdleSeconds = seconds;
-    return editor._spValidateConfig(test).errors.some(message => message.includes('15 到 600'));
+    return editor._spValidateConfig(test).errors;
   });
   const motorConfirmation = helpers.sanitizeConfig({ pages: [{ id: 'motor', cards: [{ id:'m', kind:'control', visualType:'motor', requireConfirmation:false }] }] }).pages[0].cards[0].requireConfirmation;
   const motorCard = {motorSpeed: 500, motorPulse: 1600};
@@ -254,7 +284,7 @@ async function probe(minified) {
   };
   return { requests, beforeNavigation, inputUnchanged: JSON.stringify(input) === original,
     motorPreviews,
-    interaction: { defaults: helpers.defaultConfig().settings, systemWire, systemValidation, invalidIntervals, motorConfirmation },
+    interaction: { defaults: helpers.defaultConfig().settings, systemWire, systemValidation, intervalErrors, motorConfirmation },
     templates: { executePage, weatherPage, controlPage, pendingLayout,
       inputUnchanged: JSON.stringify(draft) === originalDraft,
       addedPages: JSON.parse(eightPages), pageLimitPreserved,
@@ -351,7 +381,7 @@ class ScreenPanelWebRuntimeTests(unittest.TestCase):
                 self.assertEqual(['brightness','sleep-time','touch-beep','confirm-idle','sleep'], [card['systemActionId'] for card in cards])
                 self.assertEqual(['slider','select','switch','select','action'], [card['visualType'] for card in cards])
                 self.assertEqual([], interaction['systemValidation']['errors'])
-                self.assertTrue(all(interaction['invalidIntervals']))
+                self.assertEqual([['确认间隔限 15–600 秒']] * 4 + [[], []], interaction['intervalErrors'])
                 self.assertFalse(interaction['motorConfirmation'])
 
     def test_navigation_loads_model_before_editor_once_for_concurrent_callers(self):

@@ -405,6 +405,8 @@ function verifyCase({ environment, expected, buildFlags, expectedRequestConcurre
 
     const chunk2 = readGzipText('js/chunk-2-app.js');
     const moduleSequences = compiledModuleSequences(context);
+    assert.strictEqual(chunk2.includes('loadOptional'), manifest.compiledCapabilities.screenPanel,
+        'Only builds with the screen editor need its optional module entry');
     assert.deepStrictEqual(parseBuiltSequenceMap(chunk2), moduleSequences,
         `${environment}: runtime module sequences must not reference omitted assets`);
     assert.deepStrictEqual(moduleSequences['screen-panel'], manifest.compiledCapabilities.screenPanel
@@ -425,6 +427,9 @@ function verifyCase({ environment, expected, buildFlags, expectedRequestConcurre
                 });
             }
         }
+        // The optional editor is compiled against the same private names but
+        // must never be included in the page's startup sequence.
+        vm.runInContext(readGzipText('js/modules/screen-panel-style.js'), context);
         const stop = new Error('reached event setup');
         assert.strictEqual(typeof app._spSetupEvents, 'function');
         app._spSetupEvents = () => { throw stop; };

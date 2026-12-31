@@ -203,8 +203,8 @@ assert.deepStrictEqual(toolBudget(r8, ['wifiMap'], { override: { runtimeConfigur
     resolveWebAssetBudgets(null));
 
 function panelReport({ baseGzip = panelBase,
-    baseFiles = DEFAULT_WEB_ASSET_BUDGETS.gzipFiles,
-    sizes = [16 * 1024, 4 * 1024, 4 * 1024, 4 * 1024, 4 * 1024] } = {}) {
+    baseFiles = DEFAULT_WEB_ASSET_BUDGETS.gzipFiles - 1,
+    sizes = [16 * 1024, 4 * 1024, 4 * 1024, 4 * 1024, 4 * 1024, 3 * 1024] } = {}) {
     const base = Array.from({ length: baseFiles }, (_, index) => ({
         path: index === 0 ? 'index.html' : `base-${index}.js`,
         gzip: Math.floor(baseGzip / baseFiles) + (index < baseGzip % baseFiles ? 1 : 0),
@@ -234,16 +234,23 @@ assert.ok(evaluateWebAssetReport(boundaryReport).some((issue) => issue.includes(
     'the same published size must fail without a compiled capability allocation');
 assert.ok(evaluateWebAssetReport(panelReport({
     baseGzip: 1000,
-    sizes: [16 * 1024, 16 * 1024, 13 * 1024, 5 * 1024, 5 * 1024 + 1]
+    sizes: [16 * 1024, 16 * 1024, 11 * 1024, 5 * 1024, 5 * 1024, 2 * 1024 + 1]
 }), panelBudgets).some((issue) => issue.includes('screenPanel lazy gzip')),
     'lazy resources cannot spend unused base space');
 assert.ok(evaluateWebAssetReport(panelReport({
     baseGzip: panelBase + 1,
-    sizes: [1000, 1000, 1000, 1000, 1000]
+    sizes: [1000, 1000, 1000, 1000, 1000, 1000]
 }), panelBudgets).some((issue) => issue.includes('base/shared gzip')),
     'base growth cannot spend unused lazy-page space');
-assert.ok(evaluateWebAssetReport(panelReport({ baseFiles: 54 }), panelBudgets)
+assert.ok(evaluateWebAssetReport(panelReport({ baseFiles: 53 }), panelBudgets)
     .some((issue) => issue.includes('base gzip file count')));
+assert.ok(evaluateWebAssetReport(panelReport({
+    sizes: [16 * 1024, 16 * 1024, 11 * 1024, 5 * 1024, 5 * 1024 + 1, 1024]
+}), panelBudgets).some(issue => issue.includes('screenPanel initial gzip')));
+const unexpectedPanel = panelReport({ baseFiles: 51 });
+unexpectedPanel.assets.push({ path: 'js/modules/screen-panel-extra.js', gzip: 1, hasGzip: true });
+assert.ok(evaluateWebAssetReport(unexpectedPanel, panelBudgets)
+    .some(issue => issue.includes('Undeclared screen assets')));
 const missingPanel = panelReport();
 missingPanel.assets = missingPanel.assets.filter((item) => item.path !== 'css/screen-panel.css');
 assert.ok(evaluateWebAssetReport(missingPanel, panelBudgets)

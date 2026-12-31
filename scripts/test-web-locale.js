@@ -169,6 +169,10 @@ for (const name of fs.readdirSync(root, { recursive: true })) {
             assert.match(english, /The payload must fit two bytes starting at the specified offset\./);
         }
         if (file === 'modules/runtime/protocol/protocol-config.js') {
+            // The role and register hint are constructed lazily. Keep checking
+            // both the translated text and the original protocol value.
+            assert.match(english, /new Option\("Read-only slave", ['"]slave['"]\)/);
+            assert.match(english, /FC03 or FC04.*high word first.*exception 04.*FC01 or FC02/);
             assert.match(english, /Read-only slave settings do not match the readback/);
             assert.match(english, /Slave settings verified by readback\. Refresh the status to check operation\./);
             assert.match(english, /UART status query busy\. Refresh to retry\./);
@@ -209,9 +213,8 @@ for (const name of fs.readdirSync(root, { recursive: true })) {
             assert.match(english, /<output id="ble-prov-pairing"[^>]*aria-live="polite"><\/output>/);
         }
         if (file === 'pages/fragments/protocol-modbus-rtu.html') {
-            assert.match(english, /value="slave">Read-only slave</);
-            assert.match(english, /placeholder="e\.g\. dht1_temperature"/);
-            assert.match(english, /FC03 or FC04.*high word first.*exception 04.*FC01 or FC02/);
+            assert.match(english, /id="rtu-slave-source"[^>]*placeholder="e\.g\. dht1_temperature"[^>]*disabled/);
+            assert.match(english, /id="rtu-slave-gate" role="status"/);
         }
         if (file === 'pages/peripheral-modals.html') {
             assert.match(english, /value="2">LoRa transparent mode · T1 temperature \(receive only\)</);

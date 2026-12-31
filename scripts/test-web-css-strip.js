@@ -110,6 +110,10 @@ function runMainCssIntegration() {
         `${Buffer.byteLength(source, 'utf8')} -> ${Buffer.byteLength(result.css, 'utf8')} B`);
 }
 
+// A disabled slider must let its parent card receive a click after publishing.
+assert.strictEqual(minifyCSS('.card :disabled, .card :where(button:disabled) { pointer-events: none; }'),
+    '.card :disabled,.card :where(button:disabled){pointer-events:none}');
+assert.strictEqual(minifyCSS('.card:disabled { opacity: .4; }'), '.card:disabled{opacity:.4}');
 runFixtureTests();
 runMainCssIntegration();
 console.log('Web CSS strip tests OK');
