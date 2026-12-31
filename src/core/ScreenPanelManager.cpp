@@ -1068,7 +1068,10 @@ struct PanelLayoutSize {
 #if FASTBEE_SCREEN_DESKTOP_EDIT
             if (!page["photo"].isUnbound()) {
                 if (photoBytes) return false;
-                photoBytes = FastBee::Screen::ScreenPhoto::COUNT * sizeof(uint16_t);
+                using FastBee::Screen::ScreenPhoto;
+                const auto width = ScreenPhoto::widthForLength(page["photo"].as<JsonString>().size());
+                if (!width) return false;
+                photoBytes = width * ScreenPhoto::heightForWidth(width) * sizeof(uint16_t);
             }
 #endif
             for (JsonObjectConst card : page["cards"].as<JsonArrayConst>()) {
@@ -1086,6 +1089,18 @@ struct PanelLayoutSize {
 
 #if FASTBEE_SCREEN_DESKTOP_EDIT
 using FastBee::Screen::readPhoto;
+using FastBee::Screen::ScreenPhoto;
+
+unsigned panelPhotoWidth() {
+#if CONFIG_IDF_TARGET_ESP32P4
+    return ScreenPhoto::maxWidth(true, 0);
+#else
+    // The mounted partition is fixed for this boot. Avoid a filesystem walk
+    // on every capability poll, layout validation and readback.
+    static const auto width = ScreenPhoto::maxWidth(false, LittleFS.totalBytes());
+    return width;
+#endif
+}
 #endif
 
 bool reservePanelLayout(ScreenPanelStorage& storage, size_t bytes) {
@@ -1134,7 +1149,8 @@ bool rebuildPanelLayout(ScreenPanelSnapshot& out, JsonArrayConst pages) {
     for (JsonObjectConst page : pages) {
 #if FASTBEE_SCREEN_DESKTOP_EDIT
         if (!page["photo"].isUnbound()) {
-            auto* pixels = new (cursor) uint16_t[FastBee::Screen::ScreenPhoto::COUNT];
+            next.photoWidth = ScreenPhoto::widthForLength(page["photo"].as<JsonString>().size());
+            auto* pixels = new (cursor) uint16_t[size.photoBytes / sizeof(uint16_t)];
             if (!readPhoto(page["photo"], pixels)) return false;
             next.photo = pixels;
             next.photoPage = pageIndex;
@@ -1241,9 +1257,12 @@ ScreenPanelManager::LayoutRead ScreenPanelManager::loadConfigFile(
     // A newer storage format or a failed normalization must not be migrated
     // backwards from an older backup, even when that backup is readable.
 #if FASTBEE_SCREEN_DESKTOP_EDIT
-    if (envelope["storageVersion"] == 2) {
+    if (envelope["storageVersion"] == 2 || envelope["storageVersion"] == 3) {
         uint32_t id;
         if (!readPhoto(envelope["photo"], nullptr, &id)) return LayoutRead::CORRUPT;
+        const unsigned width = ScreenPhoto::widthForLength(envelope["photo"].as<JsonString>().size());
+        if ((width == ScreenPhoto::WIDTH) != (envelope["storageVersion"] == 2)) return LayoutRead::CORRUPT;
+        if (width > panelPhotoWidth()) return LayoutRead::UNAVAILABLE;
         bool found = false;
         for (JsonObject page : envelope["config"]["pages"].as<JsonArray>()) {
             if (page["photo"].isUnbound()) continue;
@@ -1540,8 +1559,9 @@ bool ScreenPanelManager::validateConfig(JsonVariantConst submitted,
         if (!normalizePanelArt(page, normalizedPage, pagePath, error)) return false;
         if (!page["photo"].isUnbound()) {
 #if FASTBEE_SCREEN_DESKTOP_EDIT
-            if (hasPhoto || !readPhoto(page["photo"])) {
-                error = pagePath + ".photo requires one 48x32 RGB background per layout";
+            if (hasPhoto || !readPhoto(page["photo"]) ||
+                ScreenPhoto::widthForLength(page["photo"].as<JsonString>().size()) > panelPhotoWidth()) {
+                error = pagePath + ".photo requires one supported RGB background per layout";
                 return false;
             }
             normalizedPage["photo"].set(page["photo"]);
@@ -2432,7 +2452,7 @@ bool ScreenPanelManager::writeEnvelope(JsonVariantConst config,
         if (page["photo"].isUnbound()) continue;
         uint32_t id;
         if (!envelope["photo"].isUnbound() || !readPhoto(page["photo"], nullptr, &id)) return false;
-        envelope["storageVersion"] = 2;
+        envelope["storageVersion"] = page["photo"].as<JsonString>().size() == ScreenPhoto::LENGTH ? 2 : 3;
         envelope["photo"].set(page["photo"]);
         page["photo"] = id;
     }
@@ -2522,6 +2542,9 @@ void ScreenPanelManager::appendCapabilities(JsonObject out) const {
     FastBee::setFixedJsonField(out, "canvas", true);
     FastBee::setFixedJsonField(out, "palette", FASTBEE_ENABLE_SCREEN_UI != 0);
     FastBee::setFixedJsonField(out, "photo", FASTBEE_SCREEN_DESKTOP_EDIT != 0);
+#if FASTBEE_SCREEN_DESKTOP_EDIT
+    FastBee::setFixedJsonField(out, "photoWidth", panelPhotoWidth());
+#endif
     FastBee::setFixedJsonField(out, "desktopEdit", FASTBEE_SCREEN_DESKTOP_EDIT != 0);
     FastBee::setFixedJsonField(out, "pixelArt", FASTBEE_ENABLE_SCREEN_UI != 0);
     FastBee::setFixedJsonField(out, "motorControls", FASTBEE_ENABLE_MODBUS != 0);
@@ -3081,7 +3104,7 @@ bool ScreenPanelManager::getSnapshotImpl(ScreenPanelSnapshot& out,
         if (!rebuildPanelLayout(out, cache._layout["pages"].as<JsonArrayConst>())) return false;
 #if FASTBEE_SCREEN_DESKTOP_EDIT
         // Only the manager needs the original bytes for subsequent API reads.
-        // The render cache keeps the 3 KiB decoded slice, not a second base64 copy.
+        // Keep just the decoded RGB565 slice in the render cache.
         if (out.photo) cache._layout["pages"][out.photoPage].remove("photo");
 #endif
         out.revision = input.revision;

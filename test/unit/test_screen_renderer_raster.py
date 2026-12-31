@@ -130,9 +130,39 @@ const uint16_t* pixels() { return nullptr; }
             # validate, save and reload its new home in independent processes.
             script = r"""
 const fs = require('node:fs'), vm = require('node:vm');
-const box = {AppState:{}, structuredClone};
+const box = {AppState:{}, structuredClone, atob, btoa};
 vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), box);
 const h = box.AppState._screenPanelModelHelpers;
+const geometry = fs.readFileSync(process.argv[1].replace('-model.js','-geometry.js'), 'utf8');
+vm.runInNewContext(geometry.replace('h.packArt = packArt;', 'h.blocks = photoBlocks; h.fit = fitPhoto;'), box);
+const check = require('node:assert/strict');
+for (const [cap,left,w] of [[180,12480,180],[180,12479,144],[144,8447,120],[120,5759,undefined],
+                            [undefined,6144,48],[undefined,6143,undefined],[120,20000,120]]) {
+    check.equal(h.fit(cap,left)?.[0],w);
+}
+for (const [width, height, length] of h.photoSizes.slice(0,3)) {
+    const data = new Uint8ClampedArray(width * height * 4);
+    const image = {width, height, data};
+    for(let y=0; y<height; y++) for(let x=0; x<width; x++) {
+        const u=x/width, v=y/height, i=(y*width+x)*4;
+        const glow = Math.max(0,1-2*Math.hypot(u-.75,v-.27));
+        const ridge = .68 + .10*Math.sin(9*u) + .035*Math.cos(31*u);
+        data.set(v > ridge ? [12, 38+v*32, 84+u*50, 255] :
+            [36+108*glow,42+125*v+86*glow,130+90*u,255], i);
+    }
+    const encoded = h.blocks(image);
+    if (encoded.length !== length || !h.validPhoto(encoded,width) || h.validPhoto(encoded,width-1))
+        throw Error('wrong profile');
+    fs.writeFileSync('hd'+width, encoded);
+    data.fill(0);
+    h.blocks(image,encoded);
+    fs.writeFileSync('hd'+width+'.raw',data);
+    // A brightness-only compressor collapses these neighboring red and blue samples.
+    data.fill(0);
+    data.set([255,0,0,255,0,0,255,255]);
+    h.blocks(image,h.blocks(image));
+    check.deepEqual(Array.from(data.slice(0,8)),[144,0,0,255,0,0,144,255]);
+}
 const config = h.normalizeConfig(JSON.parse(fs.readFileSync('starter.json', 'utf8')));
 const page = h.buildPageTemplate('desktop', config, [], config.pages[0].canvas, 0, 'apps');
 h.layoutTemplatePage(page, config, {_spReferenceSize:p => p.canvas});
@@ -158,7 +188,8 @@ fs.writeFileSync('edited.json', JSON.stringify(h.sanitizeConfig(edited)));
                                         encoding="utf-8", errors="replace", timeout=20)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("JC desktop revision=2 cards=21", result.stdout)
-            for mode in ("photo-save", "photo-boot", "photo-corrupt"):
+            for mode in ("photo-save", "photo-boot", "photo-corrupt",
+                         "photo-hd-save", "photo-hd-boot", "photo-hd-corrupt"):
                 check = subprocess.run([str(binary), mode], cwd=work, env=env, capture_output=True,
                                        text=True, encoding="utf8", errors="replace", timeout=20)
                 self.assertEqual(check.returncode, 0, mode + ": " + check.stdout + check.stderr)
@@ -210,7 +241,7 @@ fs.writeFileSync('edited.json', JSON.stringify(h.sanitizeConfig(edited)));
                 save_rgb_png(evidence / (name + "-host.png"), 1024, 600, rgb)
             self.assertEqual(len(frames), len(pages))
             if v3:
-                for name in ["apps", "photo", "photo-edit", *("apps-" + page for page in pages)]:
+                for name in ["apps", "photo", "photo-edit", "photo-hd", "photo-drag", *("apps-" + page for page in pages)]:
                     rgb = (work / (name + ".rgb")).read_bytes()
                     self.assertEqual(len(rgb), 1024 * 600 * 3)
                     self.assertNotIn(rgb, frames, name)
@@ -1209,6 +1240,41 @@ void desktop(int count = 7) {
     ed.presented=true;
     assert(!ed.input(true,save,false) && !ed.input(false,-1,false) && ed.target==1);
     assert(!ed.input(true,cancel,false) && !ed.input(false,-1,false) && !ed.active());
+    // A lone app can move without a peer. Keep its grab point across all
+    // rotations and a second drag, with no changes to the live snapshot.
+    const auto savedRect = s.cards[0].rect;
+    const auto savedCount = page.cardCount;
+    page.cardCount = 1;
+    s.cards[0].rect = {64,64,88,80};
+    for (unsigned angle : {0,90,180,270}) {
+        page.rotation = angle;
+        auto r = renderer.cardBounds(s,s.cards[0]);
+        unsigned px=r.x+5, py=r.y+6;
+        assert(renderer.editHit(s,px,py)==0);
+        ed.begin(s.revision,0,0,px,py);
+        assert(!renderer.dragEdit(s,px+2,py,0,10) && !ed.canSave());
+        assert(renderer.dragEdit(s,px+16,py,-1,60));
+        assert(ed.positioned && ed.canSave() && !ed.blocked);
+        assert((angle==0 && ed.x>64 && ed.y==64) || (angle==90 && ed.x==64 && ed.y<64) ||
+               (angle==180 && ed.x<64 && ed.y==64) || (angle==270 && ed.x==64 && ed.y>64));
+        assert(!ed.input(true,-1,false) && !ed.input(false,-1,false));
+        assert(renderer.render(s,nullptr,error) && s.cards[0].rect.x==64);
+        ed.presented=true;
+        assert(!renderer.dragEdit(s,px+16,py,0,120));
+        assert(!ed.input(true,0,false) && ed.dragging);
+        assert(renderer.dragEdit(s,px+16,py+10,-1,140) && ed.positioned);
+        assert(!ed.input(true,-1,false));
+        assert(renderer.dragEdit(s,W-1,H-1,save,200) && ed.blocked);
+        assert(!ed.input(true,save,false) && !ed.input(false,-1,false) && !ed.canSave());
+        ed=Editor{};
+    }
+    page.rotation=0;
+    page.cardCount=savedCount;
+    s.cards[0].rect=savedRect;
+    ed.begin(s.revision,0,0,first.x+2,first.y+2);
+    assert(renderer.dragEdit(s,second.x+2,second.y+2,-1,70) && ed.blocked);
+    assert(!ed.input(false,-1,true) && !ed.canSave());
+    ed=Editor{};
     std::array<uint16_t,FastBee::Screen::ScreenPhoto::COUNT> photo{};
     for (size_t i=0; i<photo.size(); ++i) photo[i]=static_cast<uint16_t>(i*37);
     s.photo=photo.data(); s.photoPage=0;

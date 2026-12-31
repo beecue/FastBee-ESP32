@@ -6,7 +6,7 @@
 <section id="sp-config" class="config-content active" aria-label="屏幕编辑工作区">
 <div id="sp-draft-recovery" class="sp-page-message fb-hidden">发现布局草稿 <button id="sp-draft-restore" type="button" class="fb-btn fb-btn-sm">恢复</button> <button id="sp-draft-discard" type="button" class="fb-btn fb-btn-sm">丢弃</button></div>
 <header class="sp-save-bar">
-<div class="sp-heading-main"><strong>触屏布局</strong><span id="sp-runtime-badge" class="status-badge status-badge-neutral" role="status" aria-live="polite">正在读取状态</span><strong id="sp-dirty-state">已保存</strong><button id="sp-refresh-btn" type="button" class="fb-btn fb-btn-sm" title="重新加载设备配置，保留当前草稿" aria-label="重新加载配置">重载配置</button></div>
+<div class="sp-heading-main"><strong>触屏布局</strong><span id="sp-runtime-badge" class="status-badge status-badge-neutral" role="status" aria-live="polite">正在读取状态</span><strong id="sp-dirty-state">已保存</strong><button id="sp-refresh-btn" type="button" class="fb-btn fb-btn-sm" title="重载配置，保留草稿" aria-label="重新加载配置">重载配置</button></div>
 <div class="sp-save-actions">
 <button id="sp-undo" type="button" class="fb-btn fb-btn-sm sp-icon-button" title="撤销" aria-label="撤销" disabled>↶</button>
 <button id="sp-redo" type="button" class="fb-btn fb-btn-sm sp-icon-button" title="恢复" aria-label="恢复" disabled>↷</button>
@@ -52,7 +52,7 @@
 <button type="button" draggable="true" data-sp-add="clock">时钟</button>
 <button type="button" draggable="true" data-sp-add="line">10点折线</button>
 <button type="button" draggable="true" data-sp-add="status">状态</button>
-<button type="button" draggable="true" data-sp-add="voice-chat" aria-describedby="sp-voice-hint" data-disabled-hint="请启用触摸、音频收发和 AI 语音助手" data-ready-hint="点击或拖入，拖动右下角缩放。">AI 语音</button>
+<button type="button" draggable="true" data-sp-add="voice-chat" aria-describedby="sp-voice-hint" data-disabled-hint="需触摸、音频收发及 AI 语音助手" data-ready-hint="点击或拖入，拖角缩放">AI 语音</button>
 <button type="button" draggable="true" data-sp-add="motor">步进电机</button>
 <button type="button" draggable="true" data-sp-add="page-link">页面入口</button>
 <button type="button" class="fb-hidden" draggable="true" data-sp-add="jc-snapshot">本机拍照</button>
@@ -150,7 +150,7 @@ aria-label="设备屏幕布局画布"></div>
 </section>
 <section id="sp-page-properties" class="sp-config-section"><h3>页面外观</h3><label class="sp-field-stack">主题<select id="sp-page-theme"><option value="">继承全局</option><option value="dark">深色</option><option value="light">浅色</option><option value="high-contrast">高对比度</option></select></label><label class="sp-field-stack">背景<select id="sp-page-background"><option value="">继承全局</option><option value="solid">纯色</option><option value="gradient">轻渐变</option><option value="geometry">几何线条</option></select></label><button type="button" class="sp-render-surface" data-theme="dark" data-background="dusk">暮山 · 深色</button>
 <button type="button" class="sp-render-surface" data-theme="dark" data-background="lake">月湖 · 深色</button>
-<p class="sp-help">仅应用到本页，可撤销。</p></section><div id="sp-global-properties" class="fb-hidden">                <section class="sp-config-section" aria-labelledby="sp-display-heading">
+<p class="sp-help">仅本页，可撤销</p></section><div id="sp-global-properties" class="fb-hidden">                <section class="sp-config-section" aria-labelledby="sp-display-heading">
 <div class="sp-config-section-heading">
 <h3 id="sp-display-heading">显示与外观</h3>
 <button type="button" class="fb-btn fb-btn-sm" data-sp-nav="peripheral">显示外设</button>
@@ -168,20 +168,20 @@ aria-label="设备屏幕布局画布"></div>
 <label class="sp-checkbox"><input id="sp-auto-sleep-enabled" type="checkbox" role="switch" aria-controls="sp-idle-sleep">自动息屏</label>
 <label>闲置时长<select id="sp-idle-sleep"><option value="0">关闭</option><option value="30">30 秒</option><option value="60">1 分钟</option><option value="120">2 分钟</option><option value="300">5 分钟</option><option value="600">10 分钟</option></select></label>
 <small id="sp-sleep-capability" class="sp-muted fb-hidden" role="status"></small>
-<label class="sp-checkbox"><input id="sp-touch-beep" type="checkbox" checked>触摸提示音</label><small id="sp-beep-capability" class="sp-muted">触摸时播放短提示音</small>
+<label class="sp-checkbox"><input id="sp-touch-beep" type="checkbox" checked>触摸提示音</label><small id="sp-beep-capability" class="sp-muted"></small>
 <label>闲置后重新确认<input id="sp-confirm-idle" type="number" min="15" max="600" step="1" value="60"><small class="sp-muted">15–600秒，停止免确认</small></label>
 </div>
-<p class="sp-muted">触摸任意位置唤醒，首次触摸不触发动作。</p>
+<p class="sp-muted">首次触摸仅唤醒屏幕</p>
 </section>
 <section class="sp-config-section" aria-labelledby="sp-permission-heading">
 <div class="sp-config-section-heading">
 <h3 id="sp-permission-heading">屏幕操作</h3>
 </div>
 <label class="sp-checkbox"><input id="sp-allow-restart" type="checkbox">允许从屏幕重启设备</label>
-<small class="sp-muted">关闭时禁用屏幕重启组件；开启后仍需在设备上二次确认。</small>
+<small class="sp-muted">启用后仍需在屏幕上二次确认</small>
 <div id="sp-system-capabilities" class="sp-capability-list" aria-live="polite"></div>
 </section>
-<label class="sp-field-stack">底栏页面<select id="sp-bottom-nav" multiple size="5"></select><small>保留首页；超过五页显示更多。</small></label></div>
+<label class="sp-field-stack">底栏页面<select id="sp-bottom-nav" multiple size="5"></select><small>保留首页，超过五页显示更多</small></label></div>
 <section class="sp-config-section sp-grid-settings">
 <button id="sp-grid-switch" type="button" aria-pressed="true">网格吸附 · 8 px</button>
 </section>

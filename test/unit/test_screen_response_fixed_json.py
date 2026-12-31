@@ -23,7 +23,7 @@ from test_sensor_publication import definition
 
 SIGNATURES = (
     ("void appendPanelClock(", 4),
-    ("void ScreenPanelManager::appendCapabilities(", 40),
+    ("void ScreenPanelManager::appendCapabilities(", 41),
     ("void ScreenPanelManager::appendApplication(", 13),
     ("void ScreenPanelManager::appendState(", 70),
 )
@@ -34,6 +34,9 @@ DISPLAY_CAPABILITIES = (
     '''    out["canvas"] = true;
     out["palette"] = FASTBEE_ENABLE_SCREEN_UI != 0;
     out["photo"] = FASTBEE_SCREEN_DESKTOP_EDIT != 0;
+#if FASTBEE_SCREEN_DESKTOP_EDIT
+    out["photoWidth"] = panelPhotoWidth();
+#endif
     out["desktopEdit"] = FASTBEE_SCREEN_DESKTOP_EDIT != 0;
     out["pixelArt"] = FASTBEE_ENABLE_SCREEN_UI != 0;''')
 
@@ -110,7 +113,7 @@ class ScreenResponseFixedJsonTests(unittest.TestCase):
         folder = Path(cls.temp.name)
         source = (ROOT / "src/core/ScreenPanelManager.cpp").read_text(encoding="utf-8")
         oracle = (CPP / "screen_response_oracle.inc").read_text(encoding="utf-8")
-        actual = [definition(source, "static bool supportsTouchFeedback(")]
+        actual = ["inline unsigned panelPhotoWidth() { return 180; }", definition(source, "static bool supportsTouchFeedback(")]
         for signature, count in SIGNATURES:
             current = definition(source, signature)
             original = definition(oracle, signature)

@@ -6,7 +6,11 @@
     if (typeof AppState === 'undefined') return;
 
     var helpers = AppState._screenPanelModelHelpers;
+    // @device-only
+    function freshGetter() { return typeof apiGetFresh === 'function' ? apiGetFresh : apiGet; }
+    // @end-device
     function screenElement(id) { return document.getElementById(id); }
+    helpers.layoutBytes = layoutBytes;
     function layoutBytes(config, revision) {
         var text = JSON.stringify({ storageVersion: 1, touchUiMigration: 2, revision: (revision + 1) >>> 0 || 1, config });
         // The on-disk envelope adds an asset key and a 32-bit reference.
@@ -17,7 +21,6 @@
     var STORAGE_KEY = 'fastbee.screenPanel.draft.v2.' + (typeof location !== 'undefined' ? location.host : 'device');
     // @end-device
     var HISTORY_LIMIT = 20;
-    var DEFAULT_LIMITS = { maxPages: 8, maxCards: 24, maxCardsPerPage: 12 };
     var SOURCE_KINDS = helpers.SOURCE_KINDS;
     var SYSTEM_ACTION_KINDS = helpers.SYSTEM_ACTION_KINDS;
     var CARD_LABELS = helpers.CARD_LABELS;
@@ -34,7 +37,7 @@
     var choiceRef = helpers.choiceRef;
     var choiceLabel = helpers.choiceLabel;
     function isDisplayPeripheral(item) {
-        return Number(item && item.type) === 56 || String(item && item.type || '').toLowerCase() === 'display';
+        return Number(item?.type) === 56 || String(item?.type || '').toLowerCase() === 'display';
     }
     var isControlChoice = helpers.isControlChoice;
     var isWeatherChoice = helpers.isWeatherChoice;
@@ -81,9 +84,9 @@
             var caps = this._spEnsureModel().capabilities;
             var raw = caps?.limits || caps || {};
             return {
-                maxPages: finiteNumber(raw.maxPages || raw.pageLimit, DEFAULT_LIMITS.maxPages),
-                maxCards: finiteNumber(raw.maxCards || raw.cardLimit, DEFAULT_LIMITS.maxCards),
-                maxCardsPerPage: finiteNumber(raw.maxCardsPerPage || raw.pageCardLimit, DEFAULT_LIMITS.maxCardsPerPage)
+                maxPages: finiteNumber(raw.maxPages || raw.pageLimit, 8),
+                maxCards: finiteNumber(raw.maxCards || raw.cardLimit, 24),
+                maxCardsPerPage: finiteNumber(raw.maxCardsPerPage || raw.pageCardLimit, 12)
             };
         },
 
@@ -230,9 +233,9 @@
         _spApplySurfaceTheme(surface, config, page) {
             if (!surface) return;
             var settings = (config || this._spEnsureModel().config).settings;
-            surface.dataset.theme = page && page.themeId || settings.themeId || 'dark';
+            surface.dataset.theme = page?.themeId || settings.themeId || 'dark';
             this._spPaint(surface, settings, page);
-            surface.dataset.background = page && page.background?.presetId ||
+            surface.dataset.background = page?.background?.presetId ||
                 settings.background?.presetId || 'solid';
         },
 
@@ -467,13 +470,13 @@
             var reasons = [];
             document.querySelectorAll('[data-sp-add]').forEach((button) => {
                 var kind = button.dataset.spAdd;
-                if (kind !== 'motor' && SYSTEM_ACTION_KINDS.indexOf(kind) < 0) return;
+                if (kind !== 'motor' && !SYSTEM_ACTION_KINDS.includes(kind)) return;
                 var unavailable = this._spSystemActionSupport(kind) === false;
                 button.disabled = unavailable;
                 button.draggable = !unavailable;
 /* jc-still:start */                if (kind === 'jc-snapshot') {
                     button.classList.toggle('fb-hidden', unavailable);
-                    button.title = '触屏确认拍照，仅显示 8 秒';
+                    button.title = '触屏确认拍照，显示 8 秒';
                     return;
                 }/* jc-still:end */
                 if (kind === 'volume') {
@@ -482,7 +485,7 @@
                     return;
                 }
                 button.title = unavailable ? this._spSystemActionReason(kind) : CARD_LABELS[kind];
-                if (unavailable && reasons.indexOf(button.title) < 0) reasons.push(button.title);
+                if (unavailable && !reasons.includes(button.title)) reasons.push(button.title);
                 if (kind === 'voice-chat') {
                     var hint = screenElement('sp-voice-hint');
                     button.title = unavailable ? button.dataset.disabledHint : button.dataset.readyHint;
@@ -498,10 +501,10 @@
                 if (!input) return;
                 input.disabled = this._spSystemActionSupport(kind) === false;
                 input.title = input.disabled ? this._spSystemActionReason(kind) : '';
+                const info = kind === 'touch-beep' && screenElement('sp-beep-capability');
+                if (info) info.textContent = input.title;
             });
             this._spBrightness(model.config.settings.brightnessPercent);
-            var beepInfo = screenElement('sp-beep-capability');
-            if (beepInfo) beepInfo.textContent = this._spSystemActionSupport('touch-beep') === false ? this._spSystemActionReason('touch-beep') : '触摸时播放短提示音';
             this._spRenderAutoSleep();
         },
 
@@ -515,7 +518,7 @@
             var supported = capability.supported !== false && !!model.historyConfig;
             var config = model.historyDraft || model.historyConfig || { enabled: false, sourceAllowlist: [] };
             var allowlist = config.sourceAllowlist || [];
-            var choices = [{ ref: '__all__', label: '全部已开启记录的数值来源' }].concat(model.choices.filter(function(choice) {
+            var choices = [{ ref: '__all__', label: '已启用记录的数值来源' }].concat(model.choices.filter(function(choice) {
                 return choiceRef(choice) !== 'system.wifiRssi' && helpers.isNumericChoice(choice);
             }));
             allowlist.forEach(function(ref) { if (!choices.some(item => choiceRef(item) === ref)) choices.push({ ref: ref, label: ref + '（不可用，保留）', preserve: true }); });
@@ -523,8 +526,7 @@
                 (allowlist.includes(ref) || ref === '__all__' && !allowlist.length ? ' selected' : '') + (choice.preserve ? ' disabled data-preserve="true"' : '') + '>' + escapeHtml(choiceLabel(choice)) + '</option>'; }).join('');
 
             enabledInput.checked = config.enabled === true;
-            enabledInput.disabled = !supported || config.writesPaused === true;
-            sourceSelect.disabled = !supported || config.writesPaused === true;
+            enabledInput.disabled = sourceSelect.disabled = !supported || config.writesPaused === true;
             var persistence = model.historyStatus || {};
             status.textContent = !supported ? '不支持最近记录' : config.writesPaused === true ? '历史写入已暂停' :
                 (config.enabled ? (persistence.persisted === false ? '已启用，配置待持久化' : '已启用，每项最多 10 条') : '已停用');
@@ -571,8 +573,8 @@
             toggle('sp-global-properties', mode === 'global');
             toggle('sp-component-inspector', component);
             this._spRenderGeometry(component && card);
-            toggle('sp-weather-properties', mode === 'weather' || component && card && card.kind === 'weather');
-            toggle('sp-history-properties', mode === 'history' || component && card && card.kind === 'line');
+            toggle('sp-weather-properties', mode === 'weather' || component && card?.kind === 'weather');
+            toggle('sp-history-properties', mode === 'history' || component && card?.kind === 'line');
             toggle('sp-page-properties', mode === 'page');
             [['sp-properties-toggle', 'page'], ['sp-component-properties', 'component'], ['sp-global-settings', 'global']].forEach(function(pair) {
                 var button = screenElement(pair[0]); if (button) { button.setAttribute('aria-pressed', String(mode === pair[1])); button.classList.toggle('is-active', mode === pair[1]); }
@@ -596,7 +598,7 @@
             toggle('sp-motor-fields', card.kind === 'motor');
             toggle('sp-numeric-fields', ['data', 'gauge', 'bar', 'line'].includes(card.kind) || numericControl);
             toggle('sp-card-step-field', numericControl); toggle('sp-card-initial-field', numericControl);
-            ['sp-card-min', 'sp-card-max'].forEach(function(id) { screenElement(id).closest('label').classList.toggle('fb-hidden', !numericControl && ['gauge', 'bar'].indexOf(card.kind) < 0); });
+            ['sp-card-min', 'sp-card-max'].forEach(function(id) { screenElement(id).closest('label').classList.toggle('fb-hidden', !numericControl && !['gauge', 'bar'].includes(card.kind)); });
             toggle('sp-confirm-field', /* jc-still:start */card.kind !== 'jc-snapshot' && /* jc-still:end */['control', 'motor'].concat(SYSTEM_ACTION_KINDS).includes(card.kind));
             motorFields.forEach(function(pair) {
                 var field = screenElement('sp-motor-' + pair[0]); if (field) field.value = card[pair[1]] === undefined ? CARD_DEFAULTS.motor[pair[1]] : card[pair[1]];
@@ -868,7 +870,7 @@
             var canvas = screenElement('sp-editor-canvas');
             if (canvas) {
                 canvas.addEventListener('dragover', function(event) {
-                    if (Array.from(event.dataTransfer.types).indexOf('application/x-fastbee-component') >= 0) { event.preventDefault(); event.dataTransfer.dropEffect = 'copy'; }
+                    if (Array.from(event.dataTransfer.types).includes('application/x-fastbee-component')) { event.preventDefault(); event.dataTransfer.dropEffect = 'copy'; }
                 });
                 canvas.addEventListener('drop', (event) => {
                     var kind = event.dataTransfer.getData('application/x-fastbee-component'); if (!kind) return;
@@ -911,7 +913,7 @@
         },
 
         _spSupportedTemplate(page) {
-            page.cards = page.cards.filter((card) => SYSTEM_ACTION_KINDS.indexOf(card.kind) < 0 || this._spSystemActionSupport(card.kind) !== false);
+            page.cards = page.cards.filter((card) => !SYSTEM_ACTION_KINDS.includes(card.kind) || this._spSystemActionSupport(card.kind) !== false);
             return page;
         },
 
@@ -954,7 +956,7 @@
             var active = () => loadId === model.loadId && baseline === model.config && !model.saving && this.currentPage === 'screen-panel';
             if (!active()) return;
             if ((four || baseline.pages.length > 1 || baseline.pages[0].cards.length) && !await FBConfirm({
-                message: config.pages.map(page => page.title).join(' · ') + '\n替换当前布局草稿，可撤销。电机需重新绑定。保存后生效。',
+                message: config.pages.map(page => page.title).join(' · ') + '\n替换当前布局草稿，可撤销。电机需重新绑定，保存生效。',
                 confirmText: '生成草稿'
             })) return;
             if (!active()) return;
@@ -1081,7 +1083,7 @@
             if (!Object.hasOwn(CARD_DEFAULTS, kind)) return;
             if (kind === 'restart' && model.config.settings.allowSystemRestart !== true) {
                 this._spOpenProperties('global');
-                this._spSetMessage('请先全局开启“允许从屏幕重启设备”', 'error');
+                this._spSetMessage('请先允许从屏幕重启设备', 'error');
                 return;
             }
             var systemSupport = kind === 'motor' || SYSTEM_ACTION_KINDS.includes(kind) ? this._spSystemActionSupport(kind) : null;
@@ -1118,7 +1120,7 @@
             });
             this._spOpenProperties(false);
             this._spSetMessage(voice ? '保存后在触屏按住说话' : historyRequired ?
-                '保存时启用记录，无线信号仅临时显示' : '已添加“' + card.title + '”', historyRequired ? 'error' : 'success');
+                '保存后启用记录，无线信号除外' : '已添加“' + card.title + '”', historyRequired ? 'error' : 'success');
         },
 
         _spDeleteCard() {
@@ -1150,7 +1152,7 @@
             var card = this._spCurrentCard();
             var page = this._spCurrentPage();
             if (!card) return;
-            if (input && input.type === 'number' && (input.value === '' || !input.validity.valid)) return;
+            if (input?.type === 'number' && (input.value === '' || !input.validity.valid)) return;
             var model = this._spEnsureModel(), before = clone(model.config), oldSize = card.size;
             var get = id => screenElement(id);
             var barRefs = [];
@@ -1179,7 +1181,7 @@
                     var selectedControl = this._spEnsureModel().choices.find(function(choice) {
                         return choiceRef(choice) === card.controlRef;
                     });
-                    var controlType = String(selectedControl && selectedControl.type || '').toLowerCase();
+                    var controlType = String(selectedControl?.type || '').toLowerCase();
                     if (controlType === 'switch' || controlType === 'action' || controlType === 'number') card.display = controlType;
                 }
                 if (card.kind === 'motor') motorFields.forEach(function(pair) { card[pair[1]] = Number(get('sp-motor-' + pair[0]).value); });
@@ -1194,7 +1196,7 @@
                     var rect = this._spPresetRect(card, page);
                     if (card.editorLocked || !this._spCanPlace(page, card, rect)) {
                         model.config = before;
-                        this._spSetLayoutError('请检查位置锁和剩余空间'); return;
+                        this._spSetLayoutError('检查位置锁和空间'); return;
                     }
                     card.rect = rect; page.layoutMode = 'canvas';
                 }
@@ -1213,7 +1215,7 @@
                 document.querySelectorAll('[data-sp-layout-mode]').forEach(function(button) { button.classList.toggle('is-active', button.dataset.spLayoutMode === page.layoutMode); });
                 this._spLoadVisibleHistories(page);
                     var validation = this._spValidateConfig(this._spEnsureModel().config);
-                screenElement('sp-validation-summary').textContent = validation.errors.length ? validation.errors.length + ' 项需要处理' : '修改已加入草稿';
+                screenElement('sp-validation-summary').textContent = validation.errors.length ? validation.errors.length + ' 项需要处理' : '已加入草稿';
             }
         },
 
@@ -1230,7 +1232,7 @@
         async _spApplyTemplate() {
             if (this._spPageLocked()) return;
             var page = this._spCurrentPage();
-            if (page.cards.length > 0 && !await FBConfirm({ message: '按模板重新排版？绑定保留。' })) return;
+            if (page.cards.length > 0 && !await FBConfirm({ message: '按模板排版并保留绑定？' })) return;
             this._spMutate(() => { page.layoutMode = 'template'; this._spLayoutTemplatePage(page); });
         },
 
@@ -1282,7 +1284,7 @@
                 if (previous && (previous.loading ? previous.loadId === loadId : Date.now() - previous.loadedAt < 8000)) return;
                 var request = Object.assign({}, previous || { points: [] }, { loading: true, loadId: loadId });
                 model.histories[ref] = request;
-                var getter = typeof apiGetFresh === 'function' ? apiGetFresh : apiGet;
+                var getter = freshGetter();
                 getter('/api/periph-exec/history', { sourceRef: ref }).then(response => response?.success && response.data, () => null).then(data => {
                     if (!active() || model.histories[ref] !== request) return;
                     var entry = model.histories[ref] = Object.assign({}, data || previous || { points: [] },
@@ -1307,7 +1309,7 @@
 
         _spConflictMessage(revision) {
             var version = revision === undefined ? '' : '（版本 ' + revision + '）';
-            this._spSetMessage('设备配置已更新' + version + '，草稿冲突。请先导出草稿，再刷新核对。', 'error');
+            this._spSetMessage('设备配置已更新' + version + '，草稿冲突，请导出后刷新核对', 'error');
         },
 
         _spReadApplication(state) {
@@ -1333,7 +1335,7 @@
                 this._spRefreshWeather(true);
             }
             if (notify) Object.keys(model.histories).forEach(function(ref) { model.histories[ref].loadedAt = 0; });
-            var getter = typeof apiGetFresh === 'function' ? apiGetFresh : apiGet;
+            var getter = freshGetter();
             return getter('/api/screen-panel/state').then((response) => {
                 if (!active()) return null;
                 if (response?.success && response.data) {
@@ -1353,7 +1355,7 @@
                 if (this.currentPage === 'screen-panel' && !error?._pageAborted) {
                     this._spRenderPreview();
                 }
-                if (notify && !error?._pageAborted) this._spSetMessage('刷新失败，保留上次数据', 'error');
+                if (notify && !error?._pageAborted) this._spSetMessage('刷新失败，保留旧数据', 'error');
                 return null;
             });
         },
@@ -1400,14 +1402,14 @@
                 if (!parsed || typeof parsed !== 'object') throw new Error('JSON 对象无效');
                 if (parsed.storageVersion !== undefined && Number(parsed.storageVersion) !== 1) throw new Error('不支持的存储版本');
                 var rawConfig = parsed.config && typeof parsed.config === 'object' ? parsed.config : parsed;
-                if (Number(rawConfig.schemaVersion || 1) !== 1) throw new Error('不支持的布局 schemaVersion');
+                if (Number(rawConfig.schemaVersion || 1) !== 1) throw new Error('布局版本不支持');
                 var added = parsed.pageTemplate;
                 if (added !== undefined) {
                     if (!added || parsed !== rawConfig || parsed.pages !== undefined || !Array.isArray(added.cards))
                         throw new Error('单页格式无效');
                     rawConfig = { pages: [added] };
                 }
-                if (!Array.isArray(rawConfig.pages) || rawConfig.pages.length === 0) throw new Error('布局至少需要一页');
+                if (!Array.isArray(rawConfig.pages) || rawConfig.pages.length === 0) throw new Error('至少保留一个页面');
                 rawConfig.pages.forEach(function(page) {
                     if (!page || !Array.isArray(page.cards)) throw new Error('页面组件格式无效');
                     page.cards.forEach(function(card) {
@@ -1527,21 +1529,22 @@
             var response;
             function checked(result) {
                 if (!result || result.success === false) {
-                    var error = new Error(result && (result.error || result.message) || '保存失败');
-                    error.status = result && result.code; error.data = result; throw error;
+                    var error = new Error(result?.error || result?.message || '保存失败');
+                    error.status = result?.code; error.data = result; throw error;
                 }
                 return result;
             }
+            const readConfig = async () => checked(await freshGetter()('/api/screen-panel/config', { photo: 1, _t: Date.now() }));
+            const postConfig = async () => checked(await apiPostJson('/api/screen-panel/config', { expectedRevision, config: cleanConfig }));
             try {
                 try {
-                    response = checked(await apiPostJson('/api/screen-panel/config', { expectedRevision: expectedRevision, config: cleanConfig }));
+                    response = await postConfig();
                 } catch (error) {
                     if (!active() || !error || error.status !== 409) throw error;
-                    var getter = typeof apiGetFresh === 'function' ? apiGetFresh : apiGet;
-                    var latest = checked(await getter('/api/screen-panel/config', { photo: 1, _t: Date.now() }));
+                    var latest = await readConfig();
                     if (!active()) return false;
                     var current = latest.data;
-                    if (!current || !current.config || !Number.isInteger(current.revision) || current.revision < 1 || model.deviceMac !== deviceMac) throw error;
+                    if (!current?.config || !Number.isInteger(current.revision) || current.revision < 1) throw error;
                     var remoteConfig = sanitizeConfig(current.config, model.choices);
                     var merged = helpers.mergeConfig(baseConfig, cleanConfig, remoteConfig);
                     if (merged.conflicts.length) {
@@ -1555,16 +1558,13 @@
                     if (layoutBytes(cleanConfig, current.revision) > 20 * 1024) throw new Error('布局超过 20 KiB，请减少组件');
                     expectedRevision = current.revision;
                     // A lost response may be retried even though the first save succeeded.
-                    response = helpers.configEqual(cleanConfig, remoteConfig) ? latest : checked(await apiPostJson('/api/screen-panel/config', {
-                        expectedRevision: expectedRevision, config: cleanConfig
-                    }));
+                    response = helpers.configEqual(cleanConfig, remoteConfig) ? latest : await postConfig();
                 }
                 if (!active()) return false;
                 var data = response.data || {};
                 var saved = data.config && sanitizeConfig(data.config, model.choices);
                 if (!saved || helpers.hasScreenStyle(baseConfig) || helpers.hasScreenStyle(cleanConfig)) {
-                    var read = typeof apiGetFresh === 'function' ? apiGetFresh : apiGet;
-                    var result = checked(await read('/api/screen-panel/config', { photo: 1, _t: Date.now() })).data;
+                    var result = (await readConfig()).data;
                     if (!active()) return false;
                     if (!result?.config || result.persisted === false || !Number.isInteger(data.revision) ||
                         data.revision < 1 || result.revision !== data.revision) throw new Error('版本回读失败，已保留草稿');
@@ -1589,7 +1589,7 @@
                 model.undo = [];
                 model.redo = [];
                 if (model.dirty) this._spPersistDraftSoon(); else this._spClearDraft();
-                this._spSetMessage(model.dirty ? '已保存，新修改仍在草稿' : data.application?.pendingRestart ? '已保存，重启后生效' : '已保存', 'success');
+                this._spSetMessage(model.dirty ? '已保存，另有新草稿' : data.application?.pendingRestart ? '已保存，重启后生效' : '已保存', 'success');
                 this._spRenderAll();
                 return true;
             } catch (error) {
@@ -1612,7 +1612,7 @@
             var loadId = model.loadId = (model.loadId || 0) + 1;
             this._spSetupEvents();
             this._spSetMessage('');
-            var getter = options.noCache === true && typeof apiGetFresh === 'function' ? apiGetFresh : apiGet;
+            var getter = options.noCache === true ? freshGetter() : apiGet;
             var requests = [
                 getter('/api/screen-panel/config', { photo: 1 }),
                 this._spLoadAllChoices(getter),
@@ -1620,7 +1620,7 @@
                 getter('/api/screen-panel/state'),
                 getter('/api/periph-exec/history/config'),
                 getter('/api/screen-panel/weather'),
-                (typeof apiGetFresh === 'function' ? apiGetFresh : apiGet)('/api/network/status', { _t: Date.now() })
+                freshGetter()('/api/network/status', { _t: Date.now() })
             ];
             return Promise.allSettled(requests).then((results) => {
                 if (loadId !== model.loadId) return null;

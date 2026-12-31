@@ -211,6 +211,7 @@ struct ScreenPanelSnapshot {
     std::array<std::array<char, 41>, MAX_BOTTOM_NAV_PAGES> bottomNavPageIds{};
     ScreenPanelSlice<ScreenPanelCardSnapshot, MAX_CARDS> cards{};
     uint8_t photoPage = UINT8_MAX;
+    uint8_t photoWidth = 48;
     const uint16_t* photo = nullptr;  // Owned by storage, only allocated for a configured page.
     ScreenPanelStorage storage;
 };

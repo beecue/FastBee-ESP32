@@ -877,7 +877,7 @@ function syncDirectRuntimeModules() {
         // Editor-local state only. Keep historyDraft, deviceMac and other wire/storage keys intact.
         'weatherDirty', 'historyDirty', 'configConflict', 'orderPointer', 'propertyMode', 'flushDraft',
         'layoutSaving', 'recoverableDraft', 'inspectorEdit', 'suppressClickUntil', 'globalProperties', 'toolSection', 'loadId',
-        'appIcons', 'pageIcon', 'displayParams', 'validPhoto', 'hasScreenStyle', 'validHex', 'colorKeys', 'parseColor', 'checkStyle', 'safeId',
+        'appIcons', 'pageIcon', 'displayParams', 'photoSizes', 'layoutBytes', 'validPhoto', 'hasScreenStyle', 'validHex', 'colorKeys', 'parseColor', 'checkStyle', 'safeId',
         'freePixels', 'cardClipboard', 'historyFrame', 'stateRequest', 'autoSleepDelaySeconds',
         'groupIds', 'groupPage', 'marquee', 'rowSpan', 'colSpan', 'rowHeight', 'contentHeight',
         'isApp', 'multi', 'expanded', 'original', 'changes', 'element', 'ratio'

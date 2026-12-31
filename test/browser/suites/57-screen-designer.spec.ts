@@ -60,7 +60,7 @@ async function capture(page: Page, id: number, selector?: string) {
     comparison + '<h2>界面与布局</h2><main>' + entries + '</main></html>');
 }
 
-async function open(page: Page, pages: object[] = []) {
+async function open(page: Page, pages: object[] = [], photoWidth?: number) {
   expect(['127.0.0.1', '127.0.0.2', 'localhost', '[::1]']).toContain(new URL(page.url()).hostname);
   expect(new URL(page.url()).origin).toBe(new URL(env.baseURL).origin);
   expect((await page.request.post('/api/test/smart-panel-reset')).ok()).toBeTruthy();
@@ -82,7 +82,7 @@ async function open(page: Page, pages: object[] = []) {
   await page.route(/\/api\/screen-panel\/(config|state)(?:\?|$)/, async route => {
     if (route.request().method() !== 'GET') return route.continue();
     const response = await route.fetch(), json = await response.json();
-    json.data.capabilities = { ...json.data.capabilities, palette: true, pixelArt: true, photo: true };
+    json.data.capabilities = { ...json.data.capabilities, palette: true, pixelArt: true, photo: true, photoWidth };
     if (json.data.items) {
       json.data.items[temp].value = '24.8';
       Object.assign(json.data.items, {
@@ -503,6 +503,43 @@ test('WEB-PANEL-DESIGN-14 彩色背景限量上传、回读、撤销及旧设备
   expect(writes).toEqual(['/api/screen-panel/config']);
   await expect(picker).toHaveCount(0);
 });
+
+for (const [width, height, length] of [[120,72,5760],[144,88,8448],[180,104,12480]]) {
+  test('WEB-PANEL-DESIGN-15 按设备预算编码并回读 ' + width, async ({ authPage: page }) => {
+    const home = scene('home', '实验室', [room[0]], 800, 480);
+    home.cards[0].rect = { x: 24, y: 24, w: 212, h: 152 };
+    await open(page, [home], width);
+    await page.locator('#sp-properties-toggle').click();
+    await palette(page);
+    const picker = page.locator('#sp-photo');
+    const png = await page.evaluate(() => {
+      const c = document.createElement('canvas');
+      c.width = 800;
+      c.height = 480;
+      const ctx = c.getContext('2d')!;
+      ctx.fillStyle = '#0080ff';
+      ctx.fillRect(0, 0, 800, 480);
+      ctx.fillStyle = '#ff0000';
+      ctx.fillRect(400, 0, 400, 480);
+      return c.toDataURL().split(',')[1];
+    });
+    await picker.setInputFiles({ name: 'hd.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64') });
+    const preview = page.locator(canvas + ' > canvas[width="' + width + '"][height="' + height + '"]');
+    await expect(preview).toHaveCount(1);
+    expect(await preview.evaluate((el: HTMLCanvasElement) => {
+      const ctx = el.getContext('2d')!;
+      return [0, el.width - 1].map(x => Array.from(ctx.getImageData(x, 0, 1, 1).data));
+    })).toEqual([[0,76,144,255],[144,0,0,255]]);
+    const photo = await page.evaluate(() => (window as any).AppState._spModel.config.pages[0].photo);
+    expect(photo).toHaveLength(length);
+    await page.locator('#sp-save-config').click();
+    await expect(page.locator('#sp-dirty-state')).toHaveText('已保存');
+    const {data} = await (await page.request.get('/api/screen-panel/config?photo=1')).json();
+    expect(data.config.pages[0].photo).toBe(photo);
+    const compact = await (await page.request.get('/api/screen-panel/config')).json();
+    expect(typeof compact.data.config.pages[0].photo).toBe('number');
+  });
+}
 
 test('WEB-PANEL-DESKTOP 应用桌面可编辑、预览只切页、保存后目标不变', async ({ authPage: page }) => {
   await open(page, [scene('home', '智能家居', room), scene('trend', '环境趋势', dial),

@@ -79,7 +79,13 @@ std::vector<uint16_t> renderStripes(const ScreenPanelSnapshot& snapshot, uint8_t
     assert(memory.pixels == bootFrame);
     memory.rows = 0;
 #endif
-    if (preview) {
+    if (preview && snapshot.photoWidth == 180) {
+        assert(renderer.editHit(snapshot,208,80)==0);
+        auto& edit = renderer.editor;
+        edit.begin(snapshot.revision,snapshot.activePageIndex,0,208,80);
+        assert(renderer.dragEdit(snapshot,179,280,-1,120) && edit.positioned);
+        assert(!edit.input(true,-1,false) && !edit.input(false,-1,false) && edit.canSave());
+    } else if (preview) {
         // The persisted photo fixture has already exchanged slots 0 and 1.
         assert(renderer.editHit(snapshot, 208, 250) == 1 && renderer.editHit(snapshot, 408, 250) == 0);
         renderer.editor.begin(snapshot.revision, snapshot.activePageIndex, 0);

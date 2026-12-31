@@ -64,15 +64,6 @@
             systemActionId: kind, ...CARD_DEFAULTS[kind] };
     });
     var THEME_IDS = ['dark', 'light', 'high-contrast'];
-    var WIRE_KINDS = {
-        data: ['value', 'status', 'gauge', 'bar'],
-        chart: ['line', 'bar'],
-        control: ['switch', 'action', 'number', 'motor'],
-        system: ['action', 'slider', 'select', 'switch'],
-        clock: ['clock'],
-        weather: ['weather'],
-        'page-link': ['navigation']
-    };
 
     function uiBackgroundPreset(value) {
         if (value === 'soft-gradient') return 'gradient';
@@ -95,25 +86,27 @@
     }
 
     function uiCardKind(card) {
-        var kind = String(card && card.kind || 'data');
-        var visual = String(card && (card.visualType || card.displayMode) || '');
+        var kind = String(card.kind || 'data');
+        var visual = String(card.visualType || card.displayMode || '');
         if (kind === 'control' && visual === 'motor') return 'motor';
         if (kind === 'chart') return visual === 'bar' ? 'bar' : 'line';
         if (kind === 'system') {
-            var action = String(card && card.systemActionId || 'restart').toLowerCase();
+            var action = String(card.systemActionId || 'restart').toLowerCase();
             return SYSTEM_ACTION_KINDS.includes(action) ? action : 'restart';
         }
         if (kind === 'data' && ['status', 'gauge', 'bar'].includes(visual)) return visual;
-        if (CARD_DEFAULTS[kind]) return kind;
+        if (Object.hasOwn(CARD_DEFAULTS, kind)) return kind;
         return 'data';
     }
 
     function isSupportedCardInput(card) {
         if (!card || typeof card !== 'object') return false;
-        if (CARD_DEFAULTS[card.kind]) return true;
-        var visual = String(card.visualType || card.displayMode || '');
-        return !!(WIRE_KINDS[card.kind] && WIRE_KINDS[card.kind].includes(visual) &&
-            (card.kind !== 'system' || SYSTEM_ACTION_KINDS.indexOf(String(card.systemActionId || '').toLowerCase()) >= 0));
+        // Only these two wire kinds lack UI defaults and need a separate check.
+        if (Object.hasOwn(CARD_DEFAULTS, card.kind)) return true;
+        const visual = card.visualType || card.displayMode;
+        if (card.kind === 'chart') return visual === 'line' || visual === 'bar';
+        return card.kind === 'system' && ['action', 'slider', 'select', 'switch'].includes(visual) &&
+            SYSTEM_ACTION_KINDS.includes(String(card.systemActionId || '').toLowerCase());
     }
 
     function clone(value) {
@@ -193,7 +186,7 @@
         config.displayRef = config.displayRef || null;
         config.settings = { ...fallback.settings, ...config.settings };
         delete config.settings.accentId;
-        if (THEME_IDS.indexOf(String(config.settings.themeId || '')) < 0) config.settings.themeId = 'dark';
+        if (!THEME_IDS.includes(config.settings.themeId)) config.settings.themeId = 'dark';
         config.settings.background = { ...fallback.settings.background, ...config.settings.background };
         config.settings.background.presetId = uiBackgroundPreset(config.settings.background.presetId);
         if (!Array.isArray(config.pages) || config.pages.length === 0) config.pages = clone(fallback.pages);
@@ -202,7 +195,7 @@
             normalized.id = String(normalized.id || safeId('page'));
             normalized.title = String(normalized.title || ('页面 ' + (index + 1))).slice(0, 64);
             normalized.layoutId = uiLayoutId(normalized.layoutId);
-            if (normalized.themeId !== undefined && THEME_IDS.indexOf(String(normalized.themeId)) < 0) delete normalized.themeId;
+            if (!THEME_IDS.includes(normalized.themeId)) delete normalized.themeId;
             if (normalized.background && typeof normalized.background === 'object') {
                 normalized.background = { presetId: uiBackgroundPreset(normalized.background.presetId) };
             }
@@ -215,6 +208,7 @@
             normalized.canvas.height = clamp(Math.round(finiteNumber(normalized.canvas.height, 480)), 128, 2048);
             normalized.rotation = [90, 180, 270].includes(Number(normalized.rotation)) ? Number(normalized.rotation) : 0;
             normalized.cards = Array.isArray(normalized.cards) ? normalized.cards.map(function(card) {
+                card = card || {};
                 var kind = uiCardKind(card);
                 var item = {
                     sourceRef: '', controlRef: '', initialValue: 0,
@@ -226,7 +220,7 @@
                 item.title = String(item.title || CARD_DEFAULTS[kind].title).slice(0, 64);
                 item.unit = String(item.unit || '').slice(0, 16);
                 item.precision = clamp(Math.round(finiteNumber(item.precision, 1)), 0, 6);
-                item.display = String(card && (card.display || card.visualType || card.displayMode) || item.display || CARD_DEFAULTS[kind].display);
+                item.display = String(card.display || card.visualType || card.displayMode || CARD_DEFAULTS[kind].display);
                 if (kind === 'line') item.display = 'recent10';
                 if (kind === 'page-link') item.display = 'page-link';
                 if (SYSTEM_ACTION_KINDS.includes(kind)) {
@@ -237,11 +231,11 @@
                 if (kind === 'volume') delete item.actionValue;
                 item.targetPageId = String(item.targetPageId || item.pageId || '');
                 // Older wire cards could omit requireConfirmation (firmware default false).
-                item.confirm = card && card.confirm !== undefined ? card.confirm === true :
-                    card && card.requireConfirmation !== undefined ? card.requireConfirmation === true :
+                item.confirm = card.confirm !== undefined ? card.confirm === true :
+                    card.requireConfirmation !== undefined ? card.requireConfirmation === true :
                     kind === 'motor' && card.kind === 'control' ? false : item.confirm === true;
-                item.min = finiteNumber(card && card.min !== undefined ? card.min : card && card.rangeMin, 0);
-                item.max = finiteNumber(card && card.max !== undefined ? card.max : card && card.rangeMax, 100);
+                item.min = finiteNumber(card.min !== undefined ? card.min : card.rangeMin, 0);
+                item.max = finiteNumber(card.max !== undefined ? card.max : card.rangeMax, 100);
                 item.step = finiteNumber(item.step, 1);
                 item.initialValue = finiteNumber(item.initialValue, item.min);
                 item.sourceRefs = Array.isArray(item.sourceRefs) ? item.sourceRefs.map(String) : [];
@@ -254,7 +248,7 @@
                     };
                 }
                 // The wire format stores rectangles, not editor size presets.
-                item.size = ['small', 'wide', 'large', 'custom'].indexOf(card && card.size) >= 0
+                item.size = ['small', 'wide', 'large', 'custom'].includes(card.size)
                     ? card.size : item.rect ? 'custom' : CARD_DEFAULTS[kind].size;
                 return item;
             }) : [];
@@ -347,7 +341,7 @@
                     })
                 };
                 copyStyle(cleanPage, page, ['palette', 'pixelArt', 'photo']);
-                if (THEME_IDS.indexOf(String(page.themeId || '')) >= 0) cleanPage.themeId = String(page.themeId);
+                if (THEME_IDS.includes(page.themeId)) cleanPage.themeId = page.themeId;
                 if (page.background && page.background.presetId) {
                     cleanPage.background = { presetId: wireBackgroundPreset(page.background.presetId) };
                 }
@@ -477,7 +471,7 @@
         var requested = String(iconId || '').toLowerCase();
         var normalized = requested || String(condition || '').toLowerCase();
         var glyph = '&#9675;';
-        if (/clear-night|night|moon/.test(normalized)) glyph = '&#9790;';
+        if (/night|moon/.test(normalized)) glyph = '&#9790;';
         else if (/thunder|storm|lightning/.test(normalized)) glyph = '&#9889;';
         else if (/rain|shower|雨/.test(normalized)) glyph = '&#9748;';
         else if (/snow|雪|cold/.test(normalized)) glyph = '&#10052;';
@@ -803,20 +797,17 @@
         var errors = [];
         var cardCount = 0;
         if (!Array.isArray(config.pages) || !config.pages.length) return { errors: ['至少保留一个页面'], cardCount };
-        if (hasScreenStyle(config) && !model.capabilities?.palette) errors.push('当前设备不支持自定义配色');
+        if (hasScreenStyle(config) && !model.capabilities?.palette) errors.push('设备不支持自定义配色');
         if (!model.capabilities?.pixelArt && config.pages.some(page => page.pixelArt || page.cards.some(card => card.pixelArt))) {
-            errors.push('当前设备不支持点阵图片');
+            errors.push('设备不支持点阵图');
         }
         checkStyle(config.settings, false, errors);
-        config.pages.forEach(page => {
-            checkStyle(page, false, errors);
-            page.cards.forEach(card => checkStyle(card, true, errors));
-        });
-        if (!Number.isInteger(config.settings.idleSleepSeconds) || config.settings.idleSleepSeconds < 0 || config.settings.idleSleepSeconds > 86400) errors.push('自动息屏时间须为 0 到 86400 秒');
-        if (!Number.isInteger(config.settings.controlConfirmIdleSeconds) || config.settings.controlConfirmIdleSeconds < 15 || config.settings.controlConfirmIdleSeconds > 600) errors.push('操作确认间隔须为 15 到 600 秒');
+        const {idleSleepSeconds, controlConfirmIdleSeconds} = config.settings;
+        if (!Number.isInteger(idleSleepSeconds) || idleSleepSeconds < 0 || idleSleepSeconds > 86400) errors.push('自动息屏限 0–86400 秒');
+        if (!Number.isInteger(controlConfirmIdleSeconds) || controlConfirmIdleSeconds < 15 || controlConfirmIdleSeconds > 600) errors.push('确认间隔限 15–600 秒');
         if (config.pages.length > limits.maxPages) errors.push('页面上限 ' + limits.maxPages);
         var photos = config.pages.filter(page => page.photo !== undefined);
-        if (photos.length && (!model.capabilities?.photo || photos.length > 1 || !validPhoto(photos[0].photo)))
+        if (photos.length && (!model.capabilities?.photo || photos.length > 1 || !validPhoto(photos[0].photo, model.capabilities.photoWidth || 48)))
             errors.push('仅支持一张有效彩色背景');
         var pageIds = Object.create(null);
         var cardIds = Object.create(null);
@@ -828,6 +819,7 @@
             if (!validIdentifier(id) || !config.pages.some(function(page) { return page.id === id; })) errors.push('底栏页面引用无效：' + id);
         });
         config.pages.forEach((page) => {
+            checkStyle(page, false, errors);
             if (!validIdentifier(page.id)) errors.push('页面 ID 格式无效：' + page.id);
             if (pageIds[page.id]) errors.push('页面 ID 重复：' + page.id);
             pageIds[page.id] = true;
@@ -836,6 +828,7 @@
             context._spEnsurePageRects(page, config);
             var size = context._spReferenceSize(page, config);
             page.cards.forEach((card, index) => {
+                checkStyle(card, true, errors);
                 var label = '“' + page.title + ' / ' + (card.title || CARD_LABELS[card.kind]) + '”';
                 var rect = card.rect || {};
                 var interactive = ['control', 'motor', 'page-link'].concat(SYSTEM_ACTION_KINDS).includes(card.kind);
@@ -867,7 +860,7 @@
                         return findChoice(model.choices, ref);
                     });
                     if (seriesChoices.some(function(choice) { return !isNumericChoice(choice); }) ||
-                        seriesChoices.some(function(choice) { return String(choice && choice.unit || '') !== String(seriesChoices[0] && seriesChoices[0].unit || ''); })) {
+                        seriesChoices.some(function(choice) { return String(choice?.unit || '') !== String(seriesChoices[0]?.unit || ''); })) {
                         errors.push(label + '对比需同单位数值');
                     }
                 }
@@ -875,13 +868,13 @@
                     // A missing reference is an inert layout. Never silently drop a stale binding.
                     if (model.capabilities?.motorControls === false || card.controlRef && !model.choices.some(function(choice) {
                         return isMotorChoice(choice) && choiceRef(choice) === card.controlRef;
-                    })) errors.push(label + '请选择可用的 Modbus 电机');
+                    })) errors.push(label + '请选择 Modbus 电机');
                     ['motorSpeed', 'motorPulse', 'motorSpeedStep', 'motorPulseStep'].forEach(function(key) {
                         var value = card[key]; if (!Number.isInteger(value) || value < (key.endsWith('Step') ? 1 : 0) || value > 65535) errors.push(label + '电机参数无效');
                     });
                 }
                 if (['gauge', 'bar'].includes(card.kind) && !(Number(card.max) > Number(card.min))) {
-                    errors.push(label + '量程上限必须大于下限');
+                    errors.push(label + '量程上限须大于下限');
                 }
                 if (card.kind === 'control' && !card.controlRef) errors.push(label + '未选择控制项');
                 if (card.kind === 'control' && card.controlRef && !model.choices.some(function(choice) {
@@ -911,13 +904,13 @@
                 if (card.kind === 'brightness' && !(Number(card.actionValue) >= 0 && Number(card.actionValue) <= 100)) errors.push(label + '亮度范围 0–100');
 /* jc-still:start */                if (card.kind === 'jc-snapshot') {
                     if (!context._spSystemActionSupport(card.kind)) errors.push('当前设备不支持本机拍照');
-                    if (++snapshotCount > 1) errors.push('仅允许一个本机拍照按钮');
+                    if (++snapshotCount > 1) errors.push('本机拍照限一个');
                     if (card.confirm) errors.push('本机拍照自带触屏确认');
                 }
                 if (card.kind === 'voice-chat' && !context._spSystemActionSupport(card.kind))
                     errors.push('当前设备不支持 AI 语音');/* jc-still:end */
-                if (card.kind === 'restart' && config.settings.allowSystemRestart !== true) errors.push(label + '需要先开启重启许可');
-                if (card.kind === 'restart' && card.confirm !== true) errors.push(label + '必须开启执行前二次确认');
+                if (card.kind === 'restart' && config.settings.allowSystemRestart !== true) errors.push(label + '请先开启重启许可');
+                if (card.kind === 'restart' && card.confirm !== true) errors.push(label + '须开启二次确认');
                 for (var compare = index + 1; compare < page.cards.length; compare++) {
                     if (rectsOverlap(rect, page.cards[compare].rect || {})) errors.push(label + '与“' + (page.cards[compare].title || CARD_LABELS[page.cards[compare].kind]) + '”重叠');
                 }
@@ -933,8 +926,10 @@
     }
 
     var colorKeys = ['background', 'card', 'text', 'accent'];
-    function validPhoto(data) {
-        return typeof data === 'string' && /^[A-Za-z0-9+/]{6144}$/.test(data);
+    const photoSizes = [[180,104,12480],[144,88,8448],[120,72,5760],[48,32,6144]];
+    function validPhoto(data, limit = 180) {
+        return typeof data === 'string' && /^[A-Za-z0-9+/]+$/.test(data) &&
+            photoSizes.find(([w,,length]) => w <= limit && data.length === length);
     }
     function hasScreenStyle(config) {
         return !!config.settings.palette || config.pages.some(page => page.palette || page.photo || page.pixelArt ||
@@ -951,7 +946,7 @@
         var colors = item.palette;
         if (colors !== undefined && (!colors || typeof colors !== 'object' || Array.isArray(colors) ||
             Object.keys(colors).some(key => !colorKeys.includes(key) || !validHex(colors[key])))) {
-            errors.push('颜色必须使用 #RRGGBB 格式');
+            errors.push('颜色格式为 #RRGGBB');
         }
         if ((item.highAt !== undefined || item.highColor !== undefined) &&
             (!component || !['data','bar','gauge'].includes(item.kind) || item.sourceRefs?.length ||
@@ -966,7 +961,7 @@
         return '#' + parts.map(value => Number(value).toString(16).padStart(2, '0')).join('');
     }
     var helpers = {
-        appIcons, isApp, validPhoto,
+        appIcons, isApp, validPhoto, photoSizes,
         hasScreenStyle,
         validHex,
         colorKeys,
@@ -1099,7 +1094,7 @@
             var units = sources.map(function(ref) {
                 var series = (state.series || []).find(function(item) { return item.sourceRef === ref; }) || {};
                 var choice = choices.find(function(item) { return choiceRef(item) === ref; });
-                return String(series.unit !== undefined ? series.unit : choice && choice.unit || '');
+                return String(series.unit !== undefined ? series.unit : choice?.unit || '');
             });
             return '<div class="sp-bar-series">' + sources.map((ref, index) => {
                 var series = (state.series || []).find(function(item) { return item.sourceRef === ref; }) || {};
@@ -1339,7 +1334,7 @@
                     this._spWeatherStatus(response.data);
                     if (!(i ? response.data.pending : response.data.accepted)) return;
                 }
-                this._spSetMessage('请稍后重载配置', 'error');
+                this._spSetMessage('请重载配置', 'error');
             } catch (error) { if (!auto && active()) this._spSetMessage(error.data?.error || error.message, 'error'); }
             finally {
                 if (!auto && active()) this._spWeatherStatus(model.weatherStatus);
@@ -1370,7 +1365,7 @@
             var sources = Array.from(new Set(model.config.pages.flatMap(page => page.cards
                 .filter(card => card.kind === 'line' && card.sourceRef !== 'system.wifiRssi')
                 .map(card => card.sourceRef).filter(Boolean))));
-            if (sources.length && !model.historyConfig) validation.errors.push('设备未提供最近记录设置');
+            if (sources.length && !model.historyConfig) validation.errors.push('不支持最近记录');
             if (history && sources.length) {
                 history.sourceAllowlist = history.enabled && !history.sourceAllowlist.length ? [] : Array.from(new Set(history.sourceAllowlist.concat(sources)));
                 history.enabled = true;
@@ -1417,8 +1412,8 @@
         },
 
         _spWeatherPayload() {
-            var model = this._spEnsureModel(), get = function(id) { return screenElement(id); };
-            var payload = { expectedRevision: model.weather && model.weather.revision, enabled: get('sp-weather-enabled').checked,
+            var model = this._spEnsureModel(), get = screenElement;
+            var payload = { expectedRevision: model.weather?.revision, enabled: get('sp-weather-enabled').checked,
                 location: get('sp-weather-location').value.trim(), intervalSeconds: Number(get('sp-weather-interval').value),
                 legacySourceId: get('sp-weather-legacy').value };
             if (model.weather?.provider) payload.provider = get('sp-weather-provider').value;

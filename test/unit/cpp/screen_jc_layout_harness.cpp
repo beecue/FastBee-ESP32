@@ -191,9 +191,33 @@ int main(int argc, char** argv) {
                 for (int shift : {18,12,6,0}) rgb += alphabet[(value >> shift) & 63];
             }
         }
+        static_assert(ScreenPhoto::maxWidth(false,720896) == 120);
+        static_assert(ScreenPhoto::maxWidth(false,2031616) == 144);
+        static_assert(ScreenPhoto::maxWidth(true,0) == 180);
+        const bool hd = mode.find("-hd-") != std::string::npos;
+        if (hd) {
+            for (const int w : {120,144,180}) {
+                auto token = std::string("hd") + std::to_string(w);
+                rgb = readFile(token.c_str());
+                const auto rgba = readFile((token + ".raw").c_str());
+                std::vector<uint16_t> decoded(w * ScreenPhoto::heightForWidth(w) + 2, 0xbeef);
+                assert(!ScreenPhoto::decode(rgb.data(),rgb.size()-1));
+                assert(!ScreenPhoto::decode(rgb.data(),rgb.size()+1));
+                auto damaged = rgb;
+                damaged.back() = '=';
+                assert(!ScreenPhoto::decode(damaged.data(),damaged.size()));
+                assert(ScreenPhoto::decode(rgb.data(),rgb.size(),decoded.data()+1));
+                assert(decoded.front()==0xbeef && decoded.back()==0xbeef);
+                assert(rgba.size()==(decoded.size()-2)*4);
+                for (size_t i=0; i<rgba.size(); i+=4) {
+                    const auto* c = reinterpret_cast<const uint8_t*>(rgba.data()+i);
+                    assert(c[3]==255 && decoded[i/4+1]==((c[0]<<8)|(c[1]<<3)|(c[2]>>3)));
+                }
+            }
+        }
         auto original = readFile("desktop-envelope.json");
         g_mockFiles[path] = original.c_str();
-        if (mode == "photo-save") {
+        if (mode == "photo-save" || mode == "photo-hd-save") {
             assert(manager.initialize());
             auto before = g_mockFiles;
             auto page = input["pages"][4].as<JsonObject>();
@@ -212,9 +236,18 @@ int main(int argc, char** argv) {
             std::string binding = page["cards"][0]["pageId"].as<std::string>();
             assert(!applyAppSwap(input, {2,4,0,0}) && !applyAppSwap(input, {2,4,0,99}));
             assert(!applyAppSwap(input, {2,0,0,1}));
-            assert(applyAppSwap(input, {2,4,0,1}));
-            assert(first != second && page["cards"][0]["rect"]["x"] == second && page["cards"][1]["rect"]["x"] == first);
-            assert(page["cards"][0]["pageId"] == binding);
+            assert(!applyAppSwap(input, {2,4,0,AppSwap::PLACE,999,555}));
+            assert(!applyAppSwap(input, {2,4,0,AppSwap::PLACE,310,216}));
+            assert(!applyAppSwap(input, {2,4,0,AppSwap::PLACE,113,216})); // 7 px
+            if (hd) {
+                assert(applyAppSwap(input, {2,4,0,AppSwap::PLACE,127,24}));
+                assert(page["cards"][0]["rect"]["x"] == 127 && page["cards"][0]["rect"]["y"] == 24);
+                assert(page["cards"][0]["rect"]["w"] == 192 && page["cards"][0]["pageId"] == binding);
+            } else {
+                assert(applyAppSwap(input, {2,4,0,1}));
+                assert(first != second && page["cards"][0]["rect"]["x"] == second && page["cards"][1]["rect"]["x"] == first);
+                assert(page["cards"][0]["pageId"] == binding);
+            }
             assert(manager.saveConfig(input.as<JsonVariantConst>(), 1, error) == Result::REVISION_CONFLICT);
             assert(g_mockFiles == before);
             if (manager.saveConfig(input.as<JsonVariantConst>(), 2, error) != Result::SAVED) {
@@ -224,7 +257,7 @@ int main(int argc, char** argv) {
             const auto& saved = g_mockFiles.at(path);
             JsonDocument stored;
             assert(!deserializeJson(stored, saved.c_str(), saved.length()));
-            assert(stored["storageVersion"] == 2 && stored["photo"] == rgb);
+            assert(stored["storageVersion"] == (hd ? 3 : 2) && stored["photo"] == rgb);
             assert(stored["config"]["pages"][4]["photo"].is<uint32_t>());
             std::ofstream output("photo-envelope.json", std::ios::binary);
             output.write(saved.c_str(), saved.length());
@@ -234,8 +267,8 @@ int main(int argc, char** argv) {
         }
         auto saved = readFile("photo-envelope.json");
         g_mockFiles[String(path) + ".bak"] = original.c_str();
-        const bool corrupt = mode == "photo-corrupt";
-        if (corrupt) saved.at(saved.find(rgb)) = 'A';  // valid syntax, different pixels
+        const bool corrupt = mode == "photo-corrupt" || mode == "photo-hd-corrupt";
+        if (corrupt) saved.at(saved.find(rgb)) = rgb[0] == 'A' ? 'B' : 'A';  // valid syntax, different pixels
         g_mockFiles[path] = saved.c_str();
         auto before = g_mockFiles;
         assert(manager.initialize());
@@ -266,8 +299,16 @@ int main(int argc, char** argv) {
         }
         assert(restoreLocalPhoto(projected, loaded.as<JsonVariantConst>()));
         assert(projected.as<JsonVariantConst>() == loaded.as<JsonVariantConst>());
-        assert(loaded["pages"][4]["cards"][0]["rect"]["x"] == input["pages"][4]["cards"][1]["rect"]["x"]);
         assert(snapshot.photoPage == 4 && snapshot.pages[4].canvas && snapshot.photo);
+        if (hd) {
+            assert(snapshot.photoWidth == 180 && loaded["pages"][4]["cards"][0]["rect"]["x"] == 127);
+#ifdef FASTBEE_TEST_JC_RASTER
+            renderPage(snapshot, "photo-hd");
+            renderPage(snapshot, "photo-drag", true);
+#endif
+            return 0;
+        }
+        assert(loaded["pages"][4]["cards"][0]["rect"]["x"] == input["pages"][4]["cards"][1]["rect"]["x"]);
         const auto* pixels = snapshot.photo;
         assert(pixels[0] == 0x9cd3 && pixels[1] == 0x0887);
         // Last pixel is RGB(163, 123, 222) before the desktop dimming.

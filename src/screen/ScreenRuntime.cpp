@@ -1447,18 +1447,24 @@ void runScreenTask() {
             if (editor.active() && !sleeping && !gesture.suppressUntilRelease) {
                 // Own the whole contact before mic, repeat, slider, swipe and
                 // action dispatch. A cancelled sample can never commit a drop.
-                const int hit = point.pressed ? renderer.editHit(*snapshot, point.x, point.y) : DesktopEditor::NO_ICON;
-                const int oldTarget = editor.target;
+                const int hit = renderer.editHit(*snapshot, point.x, point.y);
+                // Controllers report the final sampled coordinates on release.
+                // A missing drag sample must not turn a slide off Save into a tap.
+                if (!point.pressed && editor.contact != hit) editor.contact = DesktopEditor::NO_ICON;
+                if (!editor.pending() && !editor.conflict() &&
+                    !editor.current(snapshot->revision, snapshot->activePageIndex)) editor.invalidate();
                 const bool cancel = point.cancelled || renderedFaultFlags || renderRetryPending;
+                const bool redraw = point.pressed && !cancel && renderer.dragEdit(*snapshot, point.x, point.y, hit, now);
                 if (editor.input(point.pressed, hit, cancel)) {
                     const AppSwap move{editor.revision, static_cast<uint8_t>(editor.page),
-                        static_cast<uint8_t>(editor.source), static_cast<uint8_t>(editor.target)};
+                        static_cast<uint8_t>(editor.source), editor.positioned ? AppSwap::PLACE : static_cast<uint8_t>(editor.target),
+                        editor.x, editor.y};
                     String reason;
                     if (!ScreenPanelManager::instance().queueSetting("", 0, reason, &move))
                         editor.result = EditResult::Failed;
                 }
                 if (cancel) gesture.suppressUntilRelease = true;
-                if (cancel || oldTarget != editor.target || !point.pressed) forceRender = true;
+                if (cancel || redraw || !point.pressed) forceRender = true;
             } else
 #endif
             {
@@ -1719,7 +1725,8 @@ void runScreenTask() {
                     !state.refreshRequested.load(std::memory_order_acquire)) {
                     const int icon = renderer.editHit(*snapshot, gesture.startX, gesture.startY);
                     if (icon >= 0 && renderer.editHit(*snapshot, point.x, point.y) == icon) {
-                        editor.begin(snapshot->revision, snapshot->activePageIndex, icon);
+                        editor.begin(snapshot->revision, snapshot->activePageIndex, icon, gesture.startX, gesture.startY);
+                        editor.lastDraw = now;
                         renderer.setPressed(nullptr);
                         gesture = TouchGesture{};
                         controlSession.reset();

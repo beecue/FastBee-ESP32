@@ -73,12 +73,12 @@ const CRITICAL_REGRESSION_CONTRACTS = [
     {
         name: 'local desktop photos and touch drafts preserve the last committed layout',
         files: {
-            'test/browser/suites/57-screen-designer.spec.ts': ['WEB-PANEL-DESIGN-14', '#sp-photo',
+            'test/browser/suites/57-screen-designer.spec.ts': ['WEB-PANEL-DESIGN-14', 'WEB-PANEL-DESIGN-15', 'expect(photo).toHaveLength(length)', '#sp-photo',
                 'expect(await photo()).toBe(expected)', 'await expect(picker).toHaveCount(0)'],
             'test/unit/test_screen_renderer_raster.py': ['"photo-save", "photo-boot", "photo-corrupt"',
-                'ed.invalidate()', 'ed.pending()', '"photo-other"', 'renderer.editHit'],
+                'ed.invalidate()', 'ed.pending()', 'renderer.dragEdit', 'ed.positioned', 'ed.blocked', 'photo-hd-corrupt', '"photo-other"', 'renderer.editHit'],
             'test/unit/cpp/screen_jc_layout_harness.cpp': ['applyAppSwap(input', 'assert(projectPhoto(projected)',
-                'assert(!restoreLocalPhoto(invalid', 'assert(snapshot.photoPage == 4', 'snapshot.photo == pixels'],
+                'AppSwap::PLACE', 'decoded.back()==0xbeef', 'assert(!restoreLocalPhoto(invalid', 'assert(snapshot.photoPage == 4', 'snapshot.photo == pixels'],
             'test/unit/test_touch_screen_interactions.py': ['test_long_press_consumes_control_contact_and_needs_separate_save',
                 'm._editResult==EditResult::Conflict',
                 'm._editResult==EditResult::Saved', 'm._editResult==EditResult::Failed']

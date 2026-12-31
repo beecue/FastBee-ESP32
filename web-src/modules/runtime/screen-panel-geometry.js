@@ -7,33 +7,33 @@
     if (typeof AppState === 'undefined') return;
     var h = AppState._screenPanelModelHelpers;
     var edge = 8;
-    const blockedNotice = '间距不足，已保留原位（需 8 px）';
+    const blockedNotice = '空间不足，间距需 8 px';
     // Share one set of line drawings across the library, page list and canvas.
     // Paths are local constants, never values supplied by a layout or sensor.
     var paths = {
         home: 'M4 10l8-7 8 7v10h-6v-7h-4v7H4z',
         more: 'M4 12h1m6 0h2m6 0h1',
         page: 'M4 4h16v16H4zM4 10h16M10 10v10',
-        data: 'M9 14V5a3 3 0 1 1 6 0v9a5 5 0 1 1-6 0M12 11v7M18 5h2M18 9h2',
+        data: 'M9 14V5a3 3 0 0 1 6 0v9a5 5 0 1 1-6 0M12 9v9',
         clock: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l4 2',
         line: 'M3 4v16h18M6 15l5-6 4 3 6-7',
-        status: 'M3 8q9-8 18 0M6 12q6-6 12 0M9 16q3-3 6 0M12 19v.1',
+        status: 'M3 8q9-8 18 0M6 12q6-6 12 0M9 16q3-3 6 0M12 19v1',
         'voice-chat': 'M9 12V6a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0M5 10v2a7 7 0 0 0 14 0v-2M12 19v3',
-        motor: 'M3 7h14v10H3zM7 7V4h6v3M17 10h4v4h-4M6 17v2M14 17v2M7 11v2M11 11v2',
+        motor: 'M3 6h14v12H3zM17 12h4M7 10v4M11 10v4',
         'page-link': 'M4 12h15m-6-6 6 6-6 6',
 /* jc-still:start */        'jc-snapshot': 'M3 7h4l2-3h6l2 3h4v13H3zM16 13a4 4 0 1 1-8 0 4 4 0 1 1 8 0',/* jc-still:end */
-        'local-audio': 'M4 10v4m4-8v12m4-15v18m4-15v12m4-8v4',
-        control: 'M8 6h8a6 6 0 0 1 0 12H8A6 6 0 0 1 8 6M8 10a2 2 0 1 1 0 4 2 2 0 1 1 0-4',
+        'local-audio': 'M4 10v4M8 6v12M12 3v18M16 6v12M20 10v4',
+        control: 'M8 6h8a6 6 0 0 1 0 12H8A6 6 0 0 1 8 6M8 10v4',
         gauge: 'M3 17a10 10 0 1 1 18 0H3M12 15l5-6',
-        bar: 'M4 19v-7h3v7zM11 19V5h3v14zM18 19V9h3v10z',
+        bar: 'M5 19v-7M12 19V5M19 19V9',
         weather: 'M7 18a4 4 0 0 1 0-8 6 6 0 0 1 12 1 4 4 0 0 1 0 7z',
         execute: 'M6 4l14 8-14 8z',
-        brightness: 'M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0M2 12h2m16 0h2M12 2v2m0 16v2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1',
+        brightness: 'M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0M2 12h2M20 12h2M12 2v2M12 20v2M5 5l1 1M18 18l1 1M5 19l1-1M18 6l1-1',
         sleep: 'M10 3a9 9 0 1 0 11 11A9 9 0 0 1 10 3',
         buzzer: 'M3 9h4l6-5v16l-6-5H3zM16 9q3 3 0 6M19 6q6 6 0 12',
         'confirm-idle': 'M3 12l6 6L21 5',
         restart: 'M4 9a9 9 0 1 1 0 6M4 4v5h5',
-        settings: 'M3 6h8m6 0h4M3 17h3m6 0h9M11 3h6v6h-6zM6 14h6v6H6z'
+        settings: 'M3 7h18M3 17h18M15 4v6M9 14v6'
     };
     paths['sleep-time'] = paths.clock;
     paths['touch-beep'] = paths.buzzer;
@@ -90,8 +90,8 @@
         var min = h.minimumCardSize(card);
         // Keep small displays and existing compact voice buttons editable.
         var target = !h.isApp(card) && recommended[card.kind];
-        if (target && size.width >= 480 && size.height >= 480 &&
-            !(card.kind === 'voice-chat' && card.rect && card.rect.h < 148)) {
+        if (target && Math.min(size.width, size.height) >= 480 &&
+            !(card.kind === 'voice-chat' && card.rect?.h < 148)) {
             return { w: target[0], h: target[1] };
         }
         return min;
@@ -123,25 +123,72 @@
         }
         return bits.toUpperCase();
     }
-    function artCanvas(photo) {
+    function artCanvas([w, height] = [16,16]) {
         var canvas = create('canvas');
-        canvas.width = photo ? 48 : 16;
-        canvas.height = photo ? 32 : 16;
+        canvas.width = w;
+        canvas.height = height;
         return canvas;
     }
-    async function convertArt(file, crop, invert, photo) {
+
+    // Fixed-size opaque blocks. Each row holds four two-bit color indices.
+    // Match ScreenPhoto.h, including the RGB565 quantization before shading.
+    function photoBlocks({data, width, height}, encoded) {
+        const bytes = encoded ? Uint8Array.from(atob(encoded), c => c.charCodeAt(0)) : new Uint8Array(width * height / 2);
+        const view = new DataView(bytes.buffer);
+        let offset = 0;
+        for (let y = 0; y < height; y += 4) for (let x = 0; x < width; x += 4) {
+            const at = j => ((y + (j >> 2)) * width + x + j % 4) * 4;
+            const rgb = i => (data[i] >> 3 << 11) | (data[i+1] >> 2 << 5) | (data[i+2] >> 3);
+            if (!encoded) {
+                // Two farthest-point passes preserve boundaries between colors of equal brightness.
+                const distance = (a,b) => (data[a]-data[b])**2 + 2*(data[a+1]-data[b+1])**2 + (data[a+2]-data[b+2])**2;
+                const far = i => {
+                    let p = at(0);
+                    for (let j = 1; j < 16; ++j) if (distance(i,at(j)) > distance(i,p)) p = at(j);
+                    return p;
+                };
+                const lo = far(at(0)), hi = far(lo), span = distance(lo,hi);
+                view.setUint16(offset, rgb(lo));
+                view.setUint16(offset + 2, rgb(hi));
+                for (let j = 0; j < 16; ++j) {
+                    const i = at(j);
+                    const k = span ? h.clamp(Math.round(1.5 * (1 + (distance(i,lo) - distance(i,hi)) / span)), 0, 3) : 0;
+                    bytes[offset + 4 + (j >> 2)] |= k << (2 * (j % 4));
+                }
+            } else {
+                const a = view.getUint16(offset), b = view.getUint16(offset + 2);
+                for (let j = 0; j < 16; ++j) {
+                    const i = at(j), k = bytes[offset + 4 + (j >> 2)] >> (2 * (j % 4)) & 3;
+                    const ch = (s, m) => Math.floor(((a >> s & m) * (3-k) + (b >> s & m) * k) / 5);
+                    data[i] = ch(11,31) << 3;
+                    data[i+1] = ch(5,63) << 2;
+                    data[i+2] = ch(0,31) << 3;
+                    data[i+3] = 255;
+                }
+            }
+            offset += 8;
+        }
+        if (!encoded) return btoa(String.fromCharCode(...bytes));
+    }
+    function fitPhoto(limit, budget) {
+        return h.photoSizes.find(([w,,length]) => w <= (limit || 48) && length <= budget);
+    }
+    async function convertArt(file, crop, invert, photo, output) {
         if (!file || file.size > 1024 * 1024) throw new Error();
         var header = new DataView(await file.slice(0, 24).arrayBuffer());
         if (header.getUint32(0) !== 0x89504e47 || header.getUint32(4) !== 0x0d0a1a0a ||
             header.getUint32(12) !== 0x49484452 || header.getUint32(16) > 2048 || header.getUint32(20) > 2048) throw new Error();
         var bitmap = await createImageBitmap(file);
         try {
-            var canvas = artCanvas(photo), { width, height } = canvas;
+            var canvas = artCanvas(photo || undefined), { width, height } = canvas;
             var ctx = canvas.getContext('2d', { alpha: !photo });
-            var scale = (crop ? Math.max : Math.min)(width / bitmap.width, height / bitmap.height);
-            var w = bitmap.width * scale, h = bitmap.height * scale;
+            // Sample a crop matching the rotated display, even for a square or portrait panel.
+            const ratio = output ? output.width / output.height : width / height;
+            const scale = (crop ? Math.max : Math.min)(ratio / bitmap.width, 1 / bitmap.height);
+            const w = bitmap.width * scale * width / ratio, h = bitmap.height * scale * height;
             ctx.drawImage(bitmap, (width - w) / 2, (height - h) / 2, w, h);
-            var pixels = ctx.getImageData(0, 0, width, height).data;
+            var image = ctx.getImageData(0, 0, width, height), pixels = image.data;
+            if (photo && width > 48) return photoBlocks(image);
             return photo ? btoa(String.fromCharCode(...pixels.filter((_, i) => i % 4 !== 3))) : packArt(pixels, invert);
         } finally { bitmap.close(); }
     }
@@ -240,11 +287,16 @@
         },
 
         _spDrawArt(element, item, footerRatio) {
-            if (footerRatio !== undefined && h.validPhoto(item?.photo)) {
-                const image = artCanvas(true), ctx = image.getContext('2d');
-                const data = ctx.createImageData(48, 32), rgb = atob(item.photo);
-                for (let i = 0, j = 0; i < data.data.length; i++)
-                    data.data[i] = i % 4 === 3 ? 255 : rgb.charCodeAt(j++) * .6;
+            const size = footerRatio !== undefined && h.validPhoto(item?.photo);
+            if (size) {
+                const image = artCanvas(size), ctx = image.getContext('2d');
+                const data = ctx.createImageData(image.width, image.height);
+                if (image.width > 48) photoBlocks(data, item.photo);
+                else {
+                    const rgb = atob(item.photo);
+                    for (let i = 0, j = 0; i < data.data.length; i++)
+                        data.data[i] = i % 4 === 3 ? 255 : rgb.charCodeAt(j++) * .6;
+                }
                 ctx.putImageData(data, 0, 0);
                 image.className = 'sp-photo';
                 element.appendChild(image);
@@ -326,7 +378,7 @@
                         var next = parseColor(field.value.trim());
                         if (next) apply(next);
                         else {
-                            field.setCustomValidity('请输入 #RRGGBB 或三个 0 至 255 的 RGB 数值，用英文逗号分隔');
+                            field.setCustomValidity('请用 #RRGGBB 或 RGB（如 0,128,255）');
                             field.reportValidity();
                         }
                     };
@@ -370,19 +422,24 @@
                     var active = () => fileInput.isConnected && fileInput.files[0] === file && this.currentPage === 'screen-panel' &&
                         model === this._spModel && loadId === model.loadId && !model.preview && !model.saving && !model.layoutSaving;
                     try {
-                        var bits = await convertArt(file, photo || flags[0].checked, flags[1].checked, photo);
+                        const output = photo && photo[0] > 48 && h.rotatedSize(this._spReferenceSize(item), item.rotation);
+                        var bits = await convertArt(file, photo || flags[0].checked, flags[1].checked, photo, output);
                         if (active()) change(target => { target[photo ? 'photo' : 'pixelArt'] = bits; });
                     } catch (_) {
-                        if (active()) this._spSetMessage('请选择有效 PNG，最大 1 MiB、2048 × 2048', 'error');
+                        if (active()) this._spSetMessage('PNG 限 1 MiB、2048×2048', 'error');
                     }
                 };
                 fileInput.onchange = load(fileInput, false);
                 if (mode === 'page' && model.capabilities.photo) {
                     const label = create('label');
-                    label.innerHTML = '彩色背景 · PNG 转 48×32（限一页）<input id="sp-photo" type="file" accept="image/png">';
+                    // A new ,"photo":"" property and its maximum on-disk reference cost 11 + 19 bytes.
+                    const budget = 20480 - h.layoutBytes(h.sanitizeConfig(model.config, model.choices), model.revision)
+                        + (item.photo ? item.photo.length : -30);
+                    const size = fitPhoto(model.capabilities.photoWidth, budget);
+                    label.innerHTML = '彩色背景 · ' + (size ? 'PNG 转 ' + size[0] + '×' + size[1] : '空间不足') + '（限一页）<input id="sp-photo" type="file" accept="image/png">';
                     const input = label.lastChild;
-                    input.disabled = model.config.pages.some(p => p !== item && p.photo);
-                    input.onchange = load(input, true);
+                    input.disabled = !size || model.config.pages.some(p => p !== item && p.photo);
+                    input.onchange = load(input, size);
                     art.prepend(label);
                     if (item.photo) {
                         const remove = makeButton('删除彩色背景');
@@ -391,7 +448,7 @@
                     }
                 }
                 if (item.pixelArt) {
-                    var remove = makeButton('删除点阵图（64 字符）');
+                    var remove = makeButton('删除点阵图');
                     remove.onclick = () => change(target => { delete target.pixelArt; });
                     art.appendChild(remove);
                 }
@@ -418,7 +475,7 @@
             });
             var presets = screenElement('sp-page-preset');
             Object.keys(layouts).forEach(key => presets.add(new Option(layouts[key], key)));
-            root.querySelector('.sp-canvas-stage').insertAdjacentHTML('beforebegin', "<div class=\"sp-edit-tools\" role=\"group\" aria-label=\"画布编辑\"><button id=\"sp-multi\" type=\"button\" class=\"fb-btn fb-btn-sm\" aria-pressed=\"false\" title=\"点击、框选或 Ctrl / Shift 多选\">多选</button><button id=\"sp-copy\" type=\"button\" class=\"fb-btn fb-btn-sm\" disabled>复制</button><button id=\"sp-paste\" type=\"button\" class=\"fb-btn fb-btn-sm\" disabled>粘贴</button><select id=\"sp-zoom\" aria-label=\"画布缩放\"><option value=\"0.75\">75%</option><option value=\"1\" selected>适合窗口</option><option value=\"1.25\">125%</option><option value=\"1.5\">150%</option><option value=\"2\">200%</option></select><button id=\"sp-fullscreen\" type=\"button\" class=\"fb-btn fb-btn-sm\">全屏预览</button></div>");
+            root.querySelector('.sp-canvas-stage').insertAdjacentHTML('beforebegin', "<div class=\"sp-edit-tools\" role=\"group\" aria-label=\"画布编辑\"><button id=\"sp-multi\" type=\"button\" class=\"fb-btn fb-btn-sm\" aria-pressed=\"false\" title=\"框选或 Ctrl / Shift 多选\">多选</button><button id=\"sp-copy\" type=\"button\" class=\"fb-btn fb-btn-sm\" disabled>复制</button><button id=\"sp-paste\" type=\"button\" class=\"fb-btn fb-btn-sm\" disabled>粘贴</button><select id=\"sp-zoom\" aria-label=\"画布缩放\"><option value=\"0.75\">75%</option><option value=\"1\" selected>适合窗口</option><option value=\"1.25\">125%</option><option value=\"1.5\">150%</option><option value=\"2\">200%</option></select><button id=\"sp-fullscreen\" type=\"button\" class=\"fb-btn fb-btn-sm\">全屏预览</button></div>");
             screenElement('sp-page-properties').querySelector('h3').insertAdjacentHTML('afterend', "<label class=\"sp-field-stack\">页面旋转<select id=\"sp-rotation\"><option value=\"0\">0°</option><option value=\"90\">90°</option><option value=\"180\">180°</option><option value=\"270\">270°</option></select></label>");
             var geometry = screenElement('sp-geometry');
             geometry.insertAdjacentHTML('beforeend', '<label class="sp-checkbox"><input type="checkbox" id="sp-ratio">等比缩放</label>' +
@@ -479,7 +536,7 @@
             if (!cards.length) return;
             this._spEnsureModel().cardClipboard = h.clone(cards);
             this._spRenderCanvasTools();
-            this._spSetMessage('已复制 ' + cards.length + ' 个组件，可切换页面粘贴', 'success');
+            this._spSetMessage('已复制 ' + cards.length + ' 个组件，可跨页粘贴', 'success');
         },
 
         _spPaste() {
@@ -513,7 +570,7 @@
 
         _spMountInspector() {
             var host = screenElement('sp-component-inspector');
-            if (host && !host.children.length) host.innerHTML = " <div id=\"sp-inspector-empty\" class=\"sp-inspector-empty\">选择画布组件设置属性</div> <form id=\"sp-inspector-form\" class=\"fb-hidden\" novalidate> <div class=\"sp-inspector-heading\"> <div><span id=\"sp-inspector-kind\" class=\"fb-tag fb-tag-primary\">组件</span></div> <button id=\"sp-card-delete\" type=\"button\" class=\"fb-btn fb-btn-sm fb-text-danger\">删除</button> </div> <label class=\"sp-field-stack\">名称 <input id=\"sp-card-title\" type=\"text\" maxlength=\"64\" autocomplete=\"off\"></label> <label id=\"sp-source-field\" class=\"sp-field-stack\">数据来源 <select id=\"sp-card-source\"></select></label> <div id=\"sp-bar-sources-field\" class=\"sp-field-stack fb-hidden\"> <label>对比来源 2<select id=\"sp-card-source-1\"></select></label> <label>对比来源 3<select id=\"sp-card-source-2\"></select></label> <label>对比来源 4<select id=\"sp-card-source-3\"></select></label> </div> <label id=\"sp-control-field\" class=\"sp-field-stack fb-hidden\">控制来源 <select id=\"sp-card-control\"></select></label> <label id=\"sp-page-link-field\" class=\"sp-field-stack fb-hidden\">目标页面 <select id=\"sp-card-target-page\"></select></label>  <label id=\"sp-display-field\" class=\"sp-field-stack\">显示形式 <select id=\"sp-card-display\"></select></label> <div id=\"sp-motor-fields\" class=\"sp-inspector-grid fb-hidden\"> <label>初始速度<input id=\"sp-motor-speed\" type=\"number\" min=\"0\" max=\"65535\" value=\"50\"></label> <label>初始脉冲<input id=\"sp-motor-pulse\" type=\"number\" min=\"0\" max=\"65535\" value=\"1600\"></label> <label>速度步长<input id=\"sp-motor-speed-step\" type=\"number\" min=\"1\" max=\"65535\" value=\"1\"></label> <label>脉冲步长<input id=\"sp-motor-pulse-step\" type=\"number\" min=\"1\" max=\"65535\" value=\"100\"></label> </div> <div id=\"sp-numeric-fields\" class=\"sp-inspector-grid\"> <label>单位<input id=\"sp-card-unit\" type=\"text\" maxlength=\"16\"></label> <label>小数位<input id=\"sp-card-precision\" type=\"number\" min=\"0\" max=\"6\" value=\"1\"></label> <label>下限<input id=\"sp-card-min\" type=\"number\" step=\"any\" value=\"0\"></label> <label>上限<input id=\"sp-card-max\" type=\"number\" step=\"any\" value=\"100\"></label> <label id=\"sp-card-step-field\" class=\"fb-hidden\">步长<input id=\"sp-card-step\" type=\"number\" step=\"any\" value=\"1\"></label> <label id=\"sp-card-initial-field\" class=\"fb-hidden\">初始值<input id=\"sp-card-initial\" type=\"number\" step=\"any\" value=\"0\"></label> </div> <label id=\"sp-size-field\" class=\"sp-field-stack\">尺寸 <select id=\"sp-card-size\"></select></label> <label id=\"sp-confirm-field\" class=\"sp-checkbox fb-hidden\"><input id=\"sp-card-confirm\" type=\"checkbox\">执行前确认</label> </form>";
+            if (host && !host.children.length) host.innerHTML = " <div id=\"sp-inspector-empty\" class=\"sp-inspector-empty\">请选择组件</div> <form id=\"sp-inspector-form\" class=\"fb-hidden\" novalidate> <div class=\"sp-inspector-heading\"> <div><span id=\"sp-inspector-kind\" class=\"fb-tag fb-tag-primary\">组件</span></div> <button id=\"sp-card-delete\" type=\"button\" class=\"fb-btn fb-btn-sm fb-text-danger\">删除</button> </div> <label class=\"sp-field-stack\">名称 <input id=\"sp-card-title\" type=\"text\" maxlength=\"64\" autocomplete=\"off\"></label> <label id=\"sp-source-field\" class=\"sp-field-stack\">数据来源 <select id=\"sp-card-source\"></select></label> <div id=\"sp-bar-sources-field\" class=\"sp-field-stack fb-hidden\"> <label>对比来源 2<select id=\"sp-card-source-1\"></select></label> <label>对比来源 3<select id=\"sp-card-source-2\"></select></label> <label>对比来源 4<select id=\"sp-card-source-3\"></select></label> </div> <label id=\"sp-control-field\" class=\"sp-field-stack fb-hidden\">控制来源 <select id=\"sp-card-control\"></select></label> <label id=\"sp-page-link-field\" class=\"sp-field-stack fb-hidden\">目标页面 <select id=\"sp-card-target-page\"></select></label>  <label id=\"sp-display-field\" class=\"sp-field-stack\">显示形式 <select id=\"sp-card-display\"></select></label> <div id=\"sp-motor-fields\" class=\"sp-inspector-grid fb-hidden\"> <label>初始速度<input id=\"sp-motor-speed\" type=\"number\" min=\"0\" max=\"65535\" value=\"50\"></label> <label>初始脉冲<input id=\"sp-motor-pulse\" type=\"number\" min=\"0\" max=\"65535\" value=\"1600\"></label> <label>速度步长<input id=\"sp-motor-speed-step\" type=\"number\" min=\"1\" max=\"65535\" value=\"1\"></label> <label>脉冲步长<input id=\"sp-motor-pulse-step\" type=\"number\" min=\"1\" max=\"65535\" value=\"100\"></label> </div> <div id=\"sp-numeric-fields\" class=\"sp-inspector-grid\"> <label>单位<input id=\"sp-card-unit\" type=\"text\" maxlength=\"16\"></label> <label>小数位<input id=\"sp-card-precision\" type=\"number\" min=\"0\" max=\"6\" value=\"1\"></label> <label>下限<input id=\"sp-card-min\" type=\"number\" step=\"any\" value=\"0\"></label> <label>上限<input id=\"sp-card-max\" type=\"number\" step=\"any\" value=\"100\"></label> <label id=\"sp-card-step-field\" class=\"fb-hidden\">步长<input id=\"sp-card-step\" type=\"number\" step=\"any\" value=\"1\"></label> <label id=\"sp-card-initial-field\" class=\"fb-hidden\">初始值<input id=\"sp-card-initial\" type=\"number\" step=\"any\" value=\"0\"></label> </div> <label id=\"sp-size-field\" class=\"sp-field-stack\">尺寸 <select id=\"sp-card-size\"></select></label> <label id=\"sp-confirm-field\" class=\"sp-checkbox fb-hidden\"><input id=\"sp-card-confirm\" type=\"checkbox\">执行前确认</label> </form>";
             if (host && !screenElement('sp-card-x')) {
                 host.querySelector('form').insertAdjacentHTML('beforeend', '<fieldset class="sp-geometry"><legend>位置与尺寸 · px</legend><div class="sp-inspector-grid">' + [['x', '横向位置'], ['y', '纵向位置'], ['w', '宽度'], ['h', '高度']].map(function(pair) {
                     return '<label>' + pair[1] + '<input id="sp-card-' + pair[0] + '" type="number" min="' + (pair[0] === 'x' || pair[0] === 'y' ? '0' : '1') + '" step="1"></label>';
@@ -538,30 +595,31 @@
         _spRenderCanvasTools() {
             var model = this._spEnsureModel(), page = this._spCurrentPage();
             var canvas = screenElement('sp-editor-canvas');
+            const free = page.layoutMode === 'canvas', classes = screenElement('sp-config').classList;
             var output = h.rotatedSize(this._spReferenceSize(page), page.rotation);
             canvas.style.setProperty('--sp-grid-x', (800 / output.width) + '%');
             canvas.style.setProperty('--sp-grid-y', (800 * scale(output) / output.height) + '%');
-            canvas.classList.toggle('is-grid-snapped', !model.preview && !model.freePixels && page.layoutMode === 'canvas');
+            canvas.classList.toggle('is-grid-snapped', !model.preview && !model.freePixels && free);
             pressed('sp-grid-snap', !model.freePixels);
             pressed('sp-grid-switch', !model.freePixels);
             var selection = this._spSelection();
-            if (!model.selectedCardId || page.layoutMode !== 'canvas') model.groupPage = null;
-            if (page.layoutMode !== 'canvas') model.multi = false;
+            if (!model.selectedCardId || !free) model.groupPage = null;
+            if (!free) model.multi = false;
             pressed('sp-multi', model.multi, selection.length > 1 ? '已选 ' + selection.length : '多选')
-                .disabled = page.layoutMode !== 'canvas';
+                .disabled = !free;
             screenElement('sp-copy').disabled = !selection.length;
             screenElement('sp-paste').disabled = !model.cardClipboard;
             screenElement('sp-group').classList.toggle('fb-hidden', selection.length < 2 || model.propertyMode !== 'component');
             canvas.classList.toggle('is-multi', !!model.multi);
             if (!model.preview) model.expanded = false;
-            screenElement('sp-config').classList.toggle('is-expanded', !!model.expanded);
+            classes.toggle('is-expanded', !!model.expanded);
             screenElement('sp-fullscreen').textContent = model.expanded ? '退出全屏' : '全屏预览';
             pressed('sp-preview-toggle', model.preview, model.preview ? '退出预览' : '屏幕预览');
-            screenElement('sp-config').classList.toggle('is-preview', !!model.preview);
+            classes.toggle('is-preview', !!model.preview);
             var card = this._spCurrentCard();
-            notice(model.preview ? '预览仅可切换页面，不会执行操作' : page.layoutMode === 'template' ?
-                '模板排版 · 拖动调整顺序' : card && card.editorLocked ? '位置已锁定 · 仅本次编辑有效' :
-                card && card.rect ? position(card.rect) : '拖动组件排版 · 边距 8 px');
+            notice(model.preview ? '预览仅可切页' : !free ?
+                '模板 · 拖动排序' : card?.editorLocked ? '位置已锁定' :
+                card?.rect ? position(card.rect) : '拖动排版 · 间距 8 px');
         },
 
         _spRenderGeometry(card) {
@@ -572,7 +630,7 @@
             if (!card) return;
             var locked = !!card.editorLocked, min = minimum(card, this._spReferenceSize(page));
             var lock = pressed('sp-lock-position', locked, locked ? '解除锁定' : '锁定位置');
-            lock.title = '仅本次有效，保存或重载解锁';
+            lock.title = '保存或重载解锁';
             screenElement('sp-minimum').textContent = '最小 ' + min.w + ' × ' + min.h;
             tools.querySelectorAll('[data-sp-align]').forEach(function(button) { button.disabled = locked; });
             ['x', 'y', 'w', 'h', 'size', 'delete'].forEach(function(key) {
@@ -582,7 +640,7 @@
 
         _spPageLocked() {
             if (!this._spCurrentPage().cards.some(card => card.editorLocked)) return false;
-            this._spSetLayoutError('请先解除位置锁定');
+            this._spSetLayoutError('请先解锁位置');
             return true;
         },
 
@@ -621,7 +679,7 @@
             } else if (button.id === 'sp-grid-switch' || button.id === 'sp-grid-snap') {
                 model.freePixels = !model.freePixels;
                 this._spRenderCanvasTools();
-                notice(model.freePixels ? '已关闭吸附 · 可逐像素移动' : '已开启 8 px 吸附');
+                notice(model.freePixels ? '已关闭吸附' : '已开启 8 px 吸附');
             } else if (button.id === 'sp-lock-position' || button.hasAttribute('data-sp-align')) {
                 var card = this._spCurrentCard(), page = this._spCurrentPage();
                 if (!card || page.layoutMode !== 'canvas') return true;
@@ -700,7 +758,7 @@
                 changes.set(item.card, h.unrotateRect(rect, size, page.rotation));
             });
             if (!this._spBatchFits(page, changes)) {
-                this._spSetLayoutError('请检查锁定、尺寸与 8 px 间距'); return;
+                this._spSetLayoutError('检查锁定、尺寸及 8 px 间距'); return;
             }
             if (items.some(item => !same(item.card.rect, changes.get(item.card)))) this._spMutate(() => {
                 changes.forEach((rect, card) => { card.rect = rect; if (direction >= 8) card.size = 'custom'; });
@@ -782,7 +840,7 @@
             var output = h.rotatedSize(this._spReferenceSize(page), page.rotation);
             var contentHeight = bounds.height * scale(output);
             if (y >= bounds.top + contentHeight) {
-                this._spSetLayoutError('底部为导航栏，请拖到上方画布'); return;
+                this._spSetLayoutError('请拖到导航栏上方'); return;
             }
             this._spAddCard(kind, {
                 x: (x - bounds.left) * output.width / Math.max(1, bounds.width),
@@ -834,7 +892,7 @@
                     button.classList.toggle('is-active', button.dataset.spLayoutMode === 'canvas');
                 });
             }
-            if (commit && value !== rect[key]) notice('已调整到安全范围 · ' + position(rect));
+            if (commit && value !== rect[key]) notice('已调整 · ' + position(rect));
             return true;
         },
 
@@ -846,7 +904,7 @@
             display[key] = delta ? display[key] + delta : [edge, Math.round(span / 2), span - edge][direction % 3];
             var rect = h.unrotateRect(fit(display, output), size, page.rotation);
             if (!this._spCanPlace(page, card, rect)) {
-                this._spSetLayoutError('空间不足，请保留 8 px 间距'); return;
+                this._spSetLayoutError(blockedNotice); return;
             }
             this._spSetLayoutError('');
             if (!same(card.rect, rect)) this._spMutate(function() { card.rect = rect; });
@@ -943,7 +1001,7 @@
                 var min = minimum(card, p.size), sideways = page.rotation === 90 || page.rotation === 270;
                 var minWidth = sideways ? min.h : min.w, minHeight = sideways ? min.w : min.h;
                 if (minWidth > output.width - display.x - edge || minHeight > output.height - display.y - edge) {
-                    notice('空间不足，请先移动组件'); return;
+                    notice(blockedNotice); return;
                 }
                 var dir = p.direction === 'true' ? 'se' : p.direction;
                 var west = dir.includes('w'), north = dir.includes('n');

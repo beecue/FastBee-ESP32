@@ -609,16 +609,70 @@ public:
         if (hit < 0) return DesktopEditor::NO_ICON;
         const auto& card = snapshot.cards[hit];
         if (card.kind != ScreenCardKind::PAGE_LINK || !appIcon(card.iconId)) return DesktopEditor::NO_ICON;
-        if (!editor.active()) {
-            bool other = false;
-            for (int i = page.firstCard; i < page.firstCard + page.cardCount && i < snapshot.cardCount; ++i) {
-                const auto& peer = snapshot.cards[i];
-                if (i != hit && peer.kind == ScreenCardKind::PAGE_LINK && peer.interactive && appIcon(peer.iconId))
-                    other = true;
-            }
-            if (!other) return DesktopEditor::NO_ICON;
-        }
         return hit - page.firstCard;
+    }
+
+    bool dragEdit(const ScreenPanelSnapshot& snapshot, uint16_t px, uint16_t py, int hit, uint32_t now) {
+        auto& e = editor;
+        if (e.pending() || e.conflict() || !e.current(snapshot.revision, snapshot.activePageIndex) ||
+            snapshot.activePageIndex >= snapshot.pageCount) return false;
+        const auto& page = snapshot.pages[snapshot.activePageIndex];
+        if (!page.canvas || e.source < 0 || e.source >= page.cardCount ||
+            page.firstCard + page.cardCount > snapshot.cardCount) return false;
+        const auto& origin = snapshot.cards[page.firstCard + e.source].rect;
+        if (!e.down && e.presented && e.target < 0) {
+            auto placed = origin;
+            if (e.positioned) { placed.x = e.x; placed.y = e.y; }
+            if (!screenRectContains(mapRect(placed, page), px, py)) return false;
+            e.grabX = px;
+            e.grabY = py;
+            e.baseX = placed.x;
+            e.baseY = placed.y;
+            e.dragging = true;
+            e.drawPending = e.moved = false;
+            e.presented = false;
+        }
+        if (!e.dragging) return false;
+        const int dx = int(px) - e.grabX, dy = int(py) - e.grabY;
+        if (!e.moved && std::abs(dx) < 4 && std::abs(dy) < 4) return false;
+        if (!e.moved && !e.positioned) { e.baseX = origin.x; e.baseY = origin.y; }
+        const auto previousX = e.x, previousY = e.y;
+        const bool wasBlocked = e.blocked, wasPlaced = e.positioned, firstMove = !e.moved;
+        e.moved = true;
+        e.result = EditResult::Idle;
+        const int lw = page.logicalWidth, lh = page.logicalHeight;
+        const unsigned rotation = page.rotation;
+        const bool vertical = rotation == 90 || rotation == 270;
+        const auto scale = [](int delta, int extent, int pixels) {
+            return (delta * extent + (delta < 0 ? -pixels : pixels) / 2) / pixels;
+        };
+        e.blocked = px >= _width || py >= contentHeight() || lw < origin.w || lh < origin.h;
+        const int target = hit >= 0 && hit != e.source ? hit : DesktopEditor::NO_ICON;
+        if (!e.blocked && target < 0) {
+            const int u = scale(dx, vertical ? lh : lw, _width);
+            const int v = scale(dy, vertical ? lw : lh, contentHeight());
+            const int x = e.baseX + (rotation == 90 ? v : rotation == 180 ? -u : rotation == 270 ? -v : u);
+            const int y = e.baseY + (rotation == 90 ? -u : rotation == 180 ? -v : rotation == 270 ? u : v);
+            const int left = std::max(0, std::min(lw - origin.w, x));
+            const int top = std::max(0, std::min(lh - origin.h, y));
+            for (int i = 0; i < page.cardCount; ++i) {
+                if (i == e.source) continue;
+                const auto& r = snapshot.cards[page.firstCard + i].rect;
+                if (!DesktopEditor::separated(left, top, origin.w, origin.h, r.x, r.y, r.w, r.h)) {
+                    e.blocked = true;
+                    break;
+                }
+            }
+            // Keep the last clear slot visible while crossing another card
+            // or the toolbar. Never make a blocked drop eligible for save.
+            if (!e.blocked) {
+                e.x = left;
+                e.y = top;
+                e.positioned = left != origin.x || top != origin.y;
+            }
+        }
+        return e.refreshDrag(firstMove || wasBlocked != e.blocked || target != e.target ||
+                             wasPlaced != e.positioned || previousX != e.x || previousY != e.y, now);
     }
     bool editing() const { return editor.active(); }
 #else
@@ -818,7 +872,7 @@ public:
             StripeCanvas canvas(_buffer, _width, _height, stripeY, stripeHeight);
 #if FASTBEE_SCREEN_DESKTOP_EDIT
             if (page && snapshot.photo && snapshot.photoPage == pageIndex) {
-                ScreenPhoto::paint(snapshot.photo, _buffer, _width, _height, stripeY, stripeHeight);
+                ScreenPhoto::paint(snapshot.photo, _buffer, _width, _height, stripeY, stripeHeight, snapshot.photoWidth);
             } else
 #endif
             if (dark && (wallpaper || apps)) {
@@ -1396,21 +1450,51 @@ private:
     }
 
 #if FASTBEE_SCREEN_DESKTOP_EDIT
+    static void drawEditCorners(StripeCanvas& canvas, const PixelRect& rect, uint16_t ink) {
+        const int span = std::min(rect.w, rect.h);
+        if (span < 12 || !canvas.intersectsRows(rect.y, rect.y + rect.h)) return;
+        const int arm = std::min(20, std::max(4, span / 6));
+        const int stroke = span >= 72 ? 4 : 2;
+        // Short, round-ended brackets keep the wallpaper visible. Chamfer
+        // the inside bend without allocating a mask or an offscreen surface.
+        for (int row = 0; row < 2; ++row) {
+            const int y = row ? rect.y + rect.h - stroke : rect.y;
+            if (!canvas.intersectsRows(y - arm, y + arm + stroke)) continue;
+            for (int col = 0; col < 2; ++col) {
+                const int x = col ? rect.x + rect.w - stroke : rect.x;
+                const int insetX = x + (col ? -stroke : stroke);
+                const int insetY = y + (row ? -stroke : stroke);
+                canvas.roundedRect(col ? insetX - arm + stroke : insetX, y, arm, stroke,
+                                   stroke / 2, ink, ink);
+                canvas.roundedRect(x, row ? insetY - arm + stroke : insetY, stroke, arm,
+                                   stroke / 2, ink, ink);
+                for (int d = 1; d < stroke; ++d)
+                    canvas.fillRect(x + (col ? -d : d), insetY + (row ? d : -d), stroke, stroke, ink);
+            }
+        }
+    }
+
     void drawEditBar(StripeCanvas& canvas, const Palette& p) const {
         const int y = contentHeight(), w = _width / 4;
         if (!canvas.intersectsRows(y, _height)) return;
         canvas.fillRect(0, y, _width, _height - y, p.card);
         canvas.line(0, y, _width - 1, y, p.cardBorder);
+        const auto saveInk = editor.canSave() && !editor.dragging ? p.accent : p.muted;
         auto label = [&](int center, int width, const char* text, uint16_t color) {
+            if (width == w)
+                canvas.roundedRect(center - w/2 + 6, y + 11, w - 12, 50, 14,
+                                   blend565(color, p.card, 32), blend565(color, p.card, 96));
             const char* cursor = text;
-            const int len = canvas.lineWidth(cursor, width, 1);
-            canvas.text(center - len / 2, y + 29, text, color, width, 1);
+            const uint8_t tier = width >= 110 ? 4 : 1;
+            const int len = canvas.lineWidth(cursor, width, tier);
+            canvas.text(center - len / 2, y + (tier == 4 ? 25 : 29), text, color, width, tier);
         };
         label(w / 2, w, "取消", editor.pending() ? p.muted : p.text);
-        label(_width - w / 2, w, "保存", editor.canSave() ? p.accent : p.muted);
+        label(_width - w / 2, w, "保存", saveInk);
         const char* hint = editor.conflict() ? "布局已变更" : editor.pending() ? "保存中" :
-            editor.result == EditResult::Failed ? "保存失败" : editor.target >= 0 ? "交换位置" : "选择另一图标";
-        label(_width / 2, _width / 2, hint, editor.conflict() || editor.result == EditResult::Failed ? p.warning : p.text);
+            editor.result == EditResult::Failed ? "保存失败" : editor.blocked ? "空间不足" :
+            editor.target >= 0 ? "交换位置" : editor.positioned ? "移动位置" : "拖动图标";
+        label(_width / 2, _width / 2, hint, editor.blocked || editor.conflict() || editor.result == EditResult::Failed ? p.warning : p.text);
     }
 #endif
 
@@ -1431,15 +1515,20 @@ private:
                 if (offset == editor.target) slot = page.firstCard + editor.source;
             }
 #endif
-            const auto rect = mapRect(snapshot.cards[slot].rect, page);
+            auto rect = mapRect(snapshot.cards[slot].rect, page);
+#if FASTBEE_SCREEN_DESKTOP_EDIT
+            if (draft && editor.positioned && editor.target < 0 && offset == editor.source) {
+                auto placed = snapshot.cards[index].rect;
+                placed.x = editor.x;
+                placed.y = editor.y;
+                rect = mapRect(placed, page);
+            }
+#endif
             drawCard(canvas, snapshot.cards[index], rect, palette, safety);
 #if FASTBEE_SCREEN_DESKTOP_EDIT
             if (draft && (offset == editor.source || offset == editor.target)) {
-                const auto ink = offset == editor.source ? safety.accent : safety.warning;
-                canvas.fillRect(rect.x, rect.y, rect.w, 3, ink);
-                canvas.fillRect(rect.x, rect.y + rect.h - 3, rect.w, 3, ink);
-                canvas.fillRect(rect.x, rect.y, 3, rect.h, ink);
-                canvas.fillRect(rect.x + rect.w - 3, rect.y, 3, rect.h, ink);
+                const auto ink = offset == editor.source && !editor.blocked ? safety.accent : safety.warning;
+                drawEditCorners(canvas, rect, ink);
             }
 #endif
         }

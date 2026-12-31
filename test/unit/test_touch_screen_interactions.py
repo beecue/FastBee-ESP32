@@ -809,7 +809,9 @@ struct ScreenPanelManager {
     int writes=0;
     bool queueSetting(const String&,unsigned,String&,const AppSwap* move){
         ++writes;
-        assert(move->revision==6 && move->page==2 && move->source==0 && move->target==1);
+        assert(move->revision==6 && move->page==2 && move->source==0);
+        if (writes==1) assert(move->target==1);
+        else assert(move->target==AppSwap::PLACE && move->x==67 && move->y==142);
         return true;
     }
 };
@@ -817,6 +819,7 @@ int main(){
     struct View{uint32_t revision=6;int activePageIndex=2;}view;
     auto* snapshot=&view;
     struct Renderer {
+        bool dragEdit(View&,int,int,int,uint32_t){return false;}
         int editHit(View&,int x,int){return x;} // 0/1 app slots, -1 output control
         void setPressed(const char*){}
     }renderer;
@@ -849,17 +852,53 @@ int main(){
     poll({0,0,true,false},start+800);
     assert(editor.active() && editor.dragging && normal==4);
     auto& manager=ScreenPanelManager::instance();
+    forceRender=false;
     poll({-1,0,true,false},800);
     poll({1,0,true,false},820);
+    assert(!forceRender); // swapping targets must obey the renderer's throttle
     poll({-1,0,false,false},840);
-    assert(editor.target==1 && manager.writes==0 && normal==4);
+    assert(forceRender && editor.target==1 && manager.writes==0 && normal==4);
     editor.presented=true;
     poll({DesktopEditor::SAVE,0,true,false},860);
     poll({-1,0,false,false},880);
+    assert(manager.writes==0); // release hit differs from the initial contact
+    poll({DesktopEditor::SAVE,0,true,false},884);
+    poll({DesktopEditor::SAVE,0,false,false},890);
     assert(manager.writes==1 && editor.pending() && normal==4);
     poll({-1,0,true,false},910);
     poll({-1,0,false,false},920);
     assert(manager.writes==1 && normal==4);
+    auto draft=[&]{
+        editor.begin(6,2,0);
+        editor.x=67;
+        editor.y=142;
+        editor.positioned=true;
+        poll({DesktopEditor::SAVE,0,false,false},930);
+        assert(!editor.pending() && !editor.presented);
+        editor.presented=true;
+    };
+    auto save=[&]{
+        poll({DesktopEditor::SAVE,0,true,false},940);
+        poll({DesktopEditor::SAVE,0,false,false},950);
+    };
+    draft();
+    editor.blocked=true;
+    save();
+    assert(manager.writes==1 && !editor.pending());
+    draft();
+    view.activePageIndex=3;
+    save();
+    assert(manager.writes==1 && editor.conflict());
+    view.activePageIndex=2;
+    draft();
+    save();
+    assert(manager.writes==2 && editor.pending() && normal==4);
+    DesktopEditor timing;
+    timing.lastDraw=0xfffffff0U;
+    assert(!timing.refreshDrag(true,8));
+    assert(!timing.refreshDrag(false,33));
+    assert(timing.refreshDrag(false,34));
+    assert(!timing.refreshDrag(false,500));
 }
 '''.replace('CAPTURE', branch(capture)).replace('HOLD', branch(hold)), [ROOT / 'test/mocks', ROOT / 'include'])
 
