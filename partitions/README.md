@@ -1,6 +1,6 @@
 # ESP32 分区表文件
 
-本目录包含 FastBee-Arduino 项目使用的 ESP32 分区表配置文件。
+本目录包含 FastBee-ESP32 项目使用的 ESP32 分区表配置文件。
 
 ## 文件说明
 

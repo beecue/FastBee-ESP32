@@ -1,5 +1,5 @@
 # ==============================================================================
-# FastBee-Arduino - Git Ignore Rules
+# FastBee-ESP32 - Git Ignore Rules
 # ==============================================================================
 
 # PlatformIO and local ESP-IDF/CMake build trees

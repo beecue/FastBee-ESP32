@@ -6,7 +6,7 @@
 
 [![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL%203.0-blue.svg)](LICENSE)
 
-[Quick start](#quick-start) · [Release environments](#release-environments) · [Device examples](docs/examples/README.md) · [Development and testing](scripts/README.md) · [Source](https://gitee.com/beecue/fastbee-arduino) · [CI](.github/workflows/ci.yml)
+[Quick start](#quick-start) · [Release environments](#release-environments) · [Device examples](docs/examples/README.md) · [Development and testing](scripts/README.md) · [Source](https://gitee.com/beecue/fastbee-esp32) · [CI](.github/workflows/ci.yml)
 
 ## Onboarding and AI-assisted configuration
 

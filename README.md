@@ -6,7 +6,7 @@
 
 [![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL%203.0-blue.svg)](LICENSE)
 
-[快速开始](#快速开始) · [构建环境](#支持的构建环境) · [设备配置样例](docs/examples/README.md) · [开发与测试](scripts/README.md) · [源码仓库](https://gitee.com/beecue/fastbee-arduino) · [CI](.github/workflows/ci.yml)
+[快速开始](#快速开始) · [构建环境](#支持的构建环境) · [设备配置样例](docs/examples/README.md) · [开发与测试](scripts/README.md) · [源码仓库](https://gitee.com/beecue/fastbee-esp32) · [CI](.github/workflows/ci.yml)
 
 ## 能做什么
 

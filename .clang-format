@@ -1,4 +1,4 @@
-# FastBee-Arduino C++ 代码格式化配置
+# FastBee-ESP32 C++ 代码格式化配置
 # 基于 Allman 风格，4空格缩进
 
 BasedOnStyle: LLVM

@@ -133,7 +133,7 @@
 以下为本机 PowerShell 示例。先确认仓库路径与 Node 版本。Arduino 使用 Node 20+，Doc 使用 Node ≥22.12。检查各命令退出码，任何非零立即停止该批，保留失败记录。共享构建和主机测试按 [AGENTS.md](../AGENTS.md) 持同一把锁串行执行。
 
 ```powershell
-# 在 FastBee-Arduino 根目录运行，以下仅检查现有内容
+# 在 fastbee-esp32 根目录运行，以下仅检查现有内容
 $docRoot = 'D:\project\gitlab\FastBee-doc'
 $fim = Join-Path $docRoot 'docs\device\fim'
 node scripts/audit-device-docs.mjs --docs-root (Join-Path $docRoot 'docs\device')
@@ -143,7 +143,7 @@ node scripts/validate-fim-manifest.js "--fim-dir=$fim" --require
 
 ```powershell
 # 在 FastBee-doc 根目录的新会话运行，仅检查，不同步
-$env:FASTBEE_ARDUINO_REPO = 'D:\project\gitee\FastBee-Arduino'
+$env:FASTBEE_ARDUINO_REPO = 'D:\project\gitee\fastbee-esp32'
 $env:FASTBEE_ADMIN_REPO = 'D:\project\gitlab\fastbee-admin'
 node tools/sync-device-ai-tools.mjs --check
 node --test tools/device-ai-cross-repo-contract.test.mjs

@@ -266,7 +266,7 @@ try {
 - [ ] 固件按序运行 `npm run test:native`、`npm run test:firmware -- esp32s3-F16R8`。P02 已生成候选文件后，从独立外层运行 `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-screen-variant.ps1 -Candidate osptek4pro-r1`，每次更换候选编号，旧证据不得覆盖。Waveshare 按自己的候选另行验证。
 - [ ] 公共变更按影响范围覆盖正式矩阵，发布前运行 `./scripts/test-all.ps1 -Checks static,native,build,artifacts` 和 `npm run test:e2e:offline`。十个通用环境与两款 RGB 专版分别记录。检查应用槽、LittleFS、Web gzip、裁剪能力、合并镜像和摘要。
 - [ ] Admin 在 `springboot/` 运行 `mvn -pl fastbee-ai-mcp -am clean verify`，发布门禁再执行 `mvn clean package -DskipTests` 和 `mvn clean verify`。在 `vue/` 执行 `pnpm test:unit`、`pnpm typecheck`、`pnpm build`。覆盖语音服务关闭、模型未配置、旧后台、企业及自助会话、拒绝和账单去重。
-- [ ] Doc 若修改共享 JS，在仓根按其规范执行 `node tools/sync-device-ai-tools.mjs --source=<FastBee-Arduino 根>` 并核对摘要。执行 `pnpm docs:typecheck`、`pnpm docs:test:theme`、`pnpm docs:test:nginx` 和 `pnpm docs:build`，检查设备助手、烧录、配网、中文及实际存在的翻译页面。禁止与该仓 dev watcher 并跑完整构建。
+- [ ] Doc 若修改共享 JS，在仓根按其规范执行 `node tools/sync-device-ai-tools.mjs --source=<fastbee-esp32 根>` 并核对摘要。执行 `pnpm docs:typecheck`、`pnpm docs:test:theme`、`pnpm docs:test:nginx` 和 `pnpm docs:build`，检查设备助手、烧录、配网、中文及实际存在的翻译页面。禁止与该仓 dev watcher 并跑完整构建。
 
 ### 5.4 实机和长稳验收
 

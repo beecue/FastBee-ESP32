@@ -6,6 +6,8 @@
 
 ## 三仓协作与文档检查
 
+固件仓库为 [fastbee-esp32](https://gitee.com/beecue/fastbee-esp32)，本机检出目录为 `D:\project\gitee\fastbee-esp32`。跨仓检查沿用 `FASTBEE_ARDUINO_REPO`，从固件根目录获取实际路径。请在新路径重新生成 PlatformIO 的 VS Code 配置和依赖本机绝对路径的 IDF Python 环境。既有构建收据和历史日志记录的是生成时的路径。
+
 下列 PowerShell 示例从 FastBee-ESP32 根目录执行，路径按本机检出位置调整。先检查三个仓库的分支、工作区和适用的协作说明。Arduino 用 Node.js 20+，FastBee-doc 用 Node.js ≥22.12 和 pnpm。主机测试与构建按 [共享锁约定](../AGENTS.md#构建与共享资源)串行执行。逐条检查退出码，失败时停止。
 
 ```powershell
