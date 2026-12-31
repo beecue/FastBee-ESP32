@@ -140,6 +140,7 @@ async function fixture(t, hook) {
     assert.equal(saved.status, report.status);
     assert.equal(saved.samples, report.samples);
     assert.equal(saved.continuous24hStatus, report.continuous24hStatus);
+    assert.equal(saved.continuous72hStatus, report.continuous72hStatus);
     assert.equal(saved.continuous7dStatus, report.continuous7dStatus);
     assert.equal(saved.acceptanceStatus, 'INCOMPLETE');
     return report;
@@ -170,6 +171,64 @@ test('finite healthy window records actual coverage, no actuation and no physica
   assert.equal(samples.length, report.samples);
   assert(samples.every(row => row.touchReady && !row.touchError));
 });
+
+test('screen resource floors and total drops use the PSRAM preset including exact boundaries', async t => {
+  const f = await fixture(t, async (call, f) => {
+    if (call.pathname === '/api/system/status') {
+      const first = f.visits[call.pathname] === 1;
+      return ok({macAddress: MAC, memory: {dram8Free: first ? 65600 : 25600, dram8Largest: first ? 36000 : 12000}});
+    }
+    if (call.pathname === '/api/system/info') {
+      const {data} = await f.defaults(call.pathname).json();
+      return ok({...data, memory: {psramTotal: 8388608, psramFree: f.visits[call.pathname] === 1 ? 786432 : 262144}});
+    }
+  });
+  const report = await f.run();
+  assert.equal(report.status, 'PASS', soakDiagnostics(report));
+  assert.equal(report.memoryPassed, true);
+  assert.equal(report.resources.dram8Free.drop, 40000);
+  assert.equal(report.resources.dram8Largest.minimum, 12000);
+  assert.equal(report.resources.psramFree.trendDrop, 524288);
+  assert.equal(report.thresholdsSha256, digest(await fs.readFile(new globalThis.URL('../../scripts/device-stability-thresholds.json', import.meta.url))));
+});
+
+for (const fault of ['missing', 'invalid', 'capacity', 'low', 'drop', 'fragmented', 'inconsistent', 'internal', 'no-memory', 'runtime']) {
+  test('screen soak rejects ' + fault + ' even when later samples are healthy', async t => {
+    const f = await fixture(t, async (call, f) => {
+      const nth = f.visits[call.pathname];
+      if (call.pathname === '/api/system/info') {
+        const {data} = await f.defaults(call.pathname).json();
+        const memory = {psramTotal: 8388608, psramFree: 7340032};
+        if (fault === 'missing' && nth === 1) return ok(data);
+        if (fault === 'invalid' && nth === 2) memory.psramFree = '7340032';
+        if (fault === 'capacity' && nth === 3) memory.psramTotal *= 2;
+        if (fault === 'low' && nth === 2) memory.psramFree = 262143;
+        if (fault === 'drop' && nth >= 3) memory.psramFree -= 524289;
+        return ok({...data, memory});
+      }
+      if (nth !== 2) return;
+      if (call.pathname === '/api/system/status') {
+        const memory = {dram8Free: 60000, dram8Largest: 30000};
+        if (fault === 'fragmented') memory.dram8Largest = 11999;
+        if (fault === 'internal') Object.assign(memory, {dram8Free: 25599, dram8Largest: 20000});
+        if (fault === 'inconsistent') memory.dram8Largest = 60001;
+        return ok({macAddress: MAC, memory, features: {screenPanel: fault === 'no-memory' ? 'no-memory' : 'active'}});
+      }
+      if (call.pathname === '/api/screen-panel/state' && fault === 'runtime') {
+        const {data} = await f.defaults(call.pathname).json();
+        data.application.runtime.error = 'SCREEN_RENDER_FAILED';
+        return ok(data);
+      }
+    });
+    await fs.writeFile(f.deploymentPath, JSON.stringify({...f.deployment, environment: 'esp32s3-F8R8'}));
+    const report = await f.run();
+    assert.notEqual(report.status, 'PASS');
+    if (fault === 'no-memory') assert.equal(report.degradedSamples, 1);
+    else if (fault === 'runtime') assert.equal(report.runtimeFailures, 1);
+    else if (['missing', 'invalid', 'capacity', 'inconsistent'].includes(fault)) assert.equal(report.memoryMetricErrors, 1);
+    else assert.equal(report.memoryPassed, false);
+  });
+}
 
 test('route allowlist and neighbor gate reject unsafe targets', () => {
   for (const route of ['/api/modbus/motor/control', '/api/periph-exec/run', '/api/system/restart',
@@ -606,14 +665,15 @@ test('advancing weather and histories pass a long virtual window, not physical a
   assert(report.historyUpdates['test.temperature'] > 0);
 });
 
-for (const seconds of [86399, 86400, 604799, 604800]) {
-  test('monotonic virtual window ' + seconds + ' has honest 24h/7d results', async t => {
+for (const seconds of [86399, 86400, 259199, 259200, 604799, 604800]) {
+  test('monotonic virtual window ' + seconds + ' has honest 24h/72h/7d results', async t => {
     const f = await fixture(t, (call, f) => call.pathname === '/api/screen-panel/weather/refresh' ?
       ok({ updatedMs: Math.floor(f.clock / 1800000) * 1800000 + 1000, stale: false }) : undefined);
     const report = await f.run({ seconds, interval: 300 });
     assert.equal(report.status, 'PASS', soakDiagnostics(report));
     assert.equal(report.actualSampleSpanSeconds, seconds);
     assert.equal(report.continuous24hStatus, seconds >= 86400 ? 'PASS' : 'NOT_RUN');
+    assert.equal(report.continuous72hStatus, seconds >= 259200 ? 'PASS' : 'NOT_RUN');
     assert.equal(report.continuous7dStatus, seconds >= 604800 ? 'PASS' : 'NOT_RUN');
     assert.equal(report.acceptanceStatus, 'INCOMPLETE');
   });
@@ -631,6 +691,7 @@ test('a one-millisecond short seven-day window cannot pass even after cleanup', 
     if (f.clock >= 604800700) { f.clock = 604800700 - 1; f.controller.abort(); }
   };
   const report = await f.run({ seconds: 604800, interval: 300 });
+  assert.equal(report.continuous72hStatus, 'INCOMPLETE');
   assert.equal(report.continuous7dStatus, 'INCOMPLETE', soakDiagnostics(report));
   assert.equal(report.continuous24hStatus, 'INCOMPLETE', 'Interrupted parent run is not accepted as a stitched shorter run');
   assert.equal(report.durationComplete, false);

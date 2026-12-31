@@ -71,6 +71,17 @@ const CRITICAL_REGRESSION_CONTRACTS = [
         }
     },
     {
+        name: 'D15 desktop round trips, wallpaper replacement, wake and resource limits',
+        files: {
+            'test/unit/test_screen_snapshot_cache.py': ['test_d15_1000_app_roundtrips_reuse_snapshots_and_recover_from_pressure'],
+            'test/unit/test_touch_screen_interactions.py': ['test_d15_1000_app_roundtrips_clear_control_state_only_on_page_changes'],
+            'test/unit/test_screen_renderer_raster.py': ['test_wallpaper_switches_during_desktop_exit_and_reentry', 'switches=500'],
+            'test/unit/test_screen_sleep_recovery.py': ['test_500_idle_sleep_touch_wakes_preserve_contact_and_permission_boundaries'],
+            'test/unit/test_screen_panel_soak.mjs': ['screen resource floors', 'screen soak rejects', 'report.continuous72hStatus'],
+            'package.json': ['node --test test/unit/test_screen_panel_soak.mjs', 'npm run test:screen-panel-soak']
+        }
+    },
+    {
         name: 'local desktop photos and touch drafts preserve the last committed layout',
         files: {
             'test/browser/suites/57-screen-designer.spec.ts': ['WEB-PANEL-DESIGN-14', 'WEB-PANEL-DESIGN-15',

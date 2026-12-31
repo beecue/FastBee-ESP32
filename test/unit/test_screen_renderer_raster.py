@@ -427,6 +427,10 @@ void heap_caps_free(void*);
             for size in ("480x480", "1024x600"):
                 self.assertIn(size + " reentries=1000", run.stdout)
             print(run.stdout.strip())
+        if group == "wallpaper-switch":
+            for profile in ("S3-F8R8 480x480 120x72", "S3-F16R8 480x480 144x88", "P4 1024x600 180x104"):
+                self.assertIn(profile + " switches=500", run.stdout)
+            print(run.stdout.strip())
 
     def test_every_visual_small_cards_and_final_row(self):
         self.run_group("visuals")
@@ -486,6 +490,9 @@ void heap_caps_free(void*);
 
     def test_landscape_gradients_and_stripe_edges(self):
         self.run_group("landscape")
+
+    def test_wallpaper_switches_during_desktop_exit_and_reentry(self):
+        self.run_group("wallpaper-switch")
 
     def test_desktop_icons_and_hit_areas(self):
         self.run_group("desktop")
@@ -1334,6 +1341,111 @@ void landscape(int width, int height) {
         }
         assert(partial > width / 4);
     }
+}
+
+template<int W, int H>
+void wallpaperSwitches(const char* profile, unsigned width, size_t length) {
+    assert(ScreenPhoto::widthForLength(length)==width);
+    const unsigned height=ScreenPhoto::heightForWidth(width);
+    auto s=scene(ScreenVisualType::NAVIGATION);
+    auto& page=s.pages[s.activePageIndex];
+    page.logicalWidth=W;
+    page.logicalHeight=H;
+    auto& card=s.cards[0];
+    card.rect={120,152,128,144};
+    card.pending=false;
+    std::strcpy(card.iconId,"app-home");
+    std::strcpy(card.title,u8"日常首页");
+    std::strcpy(s.pages[2].id,card.targetPageId);
+    // Reuse the very same decoded address, including when the image shrinks.
+    // A pointer-only cache or a stale source pitch must not pass the comparison.
+    std::vector<uint16_t> photo(width*height+2,0xbeef);
+    const auto select=[&](int state) {
+        const char* presets[]={"lake","lake","grid","dusk","soft-gradient"};
+        std::strcpy(page.backgroundPresetId,presets[state]);
+        const bool legacy=state==3;
+        const size_t encodedLength=legacy ? ScreenPhoto::LENGTH : length;
+        s.photoWidth=ScreenPhoto::widthForLength(encodedLength);
+        s.photoPage=state==2 ? 0 : s.activePageIndex;
+        s.photo=state==4 ? nullptr : photo.data()+1;
+        if (s.photo) {
+            const char alphabet[]="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+            std::string encoded(encodedLength,'A');
+            for (size_t i=0; i<encodedLength; ++i) encoded[i]=alphabet[(i*13+i/7+state*19)%64];
+            const size_t guard=1+(legacy ? ScreenPhoto::COUNT : width*height);
+            photo[guard]=0xbeef;
+            assert(ScreenPhoto::decode(encoded.data(),encoded.size(),photo.data()+1));
+            assert(photo.front()==0xbeef && photo[guard]==0xbeef && photo.back()==0xbeef);
+        }
+#if FASTBEE_SCREEN_LVGL
+        deny=state==1 ? 1 : 0;  // lose internal RAM while replacing a live image
+#endif
+    };
+    // Clean, full-height renders. In the wrong-page case the oracle has no
+    // photo at all, so suppressing the grid or drawing another page fails.
+    std::array<std::vector<uint16_t>,5> frames;
+    for (int i=0;i<5;++i) {
+        select(i);
+        if (i==2) s.photo=nullptr;
+        frames[i]=raster<largefont::StripeRenderer,W,H>(s,H);
+        if (s.photo) {
+            // The first unoccluded column has an exact vertical mapping.
+            const auto h=ScreenPhoto::heightForWidth(s.photoWidth);
+            for (int y : {0,15,16,H/2,H-80}) {
+                const unsigned v=y*(h-1)*32/(H-1);
+                const uint16_t* row=s.photo+(v>>5)*s.photoWidth;
+                assert(frames[i][y*W]==ScreenPhoto::mix(row[0],row[s.photoWidth],v&31));
+            }
+        }
+    }
+    assert(frames[0][0]!=frames[1][0]);
+    for (int i=0;i<5;++i) assert(frames[i]!=frames[(i+1)%5]);
+    assert(allocations.empty());
+    MemoryDisplay<W,H> display;
+    largefont::StripeRenderer renderer;
+    DisplayConfigParams cfg{};
+    std::strcpy(cfg.backend,"rgb");
+    cfg.bufferLines=16;
+    String error;
+    assert(renderer.begin(&display,cfg,error));
+    const size_t baseline=renderer.bufferBytes(), live=allocations.size();
+    // Warm the persistent display before counting the first actual switch.
+    assert(renderer.render(s,"",error));
+    assert(std::equal(frames[4].begin(),frames[4].end(),display.pixels.begin()+1));
+    screenTime=0xfffff000U;
+    unsigned switches=0;
+    for (; switches<500; ++switches) {
+        const int i=switches%5;
+        select(i);
+        screenTime+=6000;  // recovery backoff, including millis() wrap
+        const auto before=display.pushes;
+        std::fill(display.rows.begin(),display.rows.end(),0);
+        if (switches==250) {
+            display.failRow=0;
+            assert(!renderer.render(s,"",error));
+            display.failRow=-1;
+        }
+        assert(renderer.render(s,"",error) && display.pushes>before);
+        if (!std::equal(frames[i].begin(),frames[i].end(),display.pixels.begin()+1)) {
+            equalPixels(frames[i],{display.pixels.begin()+1,display.pixels.end()-1},
+                        std::string(profile)+" switch="+std::to_string(switches+1),cfg.bufferLines,W);
+        }
+        ++comparisons;
+        size_t pool=0;
+#if FASTBEE_SCREEN_LVGL
+        if (i==0 || i==3) pool=96*1024;
+        assert(bool(fastbee_lv_pool)==bool(pool) && bool(lv_is_initialized())==bool(pool));
+#endif
+        assert(renderer.bufferBytes()==baseline+pool && allocations.size()==live+(pool!=0));
+        checkAllocations();
+        if (switches%100==99) {
+            const auto stable=display.pushes;
+            assert(renderer.render(s,"",error) && display.pushes==stable);
+        }
+    }
+    renderer.end();
+    assert(allocations.empty());
+    std::printf("%s %dx%d %ux%u switches=%u\n",profile,W,H,width,height,switches);
 }
 
 template<int W, int H>
@@ -2762,6 +2874,11 @@ int main(int argc, char** argv) {
 #endif
     else if (group == "landscape") {
         landscape(57,91); landscape(317,231); landscape(480,480); landscape(1024,600);
+    }
+    else if (group == "wallpaper-switch") {
+        wallpaperSwitches<480,480>("S3-F8R8",ScreenPhoto::maxWidth(false,0xb0000),5760);
+        wallpaperSwitches<480,480>("S3-F16R8",ScreenPhoto::maxWidth(false,0x1f0000),8448);
+        wallpaperSwitches<1024,600>("P4",ScreenPhoto::maxWidth(true,0x1f0000),12480);
     }
     else if (group == "desktop") {
         desktop<320,240>(); desktop<480,480>(); desktop<480,480>(4); desktop<800,480>(); desktop<1024,600>();

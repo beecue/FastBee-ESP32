@@ -48,6 +48,7 @@ class ScreenSnapshotCacheTests(unittest.TestCase):
             manager[manager.index('namespace {\n\nstruct PanelLayoutSize'):manager.index('bool ScreenPanelManager::initialize()')],
             definition(manager, 'std::vector<ObservationSnapshot> panelObservationSnapshots('),
             definition(manager, 'class PanelLock') + ';',
+            definition(manager, 'bool ScreenPanelManager::setActivePage(const ScreenPanelSnapshot&'),
             definition(manager, 'bool ScreenPanelManager::loadInitialLayout('),
             definition(manager, 'bool ScreenPanelManager::readLayoutLocked('),
             definition(manager, 'bool ScreenPanelManager::releaseActiveLayout('),
@@ -97,7 +98,7 @@ class ScreenSnapshotCacheTests(unittest.TestCase):
                 result = subprocess.run([str(binary), name], capture_output=True, text=True,
                                         env=self.environment, timeout=15)
                 self.assertEqual(0, result.returncode, result.stdout + result.stderr)
-                if name == 'capacity':
+                if name in ('capacity', 'roundtrips'):
                     print(f'psram={psram} {result.stdout.strip()}')
 
     def test_layout_is_parsed_once_and_hidden_cards_are_not_refreshed(self):
@@ -117,6 +118,9 @@ class ScreenSnapshotCacheTests(unittest.TestCase):
 
     def test_all_eight_pages_switch_without_rebuilding_or_losing_metadata(self):
         self.scenario('pages')
+
+    def test_d15_1000_app_roundtrips_reuse_snapshots_and_recover_from_pressure(self):
+        self.scenario('roundtrips')
 
     def test_sensor_stale_error_unknown_and_unit_transitions_clear_old_values(self):
         self.scenario('sensor')

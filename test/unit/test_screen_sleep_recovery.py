@@ -7,6 +7,20 @@ from test.unit import test_panel_runtime_regressions as helpers
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def idle_sleep(runtime):
+    start = runtime.index('const bool canWakeLocally = device.touch()')
+    # Isolate the sleep decision from the V3 telemetry block above it.
+    condition = runtime.index('canWakeLocally && !sleeping', start)
+    fragment = runtime[runtime.rindex('if (', start, condition):]
+    return (runtime[start:runtime.index(';', start) + 1] + '\n' +
+            fragment[:fragment.index('{')] + helpers.block(fragment, 'if ('))
+
+
+def page_or_revision_change(runtime):
+    marker = 'if (controlSessionRevision != snapshot->revision)'
+    return runtime[runtime.index('if (controlSessionPage !='):runtime.index(marker)] + marker + helpers.block(runtime, marker)
+
+
 class ScreenSleepRecoveryTests(unittest.TestCase):
     compile_run = helpers.PanelRuntimeRegressionTests.compile_run
 
@@ -130,8 +144,7 @@ int main() {
 
     def test_saved_revision_wakes_and_clears_control_permission(self):
         runtime = (ROOT / 'src/screen/ScreenRuntime.cpp').read_text(encoding='utf-8')
-        marker = 'if (controlSessionRevision != snapshot->revision)'
-        production = runtime[runtime.index('if (controlSessionPage !='):runtime.index(marker)] + marker + helpers.block(runtime, marker)
+        production = page_or_revision_change(runtime)
         self.compile_run(r'''
 #include <cassert>
 #include <cstdint>
@@ -197,12 +210,7 @@ int main() {
 
     def test_disabled_timeout_stays_awake_and_sleep_requires_ready_touch(self):
         runtime = (ROOT / 'src/screen/ScreenRuntime.cpp').read_text(encoding='utf-8')
-        start = runtime.index('const bool canWakeLocally = device.touch()')
-        # Isolate the sleep decision from the V3 telemetry block above it.
-        condition = runtime.index('canWakeLocally && !sleeping', start)
-        fragment = runtime[start:runtime.index(';', start) + 1] + '\n' + runtime[runtime.rindex('if (', start, condition):]
-        prefix = fragment[:fragment.index('{')]
-        production = prefix + helpers.block(fragment, 'if (')
+        production = idle_sleep(runtime)
         self.compile_run(r'''
 #include <cassert>
 #include <cstdint>
@@ -247,3 +255,159 @@ int main() {
     missing.device.t.ok=true; missing.device.d.ok=false; missing.poll(); assert(!missing.sleeping&&missing.updates==0);
 }
 '''.replace('PRODUCTION', production), [ROOT / 'include'])
+
+    def test_500_idle_sleep_touch_wakes_preserve_contact_and_permission_boundaries(self):
+        runtime = (ROOT / 'src/screen/ScreenRuntime.cpp').read_text(encoding='utf-8')
+        touch = runtime[runtime.rindex('ITouchBackend* touch = device.touch();'):]
+        retry = touch.index('if (touchWakePending && sleeping &&')
+        mark = touch.index('lastInteractionMs = now;', touch.index('touch->poll(point)'))
+        first = touch.rindex('if (point.cancelled)', 0, touch.index('touchWakeContactDown = false;'))
+        # Count any contact reaching the ordinary interaction branches, even
+        # if a later hit test would reject it. No physical action is dispatched.
+        ordinary = touch.index('else if (point.pressed)', touch.index('else if (gesture.suppressUntilRelease)', first))
+        self.compile_run(r'''
+#include <cassert>
+#include <cstdint>
+#include <cstring>
+#include <initializer_list>
+#include "screen/ScreenInteraction.h"
+using FastBee::Screen::ScreenControlSession;
+#define FASTBEE_JC_V3_APP 1
+#define FASTBEE_SCREEN_LVGL 1
+#define LOG_WARNINGF(...) ((void)0)
+struct Logger { void infof(const char*, ...) {} } LOGGER;
+struct TouchGesture GESTURE_BODY;
+struct Snapshot { uint32_t revision=1; uint8_t activePageIndex=0, brightnessPercent=52; };
+struct Device {
+    int sleeps=0, wakes=0, brightnessCalls=0;
+    bool failBrightness=false, failWake=false;
+    uint8_t brightness=0;
+    Device* touch() { return this; }
+    Device* display() { return this; }
+    bool ready() { return true; }
+    bool setBrightness(uint8_t value) {
+        ++brightnessCalls; brightness=value; return !failBrightness;
+    }
+    bool setSleep(bool off) {
+        if (off) { ++sleeps; return true; }
+        ++wakes; return !failWake;
+    }
+};
+struct Renderer {
+    int invalidations=0, pauses=0;
+    void invalidate() { ++invalidations; }
+    void pollDesktop(uint32_t, bool paused) { assert(paused); ++pauses; }
+    void setPressed(const char*) {}
+    void closeNavigation() {}
+    int bufferBytes() { return 16; }
+};
+struct Worker {
+    Snapshot s; Snapshot* snapshot=&s; Device device; Renderer renderer;
+    ScreenControlSession controlSession; TouchGesture gesture;
+    bool sleeping=false, firstTouch=false, forceRender=false, confirmationDisplayed=false;
+    bool brightnessOverridden=false, touchWakePending=false, touchWakeContactDown=false;
+    uint8_t touchWakeAttempts=0, appliedBrightness=35, controlSessionPage=0;
+    uint32_t touchWakeNextAttemptMs=0, controlSessionRevision=1, idleSleepSeconds=30;
+    uint32_t now=0, lastInteractionMs=0;
+    int snapshotBytes=10, framebufferBytes=100, updates=0, ordinary=0;
+    char confirmationCardId[32]={};
+    void updateRuntimeState(bool running, bool asleep, int bytes) {
+        assert(running && asleep==sleeping && asleep==(updates%2==0) && bytes==126);
+        ++updates;
+    }
+    void approve() {
+        controlSession.approve("motor.test",now);
+        std::strcpy(confirmationCardId,"confirm");
+        assert(controlSession.allows("motor.test"));
+    }
+    void checkCleared() {
+        assert(!controlSession.allows("motor.test") && !confirmationCardId[0]);
+    }
+    void idle() { IDLE_BODY }
+    void refresh() { PAGE_BODY }
+    void tick() { RETRY_BODY }
+    void contact(bool down, bool cancelled=false) {
+        struct { bool pressed, cancelled; unsigned x,y; } point{down,cancelled,10,20};
+        MARK_CONTACT
+        CONTACT_BODY else { ++ordinary; }
+        tick();
+    }
+};
+void run(uint32_t start) {
+    Worker h;
+    h.lastInteractionMs=start;
+    for (int cycle=0; cycle<500; ++cycle) {
+        assert(!h.sleeping && !h.touchWakePending && !h.touchWakeContactDown);
+        h.now=h.lastInteractionMs+29999U;
+        h.approve(); h.idle(); assert(!h.sleeping && h.device.sleeps==cycle);
+        ++h.now; h.idle(); h.idle();
+        assert(h.sleeping && h.device.sleeps==cycle+1 && h.renderer.pauses==cycle+1);
+        h.checkCleared();
+        h.forceRender=false;
+        h.brightnessOverridden=cycle%2;
+        const bool retry=cycle%4<2, released=cycle%4==0;
+        h.device.failBrightness=retry;
+        const int calls=h.device.brightnessCalls, wakes=h.device.wakes;
+        h.contact(true);
+        if (retry) {
+            assert(h.sleeping && h.touchWakePending && h.device.wakes==wakes);
+            h.device.failBrightness=false;
+            h.device.failWake=true;
+            h.now+=99U; h.contact(!released);
+            assert(h.device.brightnessCalls==calls+1);
+            ++h.now; h.tick();
+            assert(h.sleeping && h.touchWakeAttempts==2 && h.device.wakes==wakes+1);
+            h.device.failWake=false;
+            h.now+=99U; h.tick(); assert(h.sleeping);
+            ++h.now; h.tick();
+        }
+        assert(!h.sleeping && h.forceRender && h.lastInteractionMs==h.now);
+        assert(h.device.brightnessCalls==calls+(retry?3:1) && h.device.wakes==wakes+(retry?2:1));
+        assert(h.device.brightness==(h.brightnessOverridden?35:52));
+        assert(h.updates==2*(cycle+1) && h.renderer.invalidations==cycle+1);
+        assert(!h.touchWakePending && !h.touchWakeContactDown && !h.gesture.down);
+        assert(h.gesture.suppressUntilRelease==!released);
+        if (!released) {
+            ++h.now; h.contact(true); ++h.now; h.contact(false);
+        }
+        assert(!h.gesture.suppressUntilRelease && h.ordinary==cycle*2);
+        h.checkCleared();
+        // A separate tap is accepted again after the wake contact ends.
+        ++h.now; h.contact(true); ++h.now; h.contact(false);
+        assert(h.ordinary==(cycle+1)*2);
+        if (cycle%25==0) {
+            for (uint8_t page : {1,0}) {
+                h.approve(); h.confirmationDisplayed=true; h.s.activePageIndex=page;
+                h.refresh(); h.checkCleared();
+                assert(!h.confirmationDisplayed && h.controlSessionPage==page);
+            }
+        }
+    }
+}
+int main() {
+    run(UINT32_MAX-30050U); // First retry crosses rollover.
+    run(UINT32_MAX-15000U); // First idle timeout crosses rollover.
+    // A layout save may win the race with a queued touch retry. Re-enter
+    // the previous page while the finger is down; the lift must stay inert.
+    Worker h;
+    h.now=30000; h.idle(); h.device.failWake=true; h.contact(true);
+    assert(h.sleeping && h.touchWakePending);
+    h.device.failWake=false; h.now+=50; ++h.s.revision;
+    h.s.activePageIndex=1; h.refresh();
+    assert(!h.sleeping && h.gesture.suppressUntilRelease);
+    h.now+=50; h.contact(true); h.s.activePageIndex=0; h.refresh(); h.contact(false);
+    assert(!h.touchWakePending && !h.touchWakeContactDown && !h.ordinary);
+    assert(h.device.wakes==2 && h.updates==2 && !h.gesture.suppressUntilRelease);
+    // Cancel a failed wake. The old deadline must not wake the panel.
+    h.now+=30000; h.idle(); h.device.failBrightness=true; h.contact(true);
+    h.contact(false,true); h.device.failBrightness=false; h.now+=100; h.tick();
+    assert(h.sleeping && !h.touchWakePending && h.device.wakes==2);
+    h.contact(true); h.contact(false);
+    assert(!h.sleeping && h.updates==4 && h.device.wakes==3 && !h.ordinary);
+}
+'''.replace('GESTURE_BODY', helpers.block(runtime, 'struct TouchGesture'))
+           .replace('IDLE_BODY', idle_sleep(runtime))
+           .replace('PAGE_BODY', page_or_revision_change(runtime))
+           .replace('MARK_CONTACT', touch[mark:touch.index(';', mark) + 1])
+           .replace('RETRY_BODY', touch[retry:touch.index('const bool requestedRefresh', retry)])
+           .replace('CONTACT_BODY', touch[first:ordinary]), [ROOT / 'include'])

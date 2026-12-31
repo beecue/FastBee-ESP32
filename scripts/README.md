@@ -251,7 +251,9 @@ node test/browser/node_modules/@playwright/test/cli.js test -c test/browser/play
 
 观察脚本自动读取部署报告旁的 `soak-observation-plan.json`，也可通过 `--plan=<path>` 指定。提供计划时严格核对目标、部署报告摘要、固件/Web 摘要和配置 revision/hash；没有计划则锁定本轮初始配置。运行中部署报告或配置变化会终止该窗口。实际部署的 Web 文件仍需由 `device-web-smoke.ps1` 在窗口前后核对发布清单一致性，不能仅凭本地报告哈希证明设备资产一致。
 
-`preflightFailures`、`initializationFailures`、`identityFailures`、`touchFailures`、`transportErrors`、`http429Count` 分别保留；无样本或中断不能算通过。初始化耗时不计入采样窗口，首末实际样本跨度及样本数必须达到覆盖门槛。60 秒内天气没有更新不算失败，长窗口才要求天气和历史序号推进。报告始终保留 `continuous24hStatus=NOT_RUN`、`acceptanceStatus=INCOMPLETE` 及实物触摸/声音/电机等未验证项；有限窗口 PASS 不能替代连续长测或实物验收。
+`preflightFailures`、`initializationFailures`、`identityFailures`、`touchFailures`、`transportErrors`、`http429Count` 分别保留；无样本或中断不能算通过。初始化耗时不计入采样窗口，首末实际样本跨度及样本数必须达到覆盖门槛。60 秒内天气没有更新不算失败，长窗口才要求天气和历史序号推进。`continuous24hStatus`、`continuous72hStatus`、`continuous7dStatus` 分别检查同一次采样是否覆盖 24 小时、72 小时、7 天。计划时长不够时对应项为 `NOT_RUN`，中断的长窗口不能截取其中一段充当短窗口通过。报告保留 `acceptanceStatus=INCOMPLETE` 和实物待验项，面板观察不能代替业务长测或实物验收。
+
+屏幕观察从现有请求读取 `/api/system/status` 的内部 DRAM 和最大连续块，以及 `/api/system/info` 的 PSRAM。按部署报告 `environment` 末尾的容量档校验 PSRAM 是否存在，缺少容量标识的旧报告按首次内存采样锁定。报告的 `thresholdsSha256` 标识本次使用的[稳定性阈值](device-stability-thresholds.json)。`resources` 逐项记录最低值、首末差以及前后各 20% 样本的中位数差，至少各取一个样本。低于最低值、下降超限、指标无效、任一功能出现 `no-memory` 或运行中的面板仍有错误，均不能判为通过。PSRAM 不适用时 `resources.psramFree` 为 `null`。
 
 日常代码修改先运行 `npm test`。准备合并或发布时运行 `./scripts/test-all.ps1 -Checks static,native,build,artifacts`，再运行 `npm run test:e2e:offline`。CI 在独立检出中逐环境准备工具链、构建和比较镜像，通过 `build-all-artifacts.ps1 -Environments <环境名> -SkipBuild` 复核并归档该轮产物。CI 下载包按环境提供镜像和清单。保配置升级使用 `-UseExistingBuild` 时还需要与当前源码匹配的本地 `artifacts/idf/<环境名>/` 构建和比较收据。`device-smoke`、`device-soak` 和浏览器真机检查必须通过 `-BaseUrl http://<device-sta-ip>` 显式指定 STA 地址，并拒绝 `192.168.4.1`。
 

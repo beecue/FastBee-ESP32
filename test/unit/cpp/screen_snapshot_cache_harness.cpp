@@ -250,7 +250,7 @@ static void pages() {
     const auto allocations = poolAllocations;
     for (int step = 1; step <= 1000; ++step) {
         const int i = step % 8;
-        strcpy(f.manager._activePageId, f.layout["pages"][i]["id"].as<const char*>());
+        assert(f.manager.setActivePage(*f.out, f.layout["pages"][i]["id"].as<const char*>()));
         f.refresh();
         assert(f.out->activePageIndex == i && f.out->pageCount == 8 && f.out->cardCount == 12);
         assert(f.out->pages[i].firstCard == (i == 0 ? 0 : i == 1 ? 2 : i + 4));
@@ -262,6 +262,65 @@ static void pages() {
     assert(poolAllocations == allocations && PeriphExecManager::getInstance().observationReads == 251);
     assert(strcmp(f.out->pages[7].id, longestId.c_str()) == 0);
     assert(strcmp(f.out->cards[1].targetPageId, "hidden") == 0);
+}
+
+static void roundtrips() {
+    Fixture f;
+    auto back = f.layout["pages"][1]["cards"].add<JsonObject>();
+    back["id"] = "back"; back["kind"] = "page-link"; back["visualType"] = "navigation"; back["pageId"] = "home";
+    f.publish(); f.refresh();
+    auto& lamp = FastBee::RemoteResourceManager::instance().values["remote.lamp"];
+    const auto resident = pools.size();
+    const auto frameBytes = f.out->storage.bytes;
+    unsigned transitions = 0, recoveries = 0;
+    auto follow = [&](unsigned index, unsigned target) {
+        const auto& link = f.out->cards[index];
+        assert(link.kind == ScreenCardKind::PAGE_LINK && !link.controlRef[0] && !link.systemActionId[0]);
+        assert(!strcmp(link.pageId, f.out->pages[f.out->activePageIndex].id));
+        const auto* arena = f.out->storage.arena.get();
+        const auto allocations = poolAllocations;
+        assert(!f.manager.setActivePage(*f.out, "deleted"));
+        assert(f.manager.setActivePage(*f.out, link.targetPageId));
+        // A second tap from the outgoing frame must not undo the first.
+        assert(!f.manager.setActivePage(*f.out, link.pageId));
+        f.refresh();
+        assert(f.out->activePageIndex == target && f.out->revision == f.manager._revision);
+        assert(f.cache.refreshedCardCount() == (target ? 5 : 2));
+        assert(f.cache.rebuildCount() == 1 + recoveries && f.out->storage.arena.get() == arena);
+        assert(poolAllocations == allocations && pools.size() == resident);
+        ++transitions;
+    };
+    for (unsigned cycle = 1; cycle <= 1000; ++cycle) {
+        const bool pending = cycle % 2 != 0;
+        lamp["pending"] = pending;
+        follow(1, 1);
+        assert(f.out->cards[4].pending == pending);
+        if (cycle % 100 == 0) {
+            // The page ID survives this edit but its displayed revision is stale.
+            const auto revision = f.out->revision;
+            auto* arena = f.out->storage.arena.get();
+            f.layout["settings"]["brightnessPercent"] = 40 + recoveries;
+            f.publish();
+            failPoolAllocation = recoveries % 2 == 0;
+            largestBlock = failPoolAllocation ? freeBytes : frameBytes - 1;
+            assert(!f.manager.getActiveSnapshot(*f.out, f.cache));
+            assert(!f.manager.setActivePage(*f.out, "home"));
+            assert(f.out->revision == revision && f.out->activePageIndex == 1);
+            assert(f.out->storage.arena.get() == arena && pools.size() == 1 && pools.count(arena));
+            assert(!f.cache._snapshot && f.cache.refreshedCardCount() == 0);
+            failPoolAllocation = false; largestBlock = freeBytes;
+            f.refresh();
+            assert(f.out->revision == f.manager._revision && f.out->activePageIndex == 1);
+            assert(f.out->brightnessPercent == 40 + recoveries && pools.size() == resident);
+            ++recoveries;
+        }
+        follow(6, 0);
+        assert(!strcmp(f.out->cards[0].value, "23.5") && !f.out->cards[1].pending);
+    }
+    assert(transitions == 2000 && recoveries == 10 && f.cache.rebuildCount() == 11);
+    assert(PeriphExecManager::getInstance().observationReads == 1 + transitions + recoveries);
+    printf("transitions=%u recoveries=%u rebuilds=%u frameBytes=%zu ", transitions, recoveries,
+           unsigned(f.cache.rebuildCount()), size_t(frameBytes));
 }
 
 static void sensor() {
@@ -786,7 +845,7 @@ int main(int argc, char** argv) {
 #if FASTBEE_ENABLE_CAMERA
         {"camera", cameraSources},
 #endif
-        {"reuse", reuse}, {"pages", pages}, {"sensor", sensor}, {"weather", weather},
+        {"reuse", reuse}, {"pages", pages}, {"roundtrips", roundtrips}, {"sensor", sensor}, {"weather", weather},
         {"history", history}, {"operations", operations}, {"motor", motor}, {"revision", revision},
         {"failure", failure}, {"pressure", pressure}, {"capacity", capacity}, {"idle", idle}, {"web", web}, {"consistent", consistent},
         {"sleep-time-switch", sleepTimeSwitch}, {"cold-layout", coldLayout}

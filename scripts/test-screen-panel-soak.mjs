@@ -51,8 +51,22 @@ export function internalDramSample(memory) {
     requireMemoryMetric(Number.isSafeInteger(memory[field]) && memory[field] >= 0, 'internal DRAM');
     result[field] = memory[field];
   }
+  requireMemoryMetric(result.dram8Largest <= result.dram8Free, 'internal DRAM');
   return result;
 }
+
+// Same endpoints and first/last 20% medians as the driver soak. Store only
+// numbers, bounded by the seven-day maximum at the minimum 10 s interval.
+const median = values => values.slice().sort((a, b) => a - b)[Math.floor(values.length / 2)];
+function memoryWindow(values, floor, limit) {
+  if (!values.length) return null;
+  const span = Math.max(1, Math.floor(values.length / 5));
+  const minimum = values.reduce((a, b) => Math.min(a, b));
+  const drop = Math.max(0, values[0] - values.at(-1));
+  const trendDrop = median(values.slice(0, span)) - median(values.slice(-span));
+  return { minimum, drop, trendDrop, floor, limit, passed: minimum >= floor && drop <= limit && trendDrop <= limit };
+}
+
 export const allowedGet = route => {
   if (typeof route !== 'string' || !route.startsWith('/api/') || route.includes('\\')) return false;
   try {
@@ -127,14 +141,20 @@ export async function runScreenPanelSoak(options, dependencies = {}) {
     return text.slice(0, 160);
   };
   const initialHeaps = [], recentHeaps = [];
-  const median = values => values.slice().sort((a, b) => a - b)[Math.floor(values.length / 2)];
+  const thresholds = await fs.readFile(new URL('./device-stability-thresholds.json', import.meta.url));
+  const release = JSON.parse(thresholds).presets.release;
+  const dram = [], blocks = [], psram = [];
+  const capacity = /-F\d+R(\d+)$/.exec(deployment.environment || '');
+  let expectPsram = capacity ? Number(capacity[1]) > 0 : undefined;
   const start = monotonic();
   const report = { status: 'RUNNING', stabilityStatus: 'RUNNING', acceptanceStatus: 'INCOMPLETE', pid: process.pid,
     startedAt: timestamp(), plannedEndAt: null,
     continuous24hStatus: seconds >= 86400 ? 'RUNNING' : 'NOT_RUN',
+    continuous72hStatus: seconds >= 259200 ? 'RUNNING' : 'NOT_RUN',
     continuous7dStatus: seconds >= 604800 ? 'RUNNING' : 'NOT_RUN',
     durationComplete: false, coveragePassed: false,
     requestedSeconds: seconds, intervalSeconds: interval, firmwareSha256: deployment.firmwareSha256,
+    thresholdsSha256: sha(thresholds),
     observerSha256: sha(await fs.readFile(new URL(import.meta.url))),
     deploymentReportSha256: deploymentDigest, preflightFailures: 0, initializationFailures: 0,
     identityFailures: 0, touchFailures: 0, configChanges: 0, deploymentChanges: 0,
@@ -264,6 +284,23 @@ export async function runScreenPanelSoak(options, dependencies = {}) {
         }
         row.internalMemory = internalDramSample(systemStatus.memory);
         const heap = row.internalMemory.dram8Free, largest = row.internalMemory.dram8Largest;
+        // Never fall back to R0 limits if a PSRAM board loses its metrics.
+        const memory = info.memory;
+        const total = memory?.psramTotal;
+        const external = total !== undefined || memory?.psramFree !== undefined;
+        expectPsram ??= external;
+        requireMemoryMetric(external === expectPsram, 'PSRAM presence');
+        if (external) {
+          const available = memory.psramFree;
+          requireMemoryMetric(Number.isSafeInteger(total) && total > 0 &&
+            Number.isSafeInteger(available) && available >= 0 && available <= total &&
+            (report.psramTotal === undefined || report.psramTotal === total), 'PSRAM');
+          report.psramTotal = total;
+          row.psramFree = available;
+          psram.push(available);
+        }
+        dram.push(heap);
+        blocks.push(largest);
         report.heapMetricsScope = 'internal-dram-only';
         report.memoryMetricsSource = '/api/system/status:memory.dram8Free,dram8Largest';
         report.minimumDramFree = Math.min(report.minimumDramFree ?? heap, heap);
@@ -274,7 +311,9 @@ export async function runScreenPanelSoak(options, dependencies = {}) {
           recentHeaps.push(heap); if (recentHeaps.length > 10) recentHeaps.shift();
         }
         if (Number.isFinite(largest)) report.minLargestBlock = Math.min(report.minLargestBlock ?? largest, largest);
-        if (health.degraded || health.memory?.critical || health.memory?.degraded || health.memoryDegradation?.active) ++report.degradedSamples;
+        row.noMemory = Object.values(systemStatus.features || {}).includes('no-memory');
+        if (health.degraded || health.memory?.critical || health.memory?.degraded || health.memoryDegradation?.active ||
+          systemStatus.memoryDegradation?.active || row.noMemory) ++report.degradedSamples;
         row.memoryDegradation = health.memoryDegradation || {};
         const state = await get('/api/screen-panel/state');
         row.uptime = uptime; row.memory = health.memory; row.runtime = state.application?.runtime;
@@ -282,7 +321,7 @@ export async function runScreenPanelSoak(options, dependencies = {}) {
         row.revision = state.revision;
         if (!row.touchReady || row.touchError) ++report.touchFailures;
         if (state.revision !== baselineRevision) fatal('configChanges', 'Panel revision changed');
-        if (row.runtime?.running !== true) ++report.runtimeFailures;
+        if (row.runtime?.running !== true || row.runtime.error) ++report.runtimeFailures;
         if (report.samples % 5 === 0) {
           const config = await get('/api/screen-panel/config');
           inspectConfig(config);
@@ -339,7 +378,15 @@ export async function runScreenPanelSoak(options, dependencies = {}) {
     report.actualSampleSpanSeconds = report.samples > 1 ? (lastSampleTick - firstSampleTick) / 1000 : 0;
     const covered = !stopping() && report.durationComplete && report.samples >= Math.max(2, Math.ceil(seconds / interval * .9)) && report.actualSampleSpanSeconds >= seconds;
     report.coveragePassed = covered && !report.samplingGaps;
-    const stable = covered && !['transportErrors', 'http429Count', 'restarts', 'samplingGaps', 'runtimeFailures', 'touchFailures', 'configChanges', 'deploymentChanges', 'degradedSamples', 'memoryMetricErrors', 'sustainedHeapDecline'].some(key => report[key]);
+    const limits = expectPsram ? release.psramThresholds : release.thresholds;
+    report.resources = {
+      dram8Free: memoryWindow(dram, limits.minHeapFreeBytes, limits.maxHeapFreeDropBytes),
+      dram8Largest: memoryWindow(blocks, limits.minHeapMaxAllocBytes, limits.maxHeapMaxAllocDropBytes),
+      psramFree: memoryWindow(psram, limits.minPsramFreeBytes, limits.maxPsramFreeDropBytes),
+    };
+    report.memoryPassed = report.resources.dram8Free?.passed === true && report.resources.dram8Largest?.passed === true &&
+      (!expectPsram || report.resources.psramFree?.passed === true) && !report.memoryMetricErrors;
+    const stable = covered && report.memoryPassed && !['transportErrors', 'http429Count', 'restarts', 'samplingGaps', 'runtimeFailures', 'touchFailures', 'configChanges', 'deploymentChanges', 'degradedSamples', 'memoryMetricErrors', 'sustainedHeapDecline'].some(key => report[key]);
     report.stabilityStatus = stable ? 'PASS' : covered ? 'FAIL' : 'INCOMPLETE';
     report.dataStatus = !covered ? 'INCOMPLETE' : report.staleWeatherSamples || report.missingHistorySamples || report.staleHistorySamples ||
       (seconds >= 7200 && (weatherId && !report.weatherUpdates || historySources.some(ref => !report.historyUpdates[ref]))) ? 'FAIL' : 'PASS';
@@ -355,7 +402,7 @@ export async function runScreenPanelSoak(options, dependencies = {}) {
     token = '';
     report.actualSampleSpanSeconds = report.samples > 1 ? (lastSampleTick - firstSampleTick) / 1000 : 0;
     // These technical window results never close the separate physical checks.
-    for (const [key, threshold] of [['continuous24hStatus', 86400], ['continuous7dStatus', 604800]]) {
+    for (const [key, threshold] of [['continuous24hStatus', 86400], ['continuous72hStatus', 259200], ['continuous7dStatus', 604800]]) {
       report[key] = seconds < threshold ? 'NOT_RUN' :
         report.status === 'FAIL' ? 'FAIL' :
         report.status === 'PASS' && report.coveragePassed && report.actualSampleSpanSeconds >= threshold ? 'PASS' : 'INCOMPLETE';

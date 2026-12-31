@@ -144,6 +144,50 @@ int main() {
 }
 '''.replace('GUARD', guard))
 
+    def test_d15_1000_app_roundtrips_clear_control_state_only_on_page_changes(self):
+        runtime = (ROOT / 'src/screen/ScreenRuntime.cpp').read_text(encoding='utf-8')
+        start = runtime.index('if (controlSessionPage != snapshot->activePageIndex')
+        reset = runtime[start:runtime.index('if (controlSessionRevision != snapshot->revision)', start)]
+        self.compile_run(r'''
+#include <cassert>
+#include <cstring>
+#include "screen/ScreenInteraction.h"
+using namespace FastBee::Screen;
+struct Renderer {
+    bool pressed = false, menu = false;
+    void setPressed(const char* id) { pressed = id != nullptr; }
+    void closeNavigation() { menu = false; }
+};
+int main() {
+    struct { uint8_t activePageIndex; uint32_t revision; } frame{0, 12};
+    const auto* snapshot = &frame;
+    Renderer renderer;
+    ScreenControlSession controlSession;
+    uint8_t controlSessionPage = frame.activePageIndex;
+    const uint32_t controlSessionRevision = frame.revision;
+    bool confirmationDisplayed = false, forceRender = false;
+    char confirmationCardId[32]{};
+    auto refresh = [&]() { RESET };
+    for (unsigned cycle = 0; cycle < 1000; ++cycle) {
+        const uint8_t app = 1 + cycle % 7;
+        for (uint8_t target : {app, uint8_t(0)}) {
+            controlSession.approve("motor.a", cycle);
+            strcpy(confirmationCardId, "pending-action");
+            confirmationDisplayed = renderer.pressed = renderer.menu = true;
+            forceRender = false;
+            // An unchanged, still-visible frame must preserve the pending confirmation.
+            refresh();
+            assert(!forceRender && confirmationDisplayed && confirmationCardId[0]);
+            assert(controlSession.allows("motor.a") && renderer.pressed && renderer.menu);
+            frame.activePageIndex = target;
+            refresh();
+            assert(forceRender && controlSessionPage == target && !controlSession.allows("motor.a"));
+            assert(!confirmationDisplayed && !confirmationCardId[0] && !renderer.pressed && !renderer.menu);
+        }
+    }
+}
+'''.replace('RESET', reset), [ROOT / 'include'])
+
     def test_motor_readback_sync_survives_command_error_and_preserves_drafts(self):
         runtime = (ROOT / 'src/screen/ScreenRuntime.cpp').read_text(encoding='utf-8')
         start = runtime.index('if (card.visualType == ScreenVisualType::MOTOR_CONTROL && !card.pending')
