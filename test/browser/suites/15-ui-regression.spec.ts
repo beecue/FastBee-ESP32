@@ -1816,8 +1816,14 @@ test.describe('Suite-15: UI布局与视觉回归', () => {
   });
 
   test('UI-032: 轻量白色导航图标与固定浅色主题 @quick', async ({ authPage }) => {
-    const menuIcons = authPage.locator('.sidebar-menu .menu-icon[class*="fb-icon-"]');
-    expect(await menuIcons.count()).toBe(12);
+    const menu = authPage.getByRole('navigation', { name: /^(主菜单|Main menu)$/ });
+    await expect(menu).toBeVisible();
+    const items = menu.locator('.menu-item');
+    // 设备屏幕和摄像头入口按固件编译能力裁剪。
+    const optional = menu.locator('.menu-item:is([data-page="screen-panel"], [data-page="camera"])');
+    await expect(items).toHaveCount(11 + await optional.count());
+    const menuIcons = items.locator('.menu-icon[class*="fb-icon-"][aria-hidden="true"]');
+    await expect(menuIcons).toHaveCount(await items.count());
     const images = await menuIcons.evaluateAll((icons: HTMLElement[]) => icons.map(icon =>
       getComputedStyle(icon, '::before').backgroundImage));
     expect(images.every(image => image.includes('data:image/svg+xml') && image.includes('%23fff'))).toBe(true);
