@@ -2771,6 +2771,9 @@ private:
         canvas.roundedRect(buttonX, buttonY, buttonW, buttonH, spacious ? 14 : 5, fill,
                            unconfigured ? palette.cardBorder : palette.accent);
         const char* label = unconfigured ? "待配置" : card.pending ? "执行中" :
+#if FASTBEE_ENABLE_CHASSIS && FASTBEE_ENABLE_PCNT && (FASTBEE_ENABLE_MOTOR_CLOSED_LOOP || FASTBEE_ENABLE_ODOMETRY)
+            card.kind == ScreenCardKind::CONTROL && !strcmp(card.controlRef, "robot.hold") ? "松开即停" :
+#endif
             card.kind != ScreenCardKind::SYSTEM ? "执行一次" :
             !strcmp(card.systemActionId, "sleep") ? "轻触息屏 / 触摸唤醒" :
 #if FASTBEE_ENABLE_VOICE_CHAT

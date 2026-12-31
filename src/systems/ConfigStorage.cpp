@@ -22,10 +22,15 @@
 #include <core/SystemConstants.h>
 #include <cerrno>
 #include <cstring>
+#if !FASTBEE_USE_PSRAM && (FASTBEE_ENABLE_ROBOT_BATTERY || FASTBEE_ENABLE_IMU_ICM42670P || FASTBEE_ENABLE_LIDAR_MS200)
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 namespace {
 bool verifyJsonFile(const String& path, JsonDocument* out = nullptr,
-                    ConfigStorage::JsonLoad* failure = nullptr) {
+                    ConfigStorage::JsonLoad* failure = nullptr, size_t maxReadBytes = 0) {
     using Result = ConfigStorage::JsonLoad;
     if (failure) *failure = Result::Unavailable;
     errno = 0;
@@ -34,6 +39,10 @@ bool verifyJsonFile(const String& path, JsonDocument* out = nullptr,
         // exists() also opens the file on ESP32 and can fail for the same
         // reason. Only a confirmed absent path allows backup replacement.
         if (failure && errno == ENOENT) *failure = Result::Missing;
+        return false;
+    }
+    if (maxReadBytes && (!file.setBufferSize(128) || file.size() > maxReadBytes)) {
+        file.close();
         return false;
     }
     // Parse with the caller's allocator so ownership can be transferred without
@@ -420,20 +429,101 @@ bool ConfigStorage::loadJSONConfig(const String& filename, JsonDocument& config)
     return guard && loadJSONConfigImpl(filename, config);
 }
 
-ConfigStorage::JsonLoad ConfigStorage::loadJSONConfigChecked(const String& filename, JsonDocument& config) {
+#if !FASTBEE_USE_PSRAM && (FASTBEE_ENABLE_ROBOT_BATTERY || FASTBEE_ENABLE_IMU_ICM42670P || FASTBEE_ENABLE_LIDAR_MS200)
+ConfigStorage::JsonLoad ConfigStorage::readBoundedStream(const String& filename, size_t limit,
+                                                        StreamDecoder decoder, void* context) {
+    std::unique_lock<std::recursive_mutex> transaction(transactionMutex(), std::try_to_lock);
+    if (!transaction || !_initialized || !limit || !decoder || filename.length() <= 8 ||
+        std::strncmp(filename.c_str(), "/config/", 8) ||
+        std::strlen(filename.c_str()) != filename.length() || std::strchr(filename.c_str() + 8, '/') ||
+        std::strstr(filename.c_str(), "..") || filename == FileSystem::PROTOCOL_CONFIG_FILE)
+        return JsonLoad::Unavailable;
+#if FASTBEE_ENABLE_STORAGE_CACHE
+    {
+        CacheLock lock(_cacheMutex, true);
+        if (!lock) return JsonLoad::Unavailable;
+        // An immediate commit invalidates the cache. Never read an older
+        // disk generation ahead of a pending debounced write.
+        auto* entry = findInCache(filename);
+        if (entry && entry->dirty) return JsonLoad::Unavailable;
+    }
+#endif
+    // Use the existing mount via VFS. Avoid fopen's stdio buffer and a
+    // second FileImpl allocation while the recovery task owns its stack.
+    const char* mount = LittleFS.mountpoint();
+    if (!mount || !*mount) return JsonLoad::Unavailable;
+    char path[96];
+    const size_t prefix = std::strlen(mount);
+    if (prefix + filename.length() + sizeof(".bak") > sizeof(path)) return JsonLoad::Unavailable;
+    std::memcpy(path, mount, prefix);
+    std::memcpy(path + prefix, filename.c_str(), filename.length() + 1);
+    struct Input {
+        int fd;
+        size_t size = 0, used = 0, count = 0, index = 0;
+        bool failed = false;
+        uint8_t buffer[64];
+        static int next(void* ptr) {
+            auto& in = *static_cast<Input*>(ptr);
+            if (in.failed || in.used == in.size) return -1;
+            if (in.index == in.count) {
+                const size_t left = in.size - in.used;
+                const auto n = ::read(in.fd, in.buffer, left < sizeof(in.buffer) ? left : sizeof(in.buffer));
+                if (n <= 0) {
+                    in.failed = true;
+                    return -1;
+                }
+                in.index = 0;
+                in.count = size_t(n);
+            }
+            ++in.used;
+            return in.buffer[in.index++];
+        }
+    };
+    auto readOne = [&]() {
+        Input input{};
+        errno = 0;
+        input.fd = ::open(path, O_RDONLY);
+        if (input.fd < 0) return errno == ENOENT ? JsonLoad::Missing : JsonLoad::Unavailable;
+        struct stat st{};
+        auto result = JsonLoad::Unavailable;
+        if (::fstat(input.fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size >= 0 &&
+            static_cast<uint64_t>(st.st_size) <= limit) {
+            input.size = size_t(st.st_size);
+            result = decoder(context, Input::next, &input);
+            // A short read, growing file or incomplete decode never counts
+            // as a valid primary or evidence authorizing backup recovery.
+            if (input.failed || input.used != input.size || ::read(input.fd, input.buffer, 1) != 0)
+                result = JsonLoad::Unavailable;
+        }
+        if (::close(input.fd) != 0) return JsonLoad::Unavailable;
+        return result;
+    };
+    const auto primary = readOne();
+    if (primary != JsonLoad::Missing && primary != JsonLoad::Invalid) return primary;
+    std::memcpy(path + prefix + filename.length(), ".bak", sizeof(".bak"));
+    const auto backup = readOne();
+    return backup == JsonLoad::Missing ? primary : backup;
+}
+#endif
+
+ConfigStorage::JsonLoad ConfigStorage::loadJSONConfigChecked(const String& filename, JsonDocument& config,
+                                                            bool populateCache, size_t maxReadBytes) {
     std::lock_guard<std::recursive_mutex> transaction(transactionMutex());
     FastBee::ProtocolConfigGuard guard(filename == FileSystem::PROTOCOL_CONFIG_FILE);
     JsonLoad failure = JsonLoad::Unavailable;
-    return guard && loadJSONConfigImpl(filename, config, &failure) ? JsonLoad::Ok : failure;
+    return guard && loadJSONConfigImpl(filename, config, &failure, populateCache, maxReadBytes)
+               ? JsonLoad::Ok : failure;
 }
 
-bool ConfigStorage::loadJSONConfigImpl(const String& filename, JsonDocument& config, JsonLoad* failure) {
+bool ConfigStorage::loadJSONConfigImpl(const String& filename, JsonDocument& config, JsonLoad* failure,
+                                       [[maybe_unused]] bool populateCache, size_t maxReadBytes) {
     if (failure) *failure = JsonLoad::Unavailable;
     if (!_initialized && !initializeInternal()) return false;
 #if FASTBEE_ENABLE_STORAGE_CACHE
     // 1. 查询缓存（加锁）
     {
-        CacheLock lock(_cacheMutex);
+        CacheLock lock(_cacheMutex, maxReadBytes != 0);
+        if (maxReadBytes && !lock) return false;  // Cannot rule out a pending write.
         if (lock) {
             ConfigCacheEntry* entry = findInCache(filename);
             if (entry && entry->rawJson.length() > 0 && entry->lastLoadTime > 0) {
@@ -451,6 +541,7 @@ bool ConfigStorage::loadJSONConfigImpl(const String& filename, JsonDocument& con
                     }
                 }
                 if (cacheFresh) {
+                    if (maxReadBytes && entry->rawJson.length() > maxReadBytes) return false;
                     // 缓存命中：从 rawJson 反序列化到调用方 Doc
                     // （相比旧实现 config = *entry->cachedDoc 的 DOM 深拷贝，
                     //   绕行缓存是小文件 <=4KB，临时峰值几乎可忽）
@@ -478,12 +569,12 @@ bool ConfigStorage::loadJSONConfigImpl(const String& filename, JsonDocument& con
     if (!filename.length() || loadPath.length() != filename.length()) return false;
     bool recoveredFromBackup = false;
     JsonLoad primary;
-    if (!verifyJsonFile(loadPath, &config, &primary)) {
+    if (!verifyJsonFile(loadPath, &config, &primary, maxReadBytes)) {
         if (primary == JsonLoad::Unavailable) return false;
         loadPath = filename + ".bak";
         if (loadPath.length() != filename.length() + 4) return false;
         JsonLoad backup;
-        if (!verifyJsonFile(loadPath, &config, &backup)) {
+        if (!verifyJsonFile(loadPath, &config, &backup, maxReadBytes)) {
             if (backup == JsonLoad::Unavailable) return false;
             if (failure) *failure = (primary == JsonLoad::Missing && backup == JsonLoad::Missing)
                 ? JsonLoad::Missing : JsonLoad::Invalid;
@@ -495,9 +586,14 @@ bool ConfigStorage::loadJSONConfigImpl(const String& filename, JsonDocument& con
     }
 
 #if FASTBEE_ENABLE_STORAGE_CACHE
-    File metadataFile = LittleFS.open(loadPath, FILE_READ);
-    time_t modTime = metadataFile ? metadataFile.getLastWrite() : 0;
-    if (metadataFile) metadataFile.close();
+    time_t modTime = 0;
+    if (populateCache) {
+        File metadataFile = LittleFS.open(loadPath, FILE_READ);
+        if (metadataFile) {
+            modTime = metadataFile.getLastWrite();
+            metadataFile.close();
+        }
+    }
 #endif
 
     // Restore the recovered generation as primary so the next save cannot
@@ -513,7 +609,7 @@ bool ConfigStorage::loadJSONConfigImpl(const String& filename, JsonDocument& con
 
 #if FASTBEE_ENABLE_STORAGE_CACHE
     // 更新缓存（加锁）；大文件会被 updateCacheEntry 内部跳过
-    {
+    if (populateCache) {
         CacheLock lock(_cacheMutex);
         if (lock) {
             updateCacheEntry(filename, config, modTime);

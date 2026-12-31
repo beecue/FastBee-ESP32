@@ -6,7 +6,7 @@
 const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
-const { official } = require('./lib/firmware-identity');
+const { official, development } = require('./lib/firmware-identity');
 const { resolveBuildFlagsFromIni } = require('./web-profile');
 const { plan } = require('./configure-build-features');
 
@@ -20,8 +20,14 @@ const defaults = read('include/core/FeatureFlags.h').replace('#include <ArduinoJ
 const registry = manager.match(/void RuntimeFeatureManager::generateDefaults\(\)\s*\{([\s\S]*?)\n\}/)[1];
 const boot = framework.match(/kFeatureBudgets\[\]\s*=\s*\{([\s\S]*?)\n\};/)[1];
 
-function preprocess(flags) {
+function preprocess(flags, environment = '') {
     const args = ['-E', '-P', '-x', 'c++', '-DUNIT_TEST', ...flags.filter(f => /^-[DU](FASTBEE_|CORE_DEBUG_LEVEL)/.test(f)), '-'];
+    args.unshift('-I' + path.resolve(__dirname, '../include'));
+    if (flags.some(f => /^-DFASTBEE_ENABLE_ROBOT_PREVIEW(?:=1)?$/.test(f))) {
+        const chip = /^(esp32(?:s3|c3|c6|p4)?)-/.exec(environment);
+        if (!chip) throw new Error('Missing target for robot preflight');
+        args.unshift('-DCONFIG_IDF_TARGET_' + chip[1].toUpperCase() + '=1');
+    }
     // Derive conditional slots from the final preprocessor state, including
     // explicit zeroes and overrides. No board-only keys in the factory file.
     const input = [defaults, 'BEGIN_REGISTRY', registry, 'BEGIN_BUDGET', boot,
@@ -32,7 +38,9 @@ function preprocess(flags) {
         '#if FASTBEE_ENABLE_UART_FRAMES', 'uartFrames', '#endif',
         '#if FASTBEE_ENABLE_LORA_UART', 'loraUart', '#endif',
         '#if FASTBEE_ENABLE_SD_BACKGROUND', 'sdBackground', '#endif',
-        '#if FASTBEE_ENABLE_SD_AUDIO', 'sdAudio', '#endif'].join('\n');
+        '#if FASTBEE_ENABLE_SD_AUDIO', 'sdAudio', '#endif',
+        '#if FASTBEE_ENABLE_ROBOT_CONSOLE', 'robot', '#endif',
+        '#if FASTBEE_ENABLE_MICRO_ROS', 'microRos', '#endif'].join('\n');
     let result = spawnSync('g++', args, { input, encoding: 'utf8' });
     if (result.error?.code === 'ENOENT') result = spawnSync('clang++', args, { input, encoding: 'utf8' });
     if (result.error) throw result.error;
@@ -97,7 +105,7 @@ function validate({ declarations, budgets }) {
 
 function check(name, flags) {
     try {
-        const effective = preprocess(flags);
+        const effective = preprocess(flags, name);
         const keys = validate(effective);
         // JSON member order is irrelevant. Snapshot bit order is checked by the host harness.
         const expected = [...factory, ...effective.optional];
@@ -112,7 +120,7 @@ function check(name, flags) {
 }
 
 if (require.main === module) {
-    for (const env of official) check(env, resolveBuildFlagsFromIni(ini, env).buildFlags);
+    for (const env of [...official, ...development]) check(env, resolveBuildFlagsFromIni(ini, env).buildFlags);
     const env = 'esp32s3-F16R0';
     const trimmed = plan(ini, [env, '--off', 'modbus,rfid,ruleScript,logViewer,screenPanel']);
     check(env + ' (trimmed)', resolveBuildFlagsFromIni(trimmed.text, env).buildFlags);
@@ -123,6 +131,17 @@ if (require.main === module) {
         const keys = check(radioEnv + ' (' + key + ')', resolveBuildFlagsFromIni(radio.text, radioEnv).buildFlags);
         if (!keys.includes(key) || keys.length !== factory.length + 1)
             throw new Error('Expected one custom radio feature slot: ' + key);
+    }
+    for (const [name, args, expected] of [
+        ['preview', ['--on', 'robotPreview'], []],
+        ['motion', ['--on', 'dcMotor,pcnt,pidControl,motorClosedLoop,chassis,odometry'], ['robot']],
+        ['UDP', ['--robot-dev', '--on', 'microRos,microRosUdp,microRosScalar'], ['robot', 'microRos']],
+        ['serial', ['--robot-dev', '--on', 'microRos,microRosSerial,microRosScalar'], ['robot', 'microRos']]
+    ]) {
+        const robot = plan(base, [radioEnv, ...args]);
+        const keys = check(radioEnv + ' (' + name + ')', resolveBuildFlagsFromIni(robot.text, radioEnv).buildFlags);
+        if (keys.slice(factory.length).join() !== expected.join())
+            throw new Error('Unexpected robot slots for ' + name + ': ' + keys);
     }
 }
 

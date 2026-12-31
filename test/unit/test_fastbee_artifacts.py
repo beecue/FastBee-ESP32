@@ -64,6 +64,60 @@ class TestFastBeeArtifacts(unittest.TestCase):
                 self.assertEqual(env["BUILD_FLAGS"], base + extra)
                 self.assertEqual(env["LINKFLAGS"], ["-flto=2"] + extra)
 
+    def test_robot_preview_rechecks_resolved_s3_board_before_and_after_build_setup(self):
+        hook = self.load_hook()
+        hook.env = MagicMock()
+        hook.validate_robot_preview_board(['-DFASTBEE_ENABLE_ROBOT_PREVIEW=0'])
+        hook.env.BoardConfig.assert_not_called()
+
+        root = Path(__file__).resolve().parents[2]
+        ini = configparser.RawConfigParser(inline_comment_prefixes=(';',))
+        ini.read(root / 'platformio.ini', encoding='utf-8-sig')
+        for target in ('esp32s3-F8R0', 'esp32s3-F8R8', 'esp32s3-F16R0', 'esp32s3-F16R8'):
+            section = ini['env:' + target]
+            ram = target.endswith('R8')
+            octal = target == 'esp32s3-F16R8'
+            board = {
+                'build.mcu': 'esp32s3', 'build.variant': 'esp32s3', 'build.flash_mode': 'qio',
+                'build.filesystem': 'littlefs', 'build.flash_size': section['board_build.flash_size'],
+                'build.partitions': section['board_build.partitions'],
+                'upload.flash_size': section.get('board_upload.flash_size', '16MB' if octal else '8MB'),
+            }
+            if 'board_build.psram' in section:
+                board['build.psram'] = section['board_build.psram']
+            if octal:
+                board.update({'build.psram_type': 'opi', 'build.arduino.memory_type': 'qio_opi'})
+            flags = section['build_flags'].split() + ['-DFASTBEE_ENABLE_ROBOT_PREVIEW=1']
+            values = {'$PROJECT_DIR': str(root), '$BOARD': section['board'], '$PIOENV': target}
+            hook.env.subst.side_effect = lambda key: values.get(key, key)
+            hook.env.get.side_effect = lambda key: values.get('$' + key)
+            hook.env.BoardConfig.return_value = board
+            with self.subTest(target=target):
+                hook.validate_robot_preview_board(flags)
+                values['$PARTITIONS_TABLE_CSV'] = str(root / board['build.partitions'])
+                hook.validate_robot_preview_board(flags)
+                with patch.dict(values, {'$BOARD': 'esp32dev'}), self.assertRaisesRegex(ValueError, 'board'):
+                    hook.validate_robot_preview_board(flags)
+                with patch.dict(values, {'$PARTITIONS_TABLE_CSV': str(root / 'partitions/4MB.csv')}), \
+                        self.assertRaisesRegex(ValueError, 'partition'):
+                    hook.validate_robot_preview_board(flags)
+                wrong_flags = ([f for f in flags if f != '-DBOARD_HAS_PSRAM'] if ram
+                               else flags + ['-DBOARD_HAS_PSRAM=1'])
+                with self.assertRaisesRegex(ValueError, 'PSRAM'):
+                    hook.validate_robot_preview_board(wrong_flags)
+            with self.subTest(target=target, flag='implicit one'), patch.dict(board, {'build.mcu': 'esp32'}), \
+                    self.assertRaisesRegex(ValueError, 'Robot preview board mismatch'):
+                hook.validate_robot_preview_board(flags[:-1] + ['-DFASTBEE_ENABLE_ROBOT_PREVIEW'])
+            for field, value in (
+                    ('build.mcu', 'esp32c3'), ('build.variant', 'esp32'), ('build.flash_size', '4MB'),
+                    ('upload.flash_size', '4MB'), ('build.partitions', 'partitions/4MB.csv'),
+                    ('build.filesystem', 'spiffs'), ('build.psram', '' if ram else 'enabled'),
+                    ('build.psram_type', 'qspi' if octal else 'opi'),
+                    ('build.memory_type', 'qio_qspi' if octal else 'qio_opi')):
+                with self.subTest(target=target, field=field), patch.dict(board, {field: value}), \
+                        self.assertRaisesRegex(ValueError, 'Robot preview'):
+                    hook.validate_robot_preview_board(flags)
+
     def test_osptek_is_an_isolated_profile_of_the_s3_capacity_environment(self):
         import importlib.util
         path = Path(__file__).resolve().parents[2] / 'scripts/build-osptek-candidate.py'
@@ -166,6 +220,35 @@ class TestFastBeeArtifacts(unittest.TestCase):
         hook.archive_web_assets.reset_mock()
         hook.merge_factory.reset_mock()
         return hook, build, root / 'dist/firmware' / environment, options
+
+    def test_robot_archive_requires_the_same_verified_micro_ros_package(self):
+        hook, build, dist, options = self.paired_archive(['-DFASTBEE_CUSTOM_FEATURES=1'])
+        app, fs = build / 'firmware.bin', build / 'littlefs.bin'
+        manifest = dist / 'manifest.json'
+        self.assertNotIn('microRosSha256', json.loads(manifest.read_text('utf-8')))
+        options['BUILD_FLAGS'] += ['-DFASTBEE_ENABLE_MICRO_ROS=1']
+        with self.assertRaisesRegex(ValueError, 'verified micro-ROS'):
+            hook.application_receipt(app)
+        pin = 'a' * 64
+        options['__FASTBEE_MICRO_ROS'] = ('private-sdk-path', pin)
+        configure = MagicMock(return_value=pin)
+        with patch.object(hook.runpy, 'run_path', return_value={'configure_platformio': configure}):
+            hook.archive_firmware([app], [], hook.env)
+            hook.archive_filesystem([fs], [], hook.env)
+            record = json.loads(manifest.read_text('utf-8'))
+            self.assertEqual(record['microRosSha256'], pin)
+            self.assertIs(record['customFeatures'], True)
+            self.assertNotIn('private-sdk-path', manifest.read_text('utf-8'))
+            self.assertTrue(hook.has_matching_application(str(app)))
+            hook.merge_factory.reset_mock()
+            configure.return_value = 'b' * 64
+            with self.assertRaisesRegex(ValueError, 'changed during build'):
+                hook.application_receipt(app)
+            options['__FASTBEE_MICRO_ROS'] = ('other-sdk-path', configure.return_value)
+            self.assertFalse(hook.has_matching_application(str(app)))
+            hook.archive_filesystem([fs], [], hook.env)
+            hook.merge_factory.assert_not_called()
+            self.assertEqual(json.loads(manifest.read_text('utf-8')), record)
 
     def test_application_post_action_is_forced_only_for_unverified_app_builds(self):
         hook, build, _, options = self.paired_archive(['-DFASTBEE_ENABLE_MODBUS=1'])

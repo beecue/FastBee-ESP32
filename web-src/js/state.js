@@ -21,6 +21,9 @@ var AppState = typeof AppState !== 'undefined' ? AppState : {
     _pageMapping: {
         'dashboard-page': 'dashboard',
         'protocol-page': 'protocol',
+        /* ext:robotPreview:start */
+        'robot-page': 'robot',
+        /* ext:robotPreview:end */
         'network-page': 'network',
         'device-page': 'device',
         'peripheral-page': 'peripheral',
@@ -335,10 +338,11 @@ var AppState = typeof AppState !== 'undefined' ? AppState : {
         var goFullscreen = this._pendingUrlFullscreen;
         delete this._pendingUrlPage;
         delete this._pendingUrlFullscreen;
-        // 跳转到指定页面
-        var navigation = this.changePage(page);
         var tab = this._pendingUrlTab;
         delete this._pendingUrlTab;
+        // 旧书签可能指向本镜像已裁剪的页面。保留已挂载的仪表盘，兼容旧监控页别名。
+        if (page !== 'monitor' && !this._pageMapping[page + '-page']) return;
+        var navigation = this.changePage(page);
         if (tab) Promise.resolve(navigation).then(() => {
             if (tab === 'dev-mcp') {
                 if (this.currentPage === 'device') this.showConfigTab('device-page', tab);
@@ -508,6 +512,9 @@ var AppState = typeof AppState !== 'undefined' ? AppState : {
             'periph-exec': 'periph-exec',
             'screen-panel': 'screen-panel',
             camera: 'camera', // FASTBEE_CAMERA
+            /* ext:robotConsole:start */
+            robot: 'robot',
+            /* ext:robotConsole:end */
             protocol: 'protocol',
             'device-control': 'device-control',
             logs: 'logs',
@@ -536,6 +543,9 @@ var AppState = typeof AppState !== 'undefined' ? AppState : {
             'periph-exec': () => { this.loadPeriphExecPage(); },
             'screen-panel': () => { this.loadScreenPanelPage(); },
             camera: () => this.loadCameraPage(), // FASTBEE_CAMERA
+            /* ext:robotConsole:start */
+            robot: () => this.loadRobotPage(),
+            /* ext:robotConsole:end */
             protocol: () => {
                 // 协议页每次进入都刷新轻量功能状态，避免启动期请求失败后
                 // 把临时的待定状态长期当成 Modbus 已禁用。
@@ -989,6 +999,9 @@ var AppState = typeof AppState !== 'undefined' ? AppState : {
         var _pageTitleMap = {
             'page-title-dashboard': '设备监控仪表盘',
             'page-title-protocol': '通信协议',
+            /* ext:robotPreview:start */
+            'page-title-robot': '机器人',
+            /* ext:robotPreview:end */
             'page-title-network': '网络设置',
             'page-title-device': '设备配置',
             'page-title-system': '系统监控',

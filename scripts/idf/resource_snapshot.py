@@ -159,11 +159,13 @@ def check_desktop(report):
 
 
 def snapshot(folder, env):
-    if env not in entry.TARGETS:
-        raise ValueError("Expected an official build environment")
+    if env not in entry.BUILD_TARGETS:
+        raise ValueError("Expected a registered build environment")
     chip, size = env.split("-F")
     flash = int(size.split("R")[0])
-    if entry.read(folder / "manifest.json")["environment"] != env:
+    manifest = entry.read(folder / "manifest.json")
+    if (manifest["environment"] != env
+            or (env in entry.DEVELOPMENT_TARGETS and manifest.get("developmentOnly") is not True)):
         raise ValueError("Artifact identity mismatch")
     parts = decode_partitions((folder / "partitions.bin").read_bytes(), flash << 20)
     slots = check_layout(parts, (entry.ROOT / f"partitions/{flash}MB.csv").read_text(encoding="utf-8-sig"), flash)
@@ -219,7 +221,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path, help="Archive containing firmware.elf, firmware.map and dist binaries")
     import probe_jc1060 as jc
-    parser.add_argument("environment", choices=(*entry.TARGETS, jc.ENVIRONMENT))
+    parser.add_argument("environment", choices=(*entry.BUILD_TARGETS, jc.ENVIRONMENT))
     parser.add_argument("--jc-build", type=Path, help="JC V3 Ninja build with ELF, MAP and BIN")
     parser.add_argument("--require-lvgl", action="store_true", help="Check linked LVGL, Web panel and F8 margin")
     args = parser.parse_args()

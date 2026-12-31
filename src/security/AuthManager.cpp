@@ -441,7 +441,7 @@ AuthResult AuthManager::verifySession(const String& sessionId, bool updateAccess
     return result;
 }
 
-#if FASTBEE_ENABLE_WIFI_CSI
+#if FASTBEE_ENABLE_WIFI_CSI || FASTBEE_ENABLE_CHASSIS
 // 维护任务只核对原会话，不保留凭据、不刷新过期时间。锁忙时本次体验保守结束。
 bool AuthManager::isSessionActorActive(uint64_t actor) {
     if (!actor || !_sessionsMutex || xSemaphoreTakeRecursive(_sessionsMutex, 0) != pdTRUE) return false;

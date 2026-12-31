@@ -48,6 +48,8 @@ Build environments are defined by [`platformio.ini`](platformio.ini); the merged
 
 `F` and `R` identify Flash and PSRAM capacity. `R0` means no PSRAM. The standard release matrix has ten environments and no longer uses `F8R4`.
 
+The separate development target `esp32s3-F4R0` provides the local configuration UI for a 4 MiB S3 without PSRAM. The [standalone serial telemetry builds](docs/robot-micro-ros-build.md) `esp32s3-F4R0-ros` and `esp32s3-F4R2-ros` require their own hardware review. All three are excluded from the release and online flashing lists.
+
 The naming scheme covers five chip families and twelve environments. Two ESP32-P4 targets await board validation. Hiwonder P4+C5 maps to `esp32p4-F16R32`. Waveshare 7B and 7B-C map to `esp32p4-F32R32` with separate hardware profiles. Check the actual memory capacity on other P4+C6 boards. OSPTek 4 Pro uses `esp32s3-F16R8` with the `osptek-touch-lcd-4-pro` profile. Legacy names retain their image restrictions. Verify the board revision, memory bus, partitions and drivers before flashing.
 
 The 4MB environments use a single application partition and cannot perform OTA. The 8MB and 16MB environments use A/B application partitions. Ethernet and cellular are compiled out of `esp32-F4R0`, `esp32c3-F4R0`, `esp32c6-F4R0`, and `esp32c6-F8R0`; other targets still require compatible hardware and runtime activation.

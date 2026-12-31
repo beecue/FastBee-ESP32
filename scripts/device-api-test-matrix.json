@@ -12,6 +12,106 @@
   ],
   "checks": [
     {
+      "name": "robot-axes",
+      "type": "capability-optional",
+      "method": "GET",
+      "path": "/api/robot/axes",
+      "allowedStatuses": [404, 409],
+      "skipSoak": true,
+      "skipReason": "仅读取已有轴绑定，未准入运动"
+    },
+    {
+      "name": "robot-reject-empty-axes",
+      "type": "capability-optional",
+      "method": "POST",
+      "path": "/api/robot/axes",
+      "body": "{}",
+      "allowedStatuses": [400, 403, 404, 409],
+      "skipSoak": true,
+      "skipReason": "仅核对缺失版本时拒绝整单"
+    },
+    {
+      "name": "robot-status",
+      "type": "capability-optional",
+      "method": "GET",
+      "path": "/api/robot/status",
+      "allowedStatuses": [
+        404,
+        409
+      ],
+      "skipSoak": true,
+      "skipReason": "S3 定制控制台只读查询，实机验证单独授权"
+    },
+    {
+      "name": "robot-config",
+      "type": "capability-optional",
+      "method": "GET",
+      "path": "/api/robot/config",
+      "allowedStatuses": [
+        404,
+        409
+      ],
+      "skipSoak": true,
+      "skipReason": "S3 定制控制台只读查询，实机验证单独授权"
+    },
+    {
+      "name": "robot-sensors",
+      "type": "capability-optional",
+      "method": "GET",
+      "path": "/api/robot/sensors",
+      "allowedStatuses": [
+        404,
+        409
+      ],
+      "skipSoak": true,
+      "skipReason": "S3 定制控制台只读查询，实机验证单独授权"
+    },
+    {
+      "name": "robot-reject-empty-config",
+      "type": "capability-optional",
+      "method": "POST",
+      "path": "/api/robot/config",
+      "body": "{}",
+      "allowedStatuses": [
+        400,
+        403,
+        404,
+        409
+      ],
+      "skipSoak": true,
+      "skipReason": "仅检查拒绝空对象，不修改配置、不发起控制"
+    },
+    {
+      "name": "robot-reject-empty-sensors",
+      "type": "capability-optional",
+      "method": "POST",
+      "path": "/api/robot/sensors",
+      "body": "{}",
+      "allowedStatuses": [
+        400,
+        403,
+        404,
+        409
+      ],
+      "skipSoak": true,
+      "skipReason": "仅检查拒绝空对象，不修改配置、不发起控制"
+    },
+    {
+      "name": "robot-reject-empty-control",
+      "type": "capability-optional",
+      "method": "POST",
+      "path": "/api/robot/control",
+      "body": "{}",
+      "allowedStatuses": [
+        400,
+        403,
+        404,
+        409
+      ],
+      "skipSoak": true,
+      "skipReason": "仅检查拒绝空对象，不修改配置、不发起控制"
+    },
+    {
       "name": "camera-capabilities",
       "type": "capability-optional",
       "method": "GET",

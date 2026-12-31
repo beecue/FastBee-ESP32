@@ -395,6 +395,26 @@ const cases = {
     moduleApi.onFeatureToggle('sample', true);
     assert(!moduleApi._featureDirty);
   },
+  async robot() {
+    moduleApi.renderFeatureList = () => {};
+    const robot = {...base, key:'robot', name:'机器人', savedUserEnabled:false, userEnabled:false};
+    const ros = {...robot, key:'microRos', name:'micro-ROS', dependsOn:'robot'};
+    moduleApi._featureState = [robot, ros];
+    assert(moduleApi.buildFeatureRow(ros).includes('data-feature-locked'));
+    await moduleApi.onFeatureToggle('microRos', true);
+    assert(!robot.userEnabled && !ros.userEnabled);
+    await moduleApi.onFeatureToggle('robot', true);
+    assert(robot.userEnabled && !ros.userEnabled);
+    assert(!moduleApi.buildFeatureRow(ros).includes('data-feature-locked'));
+    await moduleApi.onFeatureToggle('microRos', true);
+    await moduleApi.onFeatureToggle('robot', false);
+    assert(!ros.userEnabled && !moduleApi._featureDirty);
+    await moduleApi.onFeatureToggle('robot', true);
+    assert(robot.userEnabled && !ros.userEnabled);
+    await moduleApi.onFeatureToggle('microRos', true);
+    await moduleApi.onFeatureToggle('microRos', false);
+    assert(robot.userEnabled && !ros.userEnabled);
+  },
   async font() {
     moduleApi.renderFeatureList = () => {};
     const lcd = {...base, key:'lcd', savedUserEnabled:true, userEnabled:true};
@@ -477,6 +497,9 @@ class FeatureAdmissionWebTests(unittest.TestCase):
 
     def test_lcd_dependency_preview_and_undo_preserve_the_font_draft(self):
         self.run_case('font')
+
+    def test_robot_draft_does_not_implicitly_enable_micro_ros(self):
+        self.run_case('robot')
 
     def test_instance_observation_remains_separate_from_intent_and_admission(self):
         self.run_case('instances')

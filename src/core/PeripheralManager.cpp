@@ -11,6 +11,9 @@
 #include "core/H1ParameterContract.h"
 #include "core/AsyncExecTypes.h"
 #include "core/FeatureFlags.h"
+#if FASTBEE_ENABLE_PID_CONTROL
+#include "robot/MotionPwm.h"
+#endif
 #include "core/ChipConfig.h"
 #include "core/MemoryBudget.h"
 #include "core/FeatureBudget.h"
@@ -1715,7 +1718,13 @@ bool PeripheralManager::initHardware(const String& id) {
     if (!lock.isLocked() || modbusUartFrozenLocked(id)) return false;
 #endif
     if (controlOutputIsClaimed(id)) return false;
-    if (ordinaryDigitalClaimedLocked(id)) return false;
+    if (ordinaryDigitalClaimedLocked(id)) {
+#if FASTBEE_ENABLE_PID_CONTROL
+        if (actionTickers.count(id) || !FastBee::Robot::MotionPwm::initializing(id.c_str())) return false;
+#else
+        return false;
+#endif
+    }
     if (!_memoryRestoringDisplayId.isEmpty() && id == _memoryRestoringDisplayId) return false;
     auto config = getPeripheral(id);
     if (!config) return false;
@@ -1744,6 +1753,12 @@ bool PeripheralManager::initHardware(const String& id) {
     // 此处统一拦截并标记 ERROR，后续轮询循环也不再触碰该外设。
     for (uint8_t i = 0; i < config->configuredPinCount(); i++) {
         const uint8_t configuredPin = config->configuredPinAt(i);
+#if FASTBEE_ENABLE_PID_CONTROL
+        // Do not let a second enabled ID initialize a registered PID pad.
+        if (FastBee::Robot::MotionPwm::protectedPin(configuredPin) &&
+            (!FastBee::Robot::MotionPwm::protectedOutput(id.c_str()) || checkPinConflict(configuredPin, id)))
+            return false;
+#endif
 #if FASTBEE_BOARD_OSPTEK_4PRO
         if (config->osptekRgbPin(configuredPin)) continue;
 #endif
@@ -1983,7 +1998,17 @@ bool PeripheralManager::resolveI2cConfig(const PeripheralConfig& config, uint8_t
             ? config.params.sensor.busPeripheralId : "";
     const PeripheralConfig* busConfig = &config;
     if (reference[0]) {
+#if FASTBEE_ENABLE_ROBOT_BATTERY && FASTBEE_ENABLE_I2C_SENSORS
+        // Resolve fixed-width sensor references without an allocating String
+        // lookup key. A non-terminated ID never matches a PM entry.
+        const auto bus = config.type == PeripheralType::SENSOR_GENERIC
+            ? std::find_if(peripherals.begin(), peripherals.end(), [&](const auto& entry) {
+                return fixedIdEquals(config.params.sensor.busPeripheralId, entry.first);
+            })
+            : peripherals.find(reference);
+#else
         const auto bus = peripherals.find(reference);
+#endif
         const auto busState = bus == peripherals.end()
             ? runtimeStates.end() : runtimeStates.find(bus->first);
         const bool busConfigInvalid = busState != runtimeStates.end() &&
@@ -3034,7 +3059,13 @@ bool PeripheralManager::setupHardware(const PeripheralConfig& config) {
     }
 #endif
     if (controlOutputIsClaimed(config.id)) return false;
-    if (ordinaryDigitalClaimedLocked(config.id)) return false;
+    if (ordinaryDigitalClaimedLocked(config.id)) {
+#if FASTBEE_ENABLE_PID_CONTROL
+        if (actionTickers.count(config.id) || !FastBee::Robot::MotionPwm::initializing(config.id.c_str())) return false;
+#else
+        return false;
+#endif
+    }
     if (config.type == PeripheralType::PCA9685_PWM) {
         String error;
         if (!validatePca9685Dependencies(config, error)) return false;

@@ -5,13 +5,13 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { plan, writeIni } = require('./configure-build-features');
 const { validate, preprocess } = require('./validate-feature-budgets');
-const { official } = require('./lib/firmware-identity');
+const { official, development } = require('./lib/firmware-identity');
 const { PLATFORMIO_INI, resolveBuildFlagsFromIni, resolveWebBuildContext, shouldIncludeAsset } = require('./web-profile');
 
 const workspaceIni = fs.readFileSync(PLATFORMIO_INI, 'utf8');
 // A developer may already be testing a reduced image, even in several targets.
 // Reconstruct the fixture in memory without writing any workspace selections.
-const ini = official.reduce((text, env) => plan(text, [env, '--reset']).text, workspaceIni);
+const ini = [...official, ...development].reduce((text, env) => plan(text, [env, '--reset']).text, workspaceIni);
 const target = 'esp32s3-F16R0';
 
 // Run mutations on effective declarations, never on platformio.ini.
@@ -36,6 +36,185 @@ const custom = plan(ini, [target, '--off', 'modbus,rfid']);
 const context = (text, environment) => resolveWebBuildContext({
     environment, buildFlags: resolveBuildFlagsFromIni(text, environment).buildFlags
 });
+
+const products = require('./product-profiles');
+assert.deepEqual(Object.keys(products.retain).sort(), [...official].sort());
+assert.deepEqual(Object.keys(products.developmentRetain), development);
+for (const env of development) {
+    const reduced = plan(ini, [env, '--product']);
+    for (const text of [ini, reduced.text]) {
+        const view = context(text, env);
+        const flags = view.compiledCapabilities;
+        assert(flags.ds18b20 && flags.i2cSensors && flags.auth && flags.webApi && flags.mqtt);
+        assert(!flags.ota && !flags.screenPanel && !flags.robotConsole && !flags.microRos);
+        assert(!shouldIncludeAsset('pages/robot.html', view));
+        assert.equal(validate(preprocess(view.buildFlags)).length, 30);
+    }
+    assert.equal(plan(reduced.text, [env, '--reset']).text, ini);
+    for (const name of ['robotPreview', 'pcnt', 'dcMotor']) {
+        assert.throws(() => plan(ini, [env, '--on', name]), /未准入/);
+    }
+    assert.throws(() => plan(ini, [env, '--robot-dev', '--on', 'microRos,microRosUdp,microRosScalar']));
+    assert.throws(() => plan(ini, [env + '-ros']));
+}
+assert.equal(validate(base).length, 30);
+assert.equal(add(entry('slot31')).length, 31);
+const blocked = ['MICRO_ROS', 'MICROROS', 'MICRO_ROS_UDP', 'MICRO_ROS_SERIAL', 'MICRO_ROS_SCAN',
+    'ROBOT_CONSOLE', 'ROBOT_BATTERY', 'MICRO_ROS_SCALAR', 'MICRO_ROS_MOTION', 'MICRO_ROS_SENSORS', 'MICRO_ROS_ODOMETRY',
+    'MICRO_ROS_UNKNOWN_GROUP', 'ROBOT', 'DC_MOTOR', 'PCNT', 'MCPWM', 'PID_CONTROL', 'MOTOR_CLOSED_LOOP',
+    'IMU_ICM42670P', 'IMU_QMI8658', 'IMU_FUSION', 'LIDAR_MS200', 'LIDAR_FULL_SCAN', 'CHASSIS', 'ODOMETRY'];
+for (const environment of official) {
+    const baseline = context(ini, environment);
+    const product = plan(ini, [environment, '--product']);
+    const candidate = context(product.text, environment);
+    const flags = candidate.compiledCapabilities;
+    assert.equal(validate(preprocess(candidate.buildFlags)).length, 30);
+    assert(!flags.robotPreview && !flags.robotConsole && !shouldIncludeAsset('pages/robot.html', candidate));
+    assert(!shouldIncludeAsset('js/modules/robot.js', candidate));
+    for (const key of products.keys) {
+        assert.equal(flags[key], undefined);
+        assert.equal(baseline.compiledCapabilities[key], undefined);
+        assert.equal(product.rows.some(row => row.key === key), products.supports(environment, key));
+    }
+    for (const key of ['auth', 'session', 'webServer', 'webApi', 'webStatic', 'mqtt', 'mdns',
+        'periphExec', 'serialProvision', 'configTransfer', 'mcpConfigBridge', 'ota']) {
+        assert.equal(flags[key], baseline.compiledCapabilities[key], environment + ' ' + key);
+    }
+    for (const key of ['lcd', 'lcdGb2312', 'ds18b20', 'i2cSensors', 'ioExpander', 'rfid', 'screenPanel',
+        'deviceControl', 'ruleScript', 'logViewer', 'modbus', 'ethernet', 'cellular', 'neopixel']) {
+        assert.equal(flags[key], products.retain[environment].includes(key), environment + ' ' + key);
+    }
+    assert.equal(flags.commandScript, flags.ruleScript);
+    assert.equal(flags.fileLogging, flags.logViewer);
+    const restored = plan(product.text, [environment, '--reset']);
+    assert.equal(restored.text, ini);
+    const plus = plan(product.text, [environment, '--on', 'rfid']);
+    assert(context(plus.text, environment).compiledCapabilities.rfid);
+    assert.equal(plan(plus.text, [environment, '--off', 'rfid']).text, product.text);
+    assert.throws(() => plan(plus.text, [environment, '--product']), /已有定制/);
+    for (const key of blocked) {
+        assert.throws(() => resolveWebBuildContext({ environment,
+            buildFlags: [...baseline.buildFlags, '-DFASTBEE_ENABLE_' + key + '=1'] }), /未准入/);
+    }
+    if (!environment.startsWith('esp32s3-')) {
+        assert.throws(() => plan(ini, [environment, '--on', 'robotPreview']), /未准入/);
+        assert.throws(() => plan(ini, [environment, '--on', 'dcMotor']), /未准入/);
+        assert.throws(() => plan(ini, [environment, '--robot-dev', '--on', 'microRos,microRosUdp,microRosScalar']), /未准入/);
+        assert.throws(() => preprocess([...baseline.buildFlags, '-DFASTBEE_ENABLE_MICRO_ROS=1'], environment),
+            /not admitted/);
+        assert.throws(() => preprocess([...baseline.buildFlags, '-DFASTBEE_CUSTOM_FEATURES=1',
+            '-DFASTBEE_ENABLE_ROBOT_PREVIEW=1', '-DFASTBEE_ROBOT_PROFILE=1'], environment),
+            /Robot preview requires/);
+        continue;
+    }
+    const preview = plan(product.text, [environment, '--on', 'robotPreview']);
+    const selected = context(preview.text, environment);
+    assert(selected.compiledCapabilities.robotPreview && shouldIncludeAsset('pages/robot.html', selected));
+    assert(!selected.compiledCapabilities.robotConsole && !selected.compiledCapabilities.microRos);
+    assert(!shouldIncludeAsset('js/modules/robot.js', selected));
+    assert.equal(validate(preprocess(selected.buildFlags, environment)).length, 30);
+    assert.equal(plan(preview.text, [environment, '--off', 'robotPreview']).text, product.text);
+    assert.equal(plan(preview.text, [environment, '--reset']).text, ini);
+    const consoleWithPreview = plan(preview.text, [environment, '--on', 'pcnt']);
+    assert.equal(plan(consoleWithPreview.text, [environment, '--off', 'pcnt']).text, preview.text);
+    for (const other of [...official, 'esp32p4-F16R32', 'esp32p4-F32R32', 'esp32s3-F4R2', 'unknown']) {
+        if (other !== environment) assert.throws(() => resolveWebBuildContext({environment: other, buildFlags: selected.buildFlags}));
+    }
+    for (const flag of ['-DFASTBEE_BOARD_OSPTEK_4PRO=1', '-DFASTBEE_ENABLE_ROBOT_PREVIEW=0',
+        '-DFASTBEE_ENABLE_AUTH=0', '-DFASTBEE_CUSTOM_FEATURES=0', '-DFASTBEE_ENABLE_WEB_API=0']) {
+        assert.throws(() => resolveWebBuildContext({environment, buildFlags: [...selected.buildFlags, flag]}));
+    }
+    for (const key of ['dcMotor', 'pcnt', 'pidControl', 'imuIcm42670p', 'robotBattery', 'lidarMs200']) {
+        const local = plan(product.text, [environment, '--on', key]);
+        const device = context(local.text, environment);
+        const caps = device.compiledCapabilities;
+        assert(caps.robotConsole && caps.robotPreview && caps[key]);
+        assert(shouldIncludeAsset('js/modules/robot.js', device));
+        assert.deepEqual(products.keys.filter(k => caps[k]), [key]);
+        assert(!device.buildFlags.some(flag => /MICRO_ROS|ROBOT_DEVELOPMENT/.test(flag)));
+        assert.equal(plan(local.text, [environment]).text, local.text);
+        assert.equal(plan(local.text, [environment, '--off', key]).text, product.text);
+        assert.equal(plan(local.text, [environment, '--reset']).text, ini);
+    }
+    const fullScan = () => plan(ini, [environment, '--on', 'lidarMs200,lidarFullScan']);
+    if (environment.endsWith('R8')) assert(context(fullScan().text, environment).compiledCapabilities.lidarFullScan);
+    else assert.throws(fullScan, /未准入/);
+    if (environment === 'esp32s3-F8R8')
+        assert.throws(() => plan(fullScan().text, [environment, '--on', 'pcnt']), /仅单测/);
+    if (environment !== 'esp32s3-F16R8') {
+        assert.throws(() => plan(ini, [environment, '--robot-dev', '--on', 'microRos,microRosUdp,microRosScalar']),
+            /未准入/);
+    }
+}
+
+// Neither selecting multiple drivers nor selecting message types consumes
+// additional runtime slots. Local modules use slot 31 and ROS uses slot 32.
+const robotTarget = 'esp32s3-F16R8';
+const drive = 'dcMotor,pcnt,pidControl,motorClosedLoop,chassis,odometry';
+const localDrive = plan(ini, [robotTarget, '--on', drive]);
+const driveContext = context(localDrive.text, robotTarget);
+assert(driveContext.compiledCapabilities.chassis && !driveContext.compiledCapabilities.microRos);
+assert.equal(validate(preprocess(driveContext.buildFlags, robotTarget)).length, 31);
+assert.equal(plan(localDrive.text, [robotTarget, '--off', drive]).text, ini);
+assert.throws(() => plan(localDrive.text, [robotTarget, '--off', 'robotPreview']), /依赖 robotPreview/);
+assert.throws(() => plan(localDrive.text, [robotTarget, '--off', 'pcnt']), /依赖 pcnt/);
+for (const key of ['wifiCsi', 'espNow', 'uartFrames', 'sdBackground', 'ble'])
+    assert.throws(() => plan(localDrive.text, [robotTarget, '--on', key]));
+for (const group of ['motorClosedLoop', 'dcMotor,pcnt,motorClosedLoop', 'chassis', 'pcnt,odometry',
+    'dcMotor,chassis,odometry', 'lidarFullScan'])
+    assert.throws(() => plan(ini, [robotTarget, '--on', group]), /依赖/);
+
+const udpNode = 'microRos,microRosUdp,microRosScalar';
+const rosPlan = keys => plan(ini, [robotTarget, '--robot-dev', '--on', keys]);
+assert.throws(() => plan(ini, [robotTarget, '--on', udpNode]), /--robot-dev/);
+assert.throws(() => plan(ini, [robotTarget, '--robot-dev', '--on', 'dcMotor']), /--robot-dev/);
+assert.throws(() => rosPlan('microRos,microRosScalar'), /传输/);
+assert.throws(() => rosPlan(udpNode + ',microRosSerial'), /传输/);
+assert.throws(() => rosPlan('microRos,microRosUdp'), /消息组/);
+for (const key of ['microRosUdp', 'microRosSerial', 'microRosScalar', 'microRosScan'])
+    assert.throws(() => rosPlan(key), /依赖 microRos/);
+for (const key of ['microRosMotion', 'microRosSensors', 'microRosOdometry', 'microRosScan'])
+    assert.throws(() => rosPlan(udpNode + ',' + key), /依赖/);
+const node = rosPlan(udpNode);
+const nodeContext = context(node.text, robotTarget);
+assert(nodeContext.compiledCapabilities.robotConsole && nodeContext.compiledCapabilities.microRos);
+assert(!nodeContext.compiledCapabilities.dcMotor && !nodeContext.compiledCapabilities.chassis);
+assert(shouldIncludeAsset('pages/robot.html', nodeContext) && shouldIncludeAsset('js/modules/robot.js', nodeContext));
+assert.equal(nodeContext.definitions.FASTBEE_ROBOT_DEVELOPMENT, '1');
+assert.equal(plan(node.text, [robotTarget]).text, node.text);
+assert.equal(plan(node.text, [robotTarget, '--off', udpNode]).text, ini);
+const serial = plan(node.text, [robotTarget, '--robot-dev', '--on', 'microRosSerial', '--off', 'microRosUdp']);
+const serialCaps = context(serial.text, robotTarget).compiledCapabilities;
+assert(serialCaps.microRosSerial && !serialCaps.microRosUdp);
+const complete = rosPlan(products.keys.filter(key => key !== 'microRosSerial').join(','));
+const integrated = context(complete.text, robotTarget);
+assert.equal(validate(preprocess(integrated.buildFlags, robotTarget)).length, 32);
+assert.equal(plan(complete.text, [robotTarget, '--reset']).text, ini);
+
+// Direct flags must satisfy the same constraints even without going through plan().
+const direct = buildFlags => resolveWebBuildContext({environment: robotTarget, buildFlags});
+for (const extra of ['-DFASTBEE_ENABLE_ROBOT_CONSOLE=1', '-DFASTBEE_ENABLE_MICRO_ROS_SCAN=2',
+    '-UFASTBEE_ENABLE_ROBOT_PREVIEW', '-DFASTBEE_ENABLE_MICRO_ROS_UNKNOWN=1', '-DFASTBEE_ROBOT_PROFILE=4',
+    '-Wp,-DFASTBEE_ENABLE_MICRO_ROS_SERIAL=1', '-DCONFIG_IDF_TARGET_ESP32C6=1', '-UBOARD_HAS_PSRAM',
+    '-D FASTBEE_ENABLE_MICRO_ROS_SERIAL=1', '-DFASTBEE_ROBOT_DEVELOPMENT=0', '-DFASTBEE_ENABLE_IMU_QMI8658=1'])
+    assert.throws(() => direct([...nodeContext.buildFlags, extra]));
+for (const name of [products.consoleMacro, products.previewMacro, products.developmentMacro, products.profileMacro,
+    products.macros.microRos, products.macros.microRosUdp, products.macros.microRosScalar]) {
+    const broken = nodeContext.buildFlags.filter(flag => !flag.startsWith('-D' + name + '='));
+    assert.throws(() => direct(broken));
+    assert.throws(() => preprocess(broken, robotTarget));
+}
+const injected = ini.replace('-DFASTBEE_ENABLE_MDNS=1', '-DFASTBEE_ENABLE_PCNT=1');
+assert.throws(() => plan(injected, [robotTarget, '--on', 'dcMotor']), /手工机器人开关/);
+for (const setting of ['board_build.mcu = esp32c3', 'board_build.variant = esp32p4', 'board_upload.flash_size = 4MB',
+    'board_build.psram_type = qspi', 'board_build.partitions = partitions/4MB.csv']) {
+    const wrong = ini.replace('[env:' + robotTarget + ']', '$&' + (ini.includes('\r\n') ? '\r\n' : '\n') + setting);
+    assert.throws(() => plan(wrong, [robotTarget, '--on', 'dcMotor']), /板卡、容量及分区/);
+}
+assert.throws(() => plan(ini, [target, '--product', '--on', 'rfid']));
+assert.throws(() => plan(ini, [target, '--product', '--reset']));
+assert.throws(() => plan(ini, ['esp32p4-F16R32', '--product']));
+assert.throws(() => plan(ini, ['esp32s3-F4R2', '--product']));
 
 for (const env of official) {
     const before = context(ini, env);

@@ -7,8 +7,14 @@ import subprocess
 import time
 from pathlib import Path
 
-from build import _settings, _snapshot, board_profile, job_limit
-from entry import HERE, inputs, local, read, save, sha, stamp, tree, validate_inputs
+from build import _micro_ros, _settings, _snapshot, board_profile, job_limit
+from entry import DEVELOPMENT_TARGETS, HERE, inputs, local, read, save, sha, stamp, tree, validate_inputs
+
+
+def _library_pins(target):
+    registry = read(HERE / "libraries.json")
+    extra = read(HERE / "development.json") if target in DEVELOPMENT_TARGETS else registry
+    return registry["common"] + extra[target]
 
 
 def _libraries(folder, expected):
@@ -172,9 +178,17 @@ def verify_baseline(ctx, data):
     validate_inputs(data["sdk"], _sdk(ctx))
     deps = ctx["pio"] / ".pio/libdeps" / ctx["env"]
     validate_inputs(data["libraries"], _libraries(deps, data["pins"]))
+    if "microRosSha256" in data:
+        # The external SDK is not part of the repository copy. Revalidate its
+        # contents and the PIO manifest on both build and later compare.
+        flags, _ = _settings(ctx["pio"], ctx["env"])
+        defines = dict(f[2:].split("=", 1) for f in flags if f.startswith("-DFASTBEE_") and "=" in f)
+        ros = _micro_ros(ctx["env"], defines, ctx["artifacts"])
+        if not ros or ros["sha256"] != data["microRosSha256"]:
+            raise ValueError("micro-ROS package changed after baseline")
 
 
-def _environment(ctx):
+def _environment(ctx, flags=()):
     tools, project = ctx["tools"], ctx["pio"]
     python = tools["pio_python"]
     env = {key: value for key, value in os.environ.items()
@@ -189,6 +203,18 @@ def _environment(ctx):
                FASTBEE_TEST_ARTIFACT_ROOT=str(ctx["run"] / "checks"),
                PLATFORMIO_HOME_DIR=str(tools["core"]), PLATFORMIO_CORE_DIR=str(tools["core"]),
                PLATFORMIO_SETTING_ENABLE_TELEMETRY="no")
+    if "-DFASTBEE_ENABLE_MICRO_ROS=1" in flags:
+        # Only forward the two package inputs, and anchor a relative path
+        # before changing cwd to the isolated PIO source tree.
+        folder = os.environ.get("FASTBEE_MICRO_ROS_DIR")
+        pin = os.environ.get("FASTBEE_MICRO_ROS_SHA256", "").lower()
+        if not folder or not re.fullmatch(r"[0-9a-f]{64}", pin):
+            raise ValueError("set FASTBEE_MICRO_ROS_DIR and FASTBEE_MICRO_ROS_SHA256")
+        root = (ctx["root"] / folder).resolve(strict=True)
+        manifest = root / "manifest.json"
+        if manifest.is_symlink() or not manifest.is_file() or sha(manifest) != pin:
+            raise ValueError("untrusted micro-ROS package manifest")
+        env.update(FASTBEE_MICRO_ROS_DIR=str(root), FASTBEE_MICRO_ROS_SHA256=pin)
     return env
 
 
@@ -200,12 +226,11 @@ def arduino(ctx, manifest):
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(local(ctx["root"] / relative), dst)
     validate_inputs(manifest, inputs(project))
-    _settings(project, target)
+    flags, _ = _settings(project, target)
     python = tools["pio_python"]
-    env = _environment(ctx)
+    env = _environment(ctx, flags)
     cmd = [python, "-B", "-m", "platformio"]
-    registry = read(HERE / "libraries.json")
-    pins = registry["common"] + registry[target]
+    pins = _library_pins(target)
     deps = project / ".pio/libdeps" / target
     records = []
     cache = os.environ.get("FASTBEE_IDF_LIBDEPS")
@@ -226,6 +251,8 @@ def arduino(ctx, manifest):
     options = _command(ctx, env, records, dump, "envdump-before")
     data = dict(env=target, source=ctx["source"], sdk=_sdk(ctx), pins=pins,
                 libraries=_libraries(deps, pins), commands=records, cached=bool(cache), jobLimit=job_limit())
+    if "FASTBEE_MICRO_ROS_SHA256" in env:
+        data["microRosSha256"] = env["FASTBEE_MICRO_ROS_SHA256"]
     save(ctx["run"] / "pio-inputs.json", data)
     _command(ctx, env, records, ["node", "scripts/run-firmware-tests.js", "--framework=pio", target], "firmware")
     data["header"] = _archive(ctx)

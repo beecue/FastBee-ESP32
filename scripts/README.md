@@ -6,6 +6,8 @@
 
 ## 三仓协作与文档检查
 
+设备文档全量审计用 `FASTBEE_DOC_ROOT` 指定文档目录。复验时可用 `FASTBEE_DOC_REVIEW_DIR` 指向本次独立的 `*-review.json` 评审记录目录。未指定时仍读取 `artifacts/device-doc-audit-20261011`。保留旧记录，在新目录重新核实失效的来源，所有文档仍须逐一匹配评审记录并通过源码、JSON 与链接检查。
+
 固件仓库为 [fastbee-esp32](https://gitee.com/beecue/fastbee-esp32)，本机检出目录为 `D:\project\gitee\fastbee-esp32`。跨仓检查沿用 `FASTBEE_ARDUINO_REPO`，从固件根目录获取实际路径。请在新路径重新生成 PlatformIO 的 VS Code 配置和依赖本机绝对路径的 IDF Python 环境。既有构建收据和历史日志记录的是生成时的路径。
 
 下列 PowerShell 示例从 FastBee-ESP32 根目录执行，路径按本机检出位置调整。先检查三个仓库的分支、工作区和适用的协作说明。Arduino 用 Node.js 20+，FastBee-doc 用 Node.js ≥22.12 和 pnpm。主机测试与构建按 [共享锁约定](../AGENTS.md#构建与共享资源)串行执行。逐条检查退出码，失败时停止。
@@ -164,6 +166,12 @@ npm run test:firmware -- esp32s3-F16R0
 
 - 省略 `--write` 时仅预览。写入时持仓库构建锁，只在对应环境的 `build_flags` 和 `build_unflags` 中维护带 `fastbee-feature-override` 标记的行。保留原推荐组合、其他环境及现场配置。不要手工拆分标记行。
 - 使用页面同名的功能键。每次可用 `--off` 关闭多项，或用 `--on` 恢复已裁剪项。每个参数最多出现一次。它们可同时使用，但不能指定相同的键。工具不支持强开未准入的硬件能力。板级音视频、分区、OTA、网络适配器、认证与基础服务仍按原有板卡、容量和依赖检查。
+- `npm run configure:features -- esp32c3-F4R0 --product` 预览[各芯片产品候选](../docs/micro-ros-robot-peripherals-plan-20261231.md#chips)。十个常规环境均可使用。候选只减去非主营功能，保留原推荐配置。定制前核对外设、网络适配器、规则和日志等依赖，存在已有定制时拒绝覆盖。追加 `--write` 才应用。应用后可用原有 `--on`、`--off` 调整，例如在原本支持的环境单独恢复 `ethernet` 或 `cellular`。`--reset --write` 恢复该环境推荐值，切换配置后重建应用和 Web。该命令不修改设备上的配置或镜像。
+- `npm run configure:features -- esp32s3-F4R0 --product` 可预览独立开发档的单槽精简组合。用 `npm run test:firmware -- esp32s3-F4R0` 显式构建，IDF 对照用 `npm run test:firmware -- --framework=idf esp32s3-F4R0`。开发产物须含 `developmentOnly: true`，不允许加入发布清单。此环境无 PSRAM、屏幕面板、OTA、机器人或 ROS。独立串口遥测候选 `esp32s3-F4R0-ros` 与 `esp32s3-F4R2-ros` 使用[另一套显式构建入口](../docs/robot-micro-ros-build.md)，没有 Web、配网、控制或 OTA。
+- `npm run configure:features -- esp32s3-F16R8 --on robotPreview` 在 8 / 16 MiB 通用 S3 上预览只读「机器人」页。普通镜像不含此页面。经典 ESP32、C3、C6、P4 和未确认专板均不开放机器人管理固件。
+- `npm run configure:features -- esp32s3-F8R0 --on pcnt` 可单选计数器。同样可单选 `dcMotor`、`pidControl`、`imuIcm42670p`、`robotBattery` 或 `lidarMs200`，均不引入 ROS。带反馈底盘可在通用 S3 上选择 `--on dcMotor,pcnt,pidControl,motorClosedLoop,chassis,odometry`。`lidarFullScan` 依赖 `lidarMs200`，仅带 PSRAM 的 S3 开放，F8R8 只允许这两项单独成组。
+- `npm run configure:features -- esp32s3-F16R8 --robot-dev --on microRos,microRosUdp,microRosScalar` 为首轮 [micro-ROS 开发试验](../docs/robot-micro-ros-build.md)。编译前须准备并固定 Jazzy 静态包。默认试验发布 1 Hz 的 `uptimeSeconds`。另编入 `microRosOdometry` 及本地里程依赖后可改为 `/odom_raw` 单发，须有已核验的标定和有效反馈。离线验证其他消息的格式和限额，不授权执行器订阅。
+- 上述命令均为预览。`--write` 仅修改指定环境，`--reset --write` 恢复该档推荐值。选中实际模块会自动编入管理页，运行时在功能配置中分别启用 `robot` 和所需的 `microRos`。两项默认关闭。保存草案不签发驾驶许可。未经受信板档核实接线、独立停机和反馈时不放行运动。定制镜像不能进入通用发布，验收见[机器人计划](../docs/micro-ros-robot-peripherals-plan-20261231.md)。
 - 通用 `esp32s3-F16R8` 推荐编入 `wifiMap`（测点覆盖图、CSV）、`sensorTrends`（温湿度波形、露点、CSV）和 `engineeringPreview`（工程量换算预览）。在现有页面按需使用，不增加持久开关。可用 `npm run configure:features -- esp32s3-F16R8 --off wifiMap,sensorTrends,engineeringPreview` 预览全部裁剪，也可逐项选择。其他常规环境依旧按需选入并检查依赖和体积。
 - 波形依赖 `deviceControl`、`periphExec` 和提供事件流的 `modbus`。通用 S3-F16R8 关闭大屏或 Modbus 会同时裁掉推荐波形，恢复依赖时保留显式关闭波形的选择。换算预览依赖 `periphExec` 和 `sensorDriver`。
 - 仅通用 `esp32s3-F16R8` 支持 `--on wifiCsi` 或 `--on espNow`，两项试验互斥，出厂关闭。切换可用 `--off wifiCsi --on espNow`。三项浏览器工具独立保留，`--reset` 会恢复该环境全部推荐值。只有实际构建才能确认容量，分档条件与原门槛对照见[实用工具计划第 13.6 节](../docs/practical-tools-wifi-sensing-lora-plan-20261226.md)。

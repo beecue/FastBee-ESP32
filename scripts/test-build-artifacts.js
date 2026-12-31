@@ -6,6 +6,7 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 
 const ROOT_DIR = path.resolve(__dirname, '..');
+const { development } = require('./lib/firmware-identity');
 const SUPPORTED_ENVIRONMENTS = [
     'esp32-F4R0',
     'esp32-F8R0',
@@ -44,7 +45,8 @@ function sha256(filePath) {
 }
 
 function resolveIdfBuild(environment) {
-    if (!SUPPORTED_ENVIRONMENTS.includes(environment)) throw new Error('Unsupported IDF environment');
+    if (!SUPPORTED_ENVIRONMENTS.includes(environment) && !development.includes(environment))
+        throw new Error('Unsupported IDF environment');
     const python = process.env.FASTBEE_IDF_PYTHON || path.join(ROOT_DIR, '.pio', 'idf-venv',
         process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
     const result = spawnSync(python, ['-B', path.join(__dirname, 'idf', 'artifacts.py'), environment], {
@@ -233,7 +235,8 @@ class BuildArtifactsValidator {
         const metadata = parseEnvironment(environment);
         this.checked += 1;
         this.log(`Checking ${environment}`);
-        if (!metadata || !SUPPORTED_ENVIRONMENTS.includes(environment)) {
+        const localOnly = development.includes(environment);
+        if (!metadata || (!SUPPORTED_ENVIRONMENTS.includes(environment) && !(requireBuild && localOnly))) {
             this.errors.push(`[${environment}] unsupported build environment`);
             return false;
         }
@@ -261,12 +264,15 @@ class BuildArtifactsValidator {
             return false;
         }
         if (manifest.environment !== environment) this.errors.push(`[${environment}] manifest environment mismatch`);
+        if (localOnly ? manifest.developmentOnly !== true : Object.hasOwn(manifest, 'developmentOnly')) {
+            this.errors.push(`[${environment}] development-only build marker mismatch`);
+        }
         if (Object.hasOwn(manifest, 'customFeatures') && (!requireBuild || manifest.customFeatures !== true)) {
             this.errors.push(`[${environment}] custom feature selection is for local builds only`);
         }
         if (Object.hasOwn(manifest, 'boardProfile') ||
             (Object.hasOwn(manifest, 'imageId') && manifest.imageId !== environment) ||
-            (Object.hasOwn(manifest, 'releaseApproved') && manifest.releaseApproved !== true)) {
+            (Object.hasOwn(manifest, 'releaseApproved') && manifest.releaseApproved !== !localOnly)) {
             this.errors.push(`[${environment}] board-restricted image cannot be used as a generic build`);
         }
         if (!validTimestamp(manifest.generatedAt)) this.errors.push(`[${environment}] manifest generatedAt is missing or invalid`);
@@ -465,7 +471,8 @@ function parseArguments(args) {
         else throw new Error(`Unknown argument: ${argument}`);
     }
     options.environments = uniqueEnvironmentList(options.environments);
-    const invalid = options.environments.filter((environment) => !SUPPORTED_ENVIRONMENTS.includes(environment));
+    const invalid = options.environments.filter((environment) => !SUPPORTED_ENVIRONMENTS.includes(environment) &&
+        !(options.currentBuild && development.includes(environment)));
     if (invalid.length > 0) throw new Error(`Unknown environment(s): ${invalid.join(', ')}`);
     if (options.environments.length > 0 && !options.currentBuild) {
         throw new Error('--env requires --current-build; release validation always checks the complete matrix');

@@ -14,6 +14,43 @@ const TEST_ALL_FILE = path.join(ROOT_DIR, 'scripts', 'test-all.ps1');
 const EXCLUDED_TEST_DIRS = new Set(['browser', 'e2e', 'fixtures', 'mocks', 'test_embedded', 'unit']);
 const CRITICAL_REGRESSION_CONTRACTS = [
     {
+        name: 'Product trimming, robot exclusion, isolated leases and read-only Web',
+        files: {
+            'scripts/test-configure-build-features.js': ['--product', 'robotPreview', 'MICRO_ROS_UNKNOWN_GROUP', 'slot31'],
+            'scripts/test-web-capability-build.js': ['robotCase', 'pages/robot.html', 'robot-page'],
+            'test/unit/test_feature_boot_snapshot.py': ['test_product_keeps_saved_intent_and_isolates_runtime_reasons'],
+            'test/unit/cpp/peripheral_resource_planner_harness.cpp': ['testCapacityBoundaries', 'testRobotResources', 'State::Quarantined']
+        }
+    },
+    {
+        name: 'Local robot control, sensor freshness, optional micro-ROS and board qualification',
+        files: {
+            'test/unit/test_robot_drive.py': ['test_independent_and_combined', 'test_motion_group_with_driver_adapters'],
+            'test/unit/test_robot_axes.py': ['test_independent_adc_pid', 'test_closed_loop_without_chassis'],
+            'test/unit/test_robot_axis_runtime.py': ['test_low_frequency_pid', 'test_mutual_exclusion_with_chassis_and_jog'],
+            'test/unit/test_robot_config.py': ['test_chassis_only', 'test_combined_udp'],
+            'test/unit/test_robot_console.py': ['test_late_response_cannot_revive_a_closed_page'],
+            'test/unit/test_robot_sense.py': ['test_standalone_offline_replay'],
+            'test/unit/test_robot_motion.py': ['test_pid_without_motor_or_ros', 'test_four_wheel_closed_loop_and_odometry'],
+            'test/unit/test_robot_motion_service.py': ['test_chassis_no_signed_feedback', 'test_chassis_with_feedback'],
+            'test/unit/cpp/robot_motion_service.cpp': ['robotMotionAuthorizeAux', 'robotMotionAuxCurrent'],
+            'test/unit/test_robot_aux.py': ['test_auxiliary_service'],
+            'test/unit/test_robot_sensors_service.py': ['test_imu_only', 'test_uart_only_without_scan_buffer'],
+            'test/unit/test_robot_service.py': ['test_console_excluded', 'test_motion_sensors_and_agent'],
+            'test/unit/test_robot_agent.py': ['test_udp_admission_probe_session_and_quarantine'],
+            'test/unit/test_robot_ros.py': ['test_udp_full_mapping_budgets_and_stamps'],
+            'test/unit/test_robot_ros_build.py': ['test_same_pinned_archive_for_idf_and_platformio',
+                'test_only_jazzy_lock_and_exact_sources', 'test_wrong_distribution_and_receipt_rejected_even_with_recomputed_package_pin'],
+            'test/unit/test_robot_ros_client.py': ['test_udp_odometry_time_sync_and_rmw_cleanup',
+                'test_serial_telemetry_rejects_input_and_detects_partial_io'],
+            'test/unit/test_robot_ros_mappings.py': ['test_disabled_no_arduinojson_or_sdk'],
+            'test/unit/test_robot_ros_agent_jazzy.py': ['test_jazzy_sources_match_firmware_client',
+                'test_reject_shared_namespace_before_any_operation', 'test_require_independent_subscription_and_recovery'],
+            'test/unit/test_robot_acceptance.py': ['test_offline_never_approves_a_board_motion_or_long_term',
+                'test_observer_rejects_wrong_ros_or_rmw_before_joining_any_domain']
+        }
+    },
+    {
         name: 'Driver bench plans, independent physical evidence and continuous soak',
         files: {
             'package.json': ['test:hardware:offline', 'test_driver_hil_evidence.cjs', 'test_driver_hil_soak.cjs'],
@@ -1455,13 +1492,15 @@ function validateSameSet(label, actual, expected, issues) {
 }
 
 function validateFirmwareMatrix(issues) {
+    const { official, development } = require('./lib/firmware-identity');
     const platformioText = readText(PLATFORMIO_FILE);
     const platformioEnvs = findMatches(platformioText, /^\[env:([^\]]+)\]\s*$/gm)
         .filter((name) => name !== 'native');
+    validateSameSet('platformio.ini firmware environments', platformioEnvs, [...official, ...development], issues);
     const ciText = readText(CI_FILE);
     const ciEnvs = extractCiFirmwareEnvironments(ciText);
     if (ciEnvs.length === 0) issues.push('.github/workflows/ci.yml: firmware-build matrix is missing or empty');
-    validateSameSet('.github/workflows/ci.yml firmware-build matrix', ciEnvs, platformioEnvs, issues);
+    validateSameSet('.github/workflows/ci.yml firmware-build matrix', ciEnvs, official, issues);
     const firmwareJob = ciText.split(/^  (?=[\w-]+:\s*$)/m).find(part => part.startsWith('firmware-build:')) || '';
     const firmwareSteps = firmwareJob.split(/\r?\n/).map(line => line.trim());
     let previous = -1;

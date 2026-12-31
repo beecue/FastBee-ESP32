@@ -136,8 +136,9 @@ function rejectPioArchive(fixture, error, ini = '') {
     const scripts = path.join(fixture.root, 'scripts');
     fs.mkdirSync(scripts, { recursive: true });
     for (const file of ['build-all-artifacts.ps1', 'test-build-artifacts.js', 'firmware-build-lock.ps1',
-        'firmware-build-lock-runner.js', 'with-firmware-build-lock.ps1']) {
-        fs.copyFileSync(path.join(__dirname, file), path.join(scripts, file));
+        'firmware-build-lock-runner.js', 'with-firmware-build-lock.ps1', 'lib/firmware-identity.js',
+        'idf/libraries.json', 'idf/development.json']) {
+        write(path.join(scripts, file), fs.readFileSync(path.join(__dirname, file)));
     }
     const previous = path.join(fixture.root, 'dist/firmware/all-latest/manifest.json');
     write(previous, 'preserve');
@@ -155,6 +156,19 @@ function rejectPioArchive(fixture, error, ini = '') {
 
 const roots = [];
 try {
+    const development = 'esp32s3-F4R0';
+    const local = createFixture({environment: development});
+    roots.push(local.root);
+    assert.strictEqual(validator(local.root).validateCurrentBuild([development]), false);
+    updateManifest(local, item => { item.developmentOnly = true; });
+    assert.strictEqual(validator(local.root).validateCurrentBuild([development]), true);
+    assert.strictEqual(validator(local.root).validateEnvironment(development, false), false);
+    assert.deepStrictEqual(parseArguments(['--current-build', '--env', development]).environments, [development]);
+    for (const name of [development + '-ros', 'esp32s3-F4R2-ros']) {
+        assert.throws(() => parseArguments(['--current-build', '--env', name]));
+    }
+    updateManifest(local, item => { item.releaseApproved = true; });
+    assert.strictEqual(validator(local.root).validateCurrentBuild([development]), false);
     const complete = createFixture();
     roots.push(complete.root);
     assert.strictEqual(validator(complete.root).validateCurrentBuild([ENVIRONMENT]), true,

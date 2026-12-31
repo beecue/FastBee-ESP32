@@ -38,7 +38,11 @@ class IdfBoardTests(unittest.TestCase):
         registry = json.loads((IDF / "libraries.json").read_text(encoding="utf-8"))
         targets = [key for key in registry if key != "common"]
         self.assertEqual(10, len(targets))
-        for target in targets:
+        development = json.loads((IDF / "development.json").read_text(encoding="utf-8"))
+        self.assertEqual(["esp32s3-F4R0"], list(development))
+        self.assertTrue(set(development).isdisjoint(targets))
+        registry.update(development)
+        for target in [*targets, *development]:
             with self.subTest(target=target):
                 board = self.build.board_profile(target)
                 flags, _ = self.build._settings(ROOT, target)

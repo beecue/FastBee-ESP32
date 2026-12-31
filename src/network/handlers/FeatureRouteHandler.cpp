@@ -29,6 +29,11 @@
 #endif
 #include "network/NetworkManager.h"
 #include "network/WebHandlerContext.h"
+#if FASTBEE_ENABLE_ROBOT_CONSOLE
+#include "robot/RobotConfig.h"
+#include "robot/RobotService.h"
+#include "utils/ConsumedStringJsonReader.h"
+#endif
 #if FASTBEE_ENABLE_CAMERA
 #include "CameraRoutes.h"
 #endif
@@ -99,6 +104,78 @@ void appendRuleScriptApplyState(JsonObject data) {
 FeatureRouteHandler::FeatureRouteHandler(WebHandlerContext* ctx) : ctx(ctx) {}
 
 void FeatureRouteHandler::setupRoutes(AsyncWebServer* server) {
+#if FASTBEE_ENABLE_ROBOT_CONSOLE
+    using RobotRequest = FastBee::Robot::Request;
+    auto robotRoute = [this, server](const char* path, RobotRequest action, bool write) {
+        server->on(path, write ? HTTP_POST : HTTP_GET, [this, action, write](AsyncWebServerRequest* request) {
+            const auto auth = ctx->authenticateRequest(request);
+            if (!auth.success) {
+                releaseBody(request);
+                ctx->sendUnauthorized(request);
+                return;
+            }
+            JsonDocument input;
+            if (write) {
+                if (!ctx->requireSameOrigin(request) ||
+                    (action != RobotRequest::Control && !ctx->requireDeveloperMode(request))) {
+                    releaseBody(request);
+                    return;
+                }
+                if (!request->hasHeader("Origin") || request->header("Origin").isEmpty()) {
+                    releaseBody(request);
+                    ctx->sendForbidden(request);
+                    return;
+                }
+                const BodyBuffer* body = bodyOf(request);
+                const size_t size = request->contentLength();
+                const size_t limit = action == RobotRequest::Control ? 256 : FastBee::Robot::kRobotConfigMaxBytes;
+                const String type = request->contentType();
+                if ((!type.equals("application/json") && !type.startsWith("application/json;")) ||
+                    !body || !size || size > limit || size != body->expected || size != body->used) {
+                    releaseBody(request);
+                    ctx->sendBadRequest(request, "ROBOT_BODY_INVALID");
+                    return;
+                }
+                const String text(reinterpret_cast<const char*>(body + 1), size);
+                releaseBody(request);
+                FastBee::ConsumedStringJsonReader reader{text};
+                if (text.length() != size || memchr(text.c_str(), 0, size) || text.indexOf("\\u0000") >= 0 ||
+                    deserializeJson(input, reader, DeserializationOption::NestingLimit(6)) ||
+                    input.overflowed() || !reader.complete() || !input.is<JsonObject>()) {
+                    ctx->sendBadRequest(request, "ROBOT_JSON_INVALID");
+                    return;
+                }
+            }
+            JsonDocument data;
+            const char* error = FastBee::Robot::handleRequest(
+                action, input.as<JsonObjectConst>(), data, auth.outputActor);
+            if (action == RobotRequest::Status) {
+                data["canConfigure"] = ctx->isDeveloperModeEnabled();
+                data["deviceId"] = String(static_cast<uint32_t>(ESP.getEfuseMac()), HEX);
+            }
+            if (error) ctx->sendError(request, 409, error);
+            else if (data.overflowed()) ctx->sendError(request, 503, "ROBOT_RESPONSE_UNAVAILABLE");
+            else ctx->sendSuccess(request, data);
+        }, nullptr, [this, write, action](AsyncWebServerRequest* request, uint8_t* bytes,
+                                          size_t length, size_t index, size_t total) {
+            const size_t limit = action == RobotRequest::Control ? 256 : FastBee::Robot::kRobotConfigMaxBytes;
+            if (write && request->contentLength() <= limit)
+                accumulateBody(request, bytes, length, index, total);
+        });
+    };
+    robotRoute("/api/robot/status", RobotRequest::Status, false);
+    robotRoute("/api/robot/config", RobotRequest::Config, false);
+    robotRoute("/api/robot/config", RobotRequest::Save, true);
+    robotRoute("/api/robot/control", RobotRequest::Control, true);
+#if FASTBEE_ENABLE_DC_MOTOR || FASTBEE_ENABLE_PCNT || FASTBEE_ENABLE_PID_CONTROL
+    robotRoute("/api/robot/axes", RobotRequest::Axes, false);
+    robotRoute("/api/robot/axes", RobotRequest::SaveAxes, true);
+#endif
+#if FASTBEE_ENABLE_ROBOT_BATTERY || FASTBEE_ENABLE_IMU_ICM42670P || FASTBEE_ENABLE_LIDAR_MS200
+    robotRoute("/api/robot/sensors", RobotRequest::Sensors, false);
+    robotRoute("/api/robot/sensors", RobotRequest::SaveSensors, true);
+#endif
+#endif
 #if FASTBEE_ENABLE_CAMERA
     auto cameraGet = [this, server](const char* path, const char* action) {
         server->on(path, HTTP_GET, [this, action](AsyncWebServerRequest* request) {

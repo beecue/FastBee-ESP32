@@ -1,9 +1,8 @@
 """Whole-file exact reverse-map for 64 MQTT nested fixed-field writes.
 
 Source-equivalence evidence only: no new route behavioral coverage is claimed.
-The three later literal-match bridge edits and 16 staging writes are reversed
-exactly to their reviewed originals
-before checking the historical whole-file hash; unreviewed drift still fails.
+Reviewed route, TLS, literal-match edits and 16 staging writes are reversed
+exactly before checking the historical whole-file hash. Unreviewed drift fails.
 The shared helper's real ArduinoJson differential/OOM suite covers its semantics.
 """
 import hashlib
@@ -38,9 +37,19 @@ class MqttNestedFixedJsonTests(unittest.TestCase):
         oracle = (CPP / "mqtt_test_fixed_json_before.inc").read_text(encoding="utf-8")
         self.assertEqual(ORACLE_SHA256, hashlib.sha256(oracle.encode("utf-8")).hexdigest())
         restored = self.current
-        # Restore only reviewed literal matches and the two TLS message edits.
-        # The original write offsets and whole-file digest remain pinned.
+        # The frozen manifest already includes the MCP additions (62284d03).
+        # Reverse just the later route registration and protocol edits.
         bridge_edits = (
+            ('#include "network/handlers/DirectRequestRoutes.h"\n', ''),
+            ('void MqttRouteHandler::setupRoutes(AsyncWebServer* web) {\n'
+             '#if FASTBEE_COMPACT_HTTP_ROUTES\n'
+             '    using RouteOwner = std::remove_pointer_t<decltype(this)>;\n'
+             '    FastBee::DirectRequestRoutes registrations{web, this};\n'
+             '    auto* server = &registrations;\n'
+             '#else\n'
+             '    auto* server = web;\n'
+             '#endif\n',
+             'void MqttRouteHandler::setupRoutes(AsyncWebServer* server) {\n'),
             ('#include "protocols/MqttSecureIntent.h"\n', ''),
             ('    if (recoveredEnabled) *recoveredEnabled = FastBee::mqttMayStart(original);',
              '    if (recoveredEnabled) *recoveredEnabled = original["enabled"] | true;'),
@@ -67,6 +76,14 @@ class MqttNestedFixedJsonTests(unittest.TestCase):
              'authTypeStr.equalsIgnoreCase("ENCRYPTED")'),
             ('FastBee::stringEqualsIgnoreCaseLiteral(authTypeStr, "SIMPLE")',
              'authTypeStr.equalsIgnoreCase("SIMPLE")'),
+        )
+        bridge_edits += tuple(
+            (f'              FASTBEE_DIRECT_REQUEST({handler}(request)));',
+             '              [this](AsyncWebServerRequest* request) {\n'
+             f'        {handler}(request);\n'
+             '    });')
+            for handler in ('handleTestMqttConnection', 'handleGetMqttStatus',
+                            'handleMqttReconnect', 'handleMqttDisconnect', 'handleMqttNtpSync')
         )
         for replacement, original in bridge_edits:
             self.assertEqual(1, restored.count(replacement),

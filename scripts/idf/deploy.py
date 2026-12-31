@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 from artifacts import resolve
 from compare_images import check_layout, decode_partitions, image_header
-from entry import ROOT, check_python, local, read, require_lock
+from entry import ROOT, TARGETS, check_python, local, read, require_lock
 
 
 def require(ok, reason):
@@ -222,6 +222,7 @@ def readback(esp, size):
 
 
 def deploy(args, receipt):
+    require(args.env in TARGETS, "Deployment requires an official build environment")
     require_lock()
     # Existing builds must use the same pinned esptool API as new builds.
     check_python()

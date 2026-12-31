@@ -4,6 +4,26 @@
 #include <Arduino.h>
 #include <cmath>
 
+#if FASTBEE_ENABLE_ROBOT_BATTERY && FASTBEE_ENABLE_I2C_SENSORS
+// Only the managed INA226 path consumes these PM-resolved values. Keep a
+// value copy across polls so config replacement never leaves dangling views.
+namespace FastBee {
+struct ManagedIna226Params {
+    uint32_t frequency = 0;
+    float shuntResistance = 0, maxCurrent = 0;
+    uint16_t conversionTimeUs = 0, averaging = 0;
+    uint8_t address = 0, sda = 255, scl = 255;
+
+    bool operator==(const ManagedIna226Params& other) const {
+        return frequency == other.frequency && shuntResistance == other.shuntResistance &&
+               maxCurrent == other.maxCurrent && conversionTimeUs == other.conversionTimeUs &&
+               averaging == other.averaging && address == other.address &&
+               sda == other.sda && scl == other.scl;
+    }
+};
+} // namespace FastBee
+#endif
+
 /**
  * @brief 传感器读取结果（通用）
  */
@@ -84,6 +104,10 @@ public:
      * @return 是否初始化成功
      */
     virtual bool init(uint8_t pin, const char* params = nullptr) = 0;
+#if FASTBEE_ENABLE_ROBOT_BATTERY && FASTBEE_ENABLE_I2C_SENSORS
+    // Preserve registry dispatch without a downcast or a second JSON parse.
+    virtual bool initManaged(const FastBee::ManagedIna226Params&) { return false; }
+#endif
 
     /**
      * @brief 读取传感器数据

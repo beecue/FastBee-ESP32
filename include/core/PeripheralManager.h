@@ -184,6 +184,13 @@ public:
     PeripheralStatus getPeripheralStatus(const String& id) const;
     PeripheralRuntimeState* getRuntimeState(const String& id);
     bool getRuntimeStateSnapshot(const String& id, PeripheralRuntimeState& snapshot) const;
+#if FASTBEE_ENABLE_IMU_ICM42670P
+    bool isRisingInterruptReadyByCStr(const char* id);
+#endif
+#if FASTBEE_ENABLE_ROBOT_BATTERY && FASTBEE_ENABLE_I2C_SENSORS
+    // Check the sensor and its current parent atomically without copying either ID.
+    bool isI2cSensorReady(const String& id);
+#endif
 
     // ========== 硬件初始化 ==========
 

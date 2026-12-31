@@ -15,6 +15,9 @@ class FeatureBootSnapshotTests(unittest.TestCase):
     def test_saved_intent_reload_defaults_and_restart_semantics(self):
         self.run_snapshot('')
 
+    def test_product_keeps_saved_intent_and_isolates_runtime_reasons(self):
+        self.run_snapshot('product')
+
     def test_csi_local_permission_and_revocation(self):
         self.run_snapshot('wifiCsi')
 
@@ -32,6 +35,17 @@ class FeatureBootSnapshotTests(unittest.TestCase):
 
     def test_no_psram_lora_and_its_parent_require_fresh_boot(self):
         self.run_snapshot('uartFrames,loraUart')
+
+    def test_robot_preview_keeps_dormant_choices_without_runtime_slots(self):
+        self.run_snapshot('robotPreview')
+
+    def test_local_robot_without_ros_requires_fresh_boot(self):
+        self.run_snapshot('robot')
+
+    def test_robot_parent_budget_and_transport_admission(self):
+        for trial in ('microRosUdp', 'microRosSerial'):
+            with self.subTest(transport=trial):
+                self.run_snapshot(trial)
 
     def run_snapshot(self, trial):
         compiler = shutil.which("g++") or shutil.which("clang++")
@@ -79,7 +93,8 @@ class FeatureBootSnapshotTests(unittest.TestCase):
             "void RuntimeFeatureManager::setRuntimeDisabled(",
             "void RuntimeFeatureManager::clearRuntimeDisabled(",
         )
-        with tempfile.TemporaryDirectory(prefix="fastbee-feature-boot-") as directory:
+        (ROOT / 'tmp').mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="fastbee-feature-boot-", dir=ROOT / 'tmp') as directory:
             temporary = Path(directory)
             # Compile the real registration sequence, including disabled slots.
             profile = subprocess.run(["node", "-e", r"""
@@ -87,16 +102,26 @@ const { preprocess } = require('./scripts/validate-feature-budgets');
 const { resolveBuildFlagsFromIni, PLATFORMIO_INI } = require('./scripts/web-profile');
 const ini = require('fs').readFileSync(PLATFORMIO_INI, 'utf8');
 const trial = process.argv[1];
-const env = trial.includes('loraUart') ? 'esp32-F8R0' : trial ? 'esp32s3-F16R8' : 'esp32s3-F16R0';
+const env = trial === 'product' ? 'esp32c3-F4R0' : trial.includes('loraUart') ? 'esp32-F8R0' : trial ? 'esp32s3-F16R8' : 'esp32s3-F16R0';
 const { plan } = require('./scripts/configure-build-features');
 let base = plan(ini, [env, '--reset']).text;
 if (trial === 'sdBackground,sdAudio') {
     const pins = ['BCLK','WS','DOUT'].map((k,i) => '\t-DFASTBEE_SD_I2S_' + k + '=' + (14+i)).join('\n');
     base = base.replace(/\r\n/g,'\n').replace(/(\[env:esp32s3-F16R8\][\s\S]*?\nbuild_flags =\n)/,'$1'+pins+'\n');
 }
-const selected = trial ? plan(base, [env, '--on', trial]).text : base;
+const robot = {
+    robotPreview: ['--on', 'robotPreview'],
+    robot: ['--on', 'dcMotor,pcnt,pidControl,motorClosedLoop,chassis,odometry'],
+    microRosUdp: ['--robot-dev', '--on', 'microRos,microRosUdp,microRosScalar'],
+    microRosSerial: ['--robot-dev', '--on', 'microRos,microRosSerial,microRosScalar']
+};
+const selected = robot[trial] ? plan(base, [env, ...robot[trial]]).text :
+    trial === 'product' ? plan(base, [env, '--product']).text :
+    trial ? plan(base, [env, '--on', trial]).text : base;
 const flags = resolveBuildFlagsFromIni(selected, env).buildFlags;
-process.stdout.write(preprocess(flags).declarations);
+if (trial === 'product' || robot[trial]) console.error(flags.filter(f => /^-DFASTBEE_/.test(f)).join('\n'));
+if (robot[trial]) console.error('-DUNIT_TEST\n-DCONFIG_IDF_TARGET_ESP32S3=1');
+process.stdout.write(preprocess(flags, env).declarations);
 """, trial], cwd=ROOT, check=True, capture_output=True, encoding="utf-8", timeout=20)
             (temporary / "feature_registry.inc").write_text(profile.stdout, encoding="utf-8")
             (temporary / "utils").mkdir()
@@ -129,6 +154,7 @@ process.stdout.write(preprocess(flags).declarations);
                 encoding="utf-8")
             executable = temporary / ("features.exe" if os.name == "nt" else "features")
             command = [compiler, "-std=c++17", "-Wall", "-Wextra", "-Werror",
+                       *(flag for flag in profile.stderr.splitlines() if flag.startswith('-D')),
                        f"-DFASTBEE_ENABLE_WIFI_CSI={int(trial == 'wifiCsi')}",
                        f"-DFASTBEE_ENABLE_ESP_NOW={int(trial == 'espNow')}",
                        f"-DFASTBEE_ENABLE_SD_BACKGROUND={int('sdBackground' in trial)}",

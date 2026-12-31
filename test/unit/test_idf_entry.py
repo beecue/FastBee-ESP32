@@ -12,10 +12,12 @@ spec.loader.exec_module(entry)
 
 
 class HybridEntryTests(unittest.TestCase):
-    def test_exact_official_matrix(self):
+    def test_exact_build_matrix(self):
         text = (ROOT / "platformio.ini").read_text(encoding="utf-8-sig")
         entry.check_targets(text)
         for invalid in (text.replace("[env:esp32-F4R0]", "[env:esp32-F4R8]"),
+                        text.replace("[env:esp32s3-F4R0]", "[env:esp32s3-F4R0-ros]"),
+                        text + "\n[env:esp32s3-F4R2-ros]\n",
                         text + "\n[env:esp32-F4R0]\n"):
             with self.assertRaisesRegex(ValueError, "matrix"):
                 entry.check_targets(invalid)

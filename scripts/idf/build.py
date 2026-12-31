@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import shutil
 import subprocess
 import time
@@ -63,7 +64,8 @@ def board_profile(target):
     name is not a bus probe. The N16R8 board explicitly selects octal RAM and
     uses native USB CDC instead of the built-in serial/JTAG peripheral.
     """
-    if target == 'common' or target not in json.loads(_read(HERE / 'libraries.json')):
+    if target == 'common' or (target not in json.loads(_read(HERE / 'libraries.json'))
+                              and target not in json.loads(_read(HERE / 'development.json'))):
         raise ValueError(f'unsupported IDF environment: {target}')
     chip, memory = target.split('-F')
     flash, psram = map(int, memory.split('R'))
@@ -126,6 +128,18 @@ def verify_components(components, stock=None):
     return pins
 
 
+def validate_s3_n4_flags(flags):
+    """The N4 development target has no RAM expansion, second slot or robot stack."""
+    if any(re.match(r'^-[DU]BOARD_HAS_PSRAM(?:=|$)', f) for f in flags):
+        raise ValueError('S3 N4 has no PSRAM')
+    for name in ('FASTBEE_USE_PSRAM', 'FASTBEE_ENABLE_OTA', 'FASTBEE_ENABLE_OTA_FS'):
+        if [f for f in flags if re.match(r'^-[DU]' + name + r'(?:=|$)', f)] != ['-D' + name + '=0']:
+            raise ValueError('S3 N4 requires ' + name + '=0')
+    if any(re.match(r'^-DFASTBEE_(?:ROBOT_|ENABLE_(?:ROBOT_|MICRO_ROS))', f)
+           and not f.endswith('=0') for f in flags):
+        raise ValueError('Generic S3 N4 cannot use robot or micro-ROS firmware')
+
+
 def _settings(project, target):
     profile = board_profile(target)
     config = configparser.ConfigParser(interpolation=None, inline_comment_prefixes=(';',))
@@ -141,12 +155,23 @@ def _settings(project, target):
         raise ValueError(f'unresolved PlatformIO setting: {key}')
 
     excluded = set(expand('build_unflags').split())
-    flags = list(dict.fromkeys(f for f in expand('build_flags').split() if f not in excluded))
+    flags = [f for f in expand('build_flags').split() if f not in excluded]
+    if any(re.search(r'FASTBEE_(?:ROBOT|ENABLE_(?:ROBOT|MICRO_?ROS|DC_MOTOR|PCNT|MCPWM|PID_CONTROL|MOTOR_CLOSED_LOOP|IMU_|LIDAR|CHASSIS|ODOMETRY))', f) for f in flags):
+        subprocess.run(['node', str(project / 'scripts/product-profiles.js'), target],
+                       input=json.dumps(flags), text=True, check=True)
+    # Keep the historical IDF option normalization, but do not hide duplicate
+    # robot selections from the common capability validator.
+    flags = list(dict.fromkeys(flags))
     if (expand('board') != profile['board'] or expand('framework') != 'arduino'
             or expand('board_build.filesystem') != 'littlefs'
             or expand('board_build.mcu') not in ('', profile['chip'])):
         raise ValueError(f'unexpected board, framework or filesystem for {target}')
     ram = bool(profile['psramMiB'])
+    if target == 'esp32s3-F4R0':
+        if (expand('board_build.flash_size') != '4MB' or expand('board_upload.flash_size') != '4MB'
+                or expand('board_upload.maximum_size') != '4194304'):
+            raise ValueError('S3 N4 requires explicit 4MB build and upload settings')
+        validate_s3_n4_flags(flags)
     if (expand('board_build.psram') != ('enabled' if ram else '')
             or ('-DBOARD_HAS_PSRAM' in flags) != ram
             or [f for f in flags if f.startswith('-DFASTBEE_USE_PSRAM')] != [f'-DFASTBEE_USE_PSRAM={int(ram)}']):
@@ -158,6 +183,18 @@ def _settings(project, target):
     if partition != f"partitions/{profile['flashMiB']}MB.csv":
         raise ValueError(f'unexpected partition setting: {partition}')
     return flags, project / partition
+
+
+def _micro_ros(target, defines, reference):
+    if defines.get('FASTBEE_ENABLE_MICRO_ROS') != '1':
+        return None
+    integration = HERE.parent / 'robot-ros' / 'integration.py'
+    ros = runpy.run_path(str(integration))['configure_idf'](target, defines)
+    manifest = json.loads(_read(reference / 'manifest.json'))
+    if (manifest.get('customFeatures') is not True or not re.fullmatch(r'[0-9a-f]{64}', ros['sha256'] or '')
+            or manifest.get('microRosSha256') != ros['sha256']):
+        raise ValueError('PlatformIO and IDF micro-ROS packages differ')
+    return ros
 
 
 def _flags(project_flags, options, profile, size):
@@ -324,7 +361,9 @@ def _paths(paths):
 
 
 def _environment(tools, project, chip):
-    env = os.environ.copy()
+    # The audited CMake file already contains the selected SDK paths. No
+    # downstream tools need package overrides, including on ordinary builds.
+    env = {key: value for key, value in os.environ.items() if not key.upper().startswith('FASTBEE_MICRO_ROS_')}
     for key in ('ARDUINO_SKIP_IDF_VERSION_CHECK', 'ARDUINO_SKIP_TICK_CHECK',
                 'IDF_EXTRA_ACTIONS_PATH', 'SDKCONFIG', 'SDKCONFIG_DEFAULTS', 'PYTHONPATH',
                 'PYTHONHOME', 'CFLAGS', 'CXXFLAGS', 'LDFLAGS', 'CC', 'CXX'):
@@ -542,6 +581,10 @@ def _build(ctx, result, project, output, pio, reference, profile):
     origin = {'env': target, 'pio': str(pio), 'sdk': str(idf), 'compiler': prefix,
               'arduino': str(arduino), 'python': str(tools['python']), 'jobLimit': jobs,
               'defaults': hashlib.sha256(defaults.encode()).hexdigest()}
+    ros = _micro_ros(target, defines, reference)
+    if ros:
+        cmake += '\n' + ros['cmake']
+        origin['microRos'] = lock['microRos'] = result['microRosSha256'] = ros['sha256']
     if project.exists() and any(project.iterdir()):
         if not (project / 'origin.json').exists() or json.loads(_read(project / 'origin.json')) != origin:
             raise ValueError('IDF build directory belongs to a different target or SDK configuration')
@@ -566,6 +609,8 @@ def _build(ctx, result, project, output, pio, reference, profile):
     folders = [pio / 'src', pio / 'include', deps, *components, *usb_headers, arduino / 'cores',
                arduino / 'libraries', arduino / 'variants' / chip, idf / 'tools', idf / 'components']
     folders.extend(pio / name for name in ('patches', 'vendor') if (pio / name).is_dir())
+    if ros:
+        folders.extend(ros['folders'])
     paths = [Path(__file__), HERE / 'components.json', HERE / 'libraries.json', HERE / 'CMakeLists.txt.in',
              *usb_files,
              pio / 'platformio.ini', partition, reference / 'build-options.txt',
@@ -575,6 +620,8 @@ def _build(ctx, result, project, output, pio, reference, profile):
              stock / 'versions.txt', stock / 'dependencies.lock', stock / 'sdkconfig',
              gcc, gxx, tools['cmake'], tools['ninja'], tools['python'], tools['constraints'],
              *(project / path for path in generated)]
+    if target in json.loads(_read(HERE / 'development.json')):
+        paths.append(HERE / 'development.json')
     log(f'{target}: IDF input audit ({len(business)} project, {len(third)} third-party units)')
     before = _snapshot(paths, folders)
     _write(output / 'inputs.json', before)

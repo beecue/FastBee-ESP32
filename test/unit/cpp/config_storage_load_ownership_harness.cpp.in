@@ -53,6 +53,8 @@ constexpr int FILE_READ = 0;
 #define LOG_ERRORF(...) ((void)0)
 #define LOG_WARNINGF(...) ((void)0)
 struct File {
+    static inline bool denyBuffer = false;
+    bool setBufferSize(size_t bytes) { assert(text && !index && bytes==128); return !denyBuffer; }
     const std::string* text;
     unsigned &openHandles, &mtimeReads;
     size_t index = 0;
@@ -98,8 +100,9 @@ struct ConfigCacheEntry {
     unsigned lastLoadTime=1, accessCount=0;
 };
 struct CacheLock {
-    explicit CacheLock(int) {}
-    explicit operator bool() const { return true; }
+    static inline bool busy=false;
+    explicit CacheLock(int, bool tryOnly=false) { assert(!busy || tryOnly); }
+    explicit operator bool() const { return !busy; }
 };
 namespace FileSystem { const char* PROTOCOL_CONFIG_FILE = "/config/protocol.json"; }
 namespace FastBee {
@@ -113,8 +116,8 @@ struct ConfigStorage {
     static std::recursive_mutex& transactionMutex() { static std::recursive_mutex m; return m; }
     bool _initialized=true;
     bool initializeInternal() { return false; }
-    bool loadJSONConfigImpl(const String&, JsonDocument&, JsonLoad* failure = nullptr);
-    JsonLoad loadJSONConfigChecked(const String&, JsonDocument&);
+    bool loadJSONConfigImpl(const String&, JsonDocument&, JsonLoad* failure = nullptr, bool = true, size_t = 0);
+    JsonLoad loadJSONConfigChecked(const String&, JsonDocument&, bool = true, size_t = 0);
 #if FASTBEE_ENABLE_STORAGE_CACHE
     int _cacheMutex=0;
     ConfigCacheEntry* entry=nullptr;
@@ -160,6 +163,15 @@ static void checkRecoveryDecisions() {
     assert(entry.dirty && entry.rawJson==valid && out["v"]==42);
     allocator.fail=false;
     assert(store.loadJSONConfigChecked("cfg",out)==Result::Ok && out["v"]==321);
+    out["v"]=42;
+    const auto opens=LittleFS.opens;
+    assert(store.loadJSONConfigChecked("cfg",out,false)==Result::Ok && out["v"]==321);
+    assert(entry.dirty && entry.rawJson==valid && LittleFS.opens==opens);
+    assert(store.loadJSONConfigChecked("cfg",out,false,valid.size()-1)==Result::Unavailable);
+    CacheLock::busy=true;
+    assert(store.loadJSONConfigChecked("cfg",out,false,valid.size())==Result::Unavailable);
+    CacheLock::busy=false;
+    assert(entry.dirty && entry.rawJson==valid && LittleFS.opens==opens);
     store.entry=nullptr;
 #endif
     LittleFS=Filesystem{};
@@ -183,6 +195,29 @@ static unsigned checkLoadFileAccess() {
     const String valid=R"({"v":321})";
     JsonDocument out;
     ConfigStorage store;
+    LittleFS.files["cfg"]=valid;
+    LittleFS.files["cfg.bak"]=R"({"v":1})";
+    const auto original=LittleFS.files;
+    out["v"]=42;
+    for (bool buffer : {false,true}) {
+        File::denyBuffer=buffer;
+        const size_t limit=buffer ? valid.size() : valid.size()-1;
+        assert(store.loadJSONConfigChecked("cfg",out,false,limit)==ConfigStorage::JsonLoad::Unavailable);
+        assert(!LittleFS.openHandles && LittleFS.files==original && out["v"]==42);
+    }
+    File::denyBuffer=false;
+    for (bool backup : {false,true}) {
+        LittleFS=Filesystem{};
+        if (backup) LittleFS.files["cfg"]="{";
+        LittleFS.files[backup?"cfg.bak":"cfg"]=valid;
+        assert(store.loadJSONConfigChecked("cfg",out,false,valid.size())==ConfigStorage::JsonLoad::Ok && out["v"]==321);
+        assert(!LittleFS.openHandles && !LittleFS.mtimeReads && LittleFS.opens==(backup?2u:1u));
+        assert(LittleFS.files.size()==1 && LittleFS.files.at("cfg")==valid);
+#if FASTBEE_ENABLE_STORAGE_CACHE
+        assert(store.cachedTime==-1);
+#endif
+    }
+    LittleFS=Filesystem{};
     LittleFS.files["cfg"]=valid;
     assert(store.loadJSONConfigImpl("cfg",out) && out["v"]==321);
     const unsigned coldOpens=LittleFS.opens;

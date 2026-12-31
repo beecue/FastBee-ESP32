@@ -12,6 +12,8 @@ import csv
 import hashlib
 import json
 import os
+import re
+import runpy
 import secrets
 import shutil
 import subprocess
@@ -25,6 +27,7 @@ Import("env")  # type: ignore[name-defined]
 
 
 FS_TARGETS = {"buildfs", "uploadfs", "uploadfsota"}
+S3_N4 = "esp32s3-F4R0"
 
 
 def project_dir():
@@ -57,7 +60,45 @@ def configured_flash_size():
     return str(value).strip() or "4MB"
 
 
+def validate_robot_preview_board(flags):
+    """Check the effective PIO board, including overrides made outside the selector."""
+    if not any(flag in ("-DFASTBEE_ENABLE_ROBOT_PREVIEW", "-DFASTBEE_ENABLE_ROBOT_PREVIEW=1")
+               for flag in flags):
+        return
+    if pio_env_name() == S3_N4:
+        raise ValueError("Generic S3 N4 cannot use the robot preview")
+    validate_s3_board(flags, "Robot preview")
 
+
+def validate_s3_board(flags, label):
+    target = pio_env_name()
+    # Share IDF's reference wiring. BoardConfig includes board_* overrides
+    # before pre: hooks run, even when only the filesystem is being built.
+    reference = runpy.run_path(os.path.join(project_dir(), "scripts", "idf", "build.py"))
+    if target == S3_N4:
+        if has_target("upload", "uploadota", "uploadfs", "uploadfsota", "erase"):
+            raise ValueError("S3 N4 is a build-only development target")
+        reference["validate_s3_n4_flags"](flags)
+    profile = reference["board_profile"](target)
+    board = env.BoardConfig()
+    if (profile["chip"] != "esp32s3" or env.subst("$BOARD") != profile["board"]
+            or board.get("build.mcu", "") != profile["chip"] or board.get("build.variant", "") != profile["chip"]):
+        raise ValueError(label + " board mismatch: " + target)
+    flash = f"{profile['flashMiB']}MB"
+    if board.get("build.flash_size", "") != flash or configured_flash_size() != flash:
+        raise ValueError(label + " flash size mismatch: " + target)
+    partition = f"partitions/{flash}.csv"
+    if (board.get("build.filesystem", "") != "littlefs" or board.get("build.partitions", "") != partition
+            or (env.get("PARTITIONS_TABLE_CSV") and project_relative_path(partition_table_path()) != partition)):
+        raise ValueError(label + " partition mismatch: " + target)
+    ram = bool(profile["psramMiB"])
+    bus = board.get("build.flash_mode", "") + "_" + board.get("build.psram_type", "qspi")
+    memory = board.get("build.memory_type", board.get("build.arduino.memory_type", bus))
+    ram_flags = [f for f in flags if re.match(r"^-[DU]BOARD_HAS_PSRAM(?:=|$)", f)]
+    if (board.get("build.psram", "") != ("enabled" if ram else "")
+            or ram_flags != (["-DBOARD_HAS_PSRAM"] if ram else [])
+            or bus != profile["memoryType"] or memory != bus):
+        raise ValueError(label + " PSRAM or memory bus mismatch: " + target)
 
 
 def resolved_build_flags():
@@ -80,6 +121,23 @@ def resolved_build_flags():
         if text:
             flattened.append(text)
     return flattened
+
+
+def micro_ros_pin(flags, verify=False):
+    if "-DFASTBEE_ENABLE_MICRO_ROS=1" not in flags:
+        return None
+    identity = env.get("__FASTBEE_MICRO_ROS")
+    if (not isinstance(identity, (tuple, list)) or len(identity) != 2
+            or not re.fullmatch(r"[0-9a-f]{64}", str(identity[1]))):
+        raise ValueError("missing verified micro-ROS package identity")
+    if verify:
+        # The pre/post SCons scripts run before compilation. Recheck the
+        # external package after linking before attesting the application.
+        integration = os.path.join(project_dir(), "scripts", "robot-ros", "integration.py")
+        pin = runpy.run_path(integration)["configure_platformio"](env, flags)
+        if pin != identity[1]:
+            raise ValueError("micro-ROS package changed during build")
+    return identity[1]
 
 
 def write_web_capability_input():
@@ -461,8 +519,14 @@ def write_manifest(out_dir, firmware_path, include_fs=False):
     }
     if pio_env_name() in ("esp32s3-F8R8", "esp32s3-F16R8"):
         manifest["psramBus"] = s3_psram_bus()
-    if "-DFASTBEE_CUSTOM_FEATURES=1" in resolved_build_flags():
+    if pio_env_name() == S3_N4:
+        manifest["developmentOnly"] = True
+    flags = resolved_build_flags()
+    if "-DFASTBEE_CUSTOM_FEATURES=1" in flags:
         manifest["customFeatures"] = True
+    pin = micro_ros_pin(flags)
+    if pin:
+        manifest["microRosSha256"] = pin
     if osptek_profile():
         manifest.update(environment="esp32s3-F16R8", boardProfile="osptek-touch-lcd-4-pro",
                         imageId="esp32s3-F16R8/osptek4pro", releaseApproved=False)
@@ -494,6 +558,9 @@ def application_receipt(firmware_path):
         "unflags": list(env.get("BUILD_UNFLAGS") or []),
         "srcFlags": list(env.get("SRC_BUILD_FLAGS") or []),
     }
+    pin = micro_ros_pin(flags, verify=True)
+    if pin:
+        inputs["microRosSha256"] = pin
     return {
         "firmwareSha256": hashlib.sha256(Path(firmware_path).read_bytes()).hexdigest(),
         "inputsSha256": hashlib.sha256(json.dumps(inputs, sort_keys=True).encode("utf-8")).hexdigest(),
@@ -575,6 +642,16 @@ def install_archive_hooks():
 # import-time work guarded also lets host-side unit tests load helper
 # functions without a live SCons environment.
 if "env" in globals():
+    flags = resolved_build_flags()
+    if env.get("PIOENV") == S3_N4:
+        validate_s3_board(flags, "S3 N4")
+    if any(re.search(r'FASTBEE_(?:ROBOT|ENABLE_(?:ROBOT|MICRO_?ROS|DC_MOTOR|PCNT|MCPWM|PID_CONTROL|MOTOR_CLOSED_LOOP|IMU_|LIDAR|CHASSIS|ODOMETRY))', f) for f in flags):
+        subprocess.run(["node", os.path.join(project_dir(), "scripts", "product-profiles.js"), pio_env_name()],
+                       input=json.dumps(flags), text=True, check=True)
+        validate_robot_preview_board(flags)
+        if "-DFASTBEE_ENABLE_MICRO_ROS=1" in flags:
+            integration = os.path.join(project_dir(), "scripts", "robot-ros", "integration.py")
+            runpy.run_path(integration)["configure_platformio"](env, flags)
     configure_riscv_codegen(env)
     prepare_filesystem_staging()
     install_archive_hooks()

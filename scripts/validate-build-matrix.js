@@ -73,6 +73,20 @@ const ENV_EXPECTATIONS = {
         adapterSourceFilter: 'wifi-only',
         forbiddenAdapterLibs: ['TinyGSM', 'SSLClient']
     },
+    'esp32s3-F4R0': {
+        board: 'esp32-s3-devkitc-1',
+        partition: 'partitions/4MB.csv',
+        flashSize: '4MB',
+        uploadFlashSize: '4MB',
+        psram: false,
+        ds18b20: true,
+        screen: false,
+        ota: false,
+        libIgnore: ['IRremoteESP8266', 'NimBLE-Arduino'],
+        networkAdapters: { ethernet: false, cellular: false },
+        adapterSourceFilter: 'wifi-only',
+        forbiddenAdapterLibs: ['TinyGSM', 'SSLClient']
+    },
     'esp32s3-F8R0': {
         board: 'esp32-s3-devkitc-1',
         partition: 'partitions/8MB.csv',
@@ -154,7 +168,7 @@ const ENV_EXPECTATIONS = {
 // All ten memory-qualified environments are formal release targets. Extra
 // vendor-specific board definitions should be kept outside the release set
 // or added here with their own partition and runtime expectations.
-const SPECIAL_PURPOSE_ENVS = [];
+const { development: SPECIAL_PURPOSE_ENVS, official } = require('./lib/firmware-identity');
 
 const FLAG_SECTION_REQUIREMENTS = {
     esp32c3_runtime_flags: [
@@ -503,7 +517,7 @@ function validateEnvExpectations(platformioText, issues) {
         const buildFlags = extractIniList(platformioText, sectionName, 'build_flags');
         requireTokens(`${label} build_flags`, buildFlags, expectation.buildFlags || [], issues);
         const resolvedScreenFlags = resolveIniBuildFlags(platformioText, sectionName);
-        const expectedScreen = envName.startsWith('esp32s3-') ? '1' : '0';
+        const expectedScreen = envName.startsWith('esp32s3-') && expectation.screen !== false ? '1' : '0';
         for (const macro of ['FASTBEE_ENABLE_SCREEN_PANEL', 'FASTBEE_ENABLE_SCREEN_UI']) {
             if (getLastBuildFlagValue(resolvedScreenFlags, macro) !== expectedScreen) {
                 issues.push(`${label}: ${macro} must resolve to ${expectedScreen}; device screens are S3-only`);
@@ -780,7 +794,7 @@ function extractReadmeOptionValues(line, optionName) {
 function validateDocumentedEnvironmentRows(text, label, firmwareEnvs, issues) {
     const allowed = new Set(firmwareEnvs);
     text.split(/\r?\n/).forEach((line, index) => {
-        const match = line.match(/^\|\s*`?(esp32(?:c3|c6|s3)?-F\d+R\d+)`?\s*\|/);
+        const match = line.match(/^\|\s*`?(esp32(?:c3|c6|s3)?-F\d+R\d+(?:-ros)?)`?\s*\|/);
         if (match && !allowed.has(match[1])) {
             issues.push(`${label}:${index + 1}: documented environment '${match[1]}' is absent from the release matrix`);
         }
@@ -1053,12 +1067,14 @@ function main() {
     }
     validateNoDuplicates(`${rel(PLATFORMIO_PATH)} env sections`, allPlatformioEnvs, issues);
     validateSameSet('ENV_EXPECTATIONS coverage', Object.keys(ENV_EXPECTATIONS), firmwareEnvs, issues);
+    validateSameSet('Development targets', Object.keys(require('./idf/development.json')), SPECIAL_PURPOSE_ENVS, issues);
+    validateSameSet('Official release targets', official, releaseEnvs, issues);
 
     if (defaultEnvs.length === 0) {
         issues.push(`${rel(PLATFORMIO_PATH)}: [platformio] default_envs is empty`);
     }
     defaultEnvs.forEach((envName) => {
-        if (!firmwareEnvs.includes(envName)) {
+        if (!releaseEnvs.includes(envName)) {
             issues.push(`${rel(PLATFORMIO_PATH)}: default_envs references non-firmware environment '${envName}'`);
         }
     });

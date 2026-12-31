@@ -28,14 +28,19 @@ const REMOVED_LEGACY_SCRIPTS = Object.freeze([
 const REMOVED_UNUSED_ASSETS = Object.freeze([
     'test/browser/artifacts/screen-panel',
     'images/case-device-modbus.png',
+    'images/device.png',
+    'images/device_01.png',
     'images/device_02.png',
     'images/device_03.png',
     'images/device_04.png',
     'images/device_05.png',
     'images/device_06.png',
+    'images/device_07.png',
     'images/device_08.png',
     'images/device_09.png',
     'images/device_10.png',
+    'images/device_11.png',
+    'images/device_12.png',
     'images/qq.jpg'
 ]);
 
@@ -58,12 +63,11 @@ const report = auditRepository();
 assert.deepStrictEqual(report.issues, [], 'repository retention manifest must match the live inventory');
 assert(report.references['docs/driver-reliability/purchase.xlsx'].includes('docs/driver-reliability/purchase.md'),
     'the test bench budget must be linked from the purchasing guide');
-assert.strictEqual(report.images.length, 10, 'all tracked and committable repository images must be audited');
+assert.strictEqual(report.images.length, 7, 'all tracked and committable repository images must be audited');
 assert.deepStrictEqual(report.duplicates, [], 'duplicate image assets must be removed after quarantine');
-assert(report.references['images/device.png'].includes('README.md'),
-    'the canonical Modbus image must retain its README consumer');
-assert(report.references['images/device_01.png'].includes('README.md'),
-    'active UI screenshots must not be reported as unused');
+for (const image of ['images/screen-desktop-1024.png', 'images/screen-lake-480.png']) {
+    assert(report.references[image].includes('README.md'), image + ' must retain its README consumer');
+}
 assert.deepStrictEqual(report.unreferenced, [], 'no unreferenced image assets may remain');
 assert.deepStrictEqual(report.invalidScripts, [],
     'no invalid JavaScript may remain after the legacy script quarantine removal');

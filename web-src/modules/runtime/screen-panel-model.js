@@ -508,6 +508,9 @@
 
     function controlCards(choices, template) {
         return (choices || []).filter(item => allowedControl(item) && item.type !== 'motor' &&
+            /* ext:chassis:start */
+            choiceRef(item) !== 'robot.hold' &&
+            /* ext:chassis:end */
             (template !== 'execute' || item.type === 'action'))
             .slice(0, template ? 3 : 4).map((item, index) => ({
                 ...CARD_DEFAULTS.control, kind: 'control', title: choiceLabel(item),
@@ -878,6 +881,11 @@
                     if (!card.controlRef) problem('未选择控制项');
                     else if (!model.choices.some(choice => choiceRef(choice) === card.controlRef && allowedControl(choice)))
                         problem('控制项已不可用');
+                    /* ext:chassis:start */
+                    else if (card.controlRef === 'robot.hold' && (card.display !== 'action' ||
+                        !card.title || card.title !== findChoice(model.choices, card.controlRef)?.label ||
+                        card.confirm !== true)) problem('驾驶卡须保留标题和确认');
+                    /* ext:chassis:end */
                 }
                 if (card.kind === 'control' && card.display === 'number') {
                     var numericValues = [card.min, card.max, card.step, card.initialValue].map(Number);
@@ -1185,6 +1193,9 @@
                         '<button class="sp-number-execute" type="button" disabled aria-disabled="true">执行</button>';
                 } else {
                     var controlText = !card.controlRef ? '待配置操作' : state.pending ? '等待回读' : (state.text || (card.display === 'action' ? '执行一次' : state.state === true || state.state === 'on' ? '开启' : state.state === false || state.state === 'off' ? '关闭' : '状态未知'));
+                    /* ext:chassis:start */
+                    if (card.controlRef === 'robot.hold') controlText = '松开即停';
+                    /* ext:chassis:end */
                     content += '<div class="sp-control-preview"><span class="sp-card-value">' + escapeHtml(controlText) +
                         '</span><button type="button" disabled aria-disabled="true">仅预览</button></div>';
                 }

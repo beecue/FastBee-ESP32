@@ -287,6 +287,8 @@ static void panelSourceBounds() {
     panelObservationSnapshots(document["pages"].as<JsonArrayConst>(),1,false);
     assert(manager.snapshots == 2);
     assert(manager.selected == std::vector<String>({"inactive","sensor_temperature","sensor_humidity"}));
+    panelObservationSnapshots(document["pages"].as<JsonArrayConst>(),2,true);
+    assert(manager.snapshots == 2); // preceding pages consumed the entire card budget
 }
 static void groupUartOrigin() {
     PeriphExecRule rule{{action("temperature"),action("humidity")}};

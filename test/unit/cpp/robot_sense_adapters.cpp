@@ -1,0 +1,215 @@
+#include "robot/SenseServices.h"
+#include "core/PeripheralManager.h"
+#include "core/PeriphExecManager.h"
+#include "core/SensorConfigSupport.h"
+#include "core/SensorDriverCache.h"
+#include <cassert>
+
+namespace FastBee {
+bool validateSensorConfig(const PeripheralConfig&, String&) { return true; }
+void buildSensorDriverParams(JsonDocument& doc, const PeripheralConfig& cfg, uint8_t, uint8_t, uint32_t) {
+    doc["addr"] = cfg.params.sensor.address;
+}
+uint32_t sensorSampleIntervalMs(const PeripheralConfig&) { return 100; }
+} // namespace FastBee
+
+using namespace FastBee;
+using namespace FastBee::Robot;
+
+void adapterCases() {
+    auto& pm = PeripheralManager::getInstance();
+    pm.state.status = PeripheralStatus::PERIPHERAL_INITIALIZED;
+    auto& bus = I2CBusManager::instance();
+    String error;
+    assert(bus.acquire(&pm, 1, 2, 400000, error));
+    pm.cfg.id = "bus";
+    pm.cfg.enabled = true;
+    pm.cfg.type = PeripheralType::I2C;
+    pm.cfg.params.i2c.isMaster = true;
+    SenseImuConfig imu;
+    std::strcpy(imu.busId, "bus");
+    imu.address = 0x68; imu.epoch = SensorConfigEpoch::current();
+    SenseI2c first, second;
+    pm.peer.enabled = true;
+    pm.peer.type = PeripheralType::SENSOR_GENERIC;
+    pm.peer.params.sensor.address = 0x68;
+    assert(!first.open(imu) && bus.clientCount() == 1);
+    pm.peer.enabled = false;
+    assert(first.open(imu) && !second.open(imu));
+    assert(bus.clientCount() == 2 && bus.ownsAddress(&first, 0x68));
+    uint8_t data[2]{};
+    assert(first.read(0x0b, data, 2) && data[0] == 0x12 && data[1] == 0x34);
+    Wire.writeLimit = 0;
+    assert(!first.read(0x0b, data, 2) && Wire.stops.back() && Wire.requests == 1);
+    Wire.writeLimit = 2;
+    Wire.returnedCount = 1;
+    assert(!first.read(0x0b, data, 2));
+    assert(first.close() && second.open(imu));
+    assert(!first.write(0x20, 0x4a) && second.close());
+    pm.peer = PeripheralConfig{};
+    pm.peer.id = "interrupt-with-a-long-id";
+    pm.peer.enabled = true;
+    pm.peer.type = PeripheralType::GPIO_INTERRUPT_RISING;
+    std::strcpy(imu.int1Id, pm.peer.id.c_str());
+    pm.state.state.gpio.interruptAttached = true;
+    assert(first.open(imu));
+    bool high = false;
+    assert(first.interruptReady(high) && high);
+    pm.state.state.gpio.interruptAttached = false;
+    assert(!first.interruptReady(high) && !high);
+    pm.state.state.gpio.interruptAttached = true;
+    pm.state.memoryCleanupPending = true;
+    assert(!first.interruptReady(high) && !high);
+    pm.state.memoryCleanupPending = false;
+    assert(first.interruptReady(high) && high && first.close());
+    pm.state.state.gpio.interruptAttached = false;
+    pm.peer = PeripheralConfig{};
+    assert(bus.clientCount() == 1 && bus.release(&pm) && !bus.clientCount());
+
+    SenseBatteryConfig pack;
+    std::strcpy(pack.peripheralId, "pack");
+    pack.epoch = SensorConfigEpoch::current();
+    pack.maxAgeMs = 500;
+    pack.divider = 4; pack.alpha = pack.gain = 1;
+    pack.minV = 4; pack.tripV = 6; pack.recoverV = 7; pack.maxV = 9;
+    pack.source = BatterySource::Adc;
+    SenseBattery battery;
+    assert(battery.begin(pack));
+    pm.cfg = PeripheralConfig{};
+    pm.cfg.id = "pack";
+    pm.cfg.type = PeripheralType::ADC;
+    pm.cfg.enabled = true;
+    pm.cfg.params.adc.resolution = 12;
+    pm.cfg.params.adc.signalMode = 1;
+    pm.cfg.params.adc.conversionEnabled = true;
+    pm.cfg.params.adc.voltageRatio = 4;
+    assert(!sampleBattery(battery));
+    pm.cfg.params.adc.calibratedVoltage = true;
+    assert(sampleBattery(battery) && battery.snapshot(millis()).volts == 8);
+    pm.adc.raw = 4095;
+    assert(!sampleBattery(battery) && !battery.snapshot(millis()).valid);
+    pm.adc.raw = 1024;
+    pm.adc.quality = AnalogInputQuality::DISCONNECTED;
+    assert(!sampleBattery(battery));
+    battery.end();
+    pack.source = BatterySource::Ina226; pack.divider = 1;
+    assert(battery.begin(pack));
+    pm.cfg = PeripheralConfig{};
+    pm.cfg.enabled = true;
+    pm.cfg.id = "pack";
+    pm.cfg.type = PeripheralType::SENSOR_GENERIC;
+    std::strcpy(pm.cfg.params.sensor.driver, "INA226");
+    assert(sampleBattery(battery) && battery.snapshot(millis()).volts == 7.75f);
+    SensorDriverCache::instance().stale = true;
+    assert(!sampleBattery(battery) && !battery.snapshot(millis()).valid);
+    battery.end();
+
+    UartPortLease physical;
+    assert(physical.acquire(1, ResourceConsumerRole::Peripheral, "laser"));
+    pm.cfg = PeripheralConfig{};
+    pm.cfg.type = PeripheralType::UART;
+    pm.cfg.id = "laser";
+    pm.cfg.enabled = true;
+    pm.cfg.pinCount = 2; pm.cfg.pins[0] = 3; pm.cfg.pins[1] = 4;
+    pm.cfg.params.uart.dataBits = 8;
+    pm.cfg.params.uart.stopBits = 1;
+    pm.uartPortById["laser"] = 1;
+    assert(pm.uartReceiveGenerations.begin(1));
+    const auto generation = pm.uartReceiveGenerations.current(1);
+    pm.state.state.comm.isConnected = true;
+    pm.state.state.comm.port = 1;
+    UartReceiveFault::arm(1, generation);
+    SenseLidar parser;
+    SenseLidarConfig lidar;
+    lidar.epoch = SensorConfigEpoch::current(); lidar.sectors = 16; lidar.maxAgeMs = 300;
+    assert(parser.begin(lidar));
+    SenseUart uart, other;
+    auto bind = [&] { return uart.begin(parser, "laser", lidar.epoch, 1, generation); };
+    assert(!bind());
+    pm.cfg.params.uart.baudRate = 230400;
+    auto& rule = PeriphExecManager::getInstance().rules[0];
+    rule.triggers[0].eventId = "ds:laser"; rule.enabled = true;
+    assert(!bind());
+    rule.enabled = false;
+    pm.serial.buffered = 257;
+    assert(!uart.begin(parser, "laser", lidar.epoch, 2, generation));
+    assert(!uart.begin(parser, "laser", lidar.epoch, 1, generation + 1));
+    assert(!uart.begin(parser, "laser", lidar.epoch, 0, 0));
+    assert(!pm.serial.reads && !senseUartBound(generation));
+    assert(bind() && !pm.serial.buffered && pm.serial.reads == 257);
+    const uint32_t pollTime = millis();
+    assert(senseUartBound(generation) && !senseUartBound(0));
+    assert(!other.begin(parser, "laser", lidar.epoch, 1, generation));
+    pm.serial.buffered = 1;
+    uint8_t byte = 0xaa;
+    size_t length = 1;
+    assert(!pm.readData("laser", &byte, length) && !length && byte == 0xaa);
+    assert(!pm.writeData("laser", &byte, 1) && !pm.serial.writes);
+    assert(pm.serial.buffered == 1 && pm.serial.reads == 257 && !pm.state.state.comm.bytesSent);
+    // Binding one decoder does not fence unrelated raw PM traffic.
+    UartPortLease auxiliary;
+    assert(auxiliary.acquire(2, ResourceConsumerRole::Peripheral, "aux"));
+    pm.peer = pm.cfg;
+    pm.peer.id = "aux";
+    pm.uartPortById["aux"] = 2;
+    pm.runtimeStates["aux"].status = PeripheralStatus::PERIPHERAL_RUNNING;
+    assert(pm.uartReceiveGenerations.begin(2));
+    const auto aux = pm.uartReceiveGenerations.current(2);
+    UartReceiveFault::arm(2, aux);
+    pm.otherSerial.buffered = 1;
+    length = 1;
+    assert(pm.readData("aux", &byte, length) && length == 1 && byte == 0x54);
+    assert(pm.writeData("aux", &byte, 1) && pm.otherSerial.writes == 1);
+    assert(!pm.otherSerial.buffered && pm.serial.buffered == 1 && !pm.serial.writes);
+    UartReceiveFault::disarm(2, aux);
+    pm.uartReceiveGenerations.end(2);
+    assert(auxiliary.releaseAfterStop());
+    pm._mutex = false;
+    assert(!uart.poll(pollTime) && uart.current() && pm.serial.buffered == 1);
+    pm._mutex = true;
+    pm.serial.failNextRead = true;
+    assert(!uart.poll(pollTime) && uart.current() && parser.snapshot(pollTime).fault == SenseFault::Bus);
+    length = 1;
+    assert(!pm.readData("laser", &byte, length) && !length && pm.serial.buffered == 1);
+    assert(uart.poll(pollTime) && !pm.serial.buffered && pm.serial.reads == 258);
+    length = 1;
+    assert(!pm.readData("laser", &byte, length) && !length);
+    rule.enabled = true;
+    assert(!uart.poll(millis()) && !uart.current());
+    rule.enabled = false;
+    assert(!uart.poll(millis()) && uart.end());
+    assert(bind());
+    ++pm.state.state.comm.bytesReceived;
+    assert(!uart.poll(millis()) && parser.snapshot(millis()).fault == SenseFault::Busy);
+    assert(!uart.current() && uart.end() && !senseUartBound(generation));
+    pm.serial.buffered = 1;
+    length = 1;
+    assert(pm.readData("laser", &byte, length) && length == 1 && byte == 0x54);
+    assert(pm.writeData("laser", &byte, 1) && pm.serial.writes == 1);
+    pm.serial.buffered = 512;
+    assert(!bind() && !senseUartBound(generation) && !pm.serial.buffered);
+    assert(bind());
+    pm.serial.buffered = 1;
+    pm.serial.revokeOnRead = generation;
+    assert(!uart.poll(millis()) && !uart.current() && !parser.snapshot(millis()).valid);
+    assert(!pm.writeData("laser", &byte, 1) && pm.serial.writes == 1);
+    assert(!pm.state.state.comm.isConnected && !pm.getUartReceiveGeneration("laser"));
+    assert(uart.end() && physical.owned());
+    pm.serial.revokeOnRead = 0;
+    pm.uartReceiveGenerations.end(1);
+    assert(pm.uartReceiveGenerations.begin(1));
+    const auto replacement = pm.uartReceiveGenerations.current(1);
+    UartReceiveFault::arm(1, replacement);
+    pm.state.state.comm.isConnected = true;
+    assert(!bind() && other.begin(parser, "laser", lidar.epoch, 1, replacement));
+    UartReceiveFault::disarm(1, generation);
+    assert(other.current());
+    assert(!uart.current() && !other.poll(millis() + 20) && parser.stats().overruns == 1);
+    SensorConfigEpoch::advance();
+    assert(!other.current() && !other.poll(millis()));
+    assert(other.end() && physical.owned());
+    parser.end();
+    UartReceiveFault::disarm(1, replacement);
+    pm.uartReceiveGenerations.end(1);
+    assert(physical.releaseAfterStop() && UartPortLease::available(1));
+}

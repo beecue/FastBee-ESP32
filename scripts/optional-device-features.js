@@ -60,6 +60,8 @@ function validate(defines, environment, capabilities) {
 // Retain line endings outside an opt-in block. Invalid pairs never fall through to a public bundle.
 function selectSource(text, caps) {
     if (!text.includes('ext:')) return text;
+    if (text.includes('ext:robotAxes'))
+        caps = {...caps, robotAxes: !!(caps.dcMotor || caps.pcnt || caps.pidControl)};
     let open, output = '';
     for (const line of text.split(/(?<=\n)/)) {
         const m = line.trim().match(/^(\/\*|<!--) ext:([A-Za-z]+):(start|end) (\*\/|-->)$/);
@@ -69,7 +71,9 @@ function selectSource(text, caps) {
             continue;
         }
         const [, style, key, action, close] = m;
-        if (!Object.hasOwn(macros,key) || (style === '/*') !== (close === '*/'))
+        if ((!Object.hasOwn(macros,key) && !['robotPreview', 'robotConsole', 'microRos', 'chassis',
+            'robotAxes', 'pcnt', 'dcMotor', 'pidControl'].includes(key)) ||
+            (style === '/*') !== (close === '*/'))
             throw new Error('未知扩展标记 ' + key);
         if (action === 'start') {
             if (open) throw new Error('扩展标记不可嵌套');

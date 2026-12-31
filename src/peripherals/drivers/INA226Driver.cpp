@@ -86,11 +86,28 @@ bool INA226Driver::init(uint8_t pin, const char* params) {
         deinit();
         return _bus.fail("INA226_CALIBRATION_REQUIRED");
     }
-    _maxCurrent = doc["maxCurrent"].as<double>();
+    return configure(doc["shuntResistance"].as<double>(), doc["maxCurrent"].as<double>(),
+                     doc["conversionTimeUs"] | uint16_t(1100), doc["averaging"] | uint16_t(16));
+}
+
+#if FASTBEE_ENABLE_ROBOT_BATTERY
+bool INA226Driver::initManaged(const ManagedIna226Params& params) {
+    deinit();
+    if (!RuntimeFeatureManager::instance().shouldEnable("i2cSensors") ||
+        FeatureBudgetRegistry::instance().isDenied("i2cSensors")) {
+        return _bus.fail("INA226_FEATURE_UNAVAILABLE");
+    }
+    if (!_bus.openManaged(this, getName(), params.address, params.sda, params.scl, params.frequency))
+        return false;
+    return configure(params.shuntResistance, params.maxCurrent, params.conversionTimeUs, params.averaging);
+}
+#endif
+
+bool INA226Driver::configure(double shuntResistance, double maxCurrent, uint16_t conversionTimeUs,
+                             uint16_t averaging) {
+    _maxCurrent = maxCurrent;
     const char* error = "";
-    if (!calculateINA226Calibration(doc["shuntResistance"].as<double>(), _maxCurrent,
-            doc["conversionTimeUs"] | uint16_t(1100), doc["averaging"] | uint16_t(16),
-            _calibration, error)) {
+    if (!calculateINA226Calibration(shuntResistance, _maxCurrent, conversionTimeUs, averaging, _calibration, error)) {
         deinit();
         return _bus.fail(error);
     }
@@ -112,13 +129,20 @@ bool INA226Driver::init(uint8_t pin, const char* params) {
     return true;
 }
 
-bool INA226Driver::read(SensorReading& reading) {
-    reading = SensorReading();
+bool INA226Driver::trigger() {
     if (!_ready) return _bus.fail("INA226_NOT_INITIALIZED");
     // Reapply calibration before every trigger, including after a module-only
     // power cycle. Reading a reset calibration of zero as 0 A would be unsafe.
-    if (!_bus.writeRegister16(0x05, _calibration.registerValue) ||
-        !_bus.writeRegister16(0x00, _calibration.configValue | 0x0003)) return false;
+    return _bus.writeRegister16(0x05, _calibration.registerValue) &&
+           _bus.writeRegister16(0x00, _calibration.configValue | 0x0003);
+}
+
+bool INA226Driver::read(SensorReading& reading) {
+    reading = SensorReading();
+#if FASTBEE_ENABLE_ROBOT_BATTERY
+    if (_converting) return _bus.fail("INA226_CONVERSION_BUSY");
+#endif
+    if (!trigger()) return false;
     const uint32_t started = static_cast<uint32_t>(millis());
     const uint32_t timeoutMs = _calibration.conversionMs + 50;
     uint16_t status = 0;
@@ -129,7 +153,48 @@ bool INA226Driver::read(SensorReading& reading) {
         if (status & 0x0008) break;
     } while (static_cast<uint32_t>(static_cast<uint32_t>(millis()) - started) < timeoutMs);
     if (!(status & 0x0008)) return _bus.fail("INA226_CONVERSION_TIMEOUT");
+    return finish(reading);
+}
 
+#if FASTBEE_ENABLE_ROBOT_BATTERY
+// The cache owns the scan token. Return between polls with no bus lock held,
+// including during the longest supported averaging interval. The outer cache
+// deadline allows 20 ms beyond the driver's conversion timeout for scheduling.
+SensorReadStep INA226Driver::readStep(SensorReading& reading) {
+    reading = SensorReading();
+    if (!_converting) {
+        I2CBusLock triggerLock(0);
+        if (!triggerLock.locked()) return SensorReadStep::Pending;
+        if (!trigger()) return SensorReadStep::Failed;
+        _started = static_cast<uint32_t>(millis());
+        _converting = true;
+        return SensorReadStep::Pending;
+    }
+    const uint32_t elapsed = static_cast<uint32_t>(millis()) - _started;
+    if (elapsed < _calibration.conversionMs) return SensorReadStep::Pending;
+    if (elapsed >= _calibration.conversionMs + 50) {
+        _converting = false;
+        _bus.fail("INA226_CONVERSION_TIMEOUT");
+        return SensorReadStep::Failed;
+    }
+    I2CBusLock readLock(0);
+    if (!readLock.locked()) return SensorReadStep::Pending;
+    _converting = false;
+    uint16_t status = 0;
+    if (!_bus.readRegister16(0x06, status)) return SensorReadStep::Failed;
+    if (status & 0x0004) {
+        _bus.fail("INA226_MATH_OVERFLOW");
+        return SensorReadStep::Failed;
+    }
+    if (!(status & 0x0008)) {
+        _converting = true;
+        return SensorReadStep::Pending;
+    }
+    return finish(reading) ? SensorReadStep::Complete : SensorReadStep::Failed;
+}
+#endif
+
+bool INA226Driver::finish(SensorReading& reading) {
     uint16_t calibration = 0, bus = 0, current = 0, shunt = 0;
     if (!_bus.readRegister16(0x05, calibration) ||
         !_bus.readRegister16(0x01, shunt) ||
@@ -153,6 +218,9 @@ bool INA226Driver::read(SensorReading& reading) {
 }
 
 void INA226Driver::deinit() {
+#if FASTBEE_ENABLE_ROBOT_BATTERY
+    _converting = false;
+#endif
     _ready = false;
     _bus.close();
 }

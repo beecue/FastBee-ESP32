@@ -52,6 +52,96 @@ async function isRuntimeModbusReady(page: import('@playwright/test').Page): Prom
   return page.evaluate(() => (window as any).AppState?._featureActive?.modbus === true);
 }
 
+test('WEB-UX-ROBOT-002: 定制包控制台与外设绑定按能力加载，预检不写入', async ({page}, info) => {
+  test.skip(info.project.name !== 'offline-ui', '只拦截本机离线服务');
+  const manifest = await (await page.request.get('/web-resource-manifest.json')).json();
+  const compiled = manifest.compiledCapabilities;
+  test.skip(!compiled.robotConsole, '只测带操作台的定制资源');
+  const calls: string[] = [];
+  const writes: any[] = [];
+  const config = {revision: 0,
+    ...(compiled.chassis && {drive: {model: 'none', wheels: [], diameterMm: 0, trackMm: 0, maxSpeedMps: 0}}),
+    ...(compiled.microRos && {ros: {transport: 'udp', host: '', port: 8888, namespace: '/', domain: 0, node: 'fastbee', mappings: []}})};
+  const axes = {version: 1, revision: 7, maxAxes: 2, closedLoop: !!compiled.motorClosedLoop,
+    ...(compiled.dcMotor && {motors: []}), ...(compiled.pcnt && {encoders: []}), ...(compiled.pidControl && {pids: []})};
+  await page.route('**/api/robot/**', async route => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.split('/').pop()!;
+    calls.push(path);
+    if (req.method() === 'POST') writes.push(req.postDataJSON());
+    const data = path === 'axes' ? axes : path === 'config' ? config : {
+      deviceId: 'bench-id', owner: 'none', enabled: false, available: false, canAcquire: false,
+      reason: 'ROBOT_DISABLED', capabilities: {chassis: !!compiled.chassis, drive: !!compiled.dcMotor,
+        microRos: !!compiled.microRos, udp: !!compiled.microRosUdp, maxWheels: 2},
+      revision: 0, rosEnabled: false, agent: {state: 'stopped', tx: 0, rx: 0}
+    };
+    await route.fulfill({json: {success: true, data}});
+  });
+  await page.setViewportSize({width: 360, height: 780});
+  await page.goto('/?page=robot');
+  await expect(page.locator('#rb-name')).toContainText('bench-id');
+  await expect(page.locator('#rb-acquire')).toHaveCount(compiled.chassis ? 1 : 0);
+  await expect(page.locator('#rb-agent')).toHaveCount(compiled.microRos ? 1 : 0);
+  expect(writes).toHaveLength(0);
+  await page.evaluate(() => (window as any).AppState.changePage('peripheral'));
+  const panel = page.locator('#robot-axes');
+  if (compiled.dcMotor || compiled.pcnt || compiled.pidControl) {
+    await panel.locator('summary').click();
+    await expect(panel.locator('[role=status]')).toContainText('已读取绑定');
+    await panel.getByRole('button', {name: '预检', exact: true}).click();
+    await expect(panel.locator('[role=status]')).toContainText('预检通过');
+    expect(writes).toHaveLength(1);
+    expect(writes[0]).toMatchObject({revision: 7, dryRun: true});
+    expect(writes[0]).not.toHaveProperty('maxAxes');
+    expect(writes[0]).not.toHaveProperty('closedLoop');
+  } else {
+    await expect(panel).toHaveCount(0);
+    expect(calls).not.toContain('axes');
+  }
+  expect(calls).not.toContain('control');
+});
+
+test('WEB-UX-ROBOT-001: 机器人预览按固件裁剪，直达后只读，离页清理', async ({ page }, info) => {
+  test.skip(info.project.name !== 'offline-ui', '仅用于离线发布资源');
+  const manifest = await (await page.request.get('/web-resource-manifest.json')).json();
+  const compiled = manifest.compiledCapabilities.robotPreview === true;
+  test.skip(manifest.compiledCapabilities.robotConsole === true, '操作台另由 58-robot-console 覆盖');
+  const requests: string[] = [];
+  const pages: string[] = [];
+  page.on('request', request => {
+    const path = new URL(request.url()).pathname;
+    if (path === '/pages/robot.html') pages.push(path);
+    if (/^\/api\/(robot|micro[-_]?ros|motion|motor)(\/|$)/i.test(path)) requests.push(path);
+  });
+  await page.setViewportSize({ width: 360, height: 780 });
+  await page.goto('/?page=robot');
+  await page.waitForFunction(() => (window as any).__fastbeeBootReady === true);
+  const menu = page.locator('[data-page="robot"]');
+  const panel = page.locator('#robot-page');
+  await expect(menu).toHaveCount(compiled ? 1 : 0);
+  if (compiled) {
+    await expect(panel).toBeVisible();
+    await expect(panel).toContainText('只读预览');
+    await expect(panel).toContainText('运动状态未知');
+    await expect(panel.locator('button, input, form, [data-action]')).toHaveCount(0);
+    expect(await panel.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+    expect(pages).toHaveLength(1);
+    await page.evaluate(async () => (window as any).AppState.changePage('dashboard'));
+  }
+  // 裁剪镜像须自行保留已挂载的仪表盘，测试不能替它恢复导航。
+  await expect(page.locator('#dashboard-page')).toBeVisible();
+  await expect(panel).toHaveCount(0);
+  if (compiled) {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await menu.click();
+    await expect(panel).toBeVisible();
+    await expect(page.locator('#page-title')).toHaveText('机器人');
+  } else {
+    expect(pages).toEqual([]);
+  }
+  expect(requests).toEqual([]);
+});
+
 test.describe('WEB-UX-WIFI-TOOLS: WiFi 安装工具', () => {
   test.beforeEach(({}, info) => {
     test.skip(info.project.name !== 'offline-ui', '只在离线发布资源上模拟网络状态');
@@ -1815,13 +1905,33 @@ test.describe('Suite-15: UI布局与视觉回归', () => {
     expect(focusRestored).toBe(true);
   });
 
-  test('UI-032: 轻量白色导航图标与固定浅色主题 @quick', async ({ authPage }) => {
+  test('UI-032: 轻量白色导航图标与固定浅色主题 @quick', async ({ authPage }, info) => {
     const menu = authPage.getByRole('navigation', { name: /^(主菜单|Main menu)$/ });
     await expect(menu).toBeVisible();
     const items = menu.locator('.menu-item');
-    // 设备屏幕和摄像头入口按固件编译能力裁剪。
-    const optional = menu.locator('.menu-item:is([data-page="screen-panel"], [data-page="camera"])');
-    await expect(items).toHaveCount(11 + await optional.count());
+    if (info.project.name === 'offline-ui') {
+      const { compiledCapabilities: caps } = await (await authPage.request.get('/web-resource-manifest.json')).json();
+      const expected = ['dashboard', 'device', 'network', 'peripheral',
+        caps.periphExec && 'periph-exec', (caps.mqtt || caps.modbus) && 'protocol',
+        caps.robotPreview && 'robot', caps.screenPanel && 'screen-panel', caps.camera && 'camera',
+        caps.deviceControl && 'device-control', caps.ruleScript && 'rule-script',
+        caps.logViewer && 'logs', caps.userAdmin && 'users', 'features'].filter(Boolean);
+      expect(await items.evaluateAll(nodes => nodes.map(el => el.getAttribute('data-page')))).toEqual(expected);
+    } else {
+      const features: { key: string; compiled: boolean }[] = await authPage.evaluate(async () =>
+        (await (await fetch('/api/features/status')).json()).data.features);
+      const mapped = { deviceControl: 'device-control', ruleScript: 'rule-script', logViewer: 'logs', userAdmin: 'users' };
+      let count = 7; // Dashboard, device, network, peripherals, execution, protocol and features
+      for (const [key, target] of Object.entries(mapped)) {
+        const feature = features.find(row => row.key === key);
+        expect(feature, key).toBeDefined();
+        const present = feature?.compiled ? 1 : 0;
+        await expect(menu.locator(`[data-page="${target}"]`)).toHaveCount(present);
+        count += present;
+      }
+      const optional = menu.locator('.menu-item:is([data-page="screen-panel"], [data-page="camera"], [data-page="robot"])');
+      await expect(items).toHaveCount(count + await optional.count());
+    }
     const menuIcons = items.locator('.menu-icon[class*="fb-icon-"][aria-hidden="true"]');
     await expect(menuIcons).toHaveCount(await items.count());
     const images = await menuIcons.evaluateAll((icons: HTMLElement[]) => icons.map(icon =>

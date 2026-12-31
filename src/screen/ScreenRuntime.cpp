@@ -33,6 +33,13 @@
 #endif
 
 #if FASTBEE_ENABLE_SCREEN_UI && defined(ARDUINO_ARCH_ESP32)
+#if FASTBEE_ENABLE_CHASSIS && FASTBEE_ENABLE_PCNT && (FASTBEE_ENABLE_MOTOR_CLOSED_LOOP || FASTBEE_ENABLE_ODOMETRY)
+#define SCREEN_HAS_ROBOT_HOLD 1
+#include "robot/RobotMotionLocal.h"
+#include <esp_timer.h>
+#else
+#define SCREEN_HAS_ROBOT_HOLD 0
+#endif
 #if FASTBEE_ENABLE_VOICE_CHAT
 #include <WiFi.h>
 #include <esp_timer.h>
@@ -1077,6 +1084,12 @@ void runScreenTask() {
     }
 
     TouchGesture gesture;
+#if SCREEN_HAS_ROBOT_HOLD
+    Robot::RobotMotionTouchPort robotTouch;
+    uint32_t shownRevision = 0;
+    uint8_t shownPage = 0;
+    bool robotContactDown = false;
+#endif
 #if FASTBEE_JC_V3_APP
     const bool bootDark = state.holdBootPage.load(std::memory_order_acquire);
     if (bootDark) {
@@ -1463,6 +1476,22 @@ void runScreenTask() {
 #endif
         ITouchBackend* touch = device.touch();
         TouchPoint point;
+#if SCREEN_HAS_ROBOT_HOLD
+        const bool canHold = !sleeping && !touchWakePending && !snapshotRetryPending && !renderRetryPending &&
+            !renderedFaultFlags && !confirmationCardId[0] && !renderer.navigationOpen() &&
+            shownRevision && shownRevision == snapshot->revision && shownPage == snapshot->activePageIndex &&
+            !state.refreshRequested.load(std::memory_order_acquire) && touch && touch->ready() &&
+#if FASTBEE_SCREEN_DESKTOP_EDIT
+            !editor.active() &&
+#endif
+            !device.touchError().length();
+        if (!canHold && robotTouch.active()) {
+            robotTouch.cancel();
+            renderer.setPressed(nullptr);
+            forceRender = true;
+        }
+        const uint64_t sampledUs = esp_timer_get_time();
+#endif
         if (
 #if FASTBEE_SCREEN_WORKER_ISOLATION == 1
             ScreenWorkerIsolation::allowTouch(isolationPhase) &&
@@ -1479,6 +1508,34 @@ void runScreenTask() {
             // Consume the entire contact, including a lift after recovery.
             if (!sleeping && (snapshotRetryPending || renderRetryPending) &&
                 (point.pressed || gesture.down)) point.cancelled = true;
+#if SCREEN_HAS_ROBOT_HOLD
+            // Only an actual, current physical hit on the rendered action
+            // button may request this port. Never route its lift as a tap.
+            const bool wasDriving = robotTouch.active();
+            const bool freshPress = !robotContactDown && !gesture.down && !gesture.suppressUntilRelease;
+            robotContactDown = point.pressed || point.cancelled;
+            const int holdHit = canHold && point.pressed && !point.cancelled && (wasDriving || freshPress)
+                ? renderer.hitTest(*snapshot, point.x, point.y) : -1;
+            const auto* holdCard = holdHit >= 0 ? &snapshot->cards[holdHit] : nullptr;
+            const bool holdButton = holdCard && holdCard->kind == ScreenCardKind::CONTROL &&
+                holdCard->visualType == ScreenVisualType::ACTION && holdCard->interactive &&
+                !strcmp(holdCard->controlRef, "robot.hold");
+            if (holdButton || wasDriving) {
+                const bool held = holdButton && holdCard->requiresConfirmation && !holdCard->pending &&
+                    millis() - point.timestampMs <= TOUCH_POLL_MS &&
+                    !holdCard->error[0] && robotTouch.pressed({shownRevision, uint8_t(holdHit + 1),
+                        holdCard->pageId, holdCard->id, holdCard->title, holdCard->controlRef},
+                        sampledUs, !wasDriving);
+                if (!held) robotTouch.cancel();
+                gesture = TouchGesture{};
+                gesture.suppressUntilRelease = point.pressed || point.cancelled;
+                controlSession.reset();
+                if (held != wasDriving) {
+                    renderer.setPressed(held ? holdCard->id : nullptr, point.x, point.y);
+                    forceRender = true;
+                }
+            } else
+#endif
 #if FASTBEE_SCREEN_DESKTOP_EDIT
             if (editor.active() && !sleeping && !gesture.suppressUntilRelease) {
                 // Own the whole contact before mic, repeat, slider, swipe and
@@ -2220,6 +2277,10 @@ void runScreenTask() {
 #endif
                     if (!renderer.render(*snapshot, confirmationCardId, error, faultFlags)) {
                         confirmationDisplayed = false;
+#if SCREEN_HAS_ROBOT_HOLD
+                        shownRevision = 0;
+                        robotTouch.cancel();
+#endif
 #if FASTBEE_JC_V3_APP
                         Camera::JcStill::presented(snapshot->revision, snapshot->activePageIndex, false);
 #endif
@@ -2243,6 +2304,12 @@ void runScreenTask() {
                         editor.presented = editor.active() && !faultFlags && !editor.dragging && !editor.pending();
 #endif
                         confirmationDisplayed = confirmationCardId[0] && !faultFlags;
+#if SCREEN_HAS_ROBOT_HOLD
+                        if (shownPage != snapshot->activePageIndex) robotTouch.cancel();
+                        shownRevision = faultFlags || confirmationCardId[0] || renderer.navigationOpen()
+                            ? 0 : snapshot->revision;
+                        shownPage = snapshot->activePageIndex;
+#endif
 #if FASTBEE_JC_V3_APP
                         Camera::JcStill::presented(snapshot->revision, snapshot->activePageIndex,
                             !faultFlags && !renderer.navigationOpen() && !confirmationCardId[0]);
@@ -2407,8 +2474,16 @@ void runScreenTask() {
             snapshotMicros = renderMicros = 0;
         }
 #endif
+#if SCREEN_HAS_ROBOT_HOLD
+        if (robotTouch.active() && (sleeping || !robotTouch.current(snapshot->revision) ||
+            !shownRevision || shownPage != snapshot->activePageIndex || renderRetryPending ||
+            snapshotRetryPending || confirmationCardId[0] || renderer.navigationOpen())) robotTouch.cancel();
+#endif
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(TOUCH_POLL_MS));
     }
+#if SCREEN_HAS_ROBOT_HOLD
+    robotTouch.cancel();
+#endif
 
     // Best-effort repeated shutdown plus backend end() prevents a successful
     // buzzer-on write from being left latched by a stop/reconfigure request.

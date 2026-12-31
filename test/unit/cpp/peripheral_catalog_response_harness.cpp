@@ -63,6 +63,13 @@ public:
     bool shouldEnable(const char*) const { return enabled; }
 };
 }
+// The frozen reference and current renderer share this synthetic pin map.
+// Screen-enabled builds already include the real target defaults.
+#undef CHIP_NAME
+#undef CHIP_MAX_GPIO
+#undef CHIP_MAX_PWM_CH
+#undef CHIP_HAS_DAC
+#undef CHIP_HAS_TOUCH
 #define CHIP_NAME "test-chip"
 #define CHIP_MAX_GPIO 39
 #define CHIP_MAX_PWM_CH 8

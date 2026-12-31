@@ -62,7 +62,19 @@ public:
     bool loadJSONConfig(const String& filename, JsonDocument& config);
     // 仅 Missing / Invalid 允许调用方初始化或重建配置。Unavailable 须保留两代文件。
     enum class JsonLoad : uint8_t { Ok, Missing, Invalid, Unavailable };
-    JsonLoad loadJSONConfigChecked(const String& filename, JsonDocument& config);
+    // One-shot readers can skip serializing a second copy on a cache miss.
+    // Pending writes, existing cache hits and backup recovery still apply.
+    // A nonzero read limit also requests a small file buffer and a nonblocking
+    // cache lookup. Resource failures never authorize backup replacement.
+    JsonLoad loadJSONConfigChecked(const String& filename, JsonDocument& config, bool populateCache = true,
+                                   size_t maxReadBytes = 0);
+#if !FASTBEE_USE_PSRAM && (FASTBEE_ENABLE_ROBOT_BATTERY || FASTBEE_ENABLE_IMU_ICM42670P || FASTBEE_ENABLE_LIDAR_MS200)
+    // Read-only recovery of a small, already mounted configuration. The
+    // decoder borrows the source for one call. Only a definite syntax error
+    // may return Invalid and allow a backup read. No file is replaced here.
+    using StreamDecoder = JsonLoad (*)(void* context, int (*next)(void*), void* source);
+    JsonLoad readBoundedStream(const String& filename, size_t limit, StreamDecoder decoder, void* context);
+#endif
     // Compare and replace only MQTT, preserving the latest sibling sections.
     // Busy, conflict, malformed/failed storage return false without a new write.
     bool compareExchangeMqttConfig(JsonVariantConst expected, JsonVariantConst desired);
@@ -100,7 +112,8 @@ public:
 
 private:
     bool saveJSONConfigImpl(const String& filename, const JsonDocument& config, bool forceImmediate = false);
-    bool loadJSONConfigImpl(const String& filename, JsonDocument& config, JsonLoad* failure = nullptr);
+    bool loadJSONConfigImpl(const String& filename, JsonDocument& config, JsonLoad* failure = nullptr,
+                            bool populateCache = true, size_t maxReadBytes = 0);
     ConfigStorage();  // 私有构造（Meyers' Singleton）
     bool initializeInternal();
 
@@ -111,9 +124,9 @@ private:
     // RAII 缓存锁辅助类
     class CacheLock {
     public:
-        CacheLock(SemaphoreHandle_t mutex) : _mutex(mutex), _locked(false) {
+        CacheLock(SemaphoreHandle_t mutex, bool tryOnly = false) : _mutex(mutex), _locked(false) {
             if (_mutex) {
-                _locked = (xSemaphoreTake(_mutex, pdMS_TO_TICKS(100)) == pdTRUE);
+                _locked = (xSemaphoreTake(_mutex, tryOnly ? 0 : pdMS_TO_TICKS(100)) == pdTRUE);
             }
         }
         ~CacheLock() {

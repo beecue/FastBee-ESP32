@@ -37,7 +37,7 @@ class FeatureConfigPersistenceContractTests(unittest.TestCase):
         # screen branches. Check uniqueness on preprocessed inputs below.
         # Conditional slots follow all of the shared factory entries.
         optional = ["camera", "wifiCsi", "espNow", "modbusSlave", "uartFrames",
-                    "loraUart", "sdBackground", "sdAudio"]
+                    "loraUart", "sdBackground", "sdAudio", "robot", "microRos"]
         self.assertEqual(registered[-len(optional):], optional)
         self.assertRegex(MANAGER, r'#if FASTBEE_ENABLE_CAMERA\s+registerFeature\(\{"camera",'
                                   r'[^}]*FASTBEE_CAMERA_RAM_BYTES, true, false,[^}]*\}\);\s+#endif')
@@ -82,6 +82,15 @@ for (const key of ['wifiCsi', 'espNow']) {
     assert.equal(withRadio.length, 31);
 }
 assert.throws(() => plan(base, [env, '--on', 'wifiCsi,espNow']));
+for (const [args, extra] of [
+    [['--on', 'robotPreview'], []],
+    [['--on', 'pcnt'], ['robot']],
+    [['--robot-dev', '--on', 'microRos,microRosUdp,microRosScalar'], ['robot', 'microRos']]
+]) {
+    const selected = plan(base, [env, ...args]).text;
+    assert.deepEqual(keys(selected), [...ordinary, ...extra]);
+    assert.deepEqual(keys(plan(selected, [env, '--reset']).text), ordinary);
+}
 const pins = ['BCLK','WS','DOUT'].map((k,i) => '\t-DFASTBEE_SD_I2S_' + k + '=' + (14+i)).join('\n');
 const media = base.replace(/\r\n/g,'\n').replace(/(\[env:esp32s3-F16R8\][\s\S]*?\nbuild_flags =\n)/,'$1'+pins+'\n');
 for (const [input, features] of [[base, ['modbusSlave','uartFrames']], [base, ['uartFrames','loraUart']],

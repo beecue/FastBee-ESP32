@@ -637,6 +637,11 @@
             for (var key of Object.keys(numbers)) setField('sp-card-' + key, finiteNumber(card[key], numbers[key]));
             for (var axis of ['x', 'y', 'w', 'h']) setField('sp-card-' + axis, card.rect?.[axis]);
             setField('sp-card-confirm', card.confirm === true, 'checked');
+            /* ext:chassis:start */
+            const hold = control && card.controlRef === 'robot.hold';
+            setField('sp-card-title', hold, 'readOnly');
+            setField('sp-card-confirm', hold, 'disabled');
+            /* ext:chassis:end */
             toggle('sp-display-field', control || link);
         },
 
@@ -1164,6 +1169,11 @@
                 card.title = String(get('sp-card-title')?.value || CARD_LABELS[card.kind]).trim().slice(0, 64);
                 if (card.kind !== 'weather') card.sourceRef = get('sp-card-source')?.value || '';
                 if (card.kind === 'bar') card.sourceRefs = barRefs.length > 1 ? barRefs : [];
+                /* ext:chassis:start */
+                const driveLabel = model.choices.find(item => choiceRef(item) === 'robot.hold')?.label;
+                if (card.controlRef === 'robot.hold' && get('sp-card-control')?.value !== card.controlRef &&
+                    card.title === driveLabel) card.title = CARD_LABELS[card.kind];
+                /* ext:chassis:end */
                 card.controlRef = get('sp-card-control')?.value || '';
                 card.targetPageId = get('sp-card-target-page')?.value || '';
                 var display = get('sp-card-display');
@@ -1180,6 +1190,14 @@
                 card.size = get('sp-card-size')?.value || card.size || CARD_DEFAULTS[card.kind].size;
                 if (card.kind === 'control' && card.display === 'number' && card.size === 'small') card.size = 'large';
                 card.confirm = get('sp-card-confirm')?.checked === true;
+                /* ext:chassis:start */
+                if (card.kind === 'control' && card.controlRef === 'robot.hold' && driveLabel) {
+                    // Persist the device's fixed identification label even in a translated editor.
+                    card.title = driveLabel;
+                    card.display = 'action';
+                    card.confirm = true;
+                }
+                /* ext:chassis:end */
                 if (card.size !== oldSize) {
                     var rect = this._spPresetRect(card, page);
                     if (card.editorLocked || !this._spCanPlace(page, card, rect)) {

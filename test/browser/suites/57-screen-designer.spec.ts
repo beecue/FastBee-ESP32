@@ -771,6 +771,9 @@ test('WEB-PANEL-DESKTOP 应用桌面可编辑、预览只切页、保存后目�
   expect(ridge[0]).toContain('polygon(');
   expect(ridge[1]).toBe('none');
   await page.locator(canvas).screenshot({ path: path.join(out, 'desktop-preview.png'), animations: 'disabled' });
+  // 拖动和缩放后的防误触期内，卡片点击会被主动忽略。
+  await page.waitForFunction(() => Date.now() >= ((window as any).AppState._spModel.suppressClickUntil || 0),
+    undefined, { timeout: 2000 });
   await first.locator('.sp-app').click();
   await expect(page.locator('#sp-page-tabs .is-active')).toContainText('灯光控制');
   await page.locator('#sp-preview-toggle').click();

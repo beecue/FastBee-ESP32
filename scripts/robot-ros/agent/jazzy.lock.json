@@ -1,0 +1,42 @@
+{
+  "schema": 1,
+  "ros": "jazzy",
+  "platform": "ubuntu-24.04-x86_64",
+  "packages": {
+    "ros-jazzy-fastcdr": "2.2.9",
+    "ros-jazzy-fastrtps": "2.14.8",
+    "ros-jazzy-rmw-fastrtps-cpp": "8.4.6"
+  },
+  "sources": [
+    {
+      "repository": "micro-ROS/micro-ROS-Agent",
+      "version": "5.0.2",
+      "commit": "81c801d913ee5a763f200cf26a39b860a2c491e5",
+      "sha256": "75d245d61d1d619be1fc85208d81b175d6e0c8d9c96f3a919599d1bed404a94e"
+    },
+    {
+      "repository": "micro-ROS/micro_ros_msgs",
+      "version": "5.0.2",
+      "commit": "b1ef85201e5545d3e07b73f4628bb15836062573",
+      "sha256": "e16edc3c21311bc720d43e95edf944d1dac0323c93f526491c6bf6395c3a822a"
+    },
+    {
+      "repository": "eProsima/Micro-XRCE-DDS-Agent",
+      "version": "2.4.3",
+      "commit": "73622810d984349b80bbac0ef55fc0b694d62222",
+      "sha256": "f9c5a4e8c6ed902cb24bdec33269f85dce5b1023c22267d941acbda800a2bf2a"
+    },
+    {
+      "repository": "eProsima/Micro-XRCE-DDS-Client",
+      "version": "2.4.2",
+      "commit": "83f129a80770a09aac9e823896ecbf6a0eddf0fc",
+      "sha256": "87ee5057b33385e81a713670b479d24feb17811c2d75c6cf8d1bc63470813933"
+    },
+    {
+      "repository": "eProsima/micro-CDR",
+      "version": "2.0.1",
+      "commit": "ed4fd513a24a53b93d548d342cb7aa0a18716f04",
+      "sha256": "8cd88e9eed4d67c816e27553f3bd751bd51572acae0ca10a52e8726e2bef6202"
+    }
+  ]
+}

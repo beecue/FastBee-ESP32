@@ -46,6 +46,24 @@
                 return true;
             };
             var allDevicesBody = document.getElementById('all-devices-body');
+            /* ext:microRos:start */
+            const robotSummary = document.getElementById('robot-agent-summary');
+            if (bindOnce(document.getElementById('robot-agent-settings'), 'click', '__fbRobotSettings',
+                () => this.changePage('robot')) && robotSummary) {
+                const abort = new AbortController();
+                const timer = setTimeout(() => abort.abort(), 4000);
+                fetch('/api/robot/status', {credentials: 'same-origin', mode: 'same-origin', redirect: 'error',
+                    cache: 'no-store', signal: abort.signal}).then(async response => {
+                    const result = await response.json();
+                    if (!response.ok || result.success !== true || !result.data?.agent) throw new Error();
+                    const data = result.data;
+                    if (robotSummary.isConnected) robotSummary.textContent = !data.rosEnabled ? '未启用' :
+                        data.agent.state === 'running' ? '已连接' : '未连接';
+                }).catch(() => {
+                    if (robotSummary.isConnected) robotSummary.textContent = '连接状态未知';
+                }).finally(() => clearTimeout(timer));
+            }
+            /* ext:microRos:end */
             var modbusDevicesBody = document.getElementById('modbus-devices-body');
 
             // 如果关键表格元素尚未加载到 DOM，延迟绑定

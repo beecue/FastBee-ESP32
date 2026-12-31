@@ -1,0 +1,119 @@
+# ESP32-S3 的 micro-ROS 开发包与接入
+
+本专项对应[机器人计划第 7 节](micro-ros-robot-peripherals-plan-20261231.md#ros)。通用产品默认不编入 micro-ROS。第 1 至 5 节说明 S3-F16R8 控制台定制包，第 6 节说明独立的 S3 4 MiB 串口固件。各目标单独准备依赖并核验，禁止互换。**双链实编、Agent 收发、USB/UART 隔离和硬件均待验证**。
+
+## 1. 首轮试验范围
+
+本项目与 FastBee-Robot 共用 **ROS 2 Jazzy**。上位机为 Ubuntu 24.04、`rmw_fastrtps_cpp`，仿真配 Gazebo Harmonic。板端只交叉编译 Jazzy 的 C 类型支持与 Micro XRCE-DDS 客户端。上位机的 micro-ROS Agent 也须单独锁定 Jazzy 来源和产物摘要。旧 Humble 方案仅作历史参照，禁止混用头文件、静态库和测试收据。相关依据见 [ROS 2 发布周期](https://github.com/ros2/ros2_documentation/blob/rolling/source/Releases.rst)和 [Gazebo 配对表](https://gazebosim.org/docs/harmonic/ros_installation/)。
+
+- 只在通用 `esp32s3-F16R8` 显式定制。保留认证、会话、Web 和机器人控制台。最小试验使用 UDP 单播 IPv4，发布启动后单调秒数 `uptimeSeconds`，类型 `std_msgs/msg/Float32`，1 Hz。[配置接口](../src/robot/RobotConfig.cpp)要求填写绝对话题，如 `/unit/uptime`，节点命名空间可填 `/unit`。两者分别保存，命名空间不会再拼到绝对话题前面。Agent 地址、端口和 Domain 由试验配置提供。
+- 开启 `microRosOdometry` 及其本地依赖后，可改用[原始里程计](../include/robot/MotionTelemetry.h)单发。映射固定为 `pub`、`/odom_raw`、`Odometry`、`base`、1 Hz。必须具备受信绑定、标定和有效的轮组反馈。缺失或过期时不发布。两种试验共用一个发布名额，不能同时启用。标量加里程计的开发包选择 `--transport udp --groups scalar odometry`，与纯标量包分开核验。
+- 预览命令为 `npm run configure:features -- esp32s3-F16R8 --robot-dev --on microRos,microRosUdp,microRosScalar`。确认实际输入、冲突和预算后由主构建流程决定是否追加 `--write`。运行时 `robot`、`microRos` 均默认关闭，沿用功能配置页。编入没有自动连接、开串口或接管运动的副作用。
+- 关闭时不需要 ROS 包、额外 Python 模块或网络下载。回退时先由所有者停用连接，核实清理结果，再按原配置关闭传输、消息组和核心并重新构建。若原先就是推荐配置，可先预览 `npm run configure:features -- esp32s3-F16R8 --reset`。不要用重置覆盖不相关的定制项。
+- 双链使用相同静态库和头文件。固件直接调用 Jazzy 的 `rmw_microxrcedds` 与生成的 C 类型支持，不启动另一套网络初始化、DNS、定时器或执行器。其余映射为底层定向验证接口。当前控制台不授予执行器许可。串行定制需要本地受信板档先通过 [bindRobotSerial](../include/robot/RobotAgent.h) 提供独占租约，网络请求不能选择硬件端口。
+
+## 2. 单独准备依赖
+
+[官方 Jazzy 组件](https://github.com/micro-ROS/micro_ros_espidf_component/tree/5cd71f525eedc1e59a48e3a12184ba75b60b05b7)的 [idf_component.yml](https://github.com/micro-ROS/micro_ros_espidf_component/blob/5cd71f525eedc1e59a48e3a12184ba75b60b05b7/idf_component.yml) 标为 24.0.0。[默认 colcon.meta](https://github.com/micro-ROS/micro_ros_espidf_component/blob/5cd71f525eedc1e59a48e3a12184ba75b60b05b7/colcon.meta) 为 1 节点、2 发布、2 订阅、1 个历史槽。[上游 Makefile](https://github.com/micro-ROS/micro_ros_espidf_component/blob/5cd71f525eedc1e59a48e3a12184ba75b60b05b7/libmicroros.mk) 按分支取源码。这里用[版本锁](../scripts/robot-ros/jazzy.lock.json)固定组件、5 个关键构建输入摘要、29 个直接源码仓的提交和全部源码树摘要、SDK 和主要 Python 依赖。完整 Python 环境及工具版本仍需随试验单独存档。
+
+[准备工具](../scripts/robot-ros/prepare.py)只供明确授权的离线构建流程调用。先在干净 Linux 或 WSL 环境准备 ESP-IDF v5.5.4、Xtensa `esp-14.2.0_20260121`、Git、GNU Make、GCC/G++、CMake 和 Ninja。使用独立的 IDF Python 环境，不加载其他 ROS 工作区。项目和工具链路径避免空格。下列命令从仓库根执行。
+
+```sh
+. "$IDF_PATH/export.sh"
+python -m pip install catkin-pkg==1.0.0 colcon-common-extensions==0.3.0 colcon-core==0.19.0 lark==1.2.2 empy==3.3.4
+python scripts/robot-ros/prepare.py --transport udp --groups scalar
+```
+
+最后一行只打印输入。确认资源与网络条件后，按项目共享构建锁串行执行下列**独立依赖构建**。它会联网获取锁定源码，并在仓库 `tmp/fastbee-ros-*/` 的新隔离目录执行 IDF 配置阶段的交叉编译，不写入设备。
+
+```sh
+python scripts/robot-ros/prepare.py --transport udp --groups scalar --build
+```
+
+准备工具只修改该隔离目录中的副本。它核对上游摘要，提前按固定提交取源，去除浮动分支下载和无对应目标的依赖，串行执行 colcon，关闭示例 WiFi 与以太网初始化，保留上游交叉工具链和静态库打包流程。每次使用新目录，失败后保留现场。输出 `package/` 含 `libmicroros.a`、`include/` 和 `manifest.json`。只把这整个目录作为输入，避免将源码仓和临时构建树放入固件依赖目录。
+
+受信准备过程必须留存输出的 `FASTBEE_MICRO_ROS_SHA256`，它是清单原始字节的摘要。两条构建链使用同一值和 `FASTBEE_MICRO_ROS_DIR`（当前操作系统下包目录的绝对路径）。不要用待验包现场计算的摘要替代受信记录。跨系统拷贝时保持内容和换行不变。
+
+## 3. 构建入口与资源上限
+
+[双链接入函数](../scripts/robot-ros/integration.py)分别为 `configure_platformio(env, flags)` 和 `configure_idf(target, defines)`。前者在 PlatformIO 的 pre 钩子内设置搜索路径及完整库文件，重复调用核查身份。后者返回附加的 CMake、输入目录和清单摘要。关闭时不打开依赖目录。检查项包括板档和显式开发宏、清单与逐文件摘要、归档成员的 Xtensa ELF 类型、生成的 RMW 和 XRCE 头。准备阶段另查符号。实际链接、SDK ABI、内存余量及 Agent 互通仍须分别验收。
+
+| 编译组 | 底层消息 | 应用映射上限与负载 |
+| --- | --- | --- |
+| `scalar` | Float32、Bool、UInt16、Int32 | 轻量上限 2 发 2 收，合计发布 ≤10 Hz，首轮入口收紧至 1 发 0 收、1 Hz |
+| `motion`、`sensors`、`odometry` | Twist 订阅、Imu 与 Odometry 发布 | 标准上限 3 发 4 收，IMU 和里程计各 ≤20 Hz，合计发布 ≤50 Hz |
+| `scan` | LaserScan 发布 | 至多 1 个整帧话题、360 点、≤10 Hz，完整组合 ≤4 发 4 收，合计发布 ≤60 Hz，串口整帧未准入 |
+
+传输只能选一种。UDP 使用已有 STA。串行验证包用 `--transport serial`，走带帧边界的 custom transport。其他消息组需同步选取本地数据源及对应宏，单独准备匹配的包。归档可包含上游生成的额外类型，最终固件引用范围应以链接图和符号核验。
+
+- 单节点、单会话、单等待集，禁止 RMW 动态扩池。传输 MTU 为 512 B，输入可靠流深度 2，输出深度 4，含扫描时输出深度 8。轻量和标准的 RMW 接收历史总槽数为 2、4。应用各订阅 KEEP_LAST 深度 1，volatile。标量、IMU 及订阅用 Best Effort，Odometry 和 LaserScan 用 Reliable。
+- 估算 CDR 上限依次为标量 4 B、Twist 48 B、Imu 352 B、Odometry 800 B、LaserScan 3072 B。发布预检按每条另加 48 B、总计 ≤60,000 B/s。该估算未覆盖实际分片、确认、重传及系统开销。请实测最大帧、最长名称、同负载峰值和堆栈，实测前禁止按此推断硬件稳定。
+- 话题名限 63 字节。配置页仅接受绝对话题。底层 C++ 接口另支持相对话题，按命名空间展开后查重。节点非空，Domain 为 0 至 101。样本序号须非零、逐源递增，采样时间来自与 `millis()` 相同的单调钟。时间同步仅用于 ROS 时间戳。失效、非有限、重复、过期样本都不发布。IMU 采用 SI 单位，无有效姿态时写入协方差首项 -1。里程计由来源提供坐标系和协方差。整帧借用不可变快照直到 `releaseSample`。
+
+## 4. 运行时调用与故障恢复
+
+[MicroRosClient.h](../include/robot/MicroRosClient.h) 提供 `FastBee::Robot::microRosClient()`。外层单一低优先级 worker 依次调用 `start(config, hooks, probeOnly)`、`tick()`、`status()`、`stop()`，跨任务只交接状态副本，回调禁止重入。首次申请和持续运行均由外层核对内存及功能准入。调用期间不持运动控制锁。
+
+1. `start` 只受理配置。短探测只有 `reachable` 或 `unreachable`，不创建 ROS 节点。正式连接逐项完成探测、会话、节点、实体和同步。带 Header 的发布缺时间同步时不进入运行。探测与心跳单次预算 40 ms，创建超时设为 100 ms，连接尝试 2 次，间隔参数 100 ms。单次操作可能包含多条中间件请求，最大占用时间待实测。
+2. 每轮先取就绪输入，再至多发布一个样本。每秒心跳，约每分钟校时。断线后先撤权再逆序销毁，退避从 500 ms 倍增至 16 s，另加 0 至 250 ms 抖动。销毁使用 Best Effort，成功仅说明本地清理返回成功，远端实体消失另验。任何本地清理失败进入 `blocked`，禁止覆盖或自动重用。重连时产生新代次，旧授权、命令及结果不明的样本不能自动重发。
+3. `tx` 为中间件受理的发布数，`rx` 为取出的输入数，均不能替代对端观测或动作反馈。订阅需要 `authorized`、`input`、`revoke`。只允许受信上层按代次授权并重新校验有限数、单位、速率和本地时效。Twist 仅接受线速度 x 和角速度 z，必须设置正的双轴上限及 ≤250 ms 的年龄上限。普通 Twist 没有源时间和序号，不能证明端到端新鲜度。实际输出还需独立停机、绑定校准、蜂鸣器白名单和限时、舵机机械行程等上层保护。当前试验不提供这些动作许可。
+4. 串行回调只接受平台独占租约。UART 限控制器 1 或 2，需要明确波特率。独立 USB CDC 必须与控制台和日志通道分开。平台负责核对物理端口、引脚、资源冲突和所有权，读写回调遵守超时，短写触发撤销；未绑定时拒绝启动。UDP 不调用 WiFi 配网，域名只允许已有非阻塞解析器提供已解析 IPv4，当前正式入口只接受字面单播地址。
+
+## 5. 主会话统一验收清单
+
+- [状态机与映射用例](../test/unit/test_robot_ros.py)使用[主机边界替身](../test/unit/cpp/robot_ros_harness.cpp)，覆盖关闭、标量、组合、串口、回绕、退出重入、失联、过期、撤权和清理失败。[依赖用例](../test/unit/test_robot_ros_build.py)只验证解析和拒绝路径。测试夹具不能作为真实库或 Agent 证据。
+- 在相同冻结输入上核对关闭、编入未启用、Agent 缺席、运行、重连，以及回退后两条链的依赖树、符号、Flash、内部 DRAM、最大连续块、任务栈和 PSRAM。记录包清单与 Agent 实际版本或镜像摘要，保留失败收据。
+- 取得设备授权后，在隔离网络按实际端口和 Domain 启动 Jazzy Agent，核对节点与 `ros2 topic info /unit/uptime --verbose`。用 `ros2 topic echo /unit/uptime std_msgs/msg/Float32 --qos-reliability best_effort` 核对秒数和频率。另测 Agent 重启、STA 丢失、长时弱网、串口混流和并发业务。没有这些记录时保持待验证。
+
+<a id="jazzy-interop"></a>
+
+### 5.1 FastBee-Robot 的接入条件
+
+当前 FastBee-Robot 是隔离的单车仿真。以其 `docs/INTERFACES.md`、`src/fastbee_robot_base/config/controllers.yaml` 和 `src/fastbee_robot_base/README.md` 为准。只核对消息契约，不接入仿真网络、派发服务或速度门。微控制器和主机分开建包。编译时保持 IDF 环境干净，验证主机时仅加载 Jazzy 及审核过的同版安装空间。
+
+| 接口 | 首轮验证与拒绝条件 |
+| --- | --- |
+| 域和命名 | 用独立回环网络、域和进程树做主机试验。主机与客户端核对同一 Domain、节点名、完整话题名与 QoS。独立串口候选固定域 20。仿真单独选择域和分区，禁止自动桥接。绝对话题逐车核对，禁止多个来源覆盖同一输出。 |
+| 观测 | 先核标量样本、频率和重启后序列，再核受信轮组的原始里程计。消息类型、来源、时间戳、坐标系、单位、协方差和过期样本各自检查。1 Hz 试验不能直接满足仿真 50 Hz 的轮反馈要求。只允许 EKF 发布 `odom → base_link`。 |
+| 时间 | 真实传感器保留采样时刻并经 Agent 校时。失去同步时停发带时间戳的样本。仿真只用 Gazebo `/clock`。禁止把系统 UTC 或接收时刻直接替换成仿真时间。停车截止、撤权和超时始终使用本机单调时钟。 |
+| 指令 | 亚博原厂的 `geometry_msgs/msg/Twist` 只作兼容性核对。上位机使用 [TwistStamped](https://control.ros.org/jazzy/doc/ros2_controllers/diff_drive_controller/doc/userdoc.html)，还检查原始时刻、单一发送者、序号、许可代次和心跳。不能给旧消息补接收时间或把速度话题直接重映射到执行器。现阶段禁止 ROS 驱动真机。 |
+| 运动学 | 仿真保留 100 Hz 双轮差速控制器。若真机选择 S3 本地四轮闭环，主机须使用独立底盘适配器，避免二次差速换算。断链撤权、急停锁存、独立禁能与复位回读必须单独验收。 |
+
+### 5.2 Jazzy 主机隔离回环
+
+[主机入口](../scripts/robot-ros/agent/jazzy.py)与[依赖锁](../scripts/robot-ros/agent/jazzy.lock.json)用于 Ubuntu 24.04 amd64，要求 Python 3.12、C/C++ 编译工具、CMake、Jazzy 的 rclpy、std_msgs、Fast DDS 2.14.8、Fast CDR 2.2.9 和 rmw_fastrtps_cpp 8.4.6。固定 [micro-ROS Agent 5.0.2](https://github.com/micro-ROS/micro-ROS-Agent/tree/81c801d913ee5a763f200cf26a39b860a2c491e5) 与 Micro XRCE-DDS Agent 2.4.3。客户端、micro-CDR 和 micro_ros_msgs 的来源须与板端锁一致。
+
+从仓库根目录执行。仅 `fetch` 需要联网，已有完整缓存可跳过。其余步骤在共享构建锁下串行运行。要求能创建私有用户、网络、IPC、PID 和挂载命名空间。无法隔离时停止，不能退回宿主网络。
+
+```sh
+/usr/bin/python3 -I -B scripts/robot-ros/agent/jazzy.py fetch
+/usr/bin/python3 -I -B scripts/robot-ros/agent/jazzy.py build --jobs 2
+/usr/bin/python3 -I -B scripts/robot-ros/agent/jazzy.py udp
+/usr/bin/python3 -I -B scripts/robot-ros/agent/jazzy.py serial
+```
+
+各次结果独立保存在 `tmp/fastbee-jazzy-agent/`。每条链分别检查 Domain 20 的 `/fastbee/jazzy_probe/int32`。主机 XRCE 客户端分两代发送共六个有序 Int32，独立 Jazzy 订阅者核内容。中间停掉 Agent，确认失联、旧发布端消失、会话重建且旧帧不重放。最终检查端点清理。UDP 仅走回环，串口只用临时伪终端。两项均不使用板端 ELF，也不计作真实 UART、无线网络或实车通过。
+
+## 6. ESP32-S3 4 MiB 独立串口固件
+
+**仅供离线构建，板卡与实物状态为 `UNVERIFIED`。** [亚博四电机版资料](https://www.yahboom.net/study/MicroROS-ESP32/10585)标注 ESP32-S3-WROOM-1U-N4R2。实物修订尚未确认。[板档核对表](robot-yahboom-acceptance.md)继续适用。两个串口候选都不能用来推断 V2 双电机板、平衡车或其他同容量板的接线。
+
+| 独立构建目标 | 内存约束 |
+| --- | --- |
+| `esp32s3-F4R0-ros` | 4 MiB Flash，禁用 PSRAM。只用内部 RAM，不探测外部 RAM，也不能证明板上没有外部 RAM |
+| `esp32s3-F4R2-ros` | 4 MiB Flash，要求 2 MiB Quad SPI PSRAM。启动初始化并检查容量，常规分配仍使用内部 RAM |
+
+这两个目标由[独立构建入口](../scripts/robot-ros/firmware.py)生成。通用 `esp32s3-F4R0` 不使用该入口。独立镜像只包含 ESP-IDF、串口传输和共享的 micro-ROS 客户端，无 FastBee Web、Wi-Fi 配网、OTA、运动订阅或执行器驱动。以[原厂串行教程](https://www.yahboom.net/study/MicroROS-Board/10796)为试验依据，UART2 使用 TX GPIO43、RX GPIO44、921600 8N1、Domain 20。必须先核对桥接芯片和实际接线。应用和二级引导关闭控制台日志，不卸载 UART0，ROM 启动输出仍需实测隔离。
+
+[固件入口](../scripts/robot-ros/standalone/main.cpp)使用主任务的 16 KiB 栈和 2 KiB RX 环形缓冲，单次收发预算不超过 40 ms。内部 8 位可用堆低于 32 KiB、最大连续块低于 8 KiB 或任务栈余量低于 2 KiB 时停止会话。阈值为试验保护值，仍需同负载实测。Agent 缺席时退避重连，清理失败时停止重试。节点 `/fastbee_s3` 每秒各发一次 `/fastbee/uptime_seconds`（Float32）和 `/fastbee/internal_free_bytes`（Int32）。均用 best effort，深度为 1。前者使用单调时钟，后者只计内部可按字节访问的堆。
+
+主会话在第 2 节的受控环境中持锁串行运行。省略 `--build` 仅输出配置。
+
+```sh
+python scripts/robot-ros/prepare.py --transport serial --groups scalar --firmware esp32s3-F4R0-ros --build
+python scripts/robot-ros/prepare.py --transport serial --groups scalar --firmware esp32s3-F4R2-ros --build
+```
+
+构建按[现有 4 MiB 分区](../partitions/4MB.csv)检查应用长度、链接符号与合并镜像分段。成功后 `FASTBEE_ROS_CANDIDATE` 指向独占的 `tmp/fastbee-ros-*/candidate/`，内含带 `UNVERIFIED` 的合并镜像和 `receipt.json`。回执列出镜像及输入摘要、依赖包、容量与未测项。合并镜像含引导程序、分区表、初始 OTA 数据和单应用，不打包 Web 或文件系统。不能作为现场保配置更新或正式发布镜像。回退时丢弃候选选择，通用环境无需恢复依赖。
+
+统一验收需核对两个目标的独立收据、配置与错误混用拒绝。实机另行授权后，核对容量、串口独占、无日志混流、Agent 重启和断线重入，再按 Domain 20 观察两话题的实际值与频率。不得用本地发送计数代替上位机接收证据。

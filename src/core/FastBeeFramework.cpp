@@ -8,6 +8,9 @@
 
 #include "systems/A0Measurement.h"
 #include "core/FastBeeFramework.h"
+#if FASTBEE_ENABLE_ROBOT_CONSOLE
+#include "robot/RobotService.h"
+#endif
 #include "core/ChipConfig.h"
 #include "network/LiteralStringMatch.h"
 #include "core/SystemConstants.h"
@@ -286,6 +289,9 @@ void syncAiFeature() {
 
 // 检查顺序按 DRAM 需求从大到小，确保重型功能优先获得内存
 const FastBee::FeatureBudget kFeatureBudgets[] = {
+#if FASTBEE_ENABLE_MICRO_ROS
+    {"microRos", 109},      // 25 KiB reserve + local robot 20 KiB + session 64 KiB.
+#endif
 #if FASTBEE_ENABLE_BLE
     {"ble", 104},           // Host and worker, with a second gate at manual start.
 #endif
@@ -320,6 +326,9 @@ const FastBee::FeatureBudget kFeatureBudgets[] = {
 #endif
 #if FASTBEE_ENABLE_AUDIO
     {"audio", 32},          // Worker + I2S DMA. Recheck contiguous internal RAM per request.
+#endif
+#if FASTBEE_ENABLE_ROBOT_CONSOLE
+    {"robot", 45},           // Reserve + motion/control. Admit sensor buffers at allocation.
 #endif
 #if FASTBEE_ENABLE_MQTT
     {"mqtts", 45},           // TLS 握手 ~42KB DRAM（无 PSRAM 准入需 ~52KB 空闲）
@@ -688,6 +697,9 @@ bool FastBeeFramework::initialize() {
         return false;
     }
     Serial.println("[STEP5-E] Auth manager OK");
+#if FASTBEE_ENABLE_ROBOT_CONSOLE
+    FastBee::Robot::startRobotServices(*authManager);
+#endif
     Serial.printf("[Boot] User/AuthManager (early): %lu ms\n", millis() - stepStart);
 
     // 步骤6-E: 初始化 Web配置管理器（仅注册路由，暂不调用 server->begin()）
@@ -803,6 +815,9 @@ bool FastBeeFramework::initialize() {
         return false;
     }
     Serial.println("[STEP6] Auth manager OK");
+#if FASTBEE_ENABLE_ROBOT_CONSOLE
+    FastBee::Robot::startRobotServices(*authManager);
+#endif
     Serial.printf("[Boot] User/AuthManager: %lu ms\n", millis() - stepStart);
     LOG_BOOT_HEAP("User/AuthManager");
 
@@ -2181,6 +2196,9 @@ void FastBeeFramework::run() {
 #if FASTBEE_ENABLE_AUDIO
     FastBee::AudioService::instance().poll();
 #endif
+#if FASTBEE_ENABLE_ROBOT_CONSOLE
+    FastBee::Robot::pollRobotServices();
+#endif
     // 执行任务调度
     if (taskManager) {
         taskManager->run();
@@ -2281,6 +2299,12 @@ void FastBeeFramework::shutdown() {
     }
 
     LOG_INFO("Shutting down FastBee IoT Platform...");
+#if FASTBEE_ENABLE_ROBOT_CONSOLE
+    if (!FastBee::Robot::shutdownRobotServices()) {
+        LOG_WARNING("Framework shutdown deferred: ROBOT_CLEANUP_PENDING");
+        return;
+    }
+#endif
 #if FASTBEE_ENABLE_SD_AUDIO
     if (!FastBee::AudioService::instance().shutdownSdPlayback()) {
         LOG_WARNING("Framework shutdown deferred: SD_AUDIO_CLEANUP_PENDING");

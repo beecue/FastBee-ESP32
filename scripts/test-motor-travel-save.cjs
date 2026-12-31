@@ -24,12 +24,14 @@ const clone = value => JSON.parse(JSON.stringify(value));
         const app = { guardDeveloperModeAction: () => true,
             _setCheckbox: (id, value) => { field(id).checked = value; },
             _setValue: (id, value) => { field(id).value = value; },
+            _setText: (id, value) => { field(id).textContent = String(value); },
             _loadUartPeripherals: id => { field('rtu-peripheral-id').value = id; },
             onModbusModeChange() {}, _loadModbusDevices() {}, _onTransferTypeChange() {},
             applyDeveloperModeState() {}, _getProtocolName: () => 'Modbus' };
-        const sandbox = { AppState: app, console, window: {},
-            // The standard master form omits the optional slave-role selector.
-            document: { getElementById: id => id === 'rtu-role' ? null : field(id) },
+        field('modbus-rtu-form');
+        const sandbox = { AppState: app, console, window: {}, setTimeout, clearTimeout,
+            // A lookup must not create optional role fields or live status widgets.
+            document: { getElementById: id => fields.get(id) ?? null },
             Notification: { warning() { throw new Error('unexpected warning'); }, success() {},
                 error(message) { errors.push(message); } },
             apiGet: async (url, params) => {

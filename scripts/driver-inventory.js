@@ -107,7 +107,8 @@ const services = {
 };
 function environments() {
     const ini = read('platformio.ini');
-    return collect(ini).environments.map(({environment,chip,board}) => {
+    const { development } = require('./lib/firmware-identity');
+    return collect(ini).environments.filter(row => !development.includes(row.environment)).map(({environment,chip,board}) => {
         const {buildFlags} = resolveBuildFlagsFromIni(ini,environment);
         const {definitions: flags} = resolveWebBuildContext({environment,buildFlags,source:'platformio.ini',argv:[]});
         const definitions = {...flags};

@@ -15,11 +15,14 @@ const { macros: optionalMacros } = require('./optional-device-features');
 for (const [name, macro] of Object.entries(optionalMacros)) {
     if (Object.hasOwn(baseMacros, name) && baseMacros[name] !== macro) throw new Error('Inconsistent capability ' + name);
 }
-const CAPABILITY_MACROS = { ...baseMacros, ...optionalMacros };
+const products = require('./product-profiles');
+const CAPABILITY_MACROS = { ...baseMacros, ...optionalMacros, ...products.macros,
+    robotPreview: products.previewMacro, robotConsole: products.consoleMacro };
 const ROOT = path.resolve(__dirname, '..');
 const OUTPUT = 'docs/generated-build-capabilities.md';
 const MARKER = '<!-- generated: scripts/generate-build-capabilities.js; do not edit tables -->';
-const SOURCES = ['platformio.ini', 'scripts/web-profile.js', 'scripts/optional-device-features.js', 'scripts/generate-build-capabilities.js'];
+const SOURCES = ['platformio.ini', 'scripts/web-profile.js', 'scripts/optional-device-features.js',
+    'scripts/product-profiles.js', 'scripts/generate-build-capabilities.js'];
 const normalize = (text) => String(text).replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
 const hash = (text) => crypto.createHash('sha256').update(normalize(text), 'utf8').digest('hex');
 
@@ -77,6 +80,7 @@ function render(report) {
         '刷新：node scripts/generate-build-capabilities.js --write；只读校验：node scripts/generate-build-capabilities.js --check。',
         '现有 validate-build-matrix.js / Host static 同时检查本表是否过期。运行时 features.json、预算、依赖、初始化和设备接线不参与本表生成。', '',
         '## 构建环境', '',
+        '**esp32s3-F4R0 仅供独立开发验证。** 其余十项为常规构建环境。串口遥测 `-ros` 候选是独立工程，不能使用本表判断兼容性。', '',
         'Flash/PSRAM 数字来自环境命名，不是设备探测；PlatformIO board 是构建定义，不是已验收的成品板修订。RGB 专用固件不在 canonical 表中。', '',
         '| 环境 | PlatformIO board | 命名 Flash MB | 命名 PSRAM MB | 分区文件 |',
         '| --- | --- | ---: | ---: | --- |'];

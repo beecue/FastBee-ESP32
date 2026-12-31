@@ -21,6 +21,9 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "core/FeatureInstanceRegistry.h"
+#if FASTBEE_CUSTOM_FEATURES
+#include "core/FeatureFlags.h"
+#endif
 
 namespace FastBee {
 
@@ -198,11 +201,28 @@ public:
 private:
     // User toggles, budget admission and runtime suspension are read by
     // workers without the flash transaction lock, including audio DMA feeds.
-#if FASTBEE_ENABLE_SD_BACKGROUND || FASTBEE_ENABLE_SD_AUDIO || FASTBEE_ENABLE_BLE || \
+#if FASTBEE_ENABLE_SD_BACKGROUND || FASTBEE_ENABLE_SD_AUDIO || FASTBEE_ENABLE_BLE || FASTBEE_ENABLE_ROBOT_CONSOLE || \
     FASTBEE_MODBUS_SLAVE_ENABLE || FASTBEE_ENABLE_UART_FRAMES || FASTBEE_ENABLE_LORA_UART
     using AdmissionFlag = std::atomic<bool>;
 #else
     using AdmissionFlag = bool;
+#endif
+    static constexpr size_t kReasonBytes = 96;
+#if FASTBEE_CUSTOM_FEATURES
+    // Keep all keys/bit positions and saved intent. Only compiled entries
+    // need writable reasons. Reserve the two optional slots as before.
+    // otaFs is a dormant compatibility key, even on dual-slot builds.
+    static constexpr size_t kReasonSlots = kMaxFeatures - 1
+        - !FASTBEE_ENABLE_AUDIO - !FASTBEE_ENABLE_VOICE_CHAT - !FASTBEE_ENABLE_BLE
+        - !FASTBEE_ENABLE_MODBUS - !FASTBEE_ENABLE_LCD - !FASTBEE_ENABLE_LCD_GB2312
+        - !FASTBEE_ENABLE_NEOPIXEL - !FASTBEE_ENABLE_SEVEN_SEGMENT - !FASTBEE_ENABLE_RFID
+        - !FASTBEE_ENABLE_IO_EXPANDER - !FASTBEE_ENABLE_I2C_SENSORS - !FASTBEE_ENABLE_DS18B20
+        - !FASTBEE_ENABLE_IR_REMOTE - !FASTBEE_ENABLE_RF_LEARN - !FASTBEE_ENABLE_DS1302
+        - !FASTBEE_ENABLE_LCD1602 - !FASTBEE_ENABLE_RULE_SCRIPT - !FASTBEE_ENABLE_COMMAND_SCRIPT
+        - !FASTBEE_ENABLE_LOG_VIEWER - !FASTBEE_ENABLE_FILE_LOGGING - !FASTBEE_ENABLE_SCREEN_PANEL
+        - !FASTBEE_ENABLE_ETHERNET - !FASTBEE_ENABLE_CELLULAR - !FASTBEE_ENABLE_DEVICE_CONTROL;
+    static_assert(kReasonSlots > 0 && kReasonSlots <= kMaxFeatures, "Feature reason pool size");
+    char reasons_[kReasonSlots][kReasonBytes]{};
 #endif
     struct FeatureState {
         FeatureMeta meta;
@@ -210,13 +230,27 @@ private:
         bool explicitlyConfigured; // 本次加载时文件/API 是否明确提供该键
         AdmissionFlag budgetPassed{false};
         AdmissionFlag runtimeDisabled{false};
-        char runtimeReason[96] = {0};
+#if FASTBEE_CUSTOM_FEATURES
+        char* runtimeReason = nullptr;
+#else
+        char runtimeReason[kReasonBytes] = {0};
+#endif
+        void clearReason() {
+#if FASTBEE_CUSTOM_FEATURES
+            if (!runtimeReason) return;
+#endif
+            runtimeReason[0] = '\0';
+        }
     };
 
     FeatureState features_[kMaxFeatures];
     uint8_t count_ = 0;
     bool loaded_ = false;
+#if FASTBEE_ENABLE_MICRO_ROS_UDP
+    std::atomic<bool> networkReady_{false};  // Also read by the UDP session worker.
+#else
     bool networkReady_ = false;    // 延迟初始化: 网络子系统就绪标志
+#endif
     bool runtimeDegraded_ = false;
     // A reload or rollback must not overwrite the initial boot snapshot.
     bool bootFeaturesLatched_ = false;
@@ -230,7 +264,7 @@ private:
     bool bootEnabled(size_t index) const {
         return (bootEnabledMask_ & (uint32_t{1} << index)) != 0;
     }
-#if FASTBEE_ENABLE_BLE || FASTBEE_MODBUS_SLAVE_ENABLE || FASTBEE_ENABLE_UART_FRAMES
+#if FASTBEE_ENABLE_BLE || FASTBEE_MODBUS_SLAVE_ENABLE || FASTBEE_ENABLE_UART_FRAMES || FASTBEE_ENABLE_ROBOT_CONSOLE
     // Readers run outside the flash transaction. Only the first boot load can
     // grant these permissions. A later save or rollback can only remove them.
     std::atomic<uint32_t> extensionPermits_{0};

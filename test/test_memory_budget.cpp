@@ -651,13 +651,49 @@ void test_feature_flags_ini_coverage() {
         {"FASTBEE_ENABLE_UART_FRAMES", "uartFrames", FASTBEE_ENABLE_UART_FRAMES},
         {"FASTBEE_ENABLE_LORA_UART", "loraUart", FASTBEE_ENABLE_LORA_UART},
         {"FASTBEE_ENABLE_SD_BACKGROUND", "sdBackground", FASTBEE_ENABLE_SD_BACKGROUND},
-        {"FASTBEE_ENABLE_SD_AUDIO", "sdAudio", FASTBEE_ENABLE_SD_AUDIO}
+        {"FASTBEE_ENABLE_SD_AUDIO", "sdAudio", FASTBEE_ENABLE_SD_AUDIO},
+        {"FASTBEE_ENABLE_ROBOT_PREVIEW", "robotPreview", FASTBEE_ENABLE_ROBOT_PREVIEW},
+        {"FASTBEE_ENABLE_ROBOT_CONSOLE", "robotConsole", FASTBEE_ENABLE_ROBOT_CONSOLE},
+        {"FASTBEE_ENABLE_DC_MOTOR", "dcMotor", FASTBEE_ENABLE_DC_MOTOR},
+        {"FASTBEE_ENABLE_PCNT", "pcnt", FASTBEE_ENABLE_PCNT},
+        {"FASTBEE_ENABLE_PID_CONTROL", "pidControl", FASTBEE_ENABLE_PID_CONTROL},
+        {"FASTBEE_ENABLE_MOTOR_CLOSED_LOOP", "motorClosedLoop", FASTBEE_ENABLE_MOTOR_CLOSED_LOOP},
+        {"FASTBEE_ENABLE_IMU_ICM42670P", "imuIcm42670p", FASTBEE_ENABLE_IMU_ICM42670P},
+        {"FASTBEE_ENABLE_ROBOT_BATTERY", "robotBattery", FASTBEE_ENABLE_ROBOT_BATTERY},
+        {"FASTBEE_ENABLE_LIDAR_MS200", "lidarMs200", FASTBEE_ENABLE_LIDAR_MS200},
+        {"FASTBEE_ENABLE_LIDAR_FULL_SCAN", "lidarFullScan", FASTBEE_ENABLE_LIDAR_FULL_SCAN},
+        {"FASTBEE_ENABLE_CHASSIS", "chassis", FASTBEE_ENABLE_CHASSIS},
+        {"FASTBEE_ENABLE_ODOMETRY", "odometry", FASTBEE_ENABLE_ODOMETRY},
+        {"FASTBEE_ENABLE_MICRO_ROS", "microRos", FASTBEE_ENABLE_MICRO_ROS},
+        {"FASTBEE_ENABLE_MICRO_ROS_UDP", "microRosUdp", FASTBEE_ENABLE_MICRO_ROS_UDP},
+        {"FASTBEE_ENABLE_MICRO_ROS_SERIAL", "microRosSerial", FASTBEE_ENABLE_MICRO_ROS_SERIAL},
+        {"FASTBEE_ENABLE_MICRO_ROS_SCALAR", "microRosScalar", FASTBEE_ENABLE_MICRO_ROS_SCALAR},
+        {"FASTBEE_ENABLE_MICRO_ROS_MOTION", "microRosMotion", FASTBEE_ENABLE_MICRO_ROS_MOTION},
+        {"FASTBEE_ENABLE_MICRO_ROS_SENSORS", "microRosSensors", FASTBEE_ENABLE_MICRO_ROS_SENSORS},
+        {"FASTBEE_ENABLE_MICRO_ROS_ODOMETRY", "microRosOdometry", FASTBEE_ENABLE_MICRO_ROS_ODOMETRY},
+        {"FASTBEE_ENABLE_MICRO_ROS_SCAN", "microRosScan", FASTBEE_ENABLE_MICRO_ROS_SCAN}
     };
     for (const auto& feature : customOnly) {
         const std::string name = feature.name;
         TEST_ASSERT_EQUAL_INT_MESSAGE(0, feature.value, feature.name);
-        TEST_ASSERT_TRUE_MESSAGE(extensions.find(std::string(feature.key) + ": '" + name + "'") != std::string::npos,
-                                 "custom extension must have a named build switch");
+        const auto products = readProjectFile("scripts/product-profiles.js");
+        if (name == "FASTBEE_ENABLE_ROBOT_PREVIEW") {
+            const auto selector = readProjectFile("scripts/configure-build-features.js");
+            TEST_ASSERT_TRUE_MESSAGE(products.find("const previewMacro = '" + name + "'") != std::string::npos &&
+                                     selector.find(std::string(feature.key) + ": products.previewMacro") != std::string::npos &&
+                                     flags.find("!CHIP_IS_ESP32S3") != std::string::npos,
+                                     "robot preview must require a dedicated S3 build switch");
+        } else if (name == "FASTBEE_ENABLE_ROBOT_CONSOLE") {
+            TEST_ASSERT_TRUE_MESSAGE(products.find("const consoleMacro = '" + name + "'") != std::string::npos,
+                                     "robot console must use a derived flag");
+        } else if (products.find(std::string(feature.key) + ": '" + name + "'") != std::string::npos) {
+            TEST_ASSERT_TRUE_MESSAGE(flags.find("!CHIP_IS_ESP32S3") != std::string::npos &&
+                                     flags.find("FASTBEE_ENABLE_ROBOT_CONSOLE") != std::string::npos,
+                                     "robot capabilities must be limited to custom S3 builds");
+        } else {
+            TEST_ASSERT_TRUE_MESSAGE(extensions.find(std::string(feature.key) + ": '" + name + "'") != std::string::npos,
+                                     "custom extension must have a named build switch");
+        }
         std::istringstream ini(pio);
         std::string setting;
         while (std::getline(ini, setting)) {

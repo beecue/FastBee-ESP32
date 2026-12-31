@@ -3,6 +3,8 @@
 // Capacity alone never authorizes release. Board builds keep separate image keys.
 const official = Object.freeze(Object.keys(require('../idf/libraries.json')).filter(key => key !== 'common'));
 const targets = Object.freeze([...official, 'esp32p4-F16R32', 'esp32p4-F32R32']);
+// Explicit local builds only. Never admit these via automatic FIM matching.
+const development = Object.freeze(['esp32s3-F4R0']);
 // Environment names encode capacity. A hardware profile further restricts
 // compatibility, including when parsing pre-migration image names.
 const profiles = new Map([
@@ -39,7 +41,7 @@ function identity(input, profile = undefined) {
     if (!parts || parts[0] !== env) throw new Error('Invalid build environment: ' + input);
     const [, chip, flash, ram] = parts;
     return { env, chip, flashMb: Number(flash), psramMb: Number(ram), partitionId: flash + 'MB',
-        boardProfile, known: targets.includes(env),
+        boardProfile, known: targets.includes(env) || development.includes(env),
         imageId: variant ? env + '/' + variant : env, approved: !variant && official.includes(env) };
 }
 
@@ -111,4 +113,4 @@ function checkEntry(entry, seen, version = 1) {
     return { ...id, file, name, size: expected.sizeBytes };
 }
 
-module.exports = { identity, environmentFor, targets, official, checkRelease, checkEntry };
+module.exports = { identity, environmentFor, targets, official, development, checkRelease, checkEntry };

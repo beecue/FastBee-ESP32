@@ -6,6 +6,9 @@
 #include "core/ScreenOutputIdentity.h"
 #include "core/NativeOutputDispatch.h"
 #include "core/ChipConfig.h"
+#if FASTBEE_ENABLE_PID_CONTROL
+#include "robot/MotionPwm.h"
+#endif
 #include <esp_timer.h>
 #include <new>
 
@@ -86,6 +89,10 @@ bool PeripheralManager::beginOrdinaryControl(
 }
 
 bool PeripheralManager::ordinaryDigitalClaimedLocked(const String& id) const {
+#if FASTBEE_ENABLE_PID_CONTROL
+    if (FastBee::Robot::MotionPwm::claimed(id.c_str()) ||
+        FastBee::Robot::MotionPwm::protectedOutput(id.c_str())) return true;
+#endif
     const auto runtime = runtimeStates.find(id);
     if (runtime != runtimeStates.end() && runtime->second.ordinaryControl.phase != OC::Phase::Idle)
         return true;
@@ -504,6 +511,10 @@ bool PeripheralManager::submitOrdinaryDigital(
 
 bool PeripheralManager::writeOrdinaryScalarLocked(const String& id,
     FastBee::ScalarOutputCommand command, uint32_t value, const OC::Permit& permit) {
+#if FASTBEE_ENABLE_PID_CONTROL
+    // Ticker producers reach the hardware here without submitOrdinaryScalar.
+    if (!FastBee::Robot::MotionPwm::allowsCommit(id.c_str(), permit)) return false;
+#endif
     const auto config = peripherals.find(id);
     const auto runtime = runtimeStates.find(id);
     if (config == peripherals.end() || runtime == runtimeStates.end() ||
@@ -557,6 +568,12 @@ bool PeripheralManager::submitOrdinaryScalar(const String& id,
     result.evaluated = true;
     RecursiveMutexGuard lock(_mutex, 0);
     if (!lock.isLocked()) { result.reason = "CONTROL_BUSY"; return false; }
+#if FASTBEE_ENABLE_PID_CONTROL
+    if (command != Scalar::Stop && !FastBee::Robot::MotionPwm::allows(id.c_str(), context)) {
+        result.reason = "CONTROL_BUSY";
+        return false;
+    }
+#endif
     const auto config = peripherals.find(id);
     if (config == peripherals.end() || !FastBee::isOrdinaryScalarTarget(config->second) ||
         config->second.pinCount != 1) {

@@ -205,6 +205,23 @@
         // ============ 事件绑定 ============
         setupPeripheralsEvents() {
             if (this._periphEventsBound) return;
+            /* ext:robotAxes:start */
+            const axes = document.getElementById('robot-axes');
+            if (axes) axes.ontoggle = () => {
+                if (!axes.open || axes.dataset.loaded) return;
+                const message = axes.querySelector('[role=status]');
+                message.textContent = '正在加载外设绑定';
+                this._loadModule('robot-axes', () => {
+                    if (!axes.isConnected || !axes.open || axes.dataset.loaded) return;
+                    if (!this.openRobotAxes) {
+                        message.textContent = '加载失败，请收起后重新打开';
+                        return;
+                    }
+                    axes.dataset.loaded = '1';
+                    this.openRobotAxes(axes);
+                });
+            };
+            /* ext:robotAxes:end */
             // 新增外设按钮（页面元素，非模态窗内）
             ['add-peripheral-btn', 'add-gpio-btn'].forEach(id => on(id, 'click', () => this.openPeripheralModal()));
             // 外设过滤器

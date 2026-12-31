@@ -15,6 +15,13 @@
 #include "core/PeriphExecManager.h"
 #include "systems/ConfigTransaction.h"
 #include "core/RuleOutputIdentity.h"
+#if FASTBEE_ENABLE_PID_CONTROL
+#include "robot/MotionRuleTarget.h"
+static_assert(MAX_TRIGGERS_PER_RULE == FastBee::Robot::MotionRuleSlots, "Review PID trigger slots");
+#endif
+#if FASTBEE_ENABLE_CHASSIS && FASTBEE_ENABLE_PCNT && (FASTBEE_ENABLE_MOTOR_CLOSED_LOOP || FASTBEE_ENABLE_ODOMETRY)
+#include "robot/RobotMotionLocal.h"
+#endif
 #include "core/NativeOutputDispatch.h"
 #include "core/ActionReportPayload.h"
 #include "core/PeriphExecRemoteBindings.h"
@@ -2138,6 +2145,25 @@ bool PeriphExecManager::notifyMqttEventPublish(const String& eventId, const Stri
 }
 
 void PeriphExecManager::checkButtonEvents() {
+#if FASTBEE_ENABLE_CHASSIS && FASTBEE_ENABLE_PCNT && (FASTBEE_ENABLE_MOTOR_CLOSED_LOOP || FASTBEE_ENABLE_ODOMETRY)
+    // Single 20 ms local-input task. Neither dispatchAsync nor runOnce can
+    // synthesize a drive edge. Leave the rule lock before motion admission.
+    static FastBee::Robot::RobotMotionRulePort motion;
+    motion.poll(this, [](void* context, const FastBee::Robot::RobotMotionRuleSample& sample) {
+        auto& self = *static_cast<PeriphExecManager*>(context);
+        if (!self._scheduler) return false;
+        MutexGuard lock(self._rulesMutex, 0);
+        if (!lock.isLocked() || self._configurationLoadFailed || self._configurationRestartPending ||
+            self._ruleRuntimeRevision == UINT64_MAX || sample.revision != self._ruleRuntimeRevision ||
+            !FastBee::RuleOutputIdentity::matches(sample.epoch)) return false;
+        for (const auto& entry : self.rules) {
+            const auto& rule = entry.second;
+            if (rule.outputActor == sample.actor)
+                return rule.enabled && rule.runtimeRevision == sample.revision;
+        }
+        return false;
+    });
+#endif
     if (_scheduler) _scheduler->checkButtonEvents();
 }
 
@@ -3273,6 +3299,11 @@ void PeriphExecManager::checkTimerTriggers(unsigned long now, bool modbusAvailab
                 current.tm_hour != c.calendarHour || current.tm_min != c.calendarMinute) continue;
         }
         String rejectionReason;
+#if FASTBEE_ENABLE_PID_CONTROL
+        const uint64_t pidTriggerUs = esp_timer_get_time();
+        const auto pidEpoch = FastBee::RuleOutputIdentity::currentEpoch();
+        uint64_t pidActor = 0;
+#endif
         const bool accepted = dispatchByRuleId(c.id, "", &rejectionReason, {}, c.revision);
         if (!accepted) {
             LOGGER.warningf("[PeriphExec] Timer admission rejected: '%s' (%s)",
@@ -3300,10 +3331,20 @@ void PeriphExecManager::checkTimerTriggers(unsigned long now, bool modbusAvailab
                     it->second.triggers[c.triggerIdx].triggerCount++;
                     FastBee::DailyTriggerState::accept(it->second.triggers,
                         it->second.triggers[c.triggerIdx], c.calendarDay);
+#if FASTBEE_ENABLE_PID_CONTROL
+                    const auto& trigger = it->second.triggers[c.triggerIdx];
+                    if (it->second.enabled && !c.calendarDay &&
+                        trigger.triggerType == static_cast<uint8_t>(ExecTriggerType::TIMER_TRIGGER) &&
+                        trigger.timerMode == 0 && trigger.intervalSec) pidActor = it->second.outputActor;
+#endif
                 }
             }
         }
 
+#if FASTBEE_ENABLE_PID_CONTROL
+        if (pidActor) FastBee::Robot::submitAdmittedPidRule(pidActor, c.revision, pidEpoch, c.triggerIdx,
+            FastBee::Robot::MotionRuleSource::Interval, pidTriggerUs);
+#endif
         LOGGER.infof("[PeriphExec] Timer triggered: '%s'", c.name.c_str());
     }
 }
@@ -3641,10 +3682,17 @@ void PeriphExecManager::dispatchPeriphExecEvent(const String& ruleId, const Stri
 }
 
 void PeriphExecManager::dispatchButtonEventRules(const String& eventId, const String& periphId) {
+#if FASTBEE_ENABLE_PID_CONTROL
+    const uint64_t pidTriggerUs = esp_timer_get_time();
+    const auto pidEpoch = FastBee::RuleOutputIdentity::currentEpoch();
+#endif
     struct MatchedRule {
         String ruleId;
         size_t triggerIndex;
         uint64_t revision;
+#if FASTBEE_ENABLE_PID_CONTROL
+        uint64_t pidActor = 0;
+#endif
     };
     std::vector<MatchedRule> triggeredRules;
 
@@ -3673,6 +3721,9 @@ void PeriphExecManager::dispatchButtonEventRules(const String& eventId, const St
                     rule.name.c_str(), eventId.c_str(), periphId.c_str());
 
                 triggeredRules.push_back({rule.id, triggerIndex, rule.runtimeRevision});
+#if FASTBEE_ENABLE_PID_CONTROL
+                if (!trigger.triggerPeriphId.isEmpty()) triggeredRules.back().pidActor = rule.outputActor;
+#endif
                 break;
             }
         }
@@ -3681,8 +3732,12 @@ void PeriphExecManager::dispatchButtonEventRules(const String& eventId, const St
 
     // 阶段2: 无锁异步分发
     for (const auto& matched : triggeredRules) {
-        dispatchAndCommitTrigger(matched.ruleId, matched.triggerIndex,
-                                 "", "button-event", {}, matched.revision);
+        if (!dispatchAndCommitTrigger(matched.ruleId, matched.triggerIndex,
+                                      "", "button-event", {}, matched.revision)) continue;
+#if FASTBEE_ENABLE_PID_CONTROL
+        if (matched.pidActor) FastBee::Robot::submitAdmittedPidRule(matched.pidActor, matched.revision,
+            pidEpoch, matched.triggerIndex, FastBee::Robot::MotionRuleSource::Button, pidTriggerUs);
+#endif
     }
 }
 

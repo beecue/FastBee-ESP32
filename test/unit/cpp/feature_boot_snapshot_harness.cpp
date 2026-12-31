@@ -14,6 +14,13 @@
 #undef private
 #include "network/FeatureStatusCatalog.h"
 
+#ifndef FASTBEE_ENABLE_ROBOT_CONSOLE
+#define FASTBEE_ENABLE_ROBOT_CONSOLE 0
+#endif
+#ifndef FASTBEE_ENABLE_MICRO_ROS
+#define FASTBEE_ENABLE_MICRO_ROS 0
+#endif
+
 // Registration order stays stable even though the target layout groups aligned
 // fields. In particular, a display buffer can exceed the 16-bit Flash estimate.
 constexpr FastBee::RuntimeFeatureManager::FeatureMeta wideBudget{
@@ -520,6 +527,11 @@ static void highestBitRoundTrip() {
         , "modbusSlave", "uartFrames"
 #elif FASTBEE_ENABLE_LORA_UART
         , "uartFrames", "loraUart"
+#elif FASTBEE_ENABLE_ROBOT_CONSOLE
+        , "robot"
+#if FASTBEE_ENABLE_MICRO_ROS
+        , "microRos"
+#endif
 #endif
     };
     assert(manager.featureCount() == sizeof(order) / sizeof(*order));
@@ -535,6 +547,8 @@ static void highestBitRoundTrip() {
     const char* high = manager.getFeatureAt(31)->key;
 #if FASTBEE_ENABLE_LORA_UART
     assert(manager.setUserEnabled("uartFrames", true));
+#elif FASTBEE_ENABLE_MICRO_ROS
+    assert(manager.setUserEnabled("robot", true));
 #endif
     assert(manager.setUserEnabled(high, true));
     const auto savedState = manager.captureUserConfig();
@@ -543,13 +557,14 @@ static void highestBitRoundTrip() {
     assert(ConfigStorage::getInstance().stored["features"][high]["enabled"] == true);
     assert(manager.setUserEnabled(high, false) && manager.restoreUserConfig(savedState));
     assert(manager.isUserEnabled(high) && manager.isUserEnabled(manager.getFeatureAt(30)->key) ==
-           bool(FASTBEE_ENABLE_LORA_UART));
+           bool(FASTBEE_ENABLE_LORA_UART || FASTBEE_ENABLE_MICRO_ROS));
     manager.bootFeaturesLatched_ = false;
     manager.latchBootFeatures();
-    assert(manager.bootEnabled(31) && manager.bootEnabled(30) == bool(FASTBEE_ENABLE_LORA_UART));
+    assert(manager.bootEnabled(31) &&
+           manager.bootEnabled(30) == bool(FASTBEE_ENABLE_LORA_UART || FASTBEE_ENABLE_MICRO_ROS));
 }
 
-static bool streamedModbusSelection(Manager& manager) {
+static JsonDocument streamedStatus(Manager& manager) {
     FastBee::FeatureStatusCatalog catalog(manager);
     const size_t length = catalog.measureLength();
     std::string response;
@@ -559,6 +574,11 @@ static bool streamedModbusSelection(Manager& manager) {
     }
     JsonDocument output;
     assert(length && response.size() == length && !deserializeJson(output, response));
+    return output;
+}
+
+static bool streamedModbusSelection(Manager& manager) {
+    auto output = streamedStatus(manager);
     auto row = output["data"]["features"][3];
     assert(row["key"] == "modbus" && row["userEnabled"].is<bool>());
     assert(row["userEnabled"] == row["active"]);
@@ -872,7 +892,8 @@ static void radioFeature(const char* key) {
     assert(cancellations == before + 3 && !manager.shouldEnable(key));
 #else
     assert(manager.featureCount() == 30 + FASTBEE_ENABLE_SD_AUDIO + FASTBEE_ENABLE_SD_BACKGROUND +
-           FASTBEE_MODBUS_SLAVE_ENABLE + FASTBEE_ENABLE_UART_FRAMES + FASTBEE_ENABLE_LORA_UART);
+           FASTBEE_MODBUS_SLAVE_ENABLE + FASTBEE_ENABLE_UART_FRAMES + FASTBEE_ENABLE_LORA_UART +
+           FASTBEE_ENABLE_ROBOT_CONSOLE + FASTBEE_ENABLE_MICRO_ROS);
     assert(!manager.setUserEnabled(key, true));
     assert(manager.updateAndSave(request) == Manager::ConfigUpdateResult::NO_VALID_ENTRIES);
     for (bool prior : {true, false}) {
@@ -925,7 +946,7 @@ static void rejectManagedChange(Manager& manager, const char* key, bool enabled)
     assert(manager.captureUserConfig().explicitMask == before.explicitMask);
 }
 
-#if FASTBEE_ENABLE_BLE || FASTBEE_MODBUS_SLAVE_ENABLE || FASTBEE_ENABLE_UART_FRAMES
+#if FASTBEE_ENABLE_BLE || FASTBEE_MODBUS_SLAVE_ENABLE || FASTBEE_ENABLE_UART_FRAMES || FASTBEE_ENABLE_ROBOT_CONSOLE
 static void restartExtension(const char* key, const char* parent) {
     FastBee::useProductionRegistry = true;
     auto& storage = ConfigStorage::getInstance();
@@ -1022,10 +1043,14 @@ static void trimmedExtensions() {
     assert(Manager::isLocalExtension("ble") && !manager.findFeature("ble")->meta.compiled);
     assert(!manager.shouldEnable("ble") && !manager.isUserEnabled("ble"));
     rejectManagedChange(manager, "ble", true);
-    const char* const trimmed[] = {"modbusSlave", "uartFrames", "loraUart", "sdBackground", "sdAudio"};
+    const char* const trimmed[] = {"modbusSlave", "uartFrames", "loraUart", "sdBackground", "sdAudio"
+#if defined(CONFIG_IDF_TARGET_ESP32S3)
+        , "robot", "microRos"
+#endif
+    };
     // Complementary patterns exercise every dormant bit in both directions,
     // including the transition from true to false on a reload of the same manager.
-    for (unsigned mask : {0x15U, 0x0aU}) {
+    for (unsigned mask : {0x55U, 0x2aU}) {
         saved(false);
         storage.stored["features"]["ble"]["enabled"] = true;
         unsigned bit = 1;
@@ -1162,7 +1187,122 @@ static void mediaExtensions() {
 #endif
 #endif
 
+#if FASTBEE_ENABLE_ROBOT_CONSOLE
+static void robotAdmission() {
+    FastBee::useProductionRegistry = true;
+    auto& stored = ConfigStorage::getInstance().stored;
+    saved(false);
+    stored["features"]["robot"]["enabled"] = true;
+    stored["features"]["robot"]["start"] = true;
+    stored["features"]["microRos"]["enabled"] = true;
+    auto& first = freshManager();
+    assert(first.loadConfig() && !first.isUserEnabled("robot") && !first.isUserEnabled("microRos"));
+    const auto& robot = *first.getFeatureAt(30);
+    assert(!robot.defaultEnabled && !robot.dependsOn && !robot.requiresNetwork && robot.requiresRestart);
+    assert(robot.ramB == 20480 && robot.minDramKB == 45);
+    JsonDocument patch;
+    patch["features"]["mdns"]["enabled"] = false;
+#if FASTBEE_ENABLE_MICRO_ROS
+    const auto& ros = *first.getFeatureAt(31);
+    assert(!ros.defaultEnabled && !strcmp(ros.dependsOn, "robot") && ros.requiresRestart);
+    assert(ros.requiresNetwork == bool(FASTBEE_ENABLE_MICRO_ROS_UDP));
+    assert(ros.ramB == 65536 && ros.minDramKB == 109);
+    assert(!first.setUserEnabled("microRos", true));
+    patch["features"]["microRos"]["enabled"] = true;
+    assert(first.updateAndSave(patch) == Manager::ConfigUpdateResult::NO_VALID_ENTRIES);
+    assert(first.isUserEnabled("mdns") && stored["features"]["mdns"]["enabled"] == true);
+    patch["features"]["robot"]["enabled"] = false;
+    assert(first.updateAndSave(patch) == Manager::ConfigUpdateResult::NO_VALID_ENTRIES);
+#else
+    assert(!first.findFeature("microRos") && !first.setUserEnabled("microRos", true));
+    assert(first.matchesDormantExtensionChoice("microRos", true));
+    patch["features"]["microRos"]["enabled"] = false;
+    assert(first.updateAndSave(patch) == Manager::ConfigUpdateResult::NO_VALID_ENTRIES);
+    patch["features"].remove("microRos");
+#endif
+    patch["features"]["robot"]["enabled"] = true;
+    assert(first.updateAndSave(patch) == Manager::ConfigUpdateResult::SAVED);
+    assert(first.hasPendingRestart() && !first.shouldEnable("robot") && !first.shouldEnable("microRos"));
+    assert(stored["features"]["microRos"]["enabled"] == true);
+    auto& live = freshManager();
+    assert(live.loadConfig() && live.shouldEnable("robot") && !live.networkReady());
+#if FASTBEE_ENABLE_MICRO_ROS
+    assert(live.shouldEnable("microRos") == bool(FASTBEE_ENABLE_MICRO_ROS_SERIAL));
+#endif
+    live.setNetworkReady(true);
+    assert(live.shouldEnable("microRos") == bool(FASTBEE_ENABLE_MICRO_ROS));
+    const auto status = streamedStatus(live);
+    const auto rows = status["data"]["features"].as<JsonArrayConst>();
+    assert(rows.size() == 31 + FASTBEE_ENABLE_MICRO_ROS);
+    assert(rows[30]["key"] == "robot" && rows[30]["active"] == true);
+    assert(rows[30]["activeMeaning"] == "admission_only" && rows[30]["instanceObserved"] == false);
+#if FASTBEE_ENABLE_MICRO_ROS
+    assert(rows[31]["key"] == "microRos" && rows[31]["dependsOn"] == "robot");
+    assert(rows[31]["ramB"] == 65536 && rows[31]["active"] == true);
+#endif
+    auto& budget = FastBee::FeatureBudgetRegistry::instance();
+    budget.denied = "robot";
+    live.syncBudgetState();
+    assert(live.isUserEnabled("robot") && !live.shouldEnable("robot") && !live.shouldEnable("microRos"));
+    budget.denied = "microRos";
+    live.syncBudgetState();
+    assert(live.shouldEnable("robot") && !live.shouldEnable("microRos"));
+    budget.denied = nullptr;
+    live.syncBudgetState();
+#if FASTBEE_ENABLE_MICRO_ROS
+    assert(live.shouldEnable("microRos"));
+    live.setNetworkReady(false);
+    assert(live.shouldEnable("robot") && live.shouldEnable("microRos") == bool(FASTBEE_ENABLE_MICRO_ROS_SERIAL));
+    live.setNetworkReady(true);
+    patch.clear();
+    patch["features"]["microRos"]["enabled"] = false;
+    assert(live.updateAndSave(patch) == Manager::ConfigUpdateResult::SAVED);
+    assert(!live.shouldEnable("microRos") && live.shouldEnable("robot"));
+    assert(stored["features"]["microRos"]["enabled"] == false && stored["features"]["robot"]["enabled"] == true);
+#endif
+    FastBee::useProductionRegistry = false;
+}
+#endif
+
 int main() {
+#if FASTBEE_CUSTOM_FEATURES
+#if !FASTBEE_ENABLE_ROBOT_PREVIEW
+    static_assert(Manager::kReasonSlots < 16);
+#endif
+    FastBee::useProductionRegistry = true;
+    Manager first, second;
+    first.generateDefaults();
+    second.generateDefaults();
+    assert(first.count_ == 30 + FASTBEE_ENABLE_ROBOT_CONSOLE + FASTBEE_ENABLE_MICRO_ROS);
+    assert(second.count_ == first.count_);
+    for (size_t i = 0; i < first.count_; ++i) {
+        const auto& feature = first.features_[i];
+        assert(bool(feature.runtimeReason) == feature.meta.compiled);
+        std::string reason = std::string(feature.meta.key) + std::string(120, 'x');
+        first.setRuntimeDisabled(feature.meta.key, reason.c_str());
+        assert(bool(feature.runtimeDisabled) == feature.meta.compiled);
+    }
+    for (size_t i = 0; i < first.count_; ++i) {
+        const auto& feature = first.features_[i];
+        if (!feature.meta.compiled) continue;
+        assert(std::strlen(feature.runtimeReason) == 95);
+        assert(std::string(feature.runtimeReason).find(feature.meta.key) == 0);
+        assert(second.features_[i].runtimeReason[0] == '\0');
+        first.clearRuntimeDisabled(feature.meta.key);
+        assert(feature.runtimeReason[0] == '\0');
+    }
+#if !FASTBEE_ENABLE_ROBOT_PREVIEW
+    assert(!first.setUserEnabled("modbus", true));
+    JsonDocument mixed;
+    mixed["features"]["ds18b20"]["enabled"] = true;
+    mixed["features"]["modbus"]["enabled"] = true;
+    assert(!first.updateFromJson(mixed) && !first.isUserEnabled("ds18b20"));
+    first.findFeature("modbus")->userEnabled = true; // an existing dormant choice
+    assert(first.updateFromJson(mixed) && first.isUserEnabled("ds18b20"));
+    assert(first.isUserEnabled("modbus") && !first.shouldEnable("modbus"));
+#endif
+    FastBee::useProductionRegistry = false;
+#endif
     transactionAdmission();
     managedFeatureRoundTrip();
     highestBitRoundTrip();
@@ -1192,6 +1332,12 @@ int main() {
 #elif FASTBEE_ENABLE_LORA_UART
     restartExtension("uartFrames", nullptr);
     restartExtension("loraUart", "uartFrames");
+#elif FASTBEE_ENABLE_ROBOT_CONSOLE
+    restartExtension("robot", nullptr);
+#if FASTBEE_ENABLE_MICRO_ROS
+    restartExtension("microRos", "robot");
+#endif
+    robotAdmission();
 #elif !FASTBEE_ENABLE_WIFI_CSI && !FASTBEE_ENABLE_ESP_NOW
     trimmedExtensions();
 #endif

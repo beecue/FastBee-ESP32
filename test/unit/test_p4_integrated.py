@@ -189,9 +189,12 @@ int main(){
     def test_p4_media_bursts_are_bounded(self):
         text = (ROOT / 'include/camera/gb/Endpoint.h').read_text(encoding='utf-8')
         guard = '#if FASTBEE_HIWONDER_CAMERA_TRIAL && defined(ESP_PLATFORM)'
+        self.assertEqual(text.count('.markVideo()'), 1)
+        self.assertIn('if (mediaOpen_) media_.markVideo();', text)
+        udp = (ROOT / 'include/camera/gb/Udp.h').read_text(encoding='utf-8')
+        mark = udp.split('void markVideo() {', 1)[1].split('    }', 1)[0]
         code = text.split('const bool result = dialog_.pump', 1)[1]
-        body = code.split(guard, 1)[1].split('#endif', 1)[0]
-        end = code.split('#endif', 1)[1].split('});', 1)[0]
+        body, end = code.split(guard, 1)[1].split('#endif', 1)[0].split('#else', 1)
         self.assertIn('registered(clock()) && peerCurrent() && media_.write(bytes, n)', end)
         with tempfile.TemporaryDirectory(dir=ROOT / 'tmp') as folder:
             cpp = Path(folder) / 'burst.cpp'
@@ -200,22 +203,58 @@ int main(){
 #include <cassert>
 #include <cstdint>
 #define pdMS_TO_TICKS(n) (n)
+enum { IPPROTO_IP=0, IP_TOS=1 };
+static int marked=0;
+int setsockopt(int fd, int level, int option, const char* tos, unsigned length) {
+    assert(fd==7 && level==IPPROTO_IP && option==IP_TOS);
+    assert(*reinterpret_cast<const int*>(tos)==136 && length==sizeof(int));
+    ++marked;
+    return -1;
+}
 int main() {
-    bool firstPacket=true, allowed=true;
+    int Invalid=-1, socket_=Invalid;
+    auto markVideo=[&](){
+""" + mark + """
+    };
+    markVideo();
+    assert(!marked);
+    socket_=7;
+    markVideo();
+    assert(marked==1 && socket_==7);
+    bool firstPacket=true, allowed=true, paced_=false;
     uint32_t firstAt=0, now=UINT32_MAX-1;
+    uint32_t lastPacket_=0, mediaAccepted_=0, mediaRejected_=0, mediaTimeouts_=0;
+    struct Socket {
+        bool accept=true;
+        bool write(const uint8_t*, unsigned) { return accept; }
+    } media_;
+    const uint8_t bytes[]={0};
+    const unsigned n=sizeof(bytes);
     auto clock=[&](){return now;};
-    auto vTaskDelay=[&](uint32_t ticks){assert(ticks==8);now+=ticks;};
+    auto registered=[&](uint32_t t){assert(t==now);return true;};
+    auto peerCurrent=[&](){return allowed;};
+    bool revoke=false;
+    unsigned delay=0;
+    auto vTaskDelay=[&](uint32_t ticks){delay=ticks;now+=ticks;if(revoke)allowed=false;};
     auto send=[&](){
 """ + body + """
-        return allowed;
     };
     assert(send() && now==UINT32_MAX-1);
-    assert(send() && now==6);
-    allowed=false;
-    assert(!send());
+    assert(send() && now==10 && delay==12);
+    now=firstAt+96;
+    assert(send() && delay==8 && now==firstAt+104);
+    firstPacket=true;
+    const auto prior=now;
+    assert(send() && delay==8 && now==prior+8 && now==firstAt);
+    revoke=true;
+    assert(!send() && mediaAccepted_==4 && !mediaRejected_);
+    revoke=false;
     allowed=true;
     now=firstAt+232;
-    assert(!send());
+    assert(!send() && mediaTimeouts_==1);
+    firstPacket=true;
+    media_.accept=false;
+    assert(!send() && mediaRejected_==1 && mediaAccepted_==4);
 }
 """, encoding='utf-8')
             subprocess.run(['g++', '-std=c++17', '-Wall', '-Werror', str(cpp), '-o', str(exe)],

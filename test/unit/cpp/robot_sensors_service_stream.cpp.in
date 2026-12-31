@@ -1,0 +1,63 @@
+#include "core/FeatureFlags.h"
+#include "systems/ConfigStorage.h"
+#include <cerrno>
+#include <cstring>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <algorithm>
+
+// Compile the storage method itself. Replace only the mounted VFS calls.
+namespace {
+struct TestMount { const char* mountpoint() const { return "/fixture"; } } LittleFS;
+namespace FileSystem { constexpr char PROTOCOL_CONFIG_FILE[] = "/config/protocol.json"; }
+auto& store = ConfigStorage::getInstance();
+const std::string* file = nullptr;
+size_t at = 0;
+int testOpen(const char* name, int mode) {
+    assert(!file && !store.openHandles && mode == O_RDONLY);
+    const bool backup = !std::strcmp(name, "/fixture/config/robot-sensors.json.bak");
+    assert(backup || !std::strcmp(name, "/fixture/config/robot-sensors.json"));
+    if (backup) ++store.backupReads;
+    else { ++store.reads; ++store.streamReads; }
+    assert(minimumInternal >= store.openLowDrop);
+    minimumInternal -= store.openLowDrop;
+    const auto& data = backup ? store.backup : store.primary;
+    if (store.unavailable || data.empty()) {
+        errno = store.unavailable ? EIO : ENOENT;
+        return -1;
+    }
+    file = &data;
+    at = 0;
+    assert(freeInternal >= store.readPressure && largestInternal >= store.readPressure);
+    freeInternal -= store.readPressure;
+    largestInternal -= store.readPressure;
+    ++store.openHandles;
+    return 7;
+}
+int testStat(int fd, struct stat* st) {
+    assert(fd == 7 && file);
+    if (store.failStat) return -1;
+    st->st_size = file->size();
+    st->st_mode = S_IFREG;
+    return 0;
+}
+int testRead(int fd, void* bytes, size_t count) {
+    assert(fd == 7 && file && count && count <= 64);
+    if (at >= store.shortAt) return -1;
+    if (at == file->size()) return store.grow ? 1 : 0;
+    const auto n = std::min({count, store.chunk, file->size() - at, store.shortAt - at});
+    std::memcpy(bytes, file->data() + at, n);
+    at += n;
+    return static_cast<int>(n);
+}
+int testClose(int fd) {
+    assert(fd == 7 && file && store.openHandles == 1);
+    file = nullptr;
+    --store.openHandles;
+    freeInternal += store.readPressure;
+    largestInternal += store.readPressure;
+    return store.failClose ? -1 : 0;
+}
+}
+
+@PRODUCTION@

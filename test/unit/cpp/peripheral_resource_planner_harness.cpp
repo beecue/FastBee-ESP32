@@ -934,7 +934,104 @@ void testClassicPsramIsNeverAnAcknowledgableOutput() {
 
 }  // namespace
 
+static void testCapacityBoundaries() {
+    PreflightResult result;
+    PeripheralResourcePlanner planner(getEsp32S3Profile(), {}, result);
+    ResourceClaim claim;
+    claim.kind = ResourceKind::CONTROL_OUTPUT;
+    claim.ownerId = "original";
+    claim.state = ClaimState::ACTIVE;
+    for (size_t i = 0; i < 160; ++i) {
+        claim.unit = i;
+        assert(planner.addClaim(claim));
+    }
+    assert(result.allowed && result.claimCount == 160);
+    claim.unit = 160;
+    assert(!planner.addClaim(claim) && result.claimsTruncated && result.claimCount == 160);
+    result.reset();
+    claim.state = ClaimState::DORMANT;
+    for (size_t i = 0; i < 49; ++i) {
+        claim.unit = i;
+        claim.ownerId = "original";
+        assert(planner.addClaim(claim));
+        claim.ownerId = "other";
+        if (i < 48) assert(planner.addClaim(claim));
+        else assert(!planner.addClaim(claim));
+    }
+    assert(result.issueCount == 48 && result.issuesTruncated && !result.allowed);
+}
+
+#if FASTBEE_ENABLE_ROBOT_PREVIEW
+static void testRobotResources() {
+    const BoardProfile& board = getEsp32S3Profile();
+    PreflightResult result;
+    PeripheralResourcePlanner planner(board, {}, result);
+    auto& leases = RobotResourceLeases::instance();
+    RobotResourceLeases::Handle handles[10], other;
+    ResourceClaim c;
+    c.ownerId = "wheel";
+    c.state = ClaimState::ACTIVE;
+    c.kind = ResourceKind::PCNT_UNIT;
+    ResourceClaim request[] = {c, c};
+    RobotResourceLeases::Group group;
+    assert(!leases.acquireGroup(board, request, 2, 1, group));
+    assert(!group.count && leases.state(0) == RobotResourceLeases::State::Free);
+    assert(!leases.acquireGroup(board, request, 11, 1, group));
+    request[1].kind = ResourceKind::MCPWM_OPERATOR;
+    assert(leases.acquireGroup(board, request, 2, 1, group) && group.count == 2);
+    assert(!leases.acquireGroup(board, request, 2, 2, group));
+    for (uint8_t i = 0; i < group.count; ++i) {
+        assert(leases.beginRelease(group.handles[i]));
+        assert(leases.finishRelease(group.handles[i], true));
+    }
+    for (uint8_t i = 0; i < 10; ++i) {
+        c.kind = i < 4 ? ResourceKind::PCNT_UNIT : ResourceKind::MCPWM_OPERATOR;
+        c.unit = i < 4 ? i : (i - 4) / 3;
+        c.index = i < 4 ? 0 : (i - 4) % 3;
+        assert(planner.addClaim(c));
+        assert(leases.acquire(board, c, i + 1, handles[i]));
+        assert(handles[i].slot == i && leases.accepts(handles[i]));
+        assert(!leases.acquire(board, c, 12, other));
+    }
+    assert(!planner.addClaim(c) && result.hasIssue(PreflightIssueCode::ROBOT_RESOURCE_BUSY));
+    c.index = 3;
+    assert(!planner.addClaim(c) && result.hasIssue(PreflightIssueCode::ROBOT_RESOURCE_INVALID));
+    assert(!leases.acquire(board, c, 1, other));
+    c.kind = ResourceKind::PCNT_UNIT;
+    c.index = 0;
+    c.unit = 4;
+    assert(!leases.acquire(board, c, 1, other));
+    c.unit = 0;
+    assert(!leases.acquire(getEsp32ModuleProfile(), c, 1, other));
+    auto stale = handles[0];
+    auto wrong = stale;
+    wrong.owner = 3;
+    assert(!leases.beginRelease(wrong) && !leases.finishRelease(stale, true));
+    for (int i = 0; i < 100; ++i) {
+        const auto previous = handles[0];
+        assert(leases.beginRelease(previous) && !leases.accepts(previous));
+        assert(!leases.acquire(board, c, 1, other));
+        assert(leases.finishRelease(previous, true));
+        assert(leases.acquire(board, c, 1, handles[0]));
+        assert(!leases.accepts(previous) && !leases.beginRelease(stale));
+        assert(!leases.finishRelease(previous, true));
+    }
+    assert(leases.beginRelease(handles[0]));
+    assert(!leases.finishRelease(handles[0], false));
+    assert(leases.state(0) == RobotResourceLeases::State::Quarantined);
+    assert(!leases.acquire(board, c, 1, other) && !leases.accepts(handles[0]));
+    auto& restarted = RobotResourceLeases::instance();
+    assert(!restarted.accepts(stale) && !restarted.acquire(board, c, 1, other));
+    assert(restarted.state(0) == RobotResourceLeases::State::Quarantined);
+    assert(leases.accepts(handles[1]));
+}
+#endif
+
 int main() {
+    testCapacityBoundaries();
+#if FASTBEE_ENABLE_ROBOT_PREVIEW
+    testRobotResources();
+#endif
     testClassicPsramIsNeverAnAcknowledgableOutput();
     testBoardProfiles();
     testC3ProfileAndPreflight();

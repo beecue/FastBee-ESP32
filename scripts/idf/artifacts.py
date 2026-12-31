@@ -5,11 +5,26 @@ import re
 import sys
 from datetime import datetime
 
-from build import IMAGES, board_profile
+from build import IMAGES, _micro_ros, board_profile
 from compare import pio_options, project_define
 from compare_images import inspect_images
-from entry import (HERE, ROOT, TARGETS, digest, inputs, local, read,
+from entry import (BUILD_TARGETS, DEVELOPMENT_TARGETS, HERE, ROOT, digest, inputs, local, read,
                    require_lock, sha, tree, verify_files)
+
+
+def check_robot_package(base, env, built, baseline):
+    # Archive-only runs may happen after the isolated PIO tree was deleted.
+    # Only a ROS image needs the current external SDK and its manifest pin.
+    if built["defines"].get("FASTBEE_ENABLE_MICRO_ROS") != "1":
+        if "microRosSha256" in baseline or "microRosSha256" in built:
+            raise ValueError("Unexpected micro-ROS package receipt")
+        return None
+    ros = _micro_ros(env, built["defines"], base / "pio")
+    pin = ros["sha256"]
+    if (baseline.get("microRosSha256") != pin or built.get("microRosSha256") != pin
+            or read(base / "idf/c0.lock.json").get("microRos") != pin):
+        raise ValueError("IDF and PlatformIO micro-ROS receipts differ")
+    return pin
 
 
 def check_build(base, env, source, receipt, report):
@@ -78,7 +93,7 @@ def check_build(base, env, source, receipt, report):
     flags, defines = pio_options(base / "pio")
     if not defines or defines != {k: v for k, v in built["defines"].items() if project_define(k)}:
         raise ValueError("Build capability definitions differ")
-    return flags
+    return flags, check_robot_package(base, env, built, baseline)
 
 
 def check_images(base, latest, env, flags, report):
@@ -105,7 +120,7 @@ def check_images(base, latest, env, flags, report):
 
 def resolve(env):
     require_lock()
-    if env not in TARGETS:
+    if env not in BUILD_TARGETS:
         raise ValueError("Unknown firmware target")
     folder = local(ROOT / "artifacts/idf" / env)
     receipt = read(local(folder / "latest.json"))
@@ -141,7 +156,7 @@ def resolve(env):
     if (report["source"] != source or report["env"] != env or
             report["frameworks"] != status["frameworks"]):
         raise ValueError("Comparison identity mismatch")
-    flags = check_build(base, env, source, receipt, report)
+    flags, pin = check_build(base, env, source, receipt, report)
     expected = check_images(base, latest, env, flags, report)
     if (inputs(ROOT) != manifest or
             status["analysis"] != {p.name: sha(p) for p in HERE.glob("compare*.py")}):
@@ -152,7 +167,14 @@ def resolve(env):
                  ota=idf / "ota_data_initial.bin", elf=idf / "firmware.elf",
                  map=idf / "firmware.map", manifest=pio / "manifest.json", www=pio / "www",
                  merged=latest / "idf-factory-with-fs.bin", compare=latest / "compare.json")
-    return dict(env=env, source=source, build=stamp, run=base, sha256=expected, **paths)
+    result = dict(env=env, source=source, build=stamp, run=base, sha256=expected, **paths)
+    if env in DEVELOPMENT_TARGETS:
+        if read(paths["manifest"]).get("developmentOnly") is not True:
+            raise ValueError("Missing development-only PlatformIO manifest")
+        result["developmentOnly"] = True
+    if pin:
+        result["microRosSha256"] = pin
+    return result
 
 
 if __name__ == "__main__":

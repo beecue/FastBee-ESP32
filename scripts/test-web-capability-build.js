@@ -45,7 +45,26 @@ const unprofiledBleFlags = [
 assert.throws(() => capabilitiesFromBuildFlags(unprofiledBleFlags, 'synthetic-ble-only'),
     /设备扩展要求独立通用板/);
 
+function robotCase(mode = 'preview') {
+    const ros = mode === 'telemetry';
+    const environment = ros ? 'esp32s3-F16R8' : 'esp32s3-F8R0';
+    const { plan } = require('./configure-build-features');
+    const { resolveBuildFlagsFromIni, PLATFORMIO_INI } = require('./web-profile');
+    const original = plan(fs.readFileSync(PLATFORMIO_INI, 'utf8'), [environment, '--reset']).text;
+    const product = plan(original, [environment, '--product']).text;
+    const options = ros ? ['--robot-dev', '--on', 'microRos,microRosUdp,microRosScalar'] :
+        ['--on', mode === 'preview' ? 'robotPreview' : 'dcMotor,pcnt,pidControl,motorClosedLoop,chassis,odometry'];
+    const preview = plan(product, [environment, ...options]).text;
+    return { environment, buildFlags: resolveBuildFlagsFromIni(preview, environment).buildFlags,
+        expected: {robotPreview: true, modbus: true, logViewer: false,
+            ...(mode === 'preview' ? {} : {robotConsole: true, [ros ? 'microRos' : 'chassis']: true})},
+        expectedRequestConcurrency: ros ? 2 : 1 };
+}
+
 const CASES = [
+    robotCase(),
+    robotCase('local'),
+    robotCase('telemetry'),
     {
         environment: 'esp32s3-F16R8',
         expected: { ota: true, irRemote: true, rfLearn: true,
@@ -417,7 +436,12 @@ function verifyCase({ environment, expected, buildFlags, expectedRequestConcurre
         const app = {};
         const context = vm.createContext({ AppState: app });
         for (const name of moduleSequences['screen-panel']) {
-            vm.runInContext(readGzipText(`js/modules/${name}.js`), context, { filename: name });
+            const editor = readGzipText(`js/modules/${name}.js`);
+            if (name !== 'screen-panel-geometry') {
+                assert.strictEqual(editor.includes('robot.hold'), !!manifest.compiledCapabilities.chassis,
+                    environment + ': dedicated drive card must follow chassis selection');
+            }
+            vm.runInContext(editor, context, { filename: name });
             if (name === 'screen-panel-model') {
                 app._screenPanelModelHelpers = new Proxy(app._screenPanelModelHelpers, {
                     get(target, key) {
@@ -463,6 +487,25 @@ function verifyCase({ environment, expected, buildFlags, expectedRequestConcurre
             `${environment}: effects extension must register with ModuleLoader`);
     }
     const chunk3 = readGzipText('js/chunk-3-state.js');
+    const robot = manifest.compiledCapabilities.robotPreview === true;
+    assert.strictEqual(chunk3.includes('robot-page'), robot, environment + ': robot route');
+    assert.strictEqual(readGzipText('index.html').includes('data-page="robot"'), robot);
+    const consoleEnabled = manifest.compiledCapabilities.robotConsole === true;
+    assert.strictEqual(chunk3.includes('loadRobotPage'), consoleEnabled);
+    assert.deepStrictEqual(moduleSequences.robot, consoleEnabled ? ['robot'] : undefined);
+    assert(!fs.existsSync(path.join(WWW_DIR, 'pages/robot-console.html.gz')));
+    if (consoleEnabled) {
+        const html = readGzipText('pages/robot.html');
+        const js = readGzipText('js/modules/robot.js');
+        assert(html.includes('id="robot-page"') && html.includes('id="rb-manage"'));
+        assert.strictEqual(html.includes('id="rb-acquire"'), !!manifest.compiledCapabilities.chassis);
+        assert.strictEqual(html.includes('id="rb-agent"'), !!manifest.compiledCapabilities.microRos);
+        assert(js.includes('loadRobotPage'));
+    } else if (robot) {
+        const html = readGzipText('pages/robot.html');
+        assert(html.includes('id="robot-page"') && html.includes('只读预览') && html.includes('运动状态未知'));
+        assert(!/(?:<button|<script|<input|<form|data-action|\/api\/|on(?:click|load)=)/i.test(html));
+    }
     const camera = environment === 'synthetic-camera';
     assert.strictEqual(manifest.compiledCapabilities.camera, camera);
     assert.deepStrictEqual(moduleSequences.camera, camera ? ['camera'] : undefined);

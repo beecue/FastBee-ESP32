@@ -19,15 +19,16 @@ const source = fs.readFileSync('web-src/modules/runtime/protocol/protocol-config
         const app = {
             _protocolConfig: { compact: true, modbusRtu: { enabled: true, master: {} } },
             _setValue(id, value) { field(id).value = String(value); },
+            _setText(id, value) { field(id).textContent = String(value); },
             _setCheckbox(id, value) { field(id).checked = value; },
             _loadUartPeripherals(id) { field('rtu-peripheral-id').value = id; },
             onModbusModeChange() {}, _loadModbusDevices() {}, _onTransferTypeChange() {},
             refreshMasterStatus() {}, _startMasterStatusRefresh() {}, applyDeveloperModeState() {},
             guardDeveloperModeAction: () => true, _getProtocolName: () => 'Modbus'
         };
-        const sandbox = { AppState: app, window: {}, console,
-            // The standard master form omits the optional slave-role selector.
-            document: { getElementById: id => id === 'modbus-rtu-form' || id === 'rtu-role' ? null : field(id) },
+        const sandbox = { AppState: app, window: {}, console, setTimeout, clearTimeout,
+            // A lookup must not create optional role fields or live status widgets.
+            document: { getElementById: id => fields.get(id) ?? null },
             Notification: { success() {}, warning(message) { throw Error(message); }, error(message) { throw Error(message); } },
             apiGet: async (url, params) => {
                 assert.equal(url, '/api/protocol/config');

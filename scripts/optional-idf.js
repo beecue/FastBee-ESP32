@@ -6,12 +6,14 @@ const { runNodeScriptUnderFirmwareLock } = require('./firmware-build-lock-runner
 
 const root = path.resolve(__dirname, '..');
 const targets = Object.keys(require('./idf/libraries.json')).filter(name => name !== 'common');
+const developmentTargets = Object.keys(require('./idf/development.json'));
+const buildTargets = [...targets, ...developmentTargets];
 
 function main(args) {
     const [mode, env] = args;
     if (mode === 'prepare' ? args.length !== 1 :
-        !['build', 'compare'].includes(mode) || args.length !== 2 || !targets.includes(env)) {
-        throw new Error('Unsupported IDF target. Choose one of ' + targets.join(', '));
+        !['build', 'compare'].includes(mode) || args.length !== 2 || !buildTargets.includes(env)) {
+        throw new Error('Unsupported IDF target. Choose one of ' + buildTargets.join(', '));
     }
     const rc = runNodeScriptUnderFirmwareLock({
         label: 'optional-idf-' + mode, environment: env || '', scriptArguments: args

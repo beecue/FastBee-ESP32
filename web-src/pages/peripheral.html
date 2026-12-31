@@ -1,5 +1,15 @@
 <!-- 外设配置页面 -->
 <div id="peripheral-page" class="page page-layout-flat">
+    <!-- ext:robotAxes:start -->
+    <details class="fb-card" id="robot-axes">
+        <summary class="fb-card-header">机器人外设绑定</summary>
+        <div class="fb-card-body">
+            <p>按板卡的通道编号填写。保存仅更新草案，不会驱动电机。</p>
+            <div id="robot-axes-form"></div>
+            <p role="status" id="robot-axes-result"></p>
+        </div>
+    </details>
+    <!-- ext:robotAxes:end -->
     <div class="fb-card">
         <div class="fb-card-header fb-card-header-toolbar fb-data-toolbar">
             <div class="fb-data-toolbar-leading">

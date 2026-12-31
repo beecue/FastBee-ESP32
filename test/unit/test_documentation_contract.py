@@ -13,7 +13,7 @@ DOCS_INDEX = (ROOT / "docs" / "README.md").read_text(encoding="utf-8")
 PACKAGE = json.loads((ROOT / "package.json").read_text(encoding="utf-8"))
 
 
-def release_environments():
+def firmware_environments():
     return [
         name
         for name in re.findall(r"^\[env:([^\]]+)\]\s*$", PLATFORMIO, re.MULTILINE)
@@ -23,13 +23,22 @@ def release_environments():
 
 class DocumentationContractTests(unittest.TestCase):
     def test_readmes_list_every_release_environment(self):
-        environments = release_environments()
+        registry = json.loads((ROOT / "scripts/idf/libraries.json").read_text(encoding="utf-8"))
+        environments = [name for name in registry if name != "common"]
         self.assertEqual(10, len(environments))
+        self.assertNotIn("esp32s3-F4R0", environments)
+        self.assertCountEqual(firmware_environments(), [*environments, "esp32s3-F4R0"])
         for environment in environments:
             with self.subTest(environment=environment, language="zh"):
                 self.assertIn(f"`{environment}`", README_ZH)
             with self.subTest(environment=environment, language="en"):
                 self.assertIn(f"`{environment}`", README_EN)
+
+    def test_readmes_document_the_separate_development_targets(self):
+        for readme in (README_ZH, README_EN):
+            prose = "\n".join(line for line in readme.splitlines() if not line.lstrip().startswith("|"))
+            for target in ("esp32s3-F4R0", "esp32s3-F4R0-ros", "esp32s3-F4R2-ros"):
+                self.assertIn(f"`{target}`", prose)
 
     def test_readmes_describe_the_effective_feature_gate(self):
         gate = re.compile(

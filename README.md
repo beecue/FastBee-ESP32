@@ -59,6 +59,8 @@ flowchart LR
 
 项目按主控和容量命名，共 5 个系列、12 个环境。另两项为板级验证中的 ESP32-P4 目标，暂不提供常规下载。幻尔 P4+C5 对应 `esp32p4-F16R32`，微雪 7B 和 7B-C 对应 `esp32p4-F32R32`。其他 P4+C6 需实测容量后选型。联网芯片不决定主控容量。
 
+**独立开发目标**　`esp32s3-F4R0` 面向 4 MiB Flash、无 PSRAM 的通用 S3，保留零代码配置。`esp32s3-F4R0-ros` 与亚博四电机版 `esp32s3-F4R2-ros` 为单独的串口遥测候选。三者都不提供常规下载。需要机器人管理页和本地驾驶时，参见[分档方案](docs/micro-ros-robot-peripherals-plan-20261231.md)与[构建限制](docs/robot-micro-ros-build.md)。
+
 OSPTek 4 Pro 使用 `esp32s3-F16R8` 和 `osptek-touch-lcd-4-pro` 硬件档案。旧环境名可用于识别原镜像。烧录时还须匹配分区、PSRAM 总线、屏幕、触摸、音频和板卡修订，不能直接刷入同容量通用镜像。
 
 4MB 环境使用单 app 分区，因此不提供 OTA；8MB/16MB 环境使用 `app0/app1` A/B 分区。`esp32-F4R0`、`esp32c3-F4R0`、`esp32c6-F4R0` 和 `esp32c6-F8R0` 不编译以太网与 4G；其他环境仍需对应硬件和运行时开关。编译/用户开关查看 `/api/features/status`，最终运行状态查看 `/api/system/status`。
@@ -135,6 +137,8 @@ powershell -ExecutionPolicy Bypass -File scripts\deploy.ps1 -Env "<env>" -Port "
 
 **编译时**，按[两级功能选择](scripts/README.md#两级功能选择)核对固件和 Web 的裁剪范围。`configure:features` 默认只预览，加上 `--write` 才会修改指定环境。SD 媒体、只读 Modbus 从站、串口透传和 BLE 配网的适用板卡见[可选扩展](docs/optional-device-features.md)，定制镜像需单独验证。
 
+使用 `npm run configure:features -- esp32c3-F4R0 --product` 可预览[逐芯片精简候选](docs/micro-ros-robot-peripherals-plan-20261231.md#chips)。切换镜像前请核对正在使用的外设、协议和规则。四档通用 S3 另有只读 `robotPreview` 页面供开发验证，尚未提供机器人控制与 micro-ROS 通信。
+
 **运行时**，`features.json` 保存用户选择。Web 服务和本地域名服务出厂默认启用，其他可选功能默认关闭。首次加载旧版配置时，固件保留已有选择并补全缺失项。关闭运行时开关不会缩小固件体积。
 
 MCP 配置入口由编译能力 `mcpConfigBridge` 提供。出厂 MCP 地址为 `https://ca.fastbee.cn`，不内置 token、配对码、模型 Key 或设备凭据。设备端已移除 `aiAssistant` 运行时开关。
@@ -185,8 +189,7 @@ P4 和带 PSRAM 的 S3 可定制编译 LVGL 9.2.2，复用分条缓冲区和中�
 <br/><sub>通过 DHT11 传感器采集环境温湿度，OLED 屏实时显示，超限自动触发报警规则。</sub>
 </td>
 <td align="center" width="33%">
-<a href="https://www.fastbee.cn/doc/device/v2/examples/hardware-showcase.html"><img src="./images/device.png" alt="ESP32 Modbus" width="100%"/></a>
-<br/><a href="https://www.fastbee.cn/doc/device/v2/examples/hardware-showcase.html"><b>ESP32 实现 Modbus 监测和控制</b></a>
+<a href="https://www.fastbee.cn/doc/device/v2/examples/hardware-showcase.html"><b>ESP32 实现 Modbus 监测和控制</b></a>
 <br/><sub>ESP32 物联网终端通过RS485接口采集 Modbus RTU 从站数据，实现工业传感器监测和控制。</sub>
 </td>
 </tr>

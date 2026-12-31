@@ -541,6 +541,14 @@ bool PeripheralResourcePlanner::claimConflicts(
     compatibleShare = false;
     code = PreflightIssueCode::DORMANT_RESOURCE_CONFLICT;
     if (!claimIdentityMatches(existing, candidate)) return false;
+#if FASTBEE_ENABLE_ROBOT_PREVIEW
+    // A second declaration cannot share a physical unit, even for one wheel.
+    if (candidate.kind == ResourceKind::PCNT_UNIT || candidate.kind == ResourceKind::MCPWM_OPERATOR) {
+        if (existing.index != candidate.index) return false;
+        code = PreflightIssueCode::ROBOT_RESOURCE_BUSY;
+        return true;
+    }
+#endif
     if (sameText(existing.ownerId, candidate.ownerId)) return false;
 
     switch (candidate.kind) {
@@ -626,7 +634,88 @@ bool PeripheralResourcePlanner::claimConflicts(
     }
 }
 
+#if FASTBEE_ENABLE_ROBOT_PREVIEW
+uint8_t RobotResourceLeases::slotFor(const BoardProfile& board, const ResourceClaim& claim) {
+    if (board.id != BoardProfileId::ESP32_S3_GENERIC || !claim.ownerId || !*claim.ownerId ||
+        claim.shareMode != ResourceShareMode::EXCLUSIVE) return capacity;
+    if (claim.kind == ResourceKind::PCNT_UNIT && claim.index == 0 && claim.unit < 4 &&
+        claim.unit < board.resources.pcntUnitCount && board.resources.pcntChannelsPerUnit >= 2)
+        return claim.unit;
+    if (claim.kind == ResourceKind::MCPWM_OPERATOR && claim.unit < 2 && claim.index < 3)
+        return 4 + claim.unit * 3 + claim.index;
+    return capacity;
+}
+
+bool RobotResourceLeases::acquire(const BoardProfile& board, const ResourceClaim& claim,
+                                  uint32_t owner, Handle& handle) {
+    const uint8_t id = slotFor(board, claim);
+    if (id >= capacity || !owner || claim.state != ClaimState::ACTIVE) return false;
+    Slot& slot = slots_[id];
+    if (slot.state != State::Free || slot.generation == UINT32_MAX) return false;
+    slot.owner = owner;
+    slot.state = State::Active;
+    handle = {owner, ++slot.generation, id};
+    return true;
+}
+
+RobotResourceLeases::State RobotResourceLeases::state(uint8_t slot) const {
+    return slot < capacity ? slots_[slot].state : State::Quarantined;
+}
+
+bool RobotResourceLeases::acquireGroup(const BoardProfile& board, const ResourceClaim* claims,
+                                       size_t count, uint32_t owner, Group& group) {
+    if (!claims || !count || count > capacity || group.count) return false;
+    for (size_t i = 0; i < count; ++i) {
+        if (!acquire(board, claims[i], owner, group.handles[i])) {
+            // This phase allocates no hardware. Roll back only this attempt,
+            // retaining the generation so late callbacks cannot match a retry.
+            while (group.count) {
+                Handle& acquired = group.handles[--group.count];
+                beginRelease(acquired);
+                finishRelease(acquired, true);
+                acquired = {};
+            }
+            return false;
+        }
+        ++group.count;
+    }
+    return true;
+}
+
+bool RobotResourceLeases::matches(const Handle& handle, State expected) const {
+    if (handle.slot >= capacity || !handle.owner) return false;
+    const Slot& slot = slots_[handle.slot];
+    return slot.state == expected && slot.owner == handle.owner && slot.generation == handle.generation;
+}
+
+bool RobotResourceLeases::accepts(const Handle& handle) const {
+    return matches(handle, State::Active);
+}
+
+bool RobotResourceLeases::beginRelease(const Handle& handle) {
+    if (!accepts(handle)) return false;
+    slots_[handle.slot].state = State::Cleaning;
+    return true;
+}
+
+bool RobotResourceLeases::finishRelease(const Handle& handle, bool hardwareReleased) {
+    if (!matches(handle, State::Cleaning)) return false;
+    Slot& slot = slots_[handle.slot];
+    slot.state = hardwareReleased ? State::Free : State::Quarantined;
+    if (hardwareReleased) slot.owner = 0;
+    return hardwareReleased;
+}
+#endif
+
 bool PeripheralResourcePlanner::addClaim(const ResourceClaim& claim) {
+#if FASTBEE_ENABLE_ROBOT_PREVIEW
+    if ((claim.kind == ResourceKind::PCNT_UNIT || claim.kind == ResourceKind::MCPWM_OPERATOR) &&
+        RobotResourceLeases::slotFor(_profile, claim) == RobotResourceLeases::capacity) {
+        addIssue(PreflightSeverity::ERROR, PreflightIssueCode::ROBOT_RESOURCE_INVALID,
+                 claim.kind, claim.unit, claim.index, claim.ownerId, nullptr, "Invalid robot resource");
+        return false;
+    }
+#endif
     for (size_t i = 0; i < _result.claimCount; ++i) {
         PreflightIssueCode code = PreflightIssueCode::NONE;
         bool compatibleShare = false;
@@ -1437,6 +1526,10 @@ const char* preflightIssueCodeName(PreflightIssueCode code) {
         case PreflightIssueCode::SDMMC_HOST_CONFLICT: return "SDMMC_HOST_CONFLICT";
         case PreflightIssueCode::DORMANT_RESOURCE_CONFLICT: return "DORMANT_RESOURCE_CONFLICT";
         case PreflightIssueCode::CLAIM_CAPACITY_EXCEEDED: return "CLAIM_CAPACITY_EXCEEDED";
+#if FASTBEE_ENABLE_ROBOT_PREVIEW
+        case PreflightIssueCode::ROBOT_RESOURCE_INVALID: return "ROBOT_RESOURCE_INVALID";
+        case PreflightIssueCode::ROBOT_RESOURCE_BUSY: return "ROBOT_RESOURCE_BUSY";
+#endif
         case PreflightIssueCode::ISSUE_CAPACITY_EXCEEDED: return "ISSUE_CAPACITY_EXCEEDED";
         case PreflightIssueCode::RESOURCE_SHARED: return "RESOURCE_SHARED";
         case PreflightIssueCode::DISPLAY_CONTROL_INVALID: return "DISPLAY_CONTROL_INVALID";
@@ -1473,6 +1566,10 @@ const char* resourceKindName(ResourceKind kind) {
         case ResourceKind::RMT_CHANNEL: return "rmt_channel";
         case ResourceKind::ADC_CHANNEL: return "adc_channel";
         case ResourceKind::ENCODER_SLOT: return "encoder_slot";
+#if FASTBEE_ENABLE_ROBOT_PREVIEW
+        case ResourceKind::PCNT_UNIT: return "pcnt_unit";
+        case ResourceKind::MCPWM_OPERATOR: return "mcpwm_operator";
+#endif
         case ResourceKind::SDMMC_HOST: return "sdmmc_host";
         default: return "unknown";
     }

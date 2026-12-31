@@ -41,7 +41,8 @@ class FeatureInstanceRegistryTests(unittest.TestCase):
                        'lcdGb2312 irRemote rfid ioExpander i2cSensors rfLearn ds1302 lcd1602 '
                        'commandScript mqtts deviceControl screenPanel ota otaFs logViewer '
                        'fileLogging userAdmin ble ethernet cellular audio voiceChat camera '
-                       'wifiCsi espNow modbusSlave uartFrames loraUart sdBackground sdAudio'.split())
+                       'wifiCsi espNow modbusSlave uartFrames loraUart sdBackground sdAudio '
+                       'robot microRos'.split())
         self.assertEqual(set(re.findall(r'registerFeature\((?:FeatureMeta)?\s*\{\s*"([^"]+)"', source)), expected)
 
     def test_radio_trials_register_observers_for_their_own_feature_keys(self):

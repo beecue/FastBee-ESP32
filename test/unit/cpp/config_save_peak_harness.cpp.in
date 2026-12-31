@@ -25,6 +25,7 @@ static int closes = 0, flushes = 0, renames = 0, removes = 0;
 struct File {
     std::string* text; size_t index = 0; bool writing = false;
     explicit operator bool() const { return text; }
+    bool setBufferSize(size_t) { assert(false); return false; }
     size_t size() const { return hideSuffixSize ? advertisedSize : text->size(); }
     size_t position() const { return index; }
     int read() {

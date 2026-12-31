@@ -2,6 +2,9 @@
 #include "core/AsyncExecTypes.h"
 #include "core/ChipConfig.h"
 #include "core/CheckedAdc.h"
+#if FASTBEE_ENABLE_CHASSIS
+#include "robot/RobotMotion.h"
+#endif
 #if FASTBEE_ENABLE_NEOPIXEL
 #include "peripherals/NeoPixelTransport.h"
 #endif
@@ -15,6 +18,9 @@ bool PeripheralManager::managedPinConflict(const PeripheralConfig& config) const
     for (uint8_t i = 0; i < config.configuredPinCount(); ++i) {
         const uint8_t pin = config.configuredPinAt(i);
         if (pin == 255) continue;
+#if FASTBEE_ENABLE_CHASSIS
+        if (FastBee::Robot::robotMotionPinClaimed(pin)) return true;
+#endif
         if (!isAnalogInputType(config.type) && FastBee::adcPinUnavailable(pin)) return true;
         if (_managedPinIo.conflicts(config.id.c_str(), false, pin) ||
             (_managedPinIo.hasGpio(pin) && !digital) ||
@@ -24,6 +30,9 @@ bool PeripheralManager::managedPinConflict(const PeripheralConfig& config) const
 }
 bool PeripheralManager::managedPinAvailableForAdc(uint8_t pin) const {
     RecursiveMutexGuard lock(_mutex, 0);
+#if FASTBEE_ENABLE_CHASSIS
+    if (FastBee::Robot::robotMotionPinClaimed(pin)) return false;
+#endif
     if (!lock.isLocked() || !isValidPin(pin) || isReservedPin(pin) ||
         _managedPinIo.hasGpio(pin) || _managedPinIo.hasDac(pin) ||
         controlOutputPinIsClaimed(pin)) return false;

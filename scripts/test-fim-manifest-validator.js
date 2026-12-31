@@ -12,6 +12,11 @@ const assert = require('node:assert/strict');
 const { identity, targets, official, environmentFor } = require('./lib/firmware-identity');
 
 assert.equal(official.length, 10);
+assert.ok(identity('esp32s3-F4R0').known && !identity('esp32s3-F4R0').approved);
+assert.throws(() => environmentFor('esp32s3', 4, 0));
+for (const candidate of ['esp32s3-F4R0-ros', 'esp32s3-F4R2-ros']) {
+    assert.throws(() => identity(candidate));
+}
 assert.equal(targets.length, 12);
 assert.equal(new Set(targets).size, 12);
 assert.equal(new Set(targets.map(env => identity(env).chip)).size, 5);

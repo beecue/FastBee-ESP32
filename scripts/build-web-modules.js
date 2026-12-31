@@ -86,6 +86,8 @@ const RUNTIME_DIRECT_MODULES = [
     'screen-panel.js',
     'screen-panel-style.js',
     'camera.js',
+    'robot.js',
+    'robot-axes.js',
     'peripherals.js',
     'peripheral-save.js',
     'peripheral-io.js',
@@ -188,6 +190,9 @@ const BUNDLED_SUBDIRS = new Set(RUNTIME_BUNDLES.filter(b => b.subDir).map(b => b
 const APP_CHUNK_FILES = new Set(APP_CHUNK_GROUPS.map((chunk) => chunk.outName));
 
 function readUtf8(filePath, preserveOriginal = false) {
+    if (BUILD_CONTEXT.compiledCapabilities.robotConsole && filePath === path.join(WEB_SRC_DIR, 'pages', 'robot.html')) {
+        filePath = path.join(WEB_SRC_DIR, 'pages', 'robot-console.html');
+    }
     const content = fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '');
     if (preserveOriginal) return content;
     return require('./optional-device-features').selectSource(content, BUILD_CONTEXT.compiledCapabilities);
@@ -778,6 +783,7 @@ function compiledModuleSequences(context = BUILD_CONTEXT) {
         sequences['screen-panel'] = ['screen-panel-model', 'screen-panel-geometry', 'screen-panel'];
     }
     if (capabilities.camera) sequences.camera = ['camera'];
+    if (capabilities.robotConsole) sequences.robot = ['robot'];
     if (capabilities.mcpConfigBridge) {
         sequences['ai-mcp'] = [];
     }
@@ -794,6 +800,9 @@ function replaceRequiredBlock(content, startMarker, endMarker, replacement, labe
 }
 
 function transformAppSourceContent(fileName, content) {
+    if (fileName === 'state.js') {
+        content = require('./optional-device-features').selectSource(content, BUILD_CONTEXT.compiledCapabilities);
+    }
     if (fileName === 'state.js' && !BUILD_CONTEXT.compiledCapabilities.camera) {
         content = content.replace(/^ +\/\/ FASTBEE_CAMERA_LEAVE_BEGIN\r?\n[\s\S]*?^ +\/\/ FASTBEE_CAMERA_LEAVE_END\r?\n/m, '')
             .replace(/^[^\n]*\/\/ FASTBEE_CAMERA\r?\n/gm, '');

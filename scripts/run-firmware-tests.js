@@ -6,6 +6,7 @@ const path = require('path');
 
 const { SUPPORTED_ENVIRONMENTS, BuildArtifactsValidator, resolveIdfBuild, sha256 } = require('./test-build-artifacts');
 const { runNodeScriptUnderFirmwareLock } = require('./firmware-build-lock-runner');
+const developmentTargets = Object.keys(require('./idf/development.json'));
 
 const ROOT = path.resolve(__dirname, '..');
 
@@ -26,6 +27,7 @@ function parseEnvironments(args, all = false) {
     const requested = args.length ? args.flatMap(value => value.split(','))
         : all ? SUPPORTED_ENVIRONMENTS : ['esp32-F4R0', 'esp32s3-F16R8'];
     if (!requested.length || requested.some(value => !value)) throw new Error('Missing firmware environment');
+    if (args.length && requested.length === 1 && developmentTargets.includes(requested[0])) return requested;
     const invalid = requested.filter((value) => !SUPPORTED_ENVIRONMENTS.includes(value));
     if (invalid.length > 0) throw new Error(`Unknown firmware environment(s): ${invalid.join(', ')}`);
     return [...new Set(requested)];
@@ -66,6 +68,8 @@ function parseOptions(args) {
     }
     const targets = args.filter(arg => !flags.includes(arg) && arg !== '--archive-only' && arg !== '--all');
     const environments = parseEnvironments(targets, archiveOnly || args.includes('--all'));
+    if (args.includes('--all') && environments.some(env => developmentTargets.includes(env)))
+        throw new Error('Build a development environment separately without --all');
     return { framework, archiveOnly, environments };
 }
 
@@ -81,15 +85,31 @@ function sameTree(source, target) {
     });
 }
 
+function microRosArchivePin(receipt, pioManifest) {
+    const pin = receipt.microRosSha256;
+    if (pin === undefined && pioManifest.microRosSha256 === undefined) return undefined;
+    if (receipt.env !== 'esp32s3-F16R8' || pioManifest.customFeatures !== true ||
+        typeof pin !== 'string' || !/^[a-f0-9]{64}$/.test(pin) || pin !== pioManifest.microRosSha256) {
+        throw new Error('Invalid or inconsistent micro-ROS archive receipt');
+    }
+    return pin;
+}
+
 function archiveIdf(environment) {
     const checked = resolveIdfBuild(environment);
     const { receipt, files, flashImages } = checked;
+    const pioManifest = JSON.parse(fs.readFileSync(receipt.manifest, 'utf8'));
+    const development = developmentTargets.includes(environment);
+    if (development && (receipt.developmentOnly !== true || pioManifest.developmentOnly !== true))
+        throw new Error('Missing development-only receipt for ' + environment);
+    const pin = microRosArchivePin(receipt, pioManifest);
     const dist = path.join(ROOT, 'dist', 'firmware');
     const destination = path.join(dist, environment);
     const existing = path.join(destination, 'manifest.json');
     if (fs.existsSync(existing) && !fs.lstatSync(destination).isSymbolicLink() &&
         sameTree(receipt.www, path.join(destination, 'www')) &&
-        new BuildArtifactsValidator({ quiet: true }).validateEnvironment(environment, true, checked)) {
+        new BuildArtifactsValidator({ quiet: true }).validateEnvironment(environment, true, checked) &&
+        JSON.parse(fs.readFileSync(existing, 'utf8')).microRosSha256 === pin) {
         return;
     }
     const tmp = path.join(ROOT, 'tmp');
@@ -100,13 +120,14 @@ function archiveIdf(environment) {
     fs.mkdirSync(target);
     for (const [name, source] of Object.entries(files)) fs.copyFileSync(source, path.join(target, name));
     fs.cpSync(receipt.www, path.join(target, 'www'), { recursive: true });
-    const pioManifest = JSON.parse(fs.readFileSync(receipt.manifest, 'utf8'));
     const manifest = {
         environment, framework: 'idf', generatedAt: new Date().toISOString(),
+        developmentOnly: development || undefined,
         source: receipt.source, build: receipt.build,
         // The verified comparison checks both SDK configurations against the same bus.
         psramBus: pioManifest.psramBus,
         customFeatures: pioManifest.customFeatures,
+        microRosSha256: pin,
         partitionTable: 'partitions/' + environment.split('-F')[1].split('R')[0] + 'MB.csv',
         appOffset: flashImages.find(image => image.file === 'firmware.bin').offset,
         filesystemOffset: flashImages.find(image => image.file === 'littlefs.bin').offset,
@@ -168,4 +189,4 @@ if (require.main === module) {
     }
 }
 
-module.exports = { parseEnvironments, parseOptions, assertPioCoreVersion };
+module.exports = { parseEnvironments, parseOptions, assertPioCoreVersion, microRosArchivePin };

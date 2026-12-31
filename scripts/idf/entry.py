@@ -21,11 +21,15 @@ def read(path):
 
 
 TARGETS = tuple(name for name in read(HERE / "libraries.json") if name != "common")
+DEVELOPMENT_TARGETS = tuple(read(HERE / "development.json"))
+BUILD_TARGETS = TARGETS + DEVELOPMENT_TARGETS
 
 
 def check_targets(ini):
-    official = re.findall(r"^\[env:(esp32[\w-]*)\]", ini, re.M)
-    if len(official) != 10 or len(TARGETS) != 10 or set(official) != set(TARGETS):
+    environments = re.findall(r"^\[env:(esp32[\w-]*)\]", ini, re.M)
+    if (len(TARGETS) != 10 or DEVELOPMENT_TARGETS != ("esp32s3-F4R0",)
+            or set(TARGETS).intersection(DEVELOPMENT_TARGETS)
+            or sorted(environments) != sorted(BUILD_TARGETS)):
         raise ValueError("IDF library targets differ from the official PlatformIO matrix")
 
 
@@ -309,7 +313,7 @@ def main(argv):
     try:
         if argv == ["prepare"]:
             run("prepare", None)
-        elif len(argv) == 2 and argv[0] in ("build", "compare") and argv[1] in TARGETS:
+        elif len(argv) == 2 and argv[0] in ("build", "compare") and argv[1] in BUILD_TARGETS:
             run(*argv)
         else:
             raise ValueError("Unsupported IDF target")

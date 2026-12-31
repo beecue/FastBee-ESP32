@@ -80,6 +80,8 @@ FastBee-ESP32 是面向 ESP32 系列的零代码 Web 物联网固件：通过外
 
 统一按主控芯片和容量命名，共 5 个系列、12 个环境。下表是命名范围。已准入的常规构建以 `platformio.ini`、`scripts/idf/libraries.json` 和 [生成的能力矩阵](docs/generated-build-capabilities.md) 为准。
 
+另列开发目标 `esp32s3-F4R0`，在 `platformio.ini` 和 `scripts/idf/development.json` 登记，须显式指定。仅供本地单槽、无 PSRAM 验证。`esp32s3-F4R0-ros` 和 `esp32s3-F4R2-ros` 由[独立遥测工程](docs/robot-micro-ros-build.md)生成。三个开发目标均不进入十档常规发布、FIM 自动匹配或 P4 板级验收。不可用同容量替代硬件档案。
+
 | 芯片 | 构建环境 |
 | --- | --- |
 | ESP32 | `esp32-F4R0`、`esp32-F8R0`、`esp32-F8R8` |

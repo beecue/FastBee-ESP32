@@ -66,7 +66,15 @@ void RuntimeFeatureManager::registerFeature(const FeatureMeta& meta) {
     st.explicitlyConfigured = false;
     st.budgetPassed = true;
     st.runtimeDisabled = false;
-    st.runtimeReason[0] = '\0';
+#if FASTBEE_CUSTOM_FEATURES
+    st.runtimeReason = nullptr;
+    if (meta.compiled) {
+        size_t index = 0;
+        for (size_t i = 0; i + 1 < count_; ++i) index += features_[i].meta.compiled;
+        if (index < kReasonSlots) st.runtimeReason = reasons_[index];
+    }
+#endif
+    st.clearReason();
     runtimeDegraded_ = false;
 }
 
@@ -89,6 +97,9 @@ void RuntimeFeatureManager::cancelRadioTrial() {
 void RuntimeFeatureManager::setRuntimeDisabled(const char* key, const char* reason) {
     auto* feature = findFeature(key);
     if (!feature) return;
+#if FASTBEE_CUSTOM_FEATURES
+    if (!feature->meta.compiled) return;
+#endif
     feature->runtimeDisabled = true;
 #if FASTBEE_ENABLE_SD_BACKGROUND
     if (!strcmp(key, "sdBackground") || !strcmp(key, "screenPanel"))
@@ -106,10 +117,11 @@ void RuntimeFeatureManager::setRuntimeDisabled(const char* key, const char* reas
     if (!strcmp(key, "voiceChat")) AudioService::instance().configureVoice(false);
 #endif
 #endif
-    feature->runtimeReason[0] = '\0';
-    if (reason && reason[0] != '\0') {
-        strncpy(feature->runtimeReason, reason, sizeof(feature->runtimeReason) - 1);
-        feature->runtimeReason[sizeof(feature->runtimeReason) - 1] = '\0';
+    feature->clearReason();
+    char* destination = feature->runtimeReason;
+    if (destination && reason && reason[0] != '\0') {
+        strncpy(destination, reason, kReasonBytes - 1);
+        destination[kReasonBytes - 1] = '\0';
     }
     runtimeDegraded_ = true;
 }
@@ -130,7 +142,7 @@ void RuntimeFeatureManager::clearRuntimeDisabled(const char* key) {
     if (!strcmp(key, "voiceChat")) AudioService::instance().configureVoice(shouldEnable(key));
 #endif
 #endif
-    feature->runtimeReason[0] = '\0';
+    feature->clearReason();
     runtimeDegraded_ = false;
     for (size_t i = 0; i < count_; ++i) {
         if (features_[i].runtimeDisabled) {
@@ -340,6 +352,25 @@ void RuntimeFeatureManager::generateDefaults() {
     registerFeature({"sdAudio", "SD 卡 WAV 播放", "peripheral", 32, 16384, true, false,
                      "须挂载 SD 卡和显式指定 I²S 输出", nullptr, 52});
 #endif
+#if FASTBEE_ENABLE_ROBOT_CONSOLE
+    // Keep the local drivers independent of network and Agent availability.
+    // The console owns the remaining slots, the read-only preview owns none.
+#if FASTBEE_ENABLE_CAMERA || FASTBEE_ENABLE_WIFI_CSI || FASTBEE_ENABLE_ESP_NOW || FASTBEE_EXT_PROTOCOL || FASTBEE_EXT_MEDIA
+#error "Robot console requires dedicated optional feature slots"
+#endif
+    registerFeature({"robot", "机器人", "peripheral", 64, 20480, true, false,
+                     "按板卡和实例配置。启用不授权运动，传感器另核预算", nullptr, 45, false, true});
+#if FASTBEE_ENABLE_MICRO_ROS
+    registerFeature({"microRos", "micro-ROS", "protocol", 512, 65536, true, false,
+#if FASTBEE_ENABLE_MICRO_ROS_UDP
+                     "需连接 STA 并配置 Agent 和话题", "robot", 109, true, true});
+#else
+                     "需独占串口并配置 Agent 和话题", "robot", 109, false, true});
+#endif
+#endif
+#elif FASTBEE_ENABLE_MICRO_ROS
+#error "micro-ROS requires a robot console"
+#endif
 }
 
 bool RuntimeFeatureManager::mergeLegacyFeatureBundles() {
@@ -422,7 +453,15 @@ void RuntimeFeatureManager::syncBudgetState() {
 // ── 配置加载 / 保存 ────────────────────────────────────────────────────
 
 namespace {
-constexpr const char* optionalKeys[]{"modbusSlave", "uartFrames", "loraUart", "sdBackground", "sdAudio"};
+constexpr const char* optionalKeys[]{
+    "modbusSlave", "uartFrames", "loraUart", "sdBackground", "sdAudio",
+#if FASTBEE_ENABLE_ROBOT_CONSOLE || defined(CONFIG_IDF_TARGET_ESP32S3)
+    // Preserve local choices across S3 image changes without registering
+    // trimmed features or expanding the runtime registry.
+    "robot", "microRos",
+#endif
+};
+static_assert(sizeof(optionalKeys) / sizeof(*optionalKeys) <= 8, "dormant feature mask overflow");
 uint8_t optionalBit(const char* key) {
     for (size_t i = 0; i < sizeof(optionalKeys) / sizeof(*optionalKeys); ++i)
         if (!strcmp(key, optionalKeys[i])) return uint8_t(1U << i);
@@ -505,13 +544,13 @@ bool RuntimeFeatureManager::saveUserConfig(const UserConfigSnapshot& state) {
 
 void RuntimeFeatureManager::latchBootFeatures() {
     if (bootFeaturesLatched_) {
-#if FASTBEE_ENABLE_BLE || FASTBEE_MODBUS_SLAVE_ENABLE || FASTBEE_ENABLE_UART_FRAMES
+#if FASTBEE_ENABLE_BLE || FASTBEE_MODBUS_SLAVE_ENABLE || FASTBEE_ENABLE_UART_FRAMES || FASTBEE_ENABLE_ROBOT_CONSOLE
         retainExtensionPermits(captureUserConfig().enabledMask);
 #endif
         return;
     }
     bootEnabledMask_ = captureUserConfig().enabledMask;
-#if FASTBEE_ENABLE_BLE || FASTBEE_MODBUS_SLAVE_ENABLE || FASTBEE_ENABLE_UART_FRAMES
+#if FASTBEE_ENABLE_BLE || FASTBEE_MODBUS_SLAVE_ENABLE || FASTBEE_ENABLE_UART_FRAMES || FASTBEE_ENABLE_ROBOT_CONSOLE
     extensionPermits_.store(bootEnabledMask_);
 #endif
     bootFeaturesLatched_ = true;
@@ -519,7 +558,7 @@ void RuntimeFeatureManager::latchBootFeatures() {
 
 bool RuntimeFeatureManager::hasPendingRestart() const {
     for (size_t i = 0; i < count_; ++i) {
-#if FASTBEE_ENABLE_BLE || FASTBEE_MODBUS_SLAVE_ENABLE || FASTBEE_ENABLE_UART_FRAMES
+#if FASTBEE_ENABLE_BLE || FASTBEE_MODBUS_SLAVE_ENABLE || FASTBEE_ENABLE_UART_FRAMES || FASTBEE_ENABLE_ROBOT_CONSOLE
         if (pendingRestart(i)) return true;
 #else
         const auto& st = features_[i];
@@ -601,12 +640,16 @@ bool RuntimeFeatureManager::loadConfig() {
     savedWifiCsiIntent_ = -1;
     savedEspNowIntent_ = -1;
     for (JsonPairConst kv : features) {
-        if (kv.key().size() != strlen(kv.key().c_str()) ||
-            (isRadioTrial(kv.key().c_str()) && kv.value().size() != 1)) {
+        const char* key = kv.key().c_str();
+        if (kv.key().size() != strlen(key) ||
+#if FASTBEE_ENABLE_ROBOT_CONSOLE
+            (kv.value().size() != 1 && (!strcmp(key, "robot") || !strcmp(key, "microRos"))) ||
+#endif
+            (isRadioTrial(key) && kv.value().size() != 1)) {
             needsCanonicalRewrite = true;
             continue;
         }
-        auto* f = findFeature(kv.key().c_str());
+        auto* f = findFeature(key);
         if (!f && kv.value().size() == 1 && kv.value()["enabled"].is<bool>()) {
             if (const auto bit = optionalBit(kv.key().c_str())) {
                 dormantExtensions_ |= bit;
@@ -691,7 +734,7 @@ const char* RuntimeFeatureManager::admissionState(const FeatureState& feature) c
             if (!ownState) return "dependency_blocked";
             return current->userEnabled ? "restart_required" : "user_disabled";
         }
-#if FASTBEE_ENABLE_BLE || FASTBEE_MODBUS_SLAVE_ENABLE || FASTBEE_ENABLE_UART_FRAMES
+#if FASTBEE_ENABLE_BLE || FASTBEE_MODBUS_SLAVE_ENABLE || FASTBEE_ENABLE_UART_FRAMES || FASTBEE_ENABLE_ROBOT_CONSOLE
         if (extensionNeedsRestart(current - features_))
             return ownState ? "restart_required" : "dependency_blocked";
 #endif
@@ -764,7 +807,7 @@ bool RuntimeFeatureManager::setUserEnabled(const char* key, bool enabled, bool* 
         !isUserEnabled(feature->meta.dependsOn)) return false;
 
     const bool didChange = feature->userEnabled != enabled;
-#if FASTBEE_ENABLE_BLE || FASTBEE_MODBUS_SLAVE_ENABLE || FASTBEE_ENABLE_UART_FRAMES
+#if FASTBEE_ENABLE_BLE || FASTBEE_MODBUS_SLAVE_ENABLE || FASTBEE_ENABLE_UART_FRAMES || FASTBEE_ENABLE_ROBOT_CONSOLE
     if (!enabled) retainExtensionPermits(~(uint32_t{1} << (feature - features_)));
 #endif
     feature->userEnabled = enabled;
@@ -802,7 +845,7 @@ bool RuntimeFeatureManager::resetToDefaults() {
         if (!saveConfig(defaults)) return false;
     }
 
-#if FASTBEE_ENABLE_BLE || FASTBEE_MODBUS_SLAVE_ENABLE || FASTBEE_ENABLE_UART_FRAMES
+#if FASTBEE_ENABLE_BLE || FASTBEE_MODBUS_SLAVE_ENABLE || FASTBEE_ENABLE_UART_FRAMES || FASTBEE_ENABLE_ROBOT_CONSOLE
     extensionPermits_.store(0);
 #endif
     for (size_t i = 0; i < count_; ++i) {
@@ -810,7 +853,7 @@ bool RuntimeFeatureManager::resetToDefaults() {
             factoryDefaultEnabled(features_[i].meta);
         features_[i].explicitlyConfigured = true;
         features_[i].runtimeDisabled = false;
-        features_[i].runtimeReason[0] = '\0';
+        features_[i].clearReason();
     }
     loaded_ = true;
     configReadBlocked_ = false;
@@ -889,14 +932,29 @@ bool RuntimeFeatureManager::stageUserConfig(const JsonDocument& doc, UserConfigS
 #endif
         }
         if (!f) continue;
-        // 编译未启用的功能不允许通过 API 开启
-        if (!f->meta.compiled) continue;
+        // A trimmed image may carry dormant choices from the full image.
+        // Never partially apply a mixed request trying to newly enable one.
+        if (!f->meta.compiled) {
+#if FASTBEE_CUSTOM_FEATURES
+            if (!f->userEnabled && kv.value()["enabled"].is<bool>() && kv.value()["enabled"].as<bool>())
+                return false;
+#endif
+            continue;
+        }
         if (kv.value()["enabled"].is<bool>()) {
             next.set(f - features_, kv.value()["enabled"].as<bool>());
             changed = true;
         }
     }
     if (changed) {
+#if FASTBEE_ENABLE_MICRO_ROS
+        // Reject a contradictory request atomically, regardless of JSON order.
+        // Turning the parent off alone still clears its child via normalization.
+        if (features["microRos"]["enabled"].as<bool>()) {
+            const auto* robot = findFeature("robot");
+            if (!robot || !robot->meta.compiled || !next.enabled(robot - features_)) return false;
+        }
+#endif
         // 新页面提交主键；旧调用方可能只提交成员键。主键存在时以主键为准，
         // 否则把成员值提升为整组状态，再同步所有附属能力。
         for (const auto& bundle : kFeatureBundles) {
@@ -933,7 +991,7 @@ RuntimeFeatureManager::UserConfigSnapshot RuntimeFeatureManager::captureUserConf
 
 bool RuntimeFeatureManager::restoreUserConfig(const UserConfigSnapshot& snapshot) {
     if (snapshot.featureCount != count_) return false;
-#if FASTBEE_ENABLE_BLE || FASTBEE_MODBUS_SLAVE_ENABLE || FASTBEE_ENABLE_UART_FRAMES
+#if FASTBEE_ENABLE_BLE || FASTBEE_MODBUS_SLAVE_ENABLE || FASTBEE_ENABLE_UART_FRAMES || FASTBEE_ENABLE_ROBOT_CONSOLE
     // Revoke before publication so OFF -> ON between worker polls cannot
     // resurrect a pairing window, a UART receive batch or a slave session.
     retainExtensionPermits(snapshot.enabledMask);
@@ -1066,7 +1124,7 @@ bool RuntimeFeatureManager::getFeatureStatusJson(size_t index, JsonObject obj) c
                               strcmp(st.meta.key, "i2cSensors") == 0;
         FastBee::setFixedJsonField(obj, "requiresRestart", true);
         FastBee::setFixedJsonField(obj, "bootEnabled", initial);
-#if FASTBEE_ENABLE_BLE || FASTBEE_MODBUS_SLAVE_ENABLE || FASTBEE_ENABLE_UART_FRAMES
+#if FASTBEE_ENABLE_BLE || FASTBEE_MODBUS_SLAVE_ENABLE || FASTBEE_ENABLE_UART_FRAMES || FASTBEE_ENABLE_ROBOT_CONSOLE
         FastBee::setFixedJsonField(obj, "pendingRestart", pendingRestart(index));
 #else
         FastBee::setFixedJsonField(obj, "pendingRestart", st.meta.compiled && st.userEnabled != initial);
@@ -1105,8 +1163,12 @@ bool RuntimeFeatureManager::getFeatureStatusJson(size_t index, JsonObject obj) c
     obj.remove("initializedInstances"); // Objects may be reused for a different feature.
     if (observed.countKnown()) FastBee::setFixedJsonField(obj, "initializedInstances", observed.initializedCount);
     FastBee::setFixedJsonField(obj, "runtimeDisabled", bool(st.runtimeDisabled));
-    if (st.runtimeDisabled && st.runtimeReason[0] != '\0') {
-        FastBee::setFixedJsonField(obj, "runtimeDisableReason", st.runtimeReason);
+    const char* reason = st.runtimeReason;
+    if (st.runtimeDisabled && reason && reason[0] != '\0') {
+        // Both layouts own the buffer for the lifetime of the manager.
+        // Preserve the const-array serializer's ownership and OOM behavior.
+        FastBee::setFixedJsonLinkedString(FastBee::fixedJsonFieldForWrite(obj, "runtimeDisableReason"),
+                                         reason, kReasonBytes - 1);
     }
 #if FASTBEE_BOARD_JC1060P470C && !FASTBEE_JC_V3_APP
     else if (strcmp(st.meta.key, "audio") == 0 && st.meta.compiled && st.userEnabled && st.budgetPassed) {

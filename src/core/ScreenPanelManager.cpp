@@ -77,7 +77,13 @@ std::vector<ObservationSnapshot> panelObservationSnapshots(JsonArrayConst pages,
             if (pageIndex >= ScreenPanelSnapshot::MAX_PAGES) break;
             const bool visible = !activeOnly || pageIndex == activePage;
             ++pageIndex;
-            if (!visible) continue;
+            if (!visible) {
+                // Hidden cards still occupy the shared snapshot arena. Skip
+                // their sources without giving the active page extra slots.
+                cardCount += page["cards"].as<JsonArrayConst>().size();
+                if (cardCount >= ScreenPanelSnapshot::MAX_CARDS) break;
+                continue;
+            }
             for (JsonObjectConst card : page["cards"].as<JsonArrayConst>()) {
                 if (cardCount++ >= ScreenPanelSnapshot::MAX_CARDS) break;
                 add(card["sourceRef"] | "");
@@ -1099,7 +1105,7 @@ using FastBee::Screen::readPhoto;
 using FastBee::Screen::ScreenPhoto;
 
 unsigned panelPhotoWidth() {
-#if CONFIG_IDF_TARGET_ESP32P4
+#if CHIP_IS_ESP32P4
     return ScreenPhoto::maxWidth(true, 0);
 #else
     // The mounted partition is fixed for this boot. Avoid a filesystem walk
@@ -2145,6 +2151,18 @@ bool ScreenPanelManager::validateAndBindReferences(JsonDocument& normalized,
 
             String controlRef = card["controlRef"] | "";
             if (controlRef.isEmpty()) continue;  // Inert unbound template.
+#if FASTBEE_ENABLE_CHASSIS && FASTBEE_ENABLE_PCNT && (FASTBEE_ENABLE_MOTOR_CLOSED_LOOP || FASTBEE_ENABLE_ODOMETRY) && FASTBEE_ENABLE_SCREEN_UI
+            if (controlRef == "robot.hold") {
+                // A saved card is only a draft. Never give the generic action
+                // dispatcher a rule alias or an authorization to drive.
+                if (visual != "action" || card["title"] != "按住驾驶" || card["requireConfirmation"] != true) {
+                    error = "Robot driving requires a confirmed hold-to-drive button";
+                    return false;
+                }
+                card.remove("bindingFingerprint");
+                continue;
+            }
+#endif
             if (String(card["visualType"] | "") == "motor") {
                 if (!MotorControlService::instance().validReference(controlRef)) {
                     error = "Motor binding is unavailable or changed"; return false;
@@ -2720,6 +2738,18 @@ void ScreenPanelManager::appendChoices(JsonArray out) const {
         }
     }
 
+#if FASTBEE_ENABLE_CHASSIS && FASTBEE_ENABLE_PCNT && (FASTBEE_ENABLE_MOTOR_CLOSED_LOOP || FASTBEE_ENABLE_ODOMETRY) && FASTBEE_ENABLE_SCREEN_UI
+    {
+        JsonObject item = out.add<JsonObject>();
+        item["id"] = "robot.hold";
+        item["controlRef"] = "robot.hold";
+        item["label"] = "按住驾驶";
+        item["kind"] = "control";
+        item["type"] = "action";
+        item["group"] = "robot";
+        item["requiresConfirmation"] = true;
+    }
+#endif
     MotorControlService::instance().appendChoices(out);
 
     addSource("system.uptime", "运行时间", "number", "s", "system", true);

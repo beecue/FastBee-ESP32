@@ -468,6 +468,16 @@
                 if (stopVoice) voice.userEnabled = false;
             }
             /* feature-audio:end */
+            /* ext:microRos:start */
+            if (key === 'microRos' && enabled) {
+                const robot = this.findFeature('robot');
+                if (!robot?.compiled || !robot.userEnabled) return;
+            }
+            if (key === 'robot' && !enabled) {
+                const ros = this.findFeature('microRos');
+                if (ros?.compiled && !ros.locked) ros.userEnabled = false;
+            }
+            /* ext:microRos:end */
             // apply() disables the optional font when LCD is off. Preview
             // that effect and restore the draft if the user undoes the toggle.
             const font = key === 'lcd' && this.findFeature('lcdGb2312');

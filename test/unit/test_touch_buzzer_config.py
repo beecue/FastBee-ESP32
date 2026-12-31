@@ -66,8 +66,9 @@ int main(){
             'applyDisplayRequestParameters', 'addDisplayParams'))
         json = next((ROOT / '.pio/libdeps').glob('*/ArduinoJson/src/ArduinoJson.h')).parent
         self.compile_run(r'''
-#define CHIP_IS_ESP32S3 1
+#define CONFIG_IDF_TARGET_ESP32S3 1
 #define FASTBEE_USE_PSRAM 1
+#include "core/ChipConfig.h"
 #include <Arduino.h>
 #include <ArduinoJson.h>
 #include "network/FixedJsonField.cpp"
@@ -76,7 +77,7 @@ int main(){
 #include <cassert>
 #include <map>
 #include <cstring>
-constexpr int CHIP_MAX_PWM_CH=8;
+static_assert(CHIP_IS_ESP32S3 && CHIP_MAX_PWM_CH == 8);
 size_t strlcpy(char* to,const char* from,size_t n){if(n)snprintf(to,n,"%s",from);return strlen(from);}
 struct AsyncWebServerRequest{std::map<std::string,String> fields;bool hasParam(const char* n,bool=false){return fields.count(n);}};
 #include "core/PeripheralFormFields.h"

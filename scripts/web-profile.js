@@ -72,6 +72,9 @@ const CAPABILITY_MACROS = Object.freeze({
 // "all capabilities" for backward compatibility; object rules can also express
 // shared surfaces such as the protocol page, which exists for MQTT or Modbus.
 const ASSET_CAPABILITY_REQUIREMENTS = Object.freeze({
+    'pages/robot.html': ['robotPreview'],
+    'js/modules/robot.js': ['robotConsole'],
+    'js/modules/robot-axes.js': { anyOf: ['dcMotor', 'pcnt', 'pidControl'] },
     'js/modules/dashboard-fullscreen.js': ['deviceControl'],
     'js/modules/device-control.js': ['deviceControl'],
     'js/modules/device-control-view.js': ['deviceControl'],
@@ -132,6 +135,7 @@ const MENU_CAPABILITY_REQUIREMENTS = Object.freeze({
     peripheral: [],
     'periph-exec': ['periphExec'],
     protocol: { anyOf: ['mqtt', 'modbus'] },
+    robot: ['robotPreview'],
     'screen-panel': ['screenPanel'],
     camera: ['camera'],
     'device-control': ['deviceControl'],
@@ -300,6 +304,7 @@ function capabilitiesFromBuildFlags(buildFlags, environment = '') {
             throw new Error('sensorTrends 依赖 deviceControl、periphExec 和当前提供 SSE 的 modbus 模块');
     }
     require('./optional-device-features').validate(definitions, environment, capabilities);
+    require('./product-profiles').validateRobot(buildFlags, definitions, environment, capabilities);
     return capabilities;
 }
 
@@ -392,6 +397,8 @@ function capabilityRuleSatisfied(rule, context = resolveWebBuildContext()) {
 
 function shouldIncludeAsset(relPath, context = resolveWebBuildContext()) {
     const normalized = String(relPath || '').replace(/\\/g, '/').replace(/^\.\//, '');
+    // A console build replaces the preview at its existing public URL.
+    if (normalized === 'pages/robot-console.html') return false;
     if (normalized === 'pages/fragments/protocol-remote-resources.html' || normalized === 'js/modules/protocol/remote-resources.js') return false;
     if (['pages/ai.html', 'css/ai.css', 'js/modules/ai.js', 'js/modules/product-bundle.js'].includes(normalized)) return false;
     const requirements = ASSET_CAPABILITY_REQUIREMENTS[normalized] || [];

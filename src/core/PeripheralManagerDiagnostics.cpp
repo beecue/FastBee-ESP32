@@ -5,6 +5,9 @@
  */
 
 #include "core/PeripheralManager.h"
+#if FASTBEE_ENABLE_CHASSIS
+#include "robot/RobotMotion.h"
+#endif
 #include "core/AsyncExecTypes.h"
 #include "core/ChipConfig.h"
 #include "systems/LoggerSystem.h"
@@ -109,6 +112,9 @@ bool PeripheralManager::isInputOnlyPin(uint8_t pin) const {
 }
 
 bool PeripheralManager::checkPinConflict(uint8_t pin, const String& excludeId) const {
+#if FASTBEE_ENABLE_CHASSIS
+    if (FastBee::Robot::robotMotionPinClaimed(pin)) return true;
+#endif
 #if FASTBEE_ENABLE_NEOPIXEL
     // A rolled-back configuration must not erase a quarantined SDK resource.
     if (fastbeeNeoPixelProjectPinRetained(pin)) return true;

@@ -48,6 +48,25 @@ for(const minified of [false,true]) {
   // A cached bar entry can outlive a change to series order. Ignore stale positions,
   // preserve the current source order and never treat an unknown value as a zero.
   box.escapeHtml=String;
+  const hold=Object.assign({},h.CARD_DEFAULTS.control,{id:'hold',kind:'control',title:'按住驾驶',display:'action',
+   controlRef:'robot.hold',confirm:true,rect:{x:8,y:8,w:440,h:340}});
+  const layout=h.defaultConfig();
+  layout.pages[0].layoutMode='canvas';layout.pages[0].cards=[hold];
+  m.choices.push({kind:'control',type:'action',ref:'robot.hold',label:'按住驾驶',available:true,requiresConfirmation:true});
+  m.config=layout;
+  assert.deepEqual(plain(app._spValidateConfig(layout).errors),[]);
+  const drivePreview=app._spCardContent(hold);
+  assert.ok(drivePreview.includes('松开即停') && drivePreview.includes('disabled') && !drivePreview.includes('执行一次'));
+  const saved=h.sanitizeConfig(layout,m.choices).pages[0].cards[0];
+  assert.equal(saved.requireConfirmation,true);
+  assert.equal(saved.controlRef,'robot.hold');
+  for(const delta of [{confirm:false},{title:'执行'},{display:'switch'}]){
+   layout.pages[0].cards[0]={...hold,...delta};
+   assert.ok(app._spValidateConfig(layout).errors.length);
+  }
+  layout.pages[0].cards[0]=hold;
+  m.choices.pop();
+  assert.ok(app._spValidateConfig(layout).errors.length);
   const bar={kind:'bar',id:'bars',sourceRef:'sensor.a',sourceRefs:['sensor.a','sensor.b'],min:0,max:100,precision:1};
   const a={sourceRef:'sensor.a',quality:'good',value:25};
   const b={sourceRef:'sensor.b',quality:'good',value:75};

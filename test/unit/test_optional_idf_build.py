@@ -24,6 +24,8 @@ ROOT = Path(__file__).resolve().parents[2]
 IDF = ROOT / "scripts" / "idf"
 TARGETS = ("esp32-F4R0", "esp32c3-F4R0", "esp32s3-F16R0", "esp32c6-F8R0",
            "esp32-F8R0", "esp32-F8R8", "esp32c6-F4R0", "esp32s3-F8R0", "esp32s3-F8R8", "esp32s3-F16R8")
+DEVELOPMENT_TARGETS = ("esp32s3-F4R0",)
+BUILD_TARGETS = TARGETS + DEVELOPMENT_TARGETS
 MODES = ("build", "compare")
 
 
@@ -126,9 +128,9 @@ class OptionalIdfBuildTests(unittest.TestCase):
         self.assertIn("npm run test:firmware --", workflow)
         ini = (ROOT / "platformio.ini").read_text(encoding="utf-8")
         self.assertRegex(ini, r"(?m)^default_envs\s*=\s*esp32-F4R0\s*$")
-        official = re.findall(r"(?m)^\[env:(esp32[\w-]*)\]", ini)
-        self.assertEqual(10, len(set(official)))
-        self.assertCountEqual(TARGETS, official)
+        configured = re.findall(r"(?m)^\[env:(esp32[\w-]*)\]", ini)
+        self.assertEqual(10, len(set(TARGETS)))
+        self.assertCountEqual(BUILD_TARGETS, configured)
 
     def test_no_historical_runtime_dependency(self):
         forbidden = re.compile(
@@ -208,10 +210,10 @@ const ini = require('node:fs').readFileSync('platformio.ini', 'utf8');
 const matrix = process.argv.slice(1).map(env => resolveBuildFlagsFromIni(ini, env).buildFlags);
 process.stdout.write(JSON.stringify(matrix));
 """
-        result = subprocess.run(["node", "-e", resolver, *TARGETS], cwd=ROOT, check=True,
+        result = subprocess.run(["node", "-e", resolver, *BUILD_TARGETS], cwd=ROOT, check=True,
                                 capture_output=True, text=True, encoding="utf-8", timeout=20)
-        expected = dict(zip(TARGETS, json.loads(result.stdout)))
-        for target in TARGETS:
+        expected = dict(zip(BUILD_TARGETS, json.loads(result.stdout), strict=True))
+        for target in BUILD_TARGETS:
             with self.subTest(target=target):
                 flags, partition = self.build._settings(ROOT, target)
                 mib = target.split("-F")[1].split("R")[0]
@@ -237,12 +239,12 @@ const rows = process.argv.slice(1).map(env => {
 });
 process.stdout.write(JSON.stringify(rows));
 """
-        result = subprocess.run(["node", "-e", configure, *TARGETS], cwd=ROOT, check=True,
+        result = subprocess.run(["node", "-e", configure, *BUILD_TARGETS], cwd=ROOT, check=True,
                                 capture_output=True, text=True, encoding="utf-8", timeout=20)
         (ROOT / "tmp").mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(dir=ROOT / "tmp", prefix="fastbee-custom-") as temp:
             project = Path(temp)
-            for env, row in zip(TARGETS, json.loads(result.stdout), strict=True):
+            for env, row in zip(BUILD_TARGETS, json.loads(result.stdout), strict=True):
                 with self.subTest(env=env):
                     (project / "platformio.ini").write_text(row["text"], encoding="utf-8", newline="")
                     flags, _ = self.build._settings(project, env)
@@ -280,7 +282,8 @@ require('node:child_process').spawnSync = (exe, args, options) => {
 };
 const {main} = require('./scripts/optional-idf.js');
 for (const mode of ['build', 'compare']) {
-  for (const invalid of ['native', 'esp32-F4R8', 'common', '../esp32-F4R0', 'esp32-F4R0;exit']) {
+  for (const invalid of ['native', 'esp32-F4R8', 'common', '../esp32-F4R0', 'esp32-F4R0;exit',
+                         'esp32s3-F4R2', 'esp32s3-F4R0-ros', 'esp32s3-F4R2-ros']) {
     assert.throws(() => main([mode, invalid]), /Unsupported IDF target/);
   }
   assert.throws(() => main([mode]));
@@ -307,19 +310,24 @@ missingPython = true;
 assert.throws(() => main(['build', targets[0]]), /IDF Python unavailable/);
 assert.deepEqual(calls, [['lock', targets[0], ['build', targets[0]]]]);
 """
-        result = subprocess.run(["node", "-e", harness, json.dumps(TARGETS)], cwd=ROOT,
+        result = subprocess.run(["node", "-e", harness, json.dumps(BUILD_TARGETS)], cwd=ROOT,
                                 capture_output=True, text=True, encoding="utf-8", timeout=20)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_python_dispatch_and_nonzero_errors(self):
         self.assertCountEqual(self.entry.TARGETS, TARGETS)
+        self.assertCountEqual(self.entry.BUILD_TARGETS, BUILD_TARGETS)
         with patch.object(self.entry, "run") as run, redirect_stderr(io.StringIO()):
             for args in ([], ["build"], ["compare", "native"], ["upload", TARGETS[0]],
                          ["build", TARGETS[0], "--upload"]):
                 self.assertNotEqual(0, self.entry.main(args))
+            for mode in MODES:
+                for target in ("esp32s3-F4R2", "esp32s3-F4R0-ros", "esp32s3-F4R2-ros"):
+                    with self.subTest(mode=mode, target=target):
+                        self.assertNotEqual(0, self.entry.main([mode, target]))
             run.assert_not_called()
         for mode in MODES:
-            for target in TARGETS:
+            for target in BUILD_TARGETS:
                 with self.subTest(mode=mode, target=target), patch.object(self.entry, "run") as run:
                     run.return_value = None
                     self.assertEqual(0, self.entry.main([mode, target]))
@@ -334,7 +342,7 @@ assert.deepEqual(calls, [['lock', targets[0], ['build', targets[0]]]]);
         (ROOT / "tmp").mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(dir=ROOT / "tmp", prefix="idf-tools-") as temp:
             with patch.dict(os.environ, {"PLATFORMIO_CORE_DIR": temp}):
-                for target in TARGETS:
+                for target in BUILD_TARGETS:
                     with self.subTest(target=target), self.assertRaisesRegex(RuntimeError, "missing dependency idf"):
                         self.entry.find_tools(target)
             with self.assertRaisesRegex(FileNotFoundError, "missing component"):
@@ -524,7 +532,7 @@ assert.deepEqual(calls, [['lock', targets[0], ['build', targets[0]]]]);
 
     def test_f4_riscv_alignment_at_compile_and_link(self):
         check = self.compare.check_options
-        for env in TARGETS + ("esp32p4-F16R32", "esp32c6-F4R0-custom"):
+        for env in BUILD_TARGETS + ("esp32p4-F16R32", "esp32c6-F4R0-custom"):
             with self.subTest(env=env):
                 self.assertEqual(self.compare.riscv_options(env),
                                  dict(shared_spills=env == "esp32c6-F8R0",
@@ -634,7 +642,7 @@ assert.deepEqual(calls, [['lock', targets[0], ['build', targets[0]]]]);
                 check(source, tcp, flags)
 
     def test_sdk_comparison_limits_accepted_deltas_to_explicit_board_choices(self):
-        for target in TARGETS:
+        for target in BUILD_TARGETS:
             chip = target.split("-")[0]
             dual = chip in ("esp32", "esp32s3")
             profile = self.build.board_profile(target)

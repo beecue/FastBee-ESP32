@@ -4,6 +4,7 @@
 #include "core/SensorDriverCache.h"
 #include "PeripheralManagerConfigHelpers.h"
 #include "systems/LoggerSystem.h"
+#include <cstring>
 
 using FastBee::PeripheralManagerConfigDetail::initializeAdcDefaults;
 using FastBee::PeripheralManagerConfigDetail::isAdcInputType;
@@ -62,6 +63,41 @@ bool PeripheralManager::isPeripheralEnabled(const String& id) const {
     auto config = getPeripheral(id);
     return config ? config->enabled : false;
 }
+
+#if FASTBEE_ENABLE_IMU_ICM42670P
+bool PeripheralManager::isRisingInterruptReadyByCStr(const char* id) {
+    RecursiveMutexGuard lock(_mutex, 0);
+    if (!lock.isLocked()) return false;
+    const auto* pin = getPeripheralCStrLocked(id);
+    if (!pin || !pin->enabled || pin->type != PeripheralType::GPIO_INTERRUPT_RISING ||
+        pin->isExpanderChannel() || pin->params.gpio.invertLogic) return false;
+    const auto* state = getRuntimeStateCStrLocked(id);
+    return state && !state->memorySuspended && !state->memoryCleanupPending &&
+           (state->status == PeripheralStatus::PERIPHERAL_INITIALIZED ||
+            state->status == PeripheralStatus::PERIPHERAL_RUNNING) && state->state.gpio.interruptAttached;
+}
+#endif
+
+#if FASTBEE_ENABLE_ROBOT_BATTERY && FASTBEE_ENABLE_I2C_SENSORS
+bool PeripheralManager::isI2cSensorReady(const String& id) {
+    RecursiveMutexGuard lock(_mutex, 0);
+    if (!lock.isLocked()) return false;
+    const auto ready = [](const PeripheralRuntimeState* state) {
+        return state && !state->memorySuspended && !state->memoryCleanupPending &&
+               (state->status == PeripheralStatus::PERIPHERAL_INITIALIZED ||
+                state->status == PeripheralStatus::PERIPHERAL_RUNNING);
+    };
+    const auto* sensor = getPeripheral(id);
+    if (!sensor || !sensor->enabled || sensor->type != PeripheralType::SENSOR_GENERIC ||
+        !ready(getRuntimeState(id))) return false;
+    const auto& parent = sensor->params.sensor.busPeripheralId;
+    if (!parent[0]) return true;  // Pins were validated on admission.
+    if (!std::memchr(parent, 0, sizeof(parent))) return false;
+    const auto* bus = getPeripheralCStrLocked(parent);
+    return bus && bus->enabled && bus->type == PeripheralType::I2C && bus->params.i2c.isMaster &&
+           !bus->params.i2c.address && !sensor->pinCount && ready(getRuntimeState(bus->id));
+}
+#endif
 
 PeripheralStatus PeripheralManager::getPeripheralStatus(const String& id) const {
     RecursiveMutexGuard lock(_mutex);

@@ -310,35 +310,50 @@
     {
       "path": "images/device.png",
       "classification": "documentation-asset",
-      "status": "retain",
+      "status": "removed",
       "owner": "documentation",
-      "tracked": true,
-      "consumers": [
-        "README.md"
-      ]
+      "tracked": false,
+      "removedAt": "2026-12-30",
+      "reason": "ee352340 更新 README 屏幕示例时移除旧截图"
     },
     {
       "path": "images/device_01.png",
       "classification": "documentation-asset",
-      "status": "retain",
+      "status": "removed",
       "owner": "documentation",
-      "tracked": true,
-      "consumers": [
-        "README.md"
-      ]
+      "tracked": false,
+      "removedAt": "2026-12-30",
+      "reason": "ee352340 更新 README 屏幕示例时移除旧截图"
     },
     {
       "path": "images/device_07.png",
       "classification": "documentation-asset",
-      "status": "retain",
+      "status": "removed",
       "owner": "documentation",
-      "tracked": true,
-      "consumers": [
-        "README.md"
-      ]
+      "tracked": false,
+      "removedAt": "2026-12-30",
+      "reason": "ee352340 更新 README 屏幕示例时移除旧截图"
     },
     {
       "path": "images/device_11.png",
+      "classification": "documentation-asset",
+      "status": "removed",
+      "owner": "documentation",
+      "tracked": false,
+      "removedAt": "2026-12-30",
+      "reason": "ee352340 更新 README 屏幕示例时移除旧截图"
+    },
+    {
+      "path": "images/device_12.png",
+      "classification": "documentation-asset",
+      "status": "removed",
+      "owner": "documentation",
+      "tracked": false,
+      "removedAt": "2026-12-30",
+      "reason": "ee352340 更新 README 屏幕示例时移除旧截图"
+    },
+    {
+      "path": "images/screen-desktop-1024.png",
       "classification": "documentation-asset",
       "status": "retain",
       "owner": "documentation",
@@ -348,7 +363,7 @@
       ]
     },
     {
-      "path": "images/device_12.png",
+      "path": "images/screen-lake-480.png",
       "classification": "documentation-asset",
       "status": "retain",
       "owner": "documentation",
