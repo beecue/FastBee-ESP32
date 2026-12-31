@@ -36,6 +36,9 @@ static_assert(GT911_CONFIG_DATA_LENGTH == 184 && GT911_REG_CONFIG_FRESH == GT911
 constexpr uint16_t GT911_REG_PRODUCT_ID = 0x8140;
 #if FASTBEE_JC_V3_APP
 constexpr uint16_t GT911_REG_MODULE_ID = 0x814A;
+// Read-only product, firmware and live 1085 x 600 extent at 0x8140..0x8149.
+// This controller must never take the generic 1024 x 600 mode-write path.
+constexpr uint8_t kObservedV3Controller[] = {'9','1','1',0, 0x60,0x10, 0x3d,0x04, 0x58,0x02};
 // The same 184 bytes were read on F18 and F19. This identifies a measured
 // report-only exception, not a manufacturer-approved configuration.
 constexpr char kObservedV3Parameters[] =
@@ -209,6 +212,15 @@ public:
             delay(50);
         }
 
+#if FASTBEE_JC_V3_APP
+        // A different parameter image can have a valid checksum too. Never
+        // use its config dimensions to interpret this controller's reports.
+        if (!std::memcmp(productId, kObservedV3Controller, sizeof(productId))) {
+            error = "SCREEN_TOUCH_GT911_CONFIG_CHANGED";
+            end();
+            return false;
+        }
+#endif
         // Register/config reads also work outside coordinate-reporting mode.
         // Explicitly select coordinates and discard any startup packet before
         // publishing readiness. Do not use command 2: newer GT911 firmware
@@ -597,9 +609,12 @@ private:
             LOGGER.warningf("JC_V3_GT911_PROFILE module=%02X consistent=0", unsigned(_moduleId));
             return;
         }
-        LOGGER.infof("JC_V3_GT911_PROFILE module=%02X bytes=184 sum=%u chip=%02X ram=%02X valid=%u fresh=0",
+        // Keep the existing 'valid' (RAM) field for older log readers.
+        const bool chipValid = static_cast<uint8_t>(_auditSum + device) == 0;
+        LOGGER.infof("JC_V3_GT911_PROFILE module=%02X bytes=184 sum=%u chip=%02X ram=%02X valid=%u fresh=0 "
+                     "chipValid=%u ramValid=%u",
                      unsigned(_moduleId), unsigned(_auditSum), unsigned(device), unsigned(_workingConfig[n]),
-                     unsigned(_workingReady));
+                     unsigned(_workingReady), unsigned(chipValid), unsigned(_workingReady));
         LOGGER.infof("JC_V3_GT911_PARAMS sha256=%s", text);
         reportParameterBlocks();
     }
@@ -687,8 +702,7 @@ private:
     bool beginReportStream(const uint8_t (&id)[10]) {
         // This is the measured V3 controller and its read-only output
         // extent (0x8140..0x8149). Never derive scaling from rejected RAM.
-        constexpr uint8_t measured[] = {'9','1','1',0, 0x60,0x10, 0x3d,0x04, 0x58,0x02};
-        if (_profileReads != 3 || std::memcmp(id, measured, sizeof(id)) != 0) return false;
+        if (_profileReads != 3 || std::memcmp(id, kObservedV3Controller, sizeof(id)) != 0) return false;
         // Never overwrite the raw configuration to make it pass a checksum.
         _snapshotHash = snapshotHash();
         _localChecksum = 0;
@@ -768,10 +782,15 @@ private:
             error = "SCREEN_TOUCH_GT911_CONFIG_CHANGED";
             return false;
         }
-        if ((checksum == 0xeb || checksum == 0xc9) && expected == 0xc9 && _profileReads == attempt &&
-            width == _config.width &&
-            height == _config.height && maxPoints == 5 && config[0] == 0x63 &&
-            config[6] == 0x0d && (config[15] & 0x0f) == 15) {
+        if ((checksum == 0xeb || checksum == 0xc9) && expected == 0xc9 &&
+            width == _config.width && height == _config.height && maxPoints == 5 &&
+            config[0] == 0x63 && config[6] == 0x0d && (config[15] & 0x0f) == 15) {
+            // A missed or pending read consumes an attempt, not a confirmation.
+            // Even C9 requires three complete, matching reads in this startup.
+            if (_profileReads != attempt) {
+                error = "SCREEN_TOUCH_GT911_CONFIG_CONFIRM";
+                return false;
+            }
             if (!attempt) std::memcpy(_configSnapshot, config, sizeof(config));
             ++_profileReads;
             if (!sum) {

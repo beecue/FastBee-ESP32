@@ -370,6 +370,12 @@ static void exercisePixels(unsigned rotation) {
         assert(duty == ((1000U + 90U * level) * 1023U + 5000U) / 10000U);
     }
     assert(d->setBrightness(54) && duty == 599);
+    const auto beforeChangeReport = reports;
+    d->service(nowMs - 1U);
+    d->service(nowMs += 49U);
+    assert(reports == beforeChangeReport);
+    d->service(++nowMs);
+    assert(reports == beforeChangeReport + 1 && lastReport.find("level=54 duty=599") != std::string::npos);
     assert(d->setSleep(true) && !duty);
     failure = "duty";
     assert(!d->setSleep(false) && !duty);
@@ -412,6 +418,18 @@ static void exercisePixels(unsigned rotation) {
     assert(scanReport.find("pixels=6\n") != std::string::npos);
     d->service(nowMs += 15000);
     assert(scanReport.find("pixels=0\n") != std::string::npos);
+    // A steady backlight still reports after 2^31 ms and across millis() wrap.
+    const auto idleWrites = writes;
+    const auto idleReports = reports;
+    for (unsigned i = 1; i <= 4; ++i) {
+        d->service(nowMs += 0x40000000U);
+        assert(reports == idleReports + i && writes == idleWrites && duty == 102);
+        d->service(nowMs - 1U);
+        d->service(nowMs + 14999U);
+        assert(reports == idleReports + i);
+    }
+    d->service(nowMs += 15000U);
+    assert(reports == idleReports + 5 && writes == idleWrites);
 #endif
     assert(d->stop(error) && !d->ready() && d->stop(error));
     released();

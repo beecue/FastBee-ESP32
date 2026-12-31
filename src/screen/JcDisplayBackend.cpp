@@ -237,9 +237,11 @@ public:
             _lastScanFrames = frames;
             _lastScanMs = now;
         }
+        // After settling, a constant duty can outlive the clock's half-range.
+        // Reject stale timestamps relative to the most recent report instead.
+        const uint32_t lightElapsed = now - (_lightChanged ? _lastLightWrite : _lastLightReport);
         if (_ready && (_sleeping || _ramp == kSteps) &&
-            now - _lastLightWrite < 0x80000000U && now - _lastLightWrite >= 50U &&
-            (_lightChanged || now - _lastLightReport >= 15000U)) {
+            lightElapsed < 0x80000000U && lightElapsed >= (_lightChanged ? 50U : 15000U)) {
             _lastLightReport = now;
             _lightChanged = false;
             const bool owned = ownsLight();

@@ -5,8 +5,7 @@
 
 namespace FastBee::Camera::Boards {
 
-// JC V3, OV02C10 rev 2.01, sections 2.10 and 5. Only for the board
-// bring-up path after an independent module/SID check. No scan, GPIO,
+// JC V3 only. Read the product ID at one documented SID. No GPIO,
 // clock setup, sensor mode changes or registration as a stream source.
 class JcOv02c10Identity final {
 public:
@@ -20,6 +19,7 @@ public:
     }
 
     Result check(uint8_t address, bool retain = false) {
+        chipId_ = 0;
         if (leased_) return Result::Cleanup;
         // SID low/high, 7-bit addresses. Reject 8-bit transfer IDs.
         if (address != 0x36 && address != 0x10) return Result::UnsupportedAddress;
@@ -39,6 +39,8 @@ public:
         return stop() ? result : Result::Cleanup;
     }
 
+    uint32_t chipId() const { return chipId_; }
+
     bool stop() {
         if (leased_ && !I2CBusManager::instance().release(this, 50)) return false;
         leased_ = false;
@@ -47,9 +49,9 @@ public:
 
 private:
     bool leased_ = false;
-    static Result identify(TwoWire& wire, uint8_t address) {
-        constexpr uint8_t expected[] = {0x56, 0x02, 0x03};
-        for (uint8_t i = 0; i < sizeof(expected); ++i) {
+    uint32_t chipId_ = 0;
+    Result identify(TwoWire& wire, uint8_t address) {
+        for (uint8_t i = 0; i < 3; ++i) {
             wire.beginTransmission(address);
             const bool sent = wire.write(uint8_t(0x30)) == 1 &&
                               wire.write(uint8_t(0x0A + i)) == 1;
@@ -58,9 +60,13 @@ private:
                 return Result::Transfer;
             const int value = wire.read();
             if (value < 0 || value > 255) return Result::Transfer;
-            if (value != expected[i]) return Result::Mismatch;
+            chipId_ = (chipId_ << 8) | uint32_t(value);
+            if ((i == 0 && value != 0x56) || (i == 1 && value != 0x02))
+                return Result::Mismatch;
         }
-        return Result::Match;
+        // OV02C10 rev 2.01 register defaults and Linux ov02c10.c, respectively.
+        // The 16-bit prefix alone is insufficient to authorize mode writes.
+        return chipId_ == 0x560203 || chipId_ == 0x560243 ? Result::Match : Result::Mismatch;
     }
 };
 

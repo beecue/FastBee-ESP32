@@ -1181,6 +1181,12 @@ public:
                    screenRectContains(screenSelectButton(bounds, true), x, y);
         }
         if (card.visualType == ScreenVisualType::ACTION) {
+#if FASTBEE_JC_V3_APP
+            // The local camera draws a full-card control, not the generic
+            // 44-pixel action strip. The preview also uses this area to clear.
+            if (card.kind == ScreenCardKind::SYSTEM && !strcmp(card.systemActionId, "jc-snapshot"))
+                return screenRectContains(bounds, x, y);
+#endif
 #if FASTBEE_ENABLE_VOICE_CHAT
             if (card.kind == ScreenCardKind::SYSTEM && !strcmp(card.systemActionId, "voice-chat")) {
                 if (_voicePhase == VoicePhase::Confirm) return voiceChoice(bounds, x, y) != 0;
@@ -1718,14 +1724,26 @@ private:
         }
 #if FASTBEE_JC_V3_APP
         if (card.kind == ScreenCardKind::SYSTEM && !strcmp(card.systemActionId, "jc-snapshot")) {
-            canvas.roundedRect(rect.x, rect.y, rect.w, rect.h, 14, safety.card, safety.accent);
-            canvas.text(rect.x + 16, rect.y + 10, Camera::JcStill::caption(),
-                        safety.text, std::max<int>(0, rect.w - 32), 2);
-            if (Camera::JcStill::pixels())
+            const bool pressed = controlPressed(card, rect);
+            const bool showing = Camera::JcStill::pixels() != nullptr;
+            const auto fill = pressed ? blend565(safety.accent, safety.card, 32) : safety.card;
+            canvas.roundedRect(rect.x, rect.y, rect.w, rect.h, 14, fill, safety.accent);
+            const int limit = std::max<int>(0, rect.w - 24);
+            const auto center = [&](const char* label, int y, uint16_t ink, uint8_t scale) {
+                const char* end = label;
+                int width = canvas.lineWidth(end, limit, scale);
+                if (*end && scale > 1) {
+                    end = label;
+                    scale = 1;
+                    width = canvas.lineWidth(end, limit, scale);
+                }
+                canvas.text(rect.x + (rect.w - width) / 2, y, label, ink, limit, scale);
+            };
+            center(Camera::JcStill::caption(), rect.y + (showing ? 10 : rect.h / 2 - 24), safety.text, 2);
+            if (showing)
                 canvas.snapshotImage(rect.x + 6, rect.y + 44, rect.w - 12, rect.h - 50);
-            else if (rect.h >= 128)
-                canvas.text(rect.x + 16, rect.y + rect.h / 2, "离开页面后清除照片",
-                            safety.accent, std::max<int>(0, rect.w - 32), 1);
+            else if (rect.h >= 96)
+                center("仅本机预览 · 8 秒后清除", rect.y + rect.h / 2 + 14, safety.accent, 1);
             return;
         }
 #endif

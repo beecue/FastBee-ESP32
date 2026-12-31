@@ -8,7 +8,7 @@ namespace FastBee {
 enum class ResourceConsumerRole { Sensor };
 enum Fault { Ok, Acquire, Claim, Lock, Lost, Missing, High, Low, End, Request, Short, Negative, Over };
 static Fault fault;
-static int mismatch, transfers, starts, pending, address;
+static int mismatch, transfers, starts, pending, address, suffix = 0x03;
 static bool held, owned, failRelease, deferred;
 struct TwoWire {
     void beginTransmission(int addr) {
@@ -32,7 +32,7 @@ struct TwoWire {
     }
     int available() { return fault != Short; }
     int read() {
-        const int identity[] = {0x56, 0x02, 0x03};
+        const int identity[] = {0x56, 0x02, suffix};
         assert(transfers < 3);
         const int i = transfers++;
         return fault == Negative ? -1 : fault == Over ? 256 : i == mismatch ? 0 : identity[i];
@@ -84,6 +84,14 @@ int main() {
             transfers = starts = 0;
             assert(reader.check(sid) == R::Mismatch && transfers == mismatch + 1 && !owned);
         }
+        for (suffix = 0; suffix <= 255; ++suffix) {
+            transfers = starts = 0;
+            const bool match = suffix == 0x03 || suffix == 0x43;
+            assert(reader.check(sid, true) == (match ? R::Match : R::Mismatch));
+            assert(reader.chipId() == (0x560200U | unsigned(suffix)));
+            assert(owned == match && reader.stop() && !owned);
+        }
+        suffix = 0x03;
         transfers = starts = 0;
         assert(reader.check(sid, true) == R::Match && owned && !held);
         assert(reader.check(sid) == R::Cleanup && reader.stop() && !owned);

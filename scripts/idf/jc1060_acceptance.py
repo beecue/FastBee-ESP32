@@ -1,4 +1,4 @@
-"""JC1060 V3 C6 startup checks on a single, filtered reset observation."""
+"""JC1060 V3 C6 startup or GT911 configuration checks on a single, filtered reset observation."""
 import json
 from pathlib import Path
 import re
@@ -67,7 +67,84 @@ def hosted(boot):
                 transportText="Transport active" in events, ramText="JC_V3_WIFI_RAM_READY" in startup)
 
 
+# This is the observed JC V3 report-only profile, not a factory parameter table.
+V3_PARAMS = "077654285c48afaeaa0bed4f0a450e08074f425d865ed32250033f28c6c1c4a5"
+V3_BLOCKS = [
+    ["8047", "112", "3436", "3770d93e70d8f63e219ccb8a134311e7d986d2765207fab538e7a2474d1efe97"],
+    ["80B7", "30", "210", "2014cb48cd047c6d9f7f9a932d3e9b3eaac66337a4b2a13b0a459ec7022afbcf"],
+    ["80D5", "42", "1017", "31cfd1c93c05f9e5c72454421ca35b6cbea8a3e1e2962d1274dfd4311737d120"],
+]
+
+
+def gt911(boot):
+    """Reconcile one filtered JC V3 boot receipt without trusting its summary flags."""
+    missing = dict(ready=False, failed=["CONFIG_EVIDENCE"], chipValid=None, ramValid=None)
+    if not isinstance(boot, dict):
+        return missing
+    checks = boot.get("configCheck")
+    if (not isinstance(checks, list) or len(checks) != 1 or not isinstance(checks[0], list)
+            or len(checks[0]) != 6 or not all(isinstance(s, str) for s in checks[0])):
+        return missing
+    chip, pair, tail, ram, fresh, tag = checks[0]
+    if (chip not in ("EB", "C9") or chip != pair or chip != tail or fresh != "0"
+            or not re.fullmatch("[0-9A-F]{8}", tag) or boot.get("blocks") != V3_BLOCKS
+            or boot.get("paramsSha") != [V3_PARAMS] or boot.get("vendorVersion") != [["63", "63"]]):
+        return missing
+    # Sum 0x8047..0x80FE only. Neither the checksum nor Fresh is a parameter.
+    total = sum(int(row[2]) for row in boot["blocks"])
+    expected = f"{(-total) & 255:02X}"
+    residue = (total + int(chip, 16)) & 255
+    valid = int(residue == 0)
+    if (boot.get("source") != [["00", f"{residue:02X}", str(valid)]]
+            or boot.get("sourceFailures") != 0 or boot.get("profileFaults") != 0
+            or boot.get("profiles") != [["00", str(total), chip, ram, "1"]]
+            or boot.get("linear") != [["185", "1", chip, ram, "1"]]
+            or boot.get("linearCount") != 1 or boot.get("linearBeforeReady") is not True
+            or boot.get("configAudit") != [f"JC_V3_GT911_AUDIT matched=1 bytes=184 checksum={chip} fresh=0 retries=0"]):
+        return missing
+
+    def lines(key, prefix):
+        rows = boot.get(key)
+        if not isinstance(rows, list) or not all(isinstance(s, str) for s in rows):
+            return []
+        return [s for s in rows if s.startswith(prefix)]
+
+    if (lines("gt911", "GT911: device ") != [
+            "GT911: device product=39313100 fw=0x1060 reported=1085x600 config=1024x600"]
+            or lines("gt911", "GT911: config ") != [
+                f"GT911: config attempt={i} version=0x63 maxPoints=5 switch1=0x0D refresh=20ms "
+                f"checksum=0x{chip} fresh=0x00 valid={valid}" for i in (1, 2, 3)]):
+        return missing
+    failed = [] if valid else ["CHIP_CHECKSUM"]
+    io = boot.get("io")
+    ram_ok = (ram == expected and boot.get("cache") == [
+        f"JC_V3_GT911_CACHE device={chip} local={ram} verified=1"]
+        and isinstance(io, list) and len(io) >= 2 and all(
+            isinstance(row, list) and len(row) == 5 and all(type(v) is int and v >= 0 for v in row)
+            and row[-1] == 1 for row in io))
+    if not ram_ok:
+        failed.append("RAM_COPY")
+    if (lines("startup", "JC_V3_GT911_REPORT_ONLY") != [
+            f"JC_V3_GT911_REPORT_ONLY width=1085 height=600 configRejected={1-valid} reads=3 live=1"]
+            or boot.get("gtArms") != 0 or boot.get("gtResult") != [] or boot.get("gtUnverified") != 0):
+        failed.append("REPORT_ONLY")
+    signals = boot.get("signals")
+    if (boot.get("panic") is not False or not isinstance(signals, dict)
+            or signals.get("JC_V3_TOUCH_READY") != 1 or signals.get("ESP-ROM:esp32p4") != 1
+            or any(k.startswith("SCREEN_TOUCH_GT911_") for k in signals)):
+        failed.append("TOUCH_STARTUP")
+    return dict(ready=not failed, failed=failed, chip=chip, expected=expected, residue=f"{residue:02X}",
+                chipValid=bool(valid), ramValid=ram_ok, reportOnly="REPORT_ONLY" not in failed,
+                touchReady="TOUCH_STARTUP" not in failed)
+
+
 if __name__ == "__main__":
-    result = hosted(json.loads(Path(sys.argv[1]).read_text(encoding="utf-8-sig"))["boot"])
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("receipt", type=Path)
+    parser.add_argument("--gt911", action="store_true", help="check GT911 instead of the C6 link")
+    args = parser.parse_args()
+    boot = json.loads(args.receipt.read_text(encoding="utf-8-sig"))["boot"]
+    result = gt911(boot) if args.gt911 else hosted(boot)
     print(json.dumps(result))
     sys.exit(0 if result["ready"] else 2)

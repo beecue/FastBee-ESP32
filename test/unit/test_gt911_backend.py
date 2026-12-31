@@ -11,6 +11,45 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class Gt911BackendTests(unittest.TestCase):
+    def test_gt911_chip_checksum_is_independent_of_the_working_copy(self):
+        # Filtered boot shape. Do not use the existing deployment verdict as evidence.
+        from scripts.idf.jc1060_acceptance import V3_BLOCKS, V3_PARAMS, gt911
+
+        def receipt(chip, valid, residue):
+            return dict(
+                signals={"ESP-ROM:esp32p4": 1, "JC_V3_TOUCH_READY": 1}, panic=False,
+                gtArms=0, gtResult=[], gtUnverified=0, sourceFailures=0, profileFaults=0,
+                startup=[f"JC_V3_GT911_REPORT_ONLY width=1085 height=600 configRejected={1-valid} reads=3 live=1"],
+                gt911=["GT911: device product=39313100 fw=0x1060 reported=1085x600 config=1024x600"] + [
+                    f"GT911: config attempt={i} version=0x63 maxPoints=5 switch1=0x0D refresh=20ms "
+                    f"checksum=0x{chip} fresh=0x00 valid={valid}" for i in (1, 2, 3)],
+                blocks=V3_BLOCKS, paramsSha=[V3_PARAMS], vendorVersion=[["63", "63"]],
+                configCheck=[[chip, chip, chip, "C9", "0", "12345678"]],
+                profiles=[["00", "4663", chip, "C9", "1"]], source=[["00", residue, str(valid)]],
+                configAudit=[f"JC_V3_GT911_AUDIT matched=1 bytes=184 checksum={chip} fresh=0 retries=0"],
+                linear=[["185", "1", chip, "C9", "1"]], linearCount=1, linearBeforeReady=True,
+                cache=[f"JC_V3_GT911_CACHE device={chip} local=C9 verified=1"], io=[[0, 0, 0, 0, 1]] * 2)
+
+        legacy = receipt("EB", 0, "22")
+        result = gt911(legacy)
+        self.assertEqual(result["failed"], ["CHIP_CHECKSUM"])
+        self.assertFalse(result["ready"] or result["chipValid"])
+        self.assertTrue(result["ramValid"] and result["touchReady"] and result["reportOnly"])
+        self.assertEqual((result["expected"], result["residue"]), ("C9", "22"))
+        self.assertIsNone(gt911(dict(legacy, source=[["00", "22", "1"]]))["chipValid"])
+        valid = receipt("C9", 1, "00")
+        self.assertTrue(gt911(valid)["ready"])
+        for key in valid:
+            self.assertFalse(gt911({k: v for k, v in valid.items() if k != key})["ready"], key)
+        for change in (dict(panic=True), dict(gtArms=1), dict(profileFaults=1), dict(linearBeforeReady=False),
+                       dict(linearCount=2), dict(gt911=valid["gt911"][:-1]), dict(startup=legacy["startup"]),
+                       dict(configCheck=valid["configCheck"] * 2), dict(configCheck=[None]),
+                       dict(configCheck=[["C9", "C9", "EB", "C9", "0", "12345678"]]),
+                       dict(configCheck=[["C9", "C9", "C9", "C9", "1", "12345678"]]),
+                       dict(blocks=V3_BLOCKS[::-1]), dict(paramsSha=["0" * 64]), dict(vendorVersion=[["62", "63"]]),
+                       dict(io=[[0, 0, 0, 0, 0]] * 2), dict(io=[True]), dict(cache=legacy["cache"])):
+            self.assertFalse(gt911({**valid, **change})["ready"], change)
+
     def test_production_register_protocol_and_rotation(self):
         compiler = shutil.which("g++") or shutil.which("clang++")
         self.assertIsNotNone(compiler, "C++17 compiler required")
@@ -88,7 +127,7 @@ struct TwoWire {
  bool coordinateMode=false;
  uint32_t configReadyAt=0;
  unsigned configStarts=0,checksumReads=0,freshReads=0;
- unsigned freshBusy=0;
+ unsigned freshBusy=0,failConfigPass=0,busyFreshRead=0;
  uint8_t burst=0; bool badOverlap=false,badPair=false,badVersion=false,badId=false;
  unsigned tailReads=0,moduleReads=0;
  std::vector<unsigned> singleReads;
@@ -135,6 +174,7 @@ struct TwoWire {
    if(reg==0x8047 && count!=1){
      ++configStarts;
      chunks.push_back(count);
+     if(configStarts==failConfigPass){remaining=0;return 0;}
      if(changeAfterFirst && count==11){
        ++registers[0x8067];--registers[0x8068]; // unchanged sum
      }
@@ -168,6 +208,7 @@ struct TwoWire {
  size_t available(){return remaining;}
  int read(){
    assert(remaining);--remaining;const auto address=readAt++;
+   if(address==0x8100 && busyFreshRead && freshReads==busyFreshRead)return 1;
    if(badVersion && address==0x8047 && !remaining)return registers[address]^1;
    if(badId && address==0x8140 && remaining==2)return '8';
    if(badOverlap && reg==0x80f0 && address==0x80fd)return registers[address]^1;
@@ -255,6 +296,16 @@ void report(uint8_t status,uint16_t x=0,uint16_t y=0){
  wire.registers[0x8152]=y;wire.registers[0x8153]=y>>8;
  now+=20;
 }
+void expectTap(FastBee::Screen::ITouchBackend& touch,int rawX,int rawY,int x,int y){
+ FastBee::Screen::TouchPoint point;
+ const unsigned before=wire.clears;
+ report(0x81,rawX,rawY);
+ assert(touch.poll(point)&&point.pressed&&!point.cancelled&&point.contactId==3);
+ assert(point.x==x&&point.y==y);
+ report(0x80);
+ assert(touch.poll(point)&&!point.pressed&&!point.cancelled&&point.contactId==3);
+ assert(point.x==x&&point.y==y&&wire.clears==before+2);
+}
 int main(){
  using namespace FastBee::Screen;
  memcpy(wire.registers+0x8140,"911",4);
@@ -331,6 +382,34 @@ int main(){
      memcpy(reference,wire.registers+0x8047,184);
      wire.registers[0x80ff]=0xeb;
      wire.registers[0x814e]=0x80;
+     // A transient fault must not promote the next C9 read to a generic
+     // 1024-wide panel. Three attempts with one unusable pass are not proof.
+     for(int checksum:{0xc9,0xeb})for(unsigned pass:{1U,2U,3U})for(bool busy:{false,true}){
+       wire.registers[0x80ff]=checksum;
+       wire.configStarts=wire.freshReads=0;
+       wire.failConfigPass=busy?0:pass;
+       // The second and third passes also read Fresh before their first chunk.
+       wire.busyFreshRead=busy?2*pass-1:0;
+       assert(!t->begin(c,error)&&!t->ready()&&wire.writes.empty()&&bus.owners.empty());
+       assert(error==(pass<3?"SCREEN_TOUCH_GT911_CONFIG_CONFIRM":
+                     busy?"SCREEN_TOUCH_GT911_CONFIG_PENDING":"SCREEN_TOUCH_GT911_CONFIG_READ_FAILED"));
+       assert(wire.configStarts==3&&!linearReads);
+       if(busy)assert(wire.freshReads>=wire.busyFreshRead);
+       wire.failConfigPass=wire.busyFreshRead=0;
+     }
+     // Recomputing a valid raw checksum cannot convert the measured 1085-wide
+     // controller to ordinary mode, even if its config still says 1024.
+     for(int reg:{0x8047,0x8067,0x80fe}){
+       ++wire.registers[reg];
+       uint8_t sum=0;
+       for(int i=0x8047;i<0x80ff;++i)sum+=wire.registers[i];
+       wire.registers[0x80ff]=0-sum;
+       assert(wire.registers[0x80ff]==0xc8);
+       assert(!t->begin(c,error)&&!t->ready()&&wire.writes.empty()&&bus.owners.empty());
+       assert(error=="SCREEN_TOUCH_GT911_CONFIG_CHANGED");
+       --wire.registers[reg];
+     }
+     wire.registers[0x80ff]=0xeb;
      // Losing a tail read, inconsistent overlap or a third checksum value
      // must never authorize a write. Test a corrected and a legacy panel.
      wire.badId=true;
@@ -391,6 +470,26 @@ int main(){
        assert(LOGGER.vendor.find("version=63 bulk=63")!=std::string::npos);
        assert(LOGGER.check.find(mode==0?
              "single=C9 pair=C9 tail=C9":"single=EB pair=EB tail=EB")!=std::string::npos);
+       if(mode==0 || mode==2){
+         // Both the verified and report-only map use the live 1085 columns.
+         // Fixed expectations include the centre rounding boundary and the
+         // three icon centres of the JC 1024 x 600 desktop.
+         const int raw[]={0,542,1084},logical[]={0,511,1023};
+         for(int i=0;i<3;++i)for(int y:{0,300,599})expectTap(*t,raw[i],y,logical[i],y);
+         expectTap(*t,331,245,312,245);
+         expectTap(*t,543,245,512,245);
+         expectTap(*t,755,245,712,245);
+         // An invalid first sample must not slide into a new control tap.
+         TouchPoint bad;
+         for(int issue=0;issue<3;++issue){
+           report(0x81,issue==0?65535:543,issue==1?600:245);
+           if(issue==2)wire.registers[0x814f]=5;
+           assert(!t->poll(bad)&&t->ready());
+           report(0x81,543,245);assert(!t->poll(bad));
+           report(0x80);assert(t->poll(bad)&&!bad.pressed&&!bad.cancelled);
+         }
+         expectTap(*t,1083,598,1022,598);
+       }
        TouchPoint p;now+=5500;
        // Ignore the delayed check while a finger owns the gesture.
        report(0x81,1084,599);assert(t->poll(p)&&p.pressed&&p.x==1023&&p.y==599);
@@ -445,7 +544,8 @@ int main(){
          for(unsigned j=0;j<186;j++)assert(wire.singleReads[j]==0x8047+j);
          assert(!memcmp(raw,wire.registers+0x8047,186));
          if(mode==4)assert(LOGGER.profile.find("consistent=0")!=std::string::npos);
-         else assert(LOGGER.profile.find(mode==1?"chip=C9 ram=C9 valid=1":"chip=EB ram=C9 valid=1")!=std::string::npos);
+         else assert(LOGGER.profile.find(mode==1?"chip=C9 ram=C9 valid=1 fresh=0 chipValid=1 ramValid=1":
+                                                "chip=EB ram=C9 valid=1 fresh=0 chipValid=0 ramValid=1")!=std::string::npos);
          now+=30000;report(0x80);assert(!t->poll(p)&&t->ready());
        }else assert(LOGGER.profile.empty()&&LOGGER.audit.find("matched=0")!=std::string::npos);
        assert(t->ready()==(mode<=4||mode==7));
@@ -507,10 +607,6 @@ int main(){
      assert(LOGGER.pollLogs==logs);
      report(0x80);assert(t->poll(point)&&!point.pressed);
      now+=30000;report(0);assert(!t->poll(point)&&LOGGER.pollLogs==logs+1);
-     for(int x:{0,542,1084})for(int y:{0,300,599}){
-       report(0x81,x,y);assert(t->poll(point)&&point.pressed&&point.x==x*1023/1084&&point.y==y);
-       report(0x80);assert(t->poll(point)&&!point.pressed);
-     }
      report(0x81,300,200);assert(t->poll(point)&&point.pressed);
      report(0x81,1085,200);assert(t->poll(point)&&point.cancelled);
      report(0x80);assert(t->poll(point)&&!point.pressed);
@@ -602,6 +698,25 @@ int main(){
 #else
  c.touchSda=15;c.touchScl=7;c.touchRst=c.touchInt=-1;
  c.i2cFrequency=100000;
+ // The JC V3 profile forbids rotation. Exercise scaling before rotation
+ // on a generic 320 x 480 display with a non-matching GT911 sensor grid.
+ for(int r=0;r<4;++r){
+   initConfig();c.width=320;c.height=480;c.rotation=r;
+   wire.registers[0x8048]=0x3d;wire.registers[0x8049]=0x04;
+   wire.registers[0x804a]=0x58;wire.registers[0x804b]=0x02;
+   uint8_t sum=0;for(unsigned i=0;i<184;++i)sum+=wire.registers[0x8047+i];
+   wire.registers[0x80ff]=0-sum;
+   String error;auto t=createTouchBackend(c,error);
+   assert(t&&t->begin(c,error)&&t->ready());
+   const int rawX[]={0,542,1084},nativeX[]={0,159,319};
+   const int rawY[]={0,300,599},nativeY[]={0,239,479};
+   for(int i=0;i<3;++i)for(int j=0;j<3;++j){
+     const int x=nativeX[i],y=nativeY[j];
+     const int xs[]={x,y,319-x,479-y},ys[]={y,319-x,479-y,x};
+     expectTap(*t,rawX[i],rawY[j],xs[r],ys[r]);
+   }
+   t->end();assert(FastBee::I2CBusManager::instance().owners.empty());
+ }
  // Exercise both non-square panels at the corners, edge midpoints and center.
  for(int width:{320,800})for(int r=0;r<4;++r){
    initConfig();

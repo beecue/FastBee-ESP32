@@ -2218,6 +2218,9 @@ void runScreenTask() {
 #endif
                     if (!renderer.render(*snapshot, confirmationCardId, error, faultFlags)) {
                         confirmationDisplayed = false;
+#if FASTBEE_JC_V3_APP
+                        Camera::JcStill::presented(snapshot->revision, snapshot->activePageIndex, false);
+#endif
 #if FASTBEE_ENABLE_VOICE_CHAT
                         invalidateTurn();
                         displayedTicket = 0;
@@ -2239,6 +2242,8 @@ void runScreenTask() {
 #endif
                         confirmationDisplayed = confirmationCardId[0] && !faultFlags;
 #if FASTBEE_JC_V3_APP
+                        Camera::JcStill::presented(snapshot->revision, snapshot->activePageIndex,
+                            !faultFlags && !renderer.navigationOpen() && !confirmationCardId[0]);
                         // A completed display transfer can include the touch fault banner.
                         // Preserve the stricter normal-page marker for acceptance.
                         if (!panelDrawn && snapshot->cardCount) {
@@ -2248,7 +2253,10 @@ void runScreenTask() {
                         if (firstRender && !faultFlags && snapshot->cardCount) {
                             firstRender = false;
                             Serial.println("JC_V3_RENDERED");
-                            if (touch && touch->ready()) Serial.println("JC_V3_TOUCH_READY");
+                            if (touch && touch->ready()) {
+                                Serial.println("JC_V3_TOUCH_READY");
+                                Camera::JcStill::reportIdentity();
+                            }
                         }
                         if (firstFrame && !faultFlags && Camera::JcStill::pixels()) {
                             firstFrame = false;

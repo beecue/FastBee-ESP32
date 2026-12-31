@@ -3,7 +3,9 @@
 
 namespace FastBee::Camera::JcStill {
 // Screen worker only. No serial, HTTP, file or remote control entry point.
+void reportIdentity();
 void tap(uint32_t revision, uint8_t page, uint32_t now);
+void presented(uint32_t revision, uint8_t page, bool visible);
 bool service(uint32_t revision, uint8_t page, uint32_t now, bool hidden);
 bool close();
 const char* caption();

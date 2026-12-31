@@ -104,6 +104,25 @@ std::vector<uint16_t> renderStripes(const ScreenPanelSnapshot& snapshot, uint8_t
     }
     assert(renderer.render(snapshot, "", error) && memory.rows == 600);
     const auto& page = snapshot.pages[snapshot.activePageIndex];
+#if FASTBEE_JC_V3_APP
+    if (!strcmp(page.id, "media")) {
+        const int index = page.firstCard;
+        const auto& card = snapshot.cards[index];
+        assert(!strcmp(card.systemActionId, "jc-snapshot"));
+        const auto bounds = renderer.cardBounds(snapshot, card);
+        const int target = renderer.tapTarget(snapshot, 512, 150, "");
+        assert(target && renderer.hitTest(snapshot, 512, 150) == index);
+        for (int x : {bounds.x + 2, 512, bounds.x + bounds.w - 3}) {
+            for (int y : {bounds.y + 8, bounds.y + bounds.h / 2, bounds.y + bounds.h - 10}) {
+                assert(renderer.hitTest(snapshot, x, y) == index);
+                assert(renderer.tapTarget(snapshot, x, y, "") == target);
+            }
+        }
+        assert(renderer.hitTest(snapshot, bounds.x - 1, 150) != index);
+        assert(renderer.hitTest(snapshot, 512, bounds.y + bounds.h) != index);
+        assert(renderer.hitTest(snapshot, 512, 585) != index);
+    }
+#endif
     if (!strcmp(page.id, "apps") && !strcmp(page.backgroundPresetId, "lake")) {
         // Physical coordinates from the edited 1024x600 fixture, independent
         // of the production rectangle mapper. Exercise the title and icon.
