@@ -14,6 +14,7 @@ const {
     shouldIncludeAsset
 } = require('./web-profile');
 const { createWebAssetReport, formatBytes } = require('./web-asset-report');
+const { targets: robotTargets } = require('./product-profiles');
 
 const ROOT_DIR = path.resolve(__dirname, '..');
 const WWW_DIR = path.join(ROOT_DIR, 'data', 'www');
@@ -161,6 +162,26 @@ function resolveWebAssetBudgets(manifest, baseBudgets = DEFAULT_WEB_ASSET_BUDGET
         if (bridge) {
             bridge.lazyGzip -= 14 * 1024 + 512;
             bridge.staticHtmlNodesTotal -= 32;
+        }
+    }
+    // Both robot entry points load on demand (page navigation or axis disclosure).
+    // Reassign existing slots only. The bridge retains at least 16000 bytes.
+    // A preview has no console and stays in the ordinary shared allowance.
+    const caps = manifest.compiledCapabilities;
+    if (bridge && caps.robotConsole === true && caps.robotPreview === true &&
+        robotTargets.includes(manifest.environment) &&
+        (!context || (context.environment === manifest.environment &&
+            context.capabilityFingerprint === manifest.capabilityFingerprint &&
+            isDeepStrictEqual(context.compiledCapabilities, caps)))) {
+        const paths = ['pages/robot.html', 'js/modules/robot.js', 'js/modules/robot-axes.js'];
+        const assets = paths.filter(asset => shouldIncludeAsset(asset, manifest));
+        if (paths.every(asset => manifest.resources.includes(asset) === assets.includes(asset))) {
+            bridge.lazyGzip -= 12032;
+            budgets.capabilityAllocations.push({
+                capability: 'robotConsole', assets,
+                lazyGzip: (assets.length === 3 ? 24 : 20) * 1024,
+                gzipFiles: assets.length, staticHtmlNodesTotal: 192
+            });
         }
     }
     return budgets;

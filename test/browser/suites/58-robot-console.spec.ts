@@ -405,11 +405,13 @@ test('WEB-UX-ROBOT-107 后台、失联及会话过期均撤权，恢复不重放
   await page.evaluate(() => window.dispatchEvent(new Event('offline')));
   await page.mouse.up();
   await expect(page.locator('#rb-alert')).toContainText('结果未知');
+  await expect(page.locator('#rb-retry')).toBeHidden();
   await page.evaluate(() => {
     (window as any).fixture.fail = 'session';
     window.dispatchEvent(new Event('online'));
   });
   await expect(page.locator('#rb-link')).toContainText('登录已失效');
+  await expect(page.locator('#rb-retry')).toBeHidden();
   await expect(page.locator(forward)).toBeDisabled();
   expect((await actions(page)).filter(a => a.action === 'acquire')).toHaveLength(2);
 });
@@ -562,7 +564,21 @@ test('WEB-UX-ROBOT-115 轮数能力与传感器有效期独立生效，过期扇
   await open(page, { status: { capabilities: { chassis: true, maxWheels: 2, lidar: true },
     sensors: { lidar: { valid: true, ageMs: 0, maxAgeMs: 1500, minMm: [null, 530, 310] } } } });
   await view(page, 'manage');
-  await expect(page.locator('#rb-model option[value=diff4]')).toBeDisabled();
+  const model = page.locator('#rb-model');
+  await expect(model).toBeEnabled();
+  await expect(model).toHaveValue('diff2');
+  // toBeDisabled() follows the enclosing label to its select. Check each option itself.
+  await expect(model.locator('option[value=diff2]')).toHaveJSProperty('disabled', false);
+  await expect(model.locator('option[value=diff4]')).toHaveJSProperty('disabled', true);
+  await model.evaluate((select: HTMLSelectElement) => {
+    select.value = 'diff4';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await expect(model).toHaveValue('diff4');
+  await page.click('#rb-check');
+  await expect(page.locator('#rb-result')).toContainText('轮数');
+  await expect(page.locator('#rb-save')).toBeDisabled();
+  expect(await page.evaluate(() => (window as any).fixture.calls.filter((c: any) => c.method !== 'GET'))).toEqual([]);
   await view(page, 'status');
   await page.locator('#rb-status summary').click();
   await expect(page.locator('#rb-metrics')).toContainText('310 mm');

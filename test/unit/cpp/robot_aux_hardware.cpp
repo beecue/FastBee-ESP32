@@ -161,6 +161,7 @@ static void setup() {
     for (unsigned i = 0; i < 3; ++i) {
         auto& p = pm.peripherals[i];
         p.id = i == 0 ? "pan" : i == 1 ? "tilt" : "horn";
+        pm.runtime[i].status = PeripheralStatus::PERIPHERAL_INITIALIZED;
         p.enabled = true;
         p.pinCount = 1;
         p.pins[0] = uint8_t(i + 1);
@@ -339,7 +340,13 @@ int main(int argc, char** argv) {
         assert(!send("gimbal", 1, 6) && !send("gimbal", 2, -76) && !pm.writes && safety.off);
         assert(send("gimbal", 3, 0) && pm.writes == 2 && pm.positions[1] == 90);
         advance(301);
-        assert(!robotAuxBusy() && safety.off);
+        // Expiry retires the PM operation. The same-tick gate sample cannot
+        // acknowledge the trip, even when the snapshot already reports off.
+        assert(safety.off && safety.trips == 1 && pm.retired == 1);
+        assert(robotAuxBusy() && robotAuxCleanupPending() && !send("gimbal", 4, 0));
+        advance(1);
+        assert(!robotAuxBusy() && !robotAuxCleanupPending() && safety.off);
+        assert(pm.writes == 2 && pm.retired == 1 && safety.trips == 1);
         return 0;
     }
     if (which == "yahboom" || which == "cameraV2") {
@@ -494,6 +501,9 @@ int main(int argc, char** argv) {
         pm.peripherals[1].params.servo.releaseAfterMove = false;
         assert(!bindProfile());
         pm.peripherals[1].params.servo.releaseAfterMove = true;
+        pm.peripherals[1].params.servo.pwmChannel = 0;
+        assert(!bindProfile());
+        pm.peripherals[1].params.servo.pwmChannel = 1;
         hardware.pan.centerDeg = 1;
         assert(!bindProfile());
         hardware.pan.centerDeg = 90;
@@ -521,7 +531,94 @@ int main(int argc, char** argv) {
     assert(bindProfile());
     pollRobotAux(true);
     driving = true;
-    if (which == "receipt") {
+    if (which == "runtime") {
+        unsigned seq = 0;
+        auto denied = [&](int i) {
+            assert(status()["aux"][i == 2 ? "beepMs" : "gimbal"].isNull());
+            assert(!send(i == 2 ? "beep" : "gimbal", ++seq));
+            assert(!pm.next && !pm.writes && !safety.deadline && !safety.trips && safety.off);
+        };
+        for (int i = 0; i < 3; ++i) {
+            auto& runtime = pm.runtime[i];
+            pm.missing = i;
+            denied(i);
+            pm.missing = -1;
+            for (auto status : {PeripheralStatus::PERIPHERAL_DISABLED, PeripheralStatus::PERIPHERAL_ENABLED,
+                                PeripheralStatus::PERIPHERAL_ERROR}) {
+                runtime.status = status;
+                denied(i);
+            }
+            runtime.status = PeripheralStatus::PERIPHERAL_RUNNING;
+            runtime.memorySuspended = true;
+            denied(i);
+            runtime.memorySuspended = false;
+            runtime.memoryCleanupPending = true;
+            denied(i);
+            runtime.memoryCleanupPending = false;
+            if (i < 2) {
+                runtime.state.servo.signalAttached = true;
+                denied(i);
+                runtime.state.servo.signalAttached = false;
+            }
+        }
+        pm.horn = GPIOState::STATE_LOW;
+        denied(2);
+        pm.horn = GPIOState::STATE_HIGH;
+        // A signal appearing at PM admission must still prevent arming.
+        pm.attachOnBegin = 1;
+        assert(!send("gimbal", ++seq) && pm.next == 1 && !safety.deadline && !pm.writes);
+        advance(1);
+        assert(robotAuxCleanupPending() && safety.off && pm.retired == 1);
+        pm.attachOnBegin = -1;
+        pm.runtime[1].state.servo.signalAttached = false;
+        advance(1);
+        assert(!robotAuxBusy() && send("beep", ++seq));
+        advance(10);
+        assert(!safety.off && pm.writes == 1 && pm.horn == GPIOState::STATE_LOW);
+        advance(100);
+        advance(1);
+        assert(!robotAuxBusy() && safety.off && pm.horn == GPIOState::STATE_HIGH && pm.writes == 2);
+    } else if (which == "detach") {
+        pm.deferDetach = 1;
+        assert(send("gimbal") && pm.writes == 2);
+        advance(10);
+        assert(!safety.off && pm.runtime[0].state.servo.signalAttached &&
+               pm.runtime[1].state.servo.signalAttached);
+        advance(300);
+        advance(1);
+        assert(pm.state[1].phase == OrdinaryControl::Phase::Idle && safety.off);
+        assert(robotAuxCleanupPending() && !send("gimbal", 2) && !send("beep", 3));
+        assert(pm.retired == 1 && pm.next == 1 && pm.writes == 2 && safety.trips == 1);
+        pm.runtime[1].state.servo.signalAttached = false;
+        pm.runtime[1].memoryCleanupPending = true;
+        advance(1);
+        assert(robotAuxBusy() && pm.retired == 1);
+        pm.runtime[1].memoryCleanupPending = false;
+        advance(1);
+        assert(!robotAuxBusy() && pm.writes == 2 && pm.next == 1);
+        pm.deferDetach = -1;
+        assert(send("gimbal", 4) && pm.writes == 4);
+        pm.runtime[0].status = PeripheralStatus::PERIPHERAL_ERROR;
+        advance(1);
+        assert(safety.off && safety.trips == 2 && pm.retired == 2);
+        advance(1);
+        assert(robotAuxBusy() && !send("gimbal", 5));
+        pm.runtime[0].status = PeripheralStatus::PERIPHERAL_INITIALIZED;
+        advance(1);
+        assert(!robotAuxBusy() && pm.retired == 2 && pm.writes == 4);
+        assert(send("gimbal", 6) && pm.writes == 6);
+        safety.stopped = false;
+        advance(301);
+        assert(robotAuxBusy() && pm.retired == 3 && safety.off);
+        // A later attachment must not be masked by the earlier PM retirement.
+        pm.runtime[0].state.servo.signalAttached = true;
+        safety.stopped = true;
+        advance(1);
+        assert(robotAuxBusy() && !send("gimbal", 7) && pm.retired == 3);
+        pm.runtime[0].state.servo.signalAttached = false;
+        advance(1);
+        assert(!robotAuxBusy() && pm.writes == 6 && pm.retired == 3 && safety.trips == 3);
+    } else if (which == "receipt") {
         uint32_t sequence = 0;
         for (auto reason : {"missing", "wrongOwner", "wrongGeneration", "wrongKind", "wrongChannel",
                             "lateExpiry", "noWatchdog", "emergency", "staleArm", "stillOff"}) {
@@ -589,10 +686,19 @@ int main(int argc, char** argv) {
         pm.failSilent = which == "mute";
         sessions.active = false;
         advance(5);
-        assert(safety.trips == 1 && pm.writes == 2 && pm.retired == 1);
-        assert(pm.failSilent == robotAuxBusy() && pm.failSilent == (pm.horn == GPIOState::STATE_LOW));
+        assert(safety.off && safety.trips == 1 && pm.writes == 2 && pm.retired == 1);
+        assert(pm.failSilent == (pm.horn == GPIOState::STATE_LOW));
+        assert(robotAuxBusy() && robotAuxCleanupPending());
+        // A newer snapshot with pre-trip feedback cannot confirm shutdown.
+        safety.fault = "staleOff";
+        advance(1);
+        assert(robotAuxBusy() && robotAuxCleanupPending());
+        safety.fault.clear();
+        advance(1);
+        assert(pm.failSilent == robotAuxBusy() && pm.failSilent == robotAuxCleanupPending());
         advance(1000);
-        assert(pm.writes == 2 && !send("beep", 2));
+        assert(!send("beep", 2) && pm.writes == 2 && pm.retired == 1 && safety.trips == 1);
+        assert(pm.failSilent == robotAuxBusy() && pm.failSilent == (pm.horn == GPIOState::STATE_LOW));
     } else if (which == "guard") {
         safety.stale = true;
         assert(!send("beep"));

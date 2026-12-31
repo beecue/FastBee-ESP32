@@ -937,7 +937,9 @@ function syncDirectRuntimeModules() {
         const emitted = noMinify ? selectCameraSlotSource(fileName, raw, BUILD_CONTEXT.compiledCapabilities.camera) : isPrivateRuntimeModule(fileName) ? minifyPrivateRuntimeJS(fileName, raw,
                 { ...capabilities, jcDisplayPreview, rgb800 }) : ([
             'periph-exec-form.js', 'peripherals.js', 'peripheral-io.js',
-            'feature-config.js', 'camera.js'
+            // Both robot scripts register public AppState properties from an IIFE.
+            // Only their local names may be shortened.
+            'feature-config.js', 'camera.js', 'robot.js', 'robot-axes.js'
         ].includes(fileName) || panelModule
             ? minify_sync(raw, panelModule ? {
                 // Only the screen modules use this profile. Their anonymous callbacks

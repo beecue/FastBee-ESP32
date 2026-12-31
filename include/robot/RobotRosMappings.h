@@ -1,8 +1,9 @@
 #pragma once
 
+// This optional adapter is selected by an explicit compiler flag. Avoid
+// pulling in FeatureFlags.h's JSON types when it is absent.
+#if defined(FASTBEE_ENABLE_MICRO_ROS) && FASTBEE_ENABLE_MICRO_ROS
 #include "core/FeatureFlags.h"
-
-#if FASTBEE_ENABLE_MICRO_ROS
 #include "robot/MicroRosClient.h"
 #include "robot/RobotConfig.h"
 

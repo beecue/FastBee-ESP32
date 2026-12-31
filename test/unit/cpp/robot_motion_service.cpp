@@ -541,7 +541,13 @@ static void scenario(const std::string& name) {
             else if (name == "revision") ++pm.version;
             else if (name == "approval") authority.permission = false;
             else if (name == "feedback") failRead = 1;
-            else if (name == "signals") counts[0] = counts[1] = 1;
+            else if (name == "signals") {
+                // The command at frame 1 expires after 35 ms, before the
+                // first five-frame pose. Send a fresh owner command while
+                // the gate is still armed. The deadline case never renews.
+                assert(!command("drive", 77, generation, 2));
+                counts[0] = counts[1] = 1;
+            }
             else if (name == "contention") pm.available = false;
             else if (name == "emergency") {
                 assert(!command("estop", 0) && authority.emergency);
@@ -566,6 +572,7 @@ static void scenario(const std::string& name) {
                 assert(data["wheelRpm"].size() == 2 && data["wheelRpm"][0].as<float>() > 0);
             } else if (frame == 5) {
                 const auto data = status();
+                assert(data["targetActive"] == true && data["appliedSequence"] == 2);
                 assert(data["odometry"]["xM"].as<double>() > 0 && data["distanceM"].as<double>() > 0);
                 assert(data["odometry"]["signedDistanceM"].as<double>() > 0 && data["odometry"]["turnRad"] == 0);
 #if FASTBEE_ENABLE_MICRO_ROS_ODOMETRY

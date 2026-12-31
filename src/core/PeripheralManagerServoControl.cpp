@@ -94,6 +94,15 @@ bool PeripheralManager::submitOrdinaryServo(const String& id, int64_t value, boo
         config.params.servo.minPulse, config.params.servo.maxPulse, config.params.servo.inverted);
     const uint32_t duty = rawDuty ? static_cast<uint32_t>(value) : servoPulseUsToDuty(
         pulse, servo.frequency, servo.pwmResolution, servo.minPulse, servo.maxPulse);
+#if FASTBEE_ENABLE_PID_CONTROL || FASTBEE_ENABLE_CHASSIS
+    if (!managedLedcWritable(id, pin, servo.pwmChannel)) {
+        auto& previous = runtimeStates.find(id)->second.state.servo;
+        previous.currentPulseUs = 0;
+        previous.currentAngle = -1;
+        completeOrdinaryControlLocked(id, now, result, false, "SERVO_WRITE_UNCONFIRMED");
+        return finish();
+    }
+#endif
     if (!ordinaryPermitCurrentLocked(id, permit)) {
         completeOrdinaryControlLocked(id, now, result, false, "SERVO_WRITE_UNCONFIRMED");
         return finish();
@@ -251,11 +260,22 @@ bool PeripheralManager::releaseServoSignal(const String& id, uint8_t capturedPin
     const uint8_t pin = capturedPin == 255 ? config->second.getPrimaryPin() : capturedPin;
     if (config->second.getPrimaryPin() != pin || !isValidPin(pin) || isReservedPin(pin) || isInputOnlyPin(pin))
         return false;
+#if FASTBEE_ENABLE_PID_CONTROL || FASTBEE_ENABLE_CHASSIS
+    if (!state->second.state.servo.signalAttached) {
+        // An attach may have failed verification after the SDK acquired the
+        // pin. The runtime flag alone does not prove that pin was released.
+        for (const auto& lease : _ledcResourceLeases)
+            if (lease.pin == pin && !lease.commandScript && !strcmp(lease.id, id.c_str())) return false;
+        return true;
+    }
+    if (!managedLedcWritable(id, pin, config->second.params.servo.pwmChannel, false, true)) return false;
+#else
     if (!state->second.state.servo.signalAttached) return true;
     bool owned = false;
     for (const auto& lease : _ledcResourceLeases)
         if (lease.pin == pin && !lease.commandScript && !strcmp(lease.id, id.c_str())) owned = true;
     if (!owned) return false;
+#endif
     if (attempted) *attempted = true;
     if (!ledcWrite(pin, 0) || !detachManagedLedc(id, pin)) return false;
     pinMode(pin, INPUT);

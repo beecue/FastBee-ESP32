@@ -14,7 +14,7 @@ ROBOT = ROOT / "src/robot"
 
 
 class RobotRosMappingTests(unittest.TestCase):
-    def run_profile(self, transport=None, *groups):
+    def run_profile(self, transport=None, *groups, explicit_off=False):
         compiler = shutil.which("g++") or shutil.which("clang++")
         self.assertTrue(compiler, "A C++17 host compiler is required")
         args = [compiler, "-std=c++17"]
@@ -36,6 +36,8 @@ class RobotRosMappingTests(unittest.TestCase):
             sources += [ROBOT / "RobotConfig.cpp", ROBOT / "MicroRosValidation.cpp"]
         else:
             args.append("-DCONFIG_IDF_TARGET_ESP32C3=1")
+            if explicit_off:
+                args.append("-DFASTBEE_ENABLE_MICRO_ROS=0")
         args.append(f"-I{ROOT / 'include'}")
         scratch = ROOT / "tmp"
         scratch.mkdir(exist_ok=True)
@@ -48,6 +50,7 @@ class RobotRosMappingTests(unittest.TestCase):
 
     def test_disabled_no_arduinojson_or_sdk(self):
         self.run_profile()
+        self.run_profile(explicit_off=True)
 
     def test_serial_scalar_light_no_motion_or_stamped_types(self):
         self.run_profile("SERIAL", "MICRO_ROS_SCALAR")

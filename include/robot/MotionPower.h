@@ -113,11 +113,16 @@ public:
         return (device_.arm(p, deadline_) && current()) || fail();
     }
 
-    bool stop() {
+    bool stop(bool confirmIdleSignal = false) {
+        // The PID session has already tripped and attempted to unroute the
+        // pad. A cached contact sample from that transition cannot certify
+        // the source is idle. Do not wait for a new sample under the PM lock.
+        const auto prior = confirmIdleSignal ? device_.read().stampUs : 0;
         const auto before = clockUs();
         if (!device_.inhibit()) return fail();
         const auto s = device_.read();
-        if (!matches(s, clockUs()) || s.stampUs < before || !off(s)) return fail();
+        if (!matches(s, clockUs()) || s.stampUs < before || !off(s) ||
+            (confirmIdleSignal && (s.stampUs <= prior || !s.idleSignalConfirmed))) return fail();
         deadline_ = armedAt_ = 0;
         owner_ = {};
         return true;

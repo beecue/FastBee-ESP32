@@ -19,13 +19,19 @@ const char* robotMotionCommand(JsonObjectConst body, JsonObject, uint32_t, uint6
 
 struct JogBoardSafety final : RobotMotionAuthority {
     bool authorized = true, stopped = true;
+    uint64_t sampleUs = 0, tripUs = 0;
     RobotMotionSafety observe(const RobotMotionBoard& b) const override {
-        return {testMicros, b.approval, true, authorized, true, stopped, false};
+        const auto stamp = sampleUs ? sampleUs : uint64_t(esp_timer_get_time());
+        return {stamp, b.approval, true, authorized, true, stopped, false};
     }
     bool sessionActive(uint64_t actor) const override { return actor == 77; }
     bool dedicated(uint8_t) const override { return true; }
     bool restoreIdle(uint8_t, uint8_t) override { assert(false); return false; }
-    void trip() override {}
+    void trip() override {
+        // ManagedChassis captures its trip time with the next call to the
+        // simulated clock, which advances one microsecond per read.
+        tripUs = testMicros + 1;
+    }
     bool resetConfirmed(uint64_t) override { return false; }
 };
 
@@ -37,11 +43,12 @@ struct JogDevice final : MotionInterlock {
     unsigned pulses = 0;
     bool resetAllowed = true, resetRace = false;
     mutable unsigned resetReads = 0;
-    uint64_t resetUs = 0, expectedEnd = 0;
+    uint64_t resetUs = 0, expectedEnd = 0, sampleUs = 0;
     uint64_t consent = 21;
     MotionGateFeedback read() const override {
         ++testMicros;
         auto v = monitor.read();
+        if (sampleUs) v.stampUs = sampleUs;
         v.jogFeedbackValid = !expired;
         v.jogPulse = v.armed && !wrongUse;
         v.jogApproval = consent;
@@ -287,7 +294,9 @@ static void jogStartup(const std::string& name) {
         assert(!selected.writes && !idle.writes && !robotAxesBusy() && !relay.pulses);
         return;
     }
-    const bool emergency = name == "emergency" || name == "physical-reset" || name.find("reset-") == 0;
+    const bool delayedFeedback = name == "stop-feedback" || name == "emergency-feedback";
+    const bool emergency = name == "emergency" || name == "emergency-feedback" ||
+        name == "physical-reset" || name.find("reset-") == 0;
     unsigned lastWrites = 0;
     testOnFrame = [&](unsigned frame) {
         assert(frame <= 10 && !idle.writes && !guard.arms);
@@ -311,7 +320,7 @@ static void jogStartup(const std::string& name) {
             else if (emergency) {
                 request = json(R"({"action":"estop"})");
                 assert(!send() && reply["accepted"] == true && guard.trips);
-            } else if (name == "stop") {
+            } else if (name == "stop" || name == "stop-feedback") {
                 request["action"] = "jogStop";
                 request["sequence"] = 2;
                 request.remove("direction");
@@ -332,7 +341,37 @@ static void jogStartup(const std::string& name) {
         return;
     }
     assert(!testTask && !robotAxesBusy() && authority.releases == 1);
+    if (delayedFeedback) {
+        // The worker can trip again after the HTTP stop. Freeze one device
+        // at a time just inside the age window, including the final trip tick.
+        const auto trip = safety.tripUs;
+        assert(trip > 1 && testMicros >= trip && robotAuxCleanupPending());
+        auto pending = [&] {
+            pollRobotServices();
+            assert(robotAuxCleanupPending() && safety.tripUs == trip);
+            assert(testMicros - (trip - 1) < group.motion.maxSampleAgeUs);
+            assert(!testTask && !guard.state.armed && guard.state.inhibited &&
+                   relay.pulses == 1 && selected.writes == lastWrites && !idle.writes);
+        };
+        safety.sampleUs = trip - 1;
+        pending();
+        safety.sampleUs = trip;
+        pending();
+        safety.sampleUs = 0;
+        relay.sampleUs = trip - 1;
+        pending();
+        relay.sampleUs = trip;
+        pending();
+        relay.sampleUs = 0;
+        safety.stopped = false;
+        pending();
+        safety.stopped = true;
+        safety.sampleUs = trip + 1;
+    }
     pollRobotServices();
+    if (delayedFeedback)
+        assert(!robotAuxCleanupPending() && !guard.state.armed && relay.pulses == 1 &&
+               selected.writes == lastWrites && !idle.writes);
     if (name == "aux-expired") {
         assert(robotAuxCleanupPending());
         relay.expired = false;
@@ -342,7 +381,7 @@ static void jogStartup(const std::string& name) {
     assert(robotAuxBusy() == emergency);
     if (!emergency) return;
     assert(status()["axes"]["estop"] == true && !relay.resetReads);
-    if (name == "emergency") return;
+    if (name == "emergency" || name == "emergency-feedback") return;
     guard.state.emergencyReleased = true;
     safety.stopped = name != "reset-moving";
     relay.resetUs = name == "reset-stale" ? 1 : ++testMicros;

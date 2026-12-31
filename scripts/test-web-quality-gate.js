@@ -41,6 +41,8 @@ assert.strictEqual(CAPABILITY_WEB_ASSET_BUDGETS.mcpConfigBridge.staticHtmlNodesT
     'js/modules/periph-exec-sensor.js',
     'js/modules/periph-exec-effects.js',
     'js/modules/periph-exec-modbus.js',
+    'js/modules/robot.js',
+    'js/modules/robot-axes.js',
     'js/modules/peripheral-save.js',
     'js/modules/device-config-transfer.js',
     'js/modules/peripheral-io.js'
@@ -148,6 +150,73 @@ assert.ok(313259 <= combinedBaseCeiling, 'measured combined base/shared size fit
 });
 
 const panelBase = panelBudgets.totalGzip - panelBudgets.capabilityAllocations[0].lazyGzip;
+
+// Robot resources must come entirely from the existing combined allowance.
+const bridgeAssets = CAPABILITY_WEB_ASSET_BUDGETS.mcpConfigBridge.assets;
+const robotAssets = ['pages/robot.html', 'js/modules/robot.js', 'js/modules/robot-axes.js'];
+const robotManifest = {
+    ...panelManifest,
+    compiledCapabilities: {screenPanel: true, mcpConfigBridge: true, robotPreview: true, robotConsole: true, dcMotor: true},
+    resources: [...panelAllocation.assets, ...bridgeAssets, ...robotAssets]
+};
+const robotBudgets = resolveWebAssetBudgets(robotManifest);
+const robotAllocation = robotBudgets.capabilityAllocations.find(a => a.capability === 'robotConsole');
+assert.deepStrictEqual(robotAllocation.assets, robotAssets);
+assert.strictEqual(robotAllocation.lazyGzip, 24 * 1024);
+assert.strictEqual(robotAllocation.staticHtmlNodesTotal, 192);
+assert.strictEqual(robotAllocation.gzipFiles, 3);
+for (const key of Object.keys(DEFAULT_WEB_ASSET_BUDGETS)) {
+    assert.strictEqual(robotBudgets[key], combinedBudgets[key], 'unchanged robot ceiling ' + key);
+}
+assert.strictEqual(robotBudgets.capabilityAllocations.find(a => a.capability === 'mcpConfigBridge').lazyGzip, 16000);
+const robotBase = robotBudgets.capabilityAllocations.reduce((n, a) => n - a.lazyGzip, robotBudgets.totalGzip);
+assert.strictEqual(robotBase, combinedBaseCeiling - 12544);
+const telemetry = resolveWebAssetBudgets({
+    ...robotManifest,
+    compiledCapabilities: {...robotManifest.compiledCapabilities, dcMotor: false, microRos: true},
+    resources: robotManifest.resources.slice(0, -1)
+}).capabilityAllocations.find(a => a.capability === 'robotConsole');
+assert.deepStrictEqual(telemetry.assets, robotAssets.slice(0, 2));
+assert.strictEqual(telemetry.lazyGzip, 20 * 1024);
+assert.strictEqual(telemetry.gzipFiles, 2);
+for (const override of [
+    {environment: 'esp32c3-F4R0'},
+    {compiledCapabilities: {...robotManifest.compiledCapabilities, robotConsole: 'true'}},
+    {compiledCapabilities: {...robotManifest.compiledCapabilities, robotPreview: false}},
+    {compiledCapabilities: {...robotManifest.compiledCapabilities, robotConsole: false, dcMotor: false},
+        resources: robotManifest.resources.slice(0, -2)},
+    ...robotAssets.map(file => ({resources: robotManifest.resources.filter(item => item !== file)}))
+]) {
+    assert.deepStrictEqual(resolveWebAssetBudgets({...robotManifest, ...override}), combinedBudgets);
+}
+assert.deepStrictEqual(resolveWebAssetBudgets(robotManifest, DEFAULT_WEB_ASSET_BUDGETS,
+    {...robotManifest, capabilityFingerprint: 'stale'}), combinedBudgets);
+assert.deepStrictEqual(resolveWebAssetBudgets({...robotManifest,
+    compiledCapabilities: {...robotManifest.compiledCapabilities, mcpConfigBridge: false}}), panelBudgets);
+
+function robotReport(shared = robotBase, html = 5120) {
+    const data = panelReport({baseGzip: shared, baseFiles: 49});
+    [...bridgeAssets, ...robotAssets].forEach((file, i) => {
+        const gzip = [14500, 1500, html, 16384, 3072][i];
+        data.assets.push({path: file, gzip, hasGzip: true});
+        data.totals.gzip += gzip;
+        data.totals.files++;
+    });
+    data.pageBundles = data.assets.filter(item => PAGE_BUNDLES.includes(item.path));
+    return data;
+}
+assert.deepStrictEqual(evaluateWebAssetReport(robotReport(), robotBudgets), []);
+assert.ok(evaluateWebAssetReport(robotReport(robotBase + 1), robotBudgets)
+    .some(issue => issue.includes('base/shared gzip')));
+assert.ok(evaluateWebAssetReport(robotReport(robotBase, 5121), robotBudgets)
+    .some(issue => issue.includes('robotConsole lazy gzip')));
+for (const file of robotAssets) {
+    const eager = robotReport();
+    eager.boot.files.push(file);
+    assert.ok(evaluateWebAssetReport(eager, robotBudgets).some(issue => issue.includes('outside the boot resource set')));
+}
+assert.ok(evaluateStaticHtmlDomStats({totalNodes: 193, files: [{path: robotAssets[0], nodes: 193}]}, robotBudgets)
+    .some(issue => issue.includes('robotConsole static HTML DOM nodes')));
 
 // Keep the exact boot, DOM, file count, bundle and lazy limits. The tools
 // add at most 8 KiB to the shared portion, even with all four selected.

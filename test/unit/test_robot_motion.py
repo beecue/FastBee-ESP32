@@ -31,17 +31,19 @@ class RobotMotionTests(unittest.TestCase):
             ])
         else:
             flags.append("-DMOTION_EXPECT_DISABLED=1")
+        # FeatureFlags.h declares the shared JsonDocument aliases for every profile.
+        deps = pathlib.Path(os.environ.get("FASTBEE_TEST_SUPPORT_ROOT", ROOT)) / ".pio/libdeps"
+        explicit = os.environ.get("FASTBEE_TEST_ARDUINOJSON_INCLUDE")
+        candidates = [pathlib.Path(explicit)] if explicit else [
+            deps / "native/ArduinoJson/src", deps / "esp32s3-F16R8/ArduinoJson/src",
+            *sorted(deps.glob("*/ArduinoJson/src")),
+        ]
+        headers = next((p for p in candidates if (p / "ArduinoJson.h").is_file()), None)
+        self.assertIsNotNone(headers, "Install the registered ArduinoJson dependency")
+        flags.extend(["-DARDUINOJSON_ENABLE_STD_STRING=1",
+                      "-DARDUINOJSON_ENABLE_ARDUINO_STRING=0", f"-I{headers}"])
         if report:
-            deps = pathlib.Path(os.environ.get("FASTBEE_TEST_SUPPORT_ROOT", ROOT)) / ".pio/libdeps"
-            explicit = os.environ.get("FASTBEE_TEST_ARDUINOJSON_INCLUDE")
-            candidates = [pathlib.Path(explicit)] if explicit else [
-                deps / "native/ArduinoJson/src", deps / "esp32s3-F16R8/ArduinoJson/src",
-                *sorted(deps.glob("*/ArduinoJson/src")),
-            ]
-            headers = next((p for p in candidates if (p / "ArduinoJson.h").is_file()), None)
-            self.assertIsNotNone(headers, "Install the registered ArduinoJson dependency")
-            flags.extend(["-DMOTION_REPORT_TEST", "-DARDUINOJSON_ENABLE_STD_STRING=1",
-                          "-DARDUINOJSON_ENABLE_ARDUINO_STRING=0", f"-I{headers}", f"-I{ROOT / 'src/robot'}"])
+            flags.extend(["-DMOTION_REPORT_TEST", f"-I{ROOT / 'src/robot'}"])
         (ROOT / "tmp").mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="fastbee-motion-", dir=ROOT / "tmp") as directory:
             binary = pathlib.Path(directory) / ("motion.exe" if os.name == "nt" else "motion")

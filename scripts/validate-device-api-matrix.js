@@ -176,6 +176,13 @@ function collectRegisteredApiPaths(dir = HANDLER_DIR) {
         for (const match of text.matchAll(/^\s*(cameraGet|cameraPost)\(\s*"(\/api\/camera\/[^"]+)"\s*,/gm)) {
             if (wrappers.has(match[1])) methods.add(wrappers.get(match[1]) + ' ' + match[2]);
         }
+        // The write argument of this local wrapper selects the HTTP verb.
+        const robotSource = text.replace(/\/\*[\s\S]*?\*\//g, ' ');
+        if (/^\s*auto\s+robotRoute\s*=\s*\[[^\]]*\]\([^)]*\bbool\s+write\s*\)\s*\{\s*server->on\(\s*path\s*,\s*write\s*\?\s*HTTP_POST\s*:\s*HTTP_GET\s*,/m.test(robotSource)) {
+            for (const match of robotSource.matchAll(/^\s*robotRoute\(\s*"(\/api\/robot\/[a-z]+)"\s*,\s*RobotRequest::\w+\s*,\s*(true|false)\s*\);/gm)) {
+                methods.add((match[2] === 'true' ? 'POST ' : 'GET ') + match[1]);
+            }
+        }
         const patterns = [
             { regex: /server->on\s*\(\s*"([^"]+)"/g, prefix: false },
             { regex: /server->on\s*\(\s*AsyncURIMatcher::exact\s*\(\s*"([^"]+)"/g, prefix: false },

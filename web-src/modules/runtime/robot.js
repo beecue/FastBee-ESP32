@@ -179,7 +179,7 @@
         const changed = d && s.config && d.revision !== s.config.revision;
         const readOnly = s.denied || d?.readOnly === true;
         output(el('link'), d ? '● 在线' : s.error || '正在读取…');
-        el('retry').hidden = !!d || !s.error || s.expired;
+        el('retry').hidden = !!d || !s.error || !live(s);
         el('retry').disabled = !!s.polling;
         el('battery').hidden = !s.caps.battery;
         output(el('battery'), sensorValid(s, 'battery') ? metric(d.batteryV, 'V') : '电池未知');

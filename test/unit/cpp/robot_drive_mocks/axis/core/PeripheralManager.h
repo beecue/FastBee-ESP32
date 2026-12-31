@@ -16,6 +16,7 @@ struct PeripheralManager {
     static PeripheralManager& getInstance() { static PeripheralManager pm; return pm; }
     bool getMutex() const { return true; }
     bool initHardware(const String&) { assert(false); return false; }
+    bool deinitHardware(const String&) { assert(false); return false; }
     bool configurationImportPending() const { return false; }
     uint64_t getConfigurationReviewVersion() const { return 22; }
     const PeripheralConfig* getPeripheral(const String&) const { return nullptr; }

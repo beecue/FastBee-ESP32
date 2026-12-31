@@ -293,7 +293,7 @@ public:
         base.trip();
     }
     bool release(const RobotAxisBoard& b) override {
-        return &b == &board && power.stop() && base.release(b);
+        return &b == &board && power.stop(b.kind == RobotAxisKind::AdcPid) && base.release(b);
     }
     bool physicalResetConfirmed(const RobotAxisBoard& b) const override {
         return &b == &board && base.physicalResetConfirmed(b) && power.current();
@@ -415,11 +415,8 @@ public:
         lastResetEdge = edge;
         return true;
     }
-    bool freshEdge(uint64_t edge) {
-        portENTER_CRITICAL(&tripLock);
-        const auto tripTime = trippedAt;
-        portEXIT_CRITICAL(&tripLock);
-        return edge > tripTime && edge > lastResetEdge;
+    bool freshEdge(uint64_t edge) const {
+        return edge > latestTripUs() && edge > lastResetEdge;
     }
     uint64_t lastResetEdge = 0; // serialized by the owner in either boot mode
     const RobotMotionBoard board; // retain the reviewed configuration, not a mutable caller alias
@@ -437,7 +434,13 @@ public:
                  uint64_t& deadline) const override;
 #endif
 private:
-    portMUX_TYPE tripLock = portMUX_INITIALIZER_UNLOCKED;
+    uint64_t latestTripUs() const {
+        portENTER_CRITICAL(&tripLock);
+        const auto tripTime = trippedAt;
+        portEXIT_CRITICAL(&tripLock);
+        return tripTime;
+    }
+    mutable portMUX_TYPE tripLock = portMUX_INITIALIZER_UNLOCKED;
     uint64_t trippedAt = 0;
     RobotMotionAuthority& base;
     AuthManager& sessions;
@@ -501,10 +504,14 @@ RobotAuxObservation ManagedChassis::observe(const RobotAuxHardware& h, RobotAuxU
     if (!binding || &h != &binding->aux || use != RobotAuxUse::Jog) return s;
     const auto p = base.observe(board);
     const auto v = channel.read();
+    // One reader can advance while the other still reports the previous
+    // pulse. Both samples must follow the latest trip, including a later
+    // worker trip during cleanup. The enclosing snapshot time cannot prove it.
+    const auto tripTime = latestTripUs();
     const uint64_t now = esp_timer_get_time();
-    if (!p.hardwareVerified || p.approval != board.approval || !p.stampUs || p.stampUs > now ||
+    if (!p.hardwareVerified || p.approval != board.approval || p.stampUs <= tripTime || p.stampUs > now ||
         now - p.stampUs >= h.maxSafetyAgeUs || !v.valid || !v.jogFeedbackValid ||
-        v.id != h.interlockId || v.approval != board.approval || !v.stampUs || v.stampUs > now ||
+        v.id != h.interlockId || v.approval != board.approval || v.stampUs <= tripTime || v.stampUs > now ||
         now - v.stampUs >= h.maxSafetyAgeUs || v.armed != v.jogPulse || v.inhibited == v.armed) return s;
     const auto& owner = v.owner;
     if (v.armed) {

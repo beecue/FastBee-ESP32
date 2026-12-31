@@ -46,18 +46,22 @@ assert.throws(() => capabilitiesFromBuildFlags(unprofiledBleFlags, 'synthetic-bl
     /设备扩展要求独立通用板/);
 
 function robotCase(mode = 'preview') {
-    const ros = mode === 'telemetry';
+    const ros = mode === 'telemetry' || mode === 'plus';
     const environment = ros ? 'esp32s3-F16R8' : 'esp32s3-F8R0';
     const { plan } = require('./configure-build-features');
     const { resolveBuildFlagsFromIni, PLATFORMIO_INI } = require('./web-profile');
     const original = plan(fs.readFileSync(PLATFORMIO_INI, 'utf8'), [environment, '--reset']).text;
     const product = plan(original, [environment, '--product']).text;
-    const options = ros ? ['--robot-dev', '--on', 'microRos,microRosUdp,microRosScalar'] :
-        ['--on', mode === 'preview' ? 'robotPreview' : 'dcMotor,pcnt,pidControl,motorClosedLoop,chassis,odometry'];
+    const local = 'dcMotor,pcnt,pidControl,motorClosedLoop,chassis,odometry';
+    const telemetry = 'microRos,microRosUdp,microRosScalar';
+    const plus = local + ',imuIcm42670p,robotBattery,lidarMs200,lidarFullScan,' + telemetry + ',microRosOdometry';
+    const options = ros ? ['--robot-dev', '--on', mode === 'plus' ? plus : telemetry] :
+        ['--on', mode === 'preview' ? 'robotPreview' : local];
     const preview = plan(product, [environment, ...options]).text;
     return { environment, buildFlags: resolveBuildFlagsFromIni(preview, environment).buildFlags,
         expected: {robotPreview: true, modbus: true, logViewer: false,
-            ...(mode === 'preview' ? {} : {robotConsole: true, [ros ? 'microRos' : 'chassis']: true})},
+            ...(mode === 'preview' ? {} : {robotConsole: true, [ros ? 'microRos' : 'chassis']: true}),
+            ...(mode === 'plus' ? {chassis: true, lidarFullScan: true, microRosOdometry: true} : {})},
         expectedRequestConcurrency: ros ? 2 : 1 };
 }
 
@@ -65,6 +69,7 @@ const CASES = [
     robotCase(),
     robotCase('local'),
     robotCase('telemetry'),
+    robotCase('plus'),
     {
         environment: 'esp32s3-F16R8',
         expected: { ota: true, irRemote: true, rfLearn: true,
@@ -501,6 +506,25 @@ function verifyCase({ environment, expected, buildFlags, expectedRequestConcurre
         assert.strictEqual(html.includes('id="rb-acquire"'), !!manifest.compiledCapabilities.chassis);
         assert.strictEqual(html.includes('id="rb-agent"'), !!manifest.compiledCapabilities.microRos);
         assert(js.includes('loadRobotPage'));
+        // Evaluate the published scripts without a DOM, clock, fetch or firmware.
+        // Registration must preserve both public methods and defer all device work.
+        const hooks = new Map(), modules = new Map();
+        const sandbox = vm.createContext({
+            window: {addEventListener() {}},
+            AppState: {
+                registerModule(name, methods) { modules.set(name, methods); },
+                onPageHide(name, fn) { hooks.set(name, fn); }
+            }
+        });
+        vm.runInContext(js, sandbox);
+        assert.strictEqual(typeof modules.get('robot')?.loadRobotPage, 'function');
+        assert.strictEqual(typeof hooks.get('robot'), 'function');
+        assert.strictEqual(modules.has('robot-axes'), false);
+        if (shouldIncludeAsset('js/modules/robot-axes.js', context)) {
+            vm.runInContext(readGzipText('js/modules/robot-axes.js'), sandbox);
+            assert.strictEqual(typeof modules.get('robot-axes')?.openRobotAxes, 'function');
+            assert.strictEqual(typeof hooks.get('robot-axes'), 'function');
+        }
     } else if (robot) {
         const html = readGzipText('pages/robot.html');
         assert(html.includes('id="robot-page"') && html.includes('只读预览') && html.includes('运动状态未知'));

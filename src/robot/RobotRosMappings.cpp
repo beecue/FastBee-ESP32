@@ -1,6 +1,5 @@
-#include "core/FeatureFlags.h"
-#if FASTBEE_ENABLE_MICRO_ROS
 #include "robot/RobotRosMappings.h"
+#if defined(FASTBEE_ENABLE_MICRO_ROS) && FASTBEE_ENABLE_MICRO_ROS
 #include <cstring>
 
 namespace FastBee::Robot {

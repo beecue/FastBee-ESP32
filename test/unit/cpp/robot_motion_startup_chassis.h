@@ -64,14 +64,20 @@ static void chassisStartup(const std::string& name) {
         MotionPower cutoff(gate, gate.state.id, board.approval, board.motion.maxSampleAgeUs, board.outputDeadlineUs);
         auto& v = gate.state;
         assert(!cutoff.resetEdge());
-        v.localResetUs = testMicros;
+        // The fixture clock advances on every esp_timer_get_time() read.
+        // A reset receipt must return the original edge, never poll time.
+        const uint64_t edge = testMicros;
+        v.localResetUs = edge;
         assert(!cutoff.resetEdge());
         v.localResetConfirmed = true;
-        assert(cutoff.resetEdge() == testMicros);
+        assert(cutoff.resetEdge() == edge);
+        assert(testMicros > edge);
         v.idleSignalConfirmed = false;
         assert(!cutoff.resetEdge());
         v.idleSignalConfirmed = true;
-        ++v.localResetUs;
+        v.localResetUs = testMicros + 1; // newer than the independent gate sample
+        assert(!cutoff.resetEdge());
+        v.localResetUs = testMicros - board.motion.maxSampleAgeUs;
         assert(!cutoff.resetEdge());
         v.localResetUs = 0;
         v.localResetConfirmed = false;

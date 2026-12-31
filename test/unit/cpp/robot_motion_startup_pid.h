@@ -77,12 +77,33 @@ static void pidStartup(const std::string& name) {
 #else
     board.calibratedAdcBits = name == "boot-adc-resolution" ? 11 : 12;
     if (name == "boot-adc-pin") ++board.calibratedAdcPin;
+    if (name == "boot-adc-failed") pm.adcState.status = PeripheralStatus::PERIPHERAL_ERROR;
+    if (name == "boot-adc-suspended") pm.adcState.memorySuspended = true;
     if (name == "boot-pwm-pin") ++board.calibratedPwmPin;
     if (name == "boot-pwm-unknown") board.pwmIdleLevel = -1;
     if (name == "boot-pwm-level" || name == "boot-pwm-high") pm.pwm.params.gpio.initialState = GPIOState::STATE_HIGH;
     if (name == "boot-pwm-high") board.pwmIdleLevel = 1;
     if (name == "boot-pwm-early") pm.state.status = PeripheralStatus::PERIPHERAL_INITIALIZED;
-    if (name == "boot-pwm-failed") pm.failInit = true;
+    if (name == "boot-pwm-failed" || name == "boot-pwm-rollback-failed") pm.failInit = true;
+    if (name == "boot-pwm-attach-failed") pm.failAttach = true;
+    if (name == "boot-pwm-rollback-failed" || name == "boot-pwm-detach-failed") pm.failDetach = true;
+    if (name == "boot-pwm-attached-estop") pm.onAttach = [] {
+        emergencyRobotAxes();
+        assert(pidGate.trips && authority.trips && !pm.initialWrites);
+    };
+    if (name == "boot-pwm-retained") pm._ledcResourceLeases[0].pin = pm.pwm.pins[0];
+    pm.beforeDetach = [] { assert(pidGate.trips && authority.trips && authority.held && !authority.releases); };
+    if (name == "boot-pwm-commit-estop") pm.beforeCommit = [] { emergencyRobotAxes(); };
+    if (name == "boot-pwm-commit-revoke") pm.beforeCommit = [] { authority.verified = false; };
+    if (name == "boot-pwm-commit-age") pm.beforeCommit = [] { testMicros += board.adcPid.maxAgeUs; };
+    if (name == "boot-pwm-write-denied") pm.writable = false;
+    if (name == "boot-pwm-attach-unknown" || name == "boot-pwm-attach-shared") {
+        pm.retainedAttach = true;
+        pm.tagCurrent = name == "boot-pwm-attach-shared";
+    }
+    if (name == "boot-pwm-check-revoke") pm.duringCheck = [] { revokeRobotAxes(); };
+    if (name == "boot-pwm-check-estop") pm.duringCheck = [] { emergencyRobotAxes(); };
+    if (name == "boot-pwm-check-rule") pm.duringCheck = [] { RuleOutputIdentity::invalidate(); };
     if (name == "boot-pwm-race") pm.duringInit = [] { pidGate.trip(); };
     if (name == "boot-pwm-claimed") pm.beforeSetup = [] { pm.state.ordinaryControl.invocationActive = true; };
     if (name == "boot-pwm-cut") pm.beforeSetup = [] { pidGate.trip(); };
@@ -178,6 +199,11 @@ static void pidStartup(const std::string& name) {
 #if !FASTBEE_ENABLE_MOTOR_CLOSED_LOOP
         assert(!pm.admitPin("ordinary", board.calibratedPwmPin));
         assert(pm.admitPin("ordinary", 0xff));
+        auto alias = pm.pwm;
+        alias.id = "ordinary";
+        assert(!pm.teardownSignal(alias) && !pm.detachAttempts);
+        alias.pins[0] = pm.adc.pins[0];
+        assert(pm.teardownSignal(alias) && !pm.detachAttempts);
 #endif
         if (name == "boot-pwm-remap") board.calibratedPwmPin = ++pm.pwm.pins[0];
     }
@@ -196,16 +222,52 @@ static void pidStartup(const std::string& name) {
     const bool reject = name != "boot" && name != "boot-actor" && name != "boot-deadline" &&
                         name != "boot-pending" && name != "boot-shutdown" &&
                         name != "boot-epoch" && name != "boot-expiry" && name != "boot-cutoff" &&
-                        name != "boot-contact-loss" && name != "boot-pwm-high";
+                        name != "boot-contact-loss" && name != "boot-pwm-high" &&
+                        name != "boot-pwm-estop" && name != "boot-pwm-detach-failed" &&
+                        name != "boot-pwm-foreign" && name != "boot-pwm-detach-busy" &&
+                        name != "boot-pwm-drift" && name != "boot-pwm-lost" &&
+                        name != "boot-pwm-commit-estop" && name != "boot-pwm-commit-revoke" &&
+                        name != "boot-pwm-commit-age" && name != "boot-pwm-no-idle" &&
+                        name != "boot-pwm-stop-stale" && name != "boot-pwm-replaced";
     if (board.kind == Kind::AdcPid) {
         assert(!pm.initHardware(pm.pwm.id));
         const bool aborted = name == "boot-pwm-claimed" || name == "boot-pwm-cut" ||
-            name == "boot-pwm-ticker" || name == "boot-pwm-conflict" || name == "boot-pwm-switched";
+            name == "boot-pwm-ticker" || name == "boot-pwm-conflict" || name == "boot-pwm-switched" ||
+            name == "boot-pwm-attach-failed" || name == "boot-pwm-retained";
         const bool failedInit = aborted || name == "boot-pwm-failed" || name == "boot-pwm-race" ||
             name == "boot-pwm-revoked" || name == "boot-pwm-safety" || name == "boot-pwm-epoch" ||
-            name == "boot-pwm-idle";
+            name == "boot-pwm-idle" || name == "boot-pwm-attached-estop" || name == "boot-pwm-rollback-failed" ||
+            name == "boot-pwm-write-denied" || name == "boot-pwm-attach-unknown" ||
+            name == "boot-pwm-attach-shared" || name == "boot-pwm-check-revoke" ||
+            name == "boot-pwm-check-estop" || name == "boot-pwm-check-rule";
         assert(pm.initializations == unsigned(!reject || failedInit));
         assert(pm.attached == unsigned(!aborted && (!reject || failedInit)));
+#if !FASTBEE_ENABLE_MOTOR_CLOSED_LOOP
+        assert(pm.initialWrites == unsigned(pm.attached && pm.writable && !pm.retainedAttach &&
+                                            !pm.duringCheck && name != "boot-pwm-attached-estop"));
+        if (name == "boot-pwm-idle") {
+            // The gate is off, but the independent source never reported idle.
+            assert(status["reason"] == "AXIS_CLEANUP_PENDING" && status["reviewAccepted"] == false);
+            assert(gate.state.inhibited && !gate.state.idleSignalConfirmed && gate.stops > gate.trips);
+            assert(pm.detached == 1 && !authority.releases && MotionPwm::claimed("pwm1") && robotAxesBusy());
+            return;
+        }
+        if (name == "boot-pwm-rollback-failed" || !pm.tagCurrent) {
+            assert(status["reason"] == "AXIS_CLEANUP_PENDING" && status["reviewAccepted"] == false);
+            assert(robotAxesBusy() && gate.trips && !gate.arms && !pm.attempts && !authority.releases);
+            assert(pm.detachChecks == 1 && gate.stops > gate.trips);
+            assert(pm.detachAttempts == unsigned(pm.tagCurrent) && !pm.detached && pm._ledcResourceLeases[0].cleanupFailed);
+            assert(MotionPwm::claimed("pwm1") && !pm.deinitHardware(pm.pwm.id));
+            pollRobotAxes(true);
+            assert(pm.detachChecks == 1 && pm.detachAttempts == unsigned(pm.tagCurrent) && authority.held && !pm.attempts);
+            checkPwmGuard();
+            return;
+        }
+        if (failedInit) {
+            assert(pm.detached == pm.attached && pm.detachAttempts == pm.attached);
+            assert(pm._ledcResourceLeases[0].pin == (name == "boot-pwm-retained" ? pm.pwm.pins[0] : 255));
+        }
+#endif
         if (failedInit) {
             assert(status["reason"] == "AXIS_PWM_INIT_DENIED" && status["reviewAccepted"] == false);
             assert(authority.claims == 1 && authority.releases == 1 && gate.trips && gate.state.inhibited);
@@ -242,7 +304,8 @@ static void pidStartup(const std::string& name) {
         if (name == "boot-epoch") RuleOutputIdentity::invalidate();
         if (name == "boot-contact-loss") pm.releaseLevel = GPIOState::STATE_HIGH;
     };
-    const bool valid = !gate.wrongGrant && !gate.lateDeadline && name != "boot-epoch" && name != "boot-contact-loss";
+    const bool valid = !gate.wrongGrant && !gate.lateDeadline && name != "boot-epoch" &&
+                       name != "boot-contact-loss" && !pm.beforeCommit;
 #if FASTBEE_ENABLE_MOTOR_CLOSED_LOOP
     testOnFrame = [&](unsigned frame) {
         assert(frame <= 4);
@@ -257,28 +320,58 @@ static void pidStartup(const std::string& name) {
 #else
     OrdinaryControlContext other;
     assert(!MotionPwm::allows("pwm1", other) && MotionPwm::allows("pwm2", other));
+    assert(!pm.deinitHardware(pm.pwm.id) && !pm.detached && pm.initialWrites == 1);
+    assert(pm.idleDuty == (name == "boot-pwm-high" ? 1023U : 0U));
     testMicros += board.adcPid.periodUs;
     submit();
     pollRobotAxes(true);
     assert((pm.attempts != 0) == valid && pm.operations == pm.finished);
+    if (pm.beforeCommit) assert(pm.failed == 1 && !pm.attempts && gate.trips);
     if (valid) {
         assert(pm.duty == 512 && gate.state.armed && gate.state.owner.actor.identity == 77);
         assert(gate.state.deadlineUs <= testMicros + board.outputDeadlineUs);
         if (name == "boot-expiry") testMicros = gate.state.deadlineUs;
         else {
             gate.stuck = name == "boot-cutoff";
+            auto& lease = pm._ledcResourceLeases[0];
+            if (name == "boot-pwm-foreign") std::strcpy(lease.id, "other");
+            if (name == "boot-pwm-lost") lease.pin = 255;
+            if (name == "boot-pwm-drift") ++lease.requestedFrequency;
+            if (name == "boot-pwm-detach-busy") pm.ready = false;
+            if (name == "boot-pwm-no-idle") gate.state.idleSignalConfirmed = false;
+            if (name == "boot-pwm-stop-stale") gate.stale = true;
+            if (name == "boot-pwm-replaced") pm.tagCurrent = false;
             if (name == "boot-shutdown") shutdownMotionStartup();
+            else if (name == "boot-pwm-estop") emergencyRobotAxes();
             else revokeRobotAxes();
+            assert(gate.trips && authority.trips && authority.held && !authority.releases);
+            if (!pm.ready) {
+                pollRobotAxes(true);
+                assert(robotAxesBusy() && !pm.detached && pm.attempts == 1 && !authority.releases);
+                pm.ready = true;
+            }
         }
         pollRobotAxes(true);
         assert(pm.attempts == 1);
-        if (gate.stuck) {
-            assert(robotAxesBusy() && !authority.releases && gate.trips);
+        const bool unconfirmed = gate.stuck || gate.stale || !gate.state.idleSignalConfirmed;
+        if (unconfirmed || !pm.tagCurrent || pm.failDetach || name == "boot-pwm-foreign" ||
+            name == "boot-pwm-lost" || name == "boot-pwm-drift") {
+            assert(robotAxesBusy() && !authority.releases && gate.trips && gate.stops > gate.trips);
+            assert(pm.detached == unsigned(unconfirmed) && pm.detachAttempts == unsigned(unconfirmed || pm.failDetach));
+            if (!pm.tagCurrent) assert(pm.detachChecks == 1 && !pm.detachAttempts);
+            assert(MotionPwm::claimed("pwm1") && !pm.deinitHardware(pm.pwm.id));
+            assert(::status()["axes"]["state"] == "quarantined");
+            pollRobotAxes(true);
+            assert(pm.attempts == 1 && pm.detachAttempts == unsigned(unconfirmed || pm.failDetach));
             assert(!MotionPwm::allows("pwm1", other));
             return;
         }
     }
     assert(!MotionPwm::claimed("pwm1"));
+    assert(pm.detached == 1 && pm.detachAttempts == 1 && pm._ledcResourceLeases[0].pin == 255);
+    assert(pm.state.status == PeripheralStatus::PERIPHERAL_DISABLED && !pm.deinitHardware(pm.pwm.id));
+    assert(pm.initialWrites == 1 && ::status()["axes"]["estop"] ==
+           (name == "boot-pwm-estop" || name == "boot-pwm-commit-estop"));
 #endif
     if (name == "boot-contact-loss") assert(!gate.arms);
     assert(!robotAxesBusy() && gate.trips && gate.state.inhibited && authority.releases == 1);

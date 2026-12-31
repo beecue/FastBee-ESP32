@@ -396,6 +396,10 @@ struct Session
             auto& pm = PeripheralManager::getInstance();
             const auto* a = pm.getPeripheral(source);
             const auto* p = pm.getPeripheral(pwmId);
+            const auto* input = pm.getRuntimeState(source);
+            if (!input || input->memorySuspended || input->memoryCleanupPending ||
+                (input->status != PeripheralStatus::PERIPHERAL_INITIALIZED &&
+                 input->status != PeripheralStatus::PERIPHERAL_RUNNING)) return "AXIS_ADC_NOT_READY";
             if (!a || !a->enabled || a->pinCount != 1 ||
                 (a->type != PeripheralType::GPIO_ANALOG_INPUT && a->type != PeripheralType::ADC) ||
                 !p || !pwmBindingMatches(board, *p) || p->pins[0] == a->pins[0] ||
@@ -436,6 +440,9 @@ struct Session
 #if FASTBEE_ENABLE_PID_CONTROL
         if (board.kind == Kind::AdcPid) {
             if (!pid.begin(board.adcPid)) return "AXIS_PID_NOT_READY";
+            // A revoke racing LEDC setup must trip the independent cutoff
+            // immediately, even before initHardware returns to the binder.
+            service.owner.store(&authority);
             if (!pwm.initialize()) return "AXIS_PWM_INIT_DENIED";
         }
 #endif
@@ -451,12 +458,20 @@ struct Session
 #if FASTBEE_ENABLE_CHASSIS && FASTBEE_ENABLE_MOTOR_CLOSED_LOOP
         if (jog) jog->trip();
 #endif
-        if (board.kind != Kind::Counter) authority.trip();
+        if (admittedKind != Kind::Counter) authority.trip();
 #if FASTBEE_ENABLE_MOTOR_CLOSED_LOOP
         if (!control.end()) return false;
 #endif
 #if FASTBEE_ENABLE_PID_CONTROL
         pid.end();
+        // The hard trip above dominates. Disconnect the signal even if
+        // inhibition cannot be confirmed. Keep the claim on either failure.
+        if (admittedKind == Kind::AdcPid && !pwm.retire()) {
+            // The power path is independent of LEDC ownership. Inhibit it
+            // even when the PM cannot release the channel. No retry or rearm.
+            if (cutoff) (void)cutoff->stop(true);
+            return false;
+        }
 #endif
         bool clean = true;
 #if FASTBEE_ENABLE_DC_MOTOR
@@ -668,8 +683,17 @@ void motorWorker(void*) {
 }  // namespace
 
 #if FASTBEE_ENABLE_PID_CONTROL
-// PM calls this only at its two setup gates while holding its recursive
-// lock. Require the exact PM-owned ID, the original reviewed session and
+bool MotionPwm::current(bool requireArmed) const {
+    auto* power = reviewedAxisPower(*board_, *authority_);
+    if (!power || !available()) return false;
+    if (!requireArmed) return power->idleSince(0) && available();
+    const auto* s = service.session;
+    return s && &s->pwm == this && attached_ && !retiring_ && s->mayWrite() && power->armed() &&
+           clockUs() - s->lastSample < s->board.adcPid.maxAgeUs && available();
+}
+
+// PM calls this at its setup gates while holding its recursive lock.
+// Require the exact PM-owned ID, the original reviewed session and
 // no ordinary producer. Never treat an armed watchdog as an idle receipt.
 bool MotionPwm::initializing(const char* id) {
     if (!owner_ || !id || owner_->initializing_ != id) return false;
@@ -688,6 +712,31 @@ bool MotionPwm::initializing(const char* id) {
            owner_->current(false);
 }
 
+bool MotionPwm::attached(const char* id) {
+    if (!owner_ || !id || owner_->initializing_ != id || owner_->attached_) return false;
+    // Remember the PM lease before checking for a racing emergency. No
+    // unverified duty is issued, and close() can still disconnect the pad.
+    owner_->attached_ = true;
+    return initializing(id);
+}
+
+bool MotionPwm::retire() {
+    if (!attached_) return true;
+    const auto* s = service.session;
+    if (!s || &s->pwm != this || owner_ != this || !service.closing.load() ||
+        initializing_ || writing_ || retiring_) return false;
+    auto& pm = PeripheralManager::getInstance();
+    const auto* cfg = pm.getPeripheral(s->pwmId);
+    if (!cfg || cfg->id != s->pwmId || !protectedOutput(cfg->id.c_str())) return false;
+    // Withdrawal has already invalidated admission. Cleanup must use the
+    // retained owner and never depend on live rule/command authorization.
+    retiring_ = cfg->id.c_str();
+    const bool detached = pm.deinitHardware(cfg->id);
+    retiring_ = nullptr;
+    if (detached) attached_ = false;
+    return detached;
+}
+
 // Registration excludes this channel from normal PM startup. Initialize it
 // under the session, configuration and PM locks only after the board claim.
 // The independent gate must report idle again after the actual LEDC setup.
@@ -704,7 +753,7 @@ bool MotionPwm::initialize() {
             ~Reset() { key = nullptr; }
         } reset{initializing_};
         initializing_ = cfg->id.c_str();
-        if (!pm.initHardware(cfg->id)) return false;
+        if (!pm.initHardware(cfg->id) || !attached_) return false;
     }
     const auto completed = clockUs();
     const auto* state = pm.getRuntimeState(s->pwmId);

@@ -34,7 +34,14 @@ public:
     // One synchronous PM initialization, under the session and PM locks.
     // General producer and lifecycle checks never waive the reservation.
     static bool initializing(const char* id);
+    // PM records a new attachment before the first duty write. Even an
+    // initialization that subsequently fails must retire that exact lease.
+    static bool attached(const char* id);
+    static bool retiring(const char* id) {
+        return owner_ && id && owner_->retiring_ == id && owner_->attached_;
+    }
     bool initialize();
+    bool retire();
     static bool claimed(const char* id) {
         return owner_ && id && !std::strcmp(owner_->id_, id);
     }
@@ -72,18 +79,17 @@ public:
     }
 
 private:
-    bool current(bool requireArmed = true) const {
-        auto* power = reviewedAxisPower(*board_, *authority_);
-        return power && (requireArmed ? power->armed() : power->idleSince(0));
-    }
+    bool current(bool requireArmed = true) const;
     inline static uint8_t registeredPin_ = 0xff;
     inline static char registeredId_[32]{};
     inline static std::atomic<const char*> protectedId_{nullptr};
-    inline static const MotionPwm* owner_ = nullptr;
+    inline static MotionPwm* owner_ = nullptr;
     const RobotAxisBoard* board_ = nullptr;
     RobotAxisAuthority* authority_ = nullptr;
     const char* id_ = nullptr;
     const char* initializing_ = nullptr;
+    const char* retiring_ = nullptr;
+    bool attached_ = false;
     const OrdinaryControlContext* writing_ = nullptr;
 };
 }  // namespace FastBee::Robot

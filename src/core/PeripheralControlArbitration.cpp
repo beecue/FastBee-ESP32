@@ -551,6 +551,13 @@ bool PeripheralManager::writeOrdinaryScalarLocked(const String& id,
         const uint32_t duty = !passive && cfg.params.gpio.aoMode
             ? mapAnalogOutputPercent(value, cfg.params.gpio.aoMinPct, cfg.params.gpio.aoMaxPct,
                                      cfg.params.gpio.pwmResolution) : value;
+#if FASTBEE_ENABLE_PID_CONTROL || FASTBEE_ENABLE_CHASSIS
+        if (!managedLedcWritable(id, pin, cfg.params.gpio.pwmChannel)) return false;
+#endif
+#if FASTBEE_ENABLE_PID_CONTROL
+        // Recheck the command deadline and hardware gate after LEDC inspection.
+        if (!FastBee::Robot::MotionPwm::allowsCommit(id.c_str(), permit)) return false;
+#endif
         ok = ledcWrite(pin, duty); // Retain the SDK boolean acknowledgement.
         // Acknowledge a logical requested level, not a measured pad/voltage.
         // AO zero may map to a nonzero minimum. Failure makes toggle unknown.

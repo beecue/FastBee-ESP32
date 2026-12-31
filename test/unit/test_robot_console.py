@@ -140,17 +140,36 @@ const tests = {
         await flush();
         assert.equal(t.timers.size, 0);
         assert.equal(t.node('battery').textContent, '电池未知');
+        assert.equal(t.node('retry').hidden, true);
+        await t.node('retry').onclick();
+        assert.equal(t.requests.length, 2);
         t.doc.hidden = false;
         t.doc.dispatchEvent(new Event('visibilitychange'));
         await flush();
         assert.equal(t.requests.length, 3);
+        assert.equal(t.requests[2].url, '/api/robot/status');
+        assert.equal(t.requests[2].options.method, 'GET');
+        assert.equal(t.node('retry').hidden, true);
         t.hide();
-        const bad = start(() => ({...ok(status), degraded: true}));
+        let degraded = true;
+        const bad = start(url => url.endsWith('/status') ? {...ok(status), degraded} : ok({revision: 2}));
         await flush();
         assert.equal(bad.requests.length, 1);
         assert.equal(bad.node('retry').hidden, false);
+        assert.equal(bad.node('retry').disabled, false);
         assert.equal(bad.node('form').disabled, true);
+        assert.equal(bad.node('battery').textContent, '电池未知');
+        degraded = false;
+        await bad.node('retry').onclick();
+        await flush();
+        assert.deepEqual(bad.requests.map(e => e.url), [
+            '/api/robot/status', '/api/robot/status', '/api/robot/config'
+        ]);
+        assert.ok(bad.requests.every(e => e.options.method === 'GET'));
+        assert.equal(bad.node('retry').hidden, true);
+        assert.equal(bad.node('battery').textContent, '7.8 V');
         bad.hide();
+        assert.equal(bad.timers.size, 0);
     }
 };
 Promise.resolve().then(tests[process.argv[1]]).catch(err => {console.error(err); process.exitCode = 1;});

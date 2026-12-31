@@ -30,11 +30,19 @@ class RobotAxisRuntimeTests(unittest.TestCase):
         pin = fragment(pm, "initHardware", "        if (FastBee::Robot::MotionPwm::protectedPin(", "#endif")
         setup = fragment(pm, "setupHardware", "    if (controlOutputIsClaimed(config.id))",
                          "    if (config.type == PeripheralType::PCA9685_PWM)")
+        signal = fragment(pm, "setupPWMPin", "#if FASTBEE_ENABLE_PID_CONTROL", "    auto state = runtimeStates.find")
+        deinit = fragment(pm, "deinitHardware", "#if FASTBEE_ENABLE_PID_CONTROL", "    bool success = teardownHardware")
+        teardown = fragment(pm, "teardownHardware", "#if FASTBEE_ENABLE_PID_CONTROL", "#if FASTBEE_ENABLE_CAMERA")
         Path(directory, "robot_pid_pm.inc").write_text(
             "bool ordinaryDigitalClaimedLocked(const String& id) const {\n" + protected + "    return false;\n}\n"
             "bool admitInit(const String& id) const {\n" + init + "    return true;\n}\n"
             "bool admitPin(const String& id, uint8_t configuredPin) const {\n" + pin + "    return true;\n}\n"
-            "bool admitSetup(const PeripheralConfig& config) const {\n" + setup + "    return true;\n}\n",
+            "bool admitSetup(const PeripheralConfig& config) const {\n" + setup + "    return true;\n}\n"
+            "bool setupSignal(const PeripheralConfig& config) {\n"
+            "    const auto pin = config.pins[0], channel = config.params.gpio.pwmChannel;\n"
+            + signal + "    return true;\n}\n"
+            "bool admitDeinit(const String& id) const {\n" + deinit + "    return true;\n}\n"
+            "bool teardownSignal(const PeripheralConfig& config) {\n" + teardown + "    return true;\n}\n",
             encoding="utf-8")
 
     def run_profile(self, *features, startup=False, real_jog=False):
@@ -95,7 +103,14 @@ class RobotAxisRuntimeTests(unittest.TestCase):
                               "boot-pwm-high", "boot-pwm-failed", "boot-pwm-race", "boot-pwm-claimed",
                               "boot-pwm-cut", "boot-pwm-passive", "boot-pwm-revoked", "boot-pwm-safety",
                               "boot-pwm-epoch", "boot-pwm-idle", "boot-pwm-ticker", "boot-pwm-remap", "boot-pwm-conflict",
-                              "boot-pwm-switched"])
+                              "boot-pwm-switched", "boot-pwm-retained", "boot-pwm-attach-failed",
+                              "boot-pwm-attached-estop", "boot-pwm-rollback-failed", "boot-pwm-estop",
+                              "boot-pwm-detach-failed", "boot-pwm-foreign", "boot-pwm-detach-busy",
+                              "boot-pwm-drift", "boot-pwm-lost", "boot-adc-failed", "boot-adc-suspended",
+                              "boot-pwm-commit-estop", "boot-pwm-commit-revoke", "boot-pwm-commit-age",
+                              "boot-pwm-write-denied", "boot-pwm-attach-unknown", "boot-pwm-attach-shared",
+                              "boot-pwm-check-revoke", "boot-pwm-check-estop", "boot-pwm-check-rule",
+                              "boot-pwm-no-idle", "boot-pwm-stop-stale", "boot-pwm-replaced"])
             if "CHASSIS" in features:
                 cases = ["boot-jog-denied", "boot-direct", "boot-forged"]
             if real_jog:
@@ -108,7 +123,8 @@ class RobotAxisRuntimeTests(unittest.TestCase):
                          "gate-output", "wrong-revision", "pin-busy", "adc-busy", "replaced", "acceleration",
                          "physical-reset", "reset-race", "reset-stale", "reset-moving", "reset-rejected",
                          "reordered", "aux-feedback", "aux-expired", "low-memory", "controller", "lease",
-                         "unapproved", "wrong-use", "early-pulse", "lost-consent"]
+                         "unapproved", "wrong-use", "early-pulse", "lost-consent",
+                         "stop-feedback", "emergency-feedback"]
         for key, source in (("DC_MOTOR", "DriveMotor"), ("PCNT", "DrivePcnt"),
                             ("PID_CONTROL", "MotionPid"), ("MOTOR_CLOSED_LOOP", "MotionControl"),
                             ("CHASSIS", "RobotConfig"), ("CHASSIS", "MotionChassis")):

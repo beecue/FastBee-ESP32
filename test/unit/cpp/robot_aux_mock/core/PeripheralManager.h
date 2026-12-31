@@ -13,6 +13,8 @@ public:
     PeripheralConfig peripherals[4]{};
     Result state[4]{};
     PeripheralRuntimeState uart{};
+    PeripheralRuntimeState runtime[3]{};
+    int missing = -1, attachOnBegin = -1, deferDetach = -1;
     uint64_t version = 20, next = 0;
     unsigned writes = 0, retired = 0;
     bool importing = false, unlocked = true, rejectTilt = false, failSilent = false, cleanup = true;
@@ -27,7 +29,9 @@ public:
         return -1;
     }
     PeripheralRuntimeState* getRuntimeState(const String& id) {
-        return index(id) == 3 ? &uart : nullptr;
+        const int i = index(id);
+        if (i < 0 || i == missing) return nullptr;
+        return i == 3 ? &uart : &runtime[i];
     }
     const PeripheralConfig* getPeripheral(const String& id) const {
         int i = index(id);
@@ -49,6 +53,7 @@ public:
         assert(hold > 1000 && !force && !previous && !review.length() && FastBee::SensorConfigEpoch::matches(epoch));
         ctx.request.actor = {source, actor};
         ctx.request.operation = ++next;
+        if (attachOnBegin >= 0) runtime[attachOnBegin].state.servo.signalAttached = true;
         return true;
     }
     bool write(int i, const Context& ctx, Result& r, bool ok) {
@@ -68,7 +73,10 @@ public:
         const auto i = index(id);
         assert(i == 0 || i == 1);
         positions[i] = angle;
-        return write(i, *ctx, *r, !(rejectTilt && i == 1));
+        if (!write(i, *ctx, *r, !(rejectTilt && i == 1))) return false;
+        runtime[i].status = PeripheralStatus::PERIPHERAL_RUNNING;
+        runtime[i].state.servo.signalAttached = true;
+        return true;
     }
     bool submitOrdinaryDigital(const String& id, FastBee::DigitalOutputCommand level, uint32_t period,
                                const Context& ctx, Result& r) {
@@ -81,6 +89,11 @@ public:
     void finishOrdinaryControl(const Context& ctx, bool cancel) {
         assert(cancel && ctx.request.operation);
         ++retired;
-        if (cleanup) for (auto& r : state) if (r.operation == ctx.request.operation) r = Result{};
+        if (!cleanup) return;
+        for (int i = 0; i < 4; ++i) {
+            if (state[i].operation != ctx.request.operation) continue;
+            state[i] = Result{};
+            if (i < 2 && i != deferDetach) runtime[i].state.servo.signalAttached = false;
+        }
     }
 };

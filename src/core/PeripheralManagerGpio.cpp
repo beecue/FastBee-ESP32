@@ -2,6 +2,10 @@
 #include "core/AsyncExecTypes.h"
 #include "core/ChipConfig.h"
 #include "core/CheckedAdc.h"
+#if FASTBEE_ENABLE_PID_CONTROL
+#include "robot/MotionPwm.h"
+#include <cstring>
+#endif
 #if FASTBEE_ENABLE_CHASSIS
 #include "robot/RobotMotion.h"
 #endif
@@ -18,6 +22,12 @@ bool PeripheralManager::managedPinConflict(const PeripheralConfig& config) const
     for (uint8_t i = 0; i < config.configuredPinCount(); ++i) {
         const uint8_t pin = config.configuredPinAt(i);
         if (pin == 255) continue;
+#if FASTBEE_ENABLE_PID_CONTROL
+        if (FastBee::Robot::MotionPwm::protectedPin(pin) &&
+            (config.type != PeripheralType::GPIO_PWM_OUTPUT ||
+             config.id.length() != std::strlen(config.id.c_str()) ||
+             !FastBee::Robot::MotionPwm::protectedOutput(config.id.c_str()))) return true;
+#endif
 #if FASTBEE_ENABLE_CHASSIS
         if (FastBee::Robot::robotMotionPinClaimed(pin)) return true;
 #endif
@@ -30,6 +40,9 @@ bool PeripheralManager::managedPinConflict(const PeripheralConfig& config) const
 }
 bool PeripheralManager::managedPinAvailableForAdc(uint8_t pin) const {
     RecursiveMutexGuard lock(_mutex, 0);
+#if FASTBEE_ENABLE_PID_CONTROL
+    if (FastBee::Robot::MotionPwm::protectedPin(pin)) return false;
+#endif
 #if FASTBEE_ENABLE_CHASSIS
     if (FastBee::Robot::robotMotionPinClaimed(pin)) return false;
 #endif

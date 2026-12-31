@@ -143,7 +143,7 @@ struct Counter final : DriveCounterBackend {
         return !fail;
     }
     bool close() override { assert(opened); opened = false; return true; }
-} counter;
+} axisCounter;
 #endif
 
 static JsonDocument status() {
@@ -184,7 +184,7 @@ static void prepare() {
     board.kind = Kind::Counter;
     std::strcpy(board.id, "e1");
     board.counterSlot = 1;
-    board.counterBackend = &counter;
+    board.counterBackend = &axisCounter;
     board.countPeriodUs = 20000;
     board.counter = {DriveCountMode::QuadratureX4, 4, 5, false, 1000, 11, 30, 50000, 50000};
     doc["encoders"].set(json(R"([{"id":"e1","slot":1,"mode":"quad4","pulsesPerRev":11,
@@ -223,6 +223,7 @@ static void prepare() {
     std::strcpy(board.source, "adc1");
     std::strcpy(board.output, "pwm1");
     pm.pwm.id = "pwm1";
+    pm.adcState.status = PeripheralStatus::PERIPHERAL_INITIALIZED;
     board.calibratedAdcPin = pm.adc.pins[0];
     board.calibratedPwmPin = pm.pwm.pins[0];
     board.pwmIdleLevel = 0;
@@ -494,7 +495,7 @@ static void lifecycle(const std::string& action) {
         assert(bindRobotAxis(board, authority) && !testTask && !robotAxesBusy());
         assert(authority.claims == 1 && authority.releases == 1 && !output.open && !output.writes);
 #if FASTBEE_ENABLE_PCNT
-        assert(!counter.opened);
+        assert(!axisCounter.opened);
 #endif
         return;
     }
@@ -539,12 +540,12 @@ static void lifecycle(const std::string& action) {
     testTask(nullptr);
     assert(!output.open && !testTask && authority.trips);
 #if FASTBEE_ENABLE_PCNT
-    assert(!counter.opened);
+    assert(!axisCounter.opened);
 #endif
 #elif FASTBEE_ENABLE_PCNT
-    assert(!testTask && counter.opened);
+    assert(!testTask && axisCounter.opened);
     assert(submitRobotAxisTarget(board, authority, 1, testMicros, 100));
-    counter.count = 10;
+    axisCounter.count = 10;
     testMicros += board.countPeriodUs;
     pollRobotAxes(true);
     auto report = status();
@@ -554,10 +555,10 @@ static void lifecycle(const std::string& action) {
     if (action == "emergency") emergencyRobotAxes();
     else if (action == "version") ++pm.version;
     else if (action == "timeout") testMicros += board.counter.maxIntervalUs;
-    else if (action == "feedback") counter.fail = true;
+    else if (action == "feedback") axisCounter.fail = true;
     else RuntimeFeatureManager::instance().enabled = false;
     pollRobotAxes(true);
-    assert(!counter.opened);
+    assert(!axisCounter.opened);
 #elif FASTBEE_ENABLE_PID_CONTROL
     assert(!testTask && !pm.attempts);
     testMicros += board.adcPid.periodUs;
@@ -587,6 +588,7 @@ static void lifecycle(const std::string& action) {
         assert(pm.attempts == 1);
     }
     assert(authority.trips);
+    assert(pm.attached == 1 && pm.detached == 1);
 #endif
     assert(authority.releases == 1 && !robotAxisBindingCurrent(board.revision, board.approval));
     assert(status()["axes"]["estop"] == (action == "emergency"));

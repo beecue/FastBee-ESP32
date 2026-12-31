@@ -1794,6 +1794,12 @@ bool PeripheralManager::deinitHardware(const String& id) {
     auto config = getPeripheral(id);
     if (!config) return false;
 
+#if FASTBEE_ENABLE_PID_CONTROL
+    // A generic remove/deinit must not disturb a protected pad or change
+    // the runtime status underneath its owner.
+    if (FastBee::Robot::MotionPwm::protectedOutput(id.c_str()) &&
+        !FastBee::Robot::MotionPwm::retiring(id.c_str())) return false;
+#endif
     bool success = teardownHardware(*config);
 
     if (runtimeStates.find(id) != runtimeStates.end()) {
@@ -1841,6 +1847,15 @@ bool PeripheralManager::initAllEnabledPeripherals() {
                 failCount++;
                 continue;
             }
+#if FASTBEE_ENABLE_PID_CONTROL
+            // A registered PID channel is deliberately deferred until the
+            // rule engine, physical cutoff and calibrated board are reviewed.
+            // Never count it as a successful hardware initialization here.
+            if (rtState && rtState->status == PeripheralStatus::PERIPHERAL_ENABLED &&
+                pair.second.type == PeripheralType::GPIO_PWM_OUTPUT &&
+                FastBee::Robot::MotionPwm::protectedOutput(pair.first.c_str()) &&
+                FastBee::Robot::MotionPwm::protectedPin(pair.second.getPrimaryPin())) continue;
+#endif
             if (initHardware(pair.first)) {
                 successCount++;
             } else {
@@ -3465,6 +3480,37 @@ bool PeripheralManager::setupHardware(const PeripheralConfig& config) {
 
 bool PeripheralManager::teardownHardware(const PeripheralConfig& config) {
     if (controlOutputIsClaimed(config.id)) return false;
+#if FASTBEE_ENABLE_PID_CONTROL
+    if (FastBee::Robot::MotionPwm::protectedOutput(config.id.c_str())) {
+        // The session has already tripped the independent inhibit. Unroute
+        // only its own signal. Generic teardown invalidates the configuration
+        // version that an optional cutoff contact still needs for readback.
+        if (!FastBee::Robot::MotionPwm::retiring(config.id.c_str()) ||
+            config.type != PeripheralType::GPIO_PWM_OUTPUT || config.pinCount != 1 ||
+            !FastBee::Robot::MotionPwm::protectedPin(config.pins[0]) || actionTickers.count(config.id)) return false;
+        const auto pin = config.pins[0];
+        const auto& gpio = config.params.gpio;
+        auto* state = getRuntimeState(config.id);
+        if (!state || state->ordinaryControl.invocationActive) return false;
+        for (const auto& lease : _ledcResourceLeases) {
+            if (lease.pin != pin) continue;
+            // This is the first teardown of a freshly acquired PID lease.
+            // A post-attach channel conflict blocks duty, but the PM can
+            // still detach this pad if its SDK ownership tag is intact.
+            if (lease.commandScript || strcmp(lease.id, config.id.c_str()) ||
+                lease.channel != gpio.pwmChannel || lease.requestedResolution != gpio.pwmResolution ||
+                lease.requestedFrequency != gpio.pwmFrequency || !detachManagedLedc(config.id, pin)) return false;
+            pinMode(pin, INPUT);
+            state->state.gpio.currentState = GPIOState::STATE_UNDEFINED;
+            return state->ordinaryControl.phase == FastBee::OrdinaryControl::Phase::Idle;
+        }
+        return false;
+    }
+    // A rejected alias may also reach rollback (e.g. addPeripheral).
+    // Never reconfigure the registered pad through that failed candidate.
+    for (uint8_t i = 0; i < config.configuredPinCount(); ++i)
+        if (FastBee::Robot::MotionPwm::protectedPin(config.configuredPinAt(i))) return false;
+#endif
 #if FASTBEE_ENABLE_CAMERA
     if (config.type == PeripheralType::CAMERA) {
         const auto* slot = FastBee::Camera::compiledSlot();
@@ -3740,11 +3786,30 @@ bool PeripheralManager::teardownHardware(const PeripheralConfig& config) {
 #endif
 
     // GPIO 输出清理：置低电平后释放为输入，防止外设继续带电或浮空
+#if FASTBEE_ENABLE_PID_CONTROL || FASTBEE_ENABLE_CHASSIS
+    // A failed attach or an already retired servo has no pin to reset. Even
+    // pinMode(INPUT) can detach someone else's bus after a hand-off.
+    const auto hasLedcPin = [this](uint8_t pin) {
+        for (const auto& lease : _ledcResourceLeases)
+            if (lease.pin == pin) return true;
+        return false;
+    };
+#endif
     if (config.type == PeripheralType::GPIO_DIGITAL_OUTPUT) {
         if (config.pinCount >= 1 && !isReservedPin(config.pins[0]) && !isInputOnlyPin(config.pins[0])) {
             if (config.params.gpio.passive) {
+#if FASTBEE_ENABLE_PID_CONTROL || FASTBEE_ENABLE_CHASSIS
+                if (!hasLedcPin(config.pins[0])) return true;
+                if (!managedLedcWritable(config.id, config.pins[0], config.params.gpio.pwmChannel,
+                                         false, true)) return false;
+                const bool muted = ledcWrite(config.pins[0], 0);
+                if (!detachManagedLedc(config.id, config.pins[0])) return false;
+                pinMode(config.pins[0], INPUT);
+                return muted;
+#else
                 ledcWrite(config.pins[0], 0);
                 if (!detachManagedLedc(config.id, config.pins[0])) return false;
+#endif
             } else {
                 digitalWrite(config.pins[0], LOW);
             }
@@ -3761,6 +3826,13 @@ bool PeripheralManager::teardownHardware(const PeripheralConfig& config) {
         config.type == PeripheralType::GPIO_ANALOG_OUTPUT ||
         config.type == PeripheralType::PWM_SERVO) {
         if (config.pinCount >= 1 && !isReservedPin(config.pins[0]) && !isInputOnlyPin(config.pins[0])) {
+#if FASTBEE_ENABLE_PID_CONTROL || FASTBEE_ENABLE_CHASSIS
+            if (!hasLedcPin(config.pins[0])) {
+                const auto state = runtimeStates.find(config.id);
+                return config.type != PeripheralType::PWM_SERVO || state == runtimeStates.end() ||
+                       !state->second.state.servo.signalAttached;
+            }
+#endif
             if (!detachManagedLedc(config.id, config.pins[0])) return false;
             pinMode(config.pins[0], INPUT);
             auto stateIt = runtimeStates.find(config.id);
@@ -3824,6 +3896,9 @@ bool PeripheralManager::setupGPIOPin(const PeripheralConfig& config) {
                                (unsigned)pin, (unsigned)channel);
                     return false;
                 }
+#if FASTBEE_ENABLE_PID_CONTROL || FASTBEE_ENABLE_CHASSIS
+                if (!managedLedcWritable(config.id, pin, channel)) return false;
+#endif
                 if (!ledcWrite(pin, 0)) {
                     detachManagedLedc(config.id, pin);
                     return false;
@@ -3876,17 +3951,46 @@ bool PeripheralManager::setupPWMPin(const PeripheralConfig& config) {
         return false;
     }
 
+#if FASTBEE_ENABLE_PID_CONTROL
+    const bool pid = FastBee::Robot::MotionPwm::protectedOutput(config.id.c_str());
+    if (pid) {
+        // attachManagedLedc normally permits reuse. A PID session must
+        // never adopt a pre-existing attachment, even for the same ID.
+        if (!FastBee::Robot::MotionPwm::initializing(config.id.c_str())) return false;
+        for (const auto& lease : _ledcResourceLeases)
+            if (lease.pin == pin) return false;
+    }
+#endif
     if (!attachManagedLedc(config.id, pin, config.params.gpio.pwmFrequency,
                            config.params.gpio.pwmResolution, channel)) {
+#if FASTBEE_ENABLE_PID_CONTROL
+        // SDK attach may have succeeded before an ownership check failed.
+        // A new retained lease must quarantine the session, not be orphaned.
+        if (pid) {
+            for (const auto& lease : _ledcResourceLeases) {
+                if (lease.pin != pin) continue;
+                (void)FastBee::Robot::MotionPwm::attached(config.id.c_str());
+                break;
+            }
+        }
+#endif
         LOG_ERRORF("Peripheral Manager: LEDC attach failed pin=%u channel=%u",
                    (unsigned)pin, (unsigned)channel);
         return false;
     }
 
+#if FASTBEE_ENABLE_PID_CONTROL
+    if (pid && (!FastBee::Robot::MotionPwm::attached(config.id.c_str()) ||
+                !managedLedcWritable(config.id, pin, channel) ||
+                !FastBee::Robot::MotionPwm::initializing(config.id.c_str()))) return false;
+#endif
     // 设置初始值
     const uint32_t initialDuty = config.params.gpio.initialState == GPIOState::STATE_HIGH
         ? (1UL << config.params.gpio.pwmResolution) - 1 : 0;
     if (!ledcWrite(pin, initialDuty)) {
+#if FASTBEE_ENABLE_PID_CONTROL
+        if (pid) return false; // The owner trips first and checks the detach result.
+#endif
         detachManagedLedc(config.id, pin);
         return false;
     }
@@ -3932,6 +4036,9 @@ bool PeripheralManager::setupServoPin(const PeripheralConfig& config) {
     const uint32_t duty = servoPulseUsToDuty(
         pulseUs, config.params.servo.frequency, config.params.servo.pwmResolution,
         config.params.servo.minPulse, config.params.servo.maxPulse);
+#if FASTBEE_ENABLE_PID_CONTROL || FASTBEE_ENABLE_CHASSIS
+    if (!managedLedcWritable(config.id, config.getPrimaryPin(), config.params.servo.pwmChannel)) return false;
+#endif
     if (!ledcWrite(config.getPrimaryPin(), duty)) {
         auto previous = runtimeStates.find(config.id);
         if (previous != runtimeStates.end()) {
@@ -3951,7 +4058,15 @@ bool PeripheralManager::setupServoPin(const PeripheralConfig& config) {
         stateIt->second.state.servo.currentPulseUs = pulseUs;
         stateIt->second.state.servo.signalAttached = true;
     }
-    if (config.params.servo.releaseAfterMove && !scheduleServoRelease(config.id)) return false;
+    if (config.params.servo.releaseAfterMove && !scheduleServoRelease(config.id)) {
+#if FASTBEE_ENABLE_PID_CONTROL || FASTBEE_ENABLE_CHASSIS
+        // Invalidate the callback first. A timer retirement failure must not
+        // prevent an immediate attempt to drop the owned startup signal.
+        (void)cancelServoRelease(config.id);
+        (void)releaseServoSignal(config.id, config.getPrimaryPin());
+#endif
+        return false;
+    }
     LOG_INFOF("Peripheral Manager: Servo '%s' initialized pin=%u angle=%d pulse=%uus",
               config.id.c_str(), static_cast<unsigned>(config.getPrimaryPin()),
               static_cast<int>(config.params.servo.initialAngle),

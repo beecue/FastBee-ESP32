@@ -726,6 +726,12 @@ private:
     bool setupPWMPin(const PeripheralConfig& config);
     bool attachManagedLedc(const String& id, uint8_t pin, uint32_t frequency,
                            uint8_t resolution, uint8_t channel, bool commandScript = false);
+#if FASTBEE_ENABLE_PID_CONTROL || FASTBEE_ENABLE_CHASSIS
+    // Hold the PM mutex through the write. Only an explicit zero-output
+    // cleanup may retry a retained lease after an unconfirmed detach.
+    bool managedLedcWritable(const String& id, uint8_t pin, uint8_t channel,
+                             bool commandScript = false, bool releasing = false) const;
+#endif
     bool detachManagedLedc(const String& id, uint8_t pin, bool commandScript = false);
     bool setupServoPin(const PeripheralConfig& config);
     bool attachServoSignal(const PeripheralConfig& config);

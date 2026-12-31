@@ -61,6 +61,12 @@ bool configuration(PM& pm, const Wiring& h) {
     return !pm.configurationImportPending() && pm.getConfigurationReviewVersion() == h.peripheralVersion;
 }
 
+bool operational(const PeripheralRuntimeState* state) {
+    return state && !state->memorySuspended && !state->memoryCleanupPending &&
+           (state->status == PeripheralStatus::PERIPHERAL_INITIALIZED ||
+            state->status == PeripheralStatus::PERIPHERAL_RUNNING);
+}
+
 int angle(const RobotAuxServo& servo, const RobotAuxAxis& limits, int16_t degrees) {
     return int(servo.centerDeg) + servo.sign * (int(degrees) - limits.centerDeg);
 }
@@ -107,7 +113,8 @@ bool targets(PM& pm, const Wiring& h, const String& pan, const String& tilt, con
     const auto* y = b.gimbalMs ? pm.getPeripheral(tilt) : nullptr;
     const auto* z = b.beepMs ? pm.getPeripheral(horn) : nullptr;
     if (b.gimbalMs && (!servoValid(x, h.pan, b.pan) || !servoValid(y, h.tilt, b.tilt) ||
-        x->getPrimaryPin() == y->getPrimaryPin())) return false;
+        x->getPrimaryPin() == y->getPrimaryPin() ||
+        x->params.servo.pwmChannel == y->params.servo.pwmChannel)) return false;
     if (b.beepMs) {
         if (!local(z, PeripheralType::GPIO_DIGITAL_OUTPUT) || z->params.gpio.passive ||
             z->params.gpio.initialState != (h.hornOn ? GPIOState::STATE_LOW : GPIOState::STATE_HIGH) ||
@@ -126,10 +133,7 @@ bool targets(PM& pm, const Wiring& h, const String& pan, const String& tilt, con
             (z && port->usesPin(z->getPrimaryPin()))) return false;
         if (viewing) {
             const auto* live = pm.getRuntimeState(cameraUart);
-            if (!live || live->memorySuspended || live->memoryCleanupPending ||
-                (live->status != PeripheralStatus::PERIPHERAL_INITIALIZED &&
-                 live->status != PeripheralStatus::PERIPHERAL_RUNNING) || !live->state.comm.isConnected)
-                return false;
+            if (!operational(live) || !live->state.comm.isConnected) return false;
         }
     }
     return true;
@@ -206,12 +210,14 @@ public:
           cameraModule(h.videoModule), cameraFirmware(h.cameraFirmware),
           cameraAddress(ipv4(h.board.cameraIp)), cameraProfile(h.board.video) {}
 
-    bool reviewInstances(bool viewing = false) const {
+    bool reviewInstances(std::optional<Use> requested = std::nullopt) const {
         if ((h.board.gimbalMs && (pan != h.pan.id || tilt != h.tilt.id)) ||
             (h.board.beepMs && horn != h.hornId) || cameraUart != h.cameraUartId) return false;
         auto& pm = PM::getInstance();
         RecursiveMutexGuard lock(pm.getMutex(), 0);
-        return lock.isLocked() && targets(pm, h, pan, tilt, horn, cameraUart, viewing);
+        if (!lock.isLocked() || !targets(pm, h, pan, tilt, horn, cameraUart, requested == Use::Video))
+            return false;
+        return !requested || outputsReady(pm, *requested, !issued);
     }
 
     bool sessionActive(uint64_t actor) const override {
@@ -221,7 +227,7 @@ public:
     bool ready(Use use, uint32_t revision) const override {
         if (cut.load() || revision != h.board.revision) return false;
         const auto s = interlock.observe(h, use);
-        if (!fresh(h, s) || !s.authorized || !reviewInstances(use == Use::Video)) return false;
+        if (!fresh(h, s) || !s.authorized || !reviewInstances(use)) return false;
         if (use == Use::Video) {
             // Never adopt a changed profile or a newly reported image as
             // the reviewed one. Keep independent actuators out of this gate.
@@ -246,7 +252,7 @@ public:
         use = Use::Gimbal;
         auto& pm = PM::getInstance();
         RecursiveMutexGuard lock(pm.getMutex(), 0);
-        if (!lock.isLocked() || !idle(pm, pan) || !idle(pm, tilt) ||
+        if (!lock.isLocked() || !idle(pm, pan) || !idle(pm, tilt) || !outputsReady(pm, Use::Gimbal, true) ||
             !begin(pm, Use::Gimbal, actor, generation, ms)) return false;
         Result a, b;
         return pm.writeServoAngle(pan, angle(h.pan, h.board.pan, x), &context, &a) && accepted(a) &&
@@ -258,7 +264,7 @@ public:
         use = Use::Beep;
         auto& pm = PM::getInstance();
         RecursiveMutexGuard lock(pm.getMutex(), 0);
-        if (!lock.isLocked() || !idle(pm, horn) || !silent(pm) ||
+        if (!lock.isLocked() || !idle(pm, horn) || !outputsReady(pm, Use::Beep, true) ||
             !begin(pm, Use::Beep, actor, generation, ms)) return false;
         Result r;
         const bool written = pm.submitOrdinaryDigital(horn, level(true), 0, context, r);
@@ -355,6 +361,10 @@ public:
         if (context.request.operation && !retire()) return false;
         const auto s = interlock.observe(h, use);
         if (!fresh(h, s) || s.gate.stampUs <= trippedAt || !safeOff(s) || !s.stopped) return false;
+        // Keep checking quiet outputs while waiting for independent feedback.
+        // The finished flag prevents a second retirement or mute command.
+        context = {};
+        finished = hornAttempted = muted = false;
         issued = until = armedActor = armedGeneration = 0;
         cut.store(false);
         return true;
@@ -443,7 +453,8 @@ private:
         // grace is for retiring the PM lease, never for keeping power on.
         if (!pm.beginOrdinaryControl(OC::Source::Http, actor, ms + 1000U, false, 0, "",
                                     SensorConfigEpoch::current(), {}, context)) return false;
-        return armGate(kind, actor, generation, until) && canCommit(kind, actor, generation);
+        return outputsReady(pm, kind, true) && armGate(kind, actor, generation, until) &&
+               canCommit(kind, actor, generation);
     }
 
     bool accepted(const Result& r) const {
@@ -458,6 +469,19 @@ private:
 
     bool silent(PM& pm) const {
         return pm.readPin(horn) == (h.hornOn ? GPIOState::STATE_LOW : GPIOState::STATE_HIGH);
+    }
+
+    // Called under the PM lock. An idle lease can coexist with an initial
+    // servo pulse. Require quiet outputs before arming and after retirement,
+    // but allow our own signal between the first write and the trip.
+    bool outputsReady(PM& pm, Use kind, bool quiet) const {
+        if (kind == Use::Beep)
+            return operational(pm.getRuntimeState(horn)) && (!quiet || silent(pm));
+        if (kind != Use::Gimbal) return true;
+        const auto* x = pm.getRuntimeState(pan);
+        const auto* y = pm.getRuntimeState(tilt);
+        return operational(x) && operational(y) &&
+               (!quiet || (!x->state.servo.signalAttached && !y->state.servo.signalAttached));
     }
 
     bool retire() {
@@ -479,11 +503,10 @@ private:
             pm.finishOrdinaryControl(context, true);
             finished = true;
         }
+        if (!configuration(pm, h) || !outputsReady(pm, use, true)) return false;
         if (use == Use::Beep) {
-            if (!idle(pm, horn) || (hornAttempted && (!muted || !configuration(pm, h) || !silent(pm)))) return false;
+            if (!idle(pm, horn) || (hornAttempted && !muted)) return false;
         } else if (!idle(pm, pan) || !idle(pm, tilt)) return false;
-        context = {};
-        finished = hornAttempted = muted = false;
         return true;
     }
 };

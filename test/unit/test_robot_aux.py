@@ -18,12 +18,13 @@ class RobotAuxTest(unittest.TestCase):
 
     def test_managed_without_closed_loop(self):
         self.profile("robot_aux_hardware", ("review", "video", "yahboom", "cameraV2", "ptz",
-                                            "receipt", "lostGate", "wiredCamera"))
+                                            "receipt", "lostGate", "wiredCamera", "runtime", "detach"))
 
     def test_managed_with_speed_axis(self):
         self.profile("robot_aux_hardware", ("review", "gimbal", "partial", "beep", "mute", "guard",
                                             "trip", "video", "axis", "yahboom", "cameraV2", "ptz",
-                                            "receipt", "lostGate", "jogGate", "wiredCamera"), closed=True)
+                                            "receipt", "lostGate", "jogGate", "wiredCamera", "runtime",
+                                            "detach"), closed=True)
 
     def profile(self, harness, cases, closed=False):
         compiler = shutil.which("g++") or shutil.which("clang++")
