@@ -477,6 +477,9 @@ void heap_caps_free(void*);
     def test_lvgl_reentry_and_pool_recovery(self):
         self.run_group("lvgl-reentry")
 
+    def test_landscape_gradients_and_stripe_edges(self):
+        self.run_group("landscape")
+
     def test_desktop_icons_and_hit_areas(self):
         self.run_group("desktop")
         directory = os.environ.get("FASTBEE_SCREEN_PREVIEW_DIR")
@@ -605,12 +608,22 @@ void heap_caps_free(void* pointer) {
 #include <esp_heap_caps.h>
 #include <lvgl.h>
 int deny = 0;
-unsigned attempts = 0;
+unsigned attempts = 0, probes = 0;
 size_t heap_caps_get_free_size(unsigned caps) {
-    if (deny == 4 && fastbee_lv_pool && (caps & MALLOC_CAP_SPIRAM)) return 4096;
+    ++probes;
+    if (caps & MALLOC_CAP_SPIRAM) {
+        if (deny == 4 && fastbee_lv_pool) return 4096; // competing allocation
+        if (deny == 5) return (96 + 270) * 1024; // above cold, below recovery
+        if (deny == 9 || (deny == 10 && lv_is_initialized())) return 4096;
+    } else if (deny == 6) return 22 * 1024;
     return deny == 1 && (caps & MALLOC_CAP_INTERNAL) ? 8192 : 1024 * 1024;
 }
 size_t heap_caps_get_largest_free_block(unsigned caps) {
+    ++probes;
+    if (caps & MALLOC_CAP_INTERNAL) {
+        if (deny == 7) return 9 * 1024;
+        if (deny == 8) return 4096;
+    }
     return deny == 2 && (caps & MALLOC_CAP_SPIRAM) ? 4096 : 512 * 1024;
 }
 void* heap_caps_malloc(size_t bytes, unsigned caps) {
@@ -732,12 +745,12 @@ std::vector<uint16_t> raster(const ScreenPanelSnapshot& snapshot, int lines,
 
 size_t comparisons = 0;
 void equalPixels(const std::vector<uint16_t>& wanted, const std::vector<uint16_t>& actual,
-                 const std::string& scenario, int lines) {
+                 const std::string& scenario, int lines, int width = 480) {
     assert(wanted.size() == actual.size());
     for (size_t i = 0; i < wanted.size(); ++i) {
         if (wanted[i] != actual[i]) {
             std::fprintf(stderr, "%s, stripe=%d, x=%zu y=%zu: expected=%04x actual=%04x\n",
-                         scenario.c_str(), lines, i % 480, i / 480, wanted[i], actual[i]);
+                         scenario.c_str(), lines, i % width, i / width, wanted[i], actual[i]);
             std::exit(2);
         }
     }
@@ -1141,6 +1154,78 @@ void bars() {
 }
 
 #if FASTBEE_SCREEN_LVGL
+void desktopPressure(int width) {
+    std::vector<uint16_t> stripe(width*16);
+    LvglDesktop owner;
+    uint32_t now = 0xfffffe00U;
+    const unsigned initial = attempts;
+    const auto prepare = [&](uint8_t page) { owner.prepare(stripe.data(),width,16,page,now,true); };
+    const auto released = [&]() {
+        assert(!owner.bytes() && !owner.inset() && !owner.due(now + 45));
+        assert(!fastbee_lv_pool && !lv_is_initialized() && allocations.empty());
+        assert(!owner.tile(0,0,32,0));
+    };
+    prepare(0);
+    auto* pool = fastbee_lv_pool;
+    assert(pool && owner.inset()==3);
+    // The stripe and its canvas are shared across eligible pages, never per page.
+    for (unsigned i=0; i<32; ++i) {
+        prepare(i%2);
+        assert(fastbee_lv_pool==pool && attempts==initial+1 && allocations.size()==1);
+    }
+    // No render call, state change, or animation timer is needed to free the pool.
+    deny=8;
+    const unsigned quiet=probes;
+    for (unsigned i=0; i<1000; ++i) assert(!owner.poll(now+i,false));
+    assert(quiet==probes);
+    now+=1000; // wraps
+    assert(owner.poll(now,false));
+    released();
+    assert(!owner.release(now));
+    for (int limit : {1,2,5,6,7,8,9}) {
+        deny=limit;
+        assert(!owner.poll(now+4999,false));
+        now+=5000;
+        assert(!owner.poll(now,false));
+        prepare(1);
+        assert(attempts==initial+1);
+        released();
+    }
+    now+=5000;
+    for (int fault : {3,4,10}) {
+        // Admission is checked again at render time. Check allocation failure,
+        // post-allocation pressure and pressure during display creation.
+        deny=0;
+        assert(owner.poll(now,false) && !owner.poll(now,false));
+        released();
+        const unsigned before=attempts;
+        deny=fault;
+        prepare(1);
+        assert(attempts==before+1);
+        released();
+        owner.leave();
+        assert(!owner.poll(now+1,false));
+        deny=0;
+        now+=4999;
+        prepare(0);
+        assert(attempts==before+1); // a page change cannot bypass backoff
+        released();
+        ++now;
+    }
+    deny=0;
+    assert(owner.poll(now,false));
+    prepare(0);
+    assert(owner.bytes()==96*1024 && !owner.inset()); // no replay on a stable page
+    assert(!owner.poll(now,true));
+    released();
+    assert(!owner.poll(now+5000,false)); // sleep alone cannot allocate
+    now+=5000;
+    prepare(0);
+    assert(owner.bytes()==96*1024 && owner.inset()==3);
+    owner.end();
+    released();
+}
+
 void desktopReentry(int width, int height) {
     std::vector<uint16_t> stripe(width*16+4,0xbeef);
     LvglDesktop owner;
@@ -1182,6 +1267,68 @@ void desktopReentry(int width, int height) {
 }
 #endif
 
+void landscape(int width, int height) {
+    const uint16_t base = optimized::paletteFor("dark").background;
+    const auto render = [&](bool lake, int lines, uint16_t color) {
+        std::vector<uint16_t> image;
+        for (int y = 0; y < height; y += lines) {
+            const int count = std::min(lines, height - y);
+            std::vector<uint16_t> stripe(width * count + 2, 0xBEEF);
+            optimized::StripeCanvas canvas(stripe.data() + 1, width, height, y, count);
+            canvas.landscape(color, lake);
+            assert(stripe.front() == 0xBEEF && stripe.back() == 0xBEEF);
+            image.insert(image.end(), stripe.begin() + 1, stripe.end() - 1);
+        }
+        return image;
+    };
+    const auto dusk = render(false, height, base);
+    const auto lake = render(true, height, base);
+    assert(dusk != lake);
+    for (bool water : {false, true}) {
+        const auto& frame = water ? lake : dusk;
+        const char* name = water ? "lake" : "dusk";
+        for (int lines : {1, 7, 16}) {
+            screenTime += 54321;
+            equalPixels(frame, render(water, lines, base), name, lines, width);
+        }
+        const auto custom = optimized::rgb565(40, 23, 56);
+        const auto changed = render(water, 13, custom);
+        for (int x = 0; x < width; ++x) {
+            assert(frame[x] == base && changed[x] == custom);
+        }
+        if (height < 480) continue; // Odd sizes exercise clipping and stripe boundaries.
+        // Clear sky below all stars. Screen edges must have the same tone as
+        // the center, within one RGB565 step, with many gradual transitions.
+        int steps = 0, previous = -1;
+        for (int y = height / 4; y < 3 * height / 8; ++y) {
+            const auto* row = frame.data() + y * width;
+            int total = 0;
+            for (int x = 0; x < width; ++x) {
+                const auto a = row[x], b = row[width / 2];
+                assert(std::abs((a >> 11) - (b >> 11)) <= 1);
+                assert(std::abs(((a >> 5) & 63) - ((b >> 5) & 63)) <= 1);
+                assert(std::abs((a & 31) - (b & 31)) <= 1);
+                total += a;
+            }
+            steps += total != previous;
+            previous = total;
+        }
+        assert(steps > 24);
+        // Silhouettes should contain intermediate coverage, even when the
+        // display uses one stripe per row. Binary polygon edges fail this.
+        int partial = 0;
+        for (int y = height * 2 / 5; y < height * 7 / 10; ++y) {
+            const auto* row = frame.data() + y * width;
+            const auto tone = [water](uint16_t c) { return water ? ((c >> 5) & 63) : (c >> 11); };
+            for (int x = 0; x < width; ++x) {
+                const int value = tone(row[x]);
+                partial += tone(row[x - width]) >= value + 2 && tone(row[x + width]) <= value - 2;
+            }
+        }
+        assert(partial > width / 4);
+    }
+}
+
 template<int W, int H>
 void desktop(int count = 7) {
     auto s = scene(ScreenVisualType::NAVIGATION);
@@ -1209,6 +1356,7 @@ void desktop(int count = 7) {
     largefont::StripeRenderer renderer;
     DisplayConfigParams cfg{}; cfg.bufferLines = 16;
     String error;
+    std::strcpy(cfg.backend,"rgb"); // exercise actual stripe metadata through transitions
     assert(renderer.begin(&display, cfg, error));
     for (int i=0; i<count; ++i) {
         auto& c=s.cards[i];
@@ -1327,6 +1475,7 @@ void desktop(int count = 7) {
     equalPixels(lake,raster<largefont::StripeRenderer,W,H>(s,H),"lake",H);
     const size_t baseline = renderer.bufferBytes();
 #if FASTBEE_SCREEN_LVGL
+    screenTime=0xffffffe0u-4*5000U;
     for (deny=1; deny<=4; ++deny) {
         const unsigned before = attempts;
         assert(renderer.render(s,"",error) && renderer.bufferBytes()==baseline);
@@ -1336,9 +1485,10 @@ void desktop(int count = 7) {
         std::strcpy(page.backgroundPresetId, "solid");
         assert(renderer.render(s,"",error));
         std::strcpy(page.backgroundPresetId, "lake");
+        screenTime+=5000;
     }
     deny=0;
-    screenTime=0xffffffe0u;
+    assert(screenTime==0xffffffe0u);
     assert(renderer.render(s,"",error) && renderer.bufferBytes()==baseline+96*1024);
     assert(std::equal(lake.begin(),lake.end(),display.pixels.begin()+1));
     assert(!renderer.animationDue(screenTime+44));
@@ -1354,7 +1504,38 @@ void desktop(int count = 7) {
     assert(renderer.hitTest(s,s.cards[0].rect.x+2,s.cards[0].rect.y+2)==0);
     deny=1;
     assert(renderer.render(s,"",error) && renderer.bufferBytes()==baseline);
+    assert(!renderer.animationDue(screenTime+45));
+    const auto fallback=display.pixels;
+    assert(fallback!=last);
     deny=0;
+    assert(!renderer.pollDesktop(screenTime+4999,false));
+    screenTime+=5000;
+    assert(renderer.pollDesktop(screenTime,false));
+    // The snapshot is unchanged. Fail exactly the first changed stripe and
+    // require the retry to restore every pixel, including the failed row.
+    const auto changed=std::mismatch(last.begin()+1,last.end()-1,fallback.begin()+1).first;
+    assert(changed!=last.end()-1);
+    display.failRow=((changed-(last.begin()+1))/W/16)*16;
+    assert(!renderer.render(s,"",error));
+    display.failRow=-1;
+    assert(renderer.render(s,"",error) && display.pixels==last);
+    const auto restoredPushes=display.pushes;
+    assert(renderer.render(s,"",error) && display.pushes==restoredPushes);
+    assert(!renderer.animationDue(screenTime+45));
+    // A failed refresh may ask for the pool explicitly, mid-edit. Retain the
+    // draft and hit targets, and do not start an animation on recovery.
+    ed.begin(s.revision,0,0);
+    assert(renderer.render(s,"",error));
+    const auto editingFrame=display.pixels;
+    assert(renderer.releaseDesktop(screenTime) && !renderer.releaseDesktop(screenTime));
+    assert(renderer.bufferBytes()==baseline && renderer.render(s,"",error));
+    assert(ed.active() && !ed.pending() && display.pixels!=editingFrame);
+    assert(renderer.editHit(s,W-2,H-2)==Editor::SAVE);
+    screenTime+=5000;
+    assert(renderer.pollDesktop(screenTime,false) && renderer.render(s,"",error));
+    assert(ed.active() && display.pixels==editingFrame && !renderer.animationDue(screenTime+45));
+    ed=Editor{};
+    assert(!renderer.pollDesktop(screenTime,true) && renderer.bufferBytes()==baseline);
     std::strcpy(page.backgroundPresetId,"solid");
     assert(renderer.render(s,"",error));
     std::strcpy(page.backgroundPresetId,"lake");
@@ -2566,10 +2747,15 @@ int main(int argc, char** argv) {
     else if (group == "navigation-history") navigationHistory();
 #if FASTBEE_SCREEN_LVGL
     else if (group == "lvgl-reentry") {
+        desktopPressure(480);
+        desktopPressure(1024);
         desktopReentry(480,480);
         desktopReentry(1024,600);
     }
 #endif
+    else if (group == "landscape") {
+        landscape(57,91); landscape(317,231); landscape(480,480); landscape(1024,600);
+    }
     else if (group == "desktop") {
         desktop<320,240>(); desktop<480,480>(); desktop<480,480>(4); desktop<800,480>(); desktop<1024,600>();
     }

@@ -21,6 +21,9 @@ struct Card {
 };
 
 void updateCard(Card& cardOut, const std::array<Operation, 2>& recentOperations) {
+    const uint32_t id = cardOut.operationId;
+    TerminalOperation terminal;
+    cardOut.pending = true;
 #include "panel_async_loop.inc"
 }
 

@@ -158,57 +158,163 @@ public:
 
     uint16_t stripeY() const { return _stripeY; }
 
-    // Intersect the wallpaper contours with the current scanline. The entire
-    // image is described by three silhouettes and two palettes in flash.
+private:
+    // Quantize each gradient once per scanline. A small, spatially fixed
+    // threshold pattern hides RGB565 bands without changing pixels between
+    // frames. Stagger green against red to limit luminance variation.
+    struct LandscapePaint {
+        uint16_t tile[64];
+
+        void shade(uint16_t top, uint16_t bottom, int y, int from, int to) {
+            const int t = std::min(256, std::max(0, (y - from * 256) / (to - from)));
+            const auto mix = [t](int a, int b) { return a * (256 - t) + b * t; };
+            const int r = mix(top >> 11, bottom >> 11);
+            const int g = mix((top >> 5) & 63, (bottom >> 5) & 63);
+            const int b = mix(top & 31, bottom & 31);
+            uint16_t colors[8];
+            for (int k = 0; k < 8; ++k) {
+                const int q = 16 + 32 * k;
+                colors[k] = (((r + q) >> 8) << 11) | (((g + 256 - q) >> 8) << 5) |
+                            ((b + (q ^ 128)) >> 8);
+            }
+            static constexpr uint8_t order[64] = {
+                5, 1, 3, 6, 0, 4, 7, 2, 4, 0, 6, 2, 7, 3, 1, 5,
+                2, 6, 4, 1, 5, 7, 3, 0, 6, 3, 7, 5, 1, 4, 0, 2,
+                7, 4, 2, 0, 5, 3, 6, 1, 3, 5, 0, 7, 2, 6, 1, 4,
+                1, 7, 5, 3, 6, 0, 4, 2, 5, 0, 4, 6, 2, 1, 7, 3
+            };
+            const unsigned phase = (static_cast<uint32_t>(y) * 2654435769U) >> 26;
+            for (unsigned i = 0; i < 64; ++i) tile[i] = colors[order[(phase + i) & 63]];
+        }
+
+        void span(uint16_t* line, int x, int end) const {
+            while (x < end) {
+                const int offset = x & 63;
+                const int n = std::min(end - x, 64 - offset);
+                memcpy(line + x, tile + offset, n * sizeof(uint16_t));
+                x += n;
+            }
+        }
+    };
+
+public:
     void landscape(uint16_t base, bool lake = false) {
-        static constexpr uint8_t ridge[][17] = {
-            {56, 52, 57, 60, 58, 62, 64, 63, 58, 56, 51, 54, 50, 53, 57, 58, 54},
-            {61, 63, 67, 65, 62, 65, 69, 70, 67, 68, 63, 61, 63, 60, 56, 59, 58},
-            {66, 68, 72, 73, 71, 73, 75, 77, 76, 72, 71, 68, 66, 68, 65, 64, 61}
+        // Heights in 1/256 screen units. Quadratic B-splines interpolate
+        // adjoining foothills, with subpixel coverage at the silhouette.
+        // All positions refer to the full canvas, including partial stripes.
+        static constexpr uint8_t ridge[][64] = {
+            {137,135,131,132,129,125,127,130, 131,130,134,136,138,137,140,142,
+             141,138,136,137,140,143,144,147, 150,151,153,152,154,158,157,155,
+             153,149,148,145,144,140,137,138, 135,132,127,125,127,124,119,122,
+             124,128,127,129,133,135,139,140, 138,134,136,135,131,132,129,126},
+            {145,143,144,147,151,153,154,156, 154,153,150,148,145,143,144,146,
+             150,152,151,154,157,158,161,163, 165,168,167,169,171,172,170,169,
+             166,164,162,163,160,156,154,150, 148,149,152,150,147,145,144,141,
+             139,138,141,142,146,144,141,139, 135,133,131,134,135,139,142,141},
+            {153,154,156,159,158,161,162,166, 169,171,172,176,175,177,178,176,
+             173,169,168,166,163,164,167,169, 174,176,179,182,184,185,186,188,
+             186,187,183,182,177,176,174,171, 168,167,164,163,160,158,160,162,
+             164,162,159,156,155,153,151,152, 154,154,151,149,146,144,143,140},
+            {164,166,170,173,175,178,179,182, 184,183,186,188,191,194,195,197,
+             199,198,201,202,203,204,201,200, 197,195,196,198,200,203,205,206,
+             209,211,209,207,205,202,201,196, 193,190,186,183,182,179,175,174,
+             171,168,169,170,172,171,169,166, 165,163,160,158,159,158,156,153}
         };
-        static constexpr uint16_t colors[] = {rgb565(55, 53, 94), rgb565(33, 39, 72), rgb565(15, 24, 47)};
-        static constexpr uint16_t jade[] = {rgb565(30, 104, 119), rgb565(12, 69, 86), rgb565(8, 33, 53)};
-        const auto* layers = lake ? jade : colors;
-        const uint16_t sky = lake ? rgb565(17, 87, 109) : rgb565(40, 68, 113);
-        const uint16_t horizon = lake ? rgb565(74, 147, 148) : rgb565(96, 73, 119);
-        for (unsigned row = 0; row < _stripeHeight; ++row) {
-            const int t = (_stripeY + row) * 1000 / _fullHeight;
-            const auto shade = t < 400 ? blend565(sky, base, t * 255 / 400)
-                                       : blend565(horizon, sky, std::min(t - 400, 180) * 255 / 180);
+        struct Layer { int start, end; uint16_t nearColor, mist; };
+        static constexpr Layer dusk[] = {
+            {119, 158, rgb565(73, 73, 128), rgb565(158, 104, 141)},
+            {131, 172, rgb565(56, 61, 113), rgb565(111, 91, 136)},
+            {140, 188, rgb565(35, 47, 88), rgb565(76, 77, 122)},
+            {153, 211, rgb565(28, 39, 74), rgb565(14, 25, 47)}
+        };
+        static constexpr Layer jade[] = {
+            {119, 158, rgb565(25, 87, 115), rgb565(92, 150, 155)},
+            {131, 172, rgb565(22, 74, 98), rgb565(56, 117, 133)},
+            {140, 188, rgb565(15, 56, 77), rgb565(30, 89, 109)},
+            {153, 211, rgb565(12, 42, 65), rgb565(10, 58, 76)}
+        };
+        const auto* layers = lake ? jade : dusk;
+        const uint16_t sky = lake ? rgb565(17, 87, 109) : rgb565(46, 70, 120);
+        const uint16_t horizon = lake ? rgb565(93, 164, 159) : rgb565(197, 114, 135);
+        const int scale = lake ? std::max(1, _fullHeight * 3 / 4) : _fullHeight;
+        LandscapePaint paint;
+        for (int row = 0; row < _stripeHeight; ++row) {
             auto* line = _pixels + size_t(row) * _width;
-            if (lake && t >= 670) {
-                const int depth = t - 670;
-                const auto water = blend565(jade[2], sky, depth * 255 / 330);
-                std::fill(line, line + _width, water);
-                if (depth % 17 < 3) {
-                    const int center = _width * (76 + depth % 9) / 100;
-                    const int span = _width * (1 + depth % 5) / 100;
-                    std::fill(line + center - span, line + center + span, blend565(horizon, water, 70));
-                }
+            const int y = _stripeY + row;
+            const int t = (uint32_t(y) << 16) / _fullHeight;
+            if (lake && t >= 184 * 256) {
+                paint.shade(rgb565(36, 102, 116), rgb565(9, 34, 57), t, 184, 256);
+                paint.span(line, 0, _width);
                 continue;
             }
-            std::fill(line, line + _width, t >= 770 ? layers[2] : shade);
-            if (t < 500 || t >= 770) continue;
-            for (unsigned layer = 0; layer < 3; ++layer) {
-                for (int i = 0; i < 16; ++i) {
-                    const int a = ridge[layer][i] * 10, b = ridge[layer][i + 1] * 10;
-                    if (t < std::min(a, b)) continue;
-                    int left = i * _width / 16, right = (i + 1) * _width / 16;
-                    if (t < std::max(a, b)) {
-                        const int cross = left + (right - left) * (t - a) / (b - a);
-                        if (a < b) right = cross;
-                        else left = cross;
-                    }
-                    if (lake) std::fill(line + _width - right, line + _width - left, layers[layer]);
-                    else std::fill(line + left, line + right, layers[layer]);
+            const int sample = y * 256 - (lake ? _fullHeight * 22 : 0);
+            const int depth = lake ? std::max(0, sample) * 256U / scale : t;
+            // Start with the nearest layer that covers the entire row.
+            int first = 3;
+            while (first >= 0 && sample < layers[first].end * scale + 256) --first;
+            if (first < 0) {
+                if (t < 96 * 256) paint.shade(base, sky, t, 0, 96);
+                else paint.shade(sky, horizon, t, 96, lake ? 140 : 154);
+                paint.span(line, 0, _width);
+            }
+            for (int layer = std::max(first, 0); layer < 4; ++layer) {
+                const Layer& band = layers[layer];
+                if (sample < band.start * scale) break;
+                paint.shade(band.nearColor, band.mist, depth, band.start,
+                            layer == 3 && !lake ? 256 : band.end);
+                if (layer == first) {
+                    paint.span(line, 0, _width);
+                    continue;
                 }
+                const auto* points = ridge[layer];
+                int start = 0;
+                for (int i = 0; i < 64; ++i) {
+                    const int j = lake ? 63 - i : i;
+                    const int a = points[lake ? std::min(63, j + 1) : std::max(0, j - 1)];
+                    const int b = points[j];
+                    const int c = points[lake ? std::max(0, j - 1) : std::min(63, j + 1)];
+                    if (sample >= std::max({a, b, c}) * scale + 256) continue;
+                    const int left = i * _width / 64, right = (i + 1) * _width / 64;
+                    paint.span(line, start, left);
+                    start = right;
+                    if (left == right || sample < std::min({a, b, c}) * scale) continue;
+                    // Only evaluate curves in segments crossing this scanline.
+                    const int step = 65536 / (right - left);
+                    int u = step / 2;
+                    for (int x = left; x < right; ++x, u += step) {
+                        const int f = u >> 10, g = 64 - f;
+                        const int bend = (a - b) * g * g + (c - b) * f * f;
+                        const int alpha = sample - b * scale - bend * scale / 8192;
+                        if (alpha >= 255) line[x] = paint.tile[x & 63];
+                        else if (alpha > 0) line[x] = blend565(paint.tile[x & 63], line[x], alpha);
+                    }
+                }
+                paint.span(line, start, _width);
             }
         }
         if (lake) {
             const int radius = std::min(_width, _fullHeight) / 26;
             const int x = _width * 4 / 5, y = _fullHeight / 11;
-            circle(x, y, radius, rgb565(157, 211, 209), true);
-            circle(x - radius / 3, y - radius / 3, radius * 4 / 5, blend565(sky, base, 54), true);
+            // Preserve the actual sky inside the crescent.
+            const int offset = radius / 3, inner = radius * 4 / 5;
+            for (int dy = std::max(-radius, _stripeY - y);
+                 dy <= std::min(radius, _stripeY + _stripeHeight - 1 - y); ++dy) {
+                for (int dx = -radius; dx <= radius; ++dx) {
+                    if (dx * dx + dy * dy <= radius * radius &&
+                        (dx + offset) * (dx + offset) + (dy + offset) * (dy + offset) > inner * inner)
+                        pixel(x + dx, y + dy, rgb565(157, 211, 209));
+                }
+            }
+            // Short glints below the moon, clipped to this stripe by fillRect.
+            static constexpr uint8_t reflection[][3] = {
+                {186,80,2}, {189,79,4}, {193,81,3}, {198,77,5}, {199,83,2},
+                {205,80,6}, {211,78,3}, {219,82,4}, {228,76,5}, {238,81,3}
+            };
+            for (const auto& glint : reflection) {
+                const int length = _width * glint[2] / 100;
+                fillRect(_width * glint[1] / 100 - length / 2, _fullHeight * glint[0] / 256,
+                         length, 1, rgb565(65, 126, 138));
+            }
             static constexpr uint8_t stars[][2] = {{7, 17}, {13, 9}, {27, 19}, {44, 6}, {58, 14},
                                                      {69, 7}, {71, 16}, {86, 12}, {93, 21}};
             for (const auto& star : stars)
@@ -526,7 +632,7 @@ public:
         if (cacheStripes) {
             const size_t count = (_height + _lines - 1U) / _lines;
             const size_t bytes = count * sizeof(StripeChangeCache::Entry);
-#if FASTBEE_ENABLE_RGB_800X480
+#if FASTBEE_ENABLE_RGB_800X480 || FASTBEE_JC_P4_DISPLAY
             // The frame, snapshot and stripe are already allocated. Without
             // metadata submit() still flushes every stripe normally.
             if (heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) < bytes + SCREEN_PSRAM_RESERVE) {
@@ -535,7 +641,7 @@ public:
             }
 #endif
             _stripeEntries = static_cast<StripeChangeCache::Entry*>(allocatePreferred(bytes));
-#if FASTBEE_ENABLE_RGB_800X480
+#if FASTBEE_ENABLE_RGB_800X480 || FASTBEE_JC_P4_DISPLAY
             // Account for allocator overhead and other tasks since the first check.
             if (_stripeEntries &&
                 heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) < SCREEN_PSRAM_RESERVE) {
@@ -584,6 +690,8 @@ public:
     }
 #if FASTBEE_SCREEN_LVGL
     bool animationDue(uint32_t now) const { return _desktop.due(now); }
+    bool pollDesktop(uint32_t now, bool sleeping) { return _desktop.poll(now, sleeping); }
+    bool releaseDesktop(uint32_t now) { return _desktop.release(now); }
 #endif
 #if FASTBEE_ENABLE_SD_BACKGROUND
     bool pollSdBackground(uint32_t now, bool sleeping) {
@@ -864,7 +972,7 @@ public:
                              !faultFlags && !_pressedCard[0] && !_navigationOpen && !editing() &&
                              !(confirmationCardId && confirmationCardId[0]));
         } else {
-            _desktop.end();
+            _desktop.leave();
         }
 #endif
         for (uint16_t stripeY = 0; stripeY < _height; stripeY += _lines) {

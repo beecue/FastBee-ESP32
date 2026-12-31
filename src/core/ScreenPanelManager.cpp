@@ -75,9 +75,11 @@ std::vector<ObservationSnapshot> panelObservationSnapshots(JsonArrayConst pages,
         size_t cardCount = 0;
         for (JsonObjectConst page : pages) {
             if (pageIndex >= ScreenPanelSnapshot::MAX_PAGES) break;
+            const bool visible = !activeOnly || pageIndex == activePage;
+            ++pageIndex;
+            if (!visible) continue;
             for (JsonObjectConst card : page["cards"].as<JsonArrayConst>()) {
                 if (cardCount++ >= ScreenPanelSnapshot::MAX_CARDS) break;
-                if (activeOnly && pageIndex != activePage) continue;
                 add(card["sourceRef"] | "");
                 size_t seriesCount = 0;
                 for (JsonVariantConst series : card["sourceRefs"].as<JsonArrayConst>()) {
@@ -85,7 +87,7 @@ std::vector<ObservationSnapshot> panelObservationSnapshots(JsonArrayConst pages,
                     add(series.as<const char*>());
                 }
             }
-            ++pageIndex;
+            if (activeOnly) break;
         }
         if (sources.empty()) return {};
         return PeriphExecManager::getInstance().getObservationSnapshots(sources);
@@ -107,13 +109,18 @@ private:
 };
 
 template <size_t N>
-void copyText(char (&destination)[N], const String& source) {
-    snprintf(destination, N, "%s", source.c_str());
+void copyText(char (&destination)[N], const char* source) {
+    snprintf(destination, N, "%s", source ? source : "");
 }
 
 template <size_t N>
-void copyText(std::array<char, N>& destination, const String& source) {
-    snprintf(destination.data(), N, "%s", source.c_str());
+void copyText(char (&destination)[N], const String& source) {
+    copyText(destination, source.c_str());
+}
+
+template <size_t N>
+void copyText(std::array<char, N>& destination, const char* source) {
+    snprintf(destination.data(), N, "%s", source ? source : "");
 }
 
 template <typename Snapshot>
@@ -1230,7 +1237,7 @@ bool ScreenPanelManager::initialize() {
     _persisted = persisted;
     _recoveredFromBackup = recovered;
     _displayRef = String(parsed["displayRef"] | "");
-    _activePageId = parsed["settings"]["homePageId"] | "home";
+    snprintf(_activePageId, sizeof(_activePageId), "%s", parsed["settings"]["homePageId"] | "home");
     _applied = false;
     _restartRequired = false;
     _applicationError = migrationError;
@@ -2258,11 +2265,10 @@ ScreenPanelManager::SaveResult ScreenPanelManager::saveConfig(
         const uint32_t nextRevision = _revision + 1;
         bool activeFound = false;
         for (JsonObjectConst page : normalized["pages"].as<JsonArrayConst>()) {
-            activeFound = activeFound || _activePageId == (page["id"] | "");
+            activeFound = activeFound || !strcmp(_activePageId, page["id"] | "");
         }
-        String nextActivePage;
         const JsonString homePage = normalized["settings"]["homePageId"].as<JsonString>();
-        if (!activeFound && !FastBee::copyCheckedText(nextActivePage, homePage.c_str(), homePage.size(), MAX_CONFIG_BYTES)) {
+        if (!activeFound && (!homePage.c_str() || !homePage.size() || homePage.size() >= sizeof(_activePageId))) {
             error = "Unable to prepare screen panel page";
             return SaveResult::STORAGE_ERROR;
         }
@@ -2286,7 +2292,7 @@ ScreenPanelManager::SaveResult ScreenPanelManager::saveConfig(
         _applied = false;
         _restartRequired = false;
         _applicationError = "";
-        if (!activeFound) _activePageId = std::move(nextActivePage);
+        if (!activeFound) memcpy(_activePageId, homePage.c_str(), homePage.size() + 1);
     }
 #if FASTBEE_ENABLE_SCREEN_UI
     auto& runtime = FastBee::Screen::ScreenRuntime::instance();
@@ -3046,8 +3052,9 @@ bool ScreenPanelManager::getActiveSnapshot(ScreenPanelSnapshot& out,
 
 struct ScreenPanelManager::SnapshotInput {
     String configJson;
-    String activePage;
+    char activePage[41]{};
     uint32_t revision = 1;
+    uint8_t operationLimit = 0;
     std::array<uint32_t, ScreenPanelSnapshot::MAX_CARDS> operationIds{};
     std::array<String, ScreenPanelSnapshot::MAX_CARDS> operationCards{};
     bool restartSaveFailed = false;
@@ -3057,20 +3064,31 @@ struct ScreenPanelManager::SnapshotInput {
 bool ScreenPanelManager::captureSnapshot(ScreenPanelSnapshot& out,
                                          ScreenPanelSnapshotCache& cache,
                                          bool activeOnly) const {
+    cache._refreshedCardCount = 0;
     SnapshotInput input;
     {
         PanelLock lock(_mutex);
         if (!lock.locked() || !_initialized) return false;
         input.rebuild = cache._snapshot != &out || cache._revision != _revision;
         if (input.rebuild && !readLayoutLocked(input.configJson)) return false;
-        input.activePage = _activePageId;
+        memcpy(input.activePage, _activePageId, sizeof(input.activePage));
         input.revision = _revision;
-        input.operationIds = _operationIds;
-        input.operationCards = _operationCardIds;
+        for (size_t slot = 0; slot < _operationIds.size(); ++slot) {
+            if (!_operationIds[slot]) continue;
+            input.operationIds[slot] = _operationIds[slot];
+            input.operationCards[slot] = _operationCardIds[slot];
+            if (input.operationCards[slot].length() != _operationCardIds[slot].length()) return false;
+            input.operationLimit = slot + 1;
+        }
         input.restartSaveFailed = _restartSaveFailed;
     }
 
-    if (!getSnapshotImpl(out, cache, activeOnly, input)) return false;
+    if (!getSnapshotImpl(out, cache, activeOnly, input)) {
+        // The previous arena still owns its complete frame. Drop any partial
+        // parse now so it cannot block the next allocation/recovery attempt.
+        if (input.rebuild) cache.invalidate();
+        return false;
+    }
     if (input.rebuild) {
         if (activeOnly && !input.configJson.isEmpty()) {
             PanelLock lock(_mutex);
@@ -3112,21 +3130,21 @@ bool ScreenPanelManager::getSnapshotImpl(ScreenPanelSnapshot& out,
         out.idleSleepSeconds = cache._layout["settings"]["idleSleepSeconds"] | 120;
         out.touchBeepEnabled = cache._layout["settings"]["touchBeepEnabled"] | true;
         out.controlConfirmIdleSeconds = cache._layout["settings"]["controlConfirmIdleSeconds"] | 60;
-        copyText(out.homePageId, String(cache._layout["settings"]["homePageId"] | "home"));
-        copyText(out.themeId, String(cache._layout["settings"]["themeId"] | "dark"));
+        copyText(out.homePageId, cache._layout["settings"]["homePageId"] | "home");
+        copyText(out.themeId, cache._layout["settings"]["themeId"] | "dark");
         copyText(out.backgroundPresetId,
-                 String(cache._layout["settings"]["background"]["presetId"] | "solid"));
+                 cache._layout["settings"]["background"]["presetId"] | "solid");
         out.bottomNavCount = 0;
         const JsonArrayConst bottomNavIds =
             cache._layout["settings"]["bottomNavPageIds"].as<JsonArrayConst>();
         for (JsonVariantConst nav : bottomNavIds) {
             if (out.bottomNavCount >= ScreenPanelSnapshot::MAX_BOTTOM_NAV_PAGES) break;
-            copyText(out.bottomNavPageIds[out.bottomNavCount++], String(nav | ""));
+            copyText(out.bottomNavPageIds[out.bottomNavCount++], nav | "");
         }
         if (out.bottomNavCount == 0) {
             for (JsonObjectConst page : cache._layout["pages"].as<JsonArrayConst>()) {
                 if (out.bottomNavCount >= ScreenPanelSnapshot::MAX_BOTTOM_NAV_PAGES) break;
-                copyText(out.bottomNavPageIds[out.bottomNavCount++], String(page["id"] | ""));
+                copyText(out.bottomNavPageIds[out.bottomNavCount++], page["id"] | "");
             }
         }
         cache._terminalOperations = {};
@@ -3136,7 +3154,7 @@ bool ScreenPanelManager::getSnapshotImpl(ScreenPanelSnapshot& out,
     uint8_t activeIndex = 0;
     for (JsonObjectConst page : config["pages"].as<JsonArrayConst>()) {
         if (activeIndex >= ScreenPanelSnapshot::MAX_PAGES) break;
-        if (input.activePage == (page["id"] | "")) {
+        if (!strcmp(input.activePage, page["id"] | "")) {
             out.activePageIndex = activeIndex;
             break;
         }
@@ -3148,10 +3166,11 @@ bool ScreenPanelManager::getSnapshotImpl(ScreenPanelSnapshot& out,
     bool needsRecentOperations = false;
     uint8_t operationPageIndex = 0;
     for (JsonObjectConst page : config["pages"].as<JsonArrayConst>()) {
+        if (!input.operationLimit) break;
         if (!activeOnly || operationPageIndex == out.activePageIndex) {
             for (JsonObjectConst card : page["cards"].as<JsonArrayConst>()) {
                 const char* cardId = card["id"] | "";
-                for (size_t slot = 0; slot < operationIds.size(); ++slot) {
+                for (size_t slot = 0; slot < input.operationLimit; ++slot) {
                     const uint32_t id = operationIds[slot];
                     if (id && !(id & 0x80000000UL) &&
                         operationCards[slot] == cardId &&
@@ -3163,28 +3182,34 @@ bool ScreenPanelManager::getSnapshotImpl(ScreenPanelSnapshot& out,
                 if (needsRecentOperations) break;
             }
         }
-        if (needsRecentOperations) break;
+        if (needsRecentOperations || (activeOnly && operationPageIndex == out.activePageIndex)) break;
         ++operationPageIndex;
     }
-    std::vector<AsyncExecResult> recentOperations;
     if (needsRecentOperations) {
-        recentOperations = PeriphExecManager::getInstance().getRecentResults();
-        for (size_t slot = 0; slot < operationIds.size(); ++slot) {
-            if (!operationIds[slot]) continue;
-            for (const auto& result : recentOperations) {
-                if (result.operationId != operationIds[slot] ||
-                    !panelAsyncExecStatusIsTerminal(result.status)) continue;
+        // Cache only terminal outcomes. Release the result vector before
+        // fetching observations, histories or remote data for this frame.
+        try {
+            const auto recentOperations = PeriphExecManager::getInstance().getRecentResults();
+            for (size_t slot = 0; slot < input.operationLimit; ++slot) {
+                const uint32_t id = operationIds[slot];
+                if (!id || (id & 0x80000000UL)) continue;
                 auto& terminal = cache._terminalOperations[slot];
-                terminal.id = result.operationId;
-                terminal.failed = result.status != AsyncExecStatus::COMPLETED;
-                terminal.error = static_cast<uint8_t>(result.errorCode);
-                terminal.controlReason = result.ordinaryControlResult.evaluated && result.ordinaryControlResult.reason
-                    ? result.ordinaryControlResult.reason : nullptr;
-                break;
+                for (const auto& operation : recentOperations) {
+                    if (operation.operationId != id || !panelAsyncExecStatusIsTerminal(operation.status)) continue;
+                    terminal.id = id;
+                    terminal.error = nullptr;
+                    if (operation.status != AsyncExecStatus::COMPLETED) {
+                        const auto& control = operation.ordinaryControlResult;
+                        terminal.error = control.evaluated && control.reason
+                            ? control.reason : panelAsyncExecErrorName(operation.errorCode);
+                    }
+                    break;
+                }
             }
+        } catch (const std::bad_alloc&) {
+            // Unconfirmed operations stay pending until the next refresh.
         }
     }
-    cache._refreshedCardCount = 0;
 #if FASTBEE_ENABLE_CAMERA
     FastBee::Screen::CameraSources camera;
 #endif
@@ -3201,21 +3226,27 @@ bool ScreenPanelManager::getSnapshotImpl(ScreenPanelSnapshot& out,
     for (JsonObjectConst page : config["pages"].as<JsonArrayConst>()) {
         if (pageIndex >= ScreenPanelSnapshot::MAX_PAGES) break;
         auto& pageOut = out.pages[pageIndex];
+        if (!rebuild && activeOnly && pageIndex != out.activePageIndex) {
+            // The validated arena already contains this page and its card range.
+            cardIndex += pageOut.cardCount;
+            ++pageIndex;
+            continue;
+        }
         if (rebuild) {
-            copyText(pageOut.id, String(page["id"] | ""));
+            copyText(pageOut.id, page["id"] | "");
             overlayPanelPalette(config["settings"]["palette"], pageOut.palette);
             overlayPanelPalette(page["palette"], pageOut.palette);
             decodePanelPixelArt(page["pixelArt"], pageOut.pixelArt);
             pageOut.canvas = !strcmp(page["layoutMode"] | "template", "canvas");
-            copyText(pageOut.title, String(page["title"] | ""));
-            copyText(pageOut.layoutId, String(page["layoutId"] | "mixed-grid"));
+            copyText(pageOut.title, page["title"] | "");
+            copyText(pageOut.layoutId, page["layoutId"] | "mixed-grid");
             copyText(pageOut.themeId,
                      page["themeId"].is<const char*>()
-                         ? page["themeId"].as<String>() : String(out.themeId));
+                         ? page["themeId"].as<const char*>() : out.themeId);
             copyText(pageOut.backgroundPresetId,
                      page["background"]["presetId"].is<const char*>()
-                         ? page["background"]["presetId"].as<String>()
-                         : String(out.backgroundPresetId));
+                         ? page["background"]["presetId"].as<const char*>()
+                         : out.backgroundPresetId);
             pageOut.logicalWidth = page["logicalWidth"] | 480;
             pageOut.logicalHeight = page["logicalHeight"] | 480;
             pageOut.rotation = page["rotation"] | 0;
@@ -3226,23 +3257,23 @@ bool ScreenPanelManager::getSnapshotImpl(ScreenPanelSnapshot& out,
             if (cardIndex >= ScreenPanelSnapshot::MAX_CARDS) break;
             auto& cardOut = out.cards[cardIndex];
             if (rebuild) {
-                copyText(cardOut.id, String(card["id"] | ""));
+                copyText(cardOut.id, card["id"] | "");
                 overlayPanelPalette(card["palette"], cardOut.palette);
                 decodePanelPixelArt(card["pixelArt"], cardOut.pixelArt);
                 cardOut.hasHighColor = panelColor565(card["highColor"], cardOut.highColor);
                 cardOut.highAt = card["highAt"].as<float>();
-                copyText(cardOut.pageId, String(page["id"] | ""));
-                copyText(cardOut.targetPageId, String(card["pageId"] | ""));
-                copyText(cardOut.title, String(card["title"] | ""));
-                copyText(cardOut.unit, String(card["unit"] | ""));
-                copyText(cardOut.sourceRef, String(card["sourceRef"] | ""));
-                copyText(cardOut.controlRef, String(card["controlRef"] | ""));
-                copyText(cardOut.systemActionId, String(card["systemActionId"] | ""));
+                copyText(cardOut.pageId, page["id"] | "");
+                copyText(cardOut.targetPageId, card["pageId"] | "");
+                copyText(cardOut.title, card["title"] | "");
+                copyText(cardOut.unit, card["unit"] | "");
+                copyText(cardOut.sourceRef, card["sourceRef"] | "");
+                copyText(cardOut.controlRef, card["controlRef"] | "");
+                copyText(cardOut.systemActionId, card["systemActionId"] | "");
                 cardOut.motorSpeedInput = card["motorSpeed"] | 10;
                 cardOut.motorPulseInput = card["motorPulse"] | 100;
                 cardOut.motorSpeedStep = card["motorSpeedStep"] | 1;
                 cardOut.motorPulseStep = card["motorPulseStep"] | 100;
-                copyText(cardOut.iconId, String(card["iconId"] | ""));
+                copyText(cardOut.iconId, card["iconId"] | "");
                 parseKind(String(card["kind"] | "data"), cardOut.kind);
                 parseVisual(String(card["visualType"] | "value"), cardOut.visualType);
                 cardOut.precision = card["precision"] | 1;
@@ -3258,8 +3289,8 @@ bool ScreenPanelManager::getSnapshotImpl(ScreenPanelSnapshot& out,
 #endif
                 }
                 if (cardOut.visualType == ScreenVisualType::SELECT) cardOut.numericValue =
-                    String(cardOut.systemActionId) == "confirm-idle" ? out.controlConfirmIdleSeconds : out.idleSleepSeconds;
-                if (String(cardOut.systemActionId) == "touch-beep") cardOut.numericValue = out.touchBeepEnabled ? 1 : 0;
+                    !strcmp(cardOut.systemActionId, "confirm-idle") ? out.controlConfirmIdleSeconds : out.idleSleepSeconds;
+                if (!strcmp(cardOut.systemActionId, "touch-beep")) cardOut.numericValue = out.touchBeepEnabled ? 1 : 0;
                 cardOut.requiresConfirmation = card["requireConfirmation"] | false;
                 cardOut.interactive = (cardOut.kind == ScreenCardKind::CONTROL && cardOut.controlRef[0]) ||
                                       cardOut.kind == ScreenCardKind::SYSTEM ||
@@ -3287,12 +3318,12 @@ bool ScreenPanelManager::getSnapshotImpl(ScreenPanelSnapshot& out,
                 auto& cardOut = fresh;
                 cardOut.kind = out.cards[cardIndex].kind;
                 cardOut.visualType = out.cards[cardIndex].visualType;
-                copyText(cardOut.unit, String(card["unit"] | ""));
+                copyText(cardOut.unit, card["unit"] | "");
                 if ((cardOut.kind == ScreenCardKind::WEATHER &&
                      !(card["sourceRef"] | "")[0]) ||
                     (cardOut.kind == ScreenCardKind::CONTROL &&
                      !(card["controlRef"] | "")[0])) {
-                    copyText(cardOut.error, String("binding_unconfigured"));
+                    copyText(cardOut.error, "binding_unconfigured");
                 }
                 const String sourceRef = card["sourceRef"] | "";
                 bool populated = fillPanelSystemSource(sourceRef, cardOut);
@@ -3308,21 +3339,21 @@ bool ScreenPanelManager::getSnapshotImpl(ScreenPanelSnapshot& out,
                         cardOut.quality = qualityFromText(String(valueObject["quality"] | "unknown"));
                         cardOut.pending = valueObject["pending"] | false;
                         cardOut.updatedMs = valueObject["updatedMs"] | 0;
-                        copyText(cardOut.error, String(valueObject["error"] | ""));
+                        copyText(cardOut.error, valueObject["error"] | "");
                         if (!valueObject["value"].isNull()) {
                             copyText(cardOut.value, jsonScalar(valueObject["value"]));
                         }
                         if (!valueObject["unit"].isNull()) {
-                            copyText(cardOut.unit, String(valueObject["unit"] | ""));
+                            copyText(cardOut.unit, valueObject["unit"] | "");
                         }
-                        copyText(cardOut.weatherReason, String(valueObject["reason"] | "none"));
+                        copyText(cardOut.weatherReason, valueObject["reason"] | "none");
                         JsonObjectConst weather = valueObject["weather"].as<JsonObjectConst>();
                         if (!weather.isNull()) {
-                            copyText(cardOut.weatherCondition, String(weather["condition"] | "unknown"));
+                            copyText(cardOut.weatherCondition, weather["condition"] | "unknown");
                             const char* description = weather["description"] | "";
                             if (strlen(description) < sizeof(cardOut.weatherDescription))
-                                copyText(cardOut.weatherDescription, String(description));
-                            copyText(cardOut.weatherCity, String(weather["city"] | ""));
+                                copyText(cardOut.weatherDescription, description);
+                            copyText(cardOut.weatherCity, weather["city"] | "");
                             if (weather["temperature"].is<double>()) {
                                 cardOut.weatherTemperature = weather["temperature"].as<float>();
                                 cardOut.hasWeatherTemperature = true;
@@ -3340,7 +3371,7 @@ bool ScreenPanelManager::getSnapshotImpl(ScreenPanelSnapshot& out,
                     if (const auto* sampled = findObservation(sourceRef)) {
                         const auto& observation = *sampled;
                         copyText(cardOut.value, observation.value);
-                        if (String(cardOut.unit).isEmpty()) copyText(cardOut.unit, observation.unit);
+                        if (!cardOut.unit[0]) copyText(cardOut.unit, observation.unit);
                         copyText(cardOut.error, observation.error);
                         cardOut.quality = qualityFromObservation(observation.quality);
                         cardOut.updatedMs = observation.sampleTimestamp;
@@ -3372,10 +3403,10 @@ bool ScreenPanelManager::getSnapshotImpl(ScreenPanelSnapshot& out,
                         cardOut.motorReferenceKnown = motor.referenceKnown;
                         cardOut.motorStationaryConfirmed = motor.stationaryConfirmed;
                         cardOut.motorForwardReady = motor.forwardReady; cardOut.motorReverseReady = motor.reverseReady;
-                        copyText(cardOut.motorReadError, String(motor.readError));
+                        copyText(cardOut.motorReadError, motor.readError);
                         cardOut.pending = motor.pending; cardOut.updatedMs = motor.updatedMs;
                         cardOut.quality = motor.known ? ScreenValueQuality::GOOD : ScreenValueQuality::UNKNOWN;
-                        copyText(cardOut.error, String(motor.error)); copyText(cardOut.value, String(motor.lastAction));
+                        copyText(cardOut.error, motor.error); copyText(cardOut.value, motor.lastAction);
                     }
                 }
                 for (JsonVariantConst seriesSource :
@@ -3399,9 +3430,9 @@ bool ScreenPanelManager::getSnapshotImpl(ScreenPanelSnapshot& out,
                         if (FastBee::RemoteResourceManager::instance().getValue(
                                 seriesRef, valueObject)) {
                             copyText(seriesOut.label,
-                                     String(valueObject["label"] | seriesRef.c_str()));
+                                     valueObject["label"] | seriesRef.c_str());
                             copyText(seriesOut.value, jsonScalar(valueObject["value"]));
-                            copyText(seriesOut.unit, String(valueObject["unit"] | ""));
+                            copyText(seriesOut.unit, valueObject["unit"] | "");
                             seriesOut.quality = qualityFromText(
                                 String(valueObject["quality"] | "unknown"));
                             seriesOut.updatedMs = valueObject["updatedMs"] | 0;
@@ -3445,8 +3476,8 @@ bool ScreenPanelManager::getSnapshotImpl(ScreenPanelSnapshot& out,
                 }
     #endif
 
-                for (size_t opIndex = 0; opIndex < operationCards.size(); ++opIndex) {
-                    if (operationCards[opIndex] != (card["id"] | "") || operationIds[opIndex] == 0) continue;
+                for (size_t opIndex = 0; opIndex < input.operationLimit; ++opIndex) {
+                    if (!operationIds[opIndex] || operationCards[opIndex] != (card["id"] | "")) continue;
                     cardOut.operationId = operationIds[opIndex];
                     cardOut.pending = true;
                     if ((cardOut.operationId & 0x80000000UL) != 0) {
@@ -3462,22 +3493,8 @@ bool ScreenPanelManager::getSnapshotImpl(ScreenPanelSnapshot& out,
                     const auto& terminal = cache._terminalOperations[opIndex];
                     if (terminal.id == cardOut.operationId) {
                         cardOut.pending = false;
-                        if (terminal.failed) {
-                            snprintf(cardOut.error, sizeof(cardOut.error), "%s",
-                                     terminal.controlReason ? terminal.controlReason :
-                                         panelAsyncExecErrorName(static_cast<AsyncExecError>(terminal.error)));
-                        }
-                        break;
-                    }
-                    for (const auto& operation : recentOperations) {
-                        if (operation.operationId != cardOut.operationId) continue;
-                        cardOut.pending = !panelAsyncExecStatusIsTerminal(operation.status);
-                        if (!cardOut.pending && operation.status != AsyncExecStatus::COMPLETED) {
-                            snprintf(cardOut.error, sizeof(cardOut.error), "%s",
-                                     operation.ordinaryControlResult.evaluated && operation.ordinaryControlResult.reason
-                                         ? operation.ordinaryControlResult.reason : panelAsyncExecErrorName(operation.errorCode));
-                        }
-                        break;
+                        if (terminal.error)
+                            snprintf(cardOut.error, sizeof(cardOut.error), "%s", terminal.error);
                     }
                     break;
                 }
@@ -3945,7 +3962,7 @@ bool ScreenPanelManager::isDefaultSleepTarget(uint32_t revision, const char* pag
     if (!pageId || !cardId) return false;
     PanelLock lock(_mutex, 0);
     if (!lock.locked() || !_initialized || _persisted || _recoveredFromBackup || _restartRequired ||
-        revision != 1 || revision != _revision || _activePageId != pageId) return false;
+        revision != 1 || revision != _revision || strcmp(_activePageId, pageId)) return false;
     return (!strcmp(pageId, "desk") && !strcmp(cardId, "desk-sleep")) ||
            (!strcmp(pageId, "display") && !strcmp(cardId, "display-sleep"));
 }
@@ -3966,9 +3983,31 @@ bool ScreenPanelManager::setActivePage(const String& pageId) {
     }
     if (!found) return false;
     PanelLock lock(_mutex);
-    if (!lock.locked()) return false;
-    _activePageId = pageId;
+    if (!lock.locked() || !_initialized || revision != _revision) return false;
+    memcpy(_activePageId, pageId.c_str(), pageId.length() + 1);
     return true;
+}
+
+bool ScreenPanelManager::setActivePage(const ScreenPanelSnapshot& displayed, const char* pageId) {
+    // All page IDs were checked when this layout was published. Do not copy
+    // the full JSON (including photos) or reopen LittleFS on a local tap.
+    if (!pageId || !*pageId || displayed.activePageIndex >= displayed.pageCount ||
+        displayed.pageCount > ScreenPanelSnapshot::MAX_PAGES ||
+        displayed.pageCount > displayed.pages.size() || !displayed.pages.data()) return false;
+    const size_t length = strnlen(pageId, sizeof(_activePageId));
+    if (length >= sizeof(_activePageId)) return false;
+    const auto& current = displayed.pages[displayed.activePageIndex];
+    for (size_t i = 0; i < displayed.pageCount; ++i) {
+        const auto& target = displayed.pages[i];
+        if (strncmp(target.id, pageId, sizeof(target.id))) continue;
+        static_assert(sizeof(target.id) == sizeof(_activePageId), "Screen page ID capacity mismatch");
+        PanelLock lock(_mutex);
+        if (!lock.locked() || !_initialized || displayed.revision != _revision ||
+            strncmp(current.id, _activePageId, sizeof(_activePageId))) return false;
+        memcpy(_activePageId, target.id, length + 1);
+        return true;
+    }
+    return false;
 }
 
 bool getScreenPanelSnapshot(ScreenPanelSnapshot& out) {

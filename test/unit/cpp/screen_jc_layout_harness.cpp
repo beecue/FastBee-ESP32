@@ -390,6 +390,21 @@ int main(int argc, char** argv) {
         assert(snapshot.pageCount == 5 && snapshot.activePageIndex == 4 && snapshot.cardCount == 21);
         const auto& page = snapshot.pages[4];
         assert(page.cardCount == 4 && !strcmp(page.id, "apps"));
+        assert(!manager.setActivePage(snapshot, "missing"));
+        assert(!manager.setActivePage(snapshot, nullptr));
+        --snapshot.revision;
+        assert(!manager.setActivePage(snapshot, snapshot.pages[0].id));
+        ++snapshot.revision;
+        // A second contact on the old frame must not override a pending switch.
+        for (int cycle = 0; cycle < 32; ++cycle) {
+            const auto index = cycle % 4;
+            assert(manager.setActivePage(snapshot, snapshot.pages[index].id));
+            assert(!manager.setActivePage(snapshot, "apps"));
+            assert(manager.getActiveSnapshot(snapshot, cache) && snapshot.activePageIndex == index);
+            assert(manager.setActivePage(snapshot, "apps"));
+            assert(manager.getActiveSnapshot(snapshot, cache) && snapshot.activePageIndex == 4);
+        }
+        assert(cache.rebuildCount() == 1 && g_mockFiles == before);
         if (edited) {
             if (strcmp(page.backgroundPresetId, "lake") || strcmp(snapshot.backgroundPresetId, "grid")) {
                 fprintf(stderr, "desktop background mismatch\n");
@@ -408,10 +423,10 @@ int main(int argc, char** argv) {
             renderPage(snapshot, "edited");
 #endif
             for (const auto* target : {"media", "display"}) {
-                assert(manager.setActivePage(target));
+                assert(manager.setActivePage(snapshot, target));
                 assert(manager.getActiveSnapshot(snapshot, cache));
                 assert(!strcmp(snapshot.pages[snapshot.activePageIndex].id, target));
-                assert(manager.setActivePage("apps") && manager.getActiveSnapshot(snapshot, cache));
+                assert(manager.setActivePage(snapshot, "apps") && manager.getActiveSnapshot(snapshot, cache));
                 assert(snapshot.activePageIndex == 4 && snapshot.revision == 3);
             }
             assert(g_mockFiles == before && cache.rebuildCount() == 1);
@@ -428,12 +443,12 @@ int main(int argc, char** argv) {
             assert(entry.kind == ScreenCardKind::PAGE_LINK && entry.interactive);
             assert(!strcmp(entry.iconId, icons[i]) && !strcmp(entry.targetPageId, snapshot.pages[i].id));
             assert(!entry.controlRef[0] && !entry.systemActionId[0]);
-            assert(manager.setActivePage(entry.targetPageId));
+            assert(manager.setActivePage(snapshot, entry.targetPageId));
             assert(manager.getActiveSnapshot(snapshot, cache) && snapshot.activePageIndex == i);
 #ifdef FASTBEE_TEST_JC_RASTER
             renderPage(snapshot, (std::string("apps-") + snapshot.pages[i].id).c_str());
 #endif
-            assert(manager.setActivePage("apps"));
+            assert(manager.setActivePage(snapshot, "apps"));
             assert(manager.getActiveSnapshot(snapshot, cache) && snapshot.activePageIndex == 4);
         }
         assert(g_mockFiles == before && cache.rebuildCount() == 1);

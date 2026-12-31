@@ -86,6 +86,7 @@ struct PeriphExecManager {
     std::map<std::string, ObservationSnapshot> observations;
     std::vector<AsyncExecResult> results;
     unsigned observationReads = 0, resultReads = 0;
+    bool failResultRead = false;
     ScreenPanelManager* reviseOnRead = nullptr;
     static PeriphExecManager& getInstance() { static PeriphExecManager value; return value; }
     bool getObservation(const String& ref, ObservationSnapshot& out) {
@@ -110,7 +111,11 @@ struct PeriphExecManager {
         }
         return copied;
     }
-    std::vector<AsyncExecResult> getRecentResults() { ++resultReads; return results; }
+    std::vector<AsyncExecResult> getRecentResults() {
+        ++resultReads;
+        if (failResultRead) throw std::bad_alloc();
+        return results;
+    }
 };
 namespace FastBee {
 struct RemoteResourceManager {
@@ -165,7 +170,7 @@ struct Fixture {
     Fixture() {
         manager._initialized = true;
         manager._mutex = reinterpret_cast<void*>(1);
-        manager._activePageId = "home";
+        strcpy(manager._activePageId, "home");
         assert(!deserializeJson(layout, R"json({"settings":{"brightnessPercent":70,"idleSleepSeconds":0,"themeId":"dark","background":{"presetId":"solid"}},"pages":[
           {"id":"home","title":"Home","logicalWidth":480,"logicalHeight":480,"cards":[
             {"id":"temp","title":"Temperature","kind":"data","visualType":"value","sourceRef":"sensor.temp","unit":"override","rect":{"x":10,"y":20,"w":120,"h":80}},
@@ -194,7 +199,7 @@ struct Fixture {
         ++manager._revision;
     }
     void refresh() { assert(manager.getActiveSnapshot(*out, cache)); }
-    void hidden() { manager._activePageId = "hidden"; refresh(); }
+    void hidden() { strcpy(manager._activePageId, "hidden"); refresh(); }
 };
 
 static void reuse() {
@@ -238,15 +243,24 @@ static void pages() {
         auto card = page["cards"].add<JsonObject>(); card["id"] = std::string("clock") + std::to_string(i);
         card["kind"] = "clock"; card["visualType"] = "clock";
     }
+    const std::string longestId(40, 'x');
+    f.layout["pages"][7]["id"] = longestId;
     f.publish(); f.refresh();
+    const auto previous = f.out->storage.arena.get();
+    const auto allocations = poolAllocations;
     for (int step = 1; step <= 1000; ++step) {
         const int i = step % 8;
-        f.manager._activePageId = f.layout["pages"][i]["id"].as<String>(); f.refresh();
-        assert(f.out->activePageIndex == i && f.out->pageCount == 8);
+        strcpy(f.manager._activePageId, f.layout["pages"][i]["id"].as<const char*>());
+        f.refresh();
+        assert(f.out->activePageIndex == i && f.out->pageCount == 8 && f.out->cardCount == 12);
+        assert(f.out->pages[i].firstCard == (i == 0 ? 0 : i == 1 ? 2 : i + 4));
         assert(f.out->pages[i].cardCount == (i == 0 ? 2 : i == 1 ? 4 : 1));
-        assert(strcmp(f.out->pages[i].id, f.manager._activePageId.c_str()) == 0);
+        assert(f.cache.refreshedCardCount() == f.out->pages[i].cardCount);
+        assert(strcmp(f.out->pages[i].id, f.manager._activePageId) == 0);
     }
-    assert(f.cache.rebuildCount() == 1);
+    assert(f.cache.rebuildCount() == 1 && f.out->storage.arena.get() == previous);
+    assert(poolAllocations == allocations && PeriphExecManager::getInstance().observationReads == 251);
+    assert(strcmp(f.out->pages[7].id, longestId.c_str()) == 0);
     assert(strcmp(f.out->cards[1].targetPageId, "hidden") == 0);
 }
 
@@ -358,6 +372,26 @@ static void operations() {
     SystemRebooter::scheduled = false; f.manager._restartSaveFailed = true; f.refresh();
     assert(exec.resultReads == beforeRestart && !f.out->cards[5].pending);
     assert(strcmp(f.out->cards[5].error, "history_save_failed") == 0);
+
+    // A sparse final slot is still visible. A new success must replace the
+    // previous failure even if the service later evicts the operation.
+    f.manager._operationIds.back() = 45;
+    f.manager._operationCardIds.back() = "switch";
+    result.operationId = 45; exec.results.push_back(result); f.refresh();
+    assert(!f.out->cards[4].pending && !strcmp(f.out->cards[4].error, "CONTROL_CONFLICT"));
+    f.manager._operationIds.back() = 46;
+    exec.results[0].operationId = 46;
+    exec.results[0].status = AsyncExecStatus::COMPLETED;
+    exec.failResultRead = true; f.refresh();
+    assert(f.out->cards[4].pending && f.out->cards[4].operationId == 46 && !f.out->cards[4].error[0]);
+    exec.failResultRead = false;
+    f.refresh();
+    assert(!f.out->cards[4].pending && !f.out->cards[4].error[0]);
+    exec.results.clear();
+    const auto afterSuccess = exec.resultReads;
+    f.refresh();
+    assert(exec.resultReads == afterSuccess && f.out->cards[4].operationId == 46);
+    assert(!f.out->cards[4].pending && !f.out->cards[4].error[0]);
 }
 
 static void motor() {
@@ -442,6 +476,38 @@ static void failure() {
     assert(f.out->storage.arena.get() == previous && !memcmp(previous, before.data(), before.size()));
     largestBlock = freeBytes;
     f.refresh(); assert(f.cache.rebuildCount() == 2);
+}
+
+static void pressure() {
+    Fixture f; f.refresh();
+    const auto previous = f.out->storage.arena.get();
+    const auto revision = f.out->revision;
+    const auto* start = static_cast<uint8_t*>(previous);
+    const std::vector<uint8_t> frame(start, start + f.out->storage.bytes);
+    strcpy(f.manager._activePageId, "hidden");
+    auto rejected = [&] {
+        assert(!f.manager.getActiveSnapshot(*f.out, f.cache));
+        assert(f.cache.refreshedCardCount() == 0 && f.cache.rebuildCount() == 1);
+        assert(f.cache._layout.isNull() && !f.cache._snapshot);
+        assert(pools.size() == 1 && pools.count(previous) == 1);
+        assert(f.out->activePageIndex == 0 && f.out->revision == revision);
+        assert(f.out->storage.arena.get() == previous && !memcmp(previous, frame.data(), frame.size()));
+        assert(PeriphExecManager::getInstance().observationReads == 1);
+    };
+    f.manager._configJson = R"json({"pages":[{"id":"partially-parsed-page"}],)json";
+    ++f.manager._revision;
+    rejected();
+    f.publish();
+    largestBlock = frame.size() - 1;
+    for (int retry = 0; retry < 4; ++retry) rejected();
+    largestBlock = freeBytes;
+    f.refresh();
+    assert(f.out->activePageIndex == 1 && f.out->revision == f.manager._revision);
+    assert(f.cache.rebuildCount() == 2 && f.cache.refreshedCardCount() == 4);
+    assert(f.out->cards[3].historyCount == 2 && f.out->cards[3].history[1].value == 22);
+    f.cache.invalidate();
+    assert(f.cache.refreshedCardCount() == 0 && f.cache._layout.isNull());
+    assert(pools.size() == 1 && pools.count(f.out->storage.arena.get()) == 1);
 }
 
 static void coldLayout() {
@@ -722,7 +788,7 @@ int main(int argc, char** argv) {
 #endif
         {"reuse", reuse}, {"pages", pages}, {"sensor", sensor}, {"weather", weather},
         {"history", history}, {"operations", operations}, {"motor", motor}, {"revision", revision},
-        {"failure", failure}, {"capacity", capacity}, {"idle", idle}, {"web", web}, {"consistent", consistent},
+        {"failure", failure}, {"pressure", pressure}, {"capacity", capacity}, {"idle", idle}, {"web", web}, {"consistent", consistent},
         {"sleep-time-switch", sleepTimeSwitch}, {"cold-layout", coldLayout}
     };
     scenarios.at(argv[1])();

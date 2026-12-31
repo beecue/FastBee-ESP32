@@ -44,6 +44,13 @@ int lockDepth=0;
 struct RecursiveMutexGuard{explicit RecursiveMutexGuard(bool){++lockDepth;}~RecursiveMutexGuard(){--lockDepth;}};
 #define LOG_INFOF(...) ((void)0)
 #define FASTBEE_ENABLE_SCREEN_PANEL 1
+#define ESP_PLATFORM 1
+namespace FastBee::MemoryBudget {
+constexpr size_t PERIPH_EXEC_MIN_DRAM=16384,PERIPH_EXEC_MIN_LARGEST=8192;
+size_t available=PERIPH_EXEC_MIN_DRAM+4096,largest=PERIPH_EXEC_MIN_LARGEST;
+size_t dram8Free(){return available;}
+size_t dram8Largest(){return largest;}
+}
 enum class PeripheralType{SCREEN_DISPLAY,OTHER};
 enum class PeripheralStatus{PERIPHERAL_DISABLED,PERIPHERAL_ENABLED,PERIPHERAL_INITIALIZED};
 struct PeripheralConfig{PeripheralType type=PeripheralType::SCREEN_DISPLAY;bool enabled=false;};
@@ -84,24 +91,36 @@ int main(){
    assert(m.guard_disablePeripheral("other"));
    assert(m.restoreOptionalAfterMemory()==0); // second recovery cannot race
  };
- runtime.succeed=false;
- assert(m.restoreOptionalAfterMemory()==0 && !runtime.running);
+ // Enough total DRAM alone cannot start the runtime on a fragmented heap.
+ using namespace FastBee::MemoryBudget;
+ --largest;
+ assert(m.restoreOptionalAfterMemory()==0 && runtime.starts==0);
+ ++largest; --available;
+ assert(m.restoreOptionalAfterMemory()==0 && runtime.starts==0);
+ ++available;
  assert(m._memorySuspendedCount==1 && m.runtimeStates["panel"].memorySuspended);
  assert(!m.peripherals["panel"].enabled && m._memoryRestoringDisplayId.empty());
- assert(m.runtimeStates["panel"].lastError.find("memory_pressure_restore_pending")==0);
- assert(!panel.applied && !panel.restartRequired && !panel.error.empty());
+ runtime.succeed=false;
+ for(unsigned attempt=1;attempt<=3;++attempt){
+   assert(m.restoreOptionalAfterMemory()==0 && !runtime.running);
+   assert(runtime.starts==attempt && runtime.stops==attempt);
+   assert(m._memorySuspendedCount==1 && m.runtimeStates["panel"].memorySuspended);
+   assert(!m.peripherals["panel"].enabled && m._memoryRestoringDisplayId.empty());
+   assert(m.runtimeStates["panel"].lastError.find("memory_pressure_restore_pending")==0);
+   assert(!panel.applied && !panel.restartRequired && !panel.error.empty());
+ }
  runtime.succeed=true;
  assert(m.restoreOptionalAfterMemory()==1 && runtime.running);
  assert(m._memorySuspendedCount==0 && !m.runtimeStates["panel"].memorySuspended);
  assert(m.peripherals["panel"].enabled && panel.applied && !panel.restartRequired && panel.error.empty());
- assert(m.restoreOptionalAfterMemory()==0 && runtime.starts==2);
+ assert(m.restoreOptionalAfterMemory()==0 && runtime.starts==4 && runtime.stops==3);
  assert(m.guard_disablePeripheral("panel")); // user operation allowed after start
  // Hardware configuration failure never attempts runtime startup.
  m.runtimeStates["panel"].memorySuspended=true;m._memorySuspendedCount=1;m.initSucceeds=false;
- assert(m.restoreOptionalAfterMemory()==0 && runtime.starts==2 && m._memorySuspendedCount==1);
+ assert(m.restoreOptionalAfterMemory()==0 && runtime.starts==4 && runtime.stops==3 && m._memorySuspendedCount==1);
  // Non-display peripherals retain their existing immediate recovery behavior.
  m.initSucceeds=true;m.peripherals["panel"].type=PeripheralType::OTHER;
- assert(m.restoreOptionalAfterMemory()==1 && m._memorySuspendedCount==0 && runtime.starts==2);
+ assert(m.restoreOptionalAfterMemory()==1 && m._memorySuspendedCount==0 && runtime.starts==4 && runtime.stops==3);
  assert(lockDepth==0);
 }
 '''.replace("GUARDS", "\n".join(guards)).replace("BODY", body)

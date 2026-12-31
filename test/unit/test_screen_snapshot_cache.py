@@ -53,8 +53,8 @@ class ScreenSnapshotCacheTests(unittest.TestCase):
             definition(manager, 'bool ScreenPanelManager::releaseActiveLayout('),
             definition(manager, 'void ScreenPanelManager::reportRenderedRevision('),
             definition(manager, 'bool ScreenPanelManager::copyConfig('),
-            definition(manager, 'template <size_t N>\nvoid copyText'),
-            'template <size_t N>\n' + definition(manager, 'void copyText(std::array<char, N>&'),
+            manager[manager.index('template <size_t N>\nvoid copyText'):
+                    manager.index('template <typename Snapshot>\nbool fillPanelSystemSource')],
             definition(manager, 'template <typename Snapshot>\nbool fillPanelSystemSource'),
             definition(manager, 'const char* panelAsyncExecErrorName('),
             definition(manager, 'bool panelAsyncExecStatusIsTerminal('),
@@ -138,6 +138,9 @@ class ScreenSnapshotCacheTests(unittest.TestCase):
 
     def test_parse_or_psram_failure_preserves_old_snapshot_and_can_recover(self):
         self.scenario('failure')
+
+    def test_failed_rebuild_releases_partial_pools_and_retries_on_the_requested_page(self):
+        self.scenario('pressure')
 
     def test_web_full_snapshot_remains_independent_and_refreshes_every_page(self):
         self.scenario('web')

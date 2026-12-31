@@ -92,16 +92,45 @@ constexpr UBaseType_t TASK_PRIORITY = 2;
 constexpr size_t SCREEN_INTERNAL_RESERVE_PSRAM = 20U * 1024U;
 constexpr size_t SCREEN_INTERNAL_RESERVE_NO_PSRAM = 16U * 1024U;
 
+struct VisibleCards {
+    size_t first;
+    size_t end;
+};
+
+VisibleCards visibleCards(const ScreenPanelSnapshot& snapshot) {
+    if (snapshot.activePageIndex >= snapshot.pageCount ||
+        snapshot.activePageIndex >= snapshot.pages.size() || !snapshot.pages.data() ||
+        !snapshot.cards.data()) return {0, 0};
+    const auto& page = snapshot.pages[snapshot.activePageIndex];
+    const size_t count = std::min<size_t>(snapshot.cardCount, snapshot.cards.size());
+    if (page.firstCard >= count) return {0, 0};
+    return {page.firstCard, std::min<size_t>(count, page.firstCard + page.cardCount)};
+}
+
 uint32_t snapshotIntervalMs(const ScreenPanelSnapshot& snapshot) {
-    if (snapshot.activePageIndex >= snapshot.pageCount) return SNAPSHOT_INTERVAL_MS;
-    const char* pageId = snapshot.pages[snapshot.activePageIndex].id;
-    for (size_t index = 0; index < snapshot.cardCount; ++index) {
+    const auto visible = visibleCards(snapshot);
+    for (size_t index = visible.first; index < visible.end; ++index) {
         const auto& card = snapshot.cards[index];
-        if (card.pending && card.visualType == ScreenVisualType::MOTOR_CONTROL &&
-            std::strcmp(card.pageId, pageId) == 0) return MOTOR_PENDING_SNAPSHOT_INTERVAL_MS;
+        if (card.pending && card.visualType == ScreenVisualType::MOTOR_CONTROL)
+            return MOTOR_PENDING_SNAPSHOT_INTERVAL_MS;
     }
     return SNAPSHOT_INTERVAL_MS;
 }
+
+enum class ScreenRefresh { None, Cached, Capture };
+
+#if FASTBEE_SCREEN_WORKER_ISOLATION != 1
+ScreenRefresh nextRefresh(const ScreenPanelSnapshot& snapshot, uint32_t elapsed,
+                          bool held, bool requested, bool forced, bool snapshotFailed,
+                          bool displayReady, bool animationDue) {
+    if (held) return forced && displayReady ? ScreenRefresh::Cached : ScreenRefresh::None;
+    // A layout refresh or a scheduled sample takes priority over animation.
+    if (requested || (forced && !snapshotFailed && displayReady) ||
+        elapsed >= snapshotIntervalMs(snapshot)) return ScreenRefresh::Capture;
+    if (animationDue && !snapshotFailed && displayReady) return ScreenRefresh::Cached;
+    return ScreenRefresh::None;
+}
+#endif
 
 struct RuntimeState {
     SemaphoreHandle_t mutex = nullptr;
@@ -634,7 +663,7 @@ void handleTap(StripeRenderer& renderer, ScreenPanelSnapshot& snapshot,
         if (pageIndex == -2) renderer.toggleNavigation();
         else if (pageIndex >= 0 && pageIndex < snapshot.pageCount) {
             renderer.closeNavigation();
-            ScreenPanelManager::instance().setActivePage(String(snapshot.pages[pageIndex].id));
+            ScreenPanelManager::instance().setActivePage(snapshot, snapshot.pages[pageIndex].id);
         }
         return;
     }
@@ -643,7 +672,7 @@ void handleTap(StripeRenderer& renderer, ScreenPanelSnapshot& snapshot,
         if (pageIndex >= 0) {
             renderer.closeNavigation();
             confirmationCardId[0] = '\0';
-            ScreenPanelManager::instance().setActivePage(String(snapshot.pages[pageIndex].id));
+            ScreenPanelManager::instance().setActivePage(snapshot, snapshot.pages[pageIndex].id);
         }
         return;
     }
@@ -694,7 +723,7 @@ void handleTap(StripeRenderer& renderer, ScreenPanelSnapshot& snapshot,
 #endif
     if (card.kind == ScreenCardKind::PAGE_LINK) {
         if (card.targetPageId[0]) {
-            ScreenPanelManager::instance().setActivePage(String(card.targetPageId));
+            ScreenPanelManager::instance().setActivePage(snapshot, card.targetPageId);
         }
         return;
     }
@@ -748,8 +777,7 @@ void changePage(ScreenPanelSnapshot& snapshot, int direction) {
     if (snapshot.pageCount < 2) return;
     int next = static_cast<int>(snapshot.activePageIndex) + direction;
     if (next < 0 || next >= snapshot.pageCount) return;
-    ScreenPanelManager::instance().setActivePage(
-        String(snapshot.pages[next].id));
+    ScreenPanelManager::instance().setActivePage(snapshot, snapshot.pages[next].id);
 }
 
 #if FASTBEE_ENABLE_AUDIO && FASTBEE_ENABLE_VOICE_CHAT
@@ -1077,6 +1105,7 @@ void runScreenTask() {
     bool confirmationDisplayed = false;
     ScreenControlSession controlSession;
     uint32_t controlSessionRevision = snapshot->revision;
+    uint8_t controlSessionPage = snapshot->activePageIndex;
 #if FASTBEE_ENABLE_AUDIO
     LocalAudioButton micButton;
     auto& localAudio = AudioService::instance();
@@ -1122,9 +1151,7 @@ void runScreenTask() {
     bool panelDrawn = false;
     uint32_t lastPanelReportMs = lastInteractionMs;
 #endif
-#if FASTBEE_SCREEN_WORKER_ISOLATION != 1
     bool snapshotRetryPending = false;
-#endif
     bool touchWakePending = false;
     bool touchWakeContactDown = false;
     uint8_t touchWakeAttempts = 0;
@@ -1371,6 +1398,9 @@ void runScreenTask() {
 #endif
                 if (applied) {
                     sleeping = true;
+#if FASTBEE_SCREEN_LVGL
+                    renderer.pollDesktop(now, true);
+#endif
 #if FASTBEE_ENABLE_VOICE_CHAT
                     localAudio.setVoiceCardVisible(false);
 #endif
@@ -1443,6 +1473,10 @@ void runScreenTask() {
             }
 #endif
             lastInteractionMs = now;
+            // During recovery the panel may still show the previous page.
+            // Consume the entire contact, including a lift after recovery.
+            if (!sleeping && (snapshotRetryPending || renderRetryPending) &&
+                (point.pressed || gesture.down)) point.cancelled = true;
 #if FASTBEE_SCREEN_DESKTOP_EDIT
             if (editor.active() && !sleeping && !gesture.suppressUntilRelease) {
                 // Own the whole contact before mic, repeat, slider, swipe and
@@ -1881,36 +1915,44 @@ void runScreenTask() {
             forceRender = true;
         }
 #if FASTBEE_SCREEN_LVGL
-        if (!sleeping && !gesture.down && !renderRetryPending && renderer.animationDue(now))
+        if (renderer.pollDesktop(now, sleeping)) {
+            updateRuntimeState(true, sleeping, snapshotBytes + renderer.bufferBytes() + framebufferBytes);
             forceRender = true;
+        }
 #endif
         // Keep periodic and requested snapshots alive for revision wakes.
-        // A hidden frame must not drive snapshots at the touch poll rate.
         if (sleeping) forceRender = false;
 #if FASTBEE_SCREEN_WORKER_ISOLATION == 1
+        const bool cached = gesture.down;
         if (isolation.allowSnapshot(isolationPhase) &&
             (isolationPhaseFrame || requestedRefresh || now - lastSnapshotMs >= snapshotIntervalMs(*snapshot))) {
 #else
-        if ((forceRender && (!snapshotRetryPending || gesture.down)) ||
-            (!gesture.down && (requestedRefresh || now - lastSnapshotMs >= snapshotIntervalMs(*snapshot)))) {
+        bool animationDue = false;
+#if FASTBEE_SCREEN_LVGL
+        animationDue = !sleeping && !gesture.down && !renderRetryPending && renderer.animationDue(now);
+#endif
+        const auto refresh = nextRefresh(*snapshot, now - lastSnapshotMs, gesture.down,
+            requestedRefresh, forceRender, snapshotRetryPending,
+            !renderRetryPending || now - lastRenderAttemptMs >= 250U, animationDue);
+        const bool cached = refresh == ScreenRefresh::Cached;
+        if (refresh != ScreenRefresh::None) {
+            if (animationDue) forceRender = true;
 #endif
             // A failed refresh keeps the last good screen and retries at the
             // same bounded interval, rather than parsing at the touch rate.
-            if (!gesture.down) lastSnapshotMs = now;
+            if (!cached) lastSnapshotMs = now;
 #if FASTBEE_SCREEN_PERF_TELEMETRY == 1
             const int64_t snapshotStarted = esp_timer_get_time();
 #endif
             // Draw the captured button immediately; background status reads and
             // snapshot replacement must not compete with an ongoing gesture.
-            const bool captured = gesture.down || ScreenPanelManager::instance().getActiveSnapshot(
+            const bool captured = cached || ScreenPanelManager::instance().getActiveSnapshot(
                 *snapshot, snapshotCache);
-#if FASTBEE_SCREEN_WORKER_ISOLATION != 1
-            if (!gesture.down) snapshotRetryPending = !captured;
-#endif
+            if (!cached) snapshotRetryPending = !captured;
 #if FASTBEE_SCREEN_PERF_TELEMETRY == 1
             const uint32_t snapshotElapsed = static_cast<uint32_t>(
                 esp_timer_get_time() - snapshotStarted);
-            if (!gesture.down) {
+            if (!cached) {
                 ++snapshotCount;
                 snapshotMicros += snapshotElapsed;
                 snapshotMaxMicros = std::max(snapshotMaxMicros, snapshotElapsed);
@@ -1925,10 +1967,17 @@ void runScreenTask() {
                 }
 #endif
                 snapshotBytes = sizeof(ScreenPanelSnapshot) + snapshot->storage.bytes;
-                if (controlSessionRevision != snapshot->revision) {
-                    controlSession.reset(); confirmationCardId[0] = '\0';
-                    controlSessionRevision = snapshot->revision;
+                if (controlSessionPage != snapshot->activePageIndex || controlSessionRevision != snapshot->revision) {
+                    controlSessionPage = snapshot->activePageIndex;
+                    controlSession.reset();
+                    confirmationCardId[0] = '\0';
+                    confirmationDisplayed = false;
+                    renderer.setPressed(nullptr);
                     renderer.closeNavigation();
+                    forceRender = true;
+                }
+                if (controlSessionRevision != snapshot->revision) {
+                    controlSessionRevision = snapshot->revision;
                     renderer.invalidate();
                     lastInteractionMs = now;
                     appliedBrightness = 255;
@@ -1944,10 +1993,10 @@ void runScreenTask() {
                             snapshotBytes + renderer.bufferBytes() + framebufferBytes);
                     }
                 }
-                if (!sleeping && !gesture.down && now - lastMotorReadMs >= 5000U) {
+                const auto visible = visibleCards(*snapshot);
+                if (!sleeping && !cached && now - lastMotorReadMs >= 5000U) {
                     lastMotorReadMs = now;
-                    const auto& page = snapshot->pages[snapshot->activePageIndex];
-                    for (size_t i = page.firstCard; i < page.firstCard + page.cardCount; ++i) {
+                    for (size_t i = visible.first; i < visible.end; ++i) {
                         const auto& card = snapshot->cards[i];
                         if (card.visualType != ScreenVisualType::MOTOR_CONTROL || !card.controlRef[0] || card.pending) continue;
                         uint32_t operation; String readError;
@@ -1962,7 +2011,7 @@ void runScreenTask() {
 #endif
                 if (brightnessOverridden && snapshot->revision != brightnessOverrideRevision)
                     brightnessOverridden = false;
-                for (size_t cardIndex = 0; cardIndex < snapshot->cardCount; ++cardIndex) {
+                for (size_t cardIndex = visible.first; cardIndex < visible.end; ++cardIndex) {
                     auto& card = snapshot->cards[cardIndex];
                     screenExpireMotorFeedback(card, now);
                     if (card.kind == ScreenCardKind::SYSTEM) {
@@ -2108,7 +2157,7 @@ void runScreenTask() {
                     if (wakePage != snapshot->activePageIndex) {
                         controlSession.reset();
                         renderer.setPressed(nullptr);
-                        if (!ScreenPanelManager::instance().setActivePage(String(snapshot->pages[wakePage].id))) {
+                        if (!ScreenPanelManager::instance().setActivePage(*snapshot, snapshot->pages[wakePage].id)) {
                             wakeRevision = 0;
                             localAudio.cancelHandsFree();
                         } else {
@@ -2253,8 +2302,15 @@ void runScreenTask() {
                     }
 #endif
                 }
-#if FASTBEE_ENABLE_VOICE_CHAT
             } else {
+                // The first successful retry must repaint even if the data hash
+                // is unchanged and the optional renderer was just reclaimed.
+                forceRender = true;
+#if FASTBEE_SCREEN_LVGL
+                if (renderer.releaseDesktop(now))
+                    updateRuntimeState(true, sleeping, snapshotBytes + renderer.bufferBytes() + framebufferBytes);
+#endif
+#if FASTBEE_ENABLE_VOICE_CHAT
                 invalidateTurn();
                 localAudio.serviceWakePage(false);
 #endif
@@ -2290,6 +2346,9 @@ void runScreenTask() {
 #endif
             if (device.display()->setSleep(true)) {
                 sleeping = true;
+#if FASTBEE_SCREEN_LVGL
+                renderer.pollDesktop(now, true);
+#endif
 #if FASTBEE_ENABLE_VOICE_CHAT
                 localAudio.setVoiceCardVisible(false);
 #endif

@@ -97,6 +97,7 @@ public:
         _sleeping = false;
 #if FASTBEE_JC_V3_APP
         _lightWrites = 0;
+        _scanPixels = 0;
         _bootDark = false;
 #endif
         if (const char* failure = initialize(config.rst == -1 && !FASTBEE_JC_V3_APP)) {
@@ -213,6 +214,7 @@ public:
         if (!writeLight(_brightness, restart ? 1 : 0)) return false;
         if (restart) {
             _ramp = 1;
+            _stepFrame = scanFrames.load(std::memory_order_relaxed);
             _lastStep = millis();
         }
 #else
@@ -227,13 +229,17 @@ public:
         const uint32_t elapsed = now - _lastScanMs;
         if (_ready && elapsed >= 15000U && elapsed < 0x80000000U) {
             const uint32_t frames = scanFrames.load(std::memory_order_relaxed);
-            Serial.printf("JC_V3_SCAN ms=%u frames=%u sleep=%u\n", unsigned(elapsed),
-                          unsigned(frames - _lastScanFrames), unsigned(_sleeping));
+            // Scanout continues even on an idle page. Count pixels actually
+            // flushed by the UI separately, without adding work to the ISR.
+            Serial.printf("JC_V3_SCAN ms=%u frames=%u sleep=%u pixels=%u\n", unsigned(elapsed),
+                          unsigned(frames - _lastScanFrames), unsigned(_sleeping), unsigned(_scanPixels));
+            _scanPixels = 0;
             _lastScanFrames = frames;
             _lastScanMs = now;
         }
         if (_ready && (_sleeping || _ramp == kSteps) &&
-            now - _lastLightWrite >= 50U && (_lightChanged || now - _lastLightReport >= 15000U)) {
+            now - _lastLightWrite < 0x80000000U && now - _lastLightWrite >= 50U &&
+            (_lightChanged || now - _lastLightReport >= 15000U)) {
             _lastLightReport = now;
             _lightChanged = false;
             const bool owned = ownsLight();
@@ -248,6 +254,13 @@ public:
         }
 #endif
         if (!_ready || _sleeping || !_ramp || _ramp >= kSteps || now - _lastStep < 16U) return;
+#if FASTBEE_JC_V3_APP
+        // A service timestamp can predate the transfer that started the ramp.
+        // Advance at most once per completed scan, including on touch wake.
+        const uint32_t frame = scanFrames.load(std::memory_order_relaxed);
+        if (now - _lastStep >= 0x80000000U || frame == _stepFrame) return;
+        _stepFrame = frame;
+#endif
         _lastStep = now;
         if (writeLight(_brightness, _ramp + 1)) ++_ramp;
     }
@@ -287,6 +300,9 @@ public:
             if (cols != kWidth && !syncRange(dst, cols)) return false;
         }
         if (cols == kWidth && !syncRange(first, size_t(rows) * cols)) return false;
+#if FASTBEE_JC_V3_APP
+        _scanPixels += uint32_t(w) * h;
+#endif
         if (x == 0 && w == caps.width && y <= _rows) return completeThrough(y + h, caps.height);
         return true;
     }
@@ -295,7 +311,11 @@ public:
         if (!_ready || _sleeping) return false;
         std::fill_n(_frame, kPixels, color);
         const auto height = capabilities().height;
-        return syncRange(_frame, kPixels) && completeThrough(height, height);
+        if (!syncRange(_frame, kPixels)) return false;
+#if FASTBEE_JC_V3_APP
+        _scanPixels += kPixels;
+#endif
+        return completeThrough(height, height);
     }
 
 private:
@@ -342,6 +362,7 @@ private:
         if (!_ramp && rows == total) {
 #if FASTBEE_JC_V3_APP
             if (_bootDark) return true;
+            _stepFrame = scanFrames.load(std::memory_order_relaxed);
 #endif
             if (!writeLight(_brightness, 1)) return false;
             _ramp = 1;
@@ -472,6 +493,7 @@ private:
 #if FASTBEE_JC_V3_APP
     uint32_t _targetDuty = 0, _lightWrites = 0, _lastLightWrite = 0, _lastLightReport = 0;
     uint32_t _lastScanFrames = 0, _lastScanMs = 0;
+    uint32_t _stepFrame = 0, _scanPixels = 0;
     bool _lightChanged = false;
     bool _bootDark = false;
 #endif

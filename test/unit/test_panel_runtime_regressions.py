@@ -139,7 +139,7 @@ class ScreenPanelManager {
 public:
  String selected,lastCommand; unsigned selectedCount=0,stopCount=0;
  static ScreenPanelManager& instance(){static ScreenPanelManager manager;return manager;}
- bool setActivePage(const String& page){selected=page;++selectedCount;return true;}
+ bool setActivePage(const ScreenPanelSnapshot& displayed,const char* page){assert(displayed.pageCount);selected=page;++selectedCount;return true;}
  bool dispatchAction(const char*,ScreenActionKind kind,const String& value,uint32_t&,String&,const char* expected=nullptr){assert(kind==ScreenActionKind::MOTOR_COMMAND);assert(expected&&std::string(expected)=="modbus.motor");lastCommand=value;++stopCount;return true;}
 };
 bool handleContentTap(StripeRenderer&,ScreenPanelSnapshot&,ScreenPanelCardSnapshot&,uint16_t,uint16_t,char*,size_t,ScreenControlSession*,uint32_t){return false;}

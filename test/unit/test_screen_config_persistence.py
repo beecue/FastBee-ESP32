@@ -40,7 +40,8 @@ struct ScreenPanelManager {
  static constexpr const char* CONFIG_FILE="/config/screen_panel.json";
  bool _initialized=true,_persisted=true,_applied=true,_restartRequired=false;
  void* _mutex=nullptr; uint32_t _revision=7;
- String _configJson="old",_displayRef="old-display",_activePageId="old-page",_applicationError;
+ String _configJson="old",_displayRef="old-display",_applicationError;
+ char _activePageId[41]="old-page";
  bool initialize();
  bool readLayoutLocked(String& text) const;
  bool copyConfig(JsonDocument&,uint32_t&,bool&) const;
@@ -154,7 +155,7 @@ int main(int argc,char**argv){
    assert(!manager._recoveredFromBackup && manager.copyConfig(config,r,persisted) && r==8 && persisted);
   }
   if(mode=="init_existing"){
-   assert(manager._persisted && manager._activePageId=="home" && manager._displayRef=="display");
+   assert(manager._persisted && !strcmp(manager._activePageId,"home") && manager._displayRef=="display");
    assert(manager._revision==7 && !LittleFS.writeOpens);
    assert(manager._configJson.isEmpty());
    uint32_t r=0;bool persisted=false;
@@ -164,7 +165,7 @@ int main(int argc,char**argv){
    assert(config["settings"]["allowSystemRestart"].isNull());
   }
   if(mode=="init_missing"){
-   assert(!manager._persisted && manager._revision==1 && manager._activePageId=="overview");
+   assert(!manager._persisted && manager._revision==1 && !strcmp(manager._activePageId,"overview"));
    uint32_t r=0;bool persisted=true;
    assert(!LittleFS.writeOpens && manager._configJson.isEmpty());
    assert(manager.copyConfig(config,r,persisted) && !persisted && r==1);
@@ -283,7 +284,7 @@ int main(int argc,char**argv){
  const auto result=manager.saveConfig(config.as<JsonVariantConst>(),expected,error);
  if(mode=="success"){
   assert(result==ScreenPanelManager::SaveResult::SAVED);
-  assert(manager._revision==8 && manager._displayRef=="display" && manager._activePageId=="home");
+  assert(manager._revision==8 && manager._displayRef=="display" && !strcmp(manager._activePageId,"home"));
   assert(manager._persisted && !manager._applied);
   assert(FastBee::ScreenOutputIdentity::current()==8);
   assert(!FastBee::ScreenOutputIdentity::matches((uint64_t(7)<<32U)|1U));
@@ -294,7 +295,7 @@ int main(int argc,char**argv){
   assert(stored["config"].as<JsonVariantConst>()==runtime.as<JsonVariantConst>());
  }else{
   assert(result!=ScreenPanelManager::SaveResult::SAVED);
-  assert(manager._configJson=="old" && manager._displayRef=="old-display" && manager._activePageId=="old-page");
+  assert(manager._configJson=="old" && manager._displayRef=="old-display" && !strcmp(manager._activePageId,"old-page"));
   assert(manager._revision==(mode=="exhausted"?UINT32_MAX:7));
   assert(FastBee::ScreenOutputIdentity::current()==7);
   if(mode=="backup")assert(LittleFS.files.at(path+".bak")=="ONLY_COMMITTED");

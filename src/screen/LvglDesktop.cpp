@@ -18,21 +18,65 @@ namespace FastBee::Screen {
 static constexpr auto external = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
 static constexpr auto internal = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
 
-static bool hasReserve(size_t required) {
-    return heap_caps_get_free_size(external) >= required + 256U * 1024U &&
-           heap_caps_get_free_size(internal) >= 20U * 1024U &&
-           heap_caps_get_largest_free_block(internal) >= 8192U;
+static constexpr uint32_t checkMs = 1000;
+static constexpr uint32_t retryMs = 5000;
+
+static bool hasReserve(size_t required, bool recovering = false) {
+    // Leave extra room on recovery so a small fluctuation cannot repeatedly
+    // tear down and recreate the pool. PSRAM never covers an internal deficit.
+    return heap_caps_get_free_size(external) >= required + (recovering ? 288U : 256U) * 1024U &&
+           heap_caps_get_free_size(internal) >= (recovering ? 24U : 20U) * 1024U &&
+           heap_caps_get_largest_free_block(internal) >= (recovering ? 10U : 8U) * 1024U;
+}
+
+static bool canAcquire(bool recovering) {
+    return !fastbee_lv_pool && !lv_is_initialized() && hasReserve(LV_MEM_SIZE, recovering) &&
+           heap_caps_get_largest_free_block(external) >= LV_MEM_SIZE;
+}
+
+static void freePool() {
+    lv_deinit();
+    heap_caps_free(fastbee_lv_pool);
+    fastbee_lv_pool = nullptr;
+}
+
+void LvglDesktop::detach() {
+    if (_canvas) freePool();
+    _canvas = nullptr;
+    _inset = 0;
+}
+
+void LvglDesktop::leave() {
+    detach();
+    _page = 255;
 }
 
 void LvglDesktop::end() {
-    if (_canvas) {
-        lv_deinit();
-        heap_caps_free(fastbee_lv_pool);
-        fastbee_lv_pool = nullptr;
-        _canvas = nullptr;
+    leave();
+    _admission = Admission::Cold;
+}
+
+bool LvglDesktop::release(uint32_t now) {
+    if (!_canvas) return false;
+    detach();
+    _checked = now;
+    _admission = Admission::Deferred;
+    return true;
+}
+
+bool LvglDesktop::poll(uint32_t now, bool sleeping) {
+    if (sleeping) {
+        if (_page != 255) leave();
+        return false;
     }
-    _page = 255;
-    _inset = 0;
+    // This runs on the screen task even when no data or frame hash changes.
+    // Never allocate until render() confirms the current page is eligible.
+    if (_page == 255 || now - _checked < (_canvas ? checkMs : retryMs)) return false;
+    _checked = now;
+    if (_canvas) return !hasReserve(0) && release(now);
+    const bool ready = canAcquire(true);
+    _admission = ready ? Admission::Retry : Admission::Deferred;
+    return ready;
 }
 
 size_t LvglDesktop::bytes() const {
@@ -44,31 +88,32 @@ void LvglDesktop::prepare(uint16_t* stripe, uint16_t width, uint16_t lines,
     const bool changed = _page != page;
     _page = page;
     if (_canvas && !hasReserve(0)) {
-        end();
-        _page = page;
+        release(now);
         return;
     }
     if (!_canvas) {
-        // One attempt per entry. Never reinitialize a foreign LVGL owner.
-        if (!changed || fastbee_lv_pool || lv_is_initialized() || !hasReserve(LV_MEM_SIZE) ||
-            heap_caps_get_largest_free_block(external) < LV_MEM_SIZE) return;
+        if (_admission == Admission::Deferred && now - _checked < retryMs) return;
+        const bool recovering = _admission != Admission::Cold;
+        _checked = now;
+        _admission = Admission::Deferred;
+        if (!canAcquire(recovering)) return;
         fastbee_lv_pool = heap_caps_malloc(LV_MEM_SIZE, external);
-        if (!fastbee_lv_pool || !hasReserve(0)) {
-            if (fastbee_lv_pool) heap_caps_free(fastbee_lv_pool);
+        if (!fastbee_lv_pool) return;
+        if (!hasReserve(0)) {
+            heap_caps_free(fastbee_lv_pool);
             fastbee_lv_pool = nullptr;
             return;
         }
         lv_init();
         auto* display = lv_display_create(width, lines);
         auto* canvas = display ? lv_canvas_create(lv_display_get_screen_active(display)) : nullptr;
-        if (!canvas) {
-            lv_deinit();
-            heap_caps_free(fastbee_lv_pool);
-            fastbee_lv_pool = nullptr;
+        if (!canvas || !hasReserve(0)) {
+            freePool();
             return;
         }
         lv_canvas_set_buffer(canvas, stripe, width, lines, LV_COLOR_FORMAT_RGB565);
         _canvas = canvas;
+        _admission = Admission::Cold;
     }
     // Elapsed time, never a frame queue. A slow frame skips straight to rest.
     if (changed) {

@@ -12,13 +12,20 @@ extern "C" uint8_t u8x8_cad_empty(u8x8_t*, uint8_t, uint8_t, void*) { std::abort
 extern "C" uint8_t u8x8_DrawTile(u8x8_t*, uint8_t, uint8_t, uint8_t, uint8_t*) { std::abort(); }
 
 static size_t heap_caps_get_total_size(uint32_t) { return ESP.getPsramSize(); }
+// Model the remaining external heap after the required pixel stripe is live.
+static size_t jcFreePsram(uint32_t caps) {
+    assert(caps == (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    return ESP.getFreePsram();
+}
 static void* heap_caps_malloc(size_t bytes, uint32_t) { return fastbeeMockMalloc(bytes); }
 static void heap_caps_free(void* ptr) { fastbeeMockFree(ptr); }
 static tm* unavailableLocaltime(const time_t*, tm*) { return nullptr; }
 using std::isfinite;
 #define ARDUINO_ARCH_ESP32 1
 #define localtime_r unavailableLocaltime
+#define heap_caps_get_free_size jcFreePsram
 #include "screen/StripeRenderer.cpp"
+#undef heap_caps_get_free_size
 #undef localtime_r
 #undef ARDUINO_ARCH_ESP32
 
@@ -47,7 +54,8 @@ struct JcMemoryDisplay final : IDisplayBackend {
     bool setBuzzer(bool) override { std::abort(); }
 };
 
-std::vector<uint16_t> renderStripes(const ScreenPanelSnapshot& snapshot, uint8_t lines, bool preview = false) {
+std::vector<uint16_t> renderStripes(const ScreenPanelSnapshot& snapshot, uint8_t lines,
+                                    bool preview = false, bool cached = true) {
     PeripheralConfig peripheral;
     initializeDisplayDefaults(peripheral);
     auto& display = peripheral.params.display;
@@ -67,6 +75,8 @@ std::vector<uint16_t> renderStripes(const ScreenPanelSnapshot& snapshot, uint8_t
     StripeRenderer renderer;
     String error;
     assert(renderer.begin(&memory, display, error));
+    const size_t metadata = ((600U + lines - 1U) / lines) * sizeof(StripeChangeCache::Entry);
+    assert(renderer.bufferBytes() == 1024U * lines * sizeof(uint16_t) + (cached ? metadata : 0));
 #if FASTBEE_JC_V3_APP
     memory.failTransfer = true;
     assert(!renderer.renderJcBootPage() && memory.rows == lines);
@@ -106,14 +116,24 @@ std::vector<uint16_t> renderStripes(const ScreenPanelSnapshot& snapshot, uint8_t
         assert(hit == page.firstCard + 1 && !strcmp(snapshot.cards[hit].targetPageId, "display"));
         assert(renderer.hitTest(snapshot, 96, 585) == -1); // navigation bar
     }
-    // A second identical frame must not send any rows to the backend.
-    assert(renderer.render(snapshot, "", error) && memory.rows == 600);
+    // Each frame starts at y=0. A cached repeat sends no rows, while a
+    // renderer without the optional cache must resend all 600 in order.
+    memory.rows = 0;
+    assert(renderer.render(snapshot, "", error) && memory.rows == (cached ? 0U : 600U));
     return std::move(memory.pixels);
 }
 
 void renderPage(const ScreenPanelSnapshot& snapshot, const char* id, bool preview = false) {
     const auto heapBefore = __fastbeeMockHeapUsed;
     const auto pixels = renderStripes(snapshot, 16, preview);
+    static bool checkedReserve = false;
+    if (!checkedReserve) {
+        const auto free = ESP.getFreePsram();
+        ESP.setFreePsram(SCREEN_PSRAM_RESERVE);
+        assert(pixels == renderStripes(snapshot, 16, preview, false));
+        ESP.setFreePsram(free);
+        checkedReserve = true;
+    }
     if (preview) {
         assert(pixels == renderStripes(snapshot, 31, true));
         assert(pixels != renderStripes(snapshot, 31));

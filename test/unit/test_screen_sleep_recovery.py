@@ -31,7 +31,7 @@ using String=std::string;
 struct PanelLock { bool ok; PanelLock(bool mutex,int ticks):ok(mutex){assert(!ticks);} bool locked(){return ok;} };
 struct ScreenPanelManager {
     bool _mutex=true,_initialized=true,_persisted=false,_recoveredFromBackup=false,_restartRequired=false;
-    unsigned _revision=1; String _activePageId="desk";
+    unsigned _revision=1; char _activePageId[41]="desk";
     static ScreenPanelManager& instance(){static ScreenPanelManager m;return m;}
     bool isDefaultSleepTarget(uint32_t revision,const char* pageId,const char* cardId) const GUARD
 };
@@ -80,7 +80,7 @@ int main(){
     m._revision=2; tap(); snapshot.revision=2; tap(); snapshot.revision=m._revision=1;
     card.id="display-sleep"; tap(); snapshot.activePageIndex=1; tap();
     assert(r.calls==2 && normal==8);
-    m._activePageId="display"; tap(); assert(r.calls==3 && !card.error[0] && normal==8);
+    strcpy(m._activePageId,"display"); tap(); assert(r.calls==3 && !card.error[0] && normal==8);
 }
 '''.replace('GUARD', guard).replace('PRODUCTION', production))
 
@@ -131,14 +131,14 @@ int main() {
     def test_saved_revision_wakes_and_clears_control_permission(self):
         runtime = (ROOT / 'src/screen/ScreenRuntime.cpp').read_text(encoding='utf-8')
         marker = 'if (controlSessionRevision != snapshot->revision)'
-        production = marker + helpers.block(runtime, marker)
+        production = runtime[runtime.index('if (controlSessionPage !='):runtime.index(marker)] + marker + helpers.block(runtime, marker)
         self.compile_run(r'''
 #include <cassert>
 #include <cstdint>
 #include <cstring>
 #include "screen/ScreenInteraction.h"
 using FastBee::Screen::ScreenControlSession;
-struct Snapshot { uint32_t revision=38; uint8_t brightnessPercent=52; };
+struct Snapshot { uint32_t revision=38; uint8_t brightnessPercent=52, activePageIndex=0; };
 struct TouchGesture { bool down=false, suppressUntilRelease=false; };
 struct Display {
     bool brightnessOk=true, wakeOk=true; int brightnessCalls=0, wakeCalls=0;
@@ -147,14 +147,14 @@ struct Display {
 };
 struct Device { Display d; Display* display() { return &d; } };
 struct Renderer {
-    int invalidations=0; void closeNavigation() {}
+    int invalidations=0; void closeNavigation() {} void setPressed(const char*) {}
     void invalidate() { ++invalidations; } int bufferBytes() { return 16; }
 };
 struct Harness {
     Snapshot s; Snapshot* snapshot=&s; Device device; Renderer renderer;
     ScreenControlSession controlSession; TouchGesture gesture;
     uint32_t controlSessionRevision=37, lastInteractionMs=1, now=500;
-    uint8_t appliedBrightness=52; bool sleeping=true, forceRender=false;
+    uint8_t appliedBrightness=52, controlSessionPage=0; bool sleeping=true, forceRender=false, confirmationDisplayed=true;
     char confirmationCardId[32]="motor-approval";
     int snapshotBytes=10, framebufferBytes=100, updates=0;
     Harness() { gesture.down=true; }
@@ -170,6 +170,11 @@ int main() {
     assert(!h.controlSession.allows("motor.example")&&!h.confirmationCardId[0]);
     assert(h.lastInteractionMs==500&&h.forceRender&&h.controlSessionRevision==38);
     h.refresh(); assert(h.device.d.wakeCalls==1&&h.updates==1);
+    h.controlSession.approve("motor.example",0);
+    h.confirmationDisplayed=true; strcpy(h.confirmationCardId,"motor-approval"); h.forceRender=false;
+    h.s.activePageIndex=1; h.refresh();
+    assert(h.forceRender && !h.confirmationDisplayed && !h.confirmationCardId[0]);
+    assert(!h.controlSession.allows("motor.example") && h.controlSessionPage==1 && h.device.d.wakeCalls==1);
     for (int cycle=2;cycle<=100;++cycle) {
         ++h.s.revision;
         h.now+=31000;

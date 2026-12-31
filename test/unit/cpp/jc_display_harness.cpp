@@ -337,7 +337,12 @@ static void exercisePixels(unsigned rotation) {
             assert(buffer[y * 1024 + x] == uint16_t(ly[rotation] * 47 + lx[rotation]));
         }
     }
-    for (unsigned i = 0; i < 8; ++i) d->service(nowMs += 16);
+    for (unsigned i = 0; i < 8; ++i) {
+#if FASTBEE_JC_V3_APP
+        assert(!callbacks.on_refresh_done(&panel, nullptr, nullptr));
+#endif
+        d->service(nowMs += 16);
+    }
     assert(duty == 1023 && d->fill(0x4321));
 #if FASTBEE_JC_V3_APP
     const auto steady = writes;
@@ -349,10 +354,11 @@ static void exercisePixels(unsigned rotation) {
         d->service(nowMs += 16);
     }
     assert(reports == count && writes == steady);
-    for (unsigned i = 0; i < 914; ++i) assert(!callbacks.on_refresh_done(&panel, nullptr, nullptr));
+    for (unsigned i = 0; i < 906; ++i) assert(!callbacks.on_refresh_done(&panel, nullptr, nullptr));
     duty = 500;
     d->service(nowMs += 15000);
     assert(scanReport.find("frames=914 sleep=0") != std::string::npos);
+    assert(scanReport.find("pixels=1228800\n") != std::string::npos);
     assert(lastReport.find("sleep=0 ok=0") != std::string::npos);
     assert(d->setBrightness(100) && duty == 1023 && writes == steady + 1);
     failure = "duty";
@@ -368,10 +374,13 @@ static void exercisePixels(unsigned rotation) {
     failure = "duty";
     assert(!d->setSleep(false) && !duty);
     d->service(nowMs += 15000);
-    assert(scanReport.find("frames=0 sleep=1") != std::string::npos);
+    assert(scanReport.find("frames=0 sleep=1 pixels=0\n") != std::string::npos);
     assert(d->setSleep(false) && duty == 102);
     for (unsigned step = 1; step < 8; ++step) {
         const auto previous = duty;
+        d->service(nowMs += 20);
+        assert(duty == previous);
+        assert(!callbacks.on_refresh_done(&panel, nullptr, nullptr));
         d->service(nowMs += 16);
         assert(duty > previous && duty <= 599);
     }
@@ -390,10 +399,19 @@ static void exercisePixels(unsigned rotation) {
     assert(!d->fill(0) && !d->pushPixels(0, 0, 2, 3, pixels, 6) && syncedBytes == 12);
     assert(d->setSleep(false) && duty == 102);
 #if FASTBEE_JC_V3_APP
-    for (int i = 0; i < 7; ++i) d->service(nowMs += 16);
+    for (int i = 0; i < 7; ++i) {
+        assert(!callbacks.on_refresh_done(&panel, nullptr, nullptr));
+        d->service(nowMs - 1);
+        if (!i) assert(duty == 102);
+        d->service(nowMs += 16);
+    }
     d->service(nowMs += 60);
     assert(lastReport.find("hz=19531 level=0 duty=102 target=102") != std::string::npos);
     assert(lastReport.find("sleep=0 ok=1") != std::string::npos);
+    d->service(nowMs += 15000);
+    assert(scanReport.find("pixels=6\n") != std::string::npos);
+    d->service(nowMs += 15000);
+    assert(scanReport.find("pixels=0\n") != std::string::npos);
 #endif
     assert(d->stop(error) && !d->ready() && d->stop(error));
     released();
@@ -476,7 +494,12 @@ int main() {
     failure = "sync";
     assert(!d->fill(0x1111) && !duty);
     assert(d->fill(0x1111) && duty == 102 && !d->holdBootBacklight(true));
-    for (int i = 0; i < 7; ++i) d->service(nowMs += 16);
+    for (int i = 0; i < 7; ++i) {
+        assert(!callbacks.on_refresh_done(&panel, nullptr, nullptr));
+        d->service(nowMs - 1);
+        if (!i) assert(duty == 102);
+        d->service(nowMs += 16);
+    }
     assert(duty == 599 && d->stop(error));
     assert(d->begin(c, error) && d->holdBootBacklight(true) && d->fill(0) && !duty);
     assert(d->stop(error) && d->begin(c, error) && d->fill(0) && duty == 102);

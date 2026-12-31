@@ -643,10 +643,14 @@ int main(){
         dispatch = (ROOT / "include/core/NativeOutputDispatch.h").read_text(encoding="utf-8")
         marker = "inline void rememberOrdinaryControlResult(const OrdinaryControlResult& current,\n                                         OrdinaryControlResult* aggregate)"
         definitions.append("namespace FastBee { " + marker + " {" + braced_block(dispatch, marker) + "} }")
-        loop_marker = "for (const auto& operation : recentOperations)"
-        loop = loop_marker + " {" + braced_block(MANAGER, loop_marker) + "}"
-        # Compile the production helpers and snapshot loop without Arduino String
-        # or route-handler symbols, so either dependency becomes a build failure.
+        terminal = "struct TerminalOperation"
+        definitions.append(terminal + " {" + braced_block(HEADER, terminal) + "};")
+        # Exercise both recording and consuming the actual terminal state without
+        # Arduino String or route-handler symbols. Either dependency must fail here.
+        loop = "\n".join(marker + " {" + braced_block(MANAGER, marker) + "}" for marker in (
+            "for (const auto& operation : recentOperations)",
+            "if (terminal.id == cardOut.operationId)",
+        ))
         with tempfile.TemporaryDirectory(prefix="fastbee-panel-async-") as directory:
             temporary = pathlib.Path(directory)
             (temporary / "panel_async_definitions.inc").write_text(

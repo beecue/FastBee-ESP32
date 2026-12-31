@@ -22,21 +22,31 @@ class TouchScreenInteractionTests(unittest.TestCase):
         runtime = (ROOT / 'src/screen/ScreenRuntime.cpp').read_text(encoding='utf-8')
         header = (ROOT / 'include/core/ScreenPanelManager.h').read_text(encoding='utf-8')
         view = header[header.index('template <typename T, size_t Max>'):header.index('struct ScreenPanelStorage')]
+        bounds = runtime[runtime.index('struct VisibleCards'):runtime.index('uint32_t snapshotIntervalMs(')]
         end = runtime.index('screenExpireMotorFeedback(card, now);')
         loop = runtime[runtime.rindex('for (', 0, end):end]
         self.compile_run(r'''
 #include <cassert>
 #include <stddef.h>
+#include <algorithm>
 VIEW
-struct Panel { ScreenPanelSlice<int, 24> cards; size_t cardCount; };
-void refresh(Panel* snapshot) {
+struct Page { size_t firstCard=0, cardCount=0; };
+struct ScreenPanelSnapshot {
+    ScreenPanelSlice<int, 24> cards; size_t cardCount;
+    ScreenPanelSlice<Page, 8> pages; size_t activePageIndex, pageCount;
+};
+BOUNDS
+void refresh(ScreenPanelSnapshot* snapshot) {
+    const auto visible = visibleCards(*snapshot);
     LOOP
         ++card;
     }
 }
 int main() {
-    Panel panel{};
+    ScreenPanelSnapshot panel{};
     refresh(&panel);
+    Page pages[]={{0,24},{2,2}};
+    panel.pages={pages,2};panel.pageCount=2;
     int storage[24]{};
     panel.cards = {storage, 24};
     panel.cardCount = 2;
@@ -45,18 +55,24 @@ int main() {
     panel.cardCount = 24;
     refresh(&panel);
     assert(storage[0] == 2 && storage[23] == 1);
+    panel.activePageIndex=1; refresh(&panel);
+    assert(storage[1]==2 && storage[2]==2 && storage[3]==2 && storage[4]==1);
+    panel.cards.count=3; refresh(&panel);
+    assert(storage[2]==3 && storage[3]==2);
+    panel.pages.count=1; refresh(&panel); assert(storage[2]==3);
+    panel.pages.count=2; pages[1].firstCard=65535; refresh(&panel); assert(storage[2]==3);
 }
-'''.replace('VIEW', view).replace('LOOP', loop))
+'''.replace('VIEW', view).replace('BOUNDS', bounds).replace('LOOP', loop))
 
     def test_pending_motor_refreshes_promptly_without_interrupting_a_held_touch(self):
         runtime = (ROOT / 'src/screen/ScreenRuntime.cpp').read_text(encoding='utf-8')
         header = (ROOT / 'include/core/ScreenPanelManager.h').read_text(encoding='utf-8')
         types = scene_types(header)
         constants = runtime[runtime.index('constexpr uint32_t SNAPSHOT_INTERVAL_MS'):runtime.index('constexpr uint32_t START_TIMEOUT_MS')]
-        production = 'uint32_t snapshotIntervalMs(const ScreenPanelSnapshot& snapshot)' + block(runtime, 'uint32_t snapshotIntervalMs(')
-        self.assertIn('if (!gesture.down) snapshotRetryPending = !captured;', runtime)
-        start = runtime.index('if ((forceRender && (!snapshotRetryPending || gesture.down))')
-        condition = runtime[start:runtime.index('{', start)]
+        production = runtime[runtime.index('struct VisibleCards'):runtime.index('struct RuntimeState')]
+        self.assertIn('if (!cached) snapshotRetryPending = !captured;', runtime)
+        self.assertIn('const bool captured = cached || ScreenPanelManager::instance().getActiveSnapshot(', runtime)
+        self.assertIn('if (!cached) lastSnapshotMs = now;', runtime)
         self.compile_run(r'''
 #include <Arduino.h>
 #include <array>
@@ -68,17 +84,28 @@ PRODUCTION
 bool refresh(const ScreenPanelSnapshot& s, uint32_t now, uint32_t lastSnapshotMs,
              bool held=false, bool requestedRefresh=false, bool forceRender=false,
              bool snapshotRetryPending=false) {
- const auto* snapshot=&s;struct {bool down;} gesture{held};
- CONDITION {return true;} return false;
+ return nextRefresh(s,now-lastSnapshotMs,held,requestedRefresh,forceRender,
+                    snapshotRetryPending,true,false)!=ScreenRefresh::None;
 }
 int main(){
  ScreenPanelSnapshot s;
  assert(!refresh(s,499,0)&&refresh(s,500,0));
+ // Animation and a held press must use the last sample, never postpone the next one.
+ for (unsigned t=45;t<500;t+=45) {
+   assert(nextRefresh(s,t,false,false,false,false,true,true)==ScreenRefresh::Cached);
+   assert(nextRefresh(s,t,false,false,false,true,true,true)==ScreenRefresh::None);
+   assert(nextRefresh(s,t,false,false,true,false,false,true)==ScreenRefresh::None);
+ }
+ assert(nextRefresh(s,500,false,false,false,false,true,true)==ScreenRefresh::Capture);
+ assert(nextRefresh(s,45,false,true,false,false,true,true)==ScreenRefresh::Capture);
+ assert(nextRefresh(s,45,true,true,true,false,true,false)==ScreenRefresh::Cached);
+ assert(nextRefresh(s,250,false,false,true,false,true,false)==ScreenRefresh::Capture);
  // Low-memory refresh must not keep reallocating on every touch poll.
  assert(!refresh(s,499,0,false,false,true,true)&&refresh(s,500,0,false,false,true,true));
  assert(refresh(s,1,0,false,true,true,true)&&refresh(s,1,0,true,false,true,true));
  assert(refresh(s,1,0,false,false,true,false));
  s.pageCount=2;strcpy(s.pages[0].id,"motor");strcpy(s.pages[1].id,"other");
+ s.pages[0].cardCount=1;s.pages[1].firstCard=1;s.pages[1].cardCount=1;
  s.cardCount=2;auto& c=s.cards[0];c.pending=true;c.visualType=ScreenVisualType::MOTOR_CONTROL;
  strcpy(c.pageId,"motor");
  assert(!refresh(s,99,0)&&refresh(s,100,0));
@@ -92,7 +119,30 @@ int main(){
  s.activePageIndex=0;assert(!refresh(s,83,0xfffffff0U)&&refresh(s,84,0xfffffff0U));
  assert(!refresh(s,83,0xfffffff0U,false,false,true,true)&&refresh(s,84,0xfffffff0U,false,false,true,true));
 }
-'''.replace('TYPES', types).replace('CONSTANTS', constants).replace('PRODUCTION', production).replace('CONDITION', condition), [ROOT / 'test/mocks', ROOT / 'include'])
+'''.replace('TYPES', types).replace('CONSTANTS', constants).replace('PRODUCTION', production), [ROOT / 'test/mocks', ROOT / 'include'])
+
+    def test_unpresented_frame_rejects_contacts_before_edit_audio_or_control(self):
+        runtime = (ROOT / 'src/screen/ScreenRuntime.cpp').read_text(encoding='utf-8')
+        start = runtime.index('if (!sleeping && (snapshotRetryPending || renderRetryPending)')
+        guard = runtime[start:runtime.index(';', start) + 1]
+        self.assertLess(start, runtime.index('if (editor.active() && !sleeping'))
+        self.assertLess(start, runtime.index('const int audioHit ='))
+        self.compile_run(r'''
+#include <cassert>
+bool reject(bool sleeping, bool snapshotRetryPending, bool renderRetryPending, bool pressed, bool held) {
+    struct {bool pressed, cancelled;} point{pressed,false};
+    struct {bool down;} gesture{held};
+    GUARD
+    return point.cancelled;
+}
+int main() {
+    assert(!reject(false,false,false,true,false));
+    assert(reject(false,true,false,true,false));
+    assert(reject(false,false,true,false,true));
+    assert(!reject(true,true,true,true,false));
+    assert(!reject(false,true,true,false,false));
+}
+'''.replace('GUARD', guard))
 
     def test_motor_readback_sync_survives_command_error_and_preserves_drafts(self):
         runtime = (ROOT / 'src/screen/ScreenRuntime.cpp').read_text(encoding='utf-8')

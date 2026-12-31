@@ -278,6 +278,8 @@ public:
     void notifyRestartSaveFailure();
     bool consumeRestartWithoutHistorySave();
     bool setActivePage(const String& pageId);
+    // Screen worker only. Use the displayed, validated layout and reject stale input.
+    bool setActivePage(const ScreenPanelSnapshot& displayed, const char* pageId);
 #if FASTBEE_JC_V3_APP
     bool isDefaultSleepTarget(uint32_t revision, const char* pageId, const char* cardId) const;
 #endif
@@ -318,7 +320,7 @@ private:
     std::atomic<size_t> _snapshotPayloadBytes{0};
     String _displayRef;
     String _applicationError;
-    String _activePageId;
+    char _activePageId[41]{};
     bool _restartSaveFailed = false;
     bool _restartWithoutHistorySave = false;
     std::array<uint32_t, ScreenPanelSnapshot::MAX_CARDS> _operationIds{};
@@ -331,7 +333,12 @@ struct ScreenPanelSnapshotCache {
     ScreenPanelSnapshotCache& operator=(const ScreenPanelSnapshotCache&) = delete;
 
     // Call this if the caller resets/reuses the bound snapshot in place.
-    void invalidate() { _snapshot = nullptr; _revision = 0; }
+    void invalidate() {
+        _snapshot = nullptr;
+        _revision = 0;
+        _refreshedCardCount = 0;
+        _layout.clear();
+    }
     uint32_t rebuildCount() const { return _rebuildCount; }
     uint8_t refreshedCardCount() const { return _refreshedCardCount; }
 
@@ -339,9 +346,8 @@ private:
     friend class ScreenPanelManager;
     struct TerminalOperation {
         uint32_t id = 0;
-        uint8_t error = 0;
-        bool failed = false;
-        const char* controlReason = nullptr; // PM result reasons are static literals.
+        // Both PM control reasons and the fallback error names are static literals.
+        const char* error = nullptr;
     };
     // On ESP32 PSRAM builds this document has a strict PSRAM allocator; a
     // failed allocation never silently retains the layout in internal DRAM.
