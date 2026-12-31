@@ -716,8 +716,10 @@ void handleTap(StripeRenderer& renderer, ScreenPanelSnapshot& snapshot,
     ScreenPanelCardSnapshot& card = snapshot.cards[index];
 #if FASTBEE_JC_V3_APP
     if (card.kind == ScreenCardKind::SYSTEM && !strcmp(card.systemActionId, "jc-snapshot")) {
-        if (!runtimeState().refreshRequested.load(std::memory_order_acquire))
-            Camera::JcStill::tap(snapshot.revision, snapshot.activePageIndex, now);
+        if (!runtimeState().refreshRequested.load(std::memory_order_acquire)) {
+            const StripeRenderer::StillLayout layout(renderer.cardBounds(snapshot, card));
+            Camera::JcStill::tap(layout.hit(x, y), snapshot.revision, snapshot.activePageIndex, now);
+        }
         return;
     }
 #endif

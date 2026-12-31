@@ -128,52 +128,66 @@ namespace still = FastBee::Camera::JcStill;
 int main() {
     uint32_t now = UINT32_MAX - 700;
     auto tick = [&](uint32_t ms, bool hide = false) { now += ms; return still::service(7, 2, now, hide); };
-    auto tap = [&]() { still::tap(7, 2, now); };
-    auto confirm = [&]() { tap(); still::presented(7, 2, true); tick(400); tap(); };
+    using still::Button;
+    auto tap = [&](Button button) { still::tap(button, 7, 2, now); };
+    auto draw = [&]() { still::presented(7, 2, true); };
+    auto shoot = [&]() { draw(); tap(still::primary()); };
     auto idle = []() { assert(!running && !streaming && !owned && !allocatedCsi && !allocations && !still::pixels()); };
     auto error = [&](const char* part) { idle(); assert(std::strstr(still::caption(), part)); };
     still::reportIdentity(); idle();
     assert(!writes && checks == 1 && !strcmp(Serial.line, "JC_V3_OV02C10_ID address=36 id=560243 result=0\n"));
-    tap(); still::presented(7, 2, true); tick(100); tap(); assert(!owned); tick(5001); idle();
-    tap(); tick(400); tap(); idle();
-    still::presented(8, 2, true); tap(); idle();
-    still::presented(7, 1, true); tap(); idle();
-    still::presented(7, 2, true); still::presented(7, 2, false); tap(); idle();
-    tick(5001); assert(checks == 1);
-    tap(); tick(500); still::service(8, 2, now, false); idle();
+    tap(Button::Capture); idle();
+    still::presented(8, 2, true); tap(Button::Capture); idle();
+    still::presented(7, 1, true); tap(Button::Capture); idle();
+    draw(); still::presented(7, 2, false); tap(Button::Capture); idle();
+    draw(); tap(Button::None); tap(Button::Retake); idle();
+    assert(checks == 1);
     AudioService::instance().busy = true;
-    confirm(); error("录音"); AudioService::instance().busy = false;
-    mismatch = true; confirm(); error("型号"); mismatch = false;
-    busy = true; confirm(); error("总线忙"); busy = false;
+    shoot(); error("录音"); AudioService::instance().busy = false;
+    tick(5000); error("录音"); assert(still::primary() == Button::Retry);
+    mismatch = true; shoot(); error("型号"); mismatch = false;
+    busy = true; shoot(); error("总线忙"); busy = false;
     assert(!writes && checks == 3);
-    sid = 0; confirm(); error("无响应"); assert(!writes && checks == 5);
+    sid = 0; shoot(); error("无响应"); assert(!writes && checks == 5);
     sid = 0x36;
-    available = 65536; confirm(); error("内存"); available = 8 << 20;
-    csiFail = true; confirm(); error("CSI"); csiFail = false;
-    noFrame = true; confirm(); error("图像内存"); noFrame = false;
-    failAt = 2; confirm(); tick(20); tick(20); error("写入");
-    confirm(); assert(owned); tick(20, true); idle();
-    confirm(); releaseFails = true; tick(20, true);
+    available = 65536; shoot(); error("内存"); available = 8 << 20;
+    csiFail = true; shoot(); error("CSI"); csiFail = false;
+    noFrame = true; shoot(); error("图像内存"); noFrame = false;
+    failAt = 2; shoot(); tick(20); tick(20); error("写入");
+    shoot(); assert(owned); tick(20, true); idle();
+    shoot(); still::service(8, 2, now, false); idle();
+    shoot(); draw(); tap(Button::Cancel); idle();
+    shoot(); releaseFails = true; tick(20, true);
     assert(owned && !allocations); releaseFails = false; tick(501); idle();
-    startFail = true; confirm();
+    startFail = true; shoot();
     for (unsigned i = 0; i < 100 && owned; ++i) tick(20);
     error("CSI 启动"); startFail = false;
-    for (int pass = 0; pass < 4; ++pass) {
+    for (int pass = 0; pass < 6; ++pass) {
         sid = pass == 2 ? 0x10 : 0x36;
-        confirm();
+        shoot();
+        assert(owned && allocations == 1 && still::primary() == Button::None);
+        draw(); tap(Button::Capture); tap(Button::Retake); tap(Button::None);
+        assert(owned && still::secondary() == Button::Cancel);
         frame = {};
         for (unsigned i = 0; i < 100 && !frame.buffer; ++i) tick(20);
         assert(running && owned && frame.buffer && !still::pixels());
-        if (pass == 3) { tick(3001); error("等待图像超时"); continue; }
+        if (pass == 4) { tick(3001); error("等待图像超时"); continue; }
+        if (pass == 5) { tap(Button::Cancel); idle(); continue; }
         if (!pass) --frame.received_size;
         callbacks.on_trans_finished(nullptr, &frame, cookie);
-        tick(20);
+        tick(pass == 2 ? 3020 : 20);
         if (!pass) { error("图像不完整"); tick(3100); }
         else {
             assert(still::pixels() && !running && !owned && !streaming);
-            if (pass == 1) tick(8000);
-            else still::service(7, 1, now, false);
+            assert(still::primary() == Button::Retake && still::secondary() == Button::Clear);
+            tap(Button::Retake); assert(still::pixels());
+            draw(); tap(Button::Cancel); tap(Button::Capture); tap(Button::None);
+            assert(still::pixels());
+            if (pass == 1) continue; // the next click retakes directly
+            if (pass == 2) { tick(7999); assert(still::pixels()); tick(1); }
+            else tap(Button::Clear);
         }
         idle();
     }
+    assert(still::primary() == Button::Capture);
 }

@@ -97,6 +97,7 @@ class JcScreenLayoutTests(unittest.TestCase):
             args.extend(["-DFASTBEE_JC_V3_APP=1", "-DFASTBEE_ENABLE_AUDIO=1"])
             (work / "core").mkdir()
             (work / "core/AudioService.h").write_text("""#pragma once
+#include "camera/boards/JcStill.h"
 namespace FastBee {
 struct AudioService {
     static AudioService& instance() { static AudioService service; return service; }
@@ -105,8 +106,14 @@ struct AudioService {
     unsigned volume() const { return 50; }
 };
 namespace Camera::JcStill {
+static Button mainButton = Button::Capture, altButton = Button::None;
+Button primary() { return mainButton; }
+Button secondary() { return altButton; }
 const char* caption() { return "本机拍照"; }
-const uint16_t* pixels() { return nullptr; }
+const uint16_t* pixels() {
+    static const uint16_t sample[width * height] = {0xFFFF};
+    return mainButton == Button::Retake ? sample : nullptr;
+}
 }
 }
 """, encoding="utf8")

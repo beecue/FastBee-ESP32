@@ -110,14 +110,36 @@ std::vector<uint16_t> renderStripes(const ScreenPanelSnapshot& snapshot, uint8_t
         const auto& card = snapshot.cards[index];
         assert(!strcmp(card.systemActionId, "jc-snapshot"));
         const auto bounds = renderer.cardBounds(snapshot, card);
-        const int target = renderer.tapTarget(snapshot, 512, 150, "");
-        assert(target && renderer.hitTest(snapshot, 512, 150) == index);
-        for (int x : {bounds.x + 2, 512, bounds.x + bounds.w - 3}) {
-            for (int y : {bounds.y + 8, bounds.y + bounds.h / 2, bounds.y + bounds.h - 10}) {
-                assert(renderer.hitTest(snapshot, x, y) == index);
-                assert(renderer.tapTarget(snapshot, x, y, "") == target);
-            }
-        }
+        using namespace FastBee::Camera::JcStill;
+        const StripeRenderer::StillLayout layout(bounds);
+        const auto target = [&](const auto& b) {
+            return renderer.tapTarget(snapshot, b.x + b.w / 2, b.y + b.h / 2, "");
+        };
+        assert(layout.wide && !target(layout.image) && !target(layout.other));
+        const int capture = target(layout.shutter);
+        assert(capture > 0 && renderer.hitTest(snapshot, 512, 150) != index);
+        assert(renderer.hitTest(snapshot, layout.shutter.x + 8, layout.shutter.y + 8) == index);
+        mainButton = Button::None;
+        altButton = Button::Cancel;
+        const int cancel = target(layout.other);
+        assert(cancel && cancel != capture && !target(layout.shutter) && !target(layout.image));
+        mainButton = Button::Retake;
+        altButton = Button::Clear;
+        assert(target(layout.shutter) && target(layout.shutter) != capture);
+        assert(target(layout.other) && target(layout.other) != cancel && !target(layout.image));
+        const auto original = memory.pixels;
+        renderer.invalidate();
+        memory.rows = 0;
+        assert(renderer.render(snapshot, "", error) && memory.rows && original != memory.pixels);
+        const StripeRenderer::StillLayout small({0, 0, 288, 144});
+        assert(!small.wide && small.shutter.h >= 44 && small.other.h >= 44);
+        assert(small.hit(216, 110) == Button::Retake && small.hit(72, 110) == Button::Clear);
+        assert(small.hit(144, 110) == Button::None && small.hit(144, 32) == Button::None);
+        mainButton = Button::Capture;
+        altButton = Button::None;
+        renderer.invalidate();
+        memory.rows = 0;
+        assert(renderer.render(snapshot, "", error) && memory.pixels == original);
         assert(renderer.hitTest(snapshot, bounds.x - 1, 150) != index);
         assert(renderer.hitTest(snapshot, 512, bounds.y + bounds.h) != index);
         assert(renderer.hitTest(snapshot, 512, 585) != index);

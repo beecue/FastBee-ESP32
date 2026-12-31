@@ -906,6 +906,30 @@ public:
     }
 
 #if FASTBEE_JC_V3_APP
+    // Keep the shutter fixed. Cancel and clear never occupy its rectangle.
+    struct StillLayout {
+        PixelRect image{}, shutter{}, other{};
+        bool wide;
+        explicit StillLayout(const PixelRect& r) : wide(r.w >= 520 && r.h >= 216) {
+            const int pad = wide ? 16 : 8;
+            const int w = wide ? std::min<int>(216, r.w / 4) : std::min<int>(188, (r.w - 3 * pad) / 2);
+            const int h = wide ? std::min<int>(76, r.h / 4) : std::min<int>(56, r.h / 3);
+            const int x = wide ? r.x + r.w - pad - w : r.x + (r.w + pad) / 2;
+            const int y = wide ? r.y + (r.h - h) / 2 : r.y + r.h - pad - h;
+            shutter = {int16_t(x), int16_t(y), int16_t(w), int16_t(h)};
+            other = {int16_t(wide ? x : x - w - pad), int16_t(wide ? y + h + 10 : y),
+                     int16_t(w), int16_t(h)};
+            image = {int16_t(r.x + pad), int16_t(r.y + pad),
+                     int16_t(wide ? x - r.x - 2 * pad : r.w - 2 * pad),
+                     int16_t(wide ? r.h - 2 * pad : y - r.y - 2 * pad)};
+        }
+        Camera::JcStill::Button hit(int x, int y) const {
+            if (screenRectContains(shutter, x, y)) return Camera::JcStill::primary();
+            if (screenRectContains(other, x, y)) return Camera::JcStill::secondary();
+            return Camera::JcStill::Button::None;
+        }
+    };
+
     // The normal page cache must stay cold until the application takes over.
     bool renderJcBootPage() {
         if (!_display || !_buffer || !_display->ready()) return false;
@@ -1182,10 +1206,8 @@ public:
         }
         if (card.visualType == ScreenVisualType::ACTION) {
 #if FASTBEE_JC_V3_APP
-            // The local camera draws a full-card control, not the generic
-            // 44-pixel action strip. The preview also uses this area to clear.
             if (card.kind == ScreenCardKind::SYSTEM && !strcmp(card.systemActionId, "jc-snapshot"))
-                return screenRectContains(bounds, x, y);
+                return StillLayout(bounds).hit(x, y) != Camera::JcStill::Button::None;
 #endif
 #if FASTBEE_ENABLE_VOICE_CHAT
             if (card.kind == ScreenCardKind::SYSTEM && !strcmp(card.systemActionId, "voice-chat")) {
@@ -1249,6 +1271,12 @@ public:
         const auto& card = snapshot.cards[index];
         const PixelRect bounds = cardBounds(snapshot, card);
         int control = 1;
+#if FASTBEE_JC_V3_APP
+        // Reject a release if an in-flight frame changed Cancel into Clear
+        // or the preview expired while the user was touching Retake.
+        if (card.kind == ScreenCardKind::SYSTEM && !strcmp(card.systemActionId, "jc-snapshot"))
+            control = static_cast<int>(StillLayout(bounds).hit(x, y));
+#endif
         if (card.visualType == ScreenVisualType::MOTOR_CONTROL) {
             const ScreenMotorLayout layout{bounds};
             if (screenRectContains(layout.stop(), x, y)) control = 3;
@@ -1724,12 +1752,16 @@ private:
         }
 #if FASTBEE_JC_V3_APP
         if (card.kind == ScreenCardKind::SYSTEM && !strcmp(card.systemActionId, "jc-snapshot")) {
-            const bool pressed = controlPressed(card, rect);
-            const bool showing = Camera::JcStill::pixels() != nullptr;
-            const auto fill = pressed ? blend565(safety.accent, safety.card, 32) : safety.card;
-            canvas.roundedRect(rect.x, rect.y, rect.w, rect.h, 14, fill, safety.accent);
-            const int limit = std::max<int>(0, rect.w - 24);
-            const auto center = [&](const char* label, int y, uint16_t ink, uint8_t scale) {
+            using Camera::JcStill::Button;
+            const StillLayout layout(rect);
+            const auto primary = Camera::JcStill::primary();
+            const auto secondary = Camera::JcStill::secondary();
+            const auto& image = layout.image;
+            const auto& shutter = layout.shutter;
+            canvas.roundedRect(rect.x, rect.y, rect.w, rect.h, 14, safety.card, safety.cardBorder);
+            const auto center = [&](const PixelRect& area, const char* label, int cy,
+                                    uint16_t ink, uint8_t scale) {
+                const int limit = std::max<int>(0, area.w - 12);
                 const char* end = label;
                 int width = canvas.lineWidth(end, limit, scale);
                 if (*end && scale > 1) {
@@ -1737,13 +1769,42 @@ private:
                     scale = 1;
                     width = canvas.lineWidth(end, limit, scale);
                 }
-                canvas.text(rect.x + (rect.w - width) / 2, y, label, ink, limit, scale);
+                canvas.text(area.x + (area.w - width) / 2, cy - 4 * scale, label, ink, limit, scale);
             };
-            center(Camera::JcStill::caption(), rect.y + (showing ? 10 : rect.h / 2 - 24), safety.text, 2);
-            if (showing)
-                canvas.snapshotImage(rect.x + 6, rect.y + 44, rect.w - 12, rect.h - 50);
-            else if (rect.h >= 96)
-                center("仅本机预览 · 8 秒后清除", rect.y + rect.h / 2 + 14, safety.accent, 1);
+            if (Camera::JcStill::pixels()) {
+                canvas.snapshotImage(image.x, image.y, image.w, image.h);
+            } else {
+                const int cy = image.y + image.h / 2;
+                const auto bg = blend565(safety.accent, safety.card, 18);
+                canvas.roundedRect(image.x, image.y, image.w, image.h, 12, bg, safety.cardBorder);
+                const bool icon = image.h >= 150 && image.w >= 170;
+                if (icon) {
+                    const int cx = image.x + image.w / 2;
+                    canvas.roundedRect(cx - 16, cy - 56, 32, 16, 5, safety.accent, safety.accent);
+                    canvas.roundedRect(cx - 42, cy - 48, 84, 56, 10, safety.accent, safety.accent);
+                    canvas.circle(cx, cy - 20, 19, bg, true);
+                    canvas.circle(cx, cy - 20, 13, safety.accent, true);
+                    canvas.circle(cx + 29, cy - 35, 3, bg, true);
+                }
+                center(image, Camera::JcStill::caption(), cy + (icon ? 40 : 0),
+                       primary == Button::Retry ? safety.danger : safety.text, 2);
+            }
+            if (layout.wide)
+                center(shutter, "仅本机预览  8 秒后清除", shutter.y - 27, safety.muted, 1);
+            const auto button = [&](const PixelRect& box, const char* label, bool main) {
+                const bool pressed = controlPressed(card, box);
+                const auto fill = main ? (pressed ? blend565(safety.accent, safety.text, 175) : safety.accent)
+                                       : (pressed ? blend565(safety.accent, safety.card, 52) : safety.card);
+                canvas.roundedRect(box.x, box.y, box.w, box.h, 12, fill, safety.accent);
+                center(box, label, box.y + box.h / 2, main ? textOn565(fill) : safety.text, 2);
+            };
+            if (primary != Button::None)
+                button(shutter, primary == Button::Capture ? "拍照" : primary == Button::Retake ? "重拍" : "重试", true);
+            else
+                center(shutter, secondary == Button::Cancel ? "拍摄中" : "关闭中",
+                       shutter.y + shutter.h / 2, safety.muted, 1);
+            if (secondary != Button::None)
+                button(layout.other, secondary == Button::Clear ? "清除" : "取消", false);
             return;
         }
 #endif

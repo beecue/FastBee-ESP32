@@ -23,12 +23,12 @@ constexpr auto& mode = ov02c10_mipi_2lane_24Minput_1288x728_raw10_10fps;
 constexpr size_t frameBytes = width * height * sizeof(uint16_t);
 using Identity = Boards::JcOv02c10Identity;
 static_assert(frameBytes % 128 == 0);
-enum class State { Idle, Confirm, Configure, Warmup, Wait, Show, Error, Cleanup };
+enum class State { Idle, Configure, Warmup, Wait, Show, Error, Cleanup };
 struct Session {
     State state = State::Idle;
     uint32_t revision = 0, since = 0;
     uint8_t page = 0, address = 0x36;
-    bool confirmVisible = false;
+    bool visible = false, previewShown = false;
     const char* error = nullptr;
     size_t next = 0;
     unsigned retries = 0;
@@ -40,6 +40,9 @@ struct Session {
     uint16_t* frame = nullptr;
 };
 static Session session;
+void event(const char* name) {
+    Serial.printf("JC_V3_STILL_EVENT event=%s\n", name);
+}
 static DRAM_ATTR uint32_t complete;
 static bool IRAM_ATTR finished(esp_cam_ctlr_handle_t, esp_cam_ctlr_trans_t* transaction, void* arg) {
     if (transaction->buffer == static_cast<Session*>(arg)->frame)
@@ -78,11 +81,11 @@ const char* prepare() {
     if (heap_caps_get_free_size(caps) < 2 * frameBytes + 512 * 1024 ||
         heap_caps_get_largest_free_block(caps) < frameBytes + 128 ||
         heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) < 32768)
-        return "拍摄失败 · 可用内存不足";
+        return "可用内存不足";
     const auto result = identify(s.identity, s.address, true);
-    if (result == Identity::Result::Busy) return "相机总线忙 · 请重试";
+    if (result == Identity::Result::Busy) return "相机总线忙";
     if (result == Identity::Result::Mismatch) return "相机型号不匹配";
-    if (result != Identity::Result::Match) return "相机无响应 · 请检查连接";
+    if (result != Identity::Result::Match) return "相机无响应 请检查连接";
     esp_ldo_channel_config_t supply{};
     supply.chan_id = 3;
     supply.voltage_mv = 2500;
@@ -99,7 +102,7 @@ const char* prepare() {
     // fully initialized controller can be deleted before the next try.
     if (esp_cam_new_csi_ctlr(&cfg, &s.csi) != ESP_OK) return "CSI 初始化失败";
     s.frame = static_cast<uint16_t*>(heap_caps_aligned_alloc(128, frameBytes, caps | MALLOC_CAP_DMA));
-    if (!s.frame) return "拍摄失败 · 图像内存不足";
+    if (!s.frame) return "图像内存不足";
     esp_cam_ctlr_evt_cbs_t events{};
     events.on_trans_finished = finished;
     __atomic_store_n(&complete, 0U, __ATOMIC_RELEASE);
@@ -152,6 +155,7 @@ bool release(bool keep) {
 }
 bool fail(uint32_t now, const char* reason) {
     session.error = reason;
+    session.visible = false;
     Serial.printf("JC_V3_STILL_ERROR stage=%u index=%u reason=%s\n",
                   unsigned(session.state), unsigned(session.next), reason);
     session.since = now;
@@ -169,33 +173,68 @@ void reportIdentity() {
 }
 
 bool close() {
+    session.visible = false;
+    session.error = nullptr;
     session.state = release(false) ? State::Idle : State::Cleanup;
     return session.state == State::Idle;
 }
 
-void presented(uint32_t revision, uint8_t page, bool visible) {
-    auto& s = session;
-    s.confirmVisible = visible && s.state == State::Confirm && s.revision == revision && s.page == page;
+Button primary() {
+    switch (session.state) {
+    case State::Idle: return Button::Capture;
+    case State::Show: return Button::Retake;
+    case State::Error: return Button::Retry;
+    case State::Cleanup: return session.retries >= 3 ? Button::Recover : Button::None;
+    default: return Button::None;
+    }
 }
 
-void tap(uint32_t revision, uint8_t page, uint32_t now) {
+Button secondary() {
+    switch (session.state) {
+    case State::Show: return Button::Clear;
+    case State::Configure:
+    case State::Warmup:
+    case State::Wait: return Button::Cancel;
+    default: return Button::None;
+    }
+}
+
+void presented(uint32_t revision, uint8_t page, bool visible) {
     auto& s = session;
-    if (s.state == State::Confirm && s.revision == revision && s.page == page && now - s.since < 5000) {
-        if (!s.confirmVisible || now - s.since < 350) return;
-        if (const char* reason = AudioService::instance().capturing() ? "录音中 · 请稍后拍照" : prepare()) {
-            fail(now, reason);
-            return;
-        }
-        s.since = now;
-        s.state = State::Configure;
-    } else if (s.state == State::Idle || s.state == State::Error) {
-        s.retries = 0;
-        s.confirmVisible = false;
+    if (s.state == State::Idle) {
         s.revision = revision;
         s.page = page;
-        s.since = now;
-        s.state = State::Confirm;
-    } else close();
+    }
+    s.visible = visible && s.revision == revision && s.page == page;
+    if (s.visible && s.state == State::Show && !s.previewShown) {
+        s.previewShown = true;
+        event("shown");
+    }
+}
+
+void tap(Button button, uint32_t revision, uint8_t page, uint32_t now) {
+    auto& s = session;
+    if (!s.visible || revision != s.revision || page != s.page || button == Button::None) return;
+    if (button == secondary() || (button == Button::Recover && primary() == button)) {
+        event(button == Button::Cancel ? "cancel" : button == Button::Clear ? "clear" : "recover");
+        close();
+        return;
+    }
+    // Repeated shutter taps cannot stop a capture. Only the separate cancel
+    // button can do so. A retake first wipes the previous local preview.
+    if (button != primary()) return;
+    s.visible = false;
+    s.previewShown = false;
+    s.since = now;
+    s.retries = 0;
+    s.error = nullptr;
+    if (button == Button::Retake && !close()) return;
+    event(button == Button::Retake ? "retake" : "capture");
+    if (const char* reason = AudioService::instance().capturing() ? "录音中 请稍后拍照" : prepare()) {
+        fail(now, reason);
+        return;
+    }
+    s.state = State::Configure;
 }
 
 bool service(uint32_t revision, uint8_t page, uint32_t now, bool hidden) {
@@ -206,17 +245,26 @@ bool service(uint32_t revision, uint8_t page, uint32_t now, bool hidden) {
         if (age < 500 || s.retries >= 3) return false;
         ++s.retries;
         s.since = now;
-        return close();
+        s.visible = false;
+        if (!release(false)) return s.retries == 3;
+        s.state = s.error ? State::Error : State::Idle;
+        return true;
     }
-    if (hidden || revision != s.revision || page != s.page ||
-        (s.state == State::Show && age >= 8000) ||
-        (s.state == State::Confirm && age >= 5000) || (s.state == State::Error && age >= 3000)) {
+    if (hidden || revision != s.revision || page != s.page) {
+        event("leave");
         close();
         return true;
     }
-    if (s.state == State::Confirm || s.state == State::Show || s.state == State::Error) return false;
-    if (AudioService::instance().capturing()) return fail(now, "录音中 · 已取消拍照");
-    if (age > 3000) return fail(now, s.state == State::Configure ? "相机配置超时" : "等待图像超时");
+    if (s.state == State::Show && age >= 8000) {
+        if (!s.previewShown) return fail(now, "预览未显示 请重试");
+        event("expired");
+        close();
+        return true;
+    }
+    if (s.state == State::Show || s.state == State::Error) return false;
+    if (AudioService::instance().capturing()) return fail(now, "录音中 已取消拍照");
+    if (age > 3000 && s.state != State::Wait)
+        return fail(now, s.state == State::Configure ? "相机配置超时" : "等待图像超时");
     if (s.state == State::Configure) {
         for (unsigned i = 0; i < 6; ++i) {
             if (s.next >= sizeof(mode) / sizeof(mode[0])) return fail(now, "相机配置表错误");
@@ -233,6 +281,7 @@ bool service(uint32_t revision, uint8_t page, uint32_t now, bool hidden) {
                 s.started = true;
                 s.state = State::Warmup;
                 s.since = now;
+                event("stream");
                 break;
             }
             if ((reg.reg == OV02C10_REG_SLEEP_MODE && reg.value != 0) || !send(reg))
@@ -245,15 +294,19 @@ bool service(uint32_t revision, uint8_t page, uint32_t now, bool hidden) {
         frame.buflen = frame.received_size = frameBytes;
         if (esp_cam_ctlr_receive(s.csi, &frame, 0) != ESP_OK) return fail(now, "图像接收请求失败");
         s.state = State::Wait;
+        event("queued");
     } else if (s.state == State::Wait) {
         const auto status = __atomic_load_n(&complete, __ATOMIC_ACQUIRE);
-        if (!status) return false;
+        // A late UI tick must not discard a frame already delivered by DMA.
+        if (!status) return age > 3000 ? fail(now, "等待图像超时") : false;
         if (status != 1U) return fail(now, "相机图像不完整");
         if (!release(true)) return fail(now, "相机关闭失败");
         if (esp_cache_msync(s.frame, frameBytes, ESP_CACHE_MSYNC_FLAG_DIR_M2C) != ESP_OK)
             return fail(now, "图像同步失败");
         s.state = State::Show;
+        s.visible = false;
         s.since = now;
+        event("frame");
         return true;
     }
     return false;
@@ -262,12 +315,11 @@ bool service(uint32_t revision, uint8_t page, uint32_t now, bool hidden) {
 const uint16_t* pixels() { return session.state == State::Show ? session.frame : nullptr; }
 const char* caption() {
     switch (session.state) {
-    case State::Idle: return "点按拍照 · 仅本机";
-    case State::Confirm: return "再次点按确认拍照";
-    case State::Show: return "点按清除 · 8 秒自动清除";
+    case State::Idle: return "本机拍照";
+    case State::Show: return "8 秒后自动清除";
     case State::Error: return session.error;
-    case State::Cleanup: return session.retries < 3 ? "相机正在关闭" : "关闭未确认 · 点按重试";
-    default: return "正在拍摄 · 点按取消";
+    case State::Cleanup: return session.retries < 3 ? "相机正在关闭" : "相机关闭未确认";
+    default: return "正在拍摄";
     }
 }
 } // namespace FastBee::Camera::JcStill
