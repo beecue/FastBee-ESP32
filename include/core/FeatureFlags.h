@@ -642,6 +642,16 @@
 #define FASTBEE_USE_PSRAM 1
 #endif
 
+// Both renderers share the same bounded image and local editing path.
+#if FASTBEE_ENABLE_SCREEN_UI && FASTBEE_USE_PSRAM && __has_include("sdkconfig.h")
+#include "sdkconfig.h"
+#endif
+#if FASTBEE_ENABLE_SCREEN_UI && FASTBEE_USE_PSRAM && (CONFIG_IDF_TARGET_ESP32S3 || CONFIG_IDF_TARGET_ESP32P4)
+#define FASTBEE_SCREEN_DESKTOP_EDIT 1
+#else
+#define FASTBEE_SCREEN_DESKTOP_EDIT 0
+#endif
+
 // Optional custom desktop builds only. Screen enablement still belongs to screenPanel.
 #ifndef FASTBEE_SCREEN_LVGL
 #define FASTBEE_SCREEN_LVGL 0

@@ -10,6 +10,10 @@
 
 #include "core/ScreenPanelManager.h"
 #include "core/ScreenPanelMigration.h"
+#if FASTBEE_SCREEN_DESKTOP_EDIT
+#include "screen/ScreenPhotoConfig.h"
+#include "screen/DesktopEditConfig.h"
+#endif
 #include "utils/CheckedText.h"
 
 #include <LittleFS.h>
@@ -1044,13 +1048,14 @@ void ScreenPanelManager::makeDefaultConfig(JsonDocument& out) {
 namespace {
 
 struct PanelLayoutSize {
+    size_t photoBytes = 0;
     size_t pages = 0;
     size_t cards = 0;
     size_t history = 0;
     size_t series = 0;
 
     size_t bytes() const {
-        return pages * sizeof(ScreenPanelPageSnapshot) + cards * sizeof(ScreenPanelCardSnapshot) +
+        return photoBytes + pages * sizeof(ScreenPanelPageSnapshot) + cards * sizeof(ScreenPanelCardSnapshot) +
                history * sizeof(ScreenPanelHistoryPoint) + series * sizeof(ScreenPanelBarValue);
     }
 
@@ -1060,6 +1065,12 @@ struct PanelLayoutSize {
         pages = layout.size();
         for (JsonObjectConst page : layout) {
             if (page.isNull()) return false;
+#if FASTBEE_SCREEN_DESKTOP_EDIT
+            if (!page["photo"].isUnbound()) {
+                if (photoBytes) return false;
+                photoBytes = FastBee::Screen::ScreenPhoto::COUNT * sizeof(uint16_t);
+            }
+#endif
             for (JsonObjectConst card : page["cards"].as<JsonArrayConst>()) {
                 if (card.isNull() || ++cards > ScreenPanelSnapshot::MAX_CARDS) return false;
                 if (!strcmp(card["historyMode"] | "none", "recent10"))
@@ -1072,6 +1083,10 @@ struct PanelLayoutSize {
         return true;
     }
 };
+
+#if FASTBEE_SCREEN_DESKTOP_EDIT
+using FastBee::Screen::readPhoto;
+#endif
 
 bool reservePanelLayout(ScreenPanelStorage& storage, size_t bytes) {
     if (!bytes) return false;
@@ -1111,8 +1126,21 @@ bool rebuildPanelLayout(ScreenPanelSnapshot& out, JsonArrayConst pages) {
     auto* series = size.series ? new (cursor) ScreenPanelBarValue[size.series]{} : nullptr;
     cursor += size.series * sizeof(ScreenPanelBarValue);
     next.pages = {new (cursor) ScreenPanelPageSnapshot[size.pages]{}, size.pages};
+#if FASTBEE_SCREEN_DESKTOP_EDIT
+    cursor += size.pages * sizeof(ScreenPanelPageSnapshot);
+    uint8_t pageIndex = 0;
+#endif
     size_t index = 0;
     for (JsonObjectConst page : pages) {
+#if FASTBEE_SCREEN_DESKTOP_EDIT
+        if (!page["photo"].isUnbound()) {
+            auto* pixels = new (cursor) uint16_t[FastBee::Screen::ScreenPhoto::COUNT];
+            if (!readPhoto(page["photo"], pixels)) return false;
+            next.photo = pixels;
+            next.photoPage = pageIndex;
+        }
+        ++pageIndex;
+#endif
         for (JsonObjectConst card : page["cards"].as<JsonArrayConst>()) {
             auto& entry = next.cards[index++];
             if (!strcmp(card["historyMode"] | "none", "recent10")) {
@@ -1212,7 +1240,27 @@ ScreenPanelManager::LayoutRead ScreenPanelManager::loadConfigFile(
         !envelope["config"].is<JsonObjectConst>()) return LayoutRead::CORRUPT;
     // A newer storage format or a failed normalization must not be migrated
     // backwards from an older backup, even when that backup is readable.
+#if FASTBEE_SCREEN_DESKTOP_EDIT
+    if (envelope["storageVersion"] == 2) {
+        uint32_t id;
+        if (!readPhoto(envelope["photo"], nullptr, &id)) return LayoutRead::CORRUPT;
+        bool found = false;
+        for (JsonObject page : envelope["config"]["pages"].as<JsonArray>()) {
+            if (page["photo"].isUnbound()) continue;
+            if (found || !page["photo"].is<uint32_t>() || page["photo"] != id) return LayoutRead::CORRUPT;
+            page["photo"].set(envelope["photo"]);
+            if (envelope.overflowed()) return LayoutRead::UNAVAILABLE;
+            found = true;
+        }
+        if (!found) return LayoutRead::CORRUPT;
+    } else
+#endif
     if (envelope["storageVersion"] != 1) return LayoutRead::UNAVAILABLE;
+    else {
+        if (!envelope["photo"].isUnbound()) return LayoutRead::CORRUPT;
+        for (JsonObjectConst page : envelope["config"]["pages"].as<JsonArrayConst>())
+            if (!page["photo"].isUnbound()) return LayoutRead::CORRUPT;
+    }
     revision = envelope["revision"].as<uint32_t>();
     if (!revision) return LayoutRead::CORRUPT;
     JsonDocument normalized;
@@ -1426,6 +1474,9 @@ bool ScreenPanelManager::validateConfig(JsonVariantConst submitted,
     String cardIds[ScreenPanelSnapshot::MAX_CARDS];
     size_t pageCount = 0;
     size_t cardCount = 0;
+#if FASTBEE_SCREEN_DESKTOP_EDIT
+    bool hasPhoto = false;
+#endif
 #if FASTBEE_JC_V3_APP
     bool snapshotButton = false;
 #endif
@@ -1433,7 +1484,7 @@ bool ScreenPanelManager::validateConfig(JsonVariantConst submitted,
         const String pagePath = String("config.pages[") + pageCount + "]";
         const char* const pageKeys[] = {"id", "title", "layoutId", "layoutMode",
                                         "logicalWidth", "logicalHeight", "rotation",
-                                        "themeId", "background", "palette", "pixelArt", "cards"};
+                                        "themeId", "background", "palette", "pixelArt", "photo", "cards"};
         if (!onlyKeys(page, pageKeys, pagePath, error) ||
             !boundedString(page["id"], 40, true, pagePath + ".id", error) ||
             !boundedString(page["title"], 64, true, pagePath + ".title", error)) return false;
@@ -1487,6 +1538,19 @@ bool ScreenPanelManager::validateConfig(JsonVariantConst submitted,
         normalizedPage["rotation"] = rotation;
         if (!normalizePanelPalette(page, normalizedPage, pagePath, error)) return false;
         if (!normalizePanelArt(page, normalizedPage, pagePath, error)) return false;
+        if (!page["photo"].isUnbound()) {
+#if FASTBEE_SCREEN_DESKTOP_EDIT
+            if (hasPhoto || !readPhoto(page["photo"])) {
+                error = pagePath + ".photo requires one 48x32 RGB background per layout";
+                return false;
+            }
+            normalizedPage["photo"].set(page["photo"]);
+            hasPhoto = true;
+#else
+            error = pagePath + ".photo requires a P4 or S3 screen with PSRAM";
+            return false;
+#endif
+        }
         if (!page["themeId"].isNull()) {
             if (!page["themeId"].is<const char*>() ||
                 !FastBee::Screen::isKnownScreenThemeId(page["themeId"].as<String>().c_str())) {
@@ -2111,8 +2175,13 @@ bool ScreenPanelManager::validateCandidate(JsonVariantConst submitted, JsonDocum
     wrapper["touchUiMigration"] = 2;
     wrapper["revision"] = revision() + 1;
     wrapper["config"] = nullptr;
+    size_t assetBytes = 0;
+#if FASTBEE_SCREEN_DESKTOP_EDIT
+    for (JsonObjectConst page : normalized["pages"].as<JsonArrayConst>())
+        if (!page["photo"].isUnbound()) assetBytes = 19;  // ,"photo": + up to ten decimal digits
+#endif
     if (wrapper.overflowed() || normalized.overflowed() ||
-        measureJson(wrapper) - 4 + measureJson(normalized) > MAX_CONFIG_BYTES) {
+        measureJson(wrapper) - 4 + measureJson(normalized) + assetBytes > MAX_CONFIG_BYTES) {
         error = "Screen panel storage capacity exceeded";
         return false;
     }
@@ -2215,49 +2284,114 @@ ScreenPanelManager::SaveResult ScreenPanelManager::saveConfig(
     return SaveResult::SAVED;
 }
 
-bool ScreenPanelManager::queueSetting(const String& key, uint32_t value, String& error) {
+bool ScreenPanelManager::queueSetting(const String& key, uint32_t value, String& error,
+                                       const FastBee::Screen::AppSwap* move) {
     const bool valid = (key == "brightnessPercent" && value <= 100) ||
         (key == "idleSleepSeconds" && value <= 86400) ||
         (key == "touchBeepEnabled" && value <= 1) ||
         (key == "controlConfirmIdleSeconds" && value >= 15 && value <= 600);
-    if (!valid) { error = "Invalid screen setting"; return false; }
+#if FASTBEE_SCREEN_DESKTOP_EDIT
+    using FastBee::Screen::EditResult;
+    const bool accepted = move ? key.isEmpty() && move->revision : valid;
+#else
+    const bool accepted = valid && !move;
+#endif
+    if (!accepted) {
+        error = "Invalid screen setting";
+        return false;
+    }
 #if defined(ARDUINO_ARCH_ESP32)
     struct PendingSettings {
         SemaphoreHandle_t mutex = xSemaphoreCreateMutex();
         TaskHandle_t task = nullptr;
         uint32_t revision = 0, changedAt = 0;
+#if FASTBEE_SCREEN_DESKTOP_EDIT
+        FastBee::Screen::AppSwap swap{};
+#endif
         int brightness = -1, sleep = -1, beep = -1, confirmIdle = -1;
     };
     static PendingSettings pending;
     if (!pending.mutex || xSemaphoreTake(pending.mutex, 0) != pdTRUE) { error = "Screen settings busy"; return false; }
-    if (pending.revision != revision()) { pending.brightness = -1; pending.sleep = -1; pending.beep = -1; pending.confirmIdle = -1; }
-    pending.revision = revision(); pending.changedAt = millis();
-    if (key == "brightnessPercent") pending.brightness = value;
-    else if (key == "idleSleepSeconds") pending.sleep = value;
-    else if (key == "touchBeepEnabled") pending.beep = value;
-    else pending.confirmIdle = value;
+#if FASTBEE_SCREEN_DESKTOP_EDIT
+    // Never coalesce edits with pending settings, or advance an edit to a
+    // revision it did not preview. Busy keeps the draft for explicit retry.
+    if ((move && pending.task) || pending.swap.revision) {
+        xSemaphoreGive(pending.mutex);
+        error = "Screen settings busy";
+        return false;
+    }
+    if (move) {
+        pending.swap = *move;
+        pending.revision = move->revision;
+        _editResult.store(EditResult::Pending);
+    } else
+#endif
+    {
+        if (pending.revision != revision()) {
+            pending.brightness = pending.sleep = pending.beep = pending.confirmIdle = -1;
+        }
+        pending.revision = revision();
+        pending.changedAt = millis();
+        if (key == "brightnessPercent") pending.brightness = value;
+        else if (key == "idleSleepSeconds") pending.sleep = value;
+        else if (key == "touchBeepEnabled") pending.beep = value;
+        else pending.confirmIdle = value;
+    }
     if (!pending.task) {
         auto save = [](void* arg) {
             auto& job = *static_cast<PendingSettings*>(arg);
             for (;;) {
                 vTaskDelay(pdMS_TO_TICKS(100));
                 if (xSemaphoreTake(job.mutex, pdMS_TO_TICKS(100)) != pdTRUE) continue;
+#if FASTBEE_SCREEN_DESKTOP_EDIT
+                if (job.swap.revision) {
+                    const auto swap = job.swap;
+                    xSemaphoreGive(job.mutex);
+                    auto& manager = ScreenPanelManager::instance();
+                    EditResult result = EditResult::Failed;
+                    // Destroy the JSON and String before deleting this FreeRTOS task.
+                    {
+                        JsonDocument config;
+                        uint32_t actual;
+                        bool persisted;
+                        String reason;
+                        if (manager.copyConfig(config, actual, persisted)) {
+                            if (actual != swap.revision) result = EditResult::Conflict;
+                            else if (FastBee::Screen::applyAppSwap(config, swap)) {
+                                const auto status = manager.saveConfig(config.as<JsonVariantConst>(), actual, reason);
+                                if (status == SaveResult::SAVED) result = EditResult::Saved;
+                                if (status == SaveResult::REVISION_CONFLICT) result = EditResult::Conflict;
+                            }
+                        }
+                    }
+                    xSemaphoreTake(job.mutex, portMAX_DELAY);
+                    job.swap = {};
+                    job.task = nullptr;
+                    manager._editResult.store(result);
+                    xSemaphoreGive(job.mutex);
+                    vTaskDelete(nullptr);
+                    return;
+                }
+#endif
                 if (millis() - job.changedAt < 2000U) { xSemaphoreGive(job.mutex); continue; }
                 const int brightness = job.brightness, sleep = job.sleep, beep = job.beep, confirmIdle = job.confirmIdle;
                 const uint32_t expected = job.revision;
                 job.brightness = -1; job.sleep = -1; job.beep = -1; job.confirmIdle = -1;
                 xSemaphoreGive(job.mutex);
-                JsonDocument config; uint32_t actual; bool persisted; String saveError;
-                auto& manager = ScreenPanelManager::instance();
-                bool saved = manager.copyConfig(config, actual, persisted) && actual == expected;
-                if (saved) {
-                    if (brightness >= 0) config["settings"]["brightnessPercent"] = brightness;
-                    if (sleep >= 0) config["settings"]["idleSleepSeconds"] = sleep;
-                    if (beep >= 0) config["settings"]["touchBeepEnabled"] = beep != 0;
-                    if (confirmIdle >= 0) config["settings"]["controlConfirmIdleSeconds"] = confirmIdle;
-                    saved = manager.saveConfig(config.as<JsonVariantConst>(), expected, saveError) == SaveResult::SAVED;
-                }
-                if (!saved) manager.reportApplication(false, false, saveError.isEmpty() ? "SCREEN_SETTING_REVISION_CONFLICT" : saveError);
+                const bool saved = [=]() {
+                    JsonDocument config; uint32_t actual; bool persisted; String saveError;
+                    auto& manager = ScreenPanelManager::instance();
+                    bool saved = manager.copyConfig(config, actual, persisted) && actual == expected;
+                    if (saved) {
+                        if (brightness >= 0) config["settings"]["brightnessPercent"] = brightness;
+                        if (sleep >= 0) config["settings"]["idleSleepSeconds"] = sleep;
+                        if (beep >= 0) config["settings"]["touchBeepEnabled"] = beep != 0;
+                        if (confirmIdle >= 0) config["settings"]["controlConfirmIdleSeconds"] = confirmIdle;
+                        saved = manager.saveConfig(config.as<JsonVariantConst>(), expected, saveError) == SaveResult::SAVED;
+                    }
+                    if (!saved) manager.reportApplication(false, false, saveError.isEmpty() ? "SCREEN_SETTING_REVISION_CONFLICT" : saveError);
+                    return saved;
+                }();
                 xSemaphoreTake(job.mutex, portMAX_DELAY);
                 if (job.brightness < 0 && job.sleep < 0 && job.beep < 0 && job.confirmIdle < 0) {
                     job.task = nullptr; xSemaphoreGive(job.mutex); vTaskDelete(nullptr); return;
@@ -2268,6 +2402,12 @@ bool ScreenPanelManager::queueSetting(const String& key, uint32_t value, String&
             }
         };
         if (xTaskCreate(save, "screen_settings", 6144, &pending, 1, &pending.task) != pdPASS) {
+#if FASTBEE_SCREEN_DESKTOP_EDIT
+            if (move) {
+                pending.swap = {};
+                _editResult.store(EditResult::Failed);
+            }
+#endif
             pending.task = nullptr; pending.brightness = -1; pending.sleep = -1; pending.beep = -1; pending.confirmIdle = -1;
             xSemaphoreGive(pending.mutex); error = "Screen settings worker unavailable"; return false;
         }
@@ -2285,6 +2425,18 @@ bool ScreenPanelManager::writeEnvelope(JsonVariantConst config,
     envelope["touchUiMigration"] = 2;
     envelope["revision"] = revision;
     envelope["config"].set(config);
+#if FASTBEE_SCREEN_DESKTOP_EDIT
+    // One atomic rename covers both the resource and its page reference.
+    // V1 readers reject V2 before attempting a migration.
+    for (JsonObject page : envelope["config"]["pages"].as<JsonArray>()) {
+        if (page["photo"].isUnbound()) continue;
+        uint32_t id;
+        if (!envelope["photo"].isUnbound() || !readPhoto(page["photo"], nullptr, &id)) return false;
+        envelope["storageVersion"] = 2;
+        envelope["photo"].set(page["photo"]);
+        page["photo"] = id;
+    }
+#endif
     if (envelope.overflowed() || measureJson(envelope) > MAX_CONFIG_BYTES) return false;
 
     const String path = CONFIG_FILE;
@@ -2369,6 +2521,8 @@ void ScreenPanelManager::appendCapabilities(JsonObject out) const {
 #endif
     FastBee::setFixedJsonField(out, "canvas", true);
     FastBee::setFixedJsonField(out, "palette", FASTBEE_ENABLE_SCREEN_UI != 0);
+    FastBee::setFixedJsonField(out, "photo", FASTBEE_SCREEN_DESKTOP_EDIT != 0);
+    FastBee::setFixedJsonField(out, "desktopEdit", FASTBEE_SCREEN_DESKTOP_EDIT != 0);
     FastBee::setFixedJsonField(out, "pixelArt", FASTBEE_ENABLE_SCREEN_UI != 0);
     FastBee::setFixedJsonField(out, "motorControls", FASTBEE_ENABLE_MODBUS != 0);
     FastBee::setFixedJsonField(out, "touchSettings", true);
@@ -2925,6 +3079,11 @@ bool ScreenPanelManager::getSnapshotImpl(ScreenPanelSnapshot& out,
             if (cache._layout.overflowed()) return false;
         } else if (deserializeJson(cache._layout, input.configJson.c_str(), input.configJson.length())) return false;
         if (!rebuildPanelLayout(out, cache._layout["pages"].as<JsonArrayConst>())) return false;
+#if FASTBEE_SCREEN_DESKTOP_EDIT
+        // Only the manager needs the original bytes for subsequent API reads.
+        // The render cache keeps the 3 KiB decoded slice, not a second base64 copy.
+        if (out.photo) cache._layout["pages"][out.photoPage].remove("photo");
+#endif
         out.revision = input.revision;
         out.brightnessPercent = cache._layout["settings"]["brightnessPercent"] | 70;
         out.idleSleepSeconds = cache._layout["settings"]["idleSleepSeconds"] | 120;
@@ -3024,6 +3183,7 @@ bool ScreenPanelManager::getSnapshotImpl(ScreenPanelSnapshot& out,
             overlayPanelPalette(config["settings"]["palette"], pageOut.palette);
             overlayPanelPalette(page["palette"], pageOut.palette);
             decodePanelPixelArt(page["pixelArt"], pageOut.pixelArt);
+            pageOut.canvas = !strcmp(page["layoutMode"] | "template", "canvas");
             copyText(pageOut.title, String(page["title"] | ""));
             copyText(pageOut.layoutId, String(page["layoutId"] | "mixed-grid"));
             copyText(pageOut.themeId,

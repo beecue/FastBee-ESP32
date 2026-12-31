@@ -115,14 +115,11 @@
     width:48%; min-height:56px; aspect-ratio:auto; border:0; cursor:pointer; color:white; text-shadow:0 1px 3px #000;
 }
 .sp-align { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px; }
-.sp-align button::before { content:""; width:18px; height:18px; background:linear-gradient(currentColor,currentColor) left center/2px 100%, linear-gradient(currentColor,currentColor) 5px 3px/13px 4px, linear-gradient(currentColor,currentColor) 5px 11px/8px 4px; background-repeat:no-repeat; }
-.sp-align button:nth-child(3n+2)::before { background-position:center,center 3px,center 11px; }
-.sp-align button:nth-child(3n)::before { transform:scaleX(-1); }
-.sp-align button:nth-child(n+4)::before { rotate:90deg; }
+.sp-align button { padding:0; font-size:12px; }
 .sp-grid-settings { margin-top:14px; border-top:1px solid var(--border); }
 #sp-grid-switch { width:100%; padding:8px 0; display:flex; justify-content:space-between; align-items:center; border:0; color:inherit; background:transparent; font-size:13px; cursor:pointer; }
-#sp-grid-switch::after { content:""; width:36px; height:20px; border-radius:12px; background:radial-gradient(circle at 10px, var(--bg-card) 7px,transparent 8px) var(--text-tertiary); }
-#sp-grid-switch[aria-pressed=true]::after { background-color:var(--primary); transform:scaleX(-1); }
+#sp-grid-switch::after { content:"关"; }
+#sp-grid-switch[aria-pressed=true]::after { content:"开"; color:var(--primary); }
 .sp-more { position:relative; }
 .sp-more summary { list-style:none; cursor:pointer; }
 .sp-more summary::-webkit-details-marker { display:none; }
@@ -229,7 +226,6 @@
     border-radius: 12px;
     color: var(--sp-text);
     background: var(--sp-surface);
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
     container-type: size;
 }
 
@@ -332,9 +328,9 @@
     background: #7e8996;
 }
 
-.sp-status-dot.is-on { background: #38b779; box-shadow: 0 0 0 3px #38b7792e, 0 0 7px #38b77959; }
-.sp-status-dot.is-off { background: #f05c67; box-shadow: 0 0 0 3px #f05c672e, 0 0 7px #f05c6759; }
-.sp-status-dot.is-pending { background: #d99a24; box-shadow: 0 0 0 3px #d99a242e, 0 0 7px #d99a2459; }
+.sp-status-dot.is-on { background: #38b779; }
+.sp-status-dot.is-off { background: #f05c67; }
+.sp-status-dot.is-pending { background: #d99a24; }
 
 .sp-gauge-track { position:absolute; left:50%; top:53%; transform:translate(-50%,-50%); width:48cqmin; aspect-ratio:1; border:1px solid var(--sp-muted); border-radius:50%; }
 .sp-gauge-fill { position:absolute; top:50%; left:50%; height:2px; width:46%; background:var(--sp-accent); transform-origin:left center; }
@@ -499,7 +495,7 @@
     aspect-ratio:1;
     border:0;
     border-top-left-radius:8px;
-    background:linear-gradient(135deg, transparent 40%, var(--text-inverse) 41% 46%, transparent 47% 59%, var(--text-inverse) 60% 65%, transparent 66%) center/55% 55% no-repeat var(--primary);
+    background:repeating-linear-gradient(135deg,var(--primary) 0 5px,var(--text-inverse) 5px 6px);
     cursor:nwse-resize;
     touch-action:none;
     display:none;
@@ -671,9 +667,10 @@
 .sp-color-row { display:grid; grid-template-columns:4em 36px minmax(0,1fr); align-items:center; gap:6px; margin:8px 0; }
 #sp-colors .sp-color-row input { min-width:0; width:100%; }
 #sp-colors .sp-color-row input[type=color] { width:36px; padding:1px; }
-.sp-pixel-bg,.sp-pixel-badge { position:absolute; pointer-events:none; image-rendering:pixelated; background:var(--sp-accent); mask-size:100% 100%; }
-.sp-pixel-bg { left:0; top:0; width:100%; }
-.sp-pixel-badge { right:12%; top:6%; width:16px; height:16px; }
+.sp-pixel-bg,.sp-pixel-badge { image-rendering:pixelated; background:var(--sp-accent); mask-size:100% 100%; }
+.sp-pixel-bg,.sp-photo { position:absolute; left:0; top:0; width:100%; pointer-events:none; }
+.sp-photo { height:100%; }
+.sp-pixel-badge { position:absolute; pointer-events:none; right:12%; top:6%; width:16px; height:16px; }
 .sp-edit-tools { display:flex; align-items:center; flex-wrap:wrap; gap:6px; padding:6px 10px; background:var(--bg-card); border-bottom:1px solid var(--border); }
 .sp-edit-tools .fb-btn { padding:0 8px; }
 #sp-zoom { width:auto; min-width:0; margin-left:auto; font-size:12px; height:32px; padding-block:0; }

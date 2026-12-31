@@ -695,6 +695,16 @@ int main(){
         self.assertLess(write_at, publish_at)
         self.assertEqual(save.count("PanelLock lock(_mutex)"), 1)
 
+    def test_photo_pixels_require_explicit_designer_read_and_stay_out_of_managed_snapshots(self):
+        get = braced_block(ROUTE, "void ScreenPanelRouteHandler::handleGetConfig(")
+        self.assertLess(get.index("requireAuth(request)"), get.index('getParamValue(request, "photo", "") != "1"'))
+        self.assertLess(get.index("projectPhoto(config)"), get.index('response["config"].set'))
+        managed = (ROOT / "src/core/ManagedConfigApplyService.cpp").read_text(encoding="utf-8")
+        adapter = braced_block(managed, "class ScreenPanelAdapter final")
+        self.assertIn("projectPhoto(output)", adapter)
+        self.assertIn("restoreLocalPhoto(layout", adapter)
+        self.assertEqual(adapter.count("!resolvePhoto(candidate, layout, revision, error)"), 2)
+
     def test_panel_routes_enforce_read_auth_and_write_developer_mode(self):
         setup = braced_block(
             ROUTE, "void ScreenPanelRouteHandler::setupRoutes(AsyncWebServer* server)"

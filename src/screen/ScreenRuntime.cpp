@@ -1410,6 +1410,25 @@ void runScreenTask() {
             forceRender = true;
         }
 #endif
+#if FASTBEE_SCREEN_DESKTOP_EDIT
+        auto& editor = renderer.editor;
+        if (editor.pending()) {
+            const auto result = ScreenPanelManager::instance().editResult();
+            if (result == EditResult::Saved) {
+                // Keep consuming input until the committed snapshot replaces
+                // the old hit targets, including a contact held across save.
+                if (snapshot->revision != editor.revision) {
+                    gesture.suppressUntilRelease = editor.down;
+                    editor = DesktopEditor{};
+                    forceRender = true;
+                }
+            } else if (result != EditResult::Pending) {
+                editor.result = result;
+                editor.presented = false;
+                forceRender = true;
+            }
+        }
+#endif
         ITouchBackend* touch = device.touch();
         TouchPoint point;
         if (
@@ -1424,6 +1443,25 @@ void runScreenTask() {
             }
 #endif
             lastInteractionMs = now;
+#if FASTBEE_SCREEN_DESKTOP_EDIT
+            if (editor.active() && !sleeping && !gesture.suppressUntilRelease) {
+                // Own the whole contact before mic, repeat, slider, swipe and
+                // action dispatch. A cancelled sample can never commit a drop.
+                const int hit = point.pressed ? renderer.editHit(*snapshot, point.x, point.y) : DesktopEditor::NO_ICON;
+                const int oldTarget = editor.target;
+                const bool cancel = point.cancelled || renderedFaultFlags || renderRetryPending;
+                if (editor.input(point.pressed, hit, cancel)) {
+                    const AppSwap move{editor.revision, static_cast<uint8_t>(editor.page),
+                        static_cast<uint8_t>(editor.source), static_cast<uint8_t>(editor.target)};
+                    String reason;
+                    if (!ScreenPanelManager::instance().queueSetting("", 0, reason, &move))
+                        editor.result = EditResult::Failed;
+                }
+                if (cancel) gesture.suppressUntilRelease = true;
+                if (cancel || oldTarget != editor.target || !point.pressed) forceRender = true;
+            } else
+#endif
+            {
 #if FASTBEE_ENABLE_AUDIO
             // Consume this contact here, before normal taps, swipes and actions.
             // A microphone permission is never granted by a queued system action.
@@ -1673,6 +1711,26 @@ void runScreenTask() {
                     renderer.setPressed(nullptr);
                     forceRender = true;
                 }
+#if FASTBEE_SCREEN_DESKTOP_EDIT
+                if (!gesture.tapCancelled && gesture.slider < 0 && gesture.repeatCard < 0 &&
+                    !confirmationCardId[0] && !renderRetryPending && !renderedFaultFlags &&
+                    gesture.revision == snapshot->revision && gesture.pageIndex == snapshot->activePageIndex &&
+                    now - gesture.startedMs >= DesktopEditor::HOLD_MS &&
+                    !state.refreshRequested.load(std::memory_order_acquire)) {
+                    const int icon = renderer.editHit(*snapshot, gesture.startX, gesture.startY);
+                    if (icon >= 0 && renderer.editHit(*snapshot, point.x, point.y) == icon) {
+                        editor.begin(snapshot->revision, snapshot->activePageIndex, icon);
+                        renderer.setPressed(nullptr);
+                        gesture = TouchGesture{};
+                        controlSession.reset();
+#if FASTBEE_ENABLE_VOICE_CHAT
+                        voiceTouchDown = false;
+#endif
+                        touchFeedback(now);
+                        forceRender = true;
+                    }
+                }
+#endif
                 // Auto-repeat ticks mirror the single-tap ± logic. A repeat
                 // never fires across a cancelled/invalidated gesture or a
                 // pending layout refresh, and one tick per poll keeps the
@@ -1743,6 +1801,7 @@ void runScreenTask() {
                 forceRender = true;
                 state.refreshRequested.store(true, std::memory_order_release);
             }
+            }  // normal contacts outside the desktop editor
         }
 
         // Retry a touch wake after a short tap has already ended. A held
@@ -1851,6 +1910,13 @@ void runScreenTask() {
             }
 #endif
             if (captured) {
+#if FASTBEE_SCREEN_DESKTOP_EDIT
+                if (editor.active() && !editor.pending() && !editor.conflict() &&
+                    !editor.current(snapshot->revision, snapshot->activePageIndex)) {
+                    editor.invalidate();
+                    forceRender = true;
+                }
+#endif
                 snapshotBytes = sizeof(ScreenPanelSnapshot) + snapshot->storage.bytes;
                 if (controlSessionRevision != snapshot->revision) {
                     controlSession.reset(); confirmationCardId[0] = '\0';
@@ -2013,10 +2079,10 @@ void runScreenTask() {
                     if (voiceTurnRevision || renderer.voiceChoiceTicket() || handsRevision || handsNotice) invalidateTurn();
                     renderer.clearVoice();
                 }
-                if (!gesture.down) localAudio.setVoiceCardVisible(voiceVisible && !sleeping &&
+                if (!gesture.down) localAudio.setVoiceCardVisible(voiceVisible && !sleeping && !renderer.editing() &&
                     !renderer.navigationOpen() && !confirmationCardId[0] && device.touch() && device.touch()->ready());
                 const int destination = voiceWakePage(*snapshot, renderer);
-                const bool wakeEligible = destination >= 0 && !gesture.down && !voiceTouchDown &&
+                const bool wakeEligible = destination >= 0 && !renderer.editing() && !gesture.down && !voiceTouchDown &&
                     !handsRevision && !renderer.navigationOpen() &&
                     !confirmationCardId[0] && !renderRetryPending && device.touch() && device.touch()->ready() &&
                     !device.touchError().length() && !renderer.voiceChoiceTicket() &&
@@ -2112,6 +2178,9 @@ void runScreenTask() {
                             snapshotBytes + renderer.bufferBytes() + framebufferBytes, error);
                     } else {
                         renderRetryPending = false;
+#if FASTBEE_SCREEN_DESKTOP_EDIT
+                        editor.presented = editor.active() && !faultFlags && !editor.dragging && !editor.pending();
+#endif
                         confirmationDisplayed = confirmationCardId[0] && !faultFlags;
 #if FASTBEE_JC_V3_APP
                         // A completed display transfer can include the touch fault banner.

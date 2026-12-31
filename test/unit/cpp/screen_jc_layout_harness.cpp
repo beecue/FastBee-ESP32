@@ -162,7 +162,8 @@ int main(int argc, char** argv) {
     assert(argc == 2);
     const std::string mode(argv[1]);
     const bool edited = mode == "edited-save" || mode == "edited-boot";
-    const bool desktop = edited || mode == "desktop-save" || mode == "desktop-boot";
+    const bool photo = mode.substr(0, 6) == "photo-";
+    const bool desktop = photo || edited || mode == "desktop-save" || mode == "desktop-boot";
     const char* envelopeFile = edited ? "edited-envelope.json" : desktop ? "desktop-envelope.json" : "envelope.json";
     const char* path = ScreenPanelManager::CONFIG_FILE;
     JsonDocument input, normalized;
@@ -176,6 +177,114 @@ int main(int argc, char** argv) {
     assert(measureJson(normalized) <= ScreenPanelManager::MAX_CONFIG_BYTES);
     auto& manager = ScreenPanelManager::instance();
     allowPanelNativeRuntimeDependencies() = true;
+    if (photo) {
+        using namespace FastBee::Screen;
+        using Result = ScreenPanelManager::SaveResult;
+        // A deterministic RGB gradient with a bright corner catches row,
+        // channel and crop regressions that a uniform test image would miss.
+        std::string rgb;
+        constexpr char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        for (unsigned y = 0; y < ScreenPhoto::HEIGHT; ++y) {
+            for (unsigned x = 0; x < ScreenPhoto::WIDTH; ++x) {
+                const unsigned r = 22 + x * 3, g = 30 + y * 3, b = 98 + y * 4;
+                const unsigned value = !x && !y ? 0xffffffU : ((r << 16) | (g << 8) | b);
+                for (int shift : {18,12,6,0}) rgb += alphabet[(value >> shift) & 63];
+            }
+        }
+        auto original = readFile("desktop-envelope.json");
+        g_mockFiles[path] = original.c_str();
+        if (mode == "photo-save") {
+            assert(manager.initialize());
+            auto before = g_mockFiles;
+            auto page = input["pages"][4].as<JsonObject>();
+            for (auto bad : {rgb.substr(1), rgb + "/", std::string("=") + rgb.substr(1), std::string(1, '\0') + rgb.substr(1)}) {
+                page["photo"] = bad;
+                assert(manager.saveConfig(input.as<JsonVariantConst>(), 2, error) == Result::INVALID_CONFIG);
+                assert(g_mockFiles == before);
+            }
+            page["photo"] = rgb;
+            input["pages"][0]["photo"] = rgb;
+            assert(manager.saveConfig(input.as<JsonVariantConst>(), 2, error) == Result::INVALID_CONFIG);
+            assert(g_mockFiles == before);
+            input["pages"][0].remove("photo");
+            const auto first = page["cards"][0]["rect"]["x"].as<int>();
+            const auto second = page["cards"][1]["rect"]["x"].as<int>();
+            std::string binding = page["cards"][0]["pageId"].as<std::string>();
+            assert(!applyAppSwap(input, {2,4,0,0}) && !applyAppSwap(input, {2,4,0,99}));
+            assert(!applyAppSwap(input, {2,0,0,1}));
+            assert(applyAppSwap(input, {2,4,0,1}));
+            assert(first != second && page["cards"][0]["rect"]["x"] == second && page["cards"][1]["rect"]["x"] == first);
+            assert(page["cards"][0]["pageId"] == binding);
+            assert(manager.saveConfig(input.as<JsonVariantConst>(), 1, error) == Result::REVISION_CONFLICT);
+            assert(g_mockFiles == before);
+            if (manager.saveConfig(input.as<JsonVariantConst>(), 2, error) != Result::SAVED) {
+                fprintf(stderr, "photo save: %s (%zu bytes)\n", error.c_str(), measureJson(input));
+                return 10;
+            }
+            const auto& saved = g_mockFiles.at(path);
+            JsonDocument stored;
+            assert(!deserializeJson(stored, saved.c_str(), saved.length()));
+            assert(stored["storageVersion"] == 2 && stored["photo"] == rgb);
+            assert(stored["config"]["pages"][4]["photo"].is<uint32_t>());
+            std::ofstream output("photo-envelope.json", std::ios::binary);
+            output.write(saved.c_str(), saved.length());
+            output.close();
+            assert(output);
+            return 0;
+        }
+        auto saved = readFile("photo-envelope.json");
+        g_mockFiles[String(path) + ".bak"] = original.c_str();
+        const bool corrupt = mode == "photo-corrupt";
+        if (corrupt) saved.at(saved.find(rgb)) = 'A';  // valid syntax, different pixels
+        g_mockFiles[path] = saved.c_str();
+        auto before = g_mockFiles;
+        assert(manager.initialize());
+        uint32_t revision;
+        bool persisted;
+        JsonDocument loaded;
+        assert(manager.copyConfig(loaded, revision, persisted) && persisted);
+        assert(revision == (corrupt ? 2U : 3U) && g_mockFiles == before);
+        ScreenPanelSnapshot snapshot;
+        ScreenPanelSnapshotCache cache;
+        assert(manager.getActiveSnapshot(snapshot, cache));
+        if (corrupt) {
+            assert(!snapshot.photo && loaded["pages"][4]["photo"].isUnbound());
+            return 0;
+        }
+        assert(loaded["pages"][4]["photo"] == rgb);
+        JsonDocument projected(loaded);
+        assert(projectPhoto(projected) && projected["pages"][4]["photo"].is<uint32_t>());
+        assert(measureJson(projected) + 6000 < measureJson(loaded));
+        for (const char* fault : {"omit", "rename", "wrong", "inject"}) {
+            JsonDocument invalid(projected);
+            auto page = invalid["pages"][4].as<JsonObject>();
+            if (!strcmp(fault, "omit")) page.remove("photo");
+            if (!strcmp(fault, "rename")) page["id"] = "other";
+            if (!strcmp(fault, "wrong")) page["photo"] = page["photo"].as<uint32_t>() + 1;
+            if (!strcmp(fault, "inject")) page["photo"] = rgb;
+            assert(!restoreLocalPhoto(invalid, loaded.as<JsonVariantConst>()));
+        }
+        assert(restoreLocalPhoto(projected, loaded.as<JsonVariantConst>()));
+        assert(projected.as<JsonVariantConst>() == loaded.as<JsonVariantConst>());
+        assert(loaded["pages"][4]["cards"][0]["rect"]["x"] == input["pages"][4]["cards"][1]["rect"]["x"]);
+        assert(snapshot.photoPage == 4 && snapshot.pages[4].canvas && snapshot.photo);
+        const auto* pixels = snapshot.photo;
+        assert(pixels[0] == 0x9cd3 && pixels[1] == 0x0887);
+        // Last pixel is RGB(163, 123, 222) before the desktop dimming.
+        assert(pixels[ScreenPhoto::COUNT - 1] == 0x6250);
+#ifdef FASTBEE_TEST_JC_RASTER
+        renderPage(snapshot, "photo");
+        renderPage(snapshot, "photo-edit", true);
+        renderPage(snapshot, "photo-recheck");
+        assert(readFile("photo.rgb") == readFile("photo-recheck.rgb"));
+        assert(readFile("photo.rgb") != readFile("photo-edit.rgb"));
+#endif
+        assert(manager.getActiveSnapshot(snapshot, cache) && snapshot.photo == pixels && cache.rebuildCount() == 1);
+        loaded["pages"][4].remove("photo");
+        assert(manager.saveConfig(loaded.as<JsonVariantConst>(), 3, error) == Result::SAVED);
+        assert(manager.getActiveSnapshot(snapshot, cache) && !snapshot.photo);
+        return 0;
+    }
     if (mode == "edited-save") {
         using Result = ScreenPanelManager::SaveResult;
         g_mockFiles[path] = readFile("desktop-envelope.json").c_str();

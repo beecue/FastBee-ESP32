@@ -2,6 +2,7 @@
 
 #include <Arduino.h>
 #include <ArduinoJson.h>
+#include "screen/DesktopEditor.h"
 #include <array>
 #include <atomic>
 #include <memory>
@@ -122,6 +123,7 @@ struct ScreenPanelPageSnapshot {
     uint16_t logicalHeight = 480;
     uint16_t firstCard = 0;
     uint8_t cardCount = 0;
+    bool canvas = false;
     uint16_t rotation = 0;
 };
 
@@ -208,6 +210,8 @@ struct ScreenPanelSnapshot {
     ScreenPanelSlice<ScreenPanelPageSnapshot, MAX_PAGES> pages{};
     std::array<std::array<char, 41>, MAX_BOTTOM_NAV_PAGES> bottomNavPageIds{};
     ScreenPanelSlice<ScreenPanelCardSnapshot, MAX_CARDS> cards{};
+    uint8_t photoPage = UINT8_MAX;
+    const uint16_t* photo = nullptr;  // Owned by storage, only allocated for a configured page.
     ScreenPanelStorage storage;
 };
 
@@ -267,7 +271,9 @@ public:
 #if FASTBEE_ENABLE_VOICE_CHAT
     bool voiceRuleTarget(const char* ref, char (&binding)[97]) const;
 #endif
-    bool queueSetting(const String& key, uint32_t value, String& error);
+    bool queueSetting(const String& key, uint32_t value, String& error,
+                      const FastBee::Screen::AppSwap* move = nullptr);
+    FastBee::Screen::EditResult editResult() const { return _editResult.load(); }
     void notifyRestartSaveFailure();
     bool consumeRestartWithoutHistorySave();
     bool setActivePage(const String& pageId);
@@ -304,6 +310,7 @@ private:
     bool _recoveredFromBackup = false;
     bool _applied = false;
     bool _restartRequired = false;
+    std::atomic<FastBee::Screen::EditResult> _editResult{FastBee::Screen::EditResult::Idle};
     uint32_t _revision = 1;
     bool readLayoutLocked(String& text) const;
     mutable String _configJson;  // Only cached while the screen worker is live.

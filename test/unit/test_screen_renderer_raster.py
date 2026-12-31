@@ -158,6 +158,10 @@ fs.writeFileSync('edited.json', JSON.stringify(h.sanitizeConfig(edited)));
                                         encoding="utf-8", errors="replace", timeout=20)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("JC desktop revision=2 cards=21", result.stdout)
+            for mode in ("photo-save", "photo-boot", "photo-corrupt"):
+                check = subprocess.run([str(binary), mode], cwd=work, env=env, capture_output=True,
+                                       text=True, encoding="utf8", errors="replace", timeout=20)
+                self.assertEqual(check.returncode, 0, mode + ": " + check.stdout + check.stderr)
             for mode in ("edited-save", "edited-boot"):
                 result = subprocess.run([str(binary), mode], cwd=work, env=env, capture_output=True,
                                         text=True, encoding="utf8", errors="replace", timeout=20)
@@ -206,7 +210,7 @@ fs.writeFileSync('edited.json', JSON.stringify(h.sanitizeConfig(edited)));
                 save_rgb_png(evidence / (name + "-host.png"), 1024, 600, rgb)
             self.assertEqual(len(frames), len(pages))
             if v3:
-                for name in ["apps", *("apps-" + page for page in pages)]:
+                for name in ["apps", "photo", "photo-edit", *("apps-" + page for page in pages)]:
                     rgb = (work / (name + ".rgb")).read_bytes()
                     self.assertEqual(len(rgb), 1024 * 600 * 3)
                     self.assertNotIn(rgb, frames, name)
@@ -473,6 +477,9 @@ HARNESS = r'''
 #undef malloc
 #undef free
 #include <u8g2.h>
+#define FASTBEE_SCREEN_DESKTOP_EDIT 1
+#include "screen/ScreenPhoto.h"
+#include "screen/DesktopEditor.h"
 #include "screen/ScreenGeometry.h"
 #include "screen/ScreenInteraction.h"
 #include "screen/StripeChangeCache.h"
@@ -1172,6 +1179,45 @@ void desktop(int count = 7) {
         assert(renderer.hitTest(s,r.x+r.w/2,r.y+r.h/2)==i);
     }
     const auto pixels=raster<largefont::StripeRenderer,W,H>(s,16);
+    // Only canvas app shortcuts are editable. Normal controls, templates,
+    // interrupted gestures and stale revisions must never trigger a commit.
+    using Editor = FastBee::Screen::DesktopEditor;
+    auto first = renderer.cardBounds(s, s.cards[0]);
+    auto second = renderer.cardBounds(s, s.cards[1]);
+    assert(renderer.editHit(s,first.x+2,first.y+2)==Editor::NO_ICON);
+    page.canvas=true;
+    assert(renderer.editHit(s,first.x+2,first.y+2)==0);
+    assert(renderer.editHit(s,second.x+2,second.y+2)==1);
+    s.cards[1].kind=ScreenCardKind::SYSTEM;
+    assert(renderer.editHit(s,second.x+2,second.y+2)==Editor::NO_ICON);
+    s.cards[1].kind=ScreenCardKind::PAGE_LINK;
+    auto& ed=renderer.editor;
+    ed.begin(s.revision,0,0);
+    assert(!ed.input(true,1,false) && !ed.input(false,-1,false) && ed.target==1);
+    assert(renderer.render(s,nullptr,error));
+    assert(s.cards[0].rect.x!=s.cards[1].rect.x && renderer.cardBounds(s,s.cards[0]).x==first.x);
+    const int save=renderer.editHit(s,W-2,H-2), cancel=renderer.editHit(s,2,H-2);
+    assert(save==Editor::SAVE && cancel==Editor::CANCEL);
+    assert(!ed.input(true,save,false) && !ed.input(false,-1,false)); // not presented
+    ed.presented=true;
+    assert(!ed.input(true,save,false) && !ed.input(false,-1,true)); // interrupted
+    assert(!ed.input(true,save,false) && !ed.input(true,0,false) && !ed.input(false,-1,false));
+    assert(!ed.input(true,save,false) && ed.input(false,-1,false) && ed.pending());
+    assert(!ed.input(true,save,false) && !ed.input(false,-1,false));
+    ed.result=FastBee::Screen::EditResult::Failed;
+    ed.invalidate();
+    ed.presented=true;
+    assert(!ed.input(true,save,false) && !ed.input(false,-1,false) && ed.target==1);
+    assert(!ed.input(true,cancel,false) && !ed.input(false,-1,false) && !ed.active());
+    std::array<uint16_t,FastBee::Screen::ScreenPhoto::COUNT> photo{};
+    for (size_t i=0; i<photo.size(); ++i) photo[i]=static_cast<uint16_t>(i*37);
+    s.photo=photo.data(); s.photoPage=0;
+    const auto colored=raster<largefont::StripeRenderer,W,H>(s,7);
+    assert(colored!=pixels);
+    equalPixels(colored,raster<largefont::StripeRenderer,W,H>(s,H),"photo",7);
+    s.photoPage=1;
+    equalPixels(pixels,raster<largefont::StripeRenderer,W,H>(s,7),"photo-other",7);
+    s.photo=nullptr;
     equalPixels(pixels,raster<largefont::StripeRenderer,W,H>(s,H),"desktop",H);
     equalPixels(pixels,raster<largefont::StripeRenderer,W,H>(s,7),"desktop",7);
     if (W==320) equalPixels(raster<optimized::StripeRenderer,W,H>(s,H),

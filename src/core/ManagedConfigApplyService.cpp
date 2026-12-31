@@ -27,6 +27,9 @@
 #endif
 #include "core/RuntimeFeatureManager.h"
 #include "core/ScreenPanelManager.h"
+#if FASTBEE_SCREEN_DESKTOP_EDIT
+#include "screen/ScreenPhotoConfig.h"
+#endif
 #include "core/AiConfig.h"
 #include "network/ManagedNetworkConfigValidation.h"
 #include "network/NetworkManager.h"
@@ -998,17 +1001,49 @@ protected:
             error = "CONFIG_READ_FAILED";
             return false;
         }
+#if FASTBEE_SCREEN_DESKTOP_EDIT
+        return FastBee::Screen::projectPhoto(output);
+#else
         return !output.overflowed();
+#endif
     }
 
+#if FASTBEE_SCREEN_DESKTOP_EDIT
+    bool resolvePhoto(JsonVariantConst input, JsonDocument& layout, uint32_t& revision, String& error) {
+        JsonDocument current;
+        bool persisted;
+        if (!ScreenPanelManager::instance().copyConfig(current, revision, persisted) || !layout.set(input)) {
+            error = "CONFIG_READ_FAILED";
+            return false;
+        }
+        if (!FastBee::Screen::restoreLocalPhoto(layout, current.as<JsonVariantConst>())) {
+            error = "SCREEN_LOCAL_BACKGROUND_REQUIRED";
+            return false;
+        }
+        return true;
+    }
+#endif
+
     bool validateSection(JsonVariantConst candidate, String& error) override {
+#if FASTBEE_SCREEN_DESKTOP_EDIT
+        JsonDocument layout;
+        uint32_t revision;
+        if (!resolvePhoto(candidate, layout, revision, error)) return false;
+        candidate = layout.as<JsonVariantConst>();
+#endif
         JsonDocument normalized;
         return ScreenPanelManager::instance().validateCandidate(candidate, normalized, error);
     }
 
     ManagedAdapterApplyResult applySection(JsonVariantConst candidate, String& error) override {
-        const auto saved = ScreenPanelManager::instance().saveConfig(candidate,
-                ScreenPanelManager::instance().revision(), error);
+        uint32_t revision = ScreenPanelManager::instance().revision();
+#if FASTBEE_SCREEN_DESKTOP_EDIT
+        JsonDocument layout;
+        if (!resolvePhoto(candidate, layout, revision, error))
+            return {ManagedAdapterApplyStatus::SaveFailed, false, error};
+        candidate = layout.as<JsonVariantConst>();
+#endif
+        const auto saved = ScreenPanelManager::instance().saveConfig(candidate, revision, error);
         if (saved != ScreenPanelManager::SaveResult::SAVED) {
             if (error.isEmpty()) error = saved == ScreenPanelManager::SaveResult::REVISION_CONFLICT
                 ? "CONFIG_REVISION_CONFLICT" : "SAVE_FAILED";

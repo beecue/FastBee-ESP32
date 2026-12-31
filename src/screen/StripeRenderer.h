@@ -19,6 +19,8 @@
 #endif
 #include "screen/ScreenBackend.h"
 #include "screen/ScreenGeometry.h"
+#include "screen/ScreenPhoto.h"
+#include "screen/DesktopEditor.h"
 #include "screen/ScreenInteraction.h"
 #include "screen/StripeChangeCache.h"
 #include "screen/WeatherStatusText.h"
@@ -590,6 +592,38 @@ public:
 #endif
     uint16_t width() const { return _width; }
     uint16_t height() const { return _height; }
+#if FASTBEE_SCREEN_DESKTOP_EDIT
+    DesktopEditor editor;
+
+    int editHit(const ScreenPanelSnapshot& snapshot, uint16_t x, uint16_t y) const {
+        if (_width < 200 || _height < 160 || x >= _width || y >= _height ||
+            snapshot.activePageIndex >= snapshot.pageCount || _navigationOpen) return DesktopEditor::NO_ICON;
+        if (y >= contentHeight()) {
+            if (x < _width / 4) return DesktopEditor::CANCEL;
+            if (x >= _width * 3 / 4) return DesktopEditor::SAVE;
+            return DesktopEditor::NO_ICON;
+        }
+        const auto& page = snapshot.pages[snapshot.activePageIndex];
+        if (!page.canvas) return DesktopEditor::NO_ICON;
+        const int hit = hitTest(snapshot, x, y);
+        if (hit < 0) return DesktopEditor::NO_ICON;
+        const auto& card = snapshot.cards[hit];
+        if (card.kind != ScreenCardKind::PAGE_LINK || !appIcon(card.iconId)) return DesktopEditor::NO_ICON;
+        if (!editor.active()) {
+            bool other = false;
+            for (int i = page.firstCard; i < page.firstCard + page.cardCount && i < snapshot.cardCount; ++i) {
+                const auto& peer = snapshot.cards[i];
+                if (i != hit && peer.kind == ScreenCardKind::PAGE_LINK && peer.interactive && appIcon(peer.iconId))
+                    other = true;
+            }
+            if (!other) return DesktopEditor::NO_ICON;
+        }
+        return hit - page.firstCard;
+    }
+    bool editing() const { return editor.active(); }
+#else
+    bool editing() const { return false; }
+#endif
     void invalidate() { _stripeCache.invalidate(); }
 #if FASTBEE_BOARD_OSPTEK_4PRO
     bool setPictureBrightness(uint8_t percent) {
@@ -773,7 +807,7 @@ public:
 #if FASTBEE_SCREEN_LVGL
         if (apps && wallpaper) {
             _desktop.prepare(_buffer, _width, _lines, pageIndex, millis(),
-                             !faultFlags && !_pressedCard[0] && !_navigationOpen &&
+                             !faultFlags && !_pressedCard[0] && !_navigationOpen && !editing() &&
                              !(confirmationCardId && confirmationCardId[0]));
         } else {
             _desktop.end();
@@ -782,6 +816,11 @@ public:
         for (uint16_t stripeY = 0; stripeY < _height; stripeY += _lines) {
             const uint16_t stripeHeight = std::min<uint16_t>(_lines, _height - stripeY);
             StripeCanvas canvas(_buffer, _width, _height, stripeY, stripeHeight);
+#if FASTBEE_SCREEN_DESKTOP_EDIT
+            if (page && snapshot.photo && snapshot.photoPage == pageIndex) {
+                ScreenPhoto::paint(snapshot.photo, _buffer, _width, _height, stripeY, stripeHeight);
+            } else
+#endif
             if (dark && (wallpaper || apps)) {
                 canvas.landscape(palette.background, lake);
             } else if (gradient) {
@@ -789,7 +828,10 @@ public:
             } else {
                 canvas.clear(palette.background);
             }
-            drawBackgroundDecoration(canvas, background, palette);
+#if FASTBEE_SCREEN_DESKTOP_EDIT
+            if (!snapshot.photo || snapshot.photoPage != pageIndex)
+#endif
+                drawBackgroundDecoration(canvas, background, palette);
 #if FASTBEE_ENABLE_SD_BACKGROUND
             if (page) _background.paint(_buffer, size_t(_width) * stripeY, size_t(_width) * stripeHeight);
 #endif
@@ -807,6 +849,9 @@ public:
 #endif
             // Neither an imported palette nor a page menu may obscure a
             // confirmation prompt or the indication of a failed touch panel.
+#if FASTBEE_SCREEN_DESKTOP_EDIT
+            if (editing()) drawEditBar(canvas, safety);
+#endif
             if (_navigationOpen) drawPageMenu(canvas, snapshot, safety);
             if (confirmationCardId && confirmationCardId[0])
                 drawConfirmation(canvas, snapshot, confirmationCardId, safety);
@@ -1350,6 +1395,25 @@ private:
         }
     }
 
+#if FASTBEE_SCREEN_DESKTOP_EDIT
+    void drawEditBar(StripeCanvas& canvas, const Palette& p) const {
+        const int y = contentHeight(), w = _width / 4;
+        if (!canvas.intersectsRows(y, _height)) return;
+        canvas.fillRect(0, y, _width, _height - y, p.card);
+        canvas.line(0, y, _width - 1, y, p.cardBorder);
+        auto label = [&](int center, int width, const char* text, uint16_t color) {
+            const char* cursor = text;
+            const int len = canvas.lineWidth(cursor, width, 1);
+            canvas.text(center - len / 2, y + 29, text, color, width, 1);
+        };
+        label(w / 2, w, "取消", editor.pending() ? p.muted : p.text);
+        label(_width - w / 2, w, "保存", editor.canSave() ? p.accent : p.muted);
+        const char* hint = editor.conflict() ? "布局已变更" : editor.pending() ? "保存中" :
+            editor.result == EditResult::Failed ? "保存失败" : editor.target >= 0 ? "交换位置" : "选择另一图标";
+        label(_width / 2, _width / 2, hint, editor.conflict() || editor.result == EditResult::Failed ? p.warning : p.text);
+    }
+#endif
+
     void drawPage(StripeCanvas& canvas, const ScreenPanelSnapshot& snapshot,
                   const ScreenPanelPageSnapshot& page,
                   const Palette& palette, const Palette& safety) const {
@@ -1358,8 +1422,26 @@ private:
         for (uint8_t offset = 0; offset < page.cardCount; ++offset) {
             const size_t index = page.firstCard + offset;
             if (index >= snapshot.cardCount) break;
-            drawCard(canvas, snapshot.cards[index], mapRect(snapshot.cards[index].rect, page),
-                     palette, safety);
+            size_t slot = index;
+#if FASTBEE_SCREEN_DESKTOP_EDIT
+            const bool draft = editing() && !editor.conflict() &&
+                editor.current(snapshot.revision, snapshot.activePageIndex);
+            if (draft && editor.target >= 0 && editor.target < page.cardCount && editor.source < page.cardCount) {
+                if (offset == editor.source) slot = page.firstCard + editor.target;
+                if (offset == editor.target) slot = page.firstCard + editor.source;
+            }
+#endif
+            const auto rect = mapRect(snapshot.cards[slot].rect, page);
+            drawCard(canvas, snapshot.cards[index], rect, palette, safety);
+#if FASTBEE_SCREEN_DESKTOP_EDIT
+            if (draft && (offset == editor.source || offset == editor.target)) {
+                const auto ink = offset == editor.source ? safety.accent : safety.warning;
+                canvas.fillRect(rect.x, rect.y, rect.w, 3, ink);
+                canvas.fillRect(rect.x, rect.y + rect.h - 3, rect.w, 3, ink);
+                canvas.fillRect(rect.x, rect.y, 3, rect.h, ink);
+                canvas.fillRect(rect.x + rect.w - 3, rect.y, 3, rect.h, ink);
+            }
+#endif
         }
         if (_height > 104) {
             const int16_t top = contentHeight();

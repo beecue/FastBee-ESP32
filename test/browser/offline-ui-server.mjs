@@ -463,12 +463,21 @@ function responseFor(pathname, searchParams = new URLSearchParams(), targetProfi
       return { success: true, data: screenWeatherPublic() };
     case '/api/screen-panel/weather/refresh':
       return { success: true, data: { pending: false, preview: weatherPreview() } };
-    case '/api/screen-panel/config':
+    case '/api/screen-panel/config': {
+      const config = structuredClone(screenPanelConfig);
+      if (searchParams.get('photo') !== '1') {
+        for (const page of config.pages) {
+          if (typeof page.photo !== 'string') continue;
+          let id = 2166136261;
+          for (const char of page.photo) id = Math.imul(id ^ char.charCodeAt(0), 16777619);
+          page.photo = id >>> 0;
+        }
+      }
       return {
         success: true,
         data: {
           revision: screenPanelRevision,
-          config: structuredClone(screenPanelConfig),
+          config,
           capabilities: {
             maxPages: 8, maxCards: 24, maxCardsPerPage: 12,
             displays: [structuredClone(displayPeripheral)],
@@ -476,6 +485,7 @@ function responseFor(pathname, searchParams = new URLSearchParams(), targetProfi
           application: { status: 'running', appliedRevision: screenPanelRevision, pendingRestart: false },
         },
       };
+    }
     case '/api/screen-panel/choices': {
       const items = [
         { id: 'weather.' + screenWeather.id, sourceRef: 'weather.' + screenWeather.id, label: '天气', kind: 'weather', type: 'weather', unit: '°C', group: 'remote', available: screenWeather.enabled },

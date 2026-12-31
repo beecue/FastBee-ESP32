@@ -23,7 +23,7 @@ from test_sensor_publication import definition
 
 SIGNATURES = (
     ("void appendPanelClock(", 4),
-    ("void ScreenPanelManager::appendCapabilities(", 38),
+    ("void ScreenPanelManager::appendCapabilities(", 40),
     ("void ScreenPanelManager::appendApplication(", 13),
     ("void ScreenPanelManager::appendState(", 70),
 )
@@ -33,6 +33,8 @@ DISPLAY_CAPABILITIES = (
     '    out["canvas"] = true;',
     '''    out["canvas"] = true;
     out["palette"] = FASTBEE_ENABLE_SCREEN_UI != 0;
+    out["photo"] = FASTBEE_SCREEN_DESKTOP_EDIT != 0;
+    out["desktopEdit"] = FASTBEE_SCREEN_DESKTOP_EDIT != 0;
     out["pixelArt"] = FASTBEE_ENABLE_SCREEN_UI != 0;''')
 
 # Permit only these exact additions in the source-shape check.
@@ -162,6 +164,7 @@ class ScreenResponseFixedJsonTests(unittest.TestCase):
                 "-DARDUINOJSON_ENABLE_ARDUINO_STRING=0", "-DARDUINOJSON_ENABLE_STD_STRING=1",
                 "-DARDUINOJSON_ENABLE_ARDUINO_STREAM=0",
                 "-DFASTBEE_ENABLE_SCREEN_UI=" + str(screen_ui),
+                "-DFASTBEE_SCREEN_DESKTOP_EDIT=" + str(int(osptek or jc)),
                 "-DFASTBEE_ENABLE_AUDIO=" + str(audio),
                 "-DFASTBEE_BOARD_OSPTEK_4PRO=" + str(osptek),
                 "-DFASTBEE_JC_V3_APP=" + str(jc),

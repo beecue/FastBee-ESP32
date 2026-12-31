@@ -346,7 +346,7 @@ int main(){
     def test_wake_touch_is_consumed_and_slider_drag_saves_once(self):
         runtime = (ROOT / 'src/screen/ScreenRuntime.cpp').read_text(encoding='utf-8')
         touch = runtime[runtime.rindex('ITouchBackend* touch = device.touch();'):]
-        chain = touch[touch.index('if (sleeping) {'):touch.index('\n        }\n\n        // Retry a touch wake')]
+        chain = touch[touch.index('if (sleeping) {'):touch.index('\n            }  // normal contacts outside the desktop editor')]
         retry = touch[touch.index('if (touchWakePending && sleeping &&'):touch.index('const bool requestedRefresh')]
         chain += '\n' + retry
         # Include the production post-poll invalidation, so consumed refresh
@@ -784,15 +784,97 @@ for(unsigned direction=0;direction<2;++direction){
         self.assertIn('screenRectContains(layout.stop(), x, y)', runtime)
         self.assertIn('if (pageTab >= 0)', runtime)
 
+    def test_long_press_consumes_control_contact_and_needs_separate_save(self):
+        runtime = (ROOT / 'src/screen/ScreenRuntime.cpp').read_text(encoding='utf-8')
+        hold = 'if (!gesture.tapCancelled && gesture.slider < 0 && gesture.repeatCard < 0'
+        capture = 'if (editor.active() && !sleeping && !gesture.suppressUntilRelease)'
+        self.assertLess(runtime.index(capture), runtime.index('const bool startMic ='))
+        self.assertLess(runtime.index(capture), runtime.index('if (gesture.slider >= 0 && now'))
+        def branch(marker):
+            start = runtime.index(marker)
+            return runtime[start:runtime.index('{', start)] + block(runtime, marker)
+        self.compile_run(r'''
+#include <Arduino.h>
+#include <atomic>
+#include <cassert>
+#include "screen/DesktopEditor.h"
+using namespace FastBee::Screen;
+struct TouchGesture {
+    bool tapCancelled=false, suppressUntilRelease=false;
+    int slider=-1,repeatCard=-1,startX=0,startY=0,pageIndex=2;
+    uint32_t revision=6,startedMs=0xffffff00U;
+};
+struct ScreenPanelManager {
+    static ScreenPanelManager& instance(){static ScreenPanelManager m;return m;}
+    int writes=0;
+    bool queueSetting(const String&,unsigned,String&,const AppSwap* move){
+        ++writes;
+        assert(move->revision==6 && move->page==2 && move->source==0 && move->target==1);
+        return true;
+    }
+};
+int main(){
+    struct View{uint32_t revision=6;int activePageIndex=2;}view;
+    auto* snapshot=&view;
+    struct Renderer {
+        int editHit(View&,int x,int){return x;} // 0/1 app slots, -1 output control
+        void setPressed(const char*){}
+    }renderer;
+    struct Session{void reset(){}}controlSession;
+    struct State{std::atomic<bool> refreshRequested{false};}state;
+    auto touchFeedback=[](uint32_t){};
+    bool sleeping=false,renderRetryPending=false,renderedFaultFlags=false,forceRender=false;
+    char confirmationCardId[10]{};
+    TouchGesture gesture;
+    DesktopEditor editor;
+    struct Point{int x,y;bool pressed,cancelled;};
+    unsigned normal=0;
+    auto poll=[&](Point point,uint32_t now){
+        CAPTURE else {
+            ++normal;
+            HOLD
+        }
+    };
+    const auto start=gesture.startedMs;
+    poll({0,0,true,false},start+749);
+    assert(!editor.active());
+    state.refreshRequested=true;
+    poll({0,0,true,false},start+800);
+    assert(!editor.active());
+    state.refreshRequested=false;
+    gesture.tapCancelled=true;
+    poll({0,0,true,false},start+800);
+    assert(!editor.active());
+    gesture.tapCancelled=false;
+    poll({0,0,true,false},start+800);
+    assert(editor.active() && editor.dragging && normal==4);
+    auto& manager=ScreenPanelManager::instance();
+    poll({-1,0,true,false},800);
+    poll({1,0,true,false},820);
+    poll({-1,0,false,false},840);
+    assert(editor.target==1 && manager.writes==0 && normal==4);
+    editor.presented=true;
+    poll({DesktopEditor::SAVE,0,true,false},860);
+    poll({-1,0,false,false},880);
+    assert(manager.writes==1 && editor.pending() && normal==4);
+    poll({-1,0,true,false},910);
+    poll({-1,0,false,false},920);
+    assert(manager.writes==1 && normal==4);
+}
+'''.replace('CAPTURE', branch(capture)).replace('HOLD', branch(hold)), [ROOT / 'test/mocks', ROOT / 'include'])
+
     def test_settings_coalesce_conflicts_failures_and_worker_restart(self):
         manager = (ROOT / 'src/core/ScreenPanelManager.cpp').read_text(encoding='utf-8')
-        production = 'bool ScreenPanelManager::queueSetting(const String& key, uint32_t value, String& error)' + block(manager, 'bool ScreenPanelManager::queueSetting(')
+        production = 'bool ScreenPanelManager::queueSetting(const String& key, uint32_t value, String& error, const FastBee::Screen::AppSwap* move)' + block(manager, 'bool ScreenPanelManager::queueSetting(')
         json = next((ROOT / '.pio/libdeps').glob('*/ArduinoJson/src/ArduinoJson.h')).parent
         self.compile_run(r'''
 #include <ArduinoJson.h>
 #include <Arduino.h>
 #include <cassert>
 #include <functional>
+#include <atomic>
+#include "screen/DesktopEditConfig.h"
+#define FASTBEE_SCREEN_DESKTOP_EDIT 1
 #define ARDUINO_ARCH_ESP32 1
 using SemaphoreHandle_t=void*;using TaskHandle_t=void*;
 constexpr int pdTRUE=1,pdPASS=1,portMAX_DELAY=0;
@@ -808,7 +890,8 @@ void vTaskDelete(void*){}
 int xTaskCreate(void(*f)(void*),const char*,int,void* a,int,void** h){if(failTask)return 0;worker=f;workerArg=a;*h=reinterpret_cast<void*>(1);return 1;}
 class ScreenPanelManager {
 public:
-enum class SaveResult{SAVED,STORAGE_ERROR};
+enum class SaveResult{SAVED,STORAGE_ERROR,REVISION_CONFLICT};
+std::atomic<FastBee::Screen::EditResult> _editResult{FastBee::Screen::EditResult::Idle};
 unsigned rev=1,saves=0,errors=0;bool failSave=false;JsonDocument config;
 std::function<void()> duringSave;
 static ScreenPanelManager& instance(){static ScreenPanelManager m;return m;}
@@ -816,7 +899,7 @@ unsigned revision(){return rev;}
 bool copyConfig(JsonDocument& d,uint32_t& r,bool& p){d.set(config);r=rev;p=true;return true;}
 SaveResult saveConfig(JsonVariantConst d,unsigned expected,String& e){assert(expected==rev);++saves;if(duringSave){auto f=duringSave;duringSave=nullptr;f();}if(failSave){e="disk failed";return SaveResult::STORAGE_ERROR;}config.set(d);++rev;return SaveResult::SAVED;}
 void reportApplication(bool,bool,const String&){++errors;}
-bool queueSetting(const String&,uint32_t,String&);
+bool queueSetting(const String&,uint32_t,String&,const FastBee::Screen::AppSwap* = nullptr);
 };
 PRODUCTION
 int main(){auto& m=ScreenPanelManager::instance();String error;
@@ -833,13 +916,47 @@ int main(){auto& m=ScreenPanelManager::instance();String error;
  assert(!m.queueSetting("controlConfirmIdleSeconds",14,error));assert(!m.queueSetting("controlConfirmIdleSeconds",601,error));
  assert(m.queueSetting("controlConfirmIdleSeconds",30,error));worker(workerArg);
  assert(m.config["settings"]["brightnessPercent"]==0&&m.config["settings"]["touchBeepEnabled"]==true&&m.config["settings"]["controlConfirmIdleSeconds"]==30);
+ using namespace FastBee::Screen;
+ auto page=m.config["pages"].to<JsonArray>().add<JsonObject>();
+ page["layoutMode"]="canvas";
+ for(int i=0;i<2;i++){
+   auto card=page["cards"][i].to<JsonObject>();
+   card["kind"]="page-link"; card["iconId"]=i?"app-home":"app-line";
+   auto rect=card["rect"].to<JsonObject>();
+   rect["x"]=i*80; rect["y"]=0; rect["w"]=72; rect["h"]=72;
+ }
+ AppSwap move{m.rev,0,0,1};
+ assert(m.queueSetting("brightnessPercent",70,error));
+ assert(!m.queueSetting("",0,error,&move));
+ worker(workerArg);
+ const auto initial=m.saves;
+ assert(m.queueSetting("",0,error,&move)); // stale preview, no implicit retry
+ worker(workerArg);
+ assert(m._editResult==EditResult::Conflict&&m.saves==initial);
+ move.revision=m.rev;
+ failTask=true;
+ assert(!m.queueSetting("",0,error,&move));
+ failTask=false;
+ assert(m._editResult==EditResult::Failed&&m.saves==initial);
+ assert(m.queueSetting("",0,error,&move));
+ assert(!m.queueSetting("",0,error,&move)&&!m.queueSetting("brightnessPercent",80,error));
+ m.failSave=true;worker(workerArg);
+ assert(m._editResult==EditResult::Failed&&m.config["pages"][0]["cards"][0]["rect"]["x"]==0);
+ m.failSave=false;
+ assert(m.queueSetting("",0,error,&move));
+ move.target=0; // the queued operation owns a copy
+ worker(workerArg);
+ assert(m._editResult==EditResult::Saved&&m.saves==initial+2);
+ assert(m.config["pages"][0]["cards"][0]["rect"]["x"]==80);
+ assert(m.config["pages"][0]["cards"][0]["iconId"]=="app-line");
+ assert(m.config["settings"]["brightnessPercent"]==70);
 }
-'''.replace('PRODUCTION', production), [ROOT / 'test/mocks', json])
+'''.replace('PRODUCTION', production), [ROOT / 'test/mocks', ROOT / 'include', json])
 
     def test_plus_minus_hold_auto_repeat(self):
         runtime = (ROOT / 'src/screen/ScreenRuntime.cpp').read_text(encoding='utf-8')
         touch = runtime[runtime.rindex('ITouchBackend* touch = device.touch();'):]
-        chain = touch[touch.index('if (sleeping) {'):touch.index('\n        }\n\n        // Retry a touch wake')]
+        chain = touch[touch.index('if (sleeping) {'):touch.index('\n            }  // normal contacts outside the desktop editor')]
         retry = touch[touch.index('if (touchWakePending && sleeping &&'):touch.index('const bool requestedRefresh')]
         chain = slider_handler(runtime) + chain + '\n' + retry
         refresh = touch[touch.index('const bool requestedRefresh'):]

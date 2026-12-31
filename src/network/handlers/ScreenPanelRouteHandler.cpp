@@ -13,6 +13,9 @@
 #endif
 #if FASTBEE_ENABLE_SCREEN_PANEL
 #include "core/ScreenPanelManager.h"
+#if FASTBEE_SCREEN_DESKTOP_EDIT
+#include "screen/ScreenPhotoConfig.h"
+#endif
 #endif
 #include "network/WebHandlerContext.h"
 #include "network/handlers/HandlerUtils.h"
@@ -191,6 +194,12 @@ void ScreenPanelRouteHandler::handleGetConfig(
         return;
     }
 
+#if FASTBEE_SCREEN_DESKTOP_EDIT
+    if (_ctx->getParamValue(request, "photo", "") != "1" && !FastBee::Screen::projectPhoto(config)) {
+        _ctx->sendError(request, 503, "Screen background is unavailable");
+        return;
+    }
+#endif
     JsonDocument response;
     response["revision"] = revision;
     response["persisted"] = persisted;

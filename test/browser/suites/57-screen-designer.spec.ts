@@ -82,7 +82,7 @@ async function open(page: Page, pages: object[] = []) {
   await page.route(/\/api\/screen-panel\/(config|state)(?:\?|$)/, async route => {
     if (route.request().method() !== 'GET') return route.continue();
     const response = await route.fetch(), json = await response.json();
-    json.data.capabilities = { ...json.data.capabilities, palette: true, pixelArt: true };
+    json.data.capabilities = { ...json.data.capabilities, palette: true, pixelArt: true, photo: true };
     if (json.data.items) {
       json.data.items[temp].value = '24.8';
       Object.assign(json.data.items, {
@@ -425,6 +425,83 @@ test('WEB-PANEL-DESIGN-11 三种预设只创建可撤销的草稿页', async ({ 
     expect(await page.evaluate(() => JSON.stringify((window as any).AppState._spModel.config))).toBe(baseline);
   }
   expect(writes).toEqual([]);
+});
+
+test('WEB-PANEL-DESIGN-14 彩色背景限量上传、回读、撤销及旧设备兼容', async ({ authPage: page }) => {
+  const home = scene('home', '实验室', [room[0]]);
+  home.cards[0].rect = { x: 24, y: 24, w: 212, h: 152 };
+  await open(page, [home]);
+  const writes: string[] = [];
+  page.on('request', req => {
+    if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method())) writes.push(new URL(req.url()).pathname);
+  });
+  await page.locator('#sp-properties-toggle').click();
+  await palette(page);
+  const picker = page.locator('#sp-photo');
+  const png = await page.evaluate(() => {
+    const image = document.createElement('canvas');
+    image.width = 200;
+    image.height = 80;
+    const ctx = image.getContext('2d')!;
+    ctx.fillStyle = '#ff0000';
+    ctx.fillRect(0, 0, 200, 80);
+    ctx.fillStyle = '#0080ff';
+    ctx.fillRect(32, 0, 136, 80);
+    return image.toDataURL().split(',')[1];
+  });
+  await picker.setInputFiles({ name: 'scenery.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64') });
+  const preview = page.locator(canvas + ' > canvas[width="48"]');
+  await expect(preview).toHaveCount(1);
+  expect(await preview.evaluate((el: HTMLCanvasElement) => Array.from(el.getContext('2d')!.getImageData(0,0,1,1).data)))
+    .toEqual([0,77,153,255]);
+  const expected = Buffer.from([0,128,255]).toString('base64').repeat(48 * 32);
+  const photo = () => page.evaluate(() => (window as any).AppState._spModel.config.pages[0].photo);
+  expect(await photo()).toBe(expected);
+  for (const bytes of [Buffer.alloc(32), Buffer.alloc(1024 * 1024 + 1)]) {
+    await picker.setInputFiles({ name: 'bad.png', mimeType: 'image/png', buffer: bytes });
+    await expect(page.locator('#sp-page-message')).toContainText('PNG');
+    expect(await photo()).toBe(expected);
+  }
+  await page.getByRole('button', { name: '删除彩色背景' }).click();
+  await expect(preview).toHaveCount(0);
+  await page.locator('#sp-undo').click();
+  await expect(preview).toHaveCount(1);
+  await page.locator('#sp-page-background').selectOption('lake');
+  await expect(preview).toHaveCount(0);
+  await page.locator('#sp-undo').click();
+  await expect(preview).toHaveCount(1);
+  expect(writes).toEqual([]);
+  await page.locator('#sp-save-config').click();
+  await expect(page.locator('#sp-dirty-state')).toHaveText('已保存');
+  const {data} = await (await page.request.get('/api/screen-panel/config?photo=1')).json();
+  expect(data.config.pages[0].photo).toBe(expected);
+  const compact = await (await page.request.get('/api/screen-panel/config')).json();
+  expect(typeof compact.data.config.pages[0].photo).toBe('number');
+  expect(JSON.stringify(compact)).not.toContain(expected);
+  const readback = page.waitForResponse(res => {
+    const url = new URL(res.url());
+    return url.pathname === '/api/screen-panel/config' && url.searchParams.get('photo') === '1';
+  });
+  await page.locator('#sp-refresh-btn').click();
+  await readback;
+  await expect(preview).toHaveCount(1);
+  expect(writes).toEqual(['/api/screen-panel/config']);
+  // Exercise public controls in both the minified build and the source.
+  const broken = structuredClone(data.config);
+  broken.pages[0].photo = '!' + expected.slice(1);
+  const importDraft = (config: unknown) => page.locator('#sp-import-file').setInputFiles({
+    name: 'desktop.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(config)),
+  });
+  await importDraft(broken);
+  await expect(page.locator('#sp-page-message')).toContainText('彩色背景');
+  await expect(preview).toHaveCount(0);
+  await page.locator('#sp-undo').click();
+  await expect(preview).toHaveCount(1);
+  await page.evaluate(() => { (window as any).AppState._spModel.capabilities.photo = false; });
+  await importDraft(data.config);
+  await expect(page.locator('#sp-page-message')).toContainText('彩色背景');
+  expect(writes).toEqual(['/api/screen-panel/config']);
+  await expect(picker).toHaveCount(0);
 });
 
 test('WEB-PANEL-DESKTOP 应用桌面可编辑、预览只切页、保存后目标不变', async ({ authPage: page }) => {

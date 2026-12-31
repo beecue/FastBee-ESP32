@@ -47,7 +47,7 @@ struct JcMemoryDisplay final : IDisplayBackend {
     bool setBuzzer(bool) override { std::abort(); }
 };
 
-std::vector<uint16_t> renderStripes(const ScreenPanelSnapshot& snapshot, uint8_t lines) {
+std::vector<uint16_t> renderStripes(const ScreenPanelSnapshot& snapshot, uint8_t lines, bool preview = false) {
     PeripheralConfig peripheral;
     initializeDisplayDefaults(peripheral);
     auto& display = peripheral.params.display;
@@ -79,6 +79,13 @@ std::vector<uint16_t> renderStripes(const ScreenPanelSnapshot& snapshot, uint8_t
     assert(memory.pixels == bootFrame);
     memory.rows = 0;
 #endif
+    if (preview) {
+        // The persisted photo fixture has already exchanged slots 0 and 1.
+        assert(renderer.editHit(snapshot, 208, 250) == 1 && renderer.editHit(snapshot, 408, 250) == 0);
+        renderer.editor.begin(snapshot.revision, snapshot.activePageIndex, 0);
+        assert(!renderer.editor.input(true, 1, false) && !renderer.editor.input(false, -1, false));
+        assert(renderer.editor.canSave());
+    }
     assert(renderer.render(snapshot, "", error) && memory.rows == 600);
     const auto& page = snapshot.pages[snapshot.activePageIndex];
     if (!strcmp(page.id, "apps") && !strcmp(page.backgroundPresetId, "lake")) {
@@ -98,10 +105,15 @@ std::vector<uint16_t> renderStripes(const ScreenPanelSnapshot& snapshot, uint8_t
     return std::move(memory.pixels);
 }
 
-void renderPage(const ScreenPanelSnapshot& snapshot, const char* id) {
+void renderPage(const ScreenPanelSnapshot& snapshot, const char* id, bool preview = false) {
     const auto heapBefore = __fastbeeMockHeapUsed;
-    const auto pixels = renderStripes(snapshot, 16);
-    assert(pixels == renderStripes(snapshot, 31));
+    const auto pixels = renderStripes(snapshot, 16, preview);
+    if (preview) {
+        assert(pixels == renderStripes(snapshot, 31, true));
+        assert(pixels != renderStripes(snapshot, 31));
+    } else {
+        assert(pixels == renderStripes(snapshot, 31));
+    }
     assert(heapBefore == __fastbeeMockHeapUsed);
     assert(std::count(pixels.begin(), pixels.end(), pixels.front()) < int(pixels.size()));
     std::vector<uint8_t> rgb(pixels.size() * 3);
