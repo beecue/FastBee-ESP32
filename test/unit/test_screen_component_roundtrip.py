@@ -38,6 +38,34 @@ for(const minified of [false,true]) {
    if(display)assert.equal(loaded.pages[0].cards[0].confirm,false);
    m.config=loaded;assert.deepEqual(plain(app._spValidateConfig(loaded).errors),[],kind+':'+display);
   }
+  // Older editor display names must still resolve through the current rule type.
+  const legacy=h.defaultConfig();
+  legacy.pages[0].cards=['switch','number','action','missing'].map(type=>({
+   kind:'control',id:'control-'+type,display:'legacy',controlRef:'rule.'+type
+  }));
+  assert.deepEqual(plain(h.sanitizeConfig(legacy,m.choices).pages[0].cards.map(c=>c.visualType)),
+   ['switch','number','action','action']);
+  // A cached bar entry can outlive a change to series order. Ignore stale positions,
+  // preserve the current source order and never treat an unknown value as a zero.
+  box.escapeHtml=String;
+  const bar={kind:'bar',id:'bars',sourceRef:'sensor.a',sourceRefs:['sensor.a','sensor.b'],min:0,max:100,precision:1};
+  const a={sourceRef:'sensor.a',quality:'good',value:25};
+  const b={sourceRef:'sensor.b',quality:'good',value:75};
+  m.state={cards:[{id:bar.id,sourceRef:bar.sourceRef,series:[b,a]}],
+   items:{'sensor.a':a,'sensor.b':{...b,value:null}}};
+  const fallback=app._spCardContent(bar);
+  assert.match(fallback,/25\.0 C/);
+  assert.match(fallback,/<strong>--<\/strong>/);
+  assert.doesNotMatch(fallback,/75\.0 C|sp-card-value-row/);
+  m.state.cards[0].series=[a,b];
+  const current=app._spCardContent(bar);
+  assert.match(current,/25\.0 C.*75\.0 C/);
+  for(const kind of ['data','bar','gauge']) {
+   const html=app._spCardContent({...bar,kind,sourceRefs:[]});
+   assert.equal((html.match(/sp-card-value-row/g)||[]).length,1,kind);
+   if(kind==='bar')assert.match(html,/--sp-progress:25\.0%/);
+   if(kind==='gauge')assert.match(html,/sp-gauge-fill/);
+  }
   const keepAwake=h.defaultConfig();
   keepAwake.settings.idleSleepSeconds=0;
   keepAwake.pages[0].layoutMode='canvas';

@@ -300,11 +300,7 @@
                         else if (card.kind === 'motor') { wireKind = 'control'; visualType = 'motor'; }
                         else if (card.kind === 'control') {
                             wireKind = 'control';
-                            if (visualType !== 'switch' && visualType !== 'action' && visualType !== 'number') {
-                                var control = findChoice(choices, card.controlRef);
-                                var controlType = String(control && control.type || '').toLowerCase();
-                                visualType = controlType === 'switch' || controlType === 'number' ? controlType : 'action';
-                            }
+                            if (!controlDisplays.includes(visualType)) visualType = controlDisplay(choices, card.controlRef) || 'action';
                         }
                         else if (card.kind === 'clock' || card.kind === 'weather') wireKind = visualType = card.kind;
                         else if (card.kind === 'page-link') { wireKind = 'page-link'; visualType = 'navigation'; }
@@ -356,7 +352,7 @@
         if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false;
         var keys = Object.keys(a);
         return keys.length === Object.keys(b).length && keys.every(function(key) {
-            return Object.prototype.hasOwnProperty.call(b, key) && configEqual(a[key], b[key]);
+            return Object.hasOwn(b, key) && configEqual(a[key], b[key]);
         });
     }
 
@@ -418,6 +414,23 @@
 
     function findChoice(choices, ref) {
         return choices?.find(item => choiceRef(item) === ref);
+    }
+
+    const controlDisplays = ['switch', 'action', 'number'];
+    function controlDisplay(choices, ref) {
+        const type = String(findChoice(choices, ref)?.type || '').toLowerCase();
+        return controlDisplays.includes(type) ? type : '';
+    }
+
+    // The inspector keeps unavailable references while editing unrelated fields.
+    // Saving still requires a known numeric source for every bar in the series.
+    function validSeries(choices, refs, keepMissing = false) {
+        const first = findChoice(choices, refs[0]);
+        return refs.every((ref, index) => {
+            const item = index ? findChoice(choices, ref) : first;
+            if (!item) return keepMissing;
+            return isNumericChoice(item) && (!first || String(item.unit || '') === String(first.unit || ''));
+        });
     }
 
     function unwrapList(response) {
@@ -856,11 +869,7 @@
                         card.sourceRefs[0] !== card.sourceRef || new Set(card.sourceRefs).size !== card.sourceRefs.length) {
                         errors.push(label + '柱状图最多四项，首项为主来源，不可重复');
                     }
-                    var seriesChoices = card.sourceRefs.map(function(ref) {
-                        return findChoice(model.choices, ref);
-                    });
-                    if (seriesChoices.some(function(choice) { return !isNumericChoice(choice); }) ||
-                        seriesChoices.some(function(choice) { return String(choice?.unit || '') !== String(seriesChoices[0]?.unit || ''); })) {
+                    if (!validSeries(model.choices, card.sourceRefs)) {
                         errors.push(label + '对比需同单位数值');
                     }
                 }
@@ -962,6 +971,7 @@
     }
     var helpers = {
         appIcons, isApp, validPhoto, photoSizes,
+        _spControlDisplay: controlDisplay, _spValidSeries: validSeries,
         hasScreenStyle,
         validHex,
         colorKeys,
@@ -1014,6 +1024,14 @@
     } else {
         AppState._screenPanelModelHelpers = helpers;
     }
+    function rangePercent(value, min, max) {
+        return Number.isFinite(value) && max > min ? clamp((value - min) * 100 / (max - min), 0, 100) : 0;
+    }
+
+    function barTrack(percent) {
+        return '<div class="sp-bar-track"><div class="sp-bar-fill" style="--sp-progress:' + percent.toFixed(1) + '%"></div></div>';
+    }
+
     // Settings share the existing lazy model asset and its helpers.
     function screenElement(id) { return document.getElementById(id); }
     AppState._screenPanelSettingsMethods = {
@@ -1090,30 +1108,27 @@
 
         _spBarSeriesContent(card, state) {
             var choices = this._spEnsureModel().choices;
-            var sources = (card.sourceRefs || []).slice(0, 4);
-            var units = sources.map(function(ref) {
-                var series = (state.series || []).find(function(item) { return item.sourceRef === ref; }) || {};
-                var choice = choices.find(function(item) { return choiceRef(item) === ref; });
-                return String(series.unit !== undefined ? series.unit : choice?.unit || '');
-            });
-            return '<div class="sp-bar-series">' + sources.map((ref, index) => {
-                var series = (state.series || []).find(function(item) { return item.sourceRef === ref; }) || {};
-                var choice = choices.find(function(item) { return choiceRef(item) === ref; });
+            const min = finiteNumber(card.min, 0), max = finiteNumber(card.max, 100);
+            const labels = { good: '正常', stale: '已过期', offline: '离线', error: '错误', unknown: '未知' };
+            let firstUnit;
+            return '<div class="sp-bar-series">' + (card.sourceRefs || []).slice(0, 4).map((ref, index) => {
+                const series = state.series?.find(item => item.sourceRef === ref) || {};
+                const choice = findChoice(choices, ref);
+                const unit = String(series.unit !== undefined ? series.unit : choice?.unit || '');
+                if (!index) firstUnit = unit;
                 var quality = String(series.quality || 'unknown').toLowerCase();
-                var labels = { good: '正常', stale: '已过期', offline: '离线', error: '错误', unknown: '未知' };
-                if (!labels[quality]) quality = 'unknown';
-                var matchingUnit = units[index] === units[0];
+                if (!Object.hasOwn(labels, quality)) quality = 'unknown';
+                var matchingUnit = unit === firstUnit;
                 var value = series.value;
                 var valid = matchingUnit && quality !== 'unknown' && value !== undefined && value !== null &&
                     typeof value !== 'boolean' && String(value).trim() !== '' && Number.isFinite(Number(value));
-                var min = finiteNumber(card.min, 0), max = finiteNumber(card.max, 100);
-                var percent = valid && max > min ? clamp((Number(value) - min) * 100 / (max - min), 0, 100) : 0;
+                var percent = valid ? rangePercent(Number(value), min, max) : 0;
                 var status = matchingUnit ? labels[quality] : '单位不一致';
                 if (matchingUnit && Number(series.updatedMs) > 0) status += ' · T+' + Math.floor((Number(series.updatedMs) >>> 0) / 1000) + 's';
                 return '<div class="sp-bar-series-row" data-quality="' + (matchingUnit ? quality : 'error') + '">' +
                     '<div class="sp-bar-series-label"><span>' + escapeHtml(series.label || choice && choiceLabel(choice) || ref) + '</span><strong>' +
-                    escapeHtml(valid ? this._spFormatValue(value, card.precision) + (units[index] ? ' ' + units[index] : '') : '--') + '</strong></div>' +
-                    '<div class="sp-bar-track"><div class="sp-bar-fill" style="--sp-progress:' + percent.toFixed(1) + '%"></div></div>' +
+                    escapeHtml(valid ? this._spFormatValue(value, card.precision) + (unit ? ' ' + unit : '') : '--') + '</strong></div>' +
+                    barTrack(percent) +
                     '<div class="sp-card-meta">' + escapeHtml(status) + '</div></div>';
             }).join('') + '</div>';
         },
@@ -1129,13 +1144,15 @@
             var titleIcon = card.kind === 'weather' ? '' : cardIconMarkup(card.iconId, escapeHtml) ||
                 (['brightness', 'volume', 'sleep-time', 'confirm-idle', 'buzzer', 'restart'].includes(card.kind) ? '' : this._spIcon(icon));
             var content = '<div class="sp-card-title">' + titleIcon + '<span>' + title + '</span></div>';
-            if (card.kind === 'data') {
+            const series = card.kind === 'bar' && card.sourceRefs?.length;
+            if (!series && ['data', 'gauge', 'bar'].includes(card.kind)) {
                 content += '<div class="sp-card-value-row"><span class="sp-card-value">' + escapeHtml(this._spFormatValue(value, card.precision)) + '</span>' +
                     (unit ? '<span class="sp-card-unit">' + escapeHtml(unit) + '</span>' : '') + '</div>';
-            } else if (card.kind === 'status') {
-                var status = String(state.state !== undefined ? state.state : value !== undefined && value !== null ? value : 'unknown').toLowerCase();
-                var dot = status === 'on' || status === 'true' || status === '1' ? 'is-on' :
-                    (status === 'off' || status === 'false' || status === '0' ? 'is-off' : 'is-pending');
+            }
+            if (card.kind === 'status') {
+                var status = String(state.state !== undefined ? state.state : value ?? 'unknown').toLowerCase();
+                var dot = ['on', 'true', '1'].includes(status) ? 'is-on' :
+                    (['off', 'false', '0'].includes(status) ? 'is-off' : 'is-pending');
                 var label = state.text;
                 if (card.sourceRef === 'system.network') {
                     if (quality !== 'good') status = 'unknown';
@@ -1144,25 +1161,23 @@
                 }
                 content += '<div class="sp-status-value"><span class="sp-status-dot ' + dot + '"></span><span class="sp-card-value">' +
                     escapeHtml(label || (dot === 'is-on' ? '开启' : dot === 'is-off' ? '关闭' : '未知')) + '</span></div>';
-            } else if (card.kind === 'bar' && card.sourceRefs?.length) {
+            } else if (series) {
                 content += this._spBarSeriesContent(card, state);
             } else if (card.kind === 'gauge' || card.kind === 'bar') {
                 var numeric = Number(value);
                 var min = finiteNumber(card.min, 0);
                 var max = finiteNumber(card.max, 100);
-                var percent = Number.isFinite(numeric) && max > min ? clamp((numeric - min) * 100 / (max - min), 0, 100) : 0;
-                content += '<div class="sp-card-value-row"><span class="sp-card-value">' + escapeHtml(this._spFormatValue(value, card.precision)) + '</span>' +
-                    (unit ? '<span class="sp-card-unit">' + escapeHtml(unit) + '</span>' : '') + '</div>' +
-                    (card.kind === 'gauge' ? '<div class="sp-gauge-track">' +
+                var percent = rangePercent(numeric, min, max);
+                content += (card.kind === 'gauge' ? '<div class="sp-gauge-track">' +
                         (quality === 'good' && value != null && String(value).trim() && Number.isFinite(numeric) ?
                             '<div class="sp-gauge-fill" style="transform:rotate(' + (percent * .047 - 2.35).toFixed(4) + 'rad)"></div>' : '') +
-                        '</div>' : '<div class="sp-bar-track"><div class="sp-bar-fill" style="--sp-progress:' + percent.toFixed(1) + '%"></div></div>') +
+                        '</div>' : barTrack(percent)) +
                     '<div class="sp-gauge-labels"><span>' + escapeHtml(String(min)) + '</span><span>' + escapeHtml(String(max)) + '</span></div>';
             } else if (card.kind === 'line') {
                 content += this._spLineSvg(card) + '<div class="sp-card-meta">' +
                     (card.sourceRef === 'system.wifiRssi' ? '无线信号 · 不写入历史' : '最近 10 条有效采样') + '</div>';
             } else if (card.kind === 'motor') {
-                var motor = this._spEnsureModel().choices.find(function(choice) { return choiceRef(choice) === card.controlRef; });
+                var motor = findChoice(this._spEnsureModel().choices, card.controlRef);
                 var precision = state.motorPrecision ?? motor?.precision ?? 0;
                 content += this._spMotorPreview(card, state, precision);
             } else if (card.kind === 'control') {
@@ -1192,8 +1207,7 @@
                 var weatherMeta = !card.sourceRef ? '请配置天气' : state.description || state.city || (temperature === undefined ? '暂无天气数据' : '');
                 content += '<div class="sp-weather-main">' + weatherIconMarkup(card.iconId, condition, escapeHtml) +
                     '<div class="sp-weather-copy"><div class="sp-card-value">' + escapeHtml(state.text || this._spFormatValue(temperature, card.precision)) +
-                    (unit ? ' ' + escapeHtml(unit) : '') + '</div><div class="sp-card-meta">' + escapeHtml(weatherMeta) + '</div></div></div>' +
-                    '';
+                    (unit ? ' ' + escapeHtml(unit) : '') + '</div><div class="sp-card-meta">' + escapeHtml(weatherMeta) + '</div></div></div>';
             } else if (card.kind === 'page-link') {
                 var target = (config || this._spEnsureModel().config).pages.find(function(page) { return page.id === card.targetPageId; });
                 if (target && isApp(card)) {

@@ -768,7 +768,7 @@ test.describe('Device screen offline workflow', () => {
     await expect(page.locator('#sp-display-ref')).toHaveValue('');
     await expect(nav).toHaveText(titles);
     await expect(canvas.locator('[data-kind="status"]')).toContainText('已连接');
-    await expect(canvas.locator('[data-kind="line"]')).toContainText('临时采样');
+    await expect(canvas.locator('[data-card-id="overview-trend"] .sp-card-meta').last()).toHaveText('无线信号 · 不写入历史');
     await expect(canvas.locator('.sp-line-chart circle')).toHaveCount(1);
     for (sample = 2; sample <= 4; sample++) {
       await page.locator('#sp-preview-refresh-btn').click();
@@ -1000,7 +1000,7 @@ test.describe('Device screen offline workflow', () => {
     }
     await card.press('ArrowRight');
     await page.locator('[data-sp-layout-mode="template"]').click();
-    await expect(page.locator('#sp-layout-error')).toContainText('锁定');
+    await expect(page.locator('#sp-layout-error')).toHaveText('请先解锁位置');
     expect(await rect()).toEqual(bottom);
     await page.screenshot({ path: info.outputPath('geometry-locked.png'), fullPage: true });
     await page.locator('#sp-undo').click(); await expect(card).not.toHaveClass(/is-locked/);
@@ -1182,8 +1182,9 @@ test.describe('Device screen offline workflow', () => {
     await authPage.locator('#sp-card-title').fill('保留离线绑定');
     await expect(authPage.locator('#sp-card-source')).toHaveValue('missing.sensor');
     await authPage.locator('#sp-save-config').click();
-    await expect(authPage.locator('#sp-page-message')).toContainText('来源已不可用');
-    expect((await smartState(authPage)).requestCounts['POST /api/screen-panel/execute'] || 0).toBe(0);
+    await expect(authPage.locator('#sp-page-message')).toContainText('“首页 / 保留离线绑定”数据来源不可用');
+    await expect(authPage.locator('#sp-card-source')).toHaveValue('missing.sensor');
+    await expectDraftOnly(authPage);
   });
 
   test('WEB-PANEL-015: one workspace previews live drafts with one save', async ({ authPage }) => {

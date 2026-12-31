@@ -7,9 +7,17 @@
 
     var helpers = AppState._screenPanelModelHelpers;
     // @device-only
+    function cancelDraftTimer(model) {
+        if (model.draftTimer) clearTimeout(model.draftTimer);
+        model.draftTimer = model.flushDraft = null;
+    }
     function freshGetter() { return typeof apiGetFresh === 'function' ? apiGetFresh : apiGet; }
     // @end-device
     function screenElement(id) { return document.getElementById(id); }
+    function showLayoutMode(page) {
+        document.querySelectorAll('[data-sp-layout-mode]').forEach(button =>
+            button.classList.toggle('is-active', button.dataset.spLayoutMode === page.layoutMode));
+    }
     helpers.layoutBytes = layoutBytes;
     function layoutBytes(config, revision) {
         var text = JSON.stringify({ storageVersion: 1, touchUiMigration: 2, revision: (revision + 1) >>> 0 || 1, config });
@@ -21,32 +29,16 @@
     var STORAGE_KEY = 'fastbee.screenPanel.draft.v2.' + (typeof location !== 'undefined' ? location.host : 'device');
     // @end-device
     var HISTORY_LIMIT = 20;
-    var SOURCE_KINDS = helpers.SOURCE_KINDS;
-    var SYSTEM_ACTION_KINDS = helpers.SYSTEM_ACTION_KINDS;
-    var CARD_LABELS = helpers.CARD_LABELS;
-    var CARD_DEFAULTS = helpers.CARD_DEFAULTS;
-    var isSupportedCardInput = helpers.isSupportedCardInput;
-    var clone = helpers.clone;
-    var finiteNumber = helpers.finiteNumber;
-    var clamp = helpers.clamp;
-    var safeId = helpers.safeId;
-    var defaultConfig = helpers.defaultConfig;
-    var normalizeConfig = helpers.normalizeConfig;
-    var sanitizeConfig = helpers.sanitizeConfig;
-    var unwrapList = helpers.unwrapList;
-    var choiceRef = helpers.choiceRef;
-    var choiceLabel = helpers.choiceLabel;
+    const {SOURCE_KINDS, SYSTEM_ACTION_KINDS, CARD_LABELS, CARD_DEFAULTS, isSupportedCardInput,
+        clone, finiteNumber, clamp, safeId, defaultConfig, normalizeConfig, sanitizeConfig, unwrapList,
+        choiceRef, choiceLabel, isControlChoice, isWeatherChoice, displayStateMeta,
+        rotationDegrees, rotatedSize, rotateRect} = helpers;
     function isDisplayPeripheral(item) {
         return Number(item?.type) === 56 || String(item?.type || '').toLowerCase() === 'display';
     }
-    var isControlChoice = helpers.isControlChoice;
-    var isWeatherChoice = helpers.isWeatherChoice;
-    var displayStateMeta = helpers.displayStateMeta;
     var capabilityKey = { motor: 'motorControls', 'sleep-time': 'sleep', 'touch-beep': 'buzzer', 'confirm-idle': 'controlConfirmIdle', brightness: 'brightnessContinuous', restart: 'systemRestart' };
-    var rotationDegrees = helpers.rotationDegrees;
-    var rotatedSize = helpers.rotatedSize;
-    var rotateRect = helpers.rotateRect;
     var motorFields = [['speed','motorSpeed'], ['pulse','motorPulse'], ['speed-step','motorSpeedStep'], ['pulse-step','motorPulseStep']];
+    const seriesInputs = ['sp-card-source', 'sp-card-source-1', 'sp-card-source-2', 'sp-card-source-3'];
     var numbers = { precision: 1, min: 0, max: 100, step: 1 };
     var methods = {
         _spModel: null,
@@ -93,15 +85,11 @@
     // @device-only
         _spPersistDraftSoon() {
             var model = this._spEnsureModel();
-            if (model.draftTimer) clearTimeout(model.draftTimer);
-            model.draftTimer = null;
-            model.flushDraft = null;
+            cancelDraftTimer(model);
             if (!model.deviceMac) return;
             var deviceMac = model.deviceMac, storageKey = STORAGE_KEY + '.' + deviceMac;
             model.flushDraft = function() {
-                if (model.draftTimer) clearTimeout(model.draftTimer);
-                model.draftTimer = null;
-                model.flushDraft = null;
+                cancelDraftTimer(model);
                 if (model.deviceMac !== deviceMac) return;
                 try {
                     if (!model.dirty && !model.historyDirty) {
@@ -130,9 +118,7 @@
 
         _spClearDraft() {
             var model = this._spEnsureModel();
-            if (model.draftTimer) clearTimeout(model.draftTimer);
-            model.draftTimer = null;
-            model.flushDraft = null;
+            cancelDraftTimer(model);
             if (model.deviceMac) try { localStorage.removeItem(STORAGE_KEY + '.' + model.deviceMac); } catch (_) { /* ignore */ }
         },
 
@@ -270,21 +256,20 @@
             var state = this._spEnsureModel().state || {};
             var items = state.items || {};
             var ref = card.controlRef || card.sourceRef || '';
-            if (card.kind === 'bar' && card.sourceRefs && card.sourceRefs.length) {
+            if (card.kind === 'bar' && card.sourceRefs?.length) {
                 var match = (state.cards || []).find(function(item) {
                     return item.id === card.id && item.sourceRef === card.sourceRef &&
-                        JSON.stringify((item.series || []).map(series => series.sourceRef)) === JSON.stringify(card.sourceRefs);
+                        Array.isArray(item.series) && item.series.length === card.sourceRefs.length &&
+                        item.series.every((series, i) => series.sourceRef === card.sourceRefs[i]);
                 });
                 if (match) return match;
-                return { series: card.sourceRefs.map(function(sourceRef) {
-                    return Object.assign({}, items[sourceRef] || {}, { sourceRef: sourceRef });
-                }) };
+                return { series: card.sourceRefs.map(sourceRef => ({ ...items[sourceRef], sourceRef })) };
             }
             return items[ref] || {};
         },
 
         _spFormatValue(value, precision) {
-            if (value === undefined || value === null || value === '') return '--';
+            if (value == null || value === '') return '--';
             var number = Number(value);
             if (Number.isFinite(number)) return number.toFixed(clamp(finiteNumber(precision, 1), 0, 6));
             return String(value);
@@ -425,9 +410,7 @@
             if (pageLimit) pageLimit.textContent = model.config.pages.length + '/' + this._spLimits().maxPages + ' 页';
             setValue('sp-rotation', page.rotation || 0);
             setValue('sp-layout-template', page.layoutId || 'mixed-grid');
-            document.querySelectorAll('[data-sp-layout-mode]').forEach(function(button) {
-                button.classList.toggle('is-active', button.dataset.spLayoutMode === page.layoutMode);
-            });
+            showLayoutMode(page);
             this._spRenderHistorySettings();
         },
 
@@ -607,11 +590,8 @@
                 if (['bar', 'gauge', 'line'].includes(card.kind)) return helpers.isNumericChoice(item);
                 return !isControlChoice(item) && !isWeatherChoice(item) && String(item.kind || '').toLowerCase() !== 'system';
             });
-            this._spChoiceOptions(screenElement('sp-card-source'), dataChoices, card.sourceRef, '请选择数据来源');
-            for (var seriesIndex = 1; seriesIndex < 4; seriesIndex++) {
-                this._spChoiceOptions(screenElement('sp-card-source-' + seriesIndex), dataChoices,
-                    card.sourceRefs?.[seriesIndex] || '', '不添加对比来源');
-            }
+            seriesInputs.forEach((id, i) => this._spChoiceOptions(screenElement(id), dataChoices,
+                i ? card.sourceRefs?.[i] || '' : card.sourceRef, i ? '不添加对比来源' : '请选择数据来源'));
             var motor = card.kind === 'motor';
             var controls = model.choices.filter(motor ? helpers.isMotorChoice : choice => isControlChoice(choice) && choice.type !== 'motor');
             this._spChoiceOptions(screenElement('sp-card-control'), controls, card.controlRef,
@@ -1154,15 +1134,12 @@
             if (!card) return;
             if (input?.type === 'number' && (input.value === '' || !input.validity.valid)) return;
             var model = this._spEnsureModel(), before = clone(model.config), oldSize = card.size;
-            var get = id => screenElement(id);
+            var get = screenElement;
             var barRefs = [];
             if (card.kind === 'bar') {
-                barRefs = [get('sp-card-source')?.value || '', get('sp-card-source-1')?.value || '',
-                    get('sp-card-source-2')?.value || '', get('sp-card-source-3')?.value || ''].filter(Boolean);
-                var selectedChoices = barRefs.map((ref) => this._spEnsureModel().choices.find(choice => choiceRef(choice) === ref));
+                barRefs = seriesInputs.map(id => get(id)?.value).filter(Boolean);
                 if ((barRefs.length && !get('sp-card-source')?.value) || new Set(barRefs).size !== barRefs.length ||
-                    selectedChoices.some(choice => choice && !helpers.isNumericChoice(choice)) ||
-                    selectedChoices.some(choice => choice && selectedChoices[0] && String(choice.unit || '') !== String(selectedChoices[0].unit || ''))) {
+                    !helpers._spValidSeries(model.choices, barRefs, true)) {
                     this._spSetMessage('请选择不重复的同单位数值来源', 'error');
                     return;
                 }
@@ -1176,13 +1153,8 @@
                 var display = get('sp-card-display');
                 if (card.kind === 'page-link') {
                     if (display?.selectedIndex >= 0) card.iconId = display.value;
-                } else if (card.kind === 'control') card.display = display?.value || card.display;
-                if (card.kind === 'control') {
-                    var selectedControl = this._spEnsureModel().choices.find(function(choice) {
-                        return choiceRef(choice) === card.controlRef;
-                    });
-                    var controlType = String(selectedControl?.type || '').toLowerCase();
-                    if (controlType === 'switch' || controlType === 'action' || controlType === 'number') card.display = controlType;
+                } else if (card.kind === 'control') {
+                    card.display = helpers._spControlDisplay(model.choices, card.controlRef) || display?.value || card.display;
                 }
                 if (card.kind === 'motor') motorFields.forEach(function(pair) { card[pair[1]] = Number(get('sp-motor-' + pair[0]).value); });
                 card.unit = String(get('sp-card-unit')?.value || '').trim().slice(0, 16);
@@ -1212,7 +1184,7 @@
             if (live) {
                 if (oldSize !== card.size) this._spRenderCanvasTools();
                 this._spRenderSurface(screenElement('sp-editor-canvas'), page, true);
-                document.querySelectorAll('[data-sp-layout-mode]').forEach(function(button) { button.classList.toggle('is-active', button.dataset.spLayoutMode === page.layoutMode); });
+                showLayoutMode(page);
                 this._spLoadVisibleHistories(page);
                     var validation = this._spValidateConfig(this._spEnsureModel().config);
                 screenElement('sp-validation-summary').textContent = validation.errors.length ? validation.errors.length + ' 项需要处理' : '已加入草稿';
@@ -1626,7 +1598,7 @@
                 if (loadId !== model.loadId) return null;
                 var responses = results.map(result => result.status === 'fulfilled' ? result.value : null);
                 var configResponse = responses[0];
-                if (!configResponse || configResponse.success === false || !configResponse.data) {
+                if (!configResponse?.data || configResponse.success === false) {
                     throw results[0].reason || new Error('屏幕配置不可用');
                 }
                 var payload = configResponse.data;
@@ -1635,13 +1607,11 @@
                 var mac = identity && identity.success !== false && identity.data ? String(identity.data.macAddress || '').toUpperCase() : '';
                 if (!/^(?:[0-9A-F]{2}:){5}[0-9A-F]{2}$/.test(mac) || /^(00:){5}00$|^(FF:){5}FF$/.test(mac)) mac = '';
                 var sameDevice = !!mac && model.deviceMac === mac;
-                if (!sameDevice) model.cardClipboard = null;
                 var keepSelection = sameDevice && options.preserveDraft !== false && model.loaded;
                 if (!sameDevice) {
+                    model.cardClipboard = null;
                     model.histories = {};
-                    if (model.draftTimer) clearTimeout(model.draftTimer);
-                    model.draftTimer = null;
-                    model.flushDraft = null;
+                    cancelDraftTimer(model);
                     model.historyDirty = model.weatherDirty = false;
                     model.recoverableDraft = null;
                 }
@@ -1651,25 +1621,29 @@
                 model.persisted = payload.persisted !== false && !!payload.config && model.revision > 0;
                 model.capabilities = payload.capabilities || {};
                 model.application = payload.application || {};
-                if (!keepDraft) {
-                    model.savedConfig = clone(serverConfig);
-                    model.configConflict = null;
-                } else {
-                    var merged = helpers.mergeConfig(sanitizeConfig(model.savedConfig, model.choices), sanitizeConfig(model.config, model.choices), sanitizeConfig(serverConfig, model.choices));
-                    if (!merged.conflicts.length) {
+                // The server layout is already normalized. Only create a wire
+                // projection for a pending merge, and reuse it for dirty tracking.
+                const remote = keepDraft && sanitizeConfig(serverConfig, model.choices);
+                model.configConflict = null;
+                if (keepDraft) {
+                    const merged = helpers.mergeConfig(sanitizeConfig(model.savedConfig, model.choices),
+                        sanitizeConfig(model.config, model.choices), remote);
+                    if (merged.conflicts.length) {
+                        model.configConflict = { revision: payload.revision, config: clone(serverConfig), paths: merged.conflicts };
+                    } else {
                         model.config = normalizeConfig(merged.config);
-                        model.savedConfig = clone(serverConfig);
                         model.revision = finiteNumber(payload.revision, model.revision);
-                        model.configConflict = null;
-                    } else model.configConflict = { revision: payload.revision, config: clone(serverConfig), paths: merged.conflicts };
-                }
-                var restored = options.preserveDraft !== false ? this._spRestoreDraft(serverConfig, model.revision) : null;
-                if (!keepDraft) model.config = serverConfig;
+                    }
+                } else model.config = serverConfig;
+                if (!model.configConflict) model.savedConfig = clone(serverConfig);
+                const restored = options.preserveDraft !== false ? this._spRestoreDraft(serverConfig, model.revision) : null;
                 model.recoverableDraft = restored;
-                model.dirty = !helpers.configEqual(sanitizeConfig(model.config, model.choices), sanitizeConfig(serverConfig, model.choices));
-                if (!keepSelection) model.selectedPageId = restored && model.config.pages.some(page => page.id === restored.selectedPageId) ? restored.selectedPageId :
-                    (model.config.settings.homePageId || model.config.pages[0].id);
-                if (!keepSelection) model.selectedCardId = restored ? restored.selectedCardId || '' : '';
+                model.dirty = !!keepDraft && !helpers.configEqual(sanitizeConfig(model.config, model.choices), remote);
+                if (!keepSelection) {
+                    model.selectedPageId = restored && model.config.pages.some(page => page.id === restored.selectedPageId)
+                        ? restored.selectedPageId : model.config.settings.homePageId || model.config.pages[0].id;
+                    model.selectedCardId = restored?.selectedCardId || '';
+                }
                 var choicePayload = responses[1] || {};
                 model.choices = Array.isArray(choicePayload.items) ? choicePayload.items : [];
                 model.choiceCapabilities = choicePayload.capabilities || {};
@@ -1678,11 +1652,11 @@
                 model.displays = peripherals.filter(isDisplayPeripheral).concat(capabilityDisplays.filter(function(candidate) {
                     return !peripherals.some(item => String(item.id) === String(candidate.id || candidate.ref));
                 }));
-                if (responses[3] && responses[3].success) {
+                if (responses[3]?.success) {
                     model.state = responses[3].data || { items: {} };
                     this._spReadApplication(model.state);
                 }
-                if (responses[4] && responses[4].success && responses[4].data) {
+                if (responses[4]?.success && responses[4].data) {
                     if (!model.historyDirty || options.preserveDraft === false) { model.historyConfig = responses[4].data.config || null; model.historyDraft = clone(model.historyConfig); model.historyDirty = false; }
                     model.historyStatus = responses[4].data.status || null;
                 } else {

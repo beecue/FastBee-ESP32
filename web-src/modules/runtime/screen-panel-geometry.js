@@ -141,10 +141,14 @@
             const rgb = i => (data[i] >> 3 << 11) | (data[i+1] >> 2 << 5) | (data[i+2] >> 3);
             if (!encoded) {
                 // Two farthest-point passes preserve boundaries between colors of equal brightness.
-                const distance = (a,b) => (data[a]-data[b])**2 + 2*(data[a+1]-data[b+1])**2 + (data[a+2]-data[b+2])**2;
+                const distance = (a, b) => (data[a] - data[b]) ** 2 + 2 * (data[a+1] - data[b+1]) ** 2 +
+                    (data[a+2] - data[b+2]) ** 2;
                 const far = i => {
-                    let p = at(0);
-                    for (let j = 1; j < 16; ++j) if (distance(i,at(j)) > distance(i,p)) p = at(j);
+                    let p = at(0), best = distance(i, p);
+                    for (let j = 1; j < 16; ++j) {
+                        const d = distance(i, at(j));
+                        if (d > best) { p = at(j); best = d; }
+                    }
                     return p;
                 };
                 const lo = far(at(0)), hi = far(lo), span = distance(lo,hi);
@@ -157,12 +161,12 @@
                 }
             } else {
                 const a = view.getUint16(offset), b = view.getUint16(offset + 2);
+                const ch = (s, m, k) => Math.floor(((a >> s & m) * (3-k) + (b >> s & m) * k) / 5);
                 for (let j = 0; j < 16; ++j) {
                     const i = at(j), k = bytes[offset + 4 + (j >> 2)] >> (2 * (j % 4)) & 3;
-                    const ch = (s, m) => Math.floor(((a >> s & m) * (3-k) + (b >> s & m) * k) / 5);
-                    data[i] = ch(11,31) << 3;
-                    data[i+1] = ch(5,63) << 2;
-                    data[i+2] = ch(0,31) << 3;
+                    data[i] = ch(11,31,k) << 3;
+                    data[i+1] = ch(5,63,k) << 2;
+                    data[i+2] = ch(0,31,k) << 3;
                     data[i+3] = 255;
                 }
             }
@@ -226,23 +230,24 @@
             var model = this._spEnsureModel(), page = this._spCurrentPage();
             if (kind !== 'page' && (kind !== 'card' || !page || page.layoutMode !== 'template')) return false;
             var items = kind === 'page' ? model.config.pages : page.cards;
-            var from = items.findIndex(function(item) { return item.id === sourceId; });
-            var to = items.findIndex(function(item) { return item.id === targetId; });
+            const index = id => items.findIndex(item => item.id === id);
+            const from = index(sourceId), to = index(targetId);
             if (from < 0 || to < 0 || from === to) return false;
+            const reorder = list => list.splice(to, 0, list.splice(from, 1)[0]);
             // Validate the new template before committing one undoable edit.
             if (kind === 'card') {
                 var candidate = h.clone(page);
-                candidate.cards.splice(to, 0, candidate.cards.splice(from, 1)[0]);
+                reorder(candidate.cards);
                 this._spLayoutTemplatePage(candidate);
                 if (h.templatePageNeedsLayout(candidate, model.config, this)) {
                     this._spSetLayoutError('空间不足，请缩小组件'); return false;
                 }
             }
             this._spMutate((config) => {
-                items.splice(to, 0, items.splice(from, 1)[0]);
+                reorder(items);
                 if (kind === 'page') {
                     var selected = config.settings.bottomNavPageIds || [];
-                    config.settings.bottomNavPageIds = config.pages.map(function(item) { return item.id; }).filter(function(id) { return selected.includes(id); });
+                    config.settings.bottomNavPageIds = config.pages.map(item => item.id).filter(id => selected.includes(id));
                 } else {
                     page.cards.forEach(function(card, index) { card.rect = candidate.cards[index].rect; });
                     model.selectedCardId = sourceId;
@@ -256,6 +261,7 @@
             var model = this._spEnsureModel();
             var seconds = h.finiteNumber(model.config.settings.idleSleepSeconds, 120);
             var supported = this._spSystemActionSupport('sleep-time') !== false;
+            const hint = supported ? '' : this._spSystemActionReason('sleep-time');
             if (seconds > 0) model.autoSleepDelaySeconds = seconds;
             var enabled = screenElement('sp-auto-sleep-enabled');
             if (enabled) {
@@ -266,14 +272,14 @@
             var idle = screenElement('sp-idle-sleep');
             if (idle) {
                 if (!Array.from(idle.options).some(function(option) { return Number(option.value) === seconds; })) {
-                    var custom = document.createElement('option'); custom.value = seconds; custom.textContent = seconds + ' 秒'; idle.appendChild(custom);
+                    var custom = create('option'); custom.value = seconds; custom.textContent = seconds + ' 秒'; idle.appendChild(custom);
                 }
                 idle.value = seconds;
                 idle.disabled = !supported || seconds === 0;
-                idle.title = supported ? '' : this._spSystemActionReason('sleep-time');
+                idle.title = hint;
             }
             var reason = screenElement('sp-sleep-capability');
-            if (reason) { reason.textContent = supported ? '' : this._spSystemActionReason('sleep-time'); reason.classList.toggle('fb-hidden', supported); }
+            if (reason) { reason.textContent = hint; reason.classList.toggle('fb-hidden', supported); }
         },
 
         _spSetAutoSleepEnabled(enabled) {
@@ -475,8 +481,14 @@
             });
             var presets = screenElement('sp-page-preset');
             Object.keys(layouts).forEach(key => presets.add(new Option(layouts[key], key)));
-            root.querySelector('.sp-canvas-stage').insertAdjacentHTML('beforebegin', "<div class=\"sp-edit-tools\" role=\"group\" aria-label=\"画布编辑\"><button id=\"sp-multi\" type=\"button\" class=\"fb-btn fb-btn-sm\" aria-pressed=\"false\" title=\"框选或 Ctrl / Shift 多选\">多选</button><button id=\"sp-copy\" type=\"button\" class=\"fb-btn fb-btn-sm\" disabled>复制</button><button id=\"sp-paste\" type=\"button\" class=\"fb-btn fb-btn-sm\" disabled>粘贴</button><select id=\"sp-zoom\" aria-label=\"画布缩放\"><option value=\"0.75\">75%</option><option value=\"1\" selected>适合窗口</option><option value=\"1.25\">125%</option><option value=\"1.5\">150%</option><option value=\"2\">200%</option></select><button id=\"sp-fullscreen\" type=\"button\" class=\"fb-btn fb-btn-sm\">全屏预览</button></div>");
-            screenElement('sp-page-properties').querySelector('h3').insertAdjacentHTML('afterend', "<label class=\"sp-field-stack\">页面旋转<select id=\"sp-rotation\"><option value=\"0\">0°</option><option value=\"90\">90°</option><option value=\"180\">180°</option><option value=\"270\">270°</option></select></label>");
+            root.querySelector('.sp-canvas-stage').insertAdjacentHTML('beforebegin',
+                '<div class="sp-edit-tools" role="group" aria-label="画布编辑">' +
+                '<button id="sp-multi" type="button" class="fb-btn fb-btn-sm" aria-pressed="false" title="框选或 Ctrl / Shift 多选">多选</button>' +
+                '<button id="sp-copy" type="button" class="fb-btn fb-btn-sm" disabled>复制</button>' +
+                '<button id="sp-paste" type="button" class="fb-btn fb-btn-sm" disabled>粘贴</button><select id="sp-zoom" aria-label="画布缩放"><option value="0.75">75%</option><option value="1" selected>适合窗口</option><option value="1.25">125%</option><option value="1.5">150%</option><option value="2">200%</option></select>' +
+                '<button id="sp-fullscreen" type="button" class="fb-btn fb-btn-sm">全屏预览</button></div>');
+            screenElement('sp-page-properties').querySelector('h3').insertAdjacentHTML('afterend',
+                '<label class="sp-field-stack">页面旋转<select id="sp-rotation"><option value="0">0°</option><option value="90">90°</option><option value="180">180°</option><option value="270">270°</option></select></label>');
             var geometry = screenElement('sp-geometry');
             geometry.insertAdjacentHTML('beforeend', '<label class="sp-checkbox"><input type="checkbox" id="sp-ratio">等比缩放</label>' +
                 '<div class="sp-align" role="group" aria-label="对齐画布或选区"></div>');
@@ -570,12 +582,40 @@
 
         _spMountInspector() {
             var host = screenElement('sp-component-inspector');
-            if (host && !host.children.length) host.innerHTML = " <div id=\"sp-inspector-empty\" class=\"sp-inspector-empty\">请选择组件</div> <form id=\"sp-inspector-form\" class=\"fb-hidden\" novalidate> <div class=\"sp-inspector-heading\"> <div><span id=\"sp-inspector-kind\" class=\"fb-tag fb-tag-primary\">组件</span></div> <button id=\"sp-card-delete\" type=\"button\" class=\"fb-btn fb-btn-sm fb-text-danger\">删除</button> </div> <label class=\"sp-field-stack\">名称 <input id=\"sp-card-title\" type=\"text\" maxlength=\"64\" autocomplete=\"off\"></label> <label id=\"sp-source-field\" class=\"sp-field-stack\">数据来源 <select id=\"sp-card-source\"></select></label> <div id=\"sp-bar-sources-field\" class=\"sp-field-stack fb-hidden\"> <label>对比来源 2<select id=\"sp-card-source-1\"></select></label> <label>对比来源 3<select id=\"sp-card-source-2\"></select></label> <label>对比来源 4<select id=\"sp-card-source-3\"></select></label> </div> <label id=\"sp-control-field\" class=\"sp-field-stack fb-hidden\">控制来源 <select id=\"sp-card-control\"></select></label> <label id=\"sp-page-link-field\" class=\"sp-field-stack fb-hidden\">目标页面 <select id=\"sp-card-target-page\"></select></label>  <label id=\"sp-display-field\" class=\"sp-field-stack\">显示形式 <select id=\"sp-card-display\"></select></label> <div id=\"sp-motor-fields\" class=\"sp-inspector-grid fb-hidden\"> <label>初始速度<input id=\"sp-motor-speed\" type=\"number\" min=\"0\" max=\"65535\" value=\"50\"></label> <label>初始脉冲<input id=\"sp-motor-pulse\" type=\"number\" min=\"0\" max=\"65535\" value=\"1600\"></label> <label>速度步长<input id=\"sp-motor-speed-step\" type=\"number\" min=\"1\" max=\"65535\" value=\"1\"></label> <label>脉冲步长<input id=\"sp-motor-pulse-step\" type=\"number\" min=\"1\" max=\"65535\" value=\"100\"></label> </div> <div id=\"sp-numeric-fields\" class=\"sp-inspector-grid\"> <label>单位<input id=\"sp-card-unit\" type=\"text\" maxlength=\"16\"></label> <label>小数位<input id=\"sp-card-precision\" type=\"number\" min=\"0\" max=\"6\" value=\"1\"></label> <label>下限<input id=\"sp-card-min\" type=\"number\" step=\"any\" value=\"0\"></label> <label>上限<input id=\"sp-card-max\" type=\"number\" step=\"any\" value=\"100\"></label> <label id=\"sp-card-step-field\" class=\"fb-hidden\">步长<input id=\"sp-card-step\" type=\"number\" step=\"any\" value=\"1\"></label> <label id=\"sp-card-initial-field\" class=\"fb-hidden\">初始值<input id=\"sp-card-initial\" type=\"number\" step=\"any\" value=\"0\"></label> </div> <label id=\"sp-size-field\" class=\"sp-field-stack\">尺寸 <select id=\"sp-card-size\"></select></label> <label id=\"sp-confirm-field\" class=\"sp-checkbox fb-hidden\"><input id=\"sp-card-confirm\" type=\"checkbox\">执行前确认</label> </form>";
-            if (host && !screenElement('sp-card-x')) {
-                host.querySelector('form').insertAdjacentHTML('beforeend', '<fieldset class="sp-geometry"><legend>位置与尺寸 · px</legend><div class="sp-inspector-grid">' + [['x', '横向位置'], ['y', '纵向位置'], ['w', '宽度'], ['h', '高度']].map(function(pair) {
-                    return '<label>' + pair[1] + '<input id="sp-card-' + pair[0] + '" type="number" min="' + (pair[0] === 'x' || pair[0] === 'y' ? '0' : '1') + '" step="1"></label>';
-                }).join('') + '</div></fieldset>');
-            }
+            // The inspector is mounted once. Include the four geometry inputs
+            // in the same parse so opening the drawer never replaces an active field.
+            if (host && !host.children.length) host.innerHTML =
+                '<div id="sp-inspector-empty" class="sp-inspector-empty">请选择组件</div>' +
+                '<form id="sp-inspector-form" class="fb-hidden" novalidate><div class="sp-inspector-heading"><div><span id="sp-inspector-kind" class="fb-tag fb-tag-primary">组件</span></div>' +
+                '<button id="sp-card-delete" type="button" class="fb-btn fb-btn-sm fb-text-danger">删除</button></div>' +
+                '<label class="sp-field-stack">名称 <input id="sp-card-title" type="text" maxlength="64" autocomplete="off"></label>' +
+                '<label id="sp-source-field" class="sp-field-stack">数据来源 <select id="sp-card-source"></select></label>' +
+                '<div id="sp-bar-sources-field" class="sp-field-stack fb-hidden">' +
+                '<label>对比来源 2<select id="sp-card-source-1"></select></label>' +
+                '<label>对比来源 3<select id="sp-card-source-2"></select></label>' +
+                '<label>对比来源 4<select id="sp-card-source-3"></select></label></div>' +
+                '<label id="sp-control-field" class="sp-field-stack fb-hidden">控制来源 <select id="sp-card-control"></select></label>' +
+                '<label id="sp-page-link-field" class="sp-field-stack fb-hidden">目标页面 <select id="sp-card-target-page"></select></label>' +
+                '<label id="sp-display-field" class="sp-field-stack">显示形式 <select id="sp-card-display"></select></label>' +
+                '<div id="sp-motor-fields" class="sp-inspector-grid fb-hidden">' +
+                '<label>初始速度<input id="sp-motor-speed" type="number" min="0" max="65535" value="50"></label>' +
+                '<label>初始脉冲<input id="sp-motor-pulse" type="number" min="0" max="65535" value="1600"></label>' +
+                '<label>速度步长<input id="sp-motor-speed-step" type="number" min="1" max="65535" value="1"></label>' +
+                '<label>脉冲步长<input id="sp-motor-pulse-step" type="number" min="1" max="65535" value="100"></label></div>' +
+                '<div id="sp-numeric-fields" class="sp-inspector-grid">' +
+                '<label>单位<input id="sp-card-unit" type="text" maxlength="16"></label>' +
+                '<label>小数位<input id="sp-card-precision" type="number" min="0" max="6" value="1"></label>' +
+                '<label>下限<input id="sp-card-min" type="number" step="any" value="0"></label>' +
+                '<label>上限<input id="sp-card-max" type="number" step="any" value="100"></label>' +
+                '<label id="sp-card-step-field" class="fb-hidden">步长<input id="sp-card-step" type="number" step="any" value="1"></label>' +
+                '<label id="sp-card-initial-field" class="fb-hidden">初始值<input id="sp-card-initial" type="number" step="any" value="0"></label></div>' +
+                '<label id="sp-size-field" class="sp-field-stack">尺寸 <select id="sp-card-size"></select></label>' +
+                '<label id="sp-confirm-field" class="sp-checkbox fb-hidden"><input id="sp-card-confirm" type="checkbox">执行前确认</label>' +
+                '<fieldset class="sp-geometry"><legend>位置与尺寸 · px</legend><div class="sp-inspector-grid">' +
+                '<label>横向位置<input id="sp-card-x" type="number" min="0"></label>' +
+                '<label>纵向位置<input id="sp-card-y" type="number" min="0"></label>' +
+                '<label>宽度<input id="sp-card-w" type="number" min="1"></label>' +
+                '<label>高度<input id="sp-card-h" type="number" min="1"></label></div></fieldset></form>';
             this._spRenderInspector();
         },
 
@@ -784,7 +824,7 @@
                 height = Math.max(184, Math.floor(size.height / 2) - 16);
             }
             return fit({
-                x: card.rect ? card.rect.x : edge, y: card.rect ? card.rect.y : edge,
+                x: card.rect?.x ?? edge, y: card.rect?.y ?? edge,
                 w: h.clamp(w, min.w, size.width - 16), h: h.clamp(height, min.h, size.height - 16)
             }, size);
         },
@@ -797,7 +837,7 @@
                 rect.w = min.w; rect.h = min.h; card.size = 'custom';
             }
             if (preserve && card.rect) {
-                rect = h.clone(card.rect);
+                rect = { ...card.rect };
                 if (this._spCanPlace(page, card, rect)) return true;
             }
             if (point && typeof point === 'object') {
@@ -996,7 +1036,7 @@
             p.moved = true;
             dx *= output.width / bounds.width;
             dy *= output.height / (bounds.height * scale(output));
-            var display = h.clone(p.display), step = grid(model);
+            var display = { ...p.display }, step = grid(model);
             if (p.resize) {
                 var min = minimum(card, p.size), sideways = page.rotation === 90 || page.rotation === 270;
                 var minWidth = sideways ? min.h : min.w, minHeight = sideways ? min.w : min.h;

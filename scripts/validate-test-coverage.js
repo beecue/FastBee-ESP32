@@ -73,7 +73,8 @@ const CRITICAL_REGRESSION_CONTRACTS = [
     {
         name: 'local desktop photos and touch drafts preserve the last committed layout',
         files: {
-            'test/browser/suites/57-screen-designer.spec.ts': ['WEB-PANEL-DESIGN-14', 'WEB-PANEL-DESIGN-15', 'expect(photo).toHaveLength(length)', '#sp-photo',
+            'test/browser/suites/57-screen-designer.spec.ts': ['WEB-PANEL-DESIGN-14', 'WEB-PANEL-DESIGN-15',
+                'WEB-PANEL-DESIGN-16', 'fieldset.sp-geometry input', 'expect(photo).toHaveLength(length)', '#sp-photo',
                 'expect(await photo()).toBe(expected)', 'await expect(picker).toHaveCount(0)'],
             'test/unit/test_screen_renderer_raster.py': ['"photo-save", "photo-boot", "photo-corrupt"',
                 'ed.invalidate()', 'ed.pending()', 'renderer.dragEdit', 'ed.positioned', 'ed.blocked', 'photo-hd-corrupt', '"photo-other"', 'renderer.editHit'],

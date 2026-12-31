@@ -541,6 +541,30 @@ for (const [width, height, length] of [[120,72,5760],[144,88,8448],[180,104,1248
   });
 }
 
+test('WEB-PANEL-DESIGN-16 属性栏反复切换后仍能编辑坐标并回读', async ({ authPage: page }) => {
+  const home = scene('home', '客厅', [room[0]]);
+  home.cards[0].rect = { x: 24, y: 24, w: 224, h: 152 };
+  await open(page, [home]);
+  for (let i = 0; i < 2; ++i) {
+    await page.locator('#sp-properties-toggle').click();
+    await page.locator(canvas + ' [data-card-id="home_0"]').click();
+    const form = page.locator('#sp-inspector-form');
+    await expect(form).toHaveCount(1);
+    await expect(form.locator('fieldset.sp-geometry input')).toHaveCount(4);
+    for (const key of ['x', 'y', 'w', 'h']) {
+      const input = form.locator('#sp-card-' + key);
+      await expect(input).toHaveCount(1);
+      await expect(input).toHaveAttribute('min', key === 'x' || key === 'y' ? '0' : '1');
+    }
+  }
+  await edit(page, '#sp-card-x', '40');
+  await edit(page, '#sp-card-h', '168');
+  await page.locator('#sp-save-config').click();
+  await expect(page.locator('#sp-dirty-state')).toHaveText('已保存');
+  const { data } = await (await page.request.get('/api/screen-panel/config')).json();
+  expect(data.config.pages[0].cards[0].rect).toEqual({ x: 40, y: 24, w: 224, h: 168 });
+});
+
 test('WEB-PANEL-DESKTOP 应用桌面可编辑、预览只切页、保存后目标不变', async ({ authPage: page }) => {
   await open(page, [scene('home', '智能家居', room), scene('trend', '环境趋势', dial),
     scene('lights', '灯光控制', []), scene('system', '系统设置', [])]);
