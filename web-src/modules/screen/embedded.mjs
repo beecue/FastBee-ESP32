@@ -55,7 +55,7 @@ export function mountScreen(host, input) {
         if (page) {
             model.selectedPageId = page.id;
             model.selectedCardId = input.initialCardId;
-            model.globalProperties = false;
+            model.propertyMode = 'component';
         }
     }
     const noop = () => {};

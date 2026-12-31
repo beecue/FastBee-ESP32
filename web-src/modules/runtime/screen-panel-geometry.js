@@ -398,18 +398,17 @@
                 button.dataset.spAlign = i;
                 root.querySelector(i < 6 ? '.sp-align' : '#sp-group .sp-inspector-grid').appendChild(button);
             });
-            root.querySelectorAll('.sp-component-library h3').forEach(function(heading) {
-                var button = makeButton(heading.textContent);
-                heading.textContent = '';
-                heading.appendChild(button);
+            const groups = root.querySelectorAll('.sp-component-library');
+            groups.forEach(group => {
+                const heading = group.querySelector('h3');
+                const button = makeButton(heading.textContent);
+                heading.replaceChildren(button);
                 button.setAttribute('aria-expanded', 'true');
-                button.onclick = function() {
-                    button.setAttribute('aria-expanded', String(!heading.parentElement.classList.toggle('is-folded')));
-                };
+                button.onclick = () => button.setAttribute('aria-expanded', !group.classList.toggle('is-folded'));
             });
             screenElement('sp-search').oninput = function() {
                 var query = this.value.trim().toLowerCase();
-                root.querySelectorAll('.sp-component-library').forEach(function(group) {
+                groups.forEach(group => {
                     if (query) {
                         group.classList.remove('is-folded');
                         group.querySelector('h3 button').setAttribute('aria-expanded', 'true');
@@ -749,8 +748,9 @@
             }
             // The first available grid position must touch the canvas margin
             // or start just beyond a neighbor. Bound work by the card count.
-            var starts = (key, span) => [edge].concat(page.cards.filter(item => item.rect)
-                .map(item => edge + edge * Math.ceil((item.rect[key] + item.rect[span]) / edge))).sort((a, b) => a - b);
+            const neighbors = page.cards.map(item => item.rect).filter(Boolean);
+            const starts = (key, span) => [edge].concat(neighbors.map(r =>
+                edge + edge * Math.ceil((r[key] + r[span]) / edge))).sort((a, b) => a - b);
             var rows = starts('y', 'h'), columns = starts('x', 'w');
             var scan = () => {
                 for (var y of rows) {
@@ -798,12 +798,13 @@
                 if (commit) { input.value = rect[key]; notice('像素值无效'); }
                 return true;
             }
-            var limit = key === 'x' ? size.width - rect.w : key === 'y' ? size.height - rect.h :
-                key === 'w' ? size.width : size.height;
-            rect[key] = h.clamp(Math.round(value), min[key] || edge, limit - edge);
+            const lower = min[key] || edge;
+            const upper = (key === 'x' ? size.width - rect.w : key === 'y' ? size.height - rect.h :
+                key === 'w' ? size.width : size.height) - edge;
+            rect[key] = h.clamp(Math.round(value), lower, upper);
             // During typing e.g. 2 → 22 → 220, keep the input unchanged.
             if (!commit && rect[key] !== value) {
-                notice('有效范围 ' + (min[key] || edge) + ' 至 ' + (limit - edge) + ' px');
+                notice('有效范围 ' + lower + ' 至 ' + upper + ' px');
                 return true;
             }
             fit(rect, size);
@@ -909,7 +910,7 @@
             canvas.classList.add('is-dragging');
             capture(this, event.pointerId, element, {
                 page, card, element, group, peers, size, output: h.rotatedSize(size, page.rotation),
-                resize: !!resize, direction: resize?.dataset.spResize || '',
+                resize: resize?.dataset.spResize,
                 ratio: screenElement('sp-ratio')?.checked,
                 startX: event.clientX, startY: event.clientY, original: card.rect,
                 display: h.rotateRect(card.rect, size, page.rotation),
@@ -931,8 +932,9 @@
             var dx = event.clientX - p.startX, dy = event.clientY - p.startY;
             if (!p.moved && Math.abs(dx) + Math.abs(dy) < 3) return;
             p.moved = true;
+            const heightScale = scale(output);
             dx *= output.width / bounds.width;
-            dy *= output.height / (bounds.height * scale(output));
+            dy *= output.height / (bounds.height * heightScale);
             var display = { ...p.display }, step = grid(model);
             if (p.resize) {
                 var min = minimum(card, p.size), sideways = page.rotation === 90 || page.rotation === 270;
@@ -940,7 +942,7 @@
                 if (minWidth > output.width - display.x - edge || minHeight > output.height - display.y - edge) {
                     notice(blockedNotice); return;
                 }
-                var dir = p.direction === 'true' ? 'se' : p.direction;
+                var dir = p.resize === 'true' ? 'se' : p.resize;
                 var west = dir.includes('w'), north = dir.includes('n');
                 var maxWidth = west ? display.x + display.w - edge : output.width - display.x - edge;
                 var maxHeight = north ? display.y + display.h - edge : output.height - display.y - edge;
@@ -973,7 +975,7 @@
                         p.guides = { x, y };
                     }
                     guide(canvas, display, p.guides, 'x', display.w, output.width, 1);
-                    guide(canvas, display, p.guides, 'y', display.h, output.height, scale(output));
+                    guide(canvas, display, p.guides, 'y', display.h, output.height, heightScale);
                 }
             }
             var rect = h.unrotateRect(fit(display, output), p.size, page.rotation);
@@ -987,7 +989,7 @@
                 if (!p.blocked) {
                     p.changes = changes;
                     for (const [item, el] of p.peers) {
-                        this._spApplyCardRect(el, { kind: item.kind, rect: changes.get(item) }, page, undefined, scale(output));
+                        this._spApplyCardRect(el, { kind: item.kind, rect: changes.get(item) }, page, undefined, heightScale);
                     }
                 }
             } else p.blocked = !this._spCanPlace(page, card, rect);
@@ -999,7 +1001,7 @@
                 return other !== card && (r.x === rect.x || r.y === rect.y ||
                     r.x + r.w === rect.x + rect.w || r.y + r.h === rect.y + rect.h);
             }));
-            this._spApplyCardRect(element, { kind: card.kind, rect: rect }, page, undefined, scale(output));
+            this._spApplyCardRect(element, { kind: card.kind, rect: rect }, page, undefined, heightScale);
             writeRect(rect);
             notice(position(rect));
         },

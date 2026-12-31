@@ -136,11 +136,31 @@ const h = box.AppState._screenPanelModelHelpers;
 const geometry = fs.readFileSync(process.argv[1].replace('-model.js','-geometry.js'), 'utf8');
 vm.runInNewContext(geometry.replace('var methods = {', 'h.decode = decodePhoto; var methods = {'), box);
 const style = fs.readFileSync(process.argv[1].replace('-model.js','-style.js'), 'utf8');
-vm.runInNewContext(style.replace('const methods = {', 'h.encode = encodePhoto; h.fit = fitPhoto; const methods = {'), box);
+vm.runInNewContext(style.replace('const methods = {', 'h.encode = encodePhoto; const methods = {'), box);
 const check = require('node:assert/strict');
-for (const [cap,left,w] of [[180,12480,180],[180,12479,144],[144,8447,120],[120,5759,undefined],
-                            [undefined,6144,48],[undefined,6143,undefined],[120,20000,120]]) {
-    check.equal(h.fit(cap,left)?.[0],w);
+// Check the size and enabled state the page actually offers. Stub only the DOM
+// and layout length, leaving the picker and its reference overhead in production code.
+const draft = h.defaultConfig(), home = draft.pages[0];
+let picker;
+const element = () => ({
+    lastChild: {}, querySelector: () => ({}), querySelectorAll: () => [],
+    insertAdjacentHTML() {}, appendChild() {}, prepend(label) { picker = label; }
+});
+box.document = { createElement: element };
+for (const [cap,left,size] of [
+    [180,12480,'180×104'], [180,12479,'144×88'], [144,8448,'144×88'], [144,8447,'120×72'],
+    [120,5760,'120×72'], [120,5759,null], [undefined,6144,'48×32'], [undefined,6143,null],
+    [120,20000,'120×72']
+]) {
+    picker = null;
+    h.layoutBytes = () => 20480 - 30 - left;
+    box.AppState._spEnsureModel = () => ({
+        config: draft, capabilities: { photo: true, pixelArt: true, photoWidth: cap }
+    });
+    box.AppState._spStyle(element(), 'page', home, home, element);
+    check.ok(picker.innerHTML.includes('id="sp-photo"'));
+    check.ok(picker.innerHTML.includes(size ? 'PNG 转 ' + size : '空间不足'), picker.innerHTML);
+    check.equal(picker.lastChild.disabled, !size);
 }
 for (const [width, height, length] of h.photoSizes.slice(0,3)) {
     const data = new Uint8ClampedArray(width * height * 4);

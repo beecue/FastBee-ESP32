@@ -236,6 +236,57 @@ async function run(minified) {
    delete sandbox.requestAnimationFrame; delete sandbox.cancelAnimationFrame;
   }
  }
+ await checkPolling();
+ async function checkPolling() {
+  const assert=require('node:assert/strict');
+  const editor=Object.create(app), pending=[], messages=[], paints=[];
+  const state=editor._spModel={...m,histories:{},loadId:1,state:{},weatherStatus:null};
+  editor.currentPage='screen-panel';
+  editor._spRenderPreview=live=>paints.push(live);
+  editor._spSetMessage=(message,kind)=>messages.push(kind);
+  editor._spApplyStatus=editor._spRenderSystemCapabilities=()=>{};
+  const settle=()=>new Promise(setImmediate);
+  sandbox.apiGetFresh=url=>new Promise((resolve,reject)=>{
+   assert.equal(url,'/api/screen-panel/state');
+   pending.push({ok:value=>resolve({success:true,data:{value}}),fail:()=>reject(Error('offline'))});
+  });
+  try {
+   editor._spStartStatePolling();
+   const oldTick=state.stateTimer;
+   sandbox.document.visibilityState='hidden'; oldTick();
+   editor._spLoadVisibleHistories({cards:[{kind:'line',sourceRef:'hidden'}]});
+   sandbox.document.visibilityState='visible';
+   for (const prop of ['pointer','orderPointer']) { state[prop]={}; oldTick(); state[prop]=null; }
+   assert.equal(pending.length,0);
+   oldTick(); oldTick(); editor._spRefreshState(true); oldTick();
+   assert.equal(pending.length,1);
+   pending[0].ok(1); await settle();
+   assert.deepEqual(messages,['success']); assert.deepEqual(paints,[true]);
+   oldTick(); sandbox.document.visibilityState='hidden';
+   pending[1].ok(2); await settle(); assert.equal(paints.length,1);
+   sandbox.document.visibilityState='visible';
+   editor._spRefreshState(true); pending[2].fail(); await settle();
+   assert.deepEqual(messages,['success','error']); assert.equal(state.state.value,2);
+   oldTick();
+   const pages=[];
+   const choices=editor._spLoadAllChoices(async (url,{page})=>{
+    pages.push(page);return {data:{hasMore:true,items:[]}};
+   });
+   editor._spStopStatePolling(); await choices;
+   assert.deepEqual(pages,[1]);
+   editor._spStartStatePolling(); oldTick();
+   assert.equal(pending.length,4);
+   state.stateTimer();
+   pending[3].ok(3); await settle();
+   state.stateTimer(); assert.equal(pending.length,5);
+   assert.equal(state.state.value,2);
+   pending[4].ok(4); await settle();
+   assert.equal(state.state.value,4); assert.deepEqual(paints,[true,true,true]);
+  } finally {
+   editor._spStopStatePolling();
+   delete sandbox.apiGetFresh; delete sandbox.document.visibilityState;
+  }
+ }
  const leave = await checkLeave();
  async function checkLeave() {
   const pending=[], line={cards:[{kind:'line',sourceRef:'old'},{kind:'line',sourceRef:'expired'}]};

@@ -641,6 +641,42 @@ test('WEB-PANEL-DESIGN-17 已有背景免加载编辑器，展开合并请求，
   expect(writes).toEqual([]);
 });
 
+test('WEB-PANEL-DESIGN-20 刷新复用壁纸与静态卡片，同一显示值仍响应阈值', async ({ authPage: page }) => {
+  const photo = Buffer.from([0, 128, 255]).toString('base64').repeat(48 * 32);
+  await open(page, [scene('home', '实时读数', [
+    ['设备温度', 'value', 'fixture.temperature', { precision: 1, highAt: 30, highColor: '#ff6941' }],
+    room[0],
+  ], 480, 480, { photo })]);
+  const surface = page.locator(canvas);
+  const cards = surface.locator('.sp-panel-card');
+  const value = cards.first().locator('.sp-card-value');
+  const image = await surface.locator('canvas[width="48"]').elementHandle();
+  const footer = await surface.locator('.sp-device-footer').elementHandle();
+  const card = await cards.first().elementHandle();
+  const unchanged = await cards.last().locator('.sp-card-value').elementHandle();
+  const handle = await cards.last().locator('[data-sp-resize="true"]').first().elementHandle();
+  await cards.last().focus();
+  let sample = '29.99';
+  await page.route(/\/api\/screen-panel\/state(?:\?|$)/, async route => {
+    const response = await route.fetch(), json = await response.json();
+    json.data.items[temp].value = '24.8';
+    json.data.items['fixture.temperature'] = { value: sample, quality: 'good', unit: 'C' };
+    await route.fulfill({ response, json });
+  });
+  const refresh = () => page.locator('#sp-preview-refresh-btn').dispatchEvent('click');
+  await refresh();
+  await expect(value).toHaveText('30.0');
+  await expect(value).not.toHaveCSS('color', 'rgb(255, 105, 65)');
+  sample = '30.01';
+  await refresh();
+  await expect(value).toHaveCSS('color', 'rgb(255, 105, 65)');
+  await expect(value).toHaveText('30.0');
+  await expect(cards.last()).toBeFocused();
+  for (const node of [image, footer, card, unchanged, handle]) {
+    expect(await node.evaluate(element => element.isConnected)).toBe(true);
+  }
+});
+
 test('WEB-PANEL-DESIGN-18 配色模块迟到不回写已卸载页面，重入仍可编辑', async ({ authPage: page }) => {
   const { requests, writes } = watchStyle(page);
   await open(page, [scene('home', '客厅', dial)]);

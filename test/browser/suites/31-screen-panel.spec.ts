@@ -1335,6 +1335,12 @@ test.describe('Device screen offline workflow', () => {
   test('WEB-PANEL-003: shared history saves revisions and conflicts preserve the live draft', async ({ authPage }) => {
     await resetPanel(authPage); await openPanel(authPage); await generateThreeScreens(authPage);
     await selectComponent(authPage,'trend','line');
+    const unavailable = authPage.locator('#sp-history-sources option[value="legacy.missing"]');
+    // Check the option itself. Its parent select must remain usable for other sources.
+    await expect(unavailable).toHaveJSProperty('disabled', true);
+    await expect(authPage.locator('#sp-history-sources')).toBeEnabled();
+    await expect(unavailable).toHaveJSProperty('selected', true);
+    await expect(unavailable).toContainText('不可用，保留');
     await authPage.locator('#sp-history-sources').selectOption(['modbus.boiler.temperature','can.motor.rpm']);
     const post = authPage.waitForRequest(r=>r.method()==='POST' && new URL(r.url()).pathname==='/api/periph-exec/history/config');
     await savePanel(authPage); expect((await post).postDataJSON()).toMatchObject({expectedRevision:0,enabled:true});

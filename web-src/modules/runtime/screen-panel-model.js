@@ -254,6 +254,7 @@
         return config;
     }
 
+    const motorKeys = ['motorSpeed', 'motorPulse', 'motorSpeedStep', 'motorPulseStep'];
     function sanitizeConfig(input, choices) {
         // normalizeConfig already clones the draft and bounds text, numeric
         // values and rectangles. Project that copy onto the wire allowlist.
@@ -312,7 +313,9 @@
                         if (card.controlRef) clean.controlRef = String(card.controlRef);
                         if (card.kind === 'page-link') clean.pageId = card.targetPageId;
                         if (SYSTEM_ACTION_KINDS.includes(card.kind)) clean.systemActionId = card.kind;
-                        if (card.kind === 'motor') ['motorSpeed', 'motorPulse', 'motorSpeedStep', 'motorPulseStep'].forEach(function(key) { clean[key] = finiteNumber(card[key], CARD_DEFAULTS.motor[key]); });
+                        if (card.kind === 'motor') {
+                            for (const key of motorKeys) clean[key] = finiteNumber(card[key], CARD_DEFAULTS.motor[key]);
+                        }
                         if (card.kind === 'brightness') clean.actionValue = card.actionValue;
                         if ((['gauge', 'bar'].includes(card.kind) ||
                              (card.kind === 'control' && visualType === 'number')) &&
@@ -339,6 +342,10 @@
     }
 
 
+    function isRecord(value) {
+        return value && typeof value === 'object' && !Array.isArray(value);
+    }
+
     function configEqual(a, b) {
         if (a === b) return true;
         if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false;
@@ -354,15 +361,13 @@
         function merge(before, ours, theirs, path) {
             if (configEqual(ours, before)) return theirs;
             if (configEqual(theirs, before) || configEqual(ours, theirs)) return ours;
-            var objects = [before, ours, theirs].every(function(value) {
-                return value && typeof value === 'object' && !Array.isArray(value);
-            });
-            if (!objects) { conflicts.push(path); return ours; }
-            var result = {};
-            Array.from(new Set(Object.keys(before).concat(Object.keys(ours), Object.keys(theirs)))).forEach(function(key) {
-                var value = merge(before[key], ours[key], theirs[key], path ? path + '.' + key : key);
+            const objects = [before, ours, theirs];
+            if (!objects.every(isRecord)) { conflicts.push(path); return ours; }
+            const result = {};
+            for (const key of new Set(objects.flatMap(Object.keys))) {
+                const value = merge(before[key], ours[key], theirs[key], path ? path + '.' + key : key);
                 if (value !== undefined) result[key] = value;
-            });
+            }
             return result;
         }
         return { config: clone(merge(base, local, remote, '')), conflicts: conflicts };
@@ -497,9 +502,13 @@
         return choice.type === 'motor' && choice.available === true && choice.allowPanelControl !== false && !!choiceRef(choice);
     }
 
+    function allowedControl(item) {
+        return isControlChoice(item) && item.available !== false && item.allowPanelControl !== false;
+    }
+
     function controlCards(choices, template) {
-        return (choices || []).filter(item => isControlChoice(item) && item.type !== 'motor' &&
-            item.available !== false && item.allowPanelControl !== false && (template !== 'execute' || item.type === 'action'))
+        return (choices || []).filter(item => allowedControl(item) && item.type !== 'motor' &&
+            (template !== 'execute' || item.type === 'action'))
             .slice(0, template ? 3 : 4).map((item, index) => ({
                 ...CARD_DEFAULTS.control, kind: 'control', title: choiceLabel(item),
                 controlRef: choiceRef(item), display: item.type || 'action',
@@ -646,126 +655,112 @@
         return rotatedSize({ width: clamp(width, 128, 2048), height: clamp(height, 128, 2048) }, params?.rotation);
     }
 
-    function templateMetrics(page, config, context) {
-        var size = context._spReferenceSize(page, config);
-        var gap = Math.max(8, Math.round(size.width / 48));
-        var edge = Math.max(6, Math.round(size.width / 60));
-        var contentHeight = Math.max(64, size.height - DEVICE_FOOTER_HEIGHT);
-        // [columns, minimum height, preferred rows]
-        var [cols, minimum, rows] = ({
-            __proto__: null,
-            'data-detail': [1, 58, 6], 'tile-grid': [size.width >= 640 ? 3 : 2, 72, 4.2],
-            'info-home': [2, 72, 4]
-        })[page.layoutId] || [size.width >= 720 ? 3 : 2, 66, 4.7];
-        return { ...size, contentHeight, gap, edge, cols, rowHeight: Math.max(minimum, Math.round(contentHeight / rows)) };
-    }
-
     function layoutTemplatePage(page, config, context) {
-        var metrics = templateMetrics(page, config, context);
-        if (page.cards.length && page.cards.every(isApp)) {
-            // Canvas rectangles occupy the full logical height. The device
-            // and preview both scale them once to leave room for navigation.
-            var count = page.cards.length;
-            var columns = Math.min(count, 4, Math.max(1, Math.floor((metrics.width - 8) / 80)));
-            var rows = Math.ceil(count / columns);
-            // Snap both the pitch and the origin so a vertical drag cannot
-            // accidentally shrink the 8 px horizontal gutter (and vice versa).
-            var w = Math.min(200, Math.floor((metrics.width - 8) / columns / 8) * 8);
-            var height = page.layoutMode === 'canvas' ? metrics.height : metrics.contentHeight;
-            var h = Math.min(176, Math.floor((height - 8) / rows / 8) * 8);
-            page.cards.forEach((card, i) => {
-                var row = Math.floor(i / columns);
+        const { cards, layoutId } = page;
+        const count = cards.length;
+        if (!count) return;
+        const { width, height } = context._spReferenceSize(page, config);
+        const contentHeight = Math.max(64, height - DEVICE_FOOTER_HEIGHT);
+        if (cards.every(isApp)) {
+            // Canvas coordinates use the full logical height. Preview and device
+            // scale once for the footer. Snap both the pitch and origin.
+            const columns = Math.min(count, 4, Math.max(1, Math.floor((width - 8) / 80)));
+            const rows = Math.ceil(count / columns);
+            const area = page.layoutMode === 'canvas' ? height : contentHeight;
+            const w = Math.min(200, Math.floor((width - 8) / columns / 8) * 8);
+            const h = Math.min(176, Math.floor((area - 8) / rows / 8) * 8);
+            const top = snap((area - h * rows) / 2, 8);
+            cards.forEach((card, i) => {
+                const row = Math.floor(i / columns);
                 card.rect = {
-                    x: snap((metrics.width - w * Math.min(columns, count - row * columns)) / 2, 8) + i % columns * w,
-                    y: snap((height - h * rows) / 2, 8) + row * h, w: w - 8, h: h - 8
+                    x: snap((width - w * Math.min(columns, count - row * columns)) / 2, 8) + i % columns * w,
+                    y: top + row * h, w: w - 8, h: h - 8
                 };
             });
             return;
         }
-        if (page.cards.length === 1 && page.cards[0].kind === 'motor') {
-            page.cards[0].rect = { x: metrics.edge, y: metrics.edge, w: Math.max(1, metrics.width - metrics.edge * 2), h: Math.max(1, metrics.contentHeight - metrics.edge * 2) }; return;
+        const edge = Math.max(6, Math.round(width / 60));
+        if (count === 1 && cards[0].kind === 'motor') {
+            cards[0].rect = { x: edge, y: edge, w: Math.max(1, width - edge * 2), h: Math.max(1, contentHeight - edge * 2) };
+            return;
         }
-        // The five system settings have a different gutter and wrap on
-        // short displays. They share the normal grid's row sizing below.
-        var settings = page.layoutId === 'data-detail' && page.cards.length === 5 &&
-            page.cards.every(card => SYSTEM_ACTION_KINDS.includes(card.kind));
-        if (settings) {
-            metrics.gap = Math.min(metrics.gap, 8);
-            metrics.cols = metrics.contentHeight < metrics.gap * 6 + 220 ? 2 : 1;
-        }
-        var occupied = [];
-        var placements = [];
-        var hasMotor = page.cards.some(function(card) { return card.kind === 'motor'; });
-        page.cards.forEach(function(card, index) {
-            var size = card.size && card.size !== 'custom' ? card.size : CARD_DEFAULTS[card.kind].size;
-            var colSpan = size === 'small' ? 1 : Math.min(2, metrics.cols);
-            var rowSpan = size === 'large' ? 2 : 1;
-            // Keep controls beside a motor when possible. This leaves one
-            // full-height motor slot instead of shrinking the motor below its
-            // 320px minimum just because two wide controls came first.
-            if (hasMotor && card.kind === 'control' && metrics.cols > 1 && size !== 'small') colSpan = 1;
-            if (page.layoutId === 'data-detail') { colSpan = 1; rowSpan = 1; }
-            if (page.layoutId === 'info-home' && index === 0) { colSpan = metrics.cols; rowSpan = 2; }
-            if (card.kind === 'bar' && card.sourceRefs?.length) {
-                rowSpan = Math.max(rowSpan, Math.ceil((36 + 40 * card.sourceRefs.length + metrics.gap) /
-                    (metrics.rowHeight + metrics.gap)));
+
+        // Five system settings use an 8px gutter and wrap on short displays.
+        const detail = layoutId === 'data-detail';
+        const settings = detail && count === 5 && cards.every(card => SYSTEM_ACTION_KINDS.includes(card.kind));
+        let gap = settings ? 8 : Math.max(8, Math.round(width / 48));
+        // [columns, minimum height, preferred rows]
+        const [cols, minimum, rows] = ({
+            __proto__: null,
+            'data-detail': [settings && contentHeight < gap * 6 + 220 ? 2 : 1, 58, 6],
+            'tile-grid': [width >= 640 ? 3 : 2, 72, 4.2],
+            'info-home': [2, 72, 4]
+        })[layoutId] || [width >= 720 ? 3 : 2, 66, 4.7];
+        const rowHeight = Math.max(minimum, Math.round(contentHeight / rows));
+        const hasMotor = cards.some(card => card.kind === 'motor');
+        const occupied = [];
+        const placements = cards.map((card, index) => {
+            const { kind } = card;
+            const size = card.size && card.size !== 'custom' ? card.size : CARD_DEFAULTS[kind].size;
+            const minHeight = minimumCardSize(card).h;
+            // Leave room for a full-width motor panel beside the controls.
+            let colSpan = detail || size === 'small' || hasMotor && kind === 'control' ? 1 : Math.min(2, cols);
+            let rowSpan = !detail && size === 'large' ? 2 : 1;
+            if (layoutId === 'info-home' && index === 0 || kind === 'line') {
+                colSpan = cols;
+                rowSpan = 2;
             }
-            if (card.kind === 'control' && card.display === 'number' && metrics.rowHeight < 112) {
-                rowSpan = Math.max(rowSpan, 2);
+            if (kind === 'control' && card.display === 'number' && rowHeight < minHeight) rowSpan = 2;
+            if (kind === 'motor') {
+                colSpan = cols;
+                rowSpan = 5; // Single-motor pages already filled the canvas above.
             }
-            if (card.kind === 'motor') {
-                colSpan = metrics.cols;
-                rowSpan = Math.max(hasMotor && page.cards.length > 1 ? 5 : 1,
-                    Math.ceil((320 + metrics.gap) / (metrics.rowHeight + metrics.gap)));
+            if (kind === 'motor' || kind === 'bar' && card.sourceRefs?.length) {
+                rowSpan = Math.max(rowSpan, Math.ceil((minHeight + gap) / (rowHeight + gap)));
             }
-            if (card.kind === 'line') { colSpan = metrics.cols; rowSpan = Math.max(2, rowSpan); }
+
             // At most three columns. Each occupied row fits in a bit mask.
-            var mask = (1 << colSpan) - 1;
-            for (var row = 0; row <= occupied.length; row++) {
-                var used = occupied.slice(row, row + rowSpan).reduce((a, b) => a | b, 0);
-                for (var col = 0; col <= metrics.cols - colSpan; col++) {
+            const mask = (1 << colSpan) - 1;
+            let row, col;
+            for (row = 0; row <= occupied.length; row++) {
+                let used = 0;
+                for (let y = row; y < row + rowSpan; y++) used |= occupied[y];
+                for (col = 0; col <= cols - colSpan; col++) {
                     if (!(used & (mask << col))) break;
                 }
-                if (col + colSpan <= metrics.cols) break;
+                if (col + colSpan <= cols) break;
             }
-            for (var y = row; y < row + rowSpan; y++) occupied[y] |= mask << col;
-            placements.push({ card: card, row: row, col: col, colSpan: colSpan, rowSpan: rowSpan });
+            for (let y = row; y < row + rowSpan; y++) occupied[y] |= mask << col;
+            return { card, row, col, colSpan, rowSpan, minHeight };
         });
 
-        // The number of rows is data-dependent. Fit the completed grid into
-        // the usable area before assigning pixels, so adding a card cannot
-        // push later cards past the footer or make them overlap visually.
-        var usedRows = occupied.length;
-        if (!usedRows) return;
-        var layoutGap = metrics.gap;
-        var layoutEdge = settings ? layoutGap : metrics.edge;
-        if (!settings && metrics.contentHeight - layoutEdge * 2 - layoutGap * (usedRows - 1) < 44 * usedRows) {
-            if (usedRows > 1) {
-                layoutGap = Math.max(2, Math.min(layoutGap,
-                    Math.floor((metrics.contentHeight - layoutEdge * 2 - 44 * usedRows) / (usedRows - 1))));
-            }
-            layoutEdge = Math.max(2, Math.min(layoutEdge,
-                Math.floor((metrics.contentHeight - 44 * usedRows - layoutGap * (usedRows - 1)) / 2)));
+        const used = occupied.length;
+        let top = settings ? gap : edge;
+        const room = contentHeight - 44 * used;
+        if (!settings && room < top * 2 + gap * (used - 1)) {
+            if (used > 1) gap = clamp(Math.floor((room - top * 2) / (used - 1)), 2, gap);
+            top = clamp(Math.floor((room - gap * (used - 1)) / 2), 2, top);
         }
-        var rowHeights = Array(usedRows).fill(1);
-        placements.forEach(function(item) {
-            var required = Math.ceil((minimumCardSize(item.card).h - layoutGap * (item.rowSpan - 1)) / item.rowSpan);
-            for (var row = item.row; row < item.row + item.rowSpan; row++) rowHeights[row] = Math.max(rowHeights[row], required);
-        });
-        const sum = (from, to) => rowHeights.slice(from, to).reduce((a, b) => a + b, 0);
-        var extra = Math.max(0, metrics.contentHeight - layoutEdge * 2 - layoutGap * (usedRows - 1) - sum());
-        rowHeights = rowHeights.map(function(height, row) { return height + Math.floor(extra / usedRows) + (row < extra % usedRows ? 1 : 0); });
-        var left = settings ? Math.max(layoutGap, metrics.edge) : layoutEdge;
-        var colWidth = (metrics.width - left * 2 - layoutGap * (metrics.cols - 1)) / metrics.cols;
+        const heights = Array(used).fill(1);
+        for (const { row, rowSpan, minHeight } of placements) {
+            const required = Math.ceil((minHeight - gap * (rowSpan - 1)) / rowSpan);
+            for (let i = row; i < row + rowSpan; i++) heights[i] = Math.max(heights[i], required);
+        }
+        // Accumulate row boundaries once, including each trailing gutter.
+        const extra = Math.max(0, contentHeight - top * 2 - gap * (used - 1) - heights.reduce((a, b) => a + b, 0));
+        const offsets = [top];
+        heights.forEach((h, i) => offsets.push(offsets[i] + h + gap + Math.floor(extra / used) + (i < extra % used ? 1 : 0)));
+        const left = settings ? Math.max(gap, edge) : top;
+        let colWidth = (width - left * 2 - gap * (cols - 1)) / cols;
         if (settings) colWidth = Math.floor(colWidth);
-        placements.forEach(function(item) {
-            item.card.rect = {
-                x: Math.round(left + item.col * (colWidth + layoutGap)),
-                y: layoutEdge + layoutGap * item.row + sum(0, item.row),
-                w: Math.round(colWidth * item.colSpan + layoutGap * (item.colSpan - 1)),
-                h: sum(item.row, item.row + item.rowSpan) + layoutGap * (item.rowSpan - 1)
+        for (const { card, row, col, colSpan, rowSpan } of placements) {
+            card.rect = {
+                x: Math.round(left + col * (colWidth + gap)),
+                y: offsets[row],
+                w: Math.round(colWidth * colSpan + gap * (colSpan - 1)),
+                h: offsets[row + rowSpan] - offsets[row] - gap
             };
-        });
+        }
     }
 
     function fitsCanvas(rect, size, contentHeight = size.height) {
@@ -872,30 +867,28 @@
                     if (model.capabilities?.motorControls === false || card.controlRef && !model.choices.some(function(choice) {
                         return isMotorChoice(choice) && choiceRef(choice) === card.controlRef;
                     })) problem('请选择 Modbus 电机');
-                    ['motorSpeed', 'motorPulse', 'motorSpeedStep', 'motorPulseStep'].forEach(function(key) {
+                    for (const key of motorKeys) {
                         if (!integerInRange(card[key], key.endsWith('Step') ? 1 : 0, 65535)) problem('电机参数无效');
-                    });
+                    }
                 }
                 if (['gauge', 'bar'].includes(card.kind) && !(Number(card.max) > Number(card.min))) {
                     problem('量程上限须大于下限');
                 }
-                if (card.kind === 'control' && !card.controlRef) problem('未选择控制项');
-                if (card.kind === 'control' && card.controlRef && !model.choices.some(function(choice) {
-                    return choiceRef(choice) === card.controlRef && isControlChoice(choice) &&
-                        choice.available !== false && choice.allowPanelControl !== false;
-                })) problem('控制项已不可用');
+                if (card.kind === 'control') {
+                    if (!card.controlRef) problem('未选择控制项');
+                    else if (!model.choices.some(choice => choiceRef(choice) === card.controlRef && allowedControl(choice)))
+                        problem('控制项已不可用');
+                }
                 if (card.kind === 'control' && card.display === 'number') {
                     var numericValues = [card.min, card.max, card.step, card.initialValue].map(Number);
                     var precision = Number(card.precision);
                     var scale = Math.pow(10, precision);
                     var aligned = value => Number.isFinite(value) &&
                         Math.abs(value - Math.round(value)) <= 1e-7 * Math.max(1, Math.abs(value));
-                    var positions = (numericValues[3] - numericValues[0]) / numericValues[2];
+                    const [min, max, step, initial] = numericValues;
                     if (!numericValues.every(Number.isFinite) || !integerInRange(precision, 0, 6) ||
-                        !(numericValues[1] > numericValues[0]) || !(numericValues[2] > 0) ||
-                        numericValues[2] > numericValues[1] - numericValues[0] ||
-                        numericValues[3] < numericValues[0] || numericValues[3] > numericValues[1] ||
-                        !numericValues.every(value => aligned(value * scale)) || !aligned(positions)) {
+                        max <= min || step <= 0 || step > max - min || initial < min || initial > max ||
+                        !numericValues.every(value => aligned(value * scale)) || !aligned((initial - min) / step)) {
                         problem('范围、步长、初值或精度无效');
                     }
                     var numericChoice = findChoice(model.choices, card.controlRef);
@@ -912,8 +905,10 @@
                 }
                 if (card.kind === 'voice-chat' && !context._spSystemActionSupport(card.kind))
                     errors.push('当前设备不支持 AI 语音');/* jc-still:end */
-                if (card.kind === 'restart' && config.settings.allowSystemRestart !== true) problem('请先开启重启许可');
-                if (card.kind === 'restart' && card.confirm !== true) problem('须开启二次确认');
+                if (card.kind === 'restart') {
+                    if (config.settings.allowSystemRestart !== true) problem('请先开启重启许可');
+                    if (card.confirm !== true) problem('须开启二次确认');
+                }
                 for (var compare = index + 1; compare < page.cards.length; compare++) {
                     if (rectsOverlap(rect, page.cards[compare].rect || {})) problem('与“' + (page.cards[compare].title || CARD_LABELS[page.cards[compare].kind]) + '”重叠');
                 }
@@ -947,7 +942,7 @@
             errors.push('点阵图片或组件类型无效');
         }
         var colors = item.palette;
-        if (colors !== undefined && (!colors || typeof colors !== 'object' || Array.isArray(colors) ||
+        if (colors !== undefined && (!isRecord(colors) ||
             Object.keys(colors).some(key => !colorKeys.includes(key) || !validHex(colors[key])))) {
             errors.push('颜色格式为 #RRGGBB');
         }
@@ -1024,6 +1019,14 @@
 
     // Settings share the existing lazy model asset and its helpers.
     function screenElement(id) { return document.getElementById(id); }
+    function showMessage(id, message) {
+        const element = screenElement(id);
+        if (!element) return;
+        element.textContent = message || '';
+        element.classList.toggle('fb-hidden', !message);
+        return element;
+    }
+
     AppState._screenPanelSettingsMethods = {
         _spCurrentPage() {
             var model = this._spEnsureModel();
@@ -1041,26 +1044,23 @@
         },
 
         _spSetMessage(message, tone) {
-            var element = screenElement('sp-page-message');
+            const element = showMessage('sp-page-message', message);
             if (!element) return;
-            element.textContent = message || '';
-            element.classList.toggle('fb-hidden', !message);
             element.classList.toggle('is-error', tone === 'error');
             element.classList.toggle('is-success', tone === 'success');
         },
 
         _spSetLayoutError(message) {
-            var element = screenElement('sp-layout-error');
-            if (!element) return;
-            element.textContent = message || '';
-            element.classList.toggle('fb-hidden', !message);
+            showMessage('sp-layout-error', message);
         },
 
         _spLineSvg(card) {
             var history = this._spEnsureModel().histories[card.sourceRef] || {};
             var points = Array.isArray(history.points) ? history.points.slice(-10) : [];
-            var valid = function(point) { return point.value !== null && point.value !== '' && typeof point.value !== 'boolean' && Number.isFinite(Number(point.value)); };
-            var values = points.filter(valid).map(function(point) { return Number(point.value); });
+            // Keep positions for missing readings so neither adjacent line is drawn.
+            const numeric = points.map(({ value }) =>
+                value === null || value === '' || typeof value === 'boolean' ? NaN : Number(value));
+            const values = numeric.filter(Number.isFinite);
             if (!values.length) return '<div class="sp-card-meta">暂无历史记录</div>';
             var min = Math.min(...values);
             var max = Math.max(...values);
@@ -1068,29 +1068,29 @@
             var sameBoot = function(a, b) {
                 return a.bootId || b.bootId ? !!a.bootId && a.bootId === b.bootId : !a.restored && !b.restored;
             };
-            var delta = function(a, b) {
-                if (!valid(a) || !valid(b)) return 0;
+            const elapsed = points.map((b, i) => {
+                if (!i || !Number.isFinite(numeric[i - 1]) || !Number.isFinite(numeric[i])) return 0;
+                const a = points[i - 1];
                 if (sameBoot(a, b) && b.uptimeMs > a.uptimeMs) return b.uptimeMs - a.uptimeMs;
                 if (a.bootId && b.bootId && a.bootId !== b.bootId) return 0;
                 if (a.epochMs && b.epochMs > a.epochMs) return b.epochMs - a.epochMs;
                 return 0;
-            };
-            var intervals = points.slice(1).map(function(point, i) { return delta(points[i], point); }).filter(function(value) { return value > 0; }).sort(function(a, b) { return a - b; });
+            });
+            const intervals = elapsed.filter(value => value > 0).sort((a, b) => a - b);
             var cadence = intervals[Math.floor((intervals.length - 1) / 2)] || 0;
             var epochAxis = points.every(function(point, i) { return point.epochMs && (!i || point.epochMs >= points[i - 1].epochMs); });
             var uptimeAxis = points.every(function(point, i) { return (point.bootId || !point.restored) && Number.isFinite(point.uptimeMs) && (!i || sameBoot(points[i - 1], point) && point.uptimeMs >= points[i - 1].uptimeMs); });
             var timeKey = uptimeAxis ? 'uptimeMs' : epochAxis ? 'epochMs' : '';
-            var span = timeKey ? points[points.length - 1][timeKey] - points[0][timeKey] : 0;
+            const last = points.length - 1;
+            const span = timeKey ? points[last][timeKey] - points[0][timeKey] : 0;
             let previous;
             const drawing = points.map((point, i) => {
-                if (!valid(point)) return '';
-                const fraction = span > 0 ? (point[timeKey] - points[0][timeKey]) / span :
-                    points.length > 1 ? i / (points.length - 1) : .5;
+                if (!Number.isFinite(numeric[i])) return '';
+                const fraction = span > 0 ? (point[timeKey] - points[0][timeKey]) / span : last ? i / last : .5;
                 const x = (4 + fraction * 92).toFixed(1);
-                const y = (92 - (Number(point.value) - min) * 78 / (max - min)).toFixed(1);
-                const elapsed = i ? delta(points[i - 1], point) : 0;
+                const y = (92 - (numeric[i] - min) * 78 / (max - min)).toFixed(1);
                 const next = x + ',' + y;
-                const line = elapsed && cadence && elapsed <= cadence * 3 ?
+                const line = elapsed[i] && cadence && elapsed[i] <= cadence * 3 ?
                     '<polyline points="' + previous + ' ' + next + '"></polyline>' : '';
                 previous = next;
                 return line + '<circle cx="' + x + '" cy="' + y + '" r="2"></circle>';
@@ -1257,11 +1257,9 @@
         },
         _spChoiceOptions(select, items, selected, placeholder) {
             if (!select) return;
-            items = items.slice();
-            if (selected && !findChoice(items, selected)) items.push({ ref: selected, label: selected, available: false });
-            select.innerHTML = '<option value="">' + escapeHtml(placeholder || '请选择') + '</option>' + items.filter(function(item) {
-                return choiceRef(item);
-            }).map(function(item) {
+            const options = items.filter(choiceRef);
+            if (selected && !findChoice(options, selected)) options.push({ ref: selected, label: selected, available: false });
+            select.innerHTML = '<option value="">' + escapeHtml(placeholder || '请选择') + '</option>' + options.map(item => {
                 return '<option value="' + escapeHtml(choiceRef(item)) + '"' + (item.available === false ? ' disabled' : '') + '>' +
                     escapeHtml(choiceLabel(item)) + (item.available === false ? '（不可用）' : '') + '</option>';
             }).join('');
@@ -1360,7 +1358,8 @@
             // those cards as unbound on a copy until the device accepts the choice.
             var migrate = model.weatherDirty && model.weather?.migration?.required;
             var draft = migrate ? clone(model.config) : model.config;
-            var cards = draft.pages.flatMap(page => page.cards).filter(card => card.kind === 'weather' && (migrate || !card.sourceRef));
+            const allCards = draft.pages.flatMap(page => page.cards);
+            const cards = allCards.filter(card => card.kind === 'weather' && (migrate || !card.sourceRef));
             if (migrate) cards.forEach(card => card.sourceRef = '');
             var validation = this._spValidateConfig(draft);
             var history = this._spHistoryPayload();
@@ -1370,9 +1369,8 @@
                 if (weather.enabled && weather.provider !== 'open-meteo' && !(weather.apiKey || model.weather?.hasApiKey || weather.legacySourceId && weather.legacySourceId !== 'new')) validation.errors.push('请填写心知密钥');
                 if (migrate && !weather.legacySourceId) validation.errors.push('请选择天气来源');
             }
-            var sources = Array.from(new Set(model.config.pages.flatMap(page => page.cards
-                .filter(card => card.kind === 'line' && card.sourceRef !== 'system.wifiRssi')
-                .map(card => card.sourceRef).filter(Boolean))));
+            const sources = allCards.filter(card => card.kind === 'line' && card.sourceRef && card.sourceRef !== 'system.wifiRssi')
+                .map(card => card.sourceRef);
             if (sources.length && !model.historyConfig) validation.errors.push('不支持最近记录');
             if (history && sources.length) {
                 history.sourceAllowlist = history.enabled && !history.sourceAllowlist.length ? [] : Array.from(new Set(history.sourceAllowlist.concat(sources)));

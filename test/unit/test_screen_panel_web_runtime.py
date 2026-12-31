@@ -136,6 +136,30 @@ async function probe(minified) {
   group.canvas.width = 320;
   assert.equal(generated.pages[0].canvas.width, 480);
   assert.equal(screenSize.width, 480);
+  // A tall series and a number control share the remaining rows. Keep
+  // the exact legacy offsets, including the spare pixel on the first row.
+  const mixedPage = { layoutId: 'mixed-grid', cards: [
+    { kind: 'data' }, { kind: 'data' }, { kind: 'bar', sourceRefs: ['a', 'b', 'c', 'd'] },
+    { kind: 'control', display: 'number' }
+  ] };
+  helpers.layoutTemplatePage(mixedPage, draft, { _spReferenceSize: () => screenSize });
+  assert.deepEqual(mixedPage.cards.map(({ rect: r }) => [r.x, r.y, r.w, r.h]), [
+    [8, 8, 227, 58], [245, 8, 227, 58], [8, 76, 464, 200], [8, 286, 464, 114]
+  ]);
+  // Revalidate an imported binding even when the template picker omits it.
+  const policy = helpers.defaultConfig();
+  const action = { ...single.cards[1], rect: { x: 10, y: 10, w: 220, h: 80 } };
+  policy.pages[0].cards = [action];
+  const bindingErrors = () => helpers.validateConfig(policy, {
+    _spLimits: () => ({ maxPages: 8, maxCardsPerPage: 12, maxCards: 24 }),
+    _spEnsureModel: () => ({ choices: templateChoices, displays: [] }),
+    _spReferenceSize: () => screenSize, _spEnsurePageRects() {}
+  }).errors;
+  assert.equal(bindingErrors().length, 0);
+  for (const ref of ['exec:denied', 'exec:hidden', 'exec:missing']) {
+    action.controlRef = ref;
+    assert.ok(bindingErrors().some(error => error.includes('控制项已不可用')));
+  }
   const requestedPages = [];
   const choices = await app._spLoadAllChoices(async (url, { page }) => {
     assert.equal(url, '/api/screen-panel/choices');

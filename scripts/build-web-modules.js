@@ -884,9 +884,11 @@ function syncDirectRuntimeModules() {
         'isMotorChoice', 'referenceSize', 'templatePageNeedsLayout', 'designCatalog',
         // Editor-local state only. Keep historyDraft, deviceMac and other wire/storage keys intact.
         'weatherDirty', 'historyDirty', 'configConflict', 'orderPointer', 'propertyMode', 'flushDraft',
-        'layoutSaving', 'recoverableDraft', 'inspectorEdit', 'suppressClickUntil', 'globalProperties', 'toolSection', 'loadId',
+        'layoutSaving', 'recoverableDraft', 'inspectorEdit', 'suppressClickUntil', 'toolSection', 'loadId',
         'appIcons', 'pageIcon', 'displayParams', 'photoSizes', 'layoutBytes', 'validPhoto', 'hasScreenStyle', 'validHex', 'colorKeys', 'parseColor', 'checkStyle', 'safeId',
         'freePixels', 'cardClipboard', 'historyFrame', 'stateRequest', 'autoSleepDelaySeconds',
+        // Only the in-memory editor and gestures. preview and blocked also occur in weather responses.
+        'choices', 'weatherStatus', 'saving', 'guides', 'peers', 'cleanup',
         'groupIds', 'groupPage', 'marquee', 'rowSpan', 'colSpan', 'rowHeight', 'contentHeight',
         'isApp', 'multi', 'expanded', 'original', 'changes', 'element', 'ratio'
     ];
@@ -933,7 +935,7 @@ function syncDirectRuntimeModules() {
                 // are never used as constructors or accessed through .prototype.
                 ecma: 2020,
                 // Keeping shared locals in the layout model reduces repetition after gzip.
-                compress: { passes: 3, inline: false, unsafe_arrows: true, reduce_vars: fileName !== 'screen-panel-model.js' },
+                compress: { passes: 3, inline: false, hoist_funs: true, unsafe_arrows: true, reduce_vars: fileName !== 'screen-panel-model.js' },
                 // A fixed quote style compresses this model better; JS values stay identical.
                 format: fileName === 'screen-panel-model.js' ? { quote_style: 1 } : {},
                 mangle: { properties: {

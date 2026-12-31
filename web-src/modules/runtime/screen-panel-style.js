@@ -42,9 +42,6 @@
         });
         return btoa(String.fromCharCode(...bytes));
     }
-    function fitPhoto(limit, budget) {
-        return h.photoSizes.find(([w,,length]) => w <= (limit || 48) && length <= budget);
-    }
     async function convertArt(file, crop, invert, photo, output, artCanvas) {
         if (!file || file.size > 1024 * 1024) throw new Error();
         var header = new DataView(await file.slice(0, 24).arrayBuffer());
@@ -52,7 +49,7 @@
             header.getUint32(12) !== 0x49484452 || header.getUint32(16) > 2048 || header.getUint32(20) > 2048) throw new Error();
         var bitmap = await createImageBitmap(file);
         try {
-            var canvas = artCanvas(photo || undefined), { width, height } = canvas;
+            var canvas = artCanvas(photo), { width, height } = canvas;
             var ctx = canvas.getContext('2d', { alpha: !photo });
             // Sample a crop matching the rotated display, even for a square or portrait panel.
             const ratio = output ? output.width / output.height : width / height;
@@ -67,20 +64,18 @@
 
     const methods = {
         _spStyle(box, mode, item, page, makeButton, artCanvas) {
-            const model = this._spEnsureModel();
-            var theme = mode !== 'global' && page.themeId || model.config.settings.themeId;
+            const model = this._spEnsureModel(), { capabilities, config } = model;
+            const component = mode === 'component', settings = config.settings;
+            const theme = mode !== 'global' && page.themeId || settings.themeId;
             var defaults = theme === 'light' ? ['#f4f7f9','#ffffff','#1c2226','#007a74'] :
                 theme === 'high-contrast' ? ['#000000','#080808','#ffffff','#00a8ff'] :
                 ['#0b111b','#1a2636','#eef6fc','#45c9da'];
-            const colors = { ...model.config.settings.palette, ...(mode !== 'global' && page.palette), ...item.palette };
-            var keys = mode === 'component' ? colorKeys.slice(1) : colorKeys;
+            const colors = { ...settings.palette, ...(component && page.palette), ...item.palette };
+            const keys = component ? colorKeys.slice(1) : colorKeys;
             box.insertAdjacentHTML('beforeend', '<select id="sp-palette-template" aria-label="配色模板"><option value="">选择配色模板</option>' +
                 Object.keys(swatches).map(key => '<option value="' + key + '">' + swatches[key][0] + '</option>').join('') + '</select>');
             var change = callback => this._spMutate(() => callback(item));
-            var paint = callback => this._spMutate(() => {
-                var targets = mode === 'component' ? this._spSelection() : [item];
-                targets.forEach(callback);
-            });
+            const paint = callback => this._spMutate(() => (component ? this._spSelection() : [item]).forEach(callback));
             box.querySelector('select').onchange = event => {
                 var preset = swatches[event.target.value];
                 if (preset) paint(target => {
@@ -113,7 +108,7 @@
                 row(key, ['背景','卡片','文字','强调'][index], validHex(colors[key]) ? colors[key] : defaults[index],
                     value => paint(target => { target.palette = { ...target.palette, [key]: value }; }));
             });
-            if (mode === 'component' && ['data','bar','gauge'].includes(item.kind) && !item.sourceRefs?.length) {
+            if (component && ['data','bar','gauge'].includes(item.kind) && !item.sourceRefs?.length) {
                 var limit = create('label');
                 limit.className = 'sp-field-stack';
                 limit.innerHTML = '数值 ≥<input type="number" step="any" placeholder="留空关闭变色" id="sp-high-at">';
@@ -133,7 +128,7 @@
             const reset = action('恢复继承配色');
             reset.onclick = () => change(target => { delete target.palette; delete target.highAt; delete target.highColor; });
             box.appendChild(reset);
-            if (model.capabilities?.pixelArt && (mode === 'page' || ['data','status','bar','gauge','line','weather','clock'].includes(item.kind))) {
+            if (capabilities?.pixelArt && (mode === 'page' || ['data','status','bar','gauge','line','weather','clock'].includes(item.kind))) {
                 var art = create('div');
                 art.className = 'sp-field-stack';
                 art.innerHTML = '<label>' + (mode === 'page' ? '点阵背景' : '点阵角标') +
@@ -159,16 +154,17 @@
                     button.onclick = () => change(target => { delete target[key]; });
                     field.after(button);
                 };
-                fileInput.onchange = load(fileInput, false);
-                if (mode === 'page' && model.capabilities.photo) {
+                fileInput.onchange = load(fileInput);
+                if (mode === 'page' && capabilities.photo) {
                     const label = create('label');
                     // A new ,"photo":"" property and its maximum on-disk reference cost 11 + 19 bytes.
-                    const budget = 20480 - h.layoutBytes(h.sanitizeConfig(model.config, model.choices), model.revision)
+                    const budget = 20480 - h.layoutBytes(h.sanitizeConfig(config, model.choices), model.revision)
                         + (item.photo ? item.photo.length : -30);
-                    const size = fitPhoto(model.capabilities.photoWidth, budget);
+                    const limit = capabilities.photoWidth || 48;
+                    const size = h.photoSizes.find(([w,,length]) => w <= limit && length <= budget);
                     label.innerHTML = '彩色背景 · ' + (size ? 'PNG 转 ' + size[0] + '×' + size[1] : '空间不足') + '（限一页）<input id="sp-photo" type="file" accept="image/png">';
                     const input = label.lastChild;
-                    input.disabled = !size || model.config.pages.some(p => p !== item && p.photo);
+                    input.disabled = !size || config.pages.some(p => p !== item && p.photo);
                     input.onchange = load(input, size);
                     art.prepend(label);
                     addRemove('photo', '删除彩色背景', label);

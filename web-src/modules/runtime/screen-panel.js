@@ -11,9 +11,22 @@
         if (model.draftTimer) clearTimeout(model.draftTimer);
         model.draftTimer = model.flushDraft = null;
     }
+    function idle(editor, model) {
+        return editor.currentPage === 'screen-panel' && document.visibilityState !== 'hidden' &&
+            !model.pointer && !model.orderPointer;
+    }
     function freshGetter() { return typeof apiGetFresh === 'function' ? apiGetFresh : apiGet; }
     // @end-device
     function screenElement(id) { return document.getElementById(id); }
+    function create(tag, className) {
+        const element = document.createElement(tag);
+        element.className = className;
+        return element;
+    }
+    function option(ref, label, selected, preserve) {
+        return '<option value="' + escapeHtml(ref) + '"' + (selected ? ' selected' : '') +
+            (preserve ? ' disabled' : '') + '>' + escapeHtml(label) + '</option>';
+    }
     function setField(id, value, property = 'value') {
         const field = screenElement(id);
         if (field) field[property] = value;
@@ -54,6 +67,7 @@
     var capabilityKey = { motor: 'motorControls', 'sleep-time': 'sleep', 'touch-beep': 'buzzer', 'confirm-idle': 'controlConfirmIdle', brightness: 'brightnessContinuous', restart: 'systemRestart' };
     var motorFields = [['speed','motorSpeed'], ['pulse','motorPulse'], ['speed-step','motorSpeedStep'], ['pulse-step','motorPulseStep']];
     const seriesInputs = ['sp-card-source', 'sp-card-source-1', 'sp-card-source-2', 'sp-card-source-3'];
+    const rendered = new WeakMap();
     const resizeHandles = '<button type="button" class="sp-resize-handle" data-sp-resize="true" aria-label="调整组件大小" title="调整大小"></button>' +
         ['n','s','w','e','nw','ne','sw'].map(direction => '<span class="sp-grip" data-sp-resize="' + direction + '"></span>').join('');
     const propertyTabs = { 'sp-properties-toggle': 'page', 'sp-component-properties': 'component', 'sp-global-settings': 'global' };
@@ -118,7 +132,7 @@
                         deviceMac: deviceMac,
                         baseRevision: model.revision,
                         baseConfig: model.savedConfig ? sanitizeConfig(model.savedConfig, model.choices) : null,
-                        historyRevision: model.historyConfig && model.historyConfig.revision,
+                        historyRevision: model.historyConfig?.revision,
                         historyDraft: model.historyDraft,
                         config: sanitizeConfig(model.config, model.choices),
                         selectedPageId: model.selectedPageId,
@@ -308,10 +322,26 @@
             }
         },
 
-        _spRenderSurface(surface, page, editing, config) {
+        _spRenderSurface(surface, page, editing, config, live) {
             if (!surface || !page) return;
             var model = this._spEnsureModel();
             config = config || model.config;
+            const fill = (element, card) => {
+                const html = this._spCardContent(card, config);
+                // A raw sample can cross a threshold without changing its rounded text.
+                if (!Number.isFinite(card.highAt) && rendered.get(element)?.html === html) return;
+                rendered.set(element, { card, html });
+                element.innerHTML = html;
+                this._spPaint(element, config.settings, page, card);
+                if (editing && page.layoutMode === 'canvas' && !card.editorLocked) element.insertAdjacentHTML('beforeend', resizeHandles);
+            };
+            // Live samples never change layout. A switch of page, mode or card falls back to a full paint.
+            const nodes = live && surface.querySelectorAll('.sp-panel-card');
+            if (nodes && nodes.length === page.cards.length && page.cards.every((card, i) =>
+                rendered.get(nodes[i])?.card === card && nodes[i].hasAttribute('tabindex') === editing)) {
+                page.cards.forEach((card, i) => fill(nodes[i], card));
+                return;
+            }
             this._spEnsurePageRects(page, config);
             this._spApplySurfaceTheme(surface, config, page);
             this._spApplySurfaceSize(surface, page, config);
@@ -320,9 +350,9 @@
             var footerRatio = Math.min(0.3, 72 / rotatedSize(this._spReferenceSize(page, config), page.rotation).height);
             this._spDrawArt(surface, page, footerRatio);
             {
-                var footer = document.createElement('nav'); footer.className = 'sp-device-footer';
+                const footer = create('nav', 'sp-device-footer');
                 footer.style.height = (footerRatio * 100) + '%';
-                var ids = new Set([config.settings.homePageId, ...config.settings.bottomNavPageIds || [], ...config.pages.map(item => item.id)]);
+                const ids = new Set([config.settings.homePageId, ...config.settings.bottomNavPageIds || [], ...config.pages.map(item => item.id)]);
                 var navPages = Array.from(ids, id => config.pages.find(item => item.id === id)).filter(Boolean);
                 var more = config.pages.length > 5;
                 navPages = navPages.slice(0, more ? 4 : 5);
@@ -337,27 +367,23 @@
                 surface.appendChild(footer);
             }
             if (page.cards.length === 0) {
-                var empty = document.createElement('div');
-                empty.className = 'sp-empty-surface';
+                const empty = create('div', 'sp-empty-surface');
                 empty.innerHTML = '<strong>空页面</strong><span>' + (editing ? '从内容库添加组件' : '尚未配置显示内容') + '</span>';
                 surface.appendChild(empty);
                 return;
             }
             const selection = editing && this._spSelection();
             page.cards.forEach((card) => {
-                var element = document.createElement('article');
-                element.className = 'sp-panel-card' + (selection && selection.includes(card) ? ' is-selected' : '');
+                const element = create('article', 'sp-panel-card' + (selection && selection.includes(card) ? ' is-selected' : ''));
                 element.dataset.cardId = card.id;
                 element.dataset.kind = card.kind;
                 if (card.iconId) element.dataset.iconId = card.iconId;
-                element.innerHTML = this._spCardContent(card, config);
-                this._spPaint(element, config.settings, page, card);
+                fill(element, card);
                 this._spApplyCardRect(element, card, page, config, 1 - footerRatio);
                 if (editing) {
                     element.setAttribute('tabindex', '0');
                     element.setAttribute('aria-label', (card.title || CARD_LABELS[card.kind]) + '，' + CARD_LABELS[card.kind]);
                     element.classList.toggle('is-locked', !!card.editorLocked);
-                    if (page.layoutMode === 'canvas' && !card.editorLocked) element.insertAdjacentHTML('beforeend', resizeHandles);
                 }
                 surface.appendChild(element);
             });
@@ -367,23 +393,23 @@
             var model = this._spEnsureModel();
             var container = screenElement('sp-page-tabs');
             if (!container || model.orderPointer) return;
-            container.innerHTML = model.config.pages.map(page => {
-                var active = page.id === model.selectedPageId;
+            const currentIndex = model.config.pages.findIndex(page => page.id === model.selectedPageId);
+            container.innerHTML = model.config.pages.map((page, i) => {
+                var active = i === currentIndex;
                 return '<button type="button" class="sp-page-tab' + (active ? ' is-active' : '') + '" data-page-id="' + escapeHtml(page.id) +
                     '" role="tab" aria-selected="' + active + '" title="拖动调整页面顺序"><span class="sp-sort-handle" aria-hidden="true">' +
                     this._spPageIcon(page, model.config) + '</span>' + escapeHtml(page.title) +
                     (page.id === model.config.settings.homePageId && page.title !== '首页' ? '<span class="sp-home-mark">首页</span>' : '') + '</button>';
             }).join('');
-            var currentIndex = model.config.pages.findIndex(page => page.id === model.selectedPageId);
             setField('sp-page-up', currentIndex <= 0, 'disabled');
             setField('sp-page-down', currentIndex < 0 || currentIndex >= model.config.pages.length - 1, 'disabled');
         },
 
-        _spRenderPreview() {
+        _spRenderPreview(live) {
             var model = this._spEnsureModel();
             var page = this._spCurrentPage();
             if (!page || model.pointer || model.orderPointer) return;
-            this._spRenderSurface(screenElement('sp-editor-canvas'), page, !model.preview);
+            this._spRenderSurface(screenElement('sp-editor-canvas'), page, !model.preview, model.config, live);
             this._spLoadVisibleHistories(page);
         },
 
@@ -396,7 +422,8 @@
             setField('sp-confirm-idle', finiteNumber(settings.controlConfirmIdleSeconds, 60));
             setField('sp-touch-beep', settings.touchBeepEnabled !== false, 'checked');
             var nav = screenElement('sp-bottom-nav');
-            if (nav) nav.innerHTML = model.config.pages.map(page => '<option value="' + escapeHtml(page.id) + '"' + ((settings.bottomNavPageIds || []).includes(page.id) ? ' selected' : '') + '>' + escapeHtml(page.title) + '</option>').join('');
+            if (nav) nav.innerHTML = model.config.pages.map(page =>
+                option(page.id, page.title, settings.bottomNavPageIds?.includes(page.id))).join('');
             setField('sp-allow-restart', settings.allowSystemRestart === true, 'checked');
             this._spRenderSystemCapabilities();
             this._spChoiceOptions(screenElement('sp-display-ref'), model.displays.map(function(display) {
@@ -493,22 +520,22 @@
             var sourceSelect = screenElement('sp-history-sources');
             var status = screenElement('sp-history-status');
             if (!enabledInput || !sourceSelect || !status) return;
-            var capability = model.choiceCapabilities && model.choiceCapabilities.history || {};
-            var supported = capability.supported !== false && !!model.historyConfig;
-            var config = model.historyDraft || model.historyConfig || { enabled: false, sourceAllowlist: [] };
-            var allowlist = config.sourceAllowlist || [];
-            var choices = [{ ref: '__all__', label: '已启用记录的数值来源' }].concat(model.choices.filter(function(choice) {
-                return choiceRef(choice) !== 'system.wifiRssi' && helpers.isNumericChoice(choice);
-            }));
-            allowlist.forEach(function(ref) { if (!choices.some(item => choiceRef(item) === ref)) choices.push({ ref: ref, label: ref + '（不可用，保留）', preserve: true }); });
-            sourceSelect.innerHTML = choices.map(function(choice) { var ref = choiceRef(choice); return '<option value="' + escapeHtml(ref) + '"' +
-                (allowlist.includes(ref) || ref === '__all__' && !allowlist.length ? ' selected' : '') + (choice.preserve ? ' disabled data-preserve="true"' : '') + '>' + escapeHtml(choiceLabel(choice)) + '</option>'; }).join('');
-
+            const supported = model.choiceCapabilities?.history?.supported !== false && !!model.historyConfig;
+            const config = model.historyDraft || model.historyConfig || {};
+            const selected = new Set(config.sourceAllowlist || []);
+            const options = [option('__all__', '已启用记录的数值来源', !selected.size)];
+            for (const choice of model.choices) {
+                const ref = choiceRef(choice);
+                if (ref !== 'system.wifiRssi' && helpers.isNumericChoice(choice)) {
+                    options.push(option(ref, choiceLabel(choice), selected.delete(ref)));
+                }
+            }
+            for (const ref of selected) options.push(option(ref, ref + '（不可用，保留）', true, true));
+            sourceSelect.innerHTML = options.join('');
             enabledInput.checked = config.enabled === true;
             enabledInput.disabled = sourceSelect.disabled = !supported || config.writesPaused === true;
-            var persistence = model.historyStatus || {};
             status.textContent = !supported ? '不支持最近记录' : config.writesPaused === true ? '历史写入已暂停' :
-                (config.enabled ? (persistence.persisted === false ? '已启用，配置待持久化' : '已启用，每项最多 10 条') : '已停用');
+                (config.enabled ? (model.historyStatus?.persisted === false ? '已启用，配置待持久化' : '已启用，每项最多 10 条') : '已停用');
         },
 
         _spHistoryPayload() {
@@ -522,19 +549,18 @@
         _spChangeHistoryDraft() {
             var model = this._spEnsureModel();
             if (!model.historyConfig) return;
-            var selected = Array.from(screenElement('sp-history-sources').options).filter(function(option) {
-                return option.selected || option.dataset.preserve === 'true';
-            }).map(option => option.value);
+            // Multiple selection can clear a disabled row. Keep that binding until explicitly choosing all.
+            const selected = Array.from(screenElement('sp-history-sources').options)
+                .filter(item => item.selected || item.disabled).map(item => item.value);
             model.historyDraft = { ...model.historyConfig, enabled: screenElement('sp-history-enabled').checked,
                 sourceAllowlist: selected.includes('__all__') ? [] : selected };
-            model.historyDirty = JSON.stringify(model.historyDraft) !== JSON.stringify(model.historyConfig);
+            model.historyDirty = !helpers.configEqual(model.historyDraft, model.historyConfig);
             this._spRenderDirtyState(); this._spPersistDraftSoon();
         },
 
         _spOpenProperties(mode) {
             var model = this._spEnsureModel();
             model.propertyMode = typeof mode === 'string' ? mode : mode === true ? 'global' : this._spCurrentCard() ? 'component' : 'page';
-            model.globalProperties = model.propertyMode === 'global';
             this._spShowInspector(true);
             this._spRenderInspector();
         },
@@ -545,10 +571,10 @@
             var empty = screenElement('sp-inspector-empty');
             var form = screenElement('sp-inspector-form');
             if (!empty || !form) return;
-            var mode = model.propertyMode || (model.globalProperties ? 'global' : card ? 'component' : 'page');
+            var mode = model.propertyMode || (card ? 'component' : 'page');
             this._spRenderColors(mode);
             var component = mode === 'component';
-            var toggle = function(id, show) { var el = screenElement(id); if (el) el.classList.toggle('fb-hidden', !show); };
+            const toggle = (id, show) => screenElement(id)?.classList.toggle('fb-hidden', !show);
             toggle('sp-global-properties', mode === 'global');
             toggle('sp-component-inspector', component);
             this._spRenderGeometry(component && card);
@@ -584,7 +610,7 @@
             toggle('sp-card-step-field', numericControl); toggle('sp-card-initial-field', numericControl);
             ['sp-card-min', 'sp-card-max'].forEach(id => screenElement(id).closest('label').classList.toggle('fb-hidden', !numericControl && !bounded));
             toggle('sp-confirm-field', /* jc-still:start */kind !== 'jc-snapshot' && /* jc-still:end */(control || motor || SYSTEM_ACTION_KINDS.includes(kind)));
-            motorFields.forEach(([id, key]) => setField('sp-motor-' + id, card[key] === undefined ? CARD_DEFAULTS.motor[key] : card[key]));
+            motorFields.forEach(([id, key]) => setField('sp-motor-' + id, card[key] ?? CARD_DEFAULTS.motor[key]));
             var dataChoices = model.choices.filter(numericSource ? helpers.isNumericChoice :
                 item => !isControlChoice(item) && !isWeatherChoice(item) && String(item.kind || '').toLowerCase() !== 'system');
             for (let i = 0; i < (kind === 'bar' ? seriesInputs.length : 1); i++) {
@@ -660,7 +686,7 @@
                     if (previewPage.dataset.spEditorPage === '__more__') {
                         var surface = previewPage.closest('.sp-render-surface'), existing = surface.querySelector('.sp-nav-more');
                         if (existing) existing.remove(); else {
-                            var menu = document.createElement('div'); menu.className = 'sp-nav-more';
+                            const menu = create('div', 'sp-nav-more');
                             menu.innerHTML = model.config.pages.map(function(page) {
                                 return '<button type="button" data-sp-editor-page="' + escapeHtml(page.id) + '">' + escapeHtml(page.title) + '</button>';
                             }).join(''); surface.appendChild(menu);
@@ -686,7 +712,7 @@
                     }
                     model.groupPage = null;
                     model.selectedCardId = cardElement.dataset.cardId;
-                    model.globalProperties = false;
+                    model.propertyMode = 'component';
                     this._spRenderAll(); this._spOpenProperties(false);
                     return;
                 }
@@ -768,8 +794,9 @@
                 if (target.closest('#sp-inspector-form')) { this._spApplyInspector(true, target); if (target.tagName === 'SELECT') this._spRenderInspector(); return; }
                 if (id.startsWith('sp-weather-')) {
                     if (id === 'sp-weather-provider') this._spWeatherProviderChanged();
-                    if (id === 'sp-weather-clear-key' && checked) screenElement('sp-weather-enabled').checked = false;
-                    if (id === 'sp-weather-enabled' && checked) screenElement('sp-weather-clear-key').checked = false;
+                    if (checked && (id === 'sp-weather-clear-key' || id === 'sp-weather-enabled')) {
+                        setField(id === 'sp-weather-clear-key' ? 'sp-weather-enabled' : 'sp-weather-clear-key', false, 'checked');
+                    }
                     model.weatherDirty = true;
                     this._spWeatherStatus(model.weatherStatus);
                     this._spRenderDirtyState(); return;
@@ -1060,12 +1087,12 @@
                 this._spSetMessage(this._spSystemActionReason(kind), 'error');
                 return;
             }
-            var historyRequired = kind === 'line' && (!model.historyConfig || model.historyConfig.enabled !== true);
-            var card = Object.assign({
+            var historyRequired = kind === 'line' && model.historyConfig?.enabled !== true;
+            const card = {
                 id: safeId('card'), kind: kind, sourceRef: '', controlRef: '', targetPageId: '',
                 unit: '', ...numbers, initialValue: 0,
-                confirm: false
-            }, clone(CARD_DEFAULTS[kind]));
+                confirm: false, ...clone(CARD_DEFAULTS[kind])
+            };
             if (kind === 'weather') {
                 var source = model.choices.find(isWeatherChoice); card.sourceRef = source ? choiceRef(source) : '';
             }
@@ -1085,7 +1112,7 @@
                 if (voice || dropped) page.layoutMode = 'canvas';
                 page.cards.push(card);
                 if (page.layoutMode === 'template') this._spLayoutTemplatePage(page);
-                model.selectedCardId = card.id; model.globalProperties = false; model.propertyMode = 'component';
+                model.selectedCardId = card.id; model.propertyMode = 'component';
             });
             this._spOpenProperties(false);
             this._spSetMessage(voice ? '保存后在触屏按住说话' : historyRequired ?
@@ -1207,7 +1234,6 @@
             model.selectedPageId = previous.page;
             model.selectedCardId = previous.card;
             model.propertyMode = previous.mode || (previous.card ? 'component' : 'page');
-            model.globalProperties = model.propertyMode === 'global';
             model.inspectorEdit = null;
             this._spSetLayoutError('');
             this._spMarkDirty();
@@ -1237,18 +1263,17 @@
         _spLoadVisibleHistories(page) {
             var model = this._spEnsureModel(), loadId = model.loadId, deviceMac = model.deviceMac;
             var active = () => model === this._spModel && model.loadId === loadId && model.deviceMac === deviceMac;
-            var idle = () => this.currentPage === 'screen-panel' && !model.pointer && !model.orderPointer;
-            page.cards.filter(card => card.kind === 'line' && card.sourceRef && card.sourceRef !== 'system.wifiRssi').forEach((card) => {
-                var ref = card.sourceRef, previous = model.histories[ref];
-                if (previous && (previous.loading ? previous.loadId === loadId : Date.now() - previous.loadedAt < 8000)) return;
-                var request = Object.assign({}, previous || { points: [] }, { loading: true, loadId: loadId });
+            if (document.visibilityState === 'hidden') return;
+            for (const { kind, sourceRef: ref } of page.cards) {
+                if (kind !== 'line' || !ref || ref === 'system.wifiRssi') continue;
+                const previous = model.histories[ref];
+                if (previous && (previous.loading ? previous.loadId === loadId : Date.now() - previous.loadedAt < 8000)) continue;
+                const request = { ...previous || { points: [] }, loading: true, loadId };
                 model.histories[ref] = request;
-                var getter = freshGetter();
-                getter('/api/periph-exec/history', { sourceRef: ref }).then(response => response?.success && response.data, () => null).then(data => {
+                freshGetter()('/api/periph-exec/history', { sourceRef: ref }).then(response => response?.success && response.data, () => null).then(data => {
                     if (!active() || model.histories[ref] !== request) return;
-                    var entry = model.histories[ref] = Object.assign({}, data || previous || { points: [] },
-                        data ? null : { loading: false, stale: true }, { loadedAt: Date.now() });
-                    if (!idle()) return;
+                    var entry = model.histories[ref] = { ...data || { ...request, loading: false, stale: true }, loadedAt: Date.now() };
+                    if (!idle(this, model)) return;
                     // Only the paint is shared. A newer request replaces its entry before the frame.
                     var frame = model.historyFrame;
                     if (frame && frame.loadId === loadId) return frame.items.add(entry);
@@ -1256,14 +1281,14 @@
                     frame.id = requestAnimationFrame(() => {
                         if (model.historyFrame !== frame) return;
                         model.historyFrame = null;
-                        if (!active() || !idle()) return;
+                        if (!active() || !idle(this, model)) return;
                         var current = this._spCurrentPage();
                         if (current?.cards.some(item => item.kind === 'line' && frame.items.has(model.histories[item.sourceRef]))) {
-                            this._spRenderSurface(screenElement('sp-editor-canvas'), current, !model.preview);
+                            this._spRenderSurface(screenElement('sp-editor-canvas'), current, !model.preview, model.config, true);
                         }
                     });
                 });
-            });
+            }
         },
 
         _spConflictMessage(revision) {
@@ -1281,42 +1306,49 @@
                 if (signal.updatedMs !== last) points.push({ uptimeMs: signal.updatedMs, value: signal.value });
                 model.histories[ref] = { points: points.slice(-10) };
             } else delete model.histories[ref];
-            model.application = Object.assign({}, state.application || state.panel || {});
+            model.application = { ...state.application || state.panel };
             if (state.appliedRevision !== undefined) model.application.appliedRevision = state.appliedRevision;
             if (state.capabilities) model.capabilities = state.capabilities;
         },
 
-        _spRefreshState(notify) {
-            var model = this._spEnsureModel(), loadId = model.loadId, request = model.stateRequest = {};
-            var active = () => this._spModel === model && model.loadId === loadId && request === model.stateRequest;
-            if (model.weatherStatus) {
-                this._spWeatherStatus(model.weatherStatus);
-                this._spRefreshWeather(true);
+        async _spRefreshState(notify) {
+            const model = this._spEnsureModel();
+            if (notify) Object.values(model.histories).forEach(item => { item.loadedAt = 0; });
+            // A manual refresh can join a pending poll and still receive its result message.
+            if (model.stateRequest) {
+                if (notify) model.stateRequest.notify = true;
+                return;
             }
-            if (notify) Object.keys(model.histories).forEach(function(ref) { model.histories[ref].loadedAt = 0; });
-            var getter = freshGetter();
-            return getter('/api/screen-panel/state').then((response) => {
+            const request = model.stateRequest = { notify };
+            const active = () => this._spModel === model && request === model.stateRequest;
+            try {
+                if (model.weatherStatus) {
+                    this._spWeatherStatus(model.weatherStatus);
+                    this._spRefreshWeather(true);
+                }
+                const response = await freshGetter()('/api/screen-panel/state');
                 if (!active()) return null;
-                if (response?.success && response.data) {
-                    model.state = response.data;
-                    this._spReadApplication(response.data);
-                    if (this.currentPage === 'screen-panel') {
-                        this._spRenderPreview();
-                        this._spApplyStatus();
-                        this._spRenderSystemCapabilities();
-                    }
-                    if (notify) this._spSetMessage('状态已刷新', 'success');
-                } else throw new Error('状态不可用');
+                if (!response?.success || !response.data) throw new Error('状态不可用');
+                model.state = response.data;
+                this._spReadApplication(response.data);
+                if (this.currentPage === 'screen-panel' && document.visibilityState !== 'hidden') {
+                    this._spRenderPreview(true);
+                    this._spApplyStatus();
+                    this._spRenderSystemCapabilities();
+                }
+                if (request.notify) this._spSetMessage('状态已刷新', 'success');
                 return response;
-            }).catch((error) => {
+            } catch (error) {
                 if (!active()) return null;
                 if (model.state.clock) model.state.clock.quality = 'offline';
-                if (this.currentPage === 'screen-panel' && !error?._pageAborted) {
-                    this._spRenderPreview();
+                if (!error?._pageAborted) {
+                    if (idle(this, model)) this._spRenderPreview(true);
+                    if (request.notify) this._spSetMessage('刷新失败，保留旧数据', 'error');
                 }
-                if (notify && !error?._pageAborted) this._spSetMessage('刷新失败，保留旧数据', 'error');
                 return null;
-            });
+            } finally {
+                if (active()) model.stateRequest = null;
+            }
         },
 
     // @end-device
@@ -1418,8 +1450,8 @@
         _spStartStatePolling() {
             var model = this._spEnsureModel();
             if (model.stateTimer) clearInterval(model.stateTimer);
-            model.stateTimer = setInterval(() => {
-                if (this.currentPage === 'screen-panel' && document.visibilityState !== 'hidden') this._spRefreshState(false);
+            const timer = model.stateTimer = setInterval(() => {
+                if (model.stateTimer === timer && idle(this, model)) this._spRefreshState(false);
             }, 8000);
         },
 
@@ -1432,10 +1464,11 @@
             this._spOrderPointerUp({ type: 'pointercancel' });
             model.weatherDirty = false;
             if (model.stateTimer) clearInterval(model.stateTimer);
-            model.stateTimer = null;
+            model.stateTimer = model.stateRequest = null;
         },
 
         async _spLoadAllChoices(getter) {
+            const model = this._spEnsureModel(), loadId = model.loadId;
             const choices = new Map();
             let capabilities = {};
             for (let page = 1; page <= 8; page++) {
@@ -1446,7 +1479,7 @@
                     const ref = choiceRef(item);
                     if (ref && !choices.has(ref)) choices.set(ref, item);
                 }
-                if (data.hasMore !== true) break;
+                if (data.hasMore !== true || loadId !== model.loadId || model !== this._spModel) break;
             }
             return { items: Array.from(choices.values()), capabilities };
         },
@@ -1557,6 +1590,8 @@
             options = options || {};
             var model = this._spEnsureModel();
             var loadId = model.loadId = (model.loadId || 0) + 1;
+            // The initial batch already reads state. Invalidate old polls and hold new ones until it settles.
+            model.stateRequest = {};
             this._spSetupEvents();
             this._spSetMessage('');
             var getter = options.noCache === true ? freshGetter() : apiGet;
@@ -1571,6 +1606,7 @@
             ];
             return Promise.allSettled(requests).then((results) => {
                 if (loadId !== model.loadId) return null;
+                model.stateRequest = null;
                 // Only the layout is required. Rejected optional reads have no value.
                 const [configResponse, choices, devices, state, history, weather, identity] =
                     results.map(result => result.status === 'fulfilled' ? result.value : null);
@@ -1663,7 +1699,7 @@
                     this._spPersistDraftSoon();
                     if (model.configConflict) this._spConflictMessage(payload.revision);
                 }
-                var recovery = screenElement('sp-draft-recovery'); if (recovery) recovery.classList.toggle('fb-hidden', !restored);
+                screenElement('sp-draft-recovery')?.classList.toggle('fb-hidden', !restored);
                 return payload;
             }).catch((error) => {
                 if (loadId !== model.loadId) return null;
