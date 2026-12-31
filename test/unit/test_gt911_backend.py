@@ -16,6 +16,7 @@ class Gt911BackendTests(unittest.TestCase):
         from scripts.idf.jc1060_acceptance import V3_BLOCKS, V3_PARAMS, gt911
 
         def receipt(chip, valid, residue):
+            tag = "D0E6CD35" if chip == "EB" else "12345678"
             return dict(
                 signals={"ESP-ROM:esp32p4": 1, "JC_V3_TOUCH_READY": 1}, panic=False,
                 gtArms=0, gtResult=[], gtUnverified=0, sourceFailures=0, profileFaults=0,
@@ -24,7 +25,7 @@ class Gt911BackendTests(unittest.TestCase):
                     f"GT911: config attempt={i} version=0x63 maxPoints=5 switch1=0x0D refresh=20ms "
                     f"checksum=0x{chip} fresh=0x00 valid={valid}" for i in (1, 2, 3)],
                 blocks=V3_BLOCKS, paramsSha=[V3_PARAMS], vendorVersion=[["63", "63"]],
-                configCheck=[[chip, chip, chip, "C9", "0", "12345678"]],
+                configCheck=[[chip, chip, chip, "C9", "0", tag]],
                 profiles=[["00", "4663", chip, "C9", "1"]], source=[["00", residue, str(valid)]],
                 configAudit=[f"JC_V3_GT911_AUDIT matched=1 bytes=184 checksum={chip} fresh=0 retries=0"],
                 linear=[["185", "1", chip, "C9", "1"]], linearCount=1, linearBeforeReady=True,
@@ -37,8 +38,17 @@ class Gt911BackendTests(unittest.TestCase):
         self.assertTrue(result["ramValid"] and result["touchReady"] and result["reportOnly"])
         self.assertEqual((result["expected"], result["residue"]), ("C9", "22"))
         self.assertIsNone(gt911(dict(legacy, source=[["00", "22", "1"]]))["chipValid"])
+        self.assertEqual(gt911(dict(legacy, chipRam=[["0", "1"]]))["failed"], ["CHIP_CHECKSUM"])
+        self.assertIsNone(gt911(dict(legacy, chipRam=[["1", "1"]]))["chipValid"])
+        wrong_tag = [["EB", "EB", "EB", "C9", "0", "D0E6CD34"]]
+        self.assertIsNone(gt911(dict(legacy, configCheck=wrong_tag))["chipValid"])
         valid = receipt("C9", 1, "00")
         self.assertTrue(gt911(valid)["ready"])
+        self.assertTrue(gt911(dict(valid, chipRam=[["1", "1"]]))["ready"])
+        for flags in (None, [], "11", [None], [["0", "1"]], [["1", "0"]], [["1", "1"]] * 2,
+                      [["1"]], [["1", "1", "1"]], [[1, 1]], [[True, True]]):
+            with self.subTest(chipRam=flags):
+                self.assertFalse(gt911(dict(valid, chipRam=flags))["ready"])
         for key in valid:
             self.assertFalse(gt911({k: v for k, v in valid.items() if k != key})["ready"], key)
         for change in (dict(panic=True), dict(gtArms=1), dict(profileFaults=1), dict(linearBeforeReady=False),
@@ -46,9 +56,84 @@ class Gt911BackendTests(unittest.TestCase):
                        dict(configCheck=valid["configCheck"] * 2), dict(configCheck=[None]),
                        dict(configCheck=[["C9", "C9", "EB", "C9", "0", "12345678"]]),
                        dict(configCheck=[["C9", "C9", "C9", "C9", "1", "12345678"]]),
+                       dict(configCheck=[["C9", "C9", "C9", "C9", "0", "ZZZZZZZZ"]]),
                        dict(blocks=V3_BLOCKS[::-1]), dict(paramsSha=["0" * 64]), dict(vendorVersion=[["62", "63"]]),
                        dict(io=[[0, 0, 0, 0, 0]] * 2), dict(io=[True]), dict(cache=legacy["cache"])):
             self.assertFalse(gt911({**valid, **change})["ready"], change)
+
+    def test_gt911_table_reader_rejects_truncation_and_invalid_tokens(self):
+        from scripts.idf.jc1060_acceptance import read_gt911_table
+
+        params = b"\x63" + bytes(range(183))
+        for suffix in (b"", b"\x90", b"\x90\x00", b"\x90\x01"):
+            payload = params + suffix
+            for prefix in (b"", b"\x80\x47"):
+                raw = prefix + payload
+                text = b"{\n" + b", ".join(f"0x{v:02X}".encode() for v in raw) + b"\n}"
+                self.assertEqual(read_gt911_table(raw, "bin"), payload)
+                self.assertEqual(read_gt911_table(text, "hex"), payload)
+        plain = params.hex(" ").encode()
+        self.assertEqual(read_gt911_table(plain.ljust(8192), "hex"), params)
+        for raw in (b"", params[:-1], params + b"\x90\x02", params + bytes(3),
+                    b"\x80\x48" + params + b"\x90\x00", b"\x80\x47" + params + b"\x90\xff"):
+            with self.assertRaises(ValueError):
+                read_gt911_table(raw, "bin")
+        for bad in (plain.ljust(8193), b"{" + plain, plain + b"}", plain + b" 90 02",
+                    b"\xff " + plain, b"0xG1 " + plain, b"0 " + plain, b"000 " + plain):
+            with self.assertRaises(ValueError):
+                read_gt911_table(bad, "hex")
+        with self.assertRaises(ValueError):
+            read_gt911_table(plain, "text")
+
+    def test_gt911_table_comparison_requires_matching_module_and_parameter_bytes(self):
+        from hashlib import sha256
+        from unittest.mock import patch
+        from scripts.idf import jc1060_acceptance as acceptance
+
+        # Synthetic table with checksum D9. FB leaves the same 0x22 residue as the observed board.
+        params = b"\x63" + bytes(range(1, 184))
+        blocks = [[reg, str(len(part)), str(sum(part)), sha256(part).hexdigest()] for reg, part in
+                  (("8047", params[:112]), ("80B7", params[112:142]), ("80D5", params[142:]))]
+        compare = acceptance.compare_gt911_table
+        with patch.multiple(acceptance, V3_PARAMS=sha256(params).hexdigest(), V3_BLOCKS=blocks):
+            for suffix, valid, fresh in ((b"", None, None), (b"\xd9", True, None),
+                                         (b"\xd9\x00", True, 0), (b"\xd9\x01", True, 1),
+                                         (b"\xfb\x00", False, 0)):
+                result = compare(params + suffix, 0)
+                self.assertEqual(result["differentRanges"], [])
+                self.assertTrue(result["moduleMatches"] and result["parametersMatch"])
+                self.assertEqual(result["calculatedChecksum"], "D9")
+                self.assertEqual(result["checksum"], f"{suffix[0]:02X}" if suffix else None)
+                self.assertIs(result["checksumValid"], valid)
+                self.assertEqual(result["fresh"], fresh)
+                self.assertEqual(result["sameParametersValidChecksum"], valid is True)
+                self.assertEqual(result["provenance"], "NOT_VERIFIED")
+                self.assertIs(result["deviceWrite"], False)
+
+            # Opposite changes within one block preserve both its sum and the full checksum.
+            table = params + b"\xd9\x00"
+            for i, region in ((110, "8047-80B6"), (112, "80B7-80D4"), (142, "80D5-80FE")):
+                changed = bytearray(table)
+                changed[i], changed[i + 1] = changed[i + 1], changed[i]
+                result = compare(bytes(changed), 0)
+                self.assertTrue(result["checksumValid"])
+                self.assertEqual(result["differentRanges"], [region])
+                self.assertFalse(result["parametersMatch"] or result["sameParametersValidChecksum"])
+            other = compare(table, 5)
+            self.assertTrue(other["parametersMatch"] and other["checksumValid"])
+            self.assertFalse(other["moduleMatches"] or other["sameParametersValidChecksum"])
+            with patch.object(acceptance, "V3_PARAMS", "0" * 64):
+                self.assertFalse(compare(table, 0)["parametersMatch"])
+            incorrect_sum = [row.copy() for row in blocks]
+            incorrect_sum[1][2] = "0"
+            with patch.object(acceptance, "V3_BLOCKS", incorrect_sum):
+                self.assertEqual(compare(table, 0)["differentRanges"], ["80B7-80D4"])
+            for malformed in (table[:183], table + b"0", params + b"\xd9\x02"):
+                with self.assertRaises(ValueError):
+                    compare(malformed, 0)
+            for module in (-1, 6, False, "0"):
+                with self.assertRaises(ValueError):
+                    compare(table, module)
 
     def test_production_register_protocol_and_rotation(self):
         compiler = shutil.which("g++") or shutil.which("clang++")

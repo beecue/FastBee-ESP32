@@ -1,4 +1,5 @@
 """JC1060 V3 C6 startup or GT911 configuration checks on a single, filtered reset observation."""
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -90,11 +91,19 @@ def gt911(boot):
             or not re.fullmatch("[0-9A-F]{8}", tag) or boot.get("blocks") != V3_BLOCKS
             or boot.get("paramsSha") != [V3_PARAMS] or boot.get("vendorVersion") != [["63", "63"]]):
         return missing
+    # Fingerprint of the measured 186-byte EB/Fresh=0 snapshot. A corrected
+    # checksum would change that fingerprint. No such chip read is on file.
+    if chip == "EB" and tag != "D0E6CD35":
+        return missing
     # Sum 0x8047..0x80FE only. Neither the checksum nor Fresh is a parameter.
     total = sum(int(row[2]) for row in boot["blocks"])
     expected = f"{(-total) & 255:02X}"
     residue = (total + int(chip, 16)) & 255
     valid = int(residue == 0)
+    # Older captures predate these two independent flags. When present they
+    # must describe exactly one profile and agree with the observed bytes.
+    if "chipRam" in boot and boot["chipRam"] != [[str(valid), "1"]]:
+        return missing
     if (boot.get("source") != [["00", f"{residue:02X}", str(valid)]]
             or boot.get("sourceFailures") != 0 or boot.get("profileFaults") != 0
             or boot.get("profiles") != [["00", str(total), chip, ram, "1"]]
@@ -138,13 +147,78 @@ def gt911(boot):
                 touchReady="TOUCH_STARTUP" not in failed)
 
 
+def _check_table_length_and_fresh(data):
+    if len(data) not in (184, 185, 186) or (len(data) == 186 and data[185] > 1):
+        raise ValueError("invalid GT911 length or Fresh")
+
+
+def read_gt911_table(content, form):
+    """Decode a vendor export only. Do not execute code or fill missing bytes."""
+    if len(content) > 8192:
+        raise ValueError("GT911 export exceeds 8 KiB")
+    if form == "hex":
+        text = content.decode("utf-8-sig").strip()
+        if text.startswith("{") and text.endswith("}"):
+            text = text[1:-1].strip().removesuffix(",").rstrip()
+        tokens = re.split(r"\s*,\s*|\s+", text)
+        if not all(re.fullmatch(r"(?:0[xX])?[0-9a-fA-F]{2}", t) for t in tokens):
+            raise ValueError("expected hexadecimal bytes")
+        content = bytes(int(t, 16) for t in tokens)
+    elif form != "bin":
+        raise ValueError("unknown GT911 format")
+    if content.startswith(b"\x80\x47"):
+        content = content[2:]
+    _check_table_length_and_fresh(content)
+    return content
+
+
+def compare_gt911_table(data, module):
+    """Compare with the observed V3 profile. Even a match cannot establish provenance."""
+    if type(module) is not int or not 0 <= module <= 5:
+        raise ValueError("invalid GT911 sensor ID")
+    _check_table_length_and_fresh(data)
+    params = data[:184]
+    calculated = (-sum(params)) & 0xff
+    checksum = data[184] if len(data) > 184 else None
+    differences = []
+    for address, length, subtotal, digest in V3_BLOCKS:
+        start = int(address, 16)
+        offset = start - 0x8047
+        part = params[offset:offset + int(length)]
+        if sum(part) != int(subtotal) or hashlib.sha256(part).hexdigest() != digest:
+            differences.append(f"{address}-{start + int(length) - 1:04X}")
+    match = not differences and hashlib.sha256(params).hexdigest() == V3_PARAMS
+    return dict(moduleMatches=module == 0, parametersMatch=match, differentRanges=differences,
+                calculatedChecksum=f"{calculated:02X}", checksum=None if checksum is None else f"{checksum:02X}",
+                checksumValid=None if checksum is None else checksum == calculated,
+                fresh=data[185] if len(data) == 186 else None,
+                sameParametersValidChecksum=module == 0 and match and checksum == calculated,
+                provenance="NOT_VERIFIED", deviceWrite=False)
+
+
 if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("receipt", type=Path)
     parser.add_argument("--gt911", action="store_true", help="check GT911 instead of the C6 link")
+    parser.add_argument("--table", type=Path, help="compare a JC V3 GT911 export offline, without changing the verdict")
+    parser.add_argument("--format", choices=("bin", "hex"))
+    parser.add_argument("--module", type=lambda s: int(s, 0), choices=range(6), help="sensor ID supplied by vendor")
     args = parser.parse_args()
+    options = (args.table, args.format, args.module)
+    if any(v is not None for v in options) and (not args.gt911 or None in options):
+        parser.error("table comparison requires --gt911, --table, --format and --module")
     boot = json.loads(args.receipt.read_text(encoding="utf-8-sig"))["boot"]
     result = gt911(boot) if args.gt911 else hosted(boot)
+    if args.table is not None:
+        if result["failed"] not in ([], ["CHIP_CHECKSUM"]):
+            parser.error("missing or inconsistent GT911 profile evidence")
+        try:
+            with args.table.open("rb") as stream:
+                data = read_gt911_table(stream.read(8193), args.format)
+            result["candidate"] = compare_gt911_table(data, args.module)
+        except (OSError, ValueError):
+            parser.error("unreadable or invalid GT911 table")
     print(json.dumps(result))
-    sys.exit(0 if result["ready"] else 2)
+    table_ok = args.table is None or result["candidate"]["sameParametersValidChecksum"]
+    sys.exit(0 if result["ready"] and table_ok else 2)
