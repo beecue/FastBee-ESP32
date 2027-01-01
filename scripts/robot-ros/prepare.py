@@ -157,20 +157,31 @@ def build(plan):
           'set(BUILD_ETHERNET_INTERFACE OFF CACHE BOOL "" FORCE)\n'
           'include("$ENV{IDF_PATH}/tools/cmake/project.cmake")\nproject(fastbee_ros_deps)\n')
     write(project / "main/CMakeLists.txt", "idf_component_register(REQUIRES micro_ros_espidf_component)\n")
-    standalone = plan["target"] in STANDALONE
+    f4 = plan["target"] in STANDALONE
+    standalone = f4 and plan["transport"] == "serial"
     write(project / "sdkconfig.defaults",
-          ("CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y\n" if standalone else "CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y\n")
+          ("CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y\n" if f4 else "CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y\n")
           + "CONFIG_FREERTOS_HZ=1000\nCONFIG_LWIP_MAX_SOCKETS=16\n"
           "CONFIG_LWIP_IPV4=y\nCONFIG_LWIP_IPV6=y\nCONFIG_LWIP_SO_RCVBUF=y\n")
     if standalone:
         import firmware
         firmware.configure(project, plan)
+    elif f4 and STANDALONE[plan["target"]]:
+        with (project / "sdkconfig.defaults").open("a", encoding="utf-8") as defaults:
+            defaults.write("CONFIG_SPIRAM=y\nCONFIG_SPIRAM_MODE_QUAD=y\nCONFIG_SPIRAM_BOOT_INIT=y\n")
     env = dict(os.environ, IDF_TARGET="esp32s3", IDF_COMPONENT_MANAGER="0", CMAKE_BUILD_PARALLEL_LEVEL="2",
                ROS_DISTRO="jazzy", GIT_ALLOW_PROTOCOL="file", PIP_NO_INDEX="1")
     # The official component generates the .a and headers during CMake configuration.
     subprocess.run(["idf.py", "reconfigure"], cwd=project, env=env, check=True)
     if '#define CONFIG_IDF_TARGET_ESP32S3 1' not in (project / "build/config/sdkconfig.h").read_text():
         raise ValueError("unexpected SDK target")
+    if f4 and not standalone:
+        config = (project / "build/config/sdkconfig.h").read_text().splitlines()
+        quad = bool(STANDALONE[plan["target"]])
+        if ("#define CONFIG_ESPTOOLPY_FLASHSIZE_4MB 1" not in config
+                or ("#define CONFIG_SPIRAM 1" in config) != quad
+                or ("#define CONFIG_SPIRAM_MODE_QUAD 1" in config) != quad):
+            raise ValueError("unexpected F4 control SDK memory configuration")
     package = project / "package"
     package.mkdir()
     archive = package / "libmicroros.a"
@@ -204,9 +215,10 @@ if __name__ == "__main__":
     parser.add_argument("--transport", choices=("udp", "serial"), required=True)
     parser.add_argument("--groups", choices=tuple(GROUPS), nargs="+", required=True)
     parser.add_argument("--firmware", choices=tuple(STANDALONE), help="also build an isolated serial telemetry image")
+    parser.add_argument("--control-sdk", choices=tuple(STANDALONE), help="prepare only the FastBee F4 UDP SDK")
     parser.add_argument("--build", action="store_true", help="fetch pinned dependencies and cross-compile")
     args = parser.parse_args()
-    spec = profile(args.transport, sorted(set(args.groups)), args.firmware)
+    spec = profile(args.transport, sorted(set(args.groups)), args.firmware, control=args.control_sdk)
     if args.build:
         build(spec)
     else:

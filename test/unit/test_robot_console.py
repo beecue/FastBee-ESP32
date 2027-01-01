@@ -30,7 +30,7 @@ function trimmed(chassis, microRos) {
     for (const key of ['jog', 'gimbal', 'beep', 'watch', 'preview'])
         assert.equal(ids.includes('rb-' + key), chassis);
     for (const entry of ["'jogAcquire'", "'jogStop'", "'gimbal'", "'beep'", 'createImageBitmap',
-        'function multipart', "'mjpeg'", "'/stream'"])
+        "_loadModule('robot-video'", 'readRobotMultipart', "'mjpeg'", "'/stream'"])
         assert.equal(code.includes(entry), chassis);
     assert.equal(ids.includes('rb-agent'), microRos);
     assert.equal(code.includes("'acquire'"), chassis);

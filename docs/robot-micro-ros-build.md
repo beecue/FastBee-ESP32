@@ -1,6 +1,6 @@
 # ESP32-S3 的 micro-ROS 开发包与接入
 
-本专项对应[机器人计划第 7 节](micro-ros-robot-peripherals-plan-20261231.md#ros)。通用产品默认不编入 micro-ROS。第 1 至 5 节说明 S3-F16R8 控制台定制包，第 6 节说明独立的 S3 4 MiB 串口固件。各目标单独准备依赖并核验，禁止互换。**双链实编、Agent 收发、USB/UART 隔离和硬件均待验证**。
+本专项对应[机器人计划第 7 节](micro-ros-robot-peripherals-plan-20261231.md#ros)。通用产品默认不编入 micro-ROS。第 1 至 5 节说明 S3-F16R8 控制台定制包，第 6 节说明独立的 S3 4 MiB 串口固件，第 7 节说明 4 MiB Web 控制版。各目标单独准备依赖并核验，禁止互换。主机隔离回环结果见 5.2，板端 Agent 联调、USB/UART 隔离和硬件仍待验证。
 
 ## 1. 首轮试验范围
 
@@ -94,6 +94,8 @@ python scripts/robot-ros/prepare.py --transport udp --groups scalar --build
 
 各次结果独立保存在 `tmp/fastbee-jazzy-agent/`。每条链分别检查 Domain 20 的 `/fastbee/jazzy_probe/int32`。主机 XRCE 客户端分两代发送共六个有序 Int32，独立 Jazzy 订阅者核内容。中间停掉 Agent，确认失联、旧发布端消失、会话重建且旧帧不重放。最终检查端点清理。UDP 仅走回环，串口只用临时伪终端。两项均不使用板端 ELF，也不计作真实 UART、无线网络或实车通过。
 
+2027-01-01 在隔离环境完成 Jazzy 主机回环。UDP 和伪终端各自收到 `-1001, -1002, -1003, 2001, 2002, 2003`，发布者数量均为 `0 → 1 → 0 → 1 → 0`。首次试验只有 XRCE 确认，独立订阅者漏收启动样本，修正后才复验通过。为覆盖 DDS 发现延迟，仅回环探针按会话代次使用可靠传输、Transient Local 和四条历史。固件话题的 QoS 保持原设置。
+
 ## 6. ESP32-S3 4 MiB 独立串口固件
 
 **仅供离线构建，板卡与实物状态为 `UNVERIFIED`。** [亚博四电机版资料](https://www.yahboom.net/study/MicroROS-ESP32/10585)标注 ESP32-S3-WROOM-1U-N4R2。实物修订尚未确认。[板档核对表](robot-yahboom-acceptance.md)继续适用。两个串口候选都不能用来推断 V2 双电机板、平衡车或其他同容量板的接线。
@@ -117,3 +119,41 @@ python scripts/robot-ros/prepare.py --transport serial --groups scalar --firmwar
 构建按[现有 4 MiB 分区](../partitions/4MB.csv)检查应用长度、链接符号与合并镜像分段。成功后 `FASTBEE_ROS_CANDIDATE` 指向独占的 `tmp/fastbee-ros-*/candidate/`，内含带 `UNVERIFIED` 的合并镜像和 `receipt.json`。回执列出镜像及输入摘要、依赖包、容量与未测项。合并镜像含引导程序、分区表、初始 OTA 数据和单应用，不打包 Web 或文件系统。不能作为现场保配置更新或正式发布镜像。回退时丢弃候选选择，通用环境无需恢复依赖。
 
 统一验收需核对两个目标的独立收据、配置与错误混用拒绝。实机另行授权后，核对容量、串口独占、无日志混流、Agent 重启和断线重入，再按 Domain 20 观察两话题的实际值与频率。不得用本地发送计数代替上位机接收证据。
+
+## 7. ESP32-S3 4 MiB 独立 Web 控制版
+
+同一容量标识有两条互斥的开发路径。选择前要同时核对目标名、入口、传输和产物清单。两条路径都不加入常规编译、在线烧录或升级清单。
+
+| 项目 | ESP-IDF 串口遥测 | FastBee Web 控制 |
+| --- | --- | --- |
+| 入口 | `prepare.py --firmware` | `prepare.py --control-sdk` 加 [control.js](../scripts/robot-ros/control.js) |
+| 通信 | 独占串口，运行时间和内部空闲堆 | STA 上的 UDP，运行时间或受信里程，运动指令只走已鉴权的本地服务 |
+| 页面与存储 | 不包含 Web 和 LittleFS | 机器人控制台、功能配置、外设和零代码执行，包含 LittleFS |
+| 能力限制 | 无驱动和运动指令 | F4R0 最多两轴、两轮，F4R2 最多四轴、四轮。仅在实际资源、板档和安全许可符合条件时可用 |
+| 产物证据 | `candidate/receipt.json` | `dist/firmware/<目标>/control.json` 和 `manifest.json` |
+
+通用 `esp32s3-F4R0` 不具备机器人控制能力。两种开发控制包均默认关闭机器人，保留原有认证、配置事务和资源准入。编入客户端不能代替实际可用内存，缺少受信板档时不允许输出。F4R2 的 2 MiB PSRAM 仍不能替代内部堆。
+
+**依赖与构建。** 本节使用 `--control-sdk`，不使用第 6 节的 `--firmware`。从项目根目录按第 2 节准备固定的 Jazzy 环境，在持有构建锁的隔离工作区串行执行。以下仅示例 F4R0。测试 F4R2 时须将命令中的目标全部换为 `esp32s3-F4R2-ros`，重新准备对应依赖，不能复用 F4R0 或 F16 的包。
+
+```bash
+python scripts/robot-ros/prepare.py --transport udp --groups scalar odometry --control-sdk esp32s3-F4R0-ros --build
+```
+
+按输出设置 `FASTBEE_MICRO_ROS_DIR` 和 `FASTBEE_MICRO_ROS_SHA256`，确认当前主机可读取包路径。示例中的控制版目标只写入隔离配置，原始 `platformio.ini` 保持不变。
+
+```powershell
+$target = 'esp32s3-F4R0-ros'
+$ini = node scripts/robot-ros/control.js $target
+if ($LASTEXITCODE) { throw 'control configuration' }
+pio run -d . -c $ini -e $target
+if ($LASTEXITCODE) { throw 'control application' }
+pio run -d . -c $ini -e $target -t buildfs
+if ($LASTEXITCODE) { throw 'control filesystem' }
+python scripts/robot-ros/control_image.py $target
+if ($LASTEXITCODE) { throw 'control receipt' }
+```
+
+[镜像验证器](../scripts/robot-ros/control_image.py)检查镜像身份、引导、分区、初始 OTA 数据、应用与 LittleFS，核对应用收据、ELF 和 Web 所需资源。4 MiB 镜像要求应用不超过 3,066,912 B。F4R0 禁用 PSRAM，F4R2 使用 Quad SPI。启动前核对实际容量和分区，失败停止启动。通用 F4 的部分驱动、脚本、设备大屏与日志功能在控制版裁掉，具体以 [控制配置](../scripts/robot-ros/control.js) 和产物能力清单为准。
+
+**资源与输出。** [RobotAgent](../src/robot/RobotAgent.cpp) 要求内部可用堆至少 109 KiB 并通过任务池检查。F4R0 还要求内部最大连续块至少 64 KiB，F4R2 则要求 PSRAM 最大连续块至少 64 KiB。静态占用不能证明客户端能在高负载下取得这些资源。校准、绑定、急停和独立断能条件未满足前不得执行云台、鸣笛、点动与驾驶。镜像仅供离线验收，保持 `UNVERIFIED`、`releaseApproved=false`。资源实测表见[计划 11.2](micro-ros-robot-peripherals-plan-20261231.md)。

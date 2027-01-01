@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import tarfile
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -37,6 +38,25 @@ class AgentJazzyTests(unittest.TestCase):
             self.assertEqual(sources[repo]["commit"], sdk["sources"]["https://github.com/" + repo])
         cdr = sources["eProsima/micro-CDR"]
         self.assertEqual(jazzy.archive_root(cdr), "Micro-CDR-" + cdr["commit"])
+
+    def test_fmt_ostream_fallback_is_local_to_xrce_agent(self):
+        scratch = ROOT / "tmp"
+        scratch.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="fastbee-agent-", dir=scratch) as tmp:
+            work = Path(tmp)
+            with patch.object(jazzy, "setup", return_value={}), patch.object(jazzy, "outputs"), \
+                    patch.object(jazzy, "unpack", side_effect=lambda item, dest: dest / item["repository"]), \
+                    patch.object(jazzy.subprocess, "Popen") as run:
+                run.return_value.__enter__.return_value.wait.return_value = 0
+                jazzy.build(jazzy.read_lock(), work, 2)
+            commands = [call.args[0] for call in run.call_args_list if call.args[0][:2] == ["cmake", "-S"]]
+            self.assertEqual(len(commands), 6)
+            agent = work / "src/eProsima/Micro-XRCE-DDS-Agent"
+            affected = [args for args in commands if any("FMT_DEPRECATED_OSTREAM" in str(arg) for arg in args)]
+            self.assertEqual([args[2] for args in affected], [agent])
+            self.assertIn("-DCMAKE_CXX_FLAGS=-DFMT_DEPRECATED_OSTREAM", affected[0])
+            self.assertIn("-DUAGENT_USE_SYSTEM_LOGGER=ON", affected[0])
+            self.assertNotIn("-DUAGENT_LOGGER_PROFILE=OFF", affected[0])
 
     def test_archive_digest_and_member_boundaries(self):
         scratch = ROOT / "tmp"
@@ -90,6 +110,18 @@ class AgentJazzyTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 jazzy.validate_build(build, inputs, None)
 
+    def test_matching_bounded_qos_for_first_sample(self):
+        qos = SimpleNamespace(QoSProfile=dict, HistoryPolicy=SimpleNamespace(KEEP_LAST="KEEP_LAST"),
+                              ReliabilityPolicy=SimpleNamespace(RELIABLE="RELIABLE"),
+                              DurabilityPolicy=SimpleNamespace(TRANSIENT_LOCAL="TRANSIENT_LOCAL"))
+        profile = isolated.probe_qos(qos)
+        self.assertEqual(profile, dict(history="KEEP_LAST", depth=4, reliability="RELIABLE",
+                                       durability="TRANSIENT_LOCAL"))
+        writer = (AGENT / "telemetry.c").read_text("utf-8")
+        for field, value in profile.items():
+            constant = str(value) if field == "depth" else "UXR_" + field.upper() + "_" + value
+            self.assertRegex(writer, rf"\.{field}\s*=\s*{constant}\b")
+
     def test_require_independent_subscription_and_recovery(self):
         values = [-1001, -1002, -1003, 2001, 2002, 2003]
         for mode in ("udp", "serial"):
@@ -98,7 +130,8 @@ class AgentJazzyTests(unittest.TestCase):
                         lost=True, cleanup=True)
             jazzy.validate_observation(mode, data)
             for key, bad in (("mode", "external"), ("topic", "/other"), ("domain", 0), ("acknowledged", []),
-                             ("observed", []), ("observed", values + values[:1]), ("observed", values[::-1]),
+                             ("observed", []), ("observed", values[1:]), ("observed", values[:3] + values),
+                             ("observed", values + values[:1]), ("observed", values[::-1]),
                              ("observed", values[:3] * 2), ("sessions", [1]), ("publishers", [0, 1, 1, 1, 0]),
                              ("lost", False), ("cleanup", False), ("agentExit", [-2, -9]), ("clientExit", 1)):
                 with self.subTest(mode=mode, key=key, bad=bad), self.assertRaises(ValueError):

@@ -169,8 +169,12 @@ async function open(page: Page, options: {
     w.AppState = {
       currentPage: 'robot',
       registerModule(name: string, methods: object) {
-        if (name !== 'robot') throw Error(name);
+        if (name !== 'robot' && name !== 'robot-video') throw Error(name);
         Object.assign(this, methods);
+      },
+      _loadModule(name: string, callback: () => void) {
+        if (name !== 'robot-video') throw Error(name);
+        queueMicrotask(callback);
       },
       onPageHide(name: string, fn: Function) {
         if (name !== 'robot' || w.hidePage) throw Error(name);
@@ -190,6 +194,7 @@ async function open(page: Page, options: {
     };
   }, { html: selectSource(source('pages/robot-console.html'), caps), caps,
     empty: !!options.empty, overrides: options.status || {} });
+  if (caps.chassis) await page.addScriptTag({ content: source('modules/runtime/robot-video.js') });
   await page.addScriptTag({ content: selectSource(source('modules/runtime/robot.js'), caps) });
   await page.evaluate(() => (window as any).openPage());
   await expect(page.locator('#rb-link')).toContainText('在线');
@@ -799,6 +804,25 @@ test('WEB-UX-ROBOT-125 图传流逐帧处理拆包，关闭时取消唯一连接
   expect(await page.evaluate(() => (window as any).fixture.streamCancelled)).toBe(true);
   expect(await pictures(page)).toEqual([{ path: 'http://192.168.20.30:81/stream',
     mode: 'cors', credentials: 'omit', redirect: 'error', cache: 'no-store', referrerPolicy: 'no-referrer' }]);
+  expect(await actions(page)).toEqual([]);
+});
+
+test('WEB-UX-ROBOT-129 离页后解析器加载完毕不能打开图传', async ({ page }) => {
+  await open(page, { status: { readOnly: true, aux: { ...aux, video: streamCamera } } });
+  await page.evaluate(() => {
+    const w = window as any;
+    w.AppState._loadModule = (name: string, callback: () => void) => {
+      if (name !== 'robot-video') throw Error(name);
+      w.finishVideoLoad = callback;
+    };
+  });
+  await page.click('#rb-watch');
+  await page.evaluate(() => {
+    const w = window as any;
+    w.AppState.changePage('dashboard');
+    w.finishVideoLoad();
+  });
+  expect(await pictures(page)).toEqual([]);
   expect(await actions(page)).toEqual([]);
 });
 

@@ -21,7 +21,8 @@ class LedcFixture(unittest.TestCase):
         ledger = (ROOT / 'src/core/PeripheralManagerLedc.cpp').read_text(encoding='utf-8')
         manager = (ROOT / 'src/core/PeripheralManager.cpp').read_text(encoding='utf-8')
         methods = '\n'.join(line for line in ledger.splitlines() if not line.startswith('#include'))
-        methods += '\n' + '\n'.join(definition(manager, signature) for signature in (
+        gpio = (ROOT / 'src/core/PeripheralManagerGpio.cpp').read_text(encoding='utf-8')
+        methods += '\n' + '\n'.join(definition(gpio, signature) for signature in (
             'bool PeripheralManager::setupGPIOPin(', 'bool PeripheralManager::setupPWMPin(',
             'bool PeripheralManager::attachServoSignal(', 'bool PeripheralManager::setupServoPin('))
         servo = (ROOT / 'src/core/PeripheralManagerServoControl.cpp').read_text(encoding='utf-8')

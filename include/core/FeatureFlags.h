@@ -904,7 +904,7 @@ using FastBeeJsonDocLarge = JsonDocument;
 #if FASTBEE_ENABLE_ROBOT_PREVIEW
 #include "core/ChipConfig.h"
 #if FASTBEE_ENABLE_ROBOT_PREVIEW != 1 || !CHIP_HAS_EXPLICIT_TARGET || !CHIP_IS_ESP32S3 || \
-    FASTBEE_ROBOT_PROFILE < 1 || FASTBEE_ROBOT_PROFILE > 4 || \
+    FASTBEE_ROBOT_PROFILE < 1 || FASTBEE_ROBOT_PROFILE > 6 || \
     ((FASTBEE_ROBOT_PROFILE % 2 == 0) != (FASTBEE_USE_PSRAM != 0)) || \
     FASTBEE_CUSTOM_FEATURES != 1 || FASTBEE_ENABLE_WEB_SERVER != 1 || FASTBEE_ENABLE_WEB_API != 1 || \
     FASTBEE_ENABLE_WEB_STATIC != 1 || FASTBEE_ENABLE_AUTH != 1 || FASTBEE_ENABLE_SESSION != 1 || \
@@ -915,6 +915,18 @@ using FastBeeJsonDocLarge = JsonDocument;
 #endif
 #elif defined(FASTBEE_ROBOT_PROFILE)
 #error "Robot profile requires the preview"
+#endif
+#if FASTBEE_ROBOT_PROFILE == 5 || FASTBEE_ROBOT_PROFILE == 6
+// The two single-slot S3 controllers share a fixed robot and network surface.
+#if !FASTBEE_ENABLE_MICRO_ROS || !FASTBEE_ENABLE_MICRO_ROS_UDP || !FASTBEE_ENABLE_MICRO_ROS_SCALAR || \
+    !FASTBEE_ENABLE_MICRO_ROS_ODOMETRY || FASTBEE_ENABLE_MICRO_ROS_MOTION || FASTBEE_ENABLE_MICRO_ROS_SCAN || \
+    FASTBEE_ENABLE_MICRO_ROS_SENSORS || !FASTBEE_ENABLE_MOTOR_CLOSED_LOOP || !FASTBEE_ENABLE_IMU_ICM42670P || \
+    !FASTBEE_ENABLE_ROBOT_BATTERY || !FASTBEE_ENABLE_LIDAR_MS200 || FASTBEE_ENABLE_LIDAR_FULL_SCAN || \
+    !FASTBEE_ENABLE_I2C_SENSORS || !FASTBEE_ENABLE_SENSOR_DRIVER || !FASTBEE_ENABLE_GPIO || \
+    !FASTBEE_ENABLE_AP_MODE || FASTBEE_ENABLE_OTA || FASTBEE_ENABLE_OTA_FS || \
+    (defined(BOARD_HAS_PSRAM) != (FASTBEE_ROBOT_PROFILE == 6))
+#error "Expected the complete authenticated S3 F4 robot control configuration"
+#endif
 #endif
 #if FASTBEE_ENABLE_MOTOR_CLOSED_LOOP && (!FASTBEE_ENABLE_DC_MOTOR || !FASTBEE_ENABLE_PCNT || !FASTBEE_ENABLE_PID_CONTROL)
 #error "Motor closed loop requires dcMotor, pcnt and pidControl"
@@ -934,8 +946,8 @@ using FastBeeJsonDocLarge = JsonDocument;
 #error "S3-F8R8 full lidar scan requires a dedicated lidar-only trial"
 #endif
 #if FASTBEE_ENABLE_MICRO_ROS
-#if FASTBEE_ROBOT_PROFILE != 4 || !FASTBEE_ROBOT_DEVELOPMENT
-#error "micro-ROS requires a development S3-F16R8 profile"
+#if (FASTBEE_ROBOT_PROFILE != 4 && FASTBEE_ROBOT_PROFILE != 5 && FASTBEE_ROBOT_PROFILE != 6) || !FASTBEE_ROBOT_DEVELOPMENT
+#error "micro-ROS requires a development S3-F16R8 or dedicated F4 control profile"
 #endif
 #if (FASTBEE_ENABLE_MICRO_ROS_UDP + FASTBEE_ENABLE_MICRO_ROS_SERIAL) != 1
 #error "micro-ROS requires exactly one transport"

@@ -79,7 +79,7 @@ static void checkDrive(RobotConfig& active, JsonDocument& body) {
     wheels.add(json(R"({"motor":"m2","encoder":"e2","reversed":false})"));
     wheels.add(json(R"({"motor":"m3","encoder":"e3","reversed":true})"));
     copy["dryRun"] = true;
-#if FASTBEE_ROBOT_PROFILE == 1
+#if FASTBEE_ROBOT_PROFILE == 1 || FASTBEE_ROBOT_PROFILE == 5
     reject(active, copy, "WHEEL_COUNT_INVALID");
     copy["dryRun"] = false;
     reject(active, copy, "WHEEL_COUNT_INVALID");

@@ -23,7 +23,9 @@ static bool entities(uxrSession* s, uxrStreamId out, uxrObjectId writer) {
     const uxrObjectId participant = uxr_object_id(1, UXR_PARTICIPANT_ID);
     const uxrObjectId channel = uxr_object_id(1, UXR_TOPIC_ID);
     const uxrObjectId publisher = uxr_object_id(1, UXR_PUBLISHER_ID);
-    const uxrQoS_t qos = {.durability = UXR_DURABILITY_VOLATILE, .reliability = UXR_RELIABILITY_RELIABLE,
+    // Keep the first sample available while this writer discovers the observer.
+    // Each generation owns a new writer. Its history dies with the Agent.
+    const uxrQoS_t qos = {.durability = UXR_DURABILITY_TRANSIENT_LOCAL, .reliability = UXR_RELIABILITY_RELIABLE,
                           .history = UXR_HISTORY_KEEP_LAST, .depth = 4};
     uint16_t requests[4];
     requests[0] = uxr_buffer_create_participant_bin(s, out, participant, DOMAIN, "/fastbee_jazzy_probe", UXR_REPLACE);

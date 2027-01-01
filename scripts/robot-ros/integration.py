@@ -9,6 +9,11 @@ HERE = Path(__file__).resolve().parent
 LOCK = HERE / "jazzy.lock.json"
 TARGET = "esp32s3-F16R8"
 STANDALONE = {"esp32s3-F4R0-ros": 0, "esp32s3-F4R2-ros": 2}
+CONTROL = {"esp32s3-F4R0-ros": "5", "esp32s3-F4R2-ros": "6"}
+CONTROL_BOARD = "esp32-s3-devkitc-1"
+CONTROL_FEATURES = ("WEB_SERVER", "WEB_STATIC", "WEB_API", "AUTH", "SESSION", "PERIPH_EXEC",
+                    "DC_MOTOR", "PCNT", "PID_CONTROL", "MOTOR_CLOSED_LOOP", "CHASSIS", "ODOMETRY",
+                    "IMU_ICM42670P", "ROBOT_BATTERY", "LIDAR_MS200")
 PREFIX = "FASTBEE_ENABLE_MICRO_ROS"
 GROUPS = {
     "scalar": ["std_msgs/Float32", "std_msgs/Bool", "std_msgs/Int32", "std_msgs/UInt16"],
@@ -52,11 +57,18 @@ def identity(plan):
                 componentCommit=component["commit"], lockSha256=plan["lockSha256"])
 
 
-def profile(transport, groups, firmware=None):
+def profile(transport, groups, firmware=None, *, control=None):
     if transport not in ("udp", "serial") or not groups or not set(groups) <= set(GROUPS):
         raise ValueError("unknown micro-ROS transport or message profile")
     lock = locked()
-    if firmware is not None:
+    if control is not None:
+        if (firmware is not None or control not in CONTROL or transport != "udp"
+                or set(groups) != {"scalar", "odometry"}):
+            raise ValueError("FastBee F4 control requires UDP, scalar and odometry")
+        lock["sdk"].update(board=CONTROL_BOARD, flashMiB=4, psramMiB=STANDALONE[control],
+                           status="UNVERIFIED", application="fastbee-control",
+                           partitionSha256=sha(HERE.parents[1] / "partitions/4MB.csv"))
+    elif firmware is not None:
         if firmware not in STANDALONE or transport != "serial" or set(groups) != {"scalar"}:
             raise ValueError("standalone firmware requires S3 F4, serial and scalar only")
         sdk = lock["sdk"]
@@ -68,7 +80,7 @@ def profile(transport, groups, firmware=None):
     udp = transport == "udp"
     return {
         "schema": 2,
-        "target": firmware or TARGET,
+        "target": control or firmware or TARGET,
         "lock": lock,
         "lockSha256": sha(LOCK),
         "transport": transport,
@@ -117,6 +129,17 @@ def selected(target, defines):
             raise ValueError("invalid micro-ROS option: " + key)
         if str(value) == "1":
             enabled.add(key)
+    if target in CONTROL:
+        required = ("FASTBEE_CUSTOM_FEATURES", "FASTBEE_ENABLE_ROBOT_CONSOLE",
+                    "FASTBEE_ENABLE_ROBOT_PREVIEW", "FASTBEE_ROBOT_DEVELOPMENT",
+                    *("FASTBEE_ENABLE_" + key for key in CONTROL_FEATURES))
+        if (enabled != {PREFIX, PREFIX + "_UDP", PREFIX + "_SCALAR", PREFIX + "_ODOMETRY"}
+                or str(defines.get("FASTBEE_ROBOT_PROFILE")) != CONTROL[target]
+                or str(defines.get("FASTBEE_USE_PSRAM")) != ("1" if STANDALONE[target] else "0")
+                or not all(str(defines.get(k)) == "1" for k in required)
+                or any(k.startswith("FASTBEE_BOARD_") and str(v) != "0" for k, v in defines.items())):
+            raise ValueError("invalid FastBee F4 control or memory profile")
+        return profile("udp", ["scalar", "odometry"], control=target)
     if not enabled:
         return None
     required = ("FASTBEE_CUSTOM_FEATURES", "FASTBEE_ENABLE_ROBOT_CONSOLE", "FASTBEE_ENABLE_ROBOT_PREVIEW",
@@ -249,6 +272,8 @@ def configure_platformio(env, flags):
 
 
 def configure_idf(target, defines):
+    if target in CONTROL:
+        raise ValueError("use the isolated PlatformIO configuration for FastBee F4 control")
     plan = selected(target, defines)
     if plan is None:
         return {"cmake": "", "sha256": None, "folders": []}

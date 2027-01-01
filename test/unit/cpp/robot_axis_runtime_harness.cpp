@@ -14,6 +14,7 @@
 #include <esp_timer.h>
 #include <cassert>
 #include <cstring>
+#include <functional>
 #include <string>
 
 #if FASTBEE_ENABLE_DC_MOTOR || FASTBEE_ENABLE_PCNT
@@ -114,6 +115,9 @@ struct Review final : RobotAxisAuthority {
 struct Output final : DriveOutputs {
     bool open = false, fail = false;
     unsigned writes = 0;
+#if FASTBEE_TEST_REAL_JOG
+    std::function<void()> beforeWrite;
+#endif
     bool current() const override { return open && authority.valid; }
     bool acquire(const DriveMotorConfig&) override {
         assert(!open && authority.held);
@@ -122,6 +126,9 @@ struct Output final : DriveOutputs {
     bool disable() override { return open; }
     bool write(DriveFrame frame) override {
         assert(open && current() && !authority.trips && frame.second <= 600);
+#if FASTBEE_TEST_REAL_JOG
+        if (beforeWrite) beforeWrite();
+#endif
         ++writes;
         return true;
     }

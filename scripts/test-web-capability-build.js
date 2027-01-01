@@ -344,6 +344,15 @@ function verifyCase({ environment, expected, buildFlags, expectedRequestConcurre
     }
 
     const peripheralHtml = readGzipText('pages/peripheral.html');
+    const bindings = peripheralHtml.indexOf('id="robot-axes"');
+    assert.strictEqual(bindings >= 0, shouldIncludeAsset('js/modules/robot-axes.js', context),
+        environment + ': robot bindings and lazy module must be selected together');
+    if (bindings >= 0) {
+        const list = peripheralHtml.indexOf('id="periph-pagination"');
+        const nextPage = peripheralHtml.indexOf('id="periph-exec-page"');
+        assert(list >= 0 && list < bindings && (nextPage < 0 || bindings < nextPage),
+            environment + ': keep robot bindings after the ordinary peripheral list');
+    }
     Object.entries(PAGE_ROOT_CAPABILITY_REQUIREMENTS).forEach(([rootId, rule]) => {
         assert.strictEqual(
             peripheralHtml.includes(`id="${rootId}"`),
@@ -520,6 +529,14 @@ function verifyCase({ environment, expected, buildFlags, expectedRequestConcurre
         assert.strictEqual(typeof modules.get('robot')?.loadRobotPage, 'function');
         assert.strictEqual(typeof hooks.get('robot'), 'function');
         assert.strictEqual(modules.has('robot-axes'), false);
+        assert.strictEqual(modules.has('robot-video'), false);
+        const video = 'js/modules/robot-video.js';
+        assert.strictEqual(manifest.resources.includes(video), !!manifest.compiledCapabilities.chassis);
+        if (manifest.compiledCapabilities.chassis) {
+            vm.runInContext(readGzipText(video), sandbox);
+            assert.strictEqual(typeof modules.get('robot-video')?.robotJpegSize, 'function');
+            assert.strictEqual(typeof modules.get('robot-video')?.readRobotMultipart, 'function');
+        }
         if (shouldIncludeAsset('js/modules/robot-axes.js', context)) {
             vm.runInContext(readGzipText('js/modules/robot-axes.js'), sandbox);
             assert.strictEqual(typeof modules.get('robot-axes')?.openRobotAxes, 'function');

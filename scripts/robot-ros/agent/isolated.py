@@ -55,10 +55,19 @@ def stop_agent(agent, data):
     data["agentExit"].append(agent.wait(timeout=6))
 
 
+def probe_qos(qos):
+    # A matched reader need not have been discovered by the writer yet.
+    # Request that writer's bounded history without resending any probe.
+    return qos.QoSProfile(history=qos.HistoryPolicy.KEEP_LAST, depth=4,
+                          reliability=qos.ReliabilityPolicy.RELIABLE,
+                          durability=qos.DurabilityPolicy.TRANSIENT_LOCAL)
+
+
 def observe(mode, agent_exe, probe_exe, data):
     # Import middleware only after all isolation checks succeed.
     import tty
     import rclpy
+    from rclpy import qos
     from std_msgs.msg import Int32
 
     with contextlib.ExitStack() as stack:
@@ -66,7 +75,7 @@ def observe(mode, agent_exe, probe_exe, data):
         stack.callback(rclpy.shutdown)
         node = rclpy.create_node("fastbee_jazzy_observer", enable_rosout=False, start_parameter_services=False)
         stack.callback(node.destroy_node)
-        sub = node.create_subscription(Int32, TOPIC, lambda msg: data["observed"].append(msg.data), 4)
+        sub = node.create_subscription(Int32, TOPIC, lambda msg: data["observed"].append(msg.data), probe_qos(qos))
         stack.callback(node.destroy_subscription, sub)
 
         def wait_until(condition, seconds, description):
@@ -106,7 +115,8 @@ def observe(mode, agent_exe, probe_exe, data):
         stack.callback(reap, client)
         for generation, values in enumerate(([-1001, -1002, -1003], [2001, 2002, 2003]), start=1):
             log = stack.enter_context(open(f"agent-{generation}.log", "xb"))
-            agent = subprocess.Popen([agent_exe, *transport], stdout=log, stderr=subprocess.STDOUT,
+            # Level 5 records DDS writes separately from XRCE acknowledgements.
+            agent = subprocess.Popen([agent_exe, *transport, "-v", "5"], stdout=log, stderr=subprocess.STDOUT,
                                      stdin=subprocess.DEVNULL, start_new_session=True)
             stack.callback(reap, agent)
             time.sleep(0.4)

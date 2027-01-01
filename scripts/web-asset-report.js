@@ -36,6 +36,7 @@ const PAGE_BUNDLES = [
     'js/modules/camera.js',
     'js/modules/robot.js',
     'js/modules/robot-axes.js',
+    'js/modules/robot-video.js',
     'js/modules/device-control.js',
     'js/modules/device-control-view.js',
     'js/modules/device-control-modbus.js',

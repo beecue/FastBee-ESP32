@@ -27,7 +27,7 @@ class StepperManagedLifecycleTests(unittest.TestCase):
         action_context = cpp_function(header, 'struct ActionTickerData {') + ';'
         common = (ROOT / 'src/core/PeripheralControlArbitration.cpp').read_text(encoding='utf-8')
         servo = (ROOT / 'src/core/PeripheralManagerServoControl.cpp').read_text(encoding='utf-8')
-        pm = (ROOT / 'src/core/PeripheralManager.cpp').read_text(encoding='utf-8')
+        pm = (ROOT / 'src/core/PeripheralManagerGpio.cpp').read_text(encoding='utf-8')
         ledc = (ROOT / 'src/core/PeripheralManagerLedc.cpp').read_text(encoding='utf-8')
         config = (ROOT / 'include/core/PeripheralConfig.h').read_text(encoding='utf-8')
         dispatch = (ROOT / 'include/core/NativeOutputDispatch.h').read_text(encoding='utf-8')

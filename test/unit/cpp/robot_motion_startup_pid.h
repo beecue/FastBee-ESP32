@@ -201,6 +201,9 @@ static void pidStartup(const std::string& name) {
         assert(pm.admitPin("ordinary", 0xff));
         auto alias = pm.pwm;
         alias.id = "ordinary";
+        // boot-pwm-pin intentionally puts the configured output elsewhere.
+        // This alias must target the pin reserved at board registration.
+        alias.pins[0] = board.calibratedPwmPin;
         assert(!pm.teardownSignal(alias) && !pm.detachAttempts);
         alias.pins[0] = pm.adc.pins[0];
         assert(pm.teardownSignal(alias) && !pm.detachAttempts);

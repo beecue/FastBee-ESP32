@@ -30,9 +30,14 @@
 #include "utils/StaticPoolAllocator.h"
 #include "core/FeatureFlags.h"
 #include "core/ChipConfig.h"
+#if FASTBEE_ENABLE_ROBOT_CONSOLE
+#include "robot/RobotService.h"
+#endif
+#if FASTBEE_ENABLE_CAMERA || CHIP_IS_ESP32P4 || FASTBEE_ENABLE_ROBOT_CONSOLE
+#include "systems/ConfigTransaction.h"
+#endif
 #if FASTBEE_ENABLE_CAMERA || CHIP_IS_ESP32P4
 #include "core/CameraSettingsStore.h"
-#include "systems/ConfigTransaction.h"
 #if FASTBEE_ENABLE_CAMERA
 #include "camera/Slot.h"
 #endif
@@ -2281,11 +2286,21 @@ SystemRouteHandler::FactoryResetResult SystemRouteHandler::executeFactoryResetFo
     }
     LOGGER.warning("Factory reset authorized by current-user password verification");
 
-#if FASTBEE_ENABLE_CAMERA || CHIP_IS_ESP32P4
+#if FASTBEE_ENABLE_CAMERA || CHIP_IS_ESP32P4 || FASTBEE_ENABLE_ROBOT_CONSOLE
     std::unique_lock<std::recursive_mutex> configGate(FastBee::ConfigTransaction::mutex(), std::try_to_lock);
     if (!configGate) {
         result.status = 409;
         result.error = "Configuration busy; retry factory reset";
+        return result;
+    }
+#endif
+
+#if FASTBEE_ENABLE_ROBOT_CONSOLE
+    // Fence new robot requests before deleting their configuration. Let
+    // background cleanup finish without waiting in the HTTP request.
+    if (!FastBee::Robot::shutdownRobotServices()) {
+        result.status = 409;
+        result.error = "Robot cleanup pending; retry factory reset";
         return result;
     }
 #endif
@@ -2440,6 +2455,8 @@ SystemRouteHandler::FactoryResetResult SystemRouteHandler::executeFactoryResetFo
         "/config/modbus.json", "/config/coap.json", "/config/mqtt-backup.json",
         "/config/provision.json", "/config/ble_provision.json",
         "/config/ir_keys.json", "/config/rf_keys.json",
+        // A smaller image may still carry settings from a robot build.
+        "/config/robot.json", "/config/robot-axes.json", "/config/robot-sensors.json",
         "/config/screen_panel.json", "/config/point_history.json",
         "/config/screen_panel.json.touch-v1.bak",
         "/config/protocol.pre-screen-weather.json", "/config/periph_exec.pre-screen-remote.json",

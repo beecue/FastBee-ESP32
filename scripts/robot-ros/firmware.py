@@ -12,6 +12,7 @@ APP_OFFSET = 0x10000
 APP_LIMIT = 0x340000
 FILESYSTEM = 0x350000
 FIRMWARE_INPUTS = [
+    ROOT / "include/core/ChipConfig.h",
     ROOT / "include/robot/MicroRosClient.h",
     *(ROOT / "src/robot" / ("MicroRos" + name) for name in (
         "Client.cpp", "Transport.cpp", "Transport.h", "Validation.cpp", "Validation.h")),
@@ -87,13 +88,14 @@ def build(project, env, plan, pin):
     verify()
     app = project / "standalone"
     main = app / "main"
-    (main / "robot").mkdir(parents=True)
+    main.mkdir(parents=True)
     shutil.copyfile(HERE / "standalone/CMakeLists.txt", app / "CMakeLists.txt")
     for name in ("4MB.csv", "sdkconfig.defaults"):
         shutil.copyfile(project / name, app / name)
     for source in FIRMWARE_INPUTS:
         if source.suffix in (".cpp", ".h"):
-            dest = main / "robot" if source.name == "MicroRosClient.h" else main
+            dest = main / source.parent.name if source.parent.parent == ROOT / "include" else main
+            dest.mkdir(exist_ok=True)
             shutil.copyfile(source, dest / source.name)
     (main / "CMakeLists.txt").write_text(
         'idf_component_register(SRCS "main.cpp" "MicroRosClient.cpp" "MicroRosTransport.cpp" "MicroRosValidation.cpp"\n'

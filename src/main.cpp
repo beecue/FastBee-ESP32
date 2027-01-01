@@ -20,6 +20,30 @@
 #include <esp_bt.h>
 #endif
 #include <esp_chip_info.h>
+#if FASTBEE_ROBOT_PROFILE == 5 || FASTBEE_ROBOT_PROFILE == 6
+#include <esp_flash.h>
+#include <esp_ota_ops.h>
+#include <esp_psram.h>
+static bool robotSlotReady() {
+    uint32_t size = 0;
+    if (esp_flash_get_physical_size(nullptr, &size) != ESP_OK || size != (4u << 20)) return false;
+#if FASTBEE_ROBOT_PROFILE == 6
+    if (!esp_psram_is_initialized() || esp_psram_get_size() != (2u << 20) || !ESP.getFreePsram()) return false;
+#else
+    // Do not probe uninitialized external RAM on an R0 build.
+    if (esp_psram_is_initialized()) return false;
+#endif
+    const auto* app = esp_ota_get_running_partition();
+    const auto* fs = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_SPIFFS, "spiffs");
+    const auto* nvs = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_NVS, "nvs");
+    const auto* ota = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_OTA, "otadata");
+    return app && app->subtype == ESP_PARTITION_SUBTYPE_APP_OTA_0 &&
+           app->address == 0x10000 && app->size == 0x340000 &&
+           nvs && nvs->address == 0x9000 && nvs->size == 0x5000 &&
+           ota && ota->address == 0xe000 && ota->size == 0x2000 &&
+           fs && fs->address == 0x350000 && fs->size == 0x0b0000;
+}
+#endif
 #if FASTBEE_JC_V3_APP
 #include <esp_flash.h>
 #include <esp_ota_ops.h>
@@ -94,6 +118,12 @@ void setup() {
     Serial.enableReboot(false);
 #endif
     Serial.begin(115200);
+#if FASTBEE_ROBOT_PROFILE == 5 || FASTBEE_ROBOT_PROFILE == 6
+    if (!robotSlotReady()) {
+        Serial.println("ROBOT_F4_SLOT_REJECTED");
+        for (;;) delay(1000);
+    }
+#endif
 #if FASTBEE_HIWONDER_CAMERA_TRIAL || FASTBEE_JC_V3_APP
     // Route both ROM putc (including ets_printf) and IDF logging to the
     // existing HWCDC queue before any application output. The staged EP1

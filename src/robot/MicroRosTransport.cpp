@@ -9,8 +9,13 @@
 
 #if !defined(FASTBEE_ROS_STANDALONE_RAM_MB)
 #include <esp_arduino_version.h>
+// The pinned precompiled Arduino S3 SDK uses a 16 MB sdkconfig even for
+// smaller modules. The PIO image header and runtime slot checks enforce F4.
 #if ESP_ARDUINO_VERSION != ESP_ARDUINO_VERSION_VAL(3, 3, 8) || !CONFIG_ESPTOOLPY_FLASHSIZE_16MB
-#error "Expected Arduino 3.3.8 and the S3-F16R8 profile"
+#error "Expected the pinned Arduino 3.3.8 S3 SDK"
+#endif
+#if (FASTBEE_ROBOT_PROFILE == 5 || FASTBEE_ROBOT_PROFILE == 6) && !CONFIG_SPIRAM_MODE_QUAD
+#error "F4 control requires the S3 Quad SPI SDK"
 #endif
 #endif
 #include <esp_idf_version.h>
@@ -22,7 +27,7 @@
 #include <rmw_microros/rmw_microros.h>
 #include <rosidl_runtime_c/message_type_support_struct.h>
 #if ESP_IDF_VERSION != ESP_IDF_VERSION_VAL(5, 5, 4) || \
-    __GNUC__ != 14 || __GNUC_MINOR__ != 2 || !CONFIG_IDF_TARGET_ESP32S3 || \
+    __GNUC__ != 14 || __GNUC_MINOR__ != 2 || !CHIP_HAS_EXPLICIT_TARGET || !CHIP_IS_ESP32S3 || \
     CONFIG_FREERTOS_HZ != 1000 || CONFIG_LWIP_MAX_SOCKETS != 16 || !CONFIG_LWIP_IPV4 || !CONFIG_LWIP_IPV6
 #error "Review micro-ROS ABI and SDK configuration before changing target or toolchain"
 #endif

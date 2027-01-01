@@ -88,6 +88,7 @@ const RUNTIME_DIRECT_MODULES = [
     'camera.js',
     'robot.js',
     'robot-axes.js',
+    'robot-video.js',
     'peripherals.js',
     'peripheral-save.js',
     'peripheral-io.js',
@@ -939,7 +940,7 @@ function syncDirectRuntimeModules() {
             'periph-exec-form.js', 'peripherals.js', 'peripheral-io.js',
             // Both robot scripts register public AppState properties from an IIFE.
             // Only their local names may be shortened.
-            'feature-config.js', 'camera.js', 'robot.js', 'robot-axes.js'
+            'feature-config.js', 'camera.js', 'robot.js', 'robot-axes.js', 'robot-video.js'
         ].includes(fileName) || panelModule
             ? minify_sync(raw, panelModule ? {
                 // Only the screen modules use this profile. Their anonymous callbacks

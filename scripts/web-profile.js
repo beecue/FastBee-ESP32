@@ -74,6 +74,7 @@ const CAPABILITY_MACROS = Object.freeze({
 const ASSET_CAPABILITY_REQUIREMENTS = Object.freeze({
     'pages/robot.html': ['robotPreview'],
     'js/modules/robot.js': ['robotConsole'],
+    'js/modules/robot-video.js': ['robotConsole', 'chassis'],
     'js/modules/robot-axes.js': { anyOf: ['dcMotor', 'pcnt', 'pidControl'] },
     'js/modules/dashboard-fullscreen.js': ['deviceControl'],
     'js/modules/device-control.js': ['deviceControl'],

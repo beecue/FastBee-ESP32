@@ -27,7 +27,7 @@ class RobotPidPinGuardTests(unittest.TestCase):
             "writeScriptGpio", "writeScriptDac")]
         # Keep the real guarded SDK ownership helpers alongside the ledger.
         methods.append("\n".join(line for line in ledc.splitlines() if not line.startswith("#include")))
-        methods.append(definition(source(""), "bool PeripheralManager::attachServoSignal("))
+        methods.append(definition(gpio, "bool PeripheralManager::attachServoSignal("))
         methods += [definition(servo, "bool PeripheralManager::" + name + "(") for name in (
             "submitOrdinaryServo", "releaseServoSignal")]
         template = (CPP / "robot_pid_pin_harness.cpp.in").read_text(encoding="utf-8")

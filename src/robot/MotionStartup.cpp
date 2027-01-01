@@ -659,7 +659,7 @@ const char* ManagedChassis::commission(const MotionChassisHardware& h, const Rob
         auto& speed = a.speed;
         speed = b.motion;
         speed.leaseTimeoutUs = a.leaseTimeoutUs;
-        speed.layout = {};
+        speed.layout = MotionLayout{};
         speed.layout.count = 1;
         speed.layout.wheel[0] = m;
         speed.layout.wheel[0].maxRpmPerSecond = std::min(m.maxRpmPerSecond, scale * b.motion.layout.maxAccelMps2);

@@ -1,0 +1,170 @@
+"""Full F4 control profiles, image boundaries and real robot configuration/agent clients."""
+import json
+import os
+from pathlib import Path
+import runpy
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(os.environ.get("FASTBEE_TEST_ROOT", Path(__file__).resolve().parents[2]))
+SUPPORT = Path(os.environ.get("FASTBEE_TEST_SUPPORT_ROOT", ROOT))
+CPP = ROOT / "test/unit/cpp"
+SOURCE = ROOT / "src/robot"
+ROS = runpy.run_path(str(ROOT / "scripts/robot-ros/integration.py"))
+IMAGE = runpy.run_path(str(ROOT / "scripts/robot-ros/control_image.py"))
+
+
+class ControlTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        script = r"""
+const assert = require('node:assert/strict');
+const {render} = require('./scripts/robot-ros/control');
+const web = require('./scripts/web-profile');
+const {targets, supports} = require('./scripts/product-profiles');
+const source = require('node:fs').readFileSync(web.PLATFORMIO_INI, 'utf8');
+const results = {};
+for (const ram of [0, 2]) {
+    const target = 'esp32s3-F4R' + ram + '-ros';
+    assert(!targets.includes(target) && !supports(target, 'microRos'));
+    assert(!web.parseIni(source).has('env:' + target));
+    const text = render(source, target);
+    const sections = web.parseIni(text);
+    assert.deepEqual([...sections.keys()].filter(k => k.startsWith('env:')), ['env:' + target]);
+    const env = sections.get('env:' + target);
+    const rawFlags = env.get('build_flags');
+    assert(rawFlags.includes('-Wl,--wrap=dns_clear_cache'));
+    assert(!rawFlags.includes('-Wl') && !rawFlags.includes('--wrap=dns_clear_cache'));
+    assert.deepEqual(env.get('board_build.partitions'), ['partitions/4MB.csv']);
+    assert.deepEqual(env.get('board_build.memory_type'), ['qio_qspi']);
+    assert.equal(env.get('board_build.psram')?.join(), ram ? 'enabled' : undefined);
+    assert(!env.get('build_src_filter').join('').includes('-<robot/>'));
+    const flags = web.resolveBuildFlagsFromIni(text, target).buildFlags;
+    const caps = web.capabilitiesFromBuildFlags(flags, target);
+    for (const key of ['robotConsole', 'robotPreview', 'microRos', 'microRosUdp', 'microRosScalar',
+        'microRosOdometry', 'chassis', 'pcnt', 'motorClosedLoop', 'webApi', 'auth', 'session'])
+        assert.equal(caps[key], true, key);
+    for (const key of ['microRosSerial', 'microRosMotion', 'ota', 'otaFs', 'camera', 'mcpConfigBridge'])
+        assert(!caps[key], key);
+    for (const f of ['AUTH', 'WEB_SERVER', 'WEB_API', 'SESSION', 'ROBOT_PREVIEW', 'ROBOT_CONSOLE',
+                     'MICRO_ROS_UDP', 'MICRO_ROS_ODOMETRY', 'CHASSIS', 'PID_CONTROL', 'ROBOT_BATTERY'])
+        assert.throws(() => web.capabilitiesFromBuildFlags(
+            flags.filter(x => x !== '-DFASTBEE_ENABLE_' + f + '=1'), target));
+    for (const extra of ['-DFASTBEE_ENABLE_MICRO_ROS_MOTION=1', '-DFASTBEE_ENABLE_OTA=1',
+                          '-DFASTBEE_ENABLE_MICRO_ROS_SERIAL=1', '-DBOARD_HAS_PSRAM'])
+        assert.throws(() => web.capabilitiesFromBuildFlags([...flags, extra], target));
+    assert.throws(() => web.capabilitiesFromBuildFlags(flags, 'esp32s3-F4R0'));
+    assert.throws(() => web.capabilitiesFromBuildFlags(flags, 'esp32s3-F16R8'));
+    assert.throws(() => web.capabilitiesFromBuildFlags([], target));
+    results[target] = {flags, defines: web.parseDefines(flags), caps};
+}
+for (const bad of ['esp32s3-F4R4-ros', 'esp32s3-F4R0', 'esp32s3-F16R8'])
+    assert.throws(() => render(source, bad));
+process.stdout.write(JSON.stringify(results));
+"""
+        cls.profiles = json.loads(subprocess.check_output(["node", "-e", script], cwd=ROOT, timeout=30))
+        (ROOT / "tmp").mkdir(exist_ok=True)
+
+    def test_sealed_sdk_and_telemetry_are_not_interchangeable(self):
+        for target, data in self.profiles.items():
+            plan = ROS["selected"](target, data["defines"])
+            self.assertEqual(plan, ROS["profile"]("udp", ["scalar", "odometry"], control=target))
+            self.assertNotEqual(plan, ROS["profile"]("serial", ["scalar"], target))
+            self.assertEqual(plan["lock"]["sdk"]["psramMiB"], IMAGE["RAM"][target])
+            self.assertEqual(plan["lock"]["sdk"]["arduino"], "3.3.8")
+            self.assertEqual(plan["lock"]["sdk"]["status"], "UNVERIFIED")
+            with self.assertRaises(ValueError):
+                ROS["configure_idf"](target, data["defines"])
+            with self.assertRaises(ValueError):
+                ROS["profile"]("serial", ["scalar"], control=target)
+            for wrong in ("esp32s3-F16R8", "esp32s3-F4R0", *(t for t in self.profiles if t != target)):
+                with self.assertRaises(ValueError):
+                    ROS["selected"](wrong, data["defines"])
+
+    def test_robot_and_ros_are_opt_in(self):
+        registry = (ROOT / "src/core/RuntimeFeatureManager.cpp").read_text(encoding="utf-8")
+        for key in ("robot", "microRos"):
+            self.assertRegex(registry, r'registerFeature\(\{"' + key + r'",[^\n]*true, false,')
+        features = json.loads((ROOT / "data/config/features.json").read_text(encoding="utf-8-sig"))
+        for key in ("robot", "microRos"):
+            self.assertFalse(features.get("features", features).get(key, {}).get("enabled", False))
+
+    def test_real_configuration_and_agent_with_compiled_control_flags(self):
+        compiler = shutil.which("g++") or shutil.which("clang++")
+        self.assertTrue(compiler)
+        deps = SUPPORT / ".pio/libdeps"
+        explicit = os.environ.get("FASTBEE_TEST_ARDUINOJSON_INCLUDE")
+        paths = [Path(explicit)] if explicit else sorted(deps.glob("*/ArduinoJson/src"))
+        headers = next(p for p in paths if (p / "ArduinoJson.h").is_file())
+        for target, data in self.profiles.items():
+            flags = [x for x in data["flags"] if x.startswith(("-DFASTBEE_", "-DBOARD_HAS_PSRAM"))]
+            for name, sources in (("config", ["RobotConfig.cpp"]),
+                                  ("agent", ["RobotAgent.cpp", "MicroRosClient.cpp", "MicroRosValidation.cpp"])):
+                with self.subTest(target=target, harness=name), tempfile.TemporaryDirectory(
+                        dir=ROOT / "tmp", prefix="fastbee-ros-control-") as tmp:
+                    exe = Path(tmp) / ("robot.exe" if os.name == "nt" else "robot")
+                    command = [compiler, "-std=c++17", "-pthread", "-DCONFIG_IDF_TARGET_ESP32S3=1", *flags,
+                               f"-I{headers}", f"-I{CPP / ('robot_' + name + '_mock')}",
+                               f"-I{ROOT / 'include'}", f"-I{SOURCE}",
+                               str(CPP / f"robot_{name}_harness.cpp"), *(str(SOURCE / s) for s in sources),
+                               "-o", str(exe)]
+                    if name == "agent":
+                        command.insert(1, "-DUNIT_TEST")
+                    subprocess.run(command, cwd=tmp, timeout=120, check=True)
+                    subprocess.run([str(exe)], cwd=tmp, timeout=20, check=True)
+
+    def test_packaging_rejects_wrong_capability_or_incomplete_flash(self):
+        for target, data in self.profiles.items():
+            with tempfile.TemporaryDirectory(dir=ROOT / "tmp", prefix="fastbee-ros-image-") as tmp:
+                root = Path(tmp)
+                resources = ["pages/robot.html", "pages/features.html", "js/modules/robot.js", "js/modules/robot-axes.js", "js/modules/robot-video.js"]
+                for name in resources:
+                    f = root / (name + ".gz")
+                    f.parent.mkdir(exist_ok=True, parents=True)
+                    f.write_bytes(b"content")
+                web = root / "web-resource-manifest.json"
+                record = dict(environment=target, resources=resources, compiledCapabilities=data["caps"])
+                web.write_text(json.dumps(record), encoding="utf-8")
+                self.assertEqual(IMAGE["inspect_web"](root, target), len(resources) * 7)
+                video = root / "js/modules/robot-video.js.gz"
+                video.unlink()
+                with self.assertRaisesRegex(ValueError, "robot-video"):
+                    IMAGE["inspect_web"](root, target)
+                video.write_bytes(b"content")
+                record["compiledCapabilities"] = {**data["caps"], "auth": False}
+                web.write_text(json.dumps(record), encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    IMAGE["inspect_web"](root, target)
+                flash = bytearray(b"\xff" * (4 << 20))
+                entries = []
+                for offset, name, length in [(0, "bootloader.bin", 1024), (0x8000, "partitions.bin", 3072),
+                        (0xe000, "boot_app0.bin", 8192), (0x10000, "firmware.bin", IMAGE["LIMIT"]),
+                        (0x350000, "littlefs.bin", 0xb0000)]:
+                    part = b"\xe9\x03\x02\x2f" + bytes(length - 4)
+                    (root / name).write_bytes(part)
+                    flash[offset:offset + length] = part
+                    entries.append(dict(file=name, offset=hex(offset)))
+                manifest = dict(environment=target, application="fastbee-control", developmentOnly=True,
+                                releaseApproved=False, status="UNVERIFIED", customFeatures=True, flashMiB=4,
+                                psramMiB=IMAGE["RAM"][target], psramBus="qspi", transport="udp",
+                                microRosSha256="a" * 64, flashImages=entries)
+                (root / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+                image = root / "factory-with-fs.bin"
+                image.write_bytes(flash)
+                self.assertEqual(IMAGE["inspect_image"](root, target)["budgetFreeBytes"], 0)
+                flash[-1] ^= 1
+                image.write_bytes(flash)
+                with self.assertRaisesRegex(ValueError, "segment"):
+                    IMAGE["inspect_image"](root, target)
+                flash[-1] ^= 1
+                app = root / "firmware.bin"
+                app.write_bytes(app.read_bytes() + b"\xff")
+                image.write_bytes(flash)
+                with self.assertRaisesRegex(ValueError, "budget"):
+                    IMAGE["inspect_image"](root, target)
+
+
+if __name__ == "__main__":
+    unittest.main()

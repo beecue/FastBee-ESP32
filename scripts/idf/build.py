@@ -360,6 +360,15 @@ def _paths(paths):
     return '\n'.join(lines)
 
 
+def _build_args(tools, build_dir, *, windows, micro_ros):
+    args = [tools['python'], tools['idf'] / 'tools/idf.py', '-B', build_dir, '-G', 'Ninja']
+    # Generated ROS include paths can push a single Xtensa compile beyond
+    # CreateProcess's command-line limit. Preserve all flags via Ninja's .rsp.
+    if windows and micro_ros:
+        args.extend(['-D', 'CMAKE_NINJA_FORCE_RESPONSE_FILE=ON'])
+    return [*args, 'build']
+
+
 def _environment(tools, project, chip):
     # The audited CMake file already contains the selected SDK paths. No
     # downstream tools need package overrides, including on ordinary builds.
@@ -627,7 +636,7 @@ def _build(ctx, result, project, output, pio, reference, profile):
     _write(output / 'inputs.json', before)
     result.update(input_sha256=_sha(output / 'inputs.json'), input_count=len(before))
     env = _environment(tools, project, chip)
-    args = [tools['python'], idf / 'tools/idf.py', '-B', build_dir, '-G', 'Ninja', 'build']
+    args = _build_args(tools, build_dir, windows=os.name == 'nt', micro_ros=bool(ros))
     try:
         _command(result, project, env, 'gcc.log', [gcc, '--version'])
         log(f"{target}: idf.py build (cold={result['cold']}), {output / 'build.log'}")

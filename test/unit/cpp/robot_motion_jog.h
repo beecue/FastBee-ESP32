@@ -45,6 +45,7 @@ struct JogDevice final : MotionInterlock {
     mutable unsigned resetReads = 0;
     uint64_t resetUs = 0, expectedEnd = 0, sampleUs = 0;
     uint64_t consent = 21;
+    std::function<void()> beforeCut;
     MotionGateFeedback read() const override {
         ++testMicros;
         auto v = monitor.read();
@@ -71,8 +72,14 @@ struct JogDevice final : MotionInterlock {
         s.deadlineUs = until + late;
         return true;
     }
-    bool inhibit() override { return monitor.inhibit(); }
-    void trip() override { monitor.trip(); }
+    bool inhibit() override {
+        if (beforeCut) beforeCut();
+        return monitor.inhibit();
+    }
+    void trip() override {
+        if (beforeCut) beforeCut();
+        monitor.trip();
+    }
 };
 
 // An independent auxiliary registration must never replace the chassis gate.
@@ -285,7 +292,7 @@ static void jogStartup(const std::string& name) {
     request = json(R"({"action":"jog","direction":1,"sequence":1})");
     request["generation"] = generation;
     if (second) request["direction"] = -1;
-    const auto& selected = second ? otherOutput : output;
+    auto& selected = second ? otherOutput : output;
     const auto& idle = second ? output : otherOutput;
     if (name == "early-pulse") {
         assert(send() && !relay.pulses && !guard.state.armed);
@@ -298,6 +305,26 @@ static void jogStartup(const std::string& name) {
     const bool emergency = name == "emergency" || name == "emergency-feedback" ||
         name == "physical-reset" || name.find("reset-") == 0;
     unsigned lastWrites = 0;
+    unsigned writeFrame = 0, authorizedWrites = 0;
+    bool cutObserved = false;
+    if (name == "expire") {
+        // vTaskDelayUntil calls testOnFrame before advancing the clock. A
+        // valid write and a timed-out readback can share the final tick.
+        // Check each write at the output, then freeze the count at first cut.
+        selected.beforeWrite = [&] {
+            assert(!cutObserved && relay.pulses == 1 && guard.state.armed && !guard.state.inhibited);
+            assert(guard.state.deadlineUs == relay.expectedEnd && testMicros < relay.expectedEnd);
+            assert(testFrames > writeFrame && selected.writes == authorizedWrites);
+            writeFrame = testFrames;
+            ++authorizedWrites;
+        };
+        relay.beforeCut = [&] {
+            if (!relay.pulses || cutObserved) return;
+            assert(testMicros >= relay.expectedEnd && selected.writes == authorizedWrites);
+            lastWrites = authorizedWrites;
+            cutObserved = true;
+        };
+    }
     testOnFrame = [&](unsigned frame) {
         assert(frame <= 10 && !idle.writes && !guard.arms);
         if (frame == 1) {
@@ -329,13 +356,14 @@ static void jogStartup(const std::string& name) {
             if (name == "stop" || name == "withdraw" || name == "left" || name == "right")
                 assert(guard.trips && guard.state.inhibited);
         }
-        lastWrites = selected.writes;
+        if (name == "expire") assert(selected.writes == authorizedWrites);
+        else lastWrites = selected.writes;
     };
     testTask(nullptr);
     assert(relay.pulses == (name == "renew" ? 2U : 1U));
     assert(!guard.arms && guard.trips && guard.state.inhibited && !idle.writes);
     assert((selected.writes != 0) == !denied && selected.writes == lastWrites);
-    if (name == "expire") assert(testMicros >= relay.expectedEnd);
+    if (name == "expire") assert(cutObserved && writeFrame && testMicros >= relay.expectedEnd);
     if (name == "stale") {
         assert(robotAxesBusy() && !authority.releases);
         return;
@@ -369,6 +397,11 @@ static void jogStartup(const std::string& name) {
         safety.sampleUs = trip + 1;
     }
     pollRobotServices();
+    if (name == "expire") {
+        assert(!robotAuxCleanupPending() && selected.writes == lastWrites && !idle.writes);
+        selected.beforeWrite = {};
+        relay.beforeCut = {};
+    }
     if (delayedFeedback)
         assert(!robotAuxCleanupPending() && !guard.state.armed && relay.pulses == 1 &&
                selected.writes == lastWrites && !idle.writes);

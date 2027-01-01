@@ -20,6 +20,13 @@ const consoleMacro = 'FASTBEE_ENABLE_ROBOT_CONSOLE';
 const developmentMacro = 'FASTBEE_ROBOT_DEVELOPMENT';
 const targets = ['esp32s3-F8R0', 'esp32s3-F8R8', 'esp32s3-F16R0', 'esp32s3-F16R8'];
 const profileMacro = 'FASTBEE_ROBOT_PROFILE';
+// Accessible only through the separate F4 control configuration. Do not
+// expose these targets to the production selector or its derived flags.
+const controlProfiles = new Map([['esp32s3-F4R0-ros', '5'], ['esp32s3-F4R2-ros', '6']]);
+const controlModules = Object.freeze([
+    'dcMotor', 'pcnt', 'pidControl', 'motorClosedLoop', 'chassis', 'odometry', 'imuIcm42670p',
+    'robotBattery', 'lidarMs200', 'microRos', 'microRosUdp', 'microRosScalar', 'microRosOdometry'
+]);
 
 // Compile selections do not each consume a runtime feature slot. Keep these
 // out of the recommended capabilities and the unrelated device extension set.
@@ -77,6 +84,7 @@ function derivedFlags(enabled, environment) {
 }
 
 function validateRobot(flags, definitions, environment, caps) {
+    const control = controlProfiles.get(environment);
     const seen = new Set();
     for (const flag of flags) {
         const name = flag.trim().replace(/^-[DU]\s*/, '');
@@ -88,22 +96,27 @@ function validateRobot(flags, definitions, environment, caps) {
         }
         const key = name.split('=')[0];
         if (!allowed.has(key) || flag.trim() !== '-D' + key + '=' + definitions[key] ||
-            !(key === profileMacro ? /^[1-4]$/ : /^[01]$/).test(definitions[key]))
+            !(key === profileMacro ? /^[1-6]$/ : /^[01]$/).test(definitions[key]))
             throw new Error('未准入或非法机器人编译开关 ' + key);
         if (seen.has(key)) throw new Error('机器人开关重复 ' + key);
         seen.add(key);
     }
-    if (!seen.size) return;
+    if (!seen.size && !control) return;
     const chosen = keys.filter(key => definitions[macros[key]] === '1');
     const consoleOn = definitions[consoleMacro] === '1';
     const value = definitions[previewMacro];
     const profile = definitions[profileMacro];
+    if (control && (profile !== control || chosen.length !== controlModules.length ||
+        !controlModules.every(key => chosen.includes(key)) ||
+        !caps.apMode || !caps.sensorDriver || !caps.i2cSensors || !caps.gpio || caps.ota ||
+        definitions.FASTBEE_ENABLE_OTA_FS !== '0' || definitions.FASTBEE_ENABLE_OTA !== '0'))
+        throw new Error('F4 机器人开发固件须保留完整控制台、传感器和 UDP 遥测，并禁用 OTA');
     if (consoleOn !== Boolean(chosen.length) || (consoleOn && value !== '1') ||
         (definitions[developmentMacro] === '1') !== chosen.includes('microRos'))
         throw new Error('未准入机器人组合，请通过 configure:features 选择定制模块');
     if ((value === undefined || value === '0') && profile === undefined) return;
-    const id = targets.indexOf(environment) + 1;
-    const psram = environment.endsWith('R8');
+    const id = control || targets.indexOf(environment) + 1;
+    const psram = control ? control === '6' : environment.endsWith('R8');
     const ramFlags = flags.filter(f => /^-[DU]BOARD_HAS_PSRAM(?:=|$)/.test(f));
     if (!id || value !== '1' || profile !== String(id) || definitions.FASTBEE_CUSTOM_FEATURES !== '1' ||
         definitions.FASTBEE_USE_PSRAM !== (psram ? '1' : '0') ||
@@ -119,7 +132,7 @@ function validateRobot(flags, definitions, environment, caps) {
     caps.robotPreview = true;
     if (!consoleOn) return;
     for (const key of chosen) {
-        if (!supports(environment, key)) throw new Error(environment + ' 未准入 ' + key);
+        if (!control && !supports(environment, key)) throw new Error(environment + ' 未准入 ' + key);
         if (key.startsWith('microRos') && !chosen.includes('microRos'))
             throw new Error(key + ' 依赖 microRos');
         for (const dependency of requires[key] || []) {
@@ -139,6 +152,7 @@ function validateRobot(flags, definitions, environment, caps) {
 }
 
 module.exports = { retain, developmentRetain, targets, previewMacro, consoleMacro, developmentMacro, profileMacro,
+    controlProfiles, controlModules,
     macros, keys, reserved, supports, derivedFlags, validateRobot };
 
 // Both Python builders pass resolved flags through stdin. No files or network.

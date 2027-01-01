@@ -267,7 +267,13 @@ void admission() {
     reject([](auto& c) { strcpy(c.mappings[0].direction, "sub"); });
     reject([](auto& c) { strcpy(c.mappings[0].type, "Int32"); });
     reject([](auto& c) { strcpy(c.mappings[0].source, "arbitrary"); });
+#if FASTBEE_ROBOT_PROFILE == 5
+    Budget::psramLargest = 0;
+    Budget::largest = 64 * 1024;
+    for (auto* limit : {&Budget::freeBytes, &Budget::largest}) {
+#else
     for (auto* limit : {&Budget::freeBytes, &Budget::largest, &Budget::psramLargest}) {
+#endif
         --*limit;
         start(draft(), false, "ROS_BUDGET");
         ++*limit;
@@ -396,7 +402,7 @@ void sessions() {
     start(draft(), false);
     Host::dispatch([] { Budget::largest = FastBee::WorkerPoolBudget::POST_WORKER_LARGEST - 1; });
     state("stopped", "INTERNAL_RAM_LOW");
-    Budget::largest = 36 * 1024;
+    Budget::largest = (FASTBEE_ROBOT_PROFILE == 5 ? 64 : 36) * 1024;
     assert(!robotAgentBusy() && !Wire::opened && Wire::connects == 2 && Wire::adds == 2);
     assert(Wire::probes == Wire::closes);
 #if FASTBEE_ENABLE_MICRO_ROS_SERIAL

@@ -25,7 +25,7 @@ bool MotionControl::valid(const MotionConfig& c)
     if (!l.count || l.count > MotionMaxWheels || c.maxPermille <= 0 || c.maxPermille > 1000 ||
         !c.commandTimeoutUs || c.commandTimeoutUs > c.leaseTimeoutUs || c.leaseTimeoutUs > INT32_MAX ||
         (needsFeedback(c) && (!c.maxSampleAgeUs || c.maxSampleAgeUs > MotionPeriodUs))) return false;
-#if FASTBEE_ROBOT_PROFILE == 1
+#if FASTBEE_ROBOT_PROFILE == 1 || FASTBEE_ROBOT_PROFILE == 5
     if (l.count > 2) return false;
 #endif
 #if FASTBEE_ENABLE_CHASSIS
@@ -109,7 +109,7 @@ bool MotionControl::end()
 #endif
     sink_ = nullptr;
     state_.feedbackValid = false;
-    config_ = {};
+    config_ = MotionConfig{};
     // The generation watermark and fault locks survive teardown and configuration changes.
     return true;
 }

@@ -179,9 +179,16 @@ function captureProductionWriters() {
             mangle: {properties: {regex: new RegExp('^(?:' + helper.PRIVATE_NAMES[family].join('|') + ')$'), keep_quoted: true}},
             ...(name === 'periph-exec-modbus.js' ? {keep_fnames: true} : {}),
             nameCache: {props: {props: Object.fromEntries(Object.entries(m).map(([key,value]) => ['$' + key,value]))}}}).code;
-        // The printer baseline includes the UART frame blocks in both peripheral modules.
-        const allSections = {camera: true, screenPanel: true, jcDisplayPreview: true, uartFrames: true};
+        // Match every optional block in the untrimmed source. The robot
+        // bindings are derived from the enabled axis drivers.
+        const allSections = {camera: true, screenPanel: true, jcDisplayPreview: true, uartFrames: true,
+            dcMotor: true, pcnt: true, pidControl: true};
         assert.deepEqual(ast(printer.minify(name, source, allSections)), ast(baseline), 'printer changed parsed behavior: ' + name);
+        if (name === 'peripherals.js') {
+            assert.match(baseline, /robot-axes/);
+            assert.doesNotMatch(printer.minify(name, source, {...allSections, dcMotor: false,
+                pcnt: false, pidControl: false}), /robot-axes/);
+        }
     }
     const script = path.join(root, 'scripts/build-web-modules.js'), requireFromBuild = createRequire(script);
     const output = new Map(), publishRoot = path.join(root, 'data/www');

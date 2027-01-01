@@ -30,7 +30,8 @@ class RobotAxisRuntimeTests(unittest.TestCase):
         pin = fragment(pm, "initHardware", "        if (FastBee::Robot::MotionPwm::protectedPin(", "#endif")
         setup = fragment(pm, "setupHardware", "    if (controlOutputIsClaimed(config.id))",
                          "    if (config.type == PeripheralType::PCA9685_PWM)")
-        signal = fragment(pm, "setupPWMPin", "#if FASTBEE_ENABLE_PID_CONTROL", "    auto state = runtimeStates.find")
+        gpio = (ROOT / "src/core/PeripheralManagerGpio.cpp").read_text(encoding="utf-8")
+        signal = fragment(gpio, "setupPWMPin", "#if FASTBEE_ENABLE_PID_CONTROL", "    auto state = runtimeStates.find")
         deinit = fragment(pm, "deinitHardware", "#if FASTBEE_ENABLE_PID_CONTROL", "    bool success = teardownHardware")
         teardown = fragment(pm, "teardownHardware", "#if FASTBEE_ENABLE_PID_CONTROL", "#if FASTBEE_ENABLE_CAMERA")
         Path(directory, "robot_pid_pm.inc").write_text(

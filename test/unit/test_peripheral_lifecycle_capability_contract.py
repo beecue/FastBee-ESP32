@@ -185,7 +185,8 @@ class PeripheralLifecycleCapabilityContractTests(unittest.TestCase):
     def test_touch_fails_closed_until_real_semantics_exist(self):
         implemented = function_body(TYPES_H, r"\bisPeripheralTypeImplemented\s*\(")
         setup = function_body(MANAGER_CPP, r"\bPeripheralManager::setupHardware\s*\(")
-        setup_gpio = function_body(MANAGER_CPP, r"\bPeripheralManager::setupGPIOPin\s*\(")
+        gpio = (ROOT / "src/core/PeripheralManagerGpio.cpp").read_text(encoding="utf-8")
+        setup_gpio = function_body(gpio, r"\bPeripheralManager::setupGPIOPin\s*\(")
         read = function_body(IO_CPP, r"\bPeripheralManager::readData\s*\(")
         digital_read = read[: read.index("case PeripheralType::ADC")]
         self.assertNotIn("case PeripheralType::GPIO_TOUCH", implemented)

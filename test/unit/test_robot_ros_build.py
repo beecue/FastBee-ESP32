@@ -176,6 +176,8 @@ class RobotRosBuildTests(unittest.TestCase):
     def test_standalone_separate_from_product_and_other_psram_size(self):
         fw = self.script("firmware.py")
         self.assertEqual(fw["inputs"]()["scripts/robot-ros/jazzy.lock.json"], ROS["sha"](ROS["LOCK"]))
+        chip = "include/core/ChipConfig.h"
+        self.assertEqual(fw["inputs"]()[chip], ROS["sha"](ROOT / chip))
         plans = []
         for ram in (0, 2):
             target = f"esp32s3-F4R{ram}-ros"
@@ -183,7 +185,7 @@ class RobotRosBuildTests(unittest.TestCase):
             plans.append(plan)
             self.assertNotIn("arduino", plan["lock"]["sdk"])
             self.assertEqual(plan["lock"]["sdk"]["psramMiB"], ram)
-            with self.assertRaisesRegex(ValueError, "S3-F16R8"):
+            with self.assertRaisesRegex(ValueError, "F4 control"):
                 ROS["selected"](target, DEFINES)
             root = self.folder()
             fw["configure"](root, plan)

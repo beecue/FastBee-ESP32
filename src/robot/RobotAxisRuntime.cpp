@@ -634,7 +634,7 @@ bool step(bool worker) {
 #if FASTBEE_ENABLE_DC_MOTOR
     if (!lock && worker) {
         vTaskDelay(1);
-        lock.try_lock();
+        (void)lock.try_lock(); // The common check below handles both acquisition attempts.
     }
 #endif
     if (!lock) {

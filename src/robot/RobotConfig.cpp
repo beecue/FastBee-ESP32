@@ -71,7 +71,7 @@ const char* parseDrive(JsonVariantConst value, RobotDriveConfig& drive) {
     else if (same(drive.model, "diff4")) drive.wheelCount = 4;
     else if (same(drive.model, "none")) drive.wheelCount = 0;
     else return "DRIVE_MODEL_INVALID";
-#if FASTBEE_ROBOT_PROFILE == 1
+#if FASTBEE_ROBOT_PROFILE == 1 || FASTBEE_ROBOT_PROFILE == 5
     if (drive.wheelCount > 2) return "WHEEL_COUNT_INVALID";
 #endif
     const bool idle = drive.wheelCount == 0;

@@ -26,7 +26,7 @@ namespace FastBee::Robot {
 namespace {
 
 constexpr char Path[] = "/config/robot-axes.json";
-constexpr size_t MaxRows = FASTBEE_ROBOT_PROFILE == 1 ? 2 : 4;
+constexpr size_t MaxRows = (FASTBEE_ROBOT_PROFILE == 1 || FASTBEE_ROBOT_PROFILE == 5) ? 2 : 4;
 constexpr const char* Groups[] = {
 #if FASTBEE_ENABLE_DC_MOTOR
     "motors",

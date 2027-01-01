@@ -161,7 +161,7 @@ void runAgent(void*) {
             worker.status.state = "stopped";
             worker.status.reason = failure ? failure : (admitted() ? "" : "ROS_NOT_ADMITTED");
         }
-        worker.request = {};
+        worker.request = RobotRosConfig{};
         worker.running = false;
     }
     vTaskDelete(nullptr);
@@ -214,10 +214,17 @@ const char* startRobotAgent(const RobotRosConfig& draft, bool probe, JsonObject 
     if (!worker.serial.acquire) return "SERIAL_LEASE_REQUIRED";
 #endif
     constexpr uint32_t stack = 12288;
-    if (MemoryBudget::dram8Free() < 109 * 1024u ||
-        !WorkerPoolBudget::canAdd(MemoryBudget::dram8Free(), MemoryBudget::dram8Largest(),
-                                  stack, true, 0, 1, false) ||
-        heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) < 64 * 1024u) return "ROS_BUDGET";
+    const auto free = MemoryBudget::dram8Free();
+    const auto largest = MemoryBudget::dram8Largest();
+    if (free < 109 * 1024u || !WorkerPoolBudget::canAdd(free, largest, stack, true, 0, 1, false))
+        return "ROS_BUDGET";
+#if FASTBEE_ROBOT_PROFILE == 5
+    // Keep 64 KiB available internally for the whole client (including
+    // its worker) plus the separate 44 KiB HTTP/diagnostics reserve.
+    if (largest < 64 * 1024u) return "ROS_BUDGET";
+#else
+    if (heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) < 64 * 1024u) return "ROS_BUDGET";
+#endif
     worker.request = draft;
 #if FASTBEE_ENABLE_MICRO_ROS_ODOMETRY
     worker.bindingUs = initial.bindingUs;
@@ -230,7 +237,7 @@ const char* startRobotAgent(const RobotRosConfig& draft, bool probe, JsonObject 
     worker.running = true;
     if (xTaskCreate(runAgent, "robot-ros", stack, nullptr, 1, nullptr) != pdPASS) {
         worker.running = false;
-        worker.request = {};
+        worker.request = RobotRosConfig{};
         worker.status.state = "stopped";
         worker.status.reason = "TASK_UNAVAILABLE";
         return "TASK_UNAVAILABLE";

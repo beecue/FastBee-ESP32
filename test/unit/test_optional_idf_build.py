@@ -49,6 +49,23 @@ class OptionalIdfBuildTests(unittest.TestCase):
         cls.compare = importlib.import_module("compare")
         cls.field = importlib.import_module("deploy")
 
+    def test_windows_ros_build_uses_ninja_response_files(self):
+        valid = importlib.import_module("artifacts").valid_ninja_command
+        tools = {"python": Path("venv/python"), "idf": Path("sdk")}
+        for windows in (False, True):
+            for ros in (False, True):
+                with self.subTest(windows=windows, ros=ros):
+                    args = self.build._build_args(tools, Path("b"), windows=windows, micro_ros=ros)
+                    extra = ["-D", "CMAKE_NINJA_FORCE_RESPONSE_FILE=ON"] if windows and ros else []
+                    self.assertEqual(args, [tools["python"], Path("sdk/tools/idf.py"), "-B",
+                                            Path("b"), "-G", "Ninja", *extra, "build"])
+                    argv = list(map(str, args))
+                    self.assertTrue(valid(argv, ".", windows=windows, micro_ros=ros))
+                    for bad in (argv[:4] + ["-D", "OTHER=ON"] + argv[4:],
+                                argv[:-1] + ["flash"], argv[:3] + ["elsewhere"] + argv[4:]):
+                        self.assertFalse(valid(bad, ".", windows=windows, micro_ros=ros))
+                    self.assertFalse(valid(argv, ".", windows=True, micro_ros=not (windows and ros)))
+
     def test_baseline_isolates_factory_inputs(self):
         baseline = importlib.import_module("baseline")
         ctx = {"pio": ROOT / "tmp/p", "run": ROOT / "tmp/log",
@@ -412,7 +429,8 @@ assert.deepEqual(calls, [['lock', targets[0], ['build', targets[0]]]]);
         firmware = dict(rc=0, seconds=2, argv=["node", "scripts/run-firmware-tests.js", "--framework=pio", env])
         baseline = dict(env=env, source=source, cached=True, commands=[dump, firmware, dump], jobLimit=None)
         commands = [dict(rc=0, seconds=1, log=name, argv=["gcc"] if name == "gcc.log" else
-                         ["idf.py", "-G", "Ninja", "build"]) for name in ("gcc.log", "build.log", "incremental.log")]
+                         ["python", "idf.py", "-B", str(base / "b"), "-G", "Ninja", "build"])
+                    for name in ("gcc.log", "build.log", "incremental.log")]
         save(idf / "inputs.json", manifest)
         save(idf / "commands.json", commands)
         hashes = tree(idf)
@@ -420,7 +438,7 @@ assert.deepEqual(calls, [['lock', targets[0], ['build', targets[0]]]]);
         core = {name: hashes[name] for name in self.build.IMAGES}
         summary = dict(cold=True, commands=commands, build_seconds=1, incremental_seconds=1,
                        input_sha256=hashes["inputs.json"], build_sha256=core, incremental_sha256=core)
-        built = dict(summary, target=env, source=source, boardProfile=self.build.board_profile(env),
+        built = dict(summary, target=env, source=source, project=str(base), boardProfile=self.build.board_profile(env),
                      exit=0, changed=[], jobLimit=None, ninjaPool={"depth": None}, input_count=1,
                      hashes=hashes, defines={"FASTBEE_TEST": "1"})
         merged = latest / "idf-factory-with-fs.bin"
@@ -1222,6 +1240,26 @@ xTaskCreatePinnedToCore        esp-idf/freertos/libfreertos.a(tasks.c.obj)
                     table.replace("libfreertos.a", "libmain.a"), table.rsplit("TaskStackSnapshot", 1)[0]):
             with self.assertRaises(ValueError):
                 check(commands, inputs, bad, symbols)
+
+    def test_s3_f4_fetch_and_requires_discarded_pair_and_no_elf_symbols(self):
+        check = self.elf.discarded_fetch_and
+        env = "esp32s3-F4R0"
+        for prefix in ("esp-idf/newlib/", "sdk/esp32s3/lib/"):
+            section = ("Discarded input sections\n\n .text.__atomic_fetch_and_4\n"
+                       f"  0x00000000  0x57 {prefix}libnewlib.a(stdatomic.c.obj)\n"
+                       " .text.__atomic_s32c1i_fetch_and_4\n"
+                       f"  0x00000000  0x1c {prefix}libnewlib.a(stdatomic_s32c1i.c.obj)\n")
+            text = section + "Memory Configuration\n"
+            self.assertTrue(check(env, {"__atomic_fetch_and_1"}, text))
+            for target in (None, "esp32s3-F8R0", "esp32s3-F16R8", "esp32-F4R0"):
+                self.assertFalse(check(target, set(), text))
+            for symbol in ("__atomic_fetch_and_4", "__atomic_s32c1i_fetch_and_4", "__atomic_fetch_and_4.constprop.0"):
+                self.assertFalse(check(env, {symbol}, text))
+            for broken in ("", section, text.replace("0x00000000", "0x42000000", 1),
+                           text.replace("stdatomic.c.obj", "other.c.obj"), text.replace("0x1c", "0x0"),
+                           text.replace(".text.__atomic_s32c1i", ".literal.__atomic_s32c1i"),
+                           "Discarded input sections\nMemory Configuration\n" + text):
+                self.assertFalse(check(env, set(), broken))
 
     def test_linked_xtensa_helpers_require_hardware_and_no_reverse_call(self):
         symbols, lines = {}, []

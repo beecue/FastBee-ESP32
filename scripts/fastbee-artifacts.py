@@ -28,6 +28,7 @@ Import("env")  # type: ignore[name-defined]
 
 FS_TARGETS = {"buildfs", "uploadfs", "uploadfsota"}
 S3_N4 = "esp32s3-F4R0"
+F4_CONTROL = {"esp32s3-F4R0-ros": 0, "esp32s3-F4R2-ros": 2}
 
 
 def project_dir():
@@ -79,7 +80,15 @@ def validate_s3_board(flags, label):
         if has_target("upload", "uploadota", "uploadfs", "uploadfsota", "erase"):
             raise ValueError("S3 N4 is a build-only development target")
         reference["validate_s3_n4_flags"](flags)
-    profile = reference["board_profile"](target)
+    if target in F4_CONTROL:
+        if any(str(name).lower().startswith(("upload", "erase", "program", "monitor", "debug"))
+               for name in COMMAND_LINE_TARGETS):
+            raise ValueError("F4 control is a build-only development target")
+        if "-DFASTBEE_ENABLE_MICRO_ROS=1" not in flags:
+            raise ValueError("F4 control requires a verified micro-ROS SDK")
+        profile = dict(reference["board_profile"](S3_N4), psramMiB=F4_CONTROL[target])
+    else:
+        profile = reference["board_profile"](target)
     board = env.BoardConfig()
     if (profile["chip"] != "esp32s3" or env.subst("$BOARD") != profile["board"]
             or board.get("build.mcu", "") != profile["chip"] or board.get("build.variant", "") != profile["chip"]):
@@ -293,6 +302,13 @@ def validate_firmware_capacity(firmware_path):
         raise RuntimeError("No factory/OTA application partition found")
     name, capacity = min(slots, key=lambda slot: slot[1])
     actual = os.path.getsize(firmware_path)
+    if "env" in globals() and pio_env_name() in F4_CONTROL:
+        if capacity != 0x340000 or actual > 3066912:
+            raise RuntimeError(f"F4 control application exceeds budget or wrong slot: {actual} / 3066912")
+        with open(firmware_path, "rb") as firmware:
+            header = firmware.read(4)
+        if len(header) != 4 or header[0] != 0xe9 or header[3] >> 4 != 2:
+            raise RuntimeError("F4 control requires the 4 MiB application header")
     if actual <= 0 or actual > capacity:
         raise RuntimeError(
             "Firmware BIN {} bytes does not fit application partition {} ({} bytes; excess {} bytes)".format(
@@ -517,10 +533,14 @@ def write_manifest(out_dir, firmware_path, include_fs=False):
         "filesystemOffset": find_partition_offset("spiffs", "fat", "littlefs"),
         "flashImages": archive_flash_images(out_dir, images),
     }
-    if pio_env_name() in ("esp32s3-F8R8", "esp32s3-F16R8"):
+    if pio_env_name() in ("esp32s3-F8R8", "esp32s3-F16R8", "esp32s3-F4R2-ros"):
         manifest["psramBus"] = s3_psram_bus()
     if pio_env_name() == S3_N4:
         manifest["developmentOnly"] = True
+    if pio_env_name() in F4_CONTROL:
+        manifest.update(developmentOnly=True, releaseApproved=False, status="UNVERIFIED",
+                        application="fastbee-control", flashMiB=4, psramMiB=F4_CONTROL[pio_env_name()],
+                        imageId=pio_env_name() + "/fastbee-control", transport="udp")
     flags = resolved_build_flags()
     if "-DFASTBEE_CUSTOM_FEATURES=1" in flags:
         manifest["customFeatures"] = True
@@ -598,6 +618,8 @@ def archive_filesystem(target, source, env):
     fs_path = normalize_path(target[0])
     firmware_path = os.path.join(normalize_path(env.subst("$BUILD_DIR")), "{}.bin".format(env.subst("$PROGNAME")))
     if not has_matching_application(firmware_path):
+        if pio_env_name() in F4_CONTROL:
+            raise RuntimeError("F4 control requires a matching application before buildfs")
         # uploadfs can legitimately run first. Keep its LittleFS and verified
         # Web files in the build directory, leaving any prior PIO/IDF archive
         # intact. Never infer the identity of an old app from buildfs flags.
@@ -614,6 +636,13 @@ def archive_filesystem(target, source, env):
     archive_web_assets(out_dir)
     write_manifest(out_dir, firmware_path, include_fs=True)
     factory_fs_path = os.path.join(out_dir, "factory-with-fs.bin")
+    if pio_env_name() in F4_CONTROL:
+        if not merge_factory(factory_fs_path, firmware_path, include_fs=True):
+            raise RuntimeError("F4 control requires the complete Web filesystem and boot images")
+        verify = runpy.run_path(os.path.join(project_dir(), "scripts", "robot-ros", "control_image.py"))
+        evidence = verify["measure"](Path(out_dir), Path(firmware_path).with_suffix(".elf"), pio_env_name())
+        Path(out_dir, "control.json").write_text(json.dumps(evidence, indent=2) + "\n", encoding="utf-8")
+        return
     try:
         if merge_factory(factory_fs_path, firmware_path, include_fs=True):
             print("[FastBee] Archived factory+fs image: {}".format(factory_fs_path))
@@ -645,6 +674,8 @@ if "env" in globals():
     flags = resolved_build_flags()
     if env.get("PIOENV") == S3_N4:
         validate_s3_board(flags, "S3 N4")
+    if env.get("PIOENV") in F4_CONTROL and "-DFASTBEE_ENABLE_ROBOT_PREVIEW=1" not in flags:
+        raise ValueError("F4 control requires an authenticated robot console")
     if any(re.search(r'FASTBEE_(?:ROBOT|ENABLE_(?:ROBOT|MICRO_?ROS|DC_MOTOR|PCNT|MCPWM|PID_CONTROL|MOTOR_CLOSED_LOOP|IMU_|LIDAR|CHASSIS|ODOMETRY))', f) for f in flags):
         subprocess.run(["node", os.path.join(project_dir(), "scripts", "product-profiles.js"), pio_env_name()],
                        input=json.dumps(flags), text=True, check=True)

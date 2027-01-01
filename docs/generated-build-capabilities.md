@@ -130,9 +130,9 @@ FASTBEE_ENABLE_AI 显示“未声明”不得读作设备没有 AI 助手：该�
 | 来源 | 文本 SHA256 |
 | --- | --- |
 | platformio.ini | 01ced0a822e2ce969b476e9e86dfd33f66fa39500e645a2d4bb7944c7a42e304 |
-| scripts/web-profile.js | f336975014ca7adf4ab09621be3ce186938441e4ecc149ed1ec74a850a9ab17f |
+| scripts/web-profile.js | 38c09ad15a67c5dfd20572f187d85258e4848e5374b1ee83530d338a5e1cdbb2 |
 | scripts/optional-device-features.js | 03ef401cf9524a0430dff7351720e33b57b174d22fda3b7d8821eacdfee5bd37 |
-| scripts/product-profiles.js | afc1f1cdf67cb92685bdd7875471fc03a6a8d7d7125f60486d8a35c19659f1c9 |
+| scripts/product-profiles.js | c97f2e3697e8fd40ecf2c08b05102066a7e228e73dd3bc9d2a0f61fa6b56b589 |
 | scripts/generate-build-capabilities.js | 86aa3a236eee947567f58933c983d64fb62b93a8c9acc46be9245fd034523162 |
 
 每环境指纹沿用 Web 发布清单算法，包含解析后的构建定义；不能替代候选输入/源码/镜像哈希。

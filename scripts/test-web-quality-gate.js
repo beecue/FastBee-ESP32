@@ -43,6 +43,7 @@ assert.strictEqual(CAPABILITY_WEB_ASSET_BUDGETS.mcpConfigBridge.staticHtmlNodesT
     'js/modules/periph-exec-modbus.js',
     'js/modules/robot.js',
     'js/modules/robot-axes.js',
+    'js/modules/robot-video.js',
     'js/modules/peripheral-save.js',
     'js/modules/device-config-transfer.js',
     'js/modules/peripheral-io.js'
@@ -153,10 +154,10 @@ const panelBase = panelBudgets.totalGzip - panelBudgets.capabilityAllocations[0]
 
 // Robot resources must come entirely from the existing combined allowance.
 const bridgeAssets = CAPABILITY_WEB_ASSET_BUDGETS.mcpConfigBridge.assets;
-const robotAssets = ['pages/robot.html', 'js/modules/robot.js', 'js/modules/robot-axes.js'];
+const robotAssets = ['pages/robot.html', 'js/modules/robot.js', 'js/modules/robot-axes.js', 'js/modules/robot-video.js'];
 const robotManifest = {
     ...panelManifest,
-    compiledCapabilities: {screenPanel: true, mcpConfigBridge: true, robotPreview: true, robotConsole: true, dcMotor: true},
+    compiledCapabilities: {screenPanel: true, mcpConfigBridge: true, robotPreview: true, robotConsole: true, dcMotor: true, chassis: true},
     resources: [...panelAllocation.assets, ...bridgeAssets, ...robotAssets]
 };
 const robotBudgets = resolveWebAssetBudgets(robotManifest);
@@ -164,7 +165,7 @@ const robotAllocation = robotBudgets.capabilityAllocations.find(a => a.capabilit
 assert.deepStrictEqual(robotAllocation.assets, robotAssets);
 assert.strictEqual(robotAllocation.lazyGzip, 24 * 1024);
 assert.strictEqual(robotAllocation.staticHtmlNodesTotal, 192);
-assert.strictEqual(robotAllocation.gzipFiles, 3);
+assert.strictEqual(robotAllocation.gzipFiles, 4);
 for (const key of Object.keys(DEFAULT_WEB_ASSET_BUDGETS)) {
     assert.strictEqual(robotBudgets[key], combinedBudgets[key], 'unchanged robot ceiling ' + key);
 }
@@ -173,8 +174,8 @@ const robotBase = robotBudgets.capabilityAllocations.reduce((n, a) => n - a.lazy
 assert.strictEqual(robotBase, combinedBaseCeiling - 12544);
 const telemetry = resolveWebAssetBudgets({
     ...robotManifest,
-    compiledCapabilities: {...robotManifest.compiledCapabilities, dcMotor: false, microRos: true},
-    resources: robotManifest.resources.slice(0, -1)
+    compiledCapabilities: {...robotManifest.compiledCapabilities, dcMotor: false, chassis: false, microRos: true},
+    resources: robotManifest.resources.slice(0, -2)
 }).capabilityAllocations.find(a => a.capability === 'robotConsole');
 assert.deepStrictEqual(telemetry.assets, robotAssets.slice(0, 2));
 assert.strictEqual(telemetry.lazyGzip, 20 * 1024);
@@ -195,9 +196,9 @@ assert.deepStrictEqual(resolveWebAssetBudgets({...robotManifest,
     compiledCapabilities: {...robotManifest.compiledCapabilities, mcpConfigBridge: false}}), panelBudgets);
 
 function robotReport(shared = robotBase, html = 5120) {
-    const data = panelReport({baseGzip: shared, baseFiles: 49});
+    const data = panelReport({baseGzip: shared, baseFiles: 48});
     [...bridgeAssets, ...robotAssets].forEach((file, i) => {
-        const gzip = [14500, 1500, html, 16384, 3072][i];
+        const gzip = [14500, 1500, html, 16384, 2048, 1024][i];
         data.assets.push({path: file, gzip, hasGzip: true});
         data.totals.gzip += gzip;
         data.totals.files++;

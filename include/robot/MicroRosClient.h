@@ -3,8 +3,10 @@
 #if defined(FASTBEE_ROS_STANDALONE_RAM_MB)
 // Private ESP-IDF executable. Never select this path in a FastBee product environment.
 #include "sdkconfig.h"
+#include "core/ChipConfig.h"
 #if !defined(ESP_PLATFORM) || defined(ARDUINO) || \
-    defined(FASTBEE_ROBOT_PROFILE) || defined(FASTBEE_ENABLE_MICRO_ROS) || !CONFIG_IDF_TARGET_ESP32S3 || \
+    defined(FASTBEE_ROBOT_PROFILE) || defined(FASTBEE_ENABLE_MICRO_ROS) || \
+    !CHIP_HAS_EXPLICIT_TARGET || !CHIP_IS_ESP32S3 || \
     !CONFIG_ESPTOOLPY_FLASHSIZE_4MB || !CONFIG_ESP_CONSOLE_NONE || !CONFIG_ESP_SYSTEM_PANIC_SILENT_REBOOT
 #error "Expected a standalone console-free ESP-IDF S3 4 MiB candidate"
 #endif
@@ -25,10 +27,11 @@
 #define FASTBEE_ENABLE_MICRO_ROS_SCAN 0
 #else
 #include "core/FeatureFlags.h"
-#if FASTBEE_ENABLE_MICRO_ROS && (!CHIP_IS_ESP32S3 || FASTBEE_ROBOT_PROFILE != 4 || !FASTBEE_CUSTOM_FEATURES || \
-    !FASTBEE_USE_PSRAM || !FASTBEE_ENABLE_ROBOT_CONSOLE || \
+#if FASTBEE_ENABLE_MICRO_ROS && (!CHIP_IS_ESP32S3 || !FASTBEE_CUSTOM_FEATURES || !FASTBEE_ROBOT_DEVELOPMENT || \
+    (FASTBEE_ROBOT_PROFILE != 4 && FASTBEE_ROBOT_PROFILE != 5 && FASTBEE_ROBOT_PROFILE != 6) || \
+    ((FASTBEE_ROBOT_PROFILE != 5) != (FASTBEE_USE_PSRAM != 0)) || !FASTBEE_ENABLE_ROBOT_CONSOLE || \
     (FASTBEE_ENABLE_MICRO_ROS_UDP + FASTBEE_ENABLE_MICRO_ROS_SERIAL != 1))
-#error "micro-ROS needs the custom S3-F16R8 console and exactly one transport"
+#error "micro-ROS needs a dedicated S3 console and exactly one transport"
 #endif
 #endif
 

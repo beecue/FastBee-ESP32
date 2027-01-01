@@ -7,6 +7,7 @@
  */
 
 #include "core/RuntimeFeatureManager.h"
+#include "core/ChipConfig.h"
 #include "network/FixedJsonField.h"
 
 #include <string.h>
@@ -455,7 +456,7 @@ void RuntimeFeatureManager::syncBudgetState() {
 namespace {
 constexpr const char* optionalKeys[]{
     "modbusSlave", "uartFrames", "loraUart", "sdBackground", "sdAudio",
-#if FASTBEE_ENABLE_ROBOT_CONSOLE || defined(CONFIG_IDF_TARGET_ESP32S3)
+#if FASTBEE_ENABLE_ROBOT_CONSOLE || (CHIP_IS_ESP32S3 && CHIP_HAS_EXPLICIT_TARGET)
     // Preserve local choices across S3 image changes without registering
     // trimmed features or expanding the runtime registry.
     "robot", "microRos",

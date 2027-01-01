@@ -129,10 +129,33 @@ def verify_atomic_calls(chip, symbols, disassembly):
             "directCalls": {k: sorted(v) for k, v in edges.items()}, "directCycles": 0}
 
 
-def atomic_report(elf, path, chip, tool):
+def discarded_fetch_and(env, symbols, link_map):
+    """The 4 MiB S3 profile can link without any 32-bit fetch-and users."""
+    if env != "esp32s3-F4R0":
+        return False
+    objects = {"__atomic_fetch_and_4": "stdatomic.c.obj",
+               "__atomic_s32c1i_fetch_and_4": "stdatomic_s32c1i.c.obj"}
+    if any(name.startswith(tuple(objects)) for name in symbols):
+        return False
+    _, start, rest = link_map.partition("Discarded input sections\n")
+    discarded, end, _ = rest.partition("Memory Configuration\n")
+    if not start or not end:
+        return False
+    for name, obj in objects.items():
+        section = rf"^ \.text\.{name}\n[ \t]+0x0+[ \t]+0x[1-9a-fA-F][0-9a-fA-F]*[ \t]+"
+        owner = rf"[^\n]*/libnewlib\.a\({re.escape(obj)}\)$"
+        if len(re.findall(section + owner, discarded, re.M)) != 1:
+            return False
+    return True
+
+
+def atomic_report(elf, path, chip, tool, env=None, link_map=""):
     symbols = {}
+    atomic_names = set()
     required = {"app_main", "__wrap_dns_clear_cache"}
     for sym in elf.get_section_by_name(".symtab").iter_symbols():
+        if sym.name.startswith("__atomic_"):
+            atomic_names.add(sym.name)
         if sym["st_shndx"] == "SHN_UNDEF":
             continue
         if "7FastBee2A0" in sym.name:
@@ -147,11 +170,12 @@ def atomic_report(elf, path, chip, tool):
             symbols[sym.name] = (sym["st_value"], sym["st_size"])
     if required or not symbols:
         raise ValueError(f"Missing required application symbols: {sorted(required)} or atomics")
+    discarded = chip == "esp32s3" and discarded_fetch_and(env, atomic_names, link_map)
     if chip in {"esp32", "esp32s3"}:
         operations = {"exchange_1", "compare_exchange_1", "fetch_and_1", "fetch_or_1",
                       "fetch_add_2", "exchange_4", "compare_exchange_4", "fetch_add_4",
                       "fetch_sub_4", "fetch_or_4"}
-        if chip == "esp32s3":
+        if chip == "esp32s3" and not discarded:
             operations.add("fetch_and_4")
         missing = {"__atomic_s32c1i_" + name for name in operations} - symbols.keys()
         if missing:
@@ -161,6 +185,8 @@ def atomic_report(elf, path, chip, tool):
     cmd = [str(tool), "-d", f"--start-address={start}", f"--stop-address={end}", str(path)]
     result = subprocess.run(cmd, check=True, capture_output=True, timeout=90)
     report = verify_atomic_calls(chip, symbols, result.stdout.decode("ascii", "replace"))
+    if discarded:
+        report["discardedNewlibPair"] = "fetch_and_4"
     report.update(command=cmd, exitCode=result.returncode, objdumpSHA256=hashlib.sha256(tool.read_bytes()).hexdigest(),
                   disassembly=result.stdout.decode("ascii", "replace"))
     return report
@@ -222,7 +248,7 @@ def linked_members(link_map, sections):
     return {key: sorted(value) for key, value in members.items()}
 
 
-def inspect_elf(directory, chip, tool):
+def inspect_elf(directory, chip, tool, env=None):
     from elftools.elf.elffile import ELFFile
 
     path = directory / "firmware.elf"
@@ -234,7 +260,7 @@ def inspect_elf(directory, chip, tool):
             raise ValueError(f"ELF target mismatch for {chip}")
         profile, sections = memory_layout(elf, link_map, chip)
         members = linked_members(link_map, sections)
-        atomics = atomic_report(elf, path, chip, tool)
+        atomics = atomic_report(elf, path, chip, tool, env, link_map)
         link = {"sections": sections, "members": members, "atomics": atomics}
         if chip in {"esp32", "esp32s3"} and directory.name == "idf":
             link["ipcCreation"] = verify_ipc_creation(

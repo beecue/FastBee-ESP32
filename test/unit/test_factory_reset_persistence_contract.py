@@ -119,6 +119,26 @@ class FactoryResetPersistenceContractTests(unittest.TestCase):
         self.assertIn("networkManager->clearPersistentFallback()", self.web_reset)
         self.assertIn('"/config/screen_panel.json.touch-v1.bak"', self.web_reset)
 
+    def test_robot_reset_requires_shutdown_and_clears_all_generations_even_when_trimmed(self):
+        reset = self.web_reset
+        gate = reset.index("ConfigTransaction::mutex()")
+        self.assertIn("|| FASTBEE_ENABLE_ROBOT_CONSOLE", reset[:gate])
+        self.assertLess(reset.index("verifyCurrentUserPassword"), gate)
+        stop = reset.index("if (!FastBee::Robot::shutdownRobotServices())")
+        self.assertLess(gate, stop)
+        self.assertLess(stop, reset.index("pauseWrites("))
+        self.assertLess(stop, reset.index("saveFactoryJSONConfig("))
+        busy = braced_block(reset, "if (!FastBee::Robot::shutdownRobotServices())")
+        self.assertIn("result.status = 409", busy)
+        self.assertIn("return result", busy)
+        files = braced_block(reset, "const char* optionalFiles[]")
+        self.assertNotIn("#if", files)
+        for name in ("robot", "robot-axes", "robot-sensors"):
+            self.assertIn(f'"/config/{name}.json"', files)
+        loop = braced_block(reset, "for (const char* optFile : optionalFiles)")
+        self.assertIn("!configStorage.deleteJSONConfigGenerations(optFile)", loop)
+        self.assertIn("recordFailure(optFile)", loop)
+
     def test_camera_credentials_removed_on_authorized_factory_reset(self):
         reset = self.web_reset
         gate = reset.index("ConfigTransaction::mutex()")

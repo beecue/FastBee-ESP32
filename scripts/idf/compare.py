@@ -407,7 +407,7 @@ def compare(ctx, built):
                   build={k: built[k] for k in ("cold", "commands", "build_seconds", "incremental_seconds",
                                                "input_sha256", "build_sha256", "incremental_sha256")})
     for key, folder in (("pio", pio), ("idf", idf)):
-        metrics, maps[key], link[key] = inspect_elf(folder, chip, tool)
+        metrics, maps[key], link[key] = inspect_elf(folder, chip, tool, env)
         if profile["nativeUSB"]:
             check_native_usb(key, maps[key], link[key]["members"])
         if digest(folder / "firmware.elf") != digests[key]["firmware.elf"]:

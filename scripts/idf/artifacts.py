@@ -1,9 +1,11 @@
 """Resolve a verified ESP-IDF build and its matching comparison under the repository lock."""
 import json
 import math
+import os
 import re
 import sys
 from datetime import datetime
+from pathlib import Path
 
 from build import IMAGES, _micro_ros, board_profile
 from compare import pio_options, project_define
@@ -25,6 +27,15 @@ def check_robot_package(base, env, built, baseline):
             or read(base / "idf/c0.lock.json").get("microRos") != pin):
         raise ValueError("IDF and PlatformIO micro-ROS receipts differ")
     return pin
+
+
+def valid_ninja_command(argv, project, *, windows, micro_ros):
+    if not project or len(argv) < 2 or Path(argv[1]).name != "idf.py":
+        return False
+    expected = ["-B", str(Path(project) / "b"), "-G", "Ninja"]
+    if windows and micro_ros:
+        expected.extend(["-D", "CMAKE_NINJA_FORCE_RESPONSE_FILE=ON"])
+    return argv[2:] == [*expected, "build"]
 
 
 def check_build(base, env, source, receipt, report):
@@ -53,7 +64,8 @@ def check_build(base, env, source, receipt, report):
         raise ValueError("Invalid PlatformIO baseline commands")
     commands = built["commands"]
     if ([cmd["log"] for cmd in commands] != ["gcc.log", "build.log", "incremental.log"] or
-            commands[1]["argv"][-3:] != ["-G", "Ninja", "build"] or
+            not valid_ninja_command(commands[1]["argv"], built.get("project"), windows=os.name == "nt",
+                                    micro_ros=built["defines"].get("FASTBEE_ENABLE_MICRO_ROS") == "1") or
             commands[1]["argv"] != commands[2]["argv"] or
             commands[1]["seconds"] != built["build_seconds"] or
             commands[2]["seconds"] != built["incremental_seconds"] or

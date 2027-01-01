@@ -255,7 +255,8 @@ const char* bindRobotAux(const RobotAuxBoard& b, RobotAuxAuthority& authority) {
         (b.gimbalMs && (b.gimbalMs > 1000 || !validAxis(b.pan) || !validAxis(b.tilt))) ||
         b.beepMs > 250 || (b.cameraPort ? !camera(b) : b.video != RobotAuxVideo::Jpeg))
         return "AUX_PROFILE_INVALID";
-    if (b.wheelCount && (b.wheelCount > (FASTBEE_ROBOT_PROFILE == 1 ? 2 : 4) || !b.jogMilliRpm ||
+    constexpr unsigned maxWheels = (FASTBEE_ROBOT_PROFILE == 1 || FASTBEE_ROBOT_PROFILE == 5) ? 2 : 4;
+    if (b.wheelCount && (b.wheelCount > maxWheels || !b.jogMilliRpm ||
         b.jogMilliRpm > 5000 || b.jogPulseMs < 100 || b.jogPulseMs > 200 ||
         b.jogLeaseMs <= b.jogPulseMs || b.jogLeaseMs > 3000)) return "JOG_PROFILE_INVALID";
     state.authority = &authority;

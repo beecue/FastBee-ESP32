@@ -51,7 +51,8 @@ void describe(JsonObject out, const RobotConfig* config, const char* error) {
     auto caps = out["capabilities"].to<JsonObject>();
     caps["drive"] = bool(FASTBEE_ENABLE_DC_MOTOR);
     caps["chassis"] = bool(FASTBEE_ENABLE_CHASSIS);
-    caps["maxWheels"] = FASTBEE_ENABLE_CHASSIS ? (FASTBEE_ROBOT_PROFILE == 1 ? 2 : 4) : 0;
+    constexpr unsigned maxWheels = (FASTBEE_ROBOT_PROFILE == 1 || FASTBEE_ROBOT_PROFILE == 5) ? 2 : 4;
+    caps["maxWheels"] = FASTBEE_ENABLE_CHASSIS ? maxWheels : 0;
     caps["pcnt"] = bool(FASTBEE_ENABLE_PCNT);
     caps["pid"] = bool(FASTBEE_ENABLE_PID_CONTROL);
     caps["imu"] = bool(FASTBEE_ENABLE_IMU_ICM42670P);
@@ -203,7 +204,7 @@ const char* handleRequest(Request action, JsonObjectConst body, JsonDocument& da
 #if FASTBEE_ENABLE_DC_MOTOR || FASTBEE_ENABLE_PCNT || FASTBEE_ENABLE_PID_CONTROL
         if (action == Request::Axes) {
             if (const char* reason = robotAxesConfig(out)) return reason;
-            out["maxAxes"] = FASTBEE_ROBOT_PROFILE == 1 ? 2 : 4;
+            out["maxAxes"] = (FASTBEE_ROBOT_PROFILE == 1 || FASTBEE_ROBOT_PROFILE == 5) ? 2 : 4;
             out["closedLoop"] = bool(FASTBEE_ENABLE_MOTOR_CLOSED_LOOP);
             return nullptr;
         }

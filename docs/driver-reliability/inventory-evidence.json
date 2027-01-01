@@ -2,11 +2,11 @@
   {
     "stage": "simulation",
     "target": "host",
-    "date": "2026-12-30",
-    "command": "python -I -B -X utf8 tmp/fastbee-b2306/fix-1230/next1954/dr/selected.py artifacts/coordination-20261226-2233/split-20261227-2256/B-2306/fix-1230/next1954/dr/e1207be5b63ae6a6136f/host-selection/1798636878692281200/run.log",
+    "date": "2027-01-01",
+    "command": "python -I -B -X utf8 artifacts/robot-s01-20261231-1856/drivers-r47/selected.py artifacts/robot-s01-20261231-1856/drivers-r47/r49/e239a34282be80e807f9/selection.json",
     "exitCode": 0,
-    "log": "artifacts/driver-reliability/b11-renew/e1207be5b63ae6a6136f80ec9a7e6079844a38557a18d5acb518087ada411f95/driver-host.log",
-    "logSha256": "5982cfd68305fc4e78e5743a21a3358554880b45b921a4d9ca5340a225a83123",
+    "log": "artifacts/robot-s01-20261231-1856/drivers-r47/r49/e239a34282be80e807f9/driver-host/1798789973540376900/run.log",
+    "logSha256": "1b54698fee7c953a8053bec5c2895f90e3060257c7dd1d3a14220b2857dbb9cc",
     "drivers": [
       "UART",
       "I2C",
@@ -392,16 +392,16 @@
       "test/unit/test_uart_port_lifecycle.py",
       "test/unit/test_xpt2046_backend.py"
     ],
-    "inputSha256": "eb2c3bdf9be85178815fdedd6851ba37c40134e897dec7c32c34533f9071399c"
+    "inputSha256": "d440d0383c94c6a5f1808183f21af2ea87de5c65b1a5d6607507cfcac88027b1"
   },
   {
     "stage": "simulation",
     "target": "host",
-    "date": "2026-12-30",
-    "command": "python -I -B -X utf8 tmp/fastbee-b2306/fix-1230/driver26/selected.py artifacts/coordination-20261226-2233/split-20261227-2256/B-2306/fix-1230/driver26/22afdd9d3f810c7f80ff/host-selection/1798622906624505400/run.log",
+    "date": "2027-01-01",
+    "command": "python -I -B -X utf8 artifacts/robot-s01-20261231-1856/drivers-r47/selected.py artifacts/robot-s01-20261231-1856/drivers-r47/r49/e239a34282be80e807f9/selection.json",
     "exitCode": 0,
-    "log": "artifacts/driver-reliability/b11-renew/22afdd9d3f810c7f80ff6dd0123395aeaddf01d471ddca0669b34b6791a50a6c/driver-host.log",
-    "logSha256": "8da00de85977ad45afd7c1f883dd453cea4a401a2efb6de2ad66da6eaebe753c",
+    "log": "artifacts/robot-s01-20261231-1856/drivers-r47/r49/e239a34282be80e807f9/driver-host/1798789973540376900/run.log",
+    "logSha256": "1b54698fee7c953a8053bec5c2895f90e3060257c7dd1d3a14220b2857dbb9cc",
     "drivers": [
       "JD9165",
       "GC2145"
@@ -473,21 +473,21 @@
       "test/unit/test_jc_display.py",
       "test/unit/test_screen_panel_contract.py"
     ],
-    "inputSha256": "15081810bcadbe995c060fce9ecd4351f58aa4e42095ce78ebe2796e8771df8a"
+    "inputSha256": "dd76c249b49ba03f8cdaec4ee45d08a56b510be3cfd20fdb8fb08849781f260d"
   },
   {
     "stage": "compiled",
     "target": "esp32-F8R8",
     "board": "generic",
-    "configuration": "88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
-    "date": "2026-12-30",
-    "command": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/test-all.ps1 -Checks build -Environments esp32-F8R8 -Framework idf",
+    "configuration": "5fdd46066414a72ee564a830d2a7ab6fcfae82cb76db3f74321aea16df90e533",
+    "date": "2027-01-01",
+    "command": "node scripts/optional-idf.js build esp32-F8R8 && node scripts/optional-idf.js compare esp32-F8R8 && node scripts/run-firmware-tests.js --framework=idf --archive-only esp32-F8R8",
     "exitCode": 0,
     "log": "docs/driver-reliability/links/esp32-F8R8-generic.json",
-    "logSha256": "92d18a300fa54d8048bc298bc52f37467e5099f25ff43dffdda76d2c9c104da0",
-    "elfSha256": "6b4d41ca75a7af71350cc5da39e1ec717078f0c653f6b71deb52ca7979838f8a",
-    "appSha256": "9f78c666d88ea8a81fd0c4fa291c3f084acedebc4b6654560f10d84f132ae5c7",
-    "snapshotSha256": "88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
+    "logSha256": "d0f129515f1d07848dc930ee2bc38ef4cd10241fa5a8157b6543bd53dce7384e",
+    "elfSha256": "974b0577e787ac120c376b496e3f8fd14599b27fbd4fc3c20da8fa2f7ae63bcb",
+    "appSha256": "855e36e8b2d3f75dfe0c24df070868cdf40dfa46ba5712a51616c6644509a6b4",
+    "snapshotSha256": "5fdd46066414a72ee564a830d2a7ab6fcfae82cb76db3f74321aea16df90e533",
     "drivers": [
       "UART",
       "I2C",
@@ -578,7 +578,7 @@
       "src/peripherals/drivers/SHT31Driver.cpp",
       "src/protocols/ModbusHandler.cpp"
     ],
-    "inputSha256": "dcb0679d54aa795468bbf9fa3929705d921327443aaa24a435b0df8e601eaf3c",
+    "inputSha256": "fb081868f09a15d94bfd622b7d752ee0d906c0f9cf6c8350a4e80b8ad42f1a81",
     "checks": {
       "linked": true
     }
@@ -587,15 +587,15 @@
     "stage": "compiled",
     "target": "esp32s3-F16R8",
     "board": "generic",
-    "configuration": "88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
-    "date": "2026-12-30",
-    "command": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/test-all.ps1 -Checks build -Environments esp32s3-F16R8 -Framework idf",
+    "configuration": "5fdd46066414a72ee564a830d2a7ab6fcfae82cb76db3f74321aea16df90e533",
+    "date": "2027-01-01",
+    "command": "node scripts/optional-idf.js build esp32s3-F16R8 && node scripts/optional-idf.js compare esp32s3-F16R8 && node scripts/run-firmware-tests.js --framework=idf --archive-only esp32s3-F16R8",
     "exitCode": 0,
     "log": "docs/driver-reliability/links/esp32s3-F16R8-generic.json",
-    "logSha256": "39763499e14c975a7fab4b7845445e9406836952a177b9cd1e7ddf0b6839b20d",
-    "elfSha256": "4150d6cded2c882be21e88bb79446323f4cd0432e9d87789021e619e76c77854",
-    "appSha256": "441d9d39702cb70b64f5c94306b3f74da0b27d1a574016702db0cee7a87d7ea5",
-    "snapshotSha256": "88af0dc8002ac45000383d2519ed1291aade490706ef9e7d7635547133f42a2c",
+    "logSha256": "27a4f2af9efe02d8276573b3b2a93485e0b609b46ca91d1d661e7cbb4c1dbbf9",
+    "elfSha256": "4962634096ad455b8e6cfbc1c82a1662498d6dc395183c75fdfc97440c267a6f",
+    "appSha256": "6395dc7d8ce9cd75f2735e04e597d051a4a14e5abcfbd5eb0efebcef00ee947f",
+    "snapshotSha256": "5fdd46066414a72ee564a830d2a7ab6fcfae82cb76db3f74321aea16df90e533",
     "drivers": [
       "UART",
       "I2C",
@@ -702,7 +702,7 @@
       "src/screen/SpiTftDisplayBackend.cpp",
       "src/screen/Xpt2046TouchBackend.cpp"
     ],
-    "inputSha256": "a8d5c9740a3596dbda2e3bf72aca2af4da743c643d525237863c1485a67f4f82",
+    "inputSha256": "3720bb7ac96e297e0bf6758c4324507e3443f6597bf77fa8b287f2128dc6d15e",
     "checks": {
       "linked": true
     }
@@ -711,15 +711,15 @@
     "stage": "compiled",
     "target": "esp32s3-F16R8",
     "board": "osptek-touch-lcd-4-pro",
-    "configuration": "9ced31aeb81a66183eccba9dd58d0e95e700ad3d226084125cc227f51bab2e4c",
-    "date": "2026-12-30",
-    "command": "python -B scripts/build-osptek-candidate.py osptek4pro-r12292042",
+    "configuration": "a19af28d96e8fbe6082dbb338d54197065bda7b0282b21b732285a7d3cd22cd6",
+    "date": "2027-01-01",
+    "command": "python -B scripts/build-osptek-candidate.py osptek4pro-r1798804388960124800",
     "exitCode": 0,
     "log": "docs/driver-reliability/links/esp32s3-F16R8-osptek-touch-lcd-4-pro.json",
-    "logSha256": "5448507e2089ce22e718ef1510e6bc0da73f3e076437717fb5aa61b83ffe5f98",
-    "elfSha256": "dcf5d46a33071595ed0c433928d79144531eb47d27db812e3d641bdf7c938428",
-    "appSha256": "f891ecbc6c81b791d3313d54ce15cfba10323bd79b1264eb920c744943248be5",
-    "snapshotSha256": "4905ccac7c745f6e0a8f40ee626fe9979614fa1a5a5d150ac6364b956ea75fb9",
+    "logSha256": "b36bbc4ece66cb1fcb5b82cd7d69ba78368f9d1b4fb8b424bb6d942a5d00a368",
+    "elfSha256": "af062215717ce1f6e3285ae41b0b4c55e05d7e2cd725ba3d987839f53d94d516",
+    "appSha256": "f9f7769c09d30dac7b2b045dc809c7ce3b74d3320373beaf1d7b6e734907a59a",
+    "snapshotSha256": "16149869fe4a3c88138e175ab7a7f3e8900de28a27930cba38764ae774b90666",
     "drivers": [
       "PCA9557",
       "FT6336",
@@ -740,7 +740,7 @@
       "src/screen/Ft6336TouchBackend.cpp",
       "src/screen/ScreenRuntime.cpp"
     ],
-    "inputSha256": "8728f357ae6e195cbd3ee274ab126bba033571aa2cfb443083ca8ebad2ffc6ea",
+    "inputSha256": "acf527247a4e7a7b7d83768a2625f476a67b48506919e5273eec1f5e762f4718",
     "checks": {
       "linked": true
     }
@@ -749,12 +749,12 @@
     "stage": "probe",
     "target": "esp32p4-F16R32",
     "board": "hiwonder-p4c5-cam",
-    "date": "2026-12-30",
-    "command": "python scripts/idf/probe_p4_application.py <BSP> --libraries .pio/libdeps/esp32s3-F16R8 --driver-evidence --revision 103 (--component-link, --camera-syntax); python -I -B -X utf8 tmp/fastbee-b2306/fix-1230/driver26/person_offline.py esp32c5 --bsp-root <BSP> --person-link (scripts/idf/probe_camera.py)",
+    "date": "2027-01-01",
+    "command": "python -B scripts/idf/probe_p4_application.py <BSP> --libraries .pio/libdeps/esp32s3-F16R8 --driver-evidence --revision 103 (--component-link, --camera-syntax); python -I -B -X utf8 artifacts/robot-s01-20261231-1856/drivers-r47/person_short.py esp32c5 --bsp-root <BSP> --person-link (scripts/idf/probe_camera.py)",
     "exitCode": 0,
     "log": "docs/driver-reliability/links/p4-GC2145.json",
-    "logSha256": "bda0fc98bcee38165ac3b53447d21139713aab758720fb1d201e9cc63548bf7d",
-    "elfSha256": "baebeb05eff540e96f798536283dc9f2713bdbca2841a9a7d1b44142b1cee43b",
+    "logSha256": "b7d141b9fdc39350742e39560a88dbbfcf212c47a5b26961dbd0ab9d62b8aa11",
+    "elfSha256": "3b0c8af821e8c293a60d1395c025a6547bf76deb50463338ccc9d88cf35b3520",
     "drivers": [
       "GC2145"
     ],
@@ -787,18 +787,18 @@
       "src/core/BoardProfile.cpp",
       "src/main.cpp"
     ],
-    "inputSha256": "005d9b31b91749ae2bb02fe98587a4a2c5bfa05ef62dabcc69fdcbb4060d0bed"
+    "inputSha256": "5ddfb67854dbb7de2eb54d27c345d43a8cd926bf77b3d75606eebc4f962fff71"
   },
   {
     "stage": "probe",
     "target": "esp32p4-F16R32",
     "board": "jc1060p470c-i-w-y-v3",
-    "date": "2026-12-30",
-    "command": "python scripts/idf/probe_jc1060.py --revision 301 --libraries .pio/libdeps/esp32s3-F16R8 --display --audio",
+    "date": "2027-01-01",
+    "command": "python -B scripts/idf/probe_jc1060.py --revision 301 --libraries .pio/libdeps/esp32s3-F16R8 --display --audio",
     "exitCode": 0,
     "log": "docs/driver-reliability/links/p4-JD9165.json",
-    "logSha256": "87fdb5cfa6dbed01fd9377ab20cdc79beb0a61bde8d1c11d1f51bd6265340afe",
-    "elfSha256": "2157e8b7f1a4134a5d05a4859e457555e9eba7eff16d3ac412567ca6d4a85b22",
+    "logSha256": "a3d6119f16080cbd06187361bdf64d4c95e0338b1696cc1ad33b85fac1fb380e",
+    "elfSha256": "860b1738a865a9cdc43536782e32046202523421e877c0cfdf2e400f33be4f6f",
     "drivers": [
       "JD9165"
     ],
@@ -834,6 +834,6 @@
       "src/screen/ScreenRuntime.cpp",
       "src/screen/SpiTftDisplayBackend.cpp"
     ],
-    "inputSha256": "df0cd8d5b8270f45e99d39e09970701206c4800d22a67ea97c2064053829fbd7"
+    "inputSha256": "508ba1f397c9e98c103bdcbe10c0afb9bd47a9a8227e964d50604d15219d6221"
   }
 ]
