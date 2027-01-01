@@ -221,6 +221,23 @@ function robotReport(shared = robotBase, html = 5120) {
     return data;
 }
 assert.deepStrictEqual(evaluateWebAssetReport(robotReport(), robotBudgets), []);
+const editorPath = 'js/modules/peripherals.js';
+const splitLimits = resolveWebAssetBudgets({...robotManifest,
+    compiledCapabilities: {...robotManifest.compiledCapabilities, microRos: true},
+    resources: [...robotManifest.resources, editorPath]});
+for (const key of Object.keys(DEFAULT_WEB_ASSET_BUDGETS)) assert.strictEqual(splitLimits[key], robotBudgets[key]);
+const axisLimit = splitLimits.capabilityAllocations.find(a => a.capability === 'robotAxisEditor');
+assert.deepStrictEqual(axisLimit.assets, [editorPath]);
+const consoleLimit = splitLimits.capabilityAllocations.find(a => a.capability === 'robotConsole');
+assert.strictEqual(consoleLimit.lazyGzip, 23296);
+assert.strictEqual(axisLimit.lazyGzip + consoleLimit.lazyGzip, robotAllocation.lazyGzip + 14464);
+const oversized = robotReport(robotBase - 14464, 3840);
+oversized.assets.push({path: editorPath, gzip: axisLimit.lazyGzip + 1, hasGzip: true});
+oversized.totals.gzip += axisLimit.lazyGzip + 1;
+oversized.totals.files++;
+assert(evaluateWebAssetReport(oversized, splitLimits).some(issue => issue.includes('robotAxisEditor lazy gzip')));
+oversized.boot.files = [editorPath];
+assert(evaluateWebAssetReport(oversized, splitLimits).some(issue => issue.includes('outside the boot resource set')));
 assert.ok(evaluateWebAssetReport(robotReport(robotBase + 1), robotBudgets)
     .some(issue => issue.includes('base/shared gzip')));
 assert.ok(evaluateWebAssetReport(robotReport(robotBase, 5121), robotBudgets)

@@ -382,20 +382,19 @@
         const path = /^(\/[A-Za-z_]\w*)+$/;
         const odom = () => s.status?.agent?.odometryPublisher === true && s.caps.odometry === true;
         const scalar = () => s.status?.agent?.scalarPublisher !== false;
-        const multi = () => expanded && s.status?.agent?.multiMapping === true;
+        const multi = () => s.status?.agent?.multiMapping === true;
         const legacy = () => ({
             choices: {
                 ...(scalar() && {uptimeSeconds: ['pub', 1, 'Float32']}),
                 ...(odom() && {base: ['pub', 1, 'Odometry']})
             },
             key: name => name,
-            limit: () => [1, 0, 1],
             error: maps => maps.length > 1 || maps.some(m => m?.direction !== 'pub' || m.hz !== 1 ||
                 !(odom() && m.source === 'base' && m.type === 'Odometry' && m.topic === '/odom_raw' ||
                   scalar() && m.source === 'uptimeSeconds' && m.type === 'Float32' && typeof m.topic === 'string' &&
                   path.test(m.topic) && !/\/(?:odom|odom_raw|tf|tf_static)$/.test(m.topic))) ? '映射超出本机能力' : ''
         });
-        const plan = () => multi() ? methods.robotTopicPlan?.(s.status.agent, s.caps) : legacy();
+        const plan = () => expanded && multi() ? methods.robotTopicPlan?.(s.status.agent, s.caps) : legacy();
         const transport = () => {
             const serial = el('transport').value === 'serial';
             for (const id of ['host', 'port']) el(id).parentNode.hidden = serial;
@@ -420,9 +419,11 @@
             const field = name => item.querySelector('[data-field="' + name + '"]');
             const direction = field('direction'), type = field('type'), source = field('source');
             const hz = field('hz'), name = field('topic');
-            if (expanded && Object.values(choices).some(c => c[0] === 'sub')) direction.add(new Option('订阅', 'sub'));
-            direction.options[0].hidden = direction.options[0].disabled = expanded && !Object.values(choices).some(c => c[0] === 'pub');
-            direction.value = data.direction || (direction.options[0].disabled ? 'sub' : 'pub');
+            if (expanded) {
+                if (Object.values(choices).some(c => c[0] === 'sub')) direction.add(new Option('订阅', 'sub'));
+                direction.options[0].hidden = direction.options[0].disabled = !Object.values(choices).some(c => c[0] === 'pub');
+            }
+            direction.value = data.direction || (expanded && direction.options[0].disabled ? 'sub' : 'pub');
             let cache;
             if (expanded && choices['cache.']) {
                 const label = add(source.parentElement.parentElement, 'label', '缓存键');
@@ -440,9 +441,9 @@
                     cache.parentElement.hidden = id !== 'cache.';
                     cache.value = '';
                 }
-                const fixed = !multi() && id === 'base';
+                const fixed = !(expanded && multi()) && id === 'base';
                 name.readOnly = fixed;
-                name.value = fixed ? '/odom_raw' : !id || id === 'cache.' ? '' : topic(id);
+                name.value = fixed ? '/odom_raw' : !id || (expanded && id === 'cache.') ? '' : topic(id);
             };
             const sources = initial => {
                 const ids = Object.keys(choices).filter(id => choices[id][0] === direction.value);
@@ -554,7 +555,7 @@
             available: () => s.caps.microRos === true,
             busy: () => s.caps.microRos === true && (s.status?.agent?.controlArmed === true ||
                 (s.status?.agent?.busy ?? !['stopped', 'reachable', 'unreachable'].includes(s.status?.agent?.state))),
-            maxBytes: () => multi() ? 3072 : 2048,
+            maxBytes: () => expanded && multi() ? 3072 : 2048,
             fill({ros}) {
                 if (!s.caps.microRos) return;
                 if (!Array.isArray(ros?.mappings) || !plan() || plan().error(ros.mappings) ||
@@ -591,9 +592,10 @@
                 for (const key of ['protocol', 'node', 'connection']) el(key).hidden = !visible;
                 if (!visible) return;
                 const policy = plan(), agent = d?.agent, ros = s.config?.ros;
-                const [pub, sub, hz] = policy?.limit(draftRows()) || [0, 0, 0];
-                if (multi()) output(list.previousElementSibling, '↑ ' + pub + ' / ↓ ' + sub + ' · Σ ↑ ' + hz + ' Hz');
-                else if (odom()) output(list.previousElementSibling,
+                if (expanded && multi()) {
+                    const [pub, sub, hz] = policy?.limit(draftRows()) || [0, 0, 0];
+                    output(list.previousElementSibling, '↑ ' + pub + ' / ↓ ' + sub + ' · Σ ↑ ' + hz + ' Hz');
+                } else if (odom()) output(list.previousElementSibling,
                     (scalar() ? 'Float32 · 1 Hz / ' : '') + 'Odometry · /odom_raw · 1 Hz');
                 const state = d?.rosEnabled === false ? '未启用' : reason(agent?.state) || '未知';
                 const counts = integer(agent?.rx) && integer(agent?.tx) ? ' · Rx ' + agent.rx + ' / Tx ' + agent.tx : '';
@@ -614,7 +616,7 @@
                 if (el('template').hidden) box.hidden = true;
                 if (!box.hidden && s.view === 'manage') compare();
                 el('enable').hidden = d?.rosEnabled !== false || d.readOnly === true || s.denied;
-                el('add').disabled = list.childElementCount >= (multi() ? 8 : 1) || !Object.keys(policy?.choices || {}).length;
+                el('add').disabled = list.childElementCount >= (expanded && multi() ? 8 : 1) || !Object.keys(policy?.choices || {}).length;
                 el('disconnect').disabled = !d || s.expired || s.denied || d.readOnly === true ||
                     s.busy || s.locking || d.rosEnabled !== true;
                 const reachable = ros?.transport === 'serial' ? agent?.serialBound === true && !ros.host :

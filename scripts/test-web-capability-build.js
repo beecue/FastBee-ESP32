@@ -36,6 +36,32 @@ assert.strictEqual(shouldIncludeMenu('ai', {
     compiledCapabilities: { aiAssistant: false, mcpConfigBridge: true }
 }), false, 'The retired AI workspace must not expose a sidebar menu');
 
+// A saved, uncompiled LCD is not a generic I2C probe. Protect this even
+// when an old snapshot says 'implemented' and no catalog is available.
+{
+    const {selectSource} = require('./optional-device-features');
+    const cases = [['rfid', 0, 'MFRC522', 'Rfid'], ['ds1302', 50, 'DS1302', 'Ds1302'],
+        ['lcd1602', 52, 'I2C LCD1602', 'Lcd1602']];
+    const sources = ['peripherals.js', 'peripheral-io.js'].map(name =>
+        fs.readFileSync(path.join(ROOT_DIR, 'web-src/modules/runtime', name), 'utf8'));
+    for (let mask = -1; mask < 8; mask++) {
+        const caps = mask < 0 ? {} : Object.fromEntries(cases.map(([key], bit) => [key, !!(mask & (1 << bit))]));
+        const app = {};
+        const AppState = { registerModule(name, methods) { Object.assign(app, methods); } };
+        for (const source of sources) vm.runInNewContext(selectSource(source, caps), {AppState});
+        cases.forEach(([key, type, typeName, method]) => {
+            const enabled = caps[key] !== false;
+            const item = {type, typeName, implemented: true};
+            assert.strictEqual(app._getPeripheralDiagnosticKind(item), enabled ? key : '');
+            assert.strictEqual(app._canOpenPeripheralDiagnostics(item), enabled);
+            assert.strictEqual(app._canOpenPeripheralDiagnostics({...item, implemented: false}), false);
+            assert.strictEqual(typeof app['runPeripheral' + method + 'Operation'] === 'function', enabled);
+        });
+        assert.strictEqual(app._getPeripheralDiagnosticKind({type: 2}), 'i2c-sensor');
+        assert.strictEqual(app._getPeripheralDiagnosticKind({type: 57}), 'pca9685');
+    }
+}
+
 // Unprofiled BLE must be rejected before any publish step.
 const unprofiledBleFlags = [
     '-DFASTBEE_ENABLE_WEB_SERVER=1',
@@ -296,6 +322,9 @@ function verifyCase({ environment, expected, buildFlags, expectedRequestConcurre
     }, `${environment}: manifest request governor profile`);
 
     const chunk1 = readGzipText('js/chunk-1-core.js');
+    for (const method of ['apiGetFresh', 'apiGet', 'apiPostJson']) {
+        assert(chunk1.includes('window.' + method + '='), environment + ': missing boot API ' + method);
+    }
     const builtLimits = chunk1.match(
         /WEB_PROFILE_REQUEST_LIMITS\s*=\s*Object\.freeze\(\{\s*maxConcurrent\s*:\s*(\d+)\s*,\s*maxWeight\s*:\s*(\d+)\s*\}\)/
     );
@@ -375,6 +404,18 @@ function verifyCase({ environment, expected, buildFlags, expectedRequestConcurre
     const peripheralsCore = readGzipText('js/modules/peripherals.js');
     const peripheralSave = readGzipText('js/modules/peripheral-save.js');
     const peripheralIo = readGzipText('js/modules/peripheral-io.js');
+    const ioPanels = readGzipText('pages/fragments/peripheral-io.html');
+    for (const [key, method] of [['rfid', 'Rfid'], ['ds1302', 'Ds1302'], ['lcd1602', 'Lcd1602']]) {
+        const enabled = manifest.compiledCapabilities[key] !== false;
+        assert.strictEqual(ioPanels.includes('id="peripheral-' + key + '-panel"'), enabled,
+            environment + ': diagnostic panel ' + key);
+        assert.strictEqual(peripheralIo.includes('peripheral-' + key + '-'), enabled,
+            environment + ': diagnostic bindings ' + key);
+        assert.strictEqual(peripheralIo.includes('runPeripheral' + method + 'Operation'), enabled,
+            environment + ': diagnostic operation ' + key);
+    }
+    assert(ioPanels.includes('id="peripheral-i2c-sensor-panel"') && peripheralIo.includes('peripheral-i2c-scan-btn'),
+        environment + ': independent I2C diagnostics');
     ['peripheral-board-resources', 'peripheral-automation', 'peripheral-experiments'].forEach((removedId) => {
         assert.ok(!peripheralHtml.includes(removedId),
             `${environment}: peripheral workspace must not expose #${removedId}`);
@@ -557,10 +598,25 @@ function verifyCase({ environment, expected, buildFlags, expectedRequestConcurre
             assert.strictEqual(typeof modules.get('robot-video')?.readRobotMultipart, 'function');
         }
         if (shouldIncludeAsset('js/modules/robot-axes.js', context)) {
-            vm.runInContext(readGzipText('js/modules/robot-axes.js'), sandbox);
-            const config = modules.get('robot-axes');
             const c = manifest.compiledCapabilities;
-            assert.strictEqual(typeof config.openRobotAxes === 'function', hasAxes);
+            const split = !!(hasAxes && c.screenPanel && c.microRos && c.chassis);
+            if (split) {
+                const peripheral = readGzipText('js/modules/peripherals.js');
+                assert(/_loadModule\(["']robot-axis-editor["']/.test(peripheral));
+                vm.runInContext(peripheral, sandbox);
+                assert.strictEqual(typeof modules.get('robot-axis-editor')?.openRobotAxes, 'function');
+                assert.strictEqual(modules.has('robot-axes'), false);
+                assert.strictEqual(modules.get('robot-axis-editor').robotProtocol, undefined);
+            }
+            const axisSource = readGzipText('js/modules/robot-axes.js');
+            if (c.microRos && !c.microRosSensors && !c.microRosMotion && !c.microRosScan) {
+                assert(!axisSource.includes('multiMapping') && !axisSource.includes('robotTopicPlan'),
+                    environment + ': single publisher must not select the multi-topic plan');
+            }
+            vm.runInContext(axisSource, sandbox);
+            const config = modules.get('robot-axes');
+            assert.strictEqual(typeof config.openRobotAxes === 'function', hasAxes && !split);
+            assert.strictEqual(typeof (split ? modules.get('robot-axis-editor') : config).openRobotAxes === 'function', hasAxes);
             assert.strictEqual(typeof hooks.get('robot-axes') === 'function', hasAxes);
             assert.strictEqual(typeof config.createRobotCalibrationForm === 'function', !!c.chassis);
             assert.strictEqual(typeof config.robotBoard === 'function', !!c.chassis && !c.screenPanel);

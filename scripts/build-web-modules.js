@@ -209,6 +209,29 @@ function readUtf8(filePath, preserveOriginal = false) {
     return require('./optional-device-features').selectSource(content, BUILD_CONTEXT.compiledCapabilities);
 }
 
+// In the combined display/ROS profile, put the motor, encoder and PID form
+// with its only caller. The console still loads its protocol editor lazily.
+// Register the form first so a peripheral page opened before the console
+// never needs a second fetch or marks the protocol module as already loaded.
+function selectRobotEditors(fileName, raw, caps, noMinify) {
+    if (!caps.screenPanel || !caps.microRos || !caps.chassis || !caps.robotConsole ||
+        !(caps.dcMotor || caps.pcnt || caps.pidControl) ||
+        !['peripherals.js', 'robot-axes.js'].includes(fileName)) return raw;
+    const { selectSource } = require('./optional-device-features');
+    const source = readUtf8(path.join(RUNTIME_SOURCE_DIR, 'robot-axes.js'), true);
+    if (fileName === 'robot-axes.js')
+        return selectSource(source, {...caps, dcMotor: false, pcnt: false, pidControl: false});
+    const editor = selectSource(source, {...caps, microRos: false, chassis: false});
+    const registration = "AppState.registerModule('robot-axes'";
+    const request = /\._loadModule\(["']robot-axes["']/g;
+    if (editor.split(registration).length !== 2 || raw.match(request)?.length !== 1)
+        throw new Error('Unexpected robot axis editor registration or loader');
+    // Keep public robot methods out of the peripheral private-name mangler.
+    const named = editor.replace(registration, "AppState.registerModule('robot-axis-editor'");
+    const form = noMinify ? named : minify_sync(named, { compress: { passes: 2 }, mangle: true }).code;
+    return form + '\n' + raw.replace(request, "._loadModule('robot-axis-editor'");
+}
+
 function writeUtf8(filePath, content) {
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
     fs.writeFileSync(filePath, content, 'utf8');
@@ -759,6 +782,11 @@ function transformStaticAssetContent(relPath, content) {
         // Inter-element line breaks between flex/grid children carry no text.
         transformed = transformed.replace(/>\s*\n\s*</g, '><');
     }
+    if (normalized === 'pages/robot.html' && BUILD_CONTEXT.compiledCapabilities.robotConsole &&
+        !process.argv.includes('--no-minify') && !/<(?:pre|textarea|script)\b/i.test(transformed)) {
+        // Keep the inline control text and the line breaks in status messages.
+        transformed = transformed.replace(/^[ \t]+/gm, '').replace(/>\r?\n</g, '><');
+    }
     if ((normalized === 'index.html' || normalized === 'setup.html') && !process.argv.includes('--no-minify')) {
         const boot = normalized === 'index.html';
         // Only the reviewed head style. Preserve tokens, separators, rules
@@ -944,6 +972,7 @@ function syncDirectRuntimeModules() {
         }
 
         let raw = readUtf8(sourceFile, !noMinify && isPrivateRuntimeModule(fileName));
+        if (fileName === 'robot-axes.js') raw = selectRobotEditors(fileName, raw, capabilities, noMinify);
         if (fileName === 'feature-config.js')
             raw = selectFeatureAudioSource(raw, BUILD_CONTEXT.compiledCapabilities.audio);
         // The private minifier must see the complete audited file before trimming.
@@ -960,7 +989,8 @@ function syncDirectRuntimeModules() {
             // and headless consumers still use the unmodified fallback paths.
             if (!noMinify) raw = raw
                 .replace("if (typeof AppState === 'undefined') return;", '')
-                .replace("typeof AppState.registerModule === 'function'", 'true');
+                .replace("typeof AppState.registerModule === 'function'", 'true')
+                .replace("typeof apiGetFresh === 'function' ? apiGetFresh : apiGet", 'apiGetFresh');
         }
         // Panel modules share a cache so private editor properties keep the same
         // names across the model and view. Cross-module/public entry points stay stable.
@@ -986,7 +1016,8 @@ function syncDirectRuntimeModules() {
                 nameCache: panelNameCache
             } : { compress: { passes: 2 }, mangle: true }).code
             : minifyRuntimeJS(raw));
-        const content = noMinify || panelModule ? emitted : compactDomLookups(emitted);
+        const selected = fileName === 'peripherals.js' ? selectRobotEditors(fileName, emitted, capabilities, noMinify) : emitted;
+        const content = noMinify || panelModule ? selected : compactDomLookups(selected);
         writeUtf8(publishFile, content);
 
         results.push({
@@ -1216,7 +1247,16 @@ function buildSubdirBundles() {
         }
 
         const header = `/* AUTO-GENERATED bundle: ${bundle.outName} (entry + sub-modules merged). DO NOT EDIT. */\n`;
-        const raw = header + parts.join('\n\n') + '\n';
+        let raw = header + parts.join('\n\n') + '\n';
+        // Only the device bundle loads after the request governor in chunk 1.
+        // Keep standalone connector fallbacks and the dedicated config read.
+        if (!noMinify && bundle.outName === 'device-mcp.js') {
+            for (const method of ['apiGet', 'apiPostJson']) {
+                const guard = `if (typeof window.${method} === 'function')`;
+                if (raw.split(guard).length !== 2) throw new Error('Unexpected connector guard: ' + method);
+                raw = raw.replace(guard, 'if (true)');
+            }
+        }
         // Verify whole source files before shortening the same private members
         // across lazy chunks, including chunks selected by capability flags.
         const emitted = noMinify ? selectCameraSlotSource(bundle.outName, raw, BUILD_CONTEXT.compiledCapabilities.camera === true)

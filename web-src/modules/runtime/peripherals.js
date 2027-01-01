@@ -5,6 +5,22 @@
 (function() {
     const on = (id, event, handler) => document.getElementById(id)?.addEventListener(event, handler);
 
+    // Keep recognizing unsupported saved device types before the generic I2C
+    // fallback, but never offer a diagnostic without its compiled panel.
+    const diagnosticTitles = {
+        uart: '串口终端', encoder: '编码器读数', sd: '存储卡文件', pca9685: 'PWM 输出管理',
+        /* ext:rfid:start */
+        rfid: 'RFID 读卡',
+        /* ext:rfid:end */
+        /* ext:ds1302:start */
+        ds1302: '时钟设置',
+        /* ext:ds1302:end */
+        /* ext:lcd1602:start */
+        lcd1602: '字符屏测试',
+        /* ext:lcd1602:end */
+        'i2c-sensor': 'I2C 扫描与读取'
+    };
+
     function restoreSelection(select, selected, label, disabled = true) {
         if (!selected) return;
         if (!Array.from(select.options).some(option => option.value === selected)) {
@@ -373,9 +389,9 @@
             if (type === 57) return 'pca9685';
             if (type === 43 || /encoder/.test(identity)) return 'encoder';
             if (type === 37 || /sdio|sd[_ -]?card|\bsd\b/.test(identity)) return 'sd';
-            if (/rfid|mfrc522/.test(identity)) return 'rfid';
-            if (type === 50 || /ds1302/.test(identity)) return 'ds1302';
-            if (type === 52 || /lcd\s*1602|lcd1602/.test(identity)) return 'lcd1602';
+            if (/rfid|mfrc522/.test(identity)) return diagnosticTitles.rfid ? 'rfid' : '';
+            if (type === 50 || /ds1302/.test(identity)) return diagnosticTitles.ds1302 ? 'ds1302' : '';
+            if (type === 52 || /lcd\s*1602|lcd1602/.test(identity)) return diagnosticTitles.lcd1602 ? 'lcd1602' : '';
             var sensorDriver = peripheral?.params?.driverName || peripheral?.params?.driver || peripheral?.driverName || peripheral?.driver;
             if (type === 2 || (type === 38 && sensorDriver) || /i2c|bmp280|mpu6050|sht3|aht20/.test(identity)) return 'i2c-sensor';
             return '';
@@ -396,9 +412,7 @@
         },
 
         _diagnosticButtonTitle(kind) {
-            return {uart: '串口终端', encoder: '编码器读数', sd: '存储卡文件', rfid: 'RFID 读卡',
-                ds1302: '时钟设置', lcd1602: '字符屏测试', pca9685: 'PWM 输出管理',
-                'i2c-sensor': 'I2C 扫描与读取'}[kind] || '外设诊断';
+            return diagnosticTitles[kind] || '外设诊断';
         },
 
         _setPeripheralCapacity(profile) {

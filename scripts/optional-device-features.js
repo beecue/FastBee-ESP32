@@ -57,6 +57,10 @@ function validate(defines, environment, capabilities) {
     }
 }
 
+// Existing device diagnostics predate the capability flags. Standalone consumers
+// without a compiled profile retain the full viewer and its handlers.
+const diagnostics = ['rfid', 'ds1302', 'lcd1602'];
+
 // Retain line endings outside an opt-in block. Invalid pairs never fall through to a public bundle.
 function selectSource(text, caps) {
     if (!text.includes('ext:')) return text;
@@ -69,20 +73,21 @@ function selectSource(text, caps) {
         caps = {...caps, robotBoard: caps.chassis === true && !caps.screenPanel};
     let open, output = '';
     for (const line of text.split(/(?<=\n)/)) {
-        const m = line.trim().match(/^(\/\*|<!--) ext:([A-Za-z]+):(start|end) (\*\/|-->)$/);
+        const m = line.trim().match(/^(\/\*|<!--) ext:([A-Za-z][A-Za-z0-9]*):(start|end) (\*\/|-->)$/);
         if (!m) {
             if (/^\s*(?:\/\*|<!--)\s*ext:/.test(line)) throw new Error('无效扩展标记');
-            if (!open || caps[open.key] === true) output += line;
+            if (!open || open.keep) output += line;
             continue;
         }
         const [, style, key, action, close] = m;
-        if ((!Object.hasOwn(macros,key) && !['robotPreview', 'robotConsole', 'microRos', 'chassis',
+        const diagnostic = diagnostics.includes(key);
+        if ((!diagnostic && !Object.hasOwn(macros,key) && !['robotPreview', 'robotConsole', 'microRos', 'chassis',
             'robotAxes', 'robotMulti', 'robotBoard', 'pcnt', 'dcMotor', 'pidControl'].includes(key)) ||
             (style === '/*') !== (close === '*/'))
             throw new Error('未知扩展标记 ' + key);
         if (action === 'start') {
             if (open) throw new Error('扩展标记不可嵌套');
-            open = {key, style};
+            open = {key, style, keep: caps[key] === true || (diagnostic && caps[key] === undefined)};
         } else {
             if (!open || open.key !== key || open.style !== style) throw new Error('扩展标记不匹配');
             open = null;

@@ -182,10 +182,21 @@ function resolveWebAssetBudgets(manifest, baseBudgets = DEFAULT_WEB_ASSET_BUDGET
                 caps.chassis === true && caps.microRos === true && caps.microRosMotion === true;
             const transfer = kit ? 6 * 1024 : 0;
             bridge.lazyGzip -= 12032 + transfer;
+            // The split editor now ships exclusively on the peripheral page.
+            // Ring-fence its entire module, taking 14.125 KiB from shared
+            // and 1.25 KiB from the console. Neither pool nor total grows.
+            const editor = 'js/modules/peripherals.js';
+            const split = panel && caps.microRos === true && caps.chassis === true &&
+                [caps.dcMotor, caps.pcnt, caps.pidControl].includes(true) && manifest.resources.includes(editor);
+            const moved = split ? 1280 : 0;
+            if (split) budgets.capabilityAllocations.push({
+                capability: 'robotAxisEditor', assets: [editor],
+                lazyGzip: 14464 + moved, gzipFiles: 1, staticHtmlNodesTotal: 0
+            });
             budgets.capabilityAllocations.push({
                 capability: 'robotConsole', assets,
                 lazyGzip: (caps.chassis === true || caps.dcMotor === true || caps.pidControl === true ||
-                    caps.pcnt === true ? 24 : 20) * 1024 + transfer,
+                    caps.pcnt === true ? 24 : 20) * 1024 + transfer - moved,
                 gzipFiles: assets.length, staticHtmlNodesTotal: 192
             });
         }
