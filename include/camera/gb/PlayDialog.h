@@ -2,6 +2,9 @@
 
 #include "PlayOffer.h"
 #include "Sip.h"
+#if FASTBEE_JC_V3_GB
+#include "JavaPeer.h"
+#endif
 #include "../Uplink.h"
 #include "../PsRtp.h"
 
@@ -26,7 +29,11 @@ class PlayDialog {
 public:
     using Text = Sip::Text;
     enum class State { Idle, Trying, AwaitAck, Streaming };
+#if FASTBEE_JC_V3_GB
+    explicit PlayDialog(Service& service, const JavaPeer* java = nullptr) : service_(service), java_(java) {}
+#else
     explicit PlayDialog(Service& service) : service_(service) {}
+#endif
     ~PlayDialog() { saved_.erase(); }
     PlayDialog(const PlayDialog&) = delete;
     PlayDialog& operator=(const PlayDialog&) = delete;
@@ -72,6 +79,9 @@ public:
         Sip req;
         if (!req.parse(packet) || req.status || !Sip::target(req.uri, p.channel) ||
             !Sip::identity(req.from, p.server) || !Sip::identity(req.to, p.channel)) return;
+#if FASTBEE_JC_V3_GB
+        if (java_ && !java_->dialog(req, p)) return;
+#endif
         if (req.method == "INVITE") {
             // A retransmission of a rejected second call must not become a
             // new upstream when the first caller hangs up or times out.
@@ -94,9 +104,7 @@ public:
                 return;
             }
             PlayOffer next;
-            if (!Sip::same(req.type, "application/sdp") ||
-                !PlayOffer::parse(req.subject, p.channel, req.body, p.mediaIp,
-                                  p.firstMediaPort, p.lastMediaPort, next)) {
+            if (!Sip::same(req.type, "application/sdp") || !parseOffer(req, p, next)) {
                 reply(req, "488 Not Acceptable Here", send);
                 return;
             }
@@ -177,6 +185,13 @@ public:
     }
 
 private:
+    bool parseOffer(const Sip& req, const PlayProfile& p, PlayOffer& next) const {
+#if FASTBEE_JC_V3_GB
+        if (java_) return java_->offer(req, p, next);
+#endif
+        return PlayOffer::parse(req.subject, p.channel, req.body, p.mediaIp,
+                                p.firstMediaPort, p.lastMediaPort, next);
+    }
     static constexpr uint32_t Window = 32000;
     // Preserve the transaction even when optional headers fill the entire
     // datagram. Do not retain those headers or expand the old 896-byte cache.
@@ -299,6 +314,9 @@ private:
     }
 
     Service& service_;
+#if FASTBEE_JC_V3_GB
+    const JavaPeer* const java_;
+#endif
     PlayProfile profile_{};
     PlayOffer offer_{};
     Sip invite_;

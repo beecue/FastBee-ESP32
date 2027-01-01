@@ -346,9 +346,10 @@
             /* remote-rf:end */
         },
 
-        _renderPeripheralActionButton(action, id, label, className, requiresDeveloper = true, title = '') {
+        _renderPeripheralActionButton(action, id, label, className, requiresDeveloper = true, title = '', primary = false) {
             var locked = requiresDeveloper && !this.isDeveloperModeEnabled();
             var attrs = locked ? ' disabled title="' + escapeHtml(this.getDeveloperModeDisabledText()) + '"' : (title ? ' title="' + escapeHtml(title) + '"' : '');
+            if (primary) attrs += ' data-row-primary';
             var lockClass = locked ? ' dev-mode-locked' : '';
             return '<button class="fb-btn fb-btn-sm fb-btn-compact ' + className + lockClass + '" data-peripheral-action="' + action + '" data-id="' + escapeHtml(id) + '"' + attrs + '>' + label + '</button>';
         },
@@ -583,8 +584,10 @@
                             ? (ioParams.providerId || '?') + ' / P' + ioParams.channel
                             : (periph.pins && periph.pins.length ? periph.pins.join(', ') : (ioParams.busPeripheralId || '--')));
                         const diagnosticKind = this._getPeripheralDiagnosticKind(periph);
-                        const diagnosticButton = this._canOpenPeripheralDiagnostics(periph)
-                            ? this._renderPeripheralActionButton('diagnose', periph.id, this._diagnosticButtonLabel(diagnosticKind), 'fb-btn-secondary peripheral-diagnostic-action', false, this._diagnosticButtonTitle(diagnosticKind))
+                        const canDiagnose = this._canOpenPeripheralDiagnostics(periph);
+                        const preferDiagnostics = canDiagnose && !this.isDeveloperModeEnabled();
+                        const diagnosticButton = canDiagnose
+                            ? this._renderPeripheralActionButton('diagnose', periph.id, this._diagnosticButtonLabel(diagnosticKind), 'fb-btn-secondary peripheral-diagnostic-action', false, this._diagnosticButtonTitle(diagnosticKind), preferDiagnostics)
                             : '';
                         html += '<tr>' +
                             '<td>' + safeId + '</td>' +
@@ -593,10 +596,10 @@
                             '<td>' + pinsStr + '</td>' +
                             '<td><span class="badge ' + color + '">' + statusName + '</span></td>' +
                             '<td class="u-cell-nowrap"><div class="u-table-action-row">' +
-                                this._renderPeripheralActionButton('edit', periph.id, '编辑', 'fb-btn-primary') +
+                                this._renderPeripheralActionButton('edit', periph.id, '编辑', 'fb-btn-primary', true, '', !preferDiagnostics) +
+                                diagnosticButton +
                                 this._renderPeripheralActionButton('toggle', periph.id, periph.enabled ? '禁用' : '启用', periph.enabled ? 'fb-btn-warning' : 'fb-btn-success') +
                                 this._renderPeripheralActionButton('delete', periph.id, '删除', 'fb-btn-danger') +
-                                diagnosticButton +
                             '</div></td></tr>';
                     });
                     tbody.innerHTML = html;

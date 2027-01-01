@@ -1,8 +1,13 @@
 #include "core/PeripheralManager.h"
 #include "core/AsyncExecTypes.h"
+#include "core/MemoryBudget.h"
 #include "core/RuntimeFeatureManager.h"
 #include "core/SensorDriverCache.h"
 #include "PeripheralManagerConfigHelpers.h"
+#include "screen/ScreenRuntime.h"
+#if FASTBEE_ENABLE_SCREEN_PANEL
+#include "core/ScreenPanelManager.h"
+#endif
 #include "systems/LoggerSystem.h"
 #include <cstring>
 
@@ -27,6 +32,59 @@ const PeripheralConfig* PeripheralManager::getPeripheral(const String& id) const
         return &(it->second);
     }
     return nullptr;
+}
+
+// C 字符串零分配查找：std::less<String> 非透明比较器导致 find(const char*)
+// 会隐式构造 String（堆分配），热路径改为线性扫描 strcmp 规避
+PeripheralConfig* PeripheralManager::getPeripheralCStrLocked(const char* id) {
+    if (!id || id[0] == '\0') return nullptr;
+    for (auto& pair : peripherals) {
+        if (strcmp(pair.first.c_str(), id) == 0) {
+            return &pair.second;
+        }
+    }
+    return nullptr;
+}
+
+PeripheralRuntimeState* PeripheralManager::getRuntimeStateCStrLocked(const char* id) {
+    if (!id || id[0] == '\0') return nullptr;
+    for (auto& pair : runtimeStates) {
+        if (strcmp(pair.first.c_str(), id) == 0) {
+            return &pair.second;
+        }
+    }
+    return nullptr;
+}
+
+std::vector<PeripheralConfig> PeripheralManager::getPeripheralsByType(PeripheralType type) const {
+    RecursiveMutexGuard lock(_mutex);
+    std::vector<PeripheralConfig> result;
+    for (const auto& pair : peripherals) {
+        if (pair.second.type == type) {
+            result.push_back(pair.second);
+        }
+    }
+    return result;
+}
+
+std::vector<PeripheralConfig> PeripheralManager::getPeripheralsByCategory(PeripheralCategory category) const {
+    RecursiveMutexGuard lock(_mutex);
+    std::vector<PeripheralConfig> result;
+    for (const auto& pair : peripherals) {
+        if (getPeripheralCategory(pair.second.type) == category) {
+            result.push_back(pair.second);
+        }
+    }
+    return result;
+}
+
+std::vector<PeripheralConfig> PeripheralManager::getAllPeripherals() const {
+    RecursiveMutexGuard lock(_mutex);
+    std::vector<PeripheralConfig> result;
+    for (const auto& pair : peripherals) {
+        result.push_back(pair.second);
+    }
+    return result;
 }
 
 uint64_t PeripheralManager::getConfigurationReviewVersion() const {
@@ -148,6 +206,155 @@ int PeripheralManager::retryDeferredPeripherals() {
                   ok, retried);
     }
     return ok;
+}
+
+namespace {
+// Optional drivers are the first recovery targets because they may retain
+// display/RMT buffers or bus-driver state. GPIO, ADC and UART remain available
+// so the device can still be diagnosed and controlled while memory recovers.
+bool isMemoryOptionalPeripheralType(PeripheralType type) {
+    switch (type) {
+        case PeripheralType::LCD:
+        case PeripheralType::LCD1602:
+        case PeripheralType::SCREEN_DISPLAY:
+        case PeripheralType::NEO_PIXEL:
+        case PeripheralType::SEVEN_SEGMENT_TM1637:
+        case PeripheralType::IR_RECEIVER:
+        case PeripheralType::DS1302_RTC:
+        case PeripheralType::STEPPER_MOTOR:
+        case PeripheralType::CAMERA:
+        case PeripheralType::SDIO:
+        case PeripheralType::PCA9685_PWM:
+            return true;
+        default:
+            return false;
+    }
+}
+}  // namespace
+
+size_t PeripheralManager::suspendOptionalForMemory() {
+    RecursiveMutexGuard lock(_mutex);
+    if (!_mutex || !_memoryRestoringDisplayId.isEmpty()) return 0;
+
+    size_t suspended = 0;
+    for (auto& pair : peripherals) {
+        PeripheralConfig& config = pair.second;
+        auto stateIt = runtimeStates.find(pair.first);
+        if (!config.enabled || !isMemoryOptionalPeripheralType(config.type) ||
+            stateIt == runtimeStates.end() || stateIt->second.memorySuspended) {
+            continue;
+        }
+
+        // Stop admission even if cleanup fails, but preserve explicit evidence
+        // that the old owner must be retired before update or recovery.
+        const bool stopped = teardownHardware(config);
+        config.enabled = false;  // runtime-only; saveConfiguration is not called
+        stateIt->second.status = stopped ? PeripheralStatus::PERIPHERAL_DISABLED : PeripheralStatus::PERIPHERAL_ERROR;
+        stateIt->second.memorySuspended = true;
+        stateIt->second.memoryCleanupPending = !stopped;
+        if (stopped) stateIt->second.lastError = "memory_pressure_suspended";
+        else if (stateIt->second.lastError.isEmpty()) stateIt->second.lastError = "memory_pressure_cleanup_pending";
+        suspended++;
+    }
+
+    _memorySuspendedCount += suspended;
+    if (suspended > 0) {
+        LOG_WARNINGF("Peripheral Manager: suspended %u optional peripherals for memory pressure",
+                     (unsigned)suspended);
+    }
+    return suspended;
+}
+
+size_t PeripheralManager::restoreOptionalAfterMemory() {
+    size_t restored = 0;
+    String displayToStart;
+    {
+        RecursiveMutexGuard lock(_mutex);
+        if (!_mutex || !_memoryRestoringDisplayId.isEmpty()) return 0;
+        for (auto& pair : peripherals) {
+            PeripheralConfig& config = pair.second;
+            auto stateIt = runtimeStates.find(pair.first);
+            if (stateIt == runtimeStates.end() || !stateIt->second.memorySuspended) {
+                continue;
+            }
+            if (stateIt->second.memoryCleanupPending && !deinitHardware(pair.first)) continue;
+
+#if defined(ESP_PLATFORM)
+            // Leave enough contiguous DRAM for Web/MQTT while restoring one
+            // optional driver at a time. A later health sample can retry.
+            if (FastBee::MemoryBudget::dram8Free() <
+                    FastBee::MemoryBudget::PERIPH_EXEC_MIN_DRAM + 4096U ||
+                FastBee::MemoryBudget::dram8Largest() <
+                    FastBee::MemoryBudget::PERIPH_EXEC_MIN_LARGEST) {
+                break;
+            }
+#endif
+
+            invalidateSensorConfigurationLocked();
+            config.enabled = true;
+            stateIt->second.status = PeripheralStatus::PERIPHERAL_ENABLED;
+            if (initHardware(pair.first)) {
+                if (config.type == PeripheralType::SCREEN_DISPLAY) {
+                    // configure() alone does not create the UI task or activate
+                    // display/touch backends. Keep recovery pending until start.
+                    displayToStart = pair.first;
+                    _memoryRestoringDisplayId = pair.first;
+                    stateIt->second.lastError = "memory_pressure_restore_pending";
+                } else {
+                    stateIt->second.memorySuspended = false;
+                    stateIt->second.lastError = "";
+                    restored++;
+                }
+            } else {
+                // Keep the runtime suspension if the driver still cannot be
+                // initialized (for example a user-disabled compile-time feature).
+                config.enabled = false;
+                stateIt->second.status = PeripheralStatus::PERIPHERAL_DISABLED;
+                stateIt->second.lastError = "memory_pressure_restore_pending";
+            }
+        }
+    }
+
+    if (!displayToStart.isEmpty()) {
+        // The new screen task obtains PeripheralManager's mutex while loading
+        // its first snapshot. Never wait for that task with _mutex held.
+        String screenError;
+        const bool started = FastBee::Screen::ScreenRuntime::instance().start(screenError);
+        if (!started) FastBee::Screen::ScreenRuntime::instance().stop();
+#if FASTBEE_ENABLE_SCREEN_PANEL
+        ScreenPanelManager::instance().reportApplication(started, false, screenError);
+#endif
+        RecursiveMutexGuard lock(_mutex);
+        auto config = peripherals.find(displayToStart);
+        auto state = runtimeStates.find(displayToStart);
+        if (_memoryRestoringDisplayId == displayToStart &&
+            config != peripherals.end() && state != runtimeStates.end() &&
+            config->second.type == PeripheralType::SCREEN_DISPLAY &&
+            state->second.memorySuspended) {
+            if (started) {
+                state->second.memorySuspended = false;
+                state->second.status = PeripheralStatus::PERIPHERAL_INITIALIZED;
+                state->second.lastError = "";
+                restored++;
+            } else {
+                config->second.enabled = false;
+                state->second.status = PeripheralStatus::PERIPHERAL_DISABLED;
+                state->second.lastError = "memory_pressure_restore_pending: " + screenError;
+            }
+        }
+        _memoryRestoringDisplayId = "";
+    }
+
+    RecursiveMutexGuard lock(_mutex);
+    _memorySuspendedCount = 0;
+    for (const auto& pair : runtimeStates) {
+        if (pair.second.memorySuspended) _memorySuspendedCount++;
+    }
+    if (restored > 0) {
+        LOG_INFOF("Peripheral Manager: restored %u optional peripherals after memory recovery",
+                  (unsigned)restored);
+    }
+    return restored;
 }
 
 bool PeripheralManager::configurePin(uint8_t pin, PeripheralType type) {

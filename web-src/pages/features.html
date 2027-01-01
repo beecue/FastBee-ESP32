@@ -18,15 +18,15 @@
             </div>
             <div class="fb-card-header-actions">
                 <button class="fb-btn fb-btn-sm fb-btn-refresh" id="features-refresh-btn" type="button">刷新</button>
-                <button class="fb-btn fb-btn-sm fb-btn-primary" id="features-config-btn" type="button" disabled>保存</button>
                 <button class="fb-btn fb-btn-sm" id="features-save-btn" type="button" disabled>保存并重启</button>
+                <button class="fb-btn fb-btn-sm fb-btn-primary" id="features-config-btn" type="button" disabled>保存</button>
             </div>
         </div>
         <div id="feature-dev-mode-hint" class="u-hint-bar u-hint-bar-warning developer-mode-hint fb-hidden">
-            <span>开发环境已禁用，请到设备配置的高级配置中启用后再修改。</span>
+            <span>请先在系统设置的维护页启用开发模式。</span>
         </div>
         <div class="fb-card-body">
-            <div class="form-hint">固件编译决定可选功能。减少 Flash 占用需重新编译。开关只调整运行配置，停用后实际回收的 RAM 取决于服务。标有「需重启」的功能请重启后确认。</div>
+            <div class="form-hint">开关只影响运行配置。标有「需重启」的功能请重启后确认。停用后释放的 RAM 因服务而异，减少 Flash 占用需重新编译。</div>
             <div class="fb-data-toolbar-leading">
                 <select id="features-filter" class="u-select-auto" aria-label="筛选功能">
                     <option value="">全部功能</option>
@@ -54,7 +54,7 @@
             <!-- ext:sdAudio:end -->
             <section id="feature-audio" class="fb-hidden fb-card-body">
                 <h3>本地音频</h3>
-                <p class="form-hint">音量和静音仅本次开机有效。触摸音请在设备屏幕中配置。</p>
+                <p class="form-hint">音量和静音仅本次开机有效。触摸音请在屏幕设计中配置。</p>
                 <div class="fb-data-toolbar-leading">
                     <label for="audio-volume">音量</label>
                     <input id="audio-volume" type="range" min="0" max="100" value="50" disabled>

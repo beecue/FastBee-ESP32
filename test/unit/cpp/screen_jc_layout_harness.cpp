@@ -96,7 +96,7 @@ static void checkStarter(ScreenPanelManager& manager) {
     assert(checked.as<JsonVariantConst>() == draft.as<JsonVariantConst>());
     assert(draft["displayRef"].isNull() && draft["settings"]["allowSystemRestart"] == false);
     assert(draft["settings"]["touchBeepEnabled"] == false && draft["settings"]["idleSleepSeconds"] == 120);
-    assert(draft["settings"]["brightnessPercent"] == 55 && draft["settings"]["homePageId"] == "desk");
+    assert(draft["settings"]["brightnessPercent"] == 55);
     assert(measureJson(draft) + 128 < ScreenPanelManager::MAX_CONFIG_BYTES);
     std::string text;
     serializeJson(draft, text);
@@ -105,8 +105,24 @@ static void checkStarter(ScreenPanelManager& manager) {
     layout.close();
     assert(layout);
 #if FASTBEE_JC_V3_APP
-    const char* ids[] = {"desk", "health", "display", "media"};
-    const unsigned counts[] = {5, 5, 4, 3};
+    assert(draft["settings"]["homePageId"] == "apps");
+    const char* nav[] = {"apps", "desk", "health", "display", "media"};
+#if FASTBEE_ENABLE_VOICE_CHAT
+    const char* ids[] = {"desk", "health", "display", "media", "apps", "voice"};
+    const unsigned counts[] = {5, 5, 4, 3, 5, 1};
+    constexpr unsigned cardCount = 23;
+#else
+    const char* ids[] = {"desk", "health", "display", "media", "apps"};
+    const unsigned counts[] = {5, 5, 4, 3, 4};
+    constexpr unsigned cardCount = 21;
+#endif
+    JsonDocument capabilities;
+    auto& caps = panelNativeSystemActionCapabilities();
+    caps.displayReady = caps.touchReady = true;
+    manager.appendCapabilities(capabilities.to<JsonObject>());
+    assert((capabilities["voiceChatCompiled"] | false) == bool(FASTBEE_ENABLE_VOICE_CHAT));
+    for (const auto action : capabilities["systemActions"].as<JsonArrayConst>())
+        assert(action != "voice-chat");  // initially disabled, even with the feature compiled
     JsonDocument invalid;
     invalid.set(draft);
     invalid["pages"][3]["cards"][0]["requireConfirmation"] = true;
@@ -114,19 +130,33 @@ static void checkStarter(ScreenPanelManager& manager) {
     invalid.set(draft);
     invalid["pages"][3]["cards"][1]["systemActionId"] = "jc-snapshot";
     assert(!manager.validateCandidate(invalid.as<JsonVariantConst>(), checked, error));
+    invalid.set(draft);
+    invalid["pages"][4]["cards"][0]["systemActionId"] = "voice-chat";
+    assert(!manager.validateCandidate(invalid.as<JsonVariantConst>(), checked, error));
+    invalid.set(draft);
+    invalid["pages"][3]["cards"][1]["systemActionId"] = "voice-chat";
+    assert(manager.validateCandidate(invalid.as<JsonVariantConst>(), checked, error) == bool(FASTBEE_ENABLE_VOICE_CHAT));
 #else
+    assert(draft["settings"]["homePageId"] == "desk");
+    const char* nav[] = {"desk", "health", "display"};
     const char* ids[] = {"desk", "health", "display"};
     const unsigned counts[] = {5, 5, 4};
+    constexpr unsigned cardCount = 14;
 #endif
     constexpr unsigned pageCount = sizeof(ids) / sizeof(ids[0]);
     ScreenPanelSnapshot snapshot;
     ScreenPanelSnapshotCache cache;
+    assert(manager.getActiveSnapshot(snapshot, cache));
+    assert(!strcmp(snapshot.pages[snapshot.activePageIndex].id, nav[0]));
+    assert(snapshot.bottomNavCount == sizeof(nav) / sizeof(nav[0]));
+    for (unsigned i = 0; i < snapshot.bottomNavCount; ++i)
+        assert(!strcmp(snapshot.bottomNavPageIds[i].data(), nav[i]));
     for (unsigned i = 0; i < pageCount; ++i) {
-        if (i) assert(manager.setActivePage(ids[i]));
+        if (snapshot.activePageIndex != i) assert(manager.setActivePage(ids[i]));
         assert(manager.getActiveSnapshot(snapshot, cache));
-        assert(snapshot.activePageIndex == i && snapshot.pageCount == pageCount && snapshot.cardCount == (pageCount == 4 ? 17 : 14));
+        assert(snapshot.activePageIndex == i && snapshot.pageCount == pageCount && snapshot.cardCount == cardCount);
         const auto& page = snapshot.pages[i];
-        assert(!strcmp(page.id, ids[i]) && !strcmp(snapshot.bottomNavPageIds[i].data(), ids[i]));
+        assert(!strcmp(page.id, ids[i]));
         assert(page.cardCount == counts[i] && page.logicalWidth == 1024 && page.logicalHeight == 600);
         for (unsigned j = 0; j < page.cardCount; ++j) {
             auto& card = snapshot.cards[page.firstCard + j];
@@ -135,6 +165,15 @@ static void checkStarter(ScreenPanelManager& manager) {
             if (i == 3) {
                 const char* expected[] = {"jc-snapshot", "local-audio", "volume"};
                 assert(card.kind == ScreenCardKind::SYSTEM && !strcmp(card.systemActionId, expected[j]));
+            } else if (i == 4) {
+                assert(page.canvas && !strcmp(page.backgroundPresetId, "dusk"));
+                assert(card.kind == ScreenCardKind::PAGE_LINK && card.interactive && !card.systemActionId[0]);
+                assert(!strncmp(card.iconId, "app-", 4) && !strcmp(card.targetPageId, ids[j == 4 ? 5 : j]));
+                assert(card.rect.x == (page.cardCount == 5 ? 16 : 112) + 200 * j && card.rect.y == 216);
+                assert(card.rect.w == 192 && card.rect.h == 168);
+            } else if (i == 5) {
+                assert(card.kind == ScreenCardKind::SYSTEM && !strcmp(card.systemActionId, "voice-chat"));
+                assert(card.rect.w == 992 && card.rect.h == 568 && !card.requiresConfirmation);
             } else
 #endif
             if (card.kind == ScreenCardKind::SYSTEM)
@@ -156,6 +195,9 @@ static void checkStarter(ScreenPanelManager& manager) {
 #endif
     }
     assert(cache.rebuildCount() == 1 && manager.setActivePage("desk"));
+#if defined(FASTBEE_TEST_JC_RASTER) && FASTBEE_JC_V3_APP && FASTBEE_ENABLE_VOICE_CHAT
+    checkJcTablet(snapshot);
+#endif
 }
 
 int main(int argc, char** argv) {
@@ -446,6 +488,17 @@ int main(int argc, char** argv) {
             assert(manager.setActivePage(snapshot, entry.targetPageId));
             assert(manager.getActiveSnapshot(snapshot, cache) && snapshot.activePageIndex == i);
 #ifdef FASTBEE_TEST_JC_RASTER
+            // Match the starter's deterministic sample values for the full-frame comparison.
+            const auto& targetPage = snapshot.pages[i];
+            for (unsigned n = 0; n < targetPage.cardCount; ++n) {
+                auto& card = snapshot.cards[targetPage.firstCard + n];
+                if (!strcmp(card.sourceRef, "system.uptime") || !strcmp(card.sourceRef, "system.freeHeap")) {
+                    assert(card.quality == ScreenValueQuality::GOOD);
+                    card.quality = ScreenValueQuality::UNKNOWN;
+                    card.value[0] = '\0';
+                    card.updatedMs = 0;
+                }
+            }
             renderPage(snapshot, (std::string("apps-") + snapshot.pages[i].id).c_str());
 #endif
             assert(manager.setActivePage(snapshot, "apps"));
@@ -462,6 +515,45 @@ int main(int argc, char** argv) {
         assert(cache.rebuildCount() == 1 && cache.refreshedCardCount() == snapshot.pages[index].cardCount);
     }
     assert(g_mockFiles == before);
+    assert(!snapshot.compactNavigation && !loaded["settings"]["compactNavigation"].is<bool>());
+    {
+        using Result = ScreenPanelManager::SaveResult;
+        auto settings = loaded["settings"].as<JsonObject>();
+        const auto* home = settings["homePageId"].as<const char*>();
+        const std::string first = home;
+        auto pinned = settings["bottomNavPageIds"].to<JsonArray>();
+        const auto rejected = [&]() {
+            assert(manager.saveConfig(loaded.as<JsonVariantConst>(), 2, error) == Result::INVALID_CONFIG);
+            assert(g_mockFiles == before && manager.getActiveSnapshot(snapshot, cache));
+            assert(snapshot.revision == 2 && !snapshot.compactNavigation);
+        };
+        settings["compactNavigation"] = "true";
+        rejected();
+        settings["compactNavigation"] = true;
+        rejected();
+        pinned.add(snapshot.pages[2].id);
+        rejected();
+        pinned.clear();
+        pinned.add(first.c_str());
+        pinned.add(first.c_str());
+        rejected();
+        pinned.remove(1);
+        pinned.add("missing");
+        rejected();
+        pinned.remove(1);
+        pinned.add(snapshot.pages[3].id);
+        assert(manager.saveConfig(loaded.as<JsonVariantConst>(), 2, error) == Result::SAVED);
+        assert(manager.getActiveSnapshot(snapshot, cache) && snapshot.compactNavigation);
+        assert(snapshot.bottomNavCount == 2 && first == snapshot.bottomNavPageIds[0].data());
+        assert(!strcmp(snapshot.bottomNavPageIds[1].data(), snapshot.pages[3].id));
+        JsonDocument envelope;
+        assert(!deserializeJson(envelope, g_mockFiles.at(path).c_str()));
+        assert(envelope["config"]["settings"]["compactNavigation"] == true);
+        settings.remove("compactNavigation");
+        assert(manager.saveConfig(loaded.as<JsonVariantConst>(), 3, error) == Result::SAVED);
+        assert(manager.getActiveSnapshot(snapshot, cache) && !snapshot.compactNavigation);
+        assert(snapshot.bottomNavCount == 2);
+    }
     printf("JC revision=%u pages=%u cards=%u normalized=%zu envelope=%zu nativeArena=%zu\n",
            revision, snapshot.pageCount, snapshot.cardCount, measureJson(loaded),
            before.at(path).length(), snapshot.storage.bytes);

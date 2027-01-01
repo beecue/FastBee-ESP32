@@ -1,3 +1,6 @@
+#ifndef FASTBEE_JC_V3_GB
+#define FASTBEE_JC_V3_GB 1
+#endif
 #include "camera/gb/Udp.h"
 #include "camera/gb/Endpoint.h"
 #include "camera_fixture.h"
@@ -177,7 +180,7 @@ static void registration() {
 }
 
 struct ScriptSocket {
-    static inline string incoming, sent;
+    static inline string incoming, sent, previous;
     static inline unsigned sockets = 0, packets = 0;
     bool opened = false, media = false;
     bool open(const char*, uint16_t port, const char*, uint16_t dest) {
@@ -196,7 +199,10 @@ struct ScriptSocket {
     bool write(const void* data, size_t bytes) {
         assert(opened);
         if (media) ++packets;
-        else sent.assign(static_cast<const char*>(data), bytes);
+        else {
+            previous = sent;
+            sent.assign(static_cast<const char*>(data), bytes);
+        }
         return true;
     }
     template<size_t N> Sip::Text read(char (&buffer)[N]) {
@@ -304,6 +310,210 @@ static void endpointChecks(Service& service, Driver& driver) {
     driver.trace.clear();
 }
 
+#if FASTBEE_JC_V3_GB
+static string javaQuery(const string& name) {
+    const string local = "sip:01234567890123456788@192.0.2.10:5060";
+    const string body = "<?xml version=\"1.0\" encoding=\"GB2312\"?>\r\n<Query><CmdType>" + name +
+        "</CmdType><SN>1234</SN><DeviceID>01234567890123456788</DeviceID></Query>\r\n";
+    return "MESSAGE " + local + " SIP/2.0\r\nVia: SIP/2.0/UDP 192.0.2.1:5060;branch=Via" + name +
+        "Branch\r\nFrom: <sip:12345678901234567890@192.0.2.1:5060>;tag=From" + name + "Tag\r\nTo: <" +
+        local + ">" + (name == "DeviceInfo" ? ";tag=ToDeviceInfoTag" : "") + "\r\nCall-ID: " + name +
+        "\r\nCSeq: 1 MESSAGE\r\nContent-Type: APPLICATION/MANSCDP+xml\r\nContent-Length: " +
+        std::to_string(body.size()) + "\r\n\r\n" + body;
+}
+
+static string javaPlay(const string& method, const string& call, const string& tag, bool advanced) {
+    const string uri = "sip:01234567890123456789@192.0.2.10:5060";
+    string packet = method + " " + uri + " SIP/2.0\r\nVia: SIP/2.0/UDP 192.0.2.10:5060;"
+        "branch=z9hG4bK0123456789;rport\r\nFrom: <sip:12345678901234567890@1234567890>;tag=play\r\nTo: <" +
+        (method == "BYE" ? uri : "sip:01234567890123456789@1234567890") + ">" +
+        (tag.empty() ? "" : ";tag=" + tag) + "\r\nCall-ID: " + call + "\r\nCSeq: " +
+        (method == "BYE" ? "6 " : "5 ") + method + "\r\n";
+    if (method != "INVITE") return packet + "Content-Length: 0\r\n\r\n";
+    packet += "Contact: <sip:12345678901234567890@192.0.2.1:5060>\r\n"
+              "Subject: 01234567890123456789:0123456789,192.0.2.1:0\r\nContent-Type: APPLICATION/SDP\r\n";
+    const string body = string("v=0\r\no=01234567890123456789 0 0 IN IP4 192.0.2.5\r\ns=Play\r\n"
+        "c=IN IP4 192.0.2.5\r\nt=0 0\r\nm=video 30002 RTP/AVP ") +
+        (advanced ? "96 126 125 99 34 98 97\r\na=recvonly\r\na=rtpmap:96 PS/90000\r\n"
+                    "a=fmtp:126 profile-level-id=42e01e\r\na=rtpmap:126 H264/90000\r\n"
+                    "a=rtpmap:125 H264S/90000\r\na=fmtp:125 profile-level-id=42e01e\r\n"
+                    "a=rtpmap:99 MP4V-ES/90000\r\na=fmtp:99 profile-level-id=3\r\n"
+                    "a=rtpmap:98 H264/90000\r\na=rtpmap:97 MPEG4/90000\r\n"
+                  : "96 97 98\r\na=recvonly\r\na=rtpmap:96 PS/90000\r\n"
+                    "a=rtpmap:97 MPEG4/90000\r\na=rtpmap:98 H264/90000\r\n") + "y=0123456789\r\n";
+    return packet + "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body;
+}
+
+static void nativeChecks(Service& service, Driver& driver, bool java) {
+    struct Crypto {
+        bool random(unsigned char*, size_t) { return true; }
+        bool hash(bool, Sip::Text, unsigned char (&)[32]) { return true; }
+    } crypto;
+    using Terminal = Endpoint<Service, ScriptSocket>;
+    Terminal::Profile config{profile, "01234567890123456788", "1234567890", u8"\u4e2d\u6587&",
+        "192.0.2.1", 5060, {"1234567890", java ? Digest::Mode::LegacyMd5 : Digest::Mode::Md5Auth}, java};
+    Digest digest;
+    Digest::Output auth;
+    auto sign = [&](const string& extra) {
+        return digest.authorize({config.domain, Digest::Mode::LegacyMd5, java},
+            "Digest realm=\"1234567890\",nonce=\"fresh\",algorithm=MD5" + extra,
+            "REGISTER", "sip:12345678901234567890@1234567890", config.device, "fixture", crypto, auth);
+    };
+    assert(!sign(",opaque=\"\",opaque=\"\""));
+    assert(sign(",opaque=\"\"") == java);
+    assert(!sign(",opaque=\"\""));
+    uint32_t now = UINT32_MAX - 2345;
+    if (java) {
+        auto bad = config;
+        bad.auth.mode = Digest::Mode::Sha256;
+        assert(!Terminal(service, bad).start(now, 1, 60, 5, 1));
+        bad = config;
+        bad.name = u8"\U0001f642";
+        assert(!Terminal(service, bad).start(now, 1, 60, 5, 1));
+        bad = config;
+        bad.auth.realm = "0000000000";
+        assert(!Terminal(service, bad).start(now, 1, 60, 5, 1));
+    }
+    Terminal ep(service, config);
+    auto& wire = ScriptSocket::sent;
+    auto poll = [&](const string& packet = "") {
+        ScriptSocket::incoming = packet;
+        wire.clear();
+        ep.poll(now, 1, true, "fixture", 77, crypto);
+    };
+    auto reply = [&](string status, string extra = "") {
+        string packet = replyTo(wire, status, extra);
+        if (java) packet.erase(packet.find(";tag=peer"), 9);
+        return packet;
+    };
+    unsigned renewals = 0, beats = 0;
+    auto login = [&] {
+        assert(wire.find("REGISTER ") == 0);
+        const string challenge = "WWW-Authenticate: Digest realm=\"1234567890\",nonce=\"n" +
+            std::to_string(++renewals) + "\",algorithm=MD5" +
+            (java ? ",opaque=\"\",stale=FALSE\r\n" : ",qop=\"auth\"\r\n");
+        poll(reply("401 Unauthorized", challenge));
+        assert(wire.find("Authorization: Digest ") != string::npos);
+        poll(reply("200 OK", "Expires: 60\r\n"));
+        assert(ep.registered(now) && !ep.authenticationFailed());
+    };
+    assert(ep.start(now, 1, 60, 5, 11));
+    poll();
+    login();
+    poll(javaQuery("DeviceInfo"));
+    if (java) {
+        assert(ScriptSocket::previous.find("SIP/2.0 200 OK") == 0 &&
+               ScriptSocket::previous.find(";tag=ToDeviceInfoTag\r\n") != string::npos);
+        assert(wire.find("<DeviceName>JC7</DeviceName>") != string::npos);
+        const auto ok = reply("200 OK");
+        poll(javaQuery("Catalog"));
+        assert(wire.empty() && !ep.catalogSent());
+        poll(ok);
+        poll();
+        assert(ep.catalogSent() && wire.find("encoding=\"GB2312\"") != string::npos &&
+               wire.find("<Name>\xd6\xd0\xce\xc4&amp;</Name>") != string::npos);
+        poll(reply("200 OK"));
+    } else assert(wire.empty() && !ep.catalogSent());
+
+    auto play = [&](string method, string call, string tag = "") {
+        return java ? javaPlay(method, call, tag, call == "second") :
+                      request(method, call, tag, method == "BYE" ? "6" : "5");
+    };
+    auto invalid = play("INVITE", "foreign");
+    invalid.replace(invalid.rfind("192.0.2.5"), 9, "192.0.2.8");
+    poll(invalid);
+    assert(wire.find("SIP/2.0 488 ") == 0 && driver.trace.empty());
+    auto begin = [&](string call) {
+        const auto packets = ScriptSocket::packets;
+        poll(play("INVITE", call));
+        assert(wire.find("SIP/2.0 100 ") == 0);
+        poll();
+        Sip answer;
+        assert(answer.parse(wire) && answer.status == 200);
+        const string tag(answer.toTag);
+        poll(play("ACK", call, "fb-other"));
+        assert(!ep.streaming() && !ep.pump(1, true, 0, [&] { return now; }) &&
+               ScriptSocket::packets == packets && ScriptSocket::sockets == 1);
+        poll(play("ACK", call, tag));
+        assert(ep.streaming() && ScriptSocket::sockets == 2);
+        return tag;
+    };
+    const auto first = begin("first");
+    const auto session = ep.session();
+    // Accelerated clock crosses both uint32_t wrap and the old 30 min cutoff.
+    for (unsigned n = 1; n <= 1805; ++n) {
+        now += 1000;
+        poll();
+        if (wire.find("REGISTER ") == 0) login();
+        else if (!wire.empty()) {
+            assert(wire.find("<CmdType>Keepalive") != string::npos);
+            ++beats;
+            poll(reply("200 OK"));
+        }
+        assert(ep.session() == session && ep.pump(1, true, n * 90000ULL, [&] { return now; }));
+    }
+    assert(renewals == 41 && beats == 321);
+    poll(play("BYE", "first", "fb-other"));
+    assert(ep.session() == session);
+    const auto bye = play("BYE", "first", first);
+    poll(bye);
+    assert(wire.find("SIP/2.0 200 ") == 0 && !ep.streaming() && ScriptSocket::sockets == 1);
+    const auto second = begin("second");
+    poll(bye);
+    assert(ep.session() > session && wire.find("SIP/2.0 200 ") == 0);
+    now += 5000;
+    poll();
+    assert(wire.find("<CmdType>Keepalive") != string::npos);
+    poll(reply("403 Forbidden"));
+    assert(!ep.registered(now) && !ep.streaming() && !ep.authenticationFailed() && ScriptSocket::sockets == 1);
+    now += 999;
+    poll();
+    assert(wire.empty());
+    ++now;
+    poll();
+    login();
+    poll(play("ACK", "second", second));
+    assert(!ep.streaming() && driver.trace == "CEecCEec");
+    ep.stop(now, true);
+    assert(!ScriptSocket::sockets && wire.find("Expires: 0\r\n") != string::npos);
+    driver.trace.clear();
+
+    // Explicit authentication refusal latches until the owner stops the channel.
+    assert(ep.start(now, 1, 60, 5, 12));
+    poll();
+    poll(reply("403 Forbidden"));
+    assert(ep.authenticationFailed() && !ep.registered(now));
+    now += 60000;
+    poll();
+    assert(wire.empty());
+    ep.stop(now, false);
+    assert(ep.start(now, 1, 60, 5, 13));
+    poll();
+    for (unsigned n = 0; n < 7; ++n) {
+        now += 5000;
+        poll();
+        if (n == 6) break;
+        now += 1000U << n;
+        poll();
+        assert(wire.find("REGISTER ") == 0);
+    }
+    assert(ep.exhausted() && !ep.authenticationFailed());
+    ep.stop(now, false);
+    assert(!ScriptSocket::sockets);
+    ScriptSocket::packets = 0;
+
+    JcRtpPacing pacing;
+    now = UINT32_MAX - 2;
+    auto clock = [&] { return now; };
+    auto pause = [&] { now += 80; };
+    for (int i = 0; i < 12; ++i) assert(pacing.allow(clock, pause));
+    assert(!pacing.allow(clock, pause));
+    Uplink link;
+    assert(link.invite(1, now, true) == Uplink::Result::Accepted && link.answer(1, now) && link.ack(1, now));
+    assert(!link.canSend(2, now + 1799999) && link.tick(now + 1800000) == Uplink::Phase::Draining);
+}
+#endif
+
 int main(int argc, char** argv) {
     static Driver driver;
     static Features features;
@@ -323,6 +533,10 @@ int main(int argc, char** argv) {
     }
     registration();
     endpointChecks(service, driver);
+#if FASTBEE_JC_V3_GB
+    nativeChecks(service, driver, false);
+    nativeChecks(service, driver, true);
+#endif
     const auto invite = request("INVITE", "a");
     Sip parsed;
     assert(parsed.parse(invite));

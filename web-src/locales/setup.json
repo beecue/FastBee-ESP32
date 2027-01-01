@@ -1,13 +1,13 @@
 {
   "FastBee WiFi 配网": "FastBee WiFi Setup",
-  "配置设备的 WiFi 连接": "Configure WiFi connection",
+  "扫描附近的 WiFi，或直接输入网络名称。": "Scan for nearby WiFi or enter the network name.",
   "状态：": "Status:",
   "IP 地址：": "IP Address:",
   "WiFi 名称 (SSID)": "WiFi Name (SSID)",
   "密码": "Password",
   "扫描 WiFi 网络": "Scan WiFi Networks",
   "连接": "Connect",
-  "进入登录页": "Go to Login Page",
+  "登录设备": "Sign in to your device",
   "输入或选择 WiFi 名称": "Enter or select WiFi name",
   "输入 WiFi 密码": "Enter WiFi password",
   "扫描中...": "Scanning...",
@@ -16,5 +16,11 @@
   "正在连接 WiFi...": "Connecting to WiFi...",
   "连接失败：": "Connection failed: ",
   "已连接，可访问：": "Connected, access at: ",
+  "请切回设备连接的 WiFi，再使用以上地址登录。": "Join the same WiFi as the device and sign in at one of these addresses.",
+  "连接结果待确认 (timeout)。请切回目标 WiFi，先尝试打开 http://fastbee.local，再决定是否重新配网。": "Connection unconfirmed (timeout). Join the target WiFi and try http://fastbee.local before repeating setup.",
+  "请核对 WiFi 密码。": "Check the WiFi password.",
+  "请确认网络名称和信号。": "Check the network name and signal.",
+  "配置未保存，请检查设备存储。": "Settings were not saved. Check device storage.",
+  "请检查网络后重试。": "Check the network and try again.",
   "已连接": "Connected"
 }

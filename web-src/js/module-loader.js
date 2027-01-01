@@ -94,7 +94,6 @@ var ModuleLoader = {
         }
 
         self._moduleLoadingCount++;
-        self._loadedFiles[fileName] = true;
 
         var oldScript = document.querySelector('script[data-module="' + fileName + '"]');
         if (oldScript) oldScript.remove();
@@ -126,6 +125,9 @@ var ModuleLoader = {
             : startRequest();
 
         queuedLoad.then(function() {
+            // A pending transfer owns the single slot. Other entry points
+            // must wait for script evaluation before taking the cached path.
+            self._loadedFiles[fileName] = true;
             self._moduleLoadingCount--;
             if (typeof onSuccess === 'function') onSuccess();
             setTimeout(function() {
@@ -133,7 +135,6 @@ var ModuleLoader = {
             }, 10);
         }, function() {
             self._moduleLoadingCount--;
-            delete self._loadedFiles[fileName];
             if (typeof onFailure === 'function') onFailure();
             setTimeout(function() {
                 self._processQueue();

@@ -87,13 +87,10 @@ test.describe('Suite-14: 跨页面集成测试', () => {
   });
 
   test('INT-006: 开发环境禁用→全功能验证', async ({ authPage, navigateTo }) => {
-    // 进入设备配置 → 高级配置
+    // 进入系统设置 → 维护
     await navigateTo('device');
-    const advTab = authPage.locator('[data-tab="advanced"], :text("高级配置")').first();
-    if (await advTab.isVisible()) {
-      await advTab.click();
-      await authPage.waitForTimeout(1000);
-    }
+    await authPage.locator('[data-tab="dev-advanced"]').click();
+    await expect(authPage.locator('#dev-developer > summary')).toBeVisible();
     // 验证设备页面可访问
     await expect(authPage.locator('#device-page')).toBeVisible();
   });

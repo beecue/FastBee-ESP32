@@ -1,0 +1,52 @@
+<div id="camera-page" class="page page-layout-flat" style="overflow-wrap:anywhere">
+    <div class="fb-card">
+        <div class="fb-card-header fb-card-header-toolbar">
+            <strong>平台监控 · GB28181</strong>
+            <button type="button" class="fb-btn fb-btn-refresh" id="gb-refresh" disabled>刷新状态</button>
+        </div>
+        <div class="fb-card-body">
+            <div class="fb-card-header-toolbar">
+                <div>
+                    <strong id="gb-state" role="status">正在读取设备状态…</strong>
+                    <div class="fb-text-muted" id="gb-detail" style="margin-top:4px"></div>
+                </div>
+                <div style="display:flex;flex-wrap:wrap;gap:8px">
+                    <button type="button" class="fb-btn fb-btn-secondary fb-hidden" id="gb-features">前往功能配置</button>
+                    <button type="button" class="fb-btn fb-btn-secondary fb-hidden" id="gb-stop">停止本次点播</button>
+                    <button type="button" class="fb-btn fb-btn-secondary fb-text-danger fb-hidden" id="gb-disable">停用平台接入</button>
+                </div>
+            </div>
+            <p class="fb-text-muted" style="margin:12px 0 0">启用后设备持续向平台注册，关闭网页后仍有效。仅在平台点播时发送画面。视频未加密，请在可信局域网内使用。</p>
+        </div>
+    </div>
+    <div class="fb-card">
+        <div class="fb-card-header fb-card-header-toolbar">
+            <strong>平台与通道</strong>
+            <button type="button" class="fb-btn fb-btn-secondary" id="gb-reset" disabled>重载配置</button>
+        </div>
+        <div class="fb-card-body fb-form">
+            <div id="gb-dev" class="fb-text-muted"></div>
+            <fieldset id="gb-editor" style="border:0;padding:0;margin:0;min-width:0" disabled>
+                <div class="config-form-grid" id="gb-basic"></div>
+                <details class="fb-disclosure" id="gb-advanced">
+                    <summary>高级设置</summary>
+                    <p class="fb-text-muted" style="margin:0 0 12px">媒体端口范围须与平台一致。媒体地址留空时使用 SIP 服务器地址。</p>
+                    <div class="config-form-grid" id="gb-network"></div>
+                    <div id="gb-clear-row" class="fb-hidden">
+                        <label class="fb-checkbox" style="min-height:44px">
+                            <input type="checkbox" id="gb-clear">保存时清除平台密码
+                        </label>
+                    </div>
+                    <button type="button" class="fb-btn fb-text-danger fb-hidden" id="gb-unlink">解除绑定</button>
+                </details>
+                <label class="fb-checkbox" style="display:flex;gap:8px;align-items:center;min-height:48px;margin:8px 0">
+                    <input type="checkbox" id="gb-video">允许平台点播
+                </label>
+            </fieldset>
+            <div style="display:flex;align-items:center;flex-wrap:wrap;gap:12px">
+                <button type="button" id="gb-save" class="fb-btn fb-btn-primary" disabled>保存配置</button>
+                <span role="status" id="gb-message">正在读取配置…</span>
+            </div>
+        </div>
+    </div>
+</div>

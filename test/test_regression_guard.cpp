@@ -2475,38 +2475,68 @@ static void test_regression_device_layout_security_factory_at_bottom() {
     std::string html = readRegressionSrcFile("web-src/pages/device.html");
     TEST_ASSERT_FALSE_MESSAGE(html.empty(), "Cannot read device.html");
 
-    // 1. 系统操作区不包含恢复出厂设置
-    size_t sysOpsPos = html.find("<!-- \xE7\xB3\xBB\xE7\xBB\x9F\xE6\x93\x8D\xE4\xBD\x9C\xE5\x8C\xBA -->");
-    TEST_ASSERT_TRUE_MESSAGE(sysOpsPos != std::string::npos,
-        "System operations section not found");
+    // The disclosure layout replaces the old section comments. Verify real
+    // panel boundaries, and keep the original guard for the legacy layout.
+    if (html.find("<details id=\"dev-backup\"") != std::string::npos) {
+        const auto advanced = html.find("id=\"dev-advanced\"");
+        const auto backup = html.find("<details id=\"dev-backup\"");
+        const auto login = html.find("<details id=\"dev-login\"");
+        const auto restart = html.find("<details id=\"dev-restart\"");
+        const auto reset = html.find("<details id=\"dev-reset\"");
+        TEST_ASSERT_TRUE_MESSAGE(advanced < backup && backup < login && login < restart &&
+                                 restart < reset && reset != std::string::npos,
+                                 "Advanced settings must separate backup, login, restart and reset in order");
+        const auto inside = [&](size_t panel, const char* id) {
+            const auto marker = std::string("id=\"") + id + "\"";
+            const auto position = html.find(marker);
+            const auto end = html.find("</details>", panel);
+            return end != std::string::npos && panel < position && position < end &&
+                   html.find(marker, position + 1) == std::string::npos;
+        };
+        TEST_ASSERT_TRUE_MESSAGE(html.find("</details>", backup) < login &&
+                                 html.find("</details>", login) < restart &&
+                                 html.find("</details>", restart) < reset &&
+                                 inside(backup, "dev-config-export-btn") && inside(login, "dev-sec-title") &&
+                                 inside(restart, "dev-restart-btn"),
+                                 "Login security must follow backup and stay separate from system actions");
+        TEST_ASSERT_TRUE_MESSAGE(inside(reset, "dev-sys-factory-title") && inside(reset, "dev-factory-confirm") &&
+                                 inside(reset, "dev-factory-password") && inside(reset, "dev-factory-btn") &&
+                                 html.find("<details", reset + 1) == std::string::npos,
+                                 "Only the last disclosure may contain factory reset and its confirmations");
+    } else {
+        // 1. 系统操作区不包含恢复出厂设置
+        size_t sysOpsPos = html.find("<!-- \xE7\xB3\xBB\xE7\xBB\x9F\xE6\x93\x8D\xE4\xBD\x9C\xE5\x8C\xBA -->");
+        TEST_ASSERT_TRUE_MESSAGE(sysOpsPos != std::string::npos,
+            "System operations section not found");
 
-    // 找到系统操作区的结束
-    size_t dataMgmtPos = html.find("<!-- \xE6\x95\xB0\xE6\x8D\xAE\xE7\xAE\xA1\xE7\x90\x86\xE5\x8C\xBA -->", sysOpsPos);
-    TEST_ASSERT_TRUE_MESSAGE(dataMgmtPos != std::string::npos,
-        "Data management section not found");
+        // 找到系统操作区的结束
+        size_t dataMgmtPos = html.find("<!-- \xE6\x95\xB0\xE6\x8D\xAE\xE7\xAE\xA1\xE7\x90\x86\xE5\x8C\xBA -->", sysOpsPos);
+        TEST_ASSERT_TRUE_MESSAGE(dataMgmtPos != std::string::npos,
+            "Data management section not found");
 
-    std::string sysOpsBlock = html.substr(sysOpsPos, dataMgmtPos - sysOpsPos);
-    TEST_ASSERT_TRUE_MESSAGE(sysOpsBlock.find("dev-sys-factory-title") == std::string::npos,
-        "Factory reset must NOT be in system operations section");
-    TestLog::step("Factory reset not in system operations section");
+        std::string sysOpsBlock = html.substr(sysOpsPos, dataMgmtPos - sysOpsPos);
+        TEST_ASSERT_TRUE_MESSAGE(sysOpsBlock.find("dev-sys-factory-title") == std::string::npos,
+            "Factory reset must NOT be in system operations section");
+        TestLog::step("Factory reset not in system operations section");
 
-    // 2. 底部区域必须同时包含安全策略和恢复出厂设置
-    size_t bottomPos = html.find("<!-- \xE5\xBA\x95\xE9\x83\xA8\xE5\x8C\xBA\xE5\x9F\x9F");
-    TEST_ASSERT_TRUE_MESSAGE(bottomPos != std::string::npos,
-        "Bottom section comment not found");
+        // 2. 底部区域必须同时包含安全策略和恢复出厂设置
+        size_t bottomPos = html.find("<!-- \xE5\xBA\x95\xE9\x83\xA8\xE5\x8C\xBA\xE5\x9F\x9F");
+        TEST_ASSERT_TRUE_MESSAGE(bottomPos != std::string::npos,
+            "Bottom section comment not found");
 
-    std::string bottomBlock = html.substr(bottomPos, 6000);
-    TEST_ASSERT_TRUE_MESSAGE(bottomBlock.find("dev-sec-title") != std::string::npos,
-        "Security policy must be in bottom section");
-    TEST_ASSERT_TRUE_MESSAGE(bottomBlock.find("dev-sys-factory-title") != std::string::npos,
-        "Factory reset must be in bottom section");
-    TestLog::step("Security policy + factory reset both in bottom section");
+        std::string bottomBlock = html.substr(bottomPos, 6000);
+        TEST_ASSERT_TRUE_MESSAGE(bottomBlock.find("dev-sec-title") != std::string::npos,
+            "Security policy must be in bottom section");
+        TEST_ASSERT_TRUE_MESSAGE(bottomBlock.find("dev-sys-factory-title") != std::string::npos,
+            "Factory reset must be in bottom section");
+        TestLog::step("Security policy + factory reset both in bottom section");
 
-    // 3. 安全策略必须在恢复出厂设置之前
-    size_t secPos = bottomBlock.find("dev-sec-title");
-    size_t factoryPos = bottomBlock.find("dev-sys-factory-title");
-    TEST_ASSERT_LESS_THAN((int)factoryPos, (int)secPos);
-    TestLog::step("Security policy appears before factory reset (left position)");
+        // 3. 安全策略必须在恢复出厂设置之前
+        size_t secPos = bottomBlock.find("dev-sec-title");
+        size_t factoryPos = bottomBlock.find("dev-sys-factory-title");
+        TEST_ASSERT_LESS_THAN((int)factoryPos, (int)secPos);
+        TestLog::step("Security policy appears before factory reset (left position)");
+    }
 
     // 4. 安全策略 inputs 不应有自定义行高样式
     TEST_ASSERT_TRUE_MESSAGE(html.find("style=\"font-size:12px;height:30px\"") == std::string::npos,

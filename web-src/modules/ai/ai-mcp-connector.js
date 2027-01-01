@@ -92,6 +92,9 @@
     var resourceSamplePending = false;
     var sessionGeneration = 0;
     var lastHeartbeatAt = 0;
+    // In-memory metadata only. The deadline associates a heartbeat with one specific grant.
+    var grantStatus = '';
+    var grantExpiry = 0;
     var lastHeartbeatError = '';
     var pollAwaitingRefresh = false;
     var heartbeatAwaitingRefresh = false;
@@ -610,6 +613,9 @@
                 combined.limits = mcpCapabilities.limits;
             }
             if (typeof mcpCapabilities.revision === 'string') combined.configRevision = mcpCapabilities.revision;
+            if (typeof mcpCapabilities.developerModeEnabled === 'boolean') {
+                combined.developerModeEnabled = mcpCapabilities.developerModeEnabled;
+            }
         }
         if (catalog && typeof catalog === 'object') {
             combined.peripheralCatalog = _compactPeripheralCatalog(catalog, true);
@@ -684,6 +690,8 @@
             stop();
             refreshInFlight = false;
             lastHeartbeatAt = 0;
+            grantStatus = '';
+            grantExpiry = 0;
             lastHeartbeatError = '';
             session = {
                 cloudBase: base,
@@ -696,7 +704,11 @@
             _save();
             // 在新会话首次心跳前清除上一个会话的试用选择和待确认请求。
             _notifyStatus();
-            return { ok: true, deviceId: session.deviceId };
+            var result = { ok: true, deviceId: session.deviceId };
+            if (selfService && Number.isSafeInteger(body.pairingCodeExpiresAt)) {
+                result.pairingCodeExpiresAt = body.pairingCodeExpiresAt;
+            }
+            return result;
         }
         return { ok: false, error: (body && body.code) || 'PAIR_FAILED' };
     }
@@ -1409,6 +1421,12 @@
                     _registerHeartbeatFailure();
                     return;
                 }
+                var grant = resp.body;
+                if (session && session.selfService && grant && Number.isSafeInteger(grant.pairingCodeExpiresAt) &&
+                    ['ACTIVE', 'REDEEMED', 'EXPIRED', 'LOCKED'].indexOf(grant.pairingCodeStatus) >= 0) {
+                    grantStatus = grant.pairingCodeStatus;
+                    grantExpiry = grant.pairingCodeExpiresAt;
+                }
                 lastHeartbeatAt = Date.now();
                 lastHeartbeatError = '';
                 lastState = body.state;
@@ -1677,6 +1695,8 @@
             backgroundAllowed: _sessionBackgroundAllowed(),
             state: lastState,
             lastHeartbeatAt: lastHeartbeatAt,
+            pairingCodeStatus: session && session.selfService ? grantStatus : '',
+            pairingCodeExpiresAt: session && session.selfService ? grantExpiry : 0,
             lastHeartbeatError: lastHeartbeatError,
             consecutiveErrors: consecutiveErrors,
             heartbeatFailures: heartbeatFailures,

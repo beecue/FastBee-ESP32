@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { test, expect, waitForDevice, waitForDeviceReady } from '../fixtures/base.fixture';
 
 test.describe('Suite-04: 设备配置', () => {
@@ -349,11 +351,11 @@ test.describe('Suite-04: 设备配置', () => {
 
   test('DEV-059: 设备配置页面中文硬编码', async ({ authPage, navigateTo }) => {
     await navigateTo('device');
-    await expect(authPage.locator('#page-title')).toHaveText('设备配置');
+    await expect(authPage.locator('#page-title')).toHaveText('系统设置');
     await expect(authPage.locator('#device-page > .fb-card > .fb-card-header')).toHaveCount(0);
-    await expect(authPage.locator('.config-tab[data-tab="dev-ntp"]').first()).toHaveText('NTP时间');
+    await expect(authPage.locator('.config-tab[data-tab="dev-ntp"]').first()).toHaveText('时间同步');
     await authPage.click('.config-tab[data-tab="dev-ntp"]');
-    await expect(authPage.locator('#dev-time-refresh-btn').first()).toContainText('刷新');
+    await expect(authPage.locator('#dev-time-refresh-btn').first()).toContainText('同步');
     await expect(authPage.locator('#dev-time-synced').first()).not.toContainText('dc-ntp-synced');
     await expect(authPage.locator('#dev-ntp-server1').first()).toHaveValue(/.+/);
     await expect(authPage.locator('#dev-ntp-server2').first()).toHaveValue(/.+/);
@@ -382,6 +384,8 @@ test.describe('Suite-04: 设备配置', () => {
     });
 
     await test.step('重启延迟选择', async () => {
+      await expect(authPage.locator('#dev-restart-btn')).toBeHidden();
+      await authPage.locator('#dev-restart > summary').click();
       await expect(authPage.locator('#dev-restart-delay')).toBeVisible({ timeout: 8000 });
       const opts = await authPage.locator('#dev-restart-delay option').allTextContents();
       expect(opts.length).toBeGreaterThanOrEqual(2);
@@ -392,11 +396,14 @@ test.describe('Suite-04: 设备配置', () => {
     });
 
     await test.step('缓存有效期选择', async () => {
+      await authPage.locator('#dev-cache > summary').click();
+      await expect(authPage.locator('#dev-cache-duration')).toBeVisible();
       const opts = await authPage.locator('#dev-cache-duration option').allTextContents();
       expect(opts.length).toBeGreaterThanOrEqual(4);
     });
 
     await test.step('配置导出按钮可见', async () => {
+      await authPage.locator('#dev-backup > summary').click();
       await expect(authPage.locator('#dev-config-export-btn')).toBeVisible();
     });
 
@@ -409,11 +416,14 @@ test.describe('Suite-04: 设备配置', () => {
     });
 
     await test.step('安全策略面板展示', async () => {
+      await authPage.locator('#dev-login > summary').click();
       await expect(authPage.locator('#dev-sec-max-attempts')).toBeVisible();
       await expect(authPage.locator('#dev-sec-lockout-time')).toBeVisible();
     });
 
     await test.step('恢复出厂按钮可见', async () => {
+      await expect(authPage.locator('#dev-factory-btn')).toBeHidden();
+      await authPage.locator('#dev-reset > summary').click();
       await expect(authPage.locator('#dev-factory-btn')).toBeVisible();
     });
 
@@ -425,6 +435,7 @@ test.describe('Suite-04: 设备配置', () => {
   test('DEV-028: 禁用开发环境', async ({ authPage, navigateTo }) => {
     await navigateTo('device');
     await authPage.click('.config-tab[data-tab="dev-advanced"]');
+    await authPage.locator('#dev-developer > summary').click();
     await expect(authPage.locator('#dev-mode-status')).toBeVisible({ timeout: 8000 });
     await authPage.fill('#dev-mode-password', 'admin');
     await authPage.click('#dev-mode-toggle-btn');
@@ -450,6 +461,7 @@ test.describe('Suite-04: 设备配置', () => {
   test('DEV-032: 重新启用开发环境', async ({ authPage, navigateTo }) => {
     await navigateTo('device');
     await authPage.click('.config-tab[data-tab="dev-advanced"]');
+    await authPage.locator('#dev-developer > summary').click();
     await expect(authPage.locator('#dev-mode-status')).toBeVisible({ timeout: 8000 });
     await authPage.fill('#dev-mode-password', 'admin');
     await authPage.click('#dev-mode-toggle-btn');
@@ -459,6 +471,7 @@ test.describe('Suite-04: 设备配置', () => {
   test('DEV-033: 禁用时密码错误', async ({ authPage, navigateTo }) => {
     await navigateTo('device');
     await authPage.click('.config-tab[data-tab="dev-advanced"]');
+    await authPage.locator('#dev-developer > summary').click();
     await expect(authPage.locator('#dev-mode-status')).toBeVisible({ timeout: 8000 });
     await authPage.fill('#dev-mode-password', 'wrong');
     await authPage.click('#dev-mode-toggle-btn');
@@ -471,6 +484,7 @@ test.describe('Suite-04: 设备配置', () => {
   test('DEV-036: 重启后服务恢复', async ({ authPage, navigateTo }) => {
     await navigateTo('device');
     await authPage.click('.config-tab[data-tab="dev-advanced"]');
+    await authPage.locator('#dev-restart > summary').click();
     await expect(authPage.locator('#dev-restart-btn')).toBeVisible({ timeout: 8000 });
     // 点击重启
     await authPage.click('#dev-restart-btn');
@@ -505,6 +519,7 @@ test.describe('Suite-04: 设备配置', () => {
   test('DEV-039: 修改缓存有效期', async ({ authPage, navigateTo }) => {
     await navigateTo('device');
     await authPage.click('.config-tab[data-tab="dev-advanced"]');
+    await authPage.locator('#dev-cache > summary').click();
     await authPage.waitForTimeout(500);
     await authPage.selectOption('#dev-cache-duration', '21600');
     expect(await authPage.locator('#dev-cache-duration').inputValue()).toBe('21600');
@@ -515,6 +530,7 @@ test.describe('Suite-04: 设备配置', () => {
   test('DEV-040: 清除浏览器缓存', async ({ authPage, navigateTo }) => {
     await navigateTo('device');
     await authPage.click('.config-tab[data-tab="dev-advanced"]');
+    await authPage.locator('#dev-cache > summary').click();
     await authPage.waitForTimeout(500);
     await authPage.click('[data-action="clearBrowserCache"]');
     await waitForDevice(authPage, 2000);
@@ -522,9 +538,62 @@ test.describe('Suite-04: 设备配置', () => {
 
   // ========== 场景F: 配置导入/导出（写操作） ==========
 
+  test('DEV-043A: 导出隐藏导入风险确认，切回导入仍需确认（离线）', async ({ page }) => {
+    const source = (file: string) => readFileSync(path.resolve(__dirname, '../../../web-src', file), 'utf8');
+    const backup = source('pages/device.html').match(/<details id="dev-backup"[^>]*>[\s\S]*?<\/details>/)?.[0];
+    expect(backup).toBeTruthy();
+    let requests = 0;
+    await page.route('**/*', route => { requests++; return route.abort(); });
+    await page.setContent('<!doctype html><html><body>' + backup + '</body></html>');
+    await page.addStyleTag({ content: source('css/main.css') });
+    await page.addScriptTag({ content: source('js/page-loader.js') });
+    await page.evaluate(() => {
+      const w = window as any;
+      w.AppState = {
+        registerModule(_name: string, methods: object) { Object.assign(this, methods); },
+        _ensureModalForAction: async (id: string) => w.PageLoader.mountModal(id),
+        showModal(id: string) { document.getElementById(id)!.style.display = 'flex'; },
+        hideModal(id: string) { document.getElementById(id)!.style.display = 'none'; },
+      };
+      w.apiGetFresh = async (url: string) => {
+        if (url !== '/api/config/transfer/list') throw Error('Unexpected API');
+        return { success: true, data: { files: [{ name: 'peripherals.json' }, { name: 'rule_scripts.json' }] } };
+      };
+    });
+    for (const name of ['device-config', 'device-config-transfer']) {
+      await page.addScriptTag({ content: source('modules/runtime/' + name + '.js') });
+    }
+    await page.locator('#dev-backup > summary').click();
+    const ack = page.locator('#config-transfer-ack');
+    const warning = page.locator('#config-transfer-ack-row');
+    const confirm = page.locator('#config-transfer-confirm-btn');
+    const file = page.locator('#dev-config-import-file');
+    for (const action of ['export', 'import', 'plan-export', 'import']) {
+      const importing = action === 'import';
+      if (importing) await file.setInputFiles({
+        name: 'peripherals.json', mimeType: 'application/json', buffer: Buffer.from('{"peripherals":[]}'),
+      });
+      await page.locator('#dev-config-' + action + '-btn').click();
+      await expect(page.locator('#config-transfer-modal')).toBeVisible();
+      await expect(page.locator('#config-transfer-list input:checked')).toHaveCount(action === 'export' ? 2 : 1);
+      await expect(warning).toBeVisible({ visible: importing });
+      await expect(ack).not.toBeChecked();
+      await expect(confirm).toBeEnabled({ enabled: !importing });
+      if (importing) {
+        await ack.check();
+        await expect(confirm).toBeEnabled();
+      }
+      await page.locator('#config-transfer-cancel-btn').click();
+      await expect(page.locator('#config-transfer-modal')).toBeHidden();
+      if (importing) await file.setInputFiles([]);
+    }
+    expect(requests).toBe(0);
+  });
+
   test('DEV-043: 导出按钮点击', async ({ authPage, navigateTo }) => {
     await navigateTo('device');
     await authPage.click('.config-tab[data-tab="dev-advanced"]');
+    await authPage.locator('#dev-backup > summary').click();
     await authPage.waitForTimeout(500);
     const [download] = await Promise.all([
       authPage.waitForEvent('download', { timeout: 10_000 }).catch(() => null),
@@ -539,6 +608,7 @@ test.describe('Suite-04: 设备配置', () => {
   test('DEV-044: 导入配置', async ({ authPage, navigateTo }) => {
     await navigateTo('device');
     await authPage.click('.config-tab[data-tab="dev-advanced"]');
+    await authPage.locator('#dev-backup > summary').click();
     await authPage.waitForTimeout(500);
     await expect(authPage.locator('#dev-config-import-btn')).toBeVisible();
   });
@@ -548,6 +618,7 @@ test.describe('Suite-04: 设备配置', () => {
   test('DEV-048: 最大登录尝试修改', async ({ authPage, navigateTo }) => {
     await navigateTo('device');
     await authPage.click('.config-tab[data-tab="dev-advanced"]');
+    await authPage.locator('#dev-login > summary').click();
     await authPage.fill('#dev-sec-max-attempts', '5');
     expect(await authPage.locator('#dev-sec-max-attempts').inputValue()).toBe('5');
   });
@@ -555,6 +626,7 @@ test.describe('Suite-04: 设备配置', () => {
   test('DEV-049: 锁定时间修改', async ({ authPage, navigateTo }) => {
     await navigateTo('device');
     await authPage.click('.config-tab[data-tab="dev-advanced"]');
+    await authPage.locator('#dev-login > summary').click();
     await authPage.fill('#dev-sec-lockout-time', '600');
     expect(await authPage.locator('#dev-sec-lockout-time').inputValue()).toBe('600');
   });
@@ -562,6 +634,7 @@ test.describe('Suite-04: 设备配置', () => {
   test('DEV-050: 密码强度要求切换', async ({ authPage, navigateTo }) => {
     await navigateTo('device');
     await authPage.click('.config-tab[data-tab="dev-advanced"]');
+    await authPage.locator('#dev-login > summary').click();
     await authPage.selectOption('#dev-sec-require-strong', '1');
     expect(await authPage.locator('#dev-sec-require-strong').inputValue()).toBe('1');
     await authPage.selectOption('#dev-sec-require-strong', '0');
@@ -570,6 +643,7 @@ test.describe('Suite-04: 设备配置', () => {
   test('DEV-051: 安全策略保存', async ({ authPage, navigateTo }) => {
     await navigateTo('device');
     await authPage.click('.config-tab[data-tab="dev-advanced"]');
+    await authPage.locator('#dev-login > summary').click();
     await authPage.waitForTimeout(1500);
     // 确保表单已渲染
     await expect(authPage.locator('#device-security-form')).toBeVisible();
@@ -598,6 +672,7 @@ test.describe('Suite-04: 设备配置', () => {
   test('DEV-053: 恢复出厂-输入错误', async ({ authPage, navigateTo }) => {
     await navigateTo('device');
     await authPage.click('.config-tab[data-tab="dev-advanced"]');
+    await authPage.locator('#dev-reset > summary').click();
     await authPage.waitForTimeout(500);
     await authPage.fill('#dev-factory-confirm', 'WRONG');
     await authPage.click('#dev-factory-btn');

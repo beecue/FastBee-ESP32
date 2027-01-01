@@ -6,23 +6,9 @@
 
 namespace FastBee::Camera::P4 {
 
-// Candidate profile only. The capture owner supplies exclusive, DMA-compatible
-// buffers, after resource admission. Do not also open the V4L2 H.264 device.
-class H264Encoder {
-public:
+struct CaptureProfile {
     static constexpr uint16_t Width = 640, Height = 480;
-    static constexpr uint32_t FrameBytes = Width * Height * 3U / 2U;
-
-    H264Encoder() = default;
-    H264Encoder(const H264Encoder&) = delete;
-    H264Encoder& operator=(const H264Encoder&) = delete;
-    ~H264Encoder() { stop(); }
-
-    esp_h264_err_t start() {
-        if (handle_) return ESP_H264_ERR_ARG;
-        esp_h264_enc_cfg_hw_t config{};
-        config.pic_type = ESP_H264_RAW_FMT_O_UYY_E_VYY;
-        config.res = {Width, Height};
+    static void configure(esp_h264_enc_cfg_hw_t& config) {
         config.gop = config.fps = 15;
 #if FASTBEE_HIWONDER_CAMERA_TRIAL
         // The C5 trial transports PS/RTP over Wi-Fi. Keep IDR bursts within
@@ -31,6 +17,28 @@ public:
 #else
         config.rc = {1000000, 10, 45};
 #endif
+    }
+};
+
+// The capture owner supplies exclusive, DMA-compatible buffers after
+// resource admission. Do not also open the V4L2 H.264 device.
+template<class Profile>
+class SingleH264Encoder {
+public:
+    static constexpr uint16_t Width = Profile::Width, Height = Profile::Height;
+    static constexpr uint32_t FrameBytes = Width * Height * 3U / 2U;
+
+    SingleH264Encoder() = default;
+    SingleH264Encoder(const SingleH264Encoder&) = delete;
+    SingleH264Encoder& operator=(const SingleH264Encoder&) = delete;
+    ~SingleH264Encoder() { stop(); }
+
+    esp_h264_err_t start() {
+        if (handle_) return ESP_H264_ERR_ARG;
+        esp_h264_enc_cfg_hw_t config{};
+        config.pic_type = ESP_H264_RAW_FMT_O_UYY_E_VYY;
+        config.res = {Width, Height};
+        Profile::configure(config);
         auto result = esp_h264_enc_hw_new(&config, &handle_);
         if (result == ESP_H264_ERR_OK) result = esp_h264_enc_open(handle_);
         if (result != ESP_H264_ERR_OK) stop();
@@ -71,5 +79,7 @@ public:
 private:
     esp_h264_enc_handle_t handle_ = nullptr;
 };
+
+using H264Encoder = SingleH264Encoder<CaptureProfile>;
 
 }  // namespace FastBee::Camera::P4

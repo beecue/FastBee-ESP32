@@ -6,6 +6,7 @@
 #include <ctime>
 #include <cmath>
 #include <string>
+#include <vector>
 #include "core/AudioService.h"
 #include "protocols/VoiceDeviceClient.h"
 
@@ -24,6 +25,15 @@ enum class Question { Off, Speech, Silence, Tone, Cancel, Alert, Hidden, Expire,
 static Question question = Question::Off;
 static unsigned questionLeadReads = 40;
 static bool timedPlayback;
+#if FASTBEE_JC_V3_APP
+static unsigned playbackBlocks;
+static bool observeSpeech;
+static std::vector<int16_t> observed, delayedReply;
+static void observeNextSpeech() {
+    observed.clear();
+    observeSpeech = true;
+}
+#endif
 static uint32_t psramBlock = 800000;
 static uint32_t dramFree = 100000, dramBlock = 70000, pressDuringWakeMs;
 static uint32_t stackBytes;
@@ -36,11 +46,44 @@ static bool failSave, failForget, changedBoard, issueBinding;
 static unsigned renewals, saves, renewalError, beginError;
 static std::string renewalBody, beginBody, commitBody;
 using nvs_handle_t = int;
-constexpr int NVS_READONLY = 0, NVS_READWRITE = 1, ESP_OK = 0, ESP_ERR_NVS_NOT_FOUND = 1, ESP_MAC_WIFI_STA = 0;
-static int esp_read_mac(uint8_t* mac, int) {
+constexpr int NVS_READONLY = 0, NVS_READWRITE = 1, ESP_OK = 0, ESP_ERR_NVS_NOT_FOUND = 1;
+#if FASTBEE_JC_V3_APP
+constexpr int ESP_MAC_EFUSE_FACTORY = 7;
+static bool stationMissing;
+static unsigned stopWaiting;
+static void (*refreshVoicePage)(bool playing);
+static struct {
+    int space = 64;
+    std::string stages;
+    int availableForWrite() const { return space; }
+    size_t write(const uint8_t* bytes, size_t size) {
+        // Accept one whole content-free marker per write, never PCM, answers
+        // or cross-turn identifiers. RX must be stopped before any network I/O.
+        assert(task && size <= static_cast<size_t>(space));
+        const std::string line(reinterpret_cast<const char*>(bytes), size);
+        const std::string prefix = "JC_V3_VOICE stage=";
+        assert(line.find(prefix) == 0 && line.substr(size - 2) == "\r\n");
+        const auto name = line.substr(prefix.size(), size - prefix.size() - 2);
+        assert(name == "warm" || name == "renew" || name == "begin" || name == "rx" ||
+               name == "send" || name == "reply" || name == "pa" || name == "done");
+        assert(rx == (name == "rx"));
+        stages += name + ' ';
+        return size;
+    }
+} Serial;
+#else
+constexpr int ESP_MAC_WIFI_STA = 0;
+#endif
+static int esp_read_mac(uint8_t* mac, int source) {
+#if FASTBEE_JC_V3_APP
+    assert(source == ESP_MAC_EFUSE_FACTORY);
+#else
+    assert(source == ESP_MAC_WIFI_STA);
+#endif
     memset(mac, changedBoard ? 6 : 4, 6);
     return ESP_OK;
 }
+static void esp_fill_random(uint8_t* nonce, size_t size) { memset(nonce, 2, size); }
 static int nvs_open(const char* name, int mode, nvs_handle_t* handle) {
     assert(!strcmp(name, "fb-voice"));
     *handle = mode;
@@ -89,7 +132,16 @@ static bool advanceClock;
 static uint32_t millis() { return advanceClock ? nowMs++ : nowMs; }
 static void delay(uint32_t ms) { nowMs += ms; }
 constexpr unsigned MALLOC_CAP_SPIRAM = 1, MALLOC_CAP_8BIT = 2, pdPASS = 1, WL_CONNECTED = 3;
-struct { int status() const { return online ? WL_CONNECTED : 0; } } WiFi;
+struct {
+    int status() const { return online ? WL_CONNECTED : 0; }
+#if FASTBEE_JC_V3_APP
+    uint8_t* macAddress(uint8_t* mac) const {
+        if (stationMissing) return nullptr;
+        memset(mac, 8, 6); // distinct from P4 eFuse address
+        return mac;
+    }
+#endif
+} WiFi;
 static uint32_t heap_caps_get_free_size(unsigned) { return 1024 * 1024; }
 static uint32_t heap_caps_get_largest_free_block(unsigned) { return psramBlock; }
 static void* heap_caps_malloc(size_t bytes, unsigned) {
@@ -165,6 +217,9 @@ public:
     }
     bool readFrames(int16_t* frames, size_t bytes) {
         assert(rx && task && bytes == 320);
+#if FASTBEE_JC_V3_APP
+        assert(!AudioService::instance().reserveCamera()); // local, question or wake RX
+#endif
         std::memset(frames, 1, bytes);
         auto& audio = AudioService::instance();
         if (question != Question::Off) {
@@ -240,13 +295,38 @@ public:
         else if (cancelRead) assert(audio.cancelVoiceCapture(press));
         else if (lostHold) nowMs += 1200;
         else if (reads < readsPerClip) assert(audio.holdLocalCapture(press));
-        else assert(audio.finishLocalCapture(press));
+        else {
+            assert(audio.finishLocalCapture(press));
+#if FASTBEE_JC_V3_APP
+            if (stopWaiting == 3) audio.setVoiceCardVisible(false);
+#endif
+        }
         return true;
     }
     bool writeFrames(const int16_t* frames, size_t bytes) {
         assert(!rx && task && bytes == 320);
         if (timedPlayback) nowMs += 5;
         ++writes;
+#if FASTBEE_JC_V3_APP
+        if (observeSpeech) {
+            for (size_t i = 0; i < 80; ++i) {
+                assert(frames[2 * i] == frames[2 * i + 1]);
+                observed.push_back(frames[2 * i]);
+            }
+        }
+        if (timedPlayback) {
+            // The peer's full-length test reply contains only 0x6161 samples.
+            const int full = 0x6161 * AudioService::instance().volume() / 100;
+            for (int i = 0; i < 80; ++i) {
+                const int index = (int(playbackBlocks) - 1) * 80 + i;
+                const int expected = index < 0 || index >= 320000 ? 0 :
+                    index < 320 ? full * (index + 1) / 320 : full;
+                assert(frames[2 * i] == expected && frames[2 * i + 1] == expected);
+            }
+            ++playbackBlocks;
+        }
+        if (refreshVoicePage) refreshVoicePage(true);
+#endif
         if (cancelFeedback) AudioService::instance().stopPlayback();
         if (playbackFailure) return false;
         return prompt == Prompt::Off || checkPrompt(frames);
@@ -272,11 +352,7 @@ class VoiceHttpsChannel final : public VoiceChannel {
     unsigned turn = 0, sequence = 0, received = 0;
 public:
     bool provisioned() const override { return true; }
-    bool pairingMaterial(uint8_t nonce[32], uint8_t mac[6]) override {
-        std::memset(nonce, 2, 32);
-        std::memset(mac, 4, 6);
-        return true;
-    }
+#include "pairing.inc"
     bool connect() override {
         assert(task && !rx && online);
         if (!connected) ++handshakes;
@@ -285,7 +361,14 @@ public:
         return true;
     }
     void close() override { connected = false; }
-    bool sha256(const uint8_t*, size_t, uint8_t digest[32]) override {
+    bool sha256(const uint8_t* data, size_t size, uint8_t digest[32]) override {
+        if (size == 44) {
+#if FASTBEE_JC_V3_APP
+            assert(!memcmp(data + 32, "080808080808", 12));
+#else
+            assert(!memcmp(data + 32, "040404040404", 12));
+#endif
+        }
         std::memset(digest, 9, 32);
         return true;
     }
@@ -370,7 +453,18 @@ public:
                 assert(field("X-Voice-Immediate", 1) == !nvsRecord.empty());
                 ++commits;
                 assert(field("X-Voice-Local", 1));
-                const std::string pcm = noTts ? "" : std::string(replyBytes, 'a');
+#if FASTBEE_JC_V3_APP
+                if (stopWaiting == 1) AudioService::instance().stopPlayback();
+                if (stopWaiting == 2) AudioService::instance().setVoiceCardVisible(false);
+                if (refreshVoicePage) refreshVoicePage(false);
+#endif
+                std::string pcm = noTts ? "" : std::string(replyBytes, 'a');
+#if FASTBEE_JC_V3_APP
+                if (!delayedReply.empty()) {
+                    assert(!noTts);
+                    pcm.assign(reinterpret_cast<const char*>(delayedReply.data()), delayedReply.size() * sizeof(int16_t));
+                }
+#endif
                 response = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n"
                     "X-Voice-Turn: " + std::to_string(turn) + "\r\nX-Voice-Text-Length: " + std::to_string(replyText.size()) +
                     "\r\nX-Voice-Audio-Length: " + std::to_string(pcm.size()) + "\r\nContent-Length: " +
@@ -397,13 +491,56 @@ public:
 
 #include "src/core/AudioService.cpp"
 
+#if FASTBEE_JC_V3_APP
+static size_t firstSpeechSample(const int16_t* mono, size_t count) {
+    size_t start = 0;
+    while (start < count && std::abs(int(mono[start])) < 32) ++start;
+    assert(start < count);
+    return start;
+}
+
+// Independently compute the expected signal at a fixed volume. Include
+// the silent PA prefill, last partial block and all four drain blocks.
+static void checkSpeech(const int16_t* mono, size_t count) {
+    observeSpeech = false;
+    const size_t first = firstSpeechSample(mono, count);
+    const int level = FastBee::AudioService::instance().volume();
+    assert(observed.size() == ((count + 79) / 80 + 5) * 80);
+    for (size_t i = 0; i < observed.size(); ++i) {
+        int expected = 0;
+        if (i >= 80 && i < count + 80) {
+            const size_t at = i - 80;
+            expected = mono[at] * level / 100;
+            if (at >= first && at - first < 320)
+                expected = expected * int(at - first + 1) / 320;
+        }
+        assert(observed[i] == expected);
+    }
+}
+
+static void checkVolumeChanges() {
+    FastBee::SpeechVolume speech;
+    for (int i = 1; i <= 320; ++i) assert(speech.apply(INT16_MIN, 25) == -8192 * i / 320);
+    // Increasing from 25% to full scale must not jump to full scale.
+    for (int i = 81; i <= 320; ++i) assert(speech.apply(INT16_MIN, 100) == -32768 * i / 320);
+    assert(speech.apply(INT16_MAX, 100) == INT16_MAX);
+    assert(speech.apply(INT16_MAX, 1) == 327);
+    assert(speech.apply(INT16_MIN, 0) == 0);
+    assert(speech.apply(INT16_MAX, 100) == INT16_MAX / 320);
+}
+#endif
+
 static bool checkPrompt(const int16_t* frames) {
     auto& audio = FastBee::AudioService::instance();
     const auto& clip = FastBee::kWakeReply;
     // Both slots must carry the exact built-in prompt, at the current volume.
     for (unsigned i = 0; i < 80; ++i) {
         const unsigned at = promptBlocks ? (promptBlocks - 1) * 80 + i : clip.samples;
-        const int expected = at < clip.samples ? clip.pcm[at] * audio.volume() / 100 : 0;
+        int expected = at < clip.samples ? clip.pcm[at] * audio.volume() / 100 : 0;
+#if FASTBEE_JC_V3_APP
+        static const size_t first = firstSpeechSample(clip.pcm, clip.samples);
+        if (at >= first && at - first < 320) expected = expected * int(at - first + 1) / 320;
+#endif
         assert(frames[i * 2] == expected && frames[i * 2 + 1] == expected);
     }
     nowMs += 5;
@@ -422,6 +559,9 @@ static bool checkPrompt(const int16_t* frames) {
 }
 
 int main() {
+#if FASTBEE_JC_V3_APP
+    checkVolumeChanges();
+#endif
     auto& audio = FastBee::AudioService::instance();
     using Phase = FastBee::AudioService::VoicePhase;
     char answer[256] = "old";
@@ -450,6 +590,12 @@ int main() {
     assert(!audio.prepareVoice(challenge));
     audio.configureVoice(true);
     expect(Phase::Unpaired);
+#if FASTBEE_JC_V3_APP
+    stationMissing = true;
+    assert(!audio.prepareVoice(challenge) && !challenge[0] && !allocations);
+    stationMissing = false;
+    assert(!audio.beginVoiceCapture() && !audio.capturing() && !httpWrites);
+#endif
     audio.setVoiceCardVisible(true);
     assert(!handshakes && !allocations);
     // A trial must not redeem its proof after an unsafe stack placement.
@@ -467,11 +613,29 @@ int main() {
     audio.setMuted(true);
     expect(Phase::Muted);
     audio.setMuted(false);
+#if FASTBEE_JC_V3_APP
+    assert(audio.grantLocalMic() && audio.reserveCamera() && audio.cameraReserved());
+    expect(Phase::CameraBusy);
+    assert(!audio.reserveCamera() && !audio.micPermitRemainingMs());
+    assert(!audio.grantLocalMic() && !audio.beginLocalCapture() && !audio.beginVoiceCapture());
+    audio.releaseCamera();
+    assert(!audio.cameraReserved() && !audio.beginLocalCapture());
+    expect(Phase::Ready);
+#endif
     assert(audio.grantLocalMic());
     press = audio.beginLocalCapture();
     assert(press);
+#if FASTBEE_JC_V3_APP
+    assert(!audio.reserveCamera()); // queued before the worker has started
+    observeNextSpeech();
+#endif
     audio.poll();
     assert(!begins && !uploads && writes && allocations == 1);
+#if FASTBEE_JC_V3_APP
+    assert(Serial.stages.empty()); // local loopback never announces a voice turn
+    const std::vector<int16_t> boosted(readsPerClip * 80, 0x0101 * 12);
+    checkSpeech(boosted.data(), boosted.size());
+#endif
     audio.revokeLocalMic();
     const auto before = writes;
     press = audio.beginVoiceCapture();
@@ -480,6 +644,10 @@ int main() {
     audio.poll();
     audio.voiceLabel(label, sizeof(label));
     assert(!strcmp(label,"hello") && writes > before && uploads == 1 && commits == 1);
+#if FASTBEE_JC_V3_APP
+    assert(Serial.stages == "begin rx send reply pa done ");
+    Serial.stages.clear();
+#endif
     bool textOnly = true;
     assert(audio.voicePresentation(answer, sizeof(answer), nullptr, &textOnly) == Phase::Ready && !textOnly);
     noTts = true;
@@ -490,8 +658,20 @@ int main() {
     assert(press);
     audio.poll();
     assert(writes == after && uploads == 2 && commits == 2);
+#if FASTBEE_JC_V3_APP
+    observeNextSpeech();
+#endif
     audio.poll();
     assert(writes > after && commits == 2 && !strcmp(audio.voiceDiagnostics().playback, "FALLBACK"));
+#if FASTBEE_JC_V3_APP
+    FastBee::VoiceLocalSpeech fallback;
+    fallback.prepare(FastBee::VoiceLocalSpeech::Prompt::Fallback);
+    std::vector<int16_t> decoded(observed.size());
+    const size_t decodedCount = fallback.read(decoded.data(), decoded.size());
+    checkSpeech(decoded.data(), decodedCount);
+    assert(Serial.stages == "begin rx send reply "); // no cloud PCM, even after local fallback
+    Serial.stages.clear();
+#endif
     assert(audio.voicePresentation(answer, sizeof(answer), nullptr, &textOnly) == Phase::Ready && textOnly);
     assert(std::string(answer) == replyText.substr(0, 252) + "…");
     char shortText[8];
@@ -504,6 +684,9 @@ int main() {
     audio.poll(); audio.poll();
     audio.voiceLabel(label, sizeof(label));
     assert(!allocations && !strstr(label,"hello") && uploads == 2 && ends == 1);
+#if FASTBEE_JC_V3_APP
+    assert(Serial.stages == "begin rx ");
+#endif
     cancelRead = false;
     authorize(); lostHold = true;
     press = audio.beginVoiceCapture(); assert(press);
@@ -632,8 +815,24 @@ int main() {
         readsPerClip = i == 29 ? 999 : 100;
         replyBytes = i == 29 ? 640000 : 320;
         timedPlayback = i == 29;
+#if FASTBEE_JC_V3_APP
+        playbackBlocks = 0;
+        if (i == 28) {
+            // Padding longer than the entire fade, followed by a full-scale
+            // negative onset within a block. Quiet samples must survive.
+            delayedReply.assign(913, INT16_MIN);
+            for (unsigned j = 0; j < 411; ++j) delayedReply[j] = j == 390 ? -31 : 0;
+            observeNextSpeech();
+        }
+#endif
         const auto priorWrites = writes;
         successfulTurn();
+#if FASTBEE_JC_V3_APP
+        if (i == 28) {
+            checkSpeech(delayedReply.data(), delayedReply.size());
+            delayedReply.clear();
+        }
+#endif
         if (timedPlayback) assert(writes - priorWrites == 4005);
         timedPlayback = false;
         assert(opens == singleGrant);
@@ -668,6 +867,9 @@ int main() {
         const auto priorCommits = commits, priorUploads = uploads;
         alertDuringRx = !duringPlayback;
         alertDuringTx = duringPlayback;
+#if FASTBEE_JC_V3_APP
+        Serial.stages.clear();
+#endif
         press = audio.beginVoiceCapture();
         assert(press);
         audio.poll();
@@ -679,6 +881,9 @@ int main() {
         const auto beforeAlert = writes;
         audio.poll();
         assert(writes == beforeAlert + 25 && !strcmp(audio.toneState(), "transmitted"));
+#if FASTBEE_JC_V3_APP
+        assert(Serial.stages == (duringPlayback ? "begin rx send reply pa " : "begin rx "));
+#endif
         released();
         assert(writes == beforeAlert + 25);
     }
@@ -689,8 +894,16 @@ int main() {
     for (const char* phrase : {"notice", "warning", "restored", "done"}) {
         const auto priorWrites = writes;
         assert(audio.requestPhrase(phrase) && !audio.requestPhrase(phrase));
+#if FASTBEE_JC_V3_APP
+        observeNextSpeech();
+#endif
         audio.poll();
         assert(writes > priorWrites && !strcmp(audio.toneState(), "transmitted"));
+#if FASTBEE_JC_V3_APP
+        for (const auto& clip : FastBee::kAudioPhrases)
+            if (!strcmp(clip.key, phrase)) checkSpeech(clip.pcm, clip.samples);
+        assert(!observeSpeech);
+#endif
         assert(!allocations && !rx && !task && !audio.micPermitRemainingMs());
     }
     assert(opens == priorOpens && begins == priorBegins && uploads == priorUploads);
@@ -744,13 +957,25 @@ int main() {
     assert(!audio.voiceBindingStatus().bound && !saves);
     bind(true);
     assert(!audio.prepareVoice(challenge) && saves == 1);
+#if FASTBEE_JC_V3_APP
+    Serial.stages.clear();
+    Serial.space = 3; // Congested CDC must not block an otherwise valid turn.
+#endif
     successfulTurn();
     assert(!renewals);
+#if FASTBEE_JC_V3_APP
+    assert(Serial.stages.empty());
+    Serial.space = 64;
+#endif
     const auto previousTLS = handshakes;
     // Reserve the complete 60 s turn and 20.5 s playback on a 120 s session.
     nowMs += 39500;
     successfulTurn();
     assert(renewals == 1 && saves == 1 && previousTLS + 1 == handshakes);
+#if FASTBEE_JC_V3_APP
+    assert(Serial.stages == "renew begin rx send reply pa done ");
+    Serial.stages.clear();
+#endif
     nowMs += 120001;
     audio.poll(); audio.poll();
     assert(!allocations && renewals == 1 && audio.voiceBindingStatus().bound);
@@ -766,10 +991,22 @@ int main() {
     const auto warmWrites = httpWrites;
     const auto previousReads = reads;
     const auto beforeWarmTLS = handshakes;
+#if FASTBEE_JC_V3_APP
+    // The new page can render before the monitor has finished closing.
+    assert(audio.reserveCamera());
+    audio.setVoiceCardVisible(true);
+    expect(Phase::CameraBusy);
+    assert(Serial.stages.empty() && handshakes == beforeWarmTLS && !allocations);
+    audio.releaseCamera();
+#endif
     audio.setVoiceCardVisible(true);
     audio.setVoiceCardVisible(true);
     expect(Phase::Bound);
     assert(handshakes == beforeWarmTLS + 1 && allocations == 1 && !audio.capturing());
+#if FASTBEE_JC_V3_APP
+    assert(Serial.stages == "warm ");
+    Serial.stages.clear();
+#endif
     nowMs += 15000;
     audio.poll();
     assert(!allocations);
@@ -777,6 +1014,23 @@ int main() {
     audio.setVoiceCardVisible(true);
     assert(!allocations); // bounded even across repeated page changes
     audio.setVoiceCardVisible(false);
+#if FASTBEE_JC_V3_APP
+    // The camera can also reserve its resources after dispatch but before
+    // the warm worker gets CPU time. It must not start a TLS handshake.
+    nowMs += 60001;
+    deferTLS = true;
+    audio.setVoiceCardVisible(true);
+    assert(pendingTLS && audio.reserveCamera());
+    task = true;
+    pendingTLS(tlsArg);
+    task = deferTLS = false;
+    pendingTLS = nullptr;
+    assert(Serial.stages.empty() && handshakes == beforeWarmTLS + 1);
+    audio.releaseCamera();
+    audio.setVoiceCardVisible(false);
+    audio.poll();
+    assert(!allocations);
+#endif
     nowMs += 60001;
     failStart = true;
     audio.setVoiceCardVisible(true);
@@ -885,6 +1139,12 @@ int main() {
     audio.configureVoice(false);
     assert(!allocations && audio.wakeStatus(true).enabled);
     audio.configureVoice(true);
+#if FASTBEE_JC_V3_APP
+    assert(audio.reserveCamera() && !audio.serviceWakePage(true));
+    audio.poll();
+    assert(!rx && !audio.wakePending() && !audio.beginHandsFreeCapture());
+    audio.releaseCamera();
+#endif
     audio.serviceWakePage(true);
     prompt = Prompt::Normal;
     assert(audio.setVolume(37));
@@ -1515,8 +1775,14 @@ int main() {
         question = Question::Speech;
         questionLeadReads = n == 1 ? 0 : 40;
         const auto beforeReply = writes;
+#if FASTBEE_JC_V3_APP
+        Serial.stages.clear();
+#endif
         audio.poll();
         assert(writes - beforeReply == (replyBytes / 2 + 79U) / 80U + 5U);
+#if FASTBEE_JC_V3_APP
+        assert(Serial.stages == "rx renew begin send reply pa done ");
+#endif
         assert(!rx && commits == initialCommits + n + 1);
         assert(audio.voicePresentation(answer, sizeof(answer)) == Phase::Ready && !strcmp(answer, "hello"));
         assert(!audio.serviceWakePage(true));
@@ -1541,6 +1807,79 @@ int main() {
     assert(audio.setWakeHandsFree(false) && !audio.wakeStatus().handsFree);
     assert(audio.setWakeHandsFree(true,2000) && audio.learnWakeWord("你好蜜蜂") && !audio.wakeStatus().handsFree);
     assert(audio.clearWakeWord() && wakeRecord.empty() && !allocations);
+#if FASTBEE_JC_V3_APP
+    assert(audio.requestTone() && audio.reserveCamera());
+    audio.poll();
+    assert(audio.cameraReserved() && !audio.beginVoiceCapture());
+    audio.releaseCamera();
+    for (unsigned reason : {1U, 2U, 3U}) {
+        const auto previous = commits, played = writes, uploaded = uploads;
+        stopWaiting = reason;
+        localHint = "motor-forward";
+        press = audio.beginVoiceCapture();
+        assert(press && !audio.reserveCamera());
+        audio.poll();
+        if (reason == 1) expect(Phase::Stopped);
+        audio.poll();
+        assert(commits == previous + (reason != 3) && (reason != 3 || uploads == uploaded));
+        assert(writes == played && !allocations && !audio.pendingVoiceChoice() && !audio.error());
+        assert(!audio.capturing() && audio.voiceBindingStatus().bound);
+        stopWaiting = 0;
+        localHint.clear();
+        nowMs += 2000;
+        expect(Phase::Bound);
+    }
+    // Both pages have a voice card. A positive visibility update for the
+    // destination must not inherit a late answer, playback or control offer.
+    enum class Refresh { OtherPage, NewLayout, DuringPlayback, SamePage };
+    static Refresh change;
+    for (auto next : {Refresh::OtherPage, Refresh::NewLayout, Refresh::DuringPlayback, Refresh::SamePage}) {
+        change = next;
+        audio.setVoiceCardVisible(true);
+        const auto previous = commits, played = writes;
+        const auto cloud = audio.voiceDiagnostics().cloud;
+        if (change == Refresh::NewLayout) localHint = "motor-forward";
+        refreshVoicePage = [](bool playing) {
+            auto& localAudio = FastBee::AudioService::instance();
+            if (playing != (change == Refresh::DuringPlayback) ||
+                (playing && strcmp(localAudio.toneState(), "replaying"))) return;
+            refreshVoicePage = nullptr;
+            assert(localAudio.voicePresentation(nullptr, 0) == (playing ? Phase::Speaking : Phase::Sending));
+            struct Snapshot { unsigned revision, activePageIndex; };
+            const Snapshot target{change == Refresh::NewLayout ? 8U : 7U,
+                                  change == Refresh::SamePage || change == Refresh::NewLayout ? 3U : 4U};
+            const auto* snapshot = &target;
+            struct { bool navigationOpen() const { return false; } } renderer;
+            struct { unsigned ticket = 1; } voiceControl;
+            const bool sleeping = false;
+            const char confirmationCardId[] = "";
+            unsigned voiceTurnRevision = 7, voiceTurnPage = 3, displayedTicket = 1, wakeRevision = 1, handsRevision = 1;
+            bool handsDisplayed = true;
+            const char* handsNotice = "old";
+#include "voice_page.inc"
+            const bool current = change == Refresh::SamePage;
+            assert(bool(voiceTurnRevision) == current && bool(displayedTicket) == current);
+            assert(bool(voiceControl.ticket) == current && bool(wakeRevision) == current);
+            assert(bool(handsRevision) == current && handsDisplayed == current && bool(handsNotice) == current);
+            localAudio.setVoiceCardVisible(true);
+        };
+        if (change == Refresh::SamePage) {
+            successfulTurn();
+            assert(audio.voiceDiagnostics().cloud == cloud + 1);
+        } else {
+            press = audio.beginVoiceCapture();
+            assert(press);
+            audio.poll();
+            audio.poll();
+            assert(writes == played + (change == Refresh::DuringPlayback ? 2U : 0U));
+            assert(audio.voiceDiagnostics().cloud == cloud && !audio.pendingVoiceChoice());
+            assert(!allocations && !audio.capturing() && !task && !rx && audio.voiceBindingStatus().bound);
+            expect(Phase::Bound);
+        }
+        assert(!refreshVoicePage && commits == previous + 1);
+        localHint.clear();
+    }
+#endif
     press = audio.beginVoiceCapture();
     assert(press && audio.forgetVoiceBinding());
     audio.poll();

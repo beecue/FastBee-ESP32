@@ -79,6 +79,7 @@ if (process.argv[2] === '--screen-lvgl') {
     args = ['-m', 'unittest', '-v', 'test.unit.test_screen_probe', 'test.unit.test_screen_panel_layout',
         'test.unit.test_screen_resource_snapshot',
         'test.unit.test_screen_renderer_raster.JcScreenLayoutTests.test_v3_four_page_layout',
+        'test.unit.test_screen_renderer_raster.JcScreenLayoutTests.test_v3_voice_launcher_with_runtime_disabled',
         'test.unit.test_screen_renderer_raster.ScreenRendererRasterTests',
         'test.unit.test_screen_stripe_cache', 'test.unit.test_touch_screen_interactions'];
 } else if (process.argv[2] === '--drivers' || p4Only) {
@@ -116,5 +117,12 @@ const result = spawnSync(python, args, {
 if (result.error) {
     console.error(`Unable to start Python interpreter '${python}': ${result.error.message}`);
     process.exit(1);
+}
+if (result.status === 0 && process.argv[2] !== '--screen-lvgl') {
+    const jcWeb = spawnSync(process.execPath, ['test/unit/test_camera_jc_web.cjs'], {
+        cwd: root, env, stdio: 'inherit', windowsHide: true
+    });
+    if (jcWeb.error) throw jcWeb.error;
+    if (jcWeb.status !== 0) process.exit(jcWeb.status ?? 1);
 }
 process.exit(result.status === null ? 1 : result.status);

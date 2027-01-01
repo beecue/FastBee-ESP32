@@ -22,6 +22,12 @@
         return type >= 41 && type <= 44;
     }
 
+    // Scripts name their own peripherals. Preserve a legacy ID across trigger
+    // rebuilds without treating it as a live GPIO or Modbus selection.
+    function restoreScriptTarget(block) {
+        block.querySelector('.pe-target-periph').replaceChildren(new Option('', block.dataset.scriptTarget || ''));
+    }
+
     const localAudioChoices = {
         tone: '提示音', alert: '告警音', notice: '语音 · 请注意', warning: '语音 · 检测到异常',
         restored: '语音 · 已恢复正常', done: '语音 · 操作完成'
@@ -323,7 +329,7 @@
             // Never silently replace a legacy system action with a GPIO output.
             const legacy = {7:'恢复出厂', 9:'OTA 升级', 20:'预留动作'}[actionType];
             const isAudio = isAudioAction(Number(actionType));
-            const isModbusTarget = !legacy && !isAudio && !['33', '35', '36', '37', '38', '39', '40'].includes(actionType) && data.targetPeriphId && data.targetPeriphId.indexOf('modbus:') === 0;
+            const isModbusTarget = !legacy && !isAudio && !['15', '33', '35', '36', '37', '38', '39', '40'].includes(actionType) && data.targetPeriphId && data.targetPeriphId.indexOf('modbus:') === 0;
             if (isModbusTarget && !['16', '17', '18'].includes(actionType)) actionType = '18';
             const actionTypeInt = parseInt(actionType);
             const isModbusWrite = actionTypeInt === 16 || actionTypeInt === 17;
@@ -341,7 +347,7 @@
             const isRemoteAction = isRemoteChannel || isRemoteRead;
             const isDisplayAction = (actionTypeInt === 24 || actionTypeInt === 25 || actionTypeInt === 26);
             const isOledDisplay = (actionTypeInt === 27);
-            const showPeriphGroup = !isAudio && (isRuleCtrlAction || isModbusTarget || !((actionTypeInt >= 6 && actionTypeInt <= 9) || isModbusPoll || isTriggerEvent));
+            const showPeriphGroup = !isAudio && !isScriptAction && (isRuleCtrlAction || isModbusTarget || !((actionTypeInt >= 6 && actionTypeInt <= 9) || isModbusPoll || isTriggerEvent));
             const needsValue = isModbusWrite || (!isModbusTarget && !isRuleCtrlAction && ((actionTypeInt >= 2 && actionTypeInt <= 5) || actionTypeInt === 10 || actionTypeInt === 11 || actionTypeInt === 12 || actionTypeInt === 24 || actionTypeInt === 25 || actionTypeInt === 28 || actionTypeInt === 29 || isOledDisplay || isScriptAction || isTriggerEvent || isRemoteChannel));
             const showRecv = (!isModbusTarget || isModbusWrite) && !isRuleCtrlAction && this._hasSetModeTrigger() && needsValue && !isOledDisplay && !isScriptAction && !isTriggerEvent;
             const showActionType = true;
@@ -443,12 +449,12 @@
                     '<small class="pe-help-text">只读挂载与上次操作容量，含快照年龄和质量；不是实时插卡或健康检测。以外设 ID 上报 JSON 文本属性，不记录数值历史。忙碌或目标不匹配返回失败空值；不挂载、不读写文件。</small></div>' +
                     '<div class="fb-form-group pe-rtc-control-group' + this._hiddenClass(isRtcControl) + '"><label>RTC 操作</label>' +
                     '<select class="pe-rtc-command">' + this._renderRtcCommandOptions(isRtcControl ? data.actionValue : '') + '</select>' +
-                    '<small class="pe-help-text">仅控制已配置 DS1302 的计时状态；暂停后时间停止推进。先在外设操作页设置有效日期。不校时、不修改系统时间，不接受平台值替换；不记录历史或发布数值属性。</small></div>' +
+                    '<small class="pe-help-text">仅控制已配置 DS1302 的计时状态；暂停后时间停止推进。先在外设管理的诊断窗口中设置有效日期。不校时、不修改系统时间，不接受平台值替换；不记录历史或发布数值属性。</small></div>' +
                     '<div class="fb-form-group pe-rtc-read-group' + this._hiddenClass(isRtcRead) + '"><label>RTC 日历读取</label>' +
                     '<small class="pe-help-text">只读正在计时且有效的日历，格式 YYYY-MM-DD HH:MM:SS，不含时区，不等于 UTC 或准确校时证明。勾选上报时，以外设 ID 绑定平台文本属性；暂停/无效/忙碌返回失败及空值，不沿用旧值。不写 RTC，不记录数值历史。</small></div>' +
                     '<div class="fb-form-group pe-rtc-set-group' + this._hiddenClass(isRtcSet) + '"><label>RTC 校时来源（明确选择）</label>' +
                     '<select class="pe-rtc-set-source">' + this._renderRtcSetOptions(isRtcSet ? data.actionValue : '') + '</select>' +
-                    '<small class="pe-help-text">仅复制24小时内有来源记录且未被另行改动的系统本地时间；未知、失鲜或来源变化时拒绝。请先确认时间和时区正确。本动作不请求 NTP，也不证明时间源准确；保留 RTC 暂停/运行状态，写入 24 小时制。不修改系统时间或充电，不接受平台值替换。无效 RTC 请先在外设操作页初始化；写后核验失败可能已经改时，勿盲目重试。</small></div>' +
+                    '<small class="pe-help-text">仅复制24小时内有来源记录且未被另行改动的系统本地时间；未知、失鲜或来源变化时拒绝。请先确认时间和时区正确。本动作不请求 NTP，也不证明时间源准确；保留 RTC 暂停/运行状态，写入 24 小时制。不修改系统时间或充电，不接受平台值替换。无效 RTC 请先在外设管理的诊断窗口中初始化；写后核验失败可能已经改时，勿盲目重试。</small></div>' +
                     '<div class="fb-form-group pe-action-value-group' + this._hiddenClass(showScalarValue) + '">' +
                     '<label>' + '动作参数' + '</label>' +
                     '<input type="text" class="pe-action-value" value="' + escapeHtml(scalarActionValue) + '" placeholder="' + escapeHtml(actionTypeInt === 17 && receiveChecked ? '可选：地址:$value' : isDisplayAction ? '支持 ${periphId.field} 模板（例如 ${dht_01.temperature} / ${adc.voltage}），将从传感器缓存取最新值' : '如: PWM值、闪烁间隔ms') + '"' + (receiveChecked && actionTypeInt !== 17 ? ' readonly' : '') + '>' +
@@ -473,6 +479,7 @@
             // 先恢复目标，再挂载依赖目标类型的动态面板（如 NeoPixel 与传感器）。
             var effectivePollOnly = isPollMode && isModbusPoll && !isModbusTarget;
             if (isAudio) renderAudioFields(div, actionTypeInt, data.actionValue);
+            else if (isScriptAction) div.dataset.scriptTarget = data.targetPeriphId || '';
             else if (isRtcControl || isRtcRead || isRtcSet) this._populateRtcTargetSelect(div.querySelector('.pe-target-periph'), data.targetPeriphId || '');
             else if (actionTypeInt === 39) this._populateThermostatTargetSelect(div.querySelector('.pe-target-periph'), data.targetPeriphId || '');
             else if (isSdStatus || actionTypeInt === 40) this._populateSdTargetSelect(div.querySelector('.pe-target-periph'), data.targetPeriphId || '', actionTypeInt === 40);
@@ -520,6 +527,7 @@
             }
             this._updatePeriphExecAddButtons();
             this._syncPca9685ActionFields(div);
+            if (isScriptAction) restoreScriptTarget(div);
         },
 
         _getPeriphExecBlockLimit(kind) {
@@ -819,6 +827,7 @@
             const block = this._getPeriphExecBlock('periph-exec-actions', index);
             if (!block) return;
             const actionType = parseInt(val);
+            if (actionType === 15 || block.dataset.peLazyActionType === '15') block.querySelector('.pe-target-periph').value = '';
             this._mountPeriphExecLazyActionPanel(block, actionType);
             const targetGroup = block.querySelector('.pe-target-group');
             const valueGroup = block.querySelector('.pe-action-value-group');
@@ -842,7 +851,7 @@
             const isRemoteAction = isRemoteChannel || isRemoteRead;
             // 检查当前目标是否为 Modbus 设备（与创建路径保持一致）
             const isModbusTarget = actionType !== 39 && actionType !== 40 && !isRtcControl && !isRtcRead && !isRtcSet && !isSdStatus && (block.querySelector('.pe-target-periph')?.value || '').indexOf('modbus:') === 0;
-            const showTargetGroup = !isAudioAction(actionType) && (isModbusTarget || isRuleCtrlAction || !((actionType >= 6 && actionType <= 9) || isModbusPoll || isTriggerEvent));
+            const showTargetGroup = !isAudioAction(actionType) && actionType !== 15 && (isModbusTarget || isRuleCtrlAction || !((actionType >= 6 && actionType <= 9) || isModbusPoll || isTriggerEvent));
             this._setSectionVisible(targetGroup, showTargetGroup);
             // 切换目标分组的 label 和空选项提示（规则 vs 外设）
             if (targetGroup) {
@@ -938,6 +947,7 @@
             }
             this._updatePeriphExecPanelOptions();
             this._syncPca9685ActionFields(block);
+            if (actionType === 15) restoreScriptTarget(block);
         },
 
         // ============ NeoPixel 预设灯效 ============
@@ -1700,7 +1710,7 @@
                     }
                 }
                 // 通用：非系统/规则控制动作必须有目标外设
-                var needsTarget = !(at >= 6 && at <= 9) && at !== 18 && at !== 21 && at !== 22 && at !== 23;
+                var needsTarget = !(at >= 6 && at <= 9) && at !== 15 && at !== 18 && at !== 21 && at !== 22 && at !== 23;
                 if (needsTarget && !actions[i].targetPeriphId) {
                     this._highlightFieldError(blk?.querySelector('.pe-target-periph'), '请选择执行外设', errEl);
                     return;

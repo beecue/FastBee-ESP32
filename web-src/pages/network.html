@@ -37,7 +37,8 @@
                             <span id="wifi-uptime-display" class="status-value fb-skeleton-text" aria-label="检测中"></span>
                         </div>
                     </div>
-                    <div class="fb-mt-3">
+                    <details id="wifi-diagnostics" class="fb-disclosure fb-mt-3">
+                        <summary>WiFi 信号诊断与实验工具</summary>
                         <button type="button" id="wifi-measure" class="fb-btn fb-btn-refresh">测 A 点</button>
                         <small>对比两处 WiFi 信号，每点约 30 秒</small>
                         <div id="wifi-analysis" class="fb-mt-2" style="line-height:1.6" role="status"></div>
@@ -61,7 +62,7 @@
                             <div id="wifi-csi-result" class="fb-mt-2" role="status"></div>
                         </div>
                         <!-- wifi-csi:end -->
-                    </div>
+                    </details>
                 </div>
 
                 <!-- 以太网状态面板 -->
@@ -154,50 +155,10 @@
 
             </div>
 
-            <!-- 蓝牙配网面板（仅固件支持 BLE 时显示） -->
-            <div id="ble-provision-card" class="fb-status-card fb-mb-3 fb-hidden">
-                <div class="status-header">
-                    <h3 class="status-title">蓝牙配网</h3>
-                    <button id="ble-prov-refresh-btn" class="fb-btn fb-btn-refresh" title="刷新状态">刷新</button>
-                </div>
-
-                <div class="status-grid">
-                    <div class="status-item">
-                        <span class="status-label">配网状态</span>
-                        <span id="ble-prov-state-badge" class="status-badge status-disconnected">未启动</span>
-                    </div>
-                    <div class="status-item">
-                        <span class="status-label">蓝牙名称</span>
-                        <span id="ble-prov-adv-name" class="status-value">--</span>
-                    </div>
-                    <div class="status-item">
-                        <span class="status-label">手机连接</span>
-                        <span id="ble-prov-connected" class="status-value">--</span>
-                    </div>
-                    <div class="status-item">
-                        <span class="status-label">最近配网结果</span>
-                        <span id="ble-prov-result" class="status-value">--</span>
-                    </div>
-                </div>
-
-                <div class="fb-info-box fb-info-box-tip fb-mt-3">
-                    <span>仅限未保存 WiFi 的设备。请登录自己的 WPA2 或 WPA3 热点，热点密码至少 12 字节。启动后 120 秒内按广播名称配对，发送 WiFi 名称和密码。设备最多试连 45 秒，联网后才保存，请另行核对平台上线状态。</span>
-                </div>
-                <output id="ble-prov-pairing" class="fb-hidden" aria-live="polite"></output>
-
-                <div class="message message-success fb-hidden fb-mt-3" id="ble-prov-success"></div>
-                <div class="message message-error fb-hidden fb-mt-3" id="ble-prov-error"></div>
-
-                <div class="fb-mt-3 u-action-row">
-                    <button type="button" id="ble-prov-start-btn" class="fb-btn fb-btn-primary fb-btn-compact">启动蓝牙配网</button>
-                    <button type="button" id="ble-prov-stop-btn" class="fb-btn fb-btn-secondary fb-btn-compact u-ml-8">停止</button>
-                </div>
-            </div>
-
-            <div class="config-tabs" role="tablist">
-                <div class="config-tab active" data-tab="base" role="tab" aria-selected="true" aria-controls="base" tabindex="0">基本配置</div>
-                <div class="config-tab" data-tab="ap-config" role="tab" aria-selected="false" aria-controls="ap-config" tabindex="-1">热点配置</div>
-                <div class="config-tab" data-tab="advance" role="tab" aria-selected="false" aria-controls="advance" tabindex="-1">高级配置</div>
+            <div class="config-tabs" role="tablist" aria-label="网络配置">
+                <div class="config-tab active" data-tab="base" role="tab" aria-selected="true" aria-controls="base" tabindex="0">连接网络</div>
+                <div class="config-tab" data-tab="ap-config" role="tab" aria-selected="false" aria-controls="ap-config" tabindex="-1">设备热点</div>
+                <div class="config-tab" data-tab="advance" role="tab" aria-selected="false" aria-controls="advance" tabindex="-1">IP 与连接设置</div>
             </div>
 
             <!-- 基本配置 -->
@@ -217,9 +178,9 @@
                     <div class="config-form-column">
                         <!-- WiFi选择按钮（仅WiFi模式显示） -->
                         <div id="wifi-scan-group" class="fb-form-group">
-                            <label>选网与信道分布</label>
-                            <button id="wifi-scan-btn" type="button" style="min-height:38px;" class="fb-btn fb-btn-refresh">
-                                选择Wifi网络
+                            <label for="wifi-scan-btn">附近的 WiFi</label>
+                            <button id="wifi-scan-btn" type="button" class="fb-btn fb-btn-secondary">
+                                扫描并选择 WiFi
                             </button>
                             <template id="wifi-chart">
                                 <div style="font-size:12px;padding:8px">
@@ -241,16 +202,15 @@
                             <div class="fb-form-group">
                                 <label for="wifi-mode">网络模式</label>
                                 <select id="wifi-mode" class="">
-                                    <option value="0" selected>仅客户端模式 (STA)
-                                    </option>
-                                    <option value="1">仅热点模式 (AP)</option>
+                                    <option value="0" selected>连接路由器 (STA)</option>
+                                    <option value="1">仅开启设备热点 (AP)</option>
                                 </select>
                             </div>
 
                             <div class="fb-form-group">
                                 <label for="wifi-ssid">WiFi名称</label>
                                 <input type="text" id="wifi-ssid" class=""
-                                    placeholder="输入WiFi名称">
+                                    placeholder="扫描选择或手动输入">
                             </div>
                         </div>
 
@@ -266,7 +226,7 @@
                             </div>
 
                             <div class="fb-form-group">
-                                <label for="wifi-password">密码</label>
+                                <label for="wifi-password">WiFi 密码</label>
                                 <input type="password" id="wifi-password" class=""
                                     placeholder="输入WiFi密码">
                             </div>
@@ -464,7 +424,7 @@
             <div id="advance" class="config-content" role="tabpanel">
                 <form id="advanced-form" class="fb-form">
                     <!-- IP配置 -->
-                    <h4 class="fb-section-title">静态IP配置</h4>
+                    <h4 class="fb-section-title">IP 地址</h4>
                     <div class="config-form-grid">
                         <div class="config-form-column">
                             <div class="fb-form-group">
@@ -513,7 +473,7 @@
 
                     <!-- 域名配置 -->
                     <div id="domain-config-section">
-                        <h4 class="fb-section-title-mt">域名配置</h4>
+                        <h4 class="fb-section-title-mt">本地域名</h4>
                         <div class="config-form-grid">
                             <div class="config-form-column">
                                 <div class="fb-form-group">
@@ -580,6 +540,47 @@
                     </div>
                 </form>
             </div>
+
+            <!-- 蓝牙配网面板（仅固件支持 BLE 时显示） -->
+            <div id="ble-provision-card" class="fb-status-card fb-mt-3 fb-hidden">
+                <div class="status-header">
+                    <h3 class="status-title">蓝牙配网</h3>
+                    <button id="ble-prov-refresh-btn" class="fb-btn fb-btn-refresh" title="刷新状态">刷新</button>
+                </div>
+
+                <div class="status-grid">
+                    <div class="status-item">
+                        <span class="status-label">配网状态</span>
+                        <span id="ble-prov-state-badge" class="status-badge status-disconnected">未启动</span>
+                    </div>
+                    <div class="status-item">
+                        <span class="status-label">蓝牙名称</span>
+                        <span id="ble-prov-adv-name" class="status-value">--</span>
+                    </div>
+                    <div class="status-item">
+                        <span class="status-label">手机连接</span>
+                        <span id="ble-prov-connected" class="status-value">--</span>
+                    </div>
+                    <div class="status-item">
+                        <span class="status-label">最近配网结果</span>
+                        <span id="ble-prov-result" class="status-value">--</span>
+                    </div>
+                </div>
+
+                <div class="fb-info-box fb-info-box-tip fb-mt-3">
+                    <span>仅限未保存 WiFi 的设备。请登录自己的 WPA2 或 WPA3 热点，热点密码至少 12 字节。启动后 120 秒内按广播名称配对，发送 WiFi 名称和密码。设备最多试连 45 秒，联网后才保存，请另行核对平台上线状态。</span>
+                </div>
+                <output id="ble-prov-pairing" class="fb-hidden" aria-live="polite"></output>
+
+                <div class="message message-success fb-hidden fb-mt-3" id="ble-prov-success"></div>
+                <div class="message message-error fb-hidden fb-mt-3" id="ble-prov-error"></div>
+
+                <div class="fb-mt-3 u-action-row">
+                    <button type="button" id="ble-prov-start-btn" class="fb-btn fb-btn-primary fb-btn-compact">启动蓝牙配网</button>
+                    <button type="button" id="ble-prov-stop-btn" class="fb-btn fb-btn-secondary fb-btn-compact u-ml-8">停止</button>
+                </div>
+            </div>
+            <!-- 蓝牙配网面板结束 -->
         </div>
     </div>
 </div>

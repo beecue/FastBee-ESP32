@@ -36,6 +36,8 @@
 #endif
 #if FASTBEE_ENABLE_CAMERA
 #include "CameraRoutes.h"
+#elif FASTBEE_JC_V3_GB
+#include "JcGbRoutes.h"
 #endif
 #include "network/handlers/HandlerUtils.h"
 #if FASTBEE_ENABLE_SCREEN_UI
@@ -176,7 +178,7 @@ void FeatureRouteHandler::setupRoutes(AsyncWebServer* server) {
     robotRoute("/api/robot/sensors", RobotRequest::SaveSensors, true);
 #endif
 #endif
-#if FASTBEE_ENABLE_CAMERA
+#if FASTBEE_ENABLE_CAMERA || FASTBEE_JC_V3_GB
     auto cameraGet = [this, server](const char* path, const char* action) {
         server->on(path, HTTP_GET, [this, action](AsyncWebServerRequest* request) {
             if (ctx->requireAuth(request)) FastBee::Camera::channelRequest(*ctx, request, action);

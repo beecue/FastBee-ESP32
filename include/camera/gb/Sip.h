@@ -76,7 +76,7 @@ struct Sip {
         return true;
     }
 
-    bool parse(Text data) {
+    bool parse(Text data, bool javaQuery = false) {
         *this = {};
         if (data.size() > MaxBytes || data.find('\0') != data.npos) return false;
         auto line = [&](Text& text) {
@@ -143,9 +143,18 @@ struct Sip {
         if (call.empty() || call.size() > 96 || call.find_first_of(" ,;") != call.npos ||
             via.size() > 192 || via.substr(0, 12) != "SIP/2.0/UDP " || via.find(',') != via.npos ||
             from.empty() || to.empty() || from.size() > 160 || to.size() > 160 ||
-            !parameter(via, "branch", branch) || branch.substr(0, 7) != "z9hG4bK" ||
+            !parameter(via, "branch", branch) ||
             !parameter(from, "tag", fromTag) || fromTag.empty() ||
             !parameter(to, "tag", toTag)) return false;
+        if (branch.substr(0, 7) != "z9hG4bK") {
+#if FASTBEE_JC_V3_GB
+            if (!javaQuery || status || method != "MESSAGE" ||
+                (branch != "ViaDeviceInfoBranch" && branch != "ViaCatalogBranch")) return false;
+#else
+            (void)javaQuery;
+            return false;
+#endif
+        }
         return !bytes || !type.empty();
     }
 };

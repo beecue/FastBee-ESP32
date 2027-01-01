@@ -112,6 +112,16 @@
       "skipReason": "仅检查拒绝空对象，不修改配置、不发起控制"
     },
     {
+      "name": "jc-monitor-reject-empty-request",
+      "type": "capability-optional",
+      "method": "POST",
+      "path": "/api/screen-panel/monitor",
+      "body": "{}",
+      "allowedStatuses": [400, 403, 404, 409],
+      "skipSoak": true,
+      "skipReason": "只验证缺少查看标识的请求会被拒绝，不申请或获取图像"
+    },
+    {
       "name": "camera-capabilities",
       "type": "capability-optional",
       "method": "GET",

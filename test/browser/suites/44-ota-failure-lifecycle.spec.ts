@@ -22,6 +22,7 @@ test.beforeEach(async({page})=>{
 test('OTA setup preserves shared notification helper and binds save once',async({page})=>{
   await page.evaluate(()=>{const a=(window as any).AppState;a.setupDeviceOta();a.setupDeviceOta();});
   expect(await page.evaluate(()=>(window as any).AppState._showMessage===(window as any).originalMessage)).toBe(true);
+  await page.locator('#ota-platform > summary').click();
   await page.locator('#ota-config-save-btn').click();
   expect(await page.evaluate(()=>(window as any).calls.length)).toBe(1);
 });

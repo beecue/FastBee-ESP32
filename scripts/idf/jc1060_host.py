@@ -103,6 +103,15 @@ def adapt_clock(source, substitute):
 """ + line)
 
 
+def retain_board_transport(source, substitute):
+    # The framework owns the C6 link from boot. Stopping the last Wi-Fi
+    # interface must still deinit Wi-Fi and clear its RAM ack, but tearing
+    # down SDIO here would abandon a live peer with pending packets.
+    return substitute(source, """  if (!hosted_ble_active) {
+    return hostedDeinit();""", """  if (!hosted_ble_active) {
+    return hosted_initialized;""")
+
+
 def adapt_sdio(source):
     # Pin the LF-normalized 2.12.3 source *after* removing the slave reset path.
     if hashlib.sha256(source.encode()).hexdigest() != "321b4ad076a087b15f885570028f05be36a27245c18b5b453733177ceabc09c2":
@@ -187,6 +196,7 @@ def stage(work):
       return false;
     hosted_initialized = true;
     rejected = false;""")
+    source = retain_board_transport(source, hosted.substitute)
     hal.write_text(source, encoding="utf8")
     return {p.relative_to(work).as_posix(): entry.sha(p) for p in [hal, wifi, *entry.files(folder)]}
 

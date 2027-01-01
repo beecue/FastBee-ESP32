@@ -2,13 +2,12 @@
 <div id="device-page" class="page page-layout-flat">
     <div class="fb-card">
         <div class="fb-card-body">
-            <div class="config-tabs" role="tablist" aria-label="设备配置分区">
-                <div class="config-tab active" data-tab="dev-basic" role="tab" aria-selected="true" aria-controls="dev-basic" tabindex="0">基本信息
-                </div>
-                <div class="config-tab" data-tab="dev-ntp" role="tab" aria-selected="false" aria-controls="dev-ntp" tabindex="-1">NTP时间</div>
-                <div class="config-tab" data-tab="dev-mcp" role="tab" aria-selected="false" aria-controls="dev-mcp" tabindex="-1">MCP配置</div>
-                <div class="config-tab" data-tab="dev-ota" role="tab" aria-selected="false" aria-controls="dev-ota" tabindex="-1">OTA升级</div>
-                <div class="config-tab" data-tab="dev-advanced" role="tab" aria-selected="false" aria-controls="dev-advanced" tabindex="-1">高级配置</div>
+            <div class="config-tabs" role="tablist" aria-label="系统设置分区">
+                <div class="config-tab active" data-tab="dev-basic" role="tab" aria-selected="true" aria-controls="dev-basic" tabindex="0">设备信息</div>
+                <div class="config-tab" data-tab="dev-ntp" role="tab" aria-selected="false" aria-controls="dev-ntp" tabindex="-1">时间同步</div>
+                <div class="config-tab" data-tab="dev-mcp" role="tab" aria-selected="false" aria-controls="dev-mcp" tabindex="-1">AI 助手</div>
+                <div class="config-tab" data-tab="dev-ota" role="tab" aria-selected="false" aria-controls="dev-ota" tabindex="-1">固件升级</div>
+                <div class="config-tab" data-tab="dev-advanced" role="tab" aria-selected="false" aria-controls="dev-advanced" tabindex="-1">维护</div>
             </div>
 
             <!-- 基本信息 tab -->
@@ -22,7 +21,7 @@
                             </h4>
                         </div>
                         <div class="fb-card-body fb-panel-body">
-                            <div class="fb-flex-wrap-off">
+                            <div class="u-flex-wrap-gap">
                                 <div class="u-flex-1-min-280">
                                     <table class="fb-table fb-table--fluid fb-w-full fb-fs-13">
                                         <tbody>
@@ -35,7 +34,7 @@
                                                 <td id="dev-sys-cpu">--</td>
                                             </tr>
                                             <tr>
-                                                <td class="u-text-secondary">空闲堆栈</td>
+                                                <td class="u-text-secondary">可用内存</td>
                                                 <td id="dev-sys-heap">--</td>
                                             </tr>
                                         </tbody>
@@ -124,7 +123,7 @@
                     <div class="fb-card-header fb-panel-header u-header-between-wrap">
                         <h4 class="fb-panel-title"><span>当前时间</span></h4>
                         <button id="dev-time-refresh-btn" class="fb-btn fb-btn-sm fb-btn-refresh">
-                            <span>刷新</span>
+                            <span>立即同步</span>
                         </button>
                     </div>
                     <div class="fb-card-body fb-panel-body">
@@ -154,19 +153,19 @@
                     <div class="config-form-grid">
                         <div class="config-form-column">
                             <div class="fb-form-group">
-                                <label for="dev-ntp-enable">NTP同步</label>
+                                <label for="dev-ntp-enable">自动同步 (NTP)</label>
                                 <select id="dev-ntp-enable" class="">
                                     <option value="1" selected>启用</option>
                                     <option value="0">禁用</option>
                                 </select>
                             </div>
                             <div class="fb-form-group">
-                                <label for="dev-ntp-server1">NTP服务器1</label>
+                                <label for="dev-ntp-server1">首选时间服务器</label>
                                 <input type="text" id="dev-ntp-server1" class=""
                                     placeholder="pool.ntp.org">
                             </div>
                             <div class="fb-form-group">
-                                <label for="dev-ntp-server2">NTP服务器2</label>
+                                <label for="dev-ntp-server2">备用时间服务器</label>
                                 <input type="text" id="dev-ntp-server2" class=""
                                     placeholder="time.nist.gov">
                             </div>
@@ -218,8 +217,8 @@
                 <!-- 分片加载失败时保留一个可用的本地升级入口 -->
                 <div id="dev-ota-inline-panel" class="fb-panel">
                     <div class="fb-card-body" style="padding:14px 18px">
-                        <h4 class="dev-mode-section-title"><span>固件升级</span></h4>
-                        <p class="dev-mode-section-desc">选择 .bin 固件文件后点击上传，升级过程中请勿断电。</p>
+                        <h4 class="fb-panel-title"><span>本地上传升级</span></h4>
+                        <p class="dev-mode-section-desc">请先备份配置，选择与硬件匹配的应用固件 .bin。上传期间请勿断电或关闭页面。</p>
                         <p id="dev-ota-capability-hint" class="is-hidden u-fs-12" style="color:var(--warning-text,#ad6800)"></p>
                         <div class="file-input-wrapper u-mb-10">
                             <label class="fb-btn fb-btn-secondary fb-btn-compact" for="dev-ota-file">选择文件</label>
@@ -241,168 +240,118 @@
 
             <!-- 高级配置 tab -->
             <div id="dev-advanced" class="config-content" role="tabpanel">
-                <!-- 系统操作区 -->
-                <div class="u-flex-wrap-gap-20" style="margin-bottom:16px">
-                    <!-- 开发环境功能 -->
-                    <div class="fb-panel u-flex-1-min-280 dev-developer-panel">
-                        <div class="fb-card-body" style="padding:14px 18px">
-                            <h4 class="dev-mode-section-title">
-                                <span>开发环境功能</span>
-                                <strong id="dev-mode-status" style="margin-left:8px;font-size:13px">--</strong>
-                            </h4>
-                            <p class="dev-mode-section-desc">禁用后，外设配置、外设执行和 Modbus 子设备的新增、删除、编辑、映射入口将不可用。</p>
-                            <div style="display:flex;align-items:center;gap:8px;flex-wrap:nowrap">
-                                <input type="password" id="dev-mode-password" class="u-input-w-100" placeholder="请输入密码">
-                                <button id="dev-mode-toggle-btn" type="button" class="fb-btn fb-btn-warning fb-btn-compact">
-                                    <span>禁用开发环境</span>
-                                </button>
-                            </div>
-                        </div>
+                <h4 class="fb-panel-title">配置与维护</h4>
+                <details id="dev-backup" class="fb-disclosure">
+                    <summary>备份与迁移</summary>
+                    <p class="dev-mode-section-desc">相互依赖的配置请一起选择。换板前建议先保留一份原始备份。</p>
+                    <div class="u-flex-wrap-gap u-mb-10">
+                        <button id="dev-config-export-btn" type="button" class="fb-btn fb-btn-primary fb-btn-compact">原始备份</button>
+                        <button id="dev-config-plan-export-btn" type="button" class="fb-btn fb-btn-secondary fb-btn-compact">导出可复用方案</button>
                     </div>
+                    <div class="file-input-wrapper u-mb-10">
+                        <label class="fb-btn fb-btn-secondary fb-btn-compact" for="dev-config-import-file">选择文件</label>
+                        <input type="file" id="dev-config-import-file" accept="application/json,.json" class="is-hidden" multiple>
+                        <button id="dev-config-import-btn" type="button" class="fb-btn fb-btn-secondary fb-btn-compact">导入配置</button>
+                        <span id="dev-config-transfer-status" role="status" class="file-name-display">未选择文件</span>
+                    </div>
+                    <p class="dev-mode-section-desc">换板时，选择上方文件后点击「换板接线迁移」。保留逻辑 ID，所有外设和规则停用，预检后等待下次重启应用。</p>
+                    <div class="u-flex-wrap-gap">
+                        <button id="dev-config-board-migration-btn" type="button" class="fb-btn fb-btn-secondary fb-btn-compact">换板接线迁移</button>
+                        <button id="dev-config-migration-status-btn" type="button" class="fb-btn fb-btn-secondary fb-btn-compact">迁移状态</button>
+                        <button id="dev-config-migration-discard-btn" type="button" class="fb-btn fb-btn-secondary fb-btn-compact">处理暂存</button>
+                    </div>
+                </details>
 
-                    <!-- 设备重启 -->
-                    <div class="fb-panel u-flex-1-min-280">
-                        <div class="fb-card-body" style="padding:14px 18px">
-                            <h4 class="dev-mode-section-title">
-                                <span>重启设备</span>
-                            </h4>
-                            <p class="dev-mode-section-desc">重启设备将会断开所有连接，配置数据将保留。</p>
-                            <div style="display:flex;align-items:center;gap:8px;flex-wrap:nowrap">
-                                <label style="font-size:12px;white-space:nowrap">延迟：</label>
-                                <select id="dev-restart-delay">
-                                    <option value="1">1秒</option>
-                                    <option value="3" selected>3秒</option>
-                                    <option value="5">5秒</option>
-                                    <option value="10">10秒</option>
-                                </select>
-                                <button id="dev-restart-btn" type="button" class="fb-btn fb-btn-warning fb-btn-compact">
-                                    <span>立即重启</span>
-                                </button>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-            
-                <!-- 数据管理区 -->
-                <div class="u-flex-wrap-gap-20">
-                    <!-- 缓存管理 -->
-                    <div class="fb-panel u-flex-1-min-280">
-                        <div class="fb-card-body" style="padding:14px 18px">
-                            <h4 class="dev-mode-section-title">
-                                <span>缓存管理</span>
-                            </h4>
-                            <p class="dev-mode-section-desc">设置浏览器缓存JS/CSS资源的有效期，修改后新请求生效。</p>
-                            <div style="display:flex;align-items:center;gap:8px;flex-wrap:nowrap">
-                                <label style="font-size:12px;white-space:nowrap">有效期：</label>
-                                <select id="dev-cache-duration">
-                                    <option value="3600">1小时</option>
-                                    <option value="21600">6小时</option>
-                                    <option value="43200">12小时</option>
-                                    <option value="86400" selected>24小时</option>
-                                    <option value="172800">48小时</option>
-                                    <option value="259200">72小时</option>
-                                </select>
-                                <button type="button" class="fb-btn fb-btn-warning fb-btn-compact" data-action="saveCacheDuration">
-                                    <span>保存</span>
-                                </button>
-                                <button type="button" class="fb-btn fb-btn-warning fb-btn-compact" data-action="clearBrowserCache">
-                                    <span>清除缓存</span>
-                                </button>
-                            </div>
-                        </div>
-                    </div>
-            
-                    <!-- 配置导入/导出 -->
-                    <div class="fb-panel u-flex-1-min-280">
-                        <div class="fb-card-body" style="padding:14px 18px">
-                            <h4 class="dev-mode-section-title">
-                                <span>配置导入/导出</span>
-                            </h4>
-                            <p style="margin:0 0 6px;font-size:12px;color:var(--text-secondary)">选择需要导入或导出的配置文件。</p>
-                            <p style="margin:0 0 10px;font-size:11px;color:var(--text-tertiary,--text-secondary);opacity:0.8">相互依赖的配置请一起选择。换板时使用接线迁移：保留逻辑ID，所有外设和规则停用，预检后等待下次重启应用。</p>
-                            <div class="file-input-wrapper u-mb-10">
-                                <label class="fb-btn fb-btn-secondary fb-btn-compact" for="dev-config-import-file">
-                                    <span>选择文件</span>
-                                </label>
-                                <input type="file" id="dev-config-import-file" accept="application/json,.json" class="is-hidden" multiple>
-                                <button id="dev-config-import-btn" type="button" class="fb-btn fb-btn-warning fb-btn-compact">
-                                    <span>导入</span>
-                                </button>
-                                <button id="dev-config-export-btn" type="button" class="fb-btn fb-btn-warning fb-btn-compact">
-                                    <span>原始备份</span>
-                                </button>
-                                <button id="dev-config-plan-export-btn" type="button" class="fb-btn fb-btn-secondary fb-btn-compact">导出可复用方案</button>
-                                <button id="dev-config-board-migration-btn" type="button" class="fb-btn fb-btn-secondary fb-btn-compact">换板接线迁移</button>
-                                <span id="dev-config-transfer-status" class="file-name-display">--</span>
-                                <button id="dev-config-migration-status-btn" type="button" class="fb-btn fb-btn-secondary fb-btn-compact">迁移状态</button>
-                                <button id="dev-config-migration-discard-btn" type="button" class="fb-btn fb-btn-secondary fb-btn-compact">处理暂存</button>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-
-                <!-- 底部区域：安全策略（左） + 恢复出厂设置（右） -->
-                <div class="u-flex-wrap-gap-20" style="margin-top:16px">
-                    <!-- 安全策略（左侧） -->
-                    <div class="fb-panel u-flex-1-min-280">
-                        <div class="fb-card-body" style="padding:14px 18px">
-                            <h4 id="dev-sec-title" class="dev-mode-section-title">
-                                <span>安全策略</span>
-                            </h4>
-                            <form id="device-security-form" class="fb-form" style="margin:0">
-                                <div class="config-form-grid">
-                                    <div class="config-form-column">
-                                        <div class="fb-form-group">
-                                            <label for="dev-sec-max-attempts">最大登录尝试次数</label>
-                                            <input type="number" id="dev-sec-max-attempts" min="1" max="10" value="5">
-                                        </div>
-                                        <div class="fb-form-group">
-                                            <label for="dev-sec-lockout-time">锁定时长（秒）</label>
-                                            <input type="number" id="dev-sec-lockout-time" min="60" max="3600" value="300" step="60">
-                                        </div>
-                                    </div>
-                                    <div class="config-form-column">
-                                        <div class="fb-form-group">
-                                            <label for="dev-sec-min-pwd-len">最小密码长度</label>
-                                            <input type="number" id="dev-sec-min-pwd-len" min="4" max="32" value="6">
-                                        </div>
-                                        <div class="fb-form-group">
-                                            <label for="dev-sec-require-strong">要求强密码</label>
-                                            <select id="dev-sec-require-strong">
-                                                <option value="0" selected>禁用</option>
-                                                <option value="1">启用</option>
-                                            </select>
-                                        </div>
-                                    </div>
+                <details id="dev-login" class="fb-disclosure">
+                    <summary id="dev-sec-title">登录安全</summary>
+                    <form id="device-security-form" class="fb-form" style="margin:0">
+                        <div class="config-form-grid">
+                            <div class="config-form-column">
+                                <div class="fb-form-group">
+                                    <label for="dev-sec-max-attempts">最大登录尝试次数</label>
+                                    <input type="number" id="dev-sec-max-attempts" min="1" max="10" value="5">
                                 </div>
-                                <div class="message message-success is-hidden u-mt-15" id="dev-sec-success">安全策略保存成功！</div>
-                                <div class="u-mt-15 device-form-actions">
-                                    <button type="submit" class="fb-btn fb-btn-primary fb-btn-action fb-btn-action-wide">
-                                        <span>保存安全策略</span>
-                                    </button>
+                                <div class="fb-form-group">
+                                    <label for="dev-sec-lockout-time">锁定时长（秒）</label>
+                                    <input type="number" id="dev-sec-lockout-time" min="60" max="3600" value="300" step="60">
                                 </div>
-                            </form>
-                        </div>
-                    </div>
-
-                    <!-- 恢复出厂设置（右侧） -->
-                    <div class="fb-panel u-flex-1-min-280">
-                        <div class="fb-card-body" style="padding:14px 18px">
-                            <h4 id="dev-sys-factory-title" style="margin:0 0 8px;font-size:13px;font-weight:600;color:var(--danger)">
-                                <span>恢复出厂设置</span>
-                            </h4>
-                            <p style="margin:0 0 10px;font-size:12px;color:var(--danger);font-weight:500">警告：此操作将清除所有用户配置和数据，恢复到出厂默认状态！</p>
-                            <div class="factory-reset-actions">
-                                <label style="font-size:12px;white-space:nowrap">输入“RESET”确认：</label>
-                                <input type="text" id="dev-factory-confirm" class="factory-reset-input" placeholder="RESET" autocomplete="off">
-                                <input type="password" id="dev-factory-password" class="factory-reset-input" placeholder="当前账户密码" autocomplete="current-password">
-                                <button id="dev-factory-btn" type="button" class="fb-btn fb-btn-danger fb-btn-compact">
-                                    <span>恢复出厂设置</span>
-                                </button>
+                            </div>
+                            <div class="config-form-column">
+                                <div class="fb-form-group">
+                                    <label for="dev-sec-min-pwd-len">最小密码长度</label>
+                                    <input type="number" id="dev-sec-min-pwd-len" min="4" max="32" value="6">
+                                </div>
+                                <div class="fb-form-group">
+                                    <label for="dev-sec-require-strong">要求强密码</label>
+                                    <select id="dev-sec-require-strong">
+                                        <option value="0" selected>禁用</option>
+                                        <option value="1">启用</option>
+                                    </select>
+                                </div>
                             </div>
                         </div>
+                        <div class="message message-success is-hidden u-mt-15" id="dev-sec-success">安全策略保存成功！</div>
+                        <div class="u-mt-15 device-form-actions">
+                            <button type="submit" class="fb-btn fb-btn-primary fb-btn-action fb-btn-action-wide">
+                                <span>保存安全策略</span>
+                            </button>
+                        </div>
+                    </form>
+                </details>
+
+                <details id="dev-developer" class="fb-disclosure dev-developer-panel">
+                    <summary>开发模式 <strong id="dev-mode-status" class="u-fs-13">--</strong></summary>
+                    <p class="dev-mode-section-desc">禁用后，外设管理、自动化和 Modbus 子设备的新增、删除、编辑、映射入口将不可用。</p>
+                    <div class="u-flex-wrap-gap">
+                        <input type="password" id="dev-mode-password" class="u-input-w-100" aria-label="当前账户密码" placeholder="当前账户密码" autocomplete="current-password">
+                        <button id="dev-mode-toggle-btn" type="button" class="fb-btn fb-btn-secondary fb-btn-compact">禁用开发环境</button>
                     </div>
-                </div>
+                </details>
+
+                <details id="dev-cache" class="fb-disclosure">
+                    <summary>浏览器缓存</summary>
+                    <p class="dev-mode-section-desc">设置网页资源的缓存时间，保存后对新请求生效。</p>
+                    <div class="u-flex-wrap-gap">
+                        <label for="dev-cache-duration">有效期</label>
+                        <select id="dev-cache-duration">
+                            <option value="3600">1小时</option>
+                            <option value="21600">6小时</option>
+                            <option value="43200">12小时</option>
+                            <option value="86400" selected>24小时</option>
+                            <option value="172800">48小时</option>
+                            <option value="259200">72小时</option>
+                        </select>
+                        <button type="button" class="fb-btn fb-btn-primary fb-btn-compact" data-action="saveCacheDuration">保存</button>
+                        <button type="button" class="fb-btn fb-btn-secondary fb-btn-compact" data-action="clearBrowserCache">清除缓存</button>
+                    </div>
+                </details>
+
+                <h4 class="fb-panel-title fb-mt-3">需要确认的操作</h4>
+                <details id="dev-restart" class="fb-disclosure">
+                    <summary>重启设备</summary>
+                    <p class="dev-mode-section-desc">重启会暂时断开所有连接，保留已保存的配置。</p>
+                    <div class="u-flex-wrap-gap">
+                        <label for="dev-restart-delay">重启延迟</label>
+                        <select id="dev-restart-delay">
+                            <option value="1">1秒</option>
+                            <option value="3" selected>3秒</option>
+                            <option value="5">5秒</option>
+                            <option value="10">10秒</option>
+                        </select>
+                        <button id="dev-restart-btn" type="button" class="fb-btn fb-btn-secondary fb-btn-compact">重启设备</button>
+                    </div>
+                </details>
+
+                <details id="dev-reset" class="fb-disclosure">
+                    <summary id="dev-sys-factory-title" class="u-text-danger">恢复出厂设置</summary>
+                    <p class="u-text-danger u-fs-13 u-mb-10">将清除所有用户配置和数据，恢复到出厂默认状态。请先备份。</p>
+                    <div class="factory-reset-actions">
+                        <label for="dev-factory-confirm">输入 RESET 确认</label>
+                        <input type="text" id="dev-factory-confirm" class="factory-reset-input" placeholder="RESET" autocomplete="off">
+                        <input type="password" id="dev-factory-password" class="factory-reset-input" placeholder="当前账户密码" aria-label="当前账户密码" autocomplete="current-password">
+                        <button id="dev-factory-btn" type="button" class="fb-btn fb-btn-danger fb-btn-compact">恢复出厂设置</button>
+                    </div>
+                </details>
             </div>
         </div>
     </div>

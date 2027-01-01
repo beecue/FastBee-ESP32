@@ -15,6 +15,7 @@ const {
     PROTOCOL_TAB_CAPABILITY_REQUIREMENTS,
     capabilitiesFromBuildFlags,
     capabilityRuleSatisfied,
+    resolveWebBuildContext,
     shouldIncludeMenu,
     shouldIncludeAsset
 } = require('./web-profile');
@@ -349,6 +350,10 @@ function verifyCase({ environment, expected, buildFlags, expectedRequestConcurre
     }
 
     const peripheralHtml = readGzipText('pages/peripheral.html');
+    const { definitions } = resolveWebBuildContext({ environment, buildFlags, argv: [] });
+    assert.strictEqual(peripheralHtml.includes('id="peripheral-resources-btn"'),
+        definitions.FASTBEE_BOARD_JC1060P470C !== '1',
+        `${environment}: resource snapshot availability`);
     const bindings = peripheralHtml.indexOf('id="robot-axes"');
     const hasAxes = ['dcMotor', 'pcnt', 'pidControl'].some(key => manifest.compiledCapabilities[key]);
     assert.strictEqual(bindings >= 0, hasAxes, environment + ': robot axes require a compiled driver');
@@ -456,6 +461,9 @@ function verifyCase({ environment, expected, buildFlags, expectedRequestConcurre
         // Run all three editor modules with the production property mapping before DOM or API access.
         const app = {};
         const context = vm.createContext({ AppState: app });
+        const loader = path.join(ROOT_DIR, 'web-src/js/module-loader.js');
+        vm.runInContext(fs.readFileSync(loader, 'utf8'), context, { filename: loader });
+        app.registerModule = (name, methods) => context.ModuleLoader.registerModule(name, methods, app);
         for (const name of moduleSequences['screen-panel']) {
             const editor = readGzipText(`js/modules/${name}.js`);
             if (name !== 'screen-panel-geometry') {
@@ -463,6 +471,7 @@ function verifyCase({ environment, expected, buildFlags, expectedRequestConcurre
                     environment + ': dedicated drive card must follow chassis selection');
             }
             vm.runInContext(editor, context, { filename: name });
+            assert.ok(context.ModuleLoader.isLoaded(name), environment + ': editor module did not register ' + name);
             if (name === 'screen-panel-model') {
                 app._screenPanelModelHelpers = new Proxy(app._screenPanelModelHelpers, {
                     get(target, key) {
@@ -475,6 +484,7 @@ function verifyCase({ environment, expected, buildFlags, expectedRequestConcurre
         // The optional editor is compiled against the same private names but
         // must never be included in the page's startup sequence.
         vm.runInContext(readGzipText('js/modules/screen-panel-style.js'), context);
+        assert.ok(context.ModuleLoader.isLoaded('screen-panel-style'), environment + ': style module did not register');
         const stop = new Error('reached event setup');
         assert.strictEqual(typeof app._spSetupEvents, 'function');
         app._spSetupEvents = () => { throw stop; };
@@ -514,7 +524,8 @@ function verifyCase({ environment, expected, buildFlags, expectedRequestConcurre
     const consoleEnabled = manifest.compiledCapabilities.robotConsole === true;
     assert.strictEqual(chunk3.includes('loadRobotPage'), consoleEnabled);
     const setup = manifest.compiledCapabilities.chassis || manifest.compiledCapabilities.microRos;
-    assert.deepStrictEqual(moduleSequences.robot, consoleEnabled ? setup ? ['robot-axes', 'robot'] : ['robot'] : undefined);
+    const robotSequence = setup ? ['robot-axes', 'robot'] : ['robot'];
+    assert.deepStrictEqual(moduleSequences.robot, consoleEnabled ? robotSequence : undefined);
     assert(!fs.existsSync(path.join(WWW_DIR, 'pages/robot-console.html.gz')));
     if (consoleEnabled) {
         const html = readGzipText('pages/robot.html');
@@ -551,6 +562,7 @@ function verifyCase({ environment, expected, buildFlags, expectedRequestConcurre
             const c = manifest.compiledCapabilities;
             assert.strictEqual(typeof config.openRobotAxes === 'function', hasAxes);
             assert.strictEqual(typeof hooks.get('robot-axes') === 'function', hasAxes);
+            assert.strictEqual(typeof config.createRobotCalibrationForm === 'function', !!c.chassis);
             assert.strictEqual(typeof config.robotBoard === 'function', !!c.chassis && !c.screenPanel);
             assert.strictEqual(typeof config.robotProtocol === 'function', !!c.microRos);
             assert.strictEqual(typeof config.robotTopicPlan === 'function',

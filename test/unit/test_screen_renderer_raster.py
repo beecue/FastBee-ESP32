@@ -3,6 +3,7 @@
 Only hardware allocation/display and wall time are substituted. Snapshot,
 geometry, cache, palette, glyph, primitive and widget code come from production.
 """
+import hashlib
 import json
 import math
 import os
@@ -72,7 +73,7 @@ def save_rgb_png(path, width, height, rgb):
 
 
 class JcScreenLayoutTests(unittest.TestCase):
-    def exercise_layout(self, raster, v3=False):
+    def exercise_layout(self, raster, v3=False, voice=False):
         compiler, library = renderer_toolchain()
         if raster and not library:
             self.skipTest("JC raster requires U8g2 or FASTBEE_U8G2_CLIB")
@@ -96,22 +97,58 @@ class JcScreenLayoutTests(unittest.TestCase):
         if v3:
             args.extend(["-DFASTBEE_JC_V3_APP=1", "-DFASTBEE_ENABLE_AUDIO=1"])
             (work / "core").mkdir()
+            if voice:
+                args.append("-DFASTBEE_ENABLE_VOICE_CHAT=1")
+                source = (ROOT / "include/core/AudioService.h").read_text(encoding="utf8")
+                start = source.index("enum class VoicePhase")
+                (work / "core/voice_phase.inc").write_text(source[start:source.index("};", start) + 2],
+                                                            encoding="utf8")
+                (work / "core/RuntimeFeatureManager.h").write_text("""#pragma once
+namespace FastBee {
+struct RuntimeFeatureManager {
+    static RuntimeFeatureManager& instance() { static RuntimeFeatureManager manager; return manager; }
+    bool shouldEnable(const char*) const { return false; }
+};
+}
+""", encoding="utf8")
             (work / "core/AudioService.h").write_text("""#pragma once
 #include "camera/boards/JcStill.h"
+#include <cstdio>
+#include <cstring>
 namespace FastBee {
 struct AudioService {
     static AudioService& instance() { static AudioService service; return service; }
     bool enabled() const { return true; }
     bool acceptsTones() const { return true; }
     unsigned volume() const { return 50; }
+#if FASTBEE_ENABLE_VOICE_CHAT
+#include "voice_phase.inc"
+    VoicePhase phase = VoicePhase::Disabled;
+    VoicePhase voicePresentation(char* out, size_t size, uint32_t* remaining, bool* only,
+                                 uint32_t* ticket, size_t, size_t* total) const {
+        const bool answer = phase == VoicePhase::Speaking || phase == VoicePhase::Ready;
+        std::snprintf(out, size, "%s", answer ? "当前音量百分之五十" : "");
+        *remaining = phase == VoicePhase::Recording ? 3500 : 0;
+        *only = false;
+        *ticket = 0;
+        *total = std::strlen(out);
+        return phase;
+    }
+#endif
 };
 namespace Camera::JcStill {
-static Button mainButton = Button::Capture, altButton = Button::None;
+static Button mainButton = Button::Capture, altButton = Button::Monitor;
+static uint16_t monitorFrame[previewWidth * previewHeight];
 Button primary() { return mainButton; }
 Button secondary() { return altButton; }
-const char* caption() { return "本机拍照"; }
+const char* caption() {
+    if (mainButton == Button::Unshare) return "局域网共享 51 秒";
+    if (mainButton == Button::Share) return "本机监控 51 秒";
+    return "拍照与监控";
+}
 const uint16_t* pixels() {
     static const uint16_t sample[width * height] = {0xFFFF};
+    if (altButton == Button::Stop) return monitorFrame;
     return mainButton == Button::Retake ? sample : nullptr;
 }
 }
@@ -129,12 +166,19 @@ const uint16_t* pixels() {
         self.assertIn("JC revision=2 pages=5 cards=20", result.stdout)
         draft = json.loads((work / "starter.json").read_text(encoding="utf-8"))
         pages = ["desk", "health", "display"] + (["media"] if v3 else [])
-        self.assertEqual(draft["settings"]["bottomNavPageIds"], pages)
+        self.assertEqual(draft["settings"]["bottomNavPageIds"], ["apps", *pages] if v3 else pages)
         self.assertEqual(draft["pages"][2]["cards"][3]["visualType"], "switch")
         self.assertEqual(draft["pages"][2]["cards"][3]["systemActionId"], "sleep-time")
+        if voice:
+            self.assertEqual([p["id"] for p in draft["pages"]], [*pages, "apps", "voice"])
+            self.assertEqual(draft["pages"][4]["cards"][4]["pageId"], "voice")
+            self.assertEqual(draft["pages"][5]["cards"][0]["systemActionId"], "voice-chat")
+            if raster:
+                self.check_starter_frames(work, [*pages, "apps", "voice"], v3=True)
+            return work
         if v3:
-            # Feed the actual firmware starter through the Web editor, then
-            # validate, save and reload its new home in independent processes.
+            # Recreate the original four-page starter, then use the real Web
+            # editor to add its new home. Both layouts remain supported.
             script = r"""
 const fs = require('node:fs'), vm = require('node:vm');
 const box = {AppState:{}, structuredClone, atob, btoa};
@@ -149,8 +193,11 @@ const check = require('node:assert/strict');
 // and layout length, leaving the picker and its reference overhead in production code.
 const draft = h.defaultConfig(), home = draft.pages[0];
 let picker;
+box.Option = class { constructor(text, value) { this.text = text; this.value = value; } };
+let options;
 const element = () => ({
     lastChild: {}, querySelector: () => ({}), querySelectorAll: () => [],
+    setAttribute() {}, add(option) { options.push(option); },
     insertAdjacentHTML() {}, appendChild() {}, prepend(label) { picker = label; }
 });
 box.document = { createElement: element };
@@ -160,11 +207,14 @@ for (const [cap,left,size] of [
     [120,20000,'120×72']
 ]) {
     picker = null;
+    options = [];
     h.layoutBytes = () => 20480 - 30 - left;
     box.AppState._spEnsureModel = () => ({
         config: draft, capabilities: { photo: true, pixelArt: true, photoWidth: cap }
     });
     box.AppState._spStyle(element(), 'page', home, home, element);
+    check.deepEqual(options.map(o => o.value), ['', ...Object.keys(h.designCatalog.swatches)]);
+    check.ok(options.every(o => o.text));
     check.ok(picker.innerHTML.includes('id="sp-photo"'));
     check.ok(picker.innerHTML.includes(size ? 'PNG 转 ' + size : '空间不足'), picker.innerHTML);
     check.equal(picker.lastChild.disabled, !size);
@@ -193,8 +243,14 @@ for (const [width, height, length] of h.photoSizes.slice(0,3)) {
     check.deepEqual(Array.from(data.slice(0,8)),[144,0,0,255,0,0,144,255]);
 }
 const config = h.normalizeConfig(JSON.parse(fs.readFileSync('starter.json', 'utf8')));
+const launcher = config.pages.pop();
+check.equal(launcher.id, 'apps');
+check.equal(config.settings.bottomNavPageIds.shift(), 'apps');
+config.settings.homePageId = 'desk';
 const page = h.buildPageTemplate('desktop', config, [], config.pages[0].canvas, 0, 'apps');
 h.layoutTemplatePage(page, config, {_spReferenceSize:p => p.canvas});
+const links = p => Array.from(p.cards, c => [c.title, c.targetPageId, c.iconId, c.rect.x, c.rect.y, c.rect.w, c.rect.h]);
+check.deepEqual(links(launcher), links(page));
 config.pages.push(page);
 config.settings.homePageId = page.id;
 config.settings.bottomNavPageIds.unshift(page.id);
@@ -258,27 +314,37 @@ fs.writeFileSync('edited.json', JSON.stringify(h.sanitizeConfig(edited)));
                 self.assertIn(f"desktop {fault} mismatch", check.stderr)
             (work / "edited.json").write_text(original_edit, encoding="utf8")
             (work / "edited-envelope.json").write_text(json.dumps(saved, ensure_ascii=False), encoding="utf8")
-        if os.environ.get("FASTBEE_JC_EVIDENCE") and raster:
-            evidence = Path(os.environ["FASTBEE_JC_EVIDENCE"]) / ("v3" if v3 else ".")
-            evidence.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(work / "starter.json", evidence / "starter.json")
-            frames = set()
-            for name in draft["settings"]["bottomNavPageIds"]:
-                rgb = (work / (name + ".rgb")).read_bytes()
-                self.assertEqual(len(rgb), 1024 * 600 * 3)
-                frames.add(rgb)
-                save_rgb_png(evidence / (name + "-host.png"), 1024, 600, rgb)
-            self.assertEqual(len(frames), len(pages))
-            if v3:
-                for name in ["apps", "photo", "photo-edit", "photo-hd", "photo-drag", *("apps-" + page for page in pages)]:
-                    rgb = (work / (name + ".rgb")).read_bytes()
-                    self.assertEqual(len(rgb), 1024 * 600 * 3)
-                    self.assertNotIn(rgb, frames, name)
-                    frames.add(rgb)
-                    save_rgb_png(evidence / (name + "-host.png"), 1024, 600, rgb)
-                shutil.copyfile(work / "desktop.json", evidence / "desktop.json")
+        if raster:
+            self.check_starter_frames(work, pages, v3)
         print(result.stdout.strip())
         return work
+
+    def check_starter_frames(self, work, pages, v3):
+        destination = os.environ.get("FASTBEE_JC_EVIDENCE")
+        evidence = Path(destination) / ("v3" if v3 else ".") if destination else None
+        if evidence:
+            evidence.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(work / "starter.json", evidence / "starter.json")
+
+        def frame(name):
+            rgb = (work / (name + ".rgb")).read_bytes()
+            self.assertEqual(len(rgb), 1024 * 600 * 3)
+            if evidence:
+                save_rgb_png(evidence / (name + "-host.png"), 1024, 600, rgb)
+            return hashlib.sha256(rgb).digest()
+
+        # The Web desktop and the built-in starter now have the same navigation.
+        # Different pages and drag states must differ. Reloading the same
+        # logical page through either path must preserve its entire frame.
+        distinct = {name: frame(name) for name in pages}
+        if v3 and "apps" not in pages:
+            for name in ("apps", "photo", "photo-edit", "photo-hd", "photo-drag"):
+                distinct[name] = frame(name)
+            for name in pages:
+                self.assertEqual(frame("apps-" + name), distinct[name], name)
+            if evidence:
+                shutil.copyfile(work / "desktop.json", evidence / "desktop.json")
+        self.assertEqual(len(set(distinct.values())), len(distinct), distinct)
 
     def test_v3_four_page_layout(self):
         # Exercise persistence even on a minimal Native install without U8g2.
@@ -286,6 +352,9 @@ fs.writeFileSync('edited.json', JSON.stringify(h.sanitizeConfig(edited)));
         if os.environ.get("FASTBEE_LVGL_ARCHIVE"):
             self.assertTrue(have_font, "LVGL regression requires the actual U8g2 library")
         self.exercise_layout(raster=have_font, v3=True)
+
+    def test_v3_voice_launcher_with_runtime_disabled(self):
+        self.exercise_layout(raster=renderer_toolchain()[1] is not None, v3=True, voice=True)
 
     def test_validate_save_and_cold_boot(self):
         self.exercise_layout(raster=False)
@@ -1513,22 +1582,42 @@ void desktop(int count = 7) {
     s.cards[1].kind=ScreenCardKind::PAGE_LINK;
     auto& ed=renderer.editor;
     ed.begin(s.revision,0,0);
-    assert(!ed.input(true,1,false) && !ed.input(false,-1,false) && ed.target==1);
+    assert(!ed.input(true,1,false) && !ed.input(false,1,false) && ed.target==1);
     assert(renderer.render(s,nullptr,error));
     assert(s.cards[0].rect.x!=s.cards[1].rect.x && renderer.cardBounds(s,s.cards[0]).x==first.x);
     const int save=renderer.editHit(s,W-2,H-2), cancel=renderer.editHit(s,2,H-2);
     assert(save==Editor::SAVE && cancel==Editor::CANCEL);
-    assert(!ed.input(true,save,false) && !ed.input(false,-1,false)); // not presented
+    assert(!ed.input(true,save,false) && !ed.input(false,save,false)); // not presented
     ed.presented=true;
     assert(!ed.input(true,save,false) && !ed.input(false,-1,true)); // interrupted
     assert(!ed.input(true,save,false) && !ed.input(true,0,false) && !ed.input(false,-1,false));
-    assert(!ed.input(true,save,false) && ed.input(false,-1,false) && ed.pending());
-    assert(!ed.input(true,save,false) && !ed.input(false,-1,false));
+    assert(!ed.input(true,save,false) && ed.input(false,save,false) && ed.pending());
+    assert(!ed.input(true,save,false) && !ed.input(false,save,false));
     ed.result=FastBee::Screen::EditResult::Failed;
     ed.invalidate();
     ed.presented=true;
-    assert(!ed.input(true,save,false) && !ed.input(false,-1,false) && ed.target==1);
-    assert(!ed.input(true,cancel,false) && !ed.input(false,-1,false) && !ed.active());
+    assert(!ed.input(true,save,false) && !ed.input(false,save,false) && ed.target==1);
+    assert(!ed.input(true,cancel,false) && !ed.input(false,cancel,false) && !ed.active());
+    // After a swap, start a second drag at the visible position and move
+    // it into free space. No part of the live layout may move until Save.
+    if (W == 1024) {
+        page.cardCount=2;
+        ed.begin(s.revision,0,0,first.x+5,first.y+6);
+        assert(renderer.dragEdit(s,second.x+5,second.y+6,1,60));
+        assert(!ed.input(true,1,false) && !ed.input(false,1,false) && ed.target==1);
+        ed.presented=true;
+        assert(!renderer.dragEdit(s,first.x+5,first.y+6,0,80) && !ed.dragging);
+        assert(!renderer.dragEdit(s,second.x+5,second.y+6,1,100) && ed.dragging);
+        assert(!ed.input(true,1,false));
+        assert(renderer.dragEdit(s,W-1,8,-1,160) && ed.positioned && !ed.blocked);
+        assert(!ed.input(true,-1,false) && !ed.input(false,-1,false) && ed.canSave());
+        assert(ed.x==W-s.cards[0].rect.w && ed.y<8 && ed.target<0);
+        assert(renderer.editHit(s,ed.x+5,10)==0);
+        assert(renderer.editHit(s,first.x+5,first.y+6)==Editor::NO_ICON);
+        assert(renderer.cardBounds(s,s.cards[0]).x==first.x && renderer.cardBounds(s,s.cards[1]).x==second.x);
+        page.cardCount=count;
+        ed=Editor{};
+    }
     // A lone app can move without a peer. Keep its grab point across all
     // rotations and a second drag, with no changes to the live snapshot.
     const auto savedRect = s.cards[0].rect;
@@ -1728,6 +1817,69 @@ void navigationHistory() {
     }
     const auto menu=raster<unculled::StripeRenderer>(snapshot,480,"",true);
     for(int lines:{1,7,16,31}) equalPixels(menu,raster<optimized::StripeRenderer>(snapshot,lines,"",true),"more-menu",lines);
+    {
+        auto compact = snapshot;
+        assert(!compact.compactNavigation);
+        compact.compactNavigation = true;
+        std::strcpy(compact.homePageId, "page3");
+        auto checkTabs = [&](std::initializer_list<int> expected) {
+            int count = int(expected.size());
+            assert(renderer.navigationCount(compact) == count);
+            for (int x = 0; x < 480; ++x) {
+                const int tab = x * count / 480;
+                assert(renderer.pageNavigationHit(compact,x,412) == tab);
+                assert(renderer.pageNavigationHit(compact,x,475) == tab);
+                assert(renderer.navigationPageIndex(compact,tab) == expected.begin()[tab]);
+                assert(renderer.tapTarget(compact,x,440,"") == 0x1000 + tab);
+            }
+            assert(renderer.navigationPageIndex(compact,count) == -1);
+            assert(renderer.pageNavigationHit(compact,479,476) == -1);
+            assert(renderer.pageNavigationHit(compact,0,411) == -1);
+            assert(renderer.pageNavigationHit(compact,480,440) == -1);
+        };
+        // Home wins even in the middle of the list. Reserve the fifth
+        // slot for More while there are still pages outside the dock.
+        checkTabs({3,0,1,5,-2});
+        compact.bottomNavCount = 0;
+        checkTabs({3,-2});
+        compact.bottomNavCount = 5;
+        const char* pins[] = {"page5","missing","page5","page3",""};
+        for (int i = 0; i < 5; ++i) std::strcpy(compact.bottomNavPageIds[i].data(),pins[i]);
+        checkTabs({3,5,-2});
+        std::strcpy(compact.bottomNavPageIds[1].data(),"page2");
+        checkTabs({3,5,2,-2});
+        const auto theme = optimized::paletteFor("dark");
+        const auto tint = optimized::blend565(theme.accent,theme.card,32);
+        const auto hidden = raster<optimized::StripeRenderer>(compact,16);
+        assert(hidden[420*480+420] == tint && hidden[420*480+60] == theme.card);
+        compact.activePageIndex = 3;
+        const auto home = raster<optimized::StripeRenderer>(compact,7);
+        assert(home[420*480+420] == theme.card && home[420*480+60] == tint);
+        const auto opened = raster<optimized::StripeRenderer>(compact,16,"",true);
+        assert(opened[420*480+420] == tint && opened[420*480+60] == theme.card);
+        equalPixels(opened,raster<optimized::StripeRenderer>(compact,1,"",true),"compact-menu",1);
+        renderer.closeNavigation();
+        const auto last = renderer.pageMenuRect(7);
+        assert(renderer.pageMenuHit(compact,last.x+1,last.y+1) == -1);
+        renderer.toggleNavigation();
+        assert(renderer.tapTarget(compact,last.x+1,last.y+1,"") == 0x1107);
+        assert(renderer.homeHitTest(compact,0,440));
+        renderer.closeNavigation();
+        assert(!renderer.navigationOpen() && renderer.pageMenuHit(compact,last.x+1,last.y+1) == -1);
+        compact.pageCount = 4;
+        checkTabs({3,2,-2});
+        std::strcpy(compact.bottomNavPageIds[0].data(),"page1");
+        std::strcpy(compact.bottomNavPageIds[2].data(),"page0");
+        checkTabs({3,1,2,0});
+        compact.bottomNavCount = 0;
+        compact.compactNavigation = false;
+        checkTabs({3,0,1,2});
+        compact.compactNavigation = true;
+        compact.pageCount = 1;
+        checkTabs({0});
+        compact.pageCount = 0;
+        assert(!renderer.navigationCount(compact) && renderer.pageNavigationHit(compact,0,440) == -1);
+    }
     auto& card=snapshot.cards[0]; card.historyCount=4;
     for(unsigned i=0;i<4;++i){card.history[i].sequence=i+1;card.history[i].uptimeMs=1000U+i*1000U;card.history[i].value=i*10;}
     const auto continuous=raster<optimized::StripeRenderer>(snapshot,16);

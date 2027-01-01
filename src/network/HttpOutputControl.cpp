@@ -23,9 +23,12 @@ bool fieldsAllowed(AsyncWebServerRequest* request, bool direct, bool scalar = fa
         const bool action = scalar ? key == "state" || key == "action" || key == "pwm" ||
             key == "value" || key == "periodMs" || key == "toggle" || key == "intervalMs" : key == "state" || key == "toggle" ||
             key == "action" || key == "intervalMs";
+        // Only manual rules can request a boot-bound execution receipt.
+        const bool ruleField = key == "value" ||
+            (key == "includeBoot" && field->value().length() == 1 && field->value()[0] == '1');
         const bool known = common || (direct ? action || key == "confirmOverride" ||
             key == "controlGeneration" || key == "controlTargetId" ||
-            key == "controlConfigEpoch" : key == "value");
+            key == "controlConfigEpoch" : ruleField);
         if (!known) return false;
         for (size_t j = 0; j < i; ++j)
             if (request->getParam(j)->name() == key) return false;

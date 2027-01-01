@@ -48,8 +48,8 @@ static bool robotSlotReady() {
 #include <esp_flash.h>
 #include <esp_ota_ops.h>
 #include <esp_psram.h>
-#if FASTBEE_ENABLE_OTA || FASTBEE_ENABLE_OTA_FS || FASTBEE_ENABLE_CAMERA || FASTBEE_ENABLE_VOICE_CHAT
-#error "JC factory slot has no OTA, remote camera or voice endpoint"
+#if FASTBEE_ENABLE_OTA || FASTBEE_ENABLE_OTA_FS || FASTBEE_ENABLE_CAMERA
+#error "JC factory slot has no OTA or generic camera endpoint"
 #endif
 static bool jcSlotReady() {
     esp_chip_info_t info{};

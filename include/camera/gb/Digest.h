@@ -15,6 +15,9 @@ public:
     struct Policy {
         Text realm;
         Mode mode = Mode::Sha256;
+#if FASTBEE_JC_V3_GB
+        bool javaUdp = false;
+#endif
     };
     using Output = SipBuffer<480>;
 
@@ -27,7 +30,7 @@ public:
         if (method != "REGISTER" || !PlayOffer::channelId(device) ||
             uri.size() <= 25 || uri.size() > 128 || !Sip::target(uri, uri.substr(4, 20)) ||
             !PlayOffer::channelId(uri.substr(4, 20)) || password.empty() || password.size() > 128 ||
-            !parse(challenge, f) || f.realm != policy.realm) return false;
+            !parse(challenge, f, policy) || f.realm != policy.realm) return false;
 
         const bool sha = policy.mode == Mode::Sha256;
         const bool legacy = policy.mode == Mode::LegacyMd5;
@@ -117,7 +120,12 @@ private:
         return found;
     }
 
-    static bool parse(Text data, Fields& f) {
+    static bool parse(Text data, Fields& f, Policy policy) {
+#if FASTBEE_JC_V3_GB
+        bool opaqueSeen = false;
+#else
+        (void)policy;
+#endif
         if (data.size() > 480 || !Sip::same(data.substr(0, 7), "Digest ")) return false;
         data.remove_prefix(7);
         for (unsigned char c : data) if (c < 32 || c >= 127 || c == '\\') return false;
@@ -139,7 +147,18 @@ private:
                 if (!Sip::token(value, 32)) return false;
                 data.remove_prefix(end == Text::npos ? data.size() : end);
             }
-            if (value.empty() || value.size() > 128) return false;
+            if (value.size() > 128) return false;
+#if FASTBEE_JC_V3_GB
+            // FastBee Java's DigestAuthUtil explicitly sets opaque="".
+            // Do not permit empty fields on any other peer or algorithm.
+            const bool opaque = Sip::same(name, "opaque") && quoted;
+            if (opaque && opaqueSeen) return false;
+            if (opaque) opaqueSeen = true;
+            if (value.empty() && !(opaque && policy.javaUdp && policy.mode == Mode::LegacyMd5))
+                return false;
+#else
+            if (value.empty()) return false;
+#endif
             Text* field = nullptr;
             if (Sip::same(name, "realm") && quoted && value.size() <= 64 &&
                 value.find(':') == Text::npos) field = &f.realm;

@@ -673,6 +673,9 @@
         var id = nextId++;
         var elicitationSeen = false;
         var accepted = false;
+        var apply = name === 'apply_configuration_draft';
+        var serverError = false;
+        var operationId;
         throwIfAborted(signal);
         return post({ jsonrpc: '2.0', id: id, method: 'tools/call', params: { name: name, arguments: args } }, signal)
             .then(function message(body) {
@@ -691,12 +694,36 @@
                     });
                 }
                 if (!body || body.id !== id) throw error('MCP_INVALID_RESPONSE');
-                if (body.error) throw error((typeof body.error.message === 'string' && body.error.message) || body.error.code || 'MCP_TOOL_FAILED');
+                if (body.error) {
+                    serverError = true;
+                    throw error((typeof body.error.message === 'string' && body.error.message) || body.error.code || 'MCP_TOOL_FAILED');
+                }
                 if (!elicitationSeen || !accepted) throw error('AI_CONFIRMATION_REQUIRED');
                 closePendingSseStreams();
-                return decodeCallToolResult(body.result);
+                serverError = !!body.result && body.result.isError === true;
+                var result = decodeCallToolResult(body.result);
+                if (!apply) return result;
+                if (result.draftId && result.draftId !== args.draftId) throw error('MCP_INVALID_RESPONSE');
+                if (typeof result.operationId === 'string' && result.operationId.trim()) operationId = result.operationId;
+                if (result.state === 'FAILED' || result.state === 'REJECTED') return result;
+                if (!operationId || !['SUCCEEDED', 'APPLYING', 'PENDING', 'ACCEPTED', 'PARTIAL', 'UNKNOWN',
+                    'PARTIAL_APPLY', 'PARTIAL_ROLLBACK', 'ROLLING_BACK', 'ROLLED_BACK', 'UPLOAD_REQUIRED'].includes(result.state) ||
+                    (result.state === 'SUCCEEDED' && (!Array.isArray(result.steps) || !result.steps.length ||
+                        !result.steps.every(function (step) {
+                            return isObject(step) && typeof step.accepted === 'boolean' &&
+                                typeof step.persisted === 'boolean' && typeof step.readback === 'boolean';
+                        })))) throw error('MCP_INVALID_RESPONSE');
+                if (result.state === 'UNKNOWN') result.draftId = args.draftId;
+                return result;
             }).catch(function (e) {
                 closePendingSseStreams();
+                // Once accepted, a broken reply is not evidence of rejection. Only read back this draft.
+                if (accepted && apply && !(serverError &&
+                    /^(?:DRAFT_CONFLICT|REVISION_CONFLICT|DRAFT_NOT_FOUND|DRAFT_EXPIRED|CONFIRMATION_(?:REJECTED|EXPIRED|REQUIRED)|FORBIDDEN|UNAUTHORIZED|VALIDATION_FAILED|PRECHECK_FAILED|CAPABILITY_UNSUPPORTED|DEVELOPER_MODE_DISABLED)$/.test(e.message))) {
+                    var unknown = { state: 'UNKNOWN', draftId: args.draftId, errorCode: 'OUTCOME_UNKNOWN' };
+                    if (operationId) unknown.operationId = operationId;
+                    return unknown;
+                }
                 throw e;
             });
     }

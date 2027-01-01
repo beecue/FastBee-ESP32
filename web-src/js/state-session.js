@@ -72,11 +72,11 @@
         // application. This prevents closed/expired browser sessions from
         // retaining an SSE socket on memory-constrained targets.
         if (typeof this.disconnectSSE === 'function') this.disconnectSSE();
+        if (this.closeMobileSidebar) this.closeMobileSidebar();
         document.getElementById('login-page').style.display = 'flex';
         document.getElementById('app-container').classList.add('fb-hidden');
 
-
-        // 预填充已保存的用户名，默认不勾选"保持登录"
+        // 只预填充用户选择记住的用户名。
         try {
             const savedUsername = localStorage.getItem('username');
             const usernameInput = document.getElementById('username');

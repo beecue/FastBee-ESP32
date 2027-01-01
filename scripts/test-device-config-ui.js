@@ -73,7 +73,7 @@ assert(!indexHtml.includes('id="login-language-select"') && !indexHtml.includes(
     'single-language UI must not expose language selectors');
 assert(!deviceHtml.includes('data-i18n') && !otaHtml.includes('data-i18n'),
     'device configuration pages must use hardcoded Chinese text');
-['设备配置', '基本信息', 'NTP时间', 'OTA升级', '高级配置'].forEach((text) => {
+['设备配置', '设备信息', '时间同步', 'AI 助手', '固件升级', '维护'].forEach((text) => {
     assert(deviceHtml.includes(text), `device.html is missing hardcoded Chinese text: ${text}`);
 });
 ['固件信息', '在线升级', '本地上传升级', '升级注意事项'].forEach((text) => {
@@ -123,9 +123,10 @@ assert(otaJs.includes("getter('/api/system/capabilities')")
     'full OTA page must gate actions on the firmware capability');
 assert(otaJs.includes('const capabilityReady =')
     && otaJs.includes('caps.ota === true')
-    && otaJs.includes('.catch(() => false)')
+    && /\.catch\(\(\) => \{\s*if \(this\._otaActive\(epoch\)\) this\._updateOtaStatusUI\(null\);\s*return false;\s*\}\)/
+        .test(otaJs.slice(otaJs.indexOf('const capabilityReady ='), otaJs.indexOf('capabilityReady.then(supported =>')))
     && otaJs.includes('capabilityReady.then(supported =>')
-    && /if \(supported(?: && this\._otaActive\(epoch\))?\)\s*\{\s*this\._loadOtaStatus\(\)/.test(otaJs),
+    && /if \(supported && this\._otaActive\(epoch\)\)\s*\{\s*this\._loadOtaStatus\(\)/.test(otaJs),
     'OTA status must be requested only after the firmware capability is known');
 
 ['device-ota-container', 'dev-sys-chip', 'dev-sys-flash', 'dev-time-refresh-btn',

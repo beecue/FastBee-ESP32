@@ -653,7 +653,13 @@ void FBNetworkManager::startBootStaRetryScan() {
     _bootStaRetryCandidateCount = 0;
     _bootStaRetryScanStartedAt = millis();
     _bootStaRetryScanInProgress = true;
+#if FASTBEE_JC_V3_APP
+    // WiFi.config() already started STA on the board's live Hosted session.
+    // Preserve that netif (including static IP) and only cancel an old association.
+    if (_bootConnectRetries > 0) WiFi.disconnectAsync(false, false);
+#else
     WiFi.mode(WIFI_MODE_NULL);
+#endif
     if (_authRetryCooldownMs > 0) {
         _bootStaRetryScanState = BootStaRetryScanState::AUTH_COOLDOWN;
         LOG_INFOF("[NET] STA retry radio cooldown started (%lums)",
@@ -661,7 +667,11 @@ void FBNetworkManager::startBootStaRetryScan() {
         return;
     }
     _bootStaRetryScanState = BootStaRetryScanState::DRIVER_NULL_SETTLE;
+#if FASTBEE_JC_V3_APP
+    LOG_INFO("[NET] Async STA candidate scan settling");
+#else
     LOG_INFO("[NET] Async boot retry driver reset started");
+#endif
 }
 
 void FBNetworkManager::handleBootStaRetryScan() {

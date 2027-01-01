@@ -21,6 +21,93 @@ finally:
 
 
 class JcV3Tests(unittest.TestCase):
+    def test_native_gb_media_and_settings(self):
+        compiler = shutil.which("g++") or shutil.which("clang++")
+        self.assertTrue(compiler)
+        headers = next((ROOT / ".pio/libdeps").glob("*/ArduinoJson/src/ArduinoJson.h"))
+        with tempfile.TemporaryDirectory() as folder:
+            exe = Path(folder) / ("jc-gb.exe" if os.name == "nt" else "jc-gb")
+            subprocess.run([compiler, "-std=c++17", "-Wall", "-Wextra", "-Werror",
+                            "-DFASTBEE_JC_V3_GB=1", "-I", str(headers.parent), "-I", str(ROOT / "include"),
+                            str(ROOT / "test/unit/cpp/jc_gb_media.cpp"), "-o", str(exe)], check=True, timeout=90)
+            subprocess.run([str(exe)], check=True, timeout=10)
+
+    def test_sta_boot_and_retry_reuse_the_c6_transport(self):
+        source = (ROOT / "src/network/NetworkManager.cpp").read_text(encoding="utf8")
+        start = source.index("void FBNetworkManager::startBootStaRetryScan()")
+        retry = source[start:source.index("\n}", start) + 2]
+        hal = """bool hostedDeinitWiFi() {
+  hosted_wifi_active = false;
+  if (!hosted_ble_active) {
+    return hostedDeinit();
+  }
+  return true;
+}"""
+
+        def substitute(text, old, new):
+            self.assertEqual(text.count(old), 1)
+            return text.replace(old, new)
+
+        unit = r"""
+#include <cassert>
+#define FASTBEE_JC_V3_APP 1
+#define LOG_INFO(...) ((void)0)
+#define LOG_INFOF(...) ((void)0)
+bool hosted_wifi_active=true, hosted_ble_active=false, hosted_initialized=true;
+unsigned long millis() { return 100; }
+struct Dns { void stopMDNS() {} };
+struct Radio {
+    int calls=0;
+    void disconnectAsync(bool off, bool erase) { assert(!off && !erase); ++calls; }
+} WiFi;
+enum class BootStaRetryScanState { DRIVER_NULL_SETTLE, AUTH_COOLDOWN };
+struct FBNetworkManager {
+    Dns* dnsManager=nullptr;
+    unsigned _bootConnectRetries=0, _bootStaRetryCandidateCount=1;
+    unsigned long _bootStaRetryScanStartedAt=0, _authRetryCooldownMs=0;
+    bool _bootStaRetryScanInProgress=false;
+    BootStaRetryScanState _bootStaRetryScanState=BootStaRetryScanState::AUTH_COOLDOWN;
+    void startBootStaRetryScan();
+};
+""" + retry + "\n" + firmware.host.retain_board_transport(hal, substitute) + r"""
+int main() {
+    FBNetworkManager manager;
+    manager.startBootStaRetryScan();
+    assert(!WiFi.calls && manager._bootStaRetryScanInProgress);
+    assert(manager._bootStaRetryScanState==BootStaRetryScanState::DRIVER_NULL_SETTLE);
+    ++manager._bootConnectRetries;
+    manager.startBootStaRetryScan();
+    assert(WiFi.calls==1);
+    manager._authRetryCooldownMs=60000;
+    manager.startBootStaRetryScan();
+    assert(WiFi.calls==2 && manager._bootStaRetryScanState==BootStaRetryScanState::AUTH_COOLDOWN);
+    assert(hostedDeinitWiFi() && !hosted_wifi_active && hosted_initialized);
+    hosted_initialized=false;
+    assert(!hostedDeinitWiFi());
+}
+"""
+        compiler = shutil.which("g++") or shutil.which("clang++")
+        self.assertIsNotNone(compiler)
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "jc-sta.exe"
+            subprocess.run([compiler, "-std=c++17", "-x", "c++", "-", "-o", str(exe)],
+                           input=unit, text=True, encoding="utf8", timeout=60, check=True)
+            subprocess.run([str(exe)], timeout=10, check=True)
+
+    def test_local_monitor_access_and_revocation(self):
+        route = (ROOT / "src/network/handlers/ScreenPanelRouteHandler.cpp").read_text(encoding="utf8")
+        self.assertIn('server->on(AsyncURIMatcher::exact("/api/screen-panel/monitor"), HTTP_POST', route)
+        handler = route[route.index("namespace Still ="):].split("#endif", 1)[0]
+        cc = shutil.which("g++") or shutil.which("clang++")
+        self.assertIsNotNone(cc, "C++17 compiler required")
+        (ROOT / "tmp").mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=ROOT / "tmp", prefix="fastbee-monitor-") as work:
+            (Path(work) / "monitor.inc").write_text(handler, encoding="utf8")
+            exe = Path(work) / ("monitor.exe" if os.name == "nt" else "monitor")
+            subprocess.run([cc, "-std=c++17", "-Wall", "-Wextra", "-Werror", "-I", work,
+                            str(ROOT / "test/unit/cpp/jc_monitor.cpp"), "-o", str(exe)], check=True, timeout=60)
+            subprocess.run([str(exe)], check=True, timeout=8)
+
     def test_c6_live_acceptance(self):
         # Production collects only these non-sensitive fields for one reset.
         samples = acceptance.link_samples(
@@ -354,6 +441,42 @@ int main() {
             with self.assertRaises(ValueError):
                 slot.boot_layout(bad)
 
+    def test_voice_is_confined_to_the_authenticated_v3_image(self):
+        compiler = shutil.which("g++") or shutil.which("clang++")
+        self.assertIsNotNone(compiler)
+        ini = (ROOT / "platformio.ini").read_text(encoding="utf-8-sig")
+        probe = firmware.jc.options(ini, True, True)
+        self.assertIn("-DFASTBEE_ENABLE_VOICE_CHAT=0", probe)
+        flags = firmware.options(ini)
+        self.assertEqual([flag for flag in flags if "FASTBEE_ENABLE_VOICE_CHAT" in flag],
+                         ["-DFASTBEE_ENABLE_VOICE_CHAT=1"])
+        self.assertIn("-DFASTBEE_JC_V3_APP=1", flags)
+        self.assertIn("-DFASTBEE_JC_V3_GB=1", flags)
+        self.assertNotIn("-DFASTBEE_JC_V3_GB=1", probe)
+        self.assertNotIn("FASTBEE_VOICE_SERVER_HOST", " ".join(flags))
+        with self.assertRaises(ValueError):
+            firmware.options(ini.replace("-DFASTBEE_ENABLE_VOICE_CHAT=0", "-DFASTBEE_ENABLE_VOICE_CHAT=1"))
+
+        (ROOT / "tmp").mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=ROOT / "tmp", prefix="fastbee-jc-voice-") as td:
+            (Path(td) / "ArduinoJson.h").write_text("class JsonDocument;\n", encoding="utf8")
+            command = [compiler, "-std=c++17", "-Iinclude", "-I" + td, "-DCONFIG_IDF_TARGET_ESP32P4=1",
+                       "-x", "c++", "-fsyntax-only", "-"]
+            def check(options, allowed):
+                output = subprocess.run([*command, *options], input='#include "core/FeatureFlags.h"\n',
+                                        cwd=ROOT, capture_output=True, text=True, timeout=20)
+                self.assertEqual(output.returncode == 0, allowed, output.stderr)
+            check(flags, True)
+            check(probe, True)
+            for macro in ("FASTBEE_JC_V3_APP", "FASTBEE_BOARD_JC1060P470C", "FASTBEE_JC_P4_DISPLAY",
+                          "FASTBEE_ENABLE_AUDIO", "FASTBEE_ENABLE_SCREEN_UI", "FASTBEE_USE_PSRAM",
+                          "FASTBEE_ENABLE_MCP_CONFIG", "FASTBEE_ENABLE_WEB_API", "FASTBEE_ENABLE_AUTH",
+                          "FASTBEE_ENABLE_SESSION"):
+                with self.subTest(missing=macro):
+                    self.assertIn(f"-D{macro}=1", flags)
+                    check([f if f != f"-D{macro}=1" else f"-D{macro}=0" for f in flags], False)
+            check([f for f in flags if f != "-DBOARD_HAS_PSRAM=1"], False)
+
     def test_private_profile(self):
         import json
         (ROOT / "tmp").mkdir(exist_ok=True)
@@ -364,12 +487,20 @@ int main() {
             firmware.profile(config)
             features = json.loads((config / "features.json").read_bytes())["features"]
             self.assertTrue(all(features[key]["enabled"] for key in ("screenPanel", "audio")))
+            self.assertIs(features["voiceChat"]["enabled"], False)
             screen, = json.loads((config / "peripherals.json").read_bytes())["peripherals"]
             self.assertEqual(screen["type"], 56)
             self.assertEqual(screen["params"]["pins"], dict(backlight=23, rst=-1, touchInt=-1,
                                                            touchRst=-1, touchSda=7, touchScl=8))
             with self.assertRaises(ValueError):
                 firmware.profile(config)
+            shutil.copyfile(ROOT / "data/config/peripherals.json", config / "peripherals.json")
+            features = json.loads((ROOT / "data/config/features.json").read_bytes())
+            features["features"]["voiceChat"]["enabled"] = True
+            (config / "features.json").write_text(json.dumps(features), encoding="utf8")
+            with self.assertRaisesRegex(ValueError, "runtime opt-in"):
+                firmware.profile(config)
+            self.assertEqual(json.loads((config / "features.json").read_bytes()), features)
 
     def test_v3_managed_touch_bus(self):
         from test.unit.test_io_expander_manager import function

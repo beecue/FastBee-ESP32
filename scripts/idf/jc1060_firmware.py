@@ -33,11 +33,23 @@ SETTINGS = {
 }
 
 
+def options(ini):
+    # The generic build and the board probe must remain voice-off. Only the
+    # full V3 application has the authenticated pairing UI and physical button.
+    flags = jc.options(ini, True, True)
+    flags[flags.index("-DFASTBEE_ENABLE_VOICE_CHAT=0")] = "-DFASTBEE_ENABLE_VOICE_CHAT=1"
+    flags.append("-DFASTBEE_JC_V3_APP=1")
+    flags.append("-DFASTBEE_JC_V3_GB=1")
+    return flags
+
+
 def profile(config):
     features = entry.read(config / "features.json")
     peripherals = entry.read(config / "peripherals.json")
     if peripherals.get("peripherals") != []:
         raise ValueError("Expected empty factory peripherals")
+    if features["features"]["voiceChat"].get("enabled") is not False:
+        raise ValueError("Voice requires explicit runtime opt-in")
     for name in ("screenPanel", "audio"):
         item = features["features"][name]
         if item.get("enabled") is not False:
@@ -117,7 +129,7 @@ def build(work, tools, plan, flags):
         raise ValueError("Dependency drift")
     settings = (work / "sdkconfig").read_text(encoding="utf8").splitlines()
     camera_bsp.require_config(settings, {
-        **jc.BOARD, **SETTINGS, **jc.RESOLVED, **app.ELF_TLS,
+        **jc.BOARD, **SETTINGS, **jc.RESOLVED, **app.ELF_TLS, "MBEDTLS_CERTIFICATE_BUNDLE": "y",
         "CACHE_L2_CACHE_SIZE": "0x40000", "MMU_PAGE_SIZE": "0x10000",
         "SPIRAM_FETCH_INSTRUCTIONS": "y", "SPIRAM_RODATA": "y", "SPIRAM_FLASH_LOAD_TO_PSRAM": "y",
     })
@@ -134,7 +146,7 @@ def build(work, tools, plan, flags):
     early = {"JcStill.cpp", "JcDisplayBackend.cpp", "Gt911TouchBackend.cpp", "AudioEs8311.cpp",
              "ScreenRuntime.cpp", "ScreenPanelManager.cpp", "main.cpp", "RuntimeFeatureManager.cpp",
              "PeripheralManagerPersistence.cpp", "PeripheralManagerValidation.cpp", "PeripheralResourcePlanner.cpp",
-             "PeripheralManager.cpp", "AudioService.cpp", "board_check.cpp"}
+             "JcGbService.cpp", "FeatureRouteHandler.cpp", "PeripheralManager.cpp", "AudioService.cpp", "VoiceDeviceClient.cpp", "board_check.cpp"}
     targets = {}
     required = {*flags, "-DARDUINO_USB_MODE=1", "-DARDUINO_USB_CDC_ON_BOOT=1", "-Os"}
     for row in database:
@@ -160,8 +172,9 @@ def build(work, tools, plan, flags):
     effective.update({"build/" + name: value for name, value in generated.items()})
     jc_dsi_patch.verify(work, tools["idf"], plan["dsi"], build_dir=build_dir)
     symbols = app.verify_elf(tools, work, env, build_dir=build_dir)
-    jc.check_symbols(symbols, True, True)
-    for name in ("esp_cam_new_csi_ctlr", "esp_isp_new_processor", "JcStill"):
+    jc.check_symbols(symbols, True, True, native_gb=True)
+    for name in ("esp_cam_new_csi_ctlr", "esp_isp_new_processor", "JcStill",
+                 "VoiceDeviceClient", "VoiceHttpsChannel", "_binary_x509_crt_bundle_start"):
         if name not in symbols:
             raise ValueError("Missing " + name)
     if "esp_hosted_slave_ota_" in symbols:
@@ -181,8 +194,7 @@ def main():
     entry.check_python()
     tools = entry.find_tools("esp32p4")
     libraries = entry.local(args.libraries.resolve())
-    flags = jc.options((ROOT / "platformio.ini").read_text(encoding="utf-8-sig"), True, True)
-    flags.append("-DFASTBEE_JC_V3_APP=1")
+    flags = options((ROOT / "platformio.ini").read_text(encoding="utf-8-sig"))
     if args.lvgl:
         flags.extend(lvgl_desktop.FLAGS)
     before = inputs(libraries)

@@ -37,7 +37,8 @@ struct Fake {
     bool permit=false, recording=false, replaying=false, ready=true;
     unsigned starts=0, finishes=0, voiceCancels=0, attempts=0, polls=0;
     unsigned ticket=0, accepted=0, rejected=0;
-    void stopPlayback() {}
+    unsigned stops=0;
+    void stopPlayback() { ++stops; }
     unsigned pendingVoiceChoice() const { return ticket; }
     void finishVoiceChoice(unsigned id, bool confirm) {
         if (ticket && id == ticket) {
@@ -81,7 +82,8 @@ struct Route {
     struct Renderer {
         unsigned ticket=0;
         bool listening=false;
-        bool speaking() const { return false; }
+        bool stoppable=false;
+        bool voiceCanStop() const { return stoppable; }
         bool voiceAnswerTap(int,int,int) const { return false; }
         bool handsFreeActive() const { return listening; }
         bool navigationOpen() const { return false; }
@@ -119,6 +121,13 @@ struct Route {
     }
 };
 int main(){
+    Route stopping;
+    stopping.renderer.stoppable=true;
+    stopping.touch(0,true,40);
+    stopping.renderer.stoppable=false;
+    stopping.touch(0,true,85);
+    stopping.touch(1,false,130);
+    assert(stopping.localAudio.stops==1 && !stopping.localAudio.attempts && !stopping.forwarded);
     Route r;
     r.localAudio.ready=false;
     r.touch(0,true,100);

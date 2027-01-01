@@ -42,6 +42,13 @@ public:
     bool finishLocalCapture(uint32_t id);
     uint32_t captureRemainingMs() const;
     bool capturing() const { return captureRemainingMs() > 0; }
+#if FASTBEE_JC_V3_APP
+    // The screen owns this reservation until the camera has actually stopped.
+    // Check and reserve under the same lock as manual and wake microphone jobs.
+    bool reserveCamera();
+    void releaseCamera();
+    bool cameraReserved() const;
+#endif
     bool enabled() const { return enabled_.load() && !suspended_.load(); }
     bool acceptsTones() const { return enabled() && !cleanup_.load() && !muted() && volume(); }
     const char* error() const { return error_.load(); }
@@ -50,7 +57,10 @@ public:
 #if FASTBEE_ENABLE_VOICE_CHAT
     enum class VoicePhase : uint8_t {
         Disabled, Unpaired, Pair, Opening, Ready, Starting, Recording, Sending, Speaking, Closing, Muted, Failed,
-        Bound, Offline, Retry, Cancelled, TimedOut, Confirm, Listening, HandsFreeRecording
+        Bound, Offline, Retry, Cancelled, TimedOut, Confirm, Listening, HandsFreeRecording,
+#if FASTBEE_JC_V3_APP
+        CameraBusy, Stopped,
+#endif
     };
     // One consistent snapshot for the on-device card. Never returns PCM or credentials.
     // The countdown applies to the current recording or confirmation only.
@@ -184,6 +194,9 @@ private:
     uint32_t pressedAt_ = 0;
     uint32_t heldAt_ = 0;
     uint32_t permitAt_ = 0;
+#if FASTBEE_JC_V3_APP
+    bool cameraReserved_ = false;
+#endif
     bool permitted_ = false;
     bool released_ = false;
     std::atomic<uint8_t> volume_{50};

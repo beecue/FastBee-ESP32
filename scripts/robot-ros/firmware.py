@@ -72,6 +72,16 @@ def verify_image(folder, merged):
     return size
 
 
+def copy_sources(main):
+    include = ROOT / "include"
+    for source in FIRMWARE_INPUTS:
+        if source.suffix in (".cpp", ".h"):
+            relative = source.relative_to(include) if source.is_relative_to(include) else source.name
+            dest = main / relative
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, dest)
+
+
 def build(project, env, plan, pin):
     target = plan["target"]
     package = project / "package"
@@ -92,11 +102,7 @@ def build(project, env, plan, pin):
     shutil.copyfile(HERE / "standalone/CMakeLists.txt", app / "CMakeLists.txt")
     for name in ("4MB.csv", "sdkconfig.defaults"):
         shutil.copyfile(project / name, app / name)
-    for source in FIRMWARE_INPUTS:
-        if source.suffix in (".cpp", ".h"):
-            dest = main / source.parent.name if source.parent.parent == ROOT / "include" else main
-            dest.mkdir(exist_ok=True)
-            shutil.copyfile(source, dest / source.name)
+    copy_sources(main)
     (main / "CMakeLists.txt").write_text(
         'idf_component_register(SRCS "main.cpp" "MicroRosClient.cpp" "MicroRosTransport.cpp" "MicroRosValidation.cpp"\n'
         '    INCLUDE_DIRS "." REQUIRES esp_driver_gpio esp_driver_uart esp_timer esp_psram spi_flash lwip)\n'

@@ -11,7 +11,7 @@
                 return '此串口由 Modbus 协议管理，请到通信协议页面调试；终端收发已禁用，避免干扰总线';
             }
             if (peripheral?.enabled === false || peripheral?.diagnosticBlockedReason === 'disabled') {
-                return '外设已禁用，请先在外设配置中启用后再使用诊断';
+                return '外设已禁用，请先在外设管理中启用后再使用诊断';
             }
             if (peripheral?.memorySuspended || peripheral?.status?.memorySuspended) return '外设因内存保护暂停，请恢复后重试';
             return '';
@@ -193,7 +193,10 @@
                 throw new Error('必须先显式配置 A7（7）和 B7（15）为数字输出');
             return new Promise((resolve, reject) => {
                 const dialog = document.createElement('dialog');
+                dialog.className = 'mcp-channels';
+                dialog.setAttribute('aria-labelledby', 'mcp-channels-title');
                 const title = document.createElement('h3');
+                title.id = 'mcp-channels-title';
                 title.textContent = '选择 MCP23017 整组通道';
                 const note = document.createElement('p');
                 note.textContent = '启用会复位芯片并写入选定输出的初始电平。请核对 RESET 接线、负载与下列电平；A7、B7 必须选中。不选的通道保持禁用。';
@@ -221,8 +224,10 @@
                 const warning = document.createElement('p');
                 warning.setAttribute('role', 'alert');
                 const cancel = document.createElement('button');
+                cancel.className = 'fb-btn'; cancel.autofocus = true;
                 cancel.type = 'button'; cancel.textContent = '取消';
                 const submit = document.createElement('button');
+                submit.className = 'fb-btn fb-btn-primary';
                 submit.type = 'submit'; submit.textContent = '确认接线与电平，启用所选通道';
                 const finish = (value) => { dialog.remove(); resolve(value); };
                 cancel.addEventListener('click', () => finish(null));

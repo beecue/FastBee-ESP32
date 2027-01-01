@@ -4,6 +4,9 @@
 #include "Digest.h"
 #include "Registration.h"
 #include "Sip.h"
+#if FASTBEE_JC_V3_GB
+#include "JavaPeer.h"
+#endif
 
 namespace FastBee::Camera::Gb {
 
@@ -18,7 +21,12 @@ public:
         uint16_t port;
     };
 
+#if FASTBEE_JC_V3_GB
+    explicit Registrar(Profile p, const JavaPeer* java = nullptr)
+        : p_(p), java_(java), messages_(java != nullptr) {}
+#else
     explicit Registrar(Profile p) : p_(p) {}
+#endif
     ~Registrar() { clear(); }
     Registrar(const Registrar&) = delete;
     Registrar& operator=(const Registrar&) = delete;
@@ -30,10 +38,23 @@ public:
                 != Text::npos ||
             !PlayOffer::ipv4(p_.localIp) || !p_.port || !registration_.configure(lease, beat)) return false;
         seed_ = bootRandom;
+#if FASTBEE_JC_V3_GB
+        authenticationFailed_ = false;
+#endif
         return true;
     }
 
     bool registered(uint32_t now) const { return registration_.registered(now); }
+    bool exhausted() const { return registration_.exhausted(); }
+#if FASTBEE_JC_V3_GB
+    bool authenticationFailed() const { return authenticationFailed_; }
+    template<class Send>
+    void idle(uint32_t now, const Messages::Channel& channel, Send&& send) {
+        if (deferred_.view().empty() || queryPending_ || job_.request != Request::None) return;
+        if (now - deferredAt_ < 5000 && registered(now)) query(deferred_.view(), true, now, channel, send);
+        deferred_.erase();
+    }
+#endif
 
     // An authenticated MESSAGE has two independent transactions: its SIP
     // acknowledgement and our outbound XML response. Reuse the single slot.
@@ -42,21 +63,41 @@ public:
                Send&& send) {
         Sip req;
         if (!authorized || !registered(now) || channel.device != p_.device ||
-            !req.parse(packet) || req.status || req.method != "MESSAGE" || !req.toTag.empty() ||
+            !req.parse(packet, javaMode()) || req.status || req.method != "MESSAGE" ||
             !Sip::same(req.type, "Application/MANSCDP+xml") ||
             !Sip::target(req.uri, p_.device) || !Sip::identity(req.from, p_.server) ||
             !Sip::identity(req.to, p_.device)) return false;
+#if FASTBEE_JC_V3_GB
+        if (java_ && !java_->query(req, p_)) return false;
+#endif
+        if (!javaMode() && !req.toTag.empty()) return false;
         const bool duplicate = now - queryAt_ < 32000 && req.call == queryCall_.view() &&
             req.branch == queryBranch_.view() && req.sequence == querySeq_;
-        if (!duplicate && (queryPending_ || job_.request != Request::None)) return false;
+        if (!duplicate && (queryPending_ || job_.request != Request::None)) {
+#if FASTBEE_JC_V3_GB
+            // FastBee Java sends DeviceInfo and Catalog back to back and
+            // may query Catalog before acknowledging a heartbeat. Defer
+            // one validated read-only query, never credentials or controls.
+            if (java_ && deferred_.view().empty() && packet.size() <= DeferredBytes &&
+                !messages_.respond(req.body, channel).empty()) {
+                deferred_.add(packet);
+                deferredAt_ = now;
+            }
+#endif
+            return false;
+        }
         const auto xml = messages_.respond(req.body, channel);
         if (xml.empty()) return false;
         SipBuffer<896> ack;
         ack.add("SIP/2.0 200 OK\r\n");
         ack.header("Via", req.via);
         ack.header("From", req.from);
-        ack.add("To: "); ack.add(req.to); ack.add(";tag=fb"); ack.add(seed_); ack.add("-");
-        ack.add(duplicate ? queryTag_ : sequence_); ack.add("\r\n");
+        ack.add("To: "); ack.add(req.to);
+        if (req.toTag.empty()) {
+            ack.add(";tag=fb"); ack.add(seed_); ack.add("-");
+            ack.add(duplicate ? queryTag_ : sequence_);
+        }
+        ack.add("\r\n");
         ack.header("Call-ID", req.call);
         ack.add("CSeq: "); ack.add(req.sequence); ack.add(" MESSAGE\r\n");
         ack.finish();
@@ -73,9 +114,13 @@ public:
         return true;
     }
 
-    // Send consumes a borrowed view synchronously. One send per tick, no queue.
+    // Send consumes a borrowed view synchronously. Only one active client transaction.
     template<class Send>
     void poll(uint32_t now, bool enabled, bool online, Send&& send) {
+#if FASTBEE_JC_V3_GB
+        if (authenticationFailed_ && enabled && online) return;
+        if (!enabled || !online || !registered(now) || now - deferredAt_ >= 5000) deferred_.erase();
+#endif
         const auto job = registration_.poll(now, enabled, online);
         if (!enabled || !online || now - queryAt_ >= 32000) queryCall_.reset();
         if (!enabled || !online || now - started_ >= 5000) clear();
@@ -98,6 +143,9 @@ public:
     void receiveDigest(Text data, uint32_t now, Digest& digest, Digest::Policy policy,
                        Text password, Crypto& crypto, Send&& send) {
         Digest::Output authorization;
+#if FASTBEE_JC_V3_GB
+        policy.javaUdp = javaMode();
+#endif
         receive(data, now, [&](Text challenge, Text method, Text uri, Text device) {
             digest.authorize(policy, challenge, method, uri, device, password, crypto, authorization);
             return authorization.view();
@@ -113,7 +161,8 @@ public:
         Sip res, sent;
         if (!res.parse(data) || res.status < 200 || !sent.parse(wire_.view()) ||
             res.call != sent.call || res.method != sent.method || res.sequence != sent.sequence ||
-            res.from != sent.from || res.branch != sent.branch || res.toTag.empty() ||
+            res.from != sent.from || res.branch != sent.branch ||
+            (res.toTag.empty() && !(javaMode() && res.to == sent.to)) ||
             res.to.substr(0, res.to.find(';')) != sent.to) return;
         if (queryPending_) { clear(); return; }
         const bool reg = job_.request == Request::Register;
@@ -121,14 +170,21 @@ public:
             const auto value = sign(res.challenge, sent.method, sent.uri, p_.device);
             const Text auth = value;
             if (auth.size() <= 7 || auth.size() > 480 || auth.substr(0, 7) != "Digest ") {
-                fail(now);
+                rejectAuth(now);
                 return;
             }
-            for (unsigned char c : auth) if (c < 32 || c >= 127) { fail(now); return; }
+            for (unsigned char c : auth) if (c < 32 || c >= 127) { rejectAuth(now); return; }
             challenged_ = true;
             issue(now, auth, send);
             return;
         }
+#if FASTBEE_JC_V3_GB
+        if (reg && (res.status == 401 || res.status == 403)) {
+            rejectAuth(now);
+            return;
+        }
+        if (!reg && (res.status == 401 || res.status == 403)) registration_.invalidate();
+#endif
         uint32_t seconds = 0;
         const bool ok = res.status == 200 && res.body.empty() &&
             (!reg || (challenged_ && Sip::number(res.expires, seconds) &&
@@ -138,6 +194,21 @@ public:
     }
 
 private:
+    bool javaMode() const {
+#if FASTBEE_JC_V3_GB
+        return java_ != nullptr;
+#else
+        return false;
+#endif
+    }
+    void rejectAuth(uint32_t now) {
+#if FASTBEE_JC_V3_GB
+        authenticationFailed_ = true;
+        registration_.invalidate();
+        deferred_.erase();
+#endif
+        fail(now);
+    }
     void clear() {
         queryPending_ = false;
         job_ = {Request::None, 0};
@@ -188,6 +259,13 @@ private:
     }
 
     const Profile p_;
+#if FASTBEE_JC_V3_GB
+    const JavaPeer* const java_;
+    static constexpr size_t DeferredBytes = 1280;
+    SipBuffer<DeferredBytes> deferred_;
+    uint32_t deferredAt_ = 0;
+    bool authenticationFailed_ = false;
+#endif
     Registration registration_;
     Registration::Work job_{Request::None, 0};
     Messages messages_;

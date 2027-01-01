@@ -173,6 +173,15 @@ class RobotRosBuildTests(unittest.TestCase):
         self.assertIn("-DUCDR_SUPERBUILD=OFF", settings["microcdr"]["cmake-args"])
         self.assertIn("-DUCLIENT_SUPERBUILD=OFF", settings["microxrcedds_client"]["cmake-args"])
 
+    def test_standalone_sources_preserve_chip_and_robot_include_paths(self):
+        fw = self.script("firmware.py")
+        main = self.folder() / "main"
+        fw["copy_sources"](main)
+        inputs = fw["inputs"]()
+        for header in ("core/ChipConfig.h", "robot/MicroRosClient.h"):
+            self.assertEqual(ROS["sha"](main / header), inputs["include/" + header])
+        self.assertEqual(ROS["sha"](main / "MicroRosTransport.cpp"), inputs["src/robot/MicroRosTransport.cpp"])
+
     def test_standalone_separate_from_product_and_other_psram_size(self):
         fw = self.script("firmware.py")
         self.assertEqual(fw["inputs"]()["scripts/robot-ros/jazzy.lock.json"], ROS["sha"](ROS["LOCK"]))

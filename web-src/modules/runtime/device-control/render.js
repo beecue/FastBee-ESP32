@@ -472,7 +472,7 @@
                 html += '<button class="dc-btn-sm dc-btn-reset dc-layout-reset">重置布局</button>';
                 html += '<button class="dc-btn-sm dc-btn-fullscreen" id="dc-fullscreen-btn" title="Ctrl+F">全屏</button>';
                 html += '</div></div></div>';
-                html += '<div class="dc-zoom-wrapper"><div class="dc-control-flow">';
+                html += '<div class="dc-viewport"><div class="dc-zoom-wrapper"><div class="dc-control-flow">';
                 html += this._renderMonitorSection(data);
                 if (configuredModbusDevices.length > 0) html += this._renderModbusDeviceInventory(configuredModbusDevices);
                 executionGroups.forEach(function(group, key) {
@@ -482,7 +482,7 @@
                     var entry = modbusDeviceList[di];
                     html += this._renderSingleModbusPanel(entry.idx, entry.dev);
                 }
-                html += '</div></div>';
+                html += '</div></div></div>';
             } else {
                 html += '<div class="dc-empty">暂无控制操作</div>';
             }
@@ -607,9 +607,8 @@
         },
 
         _renderDcPidPanel: function(devIdx, dev) {
-            var decimals = dev.pidDecimals || 1;
+            var decimals = dev.pidDecimals ?? 1;
             var sf = Math.pow(10, decimals);
-            if (!this._dcPidValues[devIdx]) this._dcPidValues[devIdx] = { pv: 0, sv: 0, out: 0, p: 0, i: 0, d: 0 };
             var html = '<div class="dc-modbus-device-body">';
             html += this._renderDcPidGrid(devIdx, sf, decimals);
             html += this._renderDcActionBar([{ className: 'dc-pid-refresh dc-btn-sm dc-btn-refresh', devIdx: devIdx, label: '刷新数据' }]);
@@ -750,7 +749,7 @@
         },
 
         _formatDcScaledValue: function(raw, scaleFactor, decimals, suffix) {
-            if (raw === undefined || raw === null) return '--';
+            if (!Number.isFinite(raw)) return '--';
             return (raw / scaleFactor).toFixed(decimals) + (suffix || '');
         },
 
@@ -777,9 +776,9 @@
         _renderDcPidCard: function(devIdx, card, scaleFactor, decimals) {
             var values = this._dcPidValues[devIdx] || {};
             var cls = 'dc-pid-card' + (card.big ? ' dc-pid-pv' : '') + (card.editable ? ' dc-pid-editable' : '');
-            var html = '<div class="' + cls + '"><div class="dc-pid-label">' + escapeHtml(card.label) + '</div><div class="dc-pid-value">' + escapeHtml(card.value) + '</div>';
+            var html = '<div class="' + cls + '" data-pid-param="' + card.key + '"><div class="dc-pid-label">' + escapeHtml(card.label) + '</div><div class="dc-pid-value">' + escapeHtml(card.value) + '</div>';
             if (card.editable) {
-                var rawVal = (values[card.key] !== undefined && values[card.key] !== null) ? (values[card.key] / scaleFactor).toFixed(decimals) : '';
+                var rawVal = Number.isFinite(values[card.key]) ? (values[card.key] / scaleFactor).toFixed(decimals) : '';
                 html += '<div class="dc-pid-edit"><input type="number" class="dc-pid-input" step="' + (1 / scaleFactor) + '" value="' + rawVal + '" data-dev="' + devIdx + '" data-param="' + escapeHtml(card.key) + '">';
                 html += this._renderDcActionButton({ className: 'dc-pid-set dc-btn-sm dc-btn-on', devIdx: devIdx, param: card.key, label: '设置' }) + '</div>';
             }

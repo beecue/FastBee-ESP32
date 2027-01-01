@@ -21,7 +21,7 @@ async function open(page: Page, options: {
   const caps = { chassis: options.chassis ?? true, microRos: options.microRos ?? false,
     dcMotor: options.chassis ?? true, microRosSensors: !!options.multi };
   await page.setContent('<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"></head>' +
-    '<body><div id="app-container"><div style="height:60px"></div><main class="content" id="content-area"></main></div></body></html>');
+    '<body><div id="app-container" class="app-container"><div class="app-wrapper"><div class="main-content"><div class="header"></div><main class="content" id="content-area"></main><div class="app-footer"></div></div></div></div></body></html>');
   await page.addStyleTag({ content: source('css/main.css') });
   await page.evaluate(({ html, caps, empty, overrides }) => {
     const w = window as any;
@@ -176,7 +176,8 @@ async function open(page: Page, options: {
     w.AppState = {
       currentPage: 'robot',
       registerModule(name: string, methods: object) {
-        if (!['robot', 'robot-video', 'robot-axes'].includes(name)) throw Error(name);
+        if (name !== 'robot' && !(caps.chassis && name === 'robot-video') &&
+            !((caps.chassis || caps.microRos) && name === 'robot-axes')) throw Error(name);
         Object.assign(this, methods);
       },
       _loadModule(name: string, callback: () => void) {
@@ -184,7 +185,7 @@ async function open(page: Page, options: {
         queueMicrotask(callback);
       },
       onPageHide(name: string, fn: Function) {
-        if (name === 'robot-axes') return;
+        if (caps.dcMotor && name === 'robot-axes') return;
         if (name !== 'robot' || w.hidePage) throw Error(name);
         w.hidePage = fn;
       },

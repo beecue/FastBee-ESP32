@@ -85,6 +85,7 @@ const RUNTIME_DIRECT_MODULES = [
     'screen-panel-geometry.js',
     'screen-panel.js',
     'screen-panel-style.js',
+    'jc-monitor.js',
     'camera.js',
     'robot.js',
     'robot-axes.js',
@@ -194,7 +195,16 @@ function readUtf8(filePath, preserveOriginal = false) {
     if (BUILD_CONTEXT.compiledCapabilities.robotConsole && filePath === path.join(WEB_SRC_DIR, 'pages', 'robot.html')) {
         filePath = path.join(WEB_SRC_DIR, 'pages', 'robot-console.html');
     }
-    const content = fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '');
+    const jcGb = BUILD_CONTEXT.compiledCapabilities.jcGb;
+    if (jcGb && filePath === path.join(WEB_SRC_DIR, 'pages', 'camera.html')) {
+        filePath = path.join(WEB_SRC_DIR, 'boards', 'jc7', 'camera.html');
+    }
+    let content = fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '');
+    // Share one lazy file, including for the CSS reference scan. Neither
+    // module starts a session when its sibling is loaded.
+    if (jcGb && filePath === path.join(RUNTIME_SOURCE_DIR, 'jc-monitor.js')) {
+        content += '\n;\n' + readUtf8(path.join(WEB_SRC_DIR, 'boards', 'jc7', 'camera.js'));
+    }
     if (preserveOriginal) return content;
     return require('./optional-device-features').selectSource(content, BUILD_CONTEXT.compiledCapabilities);
 }
@@ -645,8 +655,9 @@ function selectPanelMedia(file, source, context = BUILD_CONTEXT) {
         flags.FASTBEE_BOARD_JC1060P470C === '1' && flags.FASTBEE_JC_P4_DISPLAY === '1' &&
         flags.FASTBEE_JC_V3_APP === '1' && context.compiledCapabilities.screenPanel;
     if (file === 'pages/screen-panel.html')
-        return still ? source : removeElementsByAttribute(source, 'data-sp-add', 'jc-snapshot');
-    const regions = { 'screen-panel-model.js': 7, 'screen-panel-geometry.js': 2, 'screen-panel.js': 4 };
+        return still ? source : removeElementsByAttribute(
+            removeElementsByAttribute(source, 'data-sp-add', 'jc-snapshot'), 'id', 'sp-monitor');
+    const regions = { 'screen-panel-model.js': 7, 'screen-panel-geometry.js': 2, 'screen-panel.js': 5 };
     if (Object.hasOwn(regions, file)) {
         const marker = /\/\* jc-still:start \*\/([\s\S]*?)\/\* jc-still:end \*\//g;
         if (source.match(marker)?.length !== regions[file]) throw new Error('Unexpected JC regions: ' + file);
@@ -656,9 +667,11 @@ function selectPanelMedia(file, source, context = BUILD_CONTEXT) {
     if (file === 'screen-panel-model.js' || file === 'css/screen-panel.css') {
         const marker = /\/\* voice-illustration:start \*\/([\s\S]*?)\/\* voice-illustration:end \*\//g;
         if (source.match(marker)?.length !== 1) throw new Error('Missing voice illustration: ' + file);
-        // This local-only panel has no cloud microphone control. Other editors
-        // keep the illustration for existing voice-enabled drafts.
-        source = source.replace(marker, still && !context.compiledCapabilities.voiceChat ? '' : '$1');
+        // The JC screen has a dedicated full-size voice UI on the device.
+        // Use the same compact, inert editor preview as its other hardware actions.
+        source = source.replace(marker, still ? '' : '$1');
+        if (still && context.compiledCapabilities.voiceChat && file === 'screen-panel-model.js')
+            source = source.replace("'voice-chat': '当前设备不支持 AI 语音'", "'voice-chat': '按住说话 · 松开上传'");
     }
     return source;
 }
@@ -671,6 +684,8 @@ function transformStaticAssetContent(relPath, content) {
     }
 
     if (normalized === 'index.html') {
+        if (BUILD_CONTEXT.compiledCapabilities.jcGb)
+            transformed = transformed.replace('id="menu-camera">摄像头', 'id="menu-camera">平台监控');
         Object.keys(MENU_CAPABILITY_REQUIREMENTS).forEach((pageName) => {
             if (!shouldIncludeMenu(pageName, BUILD_CONTEXT)) {
                 transformed = removeElementsByAttribute(transformed, 'data-page', pageName);
@@ -679,6 +694,11 @@ function transformStaticAssetContent(relPath, content) {
     }
 
     if (normalized === 'pages/peripheral.html') {
+        // JC1060P470C has no active planner profile in compiledBoardProfileSupported().
+        // Only the snapshot requires that profile. Keep editing and its preflight checks.
+        if (BUILD_CONTEXT.definitions.FASTBEE_BOARD_JC1060P470C === '1') {
+            transformed = removeElementsByAttribute(transformed, 'id', 'peripheral-resources-btn');
+        }
         Object.entries(PAGE_ROOT_CAPABILITY_REQUIREMENTS).forEach(([rootId, rule]) => {
             if (!capabilityRuleSatisfied(rule, BUILD_CONTEXT)) {
                 transformed = removeElementsByAttribute(transformed, 'id', rootId);
@@ -784,6 +804,7 @@ function compiledModuleSequences(context = BUILD_CONTEXT) {
         sequences['screen-panel'] = ['screen-panel-model', 'screen-panel-geometry', 'screen-panel'];
     }
     if (capabilities.camera) sequences.camera = ['camera'];
+    if (capabilities.jcGb) sequences.camera = ['jc-monitor'];
     if (capabilities.robotConsole)
         sequences.robot = capabilities.chassis || capabilities.microRos ? ['robot-axes', 'robot'] : ['robot'];
     if (capabilities.mcpConfigBridge) {
@@ -805,7 +826,7 @@ function transformAppSourceContent(fileName, content) {
     if (fileName === 'state.js') {
         content = require('./optional-device-features').selectSource(content, BUILD_CONTEXT.compiledCapabilities);
     }
-    if (fileName === 'state.js' && !BUILD_CONTEXT.compiledCapabilities.camera) {
+    if (fileName === 'state.js' && !shouldIncludeMenu('camera', BUILD_CONTEXT)) {
         content = content.replace(/^ +\/\/ FASTBEE_CAMERA_LEAVE_BEGIN\r?\n[\s\S]*?^ +\/\/ FASTBEE_CAMERA_LEAVE_END\r?\n/m, '')
             .replace(/^[^\n]*\/\/ FASTBEE_CAMERA\r?\n/gm, '');
         if (/camera/i.test(content)) throw new Error('Untrimmed camera route in state.js');
@@ -933,7 +954,14 @@ function syncDirectRuntimeModules() {
         if (noMinify || !isPrivateRuntimeModule(fileName))
             raw = selectScreenTouchSource(fileName, raw, capabilities.screenPanel, jcDisplayPreview, rgb800);
         const panelModule = ['screen-panel-model.js', 'screen-panel-geometry.js', 'screen-panel.js', 'screen-panel-style.js'].includes(fileName);
-        if (panelModule) raw = selectPanelMedia(fileName, raw);
+        if (panelModule) {
+            raw = selectPanelMedia(fileName, raw);
+            // Device modules always run in ModuleLoader. The standalone editor
+            // and headless consumers still use the unmodified fallback paths.
+            if (!noMinify) raw = raw
+                .replace("if (typeof AppState === 'undefined') return;", '')
+                .replace("typeof AppState.registerModule === 'function'", 'true');
+        }
         // Panel modules share a cache so private editor properties keep the same
         // names across the model and view. Cross-module/public entry points stay stable.
         const emitted = noMinify ? selectCameraSlotSource(fileName, raw, BUILD_CONTEXT.compiledCapabilities.camera) : isPrivateRuntimeModule(fileName) ? minifyPrivateRuntimeJS(fileName, raw,
@@ -942,7 +970,7 @@ function syncDirectRuntimeModules() {
             // Both robot scripts register public AppState properties from an IIFE.
             // Only their local names may be shortened.
             'feature-config.js', 'camera.js', 'robot.js', 'robot-axes.js', 'robot-video.js'
-        ].includes(fileName) || panelModule
+        ].includes(fileName) || panelModule || (capabilities.jcGb && fileName === 'jc-monitor.js')
             ? minify_sync(raw, panelModule ? {
                 // Only the screen modules use this profile. Their anonymous callbacks
                 // are never used as constructors or accessed through .prototype.

@@ -10,6 +10,13 @@ class Messages {
 public:
     static constexpr size_t MaxBody = 1536;
 
+#if FASTBEE_JC_V3_GB
+    explicit Messages(bool javaUdp = false) : javaUdp_(javaUdp) {}
+    static bool validJavaName(std::string_view name) {
+        return validName(name) && javaName(name, nullptr);
+    }
+#endif
+
     struct Channel {
         std::string_view device;
         std::string_view id;
@@ -20,7 +27,7 @@ public:
     std::string_view heartbeat(std::string_view device, std::string_view sn) {
         used_ = 0;
         if (!PlayOffer::channelId(device) || !serial(sn)) return {};
-        append(Declaration);
+        declaration();
         append("<Notify><CmdType>Keepalive</CmdType><SN>");
         append(sn);
         append("</SN><DeviceID>");
@@ -52,7 +59,7 @@ public:
         if (!consume(query, "</Query>") || !query.empty() || device != channel.device ||
             !serial(sn) || (cmd != "Catalog" && cmd != "DeviceInfo" && cmd != "DeviceStatus"))
             return {};
-        append(Declaration);
+        declaration();
         append("<Response><CmdType>");
         append(cmd);
         append("</CmdType><SN>");
@@ -65,23 +72,24 @@ public:
             append("<SumNum>1</SumNum><DeviceList Num=\"1\"><Item><DeviceID>");
             append(channel.id);
             append("</DeviceID><Name>");
-            for (char c : channel.name) {
-                switch (c) {
-                    case '&': append("&amp;"); break;
-                    case '<': append("&lt;"); break;
-                    case '>': append("&gt;"); break;
-                    case '"': append("&quot;"); break;
-                    case '\'': append("&apos;"); break;
-                    default: append({&c, 1}); break;
-                }
-            }
+#if FASTBEE_JC_V3_GB
+            if (javaUdp_) {
+                if (!javaName(channel.name, this)) return {};
+            } else
+#endif
+            for (char c : channel.name) escaped(c);
             append("</Name><Parental>0</Parental><ParentID>");
             append(device);
             append("</ParentID><SafetyWay>0</SafetyWay><RegisterWay>1</RegisterWay><Status>");
             append(channel.online ? "ON" : "OFF");
             append("</Status></Item></DeviceList>");
         } else if (cmd == "DeviceInfo") {
-            append("<Result>OK</Result><DeviceType>IPC</DeviceType><Channel>1</Channel>");
+            append("<Result>OK</Result>");
+#if FASTBEE_JC_V3_GB
+            if (javaUdp_) append("<DeviceName>JC7</DeviceName><Manufacturer>FastBee</Manufacturer>"
+                                 "<Model>JC1060P470C</Model>");
+#endif
+            append("<DeviceType>IPC</DeviceType><Channel>1</Channel>");
         } else {
             append("<Result>OK</Result><Online>ONLINE</Online><Status>");
             append(channel.online ? "OK" : "ERROR");
@@ -92,7 +100,54 @@ public:
     }
 
 private:
-    static constexpr std::string_view Declaration = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n";
+    void declaration() {
+#if FASTBEE_JC_V3_GB
+        if (javaUdp_) { append("<?xml version=\"1.0\" encoding=\"GB2312\"?>\r\n"); return; }
+#endif
+        append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n");
+    }
+    void escaped(char c) {
+        switch (c) {
+            case '&': append("&amp;"); break;
+            case '<': append("&lt;"); break;
+            case '>': append("&gt;"); break;
+            case '"': append("&quot;"); break;
+            case '\'': append("&apos;"); break;
+            default: append({&c, 1}); break;
+        }
+    }
+#if FASTBEE_JC_V3_GB
+    const bool javaUdp_;
+    // Input already passed validName(). The Java XML parser forces GB2312
+    // and does not preserve numeric character references. No heap, no best fit.
+    static bool javaName(std::string_view utf8, Messages* writer) {
+        static constexpr uint16_t table[] = {
+#include "Gb2312Data.inc"
+        };
+        constexpr size_t entries = sizeof(table) / sizeof(*table);
+        static_assert(entries == 81 * 94);
+        for (size_t i = 0; i < utf8.size();) {
+            const unsigned char a = utf8[i++];
+            if (a < 128) {
+                if (writer) writer->escaped(static_cast<char>(a));
+                continue;
+            }
+            if (a >= 0xf0) return false;
+            uint16_t cp = a < 0xe0 ? a & 31 : a & 15;
+            for (int n = a < 0xe0 ? 1 : 2; n > 0; --n)
+                cp = static_cast<uint16_t>((cp << 6) | (utf8[i++] & 63));
+            size_t j = 0;
+            while (j < entries && table[j] != cp) ++j;
+            if (j == entries) return false;
+            if (writer) {
+                const char pair[] = {static_cast<char>(0xa1 + j / 94 + (j >= 9 * 94 ? 6 : 0)),
+                                     static_cast<char>(0xa1 + j % 94)};
+                writer->append({pair, 2});
+            }
+        }
+        return true;
+    }
+#endif
     static bool serial(std::string_view sn) {
         return !sn.empty() && sn.size() <= 10 && sn.find_first_not_of("0123456789") == sn.npos;
     }

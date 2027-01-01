@@ -20,6 +20,9 @@
 #include "screen/ScreenBackend.h"
 #include "screen/ScreenGeometry.h"
 #include "screen/ScreenPhoto.h"
+#if FASTBEE_JC_V3_APP && FASTBEE_SCREEN_DESKTOP_EDIT
+#include "screen/JcDawn.h"
+#endif
 #include "screen/DesktopEditor.h"
 #include "screen/ScreenInteraction.h"
 #include "screen/StripeChangeCache.h"
@@ -91,6 +94,22 @@ inline void applyPanelPalette(Palette& palette, const ScreenPanelPalette& colors
 using PixelRect = ScreenPixelRect;
 
 uint16_t decodeUtf8(const char*& text);
+
+#if FASTBEE_JC_V3_APP
+struct JcLabelGlyph {
+    uint16_t code, offset;
+    int8_t left, top;
+    uint8_t width, height, advance;
+};
+#include "screen/fonts/JcLabelData.inc"
+
+inline const JcLabelGlyph* jcLabelGlyph(uint16_t code) {
+    const auto* end = kJcLabelGlyphs + sizeof(kJcLabelGlyphs) / sizeof(kJcLabelGlyphs[0]);
+    const auto* glyph = std::lower_bound(kJcLabelGlyphs, end, code,
+        [](const JcLabelGlyph& g, uint16_t c) { return g.code < c; });
+    return glyph != end && glyph->code == code ? glyph : nullptr;
+}
+#endif
 
 // Shared with screenMemoryAvailable(). Optional metadata must leave this free.
 constexpr size_t SCREEN_PSRAM_RESERVE = 8U * 1024U;
@@ -330,10 +349,51 @@ public:
     }
 
 #if FASTBEE_JC_V3_APP
-    void snapshotImage(int x, int y, int w, int h) {
+    // Sample only the stripe we own. A photo can change behind every pixel
+    // along a rounded icon edge, even when its page palette stays constant.
+    uint16_t stripePixel(int x, int y, uint16_t fallback) const {
+        if (x < 0 || x >= _width || y < _stripeY || y >= _stripeY + _stripeHeight)
+            return fallback;
+        return _pixels[static_cast<size_t>(y - _stripeY) * _width + x];
+    }
+
+    // Fit the whole label before touching the buffer. Unknown, free-form or
+    // oversized text uses the regular renderer and its normal clipping rules.
+    bool tabletLabel(int x, int top, const char* text, int limit, uint16_t ink, bool centered = false) {
+        if (!text || !*text || limit <= 0) return false;
+        if (!intersectsRows(top - 3, top + 28)) return true;
+        int width = 0;
+        for (const char* p = text; *p;) {
+            const auto* g = jcLabelGlyph(decodeUtf8(p));
+            if (!g || width + g->advance > limit) return false;
+            width += g->advance;
+        }
+        if (centered) x -= width / 2;
+        while (*text) {
+            const auto& g = *jcLabelGlyph(decodeUtf8(text));
+            const int y = top + g.top, left = x + g.left;
+            const int last = std::min<int>(g.height, _stripeY + _stripeHeight - y);
+            const int stride = (g.width + 7) / 8;
+            for (int row = std::max<int>(0, _stripeY - y); row < last; ++row) {
+                const auto* bits = kJcLabelCoverage + g.offset + row * stride;
+                auto* pixels = _pixels + static_cast<size_t>(y + row - _stripeY) * _width;
+                for (int col = 0; col < g.width; ++col) {
+                    const int alpha = (bits[col / 8] >> (4 * (col % 8))) & 15;
+                    if (!alpha || left + col < 0 || left + col >= _width) continue;
+                    auto& dst = pixels[left + col];
+                    dst = alpha == 15 ? ink : blend565(ink, dst, alpha * 17);
+                }
+            }
+            x += g.advance;
+        }
+        return true;
+    }
+
+    void snapshotImage(int x, int y, int w, int h, bool live) {
         const auto* frame = Camera::JcStill::pixels();
         if (!frame || w < 2 || h < 2) return;
-        constexpr int sw = Camera::JcStill::width, sh = Camera::JcStill::height;
+        const int sw = live ? Camera::JcStill::previewWidth : Camera::JcStill::width;
+        const int sh = live ? Camera::JcStill::previewHeight : Camera::JcStill::height;
         const int dw = std::min(w, h * sw / sh), dh = dw * sh / sw;
         if (!dh) return;
         x += (w - dw) / 2;
@@ -713,8 +773,19 @@ public:
         }
         const auto& page = snapshot.pages[snapshot.activePageIndex];
         if (!page.canvas) return DesktopEditor::NO_ICON;
+        // Between drags the old rectangle can be empty. Only the visible
+        // draft is a grab handle. During a drag, test the original slots.
+        const bool placed = editor.positioned && !editor.dragging && editor.target < 0 &&
+            !editor.conflict() && editor.current(snapshot.revision, snapshot.activePageIndex) &&
+            editor.source >= 0 && editor.source < page.cardCount && page.firstCard + editor.source < snapshot.cardCount;
+        if (placed) {
+            auto rect = snapshot.cards[page.firstCard + editor.source].rect;
+            rect.x = editor.x;
+            rect.y = editor.y;
+            if (screenRectContains(mapRect(rect, page), x, y)) return editor.source;
+        }
         const int hit = hitTest(snapshot, x, y);
-        if (hit < 0) return DesktopEditor::NO_ICON;
+        if (hit < 0 || (placed && hit == page.firstCard + editor.source)) return DesktopEditor::NO_ICON;
         const auto& card = snapshot.cards[hit];
         if (card.kind != ScreenCardKind::PAGE_LINK || !appIcon(card.iconId)) return DesktopEditor::NO_ICON;
         return hit - page.firstCard;
@@ -728,9 +799,12 @@ public:
         if (!page.canvas || e.source < 0 || e.source >= page.cardCount ||
             page.firstCard + page.cardCount > snapshot.cardCount) return false;
         const auto& origin = snapshot.cards[page.firstCard + e.source].rect;
-        if (!e.down && e.presented && e.target < 0) {
-            auto placed = origin;
-            if (e.positioned) { placed.x = e.x; placed.y = e.y; }
+        if (!e.down && e.presented) {
+            // The draft may already show the source in a different slot.
+            // Re-grab that visible icon, not its pre-edit hit rectangle.
+            if (e.target >= page.cardCount) return false;
+            auto placed = e.target >= 0 ? snapshot.cards[page.firstCard + e.target].rect : origin;
+            if (e.target < 0 && e.positioned) { placed.x = e.x; placed.y = e.y; }
             if (!screenRectContains(mapRect(placed, page), px, py)) return false;
             e.grabX = px;
             e.grabY = py;
@@ -743,7 +817,7 @@ public:
         if (!e.dragging) return false;
         const int dx = int(px) - e.grabX, dy = int(py) - e.grabY;
         if (!e.moved && std::abs(dx) < 4 && std::abs(dy) < 4) return false;
-        if (!e.moved && !e.positioned) { e.baseX = origin.x; e.baseY = origin.y; }
+        if (!e.moved && !e.positioned && e.target < 0) { e.baseX = origin.x; e.baseY = origin.y; }
         const auto previousX = e.x, previousY = e.y;
         const bool wasBlocked = e.blocked, wasPlaced = e.positioned, firstMove = !e.moved;
         e.moved = true;
@@ -787,6 +861,27 @@ public:
     bool editing() const { return false; }
 #endif
     void invalidate() { _stripeCache.invalidate(); }
+
+#if FASTBEE_JC_V3_GB
+    // Touch always follows the last fully flushed position. A move is
+    // deferred while a finger is down, never retargeting an active gesture.
+    bool updateGbIndicator(uint32_t now, bool contact) {
+        _gb = _gbShown;
+        const auto ticket = Camera::JcStill::gbTicket();
+        if (ticket == _gbShown.ticket && (!ticket || now - _gbShown.moved < 15000))
+            return false;
+        _gb.ticket = ticket;
+        _gb.moved = now;
+        // While held, refresh the visible heartbeat without moving the stop target.
+        if (!contact || ticket != _gbShown.ticket)
+            _gb.box = {int16_t(_gbShown.box.x > _width / 2 ? 12 : _width - 188), 10, 176, 46};
+        return true;
+    }
+    uint32_t gbShown() const { return _gbShown.ticket; }
+    bool gbStopHit(int x, int y) const {
+        return gbShown() && screenRectContains(_gbShown.box, x, y);
+    }
+#endif
 #if FASTBEE_BOARD_OSPTEK_4PRO
     bool setPictureBrightness(uint8_t percent) {
         percent = normalizeBrightnessPercent(percent);
@@ -835,7 +930,16 @@ public:
         return true;
     }
     bool speaking() const { return _voicePhase == VoicePhase::Speaking; }
+    bool voiceCanStop() const {
+#if FASTBEE_JC_V3_APP
+        if (_voicePhase == VoicePhase::Sending) return true;
+#endif
+        return speaking();
+    }
     bool needsVoiceAddress() const {
+#if FASTBEE_JC_V3_APP
+        if (_voicePhase == VoicePhase::Disabled) return true;
+#endif
         return _voicePhase == VoicePhase::Unpaired || _voicePhase == VoicePhase::Failed;
     }
     bool updateVoiceAddress(const char* address) {
@@ -906,7 +1010,8 @@ public:
     }
 
 #if FASTBEE_JC_V3_APP
-    // Keep the shutter fixed. Cancel and clear never occupy its rectangle.
+    // Keep both buttons fixed. Starting a monitor and authorizing LAN
+    // sharing require distinct targets, even on a compact card.
     struct StillLayout {
         PixelRect image{}, shutter{}, other{};
         bool wide;
@@ -977,6 +1082,21 @@ public:
         const bool lake = !strcmp(background, kScreenBackgroundLake);
         const bool wallpaper = lake || !strcmp(background, kScreenBackgroundDusk);
         const bool dark = !strcmp(theme, kScreenThemeDark);
+#if FASTBEE_JC_V3_APP
+        // Sample once, before painting any stripes. In particular, a minute
+        // transition must not put the top and bottom of a digit out of sync.
+#if FASTBEE_SCREEN_DESKTOP_EDIT
+        _tabletPhoto = page && snapshot.photo && snapshot.photoPage == pageIndex;
+        const bool dawn = _tabletPhoto && _width == 1024 && _height == 600 && !strcmp(page->id, "apps") &&
+                          JcDawn::matches(snapshot.photo, snapshot.photoWidth);
+#endif
+        _tablet = page && dark && (_tabletPhoto || !strcmp(background, kScreenBackgroundSolid)) &&
+                  tabletLayout(snapshot, *page);
+        if (_tablet) {
+            const time_t now = time(nullptr);
+            _tabletTimeValid = now >= 1609459200 && localtime_r(&now, &_tabletLocal);
+        }
+#endif
         bool apps = false;
         if (page && (gradient || wallpaper) && dark) {
             for (unsigned i = page->firstCard; i < page->firstCard + page->cardCount && i < snapshot.cardCount; ++i) {
@@ -991,7 +1111,11 @@ public:
         _weatherVisible = false;
 #endif
 #if FASTBEE_SCREEN_LVGL
-        if (apps && wallpaper) {
+        if (apps && wallpaper
+#if FASTBEE_JC_V3_APP
+            && !(_tablet && _tabletPhoto)
+#endif
+        ) {
             _desktop.prepare(_buffer, _width, _lines, pageIndex, millis(),
                              !faultFlags && !_pressedCard[0] && !_navigationOpen && !editing() &&
                              !(confirmationCardId && confirmationCardId[0]));
@@ -1004,7 +1128,11 @@ public:
             StripeCanvas canvas(_buffer, _width, _height, stripeY, stripeHeight);
 #if FASTBEE_SCREEN_DESKTOP_EDIT
             if (page && snapshot.photo && snapshot.photoPage == pageIndex) {
-                ScreenPhoto::paint(snapshot.photo, _buffer, _width, _height, stripeY, stripeHeight, snapshot.photoWidth);
+#if FASTBEE_JC_V3_APP
+                if (dawn) JcDawn::paint(_buffer, stripeY, stripeHeight);
+                else
+#endif
+                    ScreenPhoto::paint(snapshot.photo, _buffer, _width, _height, stripeY, stripeHeight, snapshot.photoWidth);
             } else
 #endif
             if (dark && (wallpaper || apps)) {
@@ -1041,6 +1169,15 @@ public:
             if (_navigationOpen) drawPageMenu(canvas, snapshot, safety);
             if (confirmationCardId && confirmationCardId[0])
                 drawConfirmation(canvas, snapshot, confirmationCardId, safety);
+#if FASTBEE_JC_V3_GB
+            if (_gb.ticket) {
+                const auto& box = _gb.box;
+                canvas.roundedRect(box.x, box.y, box.w, box.h, 16, 0xa8c5, 0xffff);
+                canvas.circle(box.x + 16, box.y + 23, 5, 0xffff, true);
+                canvas.text(box.x + 30, box.y + 14, _gb.ticket == 1 ? "GB 关闭中" : "GB 停止共享",
+                            0xffff, box.w - 34, 2);
+            }
+#endif
             if (faultFlags != SCREEN_FAULT_NONE)
                 drawFaultIndicator(canvas, safety, faultFlags);
             const size_t pixelCount = static_cast<size_t>(_width) * stripeHeight;
@@ -1055,6 +1192,9 @@ public:
                 return false;
             }
         }
+#if FASTBEE_JC_V3_GB
+        _gbShown = _gb;
+#endif
 #if FASTBEE_RGB_SCAN_TELEMETRY == 1 && (FASTBEE_BOARD_OSPTEK_4PRO || FASTBEE_RGB_REQUIRE_BOUNCE)
         // Only acknowledge a completed, unobscured frame. Never print the city or source.
         static bool reported = false;
@@ -1117,30 +1257,12 @@ public:
         return _height > FOOTER_HEIGHT + 24 ? _height - FOOTER_HEIGHT : _height;
     }
     uint8_t navigationCount(const ScreenPanelSnapshot& snapshot) const {
-        if (snapshot.pageCount > 5) return 5;
-        return std::min<uint8_t>(5, snapshot.pageCount);
+        if (!snapshot.compactNavigation) return std::min<uint8_t>(5, snapshot.pageCount);
+        return navigationTabs(snapshot).count;
     }
     int navigationPageIndex(const ScreenPanelSnapshot& snapshot, uint8_t tab) const {
-        if (tab >= navigationCount(snapshot)) return -1;
-        if (snapshot.pageCount > 5 && tab == 4) return -2;
-        // Home remains a reliable first target. Apply user order to the
-        // remaining shortcuts, then fill unused slots without blank targets.
-        std::array<uint8_t, ScreenPanelSnapshot::MAX_PAGES> indices{};
-        uint8_t count = 1;
-        for (uint8_t i = 0; i < snapshot.pageCount; ++i) {
-            if (!strcmp(snapshot.pages[i].id, snapshot.homePageId)) { indices[0] = i; break; }
-        }
-        const auto append = [&](uint8_t index) {
-            for (uint8_t i = 0; i < count; ++i) if (indices[i] == index) return;
-            if (count < indices.size()) indices[count++] = index;
-        };
-        for (uint8_t configured = 0; configured < snapshot.bottomNavCount &&
-             configured < ScreenPanelSnapshot::MAX_BOTTOM_NAV_PAGES; ++configured) {
-            for (uint8_t i = 0; i < snapshot.pageCount; ++i)
-                if (strcmp(snapshot.pages[i].id, snapshot.bottomNavPageIds[configured].data()) == 0) append(i);
-        }
-        for (uint8_t i = 0; i < snapshot.pageCount; ++i) append(i);
-        return tab < count ? indices[tab] : -1;
+        const auto tabs = navigationTabs(snapshot);
+        return tab < tabs.count ? tabs.page[tab] : -1;
     }
     bool navigationOpen() const { return _navigationOpen; }
     void toggleNavigation() { _navigationOpen = !_navigationOpen; }
@@ -1206,6 +1328,10 @@ public:
         }
         if (card.visualType == ScreenVisualType::ACTION) {
 #if FASTBEE_JC_V3_APP
+#if FASTBEE_JC_V3_GB
+            if (gbShown() && card.kind == ScreenCardKind::SYSTEM && !strcmp(card.systemActionId, "jc-snapshot"))
+                return screenRectContains(StillLayout(bounds).other, x, y);
+#endif
             if (card.kind == ScreenCardKind::SYSTEM && !strcmp(card.systemActionId, "jc-snapshot"))
                 return StillLayout(bounds).hit(x, y) != Camera::JcStill::Button::None;
 #endif
@@ -1219,7 +1345,7 @@ public:
                     StripeCanvas measure(nullptr, 1, 1, 0, 1);
                     return _voiceOffset || voicePageEnd(measure, voiceBody(bounds)) < _voiceTotal;
                 }
-                if (!voiceCanPress() && !speaking()) return false;
+                if (!voiceCanPress() && !voiceCanStop()) return false;
                 if (wideVoiceCard(bounds)) return screenRectContains(voiceButton(bounds), x, y);
             }
 #endif
@@ -1272,8 +1398,8 @@ public:
         const PixelRect bounds = cardBounds(snapshot, card);
         int control = 1;
 #if FASTBEE_JC_V3_APP
-        // Reject a release if an in-flight frame changed Cancel into Clear
-        // or the preview expired while the user was touching Retake.
+        // Capture the action, too. A transition during the gesture must
+        // never turn a stale shutter press into a sharing authorization.
         if (card.kind == ScreenCardKind::SYSTEM && !strcmp(card.systemActionId, "jc-snapshot"))
             control = static_cast<int>(StillLayout(bounds).hit(x, y));
 #endif
@@ -1335,6 +1461,49 @@ public:
     }
 
 private:
+    struct NavigationTabs {
+        std::array<int8_t, ScreenPanelSnapshot::MAX_BOTTOM_NAV_PAGES> page{};
+        uint8_t count = 0;
+        int8_t selected = -1;
+    };
+
+    // Hit testing and both renderers resolve the same logical IDs. An
+    // unpinned page stays accessible through the final "More" slot (-2).
+    NavigationTabs navigationTabs(const ScreenPanelSnapshot& snapshot) const {
+        NavigationTabs tabs;
+        if (!snapshot.pageCount) return tabs;
+        tabs.count = 1; // Fall back to the first page if home is missing.
+        for (uint8_t i = 0; i < snapshot.pageCount; ++i) {
+            if (!strcmp(snapshot.pages[i].id, snapshot.homePageId)) { tabs.page[0] = i; break; }
+        }
+        const auto append = [&](uint8_t index) {
+            if (tabs.count >= tabs.page.size()) return;
+            for (uint8_t i = 0; i < tabs.count; ++i) if (tabs.page[i] == index) return;
+            tabs.page[tabs.count++] = index;
+        };
+        for (uint8_t j = 0; j < snapshot.bottomNavCount && j < snapshot.bottomNavPageIds.size(); ++j) {
+            const auto* id = snapshot.bottomNavPageIds[j].data();
+            if (snapshot.compactNavigation && !*id) continue;
+            for (uint8_t i = 0; i < snapshot.pageCount; ++i) {
+                if (strcmp(snapshot.pages[i].id, id)) continue;
+                append(i);
+                if (snapshot.compactNavigation) break;
+            }
+        }
+        if (!snapshot.compactNavigation)
+            for (uint8_t i = 0; i < snapshot.pageCount; ++i) append(i);
+        if (tabs.count < snapshot.pageCount) {
+            if (tabs.count == tabs.page.size()) --tabs.count;
+            tabs.page[tabs.count++] = -2;
+        }
+        for (uint8_t i = 0; i < tabs.count; ++i) {
+            if (tabs.page[i] == -2) {
+                if (_navigationOpen || (snapshot.compactNavigation && tabs.selected < 0)) tabs.selected = i;
+            } else if (!_navigationOpen && tabs.page[i] == snapshot.activePageIndex) tabs.selected = i;
+        }
+        return tabs;
+    }
+
     PixelRect mapRect(const ScreenPanelRect& input,
                       const ScreenPanelPageSnapshot& page) const {
         return mapScreenRect(
@@ -1626,6 +1795,9 @@ private:
             if (width == w)
                 canvas.roundedRect(center - w/2 + 6, y + 11, w - 12, 50, 14,
                                    blend565(color, p.card, 32), blend565(color, p.card, 96));
+#if FASTBEE_JC_V3_APP
+            if (_tablet && canvas.tabletLabel(center, y + 24, text, width - 24, color, true)) return;
+#endif
             const char* cursor = text;
             const uint8_t tier = width >= 110 ? 4 : 1;
             const int len = canvas.lineWidth(cursor, width, tier);
@@ -1633,9 +1805,14 @@ private:
         };
         label(w / 2, w, "取消", editor.pending() ? p.muted : p.text);
         label(_width - w / 2, w, "保存", saveInk);
-        const char* hint = editor.conflict() ? "布局已变更" : editor.pending() ? "保存中" :
-            editor.result == EditResult::Failed ? "保存失败" : editor.blocked ? "空间不足" :
-            editor.target >= 0 ? "交换位置" : editor.positioned ? "移动位置" : "拖动图标";
+        const bool wide = _width >= 640;
+        const char* hint = editor.conflict() ? (wide ? "布局已变更，请点取消" : "布局已变更") :
+            editor.pending() ? "保存中" :
+            editor.result == EditResult::Failed ? (wide ? "保存失败，可重新保存" : "保存失败") :
+            editor.blocked ? (wide ? "无法放在这里，请拖到空白处" : "空间不足") :
+            editor.target >= 0 ? (wide && !editor.dragging ? "点保存交换位置" : "交换位置") :
+            editor.positioned ? (wide && !editor.dragging ? "点保存确认移动" : "移动位置") :
+            wide ? "拖到空白处或另一个图标上" : "拖动图标";
         label(_width / 2, _width / 2, hint, editor.blocked || editor.conflict() || editor.result == EditResult::Failed ? p.warning : p.text);
     }
 #endif
@@ -1675,18 +1852,24 @@ private:
 #endif
         }
         if (_height > 104) {
+#if FASTBEE_JC_V3_APP
+            if (_tablet) {
+                drawTabletDock(canvas, snapshot, palette);
+                return;
+            }
+#endif
             const int16_t top = contentHeight();
             if (!canvas.intersectsRows(top, _height)) return;
             canvas.fillRect(0, top, _width, _height - top, palette.card);
             canvas.line(0, top, _width - 1, top, palette.cardBorder);
-            const uint8_t tabCount = navigationCount(snapshot);
+            const auto tabs = navigationTabs(snapshot);
+            const uint8_t tabCount = tabs.count;
             for (uint8_t tab = 0; tab < tabCount; ++tab) {
-                const int pageIndex = navigationPageIndex(snapshot, tab);
-                if (pageIndex == -1) continue;
+                const int pageIndex = tabs.page[tab];
                 // Match pageNavigationHit even when the width is not divisible by tabCount.
                 const int left = (tab * _width + tabCount - 1) / tabCount;
                 const int right = ((tab + 1) * _width + tabCount - 1) / tabCount;
-                const bool selected = _navigationOpen ? pageIndex == -2 : pageIndex == snapshot.activePageIndex;
+                const bool selected = tabs.selected == tab;
                 const uint16_t ink = selected ? palette.accent : palette.text;
                 const int center = (left + right) / 2;
                 const int inset = right - left >= 80 ? 5 : 2;
@@ -1718,6 +1901,24 @@ private:
     void drawPageMenu(StripeCanvas& canvas, const ScreenPanelSnapshot& snapshot,
                       const Palette& palette) const {
         canvas.fillRect(0, 0, _width, contentHeight(), palette.background);
+#if FASTBEE_JC_V3_APP
+        if (_tablet && snapshot.compactNavigation) {
+            if (canvas.intersectsRows(0, 36))
+                tabletLeft(canvas, 24, 6, "切换页面", _width - 48, palette.text);
+            for (uint8_t i = 0; i < snapshot.pageCount; ++i) {
+                const auto rect = pageMenuRect(i);
+                if (!canvas.intersectsRows(rect.y, rect.y + rect.h)) continue;
+                const bool selected = i == snapshot.activePageIndex;
+                const auto ink = selected ? palette.accent : palette.text;
+                const auto fill = selected ? blend565(ink, palette.card, 36) : palette.card;
+                const int cy = rect.y + rect.h / 2;
+                canvas.roundedRect(rect.x, rect.y, rect.w, rect.h, 16, fill, fill);
+                tabletSymbol(canvas, tabletIcon(snapshot.pages[i].id), rect.x + 30, cy, ink, fill, true);
+                tabletLeft(canvas, rect.x + 56, cy - 12, snapshot.pages[i].title, rect.w - 72, ink);
+            }
+            return;
+        }
+#endif
         canvas.text(14, 12, "切换页面", palette.text, _width - 28, 1);
         for (uint8_t i = 0; i < snapshot.pageCount; ++i) {
             const auto rect = pageMenuRect(i);
@@ -1746,6 +1947,12 @@ private:
                 static_cast<int32_t>(rect.y) + rect.h)) return;
         if (card.kind == ScreenCardKind::PAGE_LINK) {
             if (const auto* icon = appIcon(card.iconId)) {
+#if FASTBEE_JC_V3_APP
+                if (_tablet && rect.w >= 156 && rect.h >= 140 && card.title[0]) {
+                    drawTabletApp(canvas, card, rect, inherited);
+                    return;
+                }
+#endif
                 drawApp(canvas, card, rect, inherited, *icon);
                 return;
             }
@@ -1756,12 +1963,16 @@ private:
             const StillLayout layout(rect);
             const auto primary = Camera::JcStill::primary();
             const auto secondary = Camera::JcStill::secondary();
+            const bool live = secondary == Button::Stop;
+            const bool sharing = primary == Button::Unshare;
             const auto& image = layout.image;
             const auto& shutter = layout.shutter;
             canvas.roundedRect(rect.x, rect.y, rect.w, rect.h, 14, safety.card, safety.cardBorder);
             const auto center = [&](const PixelRect& area, const char* label, int cy,
                                     uint16_t ink, uint8_t scale) {
                 const int limit = std::max<int>(0, area.w - 12);
+                if (_tablet && scale == 2 &&
+                    canvas.tabletLabel(area.x + area.w/2, cy - 12, label, limit, ink, true)) return;
                 const char* end = label;
                 int width = canvas.lineWidth(end, limit, scale);
                 if (*end && scale > 1) {
@@ -1771,8 +1982,23 @@ private:
                 }
                 canvas.text(area.x + (area.w - width) / 2, cy - 4 * scale, label, ink, limit, scale);
             };
+#if FASTBEE_JC_V3_GB
+            if (_gb.ticket) {
+                center(image, "GB28181", image.y + image.h / 2 - 16, safety.text, 2);
+                center(image, _gb.ticket == 1 ? "相机正在关闭" : "共享中", image.y + image.h / 2 + 12,
+                       safety.danger, 2);
+                const auto& box = layout.other;
+                canvas.roundedRect(box.x, box.y, box.w, box.h, 12, safety.card, safety.danger);
+                center(box, "停止共享", box.y + box.h / 2, safety.danger, 2);
+                return;
+            }
+#endif
             if (Camera::JcStill::pixels()) {
-                canvas.snapshotImage(image.x, image.y, image.w, image.h);
+                const int header = live && !layout.wide ? 20 : 0;
+                canvas.snapshotImage(image.x, image.y + header, image.w, image.h - header, live);
+            } else if (_tablet && layout.wide && image.w >= 360 && image.h >= 260 &&
+                       primary == Button::Capture && secondary == Button::Monitor && !card.error[0]) {
+                drawTabletCameraIdle(canvas, image, safety, Camera::JcStill::caption());
             } else {
                 const int cy = image.y + image.h / 2;
                 const auto bg = blend565(safety.accent, safety.card, 18);
@@ -1789,22 +2015,49 @@ private:
                 center(image, Camera::JcStill::caption(), cy + (icon ? 40 : 0),
                        primary == Button::Retry ? safety.danger : safety.text, 2);
             }
-            if (layout.wide)
-                center(shutter, "仅本机预览  8 秒后清除", shutter.y - 27, safety.muted, 1);
+            if (_tablet && layout.wide && shutter.w >= 204 && shutter.y - rect.y >= 96) {
+                const int x = shutter.x + shutter.w / 2;
+                if (live) {
+                    tabletText(canvas, x, shutter.y - 82, Camera::JcStill::caption(), shutter.w,
+                               sharing ? safety.danger : safety.accent);
+                    tabletText(canvas, x, shutter.y - 46, sharing ? "HTTP 未加密" : "同网登录用户可看",
+                               shutter.w, safety.text);
+                } else {
+                    tabletText(canvas, x, shutter.y - 82, "拍照保留 8 秒", shutter.w, safety.text);
+                    tabletText(canvas, x, shutter.y - 46, "监控限时 60 秒", shutter.w, safety.muted);
+                }
+            } else if (live) {
+                auto area = layout.wide ? shutter : image;
+                if (!layout.wide) area.w /= 2;
+                center(area, Camera::JcStill::caption(), layout.wide ? shutter.y - 48 : image.y + 8,
+                       sharing ? safety.danger : safety.accent, 1);
+                if (!layout.wide) area.x += area.w;
+                center(area, sharing ? "HTTP 未加密" : "同网登录用户可看",
+                       layout.wide ? shutter.y - 24 : image.y + 8, safety.text, 1);
+            } else if (layout.wide) {
+                center(shutter, "拍照保留 8 秒", shutter.y - 48, safety.muted, 1);
+                center(shutter, "监控限时 60 秒", shutter.y - 24, safety.muted, 1);
+            }
             const auto button = [&](const PixelRect& box, const char* label, bool main) {
                 const bool pressed = controlPressed(card, box);
-                const auto fill = main ? (pressed ? blend565(safety.accent, safety.text, 175) : safety.accent)
-                                       : (pressed ? blend565(safety.accent, safety.card, 52) : safety.card);
-                canvas.roundedRect(box.x, box.y, box.w, box.h, 12, fill, safety.accent);
+                const auto color = sharing && main ? safety.danger : safety.accent;
+                const auto fill = main ? (pressed ? blend565(color, safety.text, 175) : color)
+                                       : (pressed ? blend565(color, safety.card, 52) : safety.card);
+                const int radius = _tablet && layout.wide ? box.h / 2 : 12;
+                canvas.roundedRect(box.x, box.y, box.w, box.h, radius, fill, color);
                 center(box, label, box.y + box.h / 2, main ? textOn565(fill) : safety.text, 2);
             };
-            if (primary != Button::None)
-                button(shutter, primary == Button::Capture ? "拍照" : primary == Button::Retake ? "重拍" : "重试", true);
+            if (live)
+                button(shutter, sharing ? "关闭共享" : "开启共享", true);
+            else if (primary != Button::None)
+                button(shutter, primary == Button::Capture ? "拍照" : primary == Button::Retake ? "重拍" :
+                       primary == Button::Recover ? "重试关闭" : "重试拍照", true);
             else
-                center(shutter, secondary == Button::Cancel ? "拍摄中" : "关闭中",
+                center(shutter, secondary == Button::Cancel ? "准备中" : "关闭中",
                        shutter.y + shutter.h / 2, safety.muted, 1);
             if (secondary != Button::None)
-                button(layout.other, secondary == Button::Clear ? "清除" : "取消", false);
+                button(layout.other, live ? "停止监控" : secondary == Button::Monitor ? "监控" :
+                       secondary == Button::Clear ? "清除" : "取消", false);
             return;
         }
 #endif
@@ -1826,7 +2079,20 @@ private:
         const bool high = card.hasHighColor && !card.error[0] && card.quality == ScreenValueQuality::GOOD &&
             parseNumber(card.value, reading) && reading >= card.highAt;
         if (high) palette.accent = card.highColor;
-        const uint8_t cardRadius = _width >= 360 ? 15 : 8;
+#if FASTBEE_JC_V3_APP
+        if (_tablet && rect.w >= 260 && rect.h >= 118 && !card.pixelArt.visible) {
+            if (card.kind == ScreenCardKind::CLOCK && rect.h >= 190 && !strcmp(card.title, "本地时间")) {
+                drawTabletClock(canvas, rect, palette);
+                return;
+            }
+            if (drawTabletWidget(canvas, card, rect, palette)) return;
+        }
+#endif
+        const uint8_t cardRadius =
+#if FASTBEE_JC_V3_APP
+            _tablet && rect.w >= 260 && rect.h >= 118 ? 26 :
+#endif
+            _width >= 360 ? 15 : 8;
         const auto border = palette.background == 0 ? palette.cardBorder :
             blend565(palette.cardBorder, palette.card, 140);
         canvas.roundedRect(rect.x, rect.y, rect.w, rect.h, cardRadius, palette.card, border);
@@ -2478,9 +2744,12 @@ private:
         return !*next;
     }
 
-    static void voiceCentered(StripeCanvas& canvas, int cx, int cy, const char* text,
-                              int width, uint16_t color, uint8_t scale) {
+    void voiceCentered(StripeCanvas& canvas, int cx, int cy, const char* text,
+                       int width, uint16_t color, uint8_t scale) const {
         if (!canvas.intersectsRows(cy - 20, cy + 21)) return;
+#if FASTBEE_JC_V3_APP
+        if (_tablet && scale == 2 && canvas.tabletLabel(cx, cy - 12, text, width, color, true)) return;
+#endif
         const char* end = text;
         int used = canvas.voiceLine(end, width, scale);
         if (*end) {
@@ -2528,6 +2797,14 @@ private:
         const auto back = blend565(p.accent, p.card, 26);
         canvas.roundedRect(r.x + 22, cy - 70, r.w - 44, 54, 12, back, back);
         voiceCentered(canvas, cx, cy - 43, _voiceAddress, r.w - 54, p.accent, 2);
+#if FASTBEE_JC_V3_APP
+        if (_voicePhase == VoicePhase::Disabled) {
+            voiceCentered(canvas, cx, cy + 20, "在功能配置中开启音频和 AI 语音助手", r.w - 20, p.text, 2);
+            voiceCentered(canvas, cx, cy + 62, "保存后在 MCP 配置中绑定语音", r.w - 20, p.text, 2);
+            voiceCentered(canvas, cx, cy + 106, "按住说话，松开上传，移出取消", r.w - 20, p.muted, 4);
+            return;
+        }
+#endif
         voiceCentered(canvas, cx, cy + 20, "设备配置 / MCP配置", r.w - 20, p.text, 2);
         voiceCentered(canvas, cx, cy + 62, "选择「绑定独立语音」", r.w - 20, p.text, 2);
         voiceCentered(canvas, cx, cy + 106, "绑定一次，以后直接按住说话", r.w - 20, p.muted, 4);
@@ -2598,6 +2875,12 @@ private:
         const char* action = "语音未启用";
         switch (_voicePhase) {
             case VoicePhase::Disabled: break;
+#if FASTBEE_JC_V3_APP
+            case VoicePhase::CameraBusy:
+                state = "已暂停"; hint = "请先停止相机"; action = "收音已暂停"; break;
+            case VoicePhase::Stopped:
+                state = "已停止"; hint = "录音可能已上传"; action = "已停止等待"; break;
+#endif
             case VoicePhase::Unpaired:
                 state = "待绑定"; hint = "请在 MCP 配置中绑定"; action = "等待绑定"; break;
             case VoicePhase::Pair:
@@ -2619,7 +2902,11 @@ private:
             case VoicePhase::HandsFreeRecording:
                 state = "录音中"; hint = "说完停顿，自动发送"; action = "轻触取消"; break;
             case VoicePhase::Sending:
+#if FASTBEE_JC_V3_APP
+                state = "处理中"; hint = "正在等待回答"; action = "轻触停止等待"; break;
+#else
                 state = "处理中"; hint = "识别、思考与生成语音"; action = "请稍候"; break;
+#endif
             case VoicePhase::Speaking:
                 state = "播报中"; hint = "正在播放回答"; action = "轻触停止播报"; break;
             case VoicePhase::Closing:
@@ -2653,13 +2940,23 @@ private:
         const bool roomy = r.w >= 300 && r.h >= 230;
         const int header = roomy ? 46 : 32;
         if (canvas.intersectsRows(r.y, r.y + header + 1)) {
-            const int badge = r.x + r.w - 80, cy = r.y + header/2;
+#if FASTBEE_JC_V3_APP
+            const bool expanded = _tablet && roomy && r.w >= 480 && !toggle && !confirming;
+#else
+            constexpr bool expanded = false;
+#endif
+            const int badge = r.x + r.w - (expanded ? 154 : 80), cy = r.y + header/2;
             const char* title = local ? "开启免提？" : card.title[0] ? card.title : "AI 语音";
             const bool timed = !local && confirming && roomy && _voiceSeconds;
             if (roomy) drawSymbol(canvas, Symbol::Voice, r.x + 23, cy, p.accent);
             const int titleX = r.x + (roomy ? 40 : 12);
             const int titleRight = toggle && !local ? handsFreeButton(r).x : badge - (timed ? 68 : 0);
-            canvas.text(titleX, cy - (roomy ? 8 : 6), title, p.text, titleRight - titleX - 6, roomy ? 4 : 1);
+#if FASTBEE_JC_V3_APP
+            if (expanded) tabletLeft(canvas, titleX, cy - 12, title, titleRight - titleX - 6, p.text);
+            else
+#endif
+                canvas.text(titleX, cy - (roomy ? 8 : 6), title, p.text,
+                            titleRight - titleX - 6, roomy ? 4 : 1);
             if (toggle && !local) {
                 const auto area = handsFreeButton(r);
                 const auto color = _handsFreeEnabled ? p.success : p.accent;
@@ -2674,9 +2971,16 @@ private:
                 snprintf(countdown, sizeof(countdown), "%u 秒", unsigned(_voiceSeconds));
                 voiceCentered(canvas, badge - 35, cy, countdown, 62, p.text, 4);
             }
-            canvas.roundedRect(badge, cy - 10, 70, 21, 10, blend565(accent, p.card, 24), p.card);
-            canvas.circle(badge + 10, cy, 3, ready || _voicePhase == VoicePhase::Bound ? p.success : accent, true);
-            voiceCentered(canvas, badge + 41, cy, state, 52, p.text, 1);
+            const int half = expanded ? 18 : 10;
+            canvas.roundedRect(badge, cy - half, expanded ? 140 : 70, half * 2 + 1, half,
+                               blend565(accent, p.card, 24), p.card);
+            canvas.circle(badge + (expanded ? 17 : 10), cy, expanded ? 5 : 3,
+                          ready || _voicePhase == VoicePhase::Bound ? p.success : accent, true);
+#if FASTBEE_JC_V3_APP
+            if (expanded) tabletText(canvas, badge + 79, cy - 12, state, 110, p.text);
+            else
+#endif
+                voiceCentered(canvas, badge + 41, cy, state, 52, p.text, 1);
         }
         if (r.w >= 300 && r.h >= 310 && needsVoiceAddress()) {
             voiceSetup(canvas, r, p);
@@ -2706,7 +3010,14 @@ private:
                     }
                     voiceCentered(canvas, cx, cy + 50, hint, r.w - 20, p.text, 2);
                 }
-            } else {
+            }
+#if FASTBEE_JC_V3_APP
+            else if (_tablet && (ready || _voicePhase == VoicePhase::Bound) &&
+                     !*_voiceAnswer && body.w >= 360 && body.h >= 250) {
+                drawTabletVoiceIdle(canvas, body, p);
+            }
+#endif
+            else {
                 const int cy = top + space / 2;
                 const bool learned = toggle && (ready || _voicePhase == VoicePhase::Bound);
                 if (learned && _handsFreeEnabled) hint = "听到「我在」后提问";
@@ -2742,11 +3053,18 @@ private:
             if (voicePageEnd(canvas, body) < _voiceTotal) action = "点正文翻页，按住说话";
             else if (_voiceOffset) action = "点正文回首页，按住说话";
         }
-        const auto fill = (canPress || handsFreeActive() || speaking()) ? (pressed ? blend565(accent, p.text, 50) : accent) :
+#if FASTBEE_JC_V3_APP
+        if (_tablet && canPress && (ready || _voicePhase == VoicePhase::Bound) &&
+            button.w >= 360 && button.h >= 60) {
+            drawTabletVoiceButton(canvas, button, p, action, pressed);
+            return;
+        }
+#endif
+        const auto fill = (canPress || handsFreeActive() || voiceCanStop()) ? (pressed ? blend565(accent, p.text, 50) : accent) :
                                     blend565(p.muted, p.card, 32);
         canvas.roundedRect(button.x, button.y, button.w, button.h, button.h/2, fill, fill);
         const bool icon = large && canPress && strlen(action) <= 15;
-        const auto ink = canPress || handsFreeActive() || speaking() ? textOn565(fill) : p.text;
+        const auto ink = canPress || handsFreeActive() || voiceCanStop() ? textOn565(fill) : p.text;
         if (icon) drawMicrophone(canvas, cx - 66, button.y + button.h/2, ink);
         voiceCentered(canvas, cx + (icon ? 18 : 0), button.y + button.h/2, action,
                       button.w - (icon ? 60 : 14), ink, roomy ? 2 : 4);
@@ -3185,6 +3503,15 @@ private:
         }
     }
 
+#if FASTBEE_JC_V3_APP
+    bool _tablet = false;
+    bool _tabletPhoto = false;
+    bool _tabletTimeValid = false;
+    struct tm _tabletLocal {};
+#include "screen/JcTabletHome.inc"
+#include "screen/JcTabletMedia.inc"
+#include "screen/JcTabletWidgets.inc"
+#endif
 #if FASTBEE_SCREEN_LVGL
     LvglDesktop _desktop;
 #endif
@@ -3208,6 +3535,12 @@ private:
     char _pressedCard[41]{};
     uint16_t _pressedX = 0, _pressedY = 0;
     bool _navigationOpen = false;
+#if FASTBEE_JC_V3_GB
+    struct GbIndicator {
+        uint32_t ticket = 0, moved = 0;
+        PixelRect box{};
+    } _gb, _gbShown;
+#endif
 #if FASTBEE_BOARD_OSPTEK_4PRO
     uint8_t _pictureBrightness = 100;
 #endif

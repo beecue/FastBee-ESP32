@@ -21,6 +21,7 @@ export function screenSource(repo = fileURLToPath(new URL('../', import.meta.url
 export function screenPackage(repo = fileURLToPath(new URL('../', import.meta.url))) {
     const read = file => readFileSync(resolve(repo, 'web-src', file), 'utf8').replaceAll('\r\n', '\n');
     const html = read('pages/screen-panel.html').replace(/<link\b[^>]*>/g, '')
+        .replace(/<button id="sp-monitor"[^>]*>.*?<\/button>/, '')
         .replace(/<section id="sp-weather-properties"[\s\S]*?(?=<section id="sp-history-properties")/, '')
         .replace(/<section id="sp-history-properties"[\s\S]*?<\/section>/, '');
     if (/<script|<link|type="password"/i.test(html)) throw new Error('Unexpected device markup');

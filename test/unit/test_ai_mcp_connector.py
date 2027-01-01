@@ -357,7 +357,11 @@ class AiMcpConnectorContractTests(unittest.TestCase):
         session_literal = re.search(r"session = \{(.*?)\};", SOURCE, re.DOTALL)
         self.assertIsNotNone(session_literal)
         self.assertNotIn("code", session_literal.group(1))
-        self.assertNotIn("pairingCode", SOURCE)
+        self.assertNotIn("pairingCode", session_literal.group(1))
+        # 仅允许服务端非秘密状态和绝对失效时间，不允许原码字段。
+        self.assertNotRegex(SOURCE, r"\bpairingCode\b")
+        self.assertIn("pairingCodeStatus", SOURCE)
+        self.assertIn("pairingCodeExpiresAt", SOURCE)
 
     def test_self_service_sessions_are_marked_persisted_and_exposed(self):
         # 自助配对会话标记：pairDeviceGenerated 置 true，旧管理员 pair 默认不标记

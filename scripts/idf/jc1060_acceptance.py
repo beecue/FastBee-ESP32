@@ -1,4 +1,4 @@
-"""JC1060 V3 C6 startup or GT911 configuration checks on a single, filtered reset observation."""
+"""Check a single JC1060 V3 display observation, C6 startup or GT911 configuration."""
 import hashlib
 import json
 from pathlib import Path
@@ -7,6 +7,117 @@ import sys
 
 
 MODES = {"2.3.2": "legacy232", "2.12.3": "native2123"}
+
+
+def display_window(receipt, edges="unknown", center="unknown"):
+    """Evaluate a steady, awake desktop interval, separately from its visual inspection.
+
+    Each scan or light row starts with the receive time in milliseconds, followed
+    by the fields of JC_V3_SCAN or JC_V3_LIGHT in serial order. Do not splice
+    intervals or mix observations from before and after a brightness change.
+    """
+    if not isinstance(receipt, dict):
+        receipt = {}
+
+    def rows(name, width):
+        data = receipt.get(name)
+        if not isinstance(data, list) or not 3 <= len(data) <= 400:
+            return []
+        if any(not isinstance(r, list) or len(r) != width
+               or any(type(n) is not int or n < 0 for n in r) for r in data):
+            return []
+        if any(not 12000 <= b[0] - a[0] <= 18000 for a, b in zip(data, data[1:])):
+            return []
+        return data
+
+    failures = []
+    scan, light = rows("scan", 5), rows("light", 8)
+    if receipt.get("alerts") != []:
+        failures.append("ALERTS")
+    if not scan or any(not 15000 <= ms <= 17000 or sleep or not 59 * ms <= 1000 * frames <= 63 * ms
+                       for _, ms, frames, sleep, _ in scan):
+        failures.append("SCAN")
+    elif not any(row[4] == 0 for row in scan):
+        failures.append("NO_IDLE_WINDOW")
+    level = light[0][2] if light else None
+    if light:
+        # JC V3 has a 10% floor and LEDC maps 1023 to constant high.
+        expected = (1023 * (1000 + 90 * level) + 5000) // 10000
+        expected = 1024 if expected == 1023 else expected
+    if not light or level > 100 or any(row[1:] != [19531, level, expected, expected, light[0][5], 0, 1]
+                                       for row in light):
+        failures.append("BACKLIGHT")
+    if scan and light and (abs(scan[0][0] - light[0][0]) > 17000 or
+                           abs(scan[-1][0] - light[-1][0]) > 17000):
+        failures.append("WINDOW_MISMATCH")
+    telemetry_ok = not failures
+    if edges == "flicker":
+        failures.append("VISIBLE_FLICKER")
+    if center == "flicker":
+        failures.append("CENTER_FLICKER")
+    if edges not in ("steady", "flicker") or center not in ("steady", "flicker"):
+        failures.append("VISUAL_PENDING")
+    return dict(ready=not failures, telemetryOk=telemetry_ok, failed=failures,
+                brightness=level, scanSamples=len(scan), lightSamples=len(light))
+
+
+def voice_window(serial, station):
+    """One physical push-to-talk turn. Never infer audible speech from PCM submission.
+
+    The last boot reason can predate this observation. A fresh brownout is
+    identified by the serial listener or a boot within the measured interval.
+    Missing console messages, interrupted HTTP and a stale successful turn
+    must not pass, even if the device has since come back online.
+    """
+    serial = serial if isinstance(serial, dict) else {}
+    station = station if isinstance(station, dict) else {}
+    failed = []
+    alerts = serial.get("alerts")
+    if alerts != []:
+        failed.append("ALERTS")
+        if isinstance(alerts, list) and any(isinstance(a, list) and a and a[-1] == "brownout" for a in alerts):
+            failed.append("BROWNOUT")
+    times = station.get("time")
+    if (not isinstance(times, list) or len(times) != 2 or any(
+            not isinstance(r, dict) or any(type(r.get(k)) is not int or r[k] < 0 for k in ("at", "uptime"))
+            for r in times)):
+        failed.append("MISSING_UPTIME")
+    else:
+        wall = times[1]["at"] - times[0]["at"]
+        elapsed = (times[1]["uptime"] - times[0]["uptime"]) & 0xffffffff
+        if (not 0 < wall <= 720000 or not elapsed or abs(elapsed - wall) > 2000
+                or any(r["uptime"] > 0xffffffff for r in times)):
+            failed.append("UPTIME_DISCONTINUITY")
+    if (station.get("error") or station.get("problems") != [] or not isinstance(station.get("pages"), list)
+            or "voice" not in station["pages"]):
+        failed.append("FIELD")
+    stages = serial.get("stages")
+    complete = ["begin", "rx", "send", "reply", "pa", "done"]
+    if (not isinstance(stages, list) or not 6 <= len(stages) <= 10 or
+            any(not isinstance(s, list) or len(s) != 2 or type(s[0]) is not int or
+                not isinstance(s[1], str) for s in stages) or
+            any(b[0] < a[0] for a, b in zip(stages, stages[1:])) or
+            "MISSING_UPTIME" in failed or stages[0][0] < times[0]["at"] or stages[-1][0] > times[1]["at"] or
+            [s[1] for s in stages if s[1] != "warm"] not in (complete, ["renew"] + complete)):
+        failed.append("VOICE_SEQUENCE")
+    voice = station.get("voice")
+    if (not isinstance(voice, list) or len(voice) < 2 or
+            any(not isinstance(s, dict) or any(type(s.get(k)) is not int or s[k] < 0
+                for k in ("at", "cloud", "turns", "degraded")) for s in voice) or
+            any(a["at"] > b["at"] for a, b in zip(voice, voice[1:]))):
+        failed.append("MISSING_COUNTERS")
+    else:
+        start, end = voice[0], voice[-1]
+        if ("VOICE_SEQUENCE" not in failed and
+                (start["at"] > stages[0][0] or end["at"] < stages[-1][0])):
+            failed.append("COUNTER_WINDOW")
+        if (any(end[k] != start[k] + 1 for k in ("turns", "cloud")) or end["degraded"] != start["degraded"]
+                or end.get("playback") != "CLOUD" or end.get("reason") != "OK"
+                or type(end.get("playbackMs")) is not int or end["playbackMs"] <= 0
+                or any(s.get("bound") is not True or s.get("released") is not True
+                       or s.get("pending") is not False or s.get("failed") is not False for s in (start, end))):
+            failed.append("CLOUD_PLAYBACK")
+    return dict(telemetryOk=not failed, failed=failed, physicalConfirmed=False)
 
 
 def link_samples(text):
@@ -200,12 +311,26 @@ if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("receipt", type=Path)
+    parser.add_argument("--display", action="store_true", help="check one stationary desktop interval")
+    parser.add_argument("--edges", choices=("unknown", "steady", "flicker"),
+                        help="on-site edge brightness observation during this interval")
+    parser.add_argument("--center", choices=("unknown", "steady", "flicker"),
+                        help="on-site center brightness observation during this interval")
     parser.add_argument("--gt911", action="store_true", help="check GT911 instead of the C6 link")
     parser.add_argument("--table", type=Path, help="compare a JC V3 GT911 export offline, without changing the verdict")
     parser.add_argument("--format", choices=("bin", "hex"))
     parser.add_argument("--module", type=lambda s: int(s, 0), choices=range(6), help="sensor ID supplied by vendor")
     args = parser.parse_args()
     options = (args.table, args.format, args.module)
+    if args.display:
+        if args.gt911 or any(v is not None for v in options):
+            parser.error("display and GT911 checks require separate observations")
+        result = display_window(json.loads(args.receipt.read_text(encoding="utf-8-sig")),
+                                args.edges or "unknown", args.center or "unknown")
+        print(json.dumps(result))
+        sys.exit(0 if result["ready"] else 2)
+    if args.edges or args.center:
+        parser.error("--edges and --center require --display")
     if any(v is not None for v in options) and (not args.gt911 or None in options):
         parser.error("table comparison requires --gt911, --table, --format and --module")
     boot = json.loads(args.receipt.read_text(encoding="utf-8-sig"))["boot"]

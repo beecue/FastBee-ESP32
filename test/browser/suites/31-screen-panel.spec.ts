@@ -1,4 +1,4 @@
-import { env, expect, test as baseTest } from '../fixtures/base.fixture';
+import { env, expect, ensureNavigationOpen, test as baseTest } from '../fixtures/base.fixture';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import type { Page } from '@playwright/test';
@@ -36,6 +36,7 @@ async function openPanel(page: Page): Promise<void> {
   await page.waitForFunction(() => (window as unknown as {
     AppState?: { _featureStatusReady?: boolean };
   }).AppState?._featureStatusReady === true);
+  await ensureNavigationOpen(page);
   await expect(page.locator('.menu-item[data-page="screen-panel"]')).toBeVisible();
   await page.evaluate(async () => {
     await (window as unknown as {
@@ -94,6 +95,81 @@ async function expectDraftOnly(page: Page): Promise<void> {
 }
 
 test.describe('Device screen offline workflow', () => {
+  test('WEB-PANEL-ORDER-006: compact footer pins pages, reorders independently and retains the desktop on save', async ({ authPage: page }) => {
+    await page.setViewportSize({ width: 1440, height: 960 });
+    await resetPanel(page);
+    const ids = ['apps', 'health', 'display', 'media', 'voice'];
+    const photo = 'A'.repeat(8448);
+    const icons = ids.slice(1).map((pageId, i) => ({
+      id: 'link-' + pageId, title: pageId, kind: 'page-link', visualType: 'navigation', pageId,
+      rect: { x: 16 + 232 * (i % 2), y: 16 + 192 * Math.floor(i / 2), w: 208, h: 160 },
+    }));
+    const config = { schemaVersion: 1, settings: { homePageId: 'apps', bottomNavPageIds: ids },
+      pages: ids.map((id, i) => ({ id, title: id, layoutMode: 'canvas', cards: i ? [] : icons, ...(i ? {} : { photo }) })) };
+    const initial = await smartState(page);
+    const seeded = await page.request.post('/api/screen-panel/config', {
+      data: { expectedRevision: initial.screenPanelRevision, config },
+    });
+    expect(seeded.ok()).toBeTruthy();
+    await page.route('**/api/screen-panel/state*', async route => {
+      const response = await route.fetch(), body = await response.json();
+      body.data.capabilities = { ...body.data.capabilities, compactNavigation: true, palette: true, photo: true, photoWidth: 144 };
+      await route.fulfill({ response, json: body });
+    });
+    await openPanel(page);
+    const canvas = page.locator('#sp-editor-canvas'), footer = canvas.locator('.sp-device-footer');
+    const nav = footer.locator('button');
+    const tab = (id: string) => page.locator('#sp-page-tabs [data-page-id="' + id + '"]');
+    const pin = (id: string) => footer.locator('[data-sp-pin="' + id + '"]');
+    const fixed = page.locator('#sp-bottom-nav');
+    await expect(nav).toHaveText(ids);
+    await expect(canvas.locator('canvas.sp-photo')).toHaveAttribute('width', '144');
+    await page.locator('#sp-global-settings').click();
+    await page.locator('#sp-nav-compact').click();
+    await expect(nav).toHaveText(['apps', '更多']);
+    await expect(fixed.locator('option:checked')).toHaveText(['apps']);
+    await expect(canvas.locator('[data-kind="page-link"]')).toHaveCount(4);
+    await page.locator('#sp-undo').click();
+    await expect(nav).toHaveText(ids);
+    await page.locator('#sp-redo').click();
+    await tab('media').dragTo(nav.last());
+    await expect(nav).toHaveText(['apps', 'media', '更多']);
+    await tab('voice').dragTo(nav.last());
+    await pin('voice').dragTo(pin('media'));
+    await expect(nav).toHaveText(['apps', 'voice', 'media', '更多']);
+    await expect(tab('apps')).toHaveClass(/is-active/);
+    await tab('display').dragTo(tab('health'));
+    await expect(nav).toHaveText(['apps', 'voice', 'media', '更多']);
+    await expect(fixed.locator('[value="apps"]')).toBeDisabled();
+    await fixed.selectOption(['health', 'voice', 'media']);
+    await pin('health').dragTo(pin('media'));
+    await expect(nav).toHaveText(['apps', 'voice', 'health', 'media', '更多']);
+    await fixed.selectOption(['voice', 'media']);
+    await expect(nav).toHaveText(['apps', 'voice', 'media', '更多']);
+    expect((await smartState(page)).screenPanelRevision).toBe(initial.screenPanelRevision + 1);
+    await savePanel(page);
+    const saved = (await smartState(page)).screenPanelConfig;
+    expect(saved.settings).toMatchObject({ compactNavigation: true, bottomNavPageIds: ['apps', 'voice', 'media'] });
+    expect(saved.pages.map((p: any) => p.id)).toEqual(['apps', 'display', 'health', 'media', 'voice']);
+    expect(saved.pages[0].cards.map((c: any) => c.pageId)).toEqual(ids.slice(1));
+    expect(saved.pages[0].photo).toBe(photo);
+    await page.reload();
+    await openPanel(page);
+    await expect(nav).toHaveText(['apps', 'voice', 'media', '更多']);
+    await nav.last().click();
+    await expect(canvas.locator('.sp-nav-more button')).toHaveCount(5);
+    await canvas.locator('.sp-nav-more [data-sp-editor-page="health"]').click();
+    await expect(nav.last()).toHaveAttribute('aria-current', 'page');
+    await page.locator('#sp-global-settings').click();
+    await page.getByRole('button', { name: '恢复自动', exact: true }).click();
+    await expect(page.locator('#sp-bottom-nav')).toBeVisible();
+    await expect(nav).toHaveCount(5);
+    await savePanel(page);
+    const state = await smartState(page);
+    expect(state.screenPanelConfig.settings).not.toHaveProperty('compactNavigation');
+    expect(state.requestCounts['POST /api/screen-panel/execute'] || 0).toBe(0);
+  });
+
   test('WEB-PANEL-ORDER-001: page drag keeps home and selection, supports undo and persists', async ({ authPage: page }, testInfo) => {
     await resetPanel(page); await openPanel(page); await generateThreeScreens(page);
     const before = await page.evaluate(() => {
@@ -364,12 +440,21 @@ test.describe('Device screen offline workflow', () => {
     expect(merged.screenPanelConfig.settings.brightnessPercent).toBe(52);
     expect(merged.screenPanelConfig.pages[0].cards[0].title).toBe('Local clock');
     await page.locator('#sp-card-title').fill('Keep my draft');
+    await expect.poll(() => page.evaluate(() => Object.keys(localStorage).some(key =>
+      key.startsWith('fastbee.screenPanel.draft.') && localStorage.getItem(key)?.includes('Keep my draft')))).toBe(true);
     await changeSavedPanel(page);
     await page.locator('#sp-save-config').click();
     await expect(page.locator('#sp-page-message')).toContainText('设备配置已更新');
     await expect(page.locator('#sp-dirty-state')).toHaveText('有未保存修改');
     await page.locator('#sp-refresh-btn').click();
     await expect(page.locator('#sp-card-title')).toHaveValue('Keep my draft');
+    await expect(page.locator('#sp-draft-recovery')).toBeHidden();
+    await page.reload();
+    await page.waitForFunction(() => Boolean((window as any).AppState?._featureStatusReady));
+    await page.evaluate(async () => (window as any).AppState.changePage('screen-panel'));
+    await page.locator('#sp-draft-restore').click();
+    await expect(page.locator('#sp-editor-canvas')).toContainText('Keep my draft');
+    await expect(page.locator('#sp-page-message')).toContainText('设备配置已更新');
     await page.locator('#sp-save-config').click();
     await expect(page.locator('#sp-page-message')).toContainText('设备配置已更新');
     expect((await smartState(page)).screenPanelConfig.pages[0].title).toBe('Changed on device');
@@ -845,7 +930,15 @@ test.describe('Device screen offline workflow', () => {
     const canvas = page.locator('#sp-editor-canvas'), library = page.locator('#sp-component-tools');
     const before = await page.evaluate(() => (window as any).AppState._spModel.config);
     const kinds = await library.locator('[data-sp-add]').evaluateAll(nodes => nodes.map(el => (el as HTMLElement).dataset.spAdd));
-    expect(kinds).toEqual(['data', 'clock', 'line', 'status', 'voice-chat', 'motor', 'page-link', 'local-audio']);
+    const { compiledCapabilities } = await (await page.request.get('/web-resource-manifest.json')).json();
+    const camera = process.env.FASTBEE_PANEL_SOURCE === '1' || compiledCapabilities.jcMonitor === true;
+    expect(kinds).toEqual(['data', 'clock', 'line', 'status', 'voice-chat', 'motor', 'page-link',
+      ...(camera ? ['jc-snapshot'] : []), 'local-audio']);
+    // The generic offline display has no live camera action even with the JC editor installed.
+    if (camera) {
+      await expect(library.locator('[data-sp-add="jc-snapshot"]')).toBeDisabled();
+      await expect(page.locator('#sp-monitor')).toBeHidden();
+    }
     const nav = canvas.locator('.sp-device-footer button');
     await expect(nav).toHaveCount(5);
     for (const [id, kind] of [['motor', 'motor'], ['trend', 'line']]) {
@@ -859,7 +952,7 @@ test.describe('Device screen offline workflow', () => {
       await page.locator('[data-sp-section="sp-component-tools"]').click();
       await expect(library.locator('[data-sp-add="voice-chat"]')).toBeInViewport();
       const readable = await page.locator('.sp-component-library [data-sp-add]').evaluateAll(nodes => nodes.every(el => {
-        if (el.getAttribute('data-sp-add') === 'volume') {
+        if (['volume', 'jc-snapshot'].includes(el.getAttribute('data-sp-add') || '')) {
           return el.hasAttribute('disabled') && getComputedStyle(el).display === 'none';
         }
         const icon = el.querySelector('svg');
@@ -901,8 +994,20 @@ test.describe('Device screen offline workflow', () => {
     await expect(card.locator('.sp-card-title svg')).toBeVisible();
     await expect(canvas.locator('.sp-device-footer .is-active path')).toHaveAttribute('d',
       (await button.locator('path').getAttribute('d'))!);
-    await expect(card.locator('.sp-voice-preview b')).toHaveText('在触屏说话');
-    await expect(card.locator('.sp-voice-preview small')).toHaveText('就绪示意');
+    const { compiledCapabilities } = await (await page.request.get('/web-resource-manifest.json')).json();
+    const compact = process.env.FASTBEE_PANEL_SOURCE !== '1' && compiledCapabilities.jcMonitor === true;
+    // JC firmware draws the full dialog locally and ships an inert, compact Web preview.
+    const checkCompact = async () => {
+      await expect(card.locator('.sp-voice-preview')).toHaveCount(0);
+      const action = card.locator('.sp-system-preview button');
+      await expect(action).toBeDisabled();
+      await expect(action).toHaveText('按住说话 · 松开上传');
+    };
+    if (compact) await checkCompact();
+    else {
+      await expect(card.locator('.sp-voice-preview b')).toHaveText('在触屏说话');
+      await expect(card.locator('.sp-voice-preview small')).toHaveText('就绪示意');
+    }
     await expect(card.locator('svg').last()).toBeVisible();
     await expect(card).toContainText('松开上传');
     await canvas.screenshot({ path: testInfo.outputPath('voice-dialog-desktop.png') });
@@ -930,9 +1035,12 @@ test.describe('Device screen offline workflow', () => {
     await page.reload(); await openPanel(page);
     await page.setViewportSize({ width: 390, height: 844 });
     expect(await rect()).toEqual(moved);
-    await expect(card.locator('.sp-voice-preview strong')).toHaveText('按住说话');
-    expect(await card.evaluate(el => getComputedStyle(el.querySelector('.sp-voice-preview small')!).color
-      === getComputedStyle(el.querySelector('.sp-card-title')!).color)).toBeTruthy();
+    if (compact) await checkCompact();
+    else {
+      await expect(card.locator('.sp-voice-preview strong')).toHaveText('按住说话');
+      expect(await card.evaluate(el => getComputedStyle(el.querySelector('.sp-voice-preview small')!).color
+        === getComputedStyle(el.querySelector('.sp-card-title')!).color)).toBeTruthy();
+    }
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBeTruthy();
     await canvas.screenshot({ path: testInfo.outputPath('voice-dialog-390.png') });
     const mobile = (await card.boundingBox())!;
@@ -1071,11 +1179,13 @@ test.describe('Device screen offline workflow', () => {
     const state = () => page.evaluate(() => (window as any).AppState._spModel.config);
     await expect(canvas).toHaveClass(/is-grid-snapped/);
     await clock.press('ArrowRight'); await expect(page.locator('#sp-card-x')).toHaveValue('16');
-    await page.locator('#sp-grid-switch').click();
+    await expect(page.locator('#sp-config button', { hasText: '8 px 吸附' })).toHaveCount(1);
+    await page.locator('#sp-grid-snap').click();
     await expect(page.locator('#sp-grid-snap')).toHaveAttribute('aria-pressed', 'false');
     await clock.press('ArrowRight'); await expect(page.locator('#sp-card-x')).toHaveValue('17');
     await page.locator('#sp-grid-snap').click();
-    await expect(page.locator('#sp-grid-switch')).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.locator('#sp-grid-snap')).toHaveAttribute('aria-pressed', 'true');
+    await expect(canvas).toHaveClass(/is-grid-snapped/);
     const box = (await clock.boundingBox())!;
     const drag = async () => {
       await page.mouse.move(box.x + 30, box.y + 30); await page.mouse.down();
@@ -1091,7 +1201,8 @@ test.describe('Device screen offline workflow', () => {
     expect(rect.x % 8).toBe(0); expect(rect.y % 8).toBe(0); expect(rect.x).toBeGreaterThan(17);
     await page.locator('#sp-undo').click(); expect(await state()).toEqual(before);
     await page.locator('#sp-redo').click(); expect(await state()).toEqual(moved);
-    await page.locator('#sp-page-motor').click();
+    await page.locator('#sp-page-preset').selectOption('motor');
+    await page.locator('#sp-page-add').click();
     await expect(canvas.locator('.sp-motor-actions button')).toHaveCount(3);
     const original = await state();
     await page.locator('#sp-preview-toggle').click();
@@ -1535,7 +1646,7 @@ test.describe('Device screen offline workflow', () => {
     expect(state.requestCounts['GET /api/screen-panel/weather/refresh']).toBe(1);
   });
 
-  test('WEB-PANEL-STEPPER-EMPTY: direct stepper tab saves without a controller and stays unbound when one appears', async ({ authPage: page }, testInfo) => {
+  test('WEB-PANEL-STEPPER-EMPTY: stepper preset saves without a controller and stays unbound when one appears', async ({ authPage: page }, testInfo) => {
     await resetPanel(page);
     const choices = '**/api/screen-panel/choices*';
     await page.route(choices, async route => {
@@ -1546,8 +1657,9 @@ test.describe('Device screen offline workflow', () => {
       await route.fulfill({ response, json: body });
     });
     await openPanel(page);
-    const button = page.getByRole('button', { name: '＋步进电机', exact: true });
+    const button = page.locator('#sp-page-add');
     await expect(button).toBeVisible();
+    await page.locator('#sp-page-preset').selectOption({ label: '步进电机' });
     await button.click();
     const card = page.locator('#sp-editor-canvas [data-kind="motor"]');
     await expect(card).toContainText('未绑定');

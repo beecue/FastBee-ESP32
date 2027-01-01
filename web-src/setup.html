@@ -11,8 +11,8 @@
         <div class="login-card setup-card">
             <div class="setup-card-body">
                 <h1 class="fb-m-0 fb-text-xl fb-text-primary fb-text-center" id="pageTitle">FastBee WiFi 配网</h1>
-                <p class="setup-subtitle" id="pageSubtitle">配置设备的 WiFi 连接</p>
-                <div class="setup-status-panel">
+                <p class="setup-subtitle" id="pageSubtitle">扫描附近的 WiFi，或直接输入网络名称。</p>
+                <div class="setup-status-panel fb-hidden" id="connection">
                     <div class="setup-status-row">
                         <span class="setup-status-label" id="lblStatus">状态：</span>
                         <span id="connStatus" class="setup-status-value is-disconnected">-</span>
@@ -22,22 +22,22 @@
                         <span id="ipAddr" class="setup-status-value">-</span>
                     </div>
                 </div>
-                <div id="message" class="message message-info fb-hidden"></div>
-                <button class="fb-btn fb-btn-success fb-w-full fb-mb-3" onclick="scanNetworks()" id="scanBtn">扫描 WiFi 网络</button>
+                <div id="message" role="status" class="message message-info fb-hidden"></div>
+                <button class="fb-btn fb-w-full fb-mb-3" onclick="scanNetworks()" id="scanBtn" aria-controls="networkList">扫描 WiFi 网络</button>
                 <div id="networkList" class="wifi-list fb-hidden"></div>
-                <form id="wifiForm" class="fb-form">
+                <form id="wifiForm" class="fb-form" autocomplete="off">
                     <div class="fb-form-group">
                         <label for="ssid" id="lblSsid">WiFi 名称 (SSID)</label>
-                        <input type="text" id="ssid" name="ssid" required placeholder="输入或选择 WiFi 名称">
+                        <input type="text" id="ssid" name="ssid" required autocapitalize="none" spellcheck="false" placeholder="输入或选择 WiFi 名称">
                     </div>
                     <div class="fb-form-group">
                         <label for="password" id="lblPwd">密码</label>
-                        <input type="password" id="password" name="password" placeholder="输入 WiFi 密码">
+                        <input type="password" id="password" autocomplete="new-password" name="password" placeholder="输入 WiFi 密码">
                     </div>
                     <button class="fb-btn fb-btn-primary fb-w-full" type="submit" id="connectBtn">连接</button>
                 </form>
                 <div class="setup-link-row">
-                    <a href="/login" class="setup-link" id="loginLink">进入登录页</a>
+                    <a href="/login" class="setup-link" id="loginLink">登录设备</a>
                 </div>
             </div>
         </div>
@@ -85,8 +85,9 @@
                 var data = await resp.json();
                 if (controller !== scan) return;
                 if (data.networks && data.networks.length > 0) {
-                    data.networks.forEach(function(n) {
-                        var row = child(list, 'div', 'wifi-item', '');
+                    data.networks.sort(function(a, b) { return b.rssi - a.rssi; }).forEach(function(n) {
+                        var row = child(list, 'button', 'wifi-item', '');
+                        row.type = 'button';
                         row.dataset.ssid = n.ssid;
                         var name = child(row, 'span', 'wifi-ssid', n.ssid);
                         if (n.encrypted) child(name, 'span', 'wifi-lock-icon-secure', ' \uD83D\uDD12');
@@ -115,8 +116,12 @@
             if (item && item.dataset.ssid) { selectNetwork(item.dataset.ssid); }
         });
         function selectNetwork(ssid) {
-            document.getElementById('ssid').value = ssid;
-            document.getElementById('password').focus();
+            var input = document.getElementById('ssid');
+            var password = document.getElementById('password');
+            if (input.value !== ssid) password.value = '';
+            input.value = ssid;
+            document.getElementById('networkList').classList.add('fb-hidden');
+            password.focus();
         }
         var POLL_INTERVAL_MS = window.__fbi || 1000, POLL_TIMEOUT_MS = window.__fbt || 90000;
         var connectBtn = document.getElementById('connectBtn');
@@ -127,6 +132,7 @@
             poll = null;
         }
         window.addEventListener('pagehide', function() {
+            document.getElementById('password').value = '';
             resetScan();
             if (poll) {
                 stopPoll();
@@ -142,13 +148,27 @@
             var text = '已连接，可访问：' + 'http://fastbee.local';
             if (data.mdnsDomain && data.mdnsDomain !== 'fastbee') text += ' http://' + data.mdnsDomain + '.local';
             text += ' http://' + data.ipAddress;
+            text += ' 请切回设备连接的 WiFi，再使用以上地址登录。';
             showMessage(text, 'success');
             var status = document.getElementById('connStatus');
             status.textContent = '已连接';
             status.className = 'setup-status-value is-connected';
             document.getElementById('ipAddr').textContent = data.ipAddress;
+            document.getElementById('connection').classList.remove('fb-hidden');
         }
-        function endPoll(text) { stopPoll(); showMessage('连接失败：' + text, 'error'); connectBtn.disabled = false; }
+        function endPoll(text) {
+            stopPoll();
+            if (text === 'unconfirmed') {
+                showMessage('连接结果待确认 (timeout)。请切回目标 WiFi，先尝试打开 http://fastbee.local，再决定是否重新配网。', 'info');
+            } else {
+                var hint = text === 'auth_failed' ? ' 请核对 WiFi 密码。'
+                    : text === 'ssid_not_found' ? ' 请确认网络名称和信号。'
+                    : text === 'save_failed' ? ' 配置未保存，请检查设备存储。'
+                    : ' 请检查网络后重试。';
+                showMessage('连接失败：' + text + hint, 'error');
+            }
+            connectBtn.disabled = false;
+        }
         document.getElementById('wifiForm').addEventListener('submit', async function(e) {
             e.preventDefault();
             if (connectBtn.disabled) return;
@@ -156,8 +176,9 @@
             connectBtn.disabled = true;
             showMessage('正在连接 WiFi...', 'info');
             var signal = (poll = new AbortController()).signal;
-            deadline = setTimeout(endPoll, POLL_TIMEOUT_MS, 'timeout');
+            deadline = setTimeout(endPoll, POLL_TIMEOUT_MS, 'unconfirmed');
             var formData = new FormData(this);
+            document.getElementById('password').value = '';
             try { await fetch('/api/wifi/connect', { method: 'POST', body: formData, signal }); } catch (err) { }
             if (signal.aborted) return;
             var tick = async function() {

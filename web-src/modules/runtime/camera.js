@@ -532,7 +532,7 @@
                 message += '上报 ' + yes(rule.reportAfterExec) + '。';
                 if (!target.value) message += '设备事件不可用。';
                 s.canDraft = rule.enabled || (s.bound && s.sources.includes(source.value) && !!target.value && s.eventTopics === 1);
-            } else message += '，请到外设执行核对。';
+            } else message += '，请到自动化中核对。';
         } else if (!s.bound) message = '请启用摄像头外设。';
         else if (target.length < 2) message = '请添加并启用设备事件。';
         else if (!target.value) message = '未发现同源规则，请选目标。';
@@ -659,7 +659,7 @@
                 resetWizard(s);
                 el('preview').textContent = '变更未确认，请重读并核对规则和主题';
             }
-            else if (current(s)) el('preview').textContent = '外设执行不可用';
+            else if (current(s)) el('preview').textContent = '自动化页面不可用';
             else if (AppState.currentPage === 'periph-exec') Notification.error('草稿打开失败');
         } finally {
             finish(s);

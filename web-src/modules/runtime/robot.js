@@ -349,43 +349,8 @@
     // Read-only geometry trial. Keep measurements out of the saved configuration
     // and out of the independent jog / drive permission paths.
     function geometryWizard(s, on) {
-        const panel = document.createElement('details');
-        panel.id = 'rb-calibration';
-        panel.hidden = true;
-        s.el('form').before(panel);
-        s.listeners.signal.addEventListener('abort', () => panel.remove(), {once: true});
-        function add(parent, tag, text) {
-            const node = document.createElement(tag);
-            if (text) node.textContent = text;
-            parent.append(node);
-            return node;
-        }
-        add(panel, 'summary', '轮径与轮距标定');
-        add(panel, 'p', '先核对轮序和方向。使用独立量具，直行和原地转向各做两次往返，记录每段终点减起点的差值。前进和左转为正，后退和右转为负。');
-        const reading = add(panel, 'p');
-        function runs(title) {
-            const group = add(panel, 'fieldset');
-            add(group, 'legend', title);
-            return ['正向 1', '反向 1', '正向 2', '反向 2'].map(direction => {
-                const row = add(group, 'div');
-                row.className = 'rb-row';
-                return ['里程计', '独立测量'].map(source => {
-                    const input = add(add(row, 'label', direction + ' · ' + source), 'input');
-                    input.type = 'number';
-                    input.step = 'any';
-                    input.autocomplete = 'off';
-                    return input;
-                });
-            });
-        }
-        const straight = runs('直行距离 (m)'), turns = runs('转向角度 (rad)');
-        const actions = add(panel, 'div');
-        actions.className = 'rb-line';
-        const estimate = add(actions, 'button', '试算轮径和轮距');
-        const apply = add(actions, 'button', '填入草案');
-        estimate.type = apply.type = 'button';
-        const result = add(panel, 'p');
-        result.setAttribute('role', 'status');
+        const {panel, reading, estimate, apply, result, clear, measurements} =
+            AppState.createRobotCalibrationForm(s.el('form'), s.listeners.signal);
         let revision, pending, proposal;
         const available = () => s.caps.odometry === true && s.motion.bound?.() && developer();
         function ready() {
@@ -405,7 +370,7 @@
             panel.hidden = !available();
             if (revision !== s.config?.revision || s.status && s.status.revision !== revision) {
                 revision = s.config?.revision;
-                for (const field of [...straight, ...turns].flat()) field.value = '';
+                clear();
                 invalidate();
             }
             const ok = ready();
@@ -418,23 +383,13 @@
         }
         on(panel, 'toggle', update);
         on(panel, 'input', () => { invalidate(); update(); });
-        function values(rows) {
-            return rows.map((pair, i) => pair.map(field => {
-                const n = field.valueAsNumber;
-                if (!Number.isFinite(n) || Math.sign(n) !== (i % 2 ? -1 : 1)) {
-                    field.focus();
-                    throw {reason: '请逐段填写非零读数，核对正反方向'};
-                }
-                return n;
-            }));
-        }
         on(estimate, 'click', async () => {
             if (pending || !ready()) return;
             invalidate();
             const attempt = pending = {cancelled: false};
             update();
             try {
-                const fields = {revision, straight: values(straight), turns: values(turns)};
+                const fields = {revision, ...measurements()};
                 if (JSON.stringify({action: 'estimateGeometry', ...fields}).length > 256)
                     throw {reason: '记录过长，请减少小数位数'};
                 const reply = await command(s, 'estimateGeometry', fields);

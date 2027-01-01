@@ -57,6 +57,7 @@ test('diagnostics shows directly in the action row and remains available to read
   });
   const row = page.locator('#peripheral-table-body tr').first();
   const diagnose = row.locator('[data-peripheral-action="diagnose"]');
+  await expect(diagnose).toHaveAttribute('data-row-primary', '');
   await expect(diagnose).toBeVisible();
   await expect(diagnose).toBeEnabled();
   await expect(row.locator('.peripheral-more, summary')).toHaveCount(0);
@@ -66,7 +67,7 @@ test('diagnostics shows directly in the action row and remains available to read
 test('execution data options use the whole dialog width and preserve draft when managing history', async ({page}) => {
   const html = source('web-src/pages/modals.html');
   const start = html.indexOf('<div class="pe-rule-options"');
-  const end = html.indexOf('<!-- 第二部分', start);
+  const end = html.indexOf('</details>', start);
   await page.setContent('<style>' + source('web-src/css/main.css') + '</style><div style="width:min(900px,calc(100vw - 32px));margin:16px"><input id="draft" value="未保存的规则">' + html.slice(start, end) + '</div>');
   const options = page.locator('.pe-rule-options');
   await expect(options.locator('input[type="checkbox"]')).toHaveCount(3);

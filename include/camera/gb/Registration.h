@@ -71,6 +71,12 @@ public:
 
     bool registered(uint32_t now) const { return valid_ && now - registeredAt_ < lease_; }
     bool exhausted() const { return failures_ >= 7; }
+#if FASTBEE_JC_V3_GB
+    // A registrar may have lost its binding while our local lease still
+    // appears valid. Invalidate it before the next frame and re-register
+    // after the normal failure backoff, never resume the old dialog.
+    void invalidate() { valid_ = false; }
+#endif
     uint32_t requestedSeconds() const { return requested_ / 1000; }
 
 private:

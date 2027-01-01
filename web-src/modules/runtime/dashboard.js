@@ -5,7 +5,6 @@
 (function() {
     AppState.registerModule('dashboard', {
         _dashboardMonitorLoadPromise: null,
-        _dashboardNetworkLoadPromise: null,
 
         // ============ 事件绑定 ============
         setupDashboardEvents() {
@@ -17,15 +16,7 @@
                     () => this.loadSystemMonitor({ noCache: true })
                 );
 
-            // 仪表盘网络状态刷新按钮
-            const dashboardNetRefreshBtn = document.getElementById(
-                'dashboard-net-refresh-btn'
-            );
-            if (dashboardNetRefreshBtn)
-                dashboardNetRefreshBtn.addEventListener(
-                    'click',
-                    () => this.loadNetworkStatus({ noCache: true })
-                );
+            document.getElementById('monitor-network-setup')?.addEventListener('click', () => this.changePage('network'));
         },
 
         bootDashboardPage() {
@@ -149,11 +140,20 @@
                 });
             }
 
+            const refresh = document.getElementById('monitor-refresh-btn');
+            if (refresh) {
+                refresh.disabled = true;
+                refresh.textContent = '刷新中…';
+            }
             var monitorPromise = monitorSourcePromise
                 .then(result => {
                     const res = result && result.info;
-                    if (!res || !res.success) return;
-
+                    if (!res || !res.success) {
+                        this._renderDashboardConnectionStatus('monitor-network-status');
+                        this._setText('monitor-ip', '--');
+                        Notification.error('加载系统监控数据失败', '系统监控');
+                        return;
+                    }
                     const data = res.data || {};
 
                     // Feed the device memory guard state back into the shared
@@ -167,7 +167,7 @@
 
                     // 设备信息
                     const device = data.device || {};
-                    this._setText('monitor-chip-model', device.chipModel || 'ESP32');
+                    this._setText('monitor-chip-model', device.chipModel || '--');
                     this._setText('monitor-cpu-freq', device.cpuFreqMHz || '--');
                     this._setText('monitor-sdk', device.sdkVersion || '--');
 
@@ -179,46 +179,33 @@
                     const network = data.network || {};
                     this._renderDashboardConnectionStatus(
                         'monitor-network-status',
-                        network.connected === true,
-                        network.ssid || 'N/A'
+                        network.connected,
+                        network.ssid
                     );
                     this._setText('monitor-ip', network.ipAddress || '--');
 
-                    // Flash 存储
-                    const flash = data.flash || {};
-                    this._setText('monitor-flash-percent', (flash.usagePercent || 0) + '%');
-                    this._setBar('monitor-flash-bar', flash.usagePercent || 0);
-                    this._setText('monitor-flash-used', this._formatBytes(flash.used || 0));
-                    this._setText('monitor-flash-free', this._formatBytes(flash.free || 0));
-                    this._setText('monitor-flash-total', this._formatBytes(flash.total || 0));
-                    this._setText('monitor-flash-sketch', this._formatBytes(flash.sketchSize || 0));
-
-                    // 内存
-                    const memory = data.memory || {};
-                    const memoryPercent = (memory.usagePercent !== undefined) ? memory.usagePercent : (memory.heapUsagePercent || 0);
-                    const memoryUsed = (memory.used !== undefined) ? memory.used : (memory.heapUsed || 0);
-                    const memoryFree = (memory.free !== undefined) ? memory.free : (memory.heapFree || 0);
-                    const memoryTotal = (memory.total !== undefined) ? memory.total : (memory.heapTotal || 0);
-                    this._setText('monitor-heap-percent', memoryPercent + '%');
-                    this._setBar('monitor-heap-bar', memoryPercent);
-                    this._setText('monitor-heap-used', this._formatBytes(memoryUsed));
-                    this._setText('monitor-heap-free', this._formatBytes(memoryFree));
-                    this._setText('monitor-heap-total', this._formatBytes(memoryTotal));
-                    this._setText('monitor-heap-min', this._formatBytes(memory.heapMinFree || 0));
-
-                    // 文件系统
-                    const fs = data.filesystem || {};
-                    this._setText('monitor-fs-percent', (fs.usagePercent || 0) + '%');
-                    this._setBar('monitor-fs-bar', fs.usagePercent || 0);
-                    this._setText('monitor-fs-used', this._formatBytes(fs.used || 0));
-                    this._setText('monitor-fs-free', this._formatBytes(fs.free || 0));
-                    this._setText('monitor-fs-total', this._formatBytes(fs.total || 0));
+                    // 未返回的计数显示占位符，保留真实的零值。
+                    const bytes = value => Number.isFinite(value) && value >= 0 ? self._formatBytes(value) : '--';
+                    const resource = (name, stats) => {
+                        const id = 'monitor-' + name + '-';
+                        const pct = stats.usagePercent ?? stats.heapUsagePercent;
+                        const known = Number.isFinite(pct) && pct >= 0 && pct <= 100;
+                        self._setText(id + 'percent', known ? pct + '%' : '--');
+                        self._setBar(id + 'bar', known ? pct : 0);
+                        self._setText(id + 'used', bytes(stats.used ?? stats.heapUsed));
+                        self._setText(id + 'free', bytes(stats.free ?? stats.heapFree));
+                        self._setText(id + 'total', bytes(stats.total ?? stats.heapTotal));
+                    };
+                    resource('flash', data.flash || {});
+                    resource('heap', data.memory || {});
+                    resource('fs', data.filesystem || {});
+                    self._setText('monitor-flash-sketch', bytes(data.flash?.sketchSize));
+                    self._setText('monitor-heap-min', bytes(data.memory?.heapMinFree));
 
                     // Apply network status once the batched/fallback result is ready.
                     const netRes = result && result.network;
-                    if (netRes && netRes.success) {
-                        self._applyNetworkStatus(netRes);
-                    }
+                    self._applyNetworkStatus(netRes?.success ? netRes : {});
+                    if (netRes && !netRes.success) Notification.error('获取网络状态失败', '网络状态');
                 })
                 .catch((err) => {
                     if (
@@ -226,6 +213,8 @@
                         window.isPageAbortError(err)
                     )
                         return;
+                    this._renderDashboardConnectionStatus('monitor-network-status');
+                    this._setText('monitor-ip', '--');
                     if (typeof window.apiNotifyError === 'function') {
                         window.apiNotifyError(
                             err,
@@ -240,60 +229,13 @@
                 // backwards compatibility with existing callers. No-op.
             }
             this._dashboardMonitorLoadPromise = monitorPromise.finally(function() {
+                if (refresh) {
+                    refresh.disabled = false;
+                    refresh.textContent = '刷新全部';
+                }
                 self._dashboardMonitorLoadPromise = null;
             });
             return this._dashboardMonitorLoadPromise;
-        },
-
-        /**
-         * 加载并显示网络状态
-         */
-        loadNetworkStatus(options) {
-            options = options || {};
-            if (this._dashboardNetworkLoadPromise) return this._dashboardNetworkLoadPromise;
-            var self = this;
-            const refreshBtn = document.getElementById('dashboard-net-refresh-btn');
-            if (refreshBtn) {
-                refreshBtn.disabled = true;
-                refreshBtn.innerHTML = '<span>刷新中...</span>';
-            }
-
-            var getter =
-                options.noCache === true && typeof apiGetFresh === 'function'
-                    ? apiGetFresh
-                    : apiGet;
-            this._dashboardNetworkLoadPromise = getter('/api/network/status')
-                .then((res) => {
-                    if (!res || !res.success) {
-                        Notification.error('获取网络状态失败', '网络状态');
-                        return;
-                    }
-                    self._applyNetworkStatus(res);
-                })
-                .catch((err) => {
-                    if (
-                        typeof window.isPageAbortError === 'function' &&
-                        window.isPageAbortError(err)
-                    )
-                        return;
-                    if (typeof window.apiNotifyError === 'function') {
-                        window.apiNotifyError(
-                            err,
-                            '获取网络状态失败',
-                            '网络状态'
-                        );
-                    } else {
-                        Notification.error('获取网络状态失败', '网络状态');
-                    }
-                })
-                .finally(() => {
-                    if (refreshBtn) {
-                        refreshBtn.disabled = false;
-                        refreshBtn.innerHTML = '<span>刷新</span>';
-                    }
-                    this._dashboardNetworkLoadPromise = null;
-                });
-            return this._dashboardNetworkLoadPromise;
         },
 
         /**
@@ -302,13 +244,20 @@
         _renderDashboardConnectionStatus(id, connected, ssid) {
             const el = document.getElementById(id);
             if (!el) return;
+            const setup = document.getElementById('monitor-network-setup');
+            setup?.classList.toggle('fb-hidden', connected !== false);
+            document.getElementById('monitor-ip')?.classList.toggle('fb-hidden', connected === false);
+            if (typeof connected !== 'boolean') {
+                el.textContent = '状态未知';
+                return;
+            }
             el.textContent = '';
             const dot = document.createElement('span');
             dot.className = connected ? 'u-text-success' : 'u-text-danger';
             dot.textContent = '●';
             el.appendChild(dot);
             el.appendChild(document.createTextNode(
-                connected ? ' 已连接 (' + String(ssid || 'N/A') + ')' : ' 未连接'
+                connected ? ' 已连接' + (ssid ? ' (' + String(ssid) + ')' : '') : ' 未连接'
             ));
         },
 
@@ -363,8 +312,8 @@
             }
             // RSSI
             const rssi = d.rssi;
-            if (rssi !== undefined && rssi !== null && rssi !== '') {
-                const pct = d.signalStrength || 0;
+            if (d.connected !== false && Number.isInteger(rssi) && rssi < 0 && rssi >= -127) {
+                const pct = Number.isFinite(d.signalStrength) ? d.signalStrength : null;
                 const toneClass =
                     pct >= 70
                         ? 'u-text-success'
@@ -373,8 +322,8 @@
                         : 'u-text-danger';
                 const rssiEl = document.getElementById('ns-rssi');
                 if (rssiEl) {
-                    rssiEl.className = toneClass;
-                    rssiEl.textContent = String(rssi) + ' dBm (' + String(pct) + '%)';
+                    rssiEl.className = pct === null ? '' : toneClass;
+                    rssiEl.textContent = String(rssi) + ' dBm' + (pct === null ? '' : ' (' + String(pct) + '%)');
                 }
             } else {
                 const rssiEl = document.getElementById('ns-rssi');
@@ -397,7 +346,7 @@
             var actualDomain = d.mdnsDomain || d.customDomain;
             setText(
                 'ns-mdns',
-                d.enableMDNS
+                d.enableMDNS == null ? '--' : d.enableMDNS
                     ? actualDomain
                         ? actualDomain + '.local'
                         : '已启用'
@@ -413,13 +362,13 @@
             setText('ns-rx-count', d.rxCount !== undefined ? d.rxCount + ' 条' : '--');
             this._renderDashboardBadge(
                 'ns-internet',
-                d.internetAvailable ? 'success' : 'danger',
-                d.internetAvailable ? '可访问' : '不可访问'
+                d.internetAvailable == null ? 'info' : d.internetAvailable ? 'success' : 'danger',
+                d.internetAvailable == null ? '--' : d.internetAvailable ? '可访问' : '不可访问'
             );
             this._renderDashboardBadge(
                 'ns-conflict',
-                d.conflictDetected ? 'danger' : 'success',
-                d.conflictDetected ? '已检测到冲突' : '无冲突'
+                d.conflictDetected == null ? 'info' : d.conflictDetected ? 'danger' : 'success',
+                d.conflictDetected == null ? '--' : d.conflictDetected ? '已检测到冲突' : '无冲突'
             );
             setText('ns-uptime', d.uptimeFormatted || '--');
         },

@@ -47,7 +47,9 @@ test.describe('Suite-02: 设备监控仪表盘', () => {
     await expect(authPage.locator('#monitor-flash-percent')).toBeVisible();
     await expect(authPage.locator('#monitor-heap-percent')).toBeVisible();
     await expect(authPage.locator('#monitor-fs-percent')).toBeVisible();
-    // 网络信息区
+    // 初始仅展示网络摘要，明细按需查看。
+    await expect(authPage.locator('#ns-status')).toBeHidden();
+    await authPage.locator('#monitor-network-details > summary').click();
     await expect(authPage.locator('#ns-status')).toBeVisible();
   });
 
@@ -128,7 +130,8 @@ test.describe('Suite-02: 设备监控仪表盘', () => {
 
   test('DASH-009: STA连接信息卡', async ({ authPage, navigateTo }) => {
     await navigateTo('dashboard');
-    await authPage.click('#dashboard-net-refresh-btn');
+    await authPage.locator('#monitor-network-details > summary').click();
+    await authPage.click('#monitor-refresh-btn');
     await authPage.waitForTimeout(3000);
     // STA 信息字段
     const fields = ['#ns-status', '#ns-ssid', '#ns-ip', '#ns-gateway', '#ns-subnet', '#ns-dns', '#ns-rssi', '#ns-mac', '#ns-conn-time'];
@@ -139,6 +142,7 @@ test.describe('Suite-02: 设备监控仪表盘', () => {
 
   test('DASH-010: AP热点信息卡 @quick', async ({ authPage, navigateTo }) => {
     await navigateTo('dashboard');
+    await authPage.locator('#monitor-network-details > summary').click();
     await expect(authPage.locator('#ns-ap-ssid')).toBeVisible();
     await expect(authPage.locator('#ns-ap-ip')).toBeVisible();
     await expect(authPage.locator('#ns-ap-channel')).toBeVisible();
@@ -147,6 +151,7 @@ test.describe('Suite-02: 设备监控仪表盘', () => {
 
   test('DASH-011: 连接统计卡', async ({ authPage, navigateTo }) => {
     await navigateTo('dashboard');
+    await authPage.locator('#monitor-network-details > summary').click();
     const fields = ['#ns-mode', '#ns-mdns', '#ns-reconnect', '#ns-tx-count', '#ns-rx-count', '#ns-internet', '#ns-conflict', '#ns-uptime'];
     for (const sel of fields) {
       await expect(authPage.locator(sel)).toBeVisible();
@@ -155,7 +160,8 @@ test.describe('Suite-02: 设备监控仪表盘', () => {
 
   test('DASH-012: RSSI信号强度合理性', async ({ authPage, navigateTo }) => {
     await navigateTo('dashboard');
-    await authPage.click('#dashboard-net-refresh-btn');
+    await authPage.locator('#monitor-network-details > summary').click();
+    await authPage.click('#monitor-refresh-btn');
     await authPage.waitForTimeout(3000);
     const rssi = await authPage.locator('#ns-rssi').textContent();
     if (rssi && rssi !== '--') {
@@ -167,7 +173,8 @@ test.describe('Suite-02: 设备监控仪表盘', () => {
 
   test('DASH-013: IP地址格式验证', async ({ authPage, navigateTo }) => {
     await navigateTo('dashboard');
-    await authPage.click('#dashboard-net-refresh-btn');
+    await authPage.locator('#monitor-network-details > summary').click();
+    await authPage.click('#monitor-refresh-btn');
     await authPage.waitForTimeout(3000);
     const ip = await authPage.locator('#ns-ip').textContent();
     if (ip && ip !== '--') {
@@ -186,10 +193,11 @@ test.describe('Suite-02: 设备监控仪表盘', () => {
     expect(flashPct).toMatch(/\d+%/);
   });
 
-  test('DASH-015: 网络状态刷新按钮 @quick', async ({ authPage, navigateTo }) => {
+  test('DASH-015: 刷新全部同步更新网络状态 @quick', async ({ authPage, navigateTo }) => {
     test.setTimeout(60_000);
     await navigateTo('dashboard');
-    await authPage.click('#dashboard-net-refresh-btn');
+    await authPage.locator('#monitor-network-details > summary').click();
+    await authPage.click('#monitor-refresh-btn');
     await authPage.waitForTimeout(3000);
     await expect(authPage.locator('#ns-status')).toBeVisible();
   });

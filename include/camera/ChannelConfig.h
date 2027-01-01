@@ -4,6 +4,7 @@
 #include "gb/Registrar.h"
 #include "gb/PlayDialog.h"
 #include <cstring>
+#include <cstdio>
 
 namespace FastBee::Camera {
 
@@ -69,6 +70,15 @@ struct ChannelConfig {
     }
 #undef FASTBEE_CHANNEL_FIELDS
 
+#if FASTBEE_JC_V3_GB
+    static bool trustedAddress(const char* value) {
+        if (!Gb::PlayOffer::ipv4(value)) return false;
+        unsigned a, b;
+        return std::sscanf(value, "%u.%u.", &a, &b) == 2 &&
+               (a == 10 || (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168));
+    }
+#endif
+
     const char* validate(bool supportsPerson) const {
         using namespace Gb;
         if (!*peripheralId || !Messages::validName(peripheralId)) return "peripheralId";
@@ -76,6 +86,13 @@ struct ChannelConfig {
         if (person && !supportsPerson) return "person";
         if (!hours) return "hours";
         if (!threshold) return "threshold";
+#if FASTBEE_JC_V3_GB
+        if (!strcmp(algorithm, "java")) {
+            if (!Messages::validJavaName(name)) return "name";
+            if (video && (strlen(domain) != 10 || strspn(domain, "0123456789") != 10)) return "domain";
+            if (video && strcmp(domain, realm)) return "realm";
+        } else
+#endif
         if (strcmp(algorithm, "sha256") && strcmp(algorithm, "md5") && strcmp(algorithm, "legacy"))
             return "algorithm";
         if (!video) return nullptr; // Event-only or unarmed. No SIP connection.
@@ -90,6 +107,10 @@ struct ChannelConfig {
             if (*c < 32 || *c > 126 || *c == '"' || *c == '\\' || *c == ':') return "realm";
         if (!PlayOffer::ipv4(sipIp)) return "sipIp";
         if (!PlayOffer::ipv4(mediaIp)) return "mediaIp";
+#if FASTBEE_JC_V3_GB
+        if (!trustedAddress(sipIp)) return "sipIp";
+        if (!trustedAddress(mediaIp)) return "mediaIp";
+#endif
         if (!serverPort) return "serverPort";
         if (!sipPort) return "sipPort";
         if (!rtpPort || sipPort == rtpPort) return "rtpPort";
@@ -114,6 +135,9 @@ struct ChannelConfig {
                           !strcmp(algorithm, "md5") ? Mode::Md5Auth : Mode::LegacyMd5;
         out = {{channel, server, localIp, mediaIp, sipPort, rtpPort, firstMediaPort, lastMediaPort, generation},
                device, domain, name, sipIp, serverPort, {realm, mode}};
+#if FASTBEE_JC_V3_GB
+        out.javaUdp = !strcmp(algorithm, "java");
+#endif
         return true;
     }
 };

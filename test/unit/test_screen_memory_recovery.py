@@ -13,7 +13,8 @@ ROOT = Path(__file__).resolve().parents[2]
 class ScreenMemoryRecoveryTests(unittest.TestCase):
     def test_runtime_start_is_unlocked_and_failed_recovery_stays_pending(self):
         manager = (ROOT / "src/core/PeripheralManager.cpp").read_text(encoding="utf-8")
-        body = braced_block(manager, "size_t PeripheralManager::restoreOptionalAfterMemory()")
+        runtime = (ROOT / "src/core/PeripheralManagerRuntime.cpp").read_text(encoding="utf-8")
+        body = braced_block(runtime, "size_t PeripheralManager::restoreOptionalAfterMemory()")
         # Compile the real admission guards, not a second implementation.
         guards = []
         for signature, args in [

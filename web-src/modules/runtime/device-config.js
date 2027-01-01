@@ -24,7 +24,7 @@
     function restoreTimeRefreshButton(btn) {
         if (!btn) return;
         btn.disabled = false;
-        btn.innerHTML = '刷新';
+        btn.textContent = '立即同步';
         btn.title = '';
     }
     AppState.registerModule('device-config', {
@@ -171,7 +171,7 @@
             if (configImportFile) {
                 configImportFile.addEventListener('change', (e) => {
                     const files = e.target.files ? Array.from(e.target.files) : [];
-                    this._setConfigTransferStatus(files.length ? ('已选择：' + files.map(file => file.name).join('、')) : '--');
+                    this._setConfigTransferStatus(files.length ? ('已选择：' + files.map(file => file.name).join('、')) : '未选择文件');
                 });
             }
 
@@ -449,7 +449,7 @@
             options = options || {};
             var self = this;
             const btn = document.getElementById('dev-time-refresh-btn');
-            if (btn) { btn.disabled = true; btn.innerHTML = '刷新中...'; }
+            if (btn) { btn.disabled = true; btn.textContent = '同步中…'; }
 
             var batchGetter = null;
             if (options.noCache === true && typeof apiBatchGetFresh === 'function') {
@@ -508,7 +508,7 @@
             if (this._syncInProgress) return;
             this._syncInProgress = true;
             const btn = document.getElementById('dev-time-refresh-btn');
-            if (btn) { btn.disabled = true; btn.innerHTML = '刷新中...'; }
+            if (btn) { btn.disabled = true; btn.textContent = '同步中…'; }
             apiPost('/api/device/time/sync', {})
                 .then(res => {
                     const data = (res && res.data) ? res.data : {};
@@ -605,7 +605,7 @@
             if (btn) {
                 // 保持按钮可用：网络探测结果可能尚未刷新，后端同步接口会返回准确错误。
                 btn.disabled = false;
-                btn.innerHTML = '刷新';
+                btn.textContent = '立即同步';
                 btn.title = internetAvailable ? '' : '网络状态未确认，将尝试进行NTP同步';
             }
         },
@@ -629,7 +629,7 @@
                     if (res && res.success) {
                         Notification.success('设备将在' + delay + '秒后重启，请稍后刷新页面。', '设备重启');
                     } else {
-                        if (btn) { btn.disabled = false; btn.innerHTML = '立即重启'; }
+                        if (btn) { btn.disabled = false; btn.textContent = '重启设备'; }
                         Notification.error('重启指令发送失败', '设备重启');
                     }
                 })
@@ -645,12 +645,12 @@
                     } else if (isConnectionClosed) {
                         Notification.warning('连接已断开，无法确认设备是否收到指令；请核对设备状态后再操作');
                     } else {
-                        if (btn) { btn.disabled = false; btn.innerHTML = '立即重启'; }
+                        if (btn) { btn.disabled = false; btn.textContent = '重启设备'; }
                         Notification.error('重启指令发送失败', '设备重启');
                     }
                 }).finally(() => {
                     this._deviceCommandPending = false;
-                    if (btn) { btn.disabled = false; btn.textContent = '立即重启'; }
+                    if (btn) { btn.disabled = false; btn.textContent = '重启设备'; }
                 });
         },
 
@@ -724,7 +724,7 @@
             }
             if (btn) {
                 btn.classList.remove('fb-btn-danger', 'fb-btn-success');
-                btn.classList.add('fb-btn-warning');
+                btn.classList.add('fb-btn-secondary');
                 btn.innerHTML = enabled
                     ? '<span>' + '禁用开发环境' + '</span>'
                     : '<span>' + '启用开发环境' + '</span>';

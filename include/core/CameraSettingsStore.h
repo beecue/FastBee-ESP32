@@ -36,7 +36,7 @@ inline bool eraseChannelForFactoryReset() {
 }  // namespace FastBee::Camera
 #endif
 
-#if FASTBEE_ENABLE_CAMERA
+#if FASTBEE_ENABLE_CAMERA || FASTBEE_JC_V3_GB
 #include "camera/ChannelSettings.h"
 #include <memory>
 #include <new>

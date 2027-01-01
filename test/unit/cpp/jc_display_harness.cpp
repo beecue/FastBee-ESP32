@@ -111,14 +111,20 @@ int gpio_config(const gpio_config_t* c) {
 }
 static unsigned writes = 0;
 #if FASTBEE_JC_V3_APP
-static unsigned reports = 0;
-static std::string lastReport, scanReport;
+static unsigned reports = 0, rampReports = 0, writeAttempts = 0;
+static uint32_t writeDelayMs = 0;
+static std::string lastReport, scanReport, rampReport;
 struct LightSerial {
     template<typename... Args> void printf(const char* fmt, Args... args) {
         char line[128];
         std::snprintf(line, sizeof(line), fmt, args...);
         if (std::strstr(fmt, "JC_V3_SCAN")) {
             scanReport = line;
+            return;
+        }
+        if (std::strstr(fmt, "JC_V3_RAMP")) {
+            rampReport = line;
+            ++rampReports;
             return;
         }
         lastReport = line;
@@ -141,6 +147,15 @@ bool ledcAttachChannel(int pin, unsigned freq, unsigned bits, int channel) {
 bool ledcWrite(int pin, unsigned d) {
     assert(pin == 23 && d <= 1023 && attached);
     if (d) assert(scanning && !held);
+#if FASTBEE_JC_V3_APP
+    ++writeAttempts;
+    if (writeDelayMs) {
+        assert(d && scanning);
+        nowMs += writeDelayMs;
+        writeDelayMs = 0;
+        assert(!callbacks.on_refresh_done(&panel, nullptr, nullptr));
+    }
+#endif
     if (fail("duty")) return false;
     ++writes;
     duty = d;
@@ -295,6 +310,191 @@ static void released() {
     assert(!failure && !panel && !io && !bus && !phy && !scanning && !duty && !attached && !held && !resetSteps);
 }
 
+#if FASTBEE_JC_V3_APP
+static void exerciseLateSteps() {
+    auto c = jc();
+    c.rst = -1;
+    c.brightness = 58;
+    String error;
+    auto d = createDisplayBackend(c, error);
+    assert(d && d->begin(c, error));
+    auto scan = []() { assert(!callbacks.on_refresh_done(&panel, nullptr, nullptr)); };
+
+    // A refresh during LEDC programming cannot qualify the next step.
+    nowMs = UINT32_MAX - 20U;
+    writeDelayMs = 16;
+    assert(d->fill(0) && duty == 102 && !writeDelayMs);
+    d->service(nowMs += 16);
+    assert(duty == 102);
+    scan();
+    writeDelayMs = 24;
+    d->service(nowMs);
+    assert(duty == 178 && !writeDelayMs);
+    d->service(nowMs += 16);
+    assert(duty == 178);
+
+    // A task can arrive late even when the transfer itself is fast.
+    scan();
+    const uint32_t oldTick = nowMs;
+    nowMs += 36;
+    d->service(oldTick);
+    const auto third = duty;
+    assert(third > 178);
+    scan();
+    d->service(nowMs += 15);
+    assert(duty == third);
+    d->service(++nowMs);
+    assert(duty > third);
+
+    // Mid-ramp user changes need a full interval too. A duplicate does not.
+    nowMs += 20;
+    scan();
+    assert(d->setBrightness(40));
+    const auto changed = duty;
+    scan();
+    d->service(nowMs += 15);
+    assert(duty == changed && d->setBrightness(40));
+    d->service(++nowMs);
+    assert(duty > changed);
+
+    // Failed writes cannot consume their own backoff while blocked.
+    failure = "duty";
+    writeDelayMs = 30;
+    scan();
+    d->service(nowMs += 16);
+    assert(!failure && !writeDelayMs);
+    const auto attempts = writeAttempts;
+    scan();
+    d->service(nowMs += 249);
+    assert(writeAttempts == attempts);
+    d->service(++nowMs);
+    assert(writeAttempts == attempts + 1);
+    assert(d->stop(error));
+    released();
+}
+
+static void exerciseScanWindows() {
+    auto c = jc();
+    c.rst = -1;
+    String error;
+    auto d = createDisplayBackend(c, error);
+    nowMs = UINT32_MAX - 600U;
+    assert(d && d->begin(c, error));
+    const auto attempts = writeAttempts;
+    // Both windows have the same mean refresh rate. First hold callbacks,
+    // then withhold task service while refreshes continue independently.
+    for (unsigned window = 0; window < 2; ++window) {
+        unsigned frames = 0;
+        for (unsigned ms = 10; ms <= 15000; ms += 10) {
+            nowMs += 10;
+            if (window || ms < 1000 || ms >= 1050) {
+                while (frames < ms * 914U / 15000U) {
+                    assert(!callbacks.on_refresh_done(&panel, nullptr, nullptr));
+                    ++frames;
+                }
+            }
+            if (!window || ms <= 1000 || ms >= 1050) d->service(nowMs);
+        }
+        assert(scanReport.find("ms=15000 frames=914 sleep=0 pixels=0 ") != std::string::npos);
+        assert(scanReport.find(window ? "taskGapMs=50 flatMs=10\n" : "taskGapMs=10 flatMs=50\n") != std::string::npos);
+        assert(writeAttempts == attempts);
+    }
+    assert(d->stop(error));
+    released();
+}
+
+static void exerciseRampRecovery() {
+    auto c = jc();
+    c.rst = -1;
+    c.brightness = 58;
+    String error;
+    auto d = createDisplayBackend(c, error);
+    assert(d && d->begin(c, error) && !duty && !rampReports);
+    auto scan = [&](uint32_t ms) {
+        assert(!callbacks.on_refresh_done(&panel, nullptr, nullptr));
+        d->service(nowMs += ms);
+    };
+    auto finish = [&](unsigned step) {
+        for (; step < 8; ++step) {
+            const auto previous = duty;
+            scan(16);
+            assert(duty > previous && duty <= 636);
+        }
+        assert(duty == 636);
+    };
+
+    // A missing refresh must never be bypassed by elapsed time or a stale timestamp.
+    nowMs = UINT32_MAX - 500U;
+    assert(d->fill(0) && duty == 102);
+    const auto initial = writeAttempts;
+    d->service(nowMs - 1U);
+    d->service(nowMs += 999U);
+    assert(!rampReports);
+    d->service(++nowMs);
+    assert(rampReports == 1 && rampReport ==
+           "JC_V3_RAMP state=scan step=1 failures=0 level=58 duty=102 target=102\n");
+    d->service(nowMs += 14999U);
+    assert(rampReports == 1);
+    d->service(++nowMs);
+    assert(rampReports == 2 && duty == 102 && writeAttempts == initial);
+    finish(1);
+    d->service(nowMs += 49U);
+    assert(rampReports == 2);
+    d->service(++nowMs);
+    assert(rampReports == 3 && rampReport ==
+           "JC_V3_RAMP state=recovered step=8 failures=0 level=58 duty=636 target=636\n");
+
+    // A callback permits one step only. Repeated write failures retain the last
+    // successful duty, even when the first retry crosses the millisecond wrap.
+    assert(d->setSleep(true) && !duty);
+    nowMs = UINT32_MAX - 100U;
+    assert(d->setSleep(false) && duty == 102);
+    failure = "duty";
+    scan(16);
+    assert(!failure && duty == 102 && rampReports == 4 && rampReport ==
+           "JC_V3_RAMP state=write step=1 failures=1 level=58 duty=102 target=102\n");
+    for (uint32_t delayMs : {250U, 500U, 1000U, 1000U}) {
+        const auto attempts = writeAttempts;
+        failure = "duty";
+        scan(delayMs - 1U);
+        assert(failure && writeAttempts == attempts);
+        scan(1);
+        assert(!failure && writeAttempts == attempts + 1 && duty == 102 && rampReports == 4);
+    }
+    scan(999);
+    assert(duty == 102);
+    scan(1);
+    assert(duty == 178);
+    finish(2);
+    duty = 500;
+    d->service(nowMs += 50U);
+    assert(rampReports == 4 && lastReport.find("sleep=0 ok=0") != std::string::npos);
+    assert(d->setBrightness(58) && duty == 636);
+    d->service(nowMs += 50U);
+    assert(rampReports == 5 && rampReport ==
+           "JC_V3_RAMP state=recovered step=8 failures=5 level=58 duty=636 target=636\n");
+
+    // Fault state must not delay blanking or leak to a later wake or owner.
+    for (bool stop : {false, true}) {
+        assert(d->setSleep(true) && d->setSleep(false));
+        failure = "duty";
+        scan(16);
+        assert(!failure && duty == 102);
+        const auto warnings = rampReports;
+        if (stop) {
+            assert(d->stop(error) && !duty && d->begin(c, error) && d->fill(0));
+        } else {
+            assert(d->setSleep(true) && !duty && d->setSleep(false));
+        }
+        finish(1);
+        d->service(nowMs += 50U);
+        assert(rampReports == warnings && lastReport.find("sleep=0 ok=1") != std::string::npos);
+    }
+    assert(d->stop(error));
+    released();
+}
+#endif
+
 static void exercisePixels(unsigned rotation) {
     auto c = jc();
     if (software || FASTBEE_JC_V3_APP) c.rst = -1;
@@ -358,7 +558,7 @@ static void exercisePixels(unsigned rotation) {
     duty = 500;
     d->service(nowMs += 15000);
     assert(scanReport.find("frames=914 sleep=0") != std::string::npos);
-    assert(scanReport.find("pixels=1228800\n") != std::string::npos);
+    assert(scanReport.find("pixels=1228800 taskGapMs=") != std::string::npos);
     assert(lastReport.find("sleep=0 ok=0") != std::string::npos);
     assert(d->setBrightness(100) && duty == 1023 && writes == steady + 1);
     failure = "duty";
@@ -380,7 +580,7 @@ static void exercisePixels(unsigned rotation) {
     failure = "duty";
     assert(!d->setSleep(false) && !duty);
     d->service(nowMs += 15000);
-    assert(scanReport.find("frames=0 sleep=1 pixels=0\n") != std::string::npos);
+    assert(scanReport.find("frames=0 sleep=1 pixels=0 taskGapMs=") != std::string::npos);
     assert(d->setSleep(false) && duty == 102);
     for (unsigned step = 1; step < 8; ++step) {
         const auto previous = duty;
@@ -415,9 +615,9 @@ static void exercisePixels(unsigned rotation) {
     assert(lastReport.find("hz=19531 level=0 duty=102 target=102") != std::string::npos);
     assert(lastReport.find("sleep=0 ok=1") != std::string::npos);
     d->service(nowMs += 15000);
-    assert(scanReport.find("pixels=6\n") != std::string::npos);
+    assert(scanReport.find("pixels=6 taskGapMs=") != std::string::npos);
     d->service(nowMs += 15000);
-    assert(scanReport.find("pixels=0\n") != std::string::npos);
+    assert(scanReport.find("pixels=0 taskGapMs=") != std::string::npos);
     // A steady backlight still reports after 2^31 ms and across millis() wrap.
     const auto idleWrites = writes;
     const auto idleReports = reports;
@@ -523,6 +723,9 @@ int main() {
     assert(d->stop(error) && d->begin(c, error) && d->fill(0) && duty == 102);
     assert(d->stop(error));
     released();
+    exerciseRampRecovery();
+    exerciseLateSteps();
+    exerciseScanWindows();
     for (int pin : {0, 5}) {
         c.rst = pin;
         assert(!d->begin(c, error) && error == "SCREEN_JC_PROFILE_MISMATCH");

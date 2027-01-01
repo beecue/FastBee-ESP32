@@ -4,23 +4,23 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>FastBee设备配置管理</title>
+    <title>FastBee 设备管理</title>
     <link id="fb-favicon" rel="icon" href="data:," data-asset-src="/assets/favicon.ico" type="image/x-icon">
     <!-- Critical CSS: 登录页骨架 + 基础变量（避免 FOUC） -->
     <style>
-    :root{--primary:#1677ff;--primary-hover:#4096ff;--bg-body-fallback:#f5f5f5;--bg-body:linear-gradient(135deg,#f5f5f5 0%,#fafafa 50%,#f0f0f0 100%);--text-primary:rgba(0,0,0,.88);--border:#d9d9d9;--space-2:8px;--space-4:16px;--space-5:20px;--space-8:32px;--rounded-md:6px;--rounded-2xl:16px;--glass-shadow:0 6px 16px 0 rgba(0,0,0,.08),0 3px 6px -4px rgba(0,0,0,.12),0 9px 28px 8px rgba(0,0,0,.05)}
-    body{margin:0;min-height:100vh;font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;line-height:1.6;color:var(--text-primary);background:var(--bg-body-fallback);background-image:var(--bg-body);background-attachment:fixed}
-    .login-page{display:flex;align-items:center;justify-content:center;min-height:100vh;padding:var(--space-5);background:linear-gradient(135deg,#f5f5f5 0%,#fafafa 30%,#f0f0f0 70%,#e6f4ff 100%)}
+    :root{--primary:#215cea;--bg-body-fallback:#f5f7fb;--text-primary:#172741;--border:#d9e1ed;--space-2:8px;--space-4:16px;--space-5:20px;--space-6:24px;--space-8:32px;--rounded-md:8px;--rounded-2xl:16px;--glass-shadow:0 8px 24px #1727410d}
+    body{margin:0;min-height:100vh;font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;line-height:1.6;color:var(--text-primary);background:var(--bg-body-fallback)}
+    .login-page{display:flex;align-items:center;justify-content:center;min-height:100vh;padding:var(--space-5);box-sizing:border-box}
     .app-container.fb-hidden{display:none}
-    .login-card{width:100%;max-width:400px;background:rgba(255,255,255,.75);backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px);border:0;border-radius:var(--rounded-2xl);box-shadow:var(--glass-shadow)}
+    .login-card{width:100%;max-width:408px;background:#fff;border:1px solid var(--border);border-radius:var(--rounded-2xl);box-shadow:var(--glass-shadow);box-sizing:border-box}
     /* 单一中文界面，不显示语言选择器 */
-    .login-header{text-align:center;padding:var(--space-4) var(--space-5) 0}.login-logo-img{display:inline-block;width:48px;height:48px;object-fit:contain;filter:drop-shadow(0 10px 24px rgba(22,119,255,.22))}.login-body{padding:var(--space-4) var(--space-8) var(--space-6)}.login-body fieldset{border:0;margin:0;padding:0;min-width:0}
+    .login-header{display:flex;align-items:center;gap:12px;padding:32px 32px 0}.login-logo-img{width:38px;height:38px;object-fit:contain}.login-body{padding:var(--space-8)}.login-body h2{font-size:18px;margin-bottom:20px}.login-body fieldset{border:0;margin:0;padding:0;min-width:0}
     .fb-form input[type=text],.fb-form input[type=password],.fb-btn{box-sizing:border-box}
     .fb-form input[type=text],.fb-form input[type=password]{width:100%;padding:8px 12px;font-size:14px;border:1px solid var(--border);border-radius:var(--rounded-md)}
     .fb-btn{display:inline-flex;align-items:center;justify-content:center;gap:var(--space-2);padding:8px var(--space-4);font-size:13px;font-weight:500;border:1px solid var(--border);border-radius:var(--rounded-md);cursor:pointer;white-space:nowrap}
     .fb-btn-primary{width:100%;color:#fff;background:var(--primary);border-color:var(--primary)}
     .fb-m-0{margin:0}.fb-text-xl{font-size:1.25rem}.fb-text-primary{color:var(--primary)}.fb-mt-3{margin-top:12px}.fb-my-3{margin:12px 0}
-    .app-wrapper{display:flex;height:100%;width:100%}.sidebar{width:220px;height:100vh;flex-shrink:0;background:#0a66e7;color:#fff}.sidebar-header{height:48px;padding:0 20px;display:flex;align-items:center;gap:8px}.sidebar-menu{padding:20px 0}.menu-item{display:flex;align-items:center;padding:12px 20px;color:rgba(255,255,255,.88);text-decoration:none}.menu-icon{width:20px;margin-right:8px;text-align:center}.main-content{flex:1;display:flex;flex-direction:column;min-width:0}.header{height:60px;padding:0 24px;display:flex;align-items:center;justify-content:space-between;flex-shrink:0;background:#fff;border-bottom:1px solid #e6e8eb}.header-left{display:flex;align-items:center;gap:16px}.page-title{font-size:18px;font-weight:600}.content{flex:1;width:100%;min-width:0;box-sizing:border-box;padding:24px;overflow-y:auto;background:#f3f5f7}@media(max-width:768px){.app-wrapper{flex-direction:column}.sidebar{width:100%;height:60px}.header{padding:0 16px}.content{padding:16px}}
+    .app-wrapper{display:flex;height:100%;width:100%}.sidebar{width:220px;height:100vh;flex-shrink:0;background:#fff;color:#485a74}.sidebar-header{height:60px;padding:0 20px;display:flex;align-items:center;gap:8px}.sidebar-menu{padding:20px 0}.menu-item{display:flex;align-items:center;padding:12px 20px;color:#485a74;text-decoration:none}.menu-icon{width:20px;margin-right:8px;text-align:center}.main-content{flex:1;display:flex;flex-direction:column;min-width:0}.header{height:60px;padding:0 24px;display:flex;align-items:center;justify-content:space-between;flex-shrink:0;background:#fff;border-bottom:1px solid #e6e8eb}.header-left{display:flex;align-items:center;gap:16px}.page-title{font-size:18px;font-weight:600}.content{flex:1;width:100%;min-width:0;box-sizing:border-box;padding:24px;overflow-y:auto;background:#f5f7fb}@media(max-width:768px){.app-wrapper{flex-direction:column}.sidebar:not(.expanded){display:none}.header{padding:0 16px}.content{padding:16px}}
     </style>
     <script>
     window.__fastbeeAssetVersion = '20260519-1822';
@@ -103,22 +103,23 @@
     <div id="login-page" class="login-page">
         <div class="login-card">
             <div class="login-header">
-                <img id="login-logo" class="login-logo-img" data-asset-src="/assets/logo.png" alt="FastBee Logo">
-                <h1 class="fb-m-0 fb-text-xl fb-text-primary" id="login-title">FastBee Arduino</h1>
+                <img id="login-logo" class="login-logo-img" data-asset-src="/assets/logo.png" alt="">
+                <h1 class="fb-m-0 fb-text-xl fb-text-primary" id="login-title">FastBee</h1>
             </div>
 
             <div class="login-body">
+                <h2 class="fb-m-0">登录设备</h2>
                 <form id="login-form" class="fb-form">
                     <fieldset>
                         <label for="username" id="username-label">用户名</label>
-                        <input type="text" id="username" class="" placeholder="请输入用户名" required>
+                        <input type="text" id="username" autocapitalize="none" spellcheck="false" placeholder="请输入用户名" required>
 
                         <label for="password" class="fb-mt-3" id="password-label">密码</label>
-                        <input type="password" id="password" class="" placeholder="请输入密码" required>
+                        <input type="password" id="password" placeholder="请输入密码" required>
 
                         <label class="fb-checkbox fb-my-3">
                             <input type="checkbox" id="remember">
-                            <span id="remember-label">保持登录</span>
+                            <span id="remember-label">记住用户名</span>
                         </label>
 
                         <button type="submit" class="fb-btn fb-btn-primary fb-u-1" id="login-button">
@@ -137,42 +138,42 @@
             <!-- 侧边栏 -->
             <div class="sidebar" id="sidebar">
                 <div class="sidebar-header">
-                    <img id="sidebar-logo" data-lazy-src="/assets/logo.png" alt="FastBee Logo" width="28" height="28">
-                    <h3 id="app-title">设备管理系统</h3>
+                    <img id="sidebar-logo" data-lazy-src="/assets/logo.png" alt="" width="28" height="28">
+                    <h3 id="app-title">FastBee</h3>
                 </div>
                 <nav class="sidebar-menu" aria-label="主菜单">
+                    <div class="nav-caption">日常使用</div>
                     <a href="#" class="menu-item active" data-page="dashboard">
-                        <span class="menu-icon fb-icon-grid" aria-hidden="true"></span> <span id="menu-dashboard">设备监控</span>
+                        <span class="menu-icon fb-icon-grid" aria-hidden="true"></span> <span id="menu-dashboard">设备概览</span>
                     </a>
-                    <a href="#" class="menu-item" data-page="device">
-                        <span class="menu-icon fb-icon-chip" aria-hidden="true"></span> <span id="menu-device">设备配置</span>
+                    <a href="#" class="menu-item" data-page="device-control" style="display:none" aria-hidden="true">
+                        <span class="menu-icon fb-icon-monitor" aria-hidden="true"></span> <span id="menu-device-control">控制面板</span>
                     </a>
-                    <a href="#" class="menu-item" data-page="network">
-                        <span class="menu-icon fb-icon-globe" aria-hidden="true"></span> <span id="menu-network">网络设置</span>
-                    </a>
+                    <div class="nav-caption">设备配置</div>
                     <a href="#" class="menu-item" data-page="peripheral">
-                        <span class="menu-icon fb-icon-settings" aria-hidden="true"></span> <span id="menu-peripheral">外设配置</span>
+                        <span class="menu-icon fb-icon-settings" aria-hidden="true"></span> <span id="menu-peripheral">外设管理</span>
                     </a>
                     <a href="#" class="menu-item" data-page="periph-exec">
-                        <span class="menu-icon fb-icon-bolt" aria-hidden="true"></span> <span id="menu-periph-exec">外设执行</span>
+                        <span class="menu-icon fb-icon-bolt" aria-hidden="true"></span> <span id="menu-periph-exec">自动化</span>
+                    </a>
+                    <a href="#" class="menu-item" data-page="rule-script" style="display:none" aria-hidden="true">
+                        <span class="menu-icon fb-icon-script" aria-hidden="true"></span> <span id="menu-rule-script">规则脚本</span>
+                    </a>
+                    <a href="#" class="menu-item" data-page="screen-panel" style="display:none" aria-hidden="true">
+                        <span class="menu-icon fb-icon-panel" aria-hidden="true"></span> <span id="menu-screen-panel">屏幕设计</span>
+                    </a>
+                    <div class="nav-caption">连接与系统</div>
+                    <a href="#" class="menu-item" data-page="network">
+                        <span class="menu-icon fb-icon-globe" aria-hidden="true"></span> <span id="menu-network">网络设置</span>
                     </a>
                     <a href="#" class="menu-item" data-page="protocol">
                         <span class="menu-icon fb-icon-plug" aria-hidden="true"></span> <span id="menu-protocol">通信协议</span>
                     </a>
-                    <a href="#" class="menu-item" data-page="robot">
-                        <span class="menu-icon fb-icon-monitor" aria-hidden="true"></span> <span id="menu-robot">机器人</span>
+                    <a href="#" class="menu-item" data-page="device">
+                        <span class="menu-icon fb-icon-chip" aria-hidden="true"></span> <span id="menu-device">系统设置</span>
                     </a>
-                    <a href="#" class="menu-item" data-page="screen-panel" style="display:none" aria-hidden="true">
-                        <span class="menu-icon fb-icon-panel" aria-hidden="true"></span> <span id="menu-screen-panel">设备屏幕</span>
-                    </a>
-                    <a href="#" class="menu-item" data-page="camera">
-                        <span class="menu-icon fb-icon-monitor" aria-hidden="true"></span> <span id="menu-camera">摄像头</span>
-                    </a>
-                    <a href="#" class="menu-item" data-page="device-control" style="display:none" aria-hidden="true">
-                        <span class="menu-icon fb-icon-monitor" aria-hidden="true"></span> <span id="menu-device-control">设备大屏</span>
-                    </a>
-                    <a href="#" class="menu-item" data-page="rule-script" style="display:none" aria-hidden="true">
-                        <span class="menu-icon fb-icon-script" aria-hidden="true"></span> <span id="menu-rule-script">规则脚本</span>
+                    <a href="#" class="menu-item" data-page="features">
+                        <span class="menu-icon fb-icon-puzzle" aria-hidden="true"></span> <span id="menu-features">功能配置</span>
                     </a>
                     <a href="#" class="menu-item" data-page="logs" style="display:none" aria-hidden="true">
                         <span class="menu-icon fb-icon-logs" aria-hidden="true"></span> <span id="menu-logs">设备日志</span>
@@ -180,9 +181,15 @@
                     <a href="#" class="menu-item" data-page="users" style="display:none" aria-hidden="true">
                         <span class="menu-icon fb-icon-users" aria-hidden="true"></span> <span id="menu-users">用户管理</span>
                     </a>
-                    <a href="#" class="menu-item" data-page="features">
-                        <span class="menu-icon fb-icon-puzzle" aria-hidden="true"></span> <span id="menu-features">功能配置</span>
-                    </a>
+                    <div class="nav-extensions">
+                        <div class="nav-caption">扩展应用</div>
+                        <a href="#" class="menu-item" data-page="robot">
+                            <span class="menu-icon fb-icon-monitor" aria-hidden="true"></span> <span id="menu-robot">机器人</span>
+                        </a>
+                        <a href="#" class="menu-item" data-page="camera">
+                            <span class="menu-icon fb-icon-monitor" aria-hidden="true"></span> <span id="menu-camera">摄像头</span>
+                        </a>
+                    </div>
                 </nav>
 
             </div>
@@ -192,13 +199,13 @@
                 <!-- 头部 -->
                 <div class="header">
                     <div class="header-left">
-                        <button id="sidebar-toggle" class="sidebar-toggle" aria-label="折叠或展开导航"><span class="fb-icon-menu" aria-hidden="true"></span></button>
-                        <h1 class="page-title" id="page-title">设备监控仪表盘</h1>
+                        <button id="sidebar-toggle" class="sidebar-toggle" aria-label="折叠或展开导航" aria-controls="sidebar" aria-expanded="false"><span class="fb-icon-menu" aria-hidden="true"></span></button>
+                        <h1 class="page-title" id="page-title">设备概览</h1>
                     </div>
                     <div class="header-actions">
                         <!-- 用户下拉菜单 -->
                         <div class="user-dropdown">
-                            <button class="user-dropdown-toggle" id="user-dropdown-btn">
+                            <button class="user-dropdown-toggle" id="user-dropdown-btn" aria-controls="user-dropdown-menu" aria-expanded="false">
                                 <span class="user-avatar"><span class="fb-icon-user" aria-hidden="true"></span></span>
                                 <span class="user-name-text" id="user-name">管理员</span>
                                 <span class="dropdown-arrow"><span class="fb-icon-chevron" aria-hidden="true"></span></span>

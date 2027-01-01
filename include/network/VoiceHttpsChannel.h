@@ -5,6 +5,9 @@
 #include "core/MemoryBudget.h"
 #include "network/TlsMemory.h"
 #include <WiFiClientSecure.h>
+#if FASTBEE_JC_V3_APP
+#include <WiFi.h>
+#endif
 #include <mbedtls/sha256.h>
 #include <esp_mac.h>
 #include <esp_random.h>
@@ -27,7 +30,13 @@ public:
         return kVoiceHost[0] && x509_crt_bundle_end - x509_crt_bundle_start > 0;
     }
     bool pairingMaterial(uint8_t nonce[32], uint8_t mac[6]) override {
+#if FASTBEE_JC_V3_APP
+        // The P4 has no on-chip Wi-Fi interface. Match /api/device/info
+        // exactly, using only the hosted C6 station for the enterprise proof.
+        if (!provisioned() || WiFi.status() != WL_CONNECTED || !WiFi.macAddress(mac)) return false;
+#else
         if (!provisioned() || esp_read_mac(mac, ESP_MAC_WIFI_STA) != ESP_OK) return false;
+#endif
         esp_fill_random(nonce, 32);
         return true;
     }

@@ -170,13 +170,10 @@
             var deviceMac = this._spEnsureModel().deviceMac;
             if (!deviceMac) return null;
             try {
-                var raw = localStorage.getItem(STORAGE_KEY + '.' + deviceMac);
-                if (!raw) return null;
-                var draft = JSON.parse(raw);
-                if (!draft || draft.deviceMac !== deviceMac || !draft.config) return null;
-                var sameRevision = finiteNumber(draft.baseRevision, -1) === finiteNumber(revision, 0);
-                if (!sameRevision && !draft.baseConfig) return null;
-                var remote = sanitizeConfig(serverConfig), base = sameRevision ? remote : draft.baseConfig;
+                var draft = JSON.parse(localStorage.getItem(STORAGE_KEY + '.' + deviceMac));
+                if (draft?.deviceMac !== deviceMac || !draft.config) return null;
+                if (!draft.baseConfig && draft.baseRevision !== revision) return null;
+                var remote = sanitizeConfig(serverConfig), base = draft.baseConfig || remote;
                 var merged = helpers.mergeConfig(base, draft.config, remote);
                 return {
                     config: normalizeConfig(merged.config),
@@ -352,15 +349,15 @@
             {
                 const footer = create('nav', 'sp-device-footer');
                 footer.style.height = (footerRatio * 100) + '%';
-                const ids = new Set([config.settings.homePageId, ...config.settings.bottomNavPageIds || [], ...config.pages.map(item => item.id)]);
-                var navPages = Array.from(ids, id => config.pages.find(item => item.id === id)).filter(Boolean);
-                var more = config.pages.length > 5;
-                navPages = navPages.slice(0, more ? 4 : 5);
-                if (more) navPages.push({ id: '__more__', title: '更多' });
-                footer.style.gridTemplateColumns = 'repeat(' + Math.max(1, navPages.length) + ', minmax(0, 1fr))';
-                footer.innerHTML = navPages.map(item => {
-                    var active = item.id === page.id;
+                const ids = helpers.navIds(config);
+                const navPages = ids.map(id => config.pages.find(item => item.id === id));
+                if (ids.length < config.pages.length) navPages.push({ id: '__more__', title: '更多' });
+                const sortable = editing && this._spEnsureModel().capabilities?.compactNavigation === true;
+                footer.innerHTML = navPages.map((item, i) => {
+                    const more = i === ids.length;
+                    const active = more ? config.settings.compactNavigation === true && !ids.includes(page.id) : item.id === page.id;
                     return '<button type="button"' + (active ? ' class="is-active" aria-current="page"' : '') +
+                        (more ? ' data-sp-more' : sortable && i ? ' data-sp-pin="' + escapeHtml(item.id) + '"' : '') +
                         ' data-sp-editor-page="' + escapeHtml(item.id) + '">' + this._spPageIcon(item, config) +
                         '<span>' + escapeHtml(item.title) + '</span></button>';
                 }).join('');
@@ -368,7 +365,7 @@
             }
             if (page.cards.length === 0) {
                 const empty = create('div', 'sp-empty-surface');
-                empty.innerHTML = '<strong>空页面</strong><span>' + (editing ? '从内容库添加组件' : '尚未配置显示内容') + '</span>';
+                empty.textContent = editing ? '从内容库添加组件' : '空页面';
                 surface.appendChild(empty);
                 return;
             }
@@ -413,6 +410,30 @@
             this._spLoadVisibleHistories(page);
         },
 
+        _spEditNav(action, id, target) {
+            const model = this._spEnsureModel(), { settings, pages } = model.config;
+            if (model.preview || model.layoutSaving || model.pointer || model.orderPointer ||
+                (action !== 'auto' && model.capabilities?.compactNavigation !== true)) return false;
+            let ids = helpers.navIds(model.config);
+            const from = ids.indexOf(id), to = ids.indexOf(target);
+            if (!id) ids = [];
+            else if (action === 'add' && from < 0) {
+                if (!pages.some(p => p.id === id)) return false;
+                if (ids.length >= helpers.navLimit(pages)) return this._spSetMessage('底栏已满，请先移除入口', 'error');
+                ids.splice(to > 0 ? to : ids.length, 0, id);
+            } else {
+                if (from < 1 || (action !== 'remove' && (to < 1 || to === from))) return false;
+                ids.splice(from, 1);
+                if (action !== 'remove') ids.splice(to, 0, id);
+            }
+            // _spMarkDirty normalizes the home ID and reserves space for More.
+            this._spMutate(() => {
+                settings.compactNavigation = action !== 'auto';
+                settings.bottomNavPageIds = ids;
+            });
+            return true;
+        },
+
         _spRenderSettings() {
             var model = this._spEnsureModel();
             var settings = model.config.settings;
@@ -421,9 +442,13 @@
             setField('sp-brightness', finiteNumber(settings.brightnessPercent, 70));
             setField('sp-confirm-idle', finiteNumber(settings.controlConfirmIdleSeconds, 60));
             setField('sp-touch-beep', settings.touchBeepEnabled !== false, 'checked');
-            var nav = screenElement('sp-bottom-nav');
-            if (nav) nav.innerHTML = model.config.pages.map(page =>
-                option(page.id, page.title, settings.bottomNavPageIds?.includes(page.id))).join('');
+            const compact = settings.compactNavigation;
+            setField('sp-nav-compact', !compact && model.capabilities?.compactNavigation !== true, 'hidden');
+            setField('sp-nav-compact', compact ? '恢复自动' : '精简底栏', 'textContent');
+            const ids = settings.bottomNavPageIds || [];
+            setField('sp-bottom-nav', model.config.pages.map(p =>
+                option(p.id, p.title, ids.includes(p.id), compact && (p.id === settings.homePageId ||
+                    !ids.includes(p.id) && ids.length >= helpers.navLimit(model.config.pages)))).join(''), 'innerHTML');
             setField('sp-allow-restart', settings.allowSystemRestart === true, 'checked');
             this._spRenderSystemCapabilities();
             this._spChoiceOptions(screenElement('sp-display-ref'), model.displays.map(function(display) {
@@ -441,6 +466,7 @@
 
         _spSystemActionSupport(kind) {
             var capabilities = this._spEnsureModel().capabilities || {};
+            if (kind === 'voice-chat' && capabilities.voiceChatCompiled === true) return true;
             if (kind === 'motor') return capabilities.motorControls !== false;
             if (/* jc-still:start */kind === 'jc-snapshot' || /* jc-still:end */kind === 'local-audio' || kind === 'voice-chat' || kind === 'volume') return Array.isArray(capabilities.systemActions) && capabilities.systemActions.includes(kind);
             if (kind === 'touch-beep' && typeof capabilities.touchBeep === 'boolean') return capabilities.touchBeep;
@@ -484,7 +510,7 @@
                 button.draggable = !unavailable;
 /* jc-still:start */                if (kind === 'jc-snapshot') {
                     button.classList.toggle('fb-hidden', unavailable);
-                    button.title = '触屏确认拍照，显示 8 秒';
+                    setField('sp-monitor', unavailable, 'hidden');
                     return;
                 }/* jc-still:end */
                 if (kind === 'volume') {
@@ -495,7 +521,10 @@
                 button.title = unavailable ? this._spSystemActionReason(kind) : CARD_LABELS[kind];
                 if (unavailable && !reasons.includes(button.title)) reasons.push(button.title);
                 if (kind === 'voice-chat') {
-                    button.title = unavailable ? button.dataset.disabledHint : button.dataset.readyHint;
+                    setField('sp-voice-page', unavailable, 'hidden');
+                    button.title = unavailable ? button.dataset.disabledHint :
+                        model.capabilities?.systemActions?.includes(kind) ? button.dataset.readyHint :
+                            '请启用并绑定 AI 语音';
                     setField('sp-voice-hint', button.title, 'textContent');
                 }
             });
@@ -590,7 +619,7 @@
             }
             var page = this._spCurrentPage();
             setField('sp-page-theme', page.themeId || '');
-            setField('sp-page-background', page.background?.presetId || '');
+            setField('sp-page-background', page.photo ? 'photo' : page.background?.presetId || '');
             empty.classList.toggle('fb-hidden', !!card);
             form.classList.toggle('fb-hidden', !card);
             if (!card) return;
@@ -673,13 +702,30 @@
             root.querySelectorAll('[data-sp-add]').forEach(button =>
                 button.insertAdjacentHTML('afterbegin', this._spIcon(button.dataset.spAdd)));
 
+            // @device-only
+/* jc-still:start */
+            const watch = screenElement('sp-monitor');
+            if (watch) watch.onclick = () => {
+                const model = this._spEnsureModel(), id = model.loadId;
+                if (model.preview) return;
+                watch.disabled = true;
+                ModuleLoader.loadOptional('jc-monitor', () => {
+                    watch.disabled = false;
+                    if (!watch.isConnected || model.preview || id !== model.loadId || this.currentPage !== 'screen-panel') return;
+                    if (this.openJcMonitor) this.openJcMonitor(root, model);
+                    else this._spSetMessage('加载失败', 'error');
+                });
+            };
+/* jc-still:end */
+            // @end-device
             this._spMountTools(root);
             root.addEventListener('click', (event) => {
                 const model = this._spEnsureModel();
                 const closest = selector => event.target.closest(selector);
-                if (Date.now() < (model.suppressClickUntil || 0) && closest('.sp-page-tab, .sp-panel-card')) { event.preventDefault(); return; }
+                if (event.detail && Date.now() < (model.suppressClickUntil || 0) && closest('.sp-page-tab, .sp-panel-card, [data-sp-add], [data-sp-editor-page]')) { event.preventDefault(); return; }
                 if (!closest('.sp-more summary')) root.querySelector('.sp-more')?.removeAttribute('open');
                 if (this._spCanvasClick(event)) return;
+                if (closest('#sp-nav-compact')) return this._spEditNav(model.config.settings.compactNavigation ? 'auto' : 'compact');
                 if (closest('[data-sp-nav="peripheral"]')) {
                     this._spPersistDraftSoon();
                     this.changePage('peripheral');
@@ -688,7 +734,7 @@
                 var previewPage = closest('.sp-page-tab[data-page-id], [data-sp-editor-page]');
                 if (previewPage) {
                     var id = previewPage.dataset.spEditorPage || previewPage.dataset.pageId;
-                    if (previewPage.dataset.spEditorPage === '__more__') {
+                    if (previewPage.hasAttribute('data-sp-more')) {
                         var surface = previewPage.closest('.sp-render-surface'), existing = surface.querySelector('.sp-nav-more');
                         if (existing) existing.remove(); else {
                             const menu = create('div', 'sp-nav-more');
@@ -728,7 +774,6 @@
                     case 'sp-preview-refresh-btn': this._spRefreshState(true); break;
                     case 'sp-generate-three-screen': this._spGenerateThreeScreenTemplate(); break;
                     case 'sp-generate-four-screen': this._spGenerateThreeScreenTemplate(true); break;
-                    case 'sp-page-motor': this._spAddPage('motor'); break;
                     case 'sp-page-add': this._spAddPage(); break;
                     case 'sp-page-rename': this._spRenamePage(); break;
                     case 'sp-page-up': this._spMovePage(-1); break;
@@ -784,7 +829,12 @@
                 if (id === 'sp-idle-sleep' && Number(value) > 0 && this._spSystemActionSupport('sleep-time') === false) { this._spRenderAutoSleep(); return; }
                 if (id.startsWith('sp-history-')) { this._spChangeHistoryDraft(); return; }
                 if (id === 'sp-bottom-nav') {
-                    this._spMutate(config => { config.settings.bottomNavPageIds = Array.from(target.selectedOptions, option => option.value).slice(0, 5); }); return;
+                    this._spMutate(({settings}) => {
+                        const ids = Array.from(target.selectedOptions, option => option.value);
+                        if (settings.compactNavigation) ids.unshift(...settings.bottomNavPageIds.filter(id => ids.includes(id)));
+                        settings.bottomNavPageIds = ids;
+                    });
+                    return;
                 }
                 if (id === 'sp-page-theme' || id === 'sp-page-background') {
                     this._spMutate(() => {
@@ -863,24 +913,26 @@
                     if (!this._spEnsureModel().preview) this._spApplyInspector();
                 }
             });
-            root.addEventListener('dragstart', (event) => {
-                var button = event.target.closest('[data-sp-add]');
-                if (button && event.dataTransfer) { event.dataTransfer.setData('application/x-fastbee-component', button.dataset.spAdd); event.dataTransfer.effectAllowed = 'copy'; }
+            // Use one gesture for mouse, pen and touch. Native drag would
+            // cancel the pointer stream and could also fire a second drop.
+            root.addEventListener('dragstart', e => {
+                if (e.target.closest('[data-sp-add]')) e.preventDefault();
             });
-            root.addEventListener('pointerdown', (event) => {
-                if (this._spEnsureModel().preview || this._spEnsureModel().pointer) return;
-                var pageTab = event.target.closest('.sp-page-tab[data-page-id]');
-                if (pageTab) this._spOrderPointerDown(event, 'page', pageTab);
+            root.addEventListener('pointerdown', event => {
+                const model = this._spEnsureModel();
+                // Ignore the click synthesized after a drag, never the user's next gesture.
+                if (event.isPrimary) model.suppressClickUntil = 0;
+                if (model.preview) return;
+                const pin = event.target.closest('[data-sp-pin]');
+                if (pin) return this._spOrderPointerDown(event, 'nav', pin);
+                const tab = event.target.closest('.sp-page-tab[data-page-id]');
+                if (tab) return this._spOrderPointerDown(event, 'page', tab);
+                const tool = event.target.closest('[data-sp-add]:enabled');
+                if (tool && (event.pointerType === 'mouse' || event.target.closest('.sp-icon')))
+                    this._spOrderPointerDown(event, 'tool', tool);
             });
             var canvas = screenElement('sp-editor-canvas');
             if (canvas) {
-                canvas.addEventListener('dragover', function(event) {
-                    if (Array.from(event.dataTransfer.types).includes('application/x-fastbee-component')) { event.preventDefault(); event.dataTransfer.dropEffect = 'copy'; }
-                });
-                canvas.addEventListener('drop', (event) => {
-                    var kind = event.dataTransfer.getData('application/x-fastbee-component'); if (!kind) return;
-                    event.preventDefault(); this._spDropComponent(kind, event.clientX, event.clientY);
-                });
                 canvas.addEventListener('pointerdown', (event) => {
                     if (this._spEnsureModel().preview || this._spEnsureModel().orderPointer || this._spEnsureModel().pointer) return;
                     var card = event.target.closest('.sp-panel-card[data-card-id]');
@@ -977,7 +1029,7 @@
             var limits = this._spLimits();
             if (model.config.pages.length >= limits.maxPages) { this._spSetMessage('页面已达上限', 'error'); return; }
             var motor = template === 'motor';
-            if (motor && !this._spSystemActionSupport(template)) return this._spSetMessage(this._spSystemActionReason(template), 'error');
+            if ((motor || template === 'voice-chat') && !this._spSystemActionSupport(template)) return this._spSetMessage(this._spSystemActionReason(template), 'error');
             var id = safeId('page');
             var currentPage = this._spCurrentPage();
             var newPage = helpers.buildPageTemplate(template, model.config, model.choices,
@@ -1007,49 +1059,6 @@
             title = title.trim().slice(0, 64);
             if (!title || title === page.title) return;
             this._spMutate(function() { page.title = title; });
-        },
-
-        _spOrderPointerDown(event, kind, element) {
-            var model = this._spEnsureModel();
-            if (event.button !== 0 || event.isPrimary === false || model.pointer || model.orderPointer || !model.loaded) return;
-            if (kind === 'page' && event.pointerType === 'touch' && !event.target.closest('.sp-sort-handle')) return;
-            event.preventDefault();
-            var pointer = model.orderPointer = { kind: kind, pointerId: event.pointerId,
-                sourceId: kind === 'page' ? element.dataset.pageId : element.dataset.cardId,
-                pageId: model.selectedPageId, config: model.config,
-                startX: event.clientX, startY: event.clientY, moved: false, targetId: '', element: element };
-            pointer.cleanup = helpers._spTrackPointer(
-                e => this._spOrderPointerMove(e), e => this._spOrderPointerUp(e),
-                () => this._spOrderPointerUp({ type: 'pointercancel' }));
-        },
-
-        _spOrderPointerMove(event) {
-            var pointer = this._spEnsureModel().orderPointer;
-            if (!pointer || event.pointerId !== pointer.pointerId) return;
-            if (!pointer.moved && Math.hypot(event.clientX - pointer.startX, event.clientY - pointer.startY) < 6) return;
-            pointer.moved = true;
-            pointer.element.classList.add('is-sorting');
-            var container = screenElement(pointer.kind === 'page' ? 'sp-page-tabs' : 'sp-editor-canvas');
-            var hit = document.elementFromPoint(event.clientX, event.clientY);
-            var target = hit && hit.closest(pointer.kind === 'page' ? '.sp-page-tab[data-page-id]' : '.sp-panel-card[data-card-id]');
-            pointer.targetId = target && container?.contains(target) ? (pointer.kind === 'page' ? target.dataset.pageId : target.dataset.cardId) : '';
-            if (pointer.targetId === pointer.sourceId) pointer.targetId = '';
-            container?.querySelectorAll('.is-sort-target').forEach(function(item) { item.classList.remove('is-sort-target'); });
-            if (pointer.targetId) target.classList.add('is-sort-target');
-        },
-
-        _spOrderPointerUp(event) {
-            var model = this._spEnsureModel(), pointer = model.orderPointer;
-            if (!pointer || (event.pointerId !== undefined && event.pointerId !== pointer.pointerId)) return;
-            if (event.type === 'pointerup') this._spOrderPointerMove(event);
-            pointer.cleanup(); model.orderPointer = null;
-            pointer.element.classList.remove('is-sorting');
-            screenElement('screen-panel-page')?.querySelectorAll('.is-sort-target').forEach(function(item) { item.classList.remove('is-sort-target'); });
-            if (!pointer.moved) return;
-            model.suppressClickUntil = Date.now() + 250;
-            if (event.type === 'pointerup' && pointer.config === model.config && pointer.pageId === model.selectedPageId && pointer.targetId) {
-                this._spReorderItem(pointer.kind, pointer.sourceId, pointer.targetId);
-            }
         },
 
         async _spDeletePage() {
@@ -1120,7 +1129,7 @@
                 model.selectedCardId = card.id; model.propertyMode = 'component';
             });
             this._spOpenProperties(false);
-            this._spSetMessage(voice ? '保存后在触屏按住说话' : historyRequired ?
+            this._spSetMessage(historyRequired ?
                 '保存后启用记录，无线信号除外' : '已添加“' + card.title + '”', historyRequired ? 'error' : 'success');
         },
 
@@ -1348,9 +1357,12 @@
                 if (!active()) return null;
                 if (!response?.success || !response.data) throw new Error('状态不可用');
                 model.state = response.data;
+                const compactSupport = model.capabilities?.compactNavigation;
                 this._spReadApplication(response.data);
                 if (this.currentPage === 'screen-panel' && document.visibilityState !== 'hidden') {
-                    this._spRenderPreview(true);
+                    const unchanged = compactSupport === model.capabilities?.compactNavigation;
+                    if (!unchanged) this._spRenderSettings();
+                    this._spRenderPreview(unchanged);
                     this._spApplyStatus();
                     this._spRenderSystemCapabilities();
                 }
@@ -1433,13 +1445,10 @@
                     added.id = id;
                 }
                 var clean = normalizeConfig(rawConfig);
-/* jc-still:start */                if (!this._spSystemActionSupport('jc-snapshot') &&
-                    clean.pages.some(page => page.cards.some(card => card.kind === 'jc-snapshot'))) {
-                    throw new Error('当前设备不支持本机拍照');
-                }
-                if (!this._spSystemActionSupport('voice-chat') &&
-                    clean.pages.some(page => page.cards.some(card => card.kind === 'voice-chat'))) {
-                    throw new Error('当前设备不支持 AI 语音');
+/* jc-still:start */                for (const kind of ['jc-snapshot','voice-chat']) {
+                    if (!this._spSystemActionSupport(kind) &&
+                        clean.pages.some(page => page.cards.some(card => card.kind === kind)))
+                        throw new Error('当前设备不支持' + (kind === 'jc-snapshot' ? '本机拍照' : ' AI 语音'));
                 }/* jc-still:end */
                 if (added) clean = { ...owner.config, pages: owner.config.pages.concat(clean.pages) };
                 var wireConfig = sanitizeConfig(clean, this._spEnsureModel().choices);
@@ -1475,6 +1484,7 @@
 
         _spStopStatePolling() {
             var model = this._spEnsureModel();
+            model.stopJcMonitor?.();
             model.loadId = (model.loadId || 0) + 1;
             if (model.historyFrame) cancelAnimationFrame(model.historyFrame.id);
             model.historyFrame = null;
@@ -1561,20 +1571,21 @@
                 if (!active()) return false;
                 var data = response.data || {};
                 var saved = data.config && sanitizeConfig(data.config, model.choices);
-                if (!saved || helpers.hasScreenStyle(baseConfig) || helpers.hasScreenStyle(cleanConfig)) {
+                if (!saved || helpers.hasScreenStyle(baseConfig) || helpers.hasScreenStyle(cleanConfig) ||
+                    baseConfig.settings.compactNavigation === true || cleanConfig.settings.compactNavigation === true) {
                     var result = (await readConfig()).data;
                     if (!active()) return false;
+                    const mismatch = '布局回读不一致，已保留草稿';
                     if (!result?.config || result.persisted === false || !Number.isInteger(data.revision) ||
-                        data.revision < 1 || result.revision !== data.revision) throw new Error('版本回读失败，已保留草稿');
+                        data.revision < 1 || result.revision !== data.revision) throw new Error(mismatch);
                     var verified = sanitizeConfig(result.config, model.choices);
-                    if (saved && !helpers.configEqual(saved, verified)) throw new Error('设备回读不一致，已保留草稿');
+                    if (saved && !helpers.configEqual(saved, verified)) throw new Error(mismatch);
                     // The firmware can add a binding fingerprint when a rule is first linked.
-                    var expected = clone(cleanConfig);
-                    expected.pages.forEach((page, i) => page.cards.forEach((card, j) => {
+                    cleanConfig.pages.forEach((page, i) => page.cards.forEach((card, j) => {
                         var actual = verified.pages[i]?.cards[j];
                         if (card.controlRef && !card.bindingFingerprint && actual?.bindingFingerprint) card.bindingFingerprint = actual.bindingFingerprint;
                     }));
-                    if (!helpers.configEqual(expected, verified)) throw new Error('布局或配色回读不一致，已保留草稿');
+                    if (!helpers.configEqual(cleanConfig, verified)) throw new Error(mismatch);
                     saved = verified;
                 }
                 var pending = helpers.mergeConfig(submittedConfig, sanitizeConfig(model.config, model.choices), saved);
@@ -1666,7 +1677,10 @@
                     }
                 } else model.config = serverConfig;
                 if (!model.configConflict) model.savedConfig = clone(serverConfig);
-                const restored = preserve ? this._spRestoreDraft(serverConfig, model.revision) : null;
+                // An open draft already took part in the merge. Offering it again
+                // would pair the new device layout with the old, conflicted revision.
+                const restored = preserve && !keepDraft && !model.historyDirty
+                    ? this._spRestoreDraft(serverConfig, model.revision) : null;
                 model.recoverableDraft = restored;
                 model.dirty = !!keepDraft && !helpers.configEqual(sanitizeConfig(model.config, model.choices), remote);
                 if (!keepSelection) {
@@ -1738,6 +1752,7 @@
 
     // @device-only
     function hidePanel(event) {
+        AppState._spModel?.stopJcMonitor?.();
         if (AppState.currentPage === 'screen-panel') AppState._spStopStatePolling();
         else if (!event) return;
         AppState._spFlushDraft();

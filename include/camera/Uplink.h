@@ -70,7 +70,14 @@ public:
     }
 
     bool canSend(uint64_t id, uint32_t now) {
-        return tick(now) == Phase::Streaming && lastId_ == id;
+        if (tick(now) != Phase::Streaming || lastId_ != id) return false;
+#if FASTBEE_JC_V3_GB
+        // On the JC7 the 30 minute watchdog covers abandoned calls, not a
+        // continuously serviced stream. Endpoint still gates each datagram
+        // on registration, generation, network identity and explicit consent.
+        since_ = now;
+#endif
+        return true;
     }
 
 private:

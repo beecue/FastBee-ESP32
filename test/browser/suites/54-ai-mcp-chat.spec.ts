@@ -83,6 +83,12 @@ async function loadTools(page: any) {
           inputSchema: { type: 'object', additionalProperties: false, properties: {} },
           _meta: { catalogVersion: 'catalog-v1', scope: 'READ', risk: 'LOW', deadlineMs: 10000, maxResultBytes: 65536 } }] } });
       if (body.result && body.result.action === 'accept') {
+        if (w.explicitApplyState) return respond({ id: w.applyRpcId, result: {
+          state: w.explicitApplyState, operationId: 'op-explicit', steps: [{ accepted: true, persisted: false, readback: false }],
+        } });
+        if (w.afterAccept === 'lost') throw new TypeError('transport interrupted');
+        if (w.afterAccept === 'partial') return respond({ id: w.applyRpcId, result: { state: 'SUCCEEDED' } });
+        if (w.afterAccept === 'refused') return respond({ id: w.applyRpcId, error: { message: 'DRAFT_CONFLICT' } });
         const payload = w.mqttRpcId ? { connected: true, finished: true } : { operationId: 'op-1', state: 'SUCCEEDED',
           steps: [{ accepted: true, persisted: true, readback: true, observed: false, physicalConfirmed: false }] };
         return respond({ jsonrpc: '2.0', id: w.mqttRpcId || w.applyRpcId, result: payload });
@@ -241,6 +247,43 @@ test('AI-MCP tool errors are truncated to the firmware UTF-8 byte limit', async 
   expect(new TextEncoder().encode(result.chinese).length).toBe(126);
   expect(result.surrogate).toBe('a'.repeat(125));
 });
+
+test('AI-MCP explicit partial, rollback and upload outcomes retain their original evidence', async ({ page }) => {
+  await loadTools(page);
+  const states = ['PARTIAL_APPLY', 'PARTIAL_ROLLBACK', 'ROLLING_BACK', 'ROLLED_BACK', 'UPLOAD_REQUIRED'];
+  const results = await page.evaluate(async states => {
+    const w = window as any;
+    w.confirmAccept = true;
+    const outcomes = [];
+    for (const state of states) {
+      w.explicitApplyState = state;
+      outcomes.push(await w.FastBeeAiMcpTools.applyDraft('d-' + state, { humanConfirmed: true }));
+    }
+    return { outcomes, requests: w.cloudCalls.length };
+  }, states);
+  expect(results.requests).toBe(states.length * 2);
+  expect(results.outcomes.map(outcome => outcome.state)).toEqual(states);
+  for (const result of results.outcomes) expect(result).toMatchObject({
+    operationId: 'op-explicit', steps: [{ accepted: true, persisted: false, readback: false }],
+  });
+});
+
+for (const mode of ['lost', 'partial', 'refused']) {
+  test('AI-MCP apply never resends an accepted confirmation · ' + mode, async ({ page }) => {
+    await loadTools(page);
+    const result = await page.evaluate(async (mode) => {
+      const w = window as any;
+      w.confirmAccept = true;
+      w.afterAccept = mode;
+      const outcome = await w.FastBeeAiMcpTools.applyDraft('d0', { humanConfirmed: true })
+        .catch((e: Error) => e.message);
+      return { outcome, requests: w.cloudCalls.length };
+    }, mode);
+    expect(result.requests).toBe(2);
+    if (mode === 'refused') expect(result.outcome).toBe('DRAFT_CONFLICT');
+    else expect(result.outcome).toMatchObject({ state: 'UNKNOWN', draftId: 'd0', errorCode: 'OUTCOME_UNKNOWN' });
+  });
+}
 
 test('AI-MCP apply requires human confirmation and elicitation; expired/replayed never reaches device', async ({ page }) => {
   await loadTools(page);

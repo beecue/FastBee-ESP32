@@ -242,7 +242,7 @@ async function template(page) {
     assert.match(await preview(), /同源规则状态未知.*数量为 未知/);
     assert.equal(await page.locator('#cam-create').isDisabled(), true);
     await read(1, 0);
-    assert.match(await preview(), /已有同源规则.*外设执行.*数量为 0.*仅允许禁用草稿/);
+    assert.match(await preview(), /已有同源规则.*请到自动化中核对.*数量为 0.*仅允许禁用草稿/);
     assert.equal(await page.locator('#cam-create').isDisabled(), true);
     const shortcut = {id:'exec_camera_person_enter', name:'人形出现', index:0, targetPeriphId:'cam_person',
         revision:'18446744073709551610', enabled:false, reportAfterExec:false};

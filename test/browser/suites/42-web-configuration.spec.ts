@@ -45,12 +45,14 @@ test('device tabs save independently and remain available after OTA module loads
   await authPage.locator('[data-tab=dev-ota]').click();
   await expect(authPage.locator('#ota-upload-form')).toBeAttached();
   await authPage.locator('[data-tab=dev-advanced]').click();
+  await authPage.locator('#dev-login > summary').click();
   await authPage.locator('#dev-sec-max-attempts').fill('3');
   await authPage.locator('#dev-sec-lockout-time').fill('120');
   await authPage.locator('#dev-sec-min-pwd-len').fill('8');
   await authPage.locator('#device-security-form button[type=submit]').click();
   await expect.poll(()=>writes.length).toBe(3);
   expect(writes[2]).toMatchObject({maxLoginAttempts:3,loginLockoutTime:120000,minPasswordLength:8});
+  await authPage.locator('#dev-cache > summary').click();
   await authPage.locator('[data-action=saveCacheDuration]').click();
   await expect.poll(()=>writes.length).toBe(4);
   expect(Object.keys(writes[3])).toEqual(['cacheDuration']);

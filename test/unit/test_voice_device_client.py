@@ -51,6 +51,11 @@ class VoiceDeviceClientTests(unittest.TestCase):
                 self.run_peer("voice.example.test", f"-DFASTBEE_BOARD_OSPTEK_4PRO={board}",
                               f"-DFASTBEE_ENABLE_SCREEN_UI={screen}", f"-DFASTBEE_ENABLE_MODBUS={modbus}",
                               f"-DEXPECT_PANEL={expected}")
+        for v3, modbus in [(True, True), (False, True), (True, False)]:
+            with self.subTest(v3=v3, modbus=modbus):
+                self.run_peer("voice.example.test", "-DFASTBEE_BOARD_JC1060P470C=1",
+                              f"-DFASTBEE_JC_V3_APP={int(v3)}", "-DFASTBEE_ENABLE_SCREEN_UI=1",
+                              f"-DFASTBEE_ENABLE_MODBUS={int(modbus)}", f"-DEXPECT_PANEL={int(v3 and modbus)}")
 
     def test_no_endpoint_configured(self):
         self.run_peer(None)

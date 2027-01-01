@@ -43,7 +43,7 @@
         return btoa(String.fromCharCode(...bytes));
     }
     async function convertArt(file, crop, invert, photo, output, artCanvas) {
-        if (!file || file.size > 1024 * 1024) throw new Error();
+        if (file.size > 1024 * 1024) throw new Error();
         var header = new DataView(await file.slice(0, 24).arrayBuffer());
         if (header.getUint32(0) !== 0x89504e47 || header.getUint32(4) !== 0x0d0a1a0a ||
             header.getUint32(12) !== 0x49484452 || header.getUint32(16) > 2048 || header.getUint32(20) > 2048) throw new Error();
@@ -72,11 +72,15 @@
                 ['#0b111b','#1a2636','#eef6fc','#45c9da'];
             const colors = { ...settings.palette, ...(component && page.palette), ...item.palette };
             const keys = component ? colorKeys.slice(1) : colorKeys;
-            box.insertAdjacentHTML('beforeend', '<select id="sp-palette-template" aria-label="配色模板"><option value="">选择配色模板</option>' +
-                Object.keys(swatches).map(key => '<option value="' + key + '">' + swatches[key][0] + '</option>').join('') + '</select>');
+            const templates = create('select');
+            templates.id = 'sp-palette-template';
+            templates.setAttribute('aria-label', '配色模板');
+            templates.add(new Option('选择配色模板', ''));
+            for (const [key, [name]] of Object.entries(swatches)) templates.add(new Option(name, key));
+            box.appendChild(templates);
             var change = callback => this._spMutate(() => callback(item));
             const paint = callback => this._spMutate(() => (component ? this._spSelection() : [item]).forEach(callback));
-            box.querySelector('select').onchange = event => {
+            templates.onchange = event => {
                 var preset = swatches[event.target.value];
                 if (preset) paint(target => {
                     target.palette = {};
@@ -115,10 +119,10 @@
                 var input = limit.querySelector('input');
                 if (Number.isFinite(item.highAt)) input.value = item.highAt;
                 input.onchange = () => {
-                    if (!input.checkValidity()) return input.reportValidity();
+                    if (!input.reportValidity()) return;
                     change(target => {
                         if (!input.value) { delete target.highAt; delete target.highColor; }
-                        else { target.highAt = input.valueAsNumber; target.highColor = target.highColor || '#ff644e'; }
+                        else { target.highAt = input.valueAsNumber; target.highColor ||= '#ff644e'; }
                     });
                 };
                 box.appendChild(limit);
@@ -137,6 +141,9 @@
                 var fileInput = art.querySelector('input'), flags = art.querySelectorAll('[type=checkbox]');
                 const load = (fileInput, photo) => async () => {
                     var file = fileInput.files[0], loadId = model.loadId;
+                    // Keep pending work on its own picker. Switching pages or
+                    // starting a new selection must not leave a stale save lock.
+                    fileInput.setCustomValidity(file ? '图片处理中' : '');
                     if (!file) return;
                     var active = () => fileInput.isConnected && fileInput.files[0] === file && this.currentPage === 'screen-panel' &&
                         model === this._spModel && loadId === model.loadId && !model.preview && !model.saving && !model.layoutSaving;
@@ -146,6 +153,8 @@
                         if (active()) change(target => { target[photo ? 'photo' : 'pixelArt'] = bits; });
                     } catch (_) {
                         if (active()) this._spSetMessage('PNG 限 1 MiB、2048×2048', 'error');
+                    } finally {
+                        if (fileInput.files[0] === file) fileInput.setCustomValidity('');
                     }
                 };
                 const addRemove = (key, title, field) => {

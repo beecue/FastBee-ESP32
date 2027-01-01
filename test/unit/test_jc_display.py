@@ -6,6 +6,7 @@ import subprocess
 import tempfile
 import unittest
 
+from scripts.idf.jc1060_acceptance import display_window, voice_window
 from test.unit.test_screen_panel_contract import braced_block
 
 
@@ -13,6 +14,76 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class JcDisplayTests(unittest.TestCase):
+    def test_voice_reboot_is_not_a_completed_turn(self):
+        def sample():
+            baseline = dict(at=400, turns=2, cloud=1, degraded=1, bound=True, pending=False,
+                            released=True, failed=False)
+            final = dict(baseline, at=9000, turns=3, cloud=2, playback="CLOUD", reason="OK", playbackMs=1750)
+            return (dict(alerts=[], stages=[[1000 + i * 700, s] for i, s in enumerate(
+                        ("warm", "renew", "begin", "rx", "send", "reply", "pa", "done"))]),
+                    dict(pages=["apps", "voice"], problems=[], voice=[baseline, final],
+                         time=[dict(at=0, uptime=80000), dict(at=10000, uptime=90002)]))
+
+        serial, field = sample()
+        self.assertEqual(voice_window(serial, field), dict(telemetryOk=True, failed=[], physicalConfirmed=False))
+        field["time"][0]["uptime"] = 2**32 - 6000
+        field["time"][1]["uptime"] = 4000
+        self.assertTrue(voice_window(serial, field)["telemetryOk"])
+        # A restarted device can have a larger uptime at the end of a long capture.
+        field["time"][0]["uptime"] = 3000
+        self.assertIn("UPTIME_DISCONTINUITY", voice_window(serial, field)["failed"])
+        serial["alerts"] = [[4250, "brownout"]]
+        self.assertIn("BROWNOUT", voice_window(serial, field)["failed"])
+        for change in (lambda s, d: s["stages"].pop(2), lambda s, d: s["stages"].reverse(),
+                       lambda s, d: s["stages"][-1].__setitem__(0, 11000),
+                       lambda s, d: s.update(alerts=[[3500, "reset"]]), lambda s, d: d.pop("time"),
+                       lambda s, d: d.update(error="TimeoutError"), lambda s, d: d.update(pages=[]),
+                       lambda s, d: d["voice"][-1].update(cloud=1), lambda s, d: d["voice"][-1].update(pending=True),
+                       lambda s, d: d["voice"][-1].update(playbackMs=0), lambda s, d: d["voice"][-1].update(at=4500)):
+            serial, field = sample()
+            change(serial, field)
+            self.assertFalse(voice_window(serial, field)["telemetryOk"])
+
+    def desktop(self, level=58, duty=636):
+        return dict(alerts=[],
+                    scan=[[i * 15000, 15000, 914, 0, 0] for i in range(1, 5)],
+                    light=[[i * 15000 + 40, 19531, level, duty, duty, 9, 0, 1] for i in range(1, 5)])
+
+    def test_edge_flicker_is_not_overruled_by_healthy_counters(self):
+        receipt = self.desktop()
+        receipt["passed"] = True
+        self.assertEqual(display_window(receipt)["failed"], ["VISUAL_PENDING"])
+        observed = display_window(receipt, "flicker", "steady")
+        self.assertTrue(observed["telemetryOk"])
+        self.assertFalse(observed["ready"])
+        self.assertEqual(observed["failed"], ["VISIBLE_FLICKER"])
+        dim = self.desktop(40, 471)
+        self.assertEqual(display_window(dim, "steady")["failed"], ["VISUAL_PENDING"])
+        self.assertEqual(display_window(dim, "steady", "flicker")["failed"], ["CENTER_FLICKER"])
+        for level, duty in [(54, 599), (58, 636), (100, 1024)]:
+            self.assertTrue(display_window(self.desktop(level, duty), "steady", "steady")["ready"])
+
+    def test_edge_check_rejects_blind_spots_and_mixed_brightness(self):
+        for key, column, value in [("scan", 0, 79000), ("scan", 2, 730), ("scan", 3, 1),
+                                   ("light", 1, 625), ("light", 2, 54), ("light", 3, 634),
+                                   ("light", 4, 637), ("light", 5, 11), ("light", 7, 0)]:
+            with self.subTest(key=key, column=column):
+                receipt = self.desktop()
+                receipt[key][-1][column] = value
+                self.assertFalse(display_window(receipt, "steady", "steady")["ready"])
+        for field in ("scan", "light", "alerts"):
+            receipt = self.desktop()
+            del receipt[field]
+            self.assertFalse(display_window(receipt, "steady", "steady")["ready"])
+        receipt = self.desktop()
+        for row in receipt["scan"]:
+            row[4] = 614400
+        self.assertIn("NO_IDLE_WINDOW", display_window(receipt, "steady")["failed"])
+        receipt = self.desktop()
+        for row in receipt["light"]:
+            row[0] += 60000
+        self.assertIn("WINDOW_MISMATCH", display_window(receipt, "steady")["failed"])
+
     def test_rejected_persisted_config_cannot_release_board_pins(self):
         compiler = shutil.which("g++") or shutil.which("clang++")
         self.assertIsNotNone(compiler, "C++17 compiler required")

@@ -8,7 +8,7 @@ const {countStaticHtmlNodes} = require('../../scripts/web-quality-gate');
 
 // The S3 F16R8 base page set leaves 26 static nodes for the provisioning card.
 const networkPage = fs.readFileSync('web-src/pages/network.html', 'utf8');
-const card = networkPage.match(/<div id="ble-provision-card"[\s\S]*?(?=<div class="config-tabs")/);
+const card = networkPage.match(/<div id="ble-provision-card"[\s\S]*?(?=<!-- 蓝牙配网面板结束 -->)/);
 assert.ok(card && countStaticHtmlNodes(card[0]) <= 26);
 for (const [action, text] of [['refresh','刷新'], ['start','启动蓝牙配网'], ['stop','停止']]) {
     const button = card[0].match(new RegExp('<button [^>]*id="ble-prov-' + action + '-btn"[^>]*>([\\s\\S]*?)</button>'));

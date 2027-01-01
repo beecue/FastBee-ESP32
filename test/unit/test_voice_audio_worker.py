@@ -11,6 +11,15 @@ ROOT = Path(__file__).resolve().parents[2]
 
 class VoiceAudioWorkerTests(unittest.TestCase):
     def test_single_owner_and_local_voice_isolation(self):
+        self.run_worker(["-DFASTBEE_BOARD_OSPTEK_4PRO=1"])
+
+    def test_jc_v3_hosted_voice_and_camera_exclusion(self):
+        self.run_worker(["-DFASTBEE_BOARD_JC1060P470C=1", "-DFASTBEE_JC_V3_APP=1",
+                         "-DFASTBEE_JC_P4_DISPLAY=1", "-DCONFIG_IDF_TARGET_ESP32P4=1", "-DCHIP_IS_ESP32P4=1"])
+
+    def run_worker(self, board):
+        from test.unit.test_io_expander_manager import function
+
         compiler = shutil.which("g++") or shutil.which("clang++")
         if not compiler:
             self.skipTest("C++17 compiler required")
@@ -30,9 +39,21 @@ class VoiceAudioWorkerTests(unittest.TestCase):
                 fake.parent.mkdir(exist_ok=True)
                 fake.touch()
             binary = target / ("voice.exe" if os.name == "nt" else "voice")
+            # Keep the physical identity branch even though the TLS peer is synthetic.
+            channel = (ROOT / "include/network/VoiceHttpsChannel.h").read_text(encoding="utf8")
+            (target / "pairing.inc").write_text(function("bool pairingMaterial(", channel), encoding="utf8")
+            if "-DFASTBEE_JC_V3_APP=1" in board:
+                # Exercise the screen owner's real decision while the audio worker
+                # is still in the simulated peer or codec, before the next repaint.
+                runtime = (ROOT / "src/screen/ScreenRuntime.cpp").read_text(encoding="utf8")
+                invalidate = function("auto invalidateTurn = [&]()", runtime)
+                start = runtime.index("if (voiceTurnRevision && (")
+                end = runtime.index("invalidateTurn();", start) + len("invalidateTurn();")
+                (target / "voice_page.inc").write_text(invalidate + ";\n" + runtime[start:end], encoding="utf8")
             command = [compiler, "-std=c++17", "-Wall", "-Wextra", "-Werror", "-DUNIT_TEST",
                        "-DFASTBEE_ENABLE_AUDIO=1", "-DFASTBEE_ENABLE_VOICE_CHAT=1",
-                       "-DFASTBEE_BOARD_OSPTEK_4PRO=1", "-DFASTBEE_ENABLE_SCREEN_UI=1", "-DFASTBEE_ENABLE_MODBUS=1", '-DFASTBEE_VOICE_SERVER_HOST="voice.example.test"',
+                       *board, "-DFASTBEE_ENABLE_SCREEN_UI=1", "-DFASTBEE_ENABLE_MODBUS=1",
+                       '-DFASTBEE_VOICE_SERVER_HOST="voice.example.test"',
                        "-I" + str(target), "-Iinclude", "-I.", "-I" + str(library),
                        "src/protocols/VoiceDeviceClient.cpp", "test/unit/cpp/voice_audio_worker_harness.cpp",
                        "-o", str(binary)]

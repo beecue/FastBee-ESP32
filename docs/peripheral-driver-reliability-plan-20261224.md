@@ -1,5 +1,7 @@
 # 外设驱动可靠性专项 · 2026-12-24
 
+> **历史证据说明** 本文标注“原路径”的 2 处引用指向本地生成的记录。当前检出未附对应原件，保留原名称和相对路径供追溯。复核历史结论时需取得相应批次的原始记录。
+
 固件 ai-assistant 18c86c4、Doc vitepress 3724bcd、Admin mcp f9e0092。启动时分别有 309、113、113 个状态项，均保留。Node 26.15.1、penv Python 3.11.9。首次输入摘要见 artifacts/driver-reliability/20261224-01/inputs.csv。锁由 24f-build-esp32s3-F16R0 持有，COM5/8/9/11 仅枚举，未开口。
 
 |编号与责任人|优先级/难度/风险|前置条件及范围|状态|证据及恢复|
@@ -305,4 +307,4 @@ node scripts/driver-inventory-p4.js JD9165 $jcStatus $date $jcCommand $jcDir
 
 输入 `39d23ff2f204` 对应的[七组收据](driver-reliability/inventory-evidence.json)已全部更新。补齐两份 ADS1115 样例及锁定的离线浏览器和脚本依赖后，主机复验实际运行 128 个方法，含一个额外成对故障回归。ESP32 F8R8、S3 F16R8 的双链收据均已核对，链接取证使用同次 PIO 应用及 ELF，分别覆盖 44、51 项。OSPTek 专板另有 3 项。GC2145、JD9165 保留为离线探针，未纳入通用发布。
 
-[候选验证](../artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/after-r8-2041/driver-selection.json)的 175 项离线 HIL 全部通过。[主仓复核](../artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/after-r8-2041/driver-main/review.json)确认 7 组无缺失绑定，保留原基线。两个主机组共用一份本机日志，独立复核时需同时保留该日志和 `links/`内的五份记录。去重后 55 类完成实编，2 类只有探针，57 类达到 L2，L3 至 L5 均未确认。
+候选验证（原路径 `../artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/after-r8-2041/driver-selection.json`）的 175 项离线 HIL 全部通过。主仓复核（原路径 `../artifacts/coordination-20261226-2233/split-20261227-2256/A-2306/after-r8-2041/driver-main/review.json`）确认 7 组无缺失绑定，保留原基线。两个主机组共用一份本机日志，独立复核时需同时保留该日志和 `links/`内的五份记录。去重后 55 类完成实编，2 类只有探针，57 类达到 L2，L3 至 L5 均未确认。

@@ -454,6 +454,41 @@ int main(int argc,char**argv) {
     } else if(mode=="rule") {
         AsyncWebServerRequest req;req.add("id","some-rule");req.add("value","on");req.add("holdMs","7000");WebHandlerContext web;OrdinaryControlContext context;
         assert(beginHttpRuleOutput(web,&req,7,context));assert(context.request.actor.identity==42 && context.request.holdMs==7000 && !context.request.overrideConfirmed);
+        assert(!pm.submits);
+        reset();
+        auto withBoot = req; withBoot.add("includeBoot","1");
+        assert(beginHttpRuleOutput(web,&withBoot,7,context));
+        assert(pm.begins==1 && context.request.actor.identity==42 && context.request.holdMs==7000 && !context.request.overrideConfirmed);
         assert(!pm.submits);reset();req.add("confirmOverride","true");WebHandlerContext bad;assert(!beginHttpRuleOutput(bad,&req,7,context));assert(!pm.begins && bad.status==400);
+
+        reset();
+        auto plain = request("includeBoot","1");
+        assert(beginHttpRuleOutput(web,&plain,7,context));
+        assert(pm.begins==1 && !pm.submits && context.request.holdMs==OC::DefaultManualHoldMs);
+        const auto reject = [&](AsyncWebServerRequest invalid) {
+            reset();
+            WebHandlerContext denied;
+            assert(!beginHttpRuleOutput(denied,&invalid,7,context));
+            assert(denied.status==400 && denied.error=="CONTROL_PARAMETERS_INVALID" && !pm.begins && !pm.submits);
+        };
+        for (const char* value : {"", "0", "01", "2", "1.0", "true", " 1", "1 ", "1x"})
+            reject(request("includeBoot",value));
+        auto query = plain; query.values.back().post=false; reject(query);
+        auto file = plain; file.values.back().file=true; reject(file);
+        auto duplicate = plain; duplicate.add("includeBoot","1"); reject(duplicate);
+        auto mixed = plain; mixed.add("includeBoot","1",false); reject(mixed);
+        auto invalidHold = plain; invalidHold.add("holdMs","0"); reject(invalidHold);
+        for (const char* key : {"id", "state", "action", "confirmOverride", "controlGeneration"}) {
+            auto invalid = plain; invalid.add(key,"1"); reject(invalid);
+        }
+        for (bool scalar : {false,true}) {
+            reset();
+            auto direct = scalar ? request("pwm","128") : request();
+            direct.add("includeBoot","1");
+            WebHandlerContext denied;
+            if (scalar) handleHttpNativeScalar(denied,&direct,"relay",7);
+            else write(denied,direct);
+            assert(denied.status==400 && denied.error=="CONTROL_PARAMETERS_INVALID" && !pm.begins && !pm.submits);
+        }
     } else return 2;
 }

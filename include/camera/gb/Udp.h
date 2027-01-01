@@ -45,6 +45,14 @@ public:
         socket_ = Invalid;
     }
 
+#if FASTBEE_HIWONDER_CAMERA_TRIAL && defined(ESP_PLATFORM)
+    void markVideo() {
+        if (socket_ == Invalid) return;
+        const int tos = 136;  // AF41, best effort when the interface ignores DSCP.
+        (void)setsockopt(socket_, IPPROTO_IP, IP_TOS, reinterpret_cast<const char*>(&tos), sizeof(tos));
+    }
+#endif
+
     bool open(const char* local, uint16_t port, const char* peer, uint16_t destination) {
         if (socket_ != Invalid || !local || !peer || !port || !destination) return false;
         sockaddr_in src{}, dst{};

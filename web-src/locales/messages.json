@@ -984,7 +984,7 @@
     "Have you checked wiring and resource impact? Enable now?"
   ],
   "diagnostic.disabled": [
-    "外设已禁用，请先在外设配置中启用后再使用诊断",
+    "外设已禁用，请先在外设管理中启用后再使用诊断",
     "Enable this peripheral in Peripherals before diagnostics."
   ],
   "diagnostic.memory": [
@@ -2144,8 +2144,8 @@
     "Invalid mapping type, word order, scale, range, unit or field name."
   ],
   "protocol.modbus.rtu.select.meter.template.json": [
-    "请选择最多16KB的仪表模板 JSON 文件",
-    "Select a meter template JSON file up to 16 KB."
+    "请选择 2 至 16384 字节的仪表模板 JSON 文件",
+    "Select a meter template JSON file between 2 and 16384 bytes."
   ],
   "protocol.modbus.rtu.limit.8.acquisition.tasks": [
     "最多8个采集任务，请先处理现有任务",
@@ -2558,5 +2558,33 @@
   "protocol.modbus.slave.stale": [
     "快照已过期，请刷新",
     "Snapshot expired. Refresh to update."
+  ],
+  "screen.monitor.start": [
+    "请在实屏点「监控」并开启共享。仅限可信局域网，HTTP 画面未加密，最长 60 秒。",
+    "Tap Monitor on the touchscreen and enable sharing. Use a trusted LAN only. HTTP video is unencrypted. Sharing lasts up to 60 seconds."
+  ],
+  "screen.monitor.viewing": [
+    "正在查看 · 关闭窗口仅停止本机查看",
+    "Viewing · Closing this window stops viewing on this client only."
+  ],
+  "screen.monitor.unavailable": [
+    "共享已结束或不可用。请用设备 IP 登录并在实屏确认共享。",
+    "Sharing ended or is unavailable. Sign in using the device IP and confirm sharing on the touchscreen."
+  ],
+  "screen.nav.full": [
+    "底栏已满，请先移除入口",
+    "Remove a shortcut to make room."
+  ],
+  "screen.nav.unsupported": [
+    "设备不支持精简底栏",
+    "This device does not support a compact bar."
+  ],
+  "screen.layout.mismatch": [
+    "布局回读不一致，已保留草稿",
+    "Saved layout differs. Draft retained."
+  ],
+  "screen.image.processing": [
+    "图片处理中",
+    "Processing image"
   ]
 }

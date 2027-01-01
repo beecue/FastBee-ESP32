@@ -19,8 +19,96 @@
 #endif
 #include "network/WebHandlerContext.h"
 #include "network/handlers/HandlerUtils.h"
+#if FASTBEE_ENABLE_SCREEN_PANEL && FASTBEE_JC_V3_APP
+#include "camera/boards/JcStill.h"
+#include "core/MemoryBudget.h"
+#include "core/RuntimeFeatureManager.h"
+#include <WiFi.h>
+#include <algorithm>
+#include <atomic>
+#include <memory>
+#include <esp_heap_caps.h>
+#endif
 
 namespace {
+
+#if FASTBEE_ENABLE_SCREEN_PANEL && FASTBEE_JC_V3_APP
+namespace Still = FastBee::Camera::JcStill;
+// Only one response may hold a frame, including a slow or abandoned client.
+std::atomic<bool> sendingFrame{false};
+// Both fields are protected by sendingFrame. Zero is a valid tick after rollover.
+bool hasFrameTimestamp = false;
+uint32_t lastFrameMs = 0;
+void discardFrame(uint8_t* pixels) {
+    if (pixels) {
+        volatile uint8_t* wipe = pixels;
+        for (size_t i = 0; i < Still::sharedBytes; ++i) wipe[i] = 0;
+        heap_caps_free(pixels);
+    }
+    sendingFrame.store(false);
+}
+
+void readMonitorFrame(WebHandlerContext* ctx, AsyncWebServerRequest* request) {
+    if (!ctx->requireAuth(request) || !ctx->requireDeveloperMode(request)) return;
+    auto reject = [&](int status, const char* reason) { ctx->sendError(request, status, reason); };
+    // A request can consume a locally granted frame only. It has no route to
+    // the capture controls. Reject proxy, AP, cross-origin and routed clients.
+    const IPAddress ip = WiFi.localIP(), mask = WiFi.subnetMask();
+    const uint32_t networkMask = uint32_t(mask);
+    const String host = request->header("Host");
+    if (!request->client() || WiFi.status() != WL_CONNECTED || !uint32_t(ip) || !networkMask ||
+        request->client()->localIP() != ip ||
+        ((uint32_t(request->client()->remoteIP()) ^ uint32_t(ip)) & networkMask) ||
+        host != ip.toString() || request->header("Origin") != "http://" + host ||
+        request->hasHeader("X-Forwarded-For") || request->hasHeader("Forwarded")) {
+        return reject(403, "MONITOR_LAN_ONLY");
+    }
+    const String view = request->header("X-FastBee-View");
+    if (view.isEmpty() || request->contentLength() || request->params()) return reject(400, "MONITOR_REQUEST");
+    const uint32_t grant = Still::shareId();
+    if (!grant || (view != "start" && view != String(grant)) ||
+        !FastBee::RuntimeFeatureManager::instance().shouldEnable("screenPanel")) {
+        return reject(409, "MONITOR_CLOSED");
+    }
+    if (sendingFrame.exchange(true)) return reject(429, "MONITOR_BUSY");
+    const auto now = millis();
+    if (hasFrameTimestamp && uint32_t(now - lastFrameMs) < 350) {
+        sendingFrame.store(false);
+        return reject(429, "MONITOR_BUSY");
+    }
+    if (!FastBee::MemoryBudget::hasWebStreamingHeadroom(
+            FastBee::MemoryBudget::dram8Free(), FastBee::MemoryBudget::dram8Largest())) {
+        sendingFrame.store(false);
+        return reject(503, "MONITOR_MEMORY");
+    }
+    auto* buffer = static_cast<uint8_t*>(heap_caps_malloc(Still::sharedBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (!buffer) {
+        sendingFrame.store(false);
+        return reject(503, "MONITOR_MEMORY");
+    }
+    std::shared_ptr<uint8_t> pixels(buffer, discardFrame);
+    const bool ready = Still::copyShared(buffer, Still::sharedBytes);
+    if (Still::shareId() != grant) return reject(409, "MONITOR_CLOSED");
+    lastFrameMs = now;
+    hasFrameTimestamp = true;
+    // Pin retries to this grant, even when waiting for the first post-consent frame.
+    auto* response = !ready ? request->beginResponse(202) :
+        request->beginResponse("application/octet-stream", Still::sharedBytes,
+        [pixels, grant, now](uint8_t* out, size_t length, size_t offset) -> size_t {
+            if (offset >= Still::sharedBytes || Still::shareId() != grant ||
+                uint32_t(millis() - now) > 3000) return 0;
+            const size_t count = std::min<size_t>(length, Still::sharedBytes - offset);
+            std::memcpy(out, pixels.get() + offset, count);
+            return count;
+        });
+    if (!response) return reject(503, "MONITOR_MEMORY");
+    response->addHeader("Cache-Control", "private, no-store");
+    response->addHeader("Cross-Origin-Resource-Policy", "same-origin");
+    response->addHeader("X-Content-Type-Options", "nosniff");
+    response->addHeader("X-FastBee-View", String(grant));
+    request->send(response);
+}
+#endif
 
 // AsyncJson allocates and parses before invoking its callback. Gate that work
 // while receiving headers/body, so a disabled developer session or a large
@@ -109,6 +197,10 @@ ScreenPanelRouteHandler::ScreenPanelRouteHandler(WebHandlerContext* ctx)
 
 void ScreenPanelRouteHandler::setupRoutes(AsyncWebServer* server) {
 #if FASTBEE_ENABLE_SCREEN_PANEL
+#if FASTBEE_JC_V3_APP
+    server->on(AsyncURIMatcher::exact("/api/screen-panel/monitor"), HTTP_POST,
+               [this](AsyncWebServerRequest* request) { readMonitorFrame(_ctx, request); });
+#endif
     server->on("/api/screen-panel/config", HTTP_GET,
                [this](AsyncWebServerRequest* request) {
                    handleGetConfig(request);

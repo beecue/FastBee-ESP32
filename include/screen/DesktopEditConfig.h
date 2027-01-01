@@ -22,7 +22,8 @@ inline bool applyAppSwap(JsonDocument& config, const AppSwap& move) {
     if (move.target == AppSwap::PLACE) {
         JsonObject r = from["rect"].as<JsonObject>();
         const int w = r["w"] | 0, h = r["h"] | 0;
-        if (w <= 0 || h <= 0 || move.x + w > (page["logicalWidth"] | 0) ||
+        if ((r["x"] == move.x && r["y"] == move.y) ||
+            w <= 0 || h <= 0 || move.x + w > (page["logicalWidth"] | 0) ||
             move.y + h > (page["logicalHeight"] | 0)) return false;
         for (size_t i = 0; i < cards.size(); ++i) {
             if (i == move.source) continue;

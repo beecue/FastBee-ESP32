@@ -104,10 +104,10 @@ def check_settings(lines, revision):
         raise ValueError("Conflicting JC1060 BSP settings")
 
 
-def check_symbols(symbols, display, audio):
+def check_symbols(symbols, display, audio, native_gb=False):
     checks = {"esp_hosted_get_coprocessor_fwversion": True, "createJcDisplayBackend": display,
               "esp_lcd_new_dsi_bus": display, "Gt911TouchBackend": display,
-              "AudioEs8311": audio, "esp_video_init": False, "esp_h264_enc_hw_new": False,
+              "AudioEs8311": audio, "esp_video_init": False, "esp_h264_enc_hw_new": native_gb,
               "hostedBeginUpdate": False, "hostedWriteUpdate": False, "hostedActivateUpdate": False}
     for name, expected in checks.items():
         if (name in symbols) != expected:

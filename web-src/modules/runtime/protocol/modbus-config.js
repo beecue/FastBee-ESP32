@@ -34,12 +34,13 @@
             var attrs = 'data-protocol-action="' + action + '"';
             if (index !== undefined && index !== null) attrs += ' data-index="' + index + '"';
             if (source) attrs += ' data-source="' + source + '"';
+            if (action === 'open-mapping' || action === 'open-control-modal') attrs += ' data-row-primary';
             var locked = action !== 'open-control-modal' && !this.isDeveloperModeEnabled();
             if (locked) attrs += ' disabled title="' + escapeHtml(this.getDeveloperModeDisabledText()) + '"';
             var toneClasses = {
                 primary: 'protocol-action-btn--primary',
                 warning: 'protocol-action-btn--warning',
-                danger: 'protocol-action-btn--danger'
+                danger: 'protocol-action-btn--danger fb-btn-danger'
             };
             var toneClass = toneClasses[tone] || toneClasses.primary;
             return '<button type="button" class="fb-btn fb-btn-sm protocol-action-btn ' + toneClass +
@@ -194,7 +195,15 @@
             var key = source === 'sensor' ? '_masterTasks' : '_modbusDevices';
             var original = this[key];
             if (!Array.isArray(original) || !Number.isInteger(idx) || idx < 0 || idx >= original.length) return false;
-            if (!await FBConfirm({ title: '删除 Modbus 设备', message: '确定要删除此设备并保存配置？', danger: true })) return false;
+            var item = original[idx];
+            if (!item) return false;
+            var name = item.name || item.label;
+            var target = 'Modbus #' + (item.slaveAddress || 1) + (name ? ' · ' + name : '');
+            if (!await FBConfirm({
+                title: '删除 Modbus 设备', message: '确定要删除此设备并保存配置？\n' + target,
+                confirmText: '删除', danger: true
+            })) return false;
+            if (this[key] !== original || original[idx] !== item || this._modbusDeletePending) return false;
             var form = document.getElementById('modbus-rtu-form');
             var wasInert = form && form.inert;
             this._modbusDeletePending = true;
@@ -229,19 +238,31 @@
             if (!this.guardDeveloperModeAction()) return;
             var menu = document.getElementById('add-device-menu');
             if (!menu) return;
-            var isVisible = !menu.classList.contains('fb-hidden');
-            if (isVisible) {
-                menu.classList.add('fb-hidden');
-            } else {
-                menu.classList.remove('fb-hidden');
-                var closeMenu = function(e) {
-                    if (!menu.contains(e.target)) {
-                        menu.classList.add('fb-hidden');
-                        document.removeEventListener('click', closeMenu);
-                    }
-                };
-                setTimeout(function() { document.addEventListener('click', closeMenu); }, 0);
+            var toggle = menu.previousElementSibling;
+            if (!menu.classList.contains('fb-hidden')) {
+                menu.dispatchEvent(new Event('close'));
+                return;
             }
+            var events = new AbortController();
+            var close = function() {
+                events.abort();
+                toggle.setAttribute('aria-expanded', 'false');
+                menu.classList.add('fb-hidden');
+            };
+            menu.addEventListener('close', close, { signal: events.signal });
+            document.addEventListener('click', function(event) {
+                if (!toggle.contains(event.target)) close();
+            }, { signal: events.signal });
+            document.addEventListener('keydown', function(event) {
+                if (event.key !== 'Escape') return;
+                close();
+                toggle.focus();
+            }, { signal: events.signal });
+            document.addEventListener('focusin', function(event) {
+                if (!menu.contains(event.target) && event.target !== toggle) close();
+            }, { signal: events.signal });
+            menu.classList.remove('fb-hidden');
+            toggle.setAttribute('aria-expanded', 'true');
         },
 
         _addSensorDevice() {
@@ -561,9 +582,9 @@
             var pidFields = ['pv','sv','out','p','i','d'];
             for (var pi = 0; pi < pidFields.length; pi++) {
                 var pe = document.getElementById('mdev-edit-pid-' + pidFields[pi]);
-                if (pe) pe.value = pidA[pi] || pi;
+                if (pe) pe.value = pidA[pi] ?? pi;
             }
-            document.getElementById('mdev-edit-pid-decimals').value = String(dev ? (dev.pidDecimals || 1) : 1);
+            document.getElementById('mdev-edit-pid-decimals').value = String(dev?.pidDecimals ?? 1);
             var motorRegs = dev ? (dev.motorRegs || [0,1,2,5,7]) : [0,1,2,5,7];
             var motorFields = ['fwd','rev','stop','speed','pulse'];
             for (var mi = 0; mi < motorFields.length; mi++) {
@@ -767,9 +788,11 @@
             var pidFields = ['pv','sv','out','p','i','d'];
             dev.pidAddrs = [];
             for (var pi = 0; pi < pidFields.length; pi++) {
-                dev.pidAddrs.push(parseInt(document.getElementById('mdev-edit-pid-' + pidFields[pi]).value) || pi);
+                var address = parseInt(document.getElementById('mdev-edit-pid-' + pidFields[pi]).value, 10);
+                dev.pidAddrs.push(Number.isInteger(address) ? address : pi);
             }
-            dev.pidDecimals = parseInt(document.getElementById('mdev-edit-pid-decimals').value) || 1;
+            var decimals = parseInt(document.getElementById('mdev-edit-pid-decimals').value, 10);
+            dev.pidDecimals = Number.isInteger(decimals) ? decimals : 1;
             if (motorValues) {
                 Object.assign(dev, motorValues);
                 if (!motorValues.motorProtocol) delete dev.motorProtocol;

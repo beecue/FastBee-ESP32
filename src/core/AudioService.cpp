@@ -31,6 +31,34 @@ constexpr uint32_t kHoldMs = 1200;
 constexpr uint32_t kWorkerStack = 5120;
 constexpr uint32_t kMinFreeBytes = 48U * 1024U;
 constexpr uint32_t kMinBlockBytes = 16U * 1024U;
+
+// One envelope per utterance. Apply it to the final mono sample before
+// duplicating it into the two slots, never to captured or uploaded PCM.
+class SpeechVolume {
+public:
+    int16_t apply(int sample, int percent) {
+        const int scaled = sample * percent / 100;
+#if FASTBEE_JC_V3_APP
+        // Low-level padding, as in wakePadding(), must not spend the rise
+        // before the first audible sample. Preserve the padding and timing.
+        if (!gain_ && sample > -32 && sample < 32) return static_cast<int16_t>(scaled);
+        constexpr int riseSamples = 16000 / 50; // 20 ms at 16 kHz
+        const int target = percent * riseSamples;
+        // A volume increase during speech has the same bounded slope as
+        // startup. Attenuation and mute take effect on the current block.
+        if (gain_ < target) gain_ += percent;
+        if (gain_ < target)
+            return static_cast<int16_t>(scaled * gain_ / target);
+        gain_ = target;
+#endif
+        return static_cast<int16_t>(scaled);
+    }
+
+private:
+#if FASTBEE_JC_V3_APP
+    int gain_ = 0; // Percent times riseSamples, bounded by 32,000.
+#endif
+};
 }
 
 AudioService& AudioService::instance() {
@@ -55,6 +83,19 @@ FeatureInstanceSnapshot AudioService::observe(const void* self) {
 
 #if FASTBEE_ENABLE_VOICE_CHAT
 namespace {
+#if FASTBEE_JC_V3_APP
+// Fixed, content-free milestones. Use the board's existing HWCDC queue and
+// skip a busy link. Never flush, retry or touch Serial under the audio lock.
+template<size_t N>
+void voiceStage(const char (&line)[N]) {
+    if (Serial.availableForWrite() >= static_cast<int>(N - 1))
+        Serial.write(reinterpret_cast<const uint8_t*>(line), N - 1);
+}
+#define JC_V3_VOICE_STAGE(name) voiceStage("JC_V3_VOICE stage=" #name "\r\n")
+#else
+#define JC_V3_VOICE_STAGE(name) ((void)0)
+#endif
+
 #include "AudioPhrase-awake.h"
 // Skip only the low-level padding on the private prompt, preserving the
 // voice, amplifier start-up and DMA drain. Recheck replacement clips at build time.
@@ -101,7 +142,7 @@ void voiceCopy(char* out, size_t capacity, const char* text) {
 }
 
 bool voiceNetworkReady() {
-    // The dedicated OSPTEK profile uses STA only. An AP alone is insufficient.
+    // On both the S3 and the P4 with hosted Wi-Fi, an AP alone is insufficient.
     return RuntimeFeatureManager::instance().networkReady() && WiFi.status() == WL_CONNECTED;
 }
 
@@ -276,6 +317,9 @@ bool AudioService::clearWakeWord() {
 
 bool AudioService::serviceWakePage(bool eligible) {
     std::lock_guard<std::mutex> lock(state_);
+#if FASTBEE_JC_V3_APP
+    eligible = eligible && !cameraReserved_;
+#endif
     wakePage_ = eligible;
     wakePageAt_ = millis();
     if (eligible && voice_ && voice_->handsFree) voice_->pageLease.store(wakePageAt_);
@@ -403,6 +447,7 @@ const char* AudioService::recordQuestion(AudioEs8311& codec, int16_t* samples, s
     const char* error = codec.start(allowed, this);
     uint32_t start = 0;
     if (!error) {
+        JC_V3_VOICE_STAGE(rx);
         std::lock_guard<std::mutex> lock(state_);
         start = millis();
         if (current() && handsFreeAllowedLocked(start)) {
@@ -690,6 +735,13 @@ void AudioService::setVoiceCardVisible(bool visible) {
         if (!visible) {
             if (voice_) voice_->controls.reset();
             voiceCardVisible_ = false;
+#if FASTBEE_JC_V3_APP
+            // A released request may already have reached the server. Closing
+            // locally discards late speech and control proposals without replay.
+            if (voice_ && ((voice_->phase == VoicePhase::Recording && released_) ||
+                           voice_->phase == VoicePhase::Sending || voice_->phase == VoicePhase::Speaking))
+                stopVoiceLocked();
+#endif
             if (queued_ == Job::VoiceWait) stopVoiceLocked();
             if (voice_) feedbackLocked(Feedback::None);
             if (voice_ && voice_->handsFree) cancelHandsFreeLocked();
@@ -697,6 +749,11 @@ void AudioService::setVoiceCardVisible(bool visible) {
             else if (voice_) cancelVoiceCaptureLocked(voice_->physicalPress, millis());
             return;
         }
+#if FASTBEE_JC_V3_APP
+        // A navigation repaint can precede the old camera's final teardown.
+        // Leave visibility unlatched so the next pass can still warm the link.
+        if (cameraReserved_) return;
+#endif
         // A trained microphone takes priority over speculative TLS. The
         // actual question will still connect after the local utterance ends.
         if ((wake_ && wake_->count == 3) ||
@@ -730,9 +787,15 @@ void AudioService::warmTransport(void* self) {
     {
         std::lock_guard<std::mutex> lock(service.state_);
         if (service.voice_->phase != VoicePhase::Closing && service.acceptsTones() &&
+#if FASTBEE_JC_V3_APP
+            !service.cameraReserved_ &&
+#endif
             voiceNetworkReady()) trial = service.voice_;
     }
-    if (trial && voiceResources(true, 0)) trial->channel.connect();
+    if (trial && voiceResources(true, 0)) {
+        JC_V3_VOICE_STAGE(warm);
+        trial->channel.connect();
+    }
 #if defined(ARDUINO_ARCH_ESP32) && !defined(UNIT_TEST)
     Serial.printf("[VOICE] warm_stack_free_min=%u\n", unsigned(uxTaskGetStackHighWaterMark(nullptr)));
 #endif
@@ -769,6 +832,9 @@ bool AudioService::beginHandsFreeCapture() {
 }
 
 uint32_t AudioService::beginVoiceLocked(bool handsFree) {
+#if FASTBEE_JC_V3_APP
+    if (cameraReserved_) return 0;
+#endif
     if (!voiceEnabled_ || !acceptsTones() || (active_ != Job::None && active_ != Job::Wake) || queued_ != Job::None ||
         !voiceNetworkReady() || time(nullptr) < 1577836800) return 0;
     // Ready and prewarmed sessions already own their PCM buffer. Let the
@@ -962,6 +1028,14 @@ AudioService::VoiceDiagnostics AudioService::voiceDiagnostics() const {
 
 void AudioService::stopPlayback() {
     std::lock_guard<std::mutex> lock(state_);
+#if FASTBEE_JC_V3_APP
+    if (voice_ && voice_->phase == VoicePhase::Sending) {
+        voiceNotice_ = VoicePhase::Stopped;
+        voiceNoticeAt_ = millis();
+        stopVoiceLocked();
+        return;
+    }
+#endif
     if (voice_ && voice_->phase == VoicePhase::Speaking) {
         if (active_ == Job::Feedback) ++generation_;
         else if (active_ == Job::VoiceTurn) voice_->stopPlayback.store(true);
@@ -1015,6 +1089,7 @@ const char* AudioService::playFeedback(AudioEs8311& codec, bool& sent) {
     if (!codec.setAmplifier(true)) return "AUDIO_PA_ENABLE";
     result_.store("playing");
     bool played = false;
+    SpeechVolume speechVolume;
     for (int drain = 0; drain < 4;) {
         if (!valid()) return nullptr;
         const auto n = speech.read(mono, 80);
@@ -1022,7 +1097,7 @@ const char* AudioService::playFeedback(AudioEs8311& codec, bool& sent) {
         else played = true;
         const int level = volume();
         for (size_t i = 0; i < 80; ++i)
-            frames[i * 2] = frames[i * 2 + 1] = i < n ? mono[i] * level / 100 : 0;
+            frames[i * 2] = frames[i * 2 + 1] = i < n ? speechVolume.apply(mono[i], level) : 0;
         if (!codec.writeFrames(frames, sizeof(frames))) return "AUDIO_TX";
     }
     sent = played;
@@ -1053,6 +1128,9 @@ AudioService::VoicePhase AudioService::voicePresentation(char* answer, size_t ca
     if (answer && capacity) answer[0] = 0;
     if (recordingRemainingMs) *recordingRemainingMs = 0;
     if (!voiceEnabled_ || !enabled()) return VoicePhase::Disabled;
+#if FASTBEE_JC_V3_APP
+    if (cameraReserved_) return VoicePhase::CameraBusy;
+#endif
     const auto now = millis();
     if (voiceNotice_ != VoicePhase::Disabled && now - voiceNoticeAt_ < kVoiceNoticeMs &&
         !voiceFailed_ && voiceNetworkReady() && !muted() && volume()) return voiceNotice_;
@@ -1097,6 +1175,10 @@ void AudioService::voiceLabel(char* out, size_t capacity) const {
     const char* label = "";
     switch (voicePresentation(out, capacity)) {
     case VoicePhase::Disabled: label = "语音助手未启用"; break;
+#if FASTBEE_JC_V3_APP
+    case VoicePhase::CameraBusy: label = "请先停止相机"; break;
+    case VoicePhase::Stopped: label = "已停止等待，录音可能已上传"; break;
+#endif
     case VoicePhase::Unpaired: label = "请先配对授权"; break;
     case VoicePhase::Pair: label = "等待配对确认"; break;
     case VoicePhase::Opening: label = "正在验证授权"; break;
@@ -1362,8 +1444,40 @@ bool AudioService::requestAlert() {
     return true;
 }
 
+#if FASTBEE_JC_V3_APP
+bool AudioService::reserveCamera() {
+    std::lock_guard<std::mutex> lock(state_);
+    const auto usesMic = [](Job job) {
+        return job == Job::Local || job == Job::Wake || job == Job::VoiceWait || job == Job::VoiceTurn;
+    };
+    if (cameraReserved_ || cleanup_.load() || usesMic(active_) || usesMic(queued_)) return false;
+#if FASTBEE_ENABLE_VOICE_CHAT
+    if (voice_ && voice_->phase == VoicePhase::Confirm) return false;
+    wakePage_ = false;
+    cancelHandsFreeLocked();
+    wakeRecent_ = false;
+#endif
+    permitted_ = false;
+    cameraReserved_ = true;
+    return true;
+}
+
+void AudioService::releaseCamera() {
+    std::lock_guard<std::mutex> lock(state_);
+    cameraReserved_ = false;
+}
+
+bool AudioService::cameraReserved() const {
+    std::lock_guard<std::mutex> lock(state_);
+    return cameraReserved_;
+}
+#endif
+
 bool AudioService::grantLocalMic() {
     std::lock_guard<std::mutex> lock(state_);
+#if FASTBEE_JC_V3_APP
+    if (cameraReserved_) return false;
+#endif
     if (!enabled() || cleanup_.load() || captureId_ || active_ == Job::Local) return false;
     permitAt_ = millis();
     if (active_ == Job::Wake) ++generation_;
@@ -1596,13 +1710,14 @@ const char* AudioService::playPhrase(AudioEs8311& codec, bool& sent) {
     const uint32_t started = millis();
     const uint32_t limit = clip.samples / 16U + 500U;
     const size_t blocks = (clip.samples + 79U) / 80U;
+    SpeechVolume speechVolume;
     for (size_t block = 0; block < blocks + 4; ++block) {
         if (!allowed()) return nullptr;
         if (millis() - started > limit) return "AUDIO_TX";
         const int level = volume();
         for (size_t i = 0; i < 80; ++i) {
             const size_t pos = block * 80 + i;
-            const int16_t sample = pos < clip.samples ? static_cast<int16_t>(clip.pcm[pos] * level / 100) : 0;
+            const int16_t sample = pos < clip.samples ? speechVolume.apply(clip.pcm[pos], level) : 0;
             frames[i * 2] = frames[i * 2 + 1] = sample;
         }
         if (!codec.writeFrames(frames, sizeof(frames))) return "AUDIO_TX";
@@ -1663,6 +1778,7 @@ const char* AudioService::runRecording(AudioEs8311& codec, bool& sent) {
                 if (!bound_ || !allowedLocked()) return nullptr;
                 if (!binding.load()) return "VOICE_BINDING_READ";
             }
+            JC_V3_VOICE_STAGE(renew);
             if (!trial->client.renew(binding.credential())) {
                 if (trial->client.fault() == VoiceDeviceClient::Fault::Unauthorized) {
                     std::lock_guard<std::mutex> lock(state_);
@@ -1679,6 +1795,7 @@ const char* AudioService::runRecording(AudioEs8311& codec, bool& sent) {
         }
         const uint32_t starting = millis();
         trial->renewMs = starting - dispatched;
+        JC_V3_VOICE_STAGE(begin);
         if (!trial->client.begin(trial->physicalPress)) return "VOICE_BEGIN";
         const uint32_t accepted = millis();
         trial->beginMs = accepted - starting;
@@ -1709,6 +1826,7 @@ const char* AudioService::runRecording(AudioEs8311& codec, bool& sent) {
         }
 #if FASTBEE_ENABLE_VOICE_CHAT
         if (trial && !error) {
+            JC_V3_VOICE_STAGE(rx);
             std::lock_guard<std::mutex> lock(state_);
             if (!current() || !remainingLocked(millis())) return nullptr;
             trial->codecMs = millis() - pressedAt_;
@@ -1767,10 +1885,16 @@ const char* AudioService::runRecording(AudioEs8311& codec, bool& sent) {
         volatile int16_t* raw = clip.samples;
         for (size_t i = 0; i < count; ++i) raw[i] = 0;
         trial->client.setImmediate(trial->persistent);
-        if (!current() || !trial->client.release(trial->physicalPress)) return "VOICE_SUBMIT";
+#if FASTBEE_JC_V3_APP
+        if (!current()) return nullptr;
+        JC_V3_VOICE_STAGE(send);
+#endif
+        if (!current() || !trial->client.release(trial->physicalPress))
+            return current() ? "VOICE_SUBMIT" : nullptr;
         const auto answer = trial->client.reply();
         if (!answer.text || answer.bytes > kVoicePcmBytes || (answer.bytes & 1) ||
             (answer.bytes && !answer.pcm)) return "VOICE_REPLY";
+        JC_V3_VOICE_STAGE(reply);
         {
             std::lock_guard<std::mutex> lock(state_);
             if (!current()) return nullptr;
@@ -1834,19 +1958,24 @@ const char* AudioService::runRecording(AudioEs8311& codec, bool& sent) {
     for (auto& sample : clip.frames) sample = 0;
     if (!codec.writeFrames(clip.frames, sizeof(clip.frames))) return "AUDIO_TX";
     if (!valid()) return nullptr;
+#if FASTBEE_ENABLE_VOICE_CHAT && FASTBEE_JC_V3_APP
+    if (trial) JC_V3_VOICE_STAGE(pa);
+#endif
     if (!codec.setAmplifier(true)) return "AUDIO_PA_ENABLE";
     result_.store("replaying");
+    SpeechVolume speechVolume;
     for (size_t pos = 0; pos < count + 320; pos += 80) {
         if (!valid()) return nullptr;
         const int level = volume();
         for (size_t i = 0; i < 80; ++i) {
-            const int sample = pos + i < count ? sampleAt(pos + i) * gain * level / 100 : 0;
-            clip.frames[i * 2] = clip.frames[i * 2 + 1] = static_cast<int16_t>(sample);
+            const int16_t sample = pos + i < count ? speechVolume.apply(sampleAt(pos + i) * gain, level) : 0;
+            clip.frames[i * 2] = clip.frames[i * 2 + 1] = sample;
         }
         if (!codec.writeFrames(clip.frames, sizeof(clip.frames))) return "AUDIO_TX";
     }
 #if FASTBEE_ENABLE_VOICE_CHAT
     if (trial) {
+        JC_V3_VOICE_STAGE(done);
         trial->client.consumed();
         if (!trial->client.sessionReady()) return "VOICE_EXPIRED";
     }
@@ -1854,6 +1983,8 @@ const char* AudioService::runRecording(AudioEs8311& codec, bool& sent) {
     sent = true;
     return nullptr;
 }
+
+#undef JC_V3_VOICE_STAGE
 
 void AudioService::worker(void* self) {
     auto& service = *static_cast<AudioService*>(self);

@@ -417,14 +417,16 @@
             if (saveButton) saveButton.disabled = true;
             const titleEl = document.getElementById('periph-exec-modal-title');
             var safeId = (editId && editId !== 'null' && editId !== 'undefined') ? editId : '';
+            const dataOptions = document.getElementById('pe-data-options');
+            if (dataOptions) dataOptions.open = !!safeId;
             document.getElementById('periph-exec-original-id').value = safeId;
             this.clearInlineError('periph-exec-error');
             this._pePreflightReview = null;
             document.getElementById('periph-exec-preflight')?.remove();
             if (safeId) {
-                if (titleEl) titleEl.textContent = '编辑外设执行';
+                if (titleEl) titleEl.textContent = '编辑执行规则';
             } else {
-                if (titleEl) titleEl.textContent = '新增外设执行';
+                if (titleEl) titleEl.textContent = '新增执行规则';
                 document.getElementById('periph-exec-form').reset();
             }
             const triggersContainer = document.getElementById('periph-exec-triggers');
@@ -861,6 +863,7 @@
 
         _renderPeriphExecActionButton(action, ruleId, label, extraClass, extraAttrs) {
             var attrs = 'data-pe-action="' + action + '" data-id="' + escapeHtml(ruleId) + '"';
+            if (action === 'edit') attrs += ' data-row-primary';
             if (extraAttrs) attrs += ' ' + extraAttrs;
             var locked = action !== 'run' && !this.isDeveloperModeEnabled();
             if (locked) attrs += ' disabled title="' + escapeHtml(this.getDeveloperModeDisabledText()) + '"';

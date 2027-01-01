@@ -171,7 +171,7 @@ async function setup(page: any) {
       if (path === '/api/modbus/status') return { success: true, data: { state: 'DISCONNECTED', connected: false } };
       if (path.startsWith('/api/mcp/capabilities')) {
         if ((window as any).revisionFail) throw new Error('revision down');
-        return { success: true, revision: 'rev-heartbeat', sections: {},
+        return { success: true, revision: 'rev-heartbeat', sections: {}, developerModeEnabled: (window as any).devMode,
           limits: { maxOperations: 8, maxApplyBodyBytes: 32768, maxSnapshotResultBytes: 49152 } };
       }
       if (path === '/api/device/config') return structuredClone((window as any).DEVICE_CONFIG);
@@ -235,7 +235,7 @@ async function setup(page: any) {
           sessionExpiresAt: w.pairResponse.body.sessionExpiresAt,
         });
       }
-      if (u.pathname === '/connector/v1/heartbeat') return respond(200, { serverTime: Date.now() });
+      if (u.pathname === '/connector/v1/heartbeat') return respond(200, w.heartbeatReply || { serverTime: Date.now() });
       if (u.pathname === '/connector/v1/revoke') return respond(200, { revoked: true });
       if (u.pathname === '/connector/v1/jobs/poll') {
         if (w.pollMode === '401') return respond(401, { code: 'SESSION_REVOKED' });
@@ -1293,7 +1293,11 @@ test('pair proceeds without execution catalog when its endpoints fail and marks 
 
 test('capabilities refresh job carries flags only; catalog travels on its own bounded job', async ({ page }) => {
   await setup(page);
+  await page.evaluate(() => { (window as any).devMode = false; });
   await pair(page);
+  expect(await page.evaluate(() => (window as any).cloudCalls.find((c: any) =>
+    c.path.endsWith('/pair')).body.device.capabilities.developerModeEnabled)).toBe(false);
+  await page.evaluate(() => { (window as any).devMode = true; });
   await page.evaluate(() => (window as any).FastBeeAiMcpConnector.start());
   await expect.poll(() => page.evaluate(() => (window as any).pendingPolls.length)).toBe(1);
   await page.evaluate(() => {
@@ -1310,6 +1314,7 @@ test('capabilities refresh job carries flags only; catalog travels on its own bo
   expect(result.body.result.executionCatalog).toBeUndefined();
   expect(result.body.result.executionCatalogAvailable).toBe(true);
   expect(result.body.result.firmwareVersion).toBe('1.2.3');
+  expect(result.body.result.developerModeEnabled).toBe(true);
 
   // 独立的执行目录任务：有界载荷返回完整目录
   await page.evaluate(() => {
@@ -1967,6 +1972,23 @@ test('pairDeviceGenerated collects the same device info via device-pair without 
   expect(localDump).not.toContain('tok-1');
   expect(localDump).not.toContain('K7X9M2PQ4R');
   expect(calls[0].path).not.toContain('K7X9M2PQ4R');
+});
+
+test('self-service grant status comes only from the cloud and stays in memory', async ({ page }) => {
+  await setup(page);
+  const until = await page.evaluate(async (cloud: string) => {
+    const w = window as any;
+    const ttl = Date.now() + 300000;
+    Object.assign(w.pairResponse.body, { pairingCodeExpiresAt: ttl, pairingCodeStatus: 'ACTIVE' });
+    w.heartbeatReply = { pairingCodeExpiresAt: ttl, pairingCodeStatus: 'LOCKED' };
+    const result = await w.FastBeeAiMcpConnector.pairDeviceGenerated(cloud, 'K7X9M2PQ4R');
+    w.FastBeeAiMcpConnector.start();
+    return result.pairingCodeExpiresAt;
+  }, CLOUD);
+  expect(until).toBeGreaterThan(0);
+  await expect.poll(() => page.evaluate(() => (window as any).FastBeeAiMcpConnector.status()))
+    .toMatchObject({ pairingCodeStatus: 'LOCKED', pairingCodeExpiresAt: until });
+  expect(await page.evaluate(() => window.sessionStorage.getItem('fastbee.mcp.connector.session'))).not.toContain('pairingCode');
 });
 
 test('pairDeviceGenerated failure keeps the session cleared without retrying', async ({ page }) => {

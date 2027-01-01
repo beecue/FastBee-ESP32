@@ -14,16 +14,6 @@
                         <!-- 左列：基本配置 -->
                         <div class="config-form-column">
                             <div class="fb-form-group">
-                                <label for="peripheral-id-input">外设ID</label>
-                                <input type="text" id="peripheral-id-input" class=""
-                                    placeholder="留空自动生成">
-                            </div>
-                            <div class="fb-form-group">
-                                <label for="peripheral-name-input">名称</label>
-                                <input type="text" id="peripheral-name-input" class=""
-                                    placeholder="例如：进料光电、主继电器、温湿度传感器" required>
-                            </div>
-                            <div class="fb-form-group">
                                 <label for="peripheral-type-input">外设类型</label>
                                 <select id="peripheral-type-input" class="" required disabled
                                     aria-describedby="peripheral-type-status">
@@ -80,6 +70,15 @@
                                 <small id="peripheral-type-status" class="field-hint u-text-warning" role="status">正在加载设备外设能力</small>
                             </div>
                             <div class="fb-form-group">
+                                <label for="peripheral-name-input">名称</label>
+                                <input type="text" id="peripheral-name-input"
+                                    placeholder="例如：进料光电、主继电器、温湿度传感器" required>
+                            </div>
+                            <div class="fb-form-group">
+                                <label for="peripheral-id-input">外设 ID</label>
+                                <input type="text" id="peripheral-id-input" placeholder="留空自动生成">
+                            </div>
+                            <div class="fb-form-group">
                                 <label for="peripheral-enabled-input">启用</label>
                                 <label class="toggle-switch">
                                     <input type="checkbox" id="peripheral-enabled-input">
@@ -92,24 +91,12 @@
                         <div class="config-form-column">
                             <!-- 设备事件提示信息 -->
                             <div id="device-event-hint" class="u-hint-bar u-hint-bar-info" style="display:none">
-                                <div class="u-hint-bar-title">📡 设备事件外设说明</div>
-                                <ul>
-                                    <li>无GPIO引脚，纯逻辑虚拟外设</li>
-                                    <li>用于触发系统事件（启动/重启/恢复出厂等）</li>
-                                    <li>可在"外设执行"中配置规则触发MQTT广播</li>
-                                    <li>适合作为平台触发源，联动其他设备</li>
-                                </ul>
+                                设备事件无需接线。可在执行规则中使用启动、重启等事件触发 MQTT 广播。
                             </div>
                                                     
                             <!-- 通用传感器提示信息 -->
                             <div id="generic-sensor-hint" class="u-hint-bar u-hint-bar-info-alt" style="display:none">
-                                <div class="u-hint-bar-title">🔌 通用传感器容器说明</div>
-                                <ul>
-                                    <li>选择本地驱动后，配置一次接线和校准参数</li>
-                                    <li>多个测量通道共享同一设备和采样结果</li>
-                                    <li>不选驱动时，可用作逻辑或外部数据源</li>
-                                    <li>可在"外设执行"中配置数据读取和上报规则</li>
-                                </ul>
+                                连接实物时选择本地驱动并核对接线，多个通道共用采样结果。逻辑或外部数据源可不选驱动。
                             </div>
 
                             <!-- DS1302 实时时钟提示信息 -->
@@ -392,7 +379,7 @@
                                     <div class="fb-form-group">
                                         <label for="adc-sample-rate">采样率提示 (SPS, 0=自动)</label>
                                         <input type="number" id="adc-sample-rate" min="0" max="65535" value="0">
-                                        <small>实际采样节奏由外设执行规则决定；此项用于保留配置兼容。</small>
+                                        <small>实际采样节奏由自动化规则决定；此项用于保留配置兼容。</small>
                                     </div>
                                     <div class="fb-form-group">
                                         <label for="adc-sample-count">采样次数 (滤波)</label>
@@ -521,7 +508,7 @@
                                         <div class="fb-form-group">
                                             <label for="generic-sensor-channel">测量通道预览</label>
                                             <select id="generic-sensor-channel"></select>
-                                            <small>通道在外设执行或诊断中选择。MPU6050 会保存此处对应的加速度或陀螺仪模式。</small>
+                                            <small>通道在自动化或诊断中选择。MPU6050 会保存此处对应的加速度或陀螺仪模式。</small>
                                         </div>
                                     </div>
                                     <div id="generic-sensor-driver-params" class="fb-grid-2"
@@ -580,7 +567,7 @@
                                         OSPTEK 4 寸 Pro 专版使用固定接线。PCA9557 的 P7 控制片选、P6 仅支持背光开关，息屏时关闭，不支持调光。关闭触摸前请确认其他唤醒方式。
                                     </div>
                                     <div class="u-hint-bar u-hint-bar-info">
-                                        仅列出当前固件支持的显示后端。显示与触摸接线会参与保存前资源预检；页面内容在“设备屏幕”中配置。
+                                        仅列出当前固件支持的显示后端。显示与触摸接线会参与保存前资源预检；页面内容在“屏幕设计”中配置。
                                     </div>
                                     <div class="fb-grid-2">
                                         <div class="fb-form-group">

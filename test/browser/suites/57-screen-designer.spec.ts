@@ -272,6 +272,11 @@ test('WEB-PANEL-DESIGN-04 配色继承、动态阈值与保存回读', async ({ 
   await edit(page, '#sp-hex-accent', '256,1,2');
   await expect(page.locator('#sp-hex-accent')).toHaveJSProperty('willValidate', true);
   expect(await page.locator('#sp-hex-accent').evaluate(el => (el as HTMLInputElement).checkValidity())).toBeFalsy();
+  const { writes } = watchStyle(page);
+  await page.locator('#sp-save-config').click();
+  await expect(page.locator('#sp-hex-accent')).toHaveValue('256,1,2');
+  await expect(page.locator('#sp-dirty-state')).toHaveText('有未保存修改');
+  expect(writes).toEqual([]);
   await edit(page, '#sp-hex-accent', '255,184,96');
   await expect(page.locator('#sp-color-accent')).toHaveValue('#ffb860');
   await expect(page.locator('#sp-hex-accent').locator('..')).toHaveCSS('display', 'grid');
@@ -469,7 +474,14 @@ test('WEB-PANEL-DESIGN-14 彩色背景限量上传、回读、撤销及旧设备
   await expect(preview).toHaveCount(0);
   await page.locator('#sp-undo').click();
   await expect(preview).toHaveCount(1);
-  await page.locator('#sp-page-background').selectOption('lake');
+  const background = page.locator('#sp-page-background');
+  await expect(background).toHaveValue('photo');
+  await expect(background.locator('option:checked')).toHaveText('自定义图片');
+  await background.selectOption('solid');
+  await expect(preview).toHaveCount(0);
+  await page.locator('#sp-undo').click();
+  await expect(background).toHaveValue('photo');
+  await background.selectOption('lake');
   await expect(preview).toHaveCount(0);
   await page.locator('#sp-undo').click();
   await expect(preview).toHaveCount(1);
@@ -505,6 +517,92 @@ test('WEB-PANEL-DESIGN-14 彩色背景限量上传、回读、撤销及旧设备
   await expect(page.locator('#sp-page-message')).toContainText('彩色背景');
   expect(writes).toEqual(['/api/screen-panel/config']);
   await expect(picker).toHaveCount(0);
+});
+
+test('WEB-PANEL-DESIGN-21 图片转换期间拦截保存，迟到、失败及离页后恢复', async ({ authPage: page }) => {
+  await open(page, [scene('home', '客厅', [room[0]])]);
+  const { writes } = watchStyle(page);
+  await page.locator('#sp-properties-toggle').click();
+  await palette(page);
+  const picker = page.locator('#sp-photo'), save = page.locator('#sp-save-config');
+  const images = await page.evaluate(() => {
+    // Gate the completion of real PNG decodes independently, without timers.
+    const native = window.createImageBitmap.bind(window);
+    const held = (window as any).heldPhotos = new Map();
+    (window as any).createImageBitmap = async (file: File) => {
+      const bitmap = await native(file);
+      return new Promise<ImageBitmap>((resolve, reject) => {
+        held.set(file.name, (fail: boolean) => {
+          held.delete(file.name);
+          if (fail) { bitmap.close(); reject(new Error('decode')); }
+          else resolve(bitmap);
+        });
+      });
+    };
+    return ['#ff0000', '#0080ff'].map(color => {
+      const c = document.createElement('canvas');
+      c.width = c.height = 32;
+      const ctx = c.getContext('2d')!;
+      ctx.fillStyle = color;
+      ctx.fillRect(0, 0, 32, 32);
+      return c.toDataURL().split(',')[1];
+    });
+  });
+  const choose = async (name: string, color = 0) => {
+    await picker.setInputFiles({ name, mimeType: 'image/png', buffer: Buffer.from(images[color], 'base64') });
+    await page.waitForFunction(key => (window as any).heldPhotos.has(key), name);
+  };
+  const finish = (name: string, fail = false) => page.evaluate(async ({name, fail}) => {
+    (window as any).heldPhotos.get(name)(fail);
+    await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+  }, { name, fail });
+  const expected = Buffer.from([0,128,255]).toString('base64').repeat(48 * 32);
+  const photo = () => page.evaluate(() => (window as any).AppState._spModel.config.pages[0].photo);
+  const read = async () => (await (await page.request.get('/api/screen-panel/config?photo=1')).json()).data.config.pages[0];
+
+  await choose('slow.png');
+  await save.click();
+  await expect(page.locator('#sp-photo:invalid')).toHaveCount(1);
+  await expect(page.locator('#sp-page-message')).not.toHaveText('已保存');
+  await choose('fast.png', 1);
+  await finish('fast.png');
+  expect(await photo()).toBe(expected);
+  expect(writes).toEqual([]);
+  await save.click();
+  await expect(page.locator('#sp-dirty-state')).toHaveText('已保存');
+  expect((await read()).photo).toBe(expected);
+  await finish('slow.png');
+  expect(await photo()).toBe(expected);
+
+  await edit(page, '#sp-hex-background', '#293c4e');
+  await choose('earlier.png');
+  await choose('broken.png');
+  await finish('earlier.png');
+  await save.click();
+  await expect(page.locator('#sp-photo:invalid')).toHaveCount(1);
+  expect(writes).toEqual(['/api/screen-panel/config']);
+  await finish('broken.png', true);
+  await expect(page.locator('#sp-page-message')).toContainText('PNG');
+  expect(await photo()).toBe(expected);
+  await save.click();
+  await expect(page.locator('#sp-dirty-state')).toHaveText('已保存');
+  expect(await read()).toMatchObject({photo: expected, palette: {background: '#293c4e'}});
+
+  await choose('left.png');
+  await page.locator('.menu-item[data-page="dashboard"]').click();
+  await expect(picker).toHaveCount(0);
+  await page.waitForFunction(() => (window as any).AppState.currentPage === 'dashboard');
+  await page.locator('.menu-item[data-page="screen-panel"]').click();
+  await expect(page.locator(canvas + ' > canvas[width="48"]')).toHaveCount(1);
+  await page.locator('#sp-properties-toggle').click();
+  await palette(page);
+  await edit(page, '#sp-hex-accent', '#ef5678');
+  await save.click();
+  await expect(page.locator('#sp-dirty-state')).toHaveText('已保存');
+  await finish('left.png');
+  expect(await photo()).toBe(expected);
+  expect(await read()).toMatchObject({photo: expected, palette: {accent: '#ef5678'}});
+  expect(writes).toEqual(Array(3).fill('/api/screen-panel/config'));
 });
 
 for (const [width, height, length] of [[120,72,5760],[144,88,8448],[180,104,12480]]) {

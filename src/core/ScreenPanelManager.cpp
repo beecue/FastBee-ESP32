@@ -956,7 +956,7 @@ void ScreenPanelManager::makeDefaultConfig(JsonDocument& out) {
     color(awake, "#11383D", "#6AE8D3");
 #if FASTBEE_JC_V3_APP
     JsonArray media = addPage("media", "相机与声音");
-    JsonObject photo = addCard(media, "media-photo", "system", "action", "本机拍照", 16, 16, 992, 384);
+    JsonObject photo = addCard(media, "media-photo", "system", "action", "拍照与监控", 16, 16, 992, 384);
     photo["systemActionId"] = "jc-snapshot";
     color(photo, "#16283B", "#8EBFFF");
     JsonObject mic = addCard(media, "media-voice", "system", "action", "本地录放", 16, 416, 488, 168);
@@ -965,6 +965,35 @@ void ScreenPanelManager::makeDefaultConfig(JsonDocument& out) {
     JsonObject volume = addCard(media, "media-volume", "system", "slider", "外放音量", 520, 416, 488, 168);
     volume["systemActionId"] = "volume";
     color(volume, "#322B29", "#F6C483");
+
+    // Use ordinary canvas links so edits survive the same save/load path
+    // as a desktop created in the designer. Do not migrate existing layouts.
+    settings["homePageId"] = "apps";
+    JsonArray apps = addPage("apps", "应用桌面");
+    pages[pages.size() - 1]["background"]["presetId"] = "dusk";
+#if FASTBEE_ENABLE_AUDIO && FASTBEE_ENABLE_VOICE_CHAT
+    JsonArray voice = addPage("voice", "AI 语音");
+    addCard(voice, "voice-chat", "system", "action", "AI 语音", 16, 16, 992, 568)["systemActionId"] = "voice-chat";
+    constexpr int firstX = 16;
+#else
+    constexpr int firstX = 112;
+#endif
+    auto addApp = [&](const char* id, const char* title, const char* icon, const char* target) {
+        const int x = firstX + 200 * static_cast<int>(apps.size());
+        auto card = addCard(apps, id, "page-link", "navigation", title, x, 216, 192, 168);
+        card["iconId"] = icon;
+        card["pageId"] = target;
+    };
+    addApp("app-desk", "日常首页", "app-home", "desk");
+    addApp("app-health", "运行状态", "app-line", "health");
+    addApp("app-display", "屏幕设置", "app-settings", "display");
+    addApp("app-media", "相机与声音", "app-local-audio", "media");
+#if FASTBEE_ENABLE_AUDIO && FASTBEE_ENABLE_VOICE_CHAT
+    addApp("app-voice", "AI 语音", "app-local-audio", "voice");
+#endif
+    // Six pages use the existing More menu. The shortcut list is capped at five.
+    bottomNav.clear();
+    for (const char* id : {"apps", "desk", "health", "display", "media"}) bottomNav.add(id);
 #endif
 #else
     JsonArray overview = addPage("overview", "首页");
@@ -1427,11 +1456,16 @@ bool ScreenPanelManager::validateConfig(JsonVariantConst submitted,
     const char* const settingKeys[] = {"brightnessPercent", "idleSleepSeconds", "homePageId",
                                        "themeId", "background", "palette", "allowSystemRestart",
                                        "touchBeepEnabled", "controlConfirmIdleSeconds",
-                                       "bottomNavPageIds"};
+                                       "bottomNavPageIds", "compactNavigation"};
     if (!onlyKeys(settings, settingKeys, "config.settings", error)) return false;
     int brightness = 70;
     int sleepSeconds = 120;
     int confirmIdleSeconds = 60;
+    if (!settings["compactNavigation"].isNull() && !settings["compactNavigation"].is<bool>()) {
+        error = "config.settings.compactNavigation must be boolean";
+        return false;
+    }
+    const bool compactNavigation = settings["compactNavigation"] | false;
     if (!readBoundedInt(settings["brightnessPercent"], 0, 100, 70, brightness,
                         "config.settings.brightnessPercent", error) ||
         !readBoundedInt(settings["idleSleepSeconds"], 0, 86400, 120, sleepSeconds,
@@ -1490,6 +1524,8 @@ bool ScreenPanelManager::validateConfig(JsonVariantConst submitted,
     if (!normalizePanelPalette(settings, normalizedSettings, "config.settings", error)) return false;
     normalizedSettings["background"]["presetId"] = backgroundPreset;
     normalizedSettings["allowSystemRestart"] = settings["allowSystemRestart"] | false;
+    // Omit the opt-in on ordinary documents, including legacy round trips.
+    if (compactNavigation) normalizedSettings["compactNavigation"] = true;
 
     if (!root["pages"].is<JsonArrayConst>()) {
         error = "config.pages must be an array";
@@ -1994,6 +2030,13 @@ bool ScreenPanelManager::validateConfig(JsonVariantConst submitted,
     }
     JsonArray normalizedBottomNav = normalized["settings"]["bottomNavPageIds"].to<JsonArray>();
     JsonVariantConst submittedBottomNav = settings["bottomNavPageIds"];
+    if (compactNavigation && (!submittedBottomNav.is<JsonArrayConst>() ||
+                              !submittedBottomNav.size() || submittedBottomNav[0] != settings["homePageId"] ||
+                              (pageCount > ScreenPanelSnapshot::MAX_BOTTOM_NAV_PAGES &&
+                               submittedBottomNav.size() >= ScreenPanelSnapshot::MAX_BOTTOM_NAV_PAGES))) {
+        error = "compact bottomNavPageIds must start with home and leave space for more pages";
+        return false;
+    }
     if (submittedBottomNav.isNull() ||
         (submittedBottomNav.is<JsonArrayConst>() && submittedBottomNav.size() == 0)) {
         for (size_t i = 0; i < pageCount &&
@@ -2570,6 +2613,10 @@ void ScreenPanelManager::appendCapabilities(JsonObject out) const {
     FastBee::setFixedJsonField(out, "photoWidth", panelPhotoWidth());
 #endif
     FastBee::setFixedJsonField(out, "desktopEdit", FASTBEE_SCREEN_DESKTOP_EDIT != 0);
+    FastBee::setFixedJsonField(out, "compactNavigation", true);
+#if FASTBEE_ENABLE_VOICE_CHAT
+    FastBee::setFixedJsonField(out, "voiceChatCompiled", true);
+#endif
     FastBee::setFixedJsonField(out, "pixelArt", FASTBEE_ENABLE_SCREEN_UI != 0);
     FastBee::setFixedJsonField(out, "motorControls", FASTBEE_ENABLE_MODBUS != 0);
     FastBee::setFixedJsonField(out, "touchSettings", true);
@@ -2791,7 +2838,7 @@ void ScreenPanelManager::appendChoices(JsonArray out) const {
                     actionCapabilities.brightness, 70, "slider");
 #if FASTBEE_ENABLE_AUDIO
 #if FASTBEE_JC_V3_APP
-    addSystemAction("jc-snapshot", "本机拍照", false, actionCapabilities.displayReady && actionCapabilities.touchReady);
+    addSystemAction("jc-snapshot", "拍照与监控", false, actionCapabilities.displayReady && actionCapabilities.touchReady);
 #endif
 #if FASTBEE_BOARD_OSPTEK_4PRO || FASTBEE_JC_V3_APP
     addSystemAction("volume", "临时音量", false,
@@ -3165,6 +3212,7 @@ bool ScreenPanelManager::getSnapshotImpl(ScreenPanelSnapshot& out,
         copyText(out.backgroundPresetId,
                  cache._layout["settings"]["background"]["presetId"] | "solid");
         out.bottomNavCount = 0;
+        out.compactNavigation = cache._layout["settings"]["compactNavigation"] | false;
         const JsonArrayConst bottomNavIds =
             cache._layout["settings"]["bottomNavPageIds"].as<JsonArrayConst>();
         for (JsonVariantConst nav : bottomNavIds) {

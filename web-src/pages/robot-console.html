@@ -10,9 +10,10 @@
     #robot-page :focus-visible {outline:3px solid var(--primary-hover);outline-offset:2px}
     #robot-page .rb-line {display:flex;align-items:center;gap:6px;flex-wrap:wrap}
     #robot-page .rb-row {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,128px),1fr));gap:8px}
-    #robot-page nav {margin:6px 0;display:flex;gap:6px;scroll-margin-top:88px}
-    #robot-page nav button {flex:1}
-    #robot-page :is(section,details) {padding:12px;background:var(--bg-card);border-radius:12px}
+    #robot-page nav {margin:12px 0;display:flex;gap:6px;scroll-margin-top:88px}
+    #robot-page nav button {flex:1;border:0}
+    #robot-page nav button[aria-pressed=true] {color:var(--primary);background:var(--primary-light)}
+    #robot-page :is(section,details) {padding:16px;background:var(--bg-card);border-radius:12px;border:1px solid var(--border-secondary)}
     #robot-page :is(p,h3,fieldset,details,.rb-row) {margin:6px 0}
     #robot-page :is(input,select) {display:block;width:100%;padding:6px;border:1px solid var(--border);background:var(--bg-input);color:var(--text-primary)}
     #robot-page fieldset {min-width:0;padding:8px;border:1px solid var(--border);border-radius:10px}
@@ -153,7 +154,7 @@
   <section id="rb-manage" hidden aria-label="管理">
     <div class="rb-line">
       <button type="button" id="rb-features">功能配置</button>
-      <button type="button" id="rb-peripheral">外设配置</button>
+      <button type="button" id="rb-peripheral">外设管理</button>
       <button type="button" id="rb-reload">重读配置</button>
     </div>
     <p id="rb-edit"></p>

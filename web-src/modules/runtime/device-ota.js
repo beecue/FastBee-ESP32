@@ -49,6 +49,8 @@
             const root = getEl('ota-upload-form');
             if (root && root._otaBound) return;
             if (root) root._otaBound = true;
+            // 页面初次挂载时等待当前设备的能力回读。
+            this._otaSupported = false;
             this._otaConfigLoaded = false;
             const configForm = getEl('ota-config-form');
             if (configForm) configForm.addEventListener('submit', (e) => {
@@ -106,9 +108,13 @@
                     const caps = (res && res.success && res.data) ? res.data : null;
                     const supported = !!caps && caps.ota === true;
                     if (caps && typeof caps.ota === 'boolean') this._applyOtaCapability(supported);
+                    else this._updateOtaStatusUI(null);
                     return supported;
                 })
-                .catch(() => false);
+                .catch(() => {
+                    if (this._otaActive(epoch)) this._updateOtaStatusUI(null);
+                    return false;
+                });
 
             // 固件信息：当前版本、Flash 总量、可升级空间
             getter('/api/system/info')
@@ -242,10 +248,11 @@
                 .then(res => {
                     if (!this._otaActive(epoch)) return;
                     const body = (res && res.success && res.data) ? res.data : null;
-                    if (body) this._updateOtaStatusUI(body);
+                    this._updateOtaStatusUI(body);
                 })
                 .catch(err => {
                     if (typeof window.isPageAbortError === 'function' && window.isPageAbortError(err)) return;
+                    if (this._otaActive(epoch)) this._updateOtaStatusUI(null);
                 });
         },
 
@@ -298,6 +305,7 @@
             }
             const fileInput = getEl('ota-file');
             if (fileInput) fileInput.disabled = !this._otaSupported;
+            if (!this._otaSupported) this._updateOtaStatusUI(null, '不支持');
             const urlInput = getEl('ota-url');
             if (urlInput) urlInput.disabled = !this._otaSupported || !this._otaNetworkOnline;
             this._updateButtonStates();
@@ -478,10 +486,13 @@
             }
         },
 
-        _updateOtaStatusUI(body) {
+        _updateOtaStatusUI(body, unavailable = '状态未知') {
             const badge = getEl('ota-status-badge');
             if (badge) {
-                if (body.in_progress) {
+                if (!body) {
+                    badge.className = 'status-badge status-detecting';
+                    badge.textContent = unavailable;
+                } else if (body.in_progress) {
                     badge.className = 'status-badge status-connecting';
                     badge.textContent = '升级中';
                 } else if (body.error) {
@@ -495,7 +506,7 @@
                     badge.textContent = '就绪';
                 }
             }
-            this._updateProgressBar(body);
+            if (body) this._updateProgressBar(body);
         },
 
         /**

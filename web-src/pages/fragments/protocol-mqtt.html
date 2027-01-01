@@ -18,20 +18,20 @@
             <span class="mqtt-status-label">重连次数</span>
             <span id="mqtt-status-reconnects" class="mqtt-status-value fb-skeleton-text" aria-label="检测中"></span>
         </div>
-        <div class="mqtt-status-row">
-            <span class="mqtt-status-label">本地上报队列</span>
-            <span id="mqtt-status-report-queue" class="mqtt-status-value">未确认</span>
-        </div>
         <div class="mqtt-status-row mqtt-status-reason-row">
             <span class="mqtt-status-label">最近失败原因</span>
             <span id="mqtt-status-reason" class="mqtt-status-value fb-skeleton-text" aria-label="检测中"></span>
         </div>
+        <details class="mqtt-queue">
+            <summary><span class="mqtt-status-label">本地上报队列</span> <span id="mqtt-queue-summary">未确认</span></summary>
+            <span id="mqtt-status-report-queue" class="mqtt-status-value">未确认</span>
+        </details>
     </div>
     <div class="config-form-grid fb-mb-3 fb-pb-3 fb-border-bottom">
         <div class="config-form-column">
             <div class="fb-form-group fb-mb-0">
                 <label class="fb-checkbox fb-m-0 fb-font-medium">
-                    <input type="checkbox" id="mqtt-enabled" checked> <span>启用MQTT</span>
+                    <input type="checkbox" id="mqtt-enabled" checked> <span>启用 MQTT</span>
                 </label>
             </div>
         </div>
@@ -43,46 +43,28 @@
             </div>
         </div>
     </div>
+    <h4 class="u-title-indigo">连接与认证</h4>
     <div class="config-form-grid">
         <div class="config-form-column">
             <div class="fb-form-group">
-                <label>MQTT Broker</label>
+                <label for="mqtt-broker">服务器地址</label>
                 <div style="display:flex;gap:0.4em;align-items:stretch;">
-                    <select id="mqtt-scheme" style="width:6.5em;flex-shrink:0;">
+                    <select id="mqtt-scheme" aria-label="连接协议" style="width:6.5em;flex-shrink:0;">
                         <option value="mqtt">MQTT</option>
                         <option value="mqtts">MQTTS</option>
                     </select>
-                    <input type="text" id="mqtt-broker" class=""
+                    <input type="text" id="mqtt-broker" placeholder="域名或 IP 地址"
                         value="" style="flex:1;min-width:0;">
                 </div>
             </div>
-
-
+            <div class="fb-form-group">
+                <label for="mqtt-port">端口</label>
+                <input type="number" id="mqtt-port" value="1883" min="1" max="65535">
+            </div>
             <div class="fb-form-group">
                 <label for="mqtt-client-id">客户端ID</label>
                 <input type="text" id="mqtt-client-id" class=""
                     value="" placeholder="自动生成或手动填写">
-            </div>
-
-            <div class="fb-form-group">
-                <label for="mqtt-username">用户名</label>
-                <input type="text" id="mqtt-username" class=""
-                    value="" placeholder="输入用户名">
-            </div>
-
-            <div class="fb-form-group">
-                <label for="mqtt-secret">产品秘钥</label>
-                <input type="password" id="mqtt-secret" class=""
-                    value="" placeholder="AES加密用16字节密钥">
-            </div>
-
-        </div>
-
-        <div class="config-form-column">
-            <div class="fb-form-group">
-                <label for="mqtt-port">端口</label>
-                <input type="number" id="mqtt-port" class=""
-                    value="1883" min="1" max="65535">
             </div>
 
             <div class="fb-form-group">
@@ -92,7 +74,12 @@
                     <option value="1">加密认证</option>
                 </select>
             </div>
-
+        </div>
+        <div class="config-form-column">
+            <div class="fb-form-group">
+                <label for="mqtt-username">用户名</label>
+                <input type="text" id="mqtt-username" value="" placeholder="输入用户名">
+            </div>
             <div class="fb-form-group">
                 <label for="mqtt-password">密码</label>
                 <input type="password" id="mqtt-password" class=""
@@ -100,8 +87,12 @@
             </div>
 
             <div class="fb-form-group">
+                <label for="mqtt-secret">产品密钥</label>
+                <input type="password" id="mqtt-secret" value="" placeholder="AES 加密用 16 字节密钥">
+            </div>
+            <div class="fb-form-group">
                 <label for="mqtt-auth-code">授权码</label>
-                <input type="text" id="mqtt-auth-code" class=""
+                <input type="password" id="mqtt-auth-code" class=""
                     placeholder="可选">
             </div>
         </div>

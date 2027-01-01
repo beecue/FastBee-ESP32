@@ -33,7 +33,7 @@
 #define FASTBEE_ENABLE_AI 0
 #endif
 
-// Only the dedicated panel build supplies a codec, amplifier and reserved pins.
+// Only the dedicated panel builds supply a codec, amplifier and reserved pins.
 // A voice trial additionally requires a live enterprise pairing handoff.
 #ifndef FASTBEE_ENABLE_AUDIO
 #define FASTBEE_ENABLE_AUDIO 0
@@ -50,8 +50,8 @@
 #if FASTBEE_ENABLE_AUDIO && !defined(UNIT_TEST)
 #include "core/ChipConfig.h"
 #if FASTBEE_BOARD_JC1060P470C && CHIP_IS_ESP32P4
-#if FASTBEE_ENABLE_VOICE_CHAT
-#error "JC1060 offline audio does not authorize a remote voice session"
+#if FASTBEE_ENABLE_VOICE_CHAT && !FASTBEE_JC_V3_APP
+#error "JC1060 voice requires the V3 application, never the offline probe"
 #endif
 #elif !FASTBEE_BOARD_OSPTEK_4PRO || !CHIP_IS_ESP32S3
 #error "Audio requires the ESP32-S3 OSPTEK 4 Pro board profile"
@@ -85,6 +85,12 @@
 #endif
 #ifndef FASTBEE_ENABLE_RGB_800X480
 #define FASTBEE_ENABLE_RGB_800X480 (FASTBEE_GENERIC_S3_DISPLAY && FASTBEE_USE_PSRAM)
+#endif
+#ifndef FASTBEE_JC_V3_GB
+#define FASTBEE_JC_V3_GB 0
+#endif
+#if FASTBEE_JC_V3_GB && (!FASTBEE_JC_V3_APP || FASTBEE_ENABLE_CAMERA || !FASTBEE_ENABLE_SCREEN_PANEL)
+#error "Native JC video requires the V3 screen and exclusive ownership of its CSI camera"
 #endif
 #ifndef FASTBEE_JC_V3_APP
 #define FASTBEE_JC_V3_APP 0
@@ -640,6 +646,14 @@
  */
 #ifndef FASTBEE_USE_PSRAM
 #define FASTBEE_USE_PSRAM 1
+#endif
+
+#if FASTBEE_JC_V3_APP && FASTBEE_ENABLE_VOICE_CHAT && !defined(UNIT_TEST)
+#if !FASTBEE_USE_PSRAM || !defined(BOARD_HAS_PSRAM) || !FASTBEE_ENABLE_MCP_CONFIG || \
+    !FASTBEE_ENABLE_WEB_SERVER || !FASTBEE_ENABLE_WEB_API || !FASTBEE_ENABLE_WEB_STATIC || \
+    !FASTBEE_ENABLE_AUTH || !FASTBEE_ENABLE_SESSION || FASTBEE_BOARD_OSPTEK_4PRO
+#error "JC V3 voice requires PSRAM and authenticated MCP pairing on the dedicated panel"
+#endif
 #endif
 
 // Both renderers share the same bounded image and local editing path.

@@ -14,6 +14,7 @@
     var PAIRING_MESSAGE_TYPE = 'fastbee.device-ai.pairing.v1';
     var pairingCode = '';
     var pairingDeadline = 0;
+    var registeredExpiry = 0;
     var pairingBusy = false;
     var pairingGeneration = 0;
     var pairingTickTimer = null;
@@ -217,7 +218,9 @@
             !binding ? '设备状态未知，请刷新状态核对。' :
             binding.pending ? '正在核验绑定，稍后可刷新状态。' :
             bound ? (!voiceAvailable ? '本机已绑定。请先启用音频和 AI 语音助手。' :
-                binding.failed ? '本机已绑定。上次对话失败，请联网后在触屏重试。' :
+                binding.failed ? (binding.speech?.reason === 'NETWORK' ?
+                    '本机已绑定。上次对话失败，请联网后在触屏重试。' :
+                    '本机已绑定。上次对话失败，请在设备屏幕查看结果。') :
                 wake?.handsFree ? '本机已绑定，免提已开启。每次提问前请先说唤醒词。' :
                 '本机已绑定，可关闭网页。进入触屏「语音对话」，按住说话，松开发送。免提需在触屏确认。') :
             binding.failed ? '本机未绑定，请检查网络及云端授权。' :
@@ -338,6 +341,26 @@
         if (fields) fields.open = false;
         clearEnterpriseFields();
     }
+    function enterpriseSession(status) {
+        return status.paired === true && status.selfService === false && status.sessionExpiresAt > Date.now();
+    }
+    function syncGrant(status) {
+        if (!pairingCode) return;
+        // Older servers provide no grant identity. Do not infer redemption from connectivity.
+        var state = registeredExpiry && registeredExpiry === status.pairingCodeExpiresAt
+            ? status.pairingCodeStatus : '';
+        var message = state === 'REDEEMED' ? '配对码已使用。请保持本页打开。'
+            : state === 'LOCKED' ? '配对码已锁定。请更新配对码。'
+            : state === 'EXPIRED' || Date.now() >= pairingDeadline ? '配对码已过期。请更新配对码。'
+            : !status.paired || enterpriseSession(status) || connectorServiceChanged(status) ||
+                status.sessionExpiresAt <= Date.now() ? '配对会话已变更。请重新配对。' : '';
+        if (!message) return;
+        pairingCode = '';
+        pairingDeadline = registeredExpiry = 0;
+        clearPairingTimers();
+        renderPairing();
+        setPairingStatus(message, state !== 'REDEEMED');
+    }
     function syncOnlineEntry() {
         var status = connectorStatusSnapshot();
         syncVoice(status);
@@ -371,12 +394,15 @@
         var disconnect = byId('ai-mcp-disconnect');
         if (disconnect) disconnect.classList.toggle('is-hidden', !paired);
         var refresh = byId('ai-pairing-refresh');
-        if (refresh) refresh.disabled = serviceChanged || pairingBusy;
+        var enterprise = enterpriseSession(status);
+        if (refresh) refresh.disabled = serviceChanged || pairingBusy || enterprise;
+        syncGrant(status);
+        if (enterprise) setPairingStatus('当前为企业会话。切换到个人配对前请先断开。');
         var heartbeatError = /^[A-Z][A-Z0-9_]{1,63}$/.test(status.lastHeartbeatError || '')
             ? status.lastHeartbeatError : '';
         var heartbeatFailed = paired && !!heartbeatError;
         var heartbeatConfirmed = paired && status.running === true && !heartbeatFailed &&
-            status.lastHeartbeatAt > 0 && Date.now() - status.lastHeartbeatAt <= 90000;
+            status.lastHeartbeatAt > 0 && status.lastHeartbeatAt <= Date.now() && Date.now() - status.lastHeartbeatAt <= 90000;
         var title = byId('ai-online-title');
         if (title) {
             title.textContent = !available ? 'MCP 配置不可用'
@@ -400,7 +426,9 @@
                 : unreachable ? '请检查设备供电和局域网连接，恢复后再试。'
                 : paired && status.running !== true ? selfService ? '连接器未运行，请恢复当前会话；页面打开期间会自动保持后台连接。'
                 : '连接器未运行。请恢复当前会话；需要切换页面时显式允许后台保持连接。'
-                : paired ? '通过在线助手对话和管理当前设备。打开页面后，如未自动连接，请使用下方配对码完成验证。'
+                : enterprise ? '企业设备请从管理后台进入对话。请保持本页打开。'
+                : paired && !heartbeatConfirmed ? '正在等待云端心跳。请保持本页打开。'
+                : paired ? '请保持本页打开。返回初始化向导或在线助手填写设备编号和配对码。'
                 /* mcp-voice:start */
                 : binding && binding.bound ? '触屏对话无需网页连接。如需在线助手，点击下方“更新配对码”。'
                 /* mcp-voice:end */
@@ -437,6 +465,7 @@
     function sendPairingHandoff(deviceId) {
         var handoff = pairingHandoff;
         if (!handoff || leaving) return false;
+        syncGrant(connectorStatusSnapshot());
         if (!pairingCode || !pairingDeadline || Date.now() >= pairingDeadline) {
             setPairingStatus('配对码尚未登记成功；请先更新配对码再打开在线助手。', true);
             return false;
@@ -532,17 +561,20 @@
         clearPairingTimers();
         if (!pairingCode || !pairingDeadline) return;
         pairingTickTimer = setInterval(function () {
-            if (!leaving) updatePairingCountdown();
+            if (!leaving) {
+                syncGrant(connectorStatusSnapshot());
+                updatePairingCountdown();
+            }
         }, 1000);
         pairingExpireTimer = setTimeout(function () {
             pairingExpireTimer = null;
-            if (leaving || document.hidden) return;
-            refreshPairingCode();
+            if (!leaving) syncGrant(connectorStatusSnapshot());
         }, Math.max(0, pairingDeadline - Date.now()));
     }
     function refreshPairingCode() {
         if (!byId('ai-pairing-code')) return Promise.resolve(false);
-        if (pairingBusy) return Promise.resolve(false);
+        var current = connectorStatusSnapshot();
+        if (pairingBusy || enterpriseSession(current) || connectorServiceChanged(current)) return Promise.resolve(false);
         if (!pairingSupported()) {
             setPairingStatus('连接器模块未加载，无法登记配对码。', true);
             return Promise.resolve(false);
@@ -567,6 +599,7 @@
             }
             var code = data.code;
             var status = connectorStatusSnapshot();
+            if (enterpriseSession(status) || connectorServiceChanged(status)) return false;
             var sessionValid = status.paired === true && !!status.deviceId &&
                 status.sessionExpiresAt > Date.now() && !connectorServiceChanged(status);
             if (status.paired === true && !sessionValid && typeof FastBeeAiMcpConnector.revoke === 'function') {
@@ -577,19 +610,21 @@
                     if (!registered || registered.ok !== true) {
                         throw new Error((registered && registered.error) || 'PAIRING_CODE_REJECTED');
                     }
-                    return true;
+                    return registered.expiresAt;
                 })
                 : FastBeeAiMcpConnector.pairDeviceGenerated(cloudBase, code).then(function (paired) {
                     if (!paired || paired.ok !== true) {
                         throw new Error((paired && paired.error) || 'MCP_PAIR_FAILED');
                     }
+                    if (generation !== pairingGeneration || leaving) return false;
                     FastBeeAiMcpConnector.start();
-                    return true;
+                    return paired.pairingCodeExpiresAt;
                 });
-            return registration.then(function () {
+            return registration.then(function (until) {
                 if (generation !== pairingGeneration || leaving) return false;
                 pairingCode = code;
-                pairingDeadline = Date.now() + PAIRING_CODE_TTL_MS;
+                registeredExpiry = Number.isSafeInteger(until) && until > 0 ? until : 0;
+                pairingDeadline = registeredExpiry || Date.now() + PAIRING_CODE_TTL_MS;
                 setPairingStatus('');
                 setMcpState('MCP_READY', '');
                 renderPairing();
@@ -628,6 +663,8 @@
         refreshPairingCode();
     }
     function copyPairingCode() {
+        syncGrant(connectorStatusSnapshot());
+        if (!pairingCode || pairingBusy) return;
         copyText(pairingCode, '配对码已复制；仅本次在线连接有效。', '复制失败，请手动选择配对码复制。');
     }
     function copyDeviceId() {
@@ -636,9 +673,14 @@
     function copyText(text, successMessage, failureMessage) {
         if (!text) return;
         if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+            var generation = pairingGeneration;
+            function valid() {
+                return !leaving && generation === pairingGeneration &&
+                    (text === pairingCode && Date.now() < pairingDeadline || text === connectorStatusSnapshot().deviceId);
+            }
             navigator.clipboard.writeText(text).then(function () {
-                setPairingStatus(successMessage);
-            }, function () { fallbackCopyText(text, successMessage, failureMessage); });
+                if (valid()) setPairingStatus(successMessage);
+            }, function () { if (valid()) fallbackCopyText(text, successMessage, failureMessage); });
             return;
         }
         fallbackCopyText(text, successMessage, failureMessage);
@@ -830,9 +872,6 @@
             }
             syncOnlineEntry();
             updatePairingCountdown();
-            if (!leaving && pairingCode && pairingDeadline && !pairingBusy && Date.now() >= pairingDeadline) {
-                refreshPairingCode();
-            }
         };
         document.addEventListener('visibilitychange', visibilityHandler);
         if (connectorStatusHandler) window.removeEventListener('fastbee:mcp-connector-status', connectorStatusHandler);

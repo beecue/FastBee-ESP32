@@ -129,12 +129,13 @@ enum class ScreenRefresh { None, Cached, Capture };
 #if FASTBEE_SCREEN_WORKER_ISOLATION != 1
 ScreenRefresh nextRefresh(const ScreenPanelSnapshot& snapshot, uint32_t elapsed,
                           bool held, bool requested, bool forced, bool snapshotFailed,
-                          bool displayReady, bool animationDue) {
+                          bool displayReady, bool animationDue, bool editing = false) {
     if (held) return forced && displayReady ? ScreenRefresh::Cached : ScreenRefresh::None;
-    // A layout refresh or a scheduled sample takes priority over animation.
-    if (requested || (forced && !snapshotFailed && displayReady) ||
+    // A drag redraw only moves geometry. Keep sampling on the original
+    // schedule and give a concurrent layout change priority over the draft.
+    if (requested || (forced && !editing && !snapshotFailed && displayReady) ||
         elapsed >= snapshotIntervalMs(snapshot)) return ScreenRefresh::Capture;
-    if (animationDue && !snapshotFailed && displayReady) return ScreenRefresh::Cached;
+    if ((animationDue || (editing && forced)) && !snapshotFailed && displayReady) return ScreenRefresh::Cached;
     return ScreenRefresh::None;
 }
 #endif
@@ -308,6 +309,7 @@ uint32_t snapshotHash(const ScreenPanelSnapshot& snapshot,
     hash = hashBytes(hash, &snapshot.pageCount, sizeof(snapshot.pageCount));
     hash = hashBytes(hash, &snapshot.cardCount, sizeof(snapshot.cardCount));
     hash = hashBytes(hash, &snapshot.bottomNavCount, sizeof(snapshot.bottomNavCount));
+    hash = hashBytes(hash, &snapshot.compactNavigation, sizeof(snapshot.compactNavigation));
     hash = hashBytes(hash, snapshot.bottomNavPageIds.data(),
                      sizeof(snapshot.bottomNavPageIds));
     hash = hashBytes(hash, snapshot.themeId, sizeof(snapshot.themeId));
@@ -725,6 +727,12 @@ void handleTap(StripeRenderer& renderer, ScreenPanelSnapshot& snapshot,
     if (card.kind == ScreenCardKind::SYSTEM && !strcmp(card.systemActionId, "jc-snapshot")) {
         if (!runtimeState().refreshRequested.load(std::memory_order_acquire)) {
             const StripeRenderer::StillLayout layout(renderer.cardBounds(snapshot, card));
+#if FASTBEE_JC_V3_GB
+            if (renderer.gbShown()) {
+                if (screenRectContains(layout.other, x, y)) Camera::JcStill::gbCancel();
+                return;
+            }
+#endif
             Camera::JcStill::tap(layout.hit(x, y), snapshot.revision, snapshot.activePageIndex, now);
         }
         return;
@@ -793,6 +801,17 @@ void changePage(ScreenPanelSnapshot& snapshot, int direction) {
 // The snapshot contains every page's geometry. No extra device reads are
 // needed to find a voice card on a page that has not been opened yet.
 int voiceWakePage(const ScreenPanelSnapshot& panel, const StripeRenderer& renderer) {
+#if FASTBEE_JC_V3_APP
+    // A trained wake listener owns RX even without a turn. Yield it when
+    // entering a camera page so a tap need not race the listener's shutdown.
+    if (panel.activePageIndex < panel.pageCount) {
+        const auto& active = panel.pages[panel.activePageIndex];
+        for (size_t j = active.firstCard; j < active.firstCard + active.cardCount && j < panel.cardCount; ++j) {
+            const auto& card = panel.cards[j];
+            if (card.kind == ScreenCardKind::SYSTEM && !strcmp(card.systemActionId, "jc-snapshot")) return -1;
+        }
+    }
+#endif
     int first = -1;
     for (uint8_t i = 0; i < panel.pageCount; ++i) {
         const auto& page = panel.pages[i];
@@ -1142,7 +1161,6 @@ void runScreenTask() {
     VoicePanelControl voiceControl;
     auto invalidateTurn = [&]() {
         voiceControl.ticket = 0;
-        localAudio.resetVoiceControls();
         wakeRevision = 0;
         handsRevision = 0;
         handsDisplayed = false;
@@ -1150,6 +1168,13 @@ void runScreenTask() {
         localAudio.cancelHandsFree();
         voiceTurnRevision = displayedTicket = 0;
         if (const auto ticket = localAudio.pendingVoiceChoice()) localAudio.finishVoiceChoice(ticket, false);
+#if FASTBEE_JC_V3_APP
+        // The incoming page can have its own voice card. Hide the old one
+        // first to cancel late replies and clear its local control grants.
+        localAudio.setVoiceCardVisible(false);
+#else
+        localAudio.resetVoiceControls();
+#endif
     };
 #endif
 #endif
@@ -1198,6 +1223,9 @@ void runScreenTask() {
         }
 #endif
         if (strcmp(card.systemActionId, "brightness")) return;
+#if FASTBEE_JC_V3_GB
+        if (!value) Camera::JcStill::gbCancel();
+#endif
         if (device.display()->setBrightness(value)) {
             appliedBrightness = value;
             card.numericValue = value;
@@ -1293,9 +1321,31 @@ void runScreenTask() {
 #endif
     while (!state.stopRequested.load(std::memory_order_acquire)) {
         const uint32_t now = millis();
+#if FASTBEE_JC_V3_GB
+        if (Camera::JcStill::gbAllowed()) {
+            if (renderRetryPending || !device.touch() || !device.touch()->ready() ||
+                device.touchError().length()) {
+                Camera::JcStill::gbCancel();
+            } else if (sleeping) {
+                const auto level = brightnessOverridden ? appliedBrightness : snapshot->brightnessPercent;
+                if (!level || !device.display()->setBrightness(level) || !device.display()->setSleep(false)) {
+                    Camera::JcStill::gbCancel();
+                } else {
+                    appliedBrightness = level;
+                    sleeping = false;
+                    lastInteractionMs = now;
+                    renderer.invalidate();
+                    forceRender = true;
+                    updateRuntimeState(true, false, snapshotBytes + renderer.bufferBytes() + framebufferBytes);
+                }
+            }
+        }
+#endif
 #if FASTBEE_JC_V3_APP
         if (Camera::JcStill::service(snapshot->revision, snapshot->activePageIndex, now,
-                sleeping || renderer.navigationOpen() || confirmationCardId[0] ||
+                sleeping || renderer.editing() || renderer.navigationOpen() || confirmationCardId[0] ||
+                renderRetryPending || snapshotRetryPending || !device.touch() || !device.touch()->ready() ||
+                device.touchError().length() ||
                 state.refreshRequested.load(std::memory_order_acquire))) forceRender = true;
 #endif
 #if FASTBEE_ENABLE_SD_BACKGROUND
@@ -1323,6 +1373,9 @@ void runScreenTask() {
 #endif
             // Never complete a gesture or a pending confirmation across a
             // controller failure/reinitialization. Only the screen task owns I/O.
+#if FASTBEE_SCREEN_DESKTOP_EDIT
+            renderer.editor.interrupt();
+#endif
             gesture = TouchGesture{};
             gesture.suppressUntilRelease = true;
             renderer.setPressed(nullptr);
@@ -1381,6 +1434,9 @@ void runScreenTask() {
                 } else {
                     applied = true;
                 }
+#if FASTBEE_JC_V3_GB
+                if (!pendingValue) Camera::JcStill::gbCancel();
+#endif
                 if (applied) applied = device.display()->setBrightness(pendingValue);
                 if (applied) {
                     appliedBrightness = pendingValue;
@@ -1394,6 +1450,9 @@ void runScreenTask() {
                 }
             } else if (pendingAction == ScreenSystemAction::SLEEP &&
                        caps.sleep && device.touch() && device.touch()->ready()) {
+#if FASTBEE_JC_V3_GB
+                Camera::JcStill::gbCancel();
+#endif
                 // A sleep tap is intentionally silent.  Clear any earlier
                 // feedback pulse before blanking the backlight so a failed
                 // or delayed I2C write cannot leave the buzzer latched while
@@ -1409,10 +1468,14 @@ void runScreenTask() {
 #endif
                 applied = device.display()->setSleep(true);
 #if FASTBEE_JC_V3_APP
+                if (applied) Camera::JcStill::presented(snapshot->revision, snapshot->activePageIndex, false);
                 Serial.printf("JC_V3_SLEEP_APPLY ok=%u\n", unsigned(applied));
 #endif
                 if (applied) {
                     sleeping = true;
+#if FASTBEE_SCREEN_DESKTOP_EDIT
+                    renderer.editor.interrupt();
+#endif
 #if FASTBEE_SCREEN_LVGL
                     renderer.pollDesktop(now, true);
 #endif
@@ -1457,22 +1520,6 @@ void runScreenTask() {
 #endif
 #if FASTBEE_SCREEN_DESKTOP_EDIT
         auto& editor = renderer.editor;
-        if (editor.pending()) {
-            const auto result = ScreenPanelManager::instance().editResult();
-            if (result == EditResult::Saved) {
-                // Keep consuming input until the committed snapshot replaces
-                // the old hit targets, including a contact held across save.
-                if (snapshot->revision != editor.revision) {
-                    gesture.suppressUntilRelease = editor.down;
-                    editor = DesktopEditor{};
-                    forceRender = true;
-                }
-            } else if (result != EditResult::Pending) {
-                editor.result = result;
-                editor.presented = false;
-                forceRender = true;
-            }
-        }
 #endif
         ITouchBackend* touch = device.touch();
         TouchPoint point;
@@ -1508,6 +1555,17 @@ void runScreenTask() {
             // Consume the entire contact, including a lift after recovery.
             if (!sleeping && (snapshotRetryPending || renderRetryPending) &&
                 (point.pressed || gesture.down)) point.cancelled = true;
+#if FASTBEE_JC_V3_GB
+            // Consume the whole contact before the editor, microphone, hold
+            // controls or an ordinary card behind the stop target can see it.
+            if (!sleeping && !gesture.down && !gesture.suppressUntilRelease &&
+                point.pressed && !point.cancelled && renderer.gbStopHit(point.x, point.y)) {
+                Camera::JcStill::gbCancel();
+                gesture.suppressUntilRelease = true;
+                renderer.setPressed(nullptr);
+                forceRender = true;
+            }
+#endif
 #if SCREEN_HAS_ROBOT_HOLD
             // Only an actual, current physical hit on the rendered action
             // button may request this port. Never route its lift as a tap.
@@ -1541,14 +1599,15 @@ void runScreenTask() {
                 // Own the whole contact before mic, repeat, slider, swipe and
                 // action dispatch. A cancelled sample can never commit a drop.
                 const int hit = renderer.editHit(*snapshot, point.x, point.y);
-                // Controllers report the final sampled coordinates on release.
-                // A missing drag sample must not turn a slide off Save into a tap.
-                if (!point.pressed && editor.contact != hit) editor.contact = DesktopEditor::NO_ICON;
                 if (!editor.pending() && !editor.conflict() &&
                     !editor.current(snapshot->revision, snapshot->activePageIndex)) editor.invalidate();
-                const bool cancel = point.cancelled || renderedFaultFlags || renderRetryPending;
-                const bool redraw = point.pressed && !cancel && renderer.dragEdit(*snapshot, point.x, point.y, hit, now);
-                if (editor.input(point.pressed, hit, cancel)) {
+                const bool cancel = point.cancelled || renderedFaultFlags || renderRetryPending || snapshotRetryPending ||
+                    state.refreshRequested.load(std::memory_order_acquire);
+                // All backends report the last sampled point on lift. Include
+                // that position even when no new preview frame was due.
+                const bool redraw = !cancel && (point.pressed || editor.dragging) &&
+                    renderer.dragEdit(*snapshot, point.x, point.y, hit, now);
+                if (editor.input(point.pressed, hit, cancel, point.x, point.y, now)) {
                     const AppSwap move{editor.revision, static_cast<uint8_t>(editor.page),
                         static_cast<uint8_t>(editor.source), editor.positioned ? AppSwap::PLACE : static_cast<uint8_t>(editor.target),
                         editor.x, editor.y};
@@ -1556,7 +1615,7 @@ void runScreenTask() {
                     if (!ScreenPanelManager::instance().queueSetting("", 0, reason, &move))
                         editor.result = EditResult::Failed;
                 }
-                if (cancel) gesture.suppressUntilRelease = true;
+                if (cancel) gesture.suppressUntilRelease = point.pressed || point.cancelled;
                 if (cancel || redraw || !point.pressed) forceRender = true;
             } else
 #endif
@@ -1589,7 +1648,7 @@ void runScreenTask() {
             if (firstContact && !gesture.down && !renderRetryPending && audioHit >= 0 &&
                 !strcmp(snapshot->cards[audioHit].systemActionId, "voice-chat")) {
                 const auto bounds = renderer.cardBounds(*snapshot, snapshot->cards[audioHit]);
-                const bool stop = renderer.speaking() &&
+                const bool stop = renderer.voiceCanStop() &&
                     renderer.actionHitTest(*snapshot, snapshot->cards[audioHit], point.x, point.y);
                 if (stop || renderer.voiceAnswerTap(bounds, point.x, point.y)) {
                     if (stop) localAudio.stopPlayback();
@@ -1600,6 +1659,9 @@ void runScreenTask() {
 #endif
             const bool onMic = !gesture.suppressUntilRelease && audioHit >= 0 &&
                 snapshot->cards[audioHit].kind == ScreenCardKind::SYSTEM &&
+#if FASTBEE_JC_V3_APP
+                !localAudio.cameraReserved() &&
+#endif
                 (!strcmp(snapshot->cards[audioHit].systemActionId, "local-audio")
 #if FASTBEE_ENABLE_VOICE_CHAT
                  || !strcmp(snapshot->cards[audioHit].systemActionId, "voice-chat")
@@ -1818,7 +1880,7 @@ void runScreenTask() {
                     !state.refreshRequested.load(std::memory_order_acquire)) {
                     const int icon = renderer.editHit(*snapshot, gesture.startX, gesture.startY);
                     if (icon >= 0 && renderer.editHit(*snapshot, point.x, point.y) == icon) {
-                        editor.begin(snapshot->revision, snapshot->activePageIndex, icon, gesture.startX, gesture.startY);
+                        editor.begin(snapshot->revision, snapshot->activePageIndex, icon, point.x, point.y);
                         editor.lastDraw = now;
                         renderer.setPressed(nullptr);
                         gesture = TouchGesture{};
@@ -1879,6 +1941,12 @@ void runScreenTask() {
                     MIN_SWIPE_PX, renderer.width() / 7);
                 if (gesture.slider >= 0) {
                     applySlider(gesture.lastX, true);
+#if FASTBEE_SCREEN_DESKTOP_EDIT
+                } else if (!confirmationCardId[0] && duration >= DesktopEditor::HOLD_MS &&
+                           renderer.editHit(*snapshot, gesture.startX, gesture.startY) >= 0) {
+                    // A missed hold sample or movement before the hold was
+                    // recognised must not open the app or swipe to another page.
+#endif
                 } else if (!state.refreshRequested.load(std::memory_order_acquire) &&
                            gesture.revision == snapshot->revision && gesture.pageIndex == snapshot->activePageIndex &&
                            abs(dx) >= swipeThreshold && abs(dx) > abs(dy) * 3 / 2) {
@@ -1903,6 +1971,25 @@ void runScreenTask() {
             }
             }  // normal contacts outside the desktop editor
         }
+
+#if FASTBEE_SCREEN_DESKTOP_EDIT
+        // Poll first. A finger landing on the still-visible Save button
+        // during completion must never press the navigation tab behind it.
+        if (editor.pending()) {
+            const auto result = ScreenPanelManager::instance().editResult();
+            if (result == EditResult::Saved) {
+                if (snapshot->revision != editor.revision) {
+                    gesture.suppressUntilRelease |= editor.down;
+                    editor = DesktopEditor{};
+                    forceRender = true;
+                }
+            } else if (result != EditResult::Pending) {
+                editor.result = result;
+                editor.presented = false;
+                forceRender = true;
+            }
+        }
+#endif
 
         // Retry a touch wake after a short tap has already ended. A held
         // contact cannot restart the bounded budget after a permanent failure.
@@ -1979,6 +2066,10 @@ void runScreenTask() {
             forceRender = true;
         }
 #endif
+#if FASTBEE_JC_V3_GB
+        if (!sleeping && renderer.updateGbIndicator(now, gesture.down || gesture.suppressUntilRelease))
+            forceRender = true;
+#endif
         // Keep periodic and requested snapshots alive for revision wakes.
         if (sleeping) forceRender = false;
 #if FASTBEE_SCREEN_WORKER_ISOLATION == 1
@@ -1992,7 +2083,7 @@ void runScreenTask() {
 #endif
         const auto refresh = nextRefresh(*snapshot, now - lastSnapshotMs, gesture.down,
             requestedRefresh, forceRender, snapshotRetryPending,
-            !renderRetryPending || now - lastRenderAttemptMs >= 250U, animationDue);
+            !renderRetryPending || now - lastRenderAttemptMs >= 250U, animationDue, renderer.editing());
         const bool cached = refresh == ScreenRefresh::Cached;
         if (refresh != ScreenRefresh::None) {
             if (animationDue) forceRender = true;
@@ -2085,6 +2176,9 @@ void runScreenTask() {
                         if (!strcmp(card.systemActionId, "local-audio")) {
                             strlcpy(card.title, "本地录放，不上传", sizeof(card.title));
                             strlcpy(card.value, LocalAudioButton::label(localAudio), sizeof(card.value));
+#if FASTBEE_JC_V3_APP
+                            if (localAudio.cameraReserved()) strlcpy(card.value, "请先停止相机", sizeof(card.value));
+#endif
 #if FASTBEE_ENABLE_VOICE_CHAT
                             const auto wake = localAudio.wakeStatus();
                             if (wake.remainingMs)
@@ -2195,7 +2289,8 @@ void runScreenTask() {
                     renderer.clearVoice();
                 }
                 if (!gesture.down) localAudio.setVoiceCardVisible(voiceVisible && !sleeping && !renderer.editing() &&
-                    !renderer.navigationOpen() && !confirmationCardId[0] && device.touch() && device.touch()->ready());
+                    !renderer.navigationOpen() && !confirmationCardId[0] && device.touch() && device.touch()->ready() &&
+                    !renderRetryPending && !device.touchError().length());
                 const int destination = voiceWakePage(*snapshot, renderer);
                 const bool wakeEligible = destination >= 0 && !renderer.editing() && !gesture.down && !voiceTouchDown &&
                     !handsRevision && !renderer.navigationOpen() &&
@@ -2238,6 +2333,9 @@ void runScreenTask() {
                 idleSleepSeconds = snapshot->idleSleepSeconds;
                 if (!sleeping && !brightnessOverridden &&
                     appliedBrightness != snapshot->brightnessPercent) {
+#if FASTBEE_JC_V3_GB
+                    if (!snapshot->brightnessPercent) Camera::JcStill::gbCancel();
+#endif
                     if (device.display()->setBrightness(snapshot->brightnessPercent)) {
                         appliedBrightness = snapshot->brightnessPercent;
                     }
@@ -2276,6 +2374,9 @@ void runScreenTask() {
                     const int64_t renderStarted = esp_timer_get_time();
 #endif
                     if (!renderer.render(*snapshot, confirmationCardId, error, faultFlags)) {
+#if FASTBEE_JC_V3_GB
+                        Camera::JcStill::gbCancel();
+#endif
                         confirmationDisplayed = false;
 #if SCREEN_HAS_ROBOT_HOLD
                         shownRevision = 0;
@@ -2311,8 +2412,17 @@ void runScreenTask() {
                         shownPage = snapshot->activePageIndex;
 #endif
 #if FASTBEE_JC_V3_APP
+#if FASTBEE_JC_V3_GB
+                        if (faultFlags || !touch || !touch->ready() || !appliedBrightness ||
+                            appliedBrightness > 100 || state.stopRequested.load(std::memory_order_acquire))
+                            Camera::JcStill::gbCancel();
+                        else
+                            Camera::JcStill::gbPresented(renderer.gbShown());
+#endif
                         Camera::JcStill::presented(snapshot->revision, snapshot->activePageIndex,
-                            !faultFlags && !renderer.navigationOpen() && !confirmationCardId[0]);
+                            !faultFlags && !renderer.editing() && !renderer.navigationOpen() && !confirmationCardId[0] &&
+                            touch && touch->ready() && !state.refreshRequested.load(std::memory_order_acquire) &&
+                            !state.stopRequested.load(std::memory_order_acquire));
                         // A completed display transfer can include the touch fault banner.
                         // Preserve the stricter normal-page marker for acceptance.
                         if (!panelDrawn && snapshot->cardCount) {
@@ -2394,6 +2504,16 @@ void runScreenTask() {
             }
         }
 
+#if FASTBEE_SCREEN_DESKTOP_EDIT
+        if (editor.active() && (snapshotRetryPending || renderRetryPending)) {
+            // A failed transfer can fall between press and release without
+            // a single touch report during the fault. Disarm the old press.
+            gesture.suppressUntilRelease |= editor.down;
+            editor.input(false, DesktopEditor::NO_ICON, true);
+            editor.presented = false;
+        }
+#endif
+
         // A panel without touch has no local wake source. Keep it visible
         // instead of allowing the default idle timeout to black it permanently.
         const bool canWakeLocally = device.touch() && device.touch()->ready();
@@ -2415,6 +2535,9 @@ void runScreenTask() {
             // wake this panel. Keep the first page visible until a contact.
             !firstTouch &&
 #endif
+#if FASTBEE_JC_V3_GB
+            !Camera::JcStill::gbActive() &&
+#endif
             canWakeLocally && !sleeping && idleSleepSeconds > 0 &&
             now - lastInteractionMs >= idleSleepSeconds * 1000UL) {
 #if FASTBEE_ENABLE_AUDIO
@@ -2423,6 +2546,12 @@ void runScreenTask() {
 #endif
             if (device.display()->setSleep(true)) {
                 sleeping = true;
+#if FASTBEE_JC_V3_APP
+                Camera::JcStill::presented(snapshot->revision, snapshot->activePageIndex, false);
+#endif
+#if FASTBEE_SCREEN_DESKTOP_EDIT
+                renderer.editor.interrupt();
+#endif
 #if FASTBEE_SCREEN_LVGL
                 renderer.pollDesktop(now, true);
 #endif
@@ -2501,9 +2630,6 @@ void runScreenTask() {
 #endif
     AudioService::instance().cancel();
 #endif
-#if FASTBEE_JC_V3_APP
-    for (unsigned attempt = 0; attempt < 3 && !Camera::JcStill::close(); ++attempt) delay(10);
-#endif
     renderer.end();
     snapshot->~ScreenPanelSnapshot();
     heap_caps_free(snapshotMemory);
@@ -2526,6 +2652,23 @@ void screenTask(void*) {
                 runtimeState().systemActionCapabilities = {};
             }
         }
+#if FASTBEE_JC_V3_APP
+        // A failed standby or DMA teardown retains the camera's lease. Keep
+        // the bus and task alive until close confirms the last release.
+#if FASTBEE_JC_V3_GB
+        while (Camera::JcStill::gbActive()) {
+            Camera::JcStill::gbCancel();
+            vTaskDelay(pdMS_TO_TICKS(20));
+        }
+#endif
+        while (!Camera::JcStill::close()) {
+            {
+                StateLock lock;
+                if (lock.locked()) runtimeState().lastError = "CAMERA_CLEANUP_PENDING";
+            }
+            vTaskDelay(pdMS_TO_TICKS(500));
+        }
+#endif
 #if FASTBEE_ENABLE_SD_BACKGROUND
         // A blocked VFS call owns its lease until it returns. Preserve the
         // ordinary stop timeout and keep this task around as the only reaper.

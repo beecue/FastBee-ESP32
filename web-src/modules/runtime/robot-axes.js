@@ -187,6 +187,60 @@
     methods.openRobotAxes = openRobotAxes;
     /* ext:robotAxes:end */
 
+    /* ext:chassis:start */
+    // Keep the extra measurement fields out of the initial page and the saved axis settings.
+    methods.createRobotCalibrationForm = function(form, signal) {
+        const panel = document.createElement('details');
+        panel.id = 'rb-calibration';
+        panel.hidden = true;
+        form.before(panel);
+        signal.addEventListener('abort', () => panel.remove(), {once: true});
+        add(panel, 'summary', '轮径与轮距标定');
+        add(panel, 'p', '先核对轮序和方向。使用独立量具，直行和原地转向各做两次往返，记录每段终点减起点的差值。前进和左转为正，后退和右转为负。');
+        const reading = add(panel, 'p');
+        function runs(title) {
+            const group = add(panel, 'fieldset');
+            add(group, 'legend', title);
+            return ['正向 1', '反向 1', '正向 2', '反向 2'].map(direction => {
+                const row = add(group, 'div');
+                row.className = 'rb-row';
+                return ['里程计', '独立测量'].map(source => {
+                    const input = add(add(row, 'label', direction + ' · ' + source), 'input');
+                    input.type = 'number';
+                    input.step = 'any';
+                    input.autocomplete = 'off';
+                    return input;
+                });
+            });
+        }
+        const straight = runs('直行距离 (m)'), turns = runs('转向角度 (rad)');
+        const actions = add(panel, 'div');
+        actions.className = 'rb-line';
+        const estimate = add(actions, 'button', '试算轮径和轮距');
+        const apply = add(actions, 'button', '填入草案');
+        estimate.type = apply.type = 'button';
+        const result = add(panel, 'p');
+        result.setAttribute('role', 'status');
+        function values(rows) {
+            return rows.map((pair, i) => pair.map(field => {
+                const n = field.valueAsNumber;
+                if (!Number.isFinite(n) || Math.sign(n) !== (i % 2 ? -1 : 1)) {
+                    field.focus();
+                    throw {reason: '请逐段填写非零读数，核对正反方向'};
+                }
+                return n;
+            }));
+        }
+        function clear() {
+            for (const field of [...straight, ...turns].flat()) field.value = '';
+        }
+        function measurements() {
+            return {straight: values(straight), turns: values(turns)};
+        }
+        return {panel, reading, estimate, apply, result, clear, measurements};
+    };
+    /* ext:chassis:end */
+
     /* ext:robotBoard:start */
     // Compare against the board service's reference. No pin, polarity, ID or
     // measurement from this read-only panel is copied into an editable field.

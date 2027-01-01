@@ -99,6 +99,7 @@ public:
         _lightWrites = 0;
         _scanPixels = 0;
         _bootDark = false;
+        _rampFault = {};
 #endif
         if (const char* failure = initialize(config.rst == -1 && !FASTBEE_JC_V3_APP)) {
             String cleanup;
@@ -188,7 +189,15 @@ public:
     bool setBrightness(uint8_t percent) override {
         if (!_ready) return false;
         percent = normalizeBrightnessPercent(percent);
+#if FASTBEE_JC_V3_APP
+        const uint32_t writes = _lightWrites;
+#endif
         if (!_sleeping && _ramp && !writeLight(percent, _ramp)) return false;
+#if FASTBEE_JC_V3_APP
+        // An actual change during wake starts a new dwell interval. Repeated
+        // requests for the same duty must not keep postponing the next step.
+        if (_lightWrites != writes && _ramp < kSteps) markStep();
+#endif
         _brightness = percent;
         return true;
     }
@@ -212,10 +221,10 @@ public:
         // A completed image is required on wake just as at cold start.
         const bool restart = !sleeping && _ramp;
         if (!writeLight(_brightness, restart ? 1 : 0)) return false;
+        _rampFault = {};
         if (restart) {
             _ramp = 1;
-            _stepFrame = scanFrames.load(std::memory_order_relaxed);
-            _lastStep = millis();
+            markStep();
         }
 #else
         if (!writeLight(_brightness, sleeping ? 0 : _ramp)) return false;
@@ -226,16 +235,29 @@ public:
 
     void service(uint32_t now) override {
 #if FASTBEE_JC_V3_APP
-        const uint32_t elapsed = now - _lastScanMs;
-        if (_ready && elapsed >= 15000U && elapsed < 0x80000000U) {
-            const uint32_t frames = scanFrames.load(std::memory_order_relaxed);
-            // Scanout continues even on an idle page. Count pixels actually
-            // flushed by the UI separately, without adding work to the ISR.
-            Serial.printf("JC_V3_SCAN ms=%u frames=%u sleep=%u pixels=%u\n", unsigned(elapsed),
-                          unsigned(frames - _lastScanFrames), unsigned(_sleeping), unsigned(_scanPixels));
+        if (!_ready) return;
+        // Sample the existing ISR counter in the screen task. A long time
+        // between services and repeated observations of the same count are
+        // different signals. Neither measures physical light output.
+        const uint32_t sample = millis();
+        const uint32_t frames = scanFrames.load(std::memory_order_relaxed);
+        _window.taskGapMs = std::max(_window.taskGapMs, sample - _window.lastService);
+        _window.lastService = sample;
+        if (frames != _window.frames) {
+            _window.frames = frames;
+            _window.lastChange = sample;
+        } else {
+            _window.flatMs = std::max(_window.flatMs, sample - _window.lastChange);
+        }
+        const uint32_t elapsed = sample - _lastScanMs;
+        if (elapsed >= 15000U && elapsed < 0x80000000U) {
+            Serial.printf("JC_V3_SCAN ms=%u frames=%u sleep=%u pixels=%u taskGapMs=%u flatMs=%u\n",
+                          unsigned(elapsed), unsigned(frames - _lastScanFrames), unsigned(_sleeping),
+                          unsigned(_scanPixels), unsigned(_window.taskGapMs), unsigned(_window.flatMs));
             _scanPixels = 0;
             _lastScanFrames = frames;
-            _lastScanMs = now;
+            _lastScanMs = sample;
+            _window = {sample, sample, frames, 0, 0};
         }
         // After settling, a constant duty can outlive the clock's half-range.
         // Reject stale timestamps relative to the most recent report instead.
@@ -253,18 +275,47 @@ public:
             Serial.printf("JC_V3_LIGHT hz=%u level=%u duty=%u target=%u writes=%u sleep=%u ok=%u\n",
                           unsigned(hz), unsigned(_brightness), unsigned(actual), unsigned(_targetDuty),
                           unsigned(_lightWrites), unsigned(_sleeping), unsigned(match));
+            // Only a settled, matching controller readback confirms recovery.
+            if (_rampFault.reported && !_sleeping && match) {
+                reportRamp(now, "recovered");
+                _rampFault = {};
+            }
         }
 #endif
         if (!_ready || _sleeping || !_ramp || _ramp >= kSteps || now - _lastStep < 16U) return;
 #if FASTBEE_JC_V3_APP
         // A service timestamp can predate the transfer that started the ramp.
         // Advance at most once per completed scan, including on touch wake.
-        const uint32_t frame = scanFrames.load(std::memory_order_relaxed);
-        if (now - _lastStep >= 0x80000000U || frame == _stepFrame) return;
-        _stepFrame = frame;
-#endif
+        const uint32_t age = now - _lastStep;
+        if (age >= 0x80000000U) return;
+        if (frames == _stepFrame) {
+            if (age >= 1000U) {
+                reportRamp(now, "scan");
+                // Keep the elapsed time valid even during a prolonged stall.
+                // Any previous write backoff has already elapsed.
+                _lastStep = now - 1000U;
+            }
+            return;
+        }
+        if (age < _rampFault.retryMs) return;
+#else
         _lastStep = now;
-        if (writeLight(_brightness, _ramp + 1)) ++_ramp;
+#endif
+        const bool advanced = writeLight(_brightness, _ramp + 1);
+        if (advanced) ++_ramp;
+#if FASTBEE_JC_V3_APP
+        markStep();
+        if (advanced) {
+            _rampFault.retryMs = 0;
+        } else {
+            // Retry the same step at 250, 500, then 1000 ms while scans continue.
+            // Explicit sleep and teardown must always be able to blank immediately.
+            if (_rampFault.failures != UINT32_MAX) ++_rampFault.failures;
+            _rampFault.retryMs = _rampFault.retryMs ?
+                std::min<uint32_t>(1000U, 2U * _rampFault.retryMs) : 250U;
+            reportRamp(_lastStep, "write");
+        }
+#endif
     }
 
     bool pushPixels(uint16_t x, uint16_t y, uint16_t w, uint16_t h,
@@ -323,6 +374,26 @@ public:
 private:
     static constexpr uint8_t kSteps = 8;
 
+#if FASTBEE_JC_V3_APP
+    // The task timestamp and the last completed scan can both predate the
+    // LEDC transfer. Start dwell/backoff only after the attempt returns.
+    void markStep() {
+        _stepFrame = scanFrames.load(std::memory_order_relaxed);
+        _lastStep = millis();
+    }
+
+    void reportRamp(uint32_t now, const char* state) {
+        // A stalled ramp never reaches the normal steady-state LIGHT report.
+        if (_ramp < kSteps && _rampFault.reported && now - _rampFault.lastReport < 15000U) return;
+        _rampFault.reported = true;
+        _rampFault.lastReport = now;
+        const uint32_t duty = ownsLight() ? ledcRead(kLight) : 0;
+        Serial.printf("JC_V3_RAMP state=%s step=%u failures=%u level=%u duty=%u target=%u\n",
+                      state, unsigned(_ramp), unsigned(_rampFault.failures), unsigned(_brightness),
+                      unsigned(duty), unsigned(_targetDuty));
+    }
+#endif
+
     static bool syncRange(uint16_t* start, size_t pixels) {
         return esp_cache_msync(start, pixels * sizeof(uint16_t),
             ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED) == ESP_OK;
@@ -364,11 +435,14 @@ private:
         if (!_ramp && rows == total) {
 #if FASTBEE_JC_V3_APP
             if (_bootDark) return true;
-            _stepFrame = scanFrames.load(std::memory_order_relaxed);
 #endif
             if (!writeLight(_brightness, 1)) return false;
             _ramp = 1;
+#if FASTBEE_JC_V3_APP
+            markStep();
+#else
             _lastStep = millis();
+#endif
         }
         _rows = std::max(_rows, rows);
         return true;
@@ -482,6 +556,7 @@ private:
 #if FASTBEE_JC_V3_APP
         _lastScanFrames = scanFrames.load(std::memory_order_relaxed);
         _lastScanMs = millis();
+        _window = {_lastScanMs, _lastScanMs, _lastScanFrames, 0, 0};
 #endif
         return nullptr;
     }
@@ -496,6 +571,14 @@ private:
     uint32_t _targetDuty = 0, _lightWrites = 0, _lastLightWrite = 0, _lastLightReport = 0;
     uint32_t _lastScanFrames = 0, _lastScanMs = 0;
     uint32_t _stepFrame = 0, _scanPixels = 0;
+    struct {
+        uint32_t lastService, lastChange, frames, taskGapMs, flatMs;
+    } _window{};
+    struct {
+        uint32_t lastReport = 0, failures = 0;
+        uint16_t retryMs = 0;
+        bool reported = false;
+    } _rampFault;
     bool _lightChanged = false;
     bool _bootDark = false;
 #endif

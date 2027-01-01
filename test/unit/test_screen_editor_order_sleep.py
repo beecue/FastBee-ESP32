@@ -82,6 +82,52 @@ async function run(minified) {
  counts.push(listeners.size);
  const cancelled = {counts,ignoredOtherPointer,inactive:!m.pointer&&!m.orderPointer,
   unchanged:initial===JSON.stringify(h.sanitizeConfig(m.config))&&!m.undo.length};
+ const nav=(()=>{
+   const start=m.config;
+   const settings={homePageId:'b',bottomNavPageIds:['c','b','a','d','e'],compactNavigation:false};
+   m.config=h.normalizeConfig({settings,pages:['a','b','c','d','e'].map(id=>({id,cards:[]}))});
+   const wire=()=>h.sanitizeConfig(m.config).settings;
+   const legacy=wire();
+   m.capabilities.compactNavigation='true';
+   const gated=!app._spEditNav('remove','a')&&!m.undo.length;
+   m.capabilities.compactNavigation=true;
+   const node=dataset=>({dataset,classList:{add(){},remove(){}}});
+   function touch(kind,id,to,cancel=false) {
+     const el=node(kind==='nav'?{spPin:id}:{pageId:id});
+     const hit=node(to?{spPin:to}:{});
+     hit.closest=selector=>selector.includes('.sp-device-footer')||to&&selector==='[data-sp-pin]'?hit:null;
+     sandbox.document.elementFromPoint=()=>hit;
+     app._spOrderPointerDown({...pointer,pointerType:'touch',target:{closest:()=>el},clientX:12,clientY:12},kind,el);
+     const end={pointerId:5,clientX:116,clientY:18};
+     dispatchDocument('pointermove',end);
+     const type=cancel?'pointercancel':'pointerup';
+     dispatchDocument(type,{...end,type});
+   }
+   touch('nav','c','a',true);
+   const clean=!m.undo.length&&!listeners.size;
+   touch('nav','c','a');
+   const moved=wire(), first=m.undo.length;
+   app._spReorderItem('page','a','e');
+   const ordered=wire().bottomNavPageIds;
+   app._spEditNav('remove','a');
+   touch('page','a','e');
+   const pinned=wire().bottomNavPageIds;
+   m.config.pages.push(h.normalizeConfig({pages:[{id:'f'}]}).pages[0]);
+   app._spMarkDirty();
+   const overflow=wire().bottomNavPageIds;
+   m.selectedPageId='f';
+   app._spSetHomePage();
+   const home=wire().bottomNavPageIds;
+   m.capabilities.compactNavigation=false;
+   const rejected=h.validateConfig(m.config,app).errors.includes('设备不支持精简底栏');
+   app._spEditNav('auto');
+   const reset=wire();
+   delete sandbox.document.elementFromPoint;
+   delete m.capabilities.compactNavigation;
+   m.config=start;m.undo=[];m.redo=[];m.selectedPageId='b';m.dirty=false;
+   return {gated,clean,first,moved,ordered,pinned,overflow,home,rejected,
+     omitted:![legacy,reset].some(s=>Object.hasOwn(s,'compactNavigation'))};
+ })();
  app._spReorderItem('page','c','a');
  const pageOrder={ids:m.config.pages.map(p=>p.id),nav:m.config.settings.bottomNavPageIds,
   home:m.config.settings.homePageId,selected:m.selectedPageId,undo:m.undo.length};
@@ -335,7 +381,7 @@ async function run(minified) {
    clean:!timers.size && !surfaces && !Object.keys(m.histories).length &&
     before===JSON.stringify(m.config) && undo===m.undo.length};
  }
- return {historyPaint,moves,leave,cancelled,pageOrder,undoExact,redoOrder,noopHistory,cardOrder,cardUndoExact,canvasRejected,overflowRejected,error,
+ return {historyPaint,moves,leave,cancelled,nav,pageOrder,undoExact,redoOrder,noopHistory,cardOrder,cardUndoExact,canvasRejected,overflowRejected,error,
   disabled,restored,canDisableUnsupported,unsupported,wireTimeout:wire.settings.idleSleepSeconds,
   extraWireFields:Object.keys(wire.settings).filter(k=>/autoSleep|orderPointer/.test(k)),invalidTimeouts};
 }
@@ -351,6 +397,19 @@ class ScreenEditorOrderSleepTests(unittest.TestCase):
         if result.returncode:
             raise AssertionError(result.stderr)
         cls.results = json.loads(result.stdout)
+
+    def test_compact_navigation_touch_cancel_pin_limit_home_and_legacy_wire(self):
+        for result in self.results:
+            nav = result['nav']
+            for field in ('gated', 'clean', 'rejected', 'omitted'):
+                self.assertTrue(nav[field], field)
+            self.assertEqual(1, nav['first'])
+            self.assertIs(nav['moved']['compactNavigation'], True)
+            self.assertEqual(['b', 'a', 'c', 'd', 'e'], nav['moved']['bottomNavPageIds'])
+            self.assertEqual(nav['moved']['bottomNavPageIds'], nav['ordered'])
+            self.assertEqual(['b', 'c', 'd', 'a', 'e'], nav['pinned'])
+            self.assertEqual(['b', 'c', 'd', 'a'], nav['overflow'])
+            self.assertEqual(['f', 'b', 'c', 'd'], nav['home'])
 
     def test_drag_writes_once_per_selected_card_and_preserves_last_valid_move(self):
         for result in self.results:

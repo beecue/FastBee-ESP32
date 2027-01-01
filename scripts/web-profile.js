@@ -101,8 +101,9 @@ const ASSET_CAPABILITY_REQUIREMENTS = Object.freeze({
     'js/modules/screen-panel-style.js': ['screenPanel'],
     'js/modules/screen-panel.js': ['screenPanel'],
     'pages/screen-panel.html': ['screenPanel'],
-    'pages/camera.html': ['camera'],
+    'pages/camera.html': { anyOf: ['camera', 'jcGb'] },
     'js/modules/camera.js': ['camera'],
+    'js/modules/jc-monitor.js': ['jcMonitor'],
     'css/screen-panel.css': ['screenPanel'],
 
     'js/modules/periph-exec.js': ['periphExec'],
@@ -132,19 +133,19 @@ const ASSET_CAPABILITY_REQUIREMENTS = Object.freeze({
 // deliberately chosen, instead of silently shipping a link to a missing page.
 const MENU_CAPABILITY_REQUIREMENTS = Object.freeze({
     dashboard: [],
-    device: [],
-    network: [],
+    'device-control': ['deviceControl'],
     peripheral: [],
     'periph-exec': ['periphExec'],
-    protocol: { anyOf: ['mqtt', 'modbus'] },
-    robot: ['robotPreview'],
-    'screen-panel': ['screenPanel'],
-    camera: ['camera'],
-    'device-control': ['deviceControl'],
     'rule-script': ['ruleScript'],
+    'screen-panel': ['screenPanel'],
+    network: [],
+    protocol: { anyOf: ['mqtt', 'modbus'] },
+    device: [],
+    features: [],
     logs: ['logViewer'],
     users: ['userAdmin'],
-    features: []
+    robot: ['robotPreview'],
+    camera: { anyOf: ['camera', 'jcGb'] }
 });
 
 // Some source files intentionally contain several independently mounted page
@@ -305,6 +306,15 @@ function capabilitiesFromBuildFlags(buildFlags, environment = '') {
         if (capabilities.sensorTrends && (!capabilities.deviceControl || !capabilities.periphExec || !capabilities.modbus))
             throw new Error('sensorTrends 依赖 deviceControl、periphExec 和当前提供 SSE 的 modbus 模块');
     }
+    if (environment === 'esp32p4-F16R32' && definitions.FASTBEE_BOARD_JC1060P470C === '1' &&
+        definitions.FASTBEE_JC_P4_DISPLAY === '1' && definitions.FASTBEE_JC_V3_APP === '1' &&
+        capabilities.screenPanel) capabilities.jcMonitor = true;
+    // JC7 uses its integrated sensor. Never expose generic camera slots or
+    // automation actions just to make the platform settings page available.
+    if (capabilities.jcMonitor && definitions.FASTBEE_JC_V3_GB === '1' && !capabilities.camera &&
+        capabilities.auth && capabilities.session && capabilities.webServer && capabilities.webStatic &&
+        capabilities.webApi && !Object.keys(definitions).some(name => name.startsWith('FASTBEE_BOARD_') &&
+            name !== 'FASTBEE_BOARD_JC1060P470C' && defineEnabled(definitions[name]))) capabilities.jcGb = true;
     require('./optional-device-features').validate(definitions, environment, capabilities);
     require('./product-profiles').validateRobot(buildFlags, definitions, environment, capabilities);
     return capabilities;

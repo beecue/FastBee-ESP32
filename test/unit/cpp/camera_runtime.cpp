@@ -118,6 +118,7 @@ struct Socket {
         ++opens;
         return live = true;
     }
+    void markVideo() const { assert(live); }
     void stop() { if (live) ++closes; live = false; }
     bool write(const void*, size_t) const { return live; }
     template<size_t N> std::string_view read(char (&)[N]) const { return {}; }

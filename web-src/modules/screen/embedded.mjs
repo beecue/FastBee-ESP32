@@ -43,6 +43,7 @@ export function mountScreen(host, input) {
     function checkShape(before, after) {
         if (!before || typeof before !== 'object') return;
         for (const key of Object.keys(before)) {
+            if (before === input.config.settings && key === 'compactNavigation' && before[key] === false) continue;
             if (!after || !Object.hasOwn(after,key)) throw Error('SCREEN_UNSUPPORTED_FIELD: ' + key);
             checkShape(before[key], after[key]);
         }
@@ -204,7 +205,7 @@ export function designScreen(context, original, selection, scope, proposal) {
         require(scope==='screen' && Array.isArray(order) && order.length===config.pages.length &&
             new Set(order).size===order.length && order.every(id=>config.pages.some(p=>p.id===id)), 'SCREEN_PAGE_ORDER');
         config.pages=order.map(id=>config.pages.find(p=>p.id===id));
-        config.settings.bottomNavPageIds=order.slice(0,5);
+        if (!config.settings.compactNavigation) config.settings.bottomNavPageIds=order.slice(0,5);
     } else {
         keys(proposal,[...common,'pages']);
         const pages=proposal.pages;
@@ -252,7 +253,9 @@ export function designScreen(context, original, selection, scope, proposal) {
         else {
             config.pages=generated;
             config.settings.homePageId=generated[0].id;
-            config.settings.bottomNavPageIds=generated.slice(0,5).map(p=>p.id);
+            // All page IDs have been replaced. A compact layout starts with
+            // Home and More until the user pins the new destinations.
+            config.settings.bottomNavPageIds=generated.slice(0,config.settings.compactNavigation?1:5).map(p=>p.id);
         }
     }
     if (proposal.theme || proposal.accent) {

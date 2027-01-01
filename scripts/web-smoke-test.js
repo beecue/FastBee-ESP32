@@ -294,6 +294,12 @@ function checkUiRegressionGuards(files, manifest) {
 
     const deviceConfig = readGzipText('js/modules/device-config.js.gz');
     const peripheralsCore = readGzipText('js/modules/peripherals.js.gz');
+    if (manifest.compiledCapabilities?.jcMonitor) {
+        const peripheralPage = readGzipText('pages/peripheral.html.gz');
+        assert(!peripheralPage.includes('peripheral-resources-btn') &&
+            peripheralPage.includes('peripheral-refresh-btn') && peripheralPage.includes('add-peripheral-btn'),
+            'JC1060P470C must omit the unsupported resource snapshot and keep refresh and add');
+    }
     const peripheralSave = readGzipText('js/modules/peripheral-save.js.gz');
     const peripheralIo = readGzipText('js/modules/peripheral-io.js.gz');
     const capabilityContext = {
@@ -871,8 +877,10 @@ function checkDeveloperModeAndModalEventBinding() {
         const headerIndex = pageHtml.indexOf('fb-card-header-toolbar');
         const summaryIndex = pageHtml.indexOf(`id="${summaryId}"`);
         const actionsIndex = pageHtml.indexOf('class="fb-card-header-actions"');
-        const bodyIndex = pageHtml.indexOf('class="fb-card-body"');
-        assert(headerIndex >= 0 && headerIndex < summaryIndex
+        // Optional cards such as robot bindings can precede the list.
+        const bodyIndex = pageHtml.indexOf('class="fb-card-body"', headerIndex);
+        const filterIndex = pageHtml.indexOf('id="' + pageName + '-filter-', headerIndex);
+        assert(headerIndex >= 0 && headerIndex < filterIndex && filterIndex < summaryIndex
             && summaryIndex < actionsIndex && actionsIndex < bodyIndex,
             `${pageName} filter, summary, and actions must share the card header toolbar`);
     });

@@ -33,6 +33,8 @@ for (const width of [1440, 390, 360]) {
     });
     await page.addScriptTag({ path: path.join(root, 'web-src/modules/runtime/device-ota.js') });
     await page.evaluate(() => (window as any).AppState.setupDeviceOta());
+    await expect(page.locator('#ota-base-url')).toBeHidden();
+    await page.locator('#ota-platform > summary').click();
     const input = page.locator('#ota-base-url');
     await expect(input).toHaveValue('https://platform.example.com/releases');
     await expect(input).toBeEnabled();

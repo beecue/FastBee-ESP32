@@ -115,7 +115,7 @@ test.describe('Suite-05: 外设配置', () => {
 
   test('PER-001: 进入外设配置页 @quick', async ({ authPage }) => {
     await expect(authPage.locator('#peripheral-page')).toBeVisible();
-    const toolbar = authPage.locator('#peripheral-page > .fb-card > .fb-card-header');
+    const toolbar = authPage.locator('#peripheral-page > .fb-card > .fb-card-header-toolbar');
     await expect(toolbar).toHaveClass(/fb-data-toolbar/);
     await expect(toolbar.locator('#add-peripheral-btn')).toBeVisible();
     await expect(toolbar.locator('#peripheral-refresh-btn')).toBeVisible();
@@ -376,7 +376,7 @@ test.describe('Suite-05: 外设配置', () => {
     await expect(tableBody).toContainText('test-crud-gpio', { timeout: 10000 });
 
     // 3. 编辑改名
-    const editBtn = authPage.locator('#peripheral-table-body .btn-edit, #peripheral-table-body button:has-text("编辑")').first();
+    const editBtn = tableBody.locator('tr', { hasText: 'test-crud-gpio' }).locator('[data-peripheral-action="edit"]').first();
     if (await editBtn.isVisible({ timeout: 5000 }).catch(() => false)) {
       await editBtn.click();
       await expect(authPage.locator('#peripheral-modal')).toBeVisible({ timeout: 8000 });
@@ -403,7 +403,9 @@ test.describe('Suite-05: 外设配置', () => {
     }
 
     // 5. 删除（绕过原生 confirm 对话框）
-    const deleteBtn = authPage.locator('#peripheral-table-body .btn-delete, #peripheral-table-body button:has-text("删除")').first();
+    const renamed = tableBody.locator('tr', { hasText: 'test-crud-renamed' }).first();
+    await renamed.locator('.fb-table-action-menu-toggle').click();
+    const deleteBtn = renamed.locator('[data-peripheral-action="delete"]');
     if (await deleteBtn.isVisible({ timeout: 5000 }).catch(() => false)) {
       // Mock confirm() 使其返回 true，绕过原生对话框
       await authPage.evaluate(() => {
@@ -827,7 +829,9 @@ test.describe('Suite-05: 外设配置', () => {
     await authPage.waitForTimeout(500);
     // 清理：删除测试外设
     await authPage.evaluate(() => { (window as any).confirm = () => true; });
-    const deleteBtn = tableBody.locator('tr', { hasText: 'test-ir-recv' }).locator('button[data-peripheral-action="delete"]').first();
+    const irRow = tableBody.locator('tr', { hasText: 'test-ir-recv' }).first();
+    await irRow.locator('.fb-table-action-menu-toggle').click();
+    const deleteBtn = irRow.locator('button[data-peripheral-action="delete"]');
     if (await deleteBtn.isVisible({ timeout: 3000 }).catch(() => false)) {
       await deleteBtn.click();
       await waitForDevice(authPage, 5000);

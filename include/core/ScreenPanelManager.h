@@ -203,6 +203,7 @@ struct ScreenPanelSnapshot {
     uint8_t pageCount = 0;
     uint8_t cardCount = 0;
     uint8_t bottomNavCount = 0;
+    bool compactNavigation = false;
     uint8_t brightnessPercent = 70;
     char homePageId[41]{};
     char themeId[17]{};

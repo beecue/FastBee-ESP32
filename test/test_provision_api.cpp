@@ -1322,7 +1322,9 @@ static void test_setup_page_provisioning_polling_guard() {
         "polling must default to 1s ticks with a 90s timeout");
     const char* sequence[] = {
         "var signal = (poll = new AbortController()).signal",
-        "deadline = setTimeout(endPoll, POLL_TIMEOUT_MS, 'timeout')",
+        "deadline = setTimeout(endPoll, POLL_TIMEOUT_MS, 'unconfirmed')",
+        "var formData = new FormData(this)",
+        "document.getElementById('password').value = ''",
         "await fetch('/api/wifi/connect', { method: 'POST', body: formData, signal })",
         "if (signal.aborted) return;",
         "var tick = async function()",
@@ -1418,12 +1420,16 @@ static void test_setup_page_provisioning_polling_guard() {
         stopBody.find("if (poll) poll.abort()") != std::string::npos,
         "stopPoll must cancel both timers and the in-flight request");
     TEST_ASSERT_TRUE_MESSAGE(
-        html.find("function endPoll(text) { stopPoll(); showMessage('连接失败：' + text, 'error');") != std::string::npos &&
+        html.find("function endPoll(text) {") != std::string::npos &&
+        html.find("stopPoll();", html.find("function endPoll(text)")) < html.find("if (text === 'unconfirmed')") &&
+        html.find("连接结果待确认") != std::string::npos &&
+        html.find("showMessage('连接失败：'") != std::string::npos &&
         html.find("connectBtn.disabled = false;", html.find("function endPoll(text)")) <
             html.find("document.getElementById('wifiForm')"),
         "failure and timeout must stop polling and re-enable the form");
     TEST_ASSERT_TRUE_MESSAGE(
-        html.substr(hidePos, hideEnd - hidePos).find("stopPoll()") != std::string::npos,
+        html.substr(hidePos, hideEnd - hidePos).find("stopPoll()") != std::string::npos &&
+        html.substr(hidePos, hideEnd - hidePos).find("document.getElementById('password').value = ''") != std::string::npos,
         "pagehide must stop polling");
     TestLog::step("failure, timeout and pagehide cancel pending requests and timers");
 

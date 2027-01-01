@@ -14,6 +14,17 @@ const TEST_ALL_FILE = path.join(ROOT_DIR, 'scripts', 'test-all.ps1');
 const EXCLUDED_TEST_DIRS = new Set(['browser', 'e2e', 'fixtures', 'mocks', 'test_embedded', 'unit']);
 const CRITICAL_REGRESSION_CONTRACTS = [
     {
+        name: 'Firmware Web navigation, actions and settings',
+        files: {
+            'package.json': ['npm run test:web-ui', 'test/unit/test_web_ui_nav.mjs', 'test/unit/test_web_ui_actions.mjs', 'test/unit/test_web_ui_settings.mjs'],
+            'test/unit/test_web_ui_nav.mjs': ['sidebar'],
+            'test/unit/test_web_ui_actions.mjs': ['fb-table-action-menu'],
+            'test/unit/test_web_ui_settings.mjs': ['network'],
+            'test/browser/suites/31-screen-panel.spec.ts': ['#sp-grid-snap', '#sp-page-preset'],
+            'test/browser/suites/11-logs.spec.ts': ['#refresh-logs-btn', '/api/logs/list']
+        }
+    },
+    {
         name: 'Product trimming, robot exclusion, isolated leases and read-only Web',
         files: {
             'scripts/test-configure-build-features.js': ['--product', '--robot-kit', 'robotPreview', 'MICRO_ROS_UNKNOWN_GROUP', 'slot31'],
@@ -95,6 +106,7 @@ const CRITICAL_REGRESSION_CONTRACTS = [
             'package.json': ['node scripts/run-unit-tests.js --screen-lvgl'],
             'scripts/run-unit-tests.js': ['test.unit.test_screen_renderer_raster.ScreenRendererRasterTests',
                 'test.unit.test_screen_renderer_raster.JcScreenLayoutTests.test_v3_four_page_layout',
+                'test.unit.test_screen_renderer_raster.JcScreenLayoutTests.test_v3_voice_launcher_with_runtime_disabled',
                 'test.unit.test_screen_resource_snapshot', 'env.FASTBEE_LVGL_ARCHIVE = archive'],
             'test/unit/test_screen_panel_layout.py': ['test_desktop_roundtrip_and_touch_size'],
             'test/unit/test_screen_probe.py': ['test_package_mismatch_stops_before_extraction',
@@ -172,8 +184,12 @@ const CRITICAL_REGRESSION_CONTRACTS = [
     {
         name: 'JC1060 offline profile, display and factory partition protection',
         files: {
+            'test/unit/test_jc_monitor.mjs': ['same grant','pagehide','getImageData'],
+            'test/unit/test_screen_embedded_browser.mjs': ['touch palette cancel','touchCancel','voiceChatCompiled'],
+            'package.json': ['test/unit/test_jc_monitor.mjs'],
             'test/unit/test_jc_v3.py': ['test_sccb', 'test_sector_and_fs_budget', 'test_recovery_boundaries',
                 'test_v3_physical_table_unchanged', 'test_private_profile', 'test_still_lifecycle',
+                'test_local_monitor_access_and_revocation',
                 'test_v3_usb_uses_guarded_component', 'test_v3_usb_boot_and_panel_signals',
                 'test_c6_enable_once_before_hosted', 'test_c6_versioned_requests', 'test_c6_live_acceptance',
                 'test_bounded_sdio_rx',
@@ -239,6 +255,8 @@ const CRITICAL_REGRESSION_CONTRACTS = [
                 'status() == 487', 'status() == 503', 'udp.read', 'client.query', 'client.registered'],
             'test/unit/test_camera_bsp.py': ['test_ambiguous_board_blocks_generation','test_check_resolved_settings'],
             'test/unit/test_camera_ui.cjs': ['chromium', 'passwordConfigured', 'unlink'],
+            'test/unit/test_camera_jc_web.cjs': ['chromium', 'jcGb', 'appliedRevision', 'passwordConfigured',
+                'clearPassword', 'unlink', 'session', 'shouldIncludeMenu', 'shouldIncludeAsset'],
             'test/unit/cpp/camera_runtime.cpp': ['checkLease', 'owner.supervise', 'beginSettingsWrite', 'owner.shutdown'],
             'test/unit/cpp/camera_settings.cpp': ['afterUnlink.load', 'Commit::Unconfirmed'],
             'test/unit/test_camera.py': ['def test_channel_settings', 'def test_board_owner_and_detector',

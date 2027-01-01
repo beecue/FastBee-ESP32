@@ -108,8 +108,8 @@
             });
         },
 
-        // CRUD 操作按钮在窄屏收进统一菜单。按钮节点本身没有被复制或替换，
-        // 因此业务模块已有的事件代理、禁用状态和 data-* 属性都能继续工作。
+        // 标明主操作的行在所有尺寸上保留直接入口，其余表格仍仅在窄屏折叠。
+        // 移动原节点，保留业务模块已有的事件、禁用状态和 data-* 属性。
         enhanceMobileActionMenus: function(root) {
             if (!root || !root.querySelectorAll) return;
             var actionCells = [];
@@ -121,8 +121,10 @@
             actionCells.forEach(function(cell) {
                 if (cell.classList.contains('fb-mobile-action-ready') || !cell.querySelector('button, a')) return;
 
+                var primary = cell.querySelector('[data-row-primary]');
+                if (primary && cell.querySelectorAll('button, a').length === 1) return;
                 var menu = document.createElement('div');
-                menu.className = 'fb-table-action-menu';
+                menu.className = 'fb-table-action-menu' + (primary ? ' fb-table-action-menu--split' : '');
                 var toggle = document.createElement('button');
                 toggle.type = 'button';
                 toggle.className = 'fb-table-action-menu-toggle';
@@ -138,6 +140,7 @@
                 panel.setAttribute('aria-label', '操作菜单');
                 while (cell.firstChild) panel.appendChild(cell.firstChild);
 
+                if (primary) menu.appendChild(primary);
                 menu.appendChild(toggle);
                 menu.appendChild(panel);
                 cell.appendChild(menu);
@@ -174,20 +177,41 @@
         });
     }
 
+    var activeMenu = null, menuAnchor = null;
     function closeActionMenus(except) {
-        document.querySelectorAll('.fb-table-action-menu.is-open').forEach(function(menu) {
-            if (menu === except) return;
-            menu.classList.remove('is-open');
-            var toggle = menu.querySelector('.fb-table-action-menu-toggle');
-            if (toggle) toggle.setAttribute('aria-expanded', 'false');
-        });
+        var menu = activeMenu;
+        if (!menu || menu === except) return;
+        activeMenu = null;
+        menuAnchor = null;
+        var panel = menu.querySelector('.fb-table-action-menu-panel');
+        if (panel && panel.isConnected && panel.popover && panel.hidePopover) panel.hidePopover();
+        menu.classList.remove('is-open');
+        var toggle = menu.querySelector('.fb-table-action-menu-toggle');
+        if (toggle) toggle.setAttribute('aria-expanded', 'false');
+    }
+
+    // 表格容器可能横向滚动。在原行使用顶层弹出框，既不裁切，也不打断事件委托。
+    function positionActionPanel(menu, toggle) {
+        var panel = menu.querySelector('.fb-table-action-menu-panel');
+        if (panel.showPopover && !panel.matches(':popover-open')) {
+            panel.popover = 'manual';
+            panel.showPopover();
+        }
+        var rect = menuAnchor = toggle.getBoundingClientRect();
+        var above = rect.top - 12;
+        var below = window.innerHeight - rect.bottom - 12;
+        panel.style.maxHeight = Math.max(above, below, 0) + 'px';
+        panel.style.top = (panel.offsetHeight <= below ? rect.bottom + 4 : rect.top - panel.offsetHeight - 4) + 'px';
+        panel.style.left = Math.max(8, Math.min(rect.right, window.innerWidth - 8) - panel.offsetWidth) + 'px';
     }
 
     function openActionMenu(menu, focusFirst) {
         closeActionMenus(menu);
+        activeMenu = menu;
         menu.classList.add('is-open');
         var toggle = menu.querySelector('.fb-table-action-menu-toggle');
         if (toggle) toggle.setAttribute('aria-expanded', 'true');
+        if (menu.classList.contains('fb-table-action-menu--split')) positionActionPanel(menu, toggle);
         if (focusFirst) {
             var buttons = getActionMenuButtons(menu);
             if (buttons.length) buttons[0].focus();
@@ -195,6 +219,19 @@
     }
 
     function startMobileActionMenuEvents() {
+        window.addEventListener('resize', function() { closeActionMenus(); });
+        document.addEventListener('scroll', function(event) {
+            if (!activeMenu || activeMenu.contains(event.target)) return;
+            // A scroll queued before the tap can arrive after opening the menu.
+            if (menuAnchor) {
+                var rect = activeMenu.querySelector('.fb-table-action-menu-toggle').getBoundingClientRect();
+                if (rect.left === menuAnchor.left && rect.top === menuAnchor.top) return;
+            }
+            closeActionMenus();
+        }, true);
+        document.addEventListener('focusin', function(event) {
+            if (activeMenu && !activeMenu.contains(event.target)) closeActionMenus();
+        });
         document.addEventListener('click', function(event) {
             var toggle = event.target.closest && event.target.closest('.fb-table-action-menu-toggle');
             if (toggle) {
@@ -206,12 +243,7 @@
                 return;
             }
 
-            var menuItem = event.target.closest && event.target.closest('.fb-table-action-menu-panel button, .fb-table-action-menu-panel a');
-            if (menuItem) {
-                closeActionMenus();
-                return;
-            }
-            if (!event.target.closest || !event.target.closest('.fb-table-action-menu')) closeActionMenus();
+            closeActionMenus();
         });
 
         document.addEventListener('keydown', function(event) {
@@ -247,6 +279,7 @@
         startMobileActionMenuEvents();
         if (!document.body || typeof MutationObserver === 'undefined') return;
         var observer = new MutationObserver(function(records) {
+            if (activeMenu && !activeMenu.isConnected) closeActionMenus();
             records.forEach(function(record) {
                 record.addedNodes.forEach(function(node) {
                     if (node && node.nodeType === 1) FB.ui.enhanceResponsiveTables(node);

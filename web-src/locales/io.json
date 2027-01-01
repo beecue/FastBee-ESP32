@@ -4,7 +4,7 @@
   "请到通信协议页面调试": "Use Protocols for testing",
   "终端收发已禁用": "Terminal I/O disabled",
   "避免干扰总线": "to avoid bus conflicts",
-  "请先在外设配置中启用后再使用诊断": "Enable in Peripherals before diagnostics",
+  "请先在外设管理中启用后再使用诊断": "Enable in Peripherals before diagnostics",
   "外设因内存保护暂停": "Peripheral paused by memory guard",
   "请恢复后重试": "Retry after recovery",
   "配置与运行资源": "Configuration and resources",

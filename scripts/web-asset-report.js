@@ -33,6 +33,7 @@ const PAGE_BUNDLES = [
     'js/modules/screen-panel-geometry.js',
     'js/modules/screen-panel.js',
     'js/modules/screen-panel-style.js',
+    'js/modules/jc-monitor.js',
     'js/modules/camera.js',
     'js/modules/robot.js',
     'js/modules/robot-axes.js',

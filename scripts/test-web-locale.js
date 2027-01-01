@@ -188,6 +188,21 @@ for (const name of fs.readdirSync(root, { recursive: true })) {
         }
     } else {
         const english = translateHtml(source, dict, file, 'en');
+        if (file === 'index.html') {
+            assert.match(english, /id="remember-label">Remember username</);
+            assert.match(english, /id="menu-dashboard">Overview</);
+            assert.match(english, /id="page-title">Overview</);
+            assert.match(english, /id="menu-periph-exec">Automation</);
+            assert.match(english, /id="menu-device">System settings</);
+        }
+        if (file === 'setup.html') {
+            assert.match(english, /id="pageSubtitle">Scan for nearby WiFi or enter the network name\.</);
+            assert.match(english, /id="loginLink">Sign in to your device</);
+        }
+        if (file === 'pages/dashboard.html') {
+            assert.match(english, /id="monitor-refresh-btn"[^>]*>\s*<span>Refresh all</);
+            assert.match(english, /id="monitor-network-details"[^>]*>\s*<summary>Network details and statistics</);
+        }
         if (file === 'pages/camera.html') {
             assert.match(english, /<canvas\b[^>]*id="cam-screen"[^>]*aria-label="Live camera feed"/);
             assert.match(english, /id="cam-rate">— fps</);

@@ -10,34 +10,34 @@
     const blockedNotice = '空间不足，间距需 8 px';
     // Share one set of line drawings across the library, page list and canvas.
     // Paths are local constants, never values supplied by a layout or sensor.
+    const circle = 'M20 12a8 8 0 1 1-16 0 8 8 0 1 1 16 0';
+    const sound = 'M4 8h4l6-4v16l-6-4H4zM18 8q4 4 0 8';
+    const clock = circle + 'M12 8v4l4 2';
     var paths = {
-        home: 'M4 10l8-7 8 7v10h-6v-7h-4v7H4z',
-        more: 'M4 12h1m6 0h2m6 0h1',
+        home: 'M4 10l8-6 8 6v10H4zM12 14v6',
+        more: 'M4 12h1M12 12h1M20 12h1',
         page: 'M4 4h16v16H4zM4 10h16M10 10v10',
-        data: 'M9 14V5a3 3 0 0 1 6 0v9a5 5 0 1 1-6 0M12 9v9',
-        clock: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l4 2',
-        line: 'M3 4v16h18M6 15l5-6 4 3 6-7',
-        status: 'M3 8q9-8 18 0M6 12q6-6 12 0M9 16q3-3 6 0M12 19v1',
-        'voice-chat': 'M9 12V6a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0M5 10v2a7 7 0 0 0 14 0v-2M12 19v3',
-        motor: 'M3 6h14v12H3zM17 12h4M7 10v4M11 10v4',
-        'page-link': 'M4 12h15m-6-6 6 6-6 6',
-/* jc-still:start */        'jc-snapshot': 'M3 7h4l2-3h6l2 3h4v13H3zM16 13a4 4 0 1 1-8 0 4 4 0 1 1 8 0',/* jc-still:end */
-        'local-audio': 'M4 10v4M8 6v12M12 3v18M16 6v12M20 10v4',
+        data: 'M4 8h16M4 12h8M4 16h12',
+        clock, 'sleep-time': clock,
+        line: 'M4 4v16h16M4 16l6-6 4 4 6-6',
+        status: 'M4 20v-4M12 20V10M20 20V4',
+        'voice-chat': 'M8 8a4 4 0 1 1 8 0v4a4 4 0 1 1-8 0zM4 12a8 8 0 0 0 16 0M12 20v2',
+        motor: 'M4 6h12v12H4zM16 12h4M8 10v4M12 10v4',
+        'page-link': 'M4 12h16m-6-6 6 6-6 6',
+/* jc-still:start */        'jc-snapshot': 'M4 8h16v12H4zM8 4h8M8 14a4 4 0 1 1 8 0 4 4 0 1 1-8 0',/* jc-still:end */
+        'local-audio': 'M4 10v4M8 6v12M12 4v16M16 6v12M20 10v4',
         control: 'M8 6h8a6 6 0 0 1 0 12H8A6 6 0 0 1 8 6M8 10v4',
-        gauge: 'M3 17a10 10 0 1 1 18 0H3M12 15l5-6',
-        bar: 'M5 19v-7M12 19V5M19 19V9',
-        weather: 'M7 18a4 4 0 0 1 0-8 6 6 0 0 1 12 1 4 4 0 0 1 0 7z',
+        gauge: 'M4 16a8 8 0 0 1 16 0H4M12 16l4-4',
+        bar: 'M4 20V10M12 20V4M20 20v-6',
+        weather: 'M8 18a4 4 0 0 1 0-8 6 6 0 0 1 12 4q0 4-4 4z',
         execute: 'M6 4l14 8-14 8z',
-        brightness: 'M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0M2 12h2M20 12h2M12 2v2M12 20v2M5 5l1 1M18 18l1 1M5 19l1-1M18 6l1-1',
-        sleep: 'M10 3a9 9 0 1 0 11 11A9 9 0 0 1 10 3',
-        buzzer: 'M3 9h4l6-5v16l-6-5H3zM16 9q3 3 0 6M19 6q6 6 0 12',
-        'confirm-idle': 'M3 12l6 6L21 5',
-        restart: 'M4 9a9 9 0 1 1 0 6M4 4v5h5',
-        settings: 'M3 7h18M3 17h18M15 4v6M9 14v6'
+        brightness: circle + 'M12 4v16',
+        sleep: 'M12 4a8 8 0 1 0 8 8q-8 0-8-8',
+        buzzer:sound, 'touch-beep':sound, volume:sound,
+        'confirm-idle': 'M4 12l6 6L20 6',
+        restart: 'M4 10a8 8 0 1 1 0 4M4 4v6h6',
+        settings: 'M4 8h16M4 16h16M16 4v8M8 12v8'
     };
-    paths['sleep-time'] = paths.clock;
-    paths['touch-beep'] = paths.buzzer;
-    paths.volume = paths.buzzer;
     var recommended = {
         clock: [208, 144], data: [152, 144], line: [224, 152], status: [176, 72],
         'page-link': [176, 72], 'voice-chat': [344, 320], /* jc-still:start */'jc-snapshot': [448, 256], /* jc-still:end */motor: [320, 384]
@@ -226,12 +226,12 @@
             }
             this._spMutate((config) => {
                 reorder(items);
-                if (kind === 'page') {
-                    var selected = config.settings.bottomNavPageIds || [];
-                    config.settings.bottomNavPageIds = config.pages.map(item => item.id).filter(id => selected.includes(id));
-                } else {
+                if (kind === 'card') {
                     page.cards.forEach(function(card, index) { card.rect = candidate.cards[index].rect; });
                     model.selectedCardId = sourceId;
+                } else if (config.settings.compactNavigation !== true) {
+                    var selected = config.settings.bottomNavPageIds || [];
+                    config.settings.bottomNavPageIds = config.pages.map(item => item.id).filter(id => selected.includes(id));
                 }
             });
             this._spSetLayoutError('');
@@ -371,6 +371,81 @@
         _spPageIcon(page, config) {
             if (page.id === '__more__') return this._spIcon('more');
             return this._spIcon(h.pageIcon(page, config));
+        },
+
+        _spOrderPointerDown(event, kind, element) {
+            var model = this._spEnsureModel();
+            if (event.button !== 0 || event.isPrimary === false || model.pointer || model.orderPointer || !model.loaded) return;
+            if (kind === 'page' && event.pointerType === 'touch' && !event.target.closest('.sp-sort-handle')) return;
+            if (model.layoutSaving || kind === 'nav' && model.capabilities?.compactNavigation !== true) return;
+            if (kind !== 'tool' || event.pointerType === 'mouse') event.preventDefault();
+            var pointer = model.orderPointer = { kind: kind, pointerId: event.pointerId,
+                sourceId: kind === 'nav' ? element.dataset.spPin : kind === 'page' ? element.dataset.pageId : element.dataset.cardId,
+                pageId: model.selectedPageId, config: model.config,
+                startX: event.clientX, startY: event.clientY, moved: false, targetId: '', element: element };
+            pointer.cleanup = h._spTrackPointer(
+                e => this._spOrderPointerMove(e), e => this._spOrderPointerUp(e),
+                () => this._spOrderPointerUp({ type: 'pointercancel' }));
+        },
+
+        _spOrderPointerMove(event) {
+            var pointer = this._spEnsureModel().orderPointer;
+            if (!pointer || event.pointerId !== pointer.pointerId) return;
+            if (!pointer.moved && Math.hypot(event.clientX - pointer.startX, event.clientY - pointer.startY) < 6) return;
+            pointer.moved = true;
+            if (pointer.kind === 'tool') {
+                if (!pointer.label) {
+                    const label = pointer.label = create('span');
+                    label.textContent = pointer.element.textContent;
+                    label.className = 'sp-drag-label fb-btn fb-btn-primary';
+                    document.body.appendChild(label);
+                    screenElement('sp-editor-canvas').scrollIntoView({block:'nearest', behavior:'instant'});
+                }
+                pointer.label.style.left = event.clientX + 'px';
+                pointer.label.style.top = event.clientY + 'px';
+                return;
+            }
+            pointer.element.classList.add('is-sorting');
+            var hit = document.elementFromPoint(event.clientX, event.clientY);
+            pointer.highlight?.classList.remove('is-sort-target');
+            // Only a page or a pinned shortcut has a known destination. A
+            // component drop still goes through the original canvas rules.
+            const footer = hit?.closest('#sp-editor-canvas .sp-device-footer');
+            pointer.pinPage = pointer.kind === 'page' && footer && this._spEnsureModel().capabilities?.compactNavigation === true;
+            if (pointer.kind === 'nav' || pointer.pinPage) {
+                const pin = hit?.closest('[data-sp-pin]');
+                pointer.targetId = pin?.dataset.spPin;
+                pointer.highlight = pin || (pointer.pinPage ? footer : null);
+                if (pointer.highlight && pointer.targetId !== pointer.sourceId) pointer.highlight.classList.add('is-sort-target');
+                return;
+            }
+            var container = screenElement(pointer.kind === 'page' ? 'sp-page-tabs' : 'sp-editor-canvas');
+            var target = hit && hit.closest(pointer.kind === 'page' ? '.sp-page-tab[data-page-id]' : '.sp-panel-card[data-card-id]');
+            pointer.targetId = target && container?.contains(target) ? (pointer.kind === 'page' ? target.dataset.pageId : target.dataset.cardId) : '';
+            if (pointer.targetId === pointer.sourceId) pointer.targetId = '';
+            pointer.highlight = pointer.targetId ? target : null;
+            pointer.highlight?.classList.add('is-sort-target');
+        },
+
+        _spOrderPointerUp(event) {
+            var model = this._spEnsureModel(), pointer = model.orderPointer;
+            if (!pointer || (event.pointerId !== undefined && event.pointerId !== pointer.pointerId)) return;
+            if (event.type === 'pointerup') this._spOrderPointerMove(event);
+            pointer.cleanup(); model.orderPointer = null;
+            pointer.label?.remove();
+            pointer.element.classList.remove('is-sorting');
+            pointer.highlight?.classList.remove('is-sort-target');
+            if (!pointer.moved) return;
+            model.suppressClickUntil = Date.now() + 250;
+            if (event.type === 'pointerup' && pointer.config === model.config && pointer.pageId === model.selectedPageId) {
+                if (pointer.kind === 'tool') {
+                    const {clientX:x,clientY:y} = event;
+                    if (document.elementFromPoint(x,y)?.closest('#sp-editor-canvas'))
+                        this._spDropComponent(pointer.element.dataset.spAdd, x, y);
+                } else if (pointer.pinPage || pointer.kind === 'nav') {
+                    this._spEditNav(pointer.pinPage ? 'add' : 'move', pointer.sourceId, pointer.targetId);
+                } else if (pointer.targetId) this._spReorderItem(pointer.kind, pointer.sourceId, pointer.targetId);
+            }
         },
 
         _spMountTools(root) {
@@ -540,7 +615,6 @@
             canvas.style.setProperty('--sp-grid-y', (800 * scale(output) / output.height) + '%');
             canvas.classList.toggle('is-grid-snapped', !model.preview && !model.freePixels && free);
             pressed('sp-grid-snap', !model.freePixels);
-            pressed('sp-grid-switch', !model.freePixels);
             var selection = this._spSelection();
             if (!model.selectedCardId || !free) model.groupPage = null;
             if (!free) model.multi = false;
@@ -611,7 +685,7 @@
             } else if (id === 'sp-mobile-properties') {
                 this._spOpenProperties(false);
                 button.scrollIntoView({ block: 'start' });
-            } else if (id === 'sp-grid-switch' || id === 'sp-grid-snap') {
+            } else if (id === 'sp-grid-snap') {
                 model.freePixels = !model.freePixels;
                 this._spRenderCanvasTools();
                 notice(model.freePixels ? '已关闭吸附' : '已开启 8 px 吸附');

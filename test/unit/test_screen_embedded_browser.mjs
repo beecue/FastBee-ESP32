@@ -6,11 +6,11 @@ import { screenPackage } from '../../scripts/export-screen-editor.mjs';
 
 const {chromium} = createRequire(new URL('../browser/package.json',import.meta.url))('@playwright/test');
 const fixture = JSON.parse(readFileSync(new URL('../fixtures/screen/ai-design-v1.json',import.meta.url)));
-async function openEditorPage(t, html, viewport) {
+async function openEditorPage(t, html, viewport, hasTouch = false) {
     const assets = screenPackage();
     const browser = await chromium.launch();
     t.after(()=>browser.close());
-    const page = await browser.newPage({viewport,reducedMotion:'reduce',serviceWorkers:'block'});
+    const page = await browser.newPage({viewport,hasTouch,reducedMotion:'reduce',serviceWorkers:'block'});
     const errors = [], requests = [];
     page.on('pageerror',e=>errors.push(e.stack));
     await page.route('**/*',route=>{
@@ -24,6 +24,59 @@ async function openEditorPage(t, html, viewport) {
     await page.goto('http://localhost/');
     return {page, errors, requests};
 }
+
+test('touch palette cancel, drop, undo and voice template do not access the device', async t => {
+    const {page,errors,requests} = await openEditorPage(t, '<div id="host"></div>', {width:1366,height:950}, true);
+    page.setDefaultTimeout(4000);
+    const before = await page.evaluate(async f=>{
+        const {mountScreen} = await import('/embedded.mjs');
+        f.capabilities.voiceChatCompiled = true;
+        f.capabilities.systemActions = ['sleep'];
+        f.existing.pages[0].cards = [];
+        window.panel = mountScreen(document.querySelector('#host'), {
+            mode:'edit',config:f.existing,capabilities:f.capabilities,choices:f.choices,displays:[f.display]
+        });
+        return panel.snapshot();
+    }, fixture);
+    const cdp = await page.context().newCDPSession(page);
+    const touch = (type, ...touchPoints) => cdp.send('Input.dispatchTouchEvent',{type,touchPoints});
+    const snapshot = () => page.evaluate(()=>panel.snapshot());
+    const icon = page.locator('[data-sp-add="data"] .sp-icon');
+    const canvas = page.locator('#sp-editor-canvas');
+    for (const cancel of [true,false]) {
+        await icon.scrollIntoViewIfNeeded();
+        const r = await icon.boundingBox();
+        const x = r.x + r.width/2, y = r.y + r.height/2;
+        await touch('touchStart',{x,y});
+        await touch('touchMove',{x:x+28,y});
+        await page.locator('.sp-drag-label').waitFor();
+        const box = await canvas.boundingBox();
+        await touch('touchMove',{x:box.x+box.width/2,y:box.y+box.height/2});
+        await touch(cancel ? 'touchCancel' : 'touchEnd');
+        await page.locator('.sp-drag-label').waitFor({state:'detached'});
+        if (cancel) assert.deepEqual(await snapshot(),before);
+    }
+    const cards = (await snapshot()).pages[0].cards;
+    assert.equal(cards.length,1);
+    assert.ok(cards[0].rect.w > 0 && cards[0].rect.x > 0);
+    await page.locator('#sp-undo').click();
+    assert.deepEqual(await snapshot(),before);
+    await page.locator('[data-sp-add="clock"]').dragTo(canvas,{targetPosition:{x:80,y:80}});
+    assert.equal((await snapshot()).pages[0].cards.length,1);
+    await page.locator('#sp-undo').click();
+    assert.deepEqual(await snapshot(),before);
+    assert.equal(await page.locator('#sp-voice-page').evaluate(el=>el.hidden),false);
+    await page.locator('#sp-page-preset').selectOption('voice-chat');
+    page.once('dialog', dialog=>dialog.accept('AI 语音'));
+    await page.locator('#sp-page-add').click();
+    const voice = (await snapshot()).pages.at(-1);
+    assert.equal(voice.cards[0].systemActionId,'voice-chat');
+    assert.ok(voice.cards[0].rect.w > 400);
+    assert.deepEqual(await page.evaluate(()=>panel.validate()),[]);
+    assert.equal(await page.locator('#sp-monitor').count(),0);
+    assert.deepEqual(errors,[]);
+    assert.deepEqual(requests,[]);
+});
 
 test('embedded preview and editor work independently, with no device access',async t => {
     const {page, errors, requests} = await openEditorPage(t,

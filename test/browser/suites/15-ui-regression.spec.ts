@@ -165,6 +165,7 @@ test.describe('WEB-UX-WIFI-TOOLS: WiFi 安装工具', () => {
     const { samples, requests } = await mockStation(page);
     await navigateTo('network');
     await expect(page.locator('#wifi-ssid-display')).toHaveText('bench');
+    await page.locator('#wifi-diagnostics > summary').click();
     await page.clock.install();
     const button = page.locator('#wifi-measure');
     const result = page.locator('#wifi-analysis');
@@ -221,6 +222,7 @@ test.describe('WEB-UX-WIFI-TOOLS: WiFi 安装工具', () => {
     const { station, requests } = await mockStation(page);
     await navigateTo('network');
     await expect(page.locator('#wifi-ssid-display')).toHaveText('bench');
+    await page.locator('#wifi-diagnostics > summary').click();
     const button = page.locator('#wifi-measure');
     const result = page.locator('#wifi-analysis');
     await page.clock.install();
@@ -241,6 +243,7 @@ test.describe('WEB-UX-WIFI-TOOLS: WiFi 安装工具', () => {
     const { station, requests } = await mockStation(page);
     await navigateTo('network');
     await expect(page.locator('#wifi-ssid-display')).toHaveText('bench');
+    await page.locator('#wifi-diagnostics > summary').click();
     const map = page.locator('#wifi-map');
     const manifest = await (await page.request.get('/web-resource-manifest.json')).json();
     const compiled = manifest.compiledCapabilities.wifiMap;
@@ -320,6 +323,7 @@ test.describe('WEB-UX-WIFI-TOOLS: WiFi 安装工具', () => {
     const { station } = await mockStation(page);
     await navigateTo('network');
     await expect(page.locator('#wifi-ssid-display')).toHaveText('bench');
+    await page.locator('#wifi-diagnostics > summary').click();
     const button = page.locator('#wifi-measure');
     const result = page.locator('#wifi-analysis');
     await page.clock.install();
@@ -361,6 +365,7 @@ test.describe('WEB-UX-WIFI-TOOLS: WiFi 安装工具', () => {
     });
     await navigateTo('network');
     await expect(page.locator('#wifi-ssid-display')).toHaveText('bench');
+    await page.locator('#wifi-diagnostics > summary').click();
     await page.evaluate(() => (window as any).__fbHookObserver?.disconnect());
     const button = page.locator('#wifi-csi');
     const result = page.locator('#wifi-csi-result');
@@ -759,11 +764,15 @@ test.describe('Suite-15: UI布局与视觉回归', () => {
   });
 
   test('UI-002: 侧边栏菜单对齐', async ({ authPage }) => {
-    const menuItems = authPage.locator('.menu-item');
+    // 可选项穿插在各组内，隐藏的入口不应占行。
+    for (const page of ['dashboard', 'peripheral', 'network', 'device', 'features']) {
+      await expect(authPage.locator(`.menu-item[data-page="${page}"]`)).toBeVisible();
+    }
+    const menuItems = authPage.locator('.menu-item:visible');
     const count = await menuItems.count();
     expect(count).toBeGreaterThanOrEqual(5);
     // 各菜单项应有合理的垂直位置
-    for (let i = 0; i < Math.min(count, 5); i++) {
+    for (let i = 0; i < count; i++) {
       const box = await menuItems.nth(i).boundingBox();
       expect(box).toBeTruthy();
       expect(box!.height).toBeGreaterThan(20);
@@ -1521,6 +1530,7 @@ test.describe('Suite-15: UI布局与视觉回归', () => {
   test('UI-023: 配置导入导出入口位于设备高级配置', async ({ authPage, navigateTo }) => {
     await navigateTo('device');
     await authPage.locator('[data-tab="dev-advanced"]').click();
+    await authPage.locator('#dev-backup > summary').click();
     await expect(authPage.locator('#dev-config-import-btn')).toBeVisible();
     await expect(authPage.locator('#dev-config-export-btn')).toBeVisible();
   });
@@ -1599,6 +1609,7 @@ test.describe('Suite-15: UI布局与视觉回归', () => {
       for (let round = 0; round < 5; round++) {
         await navigateTo('device-control');
         await expect(authPage.locator('#device-control-page')).toBeVisible();
+        await expect(authPage.locator('#page-title')).toHaveText(/^(控制面板|Control panel)$/);
         await navigateTo('dashboard');
       }
       const additions = await authPage.evaluate(() => (window as any).__dcDocumentListenerAdds);
@@ -1905,17 +1916,17 @@ test.describe('Suite-15: UI布局与视觉回归', () => {
     expect(focusRestored).toBe(true);
   });
 
-  test('UI-032: 轻量白色导航图标与固定浅色主题 @quick', async ({ authPage }, info) => {
+  test('UI-032: 导航分组、随文字着色的图标与固定浅色主题 @quick', async ({ authPage }, info) => {
     const menu = authPage.getByRole('navigation', { name: /^(主菜单|Main menu)$/ });
     await expect(menu).toBeVisible();
     const items = menu.locator('.menu-item');
     if (info.project.name === 'offline-ui') {
       const { compiledCapabilities: caps } = await (await authPage.request.get('/web-resource-manifest.json')).json();
-      const expected = ['dashboard', 'device', 'network', 'peripheral',
-        caps.periphExec && 'periph-exec', (caps.mqtt || caps.modbus) && 'protocol',
-        caps.robotPreview && 'robot', caps.screenPanel && 'screen-panel', caps.camera && 'camera',
-        caps.deviceControl && 'device-control', caps.ruleScript && 'rule-script',
-        caps.logViewer && 'logs', caps.userAdmin && 'users', 'features'].filter(Boolean);
+      const expected = ['dashboard', caps.deviceControl && 'device-control',
+        'peripheral', caps.periphExec && 'periph-exec', caps.ruleScript && 'rule-script',
+        caps.screenPanel && 'screen-panel', 'network', (caps.mqtt || caps.modbus) && 'protocol',
+        'device', 'features', caps.logViewer && 'logs', caps.userAdmin && 'users',
+        caps.robotPreview && 'robot', caps.camera && 'camera'].filter(Boolean);
       expect(await items.evaluateAll(nodes => nodes.map(el => el.getAttribute('data-page')))).toEqual(expected);
     } else {
       const features: { key: string; compiled: boolean }[] = await authPage.evaluate(async () =>
@@ -1934,9 +1945,20 @@ test.describe('Suite-15: UI布局与视觉回归', () => {
     }
     const menuIcons = items.locator('.menu-icon[class*="fb-icon-"][aria-hidden="true"]');
     await expect(menuIcons).toHaveCount(await items.count());
-    const images = await menuIcons.evaluateAll((icons: HTMLElement[]) => icons.map(icon =>
-      getComputedStyle(icon, '::before').backgroundImage));
-    expect(images.every(image => image.includes('data:image/svg+xml') && image.includes('%23fff'))).toBe(true);
+    const icons = await menuIcons.evaluateAll(nodes => nodes.map(icon => {
+      const glyph = getComputedStyle(icon, '::before');
+      return {
+        mask: glyph.maskImage,
+        ink: glyph.backgroundColor,
+        foreground: getComputedStyle(icon.closest('.menu-item')!).color,
+        panel: getComputedStyle(icon.closest('#sidebar')!).backgroundColor,
+      };
+    }));
+    for (const icon of icons) {
+      expect(icon.mask).toContain('data:image/svg+xml');
+      expect(icon.ink).toBe(icon.foreground);
+      expect(icon.ink).not.toBe(icon.panel);
+    }
     await expect(authPage.locator('#theme-toggle-item')).toHaveCount(0);
     expect(await authPage.locator('html').getAttribute('data-theme')).not.toBe('dark');
     const mainCss = await authPage.evaluate(() => fetch('/css/main.css').then(response => response.text()));
@@ -1954,8 +1976,24 @@ test.describe('Suite-15: UI布局与视觉回归', () => {
 
   test('UI-034: 手机首屏保留可展开导航 @quick', async ({ authPage }) => {
     await authPage.setViewportSize({ width: 390, height: 844 });
+    const toggle = authPage.locator('#sidebar-toggle');
+    const sidebar = authPage.locator('#sidebar');
+    await expect(toggle).toBeVisible();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(sidebar).toBeHidden();
+    await toggle.click();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
     await expect(authPage.locator('.sidebar-menu .menu-item[data-page="dashboard"]')).toBeVisible();
     await expect(authPage.locator('.sidebar-menu .menu-item[data-page="features"]')).toBeVisible();
+    await authPage.keyboard.press('Escape');
+    await expect(sidebar).toBeHidden();
+    await expect(toggle).toBeFocused();
+    await toggle.click();
+    await sidebar.locator('.menu-item[data-page="features"]').click();
+    await expect(authPage.locator('#features-page.active')).toBeVisible();
+    await expect(sidebar).toBeHidden();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(authPage.locator('#content-area')).not.toHaveAttribute('inert', '');
   });
 
   test('UI-033: FBConfirm 所有关闭路径均可靠 settle 并恢复焦点 @quick', async ({ authPage }) => {
@@ -2085,6 +2123,8 @@ test.describe('Suite-15: UI布局与视觉回归', () => {
     const message = page.locator('#message');
     await expect(message).toContainText(process.env.FASTBEE_WEB_LOCALE === 'en' ? 'Connection failed' : '连接失败', { timeout: 10_000 });
     await expect(message).toContainText('auth_failed');
+    await expect(message).toContainText(process.env.FASTBEE_WEB_LOCALE === 'en' ? 'Check the WiFi password' : '请核对 WiFi 密码');
+    await expect(page.locator('#password')).toHaveValue('');
     expect(await message.textContent() || '').not.toContain('fastbee.local');
     // 失败重启用表单，轮询停止
     await expect(page.locator('#connectBtn')).toBeEnabled();
@@ -2211,11 +2251,13 @@ test.describe('Suite-15: UI布局与视觉回归', () => {
     await page.fill('#password', SETUP_TEST_PASSWORD);
     await page.click('#connectBtn');
 
-    // 200 受理 + 持续 connecting 不得假成功；超时后显示真实失败
+    // 200 受理 + 持续 connecting 不得假成功，超时须先核对状态。
     const message = page.locator('#message');
-    await expect(message).toContainText(process.env.FASTBEE_WEB_LOCALE === 'en' ? 'Connection failed' : '连接失败', { timeout: 15_000 });
+    await expect(message).toContainText(process.env.FASTBEE_WEB_LOCALE === 'en' ? 'Connection unconfirmed' : '连接结果待确认', { timeout: 15_000 });
+    await expect(page.locator('#password')).toHaveValue('');
     await expect(message).toContainText('timeout');
-    expect(await message.textContent() || '').not.toContain('fastbee.local');
+    await expect(message).toContainText('http://fastbee.local');
+    expect(await message.textContent() || '').not.toContain(process.env.FASTBEE_WEB_LOCALE === 'en' ? 'Connected, access at' : '已连接，可访问');
     await expect(page.locator('#connectBtn')).toBeEnabled();
     // 超时后停止轮询（有界）
     await expect.poll(() => statusCalls, { timeout: 10_000 }).toBeGreaterThanOrEqual(3);

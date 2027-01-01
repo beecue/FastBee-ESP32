@@ -155,31 +155,38 @@ async function exercise(browser, dir, lang, assets) {
         assert.equal(await page.evaluate(() => probe.confirm), false);
 
         await mount('dashboard', ['dashboard']);
+        await page.locator('#monitor-network-details > summary').click();
+        await label('networkDetails', '#monitor-network-details > summary',
+            /^网络详情与连接统计$/, /^Network details and statistics$/);
         for (const status of ['connected', raw, null]) {
             await page.evaluate(() => {
-                window.apiGetFresh = window.apiGet = url => {
-                    if (url !== '/api/network/status') probe.unexpected = true;
-                    probe.calls.push('GET /api/network/status');
+                window.apiBatchGetMany = () => { throw new Error('Refresh must request fresh data'); };
+                window.apiBatchGetManyFresh = requests => {
+                    probe.calls.push(...requests.map(item => 'GET ' + item.url));
                     return new Promise(resolve => { probe.release = resolve; });
                 };
-                probe.refresh = AppState.loadNetworkStatus({ noCache: true });
+                probe.refresh = AppState.loadSystemMonitor({ noCache: true });
             });
-            const button = page.locator('#dashboard-net-refresh-btn');
+            const button = page.locator('#monitor-refresh-btn');
             assert.ok(await button.isDisabled());
-            await label('refreshing', '#dashboard-net-refresh-btn', /刷新中/, /refreshing/i);
+            await label('refreshing', '#monitor-refresh-btn', /刷新中/, /refreshing/i);
             await page.evaluate(({ status, raw }) => {
-                probe.release({ success: !!status, data: { status, ssid: raw, ipAddress: '192.0.2.7' } });
+                probe.release([
+                    { success: true, data: { device: { chipModel: 'ESP32' } } },
+                    { success: !!status, data: { status, ssid: raw, ipAddress: '192.0.2.7' } }
+                ]);
                 return probe.refresh;
             }, { status, raw });
             assert.ok(await button.isEnabled());
-            await label('refresh', '#dashboard-net-refresh-btn', /刷新/, /refresh/i);
+            assert.equal(await page.textContent('#monitor-chip-model'), 'ESP32');
+            await label('refresh', '#monitor-refresh-btn', /^刷新全部$/, /^Refresh all$/);
             if (status === null) {
                 await label('networkFailure', '.notification-body', /获取网络状态失败/, /could not read network status/i);
                 await shot('dashboard-error');
             } else {
                 if (status === 'connected') {
                     await label('connected', '#ns-status .badge-success', /已连接/, /connected/i);
-                    await fit('network-refresh', '#dashboard-net-refresh-btn');
+                    await fit('network-refresh', '#monitor-refresh-btn');
                     await shot('dashboard');
                 } else assert.equal(await page.locator('#ns-status .badge-info').textContent(), raw);
                 assert.equal(await page.locator('#ns-ssid').textContent(), raw);
@@ -319,7 +326,8 @@ async function exercise(browser, dir, lang, assets) {
         }), secret);
         assert.equal(trace.unexpected, false);
         assert.equal(trace.leaked, false);
-        const expected = ['POST /api/auth/login', 'POST /api/auth/login', ...Array(3).fill('GET /api/network/status'),
+        const expected = ['POST /api/auth/login', 'POST /api/auth/login',
+            ...Array(3).fill(['GET /api/system/info', 'GET /api/network/status']).flat(),
             'GET /api/periph-exec/events/categories'];
         if (panel) for (let i = 0; i < 3; i++) expected.push(...screenPaths.map(url => 'GET ' + url));
         assert.deepEqual(trace.calls, expected);

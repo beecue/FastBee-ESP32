@@ -13,6 +13,13 @@ namespace FastBee {
 class VoiceBindingStore {
     static constexpr const char* kNamespace = "fb-voice";
     static constexpr const char* kKey = "binding-v1";
+#if FASTBEE_JC_V3_APP
+    // The private NVS belongs to the P4. Its identity must also be available
+    // on a cold start before the hosted C6 has a network interface.
+    static constexpr auto kBoardMac = ESP_MAC_EFUSE_FACTORY;
+#else
+    static constexpr auto kBoardMac = ESP_MAC_WIFI_STA;
+#endif
     struct Record {
         char host[sizeof(kVoiceHost)];
         uint8_t mac[6];
@@ -38,13 +45,13 @@ public:
         uint8_t mac[6];
         return err == ESP_OK && size == sizeof(record_) && kVoiceHost[0] &&
                !memcmp(record_.host, kVoiceHost, sizeof(kVoiceHost)) &&
-               esp_read_mac(mac, ESP_MAC_WIFI_STA) == ESP_OK && !memcmp(mac, record_.mac, sizeof(mac)) &&
+               esp_read_mac(mac, kBoardMac) == ESP_OK && !memcmp(mac, record_.mac, sizeof(mac)) &&
                !record_.secret[64] && strspn(record_.secret, "0123456789abcdef") == 64;
     }
 
     bool save() {
         if (!kVoiceHost[0] || record_.secret[64] || strspn(record_.secret, "0123456789abcdef") != 64 ||
-            esp_read_mac(record_.mac, ESP_MAC_WIFI_STA) != ESP_OK) return false;
+            esp_read_mac(record_.mac, kBoardMac) != ESP_OK) return false;
         memcpy(record_.host, kVoiceHost, sizeof(kVoiceHost));
         nvs_handle_t handle;
         if (nvs_open(kNamespace, NVS_READWRITE, &handle) != ESP_OK) return false;

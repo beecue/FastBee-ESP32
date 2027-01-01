@@ -319,6 +319,22 @@ async function page(options={}) {
         assert.equal(standalone.elements['ai-voice-forget'].hidden,!response.data?.bound);
         assert.ok(standalone.button.hidden && standalone.elements['ai-voice-bind'].hidden);
     }
+    // A failed turn can leave the binding intact. Only a transport failure
+    // implies a network hint. Never copy unknown peer text into the status.
+    for (const reason of ['NETWORK','AUDIO_NO_MEMORY','AUDIO_RX','VOICE_SUBMIT','untrusted',undefined]) {
+        const speech = reason ? {reason} : undefined;
+        const linked = await page({binding:true,noSession:true,status:[ok({...bound,failed:true,speech}),ok(bound)]});
+        const status = linked.elements['ai-voice-binding'];
+        assert.match(status.textContent,/本机已绑定。上次对话失败/);
+        assert.equal(status.textContent.includes('请联网'),reason === 'NETWORK');
+        assert.doesNotMatch(status.textContent,/untrusted|AUDIO_|VOICE_/);
+        assert.ok(!linked.elements['ai-voice-forget'].hidden && linked.elements['ai-voice-bind'].hidden);
+        await linked.elements['ai-voice-refresh'].click();
+        assert.match(status.textContent,/本机已绑定.*按住说话/);
+        assert.doesNotMatch(status.textContent,/失败|请联网/);
+        assert.deepEqual(linked.commands(),['status','status']);
+        assert.deepEqual(linked.cloud,[]);
+    }
     const interrupted=await page({binding:true,status:[ok({...unbound,pending:true})]});
     interrupted.app.cancelDeviceVoiceTrial();
     assert.ok(!interrupted.timers.has(1500));

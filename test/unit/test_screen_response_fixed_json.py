@@ -23,7 +23,7 @@ from test_sensor_publication import definition
 
 SIGNATURES = (
     ("void appendPanelClock(", 4),
-    ("void ScreenPanelManager::appendCapabilities(", 41),
+    ("void ScreenPanelManager::appendCapabilities(", 42),
     ("void ScreenPanelManager::appendApplication(", 13),
     ("void ScreenPanelManager::appendState(", 70),
 )
@@ -38,6 +38,9 @@ DISPLAY_CAPABILITIES = (
     out["photoWidth"] = panelPhotoWidth();
 #endif
     out["desktopEdit"] = FASTBEE_SCREEN_DESKTOP_EDIT != 0;
+#if FASTBEE_ENABLE_VOICE_CHAT
+    out["voiceChatCompiled"] = true;
+#endif
     out["pixelArt"] = FASTBEE_ENABLE_SCREEN_UI != 0;''')
 
 # Permit only these exact additions in the source-shape check.

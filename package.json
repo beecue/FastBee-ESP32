@@ -59,10 +59,11 @@
     "test:static": "node scripts/run-static-checks.js",
     "test:meta": "node scripts/test-config-sanitizer.js && node scripts/test-project-hygiene-credentials.js && node scripts/test-repository-retention.js && node scripts/test-deploy-pio-observability.js && node scripts/test-firmware-build-lock.js && node scripts/test-verify-deployed-flash.js && node scripts/test-test-all-contract.js && node scripts/test-test-coverage-validator.js && node scripts/test-build-artifacts-validator.js && node scripts/test-device-config-examples-validator.js && node scripts/test-native-runner.js && node scripts/test-utf8-checker.js && node scripts/test-device-discovery.js && node scripts/test-web-publish-lock.js && node scripts/test-run-static-checks.js",
     "test:screen-lvgl": "node scripts/run-unit-tests.js --screen-lvgl",
-    "test:screen-design": "node --test test/unit/test_screen_connector.mjs test/unit/test_screen_embedded.mjs test/unit/test_screen_embedded_browser.mjs && node test/unit/test_screen_profile_web.cjs",
+    "test:screen-design": "node --test --test-concurrency=1 test/unit/test_screen_connector.mjs test/unit/test_screen_embedded.mjs test/unit/test_screen_embedded_browser.mjs test/unit/test_jc_monitor.mjs && node test/unit/test_screen_profile_web.cjs",
     "test:screen-panel-soak": "node --test test/unit/test_screen_panel_soak.mjs",
     "test:onboarding-funnel": "node --test test/unit/test_onboarding_funnel.mjs",
-    "test:contracts": "npm run test:onboarding-funnel && npm run test:partition && npm run test:memory && npm run test:device-config && node scripts/test-motor-control-lifecycle.js && node scripts/test-rgb-touch-build-contract.js && npm run test:screen-panel-soak && npm run test:screen-design && npm run test:device-control && npm run test:web-configuration && npm run test:config-wizards",
+    "test:web-ui": "node --test --test-concurrency=1 test/unit/test_web_ui_nav.mjs test/unit/test_web_ui_actions.mjs test/unit/test_web_ui_settings.mjs",
+    "test:contracts": "npm run test:onboarding-funnel && npm run test:partition && npm run test:memory && npm run test:device-config && node scripts/test-motor-control-lifecycle.js && node scripts/test-rgb-touch-build-contract.js && npm run test:screen-panel-soak && npm run test:screen-design && npm run test:device-control && npm run test:web-configuration && npm run test:config-wizards && npm run test:web-ui",
     "precommit": "npm run test:static && npm run test:contracts && echo 'Pre-commit validation passed!'"
   },
   "devDependencies": {

@@ -18,12 +18,13 @@ enum class EditResult : uint8_t { Idle, Pending, Saved, Conflict, Failed };
 
 struct DesktopEditor {
     static constexpr int NO_ICON = -1, CANCEL = -2, SAVE = -3;
-    static constexpr uint32_t HOLD_MS = 750, FRAME_MS = 50;
+    static constexpr uint32_t HOLD_MS = 750, FRAME_MS = 50, TAP_MS = 900;
+    static constexpr int TAP_SLOP = 14;
     uint32_t revision = 0;
     int page = -1, source = NO_ICON, target = NO_ICON, contact = NO_ICON;
     bool dragging = false, down = false, presented = false;
     uint16_t grabX = 0, grabY = 0, x = 0, y = 0, baseX = 0, baseY = 0;
-    uint32_t lastDraw = 0;
+    uint32_t lastDraw = 0, contactAt = 0;
     bool positioned = false, blocked = false, moved = false, drawPending = false;
     EditResult result = EditResult::Idle;
 
@@ -65,9 +66,17 @@ struct DesktopEditor {
         dragging = presented = false;
     }
 
+    // Sleep and controller recovery terminate all local contacts. An accepted
+    // asynchronous write still owns its result until a new snapshot arrives.
+    void interrupt() {
+        if (!pending()) *this = DesktopEditor{};
+        down = dragging = presented = false;
+        contact = NO_ICON;
+    }
+
     // Initial drag may choose an icon, never a toolbar action. A new tap
     // must start after the draft was displayed and end on the same button.
-    bool input(bool pressed, int hit, bool cancelled) {
+    bool input(bool pressed, int hit, bool cancelled, uint16_t px = 0, uint16_t py = 0, uint32_t now = 0) {
         if (cancelled || pending()) {
             if (cancelled && dragging && !pending()) {
                 positioned = blocked = presented = false;
@@ -78,11 +87,22 @@ struct DesktopEditor {
             contact = NO_ICON;
             return false;
         }
+        if (dragging && !conflict()) {
+            target = hit >= 0 && hit != source ? hit : NO_ICON;
+        } else if (pressed && !down) {
+            contact = presented ? hit : NO_ICON;
+            grabX = px;
+            grabY = py;
+            contactAt = now;
+        } else if (contact != hit || now - contactAt > TAP_MS ||
+                   px > grabX + TAP_SLOP || grabX > px + TAP_SLOP ||
+                   py > grabY + TAP_SLOP || grabY > py + TAP_SLOP) {
+            // Save spans a quarter of a large panel. A swipe entirely inside
+            // that area must not become a tap, even if it returns to its start.
+            contact = NO_ICON;
+        }
         if (pressed) {
-            if (!down) contact = presented ? hit : NO_ICON;
-            else if (contact != hit) contact = NO_ICON;
             down = true;
-            if (dragging && !conflict()) target = hit >= 0 && hit != source ? hit : NO_ICON;
             return false;
         }
         if (!down) return false;

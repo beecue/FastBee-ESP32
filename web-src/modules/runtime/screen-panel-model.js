@@ -35,7 +35,7 @@
         sleep: '立即息屏',
         'voice-chat': 'AI 语音',
         'local-audio': '本地录放',
-/* jc-still:start */        'jc-snapshot': '本机拍照',/* jc-still:end */
+/* jc-still:start */        'jc-snapshot': '拍照与监控',/* jc-still:end */
         buzzer: '蜂鸣器',
         restart: '重启'
     };
@@ -128,12 +128,25 @@
         return /^[A-Za-z0-9_-]{1,40}$/.test(String(value || ''));
     }
 
-    function normalizeBottomNavPageIds(settings, pages) {
-        var ids = pages.map(page => String(page.id || '')).filter(validIdentifier);
-        var requested = settings?.bottomNavPageIds;
-        var out = Array.isArray(requested) ? [...new Set(requested.map(String))].filter(id => ids.includes(id)) : [];
-        return (out.length ? out : ids).slice(0, MAX_BOTTOM_NAV_PAGES);
+    function navLimit(pages) {
+        return pages.length > MAX_BOTTOM_NAV_PAGES ? MAX_BOTTOM_NAV_PAGES - 1 : MAX_BOTTOM_NAV_PAGES;
     }
+
+    // Preserve the automatic list on disk, filling empty slots only for display.
+    function normalizeBottomNavPageIds(settings, pages, preview) {
+        const ids = pages.map(p => String(p.id || '')).filter(validIdentifier);
+        const { bottomNavPageIds, compactNavigation, homePageId } = settings || {};
+        const pins = Array.isArray(bottomNavPageIds) ? bottomNavPageIds.map(String).filter(id => ids.includes(id)) : [];
+        if (preview || compactNavigation === true) {
+            if (!ids.length) return [];
+            pins.unshift(ids.includes(homePageId) ? homePageId : ids[0]);
+            if (compactNavigation !== true) pins.push(...ids);
+            return [...new Set(pins)].slice(0, navLimit(pages));
+        }
+        return [...new Set(pins.length ? pins : ids)].slice(0, MAX_BOTTOM_NAV_PAGES);
+    }
+
+    const navIds = ({settings, pages}) => normalizeBottomNavPageIds(settings, pages, true);
 
     function safeId(prefix) {
         var suffix = '';
@@ -275,6 +288,7 @@
                 themeId: settings.themeId,
                 background: { presetId: backgroundPreset(settings.background.presetId, true) },
                 allowSystemRestart: settings.allowSystemRestart === true,
+                ...(settings.compactNavigation === true ? { compactNavigation: true } : {}),
                 bottomNavPageIds: settings.bottomNavPageIds
             },
             pages: pages.map(function(page) {
@@ -581,10 +595,10 @@
             page.title = '天气与时间';
             page.cards = [page.cards[0], page.cards.find(card => card.kind === 'weather') || Object.assign({ kind: 'weather', sourceRef: '' }, CARD_DEFAULTS.weather)];
         }
-        if (template === 'motor') {
-            page.title = CARD_LABELS.motor;
+        if (template === 'motor' || template === 'voice-chat') {
+            page.title = CARD_LABELS[template];
             page.layoutMode = 'canvas';
-            page.cards = [Object.assign({ kind: 'motor', controlRef: '' }, CARD_DEFAULTS.motor)];
+            page.cards = [Object.assign({ kind: template, controlRef: '' }, CARD_DEFAULTS[template])];
         }
         if (template === 'control' || template === 'execute') {
             page.title = template === 'execute' ? '快捷执行' : '已绑定控制';
@@ -683,7 +697,7 @@
             return;
         }
         const edge = Math.max(6, Math.round(width / 60));
-        if (count === 1 && cards[0].kind === 'motor') {
+        if (count === 1 && (cards[0].kind === 'motor' || cards[0].kind === 'voice-chat')) {
             cards[0].rect = { x: edge, y: edge, w: Math.max(1, width - edge * 2), h: Math.max(1, contentHeight - edge * 2) };
             return;
         }
@@ -813,6 +827,8 @@
         if (!integerInRange(idleSleepSeconds, 0, 86400)) errors.push('自动息屏限 0–86400 秒');
         if (!integerInRange(controlConfirmIdleSeconds, 15, 600)) errors.push('确认间隔限 15–600 秒');
         if (config.pages.length > limits.maxPages) errors.push('页面上限 ' + limits.maxPages);
+        if (config.settings.compactNavigation === true && model.capabilities?.compactNavigation !== true)
+            errors.push('设备不支持精简底栏');
         var photos = config.pages.filter(page => page.photo !== undefined);
         if (photos.length && (!model.capabilities?.photo || photos.length > 1 || !validPhoto(photos[0].photo, model.capabilities.photoWidth || 48)))
             errors.push('仅支持一张有效彩色背景');
@@ -984,6 +1000,7 @@
         clamp,
         snap,
         normalizeBottomNavPageIds,
+        navLimit, navIds,
         safeId,
         defaultConfig,
         normalizeConfig,
@@ -1264,7 +1281,7 @@
                     this._spIcon('local-audio') + '<b>在触屏说话</b><span>松开上传，移出取消</span><strong>' +
                     this._spIcon('voice-chat') + '按住说话</strong></div>';
             }/* voice-illustration:end */
-            return '<div class="sp-system-preview"><button disabled>' + ({ sleep: '立即息屏', buzzer: '短响一次', 'local-audio': '仅在设备触屏操作', /* jc-still:start */'jc-snapshot': '仅在设备触屏拍照', 'voice-chat': '当前设备不支持 AI 语音', /* jc-still:end */restart: '重启设备' })[kind] + '</button></div>';
+            return '<div class="sp-system-preview"><button disabled>' + ({ sleep: '立即息屏', buzzer: '短响一次', 'local-audio': '仅在设备触屏操作', /* jc-still:start */'jc-snapshot': '仅在设备触屏操作', 'voice-chat': '当前设备不支持 AI 语音', /* jc-still:end */restart: '重启设备' })[kind] + '</button></div>';
         },
         _spChoiceOptions(select, items, selected, placeholder) {
             if (!select) return;
@@ -1363,6 +1380,8 @@
             if (!this.guardDeveloperModeAction()) return false;
             var model = this._spEnsureModel();
             if (model.saving) return false;
+            const invalid = document.querySelector?.('#sp-colors input:invalid');
+            if (invalid) return invalid.reportValidity();
             // Validate all resource groups before the first write; successful groups remain saved on retry.
             var weather = this._spWeatherPayload();
             // Legacy sources disappear from choices during migration. Only validate

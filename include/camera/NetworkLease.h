@@ -1,10 +1,10 @@
 #pragma once
 
-#if FASTBEE_ENABLE_CAMERA
+#if FASTBEE_ENABLE_CAMERA || FASTBEE_JC_V3_GB
 #include "gb/PlayOffer.h"
 #include <atomic>
 #include <cstdio>
-#if FASTBEE_HIWONDER_CAMERA_TRIAL && defined(ESP_PLATFORM)
+#if (FASTBEE_HIWONDER_CAMERA_TRIAL || FASTBEE_JC_V3_GB) && defined(ESP_PLATFORM)
 #include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
 #endif
@@ -58,7 +58,7 @@ public:
     // admin configuration. The SIP offer cannot authorize a third endpoint.
     ChannelNetwork read(const char* sip, const char* media, uint64_t nowMs) const {
         ChannelNetwork out;
-#if FASTBEE_HIWONDER_CAMERA_TRIAL
+#if FASTBEE_HIWONDER_CAMERA_TRIAL || (FASTBEE_JC_V3_GB && defined(ESP_PLATFORM))
         const auto server = parse(sip);
         const auto receiver = parse(media);
         uint32_t local, epoch;
@@ -84,7 +84,7 @@ public:
         std::snprintf(out.localIp, sizeof(out.localIp), "%u.%u.%u.%u",
                       unsigned(local >> 24), unsigned((local >> 16) & 255),
                       unsigned((local >> 8) & 255), unsigned(local & 255));
-#if FASTBEE_HIWONDER_CAMERA_TRIAL
+#if FASTBEE_HIWONDER_CAMERA_TRIAL || (FASTBEE_JC_V3_GB && defined(ESP_PLATFORM))
         // Formatting can be preempted. Reject a replaced or expired lease
         // but allow a normal refresh of the same interface generation.
         Guard verify(lock_);
@@ -96,7 +96,7 @@ public:
     }
 
 private:
-#if FASTBEE_HIWONDER_CAMERA_TRIAL
+#if FASTBEE_HIWONDER_CAMERA_TRIAL || (FASTBEE_JC_V3_GB && defined(ESP_PLATFORM))
     // A busy reader must not revoke a healthy STA, and a concurrent
     // publication must not look like a link failure to the SIP dialog.
     // No allocation, strings, I/O or callback under the SMP critical section.

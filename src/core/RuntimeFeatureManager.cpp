@@ -313,6 +313,11 @@ void RuntimeFeatureManager::generateDefaults() {
     registerFeature({"voiceChat", "AI 语音助手", "system", 0, 16384,
                      FASTBEE_ENABLE_VOICE_CHAT != 0, false,
                      "复用企业配对，实屏按住说话、松开发送", "audio", 0, true});
+#if FASTBEE_JC_V3_GB
+    // Board estimate. CSI and H.264 resources are admitted separately at play time.
+    registerFeature({"jcGb", "国标接入", "protocol", 160, 20480, true, false,
+                     "仅可信局域网，平台点播时摄像头开启，可在大屏停止", "screenPanel", 80, true});
+#endif
 #if FASTBEE_ENABLE_CAMERA
     registerFeature({"camera", "摄像头", "peripheral", FASTBEE_CAMERA_FLASH_KB,
                      FASTBEE_CAMERA_RAM_BYTES, true, false,

@@ -259,7 +259,7 @@ var AppState = typeof AppState !== 'undefined' ? AppState : {
     },
 
     getDeveloperModeDisabledText() {
-        return '开发环境已禁用，请到设备配置的高级配置中启用后再修改。';
+        return '请先在系统设置的维护页启用开发模式。';
     },
 
     guardDeveloperModeAction() {
@@ -317,7 +317,7 @@ var AppState = typeof AppState !== 'undefined' ? AppState : {
         var params = new URLSearchParams(window.location.search);
         var mcpCallback = params.has('onboarding');
         var targetPage = params.get('page') || (mcpCallback ? 'device' : '');
-        this._pendingUrlTab = mcpCallback && targetPage === 'device' ? 'dev-mcp' :
+        this._pendingUrlTab = (mcpCallback || params.get('tab') === 'dev-mcp') && targetPage === 'device' ? 'dev-mcp' :
             (targetPage === 'screen-panel' && params.get('tab') === 'history' ? 'history' : '');
         var goFullscreen = params.get('fullscreen') === '1';
         if (targetPage) {
@@ -499,7 +499,7 @@ var AppState = typeof AppState !== 'undefined' ? AppState : {
     // showInlineError, clearInlineError, renderEmptyTableRow, toggleVisible,
     // setLoading, restoreButton, renderBadge, renderPagination,
     // setExclusiveActive, setupUserDropdown, toggleSection,
-    // setupSidebarToggle, toggleSidebar, collapseSidebar, expandSidebar
+    // setupSidebarToggle, closeMobileSidebar
 
     // ============ 会话管理（由 state-session.js 注册） ============
 
@@ -700,19 +700,6 @@ var AppState = typeof AppState !== 'undefined' ? AppState : {
         // 确认修改密码
         const confirmPwd = document.getElementById('confirm-password-btn');
         if (confirmPwd) confirmPwd.addEventListener('click', () => this.changePassword());
-
-        // 移动端侧边栏：点击菜单项后自动收起
-        document.querySelectorAll('.menu-item').forEach(item => {
-            item.addEventListener('click', () => {
-                const sidebar = document.getElementById('sidebar');
-                if (sidebar && window.innerWidth <= 768 && sidebar.classList.contains('expanded')) {
-                    sidebar.classList.remove('expanded');
-                    this.sidebarCollapsed = true;
-                    const btn = document.getElementById('sidebar-toggle');
-                    if (btn) btn.textContent = '☰';
-                }
-            });
-        });
     },
 
     // ============ 登录（由 state-session.js 注册） ============
@@ -902,6 +889,7 @@ var AppState = typeof AppState !== 'undefined' ? AppState : {
 
     // ============ 页面切换 ============
     async changePage(page) {
+        if (this.closeMobileSidebar) this.closeMobileSidebar();
         // FASTBEE_CAMERA_LEAVE_BEGIN
         if (this.currentPage === 'camera' && this.confirmCameraLeave) {
             if (this._cameraLeavePending) return;
@@ -990,34 +978,15 @@ var AppState = typeof AppState !== 'undefined' ? AppState : {
         }
         target.classList.add('active');
 
-        document.querySelectorAll('.menu-item').forEach(item => {
-            item.classList.toggle('active', item.dataset.page === normalizedPage);
-        });
-
-        const titleKey = `page-title-${normalizedPage}`;
         const titleEl = document.getElementById('page-title');
-        var _pageTitleMap = {
-            'page-title-dashboard': '设备监控仪表盘',
-            'page-title-protocol': '通信协议',
-            /* ext:robotPreview:start */
-            'page-title-robot': '机器人',
-            /* ext:robotPreview:end */
-            'page-title-network': '网络设置',
-            'page-title-device': '设备配置',
-            'page-title-system': '系统监控',
-            'page-title-logs': '设备日志',
-            'page-title-gpio': 'GPIO配置',
-            'page-title-peripheral': '外设配置',
-            'page-title-periph-exec': '外设执行',
-            'page-title-screen-panel': '设备屏幕',
-            'page-title-camera': '摄像头', // FASTBEE_CAMERA
-            'page-title-users': '用户管理',
-            'page-title-device-control': '设备大屏',
-            'page-title-rule-script': '规则脚本',
-            'page-title-admin': '用户管理',
-            'page-title-features': '功能配置'
-        };
-        if (titleEl) titleEl.textContent = _pageTitleMap[titleKey] || normalizedPage;
+        const label = document.getElementById('menu-' + normalizedPage);
+        if (titleEl) titleEl.textContent = label ? label.textContent : normalizedPage;
+        document.querySelectorAll('.menu-item').forEach(item => {
+            const active = item.dataset.page === normalizedPage;
+            item.classList.toggle('active', active);
+            if (active) item.setAttribute('aria-current', 'page');
+            else item.removeAttribute('aria-current');
+        });
 
         this.currentPage = normalizedPage;
         // 通知新页面模块进入（与 _pageHideHandlers 对称的生命周期钩子）

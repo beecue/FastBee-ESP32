@@ -380,6 +380,108 @@ test.describe('Suite-26: deviceControl lifecycle', () => {
     await authPage.unroute('**/api/modbus/status*');
     await authPage.unroute('**/api/protocol/config*');
   });
+  test('WEB-PANEL-PID: preserve register zero, integer precision and unknown readings', async ({ authPage: page }, info) => {
+    test.skip(info.project.name !== 'offline-ui', '仅在离线发布资源上模拟 PID 读写');
+    await waitForFeatureState(page);
+    await enableDeviceControlForFixture(page);
+    const writes: Record<string, string>[] = [];
+    let values = [0, 3, 25, 4, 9, 10];
+    let reads = 0;
+    await page.route('**/api/periph-exec/controls*', route => route.fulfill({ json: { success: true, data: {} } }));
+    await page.route('**/api/protocol/config*', route => route.fulfill({ json: {
+      success: true, data: { modbusRtu: { enabled: true, master: { devices: [
+        { name: '测试 PID', sensorId: 'loop', deviceType: 'pid', enabled: true, slaveAddress: 7,
+          pidAddrs: [5, 0, 2, 3, 1, 4], pidDecimals: 0 },
+      ] } } },
+    } }));
+    await page.route('**/api/modbus/**', route => {
+      const req = route.request();
+      const url = new URL(req.url());
+      if (url.pathname === '/api/modbus/status') return route.fulfill({ json: { success: true, data: { tasks: [] } } });
+      if (url.pathname === '/api/modbus/register/read' && req.method() === 'GET') {
+        reads++;
+        expect(url.searchParams.get('startAddress')).toBe('0');
+        expect(url.searchParams.get('quantity')).toBe('6');
+        return route.fulfill({ json: { success: true, data: { values } } });
+      }
+      if (url.pathname === '/api/modbus/register/write' && req.method() === 'POST') {
+        writes.push(Object.fromEntries(new URLSearchParams(req.postData() || '')));
+        return route.fulfill({ json: { success: true } });
+      }
+      return route.abort();
+    });
+    await page.evaluate(() => (window as any).AppState.changePage('device-control'));
+    const grid = page.locator('#dc-pid-grid-0');
+    const readings = grid.locator('.dc-pid-value');
+    const sv = grid.locator('.dc-pid-input[data-param="sv"]');
+    await expect(readings).toHaveText(['25%', '10', '0', '4', '3', '9']);
+    await expect(sv).toHaveAttribute('step', '1');
+    await sv.fill('7');
+    await grid.locator('.dc-pid-set[data-param="sv"]').click();
+    await expect(readings.nth(2)).toHaveText('7');
+    expect(writes).toEqual([{ slaveAddress: '7', registerAddress: '0', value: '7' }]);
+    await page.evaluate(() => (window as any).AppState._handleSSEModbusData([
+      { sensorId: 'loop_ch3', value: '15' }, { sensorId: 'loop_ch2', value: 0 },
+      { sensorId: 'loop_ch1', value: 0, valid: false }, { sensorId: 'loop_ch4', value: null },
+    ]));
+    await expect(readings).toHaveText(['0%', '10', '--', '15', '--', '9']);
+    await expect(sv).toHaveValue('');
+    values = [0]; // Incomplete readback cannot replace missing or stale registers with zero.
+    await page.locator('.dc-pid-refresh').click();
+    await expect(readings).toHaveText(Array(6).fill('--'));
+    await expect(sv).toHaveValue('');
+    await page.evaluate(() => {
+      const app = (window as any).AppState;
+      app._modbusDevices[0].pidAddrs[0] = 32;
+      app._handleSSEModbusData([{ sensorId: 'loop_ch3', value: '15' }]);
+    });
+    await expect(readings.nth(3)).toHaveText('15');
+    const before = reads;
+    await page.locator('.dc-pid-refresh').click();
+    await expect(readings.nth(3)).toHaveText('--');
+    expect(reads).toBe(before);
+  });
+
+  test('WEB-PANEL-FULLSCREEN: CSS fallback exits on the second click and ignores a late rejection', async ({ authPage: page }, info) => {
+    test.skip(info.project.name !== 'offline-ui', '模拟浏览器全屏权限');
+    await waitForFeatureState(page);
+    await enableDeviceControlForFixture(page);
+    await page.route('**/api/periph-exec/controls*', route => route.fulfill({ json: { success: true, data: {} } }));
+    await page.route('**/api/protocol/config*', route => route.fulfill({ json: { success: true, data: { modbusRtu: { enabled: true,
+      master: { devices: [{ name: '测试卡片', deviceType: 'relay', slaveAddress: 5, channelCount: 2, enabled: false }] },
+    } } } }));
+    await page.route('**/api/modbus/**', route => route.fulfill({ json: { success: true, data: { tasks: [] } } }));
+    await page.evaluate(() => (window as any).AppState.changePage('device-control'));
+    const app = page.locator('#app-container');
+    const button = page.locator('#dc-fullscreen-btn');
+    for (const mode of ['absent', 'rejected', 'throws']) {
+      await app.evaluate((el, mode) => {
+        Object.assign(el, {
+          webkitRequestFullscreen: undefined,
+          requestFullscreen: mode === 'absent' ? undefined : () => {
+            if (mode === 'throws') throw new Error('disabled');
+            return Promise.reject(new Error('disabled'));
+          }
+        });
+      }, mode);
+      await button.click();
+      await expect(app).toHaveClass(/fullscreen-mode/);
+      await expect(button).toHaveText('退出全屏');
+      await button.click();
+      await expect(app).not.toHaveClass(/fullscreen-mode/);
+      await expect(button).toHaveText('全屏');
+    }
+    await app.evaluate(el => {
+      el.requestFullscreen = () => new Promise<void>((_, reject) => { (window as any).denyFullscreen = reject; });
+    });
+    await button.click();
+    await page.evaluate(async () => {
+      await (window as any).AppState.changePage('dashboard');
+      (window as any).denyFullscreen(new Error('disabled'));
+    });
+    await expect(app).not.toHaveClass(/fullscreen-mode/);
+  });
+
   test('WEB-PANEL-MOTOR: one click submits once after remount and dirty parameters require setting', async ({ authPage }) => {
     await waitForFeatureState(authPage);
     await enableDeviceControlForFixture(authPage);

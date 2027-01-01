@@ -92,7 +92,7 @@ async function installMcp(page: any, options: any = {}) {
         w.generatedCalls.push({ cloudBase, code });
         w.connectorState = { paired: true, running: false, deviceId: 'dev-auto', cloudBase,
           selfService: true, sessionExpiresAt: Date.now() + 8 * 3600_000 };
-        return { ok: true, deviceId: 'dev-auto' };
+        return { ok: true, deviceId: 'dev-auto', pairingCodeExpiresAt: opts.until };
       },
       registerDevicePairingCode: async (code: string) => {
         w.registerCalls.push(code);
@@ -382,7 +382,7 @@ test('AI-MCP self-service pairing copies device ID and code without duplicate re
 });
 
 test('AI-MCP existing session refresh is single-flight and registers the resolved code', async ({ page }) => {
-  await installMcp(page, { paired: true, deferredPairing: true });
+  await installMcp(page, { paired: true, selfService: true, deferredPairing: true });
   expect(await page.evaluate(() => (window as any).pairingPosts)).toHaveLength(0);
   await page.click('#ai-pairing-refresh');
   await page.click('#ai-pairing-refresh');
@@ -395,7 +395,7 @@ test('AI-MCP existing session refresh is single-flight and registers the resolve
 });
 
 test('AI-MCP disconnect during pairing permits a fresh code and rejects the stale response', async ({ page }) => {
-  await installMcp(page, { paired: true, deferredPairing: true });
+  await installMcp(page, { paired: true, selfService: true, deferredPairing: true });
   await page.click('#ai-pairing-refresh');
   await page.click('#ai-mcp-disconnect');
   await page.click('#ai-pairing-refresh');
@@ -508,6 +508,47 @@ async function runCallbackNavigation(page: any, query: string) {
     return { page: w.navigated, tab: w.selectedTab, url: window.location.href };
   });
 }
+
+test('AI-MCP plain device deep link selects only the supported tab and clears its query', async ({ page }) => {
+  const result = await runCallbackNavigation(page, 'page=device&tab=dev-mcp');
+  expect(result).toEqual({ page: 'device', tab: 'dev-mcp', url: ORIGIN + '/' });
+});
+
+test('AI-MCP code metadata is scoped to the displayed grant; an expired or redeemed code cannot be copied', async ({ page }) => {
+  const until = Date.now() + 280000;
+  await installMcp(page, { until });
+  const setGrant = (expires: number) => page.evaluate((expires) => {
+    const w = window as any;
+    Object.assign(w.connectorState, { pairingCodeStatus: 'REDEEMED', pairingCodeExpiresAt: expires });
+    window.dispatchEvent(new Event('fastbee:mcp-connector-status'));
+  }, expires);
+  await setGrant(until - 60000);
+  await expect(page.locator('#ai-pairing-code')).toHaveText('K7X9M2PQ4R');
+  await setGrant(until);
+  await expect(page.locator('#ai-pairing-code')).toHaveText('—');
+  await expect(page.locator('#ai-pairing-copy')).toBeDisabled();
+  await expect(page.locator('#ai-pairing-status')).toContainText('已使用');
+});
+
+test('AI-MCP a locally expired code is cleared without issuing a replacement', async ({ page }) => {
+  const now = Date.now();
+  await page.clock.setFixedTime(new Date(now));
+  await installMcp(page, { until: now + 5000 });
+  await expect(page.locator('#ai-pairing-code')).toHaveText('K7X9M2PQ4R');
+  await page.clock.setFixedTime(new Date(now + 6000));
+  await page.evaluate(() => window.dispatchEvent(new Event('fastbee:mcp-connector-status')));
+  await expect(page.locator('#ai-pairing-code')).toHaveText('—');
+  await expect(page.locator('#ai-pairing-copy')).toBeDisabled();
+  await expect(page.locator('#ai-pairing-status')).toContainText('已过期');
+  expect(await page.evaluate(() => (window as any).pairingPosts.length)).toBe(1);
+});
+
+test('AI-MCP an enterprise session cannot register a personal code', async ({ page }) => {
+  await installMcp(page, { paired: true, selfService: false });
+  await expect(page.locator('#ai-pairing-refresh')).toBeDisabled();
+  await expect(page.locator('#ai-pairing-status')).toContainText('企业');
+  expect(await page.evaluate(() => (window as any).pairingPosts)).toHaveLength(0);
+});
 
 test('AI-MCP onboarding callback opens the device MCP tab without exposing the handoff', async ({ page }) => {
   const handoff = 'a1b2c3d4e5f60718293a4b5c6d7e8f90';

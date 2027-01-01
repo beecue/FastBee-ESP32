@@ -1209,7 +1209,7 @@
 
             if (scanBtn) {
                 scanBtn.disabled = true;
-                scanBtn.innerHTML = '… 扫描中...';
+                scanBtn.textContent = '扫描中…';
             }
 
             apiGet('/api/wifi/scan')
@@ -1296,7 +1296,7 @@
                 .finally(() => {
                     if (scanBtn) {
                         scanBtn.disabled = false;
-                        scanBtn.innerHTML = '选择Wifi网络';
+                        scanBtn.textContent = '扫描并选择 WiFi';
                     }
                 });
         },
@@ -1499,9 +1499,9 @@
             document.getElementById('wifi-ip-display').textContent = data.ipAddress || '--';
             
             // 信号强度
-            if (data.rssi !== undefined && data.rssi !== 0) {
-                const signalPercent = data.signalStrength || 0;
-                document.getElementById('wifi-signal-display').textContent = `${data.rssi} dBm (${signalPercent}%)`;
+            if (status === 'connected' && Number.isInteger(data.rssi) && data.rssi < 0 && data.rssi >= -127) {
+                const strength = Number.isFinite(data.signalStrength) ? ' (' + data.signalStrength + '%)' : '';
+                document.getElementById('wifi-signal-display').textContent = data.rssi + ' dBm' + strength;
             } else {
                 document.getElementById('wifi-signal-display').textContent = '--';
             }
@@ -1616,8 +1616,15 @@
          */
         setupStatusRefresh() {
             bindMeasure(this);
+            const tools = document.getElementById('wifi-diagnostics');
+            tools?.addEventListener('toggle', () => {
+                if (!tools.open) resetMeasure?.();
+            });
             /* wifi-csi:start */
             bindCsi(this);
+            tools?.addEventListener('toggle', () => {
+                if (!tools.open) stopCsi?.();
+            });
             /* wifi-csi:end */
             const refreshBtn = document.getElementById('refresh-status-btn');
             if (refreshBtn) {

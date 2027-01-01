@@ -357,10 +357,10 @@ test.describe('Suite-18: 多模块综合联动测试', () => {
 
   test('LNK-012: 开发环境禁用→全功能锁定→启用恢复', async ({ authPage, navigateTo }) => {
     await navigateTo('device');
-    const advTab = authPage.locator('[data-tab="advanced"], :text("高级配置")').first();
+    const advTab = authPage.locator('[data-tab="dev-advanced"]');
     if (await advTab.isVisible()) {
       await advTab.click();
-      await authPage.waitForTimeout(1000);
+      await authPage.locator('#dev-developer > summary').click();
 
       const disableBtn = authPage.locator('#disable-dev-btn, button:has-text("禁用开发环境")').first();
       if (await disableBtn.isVisible()) {
@@ -380,7 +380,7 @@ test.describe('Suite-18: 多模块综合联动测试', () => {
           // 重新启用
           await navigateTo('device');
           await advTab.click();
-          await authPage.waitForTimeout(1000);
+          if (await authPage.locator('#dev-developer:not([open])').count()) await authPage.locator('#dev-developer > summary').click();
           const enableBtn = authPage.locator('#enable-dev-btn, button:has-text("启用开发环境")').first();
           if (await enableBtn.isVisible()) {
             const pwdInput2 = authPage.locator('#dev-mode-password, input[name="devPassword"]').first();
@@ -663,6 +663,7 @@ test.describe('Suite-18: 多模块综合联动测试', () => {
   test('LNK-023: 配置备份入口位于设备高级配置', async ({ authPage, navigateTo }) => {
     await navigateTo('device');
     await authPage.locator('[data-tab="dev-advanced"]').click();
+    await authPage.locator('#dev-backup > summary').click();
     await expect(authPage.locator('#dev-config-import-file')).toBeAttached();
     await expect(authPage.locator('#dev-config-import-btn')).toBeVisible();
     await expect(authPage.locator('#dev-config-export-btn')).toBeVisible();

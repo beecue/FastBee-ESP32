@@ -10,7 +10,7 @@
 #include "utils/NetworkUtils.h"
 #include "core/FeatureFlags.h"
 #include "core/ChipConfig.h"
-#if FASTBEE_ENABLE_CAMERA
+#if FASTBEE_ENABLE_CAMERA || FASTBEE_JC_V3_GB
 #include "camera/NetworkLease.h"
 #endif
 #include <esp_heap_caps.h>  // heap_caps_get_free_size(MALLOC_CAP_INTERNAL)
@@ -594,7 +594,7 @@ void WiFiManager::handleWiFiEvent(arduino_event_id_t event, const arduino_event_
             break;
 
         case ARDUINO_EVENT_WIFI_STA_GOT_IP:
-#if FASTBEE_ENABLE_CAMERA
+#if FASTBEE_ENABLE_CAMERA || FASTBEE_JC_V3_GB
             // Even the same address after a reconnect belongs to a new link.
             FastBee::Camera::networkLease().revoke();
 #endif
@@ -623,14 +623,14 @@ void WiFiManager::handleWiFiEvent(arduino_event_id_t event, const arduino_event_
             pendingGotIPEvent = true;
             break;
 
-#if FASTBEE_ENABLE_CAMERA
+#if FASTBEE_ENABLE_CAMERA || FASTBEE_JC_V3_GB
         case ARDUINO_EVENT_WIFI_STA_LOST_IP:
         case ARDUINO_EVENT_WIFI_STA_STOP:
             FastBee::Camera::networkLease().revoke();
             break;
 #endif
         case ARDUINO_EVENT_WIFI_STA_DISCONNECTED:
-#if FASTBEE_ENABLE_CAMERA
+#if FASTBEE_ENABLE_CAMERA || FASTBEE_JC_V3_GB
             FastBee::Camera::networkLease().revoke();
 #endif
             // ESP32-C3 在 STA+AP 双模下可能会收到此事件，但实际 STA 仍然连接

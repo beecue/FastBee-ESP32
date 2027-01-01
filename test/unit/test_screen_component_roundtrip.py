@@ -180,6 +180,10 @@ for(const [environment,macro,board] of [['esp32s3-F16R8','1',false],[p4,'0',fals
  assert.match(voice,board?/disabled>当前设备不支持 AI 语音/:/sp-voice-preview/);
  assert.match(app._spSystemPreview({kind:'local-audio'},{}),/disabled>仅在设备触屏操作/);
  if(board){
+   const enabled={...context,compiledCapabilities:{screenPanel:true,voiceChat:true}};
+   const full=selectPanelMedia('screen-panel-model.js',fs.readFileSync('web-src/modules/runtime/screen-panel-model.js','utf8'),enabled);
+   assert.match(full,/按住说话 · 松开上传/);
+   assert.doesNotMatch(full,/sessionStorage|navigator\.mediaDevices/);
    app.currentPage='screen-panel';
    m.config=h.defaultConfig();
    m.config.pages[0].title='保留的草稿';

@@ -20,6 +20,9 @@
 #include "core/MemoryBudget.h"
 #include "core/FeatureBudget.h"
 #include "core/RuntimeFeatureManager.h"
+#if FASTBEE_JC_V3_GB
+#include "core/JcGbService.h"
+#endif
 #if FASTBEE_ENABLE_CAMERA
 #include "camera/Slot.h"
 #include "camera/NetworkLease.h"
@@ -315,6 +318,9 @@ const FastBee::FeatureBudget kFeatureBudgets[] = {
     {"wifiCsi", 48},       // Boot admission only. Recheck internal RAM and largest block per session.
 #elif FASTBEE_ENABLE_ESP_NOW
     {"espNow", 48},
+#endif
+#if FASTBEE_JC_V3_GB
+    {"jcGb", 80},
 #endif
 #if FASTBEE_ENABLE_CAMERA
     {"camera", FASTBEE_CAMERA_MIN_DRAM_KB},
@@ -2105,6 +2111,13 @@ void FastBeeFramework::run() {
     // 周期性系统状态串口输出（每 30 秒，提供完整运行状态）
     static unsigned long lastStatusPrint = 0;
     unsigned long nowMs = millis();
+#if FASTBEE_JC_V3_GB
+    static uint32_t lastGbUpdate = 0;
+    if (network && uint32_t(nowMs - lastGbUpdate) >= 1000) {
+        lastGbUpdate = nowMs;
+        FastBee::Camera::JcGb::maintain(*network);
+    }
+#endif
 #if FASTBEE_ENABLE_CAMERA
     static uint32_t lastCameraUpdate = 0;
     if (uint32_t(nowMs - lastCameraUpdate) >= 500) {
@@ -2323,6 +2336,12 @@ void FastBeeFramework::shutdown() {
 #if FASTBEE_ENABLE_BLE
     if (bleProvisioner && !bleProvisioner->shutdown()) {
         LOG_WARNING("Framework shutdown deferred: BLE_CLEANUP_PENDING");
+        return;
+    }
+#endif
+#if FASTBEE_JC_V3_GB
+    if (!FastBee::Camera::JcGb::shutdown()) {
+        LOG_WARNING("Framework shutdown deferred: JC_GB_CLEANUP_PENDING");
         return;
     }
 #endif

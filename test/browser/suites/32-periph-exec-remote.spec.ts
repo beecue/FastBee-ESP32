@@ -11,6 +11,7 @@ test.describe('PeriphExec weather and retired remote actions', () => {
     await expect(modal).toBeVisible();
     await modal.locator('#periph-exec-name').fill('未保存的采集规则');
     await expect(modal.locator('#periph-exec-enabled')).toBeChecked();
+    await modal.locator('#pe-data-options summary').click();
     await expect(modal.locator('#periph-exec-report')).toBeChecked();
     await expect(modal.locator('#periph-exec-panel-control')).not.toBeChecked();
     await expect(modal.locator('#periph-exec-record-history')).not.toBeChecked();
@@ -241,6 +242,7 @@ test.describe('PeriphExec weather and retired remote actions', () => {
     });
     await navigateTo('periph-exec');
     const toggle = authPage.locator('[data-pe-action="toggle"][data-id="sample_dht11_1"]');
+    await authPage.locator('#periph-exec-table-body tr').filter({ has: toggle }).locator('.fb-table-action-menu-toggle').click();
     await expect(toggle).toHaveText('启用');
     const enabledResponse = authPage.waitForResponse(response =>
       response.request().method() === 'POST' && new URL(response.url()).pathname === '/api/periph-exec/enable');
@@ -283,8 +285,7 @@ test.describe('PeriphExec weather and retired remote actions', () => {
 
     await navigateTo('periph-exec');
     const row = authPage.locator('#periph-exec-table-body tr').filter({ hasText: 'sample_dht11_1' });
-    const menuToggle = row.locator('.fb-table-action-menu-toggle');
-    if (await menuToggle.isVisible().catch(() => false)) await menuToggle.click();
+    await expect(row.locator('.fb-table-action-menu-toggle')).toHaveAttribute('aria-expanded', 'false');
     await row.locator('button[data-pe-action="edit"][data-id="sample_dht11_1"]').click();
     const modal = authPage.locator('#periph-exec-modal');
     await expect(modal).toBeVisible();
@@ -300,6 +301,8 @@ test.describe('PeriphExec weather and retired remote actions', () => {
     const modal = authPage.locator('#periph-exec-modal');
     await expect(modal).toBeVisible();
     const options = modal.locator('.pe-rule-options');
+    await expect(options).toBeHidden();
+    await modal.locator('#pe-data-options summary').click();
     await expect(options.locator('.fb-checkbox')).toHaveCount(3);
     await expect(options.locator('.pe-rule-options-footer .u-help')).toContainText('记录用于数值趋势');
     await expect(options.locator('.pe-rule-options-footer #periph-exec-history-settings-link')).toBeVisible();

@@ -3,16 +3,31 @@
 #include "Udp.h"
 #include "PlayDialog.h"
 #include "Registrar.h"
-#if FASTBEE_HIWONDER_CAMERA_TRIAL && defined(ESP_PLATFORM)
+#if (FASTBEE_HIWONDER_CAMERA_TRIAL || FASTBEE_JC_V3_GB) && defined(ESP_PLATFORM)
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #endif
 
 namespace FastBee::Camera::Gb {
 
+#if FASTBEE_JC_V3_GB
+// Pace each JC7 access unit independently. Bound stalls on the hosted C6
+// interface without carrying a fragment or a pacing debt into the next IDR.
+struct JcRtpPacing {
+    template<class Clock, class Yield>
+    bool allow(Clock& clock, Yield yield) {
+        if (!packets) began = clock();
+        else if (packets % 4 == 0) yield();
+        ++packets;
+        return uint32_t(clock() - began) < 240;
+    }
+    uint32_t packets = 0, began = 0;
+};
+#endif
+
 // One serialized owner. Profile strings are immutable and outlive the endpoint.
 // The peripheral and network managers supply binding and online generations.
-// Allocate only after resource admission. No task or queue is created here.
+// Allocate only after resource admission. No background tasks or heap queues.
 template<class Service, class Socket = Udp>
 class Endpoint {
 public:
@@ -22,11 +37,21 @@ public:
         Text device, domain, name, sipIp;
         uint16_t serverPort;
         Digest::Policy auth;
+#if FASTBEE_JC_V3_GB
+        bool javaUdp = false;
+#endif
     };
 
     Endpoint(Service& service, Profile p)
+#if FASTBEE_JC_V3_GB
+        : service_(service), p_(p), java_{p.domain, p.sipIp, p.serverPort},
+          dialog_(service, p.javaUdp ? &java_ : nullptr),
+          registrar_({p.device, p.play.server, p.domain, p.play.localIp, p.play.sipPort},
+                     p.javaUdp ? &java_ : nullptr) {}
+#else
         : service_(service), p_(p), dialog_(service),
           registrar_({p.device, p.play.server, p.domain, p.play.localIp, p.play.sipPort}) {}
+#endif
     Endpoint(const Endpoint&) = delete;
     Endpoint& operator=(const Endpoint&) = delete;
     ~Endpoint() { stop(lastTick_, false); }
@@ -41,6 +66,11 @@ public:
     // One open attempt per call. Network manager owns bounded reconnect policy.
     bool start(uint32_t now, uint64_t generation, uint32_t lease, uint32_t heartbeat,
                uint32_t bootRandom) {
+#if FASTBEE_JC_V3_GB
+        if (p_.javaUdp && (p_.auth.mode != Digest::Mode::LegacyMd5 || p_.auth.realm != p_.domain ||
+            p_.domain.size() != 10 || p_.domain.find_first_not_of("0123456789") != Text::npos ||
+            !Messages::validJavaName(p_.name))) return false;
+#endif
         if (generation_ || !generation || !peerCurrent() || !p_.play.valid() ||
             !service_.available(p_.play.revision) ||
             !Messages::validName(p_.name) || p_.auth.realm.empty() || p_.auth.realm.size() > 64 ||
@@ -54,6 +84,10 @@ public:
 
     bool running() const { return generation_ != 0; }
     bool registered(uint32_t now) const { return running() && registrar_.registered(now); }
+#if FASTBEE_JC_V3_GB
+    bool exhausted() const { return registrar_.exhausted(); }
+    bool authenticationFailed() const { return registrar_.authenticationFailed(); }
+#endif
     bool streaming() const { return session() != 0; }
     bool catalogSent() const { return catalogSent_; }
     uint64_t session() const {
@@ -91,6 +125,12 @@ public:
         }
         const bool allowed = registered(now);
         if (!allowed) catalogSent_ = false;
+#if FASTBEE_JC_V3_GB
+        // SIP controls, especially BYE, always take priority over a held
+        // read-only query. Only service the latter when the socket is idle.
+        if (packet.empty() && allowed && p_.javaUdp)
+            registrar_.idle(now, {p_.device, p_.play.channel, p_.name, true}, send);
+#endif
         if (allowed && !packet.empty() && packet.substr(0, 8) != "SIP/2.0 ") {
             if (packet.substr(0, 8) == "MESSAGE ") {
                 registrar_.query(packet, true, now, {p_.device, p_.play.channel, p_.name, true}, send);
@@ -113,6 +153,9 @@ public:
         if (!dialog_.mediaPort()) closeMedia();
         else if (!mediaOpen_) {
             mediaOpen_ = connect(media_, p_.play.rtpPort, p_.play.mediaIp, dialog_.mediaPort());
+#if FASTBEE_HIWONDER_CAMERA_TRIAL && defined(ESP_PLATFORM)
+            if (mediaOpen_) media_.markVideo();
+#endif
             if (!mediaOpen_) dialog_.stop(now);
         }
     }
@@ -121,26 +164,42 @@ public:
     bool pump(uint64_t generation, bool peerAllowed, uint64_t pts90k, Clock clock) {
         const uint32_t now = clock();
         if (!active(now, generation, peerAllowed) || !mediaOpen_) return false;
-#if FASTBEE_HIWONDER_CAMERA_TRIAL && defined(ESP_PLATFORM)
+#if FASTBEE_JC_V3_GB && defined(ESP_PLATFORM)
+        JcRtpPacing pacing;
+#elif FASTBEE_HIWONDER_CAMERA_TRIAL && defined(ESP_PLATFORM)
         bool firstPacket = true;
         uint32_t firstAt = 0;
 #endif
         const bool result = dialog_.pump(p_.play, registered(now), pts90k, clock,
             [&](const uint8_t* bytes, size_t n) {
-#if FASTBEE_HIWONDER_CAMERA_TRIAL && defined(ESP_PLATFORM)
-                // A full IDR burst can overflow the C5 Wi-Fi path even when
-                // lwIP accepts each datagram. Yield between fragments, never
-                // retry a fragment, and revalidate the peer after yielding.
-                if (firstPacket) {
-                    firstAt = clock();
-                    firstPacket = false;
-                } else {
-                    static_assert(pdMS_TO_TICKS(8) > 0, "RTP pacing requires a tick of 8 ms or less");
-                    vTaskDelay(pdMS_TO_TICKS(8));
-                    if (uint32_t(clock() - firstAt) >= 240) return false;
-                }
+#if FASTBEE_JC_V3_GB && defined(ESP_PLATFORM)
+                if (!pacing.allow(clock, [] { vTaskDelay(1); }) || !service_.canTransmit()) return false;
 #endif
+#if FASTBEE_HIWONDER_CAMERA_TRIAL && defined(ESP_PLATFORM)
+                // Protect the C5 link across access units as well as within
+                // an IDR. Never retry a fragment after a revoke or timeout.
+                static_assert(pdMS_TO_TICKS(8) > 0, "RTP pacing requires a tick of 8 ms or less");
+                const auto before = clock();
+                const unsigned gap = !firstPacket && uint32_t(before - firstAt) < 96 ? 12 : 8;
+                if (paced_ && uint32_t(before - lastPacket_) < 240) vTaskDelay(pdMS_TO_TICKS(gap));
+                const auto at = clock();
+                if (firstPacket) {
+                    firstAt = at;
+                    firstPacket = false;
+                } else if (uint32_t(at - firstAt) >= 240) {
+                    ++mediaTimeouts_;
+                    return false;
+                }
+                if (!registered(at) || !peerCurrent()) return false;
+                paced_ = true;
+                lastPacket_ = at;
+                const bool sent = media_.write(bytes, n);
+                if (sent) ++mediaAccepted_;
+                else ++mediaRejected_;
+                return sent;
+#else
                 return registered(clock()) && peerCurrent() && media_.write(bytes, n);
+#endif
             });
         const auto completed = clock();
         lastTick_ = completed;
@@ -199,6 +258,9 @@ private:
     const void* context_ = nullptr;
     bool (*authorized_)(const void*) = nullptr;
     const Profile p_;
+#if FASTBEE_JC_V3_GB
+    const JavaPeer java_;
+#endif
     PlayDialog<Service> dialog_;
     Registrar registrar_;
     Digest digest_;
@@ -206,6 +268,10 @@ private:
     char input_[Sip::MaxBytes + 1]{};
     uint64_t generation_ = 0;
     uint32_t lastTick_ = 0;
+#if FASTBEE_HIWONDER_CAMERA_TRIAL && defined(ESP_PLATFORM)
+    bool paced_ = false;
+    uint32_t lastPacket_ = 0, mediaAccepted_ = 0, mediaRejected_ = 0, mediaTimeouts_ = 0;
+#endif
     bool mediaOpen_ = false, catalogSent_ = false;
 };
 

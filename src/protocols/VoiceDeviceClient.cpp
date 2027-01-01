@@ -592,7 +592,7 @@ bool VoiceDeviceClient::exchange(Op op, uint32_t sequence, const uint8_t* body, 
             hexEncode(digest, sizeof(digest), hex);
             if (!number("Length", bytes_) || !field("SHA256", hex) || !field("Local", "1") ||
                 !field("Overview", "1") || (immediate_ && !field("Immediate", "1"))) return false;
-#if FASTBEE_BOARD_OSPTEK_4PRO && FASTBEE_ENABLE_SCREEN_UI && FASTBEE_ENABLE_MODBUS
+#if (FASTBEE_BOARD_OSPTEK_4PRO || FASTBEE_JC_V3_APP) && FASTBEE_ENABLE_SCREEN_UI && FASTBEE_ENABLE_MODBUS
             if (boundSession_ && immediate_) {
                 if (!field("Panel", "1") || !field("Feedback", "1")) return false;
                 response.panelOffered = true;

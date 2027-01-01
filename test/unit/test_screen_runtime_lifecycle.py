@@ -189,6 +189,8 @@ int main() {
     }
     panel.cards[4].visualType = ScreenVisualType::ACTION;
     assert(voiceWakePage(panel, renderer) == 3);
+    panel.cards[3].systemActionId = "jc-snapshot";
+    assert(voiceWakePage(panel, renderer) == (FASTBEE_JC_V3_APP ? -1 : 3));
     panel.activePageIndex = 2;
     assert(voiceWakePage(panel, renderer) == 1);
     panel.pages[1].large = false;
@@ -199,13 +201,15 @@ int main() {
     assert(voiceWakePage(panel, renderer) == -1);
 }
 '''
-        with tempfile.TemporaryDirectory(prefix="fastbee-screen-wake-") as tmp:
+        (ROOT / "tmp").mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="fastbee-screen-wake-", dir=ROOT / "tmp") as tmp:
             path = pathlib.Path(tmp) / "wake.cpp"
             binary = path.with_suffix(".exe")
             path.write_text(cpp, encoding="utf-8")
-            subprocess.run([compiler, "-std=c++17", "-Wall", "-Werror", str(path),
-                            "-o", str(binary)], check=True, timeout=45)
-            subprocess.run([str(binary)], check=True, timeout=10)
+            for v3 in (0, 1):
+                subprocess.run([compiler, "-std=c++17", "-Wall", "-Werror", f"-DFASTBEE_JC_V3_APP={v3}",
+                                str(path), "-o", str(binary)], check=True, timeout=45)
+                subprocess.run([str(binary)], check=True, timeout=10)
         route = braced_block(runtime, "if (localAudio.serviceWakePage(wakeEligible))")
         self.assertLess(route.index("controlSession.reset()"), route.index("setActivePage("))
         self.assertIn("localAudio.cancelHandsFree()", route)
@@ -223,6 +227,18 @@ int main() {
         self.assertIn("wakeRevision && !sleeping", runtime[start:admit])
         self.assertIn("!voiceVisible || faultFlags || renderRetryPending", runtime[start:admit])
         self.assertIn("wakeRevision && point.pressed) gesture.suppressUntilRelease", runtime)
+
+    def test_outgoing_voice_turn_is_invalidated_before_reading_the_next_card(self):
+        runtime = RUNTIME_SOURCE.read_text(encoding="utf-8")
+        start = runtime.index("bool voiceVisible = false;")
+        check = runtime.index("if (voiceTurnRevision && (", start)
+        revoke = runtime.index("invalidateTurn();", check)
+        # A second voice card may be present. Waiting for !voiceVisible would
+        # let the next renderer snapshot pick up the previous page's response.
+        self.assertLess(revoke, runtime.index("renderer.updateVoice(localAudio)", start))
+        self.assertLess(revoke, runtime.index("for (size_t cardIndex = visible.first;", start))
+        self.assertIn("voiceTurnRevision != snapshot->revision", runtime[check:revoke])
+        self.assertIn("voiceTurnPage != snapshot->activePageIndex", runtime[check:revoke])
 
     def test_wake_consent_needs_a_continuous_hold_on_the_same_visible_page(self):
         source = RUNTIME_SOURCE.read_text(encoding="utf-8")
@@ -258,10 +274,23 @@ struct RuntimeState {
 } state;
 RuntimeState& runtimeState(){return state;}
 int lockFailures=0,attempts=0,waits=0,deletes=0; bool workerReturned=false;
+#define FASTBEE_JC_V3_APP 1
+namespace Camera::JcStill {
+ int tries=0;
+ bool close(){
+  assert(workerReturned && !state.running && state.task && !attempts);
+  if (tries) assert(state.lastError=="CAMERA_CLEANUP_PENDING");
+  return ++tries==5;
+ }
+}
 struct StateLock { bool acquired; StateLock():acquired(lockFailures==0){if(lockFailures)--lockFailures;}
  bool locked() const{return acquired;} };
 #define pdMS_TO_TICKS(x) (x)
-void vTaskDelay(int){assert(state.task && deletes==0);++waits;}
+void vTaskDelay(int ms){
+ assert(state.task && deletes==0);
+ if(Camera::JcStill::tries<5) assert(ms==500);
+ ++waits;
+}
 void vTaskDelete(void*){assert(state.task==nullptr && attempts==3);++deletes;}
 void runScreenTask(){workerReturned=true;}
 struct ScreenPanelManager {
@@ -279,7 +308,7 @@ struct ScreenDevice {
 };
 bool deactivateScreenDeviceResources(String* error){return ScreenDevice::instance().deactivate(error);}
 DEFINITIONS
-int main(){screenTask(nullptr);assert(attempts==3 && waits==5 && deletes==1);
+int main(){screenTask(nullptr);assert(attempts==3 && waits==9 && deletes==1 && Camera::JcStill::tries==5);
  assert(!state.running && !state.sleeping && state.allocated==0 && state.pendingSystemValue==0);}
 '''.replace('DEFINITIONS', definitions)
         with tempfile.TemporaryDirectory(prefix="fastbee-screen-stop-") as tmp:

@@ -92,19 +92,26 @@ function captureWriter(removeComments) {
         ? {stripReviewedHtmlComments: (_, source) => source} : nativeRequire(name),
         mod, mod.exports, script, path.dirname(script));
     mod.exports.syncStaticAssets();
-    return output;
+    return {output, transform: mod.exports.transformStaticAssetContent};
 }
 
 (async () => {
-    const original = captureWriter(false), published = captureWriter(true);
+    const {output: original} = captureWriter(false);
+    const {output: published, transform} = captureWriter(true);
     assert.deepEqual([...published.keys()], [...original.keys()]);
     const rows = [];
     for (const [name, html] of original) {
         const optimized = published.get(name);
         if (!reviewedFragments.includes(name)) assert.equal(optimized, html, name);
         else {
-            if (['pages/fragments/device-mcp.html', '404.html', 'setup.html', 'pages/logs.html'].includes(name)) {
+            if (['pages/dashboard.html', 'pages/fragments/device-mcp.html', '404.html', 'setup.html', 'pages/logs.html'].includes(name)) {
                 assert.ok(!html.includes('<!--') && optimized.length < html.length, 'indent should shrink: ' + name);
+                if (name === 'pages/dashboard.html') {
+                    // The redesigned dashboard has no source comments. Exercise removal
+                    // on the same markup, including its SVGs, through the real writer.
+                    assert.equal(transform(name, '<!-- dashboard card -->' + html), optimized,
+                        'real writer did not remove comments: ' + name);
+                }
             } else {
                 assert.ok(html.includes('<!--') && optimized.length < html.length, 'real writer did not remove comments: ' + name);
             }

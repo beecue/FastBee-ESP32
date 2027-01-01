@@ -5,7 +5,7 @@
 (function() {
     // This template follows its lazy page module and mounts only on demand.
     if (typeof PageLoader !== 'undefined') {
-        PageLoader._cacheModalTemplates("<div id=\"add-user-modal\" class=\"modal\"><div class=\"modal-content\"><div class=\"modal-header\"><h2 class=\"modal-title\" id=\"add-user-title\">添加用户</h2><button id=\"close-add-user-modal\" class=\"modal-close-btn\">×</button></div><div class=\"modal-body\"><form id=\"add-user-form\" class=\"fb-form\"><fieldset><div class=\"fb-form-group\"><label for=\"add-username-input\" id=\"add-username-label\">用户名</label><input type=\"text\" id=\"add-username-input\" class=\"\" placeholder=\"请输入用户名\" required></div><div class=\"fb-form-group\"><label for=\"add-password-input\" id=\"add-password-label\">密码</label><input type=\"password\" id=\"add-password-input\" class=\"\" placeholder=\"请输入密码\" required></div><div class=\"fb-form-group\"><label for=\"add-confirm-password-input\" id=\"add-confirm-password-label\">确认密码</label><input type=\"password\" id=\"add-confirm-password-input\" class=\"\" placeholder=\"请再次输入密码\" required></div><div class=\"fb-form-group\"><label for=\"add-description-input\" id=\"add-description-label\">描述</label><input type=\"text\" id=\"add-description-input\" class=\"\" placeholder=\"可选，最多64字符\" maxlength=\"64\"></div><div id=\"add-user-error\" class=\"message message-error is-hidden\"></div></fieldset></form></div><div class=\"modal-footer\"><button class=\"fb-btn\" id=\"cancel-add-user-btn\" type=\"button\">取消</button><button class=\"fb-btn fb-btn-primary\" id=\"confirm-add-user-btn\" type=\"button\">添加</button></div></div></div>", '', ['add-user-modal']);
+        PageLoader._cacheModalTemplates("<div id=\"add-user-modal\" class=\"modal\" role=\"dialog\" aria-modal=\"true\" aria-labelledby=\"add-user-title\"><div class=\"modal-content\"><div class=\"modal-header\"><h2 class=\"modal-title\" id=\"add-user-title\">添加用户</h2><button id=\"close-add-user-modal\" aria-label=\"关闭\" class=\"modal-close-btn\">×</button></div><div class=\"modal-body\"><form id=\"add-user-form\" class=\"fb-form\"><fieldset><div class=\"fb-form-group\"><label for=\"add-username-input\" id=\"add-username-label\">用户名</label><input type=\"text\" id=\"add-username-input\" minlength=\"3\" maxlength=\"32\" placeholder=\"3–32 位用户名\" required></div><div class=\"fb-form-group\"><label for=\"add-password-input\" id=\"add-password-label\">密码</label><input type=\"password\" id=\"add-password-input\" aria-describedby=\"user-password-hint\" placeholder=\"请输入密码\" required><small class=\"field-hint\" id=\"user-password-hint\"></small></div><div class=\"fb-form-group\"><label for=\"add-confirm-password-input\" id=\"add-confirm-password-label\">确认密码</label><input type=\"password\" id=\"add-confirm-password-input\" class=\"\" placeholder=\"请再次输入密码\" required></div><div class=\"fb-form-group\"><label for=\"add-description-input\" id=\"add-description-label\">描述</label><input type=\"text\" id=\"add-description-input\" class=\"\" placeholder=\"可选，最多64字符\" maxlength=\"64\"></div><div id=\"add-user-error\" role=\"alert\" class=\"message message-error is-hidden\"></div></fieldset></form></div><div class=\"modal-footer\"><button class=\"fb-btn\" id=\"cancel-add-user-btn\" type=\"button\">取消</button><button class=\"fb-btn fb-btn-primary\" id=\"confirm-add-user-btn\" type=\"button\">添加</button></div></div></div>", '', ['add-user-modal']);
     }
 
     AppState.registerModule('users', {
@@ -36,6 +36,8 @@
                 input.title = '密码长度 ' + input.minLength + '–' + input.maxLength + ' 位' + (this._userPasswordPolicy?.requireStrong ? '，需包含大小写字母和数字' : '');
             });
             if (password) password.placeholder = isEditMode ? '留空则不修改密码' : '请输入密码';
+            const hint = document.getElementById('user-password-hint');
+            if (hint && password) hint.textContent = password.title + (isEditMode ? '。两个密码框均留空可保留原密码。' : '');
             if (confirmPassword) {
                 confirmPassword.placeholder = isEditMode ? '留空则不修改密码' : '请再次输入密码';
             }
@@ -175,6 +177,7 @@
                 const editBtn = document.createElement('button');
                 editBtn.className = 'fb-btn fb-btn-sm fb-btn-primary fb-btn-action-edit';
                 editBtn.textContent = '修改密码';
+                if (!user.isLocked) editBtn.setAttribute('data-row-primary', '');
                 editBtn.addEventListener('click', () => this.showEditUserModal(user));
                 actionCell.appendChild(editBtn);
 
@@ -198,6 +201,7 @@
                     const unlockBtn = document.createElement('button');
                     unlockBtn.className = 'fb-btn fb-btn-sm fb-btn-success';
                     unlockBtn.textContent = '解锁';
+                    unlockBtn.setAttribute('data-row-primary', '');
                     unlockBtn.addEventListener('click', () => this.unlockUser(user.username));
                     actionCell.appendChild(unlockBtn);
                 }

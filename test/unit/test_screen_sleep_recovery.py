@@ -220,7 +220,12 @@ struct Touch { bool ok=true; bool ready() { return ok; } };
 struct Display { int calls=0; bool ok=true; bool setSleep(bool asleep) { assert(asleep); ++calls; return ok; } };
 struct Device { Touch t; Display d; bool attached=true; Touch* touch() { return attached?&t:nullptr; } Display* display() { return &d; } };
 struct Renderer { int bufferBytes() { return 16; } };
+namespace Camera::JcStill {
+    int hidden=0;
+    void presented(uint32_t r, int p, bool show){assert(!show && r==3 && p==1); ++hidden;}
+}
 struct Harness {
+    struct View { uint32_t revision=3; int activePageIndex=1; } view, *snapshot=&view;
     Device device; Renderer renderer; ScreenControlSession controlSession;
     uint32_t now=200000, lastInteractionMs=0, idleSleepSeconds=0;
     bool sleeping=false, firstTouch=false; char confirmationCardId[32]="approved";
@@ -232,8 +237,8 @@ struct Harness {
 };
 int main() {
     Harness jc; jc.idleSleepSeconds=30; jc.firstTouch=true;
-    jc.pollJc(); assert(!jc.sleeping);
-    jc.firstTouch=false; jc.pollJc(); assert(jc.sleeping);
+    jc.pollJc(); assert(!jc.sleeping && Camera::JcStill::hidden==0);
+    jc.firstTouch=false; jc.pollJc(); assert(jc.sleeping && Camera::JcStill::hidden==1);
     Harness h; h.poll(); assert(!h.sleeping&&h.device.d.calls==0);
     h.now=0xffffffffU; h.poll(); assert(!h.sleeping&&h.device.d.calls==0);
     h.idleSleepSeconds=30; h.now=29999; h.poll(); assert(!h.sleeping);
@@ -277,6 +282,10 @@ using FastBee::Screen::ScreenControlSession;
 #define LOG_WARNINGF(...) ((void)0)
 struct Logger { void infof(const char*, ...) {} } LOGGER;
 struct TouchGesture GESTURE_BODY;
+namespace Camera::JcStill {
+    int hidden=0;
+    void presented(uint32_t, int, bool show){assert(!show); ++hidden;}
+}
 struct Snapshot { uint32_t revision=1; uint8_t activePageIndex=0, brightnessPercent=52; };
 struct Device {
     int sleeps=0, wakes=0, brightnessCalls=0;
@@ -335,6 +344,7 @@ struct Worker {
 };
 void run(uint32_t start) {
     Worker h;
+    Camera::JcStill::hidden=0;
     h.lastInteractionMs=start;
     for (int cycle=0; cycle<500; ++cycle) {
         assert(!h.sleeping && !h.touchWakePending && !h.touchWakeContactDown);
@@ -342,6 +352,7 @@ void run(uint32_t start) {
         h.approve(); h.idle(); assert(!h.sleeping && h.device.sleeps==cycle);
         ++h.now; h.idle(); h.idle();
         assert(h.sleeping && h.device.sleeps==cycle+1 && h.renderer.pauses==cycle+1);
+        assert(Camera::JcStill::hidden==cycle+1);
         h.checkCleared();
         h.forceRender=false;
         h.brightnessOverridden=cycle%2;

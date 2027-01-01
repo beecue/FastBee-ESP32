@@ -100,6 +100,16 @@ int main(){
  assert(nextRefresh(s,45,false,true,false,false,true,true)==ScreenRefresh::Capture);
  assert(nextRefresh(s,45,true,true,true,false,true,false)==ScreenRefresh::Cached);
  assert(nextRefresh(s,250,false,false,true,false,true,false)==ScreenRefresh::Capture);
+ // Editing changes geometry only. Never rebuild on each drag sample, never
+ // postpone a scheduled sample or hide a revision requested by another editor.
+ for (unsigned t=0;t<500;t+=50) {
+   assert(nextRefresh(s,t,false,false,true,false,true,false,true)==ScreenRefresh::Cached);
+   assert(nextRefresh(s,t,false,false,false,false,true,false,true)==ScreenRefresh::None);
+   assert(nextRefresh(s,t,false,false,true,true,true,false,true)==ScreenRefresh::None);
+   assert(nextRefresh(s,t,false,false,true,false,false,false,true)==ScreenRefresh::None);
+   assert(nextRefresh(s,t,false,true,true,false,true,false,true)==ScreenRefresh::Capture);
+ }
+ assert(nextRefresh(s,500,false,false,true,false,true,false,true)==ScreenRefresh::Capture);
  // Low-memory refresh must not keep reallocating on every touch poll.
  assert(!refresh(s,499,0,false,false,true,true)&&refresh(s,500,0,false,false,true,true));
  assert(refresh(s,1,0,false,true,true,true)&&refresh(s,1,0,true,false,true,true));
@@ -454,6 +464,7 @@ int main(){
 #include <atomic>
 #include <cassert>
 #include <cmath>
+#include "screen/DesktopEditor.h"
 #include "screen/ScreenInteraction.h"
 #include "screen/PanelStatusText.h"
 using namespace FastBee::Screen;
@@ -480,7 +491,13 @@ void handleTap(Renderer&,Snapshot&,int,int,char*,size_t,ScreenControlSession*,un
 void changePage(Snapshot&,int){++pages;}
 struct ScreenPanelManager{int writes=0;unsigned value=0;bool fail=false;static ScreenPanelManager& instance(){static ScreenPanelManager m;return m;}bool queueSetting(const String& k,unsigned v,String& e){assert(k=="brightnessPercent");++writes;value=v;e="storage unavailable";return !fail;}void reportApplication(bool,bool,const String&){};};
 struct Harness{
-Device device;Renderer renderer;Snapshot s;Snapshot* snapshot=&s;TouchGesture gesture;
+struct AppRenderer : Renderer {
+    bool desktop=false;
+    int editHit(Snapshot&,int,int) {return desktop?0:-1;}
+};
+Device device;AppRenderer renderer;Snapshot s;Snapshot* snapshot=&s;TouchGesture gesture;
+DesktopEditor editor;
+bool renderRetryPending=false, renderedFaultFlags=false;
 struct Audio {
     bool on=true,cleanup=false,muted=true;uint8_t level=0;int changes=0;
     unsigned micPermitRemainingMs(){return 0;}
@@ -554,6 +571,19 @@ capture.process({80,70,true},4000);capture.process({94,84,true},4010);capture.pr
 // A prolonged hold never dispatches on release, including across uptime wrap.
 before=taps;capture.process({80,70,true},4100);capture.process({80,70,false},5001);assert(taps==before);
 capture.process({80,70,true},0xffffff00U);capture.process({80,70,false},700U);assert(taps==before);
+#if FASTBEE_SCREEN_DESKTOP_EDIT
+// No final press sample after the long-press threshold. A lift must not
+// navigate, even inside the usual 900 ms tap window or after a slow swipe.
+capture.renderer.desktop=true;
+pageCount=pages;
+capture.process({80,70,true},0xffffff00U);capture.process({80,70,false},494U);
+capture.process({210,80,true},1000);capture.process({30,80,true},1650);
+capture.process({30,80,false},1800);
+assert(pages==pageCount && taps==before && !capture.editor.active());
+capture.process({80,70,true},1900);capture.process({80,70,false},2000);
+assert(taps==before+1);
+capture.renderer.desktop=false;
+#endif
 // Both edges must see the same prompt. Rendering it midway through a
 // contact, or losing a frame after press, does not authorize the action.
 strcpy(capture.confirmationCardId,"restart");
@@ -599,7 +629,8 @@ assert(!volume.feedback&&m.writes==writes&&pages==previousPages&&taps==previousT
 '''.replace('GESTURE', gesture).replace('CHAIN', slider_handler(runtime) + chain)
         for board, audio in ((1, 1), (1, 0), (0, 1), (0, 0)):
             with self.subTest(osptek=board, audio=audio):
-                flags = f'#define FASTBEE_BOARD_OSPTEK_4PRO {board}\n#define FASTBEE_ENABLE_AUDIO {audio}\n'
+                flags = (f'#define FASTBEE_BOARD_OSPTEK_4PRO {board}\n#define FASTBEE_ENABLE_AUDIO {audio}\n'
+                         f'#define FASTBEE_SCREEN_DESKTOP_EDIT {board}\n')
                 self.compile_run(flags + cpp, [ROOT / 'test/mocks', ROOT / 'include'])
 
 
@@ -882,6 +913,9 @@ for(unsigned direction=0;direction<2;++direction){
         runtime = (ROOT / 'src/screen/ScreenRuntime.cpp').read_text(encoding='utf-8')
         hold = 'if (!gesture.tapCancelled && gesture.slider < 0 && gesture.repeatCard < 0'
         capture = 'if (editor.active() && !sleeping && !gesture.suppressUntilRelease)'
+        complete = 'if (editor.pending())'
+        fault = 'if (editor.active() && (snapshotRetryPending || renderRetryPending))'
+        self.assertLess(runtime.index(capture), runtime.index(complete))
         self.assertLess(runtime.index(capture), runtime.index('const bool startMic ='))
         self.assertLess(runtime.index(capture), runtime.index('if (gesture.slider >= 0 && now'))
         def branch(marker):
@@ -901,6 +935,8 @@ struct TouchGesture {
 struct ScreenPanelManager {
     static ScreenPanelManager& instance(){static ScreenPanelManager m;return m;}
     int writes=0;
+    EditResult status=EditResult::Pending;
+    EditResult editResult(){return status;}
     bool queueSetting(const String&,unsigned,String&,const AppSwap* move){
         ++writes;
         assert(move->revision==6 && move->page==2 && move->source==0);
@@ -920,17 +956,20 @@ int main(){
     struct Session{void reset(){}}controlSession;
     struct State{std::atomic<bool> refreshRequested{false};}state;
     auto touchFeedback=[](uint32_t){};
-    bool sleeping=false,renderRetryPending=false,renderedFaultFlags=false,forceRender=false;
+    bool sleeping=false,renderRetryPending=false,snapshotRetryPending=false,renderedFaultFlags=false,forceRender=false;
     char confirmationCardId[10]{};
     TouchGesture gesture;
     DesktopEditor editor;
     struct Point{int x,y;bool pressed,cancelled;};
     unsigned normal=0;
+    auto checkFrame=[&]{FAULT};
     auto poll=[&](Point point,uint32_t now){
         CAPTURE else {
             ++normal;
             HOLD
         }
+        COMPLETE
+        checkFrame();
     };
     const auto start=gesture.startedMs;
     poll({0,0,true,false},start+749);
@@ -950,18 +989,25 @@ int main(){
     poll({-1,0,true,false},800);
     poll({1,0,true,false},820);
     assert(!forceRender); // swapping targets must obey the renderer's throttle
-    poll({-1,0,false,false},840);
+    poll({1,0,false,false},840);
     assert(forceRender && editor.target==1 && manager.writes==0 && normal==4);
     editor.presented=true;
     poll({DesktopEditor::SAVE,0,true,false},860);
     poll({-1,0,false,false},880);
     assert(manager.writes==0); // release hit differs from the initial contact
+    poll({DesktopEditor::SAVE,0,true,false},881);
+    poll({DesktopEditor::SAVE,19,true,false},882);
+    poll({DesktopEditor::SAVE,0,false,false},883);
+    assert(manager.writes==0); // even a swipe inside the wide button cancels
     poll({DesktopEditor::SAVE,0,true,false},884);
     poll({DesktopEditor::SAVE,0,false,false},890);
     assert(manager.writes==1 && editor.pending() && normal==4);
     poll({-1,0,true,false},910);
     poll({-1,0,false,false},920);
     assert(manager.writes==1 && normal==4);
+    poll({DesktopEditor::SAVE,0,true,false},925);
+    editor.interrupt();
+    assert(editor.pending() && !editor.down && !editor.presented);
     auto draft=[&]{
         editor.begin(6,2,0);
         editor.x=67;
@@ -985,8 +1031,43 @@ int main(){
     assert(manager.writes==1 && editor.conflict());
     view.activePageIndex=2;
     draft();
+    poll({DesktopEditor::SAVE,0,true,false},940);
+    snapshotRetryPending=true;
+    poll({DesktopEditor::SAVE,0,false,false},950);
+    snapshotRetryPending=false;
+    assert(manager.writes==1 && !editor.pending() && !editor.down);
+    draft();
+    poll({DesktopEditor::SAVE,0,true,false},940);
+    state.refreshRequested=true;
+    poll({DesktopEditor::SAVE,0,false,false},950);
+    state.refreshRequested=false;
+    assert(manager.writes==1 && !editor.pending());
+    draft();
+    poll({DesktopEditor::SAVE,0,true,false},940);
+    renderRetryPending=true;
+    checkFrame(); // no touch report while a render failed
+    renderRetryPending=false;
+    assert(gesture.suppressUntilRelease && !editor.down && !editor.presented && !editor.pending());
+    assert(!editor.input(false,DesktopEditor::SAVE,false));
+    gesture.suppressUntilRelease=false;
+    draft();
+    poll({DesktopEditor::SAVE,0,true,false},940);
+    editor.interrupt(); // controller recovery / idle sleep
+    assert(!editor.active() && !editor.input(false, DesktopEditor::SAVE, false));
+    assert(manager.writes==1);
+    draft();
+    poll({DesktopEditor::SAVE,0,true,false},start);
+    poll({DesktopEditor::SAVE,0,false,false},start+901);
+    assert(manager.writes==1 && !editor.pending());
+    draft();
     save();
     assert(manager.writes==2 && editor.pending() && normal==4);
+    manager.status=EditResult::Saved;
+    poll({-1,0,false,false},965);
+    assert(editor.pending()); // old revision is still visible
+    ++view.revision;
+    poll({DesktopEditor::SAVE,0,true,false},970);
+    assert(manager.writes==2 && !editor.active() && gesture.suppressUntilRelease && normal==4);
     DesktopEditor timing;
     timing.lastDraw=0xfffffff0U;
     assert(!timing.refreshDrag(true,8));
@@ -994,7 +1075,8 @@ int main(){
     assert(timing.refreshDrag(false,34));
     assert(!timing.refreshDrag(false,500));
 }
-'''.replace('CAPTURE', branch(capture)).replace('HOLD', branch(hold)), [ROOT / 'test/mocks', ROOT / 'include'])
+'''.replace('CAPTURE', branch(capture)).replace('HOLD', branch(hold))
+   .replace('COMPLETE', branch(complete)).replace('FAULT', branch(fault)), [ROOT / 'test/mocks', ROOT / 'include'])
 
     def test_settings_coalesce_conflicts_failures_and_worker_restart(self):
         manager = (ROOT / 'src/core/ScreenPanelManager.cpp').read_text(encoding='utf-8')
@@ -1052,6 +1134,7 @@ int main(){auto& m=ScreenPanelManager::instance();String error;
  using namespace FastBee::Screen;
  auto page=m.config["pages"].to<JsonArray>().add<JsonObject>();
  page["layoutMode"]="canvas";
+ page["logicalWidth"]=320;page["logicalHeight"]=240;
  for(int i=0;i<2;i++){
    auto card=page["cards"][i].to<JsonObject>();
    card["kind"]="page-link"; card["iconId"]=i?"app-home":"app-line";
@@ -1083,6 +1166,22 @@ int main(){auto& m=ScreenPanelManager::instance();String error;
  assert(m.config["pages"][0]["cards"][0]["rect"]["x"]==80);
  assert(m.config["pages"][0]["cards"][0]["iconId"]=="app-line");
  assert(m.config["settings"]["brightnessPercent"]==70);
+ // Revalidate against the current layout at the persistence boundary.
+ // Touch previews must never cause a no-op, overlap or out-of-bounds write.
+ move={m.rev,0,0,AppSwap::PLACE,80,0};
+ for(int i=0;i<3;++i){
+   if(i==1){move.x=0;move.y=79;}
+   if(i==2){move.x=249;move.y=0;}
+   assert(m.queueSetting("",0,error,&move));worker(workerArg);
+   assert(m._editResult==EditResult::Failed && m.saves==initial+2);
+ }
+ move.x=0;move.y=80;
+ assert(m.queueSetting("",0,error,&move));worker(workerArg);
+ assert(m._editResult==EditResult::Saved && m.saves==initial+3);
+ auto updated=m.config["pages"][0]["cards"][0].as<JsonObject>();
+ assert(updated["rect"]["x"]==0 && updated["rect"]["y"]==80 && updated["iconId"]=="app-line");
+ assert(m.queueSetting("",0,error,&move));worker(workerArg);
+ assert(m._editResult==EditResult::Conflict && m.saves==initial+3);
 }
 '''.replace('PRODUCTION', production), [ROOT / 'test/mocks', ROOT / 'include', json])
 

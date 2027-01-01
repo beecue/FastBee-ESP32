@@ -203,7 +203,7 @@
             if (fullscreenElement && app &&
                 (fullscreenElement === app || app.contains(fullscreenElement))) {
                 var exit = document.exitFullscreen || document.webkitExitFullscreen;
-                if (exit) exit.call(document).catch(function() {});
+                if (exit) Promise.resolve(exit.call(document)).catch(function() {});
             }
         },
 
@@ -773,10 +773,9 @@
             return '<div class="dc-device-banner">' + AppState._DC_DEVICE_ICON_SVG +
                 '<div class="dc-device-banner-info">' +
                 '<div class="dc-device-name">' + escapeHtml(this._deviceName) + '</div>' +
-                '<div class="dc-device-status">在线</div>' +
                 '</div></div>' +
                 '<div class="dc-section">' +
-                '<div class="dc-section-title">设备大屏</div>' +
+                '<div class="dc-section-title">实时监测</div>' +
                 '<div class="dc-empty">暂无监测数据</div>' +
                 '</div>' +
                 '<div class="dc-section">' +
@@ -799,29 +798,27 @@
             if (!el) return;
 
             var isFullscreen = !!(document.fullscreenElement || document.webkitFullscreenElement);
-
-            if (!isFullscreen) {
-                // 进入全屏
-                var req = el.requestFullscreen || el.webkitRequestFullscreen;
-                if (req) {
-                    req.call(el).catch(function(err) {
-                        // Fullscreen API 不可用时，降级为 CSS-only 全屏
-                        console.warn('[DeviceControl] Fullscreen API failed, using CSS fallback:', err);
-                        el.classList.add('fullscreen-mode');
-                        AppState._dcUpdateFullscreenBtn(true);
-                    });
-                } else {
-                    el.classList.add('fullscreen-mode');
-                    AppState._dcUpdateFullscreenBtn(true);
-                }
-            } else {
-                // 退出全屏
+            if (isFullscreen || el.classList.contains('fullscreen-mode')) {
+                // CSS 全屏没有 fullscreenElement，退出时只需恢复页面布局。
                 var exit = document.exitFullscreen || document.webkitExitFullscreen;
-                if (exit) {
-                    exit.call(document).catch(function() {});
-                }
+                if (isFullscreen && exit) Promise.resolve(exit.call(document)).catch(function() {});
                 el.classList.remove('fullscreen-mode');
                 AppState._dcUpdateFullscreenBtn(false);
+                return;
+            }
+
+            var generation = this._dcLifecycleGeneration;
+            var fallback = () => {
+                if (!this._dcIsLifecycleActive(generation)) return;
+                el.classList.add('fullscreen-mode');
+                this._dcUpdateFullscreenBtn(true);
+            };
+            var req = el.requestFullscreen || el.webkitRequestFullscreen;
+            if (!req) return fallback();
+            try {
+                Promise.resolve(req.call(el)).catch(fallback);
+            } catch {
+                fallback();
             }
         },
 

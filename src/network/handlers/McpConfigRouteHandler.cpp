@@ -340,6 +340,9 @@ void McpConfigRouteHandler::handleCapabilities(AsyncWebServerRequest* request) {
     auto output = FastBee::makeJsonDocument();
     String error;
     service_->capabilities(output, error, metadataOnly);
+    if (output["success"] | false) {
+        output["developerModeEnabled"] = ctx_->isDeveloperModeEnabled();
+    }
     sendDocument(request, output, output["success"] | false ? 200 : 503);
 }
 

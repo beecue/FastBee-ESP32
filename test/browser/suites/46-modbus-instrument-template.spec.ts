@@ -12,6 +12,7 @@ for (const width of [390, 1280]) {
     page.on('pageerror', error => errors.push(error.message));
     await page.route('**/*', route => route.abort());
     await page.setContent(source('web-src/pages/fragments/protocol-modbus-rtu.html'));
+    await page.addStyleTag({content: source('web-src/css/main.css')});
     await page.evaluate(() => {
       const w = window as any;
       w.__writes = 0;
@@ -36,15 +37,89 @@ for (const width of [390, 1280]) {
     await expect(page.locator('details > summary').filter({hasText: /^导入只读仪表模板$/})).toBeFocused();
     await page.evaluate(() => (window as any).AppState.openModbusInstrument());
     await expect(page.locator('#mb-template-kind')).toHaveCount(1);
-    await page.locator('#mb-template-address').fill('3');
-    await page.locator('[data-action="previewModbusInstrument"]').click();
+    const kind = page.locator('#mb-template-kind'), file = page.locator('#mb-template-file');
+    const label = page.locator('label[for=mb-template-file]'), address = page.locator('#mb-template-address');
+    const preview = page.locator('[data-action="previewModbusInstrument"]');
+    const view = page.locator('#mb-template-preview'), confirm = page.locator('#mb-template-confirm');
+    const apply = page.locator('#mb-template-apply');
+    const cleared = async () => {
+      await expect(view).toBeEmpty();
+      await expect(confirm).not.toBeChecked();
+      await expect(apply).toBeDisabled();
+      expect(await page.evaluate(() => (window as any).AppState._mbInstrumentReview)).toBeNull();
+    };
+    await expect(label).toBeHidden();
+    await expect(file).toBeHidden();
+    await address.fill('3');
+    await preview.click();
     await expect(page.locator('#mb-template-preview')).toContainText('实物未验证');
     await expect(page.locator('#mb-template-preview')).toContainText('V2.4');
     await page.locator('#mb-template-apply').click();
     expect(await page.evaluate(() => (window as any).AppState._masterTasks.length)).toBe(0);
     await page.locator('#mb-template-confirm').check();
-    await page.locator('#mb-template-address').fill('4');
+    // A script can change the address without firing input. Applying must
+    // independently compare the live fields even if the button is still enabled.
+    await address.evaluate((el: HTMLInputElement) => { el.value = '9'; });
     await page.locator('#mb-template-apply').click();
+    expect(await page.evaluate(() => (window as any).AppState._masterTasks.length)).toBe(0);
+    await address.fill('4');
+    await cleared();
+    await preview.click();
+    await confirm.check();
+    await kind.selectOption('file');
+    await cleared();
+    await expect(label).toBeVisible();
+    await expect(file).toBeVisible();
+
+    const choose = (body: string) => file.setInputFiles({name: 'meter.json', mimeType: 'application/json', buffer: Buffer.from(body)});
+    for (const length of [1, 16385]) {
+      await choose('0'.padEnd(length));
+      await cleared();
+      await preview.click();
+      await expect(view).toHaveText('请选择 2 至 16384 字节的仪表模板 JSON 文件');
+      await expect(apply).toBeDisabled();
+    }
+    await choose('{}');
+    await preview.click();
+    await expect(view).toHaveText('模板身份/版本或资料来源不完整');
+    const plan = JSON.stringify({type: 'fastbee-modbus-instrument', version: 1, templateId: 'test-v1',
+      model: 'Fixture', revision: 'v1', hardwareVerified: false, source: 'https://example.invalid/manual.pdf',
+      sourcePages: '1', name: 'Meter', read: {functionCode: 4, startAddress: 0, quantity: 2,
+        mappings: [{regOffset: 0, dataType: 4, wordOrder: 1, scaleFactor: 1, decimalPlaces: 1, sensorId: 'voltage', unit: 'V'}]}});
+    await choose(plan.padEnd(16384));
+    await preview.click();
+    await expect(view).toContainText('外部模板');
+    await expect(apply).toBeEnabled();
+    await confirm.check();
+    await choose(plan);
+    await cleared();
+
+    // Complete a delayed read after an edit and reversal. Comparing the final
+    // address alone cannot catch this stale result.
+    await file.evaluate(async (el: HTMLInputElement) => {
+      const w = window as any, selected = el.files![0];
+      const read = selected.text, content = await read.call(selected);
+      selected.text = () => new Promise<string>(done => {w.finishRead = () => done(content);});
+      w.pendingPreview = w.AppState.previewModbusInstrument();
+      selected.text = read;
+    });
+    await address.fill('5');
+    await address.fill('4');
+    await page.evaluate(async () => {
+      const w = window as any;
+      w.finishRead();
+      await w.pendingPreview;
+    });
+    await cleared();
+    await preview.click();
+    await expect(view).toContainText('外部模板');
+    await confirm.check();
+    await kind.selectOption('sdm120');
+    await cleared();
+    await expect(label).toBeHidden();
+    await expect(file).toBeHidden();
+    await expect(file).toHaveValue('');
+    expect(await file.evaluate((el: HTMLInputElement) => el.files!.length)).toBe(0);
     expect(await page.evaluate(() => (window as any).AppState._masterTasks.length)).toBe(0);
     await page.locator('[data-action="previewModbusInstrument"]').click();
     await page.locator('#mb-template-confirm').check();

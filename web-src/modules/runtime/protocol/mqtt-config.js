@@ -712,6 +712,8 @@
             const text = this._formatMqttReportQueueStatus(data && data.reportQueue, data && data.connected);
             element.textContent = text;
             element.title = text;
+            const summary = document.getElementById('mqtt-queue-summary');
+            if (summary) summary.textContent = text.split(' · ', 2).join(' · ');
         },
 
         _updateMqttStatusUI: function(data) {
