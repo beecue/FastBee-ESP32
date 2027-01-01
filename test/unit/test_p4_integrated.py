@@ -192,6 +192,7 @@ int main(){
         self.assertEqual(text.count('.markVideo()'), 1)
         self.assertIn('if (mediaOpen_) media_.markVideo();', text)
         udp = (ROOT / 'include/camera/gb/Udp.h').read_text(encoding='utf-8')
+        self.assertEqual(udp.count('void markVideo() {'), 1)
         mark = udp.split('void markVideo() {', 1)[1].split('    }', 1)[0]
         code = text.split('const bool result = dialog_.pump', 1)[1]
         body, end = code.split(guard, 1)[1].split('#endif', 1)[0].split('#else', 1)
@@ -254,7 +255,16 @@ int main() {
     assert(!send() && mediaTimeouts_==1);
     firstPacket=true;
     media_.accept=false;
+    const auto lastAccepted=lastPacket_;
+    delay=0;
     assert(!send() && mediaRejected_==1 && mediaAccepted_==4);
+    assert(lastPacket_==lastAccepted && !delay);
+    mediaTimeouts_=mediaAccepted_=mediaRejected_=UINT32_MAX;
+    assert(!send() && mediaRejected_==UINT32_MAX && lastPacket_==lastAccepted);
+    media_.accept=true;
+    assert(send() && mediaAccepted_==UINT32_MAX && lastPacket_==now);
+    now=firstAt+232;
+    assert(!send() && mediaTimeouts_==UINT32_MAX);
 }
 """, encoding='utf-8')
             subprocess.run(['g++', '-std=c++17', '-Wall', '-Werror', str(cpp), '-o', str(exe)],

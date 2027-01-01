@@ -6,6 +6,7 @@
 #if (FASTBEE_HIWONDER_CAMERA_TRIAL || FASTBEE_JC_V3_GB) && defined(ESP_PLATFORM)
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
+#include <type_traits>
 #endif
 
 namespace FastBee::Camera::Gb {
@@ -89,6 +90,11 @@ public:
     bool authenticationFailed() const { return registrar_.authenticationFailed(); }
 #endif
     bool streaming() const { return session() != 0; }
+#if FASTBEE_HIWONDER_CAMERA_TRIAL && defined(ESP_PLATFORM)
+    uint32_t mediaAccepted() const { return mediaAccepted_; }
+    uint32_t mediaRejected() const { return mediaRejected_; }
+    uint32_t mediaTimeouts() const { return mediaTimeouts_; }
+#endif
     bool catalogSent() const { return catalogSent_; }
     uint64_t session() const {
         const auto id = dialog_.session();
@@ -154,7 +160,9 @@ public:
         else if (!mediaOpen_) {
             mediaOpen_ = connect(media_, p_.play.rtpPort, p_.play.mediaIp, dialog_.mediaPort());
 #if FASTBEE_HIWONDER_CAMERA_TRIAL && defined(ESP_PLATFORM)
-            if (mediaOpen_) media_.markVideo();
+            if constexpr (std::is_same_v<Socket, Udp>) {
+                if (mediaOpen_) media_.markVideo();
+            }
 #endif
             if (!mediaOpen_) dialog_.stop(now);
         }
@@ -181,22 +189,25 @@ public:
                 static_assert(pdMS_TO_TICKS(8) > 0, "RTP pacing requires a tick of 8 ms or less");
                 const auto before = clock();
                 const unsigned gap = !firstPacket && uint32_t(before - firstAt) < 96 ? 12 : 8;
-                if (paced_ && uint32_t(before - lastPacket_) < 240) vTaskDelay(pdMS_TO_TICKS(gap));
+                if (!firstPacket || (paced_ && uint32_t(before - lastPacket_) < gap))
+                    vTaskDelay(pdMS_TO_TICKS(gap));
                 const auto at = clock();
                 if (firstPacket) {
                     firstAt = at;
                     firstPacket = false;
                 } else if (uint32_t(at - firstAt) >= 240) {
-                    ++mediaTimeouts_;
+                    if (mediaTimeouts_ != UINT32_MAX) ++mediaTimeouts_;
                     return false;
                 }
                 if (!registered(at) || !peerCurrent()) return false;
+                if (!media_.write(bytes, n)) {
+                    if (mediaRejected_ != UINT32_MAX) ++mediaRejected_;
+                    return false;
+                }
+                lastPacket_ = clock();
                 paced_ = true;
-                lastPacket_ = at;
-                const bool sent = media_.write(bytes, n);
-                if (sent) ++mediaAccepted_;
-                else ++mediaRejected_;
-                return sent;
+                if (mediaAccepted_ != UINT32_MAX) ++mediaAccepted_;
+                return true;
 #else
                 return registered(clock()) && peerCurrent() && media_.write(bytes, n);
 #endif
@@ -243,6 +254,9 @@ private:
     void closeMedia() {
         if (mediaOpen_) media_.stop();
         mediaOpen_ = false;
+#if FASTBEE_HIWONDER_CAMERA_TRIAL && defined(ESP_PLATFORM)
+        paced_ = false;
+#endif
     }
     void expireDialog(uint32_t now) {
         catalogSent_ = false;
