@@ -76,13 +76,17 @@ bool validBattery(SenseBatteryConfig& b) {
     SenseBattery check;
     return check.begin(b);
 }
+#endif
 
+#if FASTBEE_ENABLE_ROBOT_BATTERY || FASTBEE_ENABLE_IMU_ICM42670P
 bool number(JsonVariantConst value, float& target) {
     if (!value.is<float>()) return false;
     target = value.as<float>();
     return std::isfinite(target);
 }
+#endif
 
+#if FASTBEE_ENABLE_ROBOT_BATTERY
 bool parseBattery(JsonObjectConst obj, SenseBatteryConfig& b) {
     if (!knownKeys(obj, BatteryKeys) ||
         !identifier(obj["peripheralId"], b.peripheralId) || !obj["maxAgeMs"].is<uint32_t>()) return false;
@@ -103,10 +107,16 @@ bool parseBattery(JsonObjectConst obj, SenseBatteryConfig& b) {
 
 #if FASTBEE_ENABLE_IMU_ICM42670P
 constexpr std::initializer_list<const char*> ImuKeys =
-    {"model", "busId", "int1Id", "address", "accelG", "gyroDps", "maxAgeMs"};
+    {"model", "busId", "int1Id", "address", "accelG", "gyroDps", "maxAgeMs", "bias"};
+constexpr std::initializer_list<const char*> BiasKeys = {"ax", "ay", "az", "gx", "gy", "gz"};
+
+float& component(ImuBias& bias, size_t index) {
+    return index < 3 ? bias.accelMps2[index] : bias.gyroRadps[index - 3];
+}
 
 bool validImu(const Sensors::ImuSelection& i) {
-    return (i.address == 0x68 || i.address == 0x69) && i.maxAgeMs > 20 && i.maxAgeMs <= 1000 &&
+    return i.bias.validFor(i.accelG, i.gyroDps) &&
+           (i.address == 0x68 || i.address == 0x69) && i.maxAgeMs > 20 && i.maxAgeMs <= 1000 &&
            (i.accelG == 2 || i.accelG == 4 || i.accelG == 8 || i.accelG == 16) &&
            (i.gyroDps == 250 || i.gyroDps == 500 || i.gyroDps == 1000 || i.gyroDps == 2000);
 }
@@ -122,14 +132,26 @@ bool parseImu(JsonObjectConst obj, Sensors::ImuSelection& i) {
     i.accelG = obj["accelG"].as<uint8_t>();
     i.gyroDps = obj["gyroDps"].as<uint16_t>();
     i.maxAgeMs = obj["maxAgeMs"].as<uint32_t>();
+    if (!obj["bias"].isUnbound()) {
+        const auto bias = obj["bias"].as<JsonObjectConst>();
+        if (!knownKeys(bias, BiasKeys)) return false;
+        size_t index = 0;
+        for (const auto* key : BiasKeys)
+            if (!number(bias[key], component(i.bias, index++))) return false;
+        i.bias.calibrated = true;
+    }
     return validImu(i);
 }
 #endif
 
 #if FASTBEE_ENABLE_LIDAR_MS200
-constexpr std::initializer_list<const char*> LidarKeys = {"model", "uartId", "maxAgeMs", "sectors", "fullScan"};
+constexpr std::initializer_list<const char*> LidarKeys =
+    {"model", "uartId", "maxAgeMs", "sectors", "fullScan", "sectorIndex", "tripMm"};
 
-bool validLidar(const SenseLidarConfig& l) {
+bool validLidar(const Selection& s, bool hasSector, bool hasTrip) {
+    if (hasSector != hasTrip || (hasSector && (s.sectorIndex >= s.lidar.sectors ||
+                                                s.tripMm < 30 || s.tripMm > 12000))) return false;
+    const auto& l = s.lidar;
     return l.maxAgeMs > 66 && l.maxAgeMs <= 2000 && l.sectors && l.sectors <= LidarSample::MaxSectors &&
            (!l.fullScan || FASTBEE_ENABLE_LIDAR_FULL_SCAN);
 }
@@ -143,7 +165,13 @@ bool parseLidar(JsonObjectConst obj, Selection& s) {
     l.maxAgeMs = obj["maxAgeMs"].as<uint32_t>();
     l.sectors = obj["sectors"].as<uint8_t>();
     l.fullScan = obj["fullScan"].as<bool>();
-    return validLidar(l);
+    const bool sector = !obj["sectorIndex"].isUnbound(), trip = !obj["tripMm"].isUnbound();
+    if (sector) {
+        if (!obj["sectorIndex"].is<uint8_t>() || !obj["tripMm"].is<uint16_t>()) return false;
+        s.sectorIndex = obj["sectorIndex"].as<uint8_t>();
+        s.tripMm = obj["tripMm"].as<uint16_t>();
+    }
+    return validLidar(s, sector, trip);
 }
 #endif
 
@@ -190,11 +218,16 @@ bool same(const Selection& a, const Selection& b) {
 #if FASTBEE_ENABLE_IMU_ICM42670P
     if (std::strcmp(a.imu.busId, b.imu.busId) || std::strcmp(a.imu.int1Id, b.imu.int1Id) ||
         a.imu.address != b.imu.address || a.imu.accelG != b.imu.accelG ||
-        a.imu.gyroDps != b.imu.gyroDps || a.imu.maxAgeMs != b.imu.maxAgeMs) return false;
+        a.imu.gyroDps != b.imu.gyroDps || a.imu.maxAgeMs != b.imu.maxAgeMs ||
+        a.imu.bias.calibrated != b.imu.bias.calibrated) return false;
+    for (unsigned i = 0; i < 3; ++i)
+        if (a.imu.bias.accelMps2[i] != b.imu.bias.accelMps2[i] ||
+            a.imu.bias.gyroRadps[i] != b.imu.bias.gyroRadps[i]) return false;
 #endif
 #if FASTBEE_ENABLE_LIDAR_MS200
     if (std::strcmp(a.uartId, b.uartId) || a.lidar.sectors != b.lidar.sectors ||
-        a.lidar.fullScan != b.lidar.fullScan || a.lidar.maxAgeMs != b.lidar.maxAgeMs) return false;
+        a.lidar.fullScan != b.lidar.fullScan || a.lidar.maxAgeMs != b.lidar.maxAgeMs ||
+        a.sectorIndex != b.sectorIndex || a.tripMm != b.tripMm) return false;
 #endif
     return true;
 }
@@ -366,7 +399,7 @@ const char* Sensors::preflight(Selection& s) {
 
 namespace {
 #if !FASTBEE_USE_PSRAM
-// Only the two-level, persisted sensor schema is admitted. No DOM, key
+// Only the fixed sensor schema (including one six-field bias) is admitted. No DOM, key
 // allocations, recursive descent into user-defined trees or whole-file copy.
 // Both readers use the same field names, identifiers and range checks.
 class RecoveryReader {
@@ -461,7 +494,7 @@ class RecoveryReader {
         return true;
     }
 
-#if FASTBEE_ENABLE_ROBOT_BATTERY
+#if FASTBEE_ENABLE_ROBOT_BATTERY || FASTBEE_ENABLE_IMU_ICM42670P
     bool decimal(float& value) {
         size_t n = 0;
         while (digit() || ch_ == '-' || ch_ == '+' || ch_ == '.' || ch_ == 'e' || ch_ == 'E') {
@@ -549,8 +582,8 @@ class RecoveryReader {
 #if FASTBEE_ENABLE_IMU_ICM42670P
         if (key == 2) {
             auto& imu = selection_.imu;
-            // Only int1Id (field 2) is optional.
-            return object(ImuKeys, ((1u << ImuKeys.size()) - 1) & ~(1u << 2), [&](size_t i) {
+            // int1Id and the complete bias record are optional.
+            return object(ImuKeys, 0x7b, [&](size_t i) {
                 switch (i) {
                     case 0: return text() && !std::strcmp(token_, "ICM42670P");
                     case 1: return id(imu.busId);
@@ -559,6 +592,11 @@ class RecoveryReader {
                     case 4: return integer(imu.accelG);
                     case 5: return integer(imu.gyroDps);
                     case 6: return integer(imu.maxAgeMs);
+                    case 7:
+                        imu.bias.calibrated = true;
+                        return object(BiasKeys, (1u << BiasKeys.size()) - 1, [&](size_t index) {
+                            return decimal(component(imu.bias, index));
+                        });
                     default: return false;
                 }
             }) && validImu(imu);
@@ -567,7 +605,8 @@ class RecoveryReader {
 #if FASTBEE_ENABLE_LIDAR_MS200
         if (key == 3) {
             auto& l = selection_.lidar;
-            return object(LidarKeys, (1u << LidarKeys.size()) - 1, [&](size_t i) {
+            bool sector = false, trip = false;
+            return object(LidarKeys, 0x1f, [&](size_t i) {
                 switch (i) {
                     case 0: return text() && !std::strcmp(token_, "MS200");
                     case 1: return id(selection_.uartId);
@@ -578,9 +617,11 @@ class RecoveryReader {
                         for (const char* p = l.fullScan ? "true" : "false"; *p; ++p)
                             if (!take(*p)) return false;
                         return true;
+                    case 5: sector = true; return integer(selection_.sectorIndex);
+                    case 6: trip = true; return integer(selection_.tripMm);
                     default: return false;
                 }
-            }) && validLidar(l);
+            }) && validLidar(selection_, sector, trip);
         }
 #endif
         return false;

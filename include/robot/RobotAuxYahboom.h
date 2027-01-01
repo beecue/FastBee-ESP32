@@ -1,7 +1,8 @@
 #pragma once
 #include "core/FeatureFlags.h"
-#if FASTBEE_ENABLE_CHASSIS
+#if FASTBEE_ENABLE_ROBOT_CONSOLE
 #include "robot/RobotAux.h"
+#include <cstdint>
 #include <cstring>
 
 namespace FastBee::Robot::Yahboom {
@@ -54,8 +55,10 @@ struct FourMotorReference {
     // https://www.yahboom.net/study/MicroROS-ESP32/11346 uses control_servo.py
     // for alignment. That program centres S1/X and S2/Y at 0, not the boot pose.
     static constexpr int16_t s1BootDeg = 0, s2BootDeg = -60;
+#if FASTBEE_ENABLE_CHASSIS
     static constexpr RobotAuxAxis s1Command{-90, 0, 90};
     static constexpr RobotAuxAxis s2Command{-90, 0, 20};
+#endif
     static constexpr uint16_t pulseUs(int16_t degrees) {
         if (degrees < exampleMinDeg || degrees > exampleMaxDeg) return 0;
         return exampleMinUs + (int32_t(degrees) - exampleMinDeg) * (exampleMaxUs - exampleMinUs) /
@@ -94,6 +97,7 @@ struct FourMotorReference {
     static constexpr uint8_t straps[4] = {boot, battery, led, activeBuzzer};
 };
 
+#if FASTBEE_ENABLE_CHASSIS
 // The independent ROS-WiFi camera may be paired to a supported controller.
 // https://www.yahboom.net/study/MicroROS-ESP32/11341 documents HTTP in AP mode.
 // https://www.yahboom.net/study/ROS-WiFi/11372 documents sta_ip and mode.
@@ -195,5 +199,6 @@ inline bool matchesStream(const RobotAuxBoard& b) {
            !std::memcmp(b.jpegPath, CameraReference::path, sizeof(CameraReference::path));
 }
 
+#endif
 }  // namespace FastBee::Robot::Yahboom
 #endif

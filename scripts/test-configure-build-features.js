@@ -188,6 +188,24 @@ const serialCaps = context(serial.text, robotTarget).compiledCapabilities;
 assert(serialCaps.microRosSerial && !serialCaps.microRosUdp);
 const complete = rosPlan(products.keys.filter(key => key !== 'microRosSerial').join(','));
 const integrated = context(complete.text, robotTarget);
+for (const transport of ['udp', 'serial']) {
+    const args = [robotTarget, '--robot-dev', '--robot-kit', transport];
+    const preset = plan(ini, args);
+    const caps = context(preset.text, robotTarget).compiledCapabilities;
+    assert(!caps.screenPanel && !caps.lcd && !caps.lcdGb2312);
+    for (const feature of ['robotConsole', 'microRos', 'microRosMotion', 'microRosSensors', 'microRosScalar',
+        'microRosOdometry', 'chassis', 'motorClosedLoop', 'robotBattery', 'lidarMs200'])
+        assert(caps[feature], feature);
+    assert.equal(!!caps.microRosSerial, transport === 'serial');
+    for (const feature of ['microRosUdp', 'microRosScan', 'lidarFullScan'])
+        assert.equal(!!caps[feature], transport === 'udp');
+    assert.equal(plan(preset.text, [robotTarget, '--reset']).text, ini);
+    assert.throws(() => plan(preset.text, args));
+    assert.throws(() => plan(ini, [...args, '--on', 'rfid']));
+}
+assert.throws(() => plan(ini, [robotTarget, '--robot-kit', 'udp']), /--robot-dev/);
+assert.throws(() => plan(ini, [robotTarget, '--robot-dev', '--robot-kit', 'tcp']));
+assert.throws(() => plan(ini, ['esp32s3-F8R8', '--robot-dev', '--robot-kit', 'udp']));
 assert.equal(validate(preprocess(integrated.buildFlags, robotTarget)).length, 32);
 assert.equal(plan(complete.text, [robotTarget, '--reset']).text, ini);
 

@@ -9,7 +9,15 @@
 
 namespace FastBee::Robot {
 
-constexpr size_t kRobotConfigMaxBytes = 2048;
+// Keep the scalar / raw odometry cost trial and both F4 profiles unchanged.
+#if FASTBEE_ENABLE_MICRO_ROS && FASTBEE_ROBOT_PROFILE == 4 && \
+    (FASTBEE_ENABLE_MICRO_ROS_MOTION || FASTBEE_ENABLE_MICRO_ROS_SENSORS || FASTBEE_ENABLE_MICRO_ROS_SCAN)
+#define FASTBEE_ROS_MULTI 1
+#else
+#define FASTBEE_ROS_MULTI 0
+#endif
+constexpr size_t kRobotAxesMaxBytes = 2048;
+constexpr size_t kRobotConfigMaxBytes = FASTBEE_ROS_MULTI ? 3072 : 2048;
 
 #if FASTBEE_ENABLE_CHASSIS
 struct RobotWheelConfig {
@@ -33,7 +41,7 @@ struct RobotMappingConfig {
     char direction[4]{};
     char topic[64]{};
     char type[10]{};
-    char source[32]{};
+    char source[FASTBEE_ROS_MULTI ? 38 : 32]{}; // cache. + a 31-byte stable ID
     uint8_t hz = 0;
 };
 
@@ -51,7 +59,8 @@ struct RobotRosConfig {
     char nameSpace[32] = "/";
     uint8_t domain = 0;
     uint8_t mappingCount = 0;
-    RobotMappingConfig mappings[1]{};  // Only the single publisher trial is admitted.
+    static constexpr uint8_t capacity = FASTBEE_ROS_MULTI ? 8 : 1;
+    RobotMappingConfig mappings[capacity]{};
 };
 
 enum class RobotRosTier : uint8_t { Trial, Light, Standard, Full };
@@ -69,7 +78,7 @@ struct RobotConfig {
     RobotRosConfig ros;
 #endif
 };
-static_assert(sizeof(RobotConfig) <= 576, "Review robot draft memory budget");
+static_assert(sizeof(RobotConfig) <= (FASTBEE_ROS_MULTI ? 1408 : 576), "Review robot draft memory budget");
 
 // The caller owns the synchronization of active and bounds the raw request body.
 // Null means success. A dry run and every failure leave active untouched.

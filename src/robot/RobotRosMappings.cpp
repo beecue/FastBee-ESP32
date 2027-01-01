@@ -1,5 +1,6 @@
 #include "robot/RobotRosMappings.h"
 #if defined(FASTBEE_ENABLE_MICRO_ROS) && FASTBEE_ENABLE_MICRO_ROS
+#include "MicroRosValidation.h"
 #include <cstring>
 
 namespace FastBee::Robot {
@@ -78,6 +79,84 @@ bool compatible(const MicroRosMapping& mapping, Unit unit) {
 }
 
 }  // namespace
+
+#if FASTBEE_ROS_MULTI
+const char* compileRobotMappings(const RobotRosConfig& draft, MicroRosConfig& result) {
+    if (draft.mappingCount > draft.capacity) return "ROS_MAPPING_CAPACITY";
+    if (const char* error = copyEndpoint(draft, result)) return error;
+    result.count = draft.mappingCount;
+    if (!result.count) return nullptr;  // An empty draft never starts a session.
+    for (uint8_t i = 0; i < result.count; ++i) {
+        const auto& item = draft.mappings[i];
+        auto& m = result.mappings[i];
+        m = {};
+        if (!copyField(m.source, item.source) || !copyField(m.topic, item.topic) ||
+            m.topic[0] != '/' || item.direction[3] || item.type[9]) return "ROS_MAPPING_INVALID";
+        m.subscribe = same(item.direction, "sub");
+        if (!m.subscribe && !same(item.direction, "pub")) return "ROS_MAPPING_INVALID";
+        m.type = microRosType(item.type);
+        if (m.type == Type::Invalid) return "ROS_TYPE_UNAVAILABLE";
+        m.hz = item.hz;
+        for (uint8_t n = 0; n < i; ++n) {
+            const auto& prior = result.mappings[n];
+            if (same(prior.topic, m.topic)) return "ROS_TOPIC_CONFLICT";
+            if (m.subscribe == prior.subscribe && same(prior.source, m.source)) return "ROS_SOURCE_CONFLICT";
+        }
+        const char* leaf = std::strrchr(m.topic, '/') + 1;
+        if (m.subscribe) {
+#if FASTBEE_ENABLE_MICRO_ROS_MOTION
+            if (!same(m.source, leaf)) return "ROS_BINDING_MISMATCH";
+            const bool drive = same(leaf, "cmd_vel") && m.type == Type::Twist;
+            const bool horn = same(leaf, "beep") && m.type == Type::UInt16;
+            const bool servo = (same(leaf, "servo_s1") || same(leaf, "servo_s2")) && m.type == Type::Int32;
+            if (!drive && !horn && !servo) return "ROS_BINDING_MISMATCH";
+            m.maxAgeMs = 100;
+#else
+            return "ROS_CONTROL_UNAVAILABLE";
+#endif
+            continue;
+        }
+        if (same(leaf, "tf") || same(leaf, "tf_static") || same(leaf, "odom") || same(leaf, "cmd_vel") ||
+            same(leaf, "beep") || same(leaf, "servo_s1") || same(leaf, "servo_s2") ||
+            (same(leaf, "odom_raw") && !same(m.source, "base")) ||
+            (same(leaf, "imu") && !same(m.source, "imu")) ||
+            (same(leaf, "battery") && !same(m.source, "battery")) ||
+            (same(leaf, "scan") && !same(m.source, "scan"))) return "ROS_TOPIC_CONFLICT";
+        switch (m.type) {
+            case Type::Imu:
+                if (!same(m.source, "imu")) return "ROS_BINDING_MISMATCH";
+                m.maxAgeMs = 100;
+                break;
+            case Type::LaserScan:
+#if FASTBEE_ENABLE_MICRO_ROS_SERIAL
+                return "serial-scan-unverified";
+#else
+                if (!same(m.source, "scan")) return "ROS_BINDING_MISMATCH";
+                m.maxAgeMs = 250;
+                break;
+#endif
+            case Type::Odometry:
+                if (!same(m.source, "base")) return "ROS_BINDING_MISMATCH";
+                m.maxAgeMs = 59;
+                break;
+            case Type::Float32:
+                if (same(m.source, "uptimeSeconds")) break;
+#if FASTBEE_ENABLE_ROBOT_BATTERY
+                if (same(m.source, "battery")) break;
+#endif
+                [[fallthrough]];
+            case Type::Int32:
+            case Type::UInt16:
+            case Type::Bool:
+                if (std::strncmp(m.source, "cache.", 6) || !m.source[6] || same(m.source + 6, ".") ||
+                    same(m.source + 6, "..")) return "ROS_SOURCE_UNAVAILABLE";
+                break;
+            default: return "ROS_BINDING_MISMATCH";
+        }
+    }
+    return MicroRosValidation::mappings(result, true);
+}
+#endif
 
 RobotRosReview RobotRosMappingPreview::compile(const RobotRosConfig& endpoint, JsonArrayConst mappings,
                                                RobotRosTier tier, RobotRosLookup lookup, const void* context) {

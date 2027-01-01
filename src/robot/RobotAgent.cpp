@@ -3,6 +3,11 @@
 #include "robot/RobotAgent.h"
 #include "robot/MicroRosClient.h"
 #include "robot/MotionTelemetry.h"
+#if FASTBEE_ROS_MULTI
+#include "RobotRosRuntime.h"
+#include <memory>
+#include <new>
+#endif
 #include <cmath>
 #include "core/MemoryBudget.h"
 #include "core/RuntimeFeatureManager.h"
@@ -22,7 +27,11 @@ namespace {
 // immutable startup request, a cancellation flag and a copy of the counters.
 struct AgentState {
     std::mutex mutex;
+#if FASTBEE_ROS_MULTI
+    std::unique_ptr<RobotRosRuntime> runtime;
+#else
     RobotRosConfig request;
+#endif
     MicroRosStatus status;
     bool probe = false;
     bool running = false;
@@ -78,6 +87,10 @@ bool sample(void*, const MicroRosMapping& item, MicroRosSample& out) {
     } else
 #endif
     {
+#if FASTBEE_ROS_MULTI
+        if (strcmp(item.source, "uptimeSeconds"))
+            return worker.runtime->read(item, out) && !worker.cancel.load();
+#endif
         if (strcmp(item.source, "uptimeSeconds") || item.type != MicroRosType::Float32) return false;
         out.sampledMs = millis();
         out.scalar.f32 = static_cast<float>(esp_timer_get_time() / 1000000.0);
@@ -89,6 +102,9 @@ bool sample(void*, const MicroRosMapping& item, MicroRosSample& out) {
 }
 
 void runAgent(void*) {
+#if FASTBEE_ROS_MULTI
+    const auto& config = worker.runtime->config;
+#else
     MicroRosConfig config;
     const auto& draft = worker.request; // immutable while running
     static_assert(sizeof(config.host) >= sizeof(draft.host) && sizeof(config.node) >= sizeof(draft.node) &&
@@ -111,6 +127,7 @@ void runAgent(void*) {
 #if FASTBEE_ENABLE_MICRO_ROS_ODOMETRY
     if (pub.type == MicroRosType::Odometry) pub.maxAgeMs = 59;
 #endif
+#endif
     MicroRosHooks hooks;
 #if FASTBEE_ENABLE_MICRO_ROS_SERIAL
     hooks.serial = worker.serial;
@@ -119,6 +136,9 @@ void runAgent(void*) {
     hooks.staReady = staReady;
 #endif
     hooks.sample = sample;
+#if FASTBEE_ENABLE_MICRO_ROS_MOTION
+    if (worker.runtime->approval.review && !worker.probe) RosControl::hooks(hooks);
+#endif
     auto& client = microRosClient();
     const bool attempted = !worker.cancel.load() && admitted();
     const bool started = attempted && client.start(config, hooks, worker.probe);
@@ -135,6 +155,10 @@ void runAgent(void*) {
         }
         client.tick();
         last = client.status();
+#if FASTBEE_ENABLE_MICRO_ROS_MOTION
+        if (last.generation && !worker.cancel.load() && admitted() && worker.runtime->approval.review)
+            RosControl::poll(last.generation);
+#endif
         if (!strcmp(last.state, "blocked")) break;
         // A transport operation can finish after the deadline, including on success.
         if (probeExpired()) { failure = "PROBE_TIMEOUT"; break; }
@@ -143,7 +167,9 @@ void runAgent(void*) {
             std::lock_guard<std::mutex> guard(worker.mutex);
             worker.status = last;
         }
-        vTaskDelay(pdMS_TO_TICKS(20) + 1);
+        // Up to 60 publications/s with one publication per slice. Input is
+        // polled before each publication, independently of the sensor rates.
+        vTaskDelay(pdMS_TO_TICKS(FASTBEE_ROS_MULTI ? 4 : 20) + 1);
     }
     const bool closed = client.stop();
     {
@@ -161,7 +187,11 @@ void runAgent(void*) {
             worker.status.state = "stopped";
             worker.status.reason = failure ? failure : (admitted() ? "" : "ROS_NOT_ADMITTED");
         }
+#if FASTBEE_ROS_MULTI
+        worker.runtime.reset();
+#else
         worker.request = RobotRosConfig{};
+#endif
         worker.running = false;
     }
     vTaskDelete(nullptr);
@@ -186,12 +216,14 @@ bool bindRobotSerial(const MicroRosSerial* lease, void* context) {
 const char* startRobotAgent(const RobotRosConfig& draft, bool probe, JsonObject out) {
     if (!admitted()) return "ROS_NOT_ADMITTED";
 #if FASTBEE_ENABLE_MICRO_ROS_UDP
-    if (!draft.host[0] || !draft.port || WiFi.status() != WL_CONNECTED)
+    if (!draft.host[0] || !std::memchr(draft.host, 0, sizeof(draft.host)) ||
+        !draft.port || WiFi.status() != WL_CONNECTED)
         return "STA_OR_ENDPOINT_REQUIRED";
     IPAddress agent;
     if (!agent.fromString(draft.host) || !agent[0] || agent[0] == 127 || agent[0] >= 224 || agent[3] == 255 ||
         agent.toString() != draft.host) return "UNICAST_IPV4_REQUIRED";
 #endif
+#if !FASTBEE_ROS_MULTI
     const auto& pub = draft.mappings[0];
     if (draft.mappingCount != 1 || pub.topic[63] || pub.direction[3] || pub.type[9] ||
         pub.source[31] || strcmp(pub.direction, "pub")) return "TRIAL_MAPPING_REQUIRED";
@@ -207,6 +239,7 @@ const char* startRobotAgent(const RobotRosConfig& draft, bool probe, JsonObject 
     }
 #else
     if (!scalar) return "TRIAL_MAPPING_REQUIRED";
+#endif
 #endif
     std::unique_lock<std::mutex> guard(worker.mutex, std::try_to_lock);
     if (!guard.owns_lock() || worker.running || worker.quarantined) return "AGENT_BUSY";
@@ -225,7 +258,30 @@ const char* startRobotAgent(const RobotRosConfig& draft, bool probe, JsonObject 
 #else
     if (heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) < 64 * 1024u) return "ROS_BUDGET";
 #endif
+#if FASTBEE_ROS_MULTI
+    std::unique_ptr<RobotRosRuntime> runtime(new (std::nothrow) RobotRosRuntime);
+    if (!runtime) return "NO_MEMORY";
+    if (const char* error = runtime->prepare(draft, probe)) return error;
+#if FASTBEE_ENABLE_MICRO_ROS_ODOMETRY
+    MotionOdomFrame initial{};
+    for (uint8_t i = 0; i < runtime->config.count; ++i) {
+        if (!probe && runtime->config.mappings[i].type == MicroRosType::Odometry &&
+            !readMotionOdometry(initial)) return "MOTION_ODOMETRY_REQUIRED";
+    }
+#endif
+    // The allocator may place the snapshot in internal memory even on an
+    // S3 with PSRAM. Recheck both pools after admission and before the task.
+    const auto remaining = MemoryBudget::dram8Free();
+    if (remaining < 109 * 1024u ||
+        !WorkerPoolBudget::canAdd(remaining, MemoryBudget::dram8Largest(), stack, true, 0, 1, false) ||
+        heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) < 64 * 1024u) return "ROS_BUDGET";
+#if FASTBEE_ENABLE_MICRO_ROS_MOTION
+    RosControl::start(runtime->approval);
+#endif
+    worker.runtime = std::move(runtime);
+#else
     worker.request = draft;
+#endif
 #if FASTBEE_ENABLE_MICRO_ROS_ODOMETRY
     worker.bindingUs = initial.bindingUs;
     worker.lastSampleUs = initial.sampledUs;
@@ -237,7 +293,14 @@ const char* startRobotAgent(const RobotRosConfig& draft, bool probe, JsonObject 
     worker.running = true;
     if (xTaskCreate(runAgent, "robot-ros", stack, nullptr, 1, nullptr) != pdPASS) {
         worker.running = false;
+#if FASTBEE_ROS_MULTI
+        worker.runtime.reset();
+#if FASTBEE_ENABLE_MICRO_ROS_MOTION
+        RosControl::cancel();
+#endif
+#else
         worker.request = RobotRosConfig{};
+#endif
         worker.status.state = "stopped";
         worker.status.reason = "TASK_UNAVAILABLE";
         return "TASK_UNAVAILABLE";
@@ -250,6 +313,9 @@ const char* disconnectRobotAgent(JsonObject out) {
     std::lock_guard<std::mutex> guard(worker.mutex);
     if (worker.quarantined) return "CLEANUP_UNCONFIRMED";
     worker.cancel.store(true);
+#if FASTBEE_ENABLE_MICRO_ROS_MOTION
+    RosControl::cancel();
+#endif
     if (!worker.running) worker.status = {};
     out["accepted"] = true;
     return nullptr;
@@ -264,8 +330,27 @@ void robotAgentStatus(JsonObject out) {
     out["rosEnabled"] = RuntimeFeatureManager::instance().isUserEnabled("microRos");
     std::lock_guard<std::mutex> guard(worker.mutex);
     auto agent = out["agent"].to<JsonObject>();
+    agent["busy"] = worker.running || worker.quarantined;
+    agent["multiMapping"] = bool(FASTBEE_ROS_MULTI);
+#if FASTBEE_ENABLE_MICRO_ROS_SERIAL
+    agent["serialBound"] = worker.serial.acquire != nullptr;
+#endif
+#if FASTBEE_ROS_MULTI
+    agent["imuPublisher"] = bool(FASTBEE_ENABLE_MICRO_ROS_SENSORS);
+    agent["scanPublisher"] = bool(FASTBEE_ENABLE_MICRO_ROS_SCAN && FASTBEE_ENABLE_MICRO_ROS_UDP);
+    agent["batteryPublisher"] = bool(FASTBEE_ENABLE_MICRO_ROS_SCALAR && FASTBEE_ENABLE_ROBOT_BATTERY);
+    agent["controlSubscriber"] = bool(FASTBEE_ENABLE_MICRO_ROS_MOTION);
+    agent["generation"] = worker.status.generation;
+    agent["rejected"] = worker.status.rejected;
+    agent["retries"] = worker.status.retries;
+#if FASTBEE_ENABLE_MICRO_ROS_MOTION
+    RosControl::status(agent);
+#endif
+#endif
 #if FASTBEE_ENABLE_MICRO_ROS_ODOMETRY
     agent["odometryPublisher"] = true;
+#endif
+#if FASTBEE_ENABLE_MICRO_ROS_ODOMETRY || FASTBEE_ROS_MULTI
     agent["scalarPublisher"] = bool(FASTBEE_ENABLE_MICRO_ROS_SCALAR);
     agent["skipped"] = worker.status.skipped;
     agent["synchronized"] = worker.status.synchronized;
@@ -277,7 +362,12 @@ void robotAgentStatus(JsonObject out) {
 }
 
 void pollRobotAgent() {
-    if (!admitted()) worker.cancel.store(true);
+    if (!admitted()) {
+        worker.cancel.store(true);
+#if FASTBEE_ENABLE_MICRO_ROS_MOTION
+        RosControl::cancel();
+#endif
+    }
 }
 }  // namespace FastBee::Robot
 #endif

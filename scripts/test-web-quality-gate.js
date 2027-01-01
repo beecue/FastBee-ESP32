@@ -175,11 +175,25 @@ assert.strictEqual(robotBase, combinedBaseCeiling - 12544);
 const telemetry = resolveWebAssetBudgets({
     ...robotManifest,
     compiledCapabilities: {...robotManifest.compiledCapabilities, dcMotor: false, chassis: false, microRos: true},
-    resources: robotManifest.resources.slice(0, -2)
+    resources: robotManifest.resources.slice(0, -1)
 }).capabilityAllocations.find(a => a.capability === 'robotConsole');
-assert.deepStrictEqual(telemetry.assets, robotAssets.slice(0, 2));
+assert.deepStrictEqual(telemetry.assets, robotAssets.slice(0, 3));
 assert.strictEqual(telemetry.lazyGzip, 20 * 1024);
-assert.strictEqual(telemetry.gzipFiles, 2);
+assert.strictEqual(telemetry.gzipFiles, 3);
+for (const kit of [false, true]) {
+    const manifest = {...robotManifest,
+        resources: [...bridgeAssets, ...robotAssets],
+        compiledCapabilities: {...robotManifest.compiledCapabilities, screenPanel: false, microRos: true,
+            microRosMotion: kit}};
+    const withoutRobot = resolveWebAssetBudgets({...manifest, resources: [...bridgeAssets]});
+    const limits = resolveWebAssetBudgets(manifest);
+    const wizard = limits.capabilityAllocations.find(a => a.capability === 'robotConsole');
+    assert.deepStrictEqual(wizard.assets, robotAssets);
+    assert.strictEqual(wizard.lazyGzip, (kit ? 30 : 24) * 1024);
+    for (const key of Object.keys(DEFAULT_WEB_ASSET_BUDGETS)) assert.strictEqual(limits[key], withoutRobot[key]);
+    const base = limits.capabilityAllocations.reduce((n, a) => n - a.lazyGzip, limits.totalGzip);
+    assert.strictEqual(base, withoutRobot.totalGzip - CAPABILITY_WEB_ASSET_BUDGETS.mcpConfigBridge.lazyGzip - 12544);
+}
 for (const override of [
     {environment: 'esp32c3-F4R0'},
     {compiledCapabilities: {...robotManifest.compiledCapabilities, robotConsole: 'true'}},

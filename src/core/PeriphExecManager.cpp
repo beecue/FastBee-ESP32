@@ -13,6 +13,9 @@
 #if FASTBEE_ENABLE_PERIPH_EXEC
 
 #include "core/PeriphExecManager.h"
+#if FASTBEE_ENABLE_ROBOT_BATTERY || FASTBEE_ENABLE_LIDAR_MS200
+#include "robot/RobotSensorEvents.h"
+#endif
 #include "systems/ConfigTransaction.h"
 #include "core/RuleOutputIdentity.h"
 #if FASTBEE_ENABLE_PID_CONTROL
@@ -3400,6 +3403,13 @@ void PeriphExecManager::cameraEvent(const char* eventId, uint32_t count, const F
 
 void PeriphExecManager::dispatchEventMatchedRules(const String& eventId, const String& eventData,
                                                 const FastBee::UartEventOrigin& uartOrigin) {
+#if FASTBEE_ENABLE_ROBOT_BATTERY || FASTBEE_ENABLE_LIDAR_MS200
+    const bool robotEvent = eventId.startsWith("robot:");
+    if (robotEvent) {
+        const auto* expected = FastBee::Robot::robotSensorEventName(uartOrigin.sensorSource);
+        if (!expected || eventId != expected || eventId.length() != std::strlen(expected)) return;
+    }
+#endif
 #if FASTBEE_ENABLE_CAMERA
     const bool cameraEvent = eventId.startsWith("cam:");
     const auto* slot = cameraEvent ? FastBee::Camera::compiledSlot() : nullptr;
@@ -3462,6 +3472,10 @@ void PeriphExecManager::dispatchEventMatchedRules(const String& eventId, const S
                 if (trigger.triggerType != static_cast<uint8_t>(ExecTriggerType::EVENT_TRIGGER)) continue;
                 if (trigger.eventId.isEmpty()) continue;
                 if (trigger.eventId != eventId) continue;
+#if FASTBEE_ENABLE_ROBOT_BATTERY || FASTBEE_ENABLE_LIDAR_MS200
+                if (robotEvent && (!trigger.triggerPeriphId.isEmpty() || !trigger.compareValue.isEmpty() ||
+                                   trigger.operatorType)) continue;
+#endif
 
 #if FASTBEE_ENABLE_CAMERA
                 // Bind a separate predicate to each OR branch. Non-camera
@@ -3631,6 +3645,9 @@ void PeriphExecManager::dispatchEventMatchedRules(const String& eventId, const S
 
 void PeriphExecManager::dispatchPeriphExecEvent(const String& ruleId, const String& eventData,
                                               const FastBee::UartEventOrigin& uartOrigin) {
+#if FASTBEE_ENABLE_ROBOT_BATTERY || FASTBEE_ENABLE_LIDAR_MS200
+    if (ruleId.startsWith("robot:")) return;
+#endif
     // Completion/cancellation remains recorded even when its source has retired;
     // it cannot spawn an unbound child rule after that retirement.
     if (!PeripheralManager::getInstance().isUartEventOriginCurrent(uartOrigin)) return;
@@ -3682,6 +3699,9 @@ void PeriphExecManager::dispatchPeriphExecEvent(const String& ruleId, const Stri
 }
 
 void PeriphExecManager::dispatchButtonEventRules(const String& eventId, const String& periphId) {
+#if FASTBEE_ENABLE_ROBOT_BATTERY || FASTBEE_ENABLE_LIDAR_MS200
+    if (eventId.startsWith("robot:")) return;
+#endif
 #if FASTBEE_ENABLE_PID_CONTROL
     const uint64_t pidTriggerUs = esp_timer_get_time();
     const auto pidEpoch = FastBee::RuleOutputIdentity::currentEpoch();

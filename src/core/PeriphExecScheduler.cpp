@@ -387,6 +387,12 @@ void PeriphExecScheduler::triggerEvent(EventType eventType, const String& eventD
         LOGGER.warningf("[PeriphExec] Unknown event type: %d", (int)eventType);
         return;
     }
+#if FASTBEE_ENABLE_ROBOT_BATTERY || FASTBEE_ENABLE_LIDAR_MS200
+    // Only the sensor service may originate an alarm, even if the action
+    // emitting this event already has a live, inherited sensor observation.
+    if (eventType == EventType::EVENT_ROBOT_BATTERY_LOW || eventType == EventType::EVENT_ROBOT_LIDAR_NEAR)
+        return;
+#endif
 
     LOGGER.infof("[PeriphExec] Event triggered: %s (data=%s)", targetEventId, eventData.c_str());
 
@@ -401,6 +407,9 @@ void PeriphExecScheduler::triggerEvent(EventType eventType, const String& eventD
 
 void PeriphExecScheduler::triggerEventById(const String& eventId, const String& eventData,
                                           const FastBee::UartEventOrigin& uartOrigin, bool publishToMqtt) {
+#if FASTBEE_ENABLE_ROBOT_BATTERY || FASTBEE_ENABLE_LIDAR_MS200
+    if (eventId.startsWith("robot:")) return;
+#endif
 #if FASTBEE_ENABLE_CAMERA
     // Only the camera owner's dedicated sink can enter matched rule dispatch.
     if (eventId.startsWith("cam:")) return;
@@ -1089,6 +1098,9 @@ static const char* eventCategoryDescription(const char* cat) {
     if (strcmp(cat, "RFID") == 0) return "RFID射频卡识别事件";
     if (strcmp(cat, "红外") == 0) return "红外遥控编码接收事件";
     if (strcmp(cat, "RF") == 0) return "433MHz RF遥控编码接收事件";
+#if FASTBEE_ENABLE_ROBOT_BATTERY || FASTBEE_ENABLE_LIDAR_MS200
+    if (strcmp(cat, "机器人") == 0) return "本机传感器告警";
+#endif
     return "设备事件";
 }
 

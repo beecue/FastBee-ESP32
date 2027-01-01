@@ -72,8 +72,9 @@ constexpr bool kStandard = FASTBEE_ENABLE_MICRO_ROS_MOTION || FASTBEE_ENABLE_MIC
 static_assert(offsetof(rosidl_message_type_support_t, get_type_hash_func) == 3 * sizeof(void*) &&
               sizeof(rosidl_message_type_support_t) == 6 * sizeof(void*), "Expected Jazzy rosidl type support");
 static_assert(RMW_UXRCE_MAX_SESSIONS == 1 && RMW_UXRCE_MAX_WAIT_SETS == 1 && RMW_UXRCE_MAX_NODES == 1);
-static_assert(RMW_UXRCE_MAX_PUBLISHERS == (FASTBEE_ENABLE_MICRO_ROS_SCAN ? 4 : kStandard ? 3 : 2));
-static_assert(RMW_UXRCE_MAX_SUBSCRIPTIONS == (kStandard ? 4 : 2) && RMW_UXRCE_MAX_HISTORY == (kStandard ? 4 : 2));
+static_assert(RMW_UXRCE_MAX_PUBLISHERS == (kF4Control ? 1 : FASTBEE_ENABLE_MICRO_ROS_SCAN ? 4 : kStandard ? 3 : 2));
+static_assert(RMW_UXRCE_MAX_SUBSCRIPTIONS == (kF4Control ? 1 : kStandard ? 4 : 2));
+static_assert(RMW_UXRCE_MAX_HISTORY == (kF4Control ? 1 : kStandard ? 4 : 2));
 static_assert(RMW_UXRCE_MAX_TRANSPORT_MTU == 512 && RMW_UXRCE_STREAM_HISTORY_INPUT == 2);
 static_assert(RMW_UXRCE_STREAM_HISTORY_OUTPUT == (FASTBEE_ENABLE_MICRO_ROS_SCAN ? 8 : 4));
 static_assert(RMW_UXRCE_NODE_NAME_MAX_LENGTH >= 80 && RMW_UXRCE_TOPIC_NAME_MAX_LENGTH >= 114);
@@ -83,7 +84,7 @@ static_assert(UXR_CONFIG_MAX_SESSION_CONNECTION_ATTEMPTS == 2 && UXR_CONFIG_MIN_
 
 struct Entity {
     rmw_publisher_t* pub = nullptr;
-#if !defined(FASTBEE_ROS_STANDALONE_RAM_MB)
+#if !FASTBEE_ROS_PUBLISH_ONLY
     rmw_subscription_t* sub = nullptr;
     bool ready = false;
 #endif
@@ -93,10 +94,10 @@ struct Runtime {
     rmw_init_options_t options = rmw_get_zero_initialized_init_options();
     rmw_context_t context = rmw_get_zero_initialized_context();
     rmw_node_t* node = nullptr;
-#if !defined(FASTBEE_ROS_STANDALONE_RAM_MB)
+#if !FASTBEE_ROS_PUBLISH_ONLY
     rmw_wait_set_t* wait = nullptr;
 #endif
-    Entity entities[8];
+    Entity entities[MicroRosConfig::capacity];
     bool initialized = false;
     bool connected = false;
 #if FASTBEE_ENABLE_MICRO_ROS_SENSORS || FASTBEE_ENABLE_MICRO_ROS_ODOMETRY || FASTBEE_ENABLE_MICRO_ROS_SCAN
@@ -246,7 +247,7 @@ bool connect(const MicroRosConfig& c) {
         rmw_uros_set_context_entity_creation_session_timeout(&r.context, 100) != RMW_RET_OK) return false;
     r.node = rmw_create_node(&r.context, c.node, c.nameSpace);
     if (!r.node || !transportReady()) return false;
-#if !defined(FASTBEE_ROS_STANDALONE_RAM_MB)
+#if !FASTBEE_ROS_PUBLISH_ONLY
     for (uint8_t i = 0; i < c.count; ++i) {
         if (!c.mappings[i].subscribe) continue;
         r.wait = rmw_create_wait_set(&r.context, 4);
@@ -265,7 +266,7 @@ bool add(uint8_t i, const MicroRosMapping& m, const char* topic) {
     qos.history = RMW_QOS_POLICY_HISTORY_KEEP_LAST;
     qos.durability = RMW_QOS_POLICY_DURABILITY_VOLATILE;
     if (m.subscribe) {
-#if defined(FASTBEE_ROS_STANDALONE_RAM_MB)
+#if FASTBEE_ROS_PUBLISH_ONLY
         return false;
 #else
         // Bound the time a sample may sit in the Jazzy RMW input pool before rmw_take.
@@ -300,7 +301,7 @@ bool ping() { return rmw_uros_ping_agent(kTimeout, 1) == RMW_RET_OK && transport
 
 bool poll() {
     if (!transportReady()) return false;
-#if !defined(FASTBEE_ROS_STANDALONE_RAM_MB)
+#if !FASTBEE_ROS_PUBLISH_ONLY
     if (!active->wait) return true;
     void* handles[4];
     size_t n = 0;
@@ -322,7 +323,7 @@ bool poll() {
     return true;
 }
 
-#if !defined(FASTBEE_ROS_STANDALONE_RAM_MB)
+#if !FASTBEE_ROS_PUBLISH_ONLY
 bool take(uint8_t index, Type type, MicroRosInput& out, bool& taken) {
     auto& e = active->entities[index];
     taken = false;
@@ -452,14 +453,14 @@ bool close() {
     if (!active) return true;
     auto& r = *active;
     bool ok = true;
-    for (int i = 7; i >= 0; --i) {
+    for (int i = MicroRosConfig::capacity - 1; i >= 0; --i) {
         auto& e = r.entities[i];
         if (e.pub && rmw_destroy_publisher(r.node, e.pub) != RMW_RET_OK) ok = false;
-#if !defined(FASTBEE_ROS_STANDALONE_RAM_MB)
+#if !FASTBEE_ROS_PUBLISH_ONLY
         if (e.sub && rmw_destroy_subscription(r.node, e.sub) != RMW_RET_OK) ok = false;
 #endif
     }
-#if !defined(FASTBEE_ROS_STANDALONE_RAM_MB)
+#if !FASTBEE_ROS_PUBLISH_ONLY
     if (r.wait && rmw_destroy_wait_set(r.wait) != RMW_RET_OK) ok = false;
 #endif
     if (r.node && rmw_destroy_node(r.node) != RMW_RET_OK) ok = false;

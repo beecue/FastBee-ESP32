@@ -18,7 +18,8 @@
     #robot-page fieldset {min-width:0;padding:8px;border:1px solid var(--border);border-radius:10px}
     #robot-page :is(label,legend) {font-size:13px;min-width:0}
     #robot-page :is(dt,summary) {color:var(--text-secondary)}
-    #robot-page dl {display:grid;grid-template-columns:auto 1fr;gap:8px 14px;font-variant-numeric:tabular-nums}
+    #robot-page dl {display:grid;grid-template-columns:fit-content(44%) minmax(0,1fr);gap:8px 14px;font-variant-numeric:tabular-nums}
+    #robot-page dd {margin:0}
     #rb-head {position:sticky;top:0;background:var(--bg-card);padding:6px 8px;z-index:5;border-radius:10px;box-shadow:var(--shadow-sm)}
     #rb-head strong {display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
     #rb-alert {color:var(--danger-active);font-weight:600}
@@ -156,6 +157,9 @@
       <button type="button" id="rb-reload">重读配置</button>
     </div>
     <p id="rb-edit"></p>
+    <!-- ext:robotBoard:start -->
+    <details id="rb-board" hidden><summary>亚博四轮配置对照</summary></details>
+    <!-- ext:robotBoard:end -->
     <!-- ext:chassis:start -->
     <details id="rb-jog" hidden>
       <summary>单轮标定点动</summary>
@@ -228,18 +232,14 @@
             <div class="rb-row">
               <label>方向<select data-field="direction" required><option value="pub">发布</option></select></label>
               <label>话题<input data-field="topic" maxlength="63" required></label>
-              <label>消息类型<select data-field="type" required><option>Float32</option></select></label>
-              <label>实例 ID<input data-field="source" maxlength="31" required></label>
+              <label>消息类型<select data-field="type" required></select></label>
+              <label>数据源<select data-field="source" required></select></label>
               <label>频率 (Hz)<input data-field="hz" type="number" value="1" min="1" max="1" required></label>
               <button type="button">移除映射</button>
             </div>
           </fieldset>
         </template>
-        <div class="rb-line">
-          <button type="button" id="rb-add">添加映射</button>
-          <button type="button" id="rb-template">亚博模板差异</button>
-        </div>
-        <div id="rb-diff" hidden></div>
+        <button type="button" id="rb-add">添加映射</button>
       </div>
       <!-- ext:microRos:end -->
       <div class="rb-line">
@@ -261,6 +261,8 @@
     </details>
     <!-- ext:microRos:start -->
     <div id="rb-connection" hidden>
+      <button type="button" id="rb-template">亚博模板差异</button>
+      <div id="rb-diff" hidden></div>
       <p>连接测试使用设备已保存的配置。</p>
       <div class="rb-line">
         <button type="button" id="rb-probe" disabled>测试连接</button>

@@ -1,6 +1,7 @@
 #include "robot/MotionStartup.h"
 #if FASTBEE_ENABLE_PID_CONTROL || (FASTBEE_ENABLE_CHASSIS && FASTBEE_ENABLE_PCNT && FASTBEE_ENABLE_ODOMETRY)
 #include "robot/MotionHardware.h"
+#include "robot/RobotBoard.h"
 #include "robot/MotionAdmission.h"
 #include <esp_mac.h>
 #include "core/AsyncExecTypes.h"
@@ -114,28 +115,11 @@ bool archiveId(const char (&digest)[65]) {
     return nonzero && !digest[64];
 }
 
-// Same identifier conventions as the offline board review. A placeholder is
-// never a PCB revision even when a controller's eFuse identity matches.
-bool knownRevision(const char (&value)[96]) {
-    if (!value[0] || value[95]) return false;
-    char lower[96]{};
-    for (size_t i = 0; value[i]; ++i) {
-        const char c = value[i];
-        if (c >= 'A' && c <= 'Z') lower[i] = char(c + ('a' - 'A'));
-        else if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
-                 (i && (c == '_' || c == '-' || c == '.'))) lower[i] = c;
-        else return false;
-    }
-    static constexpr const char* placeholders[] = {"unknown", "unverified", "todo", "none", "null", "not_run", "tbd"};
-    for (const auto* text : placeholders) if (!std::strcmp(lower, text)) return false;
-    return true;
-}
-
 const char* reviewEvidence(const MotionStopEvidence& s, uint64_t approval, uint32_t revision,
                            uint64_t interlockId, uint32_t commandUs, uint32_t outputUs,
                            uint32_t stopUs, uint32_t distanceMm, bool moving) {
     if (!approval || !revision || s.approval != approval || s.revision != revision ||
-        !interlockId || s.interlockId != interlockId || !knownRevision(s.pcbRevision))
+        !interlockId || s.interlockId != interlockId || !reviewedRobotRevision(s.pcbRevision))
         return "MOTION_BOARD_REVIEW_REQUIRED";
     uint8_t mac[6]{};
     if (esp_efuse_mac_get_default(mac) != ESP_OK || (mac[0] & 1) ||
@@ -552,6 +536,9 @@ bool ManagedChassis::validGate(const RobotAuxObservation& s, uint64_t now) const
 }
 
 bool ManagedChassis::arm(RobotAuxUse use, uint64_t actor, uint64_t generation, uint64_t deadline) {
+#if FASTBEE_ENABLE_ROBOT_BATTERY
+    if (!robotBatteryMotionAllowed()) return false;
+#endif
     if (use != RobotAuxUse::Jog || reviewedCommissioning.load() != this || !sessionActive(actor)) return false;
     const auto s = observe(binding->aux, use);
     const uint64_t now = esp_timer_get_time();

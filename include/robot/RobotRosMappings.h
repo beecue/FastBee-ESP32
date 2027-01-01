@@ -9,6 +9,12 @@
 
 namespace FastBee::Robot {
 
+#if FASTBEE_ROS_MULTI
+// Used by the persisted draft and the actual Agent task. This only selects
+// compiled sources and budgets. Live bindings and output permits are separate.
+const char* compileRobotMappings(const RobotRosConfig& draft, MicroRosConfig& result);
+#endif
+
 enum class RobotRosUnit : uint8_t {
     Unknown, Boolean, Count, Seconds, Volts, Metres, Celsius, BeepCode, SignedDegrees,
     TwistSI, ImuSI, OdometrySI, ScanSI

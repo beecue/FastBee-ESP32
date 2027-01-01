@@ -13,7 +13,7 @@ SOURCE = ROOT / "src/robot"
 
 
 class RobotAgentTests(unittest.TestCase):
-    def exercise(self, transport=None, odometry=False):
+    def exercise(self, transport=None, odometry=False, multi=False):
         compiler = shutil.which("g++") or shutil.which("clang++")
         self.assertTrue(compiler, "A C++17 host compiler is required")
         explicit = os.environ.get("FASTBEE_TEST_ARDUINOJSON_INCLUDE")
@@ -32,7 +32,16 @@ class RobotAgentTests(unittest.TestCase):
                          "-DFASTBEE_ROBOT_DEVELOPMENT=1", "-DFASTBEE_ENABLE_ROBOT_PREVIEW=1",
                          "-DFASTBEE_ENABLE_ROBOT_CONSOLE=1", "-DFASTBEE_ENABLE_MICRO_ROS=1",
                          "-DFASTBEE_ENABLE_MICRO_ROS_SCALAR=1", f"-DFASTBEE_ENABLE_MICRO_ROS_{transport}=1"])
-            sources.append(CPP / "robot_agent_harness.cpp")
+            if multi:
+                args.append(f"-I{CPP / 'robot_config_mock'}")
+                args.extend(f"-DFASTBEE_ENABLE_{name}=1" for name in
+                            ("ROBOT_BATTERY", "MICRO_ROS_MOTION", "MICRO_ROS_SENSORS", "MICRO_ROS_SCAN",
+                             "IMU_ICM42670P", "LIDAR_MS200", "LIDAR_FULL_SCAN"))
+                sources.extend(SOURCE / f"{name}.cpp" for name in
+                               ("RobotRosRuntime", "RobotRosMappings", "RobotRosControl", "RobotConfig"))
+                sources.append(CPP / "robot_ros_runtime_harness.cpp")
+            else:
+                sources.append(CPP / "robot_agent_harness.cpp")
             if odometry:
                 args.extend(f"-DFASTBEE_ENABLE_{name}=1" for name in
                             ("MICRO_ROS_ODOMETRY", "DC_MOTOR", "PCNT", "CHASSIS", "ODOMETRY"))
@@ -63,6 +72,12 @@ class RobotAgentTests(unittest.TestCase):
 
     def test_odometry_publishes_through_the_real_client(self):
         self.exercise("UDP", odometry=True)
+
+    def test_full_map_persistence_and_live_agent_approval_expiration(self):
+        self.exercise("UDP", odometry=True, multi=True)
+
+    def test_multi_serial_rejects_scan_without_opening_transport(self):
+        self.exercise("SERIAL", odometry=True, multi=True)
 
 
 if __name__ == "__main__":

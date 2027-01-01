@@ -59,6 +59,11 @@ bool adcPinUnavailable(uint8_t pin) { return pm.adc == pin; }
 namespace Robot {
 bool robotAxesBusy() { return axisBusy; }
 bool robotAuxBusy() { return auxBusy; }
+#if FASTBEE_ENABLE_MICRO_ROS_MOTION
+static bool rosGranted = false, batteryOk = true;
+bool robotBatteryMotionAllowed() { return batteryOk; }
+bool robotRosActorCurrent(uint64_t actor) { return rosGranted && actor == ((uint64_t(1) << 32) | 7); }
+#endif
 const char* reviewRobotAxes(const RobotMotionBoard&) { return axesMatch ? nullptr : "AXIS_MOTOR_MISMATCH"; }
 bool DriveMcpwmIdf::acquire(const DriveMotorConfig& cfg) {
     const auto& p = binding_;
@@ -516,6 +521,58 @@ static void scenario(const std::string& name) {
     std::strcpy(ref.frame, "odom");
     std::strcpy(ref.childFrame, "base_link");
     for (unsigned i = 0; i < 6; ++i) ref.twistVariance[i] = ref.poseVariance[i] = float(i + 1);
+#endif
+#if FASTBEE_ENABLE_MICRO_ROS_MOTION
+    if (name.find("ros-") == 0) {
+        const auto actor = Authority::sharedId;
+        run([&](unsigned frame) {
+            if (frame == 1) {
+                const auto now = esp_timer_get_time();
+                assert(!robotRosAcquire(actor, now, generation));
+                rosGranted = true;
+                batteryOk = false;
+                assert(status()["canAcquire"] == false && !robotRosAcquire(actor, now, generation));
+                batteryOk = true;
+                assert(robotRosAcquire(actor, now, generation));
+                assert(status()["owner"] == "ros" && !writes && !status()["targetActive"].as<bool>());
+                assert(!robotMotionAuxCurrent(actor, generation));
+                assert(command("drive", actor, generation, 1) && command("release", actor, generation, 1));
+                assert(robotRosLeaseOwned(actor, generation) && !robotRosLeaseOwned(actor, generation + 1));
+                assert(robotRosMotionCurrent(actor, generation, 1));
+                assert(!robotRosMotionCurrent(actor, generation, 1));
+                assert(!robotRosDrive(actor, generation, 2, now - 110000, 0.2f, 0));
+                assert(!robotRosDrive(actor, generation, 2, now, 0.95f, 1));
+                batteryOk = false;
+                assert(!robotRosMotionCurrent(actor, generation, 2));
+                assert(!robotRosDrive(actor, generation, 2, now, 0.2f, 0));
+                batteryOk = true;
+            } else if (frame == 2) {
+                assert(robotRosDrive(actor, generation, 2, esp_timer_get_time(), 0.2f, 0));
+                assert(!robotRosDrive(actor, generation, 2, esp_timer_get_time(), 0.2f, 0));
+            } else if (frame == 4) {
+                assert(writes == active.drive.wheelCount);
+                if (name == "ros-lost") rosGranted = false;
+                else if (name == "ros-release") {
+                    pm.available = false;
+                    releaseRobotRosMotion(actor, generation);
+                    assert(!robotRosLeaseOwned(actor, generation));
+                    pm.available = true;
+                } else {
+                    assert(robotRosDrive(actor, generation, 3, esp_timer_get_time(), 0, 0));
+                    assert(status()["targetActive"] == false);
+                    releaseRobotRosMotion(actor, generation);
+                }
+            } else if (frame == 5) {
+                idle();
+                assert(status()["owner"] == "none" && !robotRosLeaseOwned(actor, generation));
+                rosGranted = true;
+                assert(!robotRosDrive(actor, generation, 5, esp_timer_get_time(), 0.2f, 0));
+                revokeRobotMotion();
+            }
+        });
+        clean();
+        return;
+    }
 #endif
     if (name.find("rule") == 0 || name.find("touch") == 0) return localScenario(name);
     if (name == "distance") board.stoppingDistanceMm = 1;

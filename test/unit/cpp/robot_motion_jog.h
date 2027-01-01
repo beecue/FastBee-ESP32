@@ -4,9 +4,14 @@
 #include "robot/RobotAuxHardware.h"
 #include "robot/MotionAdmission.h"
 #include "robot/RobotService.h"
+#include "robot/RobotBoard.h"
 #include <utility>
 
 namespace FastBee::Robot {
+// Commissioning already stages its synthetic single-wheel chassis. No
+// independent passive counter or production BSP is present in this harness.
+void startRobotBoardCounter(bool) {}
+void robotBoardStatus(JsonObject out) { out["board"]["registered"] = false; }
 // The mutually exclusive group has no registered authority during commissioning.
 void pollRobotMotion(bool) {}
 void robotMotionStatus(JsonObject out) { out["owner"] = "none"; }

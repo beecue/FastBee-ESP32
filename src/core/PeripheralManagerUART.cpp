@@ -17,6 +17,9 @@
 #include "core/ChipConfig.h"
 #include "core/UartPortPolicy.h"
 #include "core/SensorConfigEpoch.h"
+#if FASTBEE_ENABLE_ROBOT_BATTERY || FASTBEE_ENABLE_LIDAR_MS200
+#include "robot/RobotSensorEvents.h"
+#endif
 #include "PeripheralManagerUartSupport.h"
 #include "systems/LoggerSystem.h"
 #include <esp_arduino_version.h>
@@ -247,6 +250,11 @@ HardwareSerial* PeripheralManager::getUartSerial(const String& id) {
 bool PeripheralManager::isUartEventOriginCurrent(const FastBee::UartEventOrigin& origin) const {
     if (origin.unbound()) return true;
     if (!origin.required || !origin.configEpoch || !origin.receiveGeneration) return false;
+#if FASTBEE_ENABLE_ROBOT_BATTERY || FASTBEE_ENABLE_LIDAR_MS200
+    // Bounded observation only, before entering PM. A robot origin cannot
+    // fall through and accidentally validate against an equal UART token.
+    if (origin.sensorSource) return FastBee::Robot::robotSensorEventCurrent(origin);
+#endif
 #if FASTBEE_ENABLE_CAMERA
     if (origin.cameraSource) {
         const auto* slot = FastBee::Camera::compiledSlot();

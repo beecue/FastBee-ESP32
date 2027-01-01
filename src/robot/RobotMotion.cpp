@@ -1,6 +1,9 @@
 #include "core/FeatureFlags.h"
 #if FASTBEE_ENABLE_CHASSIS
 #include "robot/RobotMotion.h"
+#if FASTBEE_ENABLE_ROBOT_BATTERY
+#include "robot/RobotSensors.h"
+#endif
 
 // Web driving requires signed feedback. CHASSIS alone still provides the local
 // kinematics, but never silently substitutes an open-loop Web controller.
@@ -13,6 +16,13 @@ bool robotMotionBusy() { return false; }
 bool robotMotionCleanupPending() { return false; }
 bool robotMotionAuthorizeAux(uint64_t, uint64_t, uint32_t) { return false; }
 bool robotMotionAuxCurrent(uint64_t, uint64_t) { return false; }
+#if FASTBEE_ENABLE_MICRO_ROS_MOTION
+bool robotRosAcquire(uint64_t, uint64_t, uint64_t&) { return false; }
+bool robotRosDrive(uint64_t, uint64_t, uint32_t, uint64_t, float, float) { return false; }
+bool robotRosMotionCurrent(uint64_t, uint64_t, uint32_t) { return false; }
+bool robotRosLeaseOwned(uint64_t, uint64_t) { return false; }
+void releaseRobotRosMotion(uint64_t, uint64_t) {}
+#endif
 void robotMotionStatus(JsonObject out) {
     out["canAcquire"] = false;
     out["feedbackValid"] = false;
@@ -432,10 +442,16 @@ void robotMotionStatus(JsonObject out) {
     if (emergency && !reason) reason = "MOTION_ESTOP";
     const bool retiring = service.closing.load() || pending.load();
     out["owner"] = !snapshot.permit.generation ? "none" :
+#if FASTBEE_ENABLE_MICRO_ROS_MOTION
+        snapshot.permit.actor.source == Source::Ros ? "ros" :
+#endif
         snapshot.permit.actor.source == Source::Http ? "web" : "local";
     out["estop"] = emergency;
     out["feedbackValid"] = fresh;
     out["canAcquire"] = fresh && !retiring && !emergency && !unknown && !snapshot.locked &&
+#if FASTBEE_ENABLE_ROBOT_BATTERY
+        robotBatteryMotionAllowed() &&
+#endif
         !snapshot.permit.generation && snapshot.stoppedConfirmed;
     out["stoppedConfirmed"] = fresh && !retiring && (!emergency || snapshot.estop) && snapshot.stoppedConfirmed;
     out["outputUnknown"] = unknown;
@@ -463,19 +479,22 @@ void robotMotionStatus(JsonObject out) {
 }
 
 namespace {
-bool checkAux(uint64_t actor, uint64_t generation, uint32_t sequence) {
+bool checkAux(uint64_t actor, uint64_t generation, uint32_t sequence, Source source = Source::Http) {
     if (!actor || !generation) return false;
+#if FASTBEE_ENABLE_ROBOT_BATTERY
+    if (!robotBatteryMotionAllowed()) return false;
+#endif
     std::unique_lock<std::mutex> lock(service.mutex, std::try_to_lock);
     if (!lock.owns_lock() || !service.group || service.quarantine || MotionService::stopRequested()) return false;
     auto& g = *service.group;
     const auto& status = g.control.status();
     const auto& owner = status.permit;
-    if (owner.actor.source != OrdinaryControl::Source::Http || owner.actor.identity != actor ||
+    if (owner.actor.source != source || owner.actor.identity != actor ||
         owner.generation != generation || status.locked || status.estop || status.outputUnknown ||
         !status.feedbackValid) return false;
     RecursiveMutexGuard resources(PeripheralManager::getInstance().getMutex(), 0);
     if (!resources.isLocked() || !configurationCurrent(g.board) || !g.healthy() ||
-        !g.authority.sessionActive(actor)) return false;
+        !g.authority.actorActive(owner.actor)) return false;
     const auto safety = g.authority.observe(g.board);
     const uint64_t now = esp_timer_get_time();
     if (!MotionService::approved(g.board, safety, now) || !safety.interlocksOk || safety.emergencyLatched ||
@@ -532,6 +551,10 @@ const char* handle(JsonObjectConst body, uint32_t nowMs, uint64_t actor, uint64_
 }
 
 const char* acceptTarget(const Target& target, bool acquire, bool reset, uint64_t& generation) {
+#if FASTBEE_ENABLE_ROBOT_BATTERY
+    if (!reset && (acquire || target.speed || target.yaw) && !robotBatteryMotionAllowed())
+        return "BATTERY_INHIBIT";
+#endif
     if (acquire && (robotAxesBusy() || robotAuxBusy())) return "MOTION_BUSY";
     std::unique_lock<std::mutex> lock(service.mutex, std::try_to_lock);
     if (!lock.owns_lock()) return "MOTION_BUSY";
@@ -548,7 +571,14 @@ const char* acceptTarget(const Target& target, bool acquire, bool reset, uint64_
     if (!resources.isLocked()) return "MOTION_BUSY";
     const auto safety = g.authority.observe(b);
     const uint64_t now = esp_timer_get_time();
-    const uint64_t ageUs = target.local ? now - target.stampUs : uint64_t(millis() - target.receivedMs) * 1000;
+    const uint64_t ageUs = target.stampUs ? now - target.stampUs : uint64_t(millis() - target.receivedMs) * 1000;
+#if FASTBEE_ENABLE_MICRO_ROS_MOTION
+    if (target.actor.source == Source::Ros && (target.stampUs <= service.boundAtUs || ageUs >= 100000))
+        return "MOTION_STALE";
+    if (target.actor.source == Source::Ros &&
+        !(std::abs(target.speed) + std::abs(target.yaw) * b.motion.layout.trackM * 0.5f <=
+          b.motion.layout.maxSpeedMps)) return "MOTION_TARGET_INVALID";
+#endif
     if (!MotionService::approved(b, safety, now) || !safety.interlocksOk ||
         !g.authority.actorActive(target.actor) || !configurationCurrent(b) || !g.healthy()) return "MOTION_APPROVAL_REQUIRED";
     if (!status.feedbackValid || now - g.lastSample >= b.motion.maxSampleAgeUs ||
@@ -578,7 +608,12 @@ const char* acceptTarget(const Target& target, bool acquire, bool reset, uint64_
         // Authorization still requires the exact live, server-issued actor.
         const uint64_t next = (uint64_t(++service.generation) << 32) | esp_random();
         const OrdinaryControl::Permit grant{target.actor, ++service.operation, next};
-        if (!control.acquire(grant, uint32_t(now))) return "MOTION_ACQUIRE_DENIED";
+        uint32_t commandLimit = 0;
+#if FASTBEE_ENABLE_MICRO_ROS_MOTION
+        if (target.actor.source == Source::Ros && b.motion.commandTimeoutUs > 100000)
+            commandLimit = 100000;
+#endif
+        if (!control.acquire(grant, uint32_t(now), commandLimit)) return "MOTION_ACQUIRE_DENIED";
         publishOwner(grant);
         service.reason = nullptr;
         generation = grant.generation;
@@ -670,6 +705,42 @@ bool robotMotionAuthorizeAux(uint64_t actor, uint64_t generation, uint32_t seque
 bool robotMotionAuxCurrent(uint64_t actor, uint64_t generation) {
     return checkAux(actor, generation, 0);
 }
+
+#if FASTBEE_ENABLE_MICRO_ROS_MOTION
+bool robotRosAcquire(uint64_t actor, uint64_t armedUs, uint64_t& lease) {
+    if (!armedUs || lease || !robotRosActorCurrent(actor)) return false;
+    const Target target{{Source::Ros, actor}, 0, 0, 0, 0, 0, nullptr, armedUs};
+    return !acceptTarget(target, true, false, lease);
+}
+
+bool robotRosDrive(uint64_t actor, uint64_t lease, uint32_t sequence, uint64_t issuedUs, float speed, float yaw) {
+    if (!actor || !issuedUs || !lease || !sequence || sequence == UINT32_MAX) return false;
+    const Target target{{Source::Ros, actor}, lease, sequence, speed, yaw, 0, nullptr, issuedUs};
+    if (!acceptTarget(target, false, false, lease)) return true;
+    // A failed zero target still gets a priority stop, even when PM is busy.
+    // Return failure so the caller inhibits and releases the whole grant.
+    if (!speed && !yaw) submitSequence({Source::Ros, actor}, lease, sequence, true, false);
+    return false;
+}
+
+bool robotRosMotionCurrent(uint64_t actor, uint64_t lease, uint32_t sequence) {
+    return sequence != UINT32_MAX && checkAux(actor, lease, sequence, Source::Ros);
+}
+
+bool robotRosLeaseOwned(uint64_t actor, uint64_t lease) {
+    // Read-only liveness hint between packets. Never use this as write
+    // authorization. Polling XRCE must not contend with the 10 ms motor task.
+    portENTER_CRITICAL(&mailboxLock);
+    const bool owned = lease && mailbox.generation == lease && !mailbox.release &&
+        mailbox.actor.source == Source::Ros && mailbox.actor.identity == actor;
+    portEXIT_CRITICAL(&mailboxLock);
+    return owned && !service.closing.load() && !service.emergency.load() && !service.quarantine.load();
+}
+
+void releaseRobotRosMotion(uint64_t actor, uint64_t lease) {
+    releaseLocal(Source::Ros, actor, lease);
+}
+#endif
 
 #if FASTBEE_ENABLE_ODOMETRY
 static const char* previewGeometry(JsonObjectConst body, JsonObject out, uint64_t actor) {

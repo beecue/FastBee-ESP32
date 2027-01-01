@@ -2,6 +2,9 @@
 #if FASTBEE_ENABLE_CHASSIS
 #include "robot/RobotAuxHardware.h"
 #include "robot/RobotAuxYahboom.h"
+#if FASTBEE_ENABLE_ROBOT_BATTERY
+#include "robot/RobotSensors.h"
+#endif
 #include "robot/RobotAxisRuntime.h"
 #include "robot/RobotMotion.h"
 #include "core/AsyncExecTypes.h"
@@ -272,6 +275,28 @@ public:
         return written && accepted(r);
     }
 
+#if FASTBEE_ENABLE_MICRO_ROS_MOTION
+    bool rosPulse(uint64_t actor, uint64_t generation, RobotRosPulse channel, int16_t value, uint16_t ms) override {
+        const bool beep = channel == RobotRosPulse::Beep;
+        use = beep ? Use::Beep : Use::Gimbal;
+        auto& pm = PM::getInstance();
+        RecursiveMutexGuard lock(pm.getMutex(), 0);
+        if (!lock.isLocked() || !outputsReady(pm, use, true) ||
+            (beep ? !idle(pm, horn) : (!idle(pm, pan) || !idle(pm, tilt))) ||
+            !begin(pm, use, actor, generation, ms, true)) return false;
+        Result r;
+        if (beep) {
+            const bool written = pm.submitOrdinaryDigital(horn, level(true), 0, context, r);
+            hornAttempted = r.attempted;
+            return written && accepted(r);
+        }
+        // Do not synthesize a second angle or move the other servo.
+        const bool x = channel == RobotRosPulse::Pan;
+        const auto position = x ? angle(h.pan, h.board.pan, value) : angle(h.tilt, h.board.tilt, value);
+        return pm.writeServoAngle(x ? pan : tilt, position, &context, &r) && accepted(r);
+    }
+#endif
+
     bool reserveJog(uint64_t actor, uint64_t generation, uint8_t wheel, uint16_t leaseMs) override {
 #if FASTBEE_ENABLE_MOTOR_CLOSED_LOOP
         use = Use::Jog;
@@ -415,6 +440,9 @@ private:
     }
 
     bool gateCurrent(const RobotAuxObservation& s, Use kind) const {
+#if FASTBEE_ENABLE_ROBOT_BATTERY
+        if (!robotBatteryMotionAllowed()) return false;
+#endif
         const auto& g = s.gate;
         if (!s.interlocksOk || !g.watchdogHealthy || !g.emergencyReleased) return false;
         if (!issued) return safeOff(s);
@@ -437,24 +465,35 @@ private:
         return !cut.load() && nowUs() < deadline;
     }
 
-    bool canCommit(Use kind, uint64_t actor, uint64_t generation) const {
+    bool canCommit(Use kind, uint64_t actor, uint64_t generation, bool ros = false) const {
         const auto now = nowUs();
+#if FASTBEE_ENABLE_MICRO_ROS_MOTION
+        if (ros) return now && now < until && ready(kind, h.board.revision) &&
+            robotRosMotionCurrent(actor, generation) && !cut.load() && nowUs() < until;
+#else
+        (void)ros;
+#endif
         return now && now < until && sessionActive(actor) && robotMotionAuxCurrent(actor, generation) &&
                ready(kind, h.board.revision) && !cut.load();
     }
 
-    bool begin(PM& pm, Use kind, uint64_t actor, uint64_t generation, uint16_t ms) {
+    bool begin(PM& pm, Use kind, uint64_t actor, uint64_t generation, uint16_t ms, bool ros = false) {
         const auto s = interlock.observe(h, kind);
         if (!fresh(h, s) || !safeOff(s) || !gateCurrent(s, kind) || !s.authorized) return false;
         const auto stamp = nowUs();
         until = stamp + uint64_t(ms) * 1000;
-        if (!stamp || !canCommit(kind, actor, generation)) return false;
+        if (!stamp || !canCommit(kind, actor, generation, ros)) return false;
         // Keep this exact invocation active until cleanup. The additional
         // grace is for retiring the PM lease, never for keeping power on.
-        if (!pm.beginOrdinaryControl(OC::Source::Http, actor, ms + 1000U, false, 0, "",
+#if FASTBEE_ENABLE_MICRO_ROS_MOTION
+        const auto source = ros ? OC::Source::Ros : OC::Source::Http;
+#else
+        constexpr auto source = OC::Source::Http;
+#endif
+        if (!pm.beginOrdinaryControl(source, actor, ros ? 0 : ms + 1000U, false, 0, "",
                                     SensorConfigEpoch::current(), {}, context)) return false;
         return outputsReady(pm, kind, true) && armGate(kind, actor, generation, until) &&
-               canCommit(kind, actor, generation);
+               canCommit(kind, actor, generation, ros);
     }
 
     bool accepted(const Result& r) const {
@@ -521,8 +560,8 @@ const char* bindManagedRobotAux(const Wiring& h, const RobotConfig& config,
                                 AuthManager& sessions, RobotAuxInterlock& interlock) {
     auto& installed = instance();
     if (installed) return "AUX_ALREADY_BOUND";
-    // The documented N4R2 is outside all admitted capacity profiles. No
-    // reviewed revision or independent inhibit circuit has been supplied.
+    // Even the matching N4R2 development capacity carries no reviewed
+    // PCB revision or independent inhibit circuit.
     if (h.controller == RobotAuxController::YahboomMicroRosN4R2)
         return "AUX_YAHBOOM_N4R2_UNVERIFIED";
     if (!review(h, config)) return "AUX_HARDWARE_MISMATCH";

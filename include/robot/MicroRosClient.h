@@ -45,6 +45,17 @@
 
 namespace FastBee::Robot {
 
+#if FASTBEE_ROBOT_PROFILE == 5 || FASTBEE_ROBOT_PROFILE == 6
+inline constexpr bool kF4Control = true;
+#else
+inline constexpr bool kF4Control = false;
+#endif
+#if defined(FASTBEE_ROS_STANDALONE_RAM_MB) || FASTBEE_ROBOT_PROFILE == 5 || FASTBEE_ROBOT_PROFILE == 6
+#define FASTBEE_ROS_PUBLISH_ONLY 1
+#else
+#define FASTBEE_ROS_PUBLISH_ONLY 0
+#endif
+
 enum class MicroRosType : uint8_t { Invalid, Float32, Bool, Int32, UInt16, Twist, Imu, Odometry, LaserScan };
 MicroRosType microRosType(const char* name);
 
@@ -67,7 +78,8 @@ struct MicroRosConfig {
     char nameSpace[48] = "/";
     uint16_t domain = 0;
     uint8_t count = 0;
-    MicroRosMapping mappings[8] = {};
+    static constexpr uint8_t capacity = kF4Control ? 1 : 8;
+    MicroRosMapping mappings[capacity] = {};
 };
 
 const char* microRosValidate(const MicroRosConfig& config);
@@ -162,6 +174,9 @@ struct MicroRosHooks {
     bool (*authorized)(void*, const MicroRosMapping&, uint32_t generation) = nullptr;
     bool (*input)(void*, const MicroRosMapping&, const MicroRosInput&) = nullptr;
     void (*revoke)(void*, uint32_t generation) = nullptr;
+#if FASTBEE_ENABLE_MICRO_ROS_MOTION
+    void (*denied)(void*, uint32_t generation) = nullptr;
+#endif
 #if FASTBEE_ENABLE_MICRO_ROS_SERIAL
     MicroRosSerial serial;
 #endif

@@ -71,6 +71,9 @@ process.stdout.write(JSON.stringify(results));
         for target, data in self.profiles.items():
             plan = ROS["selected"](target, data["defines"])
             self.assertEqual(plan, ROS["profile"]("udp", ["scalar", "odometry"], control=target))
+            for name in ("PUBLISHERS", "SUBSCRIPTIONS", "HISTORY"):
+                self.assertEqual(plan["rmw"]["RMW_UXRCE_MAX_" + name], 1)
+            self.assertGreaterEqual(plan["rmw"]["RMW_UXRCE_STREAM_HISTORY_OUTPUT"] * 512, 800)
             self.assertNotEqual(plan, ROS["profile"]("serial", ["scalar"], target))
             self.assertEqual(plan["lock"]["sdk"]["psramMiB"], IMAGE["RAM"][target])
             self.assertEqual(plan["lock"]["sdk"]["arduino"], "3.3.8")

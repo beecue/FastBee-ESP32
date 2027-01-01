@@ -26,15 +26,16 @@ bool setting(uint16_t range, uint16_t largest, uint8_t& out) {
     return false;
 }
 
-bool validBias(const SenseImuConfig& c) {
-    if (!c.bias.calibrated) return true;
+} // namespace
+
+bool ImuBias::validFor(uint8_t accelG, uint16_t gyroDps) const {
+    if (!calibrated) return true;
     for (int i = 0; i < 3; ++i) {
-        if (!(std::fabs(c.bias.accelMps2[i]) < c.accelG * Gravity) ||
-            !(std::fabs(c.bias.gyroRadps[i]) < c.gyroDps * Radians)) return false;
+        if (!(std::fabs(accelMps2[i]) < accelG * Gravity) ||
+            !(std::fabs(gyroRadps[i]) < gyroDps * Radians)) return false;
     }
     return true;
 }
-} // namespace
 
 bool SenseImu::invalidate(SenseFault reason) {
     auto& s = samples_[published_];
@@ -67,7 +68,7 @@ bool SenseImu::begin(const SenseImuConfig& c, SenseImuBus& bus, uint32_t nowMs) 
         !std::memchr(c.int1Id, 0, sizeof(c.int1Id)) || !SensorConfigEpoch::matches(c.epoch) ||
         (c.address != 0x68 && c.address != 0x69) || c.maxAgeMs <= PeriodMs || c.maxAgeMs > 1000 ||
         !setting(c.gyroDps, 2000, gyroSetting_) || !setting(c.accelG, 16, accelSetting_) ||
-        !validBias(c)) return invalidate(SenseFault::Config);
+        !c.bias.validFor(c.accelG, c.gyroDps)) return invalidate(SenseFault::Config);
 
     config_ = {c.epoch, c.maxAgeMs, c.gyroDps, c.accelG, c.int1Id[0] != 0, c.bias};
     published_ = 0;

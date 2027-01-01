@@ -6,6 +6,9 @@
 #include "core/ScreenOutputIdentity.h"
 #include "core/NativeOutputDispatch.h"
 #include "core/ChipConfig.h"
+#if FASTBEE_ENABLE_MICRO_ROS_MOTION
+#include "robot/RobotRosControl.h"
+#endif
 #if FASTBEE_ENABLE_PID_CONTROL
 #include "robot/MotionPwm.h"
 #endif
@@ -59,6 +62,12 @@ bool PeripheralManager::beginOrdinaryControl(
     const FastBee::UartEventOrigin& uartOrigin, Context& context) {
     context = Context{};
     RecursiveMutexGuard lock(_mutex, 0);
+#if FASTBEE_ENABLE_MICRO_ROS_MOTION
+    // Admission only. A revoked ROS owner can still finish its exact
+    // invocation and silence its own horn after independent inhibition.
+    if (source == OC::Source::Ros && (!lock.isLocked() ||
+        !FastBee::Robot::robotRosActorCurrent(actorIdentity))) return false;
+#endif
     if (!lock.isLocked() || !OC::validSource(source) || !actorIdentity ||
         _nextOrdinaryControlOperation == UINT64_MAX ||
         !FastBee::SensorConfigEpoch::matches(expectedConfigEpoch) ||

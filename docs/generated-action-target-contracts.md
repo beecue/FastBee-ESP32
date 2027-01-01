@@ -147,7 +147,7 @@ unknown 保留未知；timeoutBudgetMs 为空表示没有该预算字段，不�
 | include/core/PeripheralActionContract.h | 4ca0194550b3c50d6ec61aaad819642482e900cf105a1ade6078c58397eb4886 |
 | include/core/PeripheralConfig.h | 15cf3a92236f49b8803a19ae07f9b57046df288049796ca5545a54454b296ffd |
 | include/core/PeripheralTypes.h | f7b355352576467964150f9216967e1a1892acfee161f05aa5d48644106e12ac |
-| include/core/PeripheralExecution.h | c5b0ade8e02a016922bddbc57d0893aa3d032810c5ed92e767bdb55e6ac4ddba |
+| include/core/PeripheralExecution.h | fc3014b29a370875ab673ac3d1ae1306b3738df41160afbda36d395b3fe2c6d2 |
 | include/core/ActionContractMetadata.h | b7bb50db5a05c9d2a7fecc65d19e4ddffda312d6e26dfa195573b941841c7989 |
 | include/core/ActionValueContract.h | 9f3e45902b020f9aeb15389ee6673aea0574354d99c28feb3815ad1837b46c3b |
 | include/core/SensorDriverMetadata.h | c4b8ba78ed299f9eff4d7f4fbbc558c89908fccadfb3323bc0abf5c8fd73a5cf |

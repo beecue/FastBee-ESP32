@@ -3,6 +3,9 @@
 #include "core/FeatureFlags.h"
 #if FASTBEE_ENABLE_PID_CONTROL || (FASTBEE_ENABLE_CHASSIS && FASTBEE_ENABLE_PCNT && FASTBEE_ENABLE_ODOMETRY)
 #include "core/OrdinaryControlPolicy.h"
+#if FASTBEE_ENABLE_ROBOT_BATTERY
+#include "robot/RobotSensors.h"
+#endif
 #include <esp_timer.h>
 
 namespace FastBee::Robot {
@@ -60,6 +63,9 @@ public:
         if (s.jogPulse) return false; // Commissioning requires confirmsPulse().
 #endif
         if (!deadline_) return off(s) && s.idleSignalConfirmed;
+#if FASTBEE_ENABLE_ROBOT_BATTERY
+        if (!robotBatteryMotionAllowed()) return false;
+#endif
         return s.armed && !s.inhibited && same(s.owner, owner_) && s.stampUs >= armedAt_ &&
                s.deadlineUs == deadline_ && now < deadline_;
     }
@@ -92,6 +98,9 @@ public:
     // separately observed auxiliary pulse. Never synthesize an operation
     // from a Web request or extend a deadline on the motor clock.
     bool confirmsPulse(const Permit& permit, uint64_t issued, uint64_t until) const {
+#if FASTBEE_ENABLE_ROBOT_BATTERY
+        if (!robotBatteryMotionAllowed()) return false;
+#endif
         const auto s = device_.read();
         const auto now = clockUs();
         return !deadline_ && matches(s, now) && s.watchdogHealthy && s.emergencyReleased &&
@@ -102,6 +111,9 @@ public:
 #endif
 
     bool arm(const Permit& p, uint64_t until) {
+#if FASTBEE_ENABLE_ROBOT_BATTERY
+        if (!robotBatteryMotionAllowed()) return fail();
+#endif
         if (!OrdinaryControl::validSource(p.actor.source) || !p.actor.identity || !p.operation ||
             !p.generation || (deadline_ && !same(owner_, p)) || !current()) return fail();
         const auto now = clockUs();

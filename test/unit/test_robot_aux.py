@@ -26,7 +26,10 @@ class RobotAuxTest(unittest.TestCase):
                                             "receipt", "lostGate", "jogGate", "wiredCamera", "runtime",
                                             "detach"), closed=True)
 
-    def profile(self, harness, cases, closed=False):
+    def test_ros_servo_and_short_beep_use_automatic_managed_outputs(self):
+        self.profile("robot_aux_hardware", ("ros",), ros=True)
+
+    def profile(self, harness, cases, closed=False, ros=False):
         compiler = shutil.which("g++") or shutil.which("clang++")
         self.assertTrue(compiler, "A C++17 host compiler is required")
         deps = SUPPORT / ".pio/libdeps"
@@ -42,6 +45,10 @@ class RobotAuxTest(unittest.TestCase):
             extra += [f"-I{CPP / 'robot_aux_mock'}", str(ROOT / "src/robot/RobotAuxHardware.cpp")]
         if closed:
             extra += [f"-DFASTBEE_ENABLE_{flag}=1" for flag in ("PCNT", "PID_CONTROL", "MOTOR_CLOSED_LOOP")]
+        if ros:
+            extra += ["-DFASTBEE_ROBOT_DEVELOPMENT=1"]
+            extra += [f"-DFASTBEE_ENABLE_{flag}=1" for flag in
+                      ("MICRO_ROS", "MICRO_ROS_UDP", "MICRO_ROS_SCALAR", "MICRO_ROS_MOTION")]
         scratch = ROOT / "tmp"
         scratch.mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(dir=scratch, prefix="fastbee-robot-aux-") as tmp:
@@ -49,7 +56,7 @@ class RobotAuxTest(unittest.TestCase):
             command = [
                 compiler, "-std=c++17", "-pthread", "-DUNIT_TEST", "-DNOMINMAX",
                 "-DCONFIG_IDF_TARGET_ESP32S3=1", "-DFASTBEE_CUSTOM_FEATURES=1",
-                "-DFASTBEE_ROBOT_PROFILE=2", "-DFASTBEE_USE_PSRAM=1",
+                f"-DFASTBEE_ROBOT_PROFILE={4 if ros else 2}", "-DFASTBEE_USE_PSRAM=1",
                 "-DARDUINOJSON_ENABLE_STD_STRING=1", "-DARDUINOJSON_ENABLE_ARDUINO_STRING=0",
                 "-DFASTBEE_ENABLE_CHASSIS=1", "-DFASTBEE_ENABLE_DC_MOTOR=1",
                 "-DFASTBEE_ENABLE_ROBOT_PREVIEW=1", "-DFASTBEE_ENABLE_ROBOT_CONSOLE=1",

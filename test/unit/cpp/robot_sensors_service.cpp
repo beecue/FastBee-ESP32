@@ -1,6 +1,7 @@
 #include "robot/RobotSensors.h"
 #if FASTBEE_ENABLE_ROBOT_BATTERY || FASTBEE_ENABLE_IMU_ICM42670P || FASTBEE_ENABLE_LIDAR_MS200
 #include "robot/SenseServices.h"
+#include "robot/RobotSensorEvents.h"
 #include "../../../src/robot/RobotSensorsConfig.h"
 #include "core/FeatureBudget.h"
 #include "core/PeripheralManager.h"
@@ -19,6 +20,8 @@
 #include "utils/PsramJsonDocument.h"
 #include <esp_heap_caps.h>
 #include <freertos/task.h>
+#include <esp_timer.h>
+#include <cmath>
 #include <cassert>
 #include <cstring>
 
@@ -96,6 +99,18 @@ JsonDocument draft(uint32_t revision = 0) {
     return d;
 }
 
+#if FASTBEE_ENABLE_IMU_ICM42670P
+void bias(JsonDocument& request) {
+    auto b = request["imu"]["bias"].to<JsonObject>();
+    b["ax"] = 0.25;
+    b["ay"] = -0.75;
+    b["az"] = 0;
+    b["gx"] = -0.01;
+    b["gy"] = 0.02;
+    b["gz"] = 0.005;
+}
+#endif
+
 void fixtures() {
     // All instances, addresses and pin pairs in this file are test fixtures.
     // The real service has no default device or board wiring.
@@ -168,6 +183,11 @@ void streamCases() {
 #endif
 #if FASTBEE_ENABLE_IMU_ICM42670P
     full["imu"]["busId"] = "abcdefghijklmnopqrstuvwxyz12345";
+    bias(full);
+#endif
+#if FASTBEE_ENABLE_LIDAR_MS200
+    full["lidar"]["sectorIndex"] = 7;
+    full["lidar"]["tripMm"] = 800;
 #endif
     serializeJson(full, storage.primary);
     const auto valid = storage.primary;
@@ -398,6 +418,19 @@ void preflightCases() {
     bad = draft();
     bad["imu"]["bias"] = true;
     save(bad, "IMU_INVALID");
+    for (const char* key : {"ax", "ay", "az", "gx", "gy", "gz"}) {
+        bias(bad);
+        bad["imu"]["bias"].remove(key);
+        save(bad, "IMU_INVALID");
+        bias(bad);
+        bad["imu"]["bias"][key] = 100;
+        save(bad, "IMU_INVALID");
+        bad["imu"]["bias"][key] = "0";
+        save(bad, "IMU_INVALID");
+    }
+    bias(bad);
+    bad["imu"]["bias"]["valid"] = true;
+    save(bad, "IMU_INVALID");
     pm.devices[2].params.gpio.invertLogic = true;
     save(original, "IMU_INTERRUPT_UNAVAILABLE");
     pm.devices[2].params.gpio.invertLogic = false;
@@ -450,6 +483,18 @@ void preflightCases() {
     save(bad, "LIDAR_UART_UNAVAILABLE");
     bad = draft();
     bad["lidar"]["sectors"] = FASTBEE_USE_PSRAM ? 65 : 33;
+    save(bad, "LIDAR_INVALID");
+    bad = draft();
+    bad["lidar"]["sectorIndex"] = 0;
+    save(bad, "LIDAR_INVALID");
+    for (int mm : {0, 29, 12001}) {
+        bad["lidar"]["tripMm"] = mm;
+        save(bad, "LIDAR_INVALID");
+    }
+    bad["lidar"]["tripMm"] = 30;
+    bad["lidar"]["sectorIndex"] = 8;
+    save(bad, "LIDAR_INVALID");
+    bad["lidar"].remove("sectorIndex");
     save(bad, "LIDAR_INVALID");
     pm.devices[3].params.uart.baudRate = 115200;
     save(original, "LIDAR_UART_MISMATCH");
@@ -664,7 +709,7 @@ void lifecycleCases() {
 #if FASTBEE_ENABLE_LIDAR_MS200
         assert(s["lidar"]["valid"] == true && s["lidar"]["minMm"].size() == 8);
         assert(s["lidar"]["minMm"][0].isNull() && s["lidar"]["minMm"][7] == 800);
-        assert(live["frontM"].isNull() && scanAllocations == unsigned(FASTBEE_ENABLE_LIDAR_FULL_SCAN));
+        assert(live["frontM"].isNull() && scanAllocations == 2u * FASTBEE_ENABLE_LIDAR_FULL_SCAN);
 #endif
         fakeMs += 500;
         const auto expired = status();
@@ -873,9 +918,9 @@ void inaCases() {
     freeInternal = 128 * 1024;
     auto& cache = SensorDriverCache::instance();
 #if !FASTBEE_USE_PSRAM && FASTBEE_ENABLE_IMU_ICM42670P
-    static_assert(sizeof(Sensors::ImuSelection) + sizeof(ImuBias) + sizeof(uint32_t) == sizeof(SenseImuConfig));
+    static_assert(sizeof(Sensors::ImuSelection) + sizeof(uint32_t) == sizeof(SenseImuConfig));
 #if !FASTBEE_ENABLE_LIDAR_MS200
-    static_assert(sizeof(Sensors::Selection) == 156);
+    static_assert(sizeof(Sensors::Selection) == 156 + sizeof(ImuBias));
 #endif
     // Before any sensor access, a low stack watermark vetoes the worker.
     // Then fail after the selection slot has changed into an IMU. Neither
@@ -950,7 +995,8 @@ void inaCases() {
         assert(s["taskControlBytes"] == sizeof(StaticTask_t) && s["mutexObjectBytes"] == 92);
         assert(s["reportLockBytes"] == 8 && estimate < admission && admission <= 6144);
 #if !FASTBEE_USE_PSRAM && !FASTBEE_ENABLE_LIDAR_MS200
-        assert(s["selectionStorageBytes"].as<unsigned>() <= 184);
+        // No more than the six SI offsets/flag plus struct alignment.
+        assert(s["selectionStorageBytes"].as<unsigned>() <= 184 + sizeof(ImuBias) + 4);
         assert(fixed + startup <= 6144 && fixed + estimate <= 6144);
 #endif
 #else
@@ -1211,14 +1257,19 @@ void inaCases() {
         const auto live = status();
         const auto s = live["sensors"];
         assert(s["reason"].isNull() && s["revision"] == 3);
+        // The file closes before the I2C lease snapshot. The competing
+        // allocation remains resident through both phases. With the larger
+        // bias cache the file allowance may be smaller than that snapshot.
         const auto load = taskBytes + limit + openAllowance;
-        assert(s["configHeapDeltaBytes"] == limit - competing && s["startupEstimateBytes"] == load);
+        const auto startup = load > preflight + competing ? load : preflight + competing;
+        assert(s["configHeapDeltaBytes"] == limit - competing);
+        assert(s["startupEstimateBytes"] == startup);
         assert(s["acquisitionEstimateBytes"] == dualAcquisition + competing);
-        const auto peak = estimate + competing > load ? estimate + competing : load;
+        const auto peak = dualAcquisition + competing > startup ? dualAcquisition + competing : startup;
         assert(s["admissionBytes"] == admission && s["internalEstimateBytes"] == peak);
         assert(s["totalEstimateBytes"] == fixed + peak);
 #if defined(configSUPPORT_STATIC_ALLOCATION) && configSUPPORT_STATIC_ALLOCATION == 1
-        assert(admission <= 6144);
+        assert(admission <= 6144 && fixed + peak <= 6144);
 #endif
         if (millis() - Wire.triggered <= 300) return;
         assert(live["batteryV"] == 7.75f && s["imu"]["valid"] == true);
@@ -1432,13 +1483,202 @@ void inaCases() {
     cacheCompatibilityCases(pack);
 }
 #endif
+
+#if FASTBEE_ENABLE_ROBOT_BATTERY
+struct PackSafety final : RobotBatteryInterlock {
+    uint64_t edge = 0;
+    bool authorized = true;
+    bool approved(uint32_t revision, const SenseBatteryConfig& b) const override {
+        return authorized && revision && !std::strcmp(b.peripheralId, "pack") &&
+               b.tripV == 6 && b.recoverV == 7 && b.divider == 4;
+    }
+    uint64_t localResetUs() const override { return edge; }
+};
+
+void batteryAlarm() {
+    static PackSafety safety;
+    assert(installRobotBatteryInterlock(safety) && !installRobotBatteryInterlock(safety));
+    JsonDocument requested = draft(config()["revision"].as<uint32_t>());
+    requested.remove("imu");
+    requested.remove("lidar");
+    requested["battery"]["alpha"] = 1;
+    assert(save(requested)["readback"] == true);
+    assert(!robotBatteryMotionAllowed());
+    auto& rules = PeriphExecManager::getInstance();
+    const auto sent = rules.dispatched;
+    UartEventOrigin incident;
+    int stage = 0;
+    Schedule::delayed = [&](uint32_t) {
+        BatterySample sample;
+        assert(readRobotBattery(sample));
+        pollRobotSensorEvents();
+        pollRobotSensorEvents();
+        if (stage == 0) {
+            assert(!sample.low && !sample.motionAllowed);
+            safety.edge = esp_timer_get_time();
+            ++stage;
+        } else if (stage == 1) {
+            assert(robotBatteryMotionAllowed() && sample.motionAllowed);
+            pm.adc.pinVoltage = 1.5f;
+            ++stage;
+        } else if (stage == 2) {
+            if (!sample.low) return;
+            assert(sample.instantV == 6 && !robotBatteryMotionAllowed());
+            assert(rules.dispatched == sent + 1 && rules.event == "robot:batteryLow");
+            incident = rules.origin;
+            assert(robotSensorEventCurrent(incident));
+            assert(!incident.unbound() && !incident.matches(incident.configEpoch, incident.receiveGeneration));
+            auto forged = incident;
+            forged.sensorSource = 0;
+            assert(!robotSensorEventCurrent(forged));
+            pm.adc.pinVoltage = 2;
+            ++stage;
+        } else if (stage == 3) {
+            if (sample.low) return;
+            assert(!robotSensorEventCurrent(incident) && rules.dispatched == sent + 1);
+            assert(!robotBatteryMotionAllowed()); // the old edge must not restart motion
+            safety.edge = esp_timer_get_time();
+            ++stage;
+        } else if (stage == 4) {
+            assert(robotBatteryMotionAllowed());
+            safety.authorized = false;
+            ++stage;
+        } else if (stage == 5) {
+            assert(!robotBatteryMotionAllowed());
+            safety.authorized = true;
+            ++stage;
+        } else if (stage == 6) {
+            assert(!robotBatteryMotionAllowed());
+            safety.edge = esp_timer_get_time();
+            ++stage;
+        } else {
+            assert(robotBatteryMotionAllowed());
+            fakeMs += 200;
+            assert(!readRobotBattery(sample) && !robotBatteryMotionAllowed() && std::isnan(sample.volts));
+            pollRobotSensors(false);
+            ++stage;
+        }
+    };
+    pollRobotSensors(true);
+    Schedule::run();
+    assert(stage == 8 && !robotSensorsGeneration());
+    pollRobotSensors(false);
+    JsonDocument clear;
+    clear["revision"] = config()["revision"];
+    assert(save(clear)["readback"] == true && !robotBatteryMotionAllowed());
+}
+#endif
+
+void sensorExtensions() {
+    assert(!robotSensorsGeneration());
+#if FASTBEE_ENABLE_IMU_ICM42670P || FASTBEE_ENABLE_LIDAR_MS200
+    auto request = draft();
+    request.remove("battery");
+    assert(installRobotSensorVerifier(+[](const char*, const PeripheralConfig&, uint8_t, const PeripheralConfig*) {
+        return true;
+    }));
+#if FASTBEE_ENABLE_IMU_ICM42670P
+    bias(request);
+#endif
+#if FASTBEE_ENABLE_LIDAR_MS200
+    request["lidar"]["sectorIndex"] = 7;
+    request["lidar"]["tripMm"] = 800;
+    pm.receive = replay;
+#endif
+    request["dryRun"] = true;
+    assert(save(request)["revision"] == 0 && !storage.writes);
+    request.remove("dryRun");
+    assert(save(request)["readback"] == true && storage.writes == 1);
+    request["revision"] = 1;
+    assert(save(request)["revision"] == 1 && storage.writes == 1);
+    auto restored = config();
+    // Compare the exact persisted JSON and the complete response to the
+    // wire document. A C++ double literal and ArduinoJson's decimal reader
+    // need not produce identical doubles even for the same JSON token.
+    std::string wire;
+    serializeJson(request, wire);
+    assert(storage.primary == wire);
+    JsonDocument expected;
+    assert(!deserializeJson(expected, wire));
+    assert(restored.as<JsonVariantConst>() == expected.as<JsonVariantConst>());
+#if FASTBEE_ENABLE_IMU_ICM42670P
+    // No tolerance at the actual calibration precision. A single float
+    // step must invalidate the selection even when all other fields match.
+    for (const auto* key : {"ax", "ay", "az", "gx", "gy", "gz"}) {
+        const JsonVariantConst value = restored["imu"]["bias"][key];
+        assert(value.is<float>() && value.as<float>() == request["imu"]["bias"][key].as<float>());
+    }
+    Sensors::Selection actual;
+    uint32_t scratch = 0;
+    assert(!Sensors::load(actual, scratch) && actual.imu.bias.calibrated);
+    auto changed = actual;
+    changed.imu.bias.gyroRadps[0] = std::nextafter(actual.imu.bias.gyroRadps[0], 0.0f);
+    assert(!Sensors::sameSelection(actual, changed));
+#endif
+    // Use the boot recovery path for acquisition, including the streaming
+    // reader on boards without PSRAM, after the independent DOM check.
+    preloadRobotSensors();
+    const auto started = millis();
+    bool sampled = false;
+    Schedule::delayed = [&](uint32_t) {
+        Wire.regs[0x39] = 1;
+        if (millis() - started < 115) return;
+        assert(robotSensorsGeneration());
+#if FASTBEE_ENABLE_IMU_ICM42670P
+        ImuSample sample;
+        assert(readRobotImu(sample) && sample.calibrated);
+        assert(std::fabs(sample.accelMps2[0] - (9.80665f - 0.25f)) < 0.001f);
+        assert(sample.accelMps2[1] == 0.75f && sample.gyroRadps[0] == 0.01f);
+#endif
+#if FASTBEE_ENABLE_LIDAR_MS200
+        LidarSample sectors;
+        assert(readRobotLidar(sectors) && !sectors.minMm[0] && sectors.minMm[7] == 800);
+        auto live = status();
+        assert(live["sensors"]["lidar"]["alarm"] == true);
+        auto& rules = PeriphExecManager::getInstance();
+        pollRobotSensorEvents();
+        pollRobotSensorEvents();
+        assert(rules.dispatched == 1 && rules.event == "robot:lidarNear" && robotSensorEventCurrent(rules.origin));
+#if FASTBEE_ENABLE_LIDAR_FULL_SCAN
+        static LidarScan scan;
+        assert(readRobotScan(scan) && scan.sequence == sectors.sequence && scan.sampledMs == sectors.sampledMs);
+        assert(std::isnan(scan.rangesM[0]) && std::fabs(scan.rangesM[340] - 0.8f) < 0.001f);
+#endif
+        UartReceiveFault::disarm(1, pm.generation);
+        assert(!readRobotLidar(sectors) && !robotSensorEventCurrent(rules.origin));
+        assert(status()["sensors"]["lidar"]["alarm"].isNull());
+#if FASTBEE_ENABLE_LIDAR_FULL_SCAN
+        assert(!readRobotScan(scan) && !scan.valid && std::isnan(scan.rangesM[340]));
+#endif
+#endif
+        SensorConfigEpoch::advance();
+        assert(!robotSensorsGeneration());
+#if FASTBEE_ENABLE_IMU_ICM42670P
+        assert(!readRobotImu(sample) && !sample.valid && !sample.calibrated);
+#endif
+        sampled = true;
+        pollRobotSensors(false);
+    };
+    pollRobotSensors(true);
+    Schedule::run();
+    assert(sampled && !scanAllocations && !robotSensorsBusy());
+    pollRobotSensors(false);
+#endif
+#if FASTBEE_ENABLE_ROBOT_BATTERY
+    batteryAlarm();
+#endif
+}
 }  // namespace
 
-int main() {
+int main(int argc, char**) {
     pollRobotSensors(true);
     assert(!Schedule::queued);  // budget not checked yet
     FeatureBudgetRegistryAccess::markChecked();
     fixtures();
+    if (argc > 1) {
+        sensorExtensions();
+        return 0;
+    }
 #if !FASTBEE_USE_PSRAM
     streamCases();
 #endif

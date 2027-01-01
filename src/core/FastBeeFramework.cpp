@@ -9,6 +9,7 @@
 #include "systems/A0Measurement.h"
 #include "core/FastBeeFramework.h"
 #if FASTBEE_ENABLE_ROBOT_CONSOLE
+#include "robot/RobotBoard.h"
 #include "robot/RobotService.h"
 #endif
 #include "core/ChipConfig.h"
@@ -631,6 +632,14 @@ bool FastBeeFramework::initialize() {
     // 依赖：LittleFS（STEP1）、Logger（STEP2），无需网络
     stepStart = millis();
     Serial.println("[STEP2.5] Initializing PeripheralManager...");
+#if FASTBEE_ENABLE_ROBOT_CONSOLE
+    // Reserve reviewed outputs before PM can apply initial duty, even when
+    // activation will be denied by the runtime feature budget.
+    if (!FastBee::Robot::registerStartupRobotBoard()) {
+        LOG_WARNING("[STEP2.5] Robot board registration failed");
+        return false;
+    }
+#endif
     if (!PeripheralManager::getInstance().initialize()) {
         LOG_WARNING("[STEP2.5] WARN: Peripheral manager init failed");
     } else {

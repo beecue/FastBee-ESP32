@@ -38,12 +38,18 @@ function parseArgs([environment, ...args]) {
         throw new Error('请选择常规容量环境 ' + official.join(', ') + ' 或独立开发目标 ' + development.join(', '));
     const changes = new Map();
     const seen = new Set();
+    let kit;
     while (args.length) {
         const arg = args.shift();
-        if (seen.has(arg) || !['--write', '--reset', '--on', '--off', '--product', '--robot-dev'].includes(arg)) {
+        if (seen.has(arg) || !['--write', '--reset', '--on', '--off', '--product', '--robot-dev', '--robot-kit'].includes(arg)) {
             throw new Error('未知或重复参数 ' + arg);
         }
         seen.add(arg);
+        if (arg === '--robot-kit') {
+            kit = args.shift();
+            if (environment !== 'esp32s3-F16R8' || !['udp', 'serial'].includes(kit))
+                throw new Error('--robot-kit 仅限 esp32s3-F16R8，传输须为 udp 或 serial');
+        }
         if (arg === '--on' || arg === '--off') {
             for (const key of (args.shift() || '').split(',')) {
                 if (!selectable.includes(key) || changes.has(key)) {
@@ -58,10 +64,18 @@ function parseArgs([environment, ...args]) {
     if (reset && changes.size) throw new Error('--reset 不能与 --on 或 --off 组合');
     const product = seen.has('--product');
     if (product && (reset || changes.size)) throw new Error('--product 请单独使用，随后可按需调整');
+    if (kit) {
+        if (product || reset || changes.size) throw new Error('--robot-kit 不与其他裁剪参数组合');
+        const features = ['dcMotor', 'pcnt', 'pidControl', 'motorClosedLoop', 'chassis', 'odometry',
+            'imuIcm42670p', 'robotBattery', 'lidarMs200', 'microRos', 'microRosScalar', 'microRosMotion',
+            'microRosSensors', 'microRosOdometry'];
+        features.push(...(kit === 'udp' ? ['microRosUdp', 'lidarFullScan', 'microRosScan'] : ['microRosSerial']));
+        for (const key of features) changes.set(key, true);
+    }
     if (write && !reset && !product && !changes.size) throw new Error('请指定要修改的功能');
     if (seen.has('--robot-dev') !== [...changes].some(([key, on]) => on && key.startsWith('microRos')))
         throw new Error('--robot-dev 仅与显式启用 microRos、传输或消息组一起使用，限开发验证');
-    return { environment, changes, reset, write, product };
+    return { environment, changes, reset, write, kit, product: product || !!kit };
 }
 
 // Hiding the recommended graph with its data source must not record an
@@ -102,7 +116,7 @@ function render(original, disabled, enabled, recommendedTools, environment) {
 }
 
 function plan(ini, args) {
-    const { environment, changes, reset, product } = parseArgs(args);
+    const { environment, changes, reset, product, kit } = parseArgs(args);
     const eol = ini.includes('\r\n') ? '\r\n' : '\n';
     const lines = ini.split(eol);
     if (lines.some(line => /[\r\n]/.test(line))) throw new Error('请先统一 platformio.ini 换行符');
@@ -145,7 +159,8 @@ function plan(ini, args) {
     const disabled = new Set(reset ? [] : current);
     if (product) {
         if (current.length || active.length) throw new Error('检测到已有定制，请先预览并显式 --reset 恢复推荐配置');
-        const keep = products.retain[environment] || products.developmentRetain[environment];
+        const keep = kit ? ['i2cSensors', 'modbus', 'ruleScript', 'deviceControl']
+            : products.retain[environment] || products.developmentRetain[environment];
         for (const key of keep) {
             if (defaults[CAPABILITY_MACROS[key]] !== '1') throw new Error('缺少产品所需能力 ' + key);
         }
@@ -323,8 +338,10 @@ function main(args) {
     if (result.enabled.length) console.log('定制固件，仅供本地开发。新增项', result.enabled.join(', '));
     if (products.targets.includes(environment))
         console.log('机器人模块仅限通用 S3 开发验证，自动编入控制台。单选 robotPreview 只读。硬件未验收，禁止发布。');
-    if (result.rows.some(row => row.key === 'microRos'))
+    if (result.rows.some(row => row.key === 'microRos')) {
         console.log('micro-ROS 开发示例 --robot-dev --on microRos,microRosUdp,microRosScalar');
+        console.log('整车开发组合 --robot-dev --robot-kit udp 或 serial，串口组合不含整帧扫描');
+    }
     if (result.disabled.length) console.log('升级前请核对原设备外设、规则和协议依赖。使用 --reset 恢复推荐编译配置。');
     if (write) writeIni(PLATFORMIO_INI, ini, result.text);
     console.log(result.text === ini ? '配置无变化' : write ? '已写入 platformio.ini，请重新构建固件与 Web' : '预览，未写入。追加 --write 应用');

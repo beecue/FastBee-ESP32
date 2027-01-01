@@ -10,6 +10,9 @@
 #endif
 #include "core/ResourceProfile.h"
 #include "core/RuleCompletionGraph.h"
+#if FASTBEE_ENABLE_ROBOT_BATTERY || FASTBEE_ENABLE_LIDAR_MS200
+#include "robot/RobotSensorEvents.h"
+#endif
 #if FASTBEE_ENABLE_CAMERA
 #include "camera/Events.h"
 #include "core/CameraCondition.h"
@@ -19,6 +22,17 @@ namespace FastBee {
 namespace PeriphExecConfig {
 
 constexpr size_t kMaxBytes = 96 * 1024;
+#if FASTBEE_ENABLE_ROBOT_BATTERY || FASTBEE_ENABLE_LIDAR_MS200
+inline bool robotEventAllowed(uint8_t type, const char* id, const char* target, const char* filter, uint8_t op) {
+    if (std::strncmp(id, "robot:", 6)) return true;
+    if (type != static_cast<uint8_t>(ExecTriggerType::EVENT_TRIGGER) || *target || *filter || op) return false;
+    for (uint8_t source : {Robot::BatteryLowSource, Robot::LidarNearSource}) {
+        const auto* name = Robot::robotSensorEventName(source);
+        if (name && !std::strcmp(name, id)) return true;
+    }
+    return false;
+}
+#endif
 
 #if FASTBEE_ENABLE_CAMERA
 // Never enter PeripheralManager under the rule mutex. The slot owner exposes
@@ -316,6 +330,10 @@ inline const char* validateRule(JsonObjectConst rule
         for (const char* field : {"triggerPeriphId", "compareValue", "timePoint", "eventId"}) {
             if (!textFits(t[field], kMaxBytes)) return "CONFIG_TRIGGER_TEXT";
         }
+#if FASTBEE_ENABLE_ROBOT_BATTERY || FASTBEE_ENABLE_LIDAR_MS200
+        if (!robotEventAllowed(t["triggerType"].as<uint8_t>(), t["eventId"] | "", t["triggerPeriphId"] | "",
+                               t["compareValue"] | "", t["operatorType"].as<uint8_t>())) return "CONFIG_ROBOT_EVENT";
+#endif
 #if FASTBEE_ENABLE_CAMERA
         if (const char* issue = validateCameraSource(t["triggerType"].as<uint8_t>(), t["eventId"] | "",
                 t["triggerPeriphId"] | "", t["compareValue"] | "", t["operatorType"].as<uint8_t>(),
@@ -362,6 +380,10 @@ inline const char* validateRule(const PeriphExecRule& rule
     if (rule.execMode > 1 || rule.protocolType > 5) return "CONFIG_RULE_TYPE";
     for (const auto& t : rule.triggers) {
         if (t.triggerType > 5 || t.operatorType > 9 || t.timerMode > 1) return "CONFIG_TRIGGER_TYPE";
+#if FASTBEE_ENABLE_ROBOT_BATTERY || FASTBEE_ENABLE_LIDAR_MS200
+        if (!robotEventAllowed(t.triggerType, t.eventId.c_str(), t.triggerPeriphId.c_str(), t.compareValue.c_str(),
+                               t.operatorType)) return "CONFIG_ROBOT_EVENT";
+#endif
 #if FASTBEE_ENABLE_CAMERA
         if (const char* issue = validateCameraSource(t.triggerType, {t.eventId.c_str(), t.eventId.length()},
                 {t.triggerPeriphId.c_str(), t.triggerPeriphId.length()}, {t.compareValue.c_str(), t.compareValue.length()},

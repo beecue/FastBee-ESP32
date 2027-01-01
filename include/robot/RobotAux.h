@@ -38,6 +38,12 @@ struct RobotAuxBoard {
 };
 
 enum class RobotAuxUse : uint8_t { Gimbal, Beep, Jog, Video };
+#if FASTBEE_ENABLE_MICRO_ROS_MOTION
+enum class RobotRosPulse : uint8_t { Pan, Tilt, Beep };
+bool robotRosPulse(uint64_t actor, uint64_t lease, uint32_t sequence, uint64_t issuedUs,
+                   RobotRosPulse channel, int32_t value);
+void releaseRobotRosAux(uint64_t actor, uint64_t lease);
+#endif
 
 // A local, verified adapter to the existing managed peripheral and motion
 // services. All callbacks are bounded, nonblocking and must not re-enter here.
@@ -52,6 +58,10 @@ public:
     virtual bool gimbal(uint64_t actor, uint64_t generation, int16_t panDeg, int16_t tiltDeg,
                         uint16_t durationMs) = 0;
     virtual bool beep(uint64_t actor, uint64_t generation, uint16_t durationMs) = 0;
+#if FASTBEE_ENABLE_MICRO_ROS_MOTION
+    // An automatic action is never converted to a manual Web session.
+    virtual bool rosPulse(uint64_t, uint64_t, RobotRosPulse, int16_t, uint16_t) { return false; }
+#endif
     // Obtain a new manual approval and exclusive managed single-wheel permit
     // while stopped. Never energize on reservation. Reject any concurrent owner.
     virtual bool reserveJog(uint64_t actor, uint64_t generation, uint8_t wheel, uint16_t leaseMs) = 0;

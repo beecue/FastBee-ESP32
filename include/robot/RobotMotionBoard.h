@@ -8,6 +8,9 @@
 #include "robot/MotionTelemetry.h"
 #include "robot/RobotConfig.h"
 #include "robot/RobotMotionLocal.h"
+#if FASTBEE_ENABLE_MICRO_ROS_MOTION
+#include "robot/RobotRosControl.h"
+#endif
 #include "core/RuleOutputIdentity.h"
 #if FASTBEE_ENABLE_SCREEN_UI
 #include "core/ScreenOutputIdentity.h"
@@ -77,6 +80,9 @@ public:
     bool actorActive(const OrdinaryControl::Actor& actor) const {
         using OrdinaryControl::Source;
         if (actor.source == Source::Http) return actor.identity && sessionActive(actor.identity);
+#if FASTBEE_ENABLE_MICRO_ROS_MOTION
+        if (actor.source == Source::Ros) return robotRosActorCurrent(actor.identity);
+#endif
         if (actor.source == Source::Rule)
             return uint32_t(actor.identity) && RuleOutputIdentity::matches(uint32_t(actor.identity >> 32)) &&
                    localActive(actor);

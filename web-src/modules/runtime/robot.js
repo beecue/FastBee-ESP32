@@ -122,12 +122,21 @@
         const ranges = sensorValid(s, 'lidar') && Array.isArray(lidar?.minMm) ? lidar.minMm.slice(0, 64) : [];
         const points = ranges.filter(n => Number.isFinite(n) && n > 0);
         if (caps.lidar) data.push(['最近障碍', points.length ? metric(Math.min(...points), 'mm') : invalid]);
+        if (caps.lidar && integer(lidar?.sectorIndex) && integer(lidar.tripMm)) {
+            const index = lidar.sectorIndex;
+            const known = Number.isFinite(ranges[index]) && ranges[index] > 0 &&
+                typeof lidar.alarm === 'boolean' && lidar.alarm === (ranges[index] <= lidar.tripMm);
+            data.push(['扇区告警 #' + index, (known ? lidar.alarm ? '已触发' : '未触发' : invalid) +
+                ' · ' + lidar.tripMm + ' mm']);
+        }
         if (caps.imu) {
             const axes = values => sensorValid(s, 'imu') && Array.isArray(values) &&
                 values.length === 3 && values.every(Number.isFinite) ?
                 values.map(n => Number(n.toFixed(3))).join(' / ') : invalid;
             data.push(['加速度 (m/s²)', axes(imu?.accelMps2)], ['角速度 (rad/s)', axes(imu?.gyroRadps)],
-                ['姿态', sensorValid(s, 'imu') ? metric(d.yawRad, 'rad') : invalid]);
+                ['姿态', sensorValid(s, 'imu') ? metric(d.yawRad, 'rad') : invalid],
+                ['六轴偏置', sensorValid(s, 'imu') && typeof imu?.calibrated === 'boolean' ?
+                    imu.calibrated ? '已补偿' : '未补偿' : invalid]);
         }
         if (caps.odometry) data.push(['里程', sample(d.distanceM, 'm')]);
         s.motion.metrics?.(data, sample);
@@ -149,7 +158,7 @@
                 ranges.forEach((n, index) => {
                     const item = document.createElement('span');
                     const good = Number.isFinite(n) && n > 0;
-                    item.textContent = '#' + (index + 1) + ' · ' + (good ? n : '—');
+                    item.textContent = '#' + index + ' · ' + (good ? n : '—');
                     if (good) item.style.backgroundSize = (n / max * 100) + '% 3px';
                     chart.append(item);
                 });
@@ -165,7 +174,7 @@
             /* ext:chassis:start */
             d.aux?.busy !== true && d.aux?.cleanupPending !== true && d.aux?.jogLocked !== true &&
             /* ext:chassis:end */
-            d.readOnly !== true && d.canConfigure !== false && d.owner === 'none' &&
+            !s.protocol.busy?.() && d.readOnly !== true && d.canConfigure !== false && d.owner === 'none' &&
             d.revision === s.config?.revision && integer(d.revision) &&
             d.estop !== true && !s.blocked &&
             d.targetActive !== true && d.stopPending !== true &&
@@ -194,8 +203,12 @@
             !stopped(s) || d.owner !== 'none';
         s.geometry?.();
         /* ext:chassis:end */
+        /* ext:robotBoard:start */
+        s.board();
+        /* ext:robotBoard:end */
         output(el('alert'), s.locking ? (s.resetRequest ? '复位请求已发出' : '急停请求已发出') : s.alert ||
-            (d?.estop ? '急停已锁定，请核对现场反馈' : d?.sensors?.battery?.low ? '电池欠压，禁止驾驶' : ''));
+            (d?.estop ? '急停已锁定，请核对现场反馈' : d?.sensors?.battery?.low ? '电池欠压，禁止驾驶' :
+                d?.sensors?.battery?.motionAllowed === false ? '请在现场核对电池并确认恢复' : ''));
         output(el('notice'), changed ? '配置版本已变化，请到管理页重读配置' :
             s.notice || problem(d) || (readOnly ? '只读' : ''));
         for (const button of s.page.querySelectorAll('[data-view]')) {
@@ -270,8 +283,9 @@
                 s.motion.read?.(draft);
                 s.protocol.read?.(draft);
                 if (same(draft, s.config)) throw {reason: '配置没有变化'};
-                if (new TextEncoder().encode(JSON.stringify({...draft, dryRun: true})).length > 2048)
-                    throw {reason: '配置超过 2048 B'};
+                const limit = s.protocol.maxBytes?.() || 2048;
+                if (new TextEncoder().encode(JSON.stringify({...draft, dryRun: true})).length > limit)
+                    throw {reason: '配置超过 ' + limit + ' B'};
                 if (save && !same(s.checked, draft)) throw {reason: '请重新预检'};
             }
             s.busy = true;
@@ -330,150 +344,6 @@
         parent.append(item);
         return item;
     }
-
-    /* ext:microRos:start */
-    function protocol(s) {
-        const el = s.el, list = el('mappings');
-        const odom = () => s.status?.agent?.odometryPublisher === true && s.caps.odometry === true;
-        const scalar = () => s.status?.agent?.scalarPublisher !== false;
-        const raw = {direction: 'pub', type: 'Odometry', topic: '/odom_raw', source: 'base', hz: 1};
-        const supported = m => m?.direction === 'pub' && (odom() && same(m, raw) ||
-            scalar() && m.type === 'Float32' && m.hz === 1 && m.source === 'uptimeSeconds' &&
-            path.test(m.topic) && !/\/(?:odom|odom_raw|tf|tf_static)$/.test(m.topic));
-        const path = /^([/][A-Za-z_]\w*)+$/;
-        const transport = () => {
-            const serial = el('transport').value === 'serial';
-            for (const id of ['host', 'port']) el(id).parentNode.hidden = serial;
-        };
-        const ipv4 = value => {
-            const parts = value.split('.');
-            return parts.length === 4 && parts.every(p => /^(0|[1-9]\d{0,2})$/.test(p) && Number(p) <= 255) &&
-                Number(parts[0]) > 0 && Number(parts[0]) < 224 && parts[0] !== '127' && parts[3] !== '255';
-        };
-        function mapping(data) {
-            const item = row(s, list, 'mapping', data);
-            if (odom()) {
-                const field = name => item.querySelector('[data-field="' + name + '"]');
-                const type = field('type');
-                type.add(new Option('Odometry', 'Odometry'));
-                type.options[0].disabled = !scalar();
-                type.value = data.type || 'Float32';
-                const sync = () => {
-                    const pose = type.value === 'Odometry';
-                    field('source').value = pose ? raw.source : 'uptimeSeconds';
-                    field('topic').readOnly = field('source').readOnly = pose;
-                    if (pose) field('topic').value = raw.topic;
-                    else if (field('topic').value === raw.topic) field('topic').value = '';
-                    field('hz').value = '1';
-                };
-                type.onchange = sync;
-                sync();
-            }
-            item.querySelector('button').onclick = () => {
-                item.remove();
-                changed(s);
-            };
-        }
-        el('transport').onchange = transport;
-        el('add').onclick = () => {
-            if (list.childElementCount || !editable(s)) return;
-            mapping(odom() && !scalar() ? raw : {source: 'uptimeSeconds'});
-            changed(s);
-        };
-        el('enable').onclick = () => AppState.changePage('features');
-        el('template').onclick = () => {
-            const box = el('diff');
-            box.hidden = !box.hidden;
-            if (box.hidden) return;
-            const draft = list.firstElementChild && fields(list.firstElementChild);
-            output(box, (draft ? draft.topic + ' · ' + draft.type : '无映射') +
-                ' · 亚博模板仅供对照，本机未开放以下类型和订阅');
-            const table = document.createElement('dl');
-            rows(table, [['/cmd_vel', '↓ Twist (m/s, rad/s)'], ['/beep', '↓ UInt16'],
-                ['/servo_s1, /servo_s2', '↓ Int32'], ['/imu', '↑ Imu'], ...(odom() ? [] : [['/odom_raw', '↑ Odometry']]),
-                ['/scan', '↑ LaserScan']]);
-            box.append(table);
-        };
-        for (const action of ['connect', 'disconnect', 'probe']) {
-            el(action).onclick = async () => {
-                if (!editable(s) || s.dirty || el(action).disabled || s.view !== 'manage') return;
-                const cycle = s.cycle;
-                s.busy = true;
-                output(el('result'), '正在处理…');
-                render(s);
-                try {
-                    await command(s, action);
-                    if (live(s) && s.cycle === cycle)
-                        output(el('result'), '请求已受理，请在状态页核对 Agent 反馈');
-                } catch (err) {
-                    if (live(s) && s.cycle === cycle) output(el('result'), failure(err));
-                } finally {
-                    if (s.cycle === cycle) {
-                        s.busy = false;
-                        render(s);
-                    }
-                }
-            };
-        }
-        return {
-            available: () => s.caps.microRos === true,
-            fill({ros}) {
-                if (!s.caps.microRos) return;
-                if (!Array.isArray(ros?.mappings) || ros.mappings.length > 1 ||
-                    ros.mappings.some(m => !supported(m)))
-                    throw {reason: '映射超出本机能力'};
-                for (const option of el('transport').options) option.disabled = s.caps[option.value] !== true;
-                for (const id of ['transport', 'host', 'port', 'namespace', 'domain']) el(id).value = ros[id];
-                el('rosName').value = ros.node;
-                list.replaceChildren();
-                ros.mappings.forEach(mapping);
-                transport();
-                el('diff').hidden = true;
-            },
-            read(draft) {
-                if (!s.caps.microRos) return;
-                const value = id => el(id).value.trim();
-                const ros = {
-                    transport: value('transport'), host: value('host'), port: el('port').valueAsNumber,
-                    node: value('rosName'), namespace: value('namespace'), domain: el('domain').valueAsNumber,
-                    mappings: [...list.children].map(fields)
-                };
-                if (s.caps[ros.transport] !== true || !integer(ros.port) || !between(ros.port, 1, 65535) ||
-                    ros.host && !ipv4(ros.host) && (/^[\d.]+$/.test(ros.host) ||
-                    !ros.host.split('.').every(p => /^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/i.test(p))))
-                    throw {reason: '请检查传输、地址和端口'};
-                if (!/^[A-Za-z_]\w*$/.test(ros.node) || ros.namespace !== '/' && !path.test(ros.namespace) ||
-                    !integer(ros.domain) || ros.domain > 101) throw {reason: '请检查节点、命名空间和域'};
-                if (ros.mappings.some(m => !supported(m))) throw {reason: odom() ?
-                    '映射超出本机能力' : '请使用绝对话题名和数据源 uptimeSeconds'};
-                draft.ros = ros;
-            },
-            render(d, edit) {
-                const visible = s.caps.microRos === true;
-                for (const key of ['protocol', 'node', 'connection']) el(key).hidden = !visible;
-                if (!visible) return;
-                if (odom()) output(list.previousElementSibling,
-                    (scalar() ? 'Float32 · 1 Hz / ' : '') + 'Odometry · /odom_raw · 1 Hz');
-                const ros = s.config?.ros;
-                const state = d?.rosEnabled === false ? '未启用' : reason(d?.agent?.state) || '未知';
-                const counts = integer(d?.agent?.rx) && integer(d?.agent?.tx) ?
-                    ' · Rx ' + d.agent.rx + ' / Tx ' + d.agent.tx : '';
-                const telemetry = odom() && ros?.mappings?.[0]?.type === 'Odometry' && integer(d?.agent?.skipped)
-                    ? ' · Skip ' + d.agent.skipped + ' · Sync ' + (d.agent.synchronized === true ? '✓' : '—') : '';
-                output(el('agent'), 'Agent · ' + state + counts + telemetry + ' ' + reason(d?.agent?.reason));
-                output(el('topics'), ros ? ros.node + ' · ' + (ros.mappings.map(m =>
-                    m.topic + ' · ' + m.type + ' · ' + m.hz + ' Hz · ' + m.source).join(', ') || '无映射') : '');
-                el('enable').hidden = d?.rosEnabled !== false || d.readOnly === true || s.denied;
-                el('add').disabled = !!list.childElementCount;
-                const ready = edit && !s.dirty && d.rosEnabled === true;
-                el('disconnect').disabled = !ready;
-                el('probe').disabled = el('connect').disabled = !ready || d.enabled !== true ||
-                    ros?.transport !== 'udp' || !ipv4(ros.host || '') ||
-                    !supported(ros.mappings[0]);
-            }
-        };
-    }
-    /* ext:microRos:end */
 
     /* ext:chassis:start */
     // Read-only geometry trial. Keep measurements out of the saved configuration
@@ -1067,7 +937,7 @@
         function update() {
             const has = s.caps.chassis === true;
             el('geometry').hidden = !has;
-            for (const option of el('model').options) option.disabled = !compatible(option.value);
+            for (const option of el('model').options) option.hidden = option.disabled = !compatible(option.value);
             tab.hidden = !has;
             extras();
             if (s.view !== 'drive') return;
@@ -1332,6 +1202,7 @@
     function sensors(s) {
         const el = s.el, panel = el('bindings'), msg = el('senseResult');
         let saved, approved, dirty = false, discard = false, uncertain = false;
+        const biasKeys = ['ax', 'ay', 'az', 'gx', 'gy', 'gz'];
         const layout = {
             battery: {
                 source: ['采样方式', ['adc', 'ina226']], peripheralId: ['外设 ID'], divider: ['分压比'],
@@ -1342,7 +1213,8 @@
                 busId: ['I²C ID'], int1Id: ['中断 ID（可选）'], address: ['I²C 地址', [104, 105]],
                 accelG: ['量程 (g)', [2, 4, 8, 16]], gyroDps: ['量程 (°/s)', [250, 500, 1000, 2000]]
             },
-            lidar: {uartId: ['UART ID'], sectors: ['扇区数'], fullScan: ['整帧', [false, true]]}
+            lidar: {uartId: ['UART ID'], sectors: ['扇区数'], fullScan: ['整帧', [false, true]],
+                sectorIndex: ['告警扇区（从 0 开始）'], tripMm: ['告警距离 (mm)']}
         };
         const keys = () => Object.keys(layout).filter(key => s.caps[key] === true);
         function fill(data) {
@@ -1365,7 +1237,13 @@
                 fieldset.append(label, grid);
                 const schema = {...layout[key], maxAgeMs: ['有效期 (ms)']};
                 if (entry && (key !== 'battery' && entry.model !== sensorNames[key] ||
-                    Object.keys(entry).some(k => k !== 'model' && !Object.hasOwn(schema, k)))) throw new Error();
+                    Object.keys(entry).some(k => k !== 'model' && !(key === 'imu' && k === 'bias') &&
+                        !Object.hasOwn(schema, k)))) throw new Error();
+                if (key === 'imu') {
+                    if (entry?.bias !== undefined && (!entry.bias || Object.keys(entry.bias).length !== 6 ||
+                        biasKeys.some(k => !Number.isFinite(entry.bias[k])))) throw new Error();
+                    for (const k of biasKeys) schema[k] = [k + (k[0] === 'a' ? ' (m/s²)' : ' (rad/s)')];
+                }
                 for (const [name, [title, options]] of Object.entries(schema)) {
                     const group = document.createElement('label');
                     const input = document.createElement(options ? 'select' : 'input');
@@ -1373,16 +1251,27 @@
                         input.add(new Option('请选择', ''));
                         for (const option of options) input.add(new Option(
                             typeof option === 'boolean' ? (option ? '是' : '否') : String(option), String(option)));
+                        if (name === 'fullScan') {
+                            input.options[2].hidden = input.options[2].disabled = s.caps.fullScan !== true;
+                            group.hidden = s.caps.fullScan !== true;
+                        }
                     } else if (name.endsWith('Id')) input.maxLength = 31;
                     else {
                         input.type = 'number';
                         input.step = 'any';
                     }
                     input.dataset.field = name;
-                    input.value = entry?.[name] ?? '';
+                    input.value = entry?.[name] ?? entry?.bias?.[name] ?? (group.hidden ? 'false' : '');
                     group.append(title, input);
                     grid.append(group);
                 }
+                const help = document.createElement('small');
+                help.style.gridColumn = '1 / -1';
+                help.textContent = key === 'imu' ? '按传感器轴填写六项实测偏置，全部留空将取消补偿。' :
+                    key === 'lidar' ? '告警扇区与距离须同时填写。距离范围 30～12000 mm，均留空关闭告警。' :
+                        '欠压后须在现场核对电池并确认恢复。';
+                if (key !== 'imu') help.append(' ', key === 'lidar' ? 'robot:lidarNear' : 'robot:batteryLow');
+                grid.append(help);
                 form.append(fieldset);
             }
             panel.replaceChildren(form);
@@ -1397,7 +1286,38 @@
                 const key = group.dataset.sensor;
                 const item = fields(group);
                 if (key !== 'battery') item.model = sensorNames[key];
-                if (key === 'imu' && !item.int1Id) delete item.int1Id;
+                const blank = name => {
+                    const field = group.querySelector('[data-field="' + name + '"]');
+                    return !field.value && !field.validity.badInput;
+                };
+                if (key === 'imu') {
+                    if (!item.int1Id) delete item.int1Id;
+                    if (!biasKeys.every(blank)) {
+                        item.bias = {};
+                        for (const k of biasKeys) {
+                            const range = k[0] === 'a' ? item.accelG * 9.80665 : item.gyroDps * Math.PI / 180;
+                            if (!(Math.abs(item[k]) < range)) throw {reason: '请完整填写六轴偏置并核对量程'};
+                            item.bias[k] = item[k];
+                        }
+                    }
+                    for (const k of biasKeys) delete item[k];
+                } else if (key === 'lidar') {
+                    if (blank('sectorIndex') && blank('tripMm')) {
+                        delete item.sectorIndex;
+                        delete item.tripMm;
+                    } else if (!integer(item.sectorIndex) || item.sectorIndex >= item.sectors ||
+                        !integer(item.tripMm) || !between(item.tripMm, 30, 12000))
+                        throw {reason: '请核对扇区编号和告警距离'};
+                    if (!integer(item.sectors) || !between(item.sectors, 1, s.caps.maxSectors ?? 32) ||
+                        item.fullScan === 'true' && s.caps.fullScan !== true)
+                        throw {reason: '请核对扇区数和整帧能力'};
+                } else if (!(item.divider >= 1 && (item.source !== 'ina226' || item.divider === 1) &&
+                    item.gain > 0 && item.alpha > 0 && item.alpha <= 1 && item.minV > 0 &&
+                    item.minV < item.tripV && item.tripV < item.recoverV && item.recoverV <= item.maxV))
+                    throw {reason: '请核对电池标定和欠压恢复阈值'};
+                const age = {imu: [21, 1000], battery: [1, 60000], lidar: [67, 2000]}[key];
+                if (!integer(item.maxAgeMs) || !between(item.maxAgeMs, ...age))
+                    throw {reason: '有效期 (ms)' + ' ' + age.join('…')};
                 for (const [name, value] of Object.entries(item)) {
                     if (value === '' || typeof value === 'number' && !Number.isFinite(value))
                         throw {reason: '请完整填写绑定和标定参数'};
@@ -1442,7 +1362,16 @@
                 }
                 const data = await request(s, 'sensors');
                 if (!live(s) || cycle !== s.cycle) return;
-                if (save && (data?.revision === draft.revision || !same({...draft, revision: data?.revision}, data)))
+                // The device stores IMU offsets as float32. Preserve the entered
+                // decimal only for the exact same stored value, never by epsilon.
+                if (save && draft.imu?.bias && data?.imu?.bias) {
+                    for (const k of biasKeys) {
+                        const v = draft.imu.bias[k], actual = data.imu.bias[k];
+                        if (Number.isFinite(actual) && Math.fround(v) === Math.fround(actual) &&
+                            (v === 0 || Math.fround(v) !== 0)) data.imu.bias[k] = v;
+                    }
+                }
+                if (save && (data?.revision !== draft.revision + 1 || !same({...draft, revision: data?.revision}, data)))
                     throw {reason: '绑定回读不一致'};
                 fill(data);
                 output(msg, save ? '绑定已保存并回读，请核对采样状态' : '');
@@ -1673,8 +1602,12 @@
         s.motion = chassis(s, on);
         s.geometry = geometryWizard(s, on);
         /* ext:chassis:end */
+        /* ext:robotBoard:start */
+        s.board = AppState.robotBoard(s, {rows, fields, fresh, output, reason});
+        /* ext:robotBoard:end */
         /* ext:microRos:start */
-        s.protocol = protocol(s);
+        s.protocol = AppState.robotProtocol(s, {editable, integer, between, live, render, output, reason,
+            rows, fields, row, changed, command, failure});
         /* ext:microRos:end */
         for (const button of page.querySelectorAll('[data-view]')) {
             button.onclick = () => switchView(s, button.dataset.view);

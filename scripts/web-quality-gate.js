@@ -176,10 +176,16 @@ function resolveWebAssetBudgets(manifest, baseBudgets = DEFAULT_WEB_ASSET_BUDGET
         const paths = ['pages/robot.html', 'js/modules/robot.js', 'js/modules/robot-axes.js', 'js/modules/robot-video.js'];
         const assets = paths.filter(asset => shouldIncludeAsset(asset, manifest));
         if (paths.every(asset => manifest.resources.includes(asset) === assets.includes(asset))) {
-            bridge.lazyGzip -= 12032;
+            // The screenless kit can reassign unused bridge bytes to the
+            // wizard. No change to the combined or base/shared allowance.
+            const kit = !panel && caps.screenPanel === false && manifest.environment === 'esp32s3-F16R8' &&
+                caps.chassis === true && caps.microRos === true && caps.microRosMotion === true;
+            const transfer = kit ? 6 * 1024 : 0;
+            bridge.lazyGzip -= 12032 + transfer;
             budgets.capabilityAllocations.push({
                 capability: 'robotConsole', assets,
-                lazyGzip: (assets.length >= 3 ? 24 : 20) * 1024,
+                lazyGzip: (caps.chassis === true || caps.dcMotor === true || caps.pidControl === true ||
+                    caps.pcnt === true ? 24 : 20) * 1024 + transfer,
                 gzipFiles: assets.length, staticHtmlNodesTotal: 192
             });
         }

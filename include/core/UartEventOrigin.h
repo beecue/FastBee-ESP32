@@ -9,6 +9,11 @@ struct UartEventOrigin {
     uint32_t configEpoch = 0;
     uint32_t receiveGeneration = 0;
     bool required = false;
+#if FASTBEE_ENABLE_ROBOT_BATTERY || FASTBEE_ENABLE_LIDAR_MS200
+    // Fits in the existing padding. With a sensor source, receiveGeneration
+    // identifies a continuous robot alarm, never a UART lease.
+    uint8_t sensorSource = 0;
+#endif
 #if FASTBEE_ENABLE_CAMERA
     // Reuse the by-value provenance path. Nonzero is a one-based camera
     // event kind; receiveGeneration then belongs to the sole camera owner.
@@ -29,12 +34,18 @@ struct UartEventOrigin {
         return value;
     }
     bool unbound() const {
+#if FASTBEE_ENABLE_ROBOT_BATTERY || FASTBEE_ENABLE_LIDAR_MS200
+        if (sensorSource) return false;
+#endif
 #if FASTBEE_ENABLE_CAMERA
         if (cameraSource || hasCameraCondition()) return false;
 #endif
         return !required && !configEpoch && !receiveGeneration;
     }
     bool matches(uint32_t epoch, uint32_t generation) const {
+#if FASTBEE_ENABLE_ROBOT_BATTERY || FASTBEE_ENABLE_LIDAR_MS200
+        if (sensorSource) return false;
+#endif
 #if FASTBEE_ENABLE_CAMERA
         if (cameraSource || hasCameraCondition()) return false;
 #endif

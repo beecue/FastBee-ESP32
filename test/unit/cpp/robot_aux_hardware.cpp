@@ -28,6 +28,14 @@ const BoardProfile& getCompiledBoardProfile() {
 }
 namespace Robot {
 bool robotMotionBusy() { return driving; }
+#if FASTBEE_ENABLE_MICRO_ROS_MOTION
+bool robotRosMotionCurrent(uint64_t actor, uint64_t id, uint32_t seq) {
+    static uint32_t last = 0;
+    if (!driving || actor != 7 || id != 42 || (seq && seq <= last)) return false;
+    if (seq) last = seq;
+    return true;
+}
+#endif
 bool robotMotionAuxCurrent(uint64_t actor, uint64_t id) { return driving && actor == 7 && id == 42; }
 bool robotMotionAuthorizeAux(uint64_t actor, uint64_t id, uint32_t seq) {
     return seq && robotMotionAuxCurrent(actor, id);
@@ -144,7 +152,7 @@ static void setup() {
     testMicros = 2000000;
     hardware.controller = RobotAuxController::ReviewedS3;
     hardware.interlockId = 24;
-    hardware.capacityProfile = 2;
+    hardware.capacityProfile = FASTBEE_ROBOT_PROFILE;
     hardware.peripheralVersion = pm.version;
     hardware.approval = 10;
     hardware.maxSafetyAgeUs = 100000;
@@ -531,6 +539,39 @@ int main(int argc, char** argv) {
     assert(bindProfile());
     pollRobotAux(true);
     driving = true;
+#if FASTBEE_ENABLE_MICRO_ROS_MOTION
+    if (which == "ros") {
+        sessions.active = false;
+        assert(!send("gimbal"));
+        using Channel = RobotRosPulse;
+        auto pulse = [](Channel channel, int32_t angle, uint32_t sequence) {
+            return robotRosPulse(7, 42, sequence, testMicros, channel, angle);
+        };
+        assert(!pulse(Channel::Tilt, -11, 1) && !pulse(Channel::Beep, 2000, 2) && !pm.writes);
+        assert(pulse(Channel::Pan, 10, 3) && pm.writes == 1 && pm.positions[0] == 100);
+        assert(!pm.runtime[1].state.servo.signalAttached && !pulse(Channel::Tilt, 0, 4));
+        releaseRobotRosAux(7, 41);
+        assert(!safety.off);
+        releaseRobotRosAux(7, 42);
+        assert(safety.off);
+        advance(1);
+        assert(!robotAuxBusy() && !pulse(Channel::Pan, 0, 3));
+        assert(pulse(Channel::Tilt, -5, 4) && pm.writes == 2 && pm.positions[1] == 100);
+        assert(!pm.runtime[0].state.servo.signalAttached);
+        advance(301);
+        advance(1);
+        assert(pulse(Channel::Beep, 1, 5) && pm.horn == GPIOState::STATE_LOW);
+        driving = false;
+        advance(1);
+        advance(1);
+        assert(safety.off && !robotAuxBusy() && pm.horn == GPIOState::STATE_HIGH);
+        driving = true;
+        assert(!pulse(Channel::Beep, 1, 6) && pm.writes == 4);
+        safety.refuseArm = true;
+        assert(!pulse(Channel::Tilt, 0, 7) && pm.writes == 4);
+        return 0;
+    }
+#endif
     if (which == "runtime") {
         unsigned seq = 0;
         auto denied = [&](int i) {

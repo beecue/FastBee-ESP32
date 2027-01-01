@@ -3,6 +3,10 @@
 
 #include "RobotSensorsConfig.h"
 #include "RobotSensorsBattery.h"
+#include "robot/RobotSensorEvents.h"
+#if FASTBEE_ENABLE_ROBOT_BATTERY
+#include <esp_timer.h>
+#endif
 #include "robot/SenseServices.h"
 #include "core/FeatureBudget.h"
 #include "core/MemoryBudget.h"
@@ -22,6 +26,7 @@
 #include <esp_heap_caps.h>
 #endif
 #include <atomic>
+#include <cmath>
 #include <cstring>
 #include <memory>
 #include <new>
@@ -87,6 +92,8 @@ struct Report {
     Reading<LidarSample> lidar;
     uint32_t receiveGeneration = 0;
     uint8_t port = 0;
+    uint8_t sectorIndex = 0;
+    uint16_t tripMm = 0;
     uint32_t overruns = 0, badCrc = 0;
 #endif
 };
@@ -106,7 +113,22 @@ static_assert(std::is_trivially_copyable<Confirmed>::value && sizeof(Confirmed) 
 static_assert(std::is_trivially_copyable<Report>::value && sizeof(Report) <= 320);
 portMUX_TYPE reportLock = portMUX_INITIALIZER_UNLOCKED;
 Report latest;
+uint32_t sourceRun = 0;
 Confirmed confirmed;
+#if FASTBEE_ENABLE_ROBOT_BATTERY
+std::atomic<RobotBatteryInterlock*> batterySafety{nullptr};
+bool packRequired = false; // Once selected, deleting it never clears a lockout.
+uint32_t lowIncident = 0;
+#endif
+#if FASTBEE_ENABLE_LIDAR_MS200
+uint32_t nearIncident = 0;
+#endif
+#if FASTBEE_ENABLE_LIDAR_FULL_SCAN
+// One extra PSRAM frame within the reserved 16 KiB. Consumers never touch
+// the parser's two buffers, block the UART worker or hold a spinlock for 3 KiB.
+std::atomic_flag scanBusy = ATOMIC_FLAG_INIT;
+LidarScan* scanCache = nullptr;
+#endif
 std::atomic<TaskHandle_t> retiring{nullptr};
 std::atomic<bool> enabled{false}, workerLive{false}, cleaning{false}, unconfirmed{false};
 std::atomic<uint32_t> requested{1}, idle{0}, idleEpoch{0};
@@ -124,7 +146,7 @@ RetrySchedule schedule;
 // Round separately linked small globals to a word. Hardware managers and
 // their existing shared tables are part of the base firmware.
 constexpr uint32_t wordBytes(size_t bytes) { return (bytes + 3u) & ~3u; }
-constexpr uint32_t FixedBytes = sizeof(confirmed) + sizeof(latest) + sizeof(reportLock) +
+constexpr uint32_t FixedBytes = sizeof(confirmed) + sizeof(latest) + sizeof(reportLock) + sizeof(sourceRun) +
     sizeof(retiring) + sizeof(schedule) + sizeof(requested) + sizeof(idle) + sizeof(idleEpoch) +
     sizeof(stackMinFree) + wordBytes(sizeof(enabled)) + wordBytes(sizeof(workerLive)) +
     wordBytes(sizeof(cleaning)) + wordBytes(sizeof(unconfirmed)) + wordBytes(sizeof(preparing))
@@ -132,7 +154,13 @@ constexpr uint32_t FixedBytes = sizeof(confirmed) + sizeof(latest) + sizeof(repo
     + sizeof(std::atomic<RobotSensorVerifier>)
 #endif
 #if FASTBEE_ENABLE_LIDAR_MS200
-    + sizeof(std::atomic<uint32_t>) + sizeof(const uint8_t*)
+    + sizeof(std::atomic<uint32_t>) + sizeof(const uint8_t*) + sizeof(nearIncident) + sizeof(uint32_t)
+#endif
+#if FASTBEE_ENABLE_LIDAR_FULL_SCAN
+    + sizeof(scanCache) + wordBytes(sizeof(scanBusy))
+#endif
+#if FASTBEE_ENABLE_ROBOT_BATTERY
+    + sizeof(batterySafety) + wordBytes(sizeof(packRequired)) + sizeof(lowIncident) + sizeof(uint32_t)
 #endif
     ;
 
@@ -184,8 +212,46 @@ bool current(uint32_t generation, uint32_t epoch) {
     return current(generation) && SensorConfigEpoch::matches(epoch);
 }
 
+#if FASTBEE_ENABLE_ROBOT_BATTERY || FASTBEE_ENABLE_LIDAR_MS200
+// Odd values designate continuous alarms. A missed acquisition interval
+// retires an alarm even if the first fresh sample is also low/near.
+template <typename T>
+void updateIncident(uint32_t& id, bool asserted, const Reading<T>& next,
+                    const Reading<T>& previous, bool changed) {
+    if (id == UINT32_MAX) return;
+    if ((id & 1) && (!asserted || changed ||
+        next.sample.sampledMs - previous.sample.sampledMs >= previous.maxAgeMs)) ++id;
+    if (asserted && !(id & 1)) ++id;
+}
+#endif
+#if FASTBEE_ENABLE_LIDAR_MS200
+bool sectorKnown(const Report& report) {
+    const auto& sample = report.lidar.sample;
+    return report.tripMm && sample.valid && report.sectorIndex < sample.sectors &&
+           sample.minMm[report.sectorIndex];
+}
+bool near(const Report& report) {
+    return sectorKnown(report) && report.lidar.sample.minMm[report.sectorIndex] <= report.tripMm;
+}
+bool uartCurrent(const Report& report) {
+    return senseUartBound(report.receiveGeneration) &&
+           UartReceiveFault::healthy(report.port, report.receiveGeneration);
+}
+#endif
+
 void publish(const Report& report) {
     portENTER_CRITICAL(&reportLock);
+    const bool changed = latest.reason || report.generation != latest.generation || report.epoch != latest.epoch;
+    // A driver retry can reset its sequence without changing the config.
+    // Never splice that new sequence into an existing telemetry session.
+    if (changed && !report.reason && sourceRun != UINT32_MAX) ++sourceRun;
+#if FASTBEE_ENABLE_ROBOT_BATTERY
+    updateIncident(lowIncident, !report.reason && report.battery.sample.valid && report.battery.sample.low,
+                   report.battery, latest.battery, changed);
+#endif
+#if FASTBEE_ENABLE_LIDAR_MS200
+    updateIncident(nearIncident, !report.reason && near(report), report.lidar, latest.lidar, changed);
+#endif
     latest = report;
     portEXIT_CRITICAL(&reportLock);
 }
@@ -272,6 +338,7 @@ uint32_t batteryPeriod(const SenseBatteryConfig& b) {
 struct BatteryDevice {
     SenseBattery battery;
     uint32_t due = 0;
+    uint64_t recoveredUs = 0;
 #if FASTBEE_ENABLE_I2C_SENSORS
     Sensors::InaInput ina;
 #endif
@@ -298,6 +365,29 @@ struct BatteryDevice {
         }
         // No catch-up bursts after a long conversion or a lost bus.
         due = millis() + batteryPeriod(battery.config());
+    }
+
+    BatterySample reviewed(uint32_t revision) {
+        const uint32_t now = millis();
+        auto sample = battery.snapshot(now);
+        const auto* safety = batterySafety.load();
+        const auto& pack = battery.config();
+        if (!sample.valid || sample.low || !safety || !safety->approved(revision, pack)) {
+            battery.inhibit();
+            recoveredUs = 0;
+            sample.motionAllowed = false;
+        } else if (!sample.motionAllowed) {
+            // Authorization loss, undervoltage or a sampling gap requires a
+            // new physical edge AFTER a healthy pair of voltage readings.
+            const uint64_t stamp = esp_timer_get_time();
+            if (sample.instantV < pack.recoverV || sample.volts < pack.recoverV) recoveredUs = 0;
+            else if (!recoveredUs) recoveredUs = stamp;
+            const auto edge = safety->localResetUs();
+            sample.motionAllowed = recoveredUs && edge > recoveredUs && edge <= stamp &&
+                stamp - edge < uint64_t(pack.maxAgeMs) * 1000 && battery.acknowledge(millis());
+            if (sample.motionAllowed) recoveredUs = 0;
+        }
+        return sample;
     }
 
     bool close() {
@@ -373,6 +463,7 @@ struct Acquisition {
             config.gyroDps = s.imu.gyroDps;
             config.address = s.imu.address;
             config.accelG = s.imu.accelG;
+            config.bias = s.imu.bias;
             imu = &slot.emplace<ImuDevice>();
             if (!checkStack(report)) return report.reason;
             if (!current(report.generation, config.epoch)) return "PERIPHERAL_CHANGED";
@@ -415,9 +506,24 @@ struct Acquisition {
             report.lidar.maxAgeMs = s.lidar.maxAgeMs;
             report.receiveGeneration = s.receiveGeneration;
             report.port = s.port;
+            report.sectorIndex = s.sectorIndex;
+            report.tripMm = s.tripMm;
             lidar.reset(new (std::nothrow) LidarDevice);
             if (!lidar) return "NO_MEMORY";
             if (!lidar->lidar.begin(s.lidar)) return "LIDAR_START_FAILED";
+#if FASTBEE_ENABLE_LIDAR_FULL_SCAN
+            if (s.lidar.fullScan) {
+                static_assert(3 * sizeof(LidarScan) <= 16384);
+                void* frame = heap_caps_malloc(sizeof(LidarScan), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+                if (!frame) return "NO_MEMORY";
+                if (scanBusy.test_and_set(std::memory_order_acquire)) {
+                    heap_caps_free(frame);
+                    return "LIDAR_SCAN_BUSY";
+                }
+                scanCache = new (frame) LidarScan{};
+                scanBusy.clear(std::memory_order_release);
+            }
+#endif
             if (!lidar->uart.begin(lidar->lidar, s.uartId, s.epoch, s.port, s.receiveGeneration))
                 return "LIDAR_UART_BUSY";
         }
@@ -435,6 +541,14 @@ struct Acquisition {
         if (lidar) {
             lidar->uart.poll(millis());
             report.lidar.sample = lidar->lidar.snapshot(millis());
+#if FASTBEE_ENABLE_LIDAR_FULL_SCAN
+            if (report.lidar.sample.valid && !scanBusy.test_and_set(std::memory_order_acquire)) {
+                if (scanCache && scanCache->sequence != report.lidar.sample.sequence &&
+                    !lidar->lidar.copyScan(millis(), *scanCache))
+                    report.lidar.sample = lidar->lidar.snapshot(millis());
+                scanBusy.clear(std::memory_order_release);
+            }
+#endif
             report.overruns = lidar->lidar.stats().overruns;
             report.badCrc = lidar->lidar.stats().badCrc;
             // A revoked stream cannot heal in place. Release the consumer,
@@ -464,7 +578,7 @@ struct Acquisition {
 #if FASTBEE_ENABLE_ROBOT_BATTERY
         if (battery && current(report.generation, report.epoch)) {
             battery->poll();
-            report.battery.sample = battery->battery.snapshot(millis());
+            report.battery.sample = battery->reviewed(report.revision);
         }
 #endif
     }
@@ -477,6 +591,16 @@ struct Acquisition {
 #endif
 #if FASTBEE_ENABLE_LIDAR_MS200
         if (lidar && lidar->uart.end()) {
+#if FASTBEE_ENABLE_LIDAR_FULL_SCAN
+            if (scanBusy.test_and_set(std::memory_order_acquire)) return false;
+            auto* release = scanCache;
+            scanCache = nullptr;
+            scanBusy.clear(std::memory_order_release);
+            if (release) {
+                release->~LidarScan();
+                heap_caps_free(release);
+            }
+#endif
             lidar->lidar.end();
             lidar.reset();
         }
@@ -828,6 +952,9 @@ void Sensors::confirmReadback(const Selection& saved, const uint32_t* loadPeak) 
     if (changed && (confirmed.ready || !loadPeak) && !unconfirmed.load()) invalidateSelection(true);
     portENTER_CRITICAL(&reportLock);
     confirmed.selection = saved;
+#if FASTBEE_ENABLE_ROBOT_BATTERY
+    packRequired = packRequired || saved.battery.peripheralId[0];
+#endif
     confirmed.admission = admission;
     if (loadPeak) confirmed.loadPeak = *loadPeak;
     else if (changed) confirmed.loadPeak = 0;
@@ -857,6 +984,120 @@ void preloadRobotSensors() {
 bool robotSensorsBusy() {
     return preparing.load() || workerLive.load() || cleaning.load() || unconfirmed.load();
 }
+
+namespace {
+bool liveReport(const Report& report) {
+    return !cleaning.load() && !report.reason && report.revision && current(report.generation, report.epoch);
+}
+
+template <typename Sample>
+bool readSample(Reading<Sample> Report::* field, Sample& out) {
+    portENTER_CRITICAL(&reportLock);
+    const auto reading = latest.*field;
+    const bool ready = liveReport(latest);
+    const uint32_t epoch = latest.epoch;
+    portEXIT_CRITICAL(&reportLock);
+    out = reading.sample;
+    if (ready && reading.maxAgeMs && out.current(millis(), reading.maxAgeMs, epoch)) return true;
+    const auto fault = ready ? out.fault : SenseFault::Config;
+    out = Sample{};
+    out.fault = fault;
+    return false;
+}
+} // namespace
+
+uint32_t robotSensorsGeneration() {
+    portENTER_CRITICAL(&reportLock);
+    const auto generation = liveReport(latest) && sourceRun != UINT32_MAX ? sourceRun : 0;
+    portEXIT_CRITICAL(&reportLock);
+    return generation;
+}
+
+#if FASTBEE_ENABLE_ROBOT_BATTERY
+bool installRobotBatteryInterlock(RobotBatteryInterlock& interlock) {
+    RobotBatteryInterlock* none = nullptr;
+    return !enabled.load() && !robotSensorsBusy() &&
+           batterySafety.compare_exchange_strong(none, &interlock);
+}
+
+bool readRobotBattery(BatterySample& out) { return readSample(&Report::battery, out); }
+
+bool robotBatteryMotionAllowed() {
+    portENTER_CRITICAL(&reportLock);
+    const bool independent = confirmed.ready && !packRequired && !batterySafety.load() && !unconfirmed.load();
+    portEXIT_CRITICAL(&reportLock);
+    BatterySample sample;
+    return independent || (readRobotBattery(sample) && !sample.low && sample.motionAllowed);
+}
+#endif
+
+#if FASTBEE_ENABLE_IMU_ICM42670P
+bool readRobotImu(ImuSample& out) { return readSample(&Report::imu, out); }
+#endif
+
+#if FASTBEE_ENABLE_LIDAR_MS200
+bool readRobotLidar(LidarSample& out) {
+    portENTER_CRITICAL(&reportLock);
+    const bool ready = liveReport(latest) && uartCurrent(latest);
+    const auto epoch = latest.epoch, age = latest.lidar.maxAgeMs;
+    out = latest.lidar.sample;
+    portEXIT_CRITICAL(&reportLock);
+    if (ready && age && out.current(millis(), age, epoch)) return true;
+    const auto fault = ready ? out.fault : SenseFault::Bus;
+    out = LidarSample{};
+    out.fault = fault;
+    return false;
+}
+#if FASTBEE_ENABLE_LIDAR_FULL_SCAN
+bool readRobotScan(LidarScan& out) {
+    const auto before = robotSensorsGeneration();
+    if (before && !scanBusy.test_and_set(std::memory_order_acquire)) {
+        const bool copied = scanCache && scanCache->valid;
+        if (copied) out = *scanCache;
+        scanBusy.clear(std::memory_order_release);
+        LidarSample live;
+        if (copied && readRobotLidar(live) && live.sequence == out.sequence &&
+            live.sampledMs == out.sampledMs && live.durationMs == out.durationMs &&
+            before == robotSensorsGeneration()) return true;
+    }
+    static_cast<SenseSample&>(out) = SenseSample{};
+    out.durationMs = 0;
+    for (size_t i = 0; i < 360; ++i) out.rangesM[i] = out.intensities[i] = NAN;
+    return false;
+}
+#endif
+#endif
+
+#if FASTBEE_ENABLE_ROBOT_BATTERY || FASTBEE_ENABLE_LIDAR_MS200
+bool captureRobotSensorEvent(uint8_t source, UartEventOrigin& out) {
+    out = {};
+    const auto now = millis();
+    portENTER_CRITICAL(&reportLock);
+    uint32_t id = 0;
+    if (liveReport(latest)) {
+#if FASTBEE_ENABLE_ROBOT_BATTERY
+        if (source == BatteryLowSource && latest.battery.sample.valid && latest.battery.sample.low &&
+            now - latest.battery.sample.sampledMs < latest.battery.maxAgeMs) id = lowIncident;
+#endif
+#if FASTBEE_ENABLE_LIDAR_MS200
+        if (source == LidarNearSource && uartCurrent(latest) && near(latest) &&
+            now - latest.lidar.sample.sampledMs < latest.lidar.maxAgeMs) id = nearIncident;
+#endif
+        if ((id & 1) && id != UINT32_MAX) {
+            out = UartEventOrigin::captured(latest.epoch, id);
+            out.sensorSource = source;
+        }
+    }
+    portEXIT_CRITICAL(&reportLock);
+    return out.required;
+}
+
+bool robotSensorEventCurrent(const UartEventOrigin& origin) {
+    UartEventOrigin live;
+    return origin.required && captureRobotSensorEvent(origin.sensorSource, live) &&
+           origin.configEpoch == live.configEpoch && origin.receiveGeneration == live.receiveGeneration;
+}
+#endif
 
 void pollRobotSensors(bool allowed) {
     const bool released = reap();
@@ -928,6 +1169,7 @@ void robotSensorsStatus(JsonObject out) {
     if (report.reason) sensors["reason"] = report.reason;
 #if FASTBEE_ENABLE_ROBOT_BATTERY
     out.remove("batteryV");
+    sensors["batteryInhibit"] = !robotBatteryMotionAllowed();
     auto battery = sensors["battery"].to<JsonObject>();
     if (describe(battery, report.battery, report, now)) {
         const auto& sample = report.battery.sample;
@@ -956,12 +1198,16 @@ void robotSensorsStatus(JsonObject out) {
     auto lidar = sensors["lidar"].to<JsonObject>();
     // A callback can revoke the stream after publish and before the next
     // worker tick. Do not report a previously valid sector in that window.
-    if (report.lidar.sample.valid && (!senseUartBound(report.receiveGeneration) ||
-        !UartReceiveFault::healthy(report.port, report.receiveGeneration))) {
+    if (report.lidar.sample.valid && !uartCurrent(report)) {
         report.lidar.sample.valid = false;
         report.lidar.sample.fault = SenseFault::Bus;
     }
+    if (report.tripMm) {
+        lidar["sectorIndex"] = report.sectorIndex;
+        lidar["tripMm"] = report.tripMm;
+    }
     if (describe(lidar, report.lidar, report, now)) {
+        if (sectorKnown(report)) lidar["alarm"] = near(report);
         const auto& sample = report.lidar.sample;
         lidar["validPoints"] = sample.validPoints;
         lidar["durationMs"] = sample.durationMs;

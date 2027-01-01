@@ -181,7 +181,7 @@ const char* envelope(JsonObjectConst doc, bool stored) {
     if (!only(doc, {"version", "revision", "motors", "encoders", "pids", "dryRun"}) ||
         !integer(doc["version"], 1, 1) || !integer(doc["revision"], stored ? 1 : 0, UINT32_MAX) ||
         (!doc["dryRun"].isUnbound() && (stored || !doc["dryRun"].is<bool>()))) return "AXES_INVALID";
-    if (measureJson(doc) > kRobotConfigMaxBytes) return "CONFIG_TOO_LARGE";
+    if (measureJson(doc) > kRobotAxesMaxBytes) return "CONFIG_TOO_LARGE";
 #if !FASTBEE_ENABLE_DC_MOTOR
     if (!doc["motors"].isUnbound()) return "DC_MOTOR_NOT_COMPILED";
 #endif
@@ -294,7 +294,7 @@ const char* load(const String& path, JsonDocument& file) {
     for (const auto* group : Groups) {
         if (saved[group].isUnbound() && file[group].to<JsonArray>().isNull()) return "NO_MEMORY";
     }
-    if (measureJson(file) > kRobotConfigMaxBytes) return "CONFIG_TOO_LARGE";
+    if (measureJson(file) > kRobotAxesMaxBytes) return "CONFIG_TOO_LARGE";
     return validate(saved);
 }
 
@@ -356,7 +356,7 @@ const char* updateRobotAxes(JsonObjectConst body, JsonObject out) {
     if (const char* error = validate(candidate)) return error;
     if (changed && revision == UINT32_MAX) return "REVISION_EXHAUSTED";
     if (changed && !file["revision"].set(revision + 1)) return "NO_MEMORY";
-    if (measureJson(file) > kRobotConfigMaxBytes) return "CONFIG_TOO_LARGE";
+    if (measureJson(file) > kRobotAxesMaxBytes) return "CONFIG_TOO_LARGE";
 #if FASTBEE_ENABLE_CHASSIS
     if (const char* error = boundDrive(candidate)) return error;
 #endif

@@ -90,9 +90,11 @@ def profile(transport, groups, firmware=None, *, control=None):
             "RMW_UXRCE_MAX_SESSIONS": 1,
             "RMW_UXRCE_MAX_NODES": 1,
             "RMW_UXRCE_MAX_WAIT_SETS": 1,
-            "RMW_UXRCE_MAX_PUBLISHERS": 4 if scan else 3 if standard else 2,
-            "RMW_UXRCE_MAX_SUBSCRIPTIONS": 4 if standard else 2,
-            "RMW_UXRCE_MAX_HISTORY": 4 if standard else 2,
+            # F4 control publishes one scalar or one raw odometry sample.
+            # Keep the middleware minimum pool but compile out all subscribers.
+            "RMW_UXRCE_MAX_PUBLISHERS": 1 if control else 4 if scan else 3 if standard else 2,
+            "RMW_UXRCE_MAX_SUBSCRIPTIONS": 1 if control else 4 if standard else 2,
+            "RMW_UXRCE_MAX_HISTORY": 1 if control else 4 if standard else 2,
             "RMW_UXRCE_NODE_NAME_MAX_LENGTH": 96,
             "RMW_UXRCE_TOPIC_NAME_MAX_LENGTH": 128,
             "RMW_UXRCE_STREAM_HISTORY_INPUT": 2,

@@ -3,6 +3,11 @@
 
 #include "robot/RobotConfig.h"
 #include "robot/MotionTelemetry.h"
+#if FASTBEE_ROS_MULTI
+#include "robot/RobotRosMappings.h"
+#include <memory>
+#include <new>
+#endif
 #include "systems/ConfigStorage.h"
 #include "utils/PsramJsonDocument.h"
 #include <cmath>
@@ -170,10 +175,22 @@ const char* parseRos(JsonVariantConst value, RobotRosConfig& ros) {
     ros.domain = value["domain"].as<uint8_t>();
     if (ros.domain > 101) return "ROS_NODE_INVALID";
     const auto mappings = value["mappings"].as<JsonArrayConst>();
+#if FASTBEE_ROS_MULTI
+    if (mappings.isNull()) return "ROS_MAPPING_INVALID";
+    if (mappings.size() > ros.capacity) return "ROS_MAPPING_CAPACITY";
+    ros.mappingCount = static_cast<uint8_t>(mappings.size());
+    for (size_t i = 0; i < ros.mappingCount; ++i) {
+        if (const char* error = parseMapping(mappings[i], ros.mappings[i])) return error;
+    }
+    // Avoid another 1.3 KiB on the HTTP task's stack while reading a draft.
+    std::unique_ptr<MicroRosConfig> check(new (std::nothrow) MicroRosConfig);
+    return check ? compileRobotMappings(ros, *check) : "NO_MEMORY";
+#else
     if (const char* error = preflightRobotMappings(mappings, RobotRosTier::Trial)) return error;
     ros.mappingCount = static_cast<uint8_t>(mappings.size());
     if (ros.mappingCount) return parseMapping(mappings[0], ros.mappings[0]);
     return nullptr;
+#endif
 }
 #endif
 
@@ -320,7 +337,7 @@ bool writeRobotConfig(const RobotConfig& config, JsonObject out) {
 #if FASTBEE_ENABLE_MICRO_ROS
     const auto& r = config.ros;
     auto ros = out["ros"].to<JsonObject>();
-    if (r.mappingCount > 1 || !ros["transport"].set(JsonString(r.transport)) ||
+    if (r.mappingCount > r.capacity || !ros["transport"].set(JsonString(r.transport)) ||
         !ros["host"].set(JsonString(r.host)) || !ros["port"].set(r.port) ||
         !ros["node"].set(JsonString(r.node)) || !ros["namespace"].set(JsonString(r.nameSpace)) ||
         !ros["domain"].set(r.domain)) return false;

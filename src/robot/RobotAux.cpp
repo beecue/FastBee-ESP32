@@ -49,6 +49,7 @@ struct Gate {
     bool jog = false;
     bool stopping = false;
     bool inhibited = false;
+    bool ros = false;
 };
 portMUX_TYPE gateLock = portMUX_INITIALIZER_UNLOCKED;
 Gate gate;
@@ -61,13 +62,13 @@ Gate snapshot() {
     return copy;
 }
 
-bool stop(uint64_t actor = 0, uint64_t generation = 0) {
+bool stop(uint64_t actor = 0, uint64_t generation = 0, bool ros = false) {
     portENTER_CRITICAL(&gateLock);
     // An emergency or revocation may arrive while a new owner is being
     // checked, before an active actuator exists to inhibit.
     if (!actor) ++gate.epoch;
     const bool matches = gate.actor && (!actor ||
-        (gate.jog && actor == gate.actor && generation == gate.generation));
+        ((ros ? gate.ros : gate.jog) && actor == gate.actor && generation == gate.generation));
     const bool begin = matches && !gate.stopping;
     if (begin) gate.stopping = true;
     portEXIT_CRITICAL(&gateLock);
@@ -123,7 +124,13 @@ bool axisAvailable() {
 
 bool current(uint32_t now) {
     const auto& b = *state.board;
-    if (!ready(state.use) || !state.authority->sessionActive(state.actor)) return false;
+    if (!ready(state.use)) return false;
+#if FASTBEE_ENABLE_MICRO_ROS_MOTION
+    if (snapshot().ros)
+        return now - state.started < (state.use == Use::Beep ? b.beepMs : b.gimbalMs) &&
+               robotRosMotionCurrent(state.actor, state.generation);
+#endif
+    if (!state.authority->sessionActive(state.actor)) return false;
     if (state.use == Use::Jog) {
         return now - state.started < b.jogLeaseMs &&
             (!state.direction || now - state.pulse < b.jogPulseMs) &&
@@ -133,10 +140,10 @@ bool current(uint32_t now) {
     return now - state.started < limit && robotMotionAuxCurrent(state.actor, state.generation);
 }
 
-bool claim(Use use, uint64_t actor, uint64_t generation, uint32_t now, uint32_t epoch) {
+bool claim(Use use, uint64_t actor, uint64_t generation, uint32_t now, uint32_t epoch, bool ros = false) {
     portENTER_CRITICAL(&gateLock);
     const bool acquired = gate.epoch == epoch && !gate.actor;
-    if (acquired) gate = {actor, generation, epoch, use == Use::Jog, false, false};
+    if (acquired) gate = {actor, generation, epoch, use == Use::Jog, false, false, ros};
     portEXIT_CRITICAL(&gateLock);
     if (!acquired) return false;
     state.use = use;
@@ -280,6 +287,46 @@ const char* robotAuxCommand(JsonObjectConst body, JsonObject out, uint32_t nowMs
 }
 
 void revokeRobotAux() { stop(); }
+
+#if FASTBEE_ENABLE_MICRO_ROS_MOTION
+void releaseRobotRosAux(uint64_t actor, uint64_t lease) {
+    if (actor && lease) stop(actor, lease, true);
+}
+
+bool robotRosPulse(uint64_t actor, uint64_t lease, uint32_t sequence, uint64_t issuedUs,
+                   RobotRosPulse channel, int32_t value) {
+    if (!actor || !lease || !sequence || !issuedUs || !state.board) return false;
+    std::unique_lock<std::mutex> lock(state.mutex, std::try_to_lock);
+    if (!lock.owns_lock()) return false;
+    const auto active = snapshot();
+    if (active.actor || active.stopping || uint64_t(esp_timer_get_time()) - issuedUs >= 100000) return false;
+    const auto& b = *state.board;
+    const auto now = millis();
+    const bool horn = channel == RobotRosPulse::Beep;
+    const auto use = horn ? Use::Beep : Use::Gimbal;
+    const auto duration = horn ? b.beepMs : b.gimbalMs;
+    if (!duration || !ready(use)) return false;
+    if (horn) {
+        // Exactly one short pulse. Never interpret a code as milliseconds.
+        if (value != 1 || (state.beepSent && now - state.lastBeep < BeepGapMs)) return false;
+    } else {
+        if (channel != RobotRosPulse::Pan && channel != RobotRosPulse::Tilt) return false;
+        const auto& limits = channel == RobotRosPulse::Pan ? b.pan : b.tilt;
+        if (value < limits.minDeg || value > limits.maxDeg) return false;
+    }
+    if (!robotRosMotionCurrent(actor, lease, sequence) || !claim(use, actor, lease, now, active.epoch, true))
+        return false;
+    if (!current(millis()) || snapshot().stopping || uint64_t(esp_timer_get_time()) - issuedUs >= 100000) {
+        stop(actor, lease, true);
+        return false;
+    }
+    if (horn) {
+        state.lastBeep = now;
+        state.beepSent = true;
+    }
+    return !committed(state.authority->rosPulse(actor, lease, channel, int16_t(value), duration));
+}
+#endif
 
 void invalidateRobotAux() {
     if (!state.board) return;

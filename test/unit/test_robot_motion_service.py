@@ -13,7 +13,7 @@ CPP = ROOT / "test/unit/cpp"
 
 
 class RobotMotionServiceTests(unittest.TestCase):
-    def profile(self, feedback, screen=True, telemetry=False, startup=False):
+    def profile(self, feedback, screen=True, telemetry=False, startup=False, ros=False):
         compiler = shutil.which("g++") or shutil.which("clang++")
         self.assertTrue(compiler, "A C++17 host compiler is required")
         deps = SUPPORT / ".pio/libdeps"
@@ -40,6 +40,9 @@ class RobotMotionServiceTests(unittest.TestCase):
             if telemetry:
                 features += ["MICRO_ROS", "MICRO_ROS_UDP", "MICRO_ROS_ODOMETRY"]
                 cases = ["signals", "calibration"]
+            if ros:
+                features += ["MICRO_ROS_MOTION", "ROBOT_BATTERY"]
+                cases = ["ros-lost", "ros-release", "ros-zero"]
             if startup:
                 sources.append("robot/MotionStartup")
                 cases = ["boot-direct", "boot-forged", "boot-pending", "boot-shutdown",
@@ -89,6 +92,9 @@ class RobotMotionServiceTests(unittest.TestCase):
 
     def test_export_uses_the_live_motion_group(self):
         self.profile(True, screen=False, telemetry=True)
+
+    def test_ros_automatic_driver_battery_actor_identity_and_release(self):
+        self.profile(True, screen=False, telemetry=True, ros=True)
 
     def test_motion_startup_has_no_linker_or_fixture_fallback(self):
         startup = (ROOT / "src/robot/MotionStartup.cpp").read_text(encoding="utf-8")

@@ -88,7 +88,7 @@ def _reject_number(_):
     raise Blocked("INTEGER_REQUIRED")
 
 
-def read_json(path, expected=None, limit=MAX_INPUT):
+def read_json(path, expected=None, limit=MAX_INPUT, *, measurements=False):
     require(not re.match(r"^(?:[\\/]{2}|[a-z]+://)", str(path), re.I), "LOCAL_JSON")
     path = Path(path)
     metadata = path.lstat()
@@ -100,7 +100,7 @@ def read_json(path, expected=None, limit=MAX_INPUT):
     if expected is not None:
         require(digest(expected) and hashlib.sha256(data).hexdigest() == expected, "DIGEST")
     return json.loads(data.decode("utf-8-sig"), object_pairs_hook=_object,
-                      parse_constant=_reject_number, parse_float=_reject_number)
+                      parse_constant=_reject_number, parse_float=float if measurements else _reject_number)
 
 
 def verdict(code=None, **details):

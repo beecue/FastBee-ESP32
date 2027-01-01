@@ -8,6 +8,7 @@ namespace FastBee::Robot {
 struct ImuBias {
     float accelMps2[3]{}, gyroRadps[3]{};
     bool calibrated = false;
+    bool validFor(uint8_t accelG, uint16_t gyroDps) const;
 };
 
 struct SenseImuConfig {

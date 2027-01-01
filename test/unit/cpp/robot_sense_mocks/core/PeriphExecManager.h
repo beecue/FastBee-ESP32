@@ -1,5 +1,8 @@
 #pragma once
 #include <Arduino.h>
+#if FASTBEE_ENABLE_ROBOT_BATTERY || FASTBEE_ENABLE_LIDAR_MS200
+#include "core/UartEventOrigin.h"
+#endif
 enum class ExecActionType : uint8_t { ACTION_SCRIPT };
 struct PeriphExecManager {
     struct Rule {
@@ -12,4 +15,14 @@ struct PeriphExecManager {
     bool isInitialized() const { return true; }
     bool getRulesMutex() const { return true; }
     const auto& getRules() const { return rules; }
+#if FASTBEE_ENABLE_ROBOT_BATTERY || FASTBEE_ENABLE_LIDAR_MS200
+    unsigned dispatched = 0;
+    FastBee::UartEventOrigin origin{};
+    String event;
+    void dispatchEventMatchedRules(const String& id, const String&, const FastBee::UartEventOrigin& source) {
+        ++dispatched;
+        event = id;
+        origin = source;
+    }
+#endif
 };

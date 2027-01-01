@@ -2,6 +2,7 @@
 
 #if FASTBEE_ENABLE_ROBOT_CONSOLE
 #include "robot/RobotService.h"
+#include "robot/RobotBoard.h"
 #include "robot/RobotConfig.h"
 #include "robot/MotionStartup.h"
 #include "core/RuntimeFeatureManager.h"
@@ -24,6 +25,9 @@
 #endif
 #if FASTBEE_ENABLE_ROBOT_BATTERY || FASTBEE_ENABLE_IMU_ICM42670P || FASTBEE_ENABLE_LIDAR_MS200
 #include "robot/RobotSensors.h"
+#endif
+#if FASTBEE_ENABLE_ROBOT_BATTERY || FASTBEE_ENABLE_LIDAR_MS200
+#include "robot/RobotSensorEvents.h"
 #endif
 
 namespace FastBee::Robot {
@@ -57,11 +61,14 @@ void describe(JsonObject out, const RobotConfig* config, const char* error) {
     caps["pid"] = bool(FASTBEE_ENABLE_PID_CONTROL);
     caps["imu"] = bool(FASTBEE_ENABLE_IMU_ICM42670P);
     caps["lidar"] = bool(FASTBEE_ENABLE_LIDAR_MS200);
+    caps["fullScan"] = bool(FASTBEE_ENABLE_LIDAR_FULL_SCAN);
+    caps["maxSectors"] = FASTBEE_ENABLE_LIDAR_MS200 ? (FASTBEE_USE_PSRAM ? 64 : 32) : 0;
     caps["battery"] = bool(FASTBEE_ENABLE_ROBOT_BATTERY);
     caps["odometry"] = bool(FASTBEE_ENABLE_ODOMETRY);
     caps["microRos"] = bool(FASTBEE_ENABLE_MICRO_ROS);
     caps["udp"] = bool(FASTBEE_ENABLE_MICRO_ROS_UDP);
     caps["serial"] = bool(FASTBEE_ENABLE_MICRO_ROS_SERIAL);
+    robotBoardStatus(out);
     const bool enabled = RuntimeFeatureManager::instance().isUserEnabled("robot");
     const bool ready = !error && robotAllowed();
     out["enabled"] = enabled;
@@ -116,6 +123,9 @@ bool registerRobotAuxHardware(const RobotAuxHardware& profile, RobotAuxInterlock
 void startRobotServices(AuthManager& sessions) {
     std::lock_guard<std::mutex> lock(requestMutex);
     shuttingDown.store(false);
+#if FASTBEE_ENABLE_PCNT
+    startRobotBoardCounter(robotAllowed());
+#endif
 #if FASTBEE_ENABLE_ROBOT_BATTERY || FASTBEE_ENABLE_IMU_ICM42670P || FASTBEE_ENABLE_LIDAR_MS200
     if (RuntimeFeatureManager::instance().isUserEnabled("robot")) preloadRobotSensors();
 #endif
@@ -190,6 +200,12 @@ const char* handleRequest(Request action, JsonObjectConst body, JsonDocument& da
     std::unique_lock<std::mutex> lock(requestMutex, std::try_to_lock);
     if (!lock.owns_lock()) return "CONFIG_BUSY";
     if (shuttingDown.load()) return "ROBOT_STOPPING";
+#if FASTBEE_ENABLE_MICRO_ROS
+    // Keep the connected worker's sensor and drive bindings immutable.
+    // Disconnect and emergency stop remain independent of this guard.
+    if ((action == Request::SaveAxes || action == Request::SaveSensors) && robotAgentBusy())
+        return "AGENT_BUSY";
+#endif
 #if FASTBEE_ENABLE_DC_MOTOR || FASTBEE_ENABLE_PCNT || FASTBEE_ENABLE_PID_CONTROL
     if ((action == Request::Save || action == Request::SaveSensors || action == Request::SaveAxes ||
          (control && (isAction(body, "acquire") || isAction(body, "jogAcquire")))) && robotAxesBusy())
@@ -326,6 +342,9 @@ void pollRobotServices() {
 #endif
 #if FASTBEE_ENABLE_ROBOT_BATTERY || FASTBEE_ENABLE_IMU_ICM42670P || FASTBEE_ENABLE_LIDAR_MS200
     pollRobotSensors(robotAllowed());
+#if FASTBEE_ENABLE_ROBOT_BATTERY || FASTBEE_ENABLE_LIDAR_MS200
+    if (robotAllowed()) pollRobotSensorEvents();
+#endif
 #endif
 #if FASTBEE_ENABLE_CHASSIS
     pollRobotAux(robotAllowed());

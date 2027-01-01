@@ -75,7 +75,8 @@ const ASSET_CAPABILITY_REQUIREMENTS = Object.freeze({
     'pages/robot.html': ['robotPreview'],
     'js/modules/robot.js': ['robotConsole'],
     'js/modules/robot-video.js': ['robotConsole', 'chassis'],
-    'js/modules/robot-axes.js': { anyOf: ['dcMotor', 'pcnt', 'pidControl'] },
+    // One configuration bundle also serves standalone telemetry nodes.
+    'js/modules/robot-axes.js': { anyOf: ['dcMotor', 'pcnt', 'pidControl', 'microRos'] },
     'js/modules/dashboard-fullscreen.js': ['deviceControl'],
     'js/modules/device-control.js': ['deviceControl'],
     'js/modules/device-control-view.js': ['deviceControl'],

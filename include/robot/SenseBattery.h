@@ -30,6 +30,7 @@ public:
     bool fault(SenseFault reason);
     // Must be called only after an authorized manual reset. Never starts motion.
     bool acknowledge(uint32_t nowMs);
+    void inhibit() { latched_ = true; sample_.motionAllowed = false; }
     void end();
     const SenseBatteryConfig& config() const { return config_; }
 

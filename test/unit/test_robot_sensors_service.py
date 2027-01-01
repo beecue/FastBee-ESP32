@@ -29,7 +29,7 @@ class RobotSensorsServiceTests(unittest.TestCase):
                    f"-I{headers}", f"-I{CPP / 'robot_sensors_service_mocks'}",
                    f"-I{CPP / 'robot_sense_mocks'}", f"-I{CPP / 'robot_config_mock'}",
                    f"-I{ROOT / 'test/mocks'}", f"-I{ROOT / 'include'}"]
-        sources = ["RobotSensors", "RobotSensorsConfig"]
+        sources = ["RobotSensors", "RobotSensorsConfig", "RobotSensorEvents"]
         if task_control_bytes:
             command += ["-DconfigSUPPORT_STATIC_ALLOCATION=1", f"-DROBOT_TEST_TCB_BYTES={task_control_bytes}"]
         if not storage_cache:
@@ -71,7 +71,10 @@ class RobotSensorsServiceTests(unittest.TestCase):
                     from test_robot_sense import sensor_ready_source
                 command.append(str(sensor_ready_source(tmp)))
             exe = Path(tmp) / ("sensors.exe" if os.name == "nt" else "sensors")
-            for step in (command + ["-o", str(exe)], [str(exe)]):
+            steps = [command + ["-o", str(exe)], [str(exe)]]
+            if features:
+                steps.append([str(exe), "recovery-and-alarms"])
+            for step in steps:
                 result = subprocess.run(step, cwd=ROOT, capture_output=True, timeout=120,
                                         text=True, encoding="utf-8", errors="replace")
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

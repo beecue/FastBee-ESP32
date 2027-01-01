@@ -13,12 +13,13 @@ test.beforeEach(async ({}, info) => {
 });
 
 async function open(page: Page, options: {
-  chassis?: boolean, microRos?: boolean, empty?: boolean, status?: Record<string, unknown>
+  chassis?: boolean, microRos?: boolean, multi?: boolean, empty?: boolean, status?: Record<string, unknown>
 } = {}) {
   // about:blank, all real network blocked. Only the authenticated API boundary is
   // replaced. Load the same template and JS after production capability selection.
   await page.route('**/*', route => route.abort());
-  const caps = { chassis: options.chassis ?? true, microRos: options.microRos ?? false };
+  const caps = { chassis: options.chassis ?? true, microRos: options.microRos ?? false,
+    dcMotor: options.chassis ?? true, microRosSensors: !!options.multi };
   await page.setContent('<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"></head>' +
     '<body><div id="app-container"><div style="height:60px"></div><main class="content" id="content-area"></main></div></body></html>');
   await page.addStyleTag({ content: source('css/main.css') });
@@ -157,7 +158,13 @@ async function open(page: Page, options: {
         }
         data = { revision: draft ? body.revision : body.revision + 1, dryRun: draft,
           persisted: !draft && !state.unverified, readback: !draft && !state.unverified };
-      } else data = structuredClone(state[name]);
+      } else {
+        data = structuredClone(state[name]);
+        if (name === 'sensors' && data.imu?.bias) {
+          data.imu.bias.ax = Math.fround(data.imu.bias.ax);
+          if (state.biasMismatch) data.imu.bias.ax += 0.001;
+        }
+      }
       if (state.delayed === action) await new Promise<void>((resolve, reject) => {
         state.pending.push(resolve);
         // The timeout case needs a real AbortSignal rejection. In the late-delivery
@@ -169,7 +176,7 @@ async function open(page: Page, options: {
     w.AppState = {
       currentPage: 'robot',
       registerModule(name: string, methods: object) {
-        if (name !== 'robot' && name !== 'robot-video') throw Error(name);
+        if (!['robot', 'robot-video', 'robot-axes'].includes(name)) throw Error(name);
         Object.assign(this, methods);
       },
       _loadModule(name: string, callback: () => void) {
@@ -177,6 +184,7 @@ async function open(page: Page, options: {
         queueMicrotask(callback);
       },
       onPageHide(name: string, fn: Function) {
+        if (name === 'robot-axes') return;
         if (name !== 'robot' || w.hidePage) throw Error(name);
         w.hidePage = fn;
       },
@@ -195,6 +203,8 @@ async function open(page: Page, options: {
   }, { html: selectSource(source('pages/robot-console.html'), caps), caps,
     empty: !!options.empty, overrides: options.status || {} });
   if (caps.chassis) await page.addScriptTag({ content: source('modules/runtime/robot-video.js') });
+  if (caps.chassis || caps.microRos)
+    await page.addScriptTag({ content: selectSource(source('modules/runtime/robot-axes.js'), caps) });
   await page.addScriptTag({ content: selectSource(source('modules/runtime/robot.js'), caps) });
   await page.evaluate(() => (window as any).openPage());
   await expect(page.locator('#rb-link')).toContainText('在线');
@@ -878,4 +888,215 @@ test('WEB-UX-ROBOT-128 跨源图传被拒绝后清空画面，不降级或自动
   await page.click('#rb-watch');
   expect(await pictures(page)).toEqual([expected, expected]);
   expect(await actions(page)).toEqual([]);
+});
+
+const posts = (page: Page): Promise<any[]> => page.evaluate(() =>
+  (window as any).fixture.calls.filter((r: any) => r.method === 'POST'));
+
+const integratedStatus = {
+  capabilities: { chassis: true, maxWheels: 4, fullScan: true, maxSectors: 64, lidar: true, imu: true, battery: true,
+    odometry: true, microRos: true, udp: true },
+  agent: { state: 'stopped', multiMapping: true, scalarPublisher: true, batteryPublisher: true,
+    scanPublisher: true, imuPublisher: true, odometryPublisher: true, controlSubscriber: true,
+    generation: 3, controlArmed: false, rejected: 7, tx: 1, rx: 2, controlReason: 'APPROVAL_REQUIRED' }
+};
+
+test('WEB-UX-ROBOT-130 四轮对照只显示参考与草案，容量匹配不能预填方向或驱动', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 740 });
+  await open(page, { empty: true, status: {
+    capabilities: { chassis: true, maxWheels: 4 },
+    board: { registered: false, yahboom: { id: 'yahboom-microros-robot', module: 'ESP32-S3-WROOM-1U-N4R2',
+      capacityMatch: true, verified: false, reason: 'AUX_YAHBOOM_N4R2_UNVERIFIED',
+      pins: { m1: [4, 5, 6, 7], expansion: [35, 36] } } }
+  } });
+  await view(page, 'manage');
+  await page.click('#rb-board summary');
+  const board = page.locator('#rb-board');
+  await expect(board).toContainText('容量匹配，实物待核验');
+  await expect(board).toContainText('AUX_YAHBOOM_N4R2_UNVERIFIED');
+  await expect(board).toContainText('GPIO 4 / 5 / 6 / 7');
+  await expect(board).toContainText('M3 · 右前');
+  await expect(page.locator('#rb-model')).toHaveValue('none');
+  await page.selectOption('#rb-model', 'diff4');
+  await expect(page.locator('#rb-wheels fieldset')).toHaveCount(4);
+  for (const item of await page.locator('#rb-wheels [data-field]').all()) await expect(item).toHaveValue('');
+  await page.locator('#rb-wheels [data-field=motor]').first().fill('front_left');
+  await expect(board).toContainText('front_left');
+  expect(await board.evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
+  expect(await posts(page)).toEqual([]);
+});
+
+test('WEB-UX-ROBOT-131 三发四收逐行填草案，预检只送变更分支，保存后回读无控制动作', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 740 });
+  await open(page, { microRos: true, multi: true, status: integratedStatus });
+  await view(page, 'manage');
+  await page.click('#rb-protocol summary');
+  await page.fill('#rb-namespace', '/car');
+  await page.click('#rb-mappings button');
+  await page.click('#rb-template');
+  await expect(page.locator('#rb-diff')).toContainText('/car/cmd_vel');
+  for (const source of ['imu', 'base', 'scan', 'cmd_vel', 'beep', 'servo_s1', 'servo_s2']) {
+    await page.locator('[data-suggest="' + source + '"]').click();
+  }
+  const rows = page.locator('#rb-mappings fieldset');
+  await expect(rows).toHaveCount(7);
+  await expect(page.locator('#rb-save')).toBeDisabled();
+  expect(await page.locator('#robot-page').evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
+  expect(await posts(page)).toEqual([]);
+  await page.click('#rb-check');
+  await expect(page.locator('#rb-result')).toContainText('预检通过');
+  const dry = await posts(page);
+  expect(dry).toHaveLength(1);
+  expect(dry[0].body).toMatchObject({ revision: 1, dryRun: true });
+  expect(dry[0].body).not.toHaveProperty('drive');
+  expect(dry[0].body.ros.mappings.map((m: any) => [m.topic, m.type, m.direction])).toEqual([
+    ['/car/imu', 'Imu', 'pub'], ['/car/odom_raw', 'Odometry', 'pub'], ['/car/scan', 'LaserScan', 'pub'],
+    ['/car/cmd_vel', 'Twist', 'sub'], ['/car/beep', 'UInt16', 'sub'],
+    ['/car/servo_s1', 'Int32', 'sub'], ['/car/servo_s2', 'Int32', 'sub']
+  ]);
+  await page.click('#rb-save');
+  await expect(page.locator('#rb-result')).toContainText('已保存并回读');
+  await view(page, 'status');
+  await expect(page.locator('#rb-topics')).toContainText('↓ /car/cmd_vel');
+  await expect(page.locator('#rb-agent')).toContainText('未授权控制');
+  await expect(page.locator('#rb-agent')).toContainText('APPROVAL_REQUIRED');
+  await expect(page.locator('#rb-agent')).toContainText('拒绝次数 7');
+  expect(await actions(page)).toEqual([]);
+});
+
+test('WEB-UX-ROBOT-132 重复源、保留话题、缓存键和总频率逐项校验', async ({ page }) => {
+  await open(page, { microRos: true, multi: true, status: integratedStatus });
+  await view(page, 'manage');
+  await page.click('#rb-add');
+  const row = page.locator('#rb-mappings fieldset').last();
+  await page.click('#rb-check');
+  await expect(page.locator('#rb-result')).toContainText('重复');
+  await row.locator('[data-field=source]').selectOption('cache.');
+  await row.locator('[data-field=type]').selectOption('Bool');
+  await row.locator('[data-field=topic]').fill('/car/light');
+  await row.locator('[data-cache]').fill('..');
+  await page.click('#rb-check');
+  await expect(page.locator('#rb-result')).toContainText('数据源');
+  await row.locator('[data-cache]').fill('light_state');
+  await row.locator('[data-field=topic]').fill('/car/odom');
+  await page.click('#rb-check');
+  await expect(page.locator('#rb-result')).toContainText('话题用途');
+  await row.locator('[data-field=topic]').fill('/car/light');
+  await row.locator('[data-field=hz]').fill('10');
+  await page.click('#rb-check');
+  await expect(page.locator('#rb-result')).toContainText('总发布频率');
+  expect(await posts(page)).toEqual([]);
+  await row.locator('[data-field=hz]').fill('9');
+  await page.click('#rb-check');
+  await expect(page.locator('#rb-result')).toContainText('预检通过');
+  expect((await posts(page))[0].body.ros.mappings[1]).toEqual({
+    topic: '/car/light', direction: 'pub', type: 'Bool', source: 'cache.light_state', hz: 9
+  });
+  await row.locator('[data-field=hz]').fill('11');
+  await expect(page.locator('#rb-save')).toBeDisabled();
+  expect(await actions(page)).toEqual([]);
+});
+
+test('WEB-UX-ROBOT-133 ROS 在控时禁止改写，授权状态与断开、急停独立', async ({ page }) => {
+  await open(page, { microRos: true, multi: true, status: { ...integratedStatus, owner: 'ros',
+    agent: { ...integratedStatus.agent, state: 'running', busy: true, controlArmed: true, controlReason: '' } } });
+  await view(page, 'status');
+  await expect(page.locator('#rb-agent')).toContainText('现场已授权');
+  await view(page, 'manage');
+  await expect(page.locator('#rb-form')).toHaveJSProperty('disabled', true);
+  await expect(page.locator('#rb-host')).toBeDisabled();
+  await expect(page.locator('#rb-save')).toBeDisabled();
+  await expect(page.locator('#rb-connect')).toBeDisabled();
+  await expect(page.locator('#rb-probe')).toBeDisabled();
+  await expect(page.locator('#rb-estop')).toBeEnabled();
+  await page.click('#rb-disconnect');
+  await expect(page.locator('#rb-result')).toContainText('已受理');
+  expect(await actions(page)).toEqual([{ action: 'disconnect' }]);
+  await page.evaluate(() => {
+    const state = (window as any).fixture.status;
+    state.owner = 'none';
+    state.agent.controlArmed = false;
+    state.agent.state = 'stopping';
+  });
+  await view(page, 'status');
+  await expect(page.locator('#rb-agent')).toContainText('stopping');
+  await expect(page.locator('#rb-agent')).not.toContainText('现场已授权');
+  await view(page, 'manage');
+  await expect(page.locator('#rb-form')).toHaveJSProperty('disabled', true);
+  await expect(page.locator('#rb-host')).toBeDisabled();
+  await expect(page.locator('#rb-save')).toBeDisabled();
+});
+
+test('WEB-UX-ROBOT-134 偏置、欠压和扇区告警须完整有效，变更预检回读和过期显示', async ({ page }) => {
+  await open(page, { chassis: false, status: {
+    capabilities: { battery: true, imu: true, lidar: true, fullScan: false, maxSectors: 32 },
+    sensors: { imu: { valid: true, ageMs: 1, calibrated: true },
+      lidar: { valid: true, ageMs: 1, maxAgeMs: 1800, minMm: [null, 115], sectorIndex: 1, tripMm: 150, alarm: true } }
+  } });
+  await expect(page.locator('#rb-metrics')).toContainText('已补偿');
+  await expect(page.locator('#rb-metrics')).toContainText('已触发');
+  await page.evaluate(() => {
+    const f = (window as any).fixture;
+    f.status.sensors.lidar.ageMs = 5000;
+    f.sensors.lidar = { model: 'MS200', uartId: 'scan_uart', sectors: 12, maxAgeMs: 300, fullScan: false };
+  });
+  await expect(page.locator('#rb-metrics')).not.toContainText('已触发');
+  await expect(page.locator('#rb-metrics')).not.toContainText('未触发');
+  await view(page, 'manage');
+  await page.click('#rb-sense summary');
+  await page.click('#rb-readSensors');
+  const input = (name: string) => page.locator('#rb-bindings [data-field="' + name + '"]');
+  await expect(input('fullScan').locator('option[value=true]')).toHaveJSProperty('disabled', true);
+  await expect(input('fullScan')).toBeHidden();
+  await expect(page.locator('#rb-bindings')).toContainText('robot:lidarNear');
+  await expect(page.locator('#rb-bindings')).toContainText('robot:batteryLow');
+  await input('recoverV').fill('6');
+  await page.click('#rb-checkSensors');
+  await expect(page.locator('#rb-senseResult')).toContainText('电池标定');
+  await input('recoverV').fill('7');
+  await input('ax').fill('0.02');
+  await page.click('#rb-checkSensors');
+  await expect(page.locator('#rb-senseResult')).toContainText('六轴偏置');
+  for (const name of ['ay', 'az', 'gx', 'gy', 'gz']) await input(name).fill('0');
+  await input('tripMm').fill('150');
+  await input('sectorIndex').fill('12');
+  await page.click('#rb-checkSensors');
+  await expect(page.locator('#rb-senseResult')).toContainText('扇区编号');
+  expect(await posts(page)).toEqual([]);
+  await input('sectorIndex').fill('0');
+  await page.click('#rb-checkSensors');
+  await page.click('#rb-saveSensors');
+  await expect(page.locator('#rb-senseResult')).toContainText('已保存并回读');
+  const writes = await posts(page);
+  expect(writes.map(r => [r.name, r.body.dryRun])).toEqual([['sensors', true], ['sensors', undefined]]);
+  expect(writes[1].body).toMatchObject({
+    imu: { bias: { ax: 0.02, ay: 0, az: 0, gx: 0, gy: 0, gz: 0 } },
+    lidar: { sectorIndex: 0, tripMm: 150 }, battery: { tripV: 6, recoverV: 7 }
+  });
+  await expect(input('sectorIndex')).toHaveValue('0');
+  await expect(input('ax')).toHaveValue('0.02');
+  await page.evaluate(() => { (window as any).fixture.biasMismatch = true; });
+  await input('ax').fill('0.03');
+  await page.click('#rb-checkSensors');
+  await page.click('#rb-saveSensors');
+  await expect(page.locator('#rb-senseResult')).toContainText('回读不一致');
+});
+
+test('WEB-UX-ROBOT-135 串口只在独占绑定后可探测，单发档无多话题选择', async ({ page }) => {
+  await open(page, { chassis: false, microRos: true, status: {
+    capabilities: { microRos: true, serial: true, udp: false },
+    agent: { state: 'stopped', serialBound: false, scalarPublisher: true, multiMapping: false }
+  } });
+  await view(page, 'manage');
+  await page.evaluate(() => Object.assign((window as any).fixture.config.ros, { transport: 'serial', host: '' }));
+  await page.click('#rb-reload');
+  await expect(page.locator('#rb-transport')).toHaveValue('serial');
+  await expect(page.locator('#rb-host')).toBeHidden();
+  await expect(page.locator('#rb-add')).toBeDisabled();
+  await page.click('#rb-template');
+  await expect(page.locator('[data-suggest]')).toHaveCount(0);
+  await expect(page.locator('#rb-probe')).toBeDisabled();
+  await page.evaluate(() => { (window as any).fixture.status.agent.serialBound = true; });
+  await expect(page.locator('#rb-probe')).toBeEnabled();
+  expect(await posts(page)).toEqual([]);
 });

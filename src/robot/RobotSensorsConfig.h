@@ -11,14 +11,15 @@ namespace FastBee::Robot::Sensors {
 #if FASTBEE_ENABLE_IMU_ICM42670P
 #if !FASTBEE_USE_PSRAM && FASTBEE_ENABLE_ROBOT_BATTERY && FASTBEE_ENABLE_I2C_SENSORS
 // Persisted fields only. The verified epoch belongs to the enclosing
-// selection. Calibration is private to the driver and never restored here.
+// selection. Retain the exact SI offsets, never a saved "valid sample".
 struct ImuSelection {
     char busId[32]{}, int1Id[32]{};
     uint32_t maxAgeMs = 0;
     uint16_t gyroDps = 0;
     uint8_t address = 0, accelG = 0;
+    ImuBias bias{};
 };
-static_assert(sizeof(ImuSelection) == 72);
+static_assert(sizeof(ImuSelection) == 72 + sizeof(ImuBias));
 #else
 using ImuSelection = SenseImuConfig;
 #endif
@@ -38,6 +39,8 @@ struct Selection {
     SenseLidarConfig lidar;
     uint32_t receiveGeneration = 0;
     uint8_t port = 0;
+    uint8_t sectorIndex = 0;
+    uint16_t tripMm = 0; // absent: no sector condition
 #endif
     bool empty() const;
 };

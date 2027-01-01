@@ -62,6 +62,11 @@ function selectSource(text, caps) {
     if (!text.includes('ext:')) return text;
     if (text.includes('ext:robotAxes'))
         caps = {...caps, robotAxes: !!(caps.dcMotor || caps.pcnt || caps.pidControl)};
+    if (text.includes('ext:robotMulti'))
+        caps = {...caps, robotMulti: caps.microRos === true &&
+            [caps.microRosMotion, caps.microRosSensors, caps.microRosScan].includes(true)};
+    if (text.includes('ext:robotBoard'))
+        caps = {...caps, robotBoard: caps.chassis === true && !caps.screenPanel};
     let open, output = '';
     for (const line of text.split(/(?<=\n)/)) {
         const m = line.trim().match(/^(\/\*|<!--) ext:([A-Za-z]+):(start|end) (\*\/|-->)$/);
@@ -72,7 +77,7 @@ function selectSource(text, caps) {
         }
         const [, style, key, action, close] = m;
         if ((!Object.hasOwn(macros,key) && !['robotPreview', 'robotConsole', 'microRos', 'chassis',
-            'robotAxes', 'pcnt', 'dcMotor', 'pidControl'].includes(key)) ||
+            'robotAxes', 'robotMulti', 'robotBoard', 'pcnt', 'dcMotor', 'pidControl'].includes(key)) ||
             (style === '/*') !== (close === '*/'))
             throw new Error('未知扩展标记 ' + key);
         if (action === 'start') {

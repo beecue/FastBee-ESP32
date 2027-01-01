@@ -784,7 +784,8 @@ function compiledModuleSequences(context = BUILD_CONTEXT) {
         sequences['screen-panel'] = ['screen-panel-model', 'screen-panel-geometry', 'screen-panel'];
     }
     if (capabilities.camera) sequences.camera = ['camera'];
-    if (capabilities.robotConsole) sequences.robot = ['robot'];
+    if (capabilities.robotConsole)
+        sequences.robot = capabilities.chassis || capabilities.microRos ? ['robot-axes', 'robot'] : ['robot'];
     if (capabilities.mcpConfigBridge) {
         sequences['ai-mcp'] = [];
     }

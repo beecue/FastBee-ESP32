@@ -175,7 +175,7 @@ bool validSample(Type t, const MicroRosSample& s) {
         case Type::LaserScan: {
             const auto* v = s.scan;
             if (!v || !v->ranges || v->count != 360 || !std::isfinite(v->angleMin) ||
-                !(v->angleIncrement > 0 && v->angleIncrement * 359 <= 6.284f) ||
+                !(std::abs(v->angleIncrement) > 0 && std::abs(v->angleIncrement) * 359 <= 6.284f) ||
                 !std::isfinite(v->scanTime) || !(v->scanTime > 0 && v->timeIncrement >= 0 &&
                 v->timeIncrement * 359 <= v->scanTime) || !(v->rangeMin >= 0 && v->rangeMax > v->rangeMin) ||
                 !std::isfinite(v->rangeMax)) return false;
@@ -192,8 +192,7 @@ bool validSample(Type t, const MicroRosSample& s) {
 }
 }  // namespace MicroRosValidation
 
-const char* microRosValidate(const MicroRosConfig& c) {
-    using namespace MicroRosValidation;
+const char* MicroRosValidation::endpoint(const MicroRosConfig& c) {
 #if FASTBEE_ENABLE_MICRO_ROS_UDP
     if (!present(c.host) || !c.port || (!ipv4(c.host) && !hostname(c.host))) return "invalid-agent";
 #else
@@ -201,12 +200,21 @@ const char* microRosValidate(const MicroRosConfig& c) {
 #endif
     if (!present(c.node) || !path(c.node, false) || !present(c.nameSpace) || c.nameSpace[0] != '/' ||
         (c.nameSpace[1] && !path(c.nameSpace + 1, true)) || c.domain > 101) return "invalid-node";
-    if (!c.count || c.count > 8) return "mapping-count";
+    return nullptr;
+}
+
+const char* microRosValidate(const MicroRosConfig& c) {
+    if (const char* error = MicroRosValidation::endpoint(c)) return error;
+    return MicroRosValidation::mappings(c, false);
+}
+
+const char* MicroRosValidation::mappings(const MicroRosConfig& c, bool draft) {
+    if (!c.count || c.count > MicroRosConfig::capacity) return "mapping-count";
     unsigned pubs = 0, subs = 0, rate = 0, bandwidth = 0, scans = 0;
     bool standard = false;
     for (uint8_t i = 0; i < c.count; ++i) {
         const auto& m = c.mappings[i];
-#if defined(FASTBEE_ROS_STANDALONE_RAM_MB)
+#if FASTBEE_ROS_PUBLISH_ONLY
         if (m.subscribe) return "telemetry-only";
 #endif
         char a[112], b[112];
@@ -225,7 +233,7 @@ const char* microRosValidate(const MicroRosConfig& c) {
         standard |= stamped(m.type) || m.type == Type::Twist;
         if (!m.hz || m.hz > (scan || length <= 4 ? 10 : 20) || !m.maxAgeMs || m.maxAgeMs > 5000)
             return "invalid-rate-or-age";
-        if (m.type == Type::Twist && (!(m.maxSpeedMps > 0 && m.maxYawRadps > 0) ||
+        if (!draft && m.type == Type::Twist && (!(m.maxSpeedMps > 0 && m.maxYawRadps > 0) ||
             !std::isfinite(m.maxSpeedMps) || !std::isfinite(m.maxYawRadps) || m.maxAgeMs > 250))
             return "motion-limits-required";
         if (m.subscribe) {

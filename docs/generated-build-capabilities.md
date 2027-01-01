@@ -130,8 +130,8 @@ FASTBEE_ENABLE_AI 显示“未声明”不得读作设备没有 AI 助手：该�
 | 来源 | 文本 SHA256 |
 | --- | --- |
 | platformio.ini | 01ced0a822e2ce969b476e9e86dfd33f66fa39500e645a2d4bb7944c7a42e304 |
-| scripts/web-profile.js | 38c09ad15a67c5dfd20572f187d85258e4848e5374b1ee83530d338a5e1cdbb2 |
-| scripts/optional-device-features.js | 03ef401cf9524a0430dff7351720e33b57b174d22fda3b7d8821eacdfee5bd37 |
+| scripts/web-profile.js | a5e03c6eb5364516e6d265c7dab07e5c086dd3e9e4535f5307b76d86c8fc6383 |
+| scripts/optional-device-features.js | 0cc7a1847cdf7c5c3ee378a9e71ec96bb250a52f040bc121059ce5db78a42b4e |
 | scripts/product-profiles.js | c97f2e3697e8fd40ecf2c08b05102066a7e228e73dd3bc9d2a0f61fa6b56b589 |
 | scripts/generate-build-capabilities.js | 86aa3a236eee947567f58933c983d64fb62b93a8c9acc46be9245fd034523162 |
 

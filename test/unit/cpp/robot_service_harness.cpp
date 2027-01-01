@@ -2,6 +2,10 @@
 #include "robot/MotionStartup.h"
 
 #if FASTBEE_ENABLE_ROBOT_CONSOLE
+#include "robot/RobotBoard.h"
+#if FASTBEE_ENABLE_ROBOT_BATTERY || FASTBEE_ENABLE_LIDAR_MS200
+#include "robot/RobotSensorEvents.h"
+#endif
 #include "core/RuntimeFeatureManager.h"
 #include "robot/RobotAgent.h"
 #if FASTBEE_ENABLE_DC_MOTOR || FASTBEE_ENABLE_PCNT || FASTBEE_ENABLE_PID_CONTROL
@@ -22,6 +26,16 @@ class AuthManager {};
 // The service and draft/transaction implementation are linked unchanged.
 // These endpoints only record which calls crossed the service boundary.
 namespace FastBee::Robot {
+#if FASTBEE_ENABLE_PCNT
+void startRobotBoardCounter(bool) {}
+#endif
+#if FASTBEE_ENABLE_ROBOT_BATTERY || FASTBEE_ENABLE_LIDAR_MS200
+void pollRobotSensorEvents() { assert(RuntimeFeatureManager::instance().isUserEnabled("robot")); }
+#endif
+void robotBoardStatus(JsonObject out) {
+    out["board"]["registered"] = false;
+    out["board"]["reason"] = "BOARD_UNAVAILABLE";
+}
 namespace {
 constexpr uint64_t actor = 0x123456789abcdef0ULL;
 auto& flags = RuntimeFeatureManager::instance();
@@ -205,6 +219,7 @@ void acceptedOnly(const JsonDocument& result) {
 void readAndRecover() {
     disk.state = Load::Invalid;
     auto status = request(Request::Status);
+    assert(status["board"]["registered"] == false && status["board"]["reason"] == "BOARD_UNAVAILABLE");
     assert(status["reason"] == "CONFIG_INVALID" && status["available"] == false);
     assert(status["revision"].isNull() && status["canAcquire"] == false);
     request(Request::Config, nullptr, actor, "CONFIG_INVALID");
@@ -296,6 +311,8 @@ void saveAndReadBack() {
 #if FASTBEE_ENABLE_MICRO_ROS
     agentBusy = true;
     request(Request::Save, R"({"revision":0})", actor, "AGENT_BUSY");
+    request(Request::SaveAxes, R"({"revision":17})", actor, "AGENT_BUSY");
+    request(Request::SaveSensors, R"({"revision":0})", actor, "AGENT_BUSY");
     agentBusy = false;
     draft["ros"]["host"] = "192.0.2.1";
     draft["ros"]["mappings"].as<JsonArray>().add<JsonObject>();

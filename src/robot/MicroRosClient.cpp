@@ -29,7 +29,7 @@ struct Cursor {
     }
 };
 
-#if !defined(FASTBEE_ROS_STANDALONE_RAM_MB)
+#if !FASTBEE_ROS_PUBLISH_ONLY
 bool accepted(const MicroRosMapping& m, const MicroRosInput& msg) {
     if (m.type == MicroRosType::Float32) return std::isfinite(msg.scalar.f32);
     if (m.type == MicroRosType::Twist) {
@@ -71,7 +71,7 @@ struct MicroRosClient::Session {
     bool probeOnly;
     Phase phase = Phase::Waiting;
     uint8_t added = 0, next = 0;
-    Cursor cursors[8] = {};
+    Cursor cursors[MicroRosConfig::capacity] = {};
     uint32_t attemptMs = 0, delayMs = 0, backoff = 500;
     uint32_t pingMs = 0, syncMs = 0;
     bool opened = false;
@@ -85,7 +85,10 @@ MicroRosClient& microRosClient() {
 bool MicroRosClient::start(const MicroRosConfig& config, const MicroRosHooks& hooks, bool probeOnly) {
     if (session_) return false;
     status_ = {};
-    const char* error = microRosValidate(config);
+    // A reachability probe never creates entities or grants output rights.
+    // It can validate a draft before actuator limits have been commissioned.
+    const char* error = Check::endpoint(config);
+    if (!error) error = Check::mappings(config, probeOnly);
     if (!error) error = bindings(config, hooks, probeOnly);
     if (!error) {
         session_ = new (std::nothrow) Session{config, hooks, probeOnly};
@@ -209,7 +212,8 @@ void MicroRosClient::tick() {
             }
             s.pingMs = s.syncMs = Wire::now();
             s.phase = Phase::Running;
-            if (!++epoch_) ++epoch_;
+            if (epoch_ == UINT32_MAX) return failed("generation-exhausted");
+            ++epoch_;
             status_.generation = epoch_;
             status_.state = "running";
             return;
@@ -237,7 +241,7 @@ void MicroRosClient::run() {
     const auto& c = s.config;
     const auto& h = s.hooks;
     if (!Wire::poll()) return failed("poll-failed");
-#if !defined(FASTBEE_ROS_STANDALONE_RAM_MB)
+#if !FASTBEE_ROS_PUBLISH_ONLY
     // Keep-last, depth one. Drain before publishing. Never defer a rejected command.
     for (uint8_t i = 0; i < c.count; ++i) {
         const auto& m = c.mappings[i];
@@ -251,7 +255,14 @@ void MicroRosClient::run() {
         ++status_.rx;
         auto& cursor = s.cursors[i];
         const bool zero = m.type == MicroRosType::Twist && !msg.speedMps && !msg.yawRadps;
-        if ((!zero && !cursor.due(msg.receivedMs, m.hz)) || !accepted(m, msg) ||
+        if (!accepted(m, msg)) {
+#if FASTBEE_ENABLE_MICRO_ROS_MOTION
+            if (h.denied) h.denied(h.context, msg.generation);
+#endif
+            ++status_.rejected;
+            continue;
+        }
+        if ((!zero && !cursor.due(msg.receivedMs, m.hz)) ||
             !h.authorized(h.context, m, msg.generation) || Wire::now() - msg.receivedMs > m.maxAgeMs ||
             !h.input(h.context, m, msg)) {
             ++status_.rejected;

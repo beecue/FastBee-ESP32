@@ -65,6 +65,9 @@ const char* sourceName(OC::Source source) {
         case OC::Source::Mqtt: return "mqtt";
         case OC::Source::Http: return "http";
         case OC::Source::Screen: return "screen";
+#if FASTBEE_ENABLE_MICRO_ROS_MOTION
+        case OC::Source::Ros: return "ros";
+#endif
         default: return "none";
     }
 }

@@ -2,6 +2,9 @@
 
 #if FASTBEE_ENABLE_DC_MOTOR || FASTBEE_ENABLE_PCNT || FASTBEE_ENABLE_PID_CONTROL
 #include "robot/RobotAxes.h"
+#if FASTBEE_ENABLE_ROBOT_BATTERY
+#include "robot/RobotSensors.h"
+#endif
 #if FASTBEE_ENABLE_CHASSIS
 #include "robot/RobotAux.h"
 #include "robot/RobotMotion.h"
@@ -287,6 +290,9 @@ struct Session
 
     bool current(uint64_t now, [[maybe_unused]] bool writing = false) const {
         if (board.kind != admittedKind) return false;
+#if FASTBEE_ENABLE_ROBOT_BATTERY
+        if ((writing || sequence) && admittedKind != Kind::Counter && !robotBatteryMotionAllowed()) return false;
+#endif
 #if FASTBEE_ENABLE_PID_CONTROL
 #if FASTBEE_ENABLE_CHASSIS && FASTBEE_ENABLE_MOTOR_CLOSED_LOOP
         if (jog) {
@@ -310,6 +316,9 @@ struct Session
             revokeRobotAxes();
             return "AXIS_TARGET_REJECTED";
         };
+#if FASTBEE_ENABLE_ROBOT_BATTERY
+        if (!robotBatteryMotionAllowed()) return reject();
+#endif
         if (stamp > now || now - stamp >= board.commandTimeoutUs || !std::isfinite(value) ||
             (!sequence && !stopped)) return reject();
         bool accepted = false;

@@ -46,7 +46,8 @@ assert.throws(() => capabilitiesFromBuildFlags(unprofiledBleFlags, 'synthetic-bl
     /设备扩展要求独立通用板/);
 
 function robotCase(mode = 'preview') {
-    const ros = mode === 'telemetry' || mode === 'plus';
+    const kit = mode === 'udp' || mode === 'serial';
+    const ros = mode === 'telemetry' || mode === 'plus' || kit;
     const environment = ros ? 'esp32s3-F16R8' : 'esp32s3-F8R0';
     const { plan } = require('./configure-build-features');
     const { resolveBuildFlagsFromIni, PLATFORMIO_INI } = require('./web-profile');
@@ -55,13 +56,15 @@ function robotCase(mode = 'preview') {
     const local = 'dcMotor,pcnt,pidControl,motorClosedLoop,chassis,odometry';
     const telemetry = 'microRos,microRosUdp,microRosScalar';
     const plus = local + ',imuIcm42670p,robotBattery,lidarMs200,lidarFullScan,' + telemetry + ',microRosOdometry';
-    const options = ros ? ['--robot-dev', '--on', mode === 'plus' ? plus : telemetry] :
+    const options = kit ? ['--robot-dev', '--robot-kit', mode] : ros ? ['--robot-dev', '--on', mode === 'plus' ? plus : telemetry] :
         ['--on', mode === 'preview' ? 'robotPreview' : local];
-    const preview = plan(product, [environment, ...options]).text;
+    const preview = plan(kit ? original : product, [environment, ...options]).text;
     return { environment, buildFlags: resolveBuildFlagsFromIni(preview, environment).buildFlags,
         expected: {robotPreview: true, modbus: true, logViewer: false,
             ...(mode === 'preview' ? {} : {robotConsole: true, [ros ? 'microRos' : 'chassis']: true}),
-            ...(mode === 'plus' ? {chassis: true, lidarFullScan: true, microRosOdometry: true} : {})},
+            ...(mode === 'plus' || mode === 'udp' ? {chassis: true, lidarFullScan: true, microRosOdometry: true} : {}),
+            ...(kit ? {chassis: true, screenPanel: false, microRosSensors: true, microRosMotion: true,
+                [mode === 'udp' ? 'microRosScan' : 'microRosSerial']: true} : {})},
         expectedRequestConcurrency: ros ? 2 : 1 };
 }
 
@@ -70,6 +73,8 @@ const CASES = [
     robotCase('local'),
     robotCase('telemetry'),
     robotCase('plus'),
+    robotCase('udp'),
+    robotCase('serial'),
     {
         environment: 'esp32s3-F16R8',
         expected: { ota: true, irRemote: true, rfLearn: true,
@@ -345,8 +350,10 @@ function verifyCase({ environment, expected, buildFlags, expectedRequestConcurre
 
     const peripheralHtml = readGzipText('pages/peripheral.html');
     const bindings = peripheralHtml.indexOf('id="robot-axes"');
-    assert.strictEqual(bindings >= 0, shouldIncludeAsset('js/modules/robot-axes.js', context),
-        environment + ': robot bindings and lazy module must be selected together');
+    const hasAxes = ['dcMotor', 'pcnt', 'pidControl'].some(key => manifest.compiledCapabilities[key]);
+    assert.strictEqual(bindings >= 0, hasAxes, environment + ': robot axes require a compiled driver');
+    assert.strictEqual(shouldIncludeAsset('js/modules/robot-axes.js', context),
+        hasAxes || !!manifest.compiledCapabilities.microRos, environment + ': console setup module');
     if (bindings >= 0) {
         const list = peripheralHtml.indexOf('id="periph-pagination"');
         const nextPage = peripheralHtml.indexOf('id="periph-exec-page"');
@@ -506,7 +513,8 @@ function verifyCase({ environment, expected, buildFlags, expectedRequestConcurre
     assert.strictEqual(readGzipText('index.html').includes('data-page="robot"'), robot);
     const consoleEnabled = manifest.compiledCapabilities.robotConsole === true;
     assert.strictEqual(chunk3.includes('loadRobotPage'), consoleEnabled);
-    assert.deepStrictEqual(moduleSequences.robot, consoleEnabled ? ['robot'] : undefined);
+    const setup = manifest.compiledCapabilities.chassis || manifest.compiledCapabilities.microRos;
+    assert.deepStrictEqual(moduleSequences.robot, consoleEnabled ? setup ? ['robot-axes', 'robot'] : ['robot'] : undefined);
     assert(!fs.existsSync(path.join(WWW_DIR, 'pages/robot-console.html.gz')));
     if (consoleEnabled) {
         const html = readGzipText('pages/robot.html');
@@ -539,8 +547,14 @@ function verifyCase({ environment, expected, buildFlags, expectedRequestConcurre
         }
         if (shouldIncludeAsset('js/modules/robot-axes.js', context)) {
             vm.runInContext(readGzipText('js/modules/robot-axes.js'), sandbox);
-            assert.strictEqual(typeof modules.get('robot-axes')?.openRobotAxes, 'function');
-            assert.strictEqual(typeof hooks.get('robot-axes'), 'function');
+            const config = modules.get('robot-axes');
+            const c = manifest.compiledCapabilities;
+            assert.strictEqual(typeof config.openRobotAxes === 'function', hasAxes);
+            assert.strictEqual(typeof hooks.get('robot-axes') === 'function', hasAxes);
+            assert.strictEqual(typeof config.robotBoard === 'function', !!c.chassis && !c.screenPanel);
+            assert.strictEqual(typeof config.robotProtocol === 'function', !!c.microRos);
+            assert.strictEqual(typeof config.robotTopicPlan === 'function',
+                !!(c.microRos && (c.microRosSensors || c.microRosMotion || c.microRosScan)));
         }
     } else if (robot) {
         const html = readGzipText('pages/robot.html');

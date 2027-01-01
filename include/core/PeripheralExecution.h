@@ -172,7 +172,9 @@ enum class EventType : uint8_t {
     EVENT_IR_CODE_RECEIVED = 125,        // 红外编码接收（data 包含协议+编码值）
 
     // RF 遥控事件 (130-134) - 433MHz OOK 信号接收事件
-    EVENT_RF_CODE_RECEIVED = 130         // RF编码接收（data 包含编码+位长+脉宽）
+    EVENT_RF_CODE_RECEIVED = 130,        // RF编码接收（data 包含编码+位长+脉宽）
+    EVENT_ROBOT_BATTERY_LOW = 135,       // 机器人电池欠压
+    EVENT_ROBOT_LIDAR_NEAR = 136         // MS200 指定扇区近距告警
 };
 
 // 触发事件定义结构体

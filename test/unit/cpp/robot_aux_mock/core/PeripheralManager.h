@@ -49,8 +49,12 @@ public:
     bool beginOrdinaryControl(FastBee::OrdinaryControl::Source source, uint64_t actor,
         uint32_t hold, bool force, uint64_t previous, const String& review, uint32_t epoch,
         const FastBee::UartEventOrigin&, Context& ctx) {
-        assert(source == FastBee::OrdinaryControl::Source::Http && actor == 7);
-        assert(hold > 1000 && !force && !previous && !review.length() && FastBee::SensorConfigEpoch::matches(epoch));
+#if FASTBEE_ENABLE_MICRO_ROS_MOTION
+        assert(source == FastBee::OrdinaryControl::Source::Ros && actor == 7 && !hold);
+#else
+        assert(source == FastBee::OrdinaryControl::Source::Http && actor == 7 && hold > 1000);
+#endif
+        assert(!force && !previous && !review.length() && FastBee::SensorConfigEpoch::matches(epoch));
         ctx.request.actor = {source, actor};
         ctx.request.operation = ++next;
         if (attachOnBegin >= 0) runtime[attachOnBegin].state.servo.signalAttached = true;
