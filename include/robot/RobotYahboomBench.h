@@ -145,6 +145,84 @@ public:
     }
 };
 
+// One permanent BSP instance, never inferred from the build target. The
+// worksheet is copied so later edits cannot change the staged topology.
+class FourMotorFactory final {
+    const FourMotorCandidate wiring;
+    FourMotorBench bench;
+    bool bound = false, sampling = false;
+    uint8_t opened = 0;
+public:
+    // These ports acquire read-only observers. They must never initialize
+    // power or claim drive outputs. An unsuccessful open may need cleanup.
+    enum class Port : uint8_t { Safety, Counters, Sensors, Battery, Agent };
+    struct Observers {
+        virtual bool open(Port port) = 0;
+        virtual bool sample(FourMotorBench::Sample& frame) = 0;
+        virtual bool close(Port port) = 0;
+        virtual ~Observers() = default;
+    };
+private:
+    Observers* current = nullptr;
+    const RobotBoardIdentity expected;
+    bool identity() const {
+        const auto& p = bench.board();
+        RobotBoardIdentity seen{};
+        const auto* mac = p.factoryMac;
+        return !(mac[0] & 1) && (mac[0] | mac[1] | mac[2] | mac[3] | mac[4] | mac[5]) &&
+               p.observe && p.observe(seen) && expected.kind == p.commissioned.kind &&
+               seen.kind == expected.kind && expected.wiringReview && seen.wiringReview == expected.wiringReview &&
+               seen.flashLines == expected.flashLines && seen.psramLines == expected.psramLines &&
+               expected.flashLines == p.commissioned.flashLines && expected.psramLines == p.commissioned.psramLines &&
+               !std::strncmp(expected.pcbRevision, p.commissioned.pcbRevision, sizeof(expected.pcbRevision)) &&
+               !std::strncmp(seen.pcbRevision, expected.pcbRevision, sizeof(expected.pcbRevision));
+    }
+public:
+    FourMotorFactory(const FourMotorCandidate& worksheet, const RobotBoardProfile& ports,
+                     RobotMotionAuthority& authority, RobotAuxInterlock& safety)
+        : wiring(worksheet), bench(wiring, ports, authority, safety), expected(ports.commissioned) {}
+    // Only for the existing localRobotBoardProfile hook. The normal registrar
+    // still checks eFuse, capacities and quarantine before any installation.
+    const RobotBoardProfile* startup() & {
+        if (current || bound || !identity()) return nullptr;
+        bound = true;
+        return &bench.board();
+    }
+    bool pending() const { return current && !sampling; }
+    bool close() {
+        sampling = false;
+        while (opened) {
+            if (!current->close(static_cast<Port>(opened - 1))) return false;
+            --opened;
+        }
+        current = nullptr;
+        return true;
+    }
+    bool begin(Observers& ports) {
+        if (current || bound || !identity() || std::strcmp(wiring.inspect(), "AUX_YAHBOOM_N4R2_UNVERIFIED"))
+            return false;
+        current = &ports;
+        while (opened <= static_cast<unsigned>(Port::Agent)) {
+            const auto port = static_cast<Port>(opened++);
+            if (!ports.open(port)) {
+                close();
+                return false;
+            }
+        }
+        sampling = true;
+        return true;
+    }
+    bool poll(uint32_t now, uint32_t reserve, uint32_t block) {
+        if (!sampling) return false;
+        FourMotorBench::Sample frame{};
+        if (!current->sample(frame)) frame = {};
+        if (!bench.inspect(frame, now, reserve, block)) return true;
+        close();
+        return false;
+    }
+    const FourMotorBench& diagnostics() const { return bench; }
+};
+
 // Fit wheel geometry and measure closed-loop step response from independent
 // recorded traces only. No duty command, coefficient write or persistence.
 struct FourWheelDiagnosis {
@@ -162,6 +240,43 @@ struct FourWheelDiagnosis {
         uint32_t settledMs = 0;
     } wheels[4]{};
     float trackMm = 0;
+    // Separate, constant-duty open-loop recordings only. Suggest normalized
+    // PI gains (rpm error / target magnitude, output in duty fractions).
+    // Never directly usable as a firmware PID configuration. Reject a poor
+    // first-order fit or a model that clips in the bounded replay.
+    struct Proposal { float kp = 0, kiPerSecond = 0, finalError = 0; };
+    static bool suggest(const Trace& t, Proposal& output) {
+        output = {};
+        const float speed = std::fabs(t.targetRpm);
+        const float duty = std::abs(int(t.duty[0])) / 1000.f;
+        const auto dt = t.stampMs[1] - t.stampMs[0];
+        if (!(speed >= 1 && speed <= 500 && duty >= .05f && duty <= .8f &&
+              t.targetRpm * t.duty[0] > 0 && dt >= 5 && dt <= 100)) return false;
+        float x[10]{};
+        for (unsigned i = 0; i < 10; ++i) {
+            x[i] = t.rpm[i] / t.targetRpm;
+            if (t.duty[i] != t.duty[0] || t.stampMs[i] - t.stampMs[0] != dt * i ||
+                !(x[i] >= 0 && x[i] <= 1.05f) || (i && x[i] < x[i-1] - .02f)) return false;
+        }
+        if (x[0] > .02f || x[9] < .95f || x[9] - x[7] > .05f) return false;
+        const float a = 1 - x[1];
+        if (!(a >= .1f && a <= .7f)) return false;
+        for (unsigned i = 1; i < 10; ++i)
+            if (std::fabs(a * x[i-1] + 1 - a - x[i]) > .06f) return false;
+        // Discrete pole cancellation with desired closed-loop pole 0.8.
+        const float gain = duty * .2f / (1 - a);
+        float y = 0, integral = 0;
+        for (unsigned j = 0; j < 40; ++j) {
+            integral += (1 - y) * gain * (1 - a);
+            const float u = gain * a * (1 - y) + integral;
+            if (!(u >= 0 && u < .95f)) return false;
+            y = a * y + (1 - a) * u / duty;
+            if (!(y >= 0 && y <= 1.05f)) return false;
+        }
+        if (std::fabs(y - 1) > .02f) return false;
+        output = {gain * a, gain * (1 - a) * 1000 / dt, std::fabs(y - 1)};
+        return true;
+    }
     bool evaluate(const Trace (&traces)[4], float travelMm, float spinRad) {
         *this = {};
         if (!(travelMm >= 100 && travelMm <= 10000 && spinRad >= 1 && spinRad <= 20)) return false;

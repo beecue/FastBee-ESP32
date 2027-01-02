@@ -10,6 +10,33 @@ static void benchChecks(Yahboom::FourMotorCandidate& worksheet, RobotBoardProfil
     board.ros = &local;
     board.serial = &port;
     board.verifySensor = [](const char*, const PeripheralConfig&, uint8_t, const PeripheralConfig*) { return false; };
+    using Factory = Yahboom::FourMotorFactory;
+    using Port = Factory::Port;
+    struct Simulation final : Factory::Observers {
+        Bench::Sample sampleData{};
+        unsigned active = 0, fail = 2;
+        bool release = false, online = true;
+        bool open(Port p) override {
+            assert(active == unsigned(p));
+            return active++ != fail;
+        }
+        bool sample(Bench::Sample& out) override {
+            assert(active == 5);
+            out = sampleData;
+            return online;
+        }
+        bool close(Port p) override {
+            assert(active == unsigned(p) + 1);
+            if (!release) return false;
+            --active;
+            return true;
+        }
+    } sim;
+    static Factory factory(worksheet, board, local, local);
+    auto other = board;
+    std::strcpy(other.commissioned.pcbRevision, "YB-EET01-V1.0");
+    Factory wrong(worksheet, other, local, local);
+    assert(!wrong.startup() && !wrong.begin(sim));
     static Bench bench(worksheet, board, local, local);
     board = bench.board();
     assert(board.chassis && board.chassis->authority == &local && !board.chassis->board->approval);
@@ -35,6 +62,21 @@ static void benchChecks(Yahboom::FourMotorCandidate& worksheet, RobotBoardProfil
     s.gateId = 42;
     s.inhibited = s.deadline = s.resetInput = s.imu = s.lidar = s.agent = true;
     assert(!scan(100) && !scan(101) && !bench.recent(2));
+    assert(!factory.begin(sim) && sim.active == 3 && factory.pending());
+    assert(!factory.begin(sim) && !factory.startup() && !factory.poll(100, 1, 1));
+    sim.release = true;
+    assert(factory.close() && !sim.active && !factory.pending());
+    for (sim.fail = 0; sim.fail < 5; ++sim.fail) assert(!factory.begin(sim) && !sim.active);
+    sim.sampleData = s;
+    assert(factory.begin(sim) && factory.poll(100, 32768, 16384));
+    sim.online = false;
+    assert(!factory.poll(101, 32768, 16384) && !sim.active && factory.diagnostics().seenFaults());
+    sim.online = true;
+    assert(factory.begin(sim) && factory.poll(102, 32768, 16384) && factory.close());
+    const auto* assembledProfile = factory.startup();
+    assert(assembledProfile && !factory.startup() && !factory.begin(sim));
+    assert(assembledProfile->yahboom != &worksheet);
+    board = *assembledProfile; // This is the profile subsequently passed through the real registrar.
     // A rollback also puts each independent sample timestamp in the future.
     assert(scan(99) == (Bench::Clock | Bench::Power | Bench::Sensors | Bench::Agent));
     assert(scan(100) == Bench::Clock); // Valid samples, still behind the last accepted clock.
@@ -86,4 +128,21 @@ static void benchChecks(Yahboom::FourMotorCandidate& worksheet, RobotBoardProfil
     assert(diagnosis.wheels[0].faults & D::Stall);
     assert(diagnosis.wheels[2].faults & D::Geometry);
     assert(diagnosis.wheels[3].faults & D::Input);
+    D::Trace step{};
+    D::Proposal pi{};
+    step.targetRpm = -100;
+    for (unsigned i = 0; i < 10; ++i) {
+        step.stampMs[i] = 0xffffffd0u + i*20;
+        step.duty[i] = -400;
+        step.rpm[i] = -100.f * (1 - 1.f / (1u << i));
+    }
+    assert(D::suggest(step, pi) && std::fabs(pi.kp - .08f) < .0001f &&
+           std::fabs(pi.kiPerSecond - 4) < .001f && pi.finalError < .001f);
+    step.duty[3]++;
+    assert(!D::suggest(step, pi) && !pi.kp && !pi.kiPerSecond);
+    step.duty[3]--;
+    step.rpm[4] = NAN;
+    assert(!D::suggest(step, pi));
+    step.rpm[4] = -60;
+    assert(!D::suggest(step, pi));
 }

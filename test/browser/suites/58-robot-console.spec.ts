@@ -928,6 +928,40 @@ test('WEB-UX-ROBOT-130 四轮对照只显示参考与草案，容量匹配不能
   expect(await posts(page)).toEqual([]);
 });
 
+test('WEB-UX-ROBOT-145 导入逐轮清单只生成草案，不能替换未保存内容或沿用旧修订', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 740 });
+  await open(page, { empty: true, status: { capabilities: { chassis: true, maxWheels: 4 } } });
+  await view(page, 'manage');
+  await page.click('#rb-board > summary');
+  await page.click('#rb-board details > summary');
+  const panel = page.locator('#rb-board');
+  const sheet = panel.locator('textarea');
+  const use = panel.getByRole('button', { name: '填入底盘草案' });
+  const body = '60 170 0.2\nfl a +\nrl b -\nfr c +\nrr d -';
+  for (const invalid of [body.replace('b -', 'a -'), body.replace('d -', 'd'), body.replace('60', '1e9')]) {
+    await sheet.fill(invalid);
+    await use.click();
+    await expect(page.locator('#rb-model')).toHaveValue('none');
+  }
+  await sheet.fill(body);
+  await use.click();
+  await expect(page.locator('#rb-model')).toHaveValue('diff4');
+  await expect(page.locator('#rb-wheels [data-field=reversed]').nth(1)).toHaveValue('true');
+  await expect(use).toBeDisabled();
+  await expect(page.locator('#rb-save')).toBeDisabled();
+  await sheet.fill('');
+  await panel.getByRole('button', { name: '从表单提取' }).click();
+  await expect(sheet).toHaveValue(body);
+  expect(await panel.evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
+  expect(await posts(page)).toEqual([]);
+  await page.click('#rb-check');
+  await expect(page.locator('#rb-result')).toContainText('预检通过');
+  await page.click('#rb-save');
+  await expect(page.locator('#rb-result')).toContainText('已保存并回读');
+  await expect(sheet).toHaveValue('');
+  expect(await actions(page)).toEqual([]);
+});
+
 test('WEB-UX-ROBOT-131 三发四收逐行填草案，预检只送变更分支，保存后回读无控制动作', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 740 });
   await open(page, { microRos: true, multi: true, status: integratedStatus });

@@ -242,10 +242,66 @@
     /* ext:chassis:end */
 
     /* ext:robotBoard:start */
-    // Compare against the board service's reference. No pin, polarity, ID or
-    // measurement from this read-only panel is copied into an editable field.
-    methods.robotBoard = function (s, {rows, fields, fresh, output, reason, same, canUndo, undo}) {
-        const box = s.el('board'), note = add(box, 'p'), list = add(box, 'dl');
+    // Only the operator's worksheet can supply a binding. Never infer a
+    // direction, ID, pin or dimension from the unverified board reference.
+    methods.robotBoard = function (s, {rows, fields, fresh, output, reason, same, canUndo, undo, changed, canDraft}) {
+        const box = s.el('board');
+        const sheet = add(box, 'details');
+        add(sheet, 'summary', '整车向导 · 两轮 / 四轮差速');
+        add(sheet, 'p', '① 在外设页配置电机和编码器。首行填轮径、轮距（mm）和限速（m/s），空格分隔。' +
+            '每轮一行，填电机 ID、编码器 ID 和方向（+ 或 -）。两轮按左、右，四轮按左前、左后、右前、右后。');
+        const text = add(add(sheet, 'label', '底盘清单'), 'textarea');
+        text.rows = 5;
+        text.maxLength = 384;
+        text.cols = 15;
+        const bar = add(sheet, 'div');
+        bar.className = 'rb-line';
+        const copy = add(bar, 'button', '从表单提取');
+        const use = add(bar, 'button', '填入底盘草案');
+        copy.type = use.type = 'button';
+        copy.className = use.className = 'fb-btn fb-btn-sm';
+        const hint = add(sheet, 'p');
+        hint.role = 'status';
+        text.oninput = () => output(hint, '');
+        add(sheet, 'p', '② 核对轮序、方向和 PCNT。③ 单独预检感知外设。④ 按需配置 Agent 和话题。' +
+            '⑤ 在表单预检，再核对差异并保存回读。清单不含接线、标定和授权。');
+        let base;
+        copy.onclick = () => {
+            if (!fresh(s) || s.view !== 'manage' || !s.config) return;
+            if (text.value.trim()) return output(hint, '请先清空清单');
+            try {
+                const draft = {};
+                s.motion.read(draft);
+                const d = draft.drive;
+                if (!d.wheels.length) throw {reason: '请核对底盘和轮数'};
+                text.value = [[d.diameterMm, d.trackMm, d.maxSpeedMps].join(' '),
+                    ...d.wheels.map(w => [w.motor, w.encoder, w.reversed ? '-' : '+'].join(' '))].join('\n');
+                output(hint, '仅含当前表单，未验证实物');
+            } catch (e) { output(hint, e.reason || '请重新预检'); }
+        };
+        use.onclick = () => {
+            if (base !== s.config || !canDraft() || !fresh(s) || !box.open || !sheet.open) return;
+            try {
+                const bad = {reason: '请核对清单行数、参数和每轮方向'};
+                if (text.value.length > text.maxLength) throw bad;
+                const [dims, ...entries] = text.value.trim().split('\n').map(line => line.trim().split(/\s+/));
+                if (![2, 4].includes(entries.length) || ![2, 4].includes(s.caps.maxWheels) ||
+                    entries.length > s.caps.maxWheels ||
+                    dims.length !== 3 || dims.some(v => !/^\d+(?:\.\d+)?$/.test(v))) throw bad;
+                const [diameterMm, trackMm, maxSpeedMps] = dims.map(Number);
+                const drive = {model: 'diff' + entries.length, diameterMm, trackMm, maxSpeedMps,
+                    wheels: entries.map(entry => {
+                        const [motor, encoder, dir] = entry;
+                        if (entry.length !== 3 || !['+', '-'].includes(dir)) throw bad;
+                        return {motor, encoder, reversed: dir === '-'};
+                    })};
+                if (same(s.config.drive, drive)) throw {reason: '配置没有变化'};
+                s.motion.fill({drive});
+                changed(s);
+                output(hint, '草案未保存，请逐轮核对方向');
+            } catch (e) { output(hint, e.reason || '请重新预检'); }
+        };
+        const note = add(box, 'p'), list = add(box, 'dl');
         const guide = add(box, 'div');
         guide.className = 'rb-line';
         // These steps only reveal the existing controls. In particular they
@@ -277,7 +333,13 @@
         const update = () => {
             const b = fresh(s) && s.status.board, ref = b?.yahboom;
             box.hidden = !s.caps.chassis;
+            if (base !== s.config || !fresh(s) || s.view !== 'manage' || box.hidden) {
+                text.value = '';
+                output(hint, '');
+                base = s.config;
+            }
             if (!box.open || s.view !== 'manage' || box.hidden) return;
+            use.disabled = !canDraft();
             sense.hidden = !(s.caps.battery || s.caps.imu || s.caps.lidar);
             back.hidden = !s.previous;
             back.disabled = !canUndo();

@@ -162,6 +162,44 @@ static void ble() {
     assert(!radio.attach(7, link) && !radio.stopGap() && radio.gap(event));
     ++o.generation;
     assert(radio.attach(7, link) && radio.gap(event) && radio.retire() && radio.hostStopped());
+    struct Host final : RobotBleSession::Host {
+        uint32_t epoch = 0;
+        bool init = false, start = false, drained = true;
+        bool initialize(uint32_t n) override { assert(n > epoch); epoch = n; return init; }
+        bool run(uint32_t n) override { assert(n == epoch); return start; }
+        bool shutdown(uint32_t n) override { assert(n == epoch); return drained; }
+    } host;
+    auto& session = RobotBleSession::instance();
+    assert(!session.start(host) && radio.cold());
+    host.init = true;
+    failed = true;
+    assert(!session.start(host) && radio.cold());
+    failed = false;
+    assert(!session.start(host) && radio.cold());
+    host.start = true;
+    const auto epoch = session.start(host);
+    assert(epoch && !session.start(host) && !session.attach(epoch-1, 7, link));
+    ++o.generation;
+    o.sampledMs = uint32_t(testMicros / 1000);
+    assert(session.attach(epoch, 7, link) && !session.attach(epoch, 7, link));
+    packet[1] = 1;
+    packet[2] = uint8_t(o.generation);
+    assert(!push(7) && session.poll(epoch).action == Action::Drive);
+    host.drained = false;
+    testMicros += 51000;
+    assert(session.poll(epoch).action == Action::Idle);
+    assert(session.pending() && !session.start(host) && push(7));
+    host.drained = true;
+    assert(session.stop() && !session.pending() && radio.cold());
+    const auto next = session.start(host);
+    ++o.generation;
+    o.sampledMs = uint32_t(testMicros / 1000);
+    assert(next > epoch && session.attach(next, 7, link));
+    assert(!session.gap(epoch, event) && radio.active());
+    link.clean = false;
+    assert(!session.gap(next, event) && session.pending());
+    link.clean = true;
+    assert(session.stop() && session.stop() && radio.cold());
 #endif
 }
 

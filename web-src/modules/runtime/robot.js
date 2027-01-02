@@ -1564,9 +1564,10 @@
         s.geometry = geometryWizard(s, on);
         /* ext:chassis:end */
         /* ext:robotBoard:start */
-        const canUndo = () => s.previous && s.view === 'manage' && !s.dirty && !s.sensors.dirty() &&
+        const canDraft = () => s.view === 'manage' && !s.dirty && !s.sensors.dirty() &&
             developer() && editable(s);
-        s.board = AppState.robotBoard(s, {rows, fields, fresh, output, reason, same, canUndo, undo() {
+        const canUndo = () => s.previous && canDraft();
+        s.board = AppState.robotBoard(s, {rows, fields, fresh, output, reason, same, canUndo, changed, canDraft, undo() {
             if (!canUndo()) return;
             const old = s.previous;
             s.previous = null;

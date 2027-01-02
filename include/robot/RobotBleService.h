@@ -104,6 +104,8 @@ public:
         static RobotBleService service;
         return service;
     }
+    bool cold() const { return state == State::Cold; }
+    bool active() const { return state == State::Registered && preview.state() == Candidate::State::Active; }
     // After nimble_port_init and before host run. A partially registered
     // service consumes host resources until the owner tears down that host.
     bool install() {
@@ -211,6 +213,88 @@ public:
         statusHandle = 0;
         terminating = UINT16_MAX;
         state = State::Cold;
+        return true;
+    }
+};
+
+// Single owner, serialized by the host queue. The host owns radio policy,
+// secure pairing and callback draining. Epochs disambiguate reused GAP IDs.
+class RobotBleSession final {
+public:
+    struct Host {
+        virtual bool initialize(uint32_t epoch) = 0;
+        virtual bool run(uint32_t epoch) = 0;
+        // Idempotent. Report true only once the last callback has drained.
+        virtual bool shutdown(uint32_t epoch) = 0;
+        virtual ~Host() = default;
+    };
+private:
+    RobotBleService& service = RobotBleService::instance();
+    Host* host = nullptr;
+    uint32_t serial = 0, started = 0, last = 0;
+    bool running = false, bound = false, installed = false;
+    RobotBleSession() = default;
+    bool timely(uint32_t epoch) {
+        if (!running || serial != epoch) return false;
+        const auto now = uint32_t(esp_timer_get_time() / 1000);
+        if (now - last > 50 || now - started >= 30000) {
+            stop();
+            return false;
+        }
+        return true;
+    }
+public:
+    RobotBleSession(const RobotBleSession&) = delete;
+    RobotBleSession& operator=(const RobotBleSession&) = delete;
+    static RobotBleSession& instance() {
+        static RobotBleSession session;
+        return session;
+    }
+    bool pending() const { return host && !running; }
+    uint32_t start(Host& owner) {
+        if (host || serial == UINT32_MAX || !service.cold()) return 0;
+        host = &owner;
+        ++serial;
+        if (owner.initialize(serial)) {
+            installed = true;
+            if (service.install() && owner.run(serial)) {
+                started = last = uint32_t(esp_timer_get_time() / 1000);
+                running = true;
+                return serial;
+            }
+        }
+        stop();
+        return 0;
+    }
+    bool attach(uint32_t epoch, uint16_t handle, RobotBleCandidate::Link& link) {
+        if (!timely(epoch) || bound) return false;
+        bound = service.attach(handle, link);
+        if (!bound) stop();
+        return bound;
+    }
+    bool gap(uint32_t epoch, const ble_gap_event& event) {
+        if (!timely(epoch) || !bound) return false;
+        const bool consumed = service.gap(event);
+        if (!service.active()) stop();
+        return consumed;
+    }
+    RobotBleCandidate::Preview poll(uint32_t epoch) {
+        if (!timely(epoch)) return {};
+        last = uint32_t(esp_timer_get_time() / 1000);
+        if (!bound) return {};
+        auto result = service.poll();
+        if (service.active()) return result;
+        stop();
+        return {};
+    }
+    bool stop() {
+        if (!host) return true;
+        running = bound = false;
+        if (installed && !service.retire()) return false;
+        if (!host->shutdown(serial)) return false;
+        if (installed && !service.hostStopped()) return false;
+        installed = false;
+        host = nullptr;
         return true;
     }
 };
