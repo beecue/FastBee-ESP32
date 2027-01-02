@@ -2,9 +2,32 @@
 
 #include <Arduino.h>
 #include <ArduinoJson.h>
+#include "screen/DesktopEditor.h"
 #include <array>
+#include <atomic>
+#include <memory>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
+
+// Non-owning slices of one allocation. Only the snapshot owns the arena.
+// Page/card references are valid until a successful layout rebuild.
+template <typename T, size_t Max>
+struct ScreenPanelSlice {
+    T* values = nullptr;
+    size_t count = 0;
+    T& operator[](size_t i) { return values[i]; }
+    const T& operator[](size_t i) const { return values[i]; }
+    size_t size() const { return count; }
+    const T* data() const { return values; }
+};
+
+struct ScreenPanelStorage {
+    struct Free {
+        void operator()(void* memory) const;
+    };
+    std::unique_ptr<void, Free> arena;
+    size_t bytes = 0;
+};
 
 enum class ScreenCardKind : uint8_t {
     DATA = 0,
@@ -75,7 +98,22 @@ struct ScreenPanelBarValue {
     uint32_t updatedMs = 0;
 };
 
+// Resolved only when the layout revision changes. A separate mask keeps black
+// and white available as ordinary colors without allocating any strings.
+struct ScreenPanelPalette {
+    enum : uint8_t { BACKGROUND = 1, CARD = 2, TEXT = 4, ACCENT = 8 };
+    uint16_t background = 0, card = 0, text = 0, accent = 0;
+    uint8_t mask = 0;
+};
+
+struct ScreenPanelPixelArt {
+    uint16_t rows[16]{};
+    bool visible = false;
+};
+
 struct ScreenPanelPageSnapshot {
+    ScreenPanelPalette palette{};
+    ScreenPanelPixelArt pixelArt{};
     char id[41]{};
     char title[65]{};
     char layoutId[25]{};
@@ -85,10 +123,16 @@ struct ScreenPanelPageSnapshot {
     uint16_t logicalHeight = 480;
     uint16_t firstCard = 0;
     uint8_t cardCount = 0;
+    bool canvas = false;
     uint16_t rotation = 0;
 };
 
 struct ScreenPanelCardSnapshot {
+    ScreenPanelPalette palette{};
+    ScreenPanelPixelArt pixelArt{};
+    uint16_t highColor = 0;
+    float highAt = 0;
+    bool hasHighColor = false;
     char id[41]{};
     char pageId[41]{};
     char targetPageId[41]{};
@@ -118,6 +162,7 @@ struct ScreenPanelCardSnapshot {
     char error[97]{};
     char historyError[97]{};
     char weatherCondition[25]{};
+    char weatherDescription[32]{};
     char weatherReason[32]{};
     char weatherCity[49]{};
     ScreenCardKind kind = ScreenCardKind::DATA;
@@ -140,8 +185,8 @@ struct ScreenPanelCardSnapshot {
     uint8_t historyCount = 0;
     uint8_t seriesCount = 0;
     uint8_t precision = 1;
-    std::array<ScreenPanelHistoryPoint, 10> history{};
-    std::array<ScreenPanelBarValue, 4> series{};
+    ScreenPanelSlice<ScreenPanelHistoryPoint, 10> history{};
+    ScreenPanelSlice<ScreenPanelBarValue, 4> series{};
 };
 
 struct ScreenPanelSnapshot {
@@ -158,13 +203,18 @@ struct ScreenPanelSnapshot {
     uint8_t pageCount = 0;
     uint8_t cardCount = 0;
     uint8_t bottomNavCount = 0;
+    bool compactNavigation = false;
     uint8_t brightnessPercent = 70;
     char homePageId[41]{};
     char themeId[17]{};
     char backgroundPresetId[17]{};
-    std::array<ScreenPanelPageSnapshot, MAX_PAGES> pages{};
+    ScreenPanelSlice<ScreenPanelPageSnapshot, MAX_PAGES> pages{};
     std::array<std::array<char, 41>, MAX_BOTTOM_NAV_PAGES> bottomNavPageIds{};
-    std::array<ScreenPanelCardSnapshot, MAX_CARDS> cards{};
+    ScreenPanelSlice<ScreenPanelCardSnapshot, MAX_CARDS> cards{};
+    uint8_t photoPage = UINT8_MAX;
+    uint8_t photoWidth = 48;
+    const uint16_t* photo = nullptr;  // Owned by storage, only allocated for a configured page.
+    ScreenPanelStorage storage;
 };
 
 struct ScreenPanelSnapshotCache;
@@ -187,6 +237,7 @@ public:
     ScreenPanelManager(const ScreenPanelManager&) = delete;
     ScreenPanelManager& operator=(const ScreenPanelManager&) = delete;
 
+    static void makeDefaultConfig(JsonDocument& out);
     bool initialize();
     bool copyConfig(JsonDocument& out, uint32_t& revision,
                     bool& persisted) const;
@@ -195,6 +246,7 @@ public:
     static bool validateConfig(JsonVariantConst submitted, JsonDocument& normalized,
                                String& error);
 
+    bool validateCandidate(JsonVariantConst submitted, JsonDocument& normalized, String& error) const;
     void appendCapabilities(JsonObject out) const;
     void appendChoices(JsonArray out) const;
     void appendApplication(JsonObject out) const;
@@ -202,6 +254,10 @@ public:
     void reportApplication(bool applied, bool restartRequired,
                            const String& error = "");
 
+    // Called by the screen task before publishing a completed shutdown.
+    bool releaseActiveLayout();
+    void reportRenderedRevision(uint32_t revision);
+    size_t snapshotPayloadBytes() const { return _snapshotPayloadBytes.load(); }
     bool getSnapshot(ScreenPanelSnapshot& out) const;
     // One cache and snapshot per screen worker. Web callers continue using the
     // full getSnapshot() above; these instances must not be shared by tasks.
@@ -212,11 +268,22 @@ public:
     bool dispatchAction(const char* cardId, ScreenActionKind kind,
                         const String& value, uint32_t& operationId,
                         String& error, const char* expectedControlRef = nullptr,
-                        uint32_t expectedRevision = 0);
-    bool queueSetting(const String& key, uint32_t value, String& error);
+                        uint32_t expectedRevision = 0, bool voiceConfirmed = false, uint32_t voiceEpoch = 0,
+                        const char* voiceTarget = nullptr);
+#if FASTBEE_ENABLE_VOICE_CHAT
+    bool voiceRuleTarget(const char* ref, char (&binding)[97]) const;
+#endif
+    bool queueSetting(const String& key, uint32_t value, String& error,
+                      const FastBee::Screen::AppSwap* move = nullptr);
+    FastBee::Screen::EditResult editResult() const { return _editResult.load(); }
     void notifyRestartSaveFailure();
     bool consumeRestartWithoutHistorySave();
     bool setActivePage(const String& pageId);
+    // Screen worker only. Use the displayed, validated layout and reject stale input.
+    bool setActivePage(const ScreenPanelSnapshot& displayed, const char* pageId);
+#if FASTBEE_JC_V3_APP
+    bool isDefaultSleepTarget(uint32_t revision, const char* pageId, const char* cardId) const;
+#endif
 
     uint32_t revision() const { return _revision; }
     bool hasPersistedConfig() const { return _persisted; }
@@ -227,25 +294,34 @@ public:
 private:
     ScreenPanelManager() = default;
 
-    bool loadConfigFile(const String& path, String& configJson,
-                        uint32_t& revision, bool* needsMigration = nullptr) const;
+    enum class LayoutRead : uint8_t { MISSING, CORRUPT, UNAVAILABLE, VALID };
+    LayoutRead loadConfigFile(const String& path, String& configJson,
+                              uint32_t& revision, bool* needsMigration = nullptr) const;
+    bool loadInitialLayout(String& text, uint32_t& revision, bool& persisted,
+                           bool& recovered, bool& needsMigration) const;
     bool validateAndBindReferences(JsonDocument& normalized, String& error) const;
     bool writeEnvelope(JsonVariantConst config, uint32_t revision) const;
-    static void makeDefaultConfig(JsonDocument& out);
     static String ruleFingerprint(const struct PeriphExecRule& rule);
-    bool getSnapshotImpl(ScreenPanelSnapshot& out, ScreenPanelSnapshotCache& cache,
+    struct SnapshotInput;
+    bool captureSnapshot(ScreenPanelSnapshot& out, ScreenPanelSnapshotCache& cache,
                          bool activeOnly) const;
+    bool getSnapshotImpl(ScreenPanelSnapshot& out, ScreenPanelSnapshotCache& cache,
+                         bool activeOnly, const SnapshotInput& input) const;
 
     mutable SemaphoreHandle_t _mutex = nullptr;
     bool _initialized = false;
     bool _persisted = false;
+    bool _recoveredFromBackup = false;
     bool _applied = false;
     bool _restartRequired = false;
+    std::atomic<FastBee::Screen::EditResult> _editResult{FastBee::Screen::EditResult::Idle};
     uint32_t _revision = 1;
-    String _configJson;
+    bool readLayoutLocked(String& text) const;
+    mutable String _configJson;  // Only cached while the screen worker is live.
+    std::atomic<size_t> _snapshotPayloadBytes{0};
     String _displayRef;
     String _applicationError;
-    String _activePageId;
+    char _activePageId[41]{};
     bool _restartSaveFailed = false;
     bool _restartWithoutHistorySave = false;
     std::array<uint32_t, ScreenPanelSnapshot::MAX_CARDS> _operationIds{};
@@ -258,7 +334,12 @@ struct ScreenPanelSnapshotCache {
     ScreenPanelSnapshotCache& operator=(const ScreenPanelSnapshotCache&) = delete;
 
     // Call this if the caller resets/reuses the bound snapshot in place.
-    void invalidate() { _snapshot = nullptr; _revision = 0; }
+    void invalidate() {
+        _snapshot = nullptr;
+        _revision = 0;
+        _refreshedCardCount = 0;
+        _layout.clear();
+    }
     uint32_t rebuildCount() const { return _rebuildCount; }
     uint8_t refreshedCardCount() const { return _refreshedCardCount; }
 
@@ -266,9 +347,8 @@ private:
     friend class ScreenPanelManager;
     struct TerminalOperation {
         uint32_t id = 0;
-        uint8_t error = 0;
-        bool failed = false;
-        const char* controlReason = nullptr; // PM result reasons are static literals.
+        // Both PM control reasons and the fallback error names are static literals.
+        const char* error = nullptr;
     };
     // On ESP32 PSRAM builds this document has a strict PSRAM allocator; a
     // failed allocation never silently retains the layout in internal DRAM.

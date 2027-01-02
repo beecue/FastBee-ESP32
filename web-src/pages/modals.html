@@ -54,8 +54,8 @@
 <div id="periph-exec-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="periph-exec-modal-title">
     <div class="modal-content u-modal-content-900">
         <div class="modal-header">
-            <h2 class="modal-title" id="periph-exec-modal-title">新增外设执行</h2>
-            <button id="close-periph-exec-modal" class="modal-close-btn">&times;</button>
+            <h2 class="modal-title" id="periph-exec-modal-title">新增执行规则</h2>
+            <button id="close-periph-exec-modal" class="modal-close-btn" aria-label="关闭">&times;</button>
         </div>
         <div class="modal-body">
             <form id="periph-exec-form" class="fb-form">
@@ -74,18 +74,11 @@
                         </div>
                         <label class="fb-checkbox pe-rule-enabled"><input type="checkbox" id="periph-exec-enabled" checked><span>启用规则</span></label>
                     </div>
-                    <div class="pe-rule-options" aria-label="数据与屏幕">
-                        <label class="fb-checkbox" title="执行完成后向平台上报设备数据"><input type="checkbox" id="periph-exec-report" checked><span>执行后上报数据</span></label>
-                        <label class="fb-checkbox" title="添加采集或读取动作后可开启，用于数值趋势"><input type="checkbox" id="periph-exec-record-history" disabled><span>保留最近 10 条记录</span></label>
-                        <label class="fb-checkbox" title="允许设备屏幕调用此规则中支持的安全动作"><input type="checkbox" id="periph-exec-panel-control"><span>允许设备屏幕控制</span></label>
-                        <button id="periph-exec-history-settings-link" type="button" class="fb-btn fb-btn-sm fb-btn-link" title="在新标签页管理记录，保留当前编辑内容">管理最近记录 ↗</button>
-                    </div>
-                    <p class="u-help">记录用于数值趋势；屏幕控制仅开放规则支持的动作。管理记录会打开新标签页，保留当前编辑。</p>
 
                     <!-- 第二部分：触发配置 (动态多组) -->
                     <div id="periph-exec-risk-note" class="u-note-card u-note-card-warning u-mb-15 is-hidden"></div>
                     <div class="section-title section-title-actions">
-                        <span>触发配置</span>
+                        <span>何时触发</span>
                         <button type="button" class="fb-btn fb-btn-sm" data-action="addPeriphExecTrigger">
                             添加触发
                         </button>
@@ -96,7 +89,7 @@
 
                     <!-- 第三部分：执行动作配置 (动态多组) -->
                     <div class="section-title section-title-actions">
-                        <span>执行动作配置</span>
+                        <span>执行哪些动作</span>
                         <button type="button" class="fb-btn fb-btn-sm" data-action="addPeriphExecAction">
                             添加动作
                         </button>
@@ -105,7 +98,19 @@
                         <!-- 动态执行动作配置块将在此渲染 -->
                     </div>
 
-                    <div id="periph-exec-error" class="message message-error is-hidden"></div>
+                    <details id="pe-data-options" class="u-note-card">
+                        <summary>上报、记录与屏幕控制</summary>
+                        <div class="pe-rule-options" aria-label="数据与屏幕">
+                            <label class="fb-checkbox" title="执行完成后向平台上报设备数据"><input type="checkbox" id="periph-exec-report" checked><span>执行后上报数据</span></label>
+                            <label class="fb-checkbox" title="添加采集或读取动作后可开启，用于数值趋势"><input type="checkbox" id="periph-exec-record-history" disabled><span>保留最近 10 条记录</span></label>
+                            <label class="fb-checkbox" title="允许设备屏幕调用此规则中支持的安全动作"><input type="checkbox" id="periph-exec-panel-control"><span>允许设备屏幕控制</span></label>
+                            <div class="pe-rule-options-footer pe-span-all u-header-between-wrap">
+                                <p class="u-help u-mb-0">记录用于数值趋势。屏幕仅能调用支持的动作。</p>
+                                <button id="periph-exec-history-settings-link" type="button" class="fb-btn fb-btn-sm fb-btn-link" title="在新标签页管理记录，保留当前编辑内容">管理最近记录 ↗</button>
+                            </div>
+                        </div>
+                    </details>
+                    <div id="periph-exec-error" class="message message-error is-hidden" role="alert"></div>
                 </fieldset>
             </form>
         </div>

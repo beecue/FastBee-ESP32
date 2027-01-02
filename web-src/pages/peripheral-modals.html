@@ -3,7 +3,7 @@
     <div class="modal-content modal-content-wide">
         <div class="modal-header">
             <h2 class="modal-title" id="peripheral-modal-title">新增外设</h2>
-            <button id="close-peripheral-modal" class="modal-close-btn">×</button>
+            <button id="close-peripheral-modal" class="modal-close-btn" aria-label="关闭">×</button>
         </div>
         <div class="modal-body">
             <form id="peripheral-form" class="fb-form">
@@ -14,16 +14,6 @@
                         <!-- 左列：基本配置 -->
                         <div class="config-form-column">
                             <div class="fb-form-group">
-                                <label for="peripheral-id-input">外设ID</label>
-                                <input type="text" id="peripheral-id-input" class=""
-                                    placeholder="留空自动生成">
-                            </div>
-                            <div class="fb-form-group">
-                                <label for="peripheral-name-input">名称</label>
-                                <input type="text" id="peripheral-name-input" class=""
-                                    placeholder="例如：进料光电、主继电器、温湿度传感器" required>
-                            </div>
-                            <div class="fb-form-group">
                                 <label for="peripheral-type-input">外设类型</label>
                                 <select id="peripheral-type-input" class="" required disabled
                                     aria-describedby="peripheral-type-status">
@@ -32,7 +22,7 @@
                                         <option value="2">I2C</option>
                                         <option value="3">SPI</option>
                                     </optgroup>
-                                    <optgroup label="GPIO接口">
+                                    <optgroup label="常用 GPIO">
                                         <option value="11">数字输入</option>
                                         <option value="12">数字输出</option>
                                         <option value="13">数字输入(上拉)</option>
@@ -49,30 +39,44 @@
                                         <option value="26">ADC</option>
                                         <option value="27">DAC</option>
                                     </optgroup>
-                                    <!-- 调试接口分类已隐藏（JTAG/SWD未实现驱动） -->
-                                    <optgroup label="专用外设">
-                                        <option value="36">LCD/OLED 显示屏</option>
-                                        <option value="37">SDIO</option>
+                                    <optgroup label="传感器">
                                         <option value="38">通用传感器</option>
+                                        <option value="44">单总线</option>
+                                        <option value="49">雷达感应模块</option>
+                                    </optgroup>
+                                    <optgroup label="显示与灯光">
+                                        <option value="36">LCD/OLED 显示屏</option>
+                                        <option value="45">WS2812B 灯珠</option>
+                                        <option value="47">TM1637 数码管</option>
+                                        <option value="52" disabled data-implemented="false">LCD1602 字符液晶</option>
+                                        <option value="56" disabled data-implemented="false">彩色显示与触摸</option>
+                                    </optgroup>
+                                    <optgroup label="电机与控制">
                                         <option value="41">舵机</option>
                                         <option value="42">步进电机</option>
                                         <option value="43">编码器</option>
-                                        <option value="44">单总线</option>
-                                        <option value="45">WS2812B 灯珠</option>
-                                        <option value="47">TM1637 数码管</option>
+                                    </optgroup>
+                                    <optgroup label="扩展模块与事件">
+                                        <option value="37">SDIO</option>
                                         <option value="48">433MHz 射频模块</option>
-                                        <option value="49">雷达感应模块</option>
-                                        <option value="50" disabled data-implemented="false">DS1302 实时时钟（待驱动）</option>
-                                        <option value="52" disabled data-implemented="false">LCD1602 字符液晶（待驱动）</option>
+                                        <option value="50" disabled data-implemented="false">DS1302 实时时钟</option>
                                         <option value="53">红外接收头</option>
-                                        <option value="54" disabled data-implemented="false">MFRC522 RFID（待驱动）</option>
+                                        <option value="54" disabled data-implemented="false">MFRC522 RFID</option>
                                         <option value="55" disabled data-implemented="false">通用 IO 扩展器</option>
-                                        <option value="56" disabled data-implemented="false">彩色显示与触摸</option>
                                         <option value="57" disabled data-implemented="false">PCA9685 PWM</option>
                                         <option value="60">设备事件</option>
                                     </optgroup>
                                 </select>
-                                <small id="peripheral-type-status" class="field-hint u-text-warning">正在加载设备外设能力，请稍后重试</small>
+                                <small id="peripheral-type-status" class="field-hint u-text-warning" role="status">正在加载设备外设能力</small>
+                            </div>
+                            <div class="fb-form-group">
+                                <label for="peripheral-name-input">名称</label>
+                                <input type="text" id="peripheral-name-input"
+                                    placeholder="例如：进料光电、主继电器、温湿度传感器" required>
+                            </div>
+                            <div class="fb-form-group">
+                                <label for="peripheral-id-input">外设 ID</label>
+                                <input type="text" id="peripheral-id-input" placeholder="留空自动生成">
                             </div>
                             <div class="fb-form-group">
                                 <label for="peripheral-enabled-input">启用</label>
@@ -87,24 +91,12 @@
                         <div class="config-form-column">
                             <!-- 设备事件提示信息 -->
                             <div id="device-event-hint" class="u-hint-bar u-hint-bar-info" style="display:none">
-                                <div class="u-hint-bar-title">📡 设备事件外设说明</div>
-                                <ul>
-                                    <li>无GPIO引脚，纯逻辑虚拟外设</li>
-                                    <li>用于触发系统事件（启动/重启/恢复出厂等）</li>
-                                    <li>可在"外设执行"中配置规则触发MQTT广播</li>
-                                    <li>适合作为平台触发源，联动其他设备</li>
-                                </ul>
+                                设备事件无需接线。可在执行规则中使用启动、重启等事件触发 MQTT 广播。
                             </div>
                                                     
                             <!-- 通用传感器提示信息 -->
                             <div id="generic-sensor-hint" class="u-hint-bar u-hint-bar-info-alt" style="display:none">
-                                <div class="u-hint-bar-title">🔌 通用传感器容器说明</div>
-                                <ul>
-                                    <li>选择本地驱动后，配置一次接线和校准参数</li>
-                                    <li>多个测量通道共享同一设备和采样结果</li>
-                                    <li>不选驱动时，可用作逻辑或外部数据源</li>
-                                    <li>可在"外设执行"中配置数据读取和上报规则</li>
-                                </ul>
+                                连接实物时选择本地驱动并核对接线，多个通道共用采样结果。逻辑或外部数据源可不选驱动。
                             </div>
 
                             <!-- DS1302 实时时钟提示信息 -->
@@ -281,6 +273,50 @@
                                             <option value="2">偶校验</option>
                                         </select>
                                     </div>
+                                    <!-- ext:uartFrames:start -->
+                                    <div class="fb-form-group">
+                                        <label for="uart-frame-mode">数据格式</label>
+                                        <select id="uart-frame-mode">
+                                            <option value="0">普通串口</option>
+                                            <option value="1">自定义二进制帧</option>
+                                    <!-- ext:uartFrames:end -->
+                                    <!-- ext:loraUart:start -->
+                                            <option value="2">LoRa 透传温度 T1（只收）</option>
+                                    <!-- ext:loraUart:end -->
+                                    <!-- ext:uartFrames:start -->
+                                        </select>
+                                        <div data-frame-for="12" class="fb-hidden">
+                                            <p>须先启用对应功能。专用串口只读缓存，不进入普通串口规则。使用 8 数据位和 9600 至 115200 波特率。更改格式请新建实例。</p>
+                                            <label for="uart-frame-period">发送周期（秒，超过三个周期失效）</label>
+                                            <input id="uart-frame-period" type="number" min="1" max="65535" data-frame-key="framePeriod">
+                                        </div>
+                                        <div data-frame-for="1" class="fb-hidden">
+                                            <label for="uart-frame-head">起始字节（十进制 0 至 255）</label>
+                                            <input id="uart-frame-head" type="number" min="0" max="255" data-frame-key="frameHead">
+                                            <label for="uart-frame-length">载荷长度（2 至 96，0 表示帧头后跟 1 字节长度）</label>
+                                            <input id="uart-frame-length" type="number" min="0" max="96" value="0" data-frame-key="frameLength">
+                                            <label for="uart-frame-offset">有符号 16 位字段在载荷内的字节偏移</label>
+                                            <input id="uart-frame-offset" type="number" min="0" max="94" value="0" data-frame-key="frameOffset">
+                                            <label for="uart-frame-endian">字段字节序</label>
+                                            <select id="uart-frame-endian" data-frame-key="frameLittle">
+                                                <option value="0">高位在前</option>
+                                                <option value="1">低位在前</option>
+                                            </select>
+                                            <p>帧尾固定 CRC-16/CCITT-FALSE，高位在前。发送仅限串口发送动作中的固定载荷，如 frame:0102。</p>
+                                        </div>
+                                    <!-- ext:uartFrames:end -->
+                                    <!-- ext:loraUart:start -->
+                                        <div data-frame-for="2" class="fb-hidden">
+                                            <p>需另启用 LoRa 透传。重启、重新启用或换节点前，先在发送端改用全机更大批次并同步填写。批次不可回绕。校验码无法证明发送方身份。</p>
+                                            <label for="uart-frame-node">已确认节点（1 至 65535）</label>
+                                            <input id="uart-frame-node" type="number" min="1" max="65535" data-frame-key="frameNode">
+                                            <label for="uart-frame-batch">已确认发送批次（1 至 65535，递增）</label>
+                                            <input id="uart-frame-batch" type="number" min="1" max="65535" data-frame-key="frameBatch">
+                                        </div>
+                                    <!-- ext:loraUart:end -->
+                                    <!-- ext:uartFrames:start -->
+                                    </div>
+                                    <!-- ext:uartFrames:end -->
                                 </div>
 
                                 <!-- I2C参数 -->
@@ -343,7 +379,7 @@
                                     <div class="fb-form-group">
                                         <label for="adc-sample-rate">采样率提示 (SPS, 0=自动)</label>
                                         <input type="number" id="adc-sample-rate" min="0" max="65535" value="0">
-                                        <small>实际采样节奏由外设执行规则决定；此项用于保留配置兼容。</small>
+                                        <small>实际采样节奏由自动化规则决定；此项用于保留配置兼容。</small>
                                     </div>
                                     <div class="fb-form-group">
                                         <label for="adc-sample-count">采样次数 (滤波)</label>
@@ -472,10 +508,15 @@
                                         <div class="fb-form-group">
                                             <label for="generic-sensor-channel">测量通道预览</label>
                                             <select id="generic-sensor-channel"></select>
-                                            <small>通道在外设执行或诊断中选择。MPU6050 会保存此处对应的加速度或陀螺仪模式。</small>
+                                            <small>通道在自动化或诊断中选择。MPU6050 会保存此处对应的加速度或陀螺仪模式。</small>
                                         </div>
                                     </div>
-                                    <div id="generic-sensor-driver-params" class="fb-grid-2"></div>
+                                    <div id="generic-sensor-driver-params" class="fb-grid-2"
+                                        data-label-shunt-resistance="分流电阻" data-label-max-current="预期最大电流"
+                                        data-label-conversion-time-us="转换时间" data-label-averaging="平均次数"
+                                        data-label-mux="单路输入组合" data-label-scan-mask="轮询输入组合（最多 4 路）"
+                                        data-label-full-scale-mv="ADC 满量程" data-label-data-rate="转换速率"
+                                        data-label-calibration-gain="电压校准增益" data-label-calibration-offset="电压校准偏移"></div>
                                     <div class="fb-form-group">
                                         <label for="generic-sensor-type">传感器类型 ID</label>
                                         <input type="number" id="generic-sensor-type" value="0" min="0" max="255">
@@ -522,8 +563,11 @@
                                 </div>
                                 <div id="display-params" class="peripheral-params-group is-hidden">
                                     <h4 class="u-mb-10">彩色显示与触摸</h4>
+                                    <div id="display-board-hint" class="u-hint-bar u-hint-bar-info is-hidden">
+                                        OSPTEK 4 寸 Pro 专版使用固定接线。PCA9557 的 P7 控制片选、P6 仅支持背光开关，息屏时关闭，不支持调光。关闭触摸前请确认其他唤醒方式。
+                                    </div>
                                     <div class="u-hint-bar u-hint-bar-info">
-                                        仅列出当前固件支持的通用后端。显示与触摸接线会参与保存前资源预检；页面内容在“设备屏幕”中配置。
+                                        仅列出当前固件支持的显示后端。显示与触摸接线会参与保存前资源预检；页面内容在“屏幕设计”中配置。
                                     </div>
                                     <div class="fb-grid-2">
                                         <div class="fb-form-group">
@@ -566,11 +610,11 @@
                                     </details>
                                     <details id="display-rgb-fields" class="adc-advanced-params is-hidden">
                                         <summary>RGB 时序与控制器</summary>
-                                        <p class="u-hint">按屏幕数据手册填写 D0-D15、时序和控制器参数。初始化序列仅支持 ST7701 type1；不自动选择开发板接线。</p>
+                                        <p class="u-hint">按面板资料核对 D0-D15、时序和控制器。直连 RGB 无命令线，不自动选择开发板接线。</p>
                                         <div id="display-rgb-inputs" class="fb-grid-2"></div>
                                     </details>
                                     <details id="display-touch-fields" class="adc-advanced-params is-hidden">
-                                        <summary>GT911 触摸接线</summary>
+                                        <summary>触摸接线</summary>
                                         <div class="fb-grid-2">
                                             <div class="fb-form-group"><label for="display-i2c-frequency">I2C 频率（Hz）</label><select id="display-i2c-frequency"><option value="100000">100 kHz</option><option value="400000" selected>400 kHz</option></select></div>
                                             <div class="fb-form-group"><label for="display-touch-sda">SDA</label><input id="display-touch-sda" type="number" min="-1" max="63" value="7"></div>
@@ -766,9 +810,9 @@
                                         </div>
                                         <div class="fb-form-group">
                                             <label for="lcd1602-address">I2C 地址</label>
-                                            <input id="lcd1602-address" type="text" value="0x27" inputmode="text"
-                                                pattern="^(0[xX][0-9a-fA-F]{2}|0)$" placeholder="0x27 或 0">
-                                            <small>填 0 自动探测；也可使用 0x20-0x27 或 0x38-0x3F。</small>
+                                            <input id="lcd1602-address" type="text" value="" inputmode="text"
+                                                pattern="^(0[xX][0-9a-fA-F]{2}|[0-9]{2})$" placeholder="核实后填写，如 0x27">
+                                            <small>按背包型号和地址跳线填写 0x20-0x27 或 0x38-0x3F。仅有应答无法确认型号。</small>
                                         </div>
                                     </div>
                                     <label class="fb-checkbox">
@@ -1010,7 +1054,7 @@
                     </div>
 
                     <div id="peripheral-preflight-result" class="u-hint-bar u-hint-bar-info is-hidden" role="status"></div>
-                    <div id="peripheral-error" class="message message-error is-hidden"></div>
+                    <div id="peripheral-error" class="message message-error is-hidden" role="alert"></div>
                 </fieldset>
             </form>
         </div>

@@ -1,5 +1,6 @@
 #include "./network/WebConfigManager.h"
 #include "./network/WebHandlerContext.h"
+#include "network/WifiTrialRadio.h"
 #include "core/MemoryBudget.h"
 #include "core/RuntimeFeatureManager.h"
 #include "utils/RoutePsramScope.h"
@@ -42,6 +43,12 @@
 #endif
 #include "./network/handlers/ProtocolRouteHandler.h"
 #include "./network/handlers/FeatureRouteHandler.h"
+#if FASTBEE_ENABLE_MCP_CONFIG
+#include "./network/handlers/McpConfigRouteHandler.h"
+#endif
+#if FASTBEE_ENABLE_AI || FASTBEE_ENABLE_MCP_CONFIG
+#include "./network/handlers/AiRouteHandler.h"
+#endif
 #if FASTBEE_ENABLE_SCREEN_PANEL || FASTBEE_ENABLE_POINT_HISTORY
 #include "network/handlers/ScreenPanelRouteHandler.h"
 #endif
@@ -64,6 +71,11 @@ WebConfigManager::WebConfigManager(AsyncWebServer* webServer,
     ctx = std::unique_ptr<WebHandlerContext>(new WebHandlerContext(webServer, authMgr, userMgr));
     // 设置反向指针，使 WebHandlerContext 能通知请求突增跟踪
     if (ctx) ctx->webConfigManager = this;
+#if FASTBEE_ENABLE_WIFI_CSI
+    FastBee::WifiCsiService::registerObserver();
+#elif FASTBEE_ENABLE_ESP_NOW
+    FastBee::EspNowService::registerObserver();
+#endif
     featureOwner_.ready();
 }
 
@@ -157,21 +169,7 @@ bool WebConfigManager::initialize() {
         const WebRequestMethodComposite method = request->method();
         const bool unsafe = method == HTTP_POST || method == HTTP_PUT ||
                             method == HTTP_PATCH || method == HTTP_DELETE;
-        if (unsafe && request->hasHeader("Origin")) {
-            const String origin = request->header("Origin");
-            const String host = request->header("Host");
-            // Compare the complete origin. Suffix matching would allow a hostile
-            // origin such as http://attacker<host> to pass the CSRF check.
-            const bool sameOrigin = !host.isEmpty() &&
-                                    (origin == (String("http://") + host) ||
-                                     origin == (String("https://") + host));
-            if (!sameOrigin && origin != "http://fastbee.local" &&
-                origin != "https://fastbee.local") {
-                request->send(403, "application/json",
-                              "{\"success\":false,\"error\":\"Cross-origin request denied\"}");
-                return;
-            }
-        }
+        if (unsafe && !ctx->requireSameOrigin(request)) return;
         uint32_t retryAfterSec = 1;
         if (checkIpRateLimit(request, retryAfterSec)) {
             next();
@@ -245,6 +243,9 @@ bool WebConfigManager::start() {
         delay(50);  // 给 lwIP/AsyncTCP 处理 abort 事件的时间
     }
 
+    // Anchor idle time before callbacks can arrive. A request during the bind
+    // verification delay must not be overwritten by a later synthetic timestamp.
+    lastRequestSeenMs = millis();
     server->begin();
     // 等待 AsyncTCP 任务处理 begin() 请求
     delay(100);
@@ -261,12 +262,14 @@ bool WebConfigManager::start() {
     isRunning = true;
     webPauseReason = WebServicePauseReason::None;
     webPauseUntilMs = 0;
-    lastRequestSeenMs = millis();
     LOG_INFO("[WebConfig] Web server started");
     return true;
 }
 
 void WebConfigManager::stop() {
+#if FASTBEE_ENABLE_WIFI_CSI || FASTBEE_ENABLE_ESP_NOW
+    FastBee::WifiTrialRadio::cancel();
+#endif
     if (!isRunning) return;
     if (server) server->end();
     isRunning = false;
@@ -290,6 +293,9 @@ bool WebConfigManager::pauseForMqttsHandshake(unsigned long holdMs, bool force) 
 
     const unsigned long now = millis();
     webPauseReason = WebServicePauseReason::MqttsHandshake;
+#if FASTBEE_ENABLE_WIFI_CSI || FASTBEE_ENABLE_ESP_NOW
+    FastBee::WifiTrialRadio::cancel();
+#endif
     webPauseUntilMs = (holdMs == 0) ? 0 : (now + holdMs);
 
     size_t closedSse = 0;
@@ -454,12 +460,18 @@ unsigned long WebConfigManager::getLastWebRequestAgeMs() const {
     // that newer timestamp from the old sample wraps to almost 49 days and
     // incorrectly aborts active HTTP/OTA connections. Keep 32-bit wraparound
     // arithmetic so a real millis() rollover still gives the elapsed time.
+    // millis()==0 is a valid request at rollover. Only the listener state
+    // distinguishes it from an unstarted or stopped Web service.
+    if (!isRunning) return 0;
     const uint32_t requestSeenMs = lastRequestSeenMs.load(std::memory_order_relaxed);
     const uint32_t requestNow = millis();
-    return requestSeenMs == 0 ? 0 : static_cast<uint32_t>(requestNow - requestSeenMs);
+    return static_cast<uint32_t>(requestNow - requestSeenMs);
 }
 
 void WebConfigManager::performMaintenance() {
+#if FASTBEE_ENABLE_WIFI_CSI
+    if (ctx) FastBee::WifiCsiService::maintain(*ctx, isRunning);
+#endif
 #if FASTBEE_ENABLE_LOG_VIEWER || FASTBEE_ENABLE_FILE_LOGGING
     if (logHandler) logHandler->performMaintenance();
 #endif
@@ -611,19 +623,22 @@ void WebConfigManager::performMaintenance() {
     //   2. 端口 80 确实在监听（排除 bind 失败）
     //   3. 存在 TIME_WAIT 或异常 TCP 连接堆积（表明之前有连接但当前僵死）
     // 如果端口正常监听且无异常连接，说明 Web 服务健康，仅因无人访问而已，无需重启
-    if (lastRequestSeenMs > 0 && isRunning) {
+    if (isRunning) {
         const unsigned long noRequestDuration = getLastWebRequestAgeMs();
-        if (noRequestDuration >= NO_REQUEST_WATCHDOG_MS) {
+        // Only maintenance owns the sweep clock. Checking an idle listener
+        // must never synthesize HTTP activity or overwrite an AsyncTCP update.
+        const uint32_t checkNow = millis();
+        if (noRequestDuration >= NO_REQUEST_WATCHDOG_MS &&
+            static_cast<uint32_t>(checkNow - lastNoRequestCheckMs) >= NO_REQUEST_WATCHDOG_MS) {
+            lastNoRequestCheckMs = checkNow;
             // 检查 WiFi 连接状态（未联网时无请求是正常的）
             const bool wifiConnected = (WiFi.status() == WL_CONNECTED);
             if (!wifiConnected) {
-                // WiFi 未连接，无人访问是正常的，重置计时器跳过
-                lastRequestSeenMs = millis();
+                // WiFi 未连接，无人访问是正常的，跳过本次检查
                 LOG_DEBUG("[WebConfig] No-request watchdog skipped: WiFi not connected");
             } else if (sseRouteHandler && sseRouteHandler->clientCount() > 0) {
                 // SSE 客户端在线：SSE 不计入 HTTP 请求，长时间无 HTTP 请求属正常现象，
                 // 活跃连接是合法长连接，绝不能 abort（否则会切断用户浏览器进行中的请求）
-                lastRequestSeenMs = millis();
                 LOG_DEBUG("[WebConfig] No-request watchdog skipped: SSE clients active");
             } else {
                 // WiFi 已连接，进一步检查是否有僵死连接
@@ -635,7 +650,6 @@ void WebConfigManager::performMaintenance() {
                     countTcpConnectionsOnLocalPort(80, &timeWaitCount);
                 if (activeConns == 0 && timeWaitCount == 0) {
                     // 没有任何 TCP 连接，端口正常监听，仅因无人访问 → 不重启
-                    lastRequestSeenMs = millis();
                     LOG_DEBUGF("[WebConfig] No-request watchdog skipped: port healthy, no stale connections (%lus idle)",
                                (unsigned long)(noRequestDuration / 1000));
                 } else {
@@ -647,7 +661,6 @@ void WebConfigManager::performMaintenance() {
                     LOG_WARNINGF("[WebConfig] No HTTP requests for %lus with %u active/%u TIME_WAIT connections, reaping stale pcbs",
                                  (unsigned long)(noRequestDuration / 1000),
                                  (unsigned)activeConns, (unsigned)timeWaitCount);
-                    lastRequestSeenMs = millis();  // 重置避免连续触发
                     // 先断开 SSE 客户端（走正常关闭流程），再回收端口 80 上的残留 PCB
                     if (sseRouteHandler) {
                         sseRouteHandler->closeAllClients();
@@ -1014,6 +1027,7 @@ void WebConfigManager::driveSoftRestartStateMachine() {
         case SoftRestartPhase::WAIT_LWIP_CLEANUP:
             if (elapsed >= 100) {
                 // 步骤6：重新启动 Web 服务器
+                lastRequestSeenMs = millis();
                 server->begin();
                 // 进入端口绑定等待阶段（最多重试 3 次，每次等待 100ms）
                 _softRestartBindRetries = 0;
@@ -1039,6 +1053,7 @@ void WebConfigManager::driveSoftRestartStateMachine() {
                         LOG_WARNINGF("[WebConfig] Reclaimed %u stale pcbs on port 80 before retry", (unsigned)reclaimed);
                     }
                     delay(50);
+                    lastRequestSeenMs = millis();
                     server->begin();
                     _softRestartBindRetries++;
                     _softRestartPhaseStartMs = millis();
@@ -1153,14 +1168,13 @@ bool WebConfigManager::isRequestBurst() const {
 bool WebConfigManager::isForegroundRequestActive() const {
     if (!ctx) return false;
     if (ctx->webForegroundModeActive) return true;
-    return (int32_t)(ctx->webForegroundUntilMs - millis()) > 0;
+    return ctx->webForegroundDeadlineArmed &&
+           static_cast<int32_t>(ctx->webForegroundUntilMs - millis()) > 0;
 }
 
 bool WebConfigManager::isWebBusy() const {
     if (!ctx) return false;
-    if (ctx->webForegroundModeActive) return true;
-    if ((int32_t)(ctx->webForegroundUntilMs - millis()) > 0) return true;
-    return ctx->isStaticTransferActive();
+    return isForegroundRequestActive() || ctx->isStaticTransferActive();
 }
 
 // ============ IP 限流 ============
@@ -1281,6 +1295,16 @@ void WebConfigManager::setupAllRoutes() {
     featureHandler->setupRoutes(server);                     ROUTE_PROBE("Feature");
 #if FASTBEE_ENABLE_REMOTE_RESOURCES
     remoteResourceHandler->setupRoutes(server);              ROUTE_PROBE("RemoteResource");
+#endif
+
+    // 10c. MCP 统一配置桥（认证、开发者模式和 CSRF 沿用现有链路）
+#if FASTBEE_ENABLE_MCP_CONFIG
+    static McpConfigRouteHandler mcpConfigRouteHandler(ctx.get());
+    mcpConfigRouteHandler.setupRoutes(server);                ROUTE_PROBE("McpConfig");
+#endif
+#if FASTBEE_ENABLE_AI || FASTBEE_ENABLE_MCP_CONFIG
+    static AiRouteHandler aiRouteHandler(ctx.get());
+    aiRouteHandler.setupRoutes(server);                       ROUTE_PROBE("Ai");
 #endif
 
     // 11. SSE 事件推送路由（/api/events）

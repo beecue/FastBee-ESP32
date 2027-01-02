@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <iomanip>
 #include <iostream>
 #include <map>
@@ -18,7 +19,9 @@
 #include <thread>
 #include <vector>
 
+#ifndef FASTBEE_TEST_WINDOWS_SOCKETS
 using boolean = bool;
+#endif
 using byte = uint8_t;
 using std::isinf;
 using std::isnan;
@@ -280,12 +283,30 @@ public:
     void begin(unsigned long) {}
     operator bool() const { return true; }
 
+    int available() { return static_cast<int>(_input.size()); }
+    int read() {
+        if (_input.empty()) return -1;
+        const int value = _input.front();
+        _input.pop_front();
+        return value;
+    }
+    void injectInput(const std::string& value) {
+        _input.insert(_input.end(), value.begin(), value.end());
+    }
+    void clearInput() { _input.clear(); }
+    void clearOutputCapture() { _outputCapture.clear(); }
+    const std::string& outputCapture() const { return _outputCapture; }
+
     void print(const char* value) { std::cout << (value ? value : ""); }
     void print(const String& value) { std::cout << value.c_str(); }
     void print(int value) { std::cout << value; }
     void println() { std::cout << std::endl; }
     void println(const char* value) { std::cout << (value ? value : "") << std::endl; }
-    void println(const String& value) { std::cout << value.c_str() << std::endl; }
+    void println(const String& value) {
+        _outputCapture += value.c_str();
+        _outputCapture += '\n';
+        std::cout << value.c_str() << std::endl;
+    }
     void println(int value) { std::cout << value << std::endl; }
 
     int printf(const char* format, ...) {
@@ -295,6 +316,10 @@ public:
         va_end(args);
         return result;
     }
+
+private:
+    std::deque<int> _input;
+    std::string _outputCapture;
 };
 
 inline MockSerialClass Serial;

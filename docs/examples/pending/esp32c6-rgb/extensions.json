@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "boardId": "esp32c6-rgb",
+  "deploymentAllowed": false,
+  "extensions": [
+    {
+      "id": "platform",
+      "title": "平台选择颜色与灯效",
+      "features": [],
+      "select": {
+        "rules": [
+          "exec_145380"
+        ]
+      },
+      "limits": "需核实平台指令值和本地定时规则优先级。MQTT 及 Modbus 均保持关闭。"
+    }
+  ]
+}

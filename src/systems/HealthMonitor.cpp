@@ -23,6 +23,7 @@
 #include "systems/RestartDiagnostics.h"
 #include "systems/SystemRebooter.h"
 #include <esp_heap_caps.h>
+#include <esp_timer.h>
 #include <LittleFS.h>
 #include <WiFi.h>
 #include <cstring>
@@ -53,6 +54,18 @@
 #endif
 #if FASTBEE_ENABLE_STORAGE_CACHE || FASTBEE_ENABLE_MQTT
 #include "systems/ConfigStorage.h"
+#endif
+
+#if FASTBEE_ENABLE_MQTT
+// The caller owns the lease and releases it before any operation that can
+// stop the client. A missing instance may still have secure restart intent.
+static bool needsMqttsSuspension(const FastBee::MqttClientLease& mqtt) {
+    if (mqtt) return mqtt->getConfig().scheme == "mqtts";
+    JsonDocument doc;
+    if (!ConfigStorage::getInstance().loadProtocolSection("mqtt", doc)) return false;
+    const JsonVariantConst section = doc["mqtt"];
+    return FastBee::mqttMayStart(section) && FastBee::mqttRequiresTls(section);
+}
 #endif
 
 HealthMonitor::HealthMonitor()
@@ -91,16 +104,11 @@ void HealthMonitor::loadPersistedMqttsDowngrade() {
         return;
     }
 
-    // Keep the automatic memory action distinguishable from a normal user
-    // setting.  Older builds used the longer alias; accept it during upgrade
-    // so a one-time firmware update does not lose the protection state.
-    const bool disabledByMemory =
-        (mqtt["disabled_by_memory"] | false) ||
-        (mqtt["disable_mqtt_by_memory"] | false);
-    if (disabledByMemory) {
+    // Only disabled_by_memory or its legacy alias indicates persistent protection.
+    if (FastBee::mqttDisabledByMemory(mqtt)) {
         _mqttDisabledForMemory = true;
         _mqttStoppedForMemory = true;
-        LOG_INFO("[MEMRECOVER] restored persisted MQTT disable (memory pressure)");
+        LOG_INFO("[MEMRECOVER] restored persisted MQTT disable marker");
     }
 
     if (!(mqtt["downgraded_by_memory"] | false)) {
@@ -268,7 +276,7 @@ void HealthMonitor::performHealthCheck() {
 
         // 每次采样后检查泄漏趋势
         if (_dramHistoryCount >= 6 && detectMemoryLeak()) {
-            LOG_WARNING("[HealthMonitor] Possible memory leak detected: DRAM watermark declining trend");
+            LOG_WARNING("[HealthMonitor] DRAM watermark falling, possible leak");
         }
     }
 
@@ -319,7 +327,7 @@ size_t HealthMonitor::getHealthReport(char* buf, size_t bufSize) const {
         currentHealth.fileSystemOK  ? "OK"  : "ERR",
         currentHealth.wifiConnected ? "UP"  : "DOWN",
         (int)currentHealth.wifiStrength,
-        (unsigned long)(currentHealth.uptime / 1000UL));
+        static_cast<unsigned long>(esp_timer_get_time() / 1000000));
 }
 
 // String 兼容接口
@@ -415,7 +423,7 @@ void HealthMonitor::initializeMemoryThresholds() {
 
 // 低内存保护：分级恢复机制（替代原有的 15s 硬重启）
 // EMERGENCY: DRAM < 4KB → 立即禁用 MQTT + 停止所有非 Web 服务
-// CRITICAL 持续 30s → 写入配置禁用 MQTT（重启后也不连）
+// CRITICAL 持续 30s → 暂停 MQTT，保留配置，内存稳定恢复后按原意图重试
 // CRITICAL 持续 90s → 安全重启（boot loop 保护：启动 < 120s 不重启）
 void HealthMonitor::checkCriticalMemory() {
     initializeMemoryThresholds();
@@ -440,7 +448,6 @@ void HealthMonitor::checkCriticalMemory() {
             uint32_t dramBeforeRecovery = FastBee::MemoryBudget::dram8Free();
             performMemoryRecovery(MemoryGuardLevel::NORMAL, MemoryGuardLevel::CRITICAL);
             // 立即禁用 MQTT（幂等）
-            _mqttStoppedForMemory = true;
             disableMqttForMemory();
             uint32_t dramAfterRecovery = FastBee::MemoryBudget::dram8Free();
             // 保留 Serial 直出（D5 白名单）：EMERGENCY 为 DRAM<4KB 的 OOM 邻接路径，与 NewOverride 同策略不经过 LoggerSystem。
@@ -484,7 +491,7 @@ void HealthMonitor::checkCriticalMemory() {
         // 开始 CRITICAL 计时（首次进入）
         if (_criticalStartTime == 0) {
             _criticalStartTime = millis();
-            LOG_ERRORF("[MEMRECOVER] CRITICAL DRAM detected: dram=%lu threshold=%lu, starting recovery timer",
+            LOG_ERRORF("[MEMRECOVER] CRITICAL dram=%lu threshold=%lu, recovery timer started",
                           (unsigned long)checkHeap, (unsigned long)criticalThreshold);
         }
         unsigned long criticalDuration = millis() - _criticalStartTime;
@@ -505,12 +512,12 @@ void HealthMonitor::checkCriticalMemory() {
         }
 
 #if FASTBEE_ENABLE_MQTT
-        // 30s: 本次启动暂停 MQTT，保留用户 scheme/port/enabled。
+        // 旧版持久禁用仅由配置加载。临时暂停由 disableMqttForMemory() 记录。
+        // 已暂停时不重复停止，但新的 CRITICAL 必须取消尚未完成的恢复。
         if (criticalDuration >= CRITICAL_MQTT_STOP_DELAY_MS && !_mqttDisabledForMemory &&
+            (!_mqttStoppedForMemory || _mqttRestorePendingForMemory) &&
             FastBee::mqttMemoryDeadlineReached(millis(), _mqttDisableRetryAtMs)) {
-            _mqttDisabledForMemory = true;
-            _mqttStoppedForMemory = true;
-            LOG_ERRORF("[MEMRECOVER] === CRITICAL %lus: pausing MQTT for this boot ===",
+            LOG_ERRORF("[MEMRECOVER] === CRITICAL %lus: MQTT paused this boot ===",
                           (unsigned long)(criticalDuration / 1000));
             disableMqttForMemory();
             LOG_INFO("[MEMRECOVER]   MQTT can resume after stable memory recovery; user configuration retained");
@@ -593,15 +600,25 @@ void HealthMonitor::logFullTaskStackWatermarks() {
     const unsigned long now = millis();
     if (now - lastFullStackLogTime < FULL_STACK_SAMPLE_INTERVAL_MS) return;
     lastFullStackLogTime = now;  // 门控通过即推进；采样因内存压力被跳过时也不频繁重试
+    lastFullStackLogFlags = 0;
+    // Reuse one line buffer across the group. Keep the existing severity
+    // and sinks, and never retry a potentially partial serial record.
+    char line[128];
+    const auto emit = [&](LogLevel level, int length) {
+        if (length < 0 || static_cast<size_t>(length) >= sizeof(line)) {
+            lastFullStackLogFlags |= LoggerSystem::OutputFormatFailed;
+            return;
+        }
+        LOGGER.log(level, line, "", &lastFullStackLogFlags);
+    };
 
     // observe-only（对应 API ipcMode=observe-only）：周期路径不发起 IPC 身份
     // 请求，只读既有采集槽，避免与显式诊断 POST 竞争 IPC 资源。
     auto sample = FastBee::captureTaskStackSnapshot(isMemorySevere() || isMemoryCritical(), false);
     if (sample.status != FastBee::TaskStackCaptureStatus::Observed) {
-        char reason[96];
-        snprintf(reason, sizeof(reason), "Health: full stack sample skipped: %s",
-                 FastBee::taskStackCaptureReason(sample.status));
-        LOG_DEBUG(reason);
+        lastFullStackLogFlags |= FULL_STACK_SKIPPED;
+        emit(LOG_INFO, snprintf(line, sizeof(line), "Health: full stack sample skipped: %s",
+                               FastBee::taskStackCaptureReason(sample.status)));
         return;
     }
 
@@ -612,33 +629,32 @@ void HealthMonitor::logFullTaskStackWatermarks() {
         if (entry.highWaterBytes < minHwm) minHwm = entry.highWaterBytes;
         if (entry.highWaterBytes >= FULL_STACK_LOW_WATERMARK_BYTES) continue;
         ++lowCount;
-        char buf[112];
-        snprintf(buf, sizeof(buf),
-                 "Health: task stack low: num=%lu prio=%lu state=%lu hwm=%luB",
+        const int length = snprintf(line, sizeof(line),
+                 "Health: task stack low: num=%lu prio=%lu state=%lu hwm=%luB owner=%s",
                  (unsigned long)entry.taskNumber,
                  (unsigned long)entry.priority,
                  (unsigned long)entry.state,
-                 (unsigned long)entry.highWaterBytes);
-        if (entry.highWaterBytes < 512UL) LOG_ERROR(buf);
-        else LOG_WARNING(buf);
+                 (unsigned long)entry.highWaterBytes,
+                 FastBee::taskStackOwnerLabel(entry.permanentOwner));
+        emit(entry.highWaterBytes < 512UL ? LOG_ERROR : LOG_WARNING, length);
     }
 
-    char summary[128];
+    sample.entries.reset();
     if (lowCount == 0) {
-        snprintf(summary, sizeof(summary),
+        const int length = snprintf(line, sizeof(line),
                  "Health: full stack sample ok: tasks=%lu minHwm=%luB took=%luus",
                  (unsigned long)sample.count,
                  (unsigned long)minHwm,
                  (unsigned long)sample.captureDurationUs);
-        LOG_DEBUG(summary);
+        emit(LOG_INFO, length);
     } else {
-        snprintf(summary, sizeof(summary),
+        const int length = snprintf(line, sizeof(line),
                  "Health: full stack sample: %lu/%lu tasks <1KB, minHwm=%luB took=%luus",
                  (unsigned long)lowCount,
                  (unsigned long)sample.count,
                  (unsigned long)minHwm,
                  (unsigned long)sample.captureDurationUs);
-        LOG_WARNING(summary);
+        emit(LOG_WARNING, length);
     }
 }
 
@@ -711,7 +727,7 @@ void HealthMonitor::updateMemoryGuardLevel() {
             uint32_t now = millis();
             if (now - lastSkipCritLog > 60000UL) {
                 lastSkipCritLog = now;
-                LOG_WARNINGF("[MEMGUARD] largestBlock=%lu<%uB but freeHeap=%u healthy, capping at WARN",
+                LOG_WARNINGF("[MEMGUARD] largestBlock=%lu<%uB freeHeap=%u healthy, cap at WARN",
                               (unsigned long)largestBlock,
                               (unsigned)guardCriticalLargestThreshold,
                               (unsigned)freeHeap);
@@ -724,7 +740,7 @@ void HealthMonitor::updateMemoryGuardLevel() {
             uint32_t now = millis();
             if (now - lastElevCritLog > 60000UL) {
                 lastElevCritLog = now;
-                LOG_ERRORF("[MEMGUARD] largestFreeBlock=%lu < %uB, elevating to CRITICAL",
+                LOG_ERRORF("[MEMGUARD] largestFreeBlock=%lu<%uB -> CRITICAL",
                               (unsigned long)largestBlock,
                               (unsigned)guardCriticalLargestThreshold);
             }
@@ -746,7 +762,7 @@ void HealthMonitor::updateMemoryGuardLevel() {
             uint32_t now = millis();
             if (now - lastSkipSevLog > 60000UL) {
                 lastSkipSevLog = now;
-                LOG_WARNINGF("[MEMGUARD] largestBlock=%lu<%uB but freeHeap=%u healthy, capping at WARN",
+                LOG_WARNINGF("[MEMGUARD] largestBlock=%lu<%uB freeHeap=%u healthy, cap at WARN",
                               (unsigned long)largestBlock,
                               (unsigned)guardSevereLargestThreshold,
                               (unsigned)freeHeap);
@@ -759,7 +775,7 @@ void HealthMonitor::updateMemoryGuardLevel() {
             uint32_t now = millis();
             if (now - lastElevSevLog > 60000UL) {
                 lastElevSevLog = now;
-                LOG_WARNINGF("[MEMGUARD] largestFreeBlock=%lu < %uB, elevating to SEVERE",
+                LOG_WARNINGF("[MEMGUARD] largestFreeBlock=%lu<%uB -> SEVERE",
                               (unsigned long)largestBlock,
                               (unsigned)guardSevereLargestThreshold);
             }
@@ -782,14 +798,14 @@ void HealthMonitor::updateMemoryGuardLevel() {
             }
         } else if (newLevel == MemoryGuardLevel::NORMAL && !heapHealthyForFrag) {
             newLevel = MemoryGuardLevel::WARN;
-            LOG_WARNINGF("[MEMGUARD] High fragmentation (%d%%), elevating to WARN",
+            LOG_WARNINGF("[MEMGUARD] High fragmentation %d%% -> WARN",
                           (int)currentHealth.heapFragmentation);
         } else if (newLevel == MemoryGuardLevel::WARN &&
                    largestBlock < guardSevereLargestThreshold &&
                    !heapHealthyForFrag) {
             // 修复M：freeHeap 健康时碎片化不再升到 SEVERE（同 largestBlock 反证）
             newLevel = MemoryGuardLevel::SEVERE;
-            LOG_WARNINGF("[MEMGUARD] High fragmentation (%d%%) + small block=%lu, elevating to SEVERE",
+            LOG_WARNINGF("[MEMGUARD] High fragmentation %d%%, small block=%lu -> SEVERE",
                           (int)currentHealth.heapFragmentation, (unsigned long)largestBlock);
         }
     }
@@ -855,16 +871,7 @@ void HealthMonitor::updateMemoryGuardLevel() {
         FastBeeFramework* fw = FastBeeFramework::getInstance();
         ProtocolManager* pm = fw ? fw->getProtocolManager() : nullptr;
         auto mqtt = pm ? pm->acquireMQTTClient() : FastBee::MqttClientLease{};
-        bool wantsMqtts = mqtt && mqtt->getConfig().scheme == "mqtts";
-#if FASTBEE_ENABLE_STORAGE_CACHE || FASTBEE_ENABLE_MQTT
-        if (!mqtt) {
-            JsonDocument cfgDoc;
-            if (ConfigStorage::getInstance().loadProtocolSection("mqtt", cfgDoc)) {
-                wantsMqtts = FastBee::mqttRequiresTls(cfgDoc["mqtt"]);
-            }
-        }
-#endif
-        if (wantsMqtts) {
+        if (needsMqttsSuspension(mqtt)) {
             mqtt = {}; // Suspension may stop; do not retain its old instance.
             downgradeMqttsToMqtt();
         }
@@ -885,18 +892,29 @@ void HealthMonitor::updateMemoryGuardLevel() {
         PeriphExecManager::getInstance().isWorkerSuspensionPending();
 #endif
     const bool pendingNormalRecovery =
-        _mqttsMemoryDowngrade || _periphExecPausedForMemory ||
-        periphExecWorkerRecoveryPending || _modbusRestorePendingForMemory ||
-        _mqttRestorePendingForMemory ||
+        _periphExecPausedForMemory || periphExecWorkerRecoveryPending ||
+        _modbusStoppedForMemory || _modbusRestorePendingForMemory ||
         _optionalPeripheralsSuspendedForMemory;
     const unsigned long recoveryNow = millis();
+    // Retire elapsed deadlines even while the service is healthy. Otherwise
+    // an old timestamp appears to be in the future after 2^31 more ticks.
+    if (_mqttsRestoreCooldownMs && FastBee::mqttMemoryDeadlineReached(recoveryNow, _mqttsRestoreCooldownMs)) {
+        _mqttsRestoreCooldownMs = 0;
+    }
+    if (_mqttDisableRetryAtMs && FastBee::mqttMemoryDeadlineReached(recoveryNow, _mqttDisableRetryAtMs)) {
+        _mqttDisableRetryAtMs = 0;
+    }
+    // A legacy MQTT disable or a transport retry timer must not block unrelated
+    // peripherals. A stop can also predate the first queued recovery attempt.
     const bool mqttRestoreReady =
+        (_mqttsMemoryDowngrade || _mqttStoppedForMemory || _mqttRestorePendingForMemory) &&
+        !_mqttDisabledForMemory && !_mqttRecoveryBlockedForStorage &&
+        (!_mqttsMemoryDowngrade || !_mqttsRestoreCooldownMs) &&
+        FastBee::mqttMemoryDeadlineReached(recoveryNow, _mqttsRestoreRetryAtMs) &&
         FastBee::mqttMemoryDeadlineReached(recoveryNow, _mqttRestoreRetryAtMs);
     if (_currentLevel == MemoryGuardLevel::NORMAL &&
         newLevel == MemoryGuardLevel::NORMAL &&
-        pendingNormalRecovery && !_mqttDisabledForMemory &&
-        FastBee::mqttMemoryDeadlineReached(recoveryNow, _mqttsRestoreRetryAtMs) &&
-        mqttRestoreReady) {
+        (pendingNormalRecovery || mqttRestoreReady)) {
         restoreMemoryRecovery();
     }
 
@@ -933,7 +951,7 @@ void HealthMonitor::updateMemoryGuardLevel() {
         consecutiveFragmentationCriticalCount++;
         if (consecutiveFragmentationCriticalCount == 1 ||
             consecutiveFragmentationCriticalCount == FRAG_REBOOT_COUNT) {
-            LOG_WARNINGF("[MEMGUARD] Severe fragmentation persists: frag=%u%% dramLargest=%lu count=%lu/%lu",
+            LOG_WARNINGF("[MEMGUARD] Persistent SEVERE frag=%u%% dramLargest=%lu count=%lu/%lu",
                          (unsigned)currentHealth.heapFragmentation,
                          (unsigned long)currentHealth.dramLargestBlock,
                          (unsigned long)consecutiveFragmentationCriticalCount,
@@ -946,7 +964,7 @@ void HealthMonitor::updateMemoryGuardLevel() {
             snprintf(reason, sizeof(reason), "DRAM frag=%u%% block=%lu",
                      (unsigned)currentHealth.heapFragmentation,
                      (unsigned long)currentHealth.dramLargestBlock);
-            LOG_ERROR("[MEMGUARD] Fragmentation unrecoverable, scheduling reboot");
+            LOG_ERROR("[MEMGUARD] Fragmentation unrecoverable, reboot queued");
             SystemRebooter::scheduleReboot(reason, 2000UL, RestartReason::MEMORY_COMPACTION);
         }
     } else {
@@ -975,7 +993,7 @@ void HealthMonitor::updateMemoryGuardLevel() {
             // 因降级迟滞死锁被误重启。
             if (currentHealth.dramLargestBlock >= guardCriticalLargestThreshold &&
                 freeHeap >= criticalThreshold) {
-                LOG_ERRORF("[MEMGUARD] CRITICAL stuck %lus but heap recovered (largest=%lu heap=%lu), force-downgrading instead of reboot",
+                LOG_ERRORF("[MEMGUARD] CRITICAL stuck %lus, heap recovered (largest=%lu heap=%lu), downgrade only",
                               (unsigned long)(guardCriticalDuration / 1000),
                               (unsigned long)currentHealth.dramLargestBlock,
                               (unsigned long)freeHeap);
@@ -1000,7 +1018,7 @@ void HealthMonitor::updateMemoryGuardLevel() {
                     static uint32_t lastLoopWarnMs = 0;
                     if (millis() - lastLoopWarnMs > 60000UL) {
                         lastLoopWarnMs = millis();
-                        LOG_ERRORF("[MEMGUARD] CRITICAL stuck %lus but previous reboot was also compaction; suppressing reboot to avoid loop (largest=%lu frag=%d%% heap=%lu)",
+                        LOG_ERRORF("[MEMGUARD] CRITICAL stuck %lus, prevent compaction reboot loop (largest=%lu frag=%d%% heap=%lu)",
                                       (unsigned long)(guardCriticalDuration / 1000),
                                       (unsigned long)currentHealth.dramLargestBlock,
                                       (int)currentHealth.heapFragmentation,
@@ -1009,7 +1027,7 @@ void HealthMonitor::updateMemoryGuardLevel() {
                     return;
                 }
             }
-            LOG_ERRORF("[MEMGUARD] CRITICAL stuck %lus (largest=%lu frag=%d%% heap=%lu), scheduling reboot to defragment",
+            LOG_ERRORF("[MEMGUARD] CRITICAL stuck %lus (largest=%lu frag=%d%% heap=%lu), compaction reboot queued",
                           (unsigned long)(guardCriticalDuration / 1000),
                           (unsigned long)currentHealth.dramLargestBlock,
                           (int)currentHealth.heapFragmentation,
@@ -1081,7 +1099,7 @@ void HealthMonitor::applyDegradation(MemoryGuardLevel oldLevel, MemoryGuardLevel
             _periphExecPausedForMemory = false;
             LOG_WARNING("[MEMRECOVER] WARN: PeriphExec workers/timers resumed (pressure eased)");
         } else {
-            LOG_WARNING("[MEMRECOVER] WARN: PeriphExec worker restore pending; keeping scheduler paused");
+            LOG_WARNING("[MEMRECOVER] WARN: PeriphExec worker pending, scheduler paused");
         }
     }
 
@@ -1114,7 +1132,7 @@ void HealthMonitor::applyDegradation(MemoryGuardLevel oldLevel, MemoryGuardLevel
             SSERouteHandler* sse = wcm ? wcm->getSseRouteHandler() : nullptr;
             if (sse) {
                 size_t closed = sse->closeAllClients();
-                LOG_WARNINGF("[MEMGUARD] SEVERE: closed %u SSE clients to reclaim memory",
+                LOG_WARNINGF("[MEMGUARD] SEVERE: closed %u SSE clients to free RAM",
                               (unsigned)closed);
             }
         }
@@ -1218,7 +1236,7 @@ void HealthMonitor::compactMemory() {
 
     // 记录碎片化事件用于重启后诊断
     if (largestAfter <= largestBefore) {
-        LOG_WARNING("[MEMGUARD] Compaction did not improve largest block — relying on reboot watchdog");
+        LOG_WARNING("[MEMGUARD] No largest block gain, awaiting reboot watchdog");
     }
 }
 
@@ -1273,10 +1291,10 @@ bool HealthMonitor::isMemoryDegraded() const {
 }
 
 void HealthMonitor::fillDegradationJson(JsonObject dst) const {
-    static const char* levelNames[] = {"NORMAL", "WARN", "SEVERE", "CRITICAL"};
+    static const char* const levelNames[] = {"NORMAL", "WARN", "SEVERE", "CRITICAL"};
     const uint8_t level = static_cast<uint8_t>(_currentLevel);
     FastBee::setFixedJsonField(dst, "active", isMemoryDegraded());
-    FastBee::setFixedJsonField(dst, "runtimeOnly", true);
+    FastBee::setFixedJsonField(dst, "runtimeOnly", !_mqttDisabledForMemory);
     FastBee::setFixedJsonField(dst, "level", levelNames[level < 4 ? level : 0]);
     FastBee::setFixedJsonField(dst, "mqttsDowngraded", false);
     FastBee::setFixedJsonField(dst, "mqttsPaused", _mqttsMemoryDowngrade);
@@ -1341,7 +1359,7 @@ void HealthMonitor::setBootTime(unsigned long bootMs) {
 // ── 内存池注册与监控（碎片预防）──────────────────────────────────────────
 void HealthMonitor::registerPool(const PoolStatsEntry& entry) {
     if (_trackedPoolCount >= MAX_TRACKED_POOLS) {
-        LOG_WARNING("[HealthMonitor] Pool registry full, cannot register more pools");
+        LOG_WARNING("[HealthMonitor] Pool registry full, registration denied");
         return;
     }
     _trackedPools[_trackedPoolCount++] = entry;
@@ -1424,7 +1442,7 @@ void HealthMonitor::fillMetricsJson(String& json) {
     FastBee::setFixedJsonField(doc, "boot_time_ms", currentHealth.bootTimeMs);
 
     // MemGuard 等级信息
-    static const char* levelNames[] = { "NORMAL", "WARN", "SEVERE", "CRITICAL" };
+    static const char* const levelNames[] = { "NORMAL", "WARN", "SEVERE", "CRITICAL" };
     uint8_t lvl = static_cast<uint8_t>(_currentLevel);
     FastBee::setFixedJsonField(doc, "memguard", "level", lvl);
     FastBee::setFixedJsonField(doc, "memguard", "level_name", levelNames[lvl < 4 ? lvl : 0]);
@@ -1460,10 +1478,10 @@ void HealthMonitor::fillMetricsJson(String& json) {
     FastBee::setFixedJsonField(doc, "isr", "queue_waiting", (unsigned long)PeripheralManager::getInstance().getIsrQueueWaiting());
 #endif
 
-    // PSRAM 信息（用于前端判断 MQTTS 支持）
+    // PSRAM 容量与 TLS 编译能力独立报告
     FastBee::setFixedJsonField(doc, "heap", "psram_total", (unsigned long)(ESP.getPsramSize() / 1024));
     FastBee::setFixedJsonField(doc, "heap", "psram_free", (unsigned long)(ESP.getFreePsram() / 1024));
-    FastBee::setFixedJsonField(doc, "heap", "tls_supported", (psramFound() && ESP.getPsramSize() > 0));
+    FastBee::setFixedJsonField(doc, "heap", "tls_supported", FASTBEE_ENABLE_MQTT != 0);
 
     // 内存池统计（碎片预防监控）
     for (uint8_t i = 0; i < _trackedPoolCount; i++) {
@@ -1491,7 +1509,12 @@ String HealthMonitor::getMetricsJson() {
 void HealthMonitor::logMetricsSummary() {
     // 迁移后 dram/blk 均为 8BIT 口径，不再需要单独输出 free8/total_blk
     // 保留 Serial 直出（D5 白名单）：稳定性工具链从串口解析 [METRICS] 原始行，须保持无前缀直出。
-    Serial.printf("[METRICS] heap=%lu min=%lu dram8=%lu blk8=%lu frag=%d%% mqtt_q=%d sse=%d poll=%lums up=%lus\n",
+    // D6 采样门控推进的 millis（含跳过）。独立于日志收发结果，不能替代完整快照。
+    // Print::printf 对超过 63 字节的行会分配临时堆。此处仅保留一行固定栈空间。
+    // d6Flags 是本次门控的输出异常位及跳过位，零不保证主机已收到完整组。
+    char metrics[192];
+    const int length = snprintf(metrics, sizeof(metrics),
+        "[METRICS] heap=%lu min=%lu dram8=%lu blk8=%lu frag=%d%% mqtt_q=%d sse=%d poll=%lums up=%lus d6Ms=%lu d6Flags=%u\n",
         (unsigned long)currentHealth.freeHeap,
         (unsigned long)currentHealth.minFreeHeap,
         (unsigned long)currentHealth.dramFreeHeap,
@@ -1500,7 +1523,12 @@ void HealthMonitor::logMetricsSummary() {
         (int)mqttQueueDepth,
         (int)sseClientCount,
         (unsigned long)pollDurationMs,
-        (unsigned long)(currentHealth.uptime / 1000UL));
+        static_cast<unsigned long>(esp_timer_get_time() / 1000000),
+        lastFullStackLogTime,
+        static_cast<unsigned>(lastFullStackLogFlags));
+    if (length > 0 && static_cast<size_t>(length) < sizeof(metrics)) {
+        Serial.write(reinterpret_cast<const uint8_t*>(metrics), static_cast<size_t>(length));
+    }
     // 输出内存池使用率（碎片预防）
     logPoolStats();
     // 周期性预算诊断：不撤销已初始化功能，运行期降级由 MemGuard/各入口负责
@@ -1553,16 +1581,7 @@ void HealthMonitor::performMemoryRecovery(MemoryGuardLevel oldLevel, MemoryGuard
 #if FASTBEE_ENABLE_MQTT
     if (!_mqttsMemoryDowngrade) {
         auto mqtt = pm ? pm->acquireMQTTClient() : FastBee::MqttClientLease{};
-        bool wantsMqtts = mqtt && mqtt->getConfig().scheme == "mqtts";
-#if FASTBEE_ENABLE_STORAGE_CACHE || FASTBEE_ENABLE_MQTT
-        if (!mqtt) {
-            JsonDocument cfgDoc;
-            if (ConfigStorage::getInstance().loadProtocolSection("mqtt", cfgDoc)) {
-                wantsMqtts = FastBee::mqttRequiresTls(cfgDoc["mqtt"]);
-            }
-        }
-#endif
-        if (wantsMqtts) {
+        if (needsMqttsSuspension(mqtt)) {
             // Only mark MQTTS as runtime-disabled when this device actually
             // uses the TLS transport (or is carrying a persisted downgrade).
             // Plain-MQTT devices must not show a permanent, unrelated MQTTS
@@ -1678,18 +1697,17 @@ void HealthMonitor::restoreMqttsAfterMemory() {
         !FastBee::mqttMemoryDeadlineReached(now, _mqttsRestoreRetryAtMs)) return;
     JsonDocument doc;
     if (!ConfigStorage::getInstance().loadProtocolSection("mqtt", doc) ||
-        !doc["mqtt"].is<JsonObject>() || !FastBee::mqttRequiresTls(doc["mqtt"]) ||
-        !(doc["mqtt"]["enabled"] | true)) {
-        _mqttsRestoreRetryAtMs = now + MQTT_MEMORY_CONFIG_RETRY_MS;
-        LOG_WARNING("[MEMRECOVER] TLS recovery requires confirmed enabled secure configuration");
+        !FastBee::mqttMayStart(doc["mqtt"]) || !FastBee::mqttRequiresTls(doc["mqtt"])) {
+        _mqttsRestoreRetryAtMs = FastBee::mqttMemoryDeadline(now, MQTT_MEMORY_CONFIG_RETRY_MS);
+        LOG_WARNING("[MEMRECOVER] TLS recovery requires confirmed MQTTS enablement");
         return;
     }
     JsonVariantConst cfg = doc["mqtt"];
     const bool historical = cfg["downgraded_by_memory"] | false;
     const uint32_t requestedPort = historical ? FastBee::mqttLegacySecurePort(cfg) : (cfg["port"] | 1883U);
     if (!requestedPort || requestedPort > UINT16_MAX) {
-        _mqttsRestoreRetryAtMs = now + MQTT_MEMORY_CONFIG_RETRY_MS;
-        LOG_WARNING("[MEMRECOVER] TLS recovery metadata incomplete; explicit configuration required");
+        _mqttsRestoreRetryAtMs = FastBee::mqttMemoryDeadline(now, MQTT_MEMORY_CONFIG_RETRY_MS);
+        LOG_WARNING("[MEMRECOVER] TLS recovery metadata incomplete, configure manually");
         return;
     }
     FastBeeFramework* fw = FastBeeFramework::getInstance();
@@ -1705,18 +1723,18 @@ void HealthMonitor::restoreMqttsAfterMemory() {
         _mqttRestorePendingForMemory = false;
         _mqttRestoreRetryAtMs = 0;
         _mqttsRestoreRetryAtMs = 0;
-        _mqttsRestoreCooldownMs = now + 24UL * 60 * 60 * 1000;
+        _mqttsRestoreCooldownMs = FastBee::mqttMemoryDeadline(now, 24UL * 60 * 60 * 1000);
         features.clearRuntimeDisabled("mqtts");
         return true; // Owner ready, not a handshake/broker receipt claim.
     };
     if (_mqttRestorePendingForMemory && confirmReady()) return;
     features.clearRuntimeDisabled("mqtts");
     FastBee::MqttRestartResult result = FastBee::MqttRestartResult::NotStarted;
-    const bool ready = pm && pm->restartMQTTDeferred(true, &result);
+    const bool ready = pm && pm->restartMQTTDeferred(true, &result, /*queueOnBusy=*/false);
     const bool queued = ready || result == FastBee::MqttRestartResult::Deferred;
     _mqttRestorePendingForMemory = queued;
     if (ready && confirmReady()) return;
-    _mqttsRestoreRetryAtMs = now + MQTT_MEMORY_CONFIG_RETRY_MS;
+    _mqttsRestoreRetryAtMs = FastBee::mqttMemoryDeadline(now, MQTT_MEMORY_CONFIG_RETRY_MS);
     if (!queued) features.setRuntimeDisabled("mqtts", "TLS 恢复待重试，禁止明文回退");
     LOG_WARNING("[MEMRECOVER] TLS recovery pending; configuration preserved, no plaintext fallback");
 #endif
@@ -1800,7 +1818,7 @@ void HealthMonitor::reconcilePendingMemoryRecovery() {
                 LOG_INFO("[MEMRECOVER]   MQTT handler already usable; cleared degraded state");
             } else {
                 mqtt = {}; // A stopped client must not block its own replacement.
-                const bool restartQueued = pm && pm->restartMQTTDeferred();
+                const bool restartQueued = pm && pm->restartMQTTDeferred(false, nullptr, /*queueOnBusy=*/false);
                 auto restored = pm ? pm->acquireMQTTClient() : FastBee::MqttClientLease{};
                 if (restartQueued && restored && !restored->isStopped()) {
                     _mqttRestorePendingForMemory = false;
@@ -1809,8 +1827,8 @@ void HealthMonitor::reconcilePendingMemoryRecovery() {
                     restored->setStoppedByMemory(false);
                     LOG_INFO("[MEMRECOVER]   MQTT restart queued and client ready; cleared degraded state");
                 } else {
-                    _mqttRestoreRetryAtMs = now + MQTT_MEMORY_CONFIG_RETRY_MS;
-                    LOG_WARNING("[MEMRECOVER]   WARN: MQTT deferred restart rejected or client not ready; keeping degraded state");
+                    _mqttRestoreRetryAtMs = FastBee::mqttMemoryDeadline(now, MQTT_MEMORY_CONFIG_RETRY_MS);
+                    LOG_WARNING("[MEMRECOVER]   WARN: MQTT restart rejected or client unready, still degraded");
                 }
             }
         }
@@ -1854,15 +1872,17 @@ void HealthMonitor::reconcilePendingMemoryRecovery() {
             return;
         }
 
-        const unsigned long now = millis();
-        if (_modbusRestoreRetryAtMs != 0 && now < _modbusRestoreRetryAtMs) return;
+        // The pending flag owns the deadline. Tick zero is a valid deadline
+        // when the 30 s delay crosses the 32-bit millis() wrap.
+        const uint32_t now = millis();
+        if (static_cast<int32_t>(now - _modbusRestoreRetryAtMs) < 0) return;
 
         if (pm->restartModbusDeferred()) {
             _modbusRestoreRetryAtMs = now + MODBUS_MEMORY_RETRY_MS;
             LOG_INFO("[MEMRECOVER]   Modbus handler still down; queued another deferred restart");
         } else {
             _modbusRestoreRetryAtMs = now + MODBUS_MEMORY_RETRY_MS;
-            LOG_WARNING("[MEMRECOVER]   WARN: Modbus deferred restart rejected; keeping degraded state");
+            LOG_WARNING("[MEMRECOVER]   WARN: Modbus restart not queued, still degraded");
         }
     }
 #endif
@@ -1906,7 +1926,7 @@ void HealthMonitor::restoreMemoryRecovery() {
         } else {
             _modbusRestorePendingForMemory = true;
             _modbusRestoreRetryAtMs = millis() + MODBUS_MEMORY_RETRY_MS;
-            LOG_WARNING("[MEMRECOVER]   WARN: Modbus restart could not be queued; keeping degraded state");
+            LOG_WARNING("[MEMRECOVER]   WARN: Modbus restart not queued, still degraded");
         }
     }
 #endif
@@ -1951,13 +1971,13 @@ void HealthMonitor::restoreMemoryRecovery() {
 #if FASTBEE_ENABLE_MQTT
     const bool mqttRecoveryAllowed = refreshMqttRecoveryAdmission();
     if (_mqttDisabledForMemory) {
-        LOG_WARNING("[MEMRECOVER]   MQTT stays DISABLED (config: enabled=false), user must re-enable manually");
+        LOG_WARNING("[MEMRECOVER]   MQTT stays DISABLED (persisted protection), user must re-enable manually");
         // 不重置 _mqttDisabledForMemory，不重启 MQTT
         _mqttRestorePendingForMemory = false;
         _mqttRestoreRetryAtMs = 0;
     } else if (mqttRecoveryAllowed && _mqttStoppedForMemory && !_mqttsMemoryDowngrade &&
                FastBee::mqttMemoryDeadlineReached(millis(), _mqttRestoreRetryAtMs)) {
-        const bool restartQueued = pm && pm->restartMQTTDeferred();
+        const bool restartQueued = pm && pm->restartMQTTDeferred(false, nullptr, /*queueOnBusy=*/false);
         auto restored = pm ? pm->acquireMQTTClient() : FastBee::MqttClientLease{};
         if (restartQueued && restored && !restored->isStopped()) {
             _mqttRestorePendingForMemory = false;
@@ -1970,7 +1990,7 @@ void HealthMonitor::restoreMemoryRecovery() {
             // can queue a successful rebuild.  Clearing it here used to make
             // REST/SSE report recovery while MQTT remained absent.
             _mqttRestorePendingForMemory = true;
-            _mqttRestoreRetryAtMs = millis() + MQTT_MEMORY_CONFIG_RETRY_MS;
+            _mqttRestoreRetryAtMs = FastBee::mqttMemoryDeadline(millis(), MQTT_MEMORY_CONFIG_RETRY_MS);
             LOG_INFO(restartQueued
                 ? "[MEMRECOVER]   WARN: MQTT restart queued but client not ready; keeping degraded state"
                 : "[MEMRECOVER]   WARN: MQTT restart could not be queued; keeping degraded state");
@@ -1995,6 +2015,8 @@ void HealthMonitor::restoreMemoryRecovery() {
         ? "[MEMRECOVER] === MQTT admission storage unavailable; restart required ==="
         : restorePending
         ? "[MEMRECOVER] === NORMAL restore pending (will retry) ==="
+        : _mqttDisabledForMemory
+        ? "[MEMRECOVER] === NORMAL with persistent MQTT disable ==="
         : "[MEMRECOVER] === NORMAL restore complete ===");
 }
 
@@ -2016,16 +2038,16 @@ void HealthMonitor::ensureTLSContiguousMemory() {
     // 检查最大连续块是否满足 TLS 握手需求
     if (largestBlock >= tlsRequired) return;  // 已满足，直接返回
 
-    LOG_WARNINGF("[TLS-RESERVE] WARN: Largest contiguous DRAM=%u < %u required for TLS handshake",
+    LOG_WARNINGF("[TLS-RESERVE] WARN: Largest contiguous DRAM=%u < %u for TLS handshake",
                   largestBlock, tlsRequired);
 
     // 再次触发内存回收（应该已经执行过了，但作为兜底）
     if (largestBlock < 16384U) {  // 小于 16KB，暂停 TLS，保留安全传输意图
-        LOG_ERROR("[TLS-RESERVE] CRITICAL: Insufficient contiguous memory (<16KB), pausing TLS");
+        LOG_ERROR("[TLS-RESERVE] CRITICAL: block <16KB, pausing TLS");
 
         if (!_mqttsMemoryDowngrade) {
             downgradeMqttsToMqtt();
-            LOG_WARNING("[TLS-RESERVE] MQTTS paused due to TLS memory pressure; plaintext fallback forbidden");
+            LOG_WARNING("[TLS-RESERVE] Low TLS memory, MQTTS paused, plaintext forbidden");
         }
     }
 #endif
@@ -2035,15 +2057,20 @@ void HealthMonitor::ensureTLSContiguousMemory() {
 void HealthMonitor::disableMqttForMemory() {
 #if FASTBEE_ENABLE_MQTT
     // Critical pressure suspends this boot's client. Never replace user intent.
-    _mqttStoppedForMemory = true;
-    _mqttRestorePendingForMemory = false;
-    _mqttDisableRetryAtMs = millis() + MQTT_MEMORY_CONFIG_RETRY_MS;
     FastBeeFramework* fw = FastBeeFramework::getInstance();
     ProtocolManager* pm = fw ? fw->getProtocolManager() : nullptr;
     if (pm) {
-        if (auto mqtt = pm->acquireMQTTClient()) mqtt->setStoppedByMemory(true);
-        pm->stopMQTT();
+        // A confirmed empty owner has nothing to pause. Contention and a
+        // queued rebuild must still reach stopMQTT() after releasing the lease.
+        bool absent = false;
+        auto mqtt = pm->acquireMQTTClient(&absent);
+        if (absent && !_mqttStoppedForMemory && !_mqttRestorePendingForMemory) return;
+        if (mqtt) mqtt->setStoppedByMemory(true);
     }
+    _mqttStoppedForMemory = true;
+    _mqttRestorePendingForMemory = false;
+    _mqttDisableRetryAtMs = FastBee::mqttMemoryDeadline(millis(), MQTT_MEMORY_CONFIG_RETRY_MS);
+    if (pm) pm->stopMQTT();
     LOG_WARNING("[MEMRECOVER] MQTT paused for critical memory; enabled and credentials preserved");
 #endif
 }

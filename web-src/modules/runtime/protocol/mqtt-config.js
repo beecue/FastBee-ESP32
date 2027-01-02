@@ -7,19 +7,9 @@
         // ============ MQTT 发布主题配置 ============
 
         _mqttTopicTypeOptions(selected) {
-            const types = [
-                { value: 0, label: '数据上报' },
-                { value: 1, label: '数据下发' },
-                { value: 2, label: '设备信息' },
-                { value: 3, label: '实时监测' },
-                { value: 4, label: '设备事件' },
-                { value: 5, label: 'OTA升级' },
-                { value: 6, label: 'OTA二进制（暂不支持）', disabled: true },
-                { value: 7, label: 'NTP时间同步' }
-            ];
-            return types.map(t =>
-                `<option value="${t.value}" ${Number(selected) === t.value ? 'selected' : ''} ${t.disabled ? 'disabled' : ''}>${t.label}</option>`
-            ).join('');
+            return ['数据上报', '数据下发', '设备信息', '实时监测', '设备事件', 'OTA升级', 'OTA二进制', 'NTP时间同步']
+                .map((label, value) => `<option value="${value}" ${Number(selected) === value ? 'selected' : ''}>${label}</option>`)
+                .join('');
         },
 
         _loadMqttPublishTopics(topics) {
@@ -63,7 +53,7 @@
                     <div class="fb-form-group">
                         <label>${options.qosLabel}</label>
                         <select class="${options.qosInputClass}">
-                            ${this._renderMqttQosOptions(qos)}
+                            ${this._renderMqttQosOptions(qos, options.defaultTopicType === 0)}
                         </select>
                     </div>
                     <div class="fb-form-group mqtt-topic-toggle-row">
@@ -95,11 +85,13 @@
                 const options = target.classList.contains('mqtt-sub-topic-type-input')
                     ? this._getMqttSubscribeTopicOptions({})
                     : this._getMqttPublishTopicOptions({});
-                if (Number(target.value) === 5) {
+                const topicType = Number(target.value);
+                if (topicType === 5 || topicType === 6) {
                     const topicInput = item.querySelector('.' + options.topicInputClass);
                     const autoPrefixInput = item.querySelector('.' + options.autoPrefixInputClass);
-                    if (topicInput) topicInput.value = options.fastBeeOtaTopic;
-                    if (autoPrefixInput) autoPrefixInput.checked = false;
+                    if (topicInput) topicInput.value = topicType === 6
+                        ? options.fastBeeBinaryOtaTopic : options.fastBeeOtaTopic;
+                    if (autoPrefixInput) autoPrefixInput.checked = topicType === 6;
                 }
                 this._syncMqttBinaryOtaTopicState(item, options);
             });
@@ -107,13 +99,10 @@
         },
 
         _syncMqttBinaryOtaTopicState(item, options) {
-            const typeInput = item?.querySelector('.' + options.topicTypeInputClass);
             const enabledInput = item?.querySelector('.' + options.enabledInputClass);
-            if (!typeInput || !enabledInput) return;
-            const unsupported = Number(typeInput.value) === 6;
-            if (unsupported) enabledInput.checked = false;
-            enabledInput.disabled = unsupported;
-            enabledInput.title = unsupported ? 'OTA二进制暂不支持' : '';
+            if (!enabledInput) return;
+            enabledInput.disabled = false;
+            enabledInput.title = '';
         },
 
         _reindexMqttTopicItems(container) {
@@ -141,9 +130,7 @@
                 const topic = {
                     topic: topicInput.value || '',
                     qos: parseInt(qosInput?.value || '0'),
-                    enabled: Number(topicTypeInput?.value) === 6
-                        ? false
-                        : enabledInput?.checked !== false,
+                    enabled: enabledInput?.checked !== false,
                     autoPrefix: autoPrefixInput?.checked || false,
                     topicType: parseInt(topicTypeInput?.value || String(options.defaultTopicType))
                 };
@@ -156,7 +143,6 @@
         },
 
         _getMqttPublishTopicOptions(topicData) {
-            const binaryOtaUnsupported = Number(topicData.topicType) === 6;
             return {
                 itemClass: 'mqtt-topic-item',
                 indexClass: 'mqtt-topic-index',
@@ -171,16 +157,16 @@
                 retainInputClass: 'mqtt-retain-input',
                 defaultTopicType: 0,
                 fastBeeOtaTopic: '/{deviceNum}/http/upgrade/reply',
+                fastBeeBinaryOtaTopic: '/{deviceNum}/fetch/upgrade/reply',
                 toggles: [
                     { inputClass: 'mqtt-retain-input', checked: topicData.retain === true, label: '保留消息' },
-                    { inputClass: 'mqtt-enabled-input', checked: !binaryOtaUnsupported && topicData.enabled !== false, disabled: binaryOtaUnsupported, label: '启用' },
+                    { inputClass: 'mqtt-enabled-input', checked: topicData.enabled !== false, disabled: false, label: '启用' },
                     { inputClass: 'mqtt-autoprefix-input', checked: topicData.autoPrefix === true, label: '自动前缀' }
                 ]
             };
         },
 
         _getMqttSubscribeTopicOptions(topicData) {
-            const binaryOtaUnsupported = Number(topicData.topicType) === 6;
             return {
                 itemClass: 'mqtt-topic-item mqtt-topic-item-sub',
                 indexClass: 'mqtt-topic-index mqtt-topic-index-sub',
@@ -194,8 +180,9 @@
                 autoPrefixInputClass: 'mqtt-sub-autoprefix-input',
                 defaultTopicType: 1,
                 fastBeeOtaTopic: '/{deviceNum}/http/upgrade/set',
+                fastBeeBinaryOtaTopic: '/{deviceNum}/fetch/upgrade/set',
                 toggles: [
-                    { inputClass: 'mqtt-sub-enabled-input', checked: !binaryOtaUnsupported && topicData.enabled !== false, disabled: binaryOtaUnsupported, label: '启用' },
+                    { inputClass: 'mqtt-sub-enabled-input', checked: topicData.enabled !== false, disabled: false, label: '启用' },
                     { inputClass: 'mqtt-sub-autoprefix-input', checked: topicData.autoPrefix === true, label: '自动前缀' }
                 ]
             };
@@ -269,84 +256,70 @@
         // ========== MQTT 刷新状态 ==========
 
         refreshMqttStatus() {
-            const btn = document.querySelector('#mqtt-form [data-action="refreshMqttStatus"]');
-            const resultEl = document.getElementById('mqtt-test-result');
-
-            // MQTT 已禁用时不启动轮询或自动重连，但仍查询一次状态。
-            // HealthMonitor 可能把 enabled=false 作为内存保护动作持久化；
-            // 完全跳过 API 会把“内存自动禁用”误显示成普通的“MQTT已禁用”，
-            // 用户也就看不到切换 mqtt/释放外设后的恢复建议。
-            var enabledCheckbox = document.getElementById('mqtt-enabled');
+            const enabledCheckbox = document.getElementById('mqtt-enabled');
+            this._setMqttStatusLoading();
             if (enabledCheckbox && !enabledCheckbox.checked) {
-                if (btn) { btn.disabled = false; btn.textContent = '刷新状态'; }
-                if (resultEl) { resultEl.textContent = '正在刷新状态...'; resultEl.style.color = '#909399'; }
                 this._stopMqttStatusPolling();
-                this._setMqttStatusLoading();
+                this._beginMqttRefresh();
                 this._loadMqttStatus();
-                setTimeout(() => {
-                    if (!resultEl) return;
-                    const currentBadge = document.getElementById('mqtt-status-badge');
-                    const currentReason = document.getElementById('mqtt-status-reason');
-                    if (currentBadge && currentBadge.textContent === '内存保护') {
-                        resultEl.textContent = currentReason && currentReason.textContent
-                            ? currentReason.textContent : '设备内存紧张，MQTT 已自动禁用';
-                        resultEl.style.color = '#e6a23c';
-                    }
-                }, 800);
-                setTimeout(() => { if (resultEl) resultEl.textContent = ''; }, 3000);
                 return;
             }
-
-            if (btn) { btn.disabled = true; btn.textContent = '刷新中...'; }
-            if (resultEl) { resultEl.textContent = '正在刷新状态...'; resultEl.style.color = '#909399'; }
-            this._stopMqttStatusPolling();
-            this._setMqttStatusLoading();
-            // 启动轮询，确保状态及时更新
             this._startMqttStatusPolling({ initialDelayMs: 1500 });
-            // _startMqttStatusPolling 会先使旧请求失效；立即查询必须放在其后。
+            this._beginMqttRefresh();
             this._loadMqttStatus();
-            setTimeout(() => {
-                if (btn) { btn.disabled = false; btn.textContent = '刷新状态'; }
-                if (resultEl) {
-                    const badge = document.getElementById('mqtt-status-badge');
-                    if (badge) {
-                        resultEl.textContent = '状态已刷新: ' + badge.textContent;
-                        resultEl.style.color = badge.classList.contains('mqtt-status-online') ? '#67c23a' : '#909399';
-                    } else {
-                        resultEl.textContent = '状态已刷新';
-                        resultEl.style.color = '#909399';
-                    }
-                }
-            }, 800);
-            // 3秒后清除提示文字
-            setTimeout(() => { if (resultEl) resultEl.textContent = ''; }, 4000);
         },
 
-        mqttNtpSync() {
+        _beginMqttRefresh(saved) {
+            const btn = !saved && document.querySelector('#mqtt-form [data-action="refreshMqttStatus"]');
+            if (btn) { btn.disabled = true; btn.textContent = '刷新中...'; }
+            this._mqttFeedback = { btn, saved };
+            const el = document.getElementById('mqtt-test-result');
+            if (el) {
+                el.textContent = saved || '正在刷新状态...';
+                el.style.color = '#909399';
+            }
+        },
+
+        // 保存确认与运行状态独立，保护信息由本次读取更新，不使用延时猜测。
+        _finishMqttRefresh(state) {
+            const op = this._mqttFeedback;
+            if (!op || (state && op.ntp)) return;
+            clearTimeout(op.timer);
+            if (op.btn) { op.btn.disabled = false; op.btn.textContent = op.ntp ? 'MQTT时间同步' : '刷新状态'; }
+            this._mqttFeedback = null;
+            const el = document.getElementById('mqtt-test-result');
+            if (!el) return;
+            el.textContent = !state ? '' : (state.protection || state.unknown || state.cancelled || state.blocked)
+                ? state.reason : op.saved ? '配置已保存' : '状态已刷新';
+            el.style.color = state?.online ? '#67c23a' : state?.protection ? '#e6a23c' : '#909399';
+        },
+
+        async mqttNtpSync() {
             const btn = document.querySelector('#mqtt-form .mqtt-ntp-sync-btn');
             const resultEl = document.getElementById('mqtt-test-result');
+            this._finishMqttRefresh();
+            const op = this._mqttFeedback = { btn, ntp: true };
             if (btn) { btn.disabled = true; btn.textContent = '同步中...'; }
             if (resultEl) resultEl.textContent = '';
-            apiPost('/api/mqtt/ntp-sync', {})
-                .then(res => {
-                    if (res && res.success) {
-                        Notification.success('MQTT时间同步请求已发送', 'MQTT');
-                        if (resultEl) { resultEl.style.color = '#67c23a'; resultEl.textContent = 'MQTT时间同步请求已发送'; }
-                    } else {
-                        const errMsg = (res && res.error) ? res.error : 'MQTT时间同步失败';
-                        Notification.error(errMsg, 'MQTT');
-                        if (resultEl) { resultEl.style.color = '#f56c6c'; resultEl.textContent = errMsg; }
-                    }
-                })
-                .catch(err => {
-                    console.error('MQTT NTP sync failed:', err);
-                    Notification.error('MQTT时间同步失败', 'MQTT');
-                    if (resultEl) { resultEl.style.color = '#f56c6c'; resultEl.textContent = 'MQTT时间同步失败'; }
-                })
-                .finally(() => {
-                    if (btn) { btn.disabled = false; btn.textContent = 'MQTT时间同步'; }
-                    setTimeout(() => { if (resultEl) resultEl.textContent = ''; }, 3000);
-                });
+            let res;
+            try {
+                res = await apiPost('/api/mqtt/ntp-sync', {});
+            } catch (err) {
+                if (err?._pageAborted) return;
+            } finally {
+                if (op === this._mqttFeedback && btn) { btn.disabled = false; btn.textContent = 'MQTT时间同步'; }
+            }
+            if (op !== this._mqttFeedback) return;
+            const message = res?.success ? 'MQTT时间同步请求已发送' : res?.error || 'MQTT时间同步失败';
+            if (res?.success) Notification.success(message, 'MQTT');
+            else Notification.error(message, 'MQTT');
+            if (resultEl) {
+                resultEl.textContent = message;
+                resultEl.style.color = res?.success ? '#67c23a' : '#f56c6c';
+            }
+            op.timer = setTimeout(() => {
+                if (op === this._mqttFeedback) this._finishMqttRefresh();
+            }, 3000);
         },
 
         _mqttErrorCodeToText(code) {
@@ -492,9 +465,8 @@
             if (message) return message;
             for (let i = 0; i < sources.length; i++) {
                 const source = sources[i];
-                if (source.lastError !== undefined && source.lastError !== null && Number(source.lastError) !== 0) {
-                    return this._mqttErrorCodeToText(source.lastError);
-                }
+                const code = source.lastErrorCode ?? source.lastError;
+                if (code != null && Number(code) !== 0) return this._mqttErrorCodeToText(code);
             }
             if (httpStatus === 503) return '服务暂时不可用，请稍后重试';
             // Preserve an otherwise useful HTTP diagnostic when the server did
@@ -518,46 +490,40 @@
         },
 
         _scheduleMqttDeferredStatusPoll(pollCount, btn, resultEl) {
-            var self = this;
-            this._clearMqttDeferredTestTimer();
-            this._mqttDeferredTestTimer = setTimeout(function() {
-                self._mqttDeferredTestTimer = null;
-                var nextPollCount = pollCount + 1;
-                self._loadMqttStatus();
-
-                // 测试连接成功：检查 badge 或存储的标志
-                const badge = document.getElementById('mqtt-status-badge');
-                if (badge && badge.classList.contains('mqtt-status-online')) {
-                    if (resultEl) {
-                        resultEl.textContent = '连接成功！';
-                        resultEl.style.color = '#67c23a';
-                    }
-                    return;
-                }
-                // 检查 _updateMqttStatusUI 是否检测到 testConnected
-                if (self._mqttTestConnectedDetected) {
-                    self._mqttTestConnectedDetected = false;
-                    if (resultEl) {
-                        resultEl.textContent = '测试连接成功！';
-                        resultEl.style.color = '#67c23a';
-                    }
-                    return;
-                }
-
-                if (nextPollCount >= 15) {
-                    if (resultEl && !resultEl.textContent.includes('连接成功')) {
-                        resultEl.textContent = '异步连接超时，请检查配置或查看日志';
-                        resultEl.style.color = '#f56c6c';
-                        if (btn) {
-                            btn.classList.remove('mqtt-test-success');
-                            btn.classList.add('mqtt-test-fail');
+            // 只观察已发起的测试。新操作使原有轮询及其在途结果一起失效。
+            this._stopMqttStatusPolling();
+            const test = this._mqttTest = {};
+            if (resultEl) resultEl.textContent = '';
+            const schedule = () => {
+                this._mqttDeferredTestTimer = setTimeout(async () => {
+                    if (this._mqttTest !== test) return;
+                    this._mqttDeferredTestTimer = null;
+                    const state = await this._loadMqttStatus();
+                    if (this._mqttTest !== test || !state) return;
+                    const success = state.tested || state.online;
+                    let message = state.tested ? '测试连接成功！' : state.online ? '业务已连接' : '';
+                    if (!success) {
+                        if (state.blocked || state.protection || state.cancelled || state.denied) {
+                            message = state.reason;
+                        } else if (++pollCount < 15) {
+                            schedule();
+                            return;
+                        } else {
+                            message = '异步连接超时，请检查配置或查看日志';
                         }
                     }
-                    return;
-                }
-
-                self._scheduleMqttDeferredStatusPoll(nextPollCount, btn, resultEl);
-            }, this._getMqttDeferredPollIntervalMs());
+                    this._mqttTest = null;
+                    if (resultEl) {
+                        resultEl.textContent = message;
+                        resultEl.style.color = success ? '#67c23a' : '#f56c6c';
+                    }
+                    if (btn) {
+                        btn.classList.remove('mqtt-test-success', 'mqtt-test-fail');
+                        btn.classList.add(success ? 'mqtt-test-success' : 'mqtt-test-fail');
+                    }
+                }, this._getMqttDeferredPollIntervalMs());
+            };
+            schedule();
         },
 
         _startMqttStatusPolling(options) {
@@ -585,6 +551,13 @@
             // resolving. Advance the generation so stale callbacks cannot
             // overwrite a newly mounted page or a newer manual refresh.
             this._mqttStatusRequestSeq = (this._mqttStatusRequestSeq || 0) + 1;
+            this._mqttStatusRequest = null;
+            this._mqttStatus = null;
+            this._mqttTest = null;
+            this._mqttSave = null;
+            this._mqttLoad = null;
+            this._mqttConnectingStartTime = 0;
+            this._finishMqttRefresh();
             // 清理 lite 路径的递归轮询定时器
             this._mqttLitePollStopped = true;
             if (this._mqttLitePollTimer) {
@@ -612,84 +585,65 @@
         },
 
         _loadMqttStatus() {
-            this._mqttApiFailCount = this._mqttApiFailCount || 0;
-            if (this._mqttRetryTimer) {
-                clearTimeout(this._mqttRetryTimer);
-                this._mqttRetryTimer = null;
-            }
-            this._mqttStatusRequestSeq = (this._mqttStatusRequestSeq || 0) + 1;
-            var requestSeq = this._mqttStatusRequestSeq;
-            var self = this;
-            apiGetSilent('/api/mqtt/status')
+            if (this._mqttStatusRequest) return this._mqttStatusRequest;
+            const self = this;
+            self._mqttApiFailCount = self._mqttApiFailCount || 0;
+            clearTimeout(self._mqttRetryTimer);
+            self._mqttRetryTimer = null;
+            const requestSeq = self._mqttStatusRequestSeq = (self._mqttStatusRequestSeq || 0) + 1;
+            // 同页切换操作后，Governor 仍可能按 URL 合并旧请求。
+            // 只等上一笔实际读取释放，期间已取消的轮次不再发请求。
+            const read = () => {
+                if (requestSeq !== self._mqttStatusRequestSeq) return;
+                return self._mqttStatusRead = apiGetSilent('/api/mqtt/status')
+                    .finally(() => { self._mqttStatusRead = null; });
+            };
+            self._mqttStatusRequest = (self._mqttStatusRead ? self._mqttStatusRead.then(read, read) : read())
                 .then(function(res) {
                     if (requestSeq !== self._mqttStatusRequestSeq) return;
-                    if (!res || !res.success) {
-                        self._updateMqttReportQueueUI(null);
-                        self._mqttApiFailCount++;
-                        self._handleMqttApiFail(self._getMqttStatusFailureReason(res) || '状态接口返回失败');
-                        // 快速重试：首次失败后3秒再试一次（避免与其他请求叠加）
-                        if (self._mqttApiFailCount === 1) {
-                            self._mqttRetryTimer = setTimeout(function() {
-                                self._mqttRetryTimer = null;
-                                self._loadMqttStatus();
-                            }, 3000);
-                        }
-                        return;
-                    }
-                    if (self._mqttRetryTimer) {
-                        clearTimeout(self._mqttRetryTimer);
-                        self._mqttRetryTimer = null;
+                    if (!res?.success || !res.data || typeof res.data !== 'object') {
+                        return self._handleMqttApiFail(res);
                     }
                     self._mqttApiFailCount = 0;
-                    self._updateMqttStatusUI(res.data || {});
-                })
-                .catch(function(err) {
-                    if (requestSeq !== self._mqttStatusRequestSeq) return;
-                    // Navigation/unmount cancellation is expected and must not
-                    // turn the MQTT badge into a false connection failure.
-                    if (err && (
-                        err._pageAborted ||
-                        (typeof window.isPageAbortError === 'function' && window.isPageAbortError(err))
-                    )) return;
-                    // Preserve diagnostics from request-governor handled HTTP
-                    // failures, but do not replace them with a generic message.
-                    const diagnostic = self._getMqttStatusFailureReason(err);
-                    self._updateMqttReportQueueUI(null);
-                    if (err && err._handled) {
-                        // A handled 401/403 can still leave the old green
-                        // badge visible when another page request triggered
-                        // the global session handler.  Make the MQTT panel
-                        // self-consistent immediately while the login overlay
-                        // is being shown.
-                        self._mqttApiFailCount++;
-                        const httpStatus = Number(err.status || 0);
-                        const badgeText = httpStatus === 401 ? '登录已过期'
-                            : (httpStatus === 403 ? '访问受限' : '状态不可用');
-                        self._setMqttFailureStatus(
-                            diagnostic || 'MQTT 状态接口请求失败',
-                            badgeText
-                        );
-                        return;
-                    }
-                    self._mqttApiFailCount++;
-                    self._handleMqttApiFail(diagnostic || '状态接口不可用，请检查设备连接');
-                    // 快速重试：首次失败后3秒再试一次
-                    if (self._mqttApiFailCount === 1) {
-                        self._mqttRetryTimer = setTimeout(function() {
-                            self._mqttRetryTimer = null;
-                            self._loadMqttStatus();
-                        }, 3000);
-                    }
+                    return self._updateMqttStatusUI(res.data);
+                }, function(err) {
+                    if (requestSeq !== self._mqttStatusRequestSeq || err?._pageAborted ||
+                        (typeof window.isPageAbortError === 'function' && window.isPageAbortError(err))) return;
+                    return self._handleMqttApiFail(err);
+                }).finally(function() {
+                    if (requestSeq === self._mqttStatusRequestSeq) self._mqttStatusRequest = null;
                 });
+            return self._mqttStatusRequest;
         },
 
-        /** 两次连续状态请求失败后才从中性检测态切换为错误。 */
-        _handleMqttApiFail(reason) {
-            const badge = document.getElementById('mqtt-status-badge');
-            if (!badge) return;
-            // 首次瞬时失败仍保持中性检测态；快速重试再次失败后才展示错误。
-            if (this._mqttApiFailCount < 2) return;
-            this._setMqttFailureStatus(reason || 'MQTT 状态接口不可用', '状态获取失败');
+        _handleMqttApiFail(err) {
+            const status = Number(err?.status);
+            const reason = this._getMqttStatusFailureReason(err) || '状态接口不可用，请检查设备连接';
+            const denied = status === 401 || status === 403;
+            const state = this._mqttStatus = { unknown: true, denied, reason };
+            this._updateMqttReportQueueUI(null);
+            this._mqttConnectingStartTime = 0;
+            this._mqttApiFailCount++;
+            if (err?._handled || denied || status === 503) {
+                this._setMqttFailureStatus(reason, status === 401 ? '登录已过期'
+                    : status === 403 ? '访问受限' : '状态不可用');
+            } else if (this._mqttApiFailCount < 2 && !this._mqttTest) {
+                // 清除已有在线状态。一次性读取不另启重试。
+                if (this._mqttLitePollStopped && (this._mqttFeedback || !document.getElementById('mqtt-enabled')?.checked)) {
+                    this._setMqttPendingStatus(reason);
+                }
+                else this._setMqttStatusLoading();
+                if (!this._mqttLitePollStopped) {
+                    this._mqttRetryTimer = setTimeout(() => {
+                        this._mqttRetryTimer = null;
+                        this._loadMqttStatus();
+                    }, 3000);
+                }
+            } else {
+                this._setMqttFailureStatus(reason, '状态获取失败');
+            }
+            this._finishMqttRefresh(state);
+            return state;
         },
 
         _formatMqttReportRetirementStatus: function(history) {
@@ -758,11 +712,32 @@
             const text = this._formatMqttReportQueueStatus(data && data.reportQueue, data && data.connected);
             element.textContent = text;
             element.title = text;
+            const summary = document.getElementById('mqtt-queue-summary');
+            if (summary) summary.textContent = text.split(' · ', 2).join(' · ');
         },
 
         _updateMqttStatusUI: function(data) {
             const d = data || {};
-            this._updateMqttReportQueueUI(d);
+            const errorCode = d.lastErrorCode ?? d.lastError;
+            const cancelled = d.reconnectCancellationRequested === true;
+            const unknown = d.stateAvailable === false || d.lifecycleBusy === true ||
+                d.lifecyclePending === true || d.reconnectStopPending === true ||
+                typeof d.enabled !== 'boolean' || typeof d.connected !== 'boolean';
+            const protection = d.disabledByMemory === true || Number(errorCode) === -13 ? -13 :
+                d.stoppedByMemory === true || Number(errorCode) === -14 ? -14 : 0;
+            const blocked = d.testRestoreBlocked === true;
+            const restoring = d.testRestorePending === true;
+            const testOnly = d.connectionTestOnly === true;
+            const ready = !unknown && !cancelled && !protection && !blocked && !restoring && !testOnly;
+            const tested = ready && d.testConnected === true;
+            const online = ready && d.enabled && d.connected && !d.stopped && d.initialized !== false;
+            const reason = protection ? this._mqttErrorCodeToText(protection)
+                : blocked ? '恢复记录已保留；存储失败或配置冲突，尚未确认恢复'
+                : this._getMqttStatusFailureReason(d) || (unknown ? 'MQTT 实例切换中，运行状态暂未确认' : '');
+            const state = this._mqttStatus = { unknown, protection, blocked, restoring, testOnly,
+                cancelled, online, tested, reason, errorCode, autoStarted: d.autoStartStarted === true };
+            this._finishMqttRefresh(state);
+            this._updateMqttReportQueueUI({ reportQueue: d.reportQueue, connected: online });
             const badge = document.getElementById('mqtt-status-badge');
             const serverEl = document.getElementById('mqtt-status-server');
             const clientEl = document.getElementById('mqtt-status-clientid');
@@ -773,22 +748,11 @@
                 if (el.classList) el.classList.remove('fb-skeleton-text');
                 if (el.removeAttribute) el.removeAttribute('aria-label');
             });
-            if (reasonEl) {
-                const reason = this._getMqttStatusFailureReason(d);
-                reasonEl.textContent = reason || '--';
-                reasonEl.title = reason || '';
-            }
+            this._setMqttStatusReason(reason);
             if (badge) {
-                // connecting: 后端确认客户端处于自动重连状态（非 stopped、非 connected、autoReconnect=true）
-                // 注意：autoStartStarted 仅表示 restartMQTTDeferred() 已被调用，不等同于 connecting
-                // 如果后端没有返回 connecting 字段（如 MQTT 对象不存在），则只根据后端实际状态判断
-                const connecting = !!(d.connecting);
-                const autoStarted = !!(d.autoStartStarted);  // 后端已发起自动启动
-                const errorCode = d.lastErrorCode !== undefined && d.lastErrorCode !== null
-                    ? d.lastErrorCode : d.lastError;
+                badge.title = '';
+                const connecting = d.connecting === true;
                 const errorClass = String(d.lastErrorClass || '');
-                const lifecycleUnknown = d.stateAvailable === false || d.lifecycleBusy === true ||
-                    d.lifecyclePending === true || d.reconnectStopPending === true;
                 const hasError = (errorCode !== undefined && errorCode !== null && Number(errorCode) !== 0)
                     || (errorClass && errorClass !== 'none' && errorClass !== 'config')
                     || d.tlsMemoryFailure === true;
@@ -798,10 +762,9 @@
                 // 后端做了 deferred restart（初始化 MQTTClient + begin()），实际连接由
                 // loop 异步完成且不可靠。必须调用 /api/mqtt/reconnect 让后端重置并重新启动
                 // ⚠️ 必须检查 d.autoReconnect！用户取消勾选自动重连后不应触发重连
-                const testPending = d.testRestorePending === true || d.connectionTestOnly === true;
-                if (!testPending && d.testRestoreBlocked !== true && !lifecycleUnknown &&
-                    d.reconnectCancellationRequested !== true &&
-                    !this._mqttAutoReconnectTriggered && d.enabled !== false && d.autoReconnect !== false) {
+                if (ready && !tested && !this._mqttLitePollStopped && !this._mqttTest &&
+                    d.enabled && typeof d.autoReconnect === 'boolean' &&
+                    !this._mqttAutoReconnectTriggered && d.autoReconnect !== false) {
                     this._mqttAutoReconnectTriggered = true;
                     if (!d.connected) {
                         var self = this;
@@ -842,7 +805,7 @@
                                 if (reconnectData.reconnecting === false && reconnectData.connected !== true) {
                                     var immediateReason = self._getMqttStatusFailureReason(reconnectRes);
                                     if (/insufficient\s+memory|low\s+memory|内存紧张|内存压力|低内存/i.test(immediateReason)) {
-                                        immediateReason = '设备当前内存紧张，MQTT 重连已跳过，请切换 mqtt 或稍后重试';
+                                        immediateReason = '内存不足，已跳过 MQTT 重连，请稍后重试';
                                     }
                                     self._setMqttFailureStatus(immediateReason || 'MQTT 重连失败，请稍后重试');
                                     return;
@@ -858,8 +821,7 @@
                                     if (pollCount < maxPolls && !self._mqttLitePollStopped) {
                                         self._mqttAutoReconnPollTimer = setTimeout(function() {
                                             self._mqttAutoReconnPollTimer = null;
-                                            var badge = document.getElementById('mqtt-status-badge');
-                                            if (badge && badge.classList.contains('mqtt-status-online')) return;
+                                            if (self._mqttStatus?.online) return;
                                             pollStatus();
                                         }, 5000);
                                     }
@@ -883,48 +845,26 @@
                     }
                 }
 
-                if (lifecycleUnknown && d.disabledByMemory !== true && d.stoppedByMemory !== true) {
-                    this._setMqttPendingStatus(this._getMqttStatusFailureReason(d));
-                } else if (d.testRestoreBlocked === true) {
-                    badge.className = 'mqtt-status-badge mqtt-status-offline';
-                    badge.textContent = '配置恢复待处理';
-                    this._setMqttStatusReason('恢复记录已保留；存储失败或配置冲突，尚未确认恢复');
+                this._mqttConnectingStartTime = connecting ? this._mqttConnectingStartTime : 0;
+                if (protection) {
+                    this._setMqttFailureStatus(reason, '内存保护');
                     this._mqttConnectingStartTime = 0;
-                    this._mqttTestConnectedDetected = false;
-                } else if (testPending) {
+                } else if (blocked) {
+                    this._setMqttFailureStatus(reason, '配置恢复待处理');
+                    this._mqttConnectingStartTime = 0;
+                } else if (unknown) {
+                    this._setMqttPendingStatus(reason);
+                } else if (cancelled) {
+                    this._setMqttFailureStatus(reason, '重连已取消');
+                    this._mqttConnectingStartTime = 0;
+                } else if (restoring || testOnly) {
                     badge.className = 'mqtt-status-badge mqtt-status-connecting';
-                    badge.textContent = d.connected === true ? '测试已连接，待恢复' : '仅连接测试中';
+                    badge.textContent = d.connected ? '测试已连接，待恢复' : '仅连接测试中';
                     this._setMqttStatusReason('测试期间隔离业务上报、订阅和规则；连接不代表平台收件');
                     this._mqttConnectingStartTime = 0;
-                    this._mqttTestConnectedDetected = false;
-                } else if (d.testConnected) {
-                    // 测试连接成功（后端已自动恢复原配置）
-                    badge.className = 'mqtt-status-badge mqtt-status-online';
+                } else if (tested) {
+                    badge.className = 'mqtt-status-badge mqtt-status-detecting';
                     badge.textContent = '测试成功';
-                    this._mqttConnectingStartTime = 0;
-                    this._mqttTestConnectedDetected = true;  // 通知 deferred poll 停止
-                } else if (d.disabledByMemory === true) {
-                    // HealthMonitor intentionally persists this state across
-                    // reboot. Keep it distinct from a normal user-disabled
-                    // MQTT setting and show the recovery reason prominently.
-                    const memoryReason = this._getMqttStatusFailureReason(d) ||
-                        '设备内存紧张，MQTT 已自动禁用，请恢复内存后重新启用';
-                    badge.className = 'mqtt-status-badge mqtt-status-offline';
-                    badge.textContent = '内存保护';
-                    badge.title = memoryReason;
-                    this._setMqttStatusReason(memoryReason);
-                    this._mqttConnectingStartTime = 0;
-                } else if (d.stoppedByMemory === true || Number(errorCode) === -14) {
-                    // Severe pressure can stop MQTT temporarily before the
-                    // persistent-disable threshold. Keep this distinct from
-                    // a user-selected stop and explain that recovery is
-                    // automatic once the heap is healthy.
-                    const memoryReason = this._getMqttStatusFailureReason(d) ||
-                        '设备内存紧张，MQTT 已暂时停止，内存恢复后将自动重连';
-                    badge.className = 'mqtt-status-badge mqtt-status-offline';
-                    badge.textContent = '内存保护';
-                    badge.title = memoryReason;
-                    this._setMqttStatusReason(memoryReason);
                     this._mqttConnectingStartTime = 0;
                 } else if (!d.enabled) {
                     // MQTT 已禁用：优先显示“未连接”，不检查 connected 字段
@@ -932,6 +872,8 @@
                     badge.className = 'mqtt-status-badge mqtt-status-offline';
                     badge.textContent = '未连接';
                     this._mqttConnectingStartTime = 0;
+                } else if (d.connected && !online) {
+                    this._setMqttPendingStatus(reason);
                 } else if (d.connected) {
                     badge.className = 'mqtt-status-badge mqtt-status-online';
                     badge.textContent = '已连接';
@@ -955,6 +897,7 @@
                         badge.textContent = '连接超时';
                     } else {
                         badge.className = 'mqtt-status-badge mqtt-status-connecting';
+                        state.connecting = true;
                         badge.textContent = '连接中';
                     }
                 } else if (connecting && hasError) {
@@ -962,7 +905,7 @@
                     if (Number(errorCode) === -5) {
                         // MQTTS 功能门控拒绝：明确告知原因与解决路径
                         badge.textContent = 'MQTTS 功能未启用';
-                        badge.title = '请先到「功能配置」页启用「MQTTS 加密传输」（TLS 需约 42KB 内存）';
+                        badge.title = '请先在功能配置页启用 MQTTS 加密传输';
                     } else {
                         badge.textContent = '连接失败';
                         badge.title = this._getMqttStatusFailureReason(d) || '';
@@ -978,6 +921,7 @@
                     this._mqttConnectingStartTime = 0;
                 } else if (!d.initialized) {
                     badge.className = 'mqtt-status-badge mqtt-status-connecting';
+                    state.connecting = true;
                     badge.textContent = '初始化中';
                 } else {
                     badge.className = 'mqtt-status-badge mqtt-status-offline';
@@ -985,15 +929,14 @@
                     this._mqttConnectingStartTime = 0;
                 }
 
-                // 无 PSRAM 设备使用 mqtts 时，在状态文本后追加内存提示
-                if (this._mqttTlsSupported === false &&
-                    (this._mqttCurrentScheme === 'mqtts' || d.scheme === 'mqtts')) {
-                    badge.textContent += '\uff08\u5185\u5b58\u6709\u9650\uff0c\u5efa\u8bae\u5207\u6362\u4e3amqtt\uff09';
+                if (this._mqttTlsSupported === false && d.scheme === 'mqtts') {
+                    badge.textContent += '（未编译 TLS）';
                 }
             }
             if (serverEl) serverEl.textContent = d.server ? (d.server + ':' + d.port) : '--';
             if (clientEl) clientEl.textContent = d.clientId || '--';
-            if (reconnEl) reconnEl.textContent = d.stateAvailable === false ? '--' : (d.reconnectCount ?? 0);
+            if (reconnEl) reconnEl.textContent = unknown ? '--' : (d.reconnectCount ?? 0);
+            return state;
         },
 
     });

@@ -1,8 +1,15 @@
 #include "./network/handlers/ProtocolRouteHandler.h"
+#include "network/handlers/DirectRequestRoutes.h"
 #include "core/MemoryBudget.h"
 #include "network/FixedJsonField.h"
+#include "network/ProtocolConfigValidation.h"
 #include "./network/handlers/HandlerUtils.h"
 #include "core/FeatureFlags.h"
+#if FASTBEE_MODBUS_SLAVE_ENABLE || FASTBEE_ENABLE_UART_FRAMES
+#include "core/RuntimeFeatureManager.h"
+#include "core/PeripheralManager.h"
+#include "core/UartPortPolicy.h"
+#endif
 #if FASTBEE_ENABLE_PERIPH_EXEC
 #include "core/PeriphExecManager.h"
 #include "core/AsyncExecTypes.h"
@@ -10,6 +17,7 @@
 #include "systems/LoggerSystem.h"
 #if FASTBEE_ENABLE_MODBUS
 #include "./network/handlers/ModbusRouteHandler.h"
+#include "protocols/MotorTravelDraft.h"
 #endif
 #if FASTBEE_ENABLE_MQTT
 #include "./network/handlers/MqttRouteHandler.h"
@@ -20,6 +28,7 @@
 #include "./network/ProtocolSecret.h"
 #include "network/OtaConfigStorage.h"
 #include "protocols/FastBeeOTAProtocol.h"
+#include "protocols/MqttSecureIntent.h"
 #include "protocols/MotorProtocol.h"
 #include "protocols/ModbusRegisterMapping.h"
 #if FASTBEE_ENABLE_REMOTE_RESOURCES
@@ -57,6 +66,87 @@ bool hasProtocolParam(AsyncWebServerRequest* request, const char* key) {
     return request && (request->hasParam(key, true) || request->hasParam(key, false));
 }
 
+#if FASTBEE_ENABLE_MODBUS
+// Read-only servers never consume or replace the dormant master profile.
+// This helper only stages edits in the existing atomic protocol transaction.
+bool stageModbusRole(WebHandlerContext* ctx, AsyncWebServerRequest* request, JsonDocument& doc) {
+    const auto reject = [&](const char* code) {
+        ctx->sendError(request, 400, code);
+        return false;
+    };
+    const String previous = doc["modbusRtu"]["mode"] | "master";
+    const String mode = ctx->getParamValue(request, "modbusRtu_mode", previous);
+    const bool supplied = hasProtocolParam(request, "modbusRtu_slaveAddress") ||
+                          hasProtocolParam(request, "modbusRtu_slaveSourceRef");
+    if (mode != "slave") {
+        if (mode != "master" || supplied) return reject("MODBUS_MODE_INVALID");
+#if FASTBEE_ENABLE_UART_FRAMES
+        const String target = ctx->getParamValue(request, "modbusRtu_peripheralId",
+                                                 doc["modbusRtu"]["peripheralId"] | "");
+        if (!target.isEmpty() && ctx->getParamValue(request, "modbusRtu_enabled",
+                (doc["modbusRtu"]["enabled"] | true) ? "true" : "false") == "true") {
+            PeripheralConfig uart;
+            if (!PeripheralManager::getInstance().getPeripheralSnapshot(target, uart) ||
+                uart.type != PeripheralType::UART || uart.params.uart.frame.mode != 0)
+                return reject("UART_FRAME_ROLE_CONFLICT");
+        }
+#endif
+        if ((previous == "slave" || (!doc["modbusRtu"].containsKey("mode") &&
+            doc["modbusRtu"].containsKey("slaveSourceRef"))) &&
+            ctx->getParamValue(request, "modbusRtu_roleConfirmed", "") != "master")
+            return reject("MODBUS_ROLE_CONFIRMATION_REQUIRED");
+        return true;
+    }
+#if FASTBEE_MODBUS_SLAVE_ENABLE
+    if (hasProtocolParam(request, "modbusRtu_master_tasks") ||
+        hasProtocolParam(request, "modbusRtu_master_devices") ||
+        hasProtocolParam(request, "modbusRtu_transferType")) return reject("MODBUS_ROLE_CONFLICT");
+    const String enable = ctx->getParamValue(request, "modbusRtu_enabled", "");
+    if (enable != "true" && enable != "false") return reject("MODBUS_TYPE_INVALID");
+    if (enable == "false" && previous == "slave" && !supplied) return true;
+    if (previous != "slave" && (!ctx->protocolManager ||
+        !ctx->protocolManager->canSwitchModbusRole() ||
+        (enable == "false" && (doc["modbusRtu"]["enabled"] | false))))
+        return reject("MODBUS_ROLE_CHANGE_BUSY");
+    const String addr = ctx->getParamValue(request, "modbusRtu_slaveAddress", "");
+    uint16_t station = 0;
+    if (!addr.length() || addr.length() > 3) return reject("MODBUS_SLAVE_ADDRESS_INVALID");
+    for (size_t i = 0; i < addr.length(); ++i) {
+        if (addr[i] < '0' || addr[i] > '9') return reject("MODBUS_SLAVE_ADDRESS_INVALID");
+        station = station * 10 + addr[i] - '0';
+    }
+    if (!station || station > 247) return reject("MODBUS_SLAVE_ADDRESS_INVALID");
+    const String source = ctx->getParamValue(request, "modbusRtu_slaveSourceRef", "");
+    if (!FastBee::RtuSlave::validSource(source.c_str(), source.length()))
+        return reject("MODBUS_SLAVE_SOURCE_INVALID");
+    const String id = ctx->getParamValue(request, "modbusRtu_peripheralId", "");
+    if (ctx->getParamValue(request, "modbusRtu_dePin", "") != "-1" ||
+        !FastBee::isProtocolUartId(id.c_str())) return reject("MODBUS_SLAVE_UART_INVALID");
+    if (enable == "true") {
+        if (!FastBee::RuntimeFeatureManager::instance().shouldEnable("modbus") ||
+            !FastBee::RuntimeFeatureManager::instance().shouldEnable("modbusSlave"))
+            return reject("MODBUS_SLAVE_DISABLED");
+        PeripheralConfig uart;
+        if (!PeripheralManager::getInstance().getPeripheralSnapshot(id, uart) ||
+            !uart.enabled || uart.type != PeripheralType::UART || uart.pinCount != 2 ||
+            uart.pins[0] == uart.pins[1] || uartFramingName(uart) != "8N1" ||
+#if FASTBEE_ENABLE_UART_FRAMES
+            uart.params.uart.frame.mode != 0 ||
+#endif
+            uart.params.uart.baudRate < 9600 || uart.params.uart.baudRate > 115200)
+            return reject("MODBUS_SLAVE_UART_INVALID");
+    }
+    FastBee::setFixedJsonField(doc, "modbusRtu", "slaveAddress", station);
+    FastBee::setFixedJsonField(doc, "modbusRtu", "slaveSourceRef", source);
+    if (doc.overflowed()) return reject("MODBUS_CONFIG_NO_MEMORY");
+    return true;
+#else
+    return reject("MODBUS_SLAVE_NOT_COMPILED");
+#endif
+}
+#endif // FASTBEE_ENABLE_MODBUS (staging the role)
+
+#if FASTBEE_ENABLE_MODBUS
 // Deleting an array entry also renumbers every subsequent execution target.
 // Reject affected references instead of silently redirecting an existing rule.
 bool validateModbusArrayUpdate(WebHandlerContext* ctx, AsyncWebServerRequest* request,
@@ -158,6 +248,8 @@ bool validateModbusArrayUpdate(WebHandlerContext* ctx, AsyncWebServerRequest* re
     return true;
 }
 
+#endif
+
 void ensureFastBeeOtaTopic(JsonArray topics,
                            const char* canonicalTopic,
                            const char* legacyTopic,
@@ -208,35 +300,26 @@ void ensureFastBeeOtaTopic(JsonArray topics,
 }
 
 void ensureFastBeeOtaTopics(JsonObject mqtt) {
-#if FASTBEE_ENABLE_OTA
-    JsonArray publishTopics = mqtt["publishTopics"].as<JsonArray>();
-    if (publishTopics.isNull()) {
-        publishTopics = mqtt["publishTopics"].to<JsonArray>();
-    }
-    ensureFastBeeOtaTopic(publishTopics, MQTT_OTA_REPLY_TOPIC,
-                          MQTT_OTA_REPLY_TOPIC_LEGACY, true);
-
-    JsonArray subscribeTopics = mqtt["subscribeTopics"].as<JsonArray>();
-    if (subscribeTopics.isNull()) {
-        subscribeTopics = mqtt["subscribeTopics"].to<JsonArray>();
-    }
-    ensureFastBeeOtaTopic(subscribeTopics, MQTT_OTA_COMMAND_TOPIC,
-                          MQTT_OTA_COMMAND_TOPIC_LEGACY, false);
-#else
-    (void)mqtt;
-#endif
-}
-
-void disableUnsupportedBinaryOtaTopics(JsonObject mqtt) {
-    static const char* topicLists[] = {"publishTopics", "subscribeTopics"};
-    for (const char* listName : topicLists) {
-        JsonArray topics = mqtt[listName].as<JsonArray>();
-        if (topics.isNull()) continue;
-        for (JsonObject topic : topics) {
-            if ((topic["topicType"] | -1) == MQTT_TOPIC_TYPE_OTA_BINARY) {
-                FastBee::setFixedJsonField(topic, "enabled", false);
+    // Apply both single-topic fallbacks before OTA can make the arrays nonempty.
+    for (bool publish : {true, false}) {
+        const char* legacy = mqtt[publish ? "publishTopic" : "subscribeTopic"] | "";
+        if (!FASTBEE_ENABLE_OTA && !*legacy) continue;
+        const JsonString key(publish ? "publishTopics" : "subscribeTopics", true);
+        JsonArray topics = mqtt[key].as<JsonArray>();
+        if (topics.isNull()) topics = mqtt[key].to<JsonArray>();
+        if (!topics.size() && *legacy) {
+            JsonObject row = topics.add<JsonObject>();
+            FastBee::setFixedJsonField(row, "topic", legacy);
+            if (publish) {
+                FastBee::setFixedJsonField(row, "qos", mqtt["publishQos"] | 0);
+                FastBee::setFixedJsonField(row, "retain", mqtt["publishRetain"] | false);
             }
         }
+#if FASTBEE_ENABLE_OTA
+        ensureFastBeeOtaTopic(topics, publish ? MQTT_OTA_REPLY_TOPIC : MQTT_OTA_COMMAND_TOPIC,
+                              publish ? MQTT_OTA_REPLY_TOPIC_LEGACY : MQTT_OTA_COMMAND_TOPIC_LEGACY,
+                              publish);
+#endif
     }
 }
 
@@ -259,11 +342,10 @@ void normalizeProtocolConfig(JsonDocument& doc) {
         FastBee::setFixedJsonField(doc, "modbusRtu", "transferType", 0);
     }
     doc.as<JsonObject>().remove("modbusTcp");
-    if (!doc["mqtt"]["enabled"].is<bool>()) {
-        FastBee::setFixedJsonField(doc, "mqtt", "enabled", true);
+    if (doc["mqtt"]["enabled"].isUnbound()) {
+        FastBee::setFixedJsonField(doc, "mqtt", "enabled", false);
     }
     ensureFastBeeOtaTopics(doc["mqtt"].as<JsonObject>());
-    disableUnsupportedBinaryOtaTopics(doc["mqtt"].as<JsonObject>());
 }
 
 bool loadProtocolConfigDocument(JsonDocument& doc) {
@@ -310,15 +392,24 @@ void copyMqttTopicList(JsonArray dst, JsonArray src, bool publishList) {
         JsonObject topicOut = dst.add<JsonObject>();
         FastBee::setFixedJsonField(topicOut, "topic", topicIn["topic"] | "");
         FastBee::setFixedJsonField(topicOut, "qos", topicIn["qos"] | 0);
-        FastBee::setFixedJsonField(topicOut, "enabled", topicType == MQTT_TOPIC_TYPE_OTA_BINARY
-            ? false
-            : (topicIn["enabled"] | true));
-        FastBee::setFixedJsonField(topicOut, "autoPrefix", topicIn["autoPrefix"] | true);
+        FastBee::setFixedJsonField(topicOut, "enabled", topicIn["enabled"] | true);
+        FastBee::setFixedJsonField(topicOut, "autoPrefix", topicIn["autoPrefix"] | false);
         FastBee::setFixedJsonField(topicOut, "topicType", topicType);
         if (publishList) {
             FastBee::setFixedJsonField(topicOut, "retain", topicIn["retain"] | false);
         }
     }
+}
+
+bool updateMqttTopics(JsonObject mqtt, const char* key, const String& input, bool publish) {
+    if (input == "[]") return true;  // Empty form placeholders preserve existing topics.
+    auto rows = FastBee::makeJsonDocument();
+    if (deserializeJson(rows, input.c_str(), input.length()) || !rows.is<JsonArray>()) return false;
+    const auto topics = rows.as<JsonArray>();
+    if (!FastBee::mqttTopicQosAllowed(topics, mqtt[key], publish)) return false;
+    // Keep only form fields and the same legacy defaults as the compact GET.
+    copyMqttTopicList(mqtt[key].to<JsonArray>(), topics, publish);
+    return true;
 }
 
 void sendCompactMqttConfigFromFile(AsyncWebServerRequest* request) {
@@ -336,16 +427,14 @@ void sendCompactMqttConfigFromFile(AsyncWebServerRequest* request) {
         mqttIn = source["mqtt"].to<JsonObject>();
     }
     ensureFastBeeOtaTopics(mqttIn);
-    disableUnsupportedBinaryOtaTopics(mqttIn);
 
-    // 运行时检测 PSRAM：有 PSRAM 则 TLS 可用，比编译期 BOARD_HAS_PSRAM 更准确
-    // esp32-F4R0 固件部署到带 PSRAM 的板子时也能正确报告 TLS 支持
-    FastBee::setFixedJsonField(mqttOut, "tlsSupported", (psramFound() && ESP.getPsramSize() > 0));
-    FastBee::setFixedJsonField(mqttOut, "enabled", mqttIn["enabled"] | true);
-    FastBee::setFixedJsonField(mqttOut, "scheme", mqttIn["scheme"] | "mqtt");
+    // Compile capability only. Runtime admission and connection status are separate.
+    FastBee::setFixedJsonField(mqttOut, "tlsSupported", FASTBEE_ENABLE_MQTT != 0);
+    FastBee::setFixedJsonField(mqttOut, "enabled", FastBee::mqttMayStart(mqttIn) && FastBee::mqttFormPort(mqttIn));
+    FastBee::setFixedJsonField(mqttOut, "scheme", FastBee::mqttFormScheme(mqttIn));
     FastBee::setFixedJsonField(mqttOut, "server", mqttIn["server"] | "iot.fastbee.cn");
     FastBee::setFixedJsonField(mqttOut, "otaBaseUrl", mqttIn["otaBaseUrl"] | "");
-    FastBee::setFixedJsonField(mqttOut, "port", mqttIn["port"] | 1883);
+    FastBee::setFixedJsonField(mqttOut, "port", FastBee::mqttFormPort(mqttIn));
     FastBee::setFixedJsonField(mqttOut, "clientId", mqttIn["clientId"] | "");
     FastBee::setFixedJsonField(mqttOut, "username", mqttIn["username"] | "");
     FastBee::setFixedJsonField(mqttOut, "password", mqttIn["password"] | "");
@@ -396,13 +485,23 @@ void sendRedactedProtocolConfigFromFile(AsyncWebServerRequest* request) {
     }
 
     JsonObject config = doc["data"].as<JsonObject>();
-    config["modbusRtu"]["motorTravelDraftSupported"] = true;
+    config["modbusRtu"]["motorTravelDraftSupported"] = FASTBEE_ENABLE_MODBUS != 0;
+#if FASTBEE_MODBUS_SLAVE_ENABLE
+    config["modbusRtu"]["slaveCompiled"] = true;
+    config["modbusRtu"]["slaveAdmitted"] =
+        FastBee::RuntimeFeatureManager::instance().shouldEnable("modbus") &&
+        FastBee::RuntimeFeatureManager::instance().shouldEnable("modbusSlave");
+#endif
     JsonObject mqtt = config["mqtt"].as<JsonObject>();
     if (mqtt.isNull()) {
         mqtt = config["mqtt"].to<JsonObject>();
     }
     ensureFastBeeOtaTopics(mqtt);
-    disableUnsupportedBinaryOtaTopics(mqtt);
+    // The full form may reuse this response when switching from Modbus.
+    // Keep the protection flags visible and never preselect a blocked client.
+    mqtt["enabled"] = FastBee::mqttMayStart(mqtt) && FastBee::mqttFormPort(mqtt);
+    mqtt["port"] = FastBee::mqttFormPort(mqtt);
+    mqtt["scheme"] = FastBee::mqttFormScheme(mqtt);
     FastBee::ProtocolSecret::redactMqttConfig(mqtt);
     FastBee::ProtocolSecret::redactRemoteConfig(config);
     HandlerUtils::sendJsonStream(request, doc);
@@ -468,7 +567,14 @@ void copyModbusDeviceSummary(JsonObject out, JsonObject in) {
 }
 
 void copyPeriphExecModbusSummary(JsonObject out, JsonObject in) {
-    FastBee::setFixedJsonField(out, "motorTravelDraftSupported", true);
+    FastBee::setFixedJsonField(out, "motorTravelDraftSupported", FASTBEE_ENABLE_MODBUS != 0);
+    if (in["mode"] == "slave") {
+        FastBee::setFixedJsonField(out, "enabled", false);
+        FastBee::setFixedJsonField(out, "transferType", 0);
+        out["master"]["tasks"].to<JsonArray>();
+        out["master"]["devices"].to<JsonArray>();
+        return;
+    }
     FastBee::setFixedJsonField(out, "enabled", in["enabled"] | true);
     FastBee::setFixedJsonField(out, "transferType", in["transferType"] | 0);
 
@@ -498,7 +604,7 @@ void copyPeriphExecModbusSummary(JsonObject out, JsonObject in) {
 #if FASTBEE_ENABLE_MODBUS
 void copyPeriphExecModbusSummary(JsonObject out, const ModbusConfig& cfg, bool enabled) {
     FastBee::setFixedJsonField(out, "motorTravelDraftSupported", true);
-    FastBee::setFixedJsonField(out, "enabled", enabled);
+    FastBee::setFixedJsonField(out, "enabled", enabled && cfg.mode == MODBUS_MASTER);
     FastBee::setFixedJsonField(out, "transferType", cfg.transferType);
 
     JsonObject masterOut = out["master"].to<JsonObject>();
@@ -685,39 +791,38 @@ ProtocolRouteHandler::ProtocolRouteHandler(WebHandlerContext* ctx)
 
 ProtocolRouteHandler::~ProtocolRouteHandler() = default;
 
-void ProtocolRouteHandler::setupRoutes(AsyncWebServer* server) {
+void ProtocolRouteHandler::setupRoutes(AsyncWebServer* web) {
+#if FASTBEE_COMPACT_HTTP_ROUTES
+    using RouteOwner = std::remove_pointer_t<decltype(this)>;
+    FastBee::DirectRequestRoutes registrations{web, this};
+    auto* server = &registrations;
+#else
+    auto* server = web;
+#endif
     // 协议配置 API
     server->on("/api/protocol/config", HTTP_GET,
-              [this](AsyncWebServerRequest* request) {
-        handleGetProtocolConfig(request);
-    });
+              FASTBEE_DIRECT_REQUEST(handleGetProtocolConfig(request)));
 
     server->on("/api/protocol/config", HTTP_POST,
-              [this](AsyncWebServerRequest* request) {
-        handleSaveProtocolConfig(request);
-    });
+              FASTBEE_DIRECT_REQUEST(handleSaveProtocolConfig(request)));
 
     server->on("/api/protocol/mqtt/config", HTTP_POST,
-              [this](AsyncWebServerRequest* request) {
-        handleSaveProtocolConfig(request);
-    });
+              FASTBEE_DIRECT_REQUEST(handleSaveProtocolConfig(request)));
 
     server->on("/api/protocol/modbus-rtu/config", HTTP_POST,
-              [this](AsyncWebServerRequest* request) {
-        handleSaveProtocolConfig(request);
-    });
+              FASTBEE_DIRECT_REQUEST(handleSaveProtocolConfig(request)));
 
     // 委托给 ModbusRouteHandler 注册所有 /api/modbus/* 路由
 #if FASTBEE_ENABLE_MODBUS
     if (modbusHandler) {
-        modbusHandler->setupRoutes(server);
+        modbusHandler->setupRoutes(web);
     }
 #endif
 
     // 委托给 MqttRouteHandler 注册所有 /api/mqtt/* 路由
 #if FASTBEE_ENABLE_MQTT
     if (mqttHandler) {
-        mqttHandler->setupRoutes(server);
+        mqttHandler->setupRoutes(web);
     }
 #endif
 }
@@ -822,13 +927,21 @@ void ProtocolRouteHandler::handleSaveProtocolConfig(AsyncWebServerRequest* reque
     #define GP(key, def) ctx->getParamValue(request, key, def)
     #define GPI(key, def) GP(key, def).toInt()
 
-    bool updateModbusRtu = hasProtocolParam(request, "modbusRtu_enabled") ||
+    bool updateModbusRtu = hasProtocolParam(request, "modbusRtu_slaveAddress") ||
+                           hasProtocolParam(request, "modbusRtu_slaveSourceRef") ||
+                           hasProtocolParam(request, "modbusRtu_enabled") ||
                            hasProtocolParam(request, "modbusRtu_peripheralId") ||
                            hasProtocolParam(request, "modbusRtu_mode") ||
                            hasProtocolParam(request, "modbusRtu_dePin") ||
                            hasProtocolParam(request, "modbusRtu_transferType") ||
                            hasProtocolParam(request, "modbusRtu_master_tasks") ||
                            hasProtocolParam(request, "modbusRtu_master_devices");
+#if !FASTBEE_ENABLE_MODBUS
+    if (updateModbusRtu) {
+        ctx->sendError(request, 400, "MODBUS_NOT_COMPILED");
+        return;
+    }
+#endif
     auto previousModbusRtu = FastBee::makeJsonDocument();
     if (updateModbusRtu && !previousModbusRtu.set(doc["modbusRtu"])) {
         ctx->sendError(request, 503, "Insufficient memory to compare Modbus configuration");
@@ -858,6 +971,15 @@ void ProtocolRouteHandler::handleSaveProtocolConfig(AsyncWebServerRequest* reque
                       hasProtocolParam(request, "mqtt_publishTopics") ||
                       hasProtocolParam(request, "mqtt_subscribeTopics");
     const bool updateOtaBase = hasProtocolParam(request, "mqtt_otaBaseUrl");
+    bool mqttEnabled = false;
+    if (updateMqtt) {
+        const String choice = GP("mqtt_enabled", "");
+        if (!FastBee::mqttSaveIntent(doc["mqtt"], hasProtocolParam(request, "mqtt_enabled"),
+                                     {choice.c_str(), choice.length()}, mqttEnabled)) {
+            ctx->sendError(request, 400, "MQTT_ENABLED_REQUIRED");
+            return;
+        }
+    }
     // OTA-only saves must preserve every other protocol member, including
     // legacy topics and disabled transports. They do not restart MQTT/Modbus.
     if (updateMqtt || updateModbusRtu || !updateOtaBase) {
@@ -881,12 +1003,20 @@ void ProtocolRouteHandler::handleSaveProtocolConfig(AsyncWebServerRequest* reque
         return;
     }
 
+#if FASTBEE_ENABLE_MODBUS
     // Modbus RTU
     if (updateModbusRtu) {
+    if (!stageModbusRole(ctx, request, doc)) return;
     bool currentEnabled = doc["modbusRtu"]["enabled"] | true;
     String currentPeripheralId = doc["modbusRtu"]["peripheralId"] | "";
     String currentMode = doc["modbusRtu"]["mode"] | "master";
     int currentDePin = doc["modbusRtu"]["dePin"] | -1;
+#if FASTBEE_BOARD_OSPTEK_4PRO
+    if (GP("modbusRtu_dePin", String(currentDePin)) != "-1") {
+        ctx->sendError(request, 400, "OSPTEK_RS485_AUTO_DIRECTION_REQUIRED");
+        return;
+    }
+#endif
     int currentTransferType = doc["modbusRtu"]["transferType"] | 0;
 
     if (hasProtocolParam(request, "modbusRtu_transferType")) {
@@ -1009,24 +1139,25 @@ void ProtocolRouteHandler::handleSaveProtocolConfig(AsyncWebServerRequest* reque
     }
     } // end: masterDevicesJson.length() > 0
     } // end: updateModbusRtu
+#endif
 
     // MQTT
     if (updateMqtt) {
-    FastBee::setFixedJsonField(doc, "mqtt", "enabled", GP("mqtt_enabled", "true") == "true");
-    String requestedScheme = GP("mqtt_scheme", "mqtt");
+    FastBee::setFixedJsonField(doc, "mqtt", "enabled", mqttEnabled);
+    const auto defaultPort = FastBee::mqttFormPort(doc["mqtt"]);
+    String requestedScheme = GP("mqtt_scheme", FastBee::mqttFormScheme(doc["mqtt"]));
     FastBee::setFixedJsonField(doc, "mqtt", "scheme", requestedScheme);
-    FastBee::setFixedJsonField(doc, "mqtt", "server", GP("mqtt_server", "iot.fastbee.cn"));
-    FastBee::setFixedJsonField(doc, "mqtt", "port", GPI("mqtt_port", "1883"));
+    FastBee::setFixedJsonField(doc, "mqtt", "server", GP("mqtt_server", doc["mqtt"]["server"] | "iot.fastbee.cn"));
+    FastBee::setFixedJsonField(doc, "mqtt", "port", GPI("mqtt_port", String(defaultPort)));
 
-    // Any successful Web save is an explicit user decision.  Do not leave
-    // memory-recovery markers behind, otherwise a later reboot could restore
-    // an old MQTTS scheme or report MQTT as memory-disabled after the user has
-    // re-enabled/edited the protocol.
-    doc["mqtt"].remove("disabled_by_memory");
-    doc["mqtt"].remove("disable_mqtt_by_memory");
-    doc["mqtt"].remove("downgraded_by_memory");
-    doc["mqtt"].remove("downgraded_original_scheme");
-    doc["mqtt"].remove("downgraded_original_port");
+    // Preserve persistent protection until the user explicitly enables MQTT.
+    if (mqttEnabled) {
+        doc["mqtt"].remove("disabled_by_memory");
+        doc["mqtt"].remove("disable_mqtt_by_memory");
+        doc["mqtt"].remove("downgraded_by_memory");
+        doc["mqtt"].remove("downgraded_original_scheme");
+        doc["mqtt"].remove("downgraded_original_port");
+    }
 
     // 读取 clientId 和 authType，如果 clientId 为空则自动生成
     clientId = GP("mqtt_clientId", "");
@@ -1094,7 +1225,12 @@ void ProtocolRouteHandler::handleSaveProtocolConfig(AsyncWebServerRequest* reque
     // MQTT 遗嘱消息
     FastBee::setFixedJsonField(doc, "mqtt", "willTopic", GP("mqtt_willTopic", ""));
     FastBee::setFixedJsonField(doc, "mqtt", "willPayload", GP("mqtt_willPayload", ""));
-    FastBee::setFixedJsonField(doc, "mqtt", "willQos", GPI("mqtt_willQos", "0"));
+    const String willQos = GP("mqtt_willQos", String(doc["mqtt"]["willQos"] | 0));
+    if (willQos.length() != 1 || willQos[0] < '0' || willQos[0] > '2') {
+        ctx->sendError(request, 400, "MQTT_WILL_QOS_INVALID");
+        return;
+    }
+    FastBee::setFixedJsonField(doc, "mqtt", "willQos", willQos[0] - '0');
     FastBee::setFixedJsonField(doc, "mqtt", "willRetain", GP("mqtt_willRetain", "false") == "true");
 
     // Card 高级配置
@@ -1104,62 +1240,16 @@ void ProtocolRouteHandler::handleSaveProtocolConfig(AsyncWebServerRequest* reque
     FastBee::setFixedJsonField(doc, "mqtt", "cardPlatformId", GPI("mqtt_cardPlatformId", "0"));
     FastBee::setFixedJsonField(doc, "mqtt", "summary", GP("mqtt_summary", ""));
 
-    // 发布主题配置（仅在前端实际发送了主题数据时才清空重建，避免覆盖已有配置）
-    String publishTopicsJson = GP("mqtt_publishTopics", "[]");
-    if (hasProtocolParam(request, "mqtt_publishTopics") && publishTopicsJson.length() > 2) {
-        JsonArray publishTopics = doc["mqtt"]["publishTopics"].to<JsonArray>();
-        JsonDocument topicsDoc;
-        DeserializationError err = deserializeJson(topicsDoc, publishTopicsJson.c_str(), publishTopicsJson.length());
-        if (!err && topicsDoc.is<JsonArray>()) {
-            JsonArray arr = topicsDoc.as<JsonArray>();
-            for (JsonVariant v : arr) {
-                const int topicType = v["topicType"] | 0;
-                JsonObject topicObj = publishTopics.add<JsonObject>();
-                FastBee::setFixedJsonField(topicObj, "topic", v["topic"] | "");
-                FastBee::setFixedJsonField(topicObj, "qos", v["qos"] | 0);
-                FastBee::setFixedJsonField(topicObj, "retain", v["retain"] | false);
-                FastBee::setFixedJsonField(topicObj, "enabled", topicType == MQTT_TOPIC_TYPE_OTA_BINARY
-                    ? false
-                    : (v["enabled"] | true));
-                FastBee::setFixedJsonField(topicObj, "autoPrefix", v["autoPrefix"] | true);
-                FastBee::setFixedJsonField(topicObj, "topicType", topicType);
-            }
-        }
-    }
-    // 如果文件中完全没有 publishTopics 字段，初始化一个空数组
-    if (doc["mqtt"]["publishTopics"].isNull()) {
-        doc["mqtt"]["publishTopics"].to<JsonArray>();
-    }
-
-    // 订阅主题配置（同上：仅在前端发送了数据时才清空重建）
-    String subscribeTopicsJson = GP("mqtt_subscribeTopics", "[]");
-    if (hasProtocolParam(request, "mqtt_subscribeTopics") && subscribeTopicsJson.length() > 2) {
-        JsonArray subscribeTopics = doc["mqtt"]["subscribeTopics"].to<JsonArray>();
-        JsonDocument subTopicsDoc;
-        DeserializationError err = deserializeJson(subTopicsDoc, subscribeTopicsJson.c_str(), subscribeTopicsJson.length());
-        if (!err && subTopicsDoc.is<JsonArray>()) {
-            JsonArray arr = subTopicsDoc.as<JsonArray>();
-            for (JsonVariant v : arr) {
-                const int topicType = v["topicType"] | 1;
-                JsonObject topicObj = subscribeTopics.add<JsonObject>();
-                FastBee::setFixedJsonField(topicObj, "topic", v["topic"] | "");
-                FastBee::setFixedJsonField(topicObj, "qos", v["qos"] | 0);
-                FastBee::setFixedJsonField(topicObj, "enabled", topicType == MQTT_TOPIC_TYPE_OTA_BINARY
-                    ? false
-                    : (v["enabled"] | true));
-                FastBee::setFixedJsonField(topicObj, "autoPrefix", v["autoPrefix"] | true);
-                FastBee::setFixedJsonField(topicObj, "topicType", topicType);
-            }
-        }
-    }
-    if (doc["mqtt"]["subscribeTopics"].isNull()) {
-        doc["mqtt"]["subscribeTopics"].to<JsonArray>();
+    JsonObject mqtt = doc["mqtt"];
+    if (!updateMqttTopics(mqtt, "publishTopics", GP("mqtt_publishTopics", "[]"), true) ||
+        !updateMqttTopics(mqtt, "subscribeTopics", GP("mqtt_subscribeTopics", "[]"), false)) {
+        ctx->sendError(request, 400, "MQTT 主题无效，发布 QoS 仅支持 0，订阅仅支持 0/1");
+        return;
     }
     // Normalize the arrays after rebuilding them from the submitted form.
     // Otherwise an empty/unrelated type=5 row can suppress the FastBee pair
     // until the next GET/restart, while the just-saved runtime config is wrong.
     ensureFastBeeOtaTopics(doc["mqtt"].as<JsonObject>());
-    disableUnsupportedBinaryOtaTopics(doc["mqtt"].as<JsonObject>());
     } // end: updateMqtt
 
     #undef GP
@@ -1168,6 +1258,17 @@ void ProtocolRouteHandler::handleSaveProtocolConfig(AsyncWebServerRequest* reque
     // 让出 CPU 时间，避免文件写入阻塞 async_tcp 任务太久
     yield();
 
+#if FASTBEE_ENABLE_MODBUS && FASTBEE_MODBUS_SLAVE_ENABLE
+    const bool modbusStaged = updateModbusRtu &&
+        previousModbusRtu.as<JsonVariantConst>() != doc["modbusRtu"].as<JsonVariantConst>();
+    if (modbusStaged) {
+        String error = "MODBUS_ROLE_CHANGE_BUSY";
+        if (!ctx->protocolManager || !ctx->protocolManager->persistModbusChange(doc, error)) {
+            ctx->sendError(request, error == "SAVE_FAILED" ? 500 : 409, error);
+            return;
+        }
+    } else
+#endif
     if (!ConfigStorage::getInstance().saveProtocolConfig(doc)) {
         ctx->sendError(request, 500, "Failed to save protocol config");
         return;
@@ -1199,7 +1300,7 @@ void ProtocolRouteHandler::handleSaveProtocolConfig(AsyncWebServerRequest* reque
     if (updateMqtt) {
         bool mqttEnabledNow = doc["mqtt"]["enabled"].as<bool>();
         FastBeeFramework* fw = FastBeeFramework::getInstance();
-        if (fw && fw->getHealthMonitor()) {
+        if (fw && fw->getHealthMonitor() && !FastBee::mqttDisabledByMemory(doc["mqtt"])) {
             fw->getHealthMonitor()->clearMqttMemoryOverrideState();
         }
         ProtocolManager* pm = ctx->protocolManager;
@@ -1223,7 +1324,7 @@ void ProtocolRouteHandler::handleSaveProtocolConfig(AsyncWebServerRequest* reque
     // Re-saving an identical document must not destroy a motor reference.
     // Compare with the saved pre-update section, including order-independent objects.
     bool modbusRestarted = false;
-#if FASTBEE_ENABLE_MODBUS
+#if FASTBEE_ENABLE_MODBUS && !FASTBEE_MODBUS_SLAVE_ENABLE
     const bool modbusChanged = updateModbusRtu &&
         previousModbusRtu.as<JsonVariantConst>() != doc["modbusRtu"].as<JsonVariantConst>();
     if (modbusChanged && doc["modbusRtu"]["enabled"].as<bool>()) {
@@ -1244,6 +1345,9 @@ void ProtocolRouteHandler::handleSaveProtocolConfig(AsyncWebServerRequest* reque
     resp["message"] = "Protocol configuration saved";
     FastBee::setFixedJsonField(resp, "data", "restartRequired", false);
     FastBee::setFixedJsonField(resp, "data", "modbusRestarted", modbusRestarted);
+#if FASTBEE_ENABLE_MODBUS && FASTBEE_MODBUS_SLAVE_ENABLE
+    FastBee::setFixedJsonField(resp, "data", "modbusStatusPending", modbusStaged);
+#endif
     // MQTT 热重建/断开状态：前端依赖这些字段显示正确的通知
     if (mqttHotRestart) {
         FastBee::setFixedJsonField(resp, "data", "mqttHotRestart", true);

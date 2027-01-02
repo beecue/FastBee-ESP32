@@ -13,6 +13,20 @@
   },
   "entries": [
     {
+      "path": "docs/examples/pending/jc1060p470c/dawn.png",
+      "classification": "documentation-asset",
+      "status": "retain",
+      "owner": "firmware-maintainers",
+      "reason": "JC7 桌面示例的山湖壁纸原图，供示例说明和 scripts/generate-jc-dawn.cjs 使用"
+    },
+    {
+      "path": "docs/driver-reliability/purchase.xlsx",
+      "classification": "driver-test-budget",
+      "status": "retain",
+      "owner": "firmware-maintainers",
+      "reason": "外设实验台采购说明引用的动态预算表，供到货和台架测试规划使用"
+    },
+    {
       "path": "pelican-ride.html",
       "classification": "unrelated-demo-page",
       "status": "removed",
@@ -53,6 +67,15 @@
       "owner": "release-engineering",
       "tracked": false,
       "retention": "manifest-controlled-never-generic-clean"
+    },
+    {
+      "path": "test/browser/artifacts/screen-panel",
+      "classification": "generated-test-screenshots",
+      "status": "removed",
+      "owner": "web-quality",
+      "tracked": false,
+      "removedAt": "2026-11-16",
+      "reason": "22 张历史屏幕面板截图属于浏览器测试输出，目录已由 .gitignore 排除且没有测试或文档引用"
     },
     {
       "path": "tmp",
@@ -284,64 +307,60 @@
     {
       "path": "images/case-device-modbus.png",
       "classification": "duplicate",
-      "status": "quarantine-pending",
+      "status": "removed",
       "owner": "documentation",
-      "tracked": true,
+      "tracked": false,
       "canonical": "images/device.png",
-      "reviewAfter": "2026-11-13"
+      "removedAt": "2026-11-16",
+      "reason": "与 images/device.png 完全重复且无引用，隔离复核期已于 2026-11-13 到期"
     },
     {
       "path": "images/device.png",
       "classification": "documentation-asset",
-      "status": "retain",
+      "status": "removed",
       "owner": "documentation",
-      "tracked": true,
-      "consumers": [
-        "README.md"
-      ]
+      "tracked": false,
+      "removedAt": "2026-12-30",
+      "reason": "ee352340 更新 README 屏幕示例时移除旧截图"
     },
     {
       "path": "images/device_01.png",
       "classification": "documentation-asset",
-      "status": "retain",
+      "status": "removed",
       "owner": "documentation",
-      "tracked": true,
-      "consumers": [
-        "README.md"
-      ]
+      "tracked": false,
+      "removedAt": "2026-12-30",
+      "reason": "ee352340 更新 README 屏幕示例时移除旧截图"
     },
     {
       "path": "images/device_07.png",
       "classification": "documentation-asset",
-      "status": "retain",
+      "status": "removed",
       "owner": "documentation",
-      "tracked": true,
-      "consumers": [
-        "README.md"
-      ]
+      "tracked": false,
+      "removedAt": "2026-12-30",
+      "reason": "ee352340 更新 README 屏幕示例时移除旧截图"
     },
     {
       "path": "images/device_11.png",
       "classification": "documentation-asset",
-      "status": "retain",
+      "status": "removed",
       "owner": "documentation",
-      "tracked": true,
-      "consumers": [
-        "README.md"
-      ]
+      "tracked": false,
+      "removedAt": "2026-12-30",
+      "reason": "ee352340 更新 README 屏幕示例时移除旧截图"
     },
     {
       "path": "images/device_12.png",
       "classification": "documentation-asset",
-      "status": "retain",
+      "status": "removed",
       "owner": "documentation",
-      "tracked": true,
-      "consumers": [
-        "README.md"
-      ]
+      "tracked": false,
+      "removedAt": "2026-12-30",
+      "reason": "ee352340 更新 README 屏幕示例时移除旧截图"
     },
     {
-      "path": "images/case-esp32c3.png",
+      "path": "images/screen-desktop-1024.png",
       "classification": "documentation-asset",
       "status": "retain",
       "owner": "documentation",
@@ -351,7 +370,7 @@
       ]
     },
     {
-      "path": "images/case-esp32c6.png",
+      "path": "images/screen-lake-480.png",
       "classification": "documentation-asset",
       "status": "retain",
       "owner": "documentation",
@@ -361,7 +380,7 @@
       ]
     },
     {
-      "path": "images/case-ecm50a.png",
+      "path": "docs/examples/pending/esp32c3-oled/images/case.png",
       "classification": "documentation-asset",
       "status": "retain",
       "owner": "documentation",
@@ -371,7 +390,7 @@
       ]
     },
     {
-      "path": "images/case-puzhong.png",
+      "path": "docs/examples/pending/esp32c6-rgb/images/case.png",
       "classification": "documentation-asset",
       "status": "retain",
       "owner": "documentation",
@@ -381,7 +400,27 @@
       ]
     },
     {
-      "path": "images/case-weixue.png",
+      "path": "docs/examples/pending/ecm50-a/images/case.png",
+      "classification": "documentation-asset",
+      "status": "retain",
+      "owner": "documentation",
+      "tracked": true,
+      "consumers": [
+        "README.md"
+      ]
+    },
+    {
+      "path": "docs/examples/pending/puzhong-esp32/images/case.png",
+      "classification": "documentation-asset",
+      "status": "retain",
+      "owner": "documentation",
+      "tracked": true,
+      "consumers": [
+        "README.md"
+      ]
+    },
+    {
+      "path": "docs/examples/pending/waveshare-s3-relay-6ch/images/case.png",
       "classification": "documentation-asset",
       "status": "retain",
       "owner": "documentation",
@@ -393,74 +432,83 @@
     {
       "path": "images/device_02.png",
       "classification": "unreferenced-asset",
-      "status": "needs-owner",
+      "status": "removed",
       "owner": "documentation",
-      "tracked": true,
-      "reviewAfter": "2026-11-13"
+      "tracked": false,
+      "removedAt": "2026-11-16",
+      "reason": "全仓无引用，复核日期 2026-11-13 已到期"
     },
     {
       "path": "images/device_03.png",
       "classification": "unreferenced-asset",
-      "status": "needs-owner",
+      "status": "removed",
       "owner": "documentation",
-      "tracked": true,
-      "reviewAfter": "2026-11-13"
+      "tracked": false,
+      "removedAt": "2026-11-16",
+      "reason": "全仓无引用，复核日期 2026-11-13 已到期"
     },
     {
       "path": "images/device_04.png",
       "classification": "unreferenced-asset",
-      "status": "needs-owner",
+      "status": "removed",
       "owner": "documentation",
-      "tracked": true,
-      "reviewAfter": "2026-11-13"
+      "tracked": false,
+      "removedAt": "2026-11-16",
+      "reason": "全仓无引用，复核日期 2026-11-13 已到期"
     },
     {
       "path": "images/device_05.png",
       "classification": "unreferenced-asset",
-      "status": "needs-owner",
+      "status": "removed",
       "owner": "documentation",
-      "tracked": true,
-      "reviewAfter": "2026-11-13"
+      "tracked": false,
+      "removedAt": "2026-11-16",
+      "reason": "全仓无引用，复核日期 2026-11-13 已到期"
     },
     {
       "path": "images/device_06.png",
       "classification": "unreferenced-asset",
-      "status": "needs-owner",
+      "status": "removed",
       "owner": "documentation",
-      "tracked": true,
-      "reviewAfter": "2026-11-13"
+      "tracked": false,
+      "removedAt": "2026-11-16",
+      "reason": "全仓无引用，复核日期 2026-11-13 已到期"
     },
     {
       "path": "images/device_08.png",
       "classification": "unreferenced-asset",
-      "status": "needs-owner",
+      "status": "removed",
       "owner": "documentation",
-      "tracked": true,
-      "reviewAfter": "2026-11-13"
+      "tracked": false,
+      "removedAt": "2026-11-16",
+      "reason": "全仓无引用，复核日期 2026-11-13 已到期"
     },
     {
       "path": "images/device_09.png",
       "classification": "unreferenced-asset",
-      "status": "needs-owner",
+      "status": "removed",
       "owner": "documentation",
-      "tracked": true,
-      "reviewAfter": "2026-11-13"
+      "tracked": false,
+      "removedAt": "2026-11-16",
+      "reason": "全仓无引用，复核日期 2026-11-13 已到期"
     },
     {
       "path": "images/device_10.png",
       "classification": "unreferenced-asset",
-      "status": "needs-owner",
+      "status": "removed",
       "owner": "documentation",
-      "tracked": true,
-      "reviewAfter": "2026-11-13"
+      "tracked": false,
+      "removedAt": "2026-11-16",
+      "reason": "全仓无引用，复核日期 2026-11-13 已到期"
     },
     {
       "path": "images/qq.jpg",
       "classification": "unreferenced-asset",
-      "status": "needs-owner",
+      "status": "removed",
       "owner": "documentation",
-      "tracked": true,
-      "reviewAfter": "2026-11-13"
+      "tracked": false,
+      "removedAt": "2026-11-16",
+      "reason": "全仓无引用，复核日期 2026-11-13 已到期"
     },
     {
       "path": "dist/firmware/all-latest",
@@ -569,6 +617,19 @@
     },
     {
       "path": "dist/firmware/esp32s3-F8R8",
+      "classification": "release-evidence",
+      "status": "retain-generated",
+      "owner": "release-engineering",
+      "tracked": false,
+      "retention": "current-release-chain-evidence",
+      "consumers": [
+        ".github/workflows/ci.yml",
+        "scripts/build-all-artifacts.ps1",
+        "scripts/collect-artifacts.ps1"
+      ]
+    },
+    {
+      "path": "dist/firmware/esp32s3-F16R0",
       "classification": "release-evidence",
       "status": "retain-generated",
       "owner": "release-engineering",

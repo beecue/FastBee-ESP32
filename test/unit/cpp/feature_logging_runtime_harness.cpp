@@ -1,22 +1,64 @@
 #include <ArduinoJson.h>
 #include <cassert>
 #include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <mutex>
+#include <thread>
+#include "systems/ConfigTransaction.h"
+#include <new>
 #include <string>
 #include <vector>
 
 using String = std::string;
 static std::vector<std::string> events;
 
+static bool competingWriterCanEnter() {
+    bool acquired = false;
+    std::thread writer([&] {
+        std::unique_lock<std::recursive_mutex> lock(FastBee::ConfigTransaction::mutex(), std::try_to_lock);
+        acquired = lock.owns_lock();
+    });
+    writer.join();
+    return acquired;
+}
+
 namespace FastBee {
+JsonDocument makeJsonDocument() { return JsonDocument{}; }
+#if FASTBEE_ENABLE_CAMERA
+namespace Camera {
+struct Owner {
+    bool held = false, complete = false, stuck = false;
+    void holdForDisable(bool pending) {
+        events.emplace_back(pending ? "camera:pending" : "camera:blocked");
+        held = true;
+    }
+    void featureSaved(bool enabled) {
+        events.emplace_back(enabled ? "camera:on" : "camera:off");
+        held = !enabled;
+    }
+    bool disableComplete() const { return complete; }
+    bool releaseStuck() const { return stuck; }
+} camera;
+struct Slot { Owner* owner; };
+const Slot* compiledSlot() { static Slot slot{&camera}; return &slot; }
+}
+#endif
 struct RuntimeFeatureManager {
     enum class ConfigUpdateResult { SAVED, NO_VALID_ENTRIES, SAVE_FAILED };
     struct UserConfigSnapshot { bool logging, mdns, screen; };
     bool logging = false, mdns = true, screen = true;
+    UserConfigSnapshot beforeWrite{};
+    unsigned publishes = 0;
+    bool pendingRestart = false;
+    bool hasPendingRestart() const { return pendingRestart; }
+    void estimateFromJson(const JsonDocument&, uint32_t&, uint32_t&) const {}
     bool compiled = true, budget = true, runtimeDisabled = false;
     bool rollbackSucceeds = true;
     ConfigUpdateResult nextResult = ConfigUpdateResult::SAVED;
     static RuntimeFeatureManager& instance() { static RuntimeFeatureManager m; return m; }
     bool isUserEnabled(const char* key) const {
+        if (std::string(key) == "camera") return false;
         return std::string(key) == "fileLogging" ? logging :
                std::string(key) == "mdns" ? mdns : screen;
     }
@@ -24,25 +66,33 @@ struct RuntimeFeatureManager {
         assert(std::string(key) == "fileLogging" || std::string(key) == "logViewer");
         return logging && compiled && budget && !runtimeDisabled;
     }
-    ConfigUpdateResult updateAndSave(const JsonDocument& doc, UserConfigSnapshot* previous) {
-        *previous = {logging, mdns, screen};
+    ConfigUpdateResult savePendingUpdate(const JsonDocument& doc, UserConfigSnapshot& pending,
+                                         bool* pendingMDNS) {
+        assert(!competingWriterCanEnter());
+        pending = beforeWrite = {logging, mdns, screen};
         if (nextResult != ConfigUpdateResult::SAVED) return nextResult;
         events.emplace_back("save");
         auto feature = doc["features"].as<JsonObjectConst>();
         if (feature["fileLogging"]["enabled"].is<bool>())
-            logging = feature["fileLogging"]["enabled"].as<bool>();
+            pending.logging = feature["fileLogging"]["enabled"].as<bool>();
         if (feature["mdns"]["enabled"].is<bool>())
-            mdns = feature["mdns"]["enabled"].as<bool>();
+            pending.mdns = feature["mdns"]["enabled"].as<bool>();
         if (feature["screenPanel"]["enabled"].is<bool>())
-            screen = feature["screenPanel"]["enabled"].as<bool>();
+            pending.screen = feature["screenPanel"]["enabled"].as<bool>();
+        *pendingMDNS = pending.mdns;
         return nextResult;
     }
     bool restoreUserConfig(const UserConfigSnapshot& saved) {
-        events.emplace_back("rollback");
+        assert(!competingWriterCanEnter());
+        ++publishes;
         logging = saved.logging; mdns = saved.mdns; screen = saved.screen;
+        return true;
+    }
+    bool saveCurrentConfig() {
+        assert(!competingWriterCanEnter());
+        events.emplace_back("rollback");
         return rollbackSucceeds;
     }
-    bool saveCurrentConfig() { return rollbackSucceeds; }
     void loadConfig() { events.emplace_back("reload"); }
     void clearRuntimeDisabled(const char* key) {
         assert(std::string(key) == "fileLogging");
@@ -65,6 +115,7 @@ struct LoggerSystem {
     void enableLogViewer(bool requested) { viewerEnabled = requested; }
     bool viewerEnabled = false;
     void enableFileLogging(bool requested) {
+        assert(competingWriterCanEnter());
         ++calls;
         events.emplace_back(requested ? "logger:on" : "logger:off");
         if (!requested || !rejectEnable) enabled = requested;
@@ -89,19 +140,46 @@ struct ScreenPanelManager {
     static ScreenPanelManager& instance() { static ScreenPanelManager m; return m; }
     void reportApplication(bool, bool, const String&) {}
 };
-struct WiFiConfig { bool enableMDNS = true; };
+struct WiFiConfig { bool enableMDNS = true; unsigned unrelated = 42; };
 struct NetworkManager {
-    WiFiConfig config;
+    WiFiConfig wifiConfig;
     bool succeeds = true;
-    const WiFiConfig& getConfig() const { return config; }
-    bool updateConfig(const WiFiConfig& next, bool persist) {
-        assert(persist); events.emplace_back("mirror");
-        if (succeeds) config = next;
+    unsigned applies = 0;
+    bool saveMDNSMirror(bool enabled, bool& changed);
+    bool saveNetworkConfig() {
+        assert(!competingWriterCanEnter());
+        const auto& manager = FastBee::RuntimeFeatureManager::instance();
+        assert(manager.logging == manager.beforeWrite.logging && manager.mdns == manager.beforeWrite.mdns &&
+               manager.screen == manager.beforeWrite.screen);
+        events.emplace_back("mirror");
         return succeeds;
     }
+    void applyMDNSConfig() { assert(competingWriterCanEnter()); ++applies; }
 };
+static void* liveBody = nullptr;
+static size_t liveBytes = 0, allocations = 0;
+static bool denyAllocation = false;
+static void* allocateBody(size_t size) {
+    assert(!liveBody);
+    if (denyAllocation) return nullptr;
+    liveBytes = size;
+    ++allocations;
+    return liveBody = std::malloc(size);
+}
+static void freeBody(void* data) {
+    if (!data) return;
+    assert(data == liveBody);
+    std::memset(data, 0xff, liveBytes);
+    std::free(data);
+    liveBody = nullptr;
+}
 struct AsyncWebServerRequest {
+    void* _tempObject = nullptr;
+    size_t declared = 0;
+    size_t contentLength() { ++parseCalls; return declared; }
+    ~AsyncWebServerRequest() { freeBody(_tempObject); } // SDK disconnect cleanup
     bool authenticated = true, bodyValid = true;
+    bool sameOrigin = true, developer = true;
     int status = 0, parseCalls = 0;
     std::string error;
     JsonDocument body, response;
@@ -112,7 +190,15 @@ struct WebHandlerContext {
         if (!request->authenticated) request->status = 401;
         return request->authenticated;
     }
-    void sendBadRequest(AsyncWebServerRequest* request, const char* error) {
+    bool requireSameOrigin(AsyncWebServerRequest* request) {
+        if (!request->sameOrigin) request->status = 403;
+        return request->sameOrigin;
+    }
+    bool requireDeveloperMode(AsyncWebServerRequest* request) {
+        if (!request->developer) request->status = 403;
+        return request->developer;
+    }
+    void sendBadRequest(AsyncWebServerRequest* request, const String& error) {
         request->status = 400; request->error = error;
     }
     void sendError(AsyncWebServerRequest* request, int status, const char* error) {
@@ -141,11 +227,10 @@ struct FeatureRouteHandler {
     void handleConfig(AsyncWebServerRequest* request);
     void handleApply(AsyncWebServerRequest* request);
     void handleUpdate(AsyncWebServerRequest* request, bool reboot);
-    bool parseBody(AsyncWebServerRequest* request, JsonDocument& doc) {
-        ++request->parseCalls;
-        if (!request->bodyValid) { request->status = 400; return false; }
-        doc.set(request->body.as<JsonVariantConst>()); return true;
-    }
+    static constexpr size_t kMaxBodyBytes = 4096;
+    void accumulateBody(AsyncWebServerRequest*, uint8_t*, size_t, size_t, size_t);
+    bool parseBody(AsyncWebServerRequest*, JsonDocument&);
+    void handleEstimate(AsyncWebServerRequest*);
 };
 enum class MemoryGuardLevel { NORMAL, WARN, SEVERE, CRITICAL };
 struct HealthMonitor {
@@ -156,7 +241,30 @@ struct HealthMonitor {
 };
 struct TestSerial { void println(const char*) {} } Serial;
 
+#define malloc allocateBody
+#define free freeBody
 #include "feature_logging_methods.inc"
+#undef free
+#undef malloc
+
+// Simulate body callbacks before normal dispatch. The actual parser,
+// authorization checks, driver orchestration and response are under test.
+struct FeatureRequestFixture : FeatureRouteHandler {
+    void submit(AsyncWebServerRequest* request, bool apply) {
+        std::string wire;
+        if (request->bodyValid) serializeJson(request->body, wire);
+        else wire = "{";
+        request->declared = wire.size();
+        accumulateBody(request, reinterpret_cast<uint8_t*>(wire.data()), wire.size(), 0, wire.size());
+        assert(request->_tempObject);
+        request->parseCalls = 0;
+        if (apply) FeatureRouteHandler::handleApply(request);
+        else FeatureRouteHandler::handleConfig(request);
+        assert(!request->_tempObject && !liveBody);
+    }
+    void handleApply(AsyncWebServerRequest* request) { submit(request, true); }
+    void handleConfig(AsyncWebServerRequest* request) { submit(request, false); }
+};
 
 using Manager = FastBee::RuntimeFeatureManager;
 using Result = FeatureRouteHandler::PersistResult;
@@ -182,11 +290,169 @@ static void state(bool requested, bool enabled, bool applied, bool warning) {
     assert(value["warning"].is<const char*>() == warning);
 }
 
+static void bodyCases(FeatureRouteHandler& handler) {
+    std::string wire = R"({"features":{"fileLogging":{"enabled":true}},"probe":"survives-release"})";
+    auto* data = reinterpret_cast<uint8_t*>(wire.data());
+    const size_t n = wire.size();
+    for (size_t split = 1; split < n; ++split) {
+        AsyncWebServerRequest request;
+        request.declared = n;
+        const size_t previous = allocations;
+        handler.accumulateBody(&request, data, split, 0, n);
+        handler.accumulateBody(&request, data + split, n - split, split, n);
+        JsonDocument parsed;
+        assert(handler.parseBody(&request, parsed));
+        assert(!liveBody && !request._tempObject && allocations == previous + 1);
+        assert(liveBytes == sizeof(BodyBuffer) + n);
+        assert(parsed["probe"] == "survives-release");
+        assert(parsed["features"]["fileLogging"]["enabled"].as<bool>());
+    }
+    {
+        AsyncWebServerRequest interrupted;
+        interrupted.declared = n;
+        handler.accumulateBody(&interrupted, data, 2, 0, n);
+        assert(liveBody && interrupted._tempObject == liveBody);
+    }
+    assert(!liveBody); // SDK destructor after disconnect or middleware rejection
+    for (int error = 0; error < 10; ++error) {
+        AsyncWebServerRequest request;
+        request.declared = n;
+        handler.accumulateBody(&request, data, 2, 0, n);
+        switch (error) {
+            case 0: break; // truncated
+            case 1: handler.accumulateBody(&request, data, 2, 0, n); break;
+            case 2: handler.accumulateBody(&request, data + 1, 1, 1, n); break;
+            case 3: handler.accumulateBody(&request, data + 3, 1, 3, n); break;
+            case 4: handler.accumulateBody(&request, data, 1, 2, n + 1); break;
+            case 5: handler.accumulateBody(&request, nullptr, 1, 2, n); break;
+            case 6: handler.accumulateBody(&request, data, 0, 2, n); break;
+            case 7: handler.accumulateBody(&request, data, SIZE_MAX, 2, n); break;
+            case 8: handler.accumulateBody(&request, data, 1, SIZE_MAX, n); break;
+            case 9: handler.accumulateBody(&request, data + 2, n - 2, 2, n); break;
+        }
+        // The correct tail (or a duplicate final fragment) cannot repair an invalid request.
+        if (error) handler.accumulateBody(&request, data + 2, n - 2, 2, n);
+        handler.handleApply(&request);
+        assert(request.status == 400 && !liveBody && !request._tempObject);
+        assert(events.empty() && !SystemRebooter::calls);
+    }
+    {
+        AsyncWebServerRequest request;
+        request.declared = FeatureRouteHandler::kMaxBodyBytes + 1;
+        handler.accumulateBody(&request, data, n, 0, request.declared);
+        assert(!request._tempObject);
+        handler.handleApply(&request);
+        assert(request.status == 400 && events.empty());
+    }
+    {
+        AsyncWebServerRequest request;
+        request.declared = n;
+        denyAllocation = true;
+        handler.accumulateBody(&request, data, n, 0, n);
+        denyAllocation = false;
+        handler.handleEstimate(&request);
+        assert(request.status == 503 && !liveBody && events.empty());
+    }
+    {
+        AsyncWebServerRequest request;
+        request.declared = n;
+        request.authenticated = false;
+        handler.accumulateBody(&request, data, n, 0, n);
+        handler.handleEstimate(&request);
+        assert(request.status == 401 && !liveBody && !request._tempObject);
+    }
+    {
+        struct RejectAllocator : ArduinoJson::Allocator {
+            void* allocate(size_t) override { return nullptr; }
+            void* reallocate(void*, size_t) override { return nullptr; }
+            void deallocate(void*) override {}
+        } allocator;
+        AsyncWebServerRequest request;
+        request.declared = n;
+        handler.accumulateBody(&request, data, n, 0, n);
+        JsonDocument doc(&allocator);
+        assert(!handler.parseBody(&request, doc));
+        assert(request.status == 503 && !liveBody && !request._tempObject);
+    }
+}
+
 int main() {
     NetworkManager network;
     WebHandlerContext context{&network};
-    FeatureRouteHandler handler{&context};
+    FeatureRequestFixture handler{{&context}};
+    bodyCases(handler);
     auto& manager = Manager::instance();
+#if FASTBEE_ENABLE_WIFI_CSI || FASTBEE_ENABLE_ESP_NOW
+    reset();
+    AsyncWebServerRequest foreign;
+    foreign.body["features"][FASTBEE_ENABLE_ESP_NOW ? "espNow" : "wifiCsi"]["enabled"] = true;
+    foreign.sameOrigin = false;
+    handler.handleConfig(&foreign);
+    assert(foreign.status == 403 && events.empty());
+    handler.handleApply(&foreign);
+    assert(foreign.status == 403 && events.empty() && !SystemRebooter::calls);
+#endif
+#if FASTBEE_ENABLE_CAMERA
+    auto& camera = FastBee::Camera::camera;
+    reset();
+    AsyncWebServerRequest stop;
+    stop.body["features"]["camera"]["enabled"] = false;
+    stop.sameOrigin = false;
+    handler.handleConfig(&stop);
+    assert(stop.status == 403 && events.empty() && !camera.held);
+    stop.sameOrigin = true;
+    stop.developer = false;
+    handler.handleApply(&stop);
+    assert(stop.status == 403 && events.empty() && !camera.held && !SystemRebooter::calls);
+    stop.developer = true;
+    manager.nextResult = Manager::ConfigUpdateResult::SAVE_FAILED;
+    handler.handleConfig(&stop);
+    assert(stop.status == 500 && stop.error == "CAMERA_DISABLE_NOT_SAVED" && camera.held);
+    assert(events == std::vector<std::string>{"camera:pending"});
+    reset();
+    assert(handler.persistFeatureUpdate(update(true)) == Result::SAVED && camera.held);
+    reset();
+    handler.handleConfig(&stop);
+    assert(stop.status == 200 && camera.held && !SystemRebooter::calls);
+    assert((events == std::vector<std::string>{"camera:pending", "save", "camera:off", "logger:off", "response"}));
+    assert(stop.response["data"]["requiresRestart"] == false);
+    assert(stop.response["data"]["camera"]["requested"] == false);
+    assert(stop.response["data"]["camera"]["cleanupPending"] == true);
+    camera.complete = true;
+    handler.handleConfig(&stop);
+    assert(stop.response["data"]["camera"]["cleanupPending"] == false);
+    camera.complete = false;
+    camera.stuck = true;
+    handler.handleConfig(&stop);
+    assert(stop.response["data"]["requiresRestart"] == true);
+    camera.stuck = false;
+    manager.pendingRestart = true;
+    stop.body["features"]["fileLogging"]["enabled"] = false;
+    handler.handleConfig(&stop);
+    assert(stop.response["data"]["requiresRestart"] == true);
+    assert(stop.response["data"]["camera"]["cleanupPending"] == true);
+    assert(!SystemRebooter::calls);
+    reset();
+    AsyncWebServerRequest start;
+    start.body["features"]["camera"]["enabled"] = true;
+    start.body["features"]["mdns"]["enabled"] = false;
+    network.succeeds = false;
+    handler.handleConfig(&start);
+    assert(start.status == 500 && camera.held);
+    assert(manager.publishes == 0);
+    assert((events == std::vector<std::string>{"camera:blocked", "save", "mirror", "rollback"}));
+    reset();
+    network = NetworkManager{};
+    handler.handleConfig(&start);
+    assert(start.status == 200 && !camera.held);
+    assert(manager.publishes == 1 && !manager.mdns);
+    assert((events == std::vector<std::string>{"camera:blocked", "save", "mirror", "camera:on", "logger:off", "response"}));
+    reset();
+    network = NetworkManager{};
+    stop.body["features"]["camera"]["enabled"] = "false";
+    handler.handleConfig(&stop);
+    assert(stop.status == 400 && events.empty() && !camera.held);
+#endif
 
     // Unchanged screenPanel must not skip the real logger on either direction.
     reset(); manager.logging = LOGGER.enabled = true;
@@ -220,13 +486,18 @@ int main() {
     reset(); network = NetworkManager{}; network.succeeds = false;
     auto mirrored = update(true); mirrored["features"]["mdns"]["enabled"] = false;
     assert(handler.persistFeatureUpdate(mirrored) == Result::MDNS_MIRROR_FAILED);
+    assert(manager.publishes == 0);
     assert(LOGGER.calls == 0 && !manager.logging && manager.mdns);
+    assert(network.wifiConfig.enableMDNS && !network.applies && network.wifiConfig.unrelated == 42);
     assert((events == std::vector<std::string>{"save", "mirror", "rollback"}));
     reset(); manager.rollbackSucceeds = false;
     assert(handler.persistFeatureUpdate(mirrored) == Result::MDNS_MIRROR_FAILED);
+    assert(manager.publishes == 0);
     assert(LOGGER.calls == 0 && events.back() == "reload");
     reset(); network = NetworkManager{};
     assert(handler.persistFeatureUpdate(mirrored) == Result::SAVED);
+    assert(manager.publishes == 1 && manager.logging && !manager.mdns);
+    assert(!network.wifiConfig.enableMDNS && network.applies == 1 && network.wifiConfig.unrelated == 42);
     assert((events == std::vector<std::string>{"save", "mirror", "logger:on"}));
 
     // No network object is required for changes that leave mDNS untouched.
@@ -303,10 +574,15 @@ int main() {
             assert(SystemRebooter::message == "Feature config applied");
             assert(events[events.size() - 2] == "response" && events.back() == "reboot");
         } else {
-            assert(success.response["data"]["requiresRestart"].as<bool>());
+            assert(success.response["data"]["requiresRestart"] == false);
             assert(success.response["data"]["rebootIn"].isNull());
-            assert(success.response["message"].as<std::string>() == "Feature config saved (reboot required to apply)");
+            assert(success.response["message"].as<std::string>() == "Feature config saved");
             assert(SystemRebooter::calls == 0 && events.back() == "response");
+            manager.pendingRestart = true;
+            invoke(&success);
+            assert(success.response["data"]["requiresRestart"] == true);
+            assert(success.response["message"].as<std::string>() == "Feature config saved (reboot required to apply)");
+            assert(SystemRebooter::calls == 0);
         }
 
         reset(); AsyncWebServerRequest unauthenticated;

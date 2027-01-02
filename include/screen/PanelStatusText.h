@@ -34,6 +34,25 @@ inline const char* panelErrorText(const char* error) {
     return machineCode ? "未知错误" : error;
 }
 
+// Only paired parameter reads can be described as read failures. A lost
+// write response leaves output unknown. Keep the full diagnostic in the API.
+inline const char* panelMotorErrorText(const char* error, bool polling = false) {
+    if (!error || !*error) return "";
+    const char* crc = std::strstr(error, " CRC_ERROR");
+    if (crc) {
+        const char* pulse = std::strstr(error, "; pulse s");
+        if (pulse && !std::strncmp(error, "speed s", 7)) {
+            if (crc >= pulse) return "脉冲读取校验失败，请检查 RS485 接线";
+            if (std::strstr(pulse, " CRC_ERROR")) return "电机参数校验失败，请检查 RS485 接线";
+            return "速度读取校验失败，请检查 RS485 接线";
+        }
+        if (!polling) return "应答校验失败，请核实电机状态，勿重复操作";
+    }
+    if (polling) return "电机通信失败，请检查控制器电源与接线";
+    if (!std::strcmp(error, "TRAVEL_REFERENCE_REQUIRED")) return "请先确认电机参考位置";
+    return panelErrorText(error);
+}
+
 // Maps the system.network status value to a short Chinese phrase. Same
 // pass-through/fallback policy as panelErrorText.
 inline const char* panelNetworkStatusText(const char* status) {

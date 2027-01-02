@@ -6,10 +6,14 @@
  */
 
 #include "core/PeripheralManager.h"
+#include "systems/ConfigTransaction.h"
 #include "core/Pca9685ConfigSupport.h"
 #include "core/H1ParameterContract.h"
 #include "core/AsyncExecTypes.h"
 #include "core/FeatureFlags.h"
+#if FASTBEE_ENABLE_PID_CONTROL
+#include "robot/MotionPwm.h"
+#endif
 #include "core/ChipConfig.h"
 #include "core/MemoryBudget.h"
 #include "core/FeatureBudget.h"
@@ -82,6 +86,17 @@ QueueHandle_t PeripheralManager::_isrQueue = nullptr;
 volatile uint32_t PeripheralManager::_isrQueueOverruns = 0;
 
 namespace {
+#if FASTBEE_BOARD_JC1060P470C
+// Apply the same wiring policy on setup and teardown of persisted objects.
+bool jcHardwareBlocked(const PeripheralConfig& config) {
+#if FASTBEE_JC_V3_APP
+    if (config.type == PeripheralType::SCREEN_DISPLAY)
+        return config.pinCount != 0 || !config.params.display.matchesJcV3();
+#endif
+    return config.pinCount != 0 || config.type == PeripheralType::SCREEN_DISPLAY;
+}
+#endif
+
 constexpr size_t IO_EXPANDER_MAX_PROVIDERS = 4;
 constexpr uint32_t IO_MAINTENANCE_BUDGET_MS = 8;
 using IoProviderMap = std::map<String, std::unique_ptr<FastBee::DigitalIoProvider>>;
@@ -173,7 +188,7 @@ bool isManagedI2cUser(const PeripheralConfig& config) {
            config.type == PeripheralType::LCD1602 ||
            (config.type == PeripheralType::LCD && config.params.lcd.interface == 2) ||
            (config.type == PeripheralType::SCREEN_DISPLAY &&
-            (strcasecmp(config.params.display.touchBackend, "none") != 0 ||
+            (config.params.display.usesI2cTouch() ||
              strcasecmp(config.params.display.controlBackend, "none") != 0)) ||
            (config.type == PeripheralType::SENSOR_GENERIC && config.params.sensor.driver[0]);
 }
@@ -184,8 +199,8 @@ uint8_t managedI2cAddress(const PeripheralConfig& config) {
     if (config.type == PeripheralType::SENSOR_GENERIC) return config.params.sensor.address;
     if (config.type == PeripheralType::LCD1602) return config.params.lcd1602.address;
     if (config.type == PeripheralType::SCREEN_DISPLAY)
-        return strcasecmp(config.params.display.touchBackend, "none") != 0
-            ? 0x5D : config.params.display.controlAddress;
+        return config.params.display.usesI2cTouch()
+            ? (config.params.display.claimsTouchAddress(0x38) ? 0x38 : 0x5D) : config.params.display.controlAddress;
     return 0x3c;
 }
 bool managedI2cClaimsAddress(const PeripheralConfig& config, uint8_t address) {
@@ -193,8 +208,7 @@ bool managedI2cClaimsAddress(const PeripheralConfig& config, uint8_t address) {
     if (config.type == PeripheralType::PCA9685_PWM && address == 0x70) return true;
     if (config.type == PeripheralType::SCREEN_DISPLAY) {
         const auto& display = config.params.display;
-        if (strcasecmp(display.touchBackend, "none") != 0 &&
-            (address == 0x5D || address == 0x14)) return true;
+        if (display.claimsTouchAddress(address)) return true;
         return strcasecmp(display.backend, "rgb") == 0 &&
                strcasecmp(display.controlBackend, "none") != 0 &&
                address == display.controlAddress;
@@ -205,7 +219,13 @@ bool managedI2cClaimsAddress(const PeripheralConfig& config, uint8_t address) {
     return address == configuredAddress;
 }
 bool managedI2cAddressesOverlap(const PeripheralConfig& left, const PeripheralConfig& right) {
-    // A display claims its control chip plus both GT911 probe addresses. This
+#if FASTBEE_BOARD_OSPTEK_4PRO
+    // Both clients lease distinct bits from the same board-level owner.
+    if ((left.osptekBoardIo() && right.type == PeripheralType::SCREEN_DISPLAY) ||
+        (right.osptekBoardIo() && left.type == PeripheralType::SCREEN_DISPLAY))
+        return !(left.osptekPeripheralAllowed() && right.osptekPeripheralAllowed());
+#endif
+    // A display claims its control chip plus the selected touch controller addresses. This
     // check also runs for persisted configurations, independently of Web preflight.
     for (uint8_t address = 8; address <= 0x77; ++address)
         if (managedI2cClaimsAddress(left, address) && managedI2cClaimsAddress(right, address)) return true;
@@ -223,28 +243,6 @@ bool managedI2cReferenceEquals(const PeripheralConfig& config, const String& id)
     return id.length() < capacity && std::strncmp(storedId, id.c_str(), capacity) == 0;
 }
 constexpr uint8_t UART_PORT_UNASSIGNED = 255;
-
-// Optional drivers are the first recovery targets because they may retain
-// display/RMT buffers or bus-driver state. GPIO, ADC and UART remain available
-// so the device can still be diagnosed and controlled while memory recovers.
-bool isMemoryOptionalPeripheralType(PeripheralType type) {
-    switch (type) {
-        case PeripheralType::LCD:
-        case PeripheralType::LCD1602:
-        case PeripheralType::SCREEN_DISPLAY:
-        case PeripheralType::NEO_PIXEL:
-        case PeripheralType::SEVEN_SEGMENT_TM1637:
-        case PeripheralType::IR_RECEIVER:
-        case PeripheralType::DS1302_RTC:
-        case PeripheralType::STEPPER_MOTOR:
-        case PeripheralType::CAMERA:
-        case PeripheralType::SDIO:
-        case PeripheralType::PCA9685_PWM:
-            return true;
-        default:
-            return false;
-    }
-}
 
 struct NeoPixelRgb {
     uint8_t r;
@@ -604,7 +602,9 @@ bool PeripheralManager::initialize() {
         return true;
     }
 
-    LOG_WARNING("Peripheral Manager: Failed to load configuration, starting with empty config");
+    // The existing file may contain bindings we could not parse or allocate.
+    _configurationReadOnly = true;
+    LOG_WARNING("Peripheral Manager: Failed to load configuration, CONFIG_INCOMPATIBLE_READ_ONLY");
     return true;
 }
 
@@ -743,6 +743,11 @@ bool PeripheralManager::updatePeripheral(const String& id, const PeripheralConfi
 
 bool PeripheralManager::updatePeripheral(const String& id, const PeripheralConfig& config, String& errorMsg) {
     RecursiveMutexGuard lock(_mutex);
+#if FASTBEE_MODBUS_SLAVE_ENABLE
+    if (!lock.isLocked() || modbusUartFrozenLocked(id) || modbusUartFrozenLocked(config.id)) {
+        errorMsg = "MODBUS_UART_STOP_REQUIRED"; return false;
+    }
+#endif
     if (pca9685Owns(id)) { errorMsg = "PCA_STOP_REQUIRED"; return false; }
     if (controlOutputIsClaimed(id)) { errorMsg = "CONTROL_OUTPUT_OWNED"; return false; }
     if (ordinaryDigitalClaimedLocked(id) || ordinaryDigitalClaimedLocked(config.id)) {
@@ -760,6 +765,31 @@ bool PeripheralManager::updatePeripheral(const String& id, const PeripheralConfi
         return false;
     }
 
+#if FASTBEE_ENABLE_CAMERA
+    if ((oldIt->second.type == PeripheralType::CAMERA || config.type == PeripheralType::CAMERA) &&
+        (config.id != id || config.type != oldIt->second.type)) {
+        errorMsg = "CAMERA_IDENTITY_IMMUTABLE";
+        return false;
+    }
+#endif
+#if FASTBEE_ENABLE_UART_FRAMES
+    // Do not reinterpret the same ID or leave old UART consumers attached.
+    const uint8_t oldMode = oldIt->second.type == PeripheralType::UART ? oldIt->second.params.uart.frame.mode : 0;
+    const uint8_t newMode = config.type == PeripheralType::UART ? config.params.uart.frame.mode : 0;
+    if ((oldMode || newMode) && (oldMode != newMode || config.id != id)) {
+        errorMsg = "UART_FRAME_RECREATE_REQUIRED";
+        return false;
+    }
+    // Stopping a T1 stream invalidates its replay window. Reject a live
+    // rebind before touching the old lease, including edits that could fail
+    // persistence and would otherwise need to resume an obsolete batch.
+    if (oldMode == FastBee::UartFrames::LoRa && oldIt->second.enabled && config.enabled &&
+        (memcmp(config.pins, oldIt->second.pins, sizeof(config.pins)) != 0 ||
+         memcmp(&config.params.uart, &oldIt->second.params.uart, sizeof(config.params.uart)) != 0)) {
+        errorMsg = "UART_FRAME_DISABLE_BEFORE_REBIND";
+        return false;
+    }
+#endif
     // Live MCP ownership changes must not enter the generic stop/restart
     // rollback path, which can reset the chip or replay startup after failure.
     bool mcpLive = isMcp23017(oldIt->second) &&
@@ -941,6 +971,9 @@ bool PeripheralManager::updatePeripheral(const String& id, const PeripheralConfi
 
 bool PeripheralManager::removePeripheral(const String& id) {
     RecursiveMutexGuard lock(_mutex);
+#if FASTBEE_MODBUS_SLAVE_ENABLE
+    if (!lock.isLocked() || modbusUartFrozenLocked(id)) return false;
+#endif
     if (controlOutputIsClaimed(id)) return false;
     if (!_memoryRestoringDisplayId.isEmpty() && id == _memoryRestoringDisplayId) return false;
     if (!hasPeripheral(id)) {
@@ -952,6 +985,12 @@ bool PeripheralManager::removePeripheral(const String& id) {
             managedI2cReferenceEquals(item.second, id) || ioResetReferenceEquals(item.second, id)) return false;
     }
     const auto& removing = peripherals.at(id);
+#if FASTBEE_ENABLE_CAMERA
+    if (removing.type == PeripheralType::CAMERA) {
+        const auto* slot = FastBee::Camera::compiledSlot();
+        if (!slot || !slot->owner->canRemove(id.c_str())) return false;
+    }
+#endif
     if (isMcp23017(removing) && removing.enabled) return false;
     if (removing.isExpanderChannel()) {
         const auto parent = peripherals.find(removing.params.gpio.providerId);
@@ -980,25 +1019,39 @@ bool PeripheralManager::removePeripheral(const String& id) {
     return true;
 }
 
-PeripheralConfig* PeripheralManager::getPeripheral(const String& id) {
-    // 注意：返回的裸指针仅在调用方持有 _mutex 期间保证有效（递归锁），
-    // 外部调用应优先使用返回拷贝的 getAllPeripherals/getPeripheralsByType
-    RecursiveMutexGuard lock(_mutex);
-    auto it = peripherals.find(id);
-    if (it != peripherals.end()) {
-        return &(it->second);
-    }
-    return nullptr;
+#if FASTBEE_MODBUS_SLAVE_ENABLE
+bool PeripheralManager::modbusUartFrozenLocked(const String& id) const {
+    const auto it = peripherals.find(id);
+    return it != peripherals.end() && FastBee::ModbusUartBinding::matches(&it->second);
 }
 
-const PeripheralConfig* PeripheralManager::getPeripheral(const String& id) const {
-    RecursiveMutexGuard lock(_mutex);
-    auto it = peripherals.find(id);
-    if (it != peripherals.end()) {
-        return &(it->second);
-    }
-    return nullptr;
+bool PeripheralManager::bindModbusUartSnapshot(const String& id, PeripheralConfig& snapshot,
+                                              FastBee::ModbusUartBinding& binding) const {
+    RecursiveMutexGuard lock(_mutex, pdMS_TO_TICKS(50));
+    if (!lock.isLocked() || _configurationImportPending) return false;
+    const auto it = peripherals.find(id);
+    if (it == peripherals.end() || it->second.type != PeripheralType::UART || !it->second.enabled)
+        return false;
+    snapshot = it->second;
+    return snapshot.id == id && binding.claim(&it->second);
 }
+
+bool PeripheralManager::retireModbusSubDevices() {
+    RecursiveMutexGuard lock(_mutex, pdMS_TO_TICKS(50));
+    if (!lock.isLocked()) return false;
+    _modbusCoilWrite = nullptr;
+    _modbusRegWrite = nullptr;
+    // Retirement must not allocate a vector containing every device when a
+    // committed role change is already below the restart memory threshold.
+    for (auto it = peripherals.begin(); it != peripherals.end();) {
+        const auto current = it++;
+        if (current->second.type != PeripheralType::MODBUS_DEVICE) continue;
+        const String id = current->first;
+        if (id != current->first || !removePeripheral(id)) return false;
+    }
+    return true;
+}
+#endif
 
 bool PeripheralManager::getPeripheralSnapshot(const String& id, PeripheralConfig& snapshot,
                                                uint32_t* sensorConfigVersion) const {
@@ -1031,92 +1084,15 @@ void PeripheralManager::invalidateSensorConfigurationLocked() {
 #endif
 }
 
-uint64_t PeripheralManager::getConfigurationReviewVersion() const {
-    RecursiveMutexGuard lock(_mutex, pdMS_TO_TICKS(50));
-    return lock.isLocked() ? _configurationReviewVersion : 0;
-}
-
-bool PeripheralManager::releaseSensorCache(const String& id) {
-    {
-        RecursiveMutexGuard lock(_mutex, pdMS_TO_TICKS(50));
-        if (!lock.isLocked()) return false;
-        const auto it = peripherals.find(id);
-        if (it == peripherals.end() || it->second.type != PeripheralType::SENSOR_GENERIC) return false;
-        invalidateSensorConfigurationLocked();
-    }
-    FastBee::SensorDriverCache::instance().release(id);
-    return true;
-}
-
-// C 字符串零分配查找：std::less<String> 非透明比较器导致 find(const char*)
-// 会隐式构造 String（堆分配），热路径改为线性扫描 strcmp 规避
-PeripheralConfig* PeripheralManager::getPeripheralCStrLocked(const char* id) {
-    if (!id || id[0] == '\0') return nullptr;
-    for (auto& pair : peripherals) {
-        if (strcmp(pair.first.c_str(), id) == 0) {
-            return &pair.second;
-        }
-    }
-    return nullptr;
-}
-
-PeripheralRuntimeState* PeripheralManager::getRuntimeStateCStrLocked(const char* id) {
-    if (!id || id[0] == '\0') return nullptr;
-    for (auto& pair : runtimeStates) {
-        if (strcmp(pair.first.c_str(), id) == 0) {
-            return &pair.second;
-        }
-    }
-    return nullptr;
-}
-
-std::vector<PeripheralConfig> PeripheralManager::getPeripheralsByType(PeripheralType type) const {
-    RecursiveMutexGuard lock(_mutex);
-    std::vector<PeripheralConfig> result;
-    for (const auto& pair : peripherals) {
-        if (pair.second.type == type) {
-            result.push_back(pair.second);
-        }
-    }
-    return result;
-}
-
-std::vector<PeripheralConfig> PeripheralManager::getPeripheralsByCategory(PeripheralCategory category) const {
-    RecursiveMutexGuard lock(_mutex);
-    std::vector<PeripheralConfig> result;
-    for (const auto& pair : peripherals) {
-        if (getPeripheralCategory(pair.second.type) == category) {
-            result.push_back(pair.second);
-        }
-    }
-    return result;
-}
-
-std::vector<PeripheralConfig> PeripheralManager::getAllPeripherals() const {
-    RecursiveMutexGuard lock(_mutex);
-    std::vector<PeripheralConfig> result;
-    for (const auto& pair : peripherals) {
-        result.push_back(pair.second);
-    }
-    return result;
-}
-
-void PeripheralManager::forEachPeripheral(std::function<void(const PeripheralConfig&)> callback) const {
-    RecursiveMutexGuard lock(_mutex);
-    for (const auto& pair : peripherals) {
-        callback(pair.second);
-    }
-}
-
-bool PeripheralManager::hasPeripheral(const String& id) const {
-    RecursiveMutexGuard lock(_mutex);
-    return peripherals.find(id) != peripherals.end();
-}
-
 // ========== 外设操作 ==========
 
 bool PeripheralManager::enablePeripheral(const String& id) {
     RecursiveMutexGuard lock(_mutex);
+#if FASTBEE_MODBUS_SLAVE_ENABLE
+    if (!lock.isLocked() || modbusUartFrozenLocked(id)) {
+        lastEnableError = "MODBUS_UART_STOP_REQUIRED"; return false;
+    }
+#endif
     if (controlOutputIsClaimed(id)) { lastEnableError = "CONTROL_OUTPUT_OWNED"; return false; }
     if (ordinaryDigitalClaimedLocked(id)) { lastEnableError = "CONTROL_ORDINARY_STOP_REQUIRED"; return false; }
     if (!_memoryRestoringDisplayId.isEmpty() && id == _memoryRestoringDisplayId) {
@@ -1198,8 +1174,16 @@ bool PeripheralManager::enablePeripheral(const String& id) {
         stateIt->second.memorySuspended = false;
     }
 
+#if FASTBEE_ENABLE_UART_FRAMES
+    const bool frameBinding = config->type == PeripheralType::UART && config->params.uart.frame.mode;
+    if (frameBinding) lastEnableError = "";
+#endif
     if (!initHardware(id)) {
-        lastEnableError = "Hardware init failed for '" + id + "'";
+#if FASTBEE_ENABLE_UART_FRAMES
+        // Keep this attempt's batch, budget or driver error across rollback.
+        if (!frameBinding || lastEnableError.isEmpty())
+#endif
+            lastEnableError = "Hardware init failed for '" + id + "'";
         const bool stopped = teardownHardware(*config);
         if (!stopped) {
             runtimeStates[id].status = PeripheralStatus::PERIPHERAL_ERROR;
@@ -1224,6 +1208,9 @@ bool PeripheralManager::enablePeripheral(const String& id) {
 
 bool PeripheralManager::disablePeripheral(const String& id) {
     RecursiveMutexGuard lock(_mutex);
+#if FASTBEE_MODBUS_SLAVE_ENABLE
+    if (!lock.isLocked() || modbusUartFrozenLocked(id)) return false;
+#endif
     if (controlOutputIsClaimed(id)) return false;
     if (!_memoryRestoringDisplayId.isEmpty() && id == _memoryRestoringDisplayId) return false;
     auto config = getPeripheral(id);
@@ -1253,12 +1240,19 @@ bool PeripheralManager::disablePeripheral(const String& id) {
 bool PeripheralManager::applyMutationTransactional(
     const String& snapshotId, const String& resultId,
     const std::function<bool(String&)>& mutation, String& errorMsg) {
+    std::lock_guard<std::recursive_mutex> transaction(FastBee::ConfigTransaction::mutex());
     RecursiveMutexGuard lock(_mutex);
     // A transactional rollback must never restore a snapshot of an old grant.
     // End ordinary control explicitly before changing that target's config.
+#if FASTBEE_MODBUS_SLAVE_ENABLE
+    if (!lock.isLocked() || modbusUartFrozenLocked(snapshotId) || modbusUartFrozenLocked(resultId)) {
+        errorMsg = "MODBUS_UART_STOP_REQUIRED"; return false;
+    }
+#endif
     if (ordinaryDigitalClaimedLocked(snapshotId) || ordinaryDigitalClaimedLocked(resultId)) {
         errorMsg = "CONTROL_ORDINARY_STOP_REQUIRED"; return false;
     }
+    if (_configurationReadOnly) { errorMsg = "CONFIG_INCOMPATIBLE_READ_ONLY"; return false; }
     if (_configurationImportPending) {
         errorMsg = "CONFIG_IMPORT_PENDING_RESTART: imported peripherals await restart";
         return false;
@@ -1469,6 +1463,7 @@ bool PeripheralManager::enablePeripheralAndSave(const String& id, String& errorM
 bool PeripheralManager::enableIoExpanderGroupAndSave(const String& id,
         const std::vector<String>& channelIds, String& errorMsg) {
     RecursiveMutexGuard lock(_mutex);
+    if (_configurationReadOnly) { errorMsg = "CONFIG_INCOMPATIBLE_READ_ONLY"; return false; }
     if (_configurationImportPending) { errorMsg = "CONFIG_IMPORT_PENDING_RESTART"; return false; }
     auto parent = peripherals.find(id);
     if (parent == peripherals.end() || !isMcp23017(parent->second)) {
@@ -1550,6 +1545,7 @@ bool PeripheralManager::enableIoExpanderGroupAndSave(const String& id,
 
 bool PeripheralManager::disableIoExpanderGroupAndSave(const String& id, String& errorMsg) {
     RecursiveMutexGuard lock(_mutex);
+    if (_configurationReadOnly) { errorMsg = "CONFIG_INCOMPATIBLE_READ_ONLY"; return false; }
     if (_configurationImportPending) { errorMsg = "CONFIG_IMPORT_PENDING_RESTART"; return false; }
     auto parent = peripherals.find(id);
     if (parent == peripherals.end() || !isMcp23017(parent->second)) {
@@ -1613,30 +1609,6 @@ bool PeripheralManager::disablePeripheralAndSave(const String& id, String& error
         }, errorMsg);
 }
 
-bool PeripheralManager::isPeripheralEnabled(const String& id) const {
-    RecursiveMutexGuard lock(_mutex);
-    auto config = getPeripheral(id);
-    return config ? config->enabled : false;
-}
-
-PeripheralStatus PeripheralManager::getPeripheralStatus(const String& id) const {
-    RecursiveMutexGuard lock(_mutex);
-    auto it = runtimeStates.find(id);
-    if (it != runtimeStates.end()) {
-        return it->second.status;
-    }
-    return PeripheralStatus::PERIPHERAL_DISABLED;
-}
-
-PeripheralRuntimeState* PeripheralManager::getRuntimeState(const String& id) {
-    RecursiveMutexGuard lock(_mutex);
-    auto it = runtimeStates.find(id);
-    if (it != runtimeStates.end()) {
-        return &(it->second);
-    }
-    return nullptr;
-}
-
 bool PeripheralManager::getRuntimeStateSnapshot(const String& id, PeripheralRuntimeState& snapshot) const {
     RecursiveMutexGuard lock(_mutex);
     auto it = runtimeStates.find(id);
@@ -1667,8 +1639,17 @@ bool PeripheralManager::getRuntimeStateSnapshot(const String& id, PeripheralRunt
 
 bool PeripheralManager::initHardware(const String& id) {
     RecursiveMutexGuard lock(_mutex);
+#if FASTBEE_MODBUS_SLAVE_ENABLE
+    if (!lock.isLocked() || modbusUartFrozenLocked(id)) return false;
+#endif
     if (controlOutputIsClaimed(id)) return false;
-    if (ordinaryDigitalClaimedLocked(id)) return false;
+    if (ordinaryDigitalClaimedLocked(id)) {
+#if FASTBEE_ENABLE_PID_CONTROL
+        if (actionTickers.count(id) || !FastBee::Robot::MotionPwm::initializing(id.c_str())) return false;
+#else
+        return false;
+#endif
+    }
     if (!_memoryRestoringDisplayId.isEmpty() && id == _memoryRestoringDisplayId) return false;
     auto config = getPeripheral(id);
     if (!config) return false;
@@ -1678,12 +1659,34 @@ bool PeripheralManager::initHardware(const String& id) {
         return false;
     }
 
+#if FASTBEE_BOARD_JC1060P470C
+    // Startup may load persisted objects without going through the form validator.
+    if (jcHardwareBlocked(*config)) {
+        LOG_ERROR("Peripheral Manager: JC_BOARD_UNVERIFIED");
+        return false;
+    }
+#endif
+#if FASTBEE_BOARD_OSPTEK_4PRO
+    if (!config->osptekPeripheralAllowed()) {
+        LOG_ERROR("Peripheral Manager: OSPTEK_BOARD_RESOURCE_CONFLICT");
+        return false;
+    }
+#endif
     // 2026-08-13: 保留引脚安全网。启动时从 peripherals.json 加载的配置不经过
     // validateConfig，若含芯片保留引脚（如 S3 Octal PSRAM 的 GPIO25/33-37），
     // pinMode/digitalRead 会踩坏 PSRAM 总线导致 TG1WDT 复位循环（实测）。
     // 此处统一拦截并标记 ERROR，后续轮询循环也不再触碰该外设。
     for (uint8_t i = 0; i < config->configuredPinCount(); i++) {
         const uint8_t configuredPin = config->configuredPinAt(i);
+#if FASTBEE_ENABLE_PID_CONTROL
+        // Do not let a second enabled ID initialize a registered PID pad.
+        if (FastBee::Robot::MotionPwm::protectedPin(configuredPin) &&
+            (!FastBee::Robot::MotionPwm::protectedOutput(id.c_str()) || checkPinConflict(configuredPin, id)))
+            return false;
+#endif
+#if FASTBEE_BOARD_OSPTEK_4PRO
+        if (config->osptekRgbPin(configuredPin)) continue;
+#endif
         if (configuredPin != 255 && isReservedPin(configuredPin)) {
             LOG_ERRORF("Peripheral Manager: '%s' rejected, GPIO%d is reserved on %s",
                        id.c_str(), configuredPin, CHIP_NAME);
@@ -1708,11 +1711,20 @@ bool PeripheralManager::initHardware(const String& id) {
 
 bool PeripheralManager::deinitHardware(const String& id) {
     RecursiveMutexGuard lock(_mutex);
+#if FASTBEE_MODBUS_SLAVE_ENABLE
+    if (!lock.isLocked() || modbusUartFrozenLocked(id)) return false;
+#endif
     if (controlOutputIsClaimed(id)) return false;
     if (!_memoryRestoringDisplayId.isEmpty() && id == _memoryRestoringDisplayId) return false;
     auto config = getPeripheral(id);
     if (!config) return false;
 
+#if FASTBEE_ENABLE_PID_CONTROL
+    // A generic remove/deinit must not disturb a protected pad or change
+    // the runtime status underneath its owner.
+    if (FastBee::Robot::MotionPwm::protectedOutput(id.c_str()) &&
+        !FastBee::Robot::MotionPwm::retiring(id.c_str())) return false;
+#endif
     bool success = teardownHardware(*config);
 
     if (runtimeStates.find(id) != runtimeStates.end()) {
@@ -1760,6 +1772,15 @@ bool PeripheralManager::initAllEnabledPeripherals() {
                 failCount++;
                 continue;
             }
+#if FASTBEE_ENABLE_PID_CONTROL
+            // A registered PID channel is deliberately deferred until the
+            // rule engine, physical cutoff and calibrated board are reviewed.
+            // Never count it as a successful hardware initialization here.
+            if (rtState && rtState->status == PeripheralStatus::PERIPHERAL_ENABLED &&
+                pair.second.type == PeripheralType::GPIO_PWM_OUTPUT &&
+                FastBee::Robot::MotionPwm::protectedOutput(pair.first.c_str()) &&
+                FastBee::Robot::MotionPwm::protectedPin(pair.second.getPrimaryPin())) continue;
+#endif
             if (initHardware(pair.first)) {
                 successCount++;
             } else {
@@ -1773,195 +1794,7 @@ bool PeripheralManager::initAllEnabledPeripherals() {
     return failCount == 0;
 }
 
-size_t PeripheralManager::suspendOptionalForMemory() {
-    RecursiveMutexGuard lock(_mutex);
-    if (!_mutex || !_memoryRestoringDisplayId.isEmpty()) return 0;
-
-    size_t suspended = 0;
-    for (auto& pair : peripherals) {
-        PeripheralConfig& config = pair.second;
-        auto stateIt = runtimeStates.find(pair.first);
-        if (!config.enabled || !isMemoryOptionalPeripheralType(config.type) ||
-            stateIt == runtimeStates.end() || stateIt->second.memorySuspended) {
-            continue;
-        }
-
-        // Stop admission even if cleanup fails, but preserve explicit evidence
-        // that the old owner must be retired before update or recovery.
-        const bool stopped = teardownHardware(config);
-        config.enabled = false;  // runtime-only; saveConfiguration is not called
-        stateIt->second.status = stopped ? PeripheralStatus::PERIPHERAL_DISABLED : PeripheralStatus::PERIPHERAL_ERROR;
-        stateIt->second.memorySuspended = true;
-        stateIt->second.memoryCleanupPending = !stopped;
-        if (stopped) stateIt->second.lastError = "memory_pressure_suspended";
-        else if (stateIt->second.lastError.isEmpty()) stateIt->second.lastError = "memory_pressure_cleanup_pending";
-        suspended++;
-    }
-
-    _memorySuspendedCount += suspended;
-    if (suspended > 0) {
-        LOG_WARNINGF("Peripheral Manager: suspended %u optional peripherals for memory pressure",
-                     (unsigned)suspended);
-    }
-    return suspended;
-}
-
-size_t PeripheralManager::restoreOptionalAfterMemory() {
-    size_t restored = 0;
-    String displayToStart;
-    {
-        RecursiveMutexGuard lock(_mutex);
-        if (!_mutex || !_memoryRestoringDisplayId.isEmpty()) return 0;
-        for (auto& pair : peripherals) {
-            PeripheralConfig& config = pair.second;
-            auto stateIt = runtimeStates.find(pair.first);
-            if (stateIt == runtimeStates.end() || !stateIt->second.memorySuspended) {
-                continue;
-            }
-            if (stateIt->second.memoryCleanupPending && !deinitHardware(pair.first)) continue;
-
-#if defined(ESP_PLATFORM)
-            // Leave enough contiguous DRAM for Web/MQTT while restoring one
-            // optional driver at a time. A later health sample can retry.
-            if (FastBee::MemoryBudget::dram8Free() <
-                    FastBee::MemoryBudget::PERIPH_EXEC_MIN_DRAM + 4096U ||
-                FastBee::MemoryBudget::dram8Largest() <
-                    FastBee::MemoryBudget::PERIPH_EXEC_MIN_LARGEST) {
-                break;
-            }
-#endif
-
-            invalidateSensorConfigurationLocked();
-            config.enabled = true;
-            stateIt->second.status = PeripheralStatus::PERIPHERAL_ENABLED;
-            if (initHardware(pair.first)) {
-                if (config.type == PeripheralType::SCREEN_DISPLAY) {
-                    // configure() alone does not create the UI task or activate
-                    // display/touch backends. Keep recovery pending until start.
-                    displayToStart = pair.first;
-                    _memoryRestoringDisplayId = pair.first;
-                    stateIt->second.lastError = "memory_pressure_restore_pending";
-                } else {
-                    stateIt->second.memorySuspended = false;
-                    stateIt->second.lastError = "";
-                    restored++;
-                }
-            } else {
-                // Keep the runtime suspension if the driver still cannot be
-                // initialized (for example a user-disabled compile-time feature).
-                config.enabled = false;
-                stateIt->second.status = PeripheralStatus::PERIPHERAL_DISABLED;
-                stateIt->second.lastError = "memory_pressure_restore_pending";
-            }
-        }
-    }
-
-    if (!displayToStart.isEmpty()) {
-        // The new screen task obtains PeripheralManager's mutex while loading
-        // its first snapshot. Never wait for that task with _mutex held.
-        String screenError;
-        const bool started = FastBee::Screen::ScreenRuntime::instance().start(screenError);
-        if (!started) FastBee::Screen::ScreenRuntime::instance().stop();
-#if FASTBEE_ENABLE_SCREEN_PANEL
-        ScreenPanelManager::instance().reportApplication(started, false, screenError);
-#endif
-        RecursiveMutexGuard lock(_mutex);
-        auto config = peripherals.find(displayToStart);
-        auto state = runtimeStates.find(displayToStart);
-        if (_memoryRestoringDisplayId == displayToStart &&
-            config != peripherals.end() && state != runtimeStates.end() &&
-            config->second.type == PeripheralType::SCREEN_DISPLAY &&
-            state->second.memorySuspended) {
-            if (started) {
-                state->second.memorySuspended = false;
-                state->second.status = PeripheralStatus::PERIPHERAL_INITIALIZED;
-                state->second.lastError = "";
-                restored++;
-            } else {
-                config->second.enabled = false;
-                state->second.status = PeripheralStatus::PERIPHERAL_DISABLED;
-                state->second.lastError = "memory_pressure_restore_pending: " + screenError;
-            }
-        }
-        _memoryRestoringDisplayId = "";
-    }
-
-    RecursiveMutexGuard lock(_mutex);
-    _memorySuspendedCount = 0;
-    for (const auto& pair : runtimeStates) {
-        if (pair.second.memorySuspended) _memorySuspendedCount++;
-    }
-    if (restored > 0) {
-        LOG_INFOF("Peripheral Manager: restored %u optional peripherals after memory recovery",
-                  (unsigned)restored);
-    }
-    return restored;
-}
-
-// 外设类型 → 网络依赖功能 key 映射（仅列出 setupHardware 中早期 eager 初始化、
-// 且被 requiresNetwork 门控的类型）。返回 nullptr 表示该类型不受网络延迟门控。
-// 说明：注册 I2C 传感器与 RFID 为惰性初始化（轮询/使用时才 begin），
-//       天然落在网络就绪之后，无需在此重试；此处仅覆盖启动期被跳过的 eager 类型。
-static const char* deferredFeatureKeyForType(PeripheralType type) {
-    switch (type) {
-        case PeripheralType::IR_RECEIVER: return "irRemote";
-        case PeripheralType::RFID_MFRC522: return "rfid";
-        default: return nullptr;
-    }
-}
-
-int PeripheralManager::retryDeferredPeripherals() {
-    int retried = 0, ok = 0;
-    for (auto& pair : peripherals) {
-        if (!pair.second.enabled) continue;
-        auto* rtState = getRuntimeState(pair.first);
-        if (!rtState || rtState->status != PeripheralStatus::PERIPHERAL_ERROR) continue;
-        const char* featureKey = deferredFeatureKeyForType(pair.second.type);
-        if (!featureKey) continue;  // 非网络延迟门控类型，不重试（避免误触真实硬件故障）
-        // 网络就绪后门控解除才重试（此时 shouldEnable 应返回 true）
-        if (!FastBee::RuntimeFeatureManager::instance().shouldEnable(featureKey)) continue;
-        rtState->status = PeripheralStatus::PERIPHERAL_ENABLED;
-        if (initHardware(pair.first)) ok++;
-        retried++;
-    }
-    if (retried > 0) {
-        LOG_INFOF("Peripheral Manager: Deferred init retry after network: %d/%d succeeded",
-                  ok, retried);
-    }
-    return ok;
-}
-
 // ========== GPIO兼容层 ==========
-
-bool PeripheralManager::configurePin(uint8_t pin, PeripheralType type) {
-    if (!isValidPin(pin)) return false;
-
-    // 生成唯一ID
-    String id = generateUniqueId(type);
-
-    PeripheralConfig config;
-    config.id = id;
-    config.name = "Pin" + String(pin);
-    config.type = type;
-    config.enabled = true;
-    config.pinCount = 1;
-    config.pins[0] = pin;
-
-    // 根据类型设置默认参数
-    if (type == PeripheralType::GPIO_PWM_OUTPUT) {
-        config.params.gpio.pwmChannel = pin % 16;  // 使用引脚号模16作为通道
-        config.params.gpio.pwmFrequency = 1000;
-        config.params.gpio.pwmResolution = 8;
-    } else if (isAdcInputType(type)) {
-        initializeAdcDefaults(config);
-    }
-
-    return addPeripheral(config);
-}
-
-bool PeripheralManager::configurePin(const PeripheralConfig& config) {
-    return addPeripheral(config);
-}
 
 TwoWire* PeripheralManager::getManagedI2cWire(const String& id) {
     auto owner = i2cOwners().find(id);
@@ -1980,7 +1813,17 @@ bool PeripheralManager::resolveI2cConfig(const PeripheralConfig& config, uint8_t
             ? config.params.sensor.busPeripheralId : "";
     const PeripheralConfig* busConfig = &config;
     if (reference[0]) {
+#if FASTBEE_ENABLE_ROBOT_BATTERY && FASTBEE_ENABLE_I2C_SENSORS
+        // Resolve fixed-width sensor references without an allocating String
+        // lookup key. A non-terminated ID never matches a PM entry.
+        const auto bus = config.type == PeripheralType::SENSOR_GENERIC
+            ? std::find_if(peripherals.begin(), peripherals.end(), [&](const auto& entry) {
+                return fixedIdEquals(config.params.sensor.busPeripheralId, entry.first);
+            })
+            : peripherals.find(reference);
+#else
         const auto bus = peripherals.find(reference);
+#endif
         const auto busState = bus == peripherals.end()
             ? runtimeStates.end() : runtimeStates.find(bus->first);
         const bool busConfigInvalid = busState != runtimeStates.end() &&
@@ -1995,14 +1838,21 @@ bool PeripheralManager::resolveI2cConfig(const PeripheralConfig& config, uint8_t
         busConfig = &bus->second;
     }
     const bool displayTouch = busConfig->type == PeripheralType::SCREEN_DISPLAY;
-    const bool touchBus = displayTouch && strcasecmp(busConfig->params.display.touchBackend, "none") != 0;
+    const bool touchBus = displayTouch && busConfig->params.display.usesI2cTouch();
     const int configuredSda = displayTouch ? (touchBus ? busConfig->params.display.touchSda : busConfig->params.display.controlSda)
                                            : (busConfig->pinCount > 0 ? busConfig->pins[0] : -1);
     const int configuredScl = displayTouch ? (touchBus ? busConfig->params.display.touchScl : busConfig->params.display.controlScl)
                                            : (busConfig->pinCount > 1 ? busConfig->pins[1] : -1);
+    // The JC header exposes no general-purpose GPIO. Its on-board GT911
+    // still participates in bus, frequency and address conflict checks.
+#if FASTBEE_BOARD_JC1060P470C && FASTBEE_JC_V3_APP
+    const bool fixedTouch = displayTouch && !jcHardwareBlocked(*busConfig);
+#else
+    constexpr bool fixedTouch = false;
+#endif
     if (configuredSda < 0 || configuredScl < 0 || configuredSda == configuredScl ||
-        !isValidPin(static_cast<uint8_t>(configuredSda)) ||
-        !isValidPin(static_cast<uint8_t>(configuredScl)) ||
+        (!fixedTouch && (!isValidPin(static_cast<uint8_t>(configuredSda)) ||
+                         !isValidPin(static_cast<uint8_t>(configuredScl)))) ||
         isReservedPin(static_cast<uint8_t>(configuredSda)) ||
         isReservedPin(static_cast<uint8_t>(configuredScl)) ||
         isInputOnlyPin(static_cast<uint8_t>(configuredSda)) ||
@@ -2083,6 +1933,12 @@ bool PeripheralManager::validateIoDependencies(const PeripheralConfig& config,
             errorMsg = "IO_PROVIDER_UNAVAILABLE: select an enabled IO expander";
             return false;
         }
+#if FASTBEE_BOARD_OSPTEK_4PRO
+        if (!parent->second.osptekIoChannelAllowed(config)) {
+            errorMsg = "IO_CHANNEL_INVALID: PCA9557 pin role or unverified output safe level";
+            return false;
+        }
+#endif
         if (config.params.gpio.channel >= (isMcp23017(parent->second) ? 16 : 8) ||
             (isMcp23017(parent->second) && config.type == PeripheralType::GPIO_DIGITAL_INPUT &&
              (config.params.gpio.channel == 7 || config.params.gpio.channel == 15))) {
@@ -2673,7 +2529,8 @@ GPIOState PeripheralManager::readGpioStateLocked(const PeripheralConfig& config,
 
         case PeripheralType::GPIO_ANALOG_INPUT: {
             AnalogReadSample sample;
-            if (!readAnalogSampleByCStr(config.id.c_str(), sample)) return GPIOState::STATE_UNDEFINED;
+            if (!readAnalogSampleByCStr(config.id.c_str(), sample) || isnan(sample.value) || isinf(sample.value))
+                return GPIOState::STATE_UNDEFINED;
             const uint8_t bits = config.params.adc.resolution >= 9 && config.params.adc.resolution <= 12
                 ? config.params.adc.resolution : 12;
             return sample.raw > (1U << (bits - 1)) ? GPIOState::STATE_HIGH : GPIOState::STATE_LOW;
@@ -2800,7 +2657,7 @@ GPIOState PeripheralManager::readPin(uint8_t pin) {
     return readPin(id);
 }
 
-GPIOState PeripheralManager::readPin(const String& peripheralId) {
+GPIOState PeripheralManager::readPin(const String& peripheralId, uint32_t* sampledAtMs) {
     RecursiveMutexGuard lock(_mutex);
     auto config = getPeripheral(peripheralId);
     if (!config) return GPIOState::STATE_UNDEFINED;
@@ -2840,12 +2697,16 @@ GPIOState PeripheralManager::readPin(const String& peripheralId) {
         return level ? GPIOState::STATE_HIGH : GPIOState::STATE_LOW;
     }
 
-    return readGpioStateLocked(*config, &peripheralId, nullptr);
+    GPIOState state = readGpioStateLocked(*config, &peripheralId, nullptr);
+    if (sampledAtMs && (state == GPIOState::STATE_LOW || state == GPIOState::STATE_HIGH)) {
+        *sampledAtMs = static_cast<uint32_t>(millis());
+    }
+    return state;
 }
 
 // 热路径零分配版本：普通 GPIO 数字输入直接物理读取，全程无堆操作；
 // Modbus/雷达/编码器/RF 等依赖 String 接口的特例外设回退委托原实现
-GPIOState PeripheralManager::readPinByCStr(const char* peripheralId) {
+GPIOState PeripheralManager::readPinByCStr(const char* peripheralId, uint32_t* sampledAtMs) {
     RecursiveMutexGuard lock(_mutex);
     auto config = getPeripheralCStrLocked(peripheralId);
     if (!config) return GPIOState::STATE_UNDEFINED;
@@ -2856,10 +2717,14 @@ GPIOState PeripheralManager::readPinByCStr(const char* peripheralId) {
         config->type == PeripheralType::RADAR_SENSOR ||
         config->type == PeripheralType::ENCODER ||
         config->type == PeripheralType::RF_MODULE) {
-        return readPin(String(peripheralId));
+        return readPin(String(peripheralId), sampledAtMs);
     }
 
-    return readGpioStateLocked(*config, nullptr, peripheralId);
+    GPIOState state = readGpioStateLocked(*config, nullptr, peripheralId);
+    if (sampledAtMs && (state == GPIOState::STATE_LOW || state == GPIOState::STATE_HIGH)) {
+        *sampledAtMs = static_cast<uint32_t>(millis());
+    }
+    return state;
 }
 
 bool PeripheralManager::writePin(uint8_t pin, GPIOState state) {
@@ -2993,6 +2858,13 @@ bool PeripheralManager::writePWM(const String& peripheralId, uint32_t dutyCycle)
 
 bool PeripheralManager::setupHardware(const PeripheralConfig& config) {
     if (managedPinConflict(config)) return false;
+#if FASTBEE_ENABLE_CAMERA
+    if (config.type == PeripheralType::CAMERA) {
+        const auto* slot = FastBee::Camera::compiledSlot();
+        String error;
+        return slot && validateConfig(config, error) && slot->owner->attach(config.id.c_str());
+    }
+#endif
 #if FASTBEE_ENABLE_NEOPIXEL
     for (uint8_t i = 0; i < config.configuredPinCount(); ++i) {
         if (fastbeeNeoPixelProjectPinRetained(config.configuredPinAt(i))) {
@@ -3002,7 +2874,13 @@ bool PeripheralManager::setupHardware(const PeripheralConfig& config) {
     }
 #endif
     if (controlOutputIsClaimed(config.id)) return false;
-    if (ordinaryDigitalClaimedLocked(config.id)) return false;
+    if (ordinaryDigitalClaimedLocked(config.id)) {
+#if FASTBEE_ENABLE_PID_CONTROL
+        if (actionTickers.count(config.id) || !FastBee::Robot::MotionPwm::initializing(config.id.c_str())) return false;
+#else
+        return false;
+#endif
+    }
     if (config.type == PeripheralType::PCA9685_PWM) {
         String error;
         if (!validatePca9685Dependencies(config, error)) return false;
@@ -3034,6 +2912,16 @@ bool PeripheralManager::setupHardware(const PeripheralConfig& config) {
     for (uint8_t i = 0; i < config.configuredPinCount(); i++) {
         uint8_t p = config.configuredPinAt(i);
         if (p == 255) continue;  // 未使用位
+#if FASTBEE_BOARD_OSPTEK_4PRO
+        // The dedicated UART-console profile routes the S3 USB pads to RGB.
+        // Match the complete wiring here just as in initHardware and validation.
+        if (config.osptekRgbPin(p)) continue;
+#endif
+#if FASTBEE_BOARD_JC1060P470C && FASTBEE_JC_V3_APP
+        // Only this exact panel can own its named BL/SDA/SCL pins. They
+        // remain forbidden to native GPIO and other peripheral types.
+        if (config.type == PeripheralType::SCREEN_DISPLAY && !jcHardwareBlocked(config)) continue;
+#endif
         if (!isValidPin(p)) {
             LOG_ERRORF("Peripheral Manager: '%s' pin %u invalid on %s (max GPIO=%d) - skipping hardware init",
                        config.id.c_str(), (unsigned)p, CHIP_NAME, (int)CHIP_MAX_GPIO);
@@ -3392,8 +3280,54 @@ bool PeripheralManager::setupHardware(const PeripheralConfig& config) {
 
 bool PeripheralManager::teardownHardware(const PeripheralConfig& config) {
     if (controlOutputIsClaimed(config.id)) return false;
+#if FASTBEE_ENABLE_PID_CONTROL
+    if (FastBee::Robot::MotionPwm::protectedOutput(config.id.c_str())) {
+        // The session has already tripped the independent inhibit. Unroute
+        // only its own signal. Generic teardown invalidates the configuration
+        // version that an optional cutoff contact still needs for readback.
+        if (!FastBee::Robot::MotionPwm::retiring(config.id.c_str()) ||
+            config.type != PeripheralType::GPIO_PWM_OUTPUT || config.pinCount != 1 ||
+            !FastBee::Robot::MotionPwm::protectedPin(config.pins[0]) || actionTickers.count(config.id)) return false;
+        const auto pin = config.pins[0];
+        const auto& gpio = config.params.gpio;
+        auto* state = getRuntimeState(config.id);
+        if (!state || state->ordinaryControl.invocationActive) return false;
+        for (const auto& lease : _ledcResourceLeases) {
+            if (lease.pin != pin) continue;
+            // This is the first teardown of a freshly acquired PID lease.
+            // A post-attach channel conflict blocks duty, but the PM can
+            // still detach this pad if its SDK ownership tag is intact.
+            if (lease.commandScript || strcmp(lease.id, config.id.c_str()) ||
+                lease.channel != gpio.pwmChannel || lease.requestedResolution != gpio.pwmResolution ||
+                lease.requestedFrequency != gpio.pwmFrequency || !detachManagedLedc(config.id, pin)) return false;
+            pinMode(pin, INPUT);
+            state->state.gpio.currentState = GPIOState::STATE_UNDEFINED;
+            return state->ordinaryControl.phase == FastBee::OrdinaryControl::Phase::Idle;
+        }
+        return false;
+    }
+    // A rejected alias may also reach rollback (e.g. addPeripheral).
+    // Never reconfigure the registered pad through that failed candidate.
+    for (uint8_t i = 0; i < config.configuredPinCount(); ++i)
+        if (FastBee::Robot::MotionPwm::protectedPin(config.configuredPinAt(i))) return false;
+#endif
+#if FASTBEE_ENABLE_CAMERA
+    if (config.type == PeripheralType::CAMERA) {
+        const auto* slot = FastBee::Camera::compiledSlot();
+        return slot && slot->owner->detach(config.id.c_str());
+    }
+#endif
     if (ordinaryDigitalClaimedLocked(config.id) &&
         !retireOrdinaryDigitalLocked(config.id, _nextOrdinaryControlOperation)) return false;
+#if FASTBEE_BOARD_JC1060P470C
+    if (jcHardwareBlocked(config)) {
+        // A rejected legacy entry (e.g. OneWire on C6 RESET) owns no GPIO.
+        // Never reconfigure its pins, or stop another display by mistake.
+        if (config.type != PeripheralType::SCREEN_DISPLAY) return true;
+        const auto& screen = FastBee::Screen::ScreenDevice::instance();
+        if (!screen.configured() || screen.peripheralId() != config.id) return true;
+    }
+#endif
     if (isAdcInputType(config.type)) return teardownAnalogInput(config);
     invalidateSensorConfigurationLocked();
     stopActionTicker(config.id);
@@ -3536,6 +3470,10 @@ bool PeripheralManager::teardownHardware(const PeripheralConfig& config) {
             HardwareSerial* serial = serialForPort(port);
             if (!serial) return false;
             FastBee::UartReceiveFault::disarm(port, uartReceiveGenerations.current(port));
+#if FASTBEE_ENABLE_UART_FRAMES
+            if (uartFrameReceiver.generation() == uartReceiveGenerations.current(port))
+                uartFrameReceiver.stop();
+#endif
             serial->end();
             uartReceiveGenerations.end(port);
             uartPortLeases[port].releaseAfterStop();
@@ -3648,11 +3586,30 @@ bool PeripheralManager::teardownHardware(const PeripheralConfig& config) {
 #endif
 
     // GPIO 输出清理：置低电平后释放为输入，防止外设继续带电或浮空
+#if FASTBEE_ENABLE_PID_CONTROL || FASTBEE_ENABLE_CHASSIS
+    // A failed attach or an already retired servo has no pin to reset. Even
+    // pinMode(INPUT) can detach someone else's bus after a hand-off.
+    const auto hasLedcPin = [this](uint8_t pin) {
+        for (const auto& lease : _ledcResourceLeases)
+            if (lease.pin == pin) return true;
+        return false;
+    };
+#endif
     if (config.type == PeripheralType::GPIO_DIGITAL_OUTPUT) {
         if (config.pinCount >= 1 && !isReservedPin(config.pins[0]) && !isInputOnlyPin(config.pins[0])) {
             if (config.params.gpio.passive) {
+#if FASTBEE_ENABLE_PID_CONTROL || FASTBEE_ENABLE_CHASSIS
+                if (!hasLedcPin(config.pins[0])) return true;
+                if (!managedLedcWritable(config.id, config.pins[0], config.params.gpio.pwmChannel,
+                                         false, true)) return false;
+                const bool muted = ledcWrite(config.pins[0], 0);
+                if (!detachManagedLedc(config.id, config.pins[0])) return false;
+                pinMode(config.pins[0], INPUT);
+                return muted;
+#else
                 ledcWrite(config.pins[0], 0);
                 if (!detachManagedLedc(config.id, config.pins[0])) return false;
+#endif
             } else {
                 digitalWrite(config.pins[0], LOW);
             }
@@ -3669,6 +3626,13 @@ bool PeripheralManager::teardownHardware(const PeripheralConfig& config) {
         config.type == PeripheralType::GPIO_ANALOG_OUTPUT ||
         config.type == PeripheralType::PWM_SERVO) {
         if (config.pinCount >= 1 && !isReservedPin(config.pins[0]) && !isInputOnlyPin(config.pins[0])) {
+#if FASTBEE_ENABLE_PID_CONTROL || FASTBEE_ENABLE_CHASSIS
+            if (!hasLedcPin(config.pins[0])) {
+                const auto state = runtimeStates.find(config.id);
+                return config.type != PeripheralType::PWM_SERVO || state == runtimeStates.end() ||
+                       !state->second.state.servo.signalAttached;
+            }
+#endif
             if (!detachManagedLedc(config.id, config.pins[0])) return false;
             pinMode(config.pins[0], INPUT);
             auto stateIt = runtimeStates.find(config.id);
@@ -3693,171 +3657,6 @@ bool PeripheralManager::teardownHardware(const PeripheralConfig& config) {
         }
     }
 
-    return true;
-}
-
-bool PeripheralManager::setupGPIOPin(const PeripheralConfig& config) {
-    uint8_t pin = config.getPrimaryPin();
-    if (pin == 255) return false;
-    // 双保险：底层 pinMode 前再核验一次引脚，避免无效 pin 触发底层 abort
-    if (!isValidPin(pin)) {
-        LOG_ERRORF("Peripheral Manager: setupGPIOPin '%s' reject invalid pin %u on %s",
-                   config.id.c_str(), (unsigned)pin, CHIP_NAME);
-        return false;
-    }
-
-    switch (config.type) {
-        case PeripheralType::GPIO_TOUCH:
-            return false;
-
-        case PeripheralType::GPIO_DIGITAL_INPUT:
-        case PeripheralType::GPIO_DIGITAL_INPUT_PULLUP:
-        case PeripheralType::GPIO_DIGITAL_INPUT_PULLDOWN:
-        case PeripheralType::GPIO_INTERRUPT_RISING:
-        case PeripheralType::GPIO_INTERRUPT_FALLING:
-        case PeripheralType::GPIO_INTERRUPT_CHANGE: {
-            return setupManagedDigital(config);
-        }
-
-        case PeripheralType::GPIO_DIGITAL_OUTPUT:
-            if (config.params.gpio.passive) {
-                // 无源蜂鸣器：使用 PWM 驱动（默认 2700Hz / 8bit）
-                uint32_t freq = config.params.gpio.pwmFrequency >= 100
-                                    ? config.params.gpio.pwmFrequency : 2700;
-                uint8_t res = config.params.gpio.pwmResolution > 0
-                                    ? config.params.gpio.pwmResolution : 8;
-                uint8_t channel = config.params.gpio.pwmChannel;
-                if (!attachManagedLedc(config.id, pin, freq, res, channel)) {
-                    LOG_ERRORF("Peripheral Manager: Passive buzzer LEDC attach failed pin=%u channel=%u",
-                               (unsigned)pin, (unsigned)channel);
-                    return false;
-                }
-                if (!ledcWrite(pin, 0)) {
-                    detachManagedLedc(config.id, pin);
-                    return false;
-                }  // 初始静音
-                auto state = runtimeStates.find(config.id);
-                if (state != runtimeStates.end()) state->second.state.gpio.currentState = GPIOState::STATE_LOW;
-                LOG_INFOF("Peripheral Manager: Passive buzzer '%s' pin=%d freq=%lu res=%d",
-                          config.id.c_str(), pin, (unsigned long)freq, res);
-                return true;
-            }
-            return setupManagedDigital(config);
-
-        case PeripheralType::GPIO_ANALOG_INPUT:
-            // ESP32模拟输入不需要特殊设置，但仍应用统一 ADC 参数，避免
-            // GPIO_ANALOG_INPUT 与 ADC 两条配置路径行为不一致。
-#if defined(SOC_ADC_MAX_BITWIDTH) && SOC_ADC_MAX_BITWIDTH >= 9
-            analogReadResolution((config.params.adc.resolution >= 9 && config.params.adc.resolution <= 12)
-                                     ? config.params.adc.resolution : 12);
-#endif
-            break;
-
-        case PeripheralType::GPIO_PWM_OUTPUT:
-        case PeripheralType::GPIO_ANALOG_OUTPUT:
-        case PeripheralType::PWM_SERVO:
-            return setupPWMPin(config);
-
-        default:
-            break;
-    }
-
-    return true;
-}
-
-bool PeripheralManager::setupPWMPin(const PeripheralConfig& config) {
-    if (config.type == PeripheralType::PWM_SERVO) {
-        return setupServoPin(config);
-    }
-
-    uint8_t pin = config.getPrimaryPin();
-    if (pin == 255) return false;
-    if (!isValidPin(pin)) {
-        LOG_ERRORF("Peripheral Manager: setupPWMPin '%s' reject invalid pin %u on %s",
-                   config.id.c_str(), (unsigned)pin, CHIP_NAME);
-        return false;
-    }
-
-    uint8_t channel = config.params.gpio.pwmChannel;
-    if (channel >= CHIP_MAX_PWM_CH) {
-        LOG_ERRORF("Peripheral Manager: Invalid PWM channel %d (max: %d)", channel, CHIP_MAX_PWM_CH - 1);
-        return false;
-    }
-
-    if (!attachManagedLedc(config.id, pin, config.params.gpio.pwmFrequency,
-                           config.params.gpio.pwmResolution, channel)) {
-        LOG_ERRORF("Peripheral Manager: LEDC attach failed pin=%u channel=%u",
-                   (unsigned)pin, (unsigned)channel);
-        return false;
-    }
-
-    // 设置初始值
-    const uint32_t initialDuty = config.params.gpio.initialState == GPIOState::STATE_HIGH
-        ? (1UL << config.params.gpio.pwmResolution) - 1 : 0;
-    if (!ledcWrite(pin, initialDuty)) {
-        detachManagedLedc(config.id, pin);
-        return false;
-    }
-    auto state = runtimeStates.find(config.id);
-    if (state != runtimeStates.end()) state->second.state.gpio.currentState = initialDuty
-        ? GPIOState::STATE_HIGH : GPIOState::STATE_LOW;
-
-    return true;
-}
-
-bool PeripheralManager::attachServoSignal(const PeripheralConfig& config) {
-    if (config.type != PeripheralType::PWM_SERVO || !isServoConfigValid(config)) return false;
-    const uint8_t pin = config.getPrimaryPin();
-    if (pin == 255 || !isValidPin(pin) || isReservedPin(pin) || isInputOnlyPin(pin)) {
-        return false;
-    }
-
-    auto stateIt = runtimeStates.find(config.id);
-    if (stateIt != runtimeStates.end() && stateIt->second.state.servo.signalAttached) {
-        return true;
-    }
-    if (!attachManagedLedc(config.id, pin, config.params.servo.frequency,
-                           config.params.servo.pwmResolution,
-                           config.params.servo.pwmChannel)) {
-        LOG_ERRORF("Peripheral Manager: Servo LEDC attach failed id='%s' pin=%u channel=%u",
-                   config.id.c_str(), static_cast<unsigned>(pin),
-                   static_cast<unsigned>(config.params.servo.pwmChannel));
-        return false;
-    }
-    if (stateIt != runtimeStates.end()) {
-        stateIt->second.state.servo.signalAttached = true;
-    }
-    return true;
-}
-
-bool PeripheralManager::setupServoPin(const PeripheralConfig& config) {
-    if (!attachServoSignal(config)) return false;
-    const uint16_t pulseUs = servoAngleToPulseUs(
-        config.params.servo.initialAngle,
-        config.params.servo.minAngle, config.params.servo.maxAngle,
-        config.params.servo.minPulse, config.params.servo.maxPulse,
-        config.params.servo.inverted);
-    const uint32_t duty = servoPulseUsToDuty(
-        pulseUs, config.params.servo.frequency, config.params.servo.pwmResolution);
-    if (!ledcWrite(config.getPrimaryPin(), duty)) {
-        if (detachManagedLedc(config.id, config.getPrimaryPin())) {
-            auto failedState = runtimeStates.find(config.id);
-            if (failedState != runtimeStates.end()) failedState->second.state.servo.signalAttached = false;
-        }
-        return false;
-    }
-
-    auto stateIt = runtimeStates.find(config.id);
-    if (stateIt != runtimeStates.end()) {
-        stateIt->second.state.servo.currentAngle = config.params.servo.initialAngle;
-        stateIt->second.state.servo.currentPulseUs = pulseUs;
-        stateIt->second.state.servo.signalAttached = true;
-    }
-    if (config.params.servo.releaseAfterMove && !scheduleServoRelease(config.id)) return false;
-    LOG_INFOF("Peripheral Manager: Servo '%s' initialized pin=%u angle=%d pulse=%uus",
-              config.id.c_str(), static_cast<unsigned>(config.getPrimaryPin()),
-              static_cast<int>(config.params.servo.initialAngle),
-              static_cast<unsigned>(pulseUs));
     return true;
 }
 

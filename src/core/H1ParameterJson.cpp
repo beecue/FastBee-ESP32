@@ -18,17 +18,17 @@ void serializeH1Field(JsonObject object, const H1Parameter::Field& field) {
         if (field.hasMaximum) object["max"] = field.maximum;
     }
 }
-void serializeIoProviderFields(JsonObject descriptor, bool mcp) {
+void serializeIoProviderFields(JsonObject descriptor, bool mcp, const H1Parameter::Field& address) {
     using namespace H1Parameter;
     descriptor["configSchemaVersion"] = 1;
-    descriptor["defaultAddress"] = ioAddress.defaultValue;
-    descriptor["addressMin"] = ioAddress.minimum;
-    descriptor["addressMax"] = ioAddress.maximum;
+    descriptor["defaultAddress"] = address.defaultValue;
+    descriptor["addressMin"] = address.minimum;
+    descriptor["addressMax"] = address.maximum;
     descriptor["defaultIntervalMs"] = ioInterval.defaultValue;
     descriptor["minIntervalMs"] = ioInterval.minimum;
     descriptor["maxIntervalMs"] = ioInterval.maximum;
     JsonArray fields = descriptor["configFields"].to<JsonArray>();
-    serializeH1Field(fields.add<JsonObject>(), ioAddress);
+    serializeH1Field(fields.add<JsonObject>(), address);
     serializeH1Field(fields.add<JsonObject>(), ioInterval);
     serializeH1Field(fields.add<JsonObject>(), ioBus);
     if (mcp) serializeH1Field(fields.add<JsonObject>(), mcpReset);

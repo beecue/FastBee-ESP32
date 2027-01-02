@@ -4,7 +4,8 @@
 #include <Arduino.h>
 
 /**
- * @brief BLE 配网载荷结构体
+ * @brief 历史载荷解析器的数据类型，仅保留兼容性测试与旧调用。
+ * 限时安全配网使用 BleWifiPacket，只接受 WiFi 字段，不改变绑定或产品。
  *
  * 手机端通过 BLE UART RX 特征值下发的 JSON 配网数据：
  *   {"ssid":"...","password":"...","userId":"...","deviceNum":"...","extra":"..."}

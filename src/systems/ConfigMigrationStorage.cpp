@@ -21,7 +21,9 @@ constexpr const char* Orphan="/.config-migration-orphan";
 #define migrationShaUpdate mbedtls_sha256_update
 #define migrationShaFinish mbedtls_sha256_finish
 #endif
-bool reject(String& error,const char* reason){error=reason;return false;}
+bool reject(String& error,const char* reason){
+    error=reason;return false;
+}
 String activePath(uint32_t id,bool backup){
     const char* name=fileName(id);if(!name)return {};
     char path[72];const int length=snprintf(path,sizeof(path),"/config/%s%s",name,backup?".bak":"");
@@ -280,6 +282,15 @@ bool Storage::append(const char* session,uint32_t id,uint32_t offset,const uint8
     const size_t written=output.write(bytes,size);output.flush();const size_t stored=output.size();output.close();
     return (written==size&&stored==offset+size)||reject(error,"MIGRATION_STAGE_WRITE_FAILED");
 }
+bool Storage::appendText(const char* session,uint32_t id,const String& content,String& error){
+    size_t offset=0;
+    while(offset<content.length()){
+        const size_t size=std::min<size_t>(4096,content.length()-offset);
+        if(!append(session,id,offset,reinterpret_cast<const uint8_t*>(content.c_str()+offset),size,error))return false;
+        offset+=size;
+    }
+    return true;
+}
 bool Storage::inspect(const char* session,Manifest& manifest,String& error) const{
     if(phase()!=Phase::None||!readReceiving(manifest)||!valid(manifest)||!tokenValid(session)||
         strcmp(manifest.session,session)||!firmwareMatches(manifest.firmware))
@@ -346,14 +357,19 @@ bool Storage::discard(const char* session,String& error){
         if(LittleFS.exists(path)&&!LittleFS.remove(path))return reject(error,"MIGRATION_DISCARD_FAILED");
     }
     for(const char* name:{"applying","committed","rolled-back","conflict","invalid","ready.bin.tmp","receiving.bin.tmp","ready.bin","receiving.bin"}){
-        const String path=String(Discarded)+"/"+name;
-        if(path.length()!=strlen(Discarded)+1+strlen(name))return reject(error,"MIGRATION_MEMORY_PRESSURE");
+        char path[96];snprintf(path,sizeof(path),"%s/%s",Discarded,name);
         if(LittleFS.exists(path)&&!LittleFS.remove(path))return reject(error,"MIGRATION_DISCARD_FAILED");
     }
     return LittleFS.rmdir(Discarded)||reject(error,"MIGRATION_DISCARD_FAILED");
 }
 bool recoverAtBoot(){
     Guard guard;if(!guard)return false;
-    Storage storage;return recoverBeforeLoad(storage)!=Phase::Blocked;
+    Storage storage;
+    if(storage.phase()==Phase::None&&storage.occupied()){
+        Manifest manifest;String error;
+        if(!storage.readSession(manifest)||!valid(manifest))return false;
+        if(!storage.discard(manifest.session,error))return false;
+    }
+    return recoverBeforeLoad(storage)!=Phase::Blocked;
 }
 } }

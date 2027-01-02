@@ -6,6 +6,12 @@
 #include "core/ScreenOutputIdentity.h"
 #include "core/NativeOutputDispatch.h"
 #include "core/ChipConfig.h"
+#if FASTBEE_ENABLE_MICRO_ROS_MOTION
+#include "robot/RobotRosControl.h"
+#endif
+#if FASTBEE_ENABLE_PID_CONTROL
+#include "robot/MotionPwm.h"
+#endif
 #include <esp_timer.h>
 #include <new>
 
@@ -56,6 +62,12 @@ bool PeripheralManager::beginOrdinaryControl(
     const FastBee::UartEventOrigin& uartOrigin, Context& context) {
     context = Context{};
     RecursiveMutexGuard lock(_mutex, 0);
+#if FASTBEE_ENABLE_MICRO_ROS_MOTION
+    // Admission only. A revoked ROS owner can still finish its exact
+    // invocation and silence its own horn after independent inhibition.
+    if (source == OC::Source::Ros && (!lock.isLocked() ||
+        !FastBee::Robot::robotRosActorCurrent(actorIdentity))) return false;
+#endif
     if (!lock.isLocked() || !OC::validSource(source) || !actorIdentity ||
         _nextOrdinaryControlOperation == UINT64_MAX ||
         !FastBee::SensorConfigEpoch::matches(expectedConfigEpoch) ||
@@ -86,6 +98,10 @@ bool PeripheralManager::beginOrdinaryControl(
 }
 
 bool PeripheralManager::ordinaryDigitalClaimedLocked(const String& id) const {
+#if FASTBEE_ENABLE_PID_CONTROL
+    if (FastBee::Robot::MotionPwm::claimed(id.c_str()) ||
+        FastBee::Robot::MotionPwm::protectedOutput(id.c_str())) return true;
+#endif
     const auto runtime = runtimeStates.find(id);
     if (runtime != runtimeStates.end() && runtime->second.ordinaryControl.phase != OC::Phase::Idle)
         return true;
@@ -504,6 +520,10 @@ bool PeripheralManager::submitOrdinaryDigital(
 
 bool PeripheralManager::writeOrdinaryScalarLocked(const String& id,
     FastBee::ScalarOutputCommand command, uint32_t value, const OC::Permit& permit) {
+#if FASTBEE_ENABLE_PID_CONTROL
+    // Ticker producers reach the hardware here without submitOrdinaryScalar.
+    if (!FastBee::Robot::MotionPwm::allowsCommit(id.c_str(), permit)) return false;
+#endif
     const auto config = peripherals.find(id);
     const auto runtime = runtimeStates.find(id);
     if (config == peripherals.end() || runtime == runtimeStates.end() ||
@@ -540,6 +560,13 @@ bool PeripheralManager::writeOrdinaryScalarLocked(const String& id,
         const uint32_t duty = !passive && cfg.params.gpio.aoMode
             ? mapAnalogOutputPercent(value, cfg.params.gpio.aoMinPct, cfg.params.gpio.aoMaxPct,
                                      cfg.params.gpio.pwmResolution) : value;
+#if FASTBEE_ENABLE_PID_CONTROL || FASTBEE_ENABLE_CHASSIS
+        if (!managedLedcWritable(id, pin, cfg.params.gpio.pwmChannel)) return false;
+#endif
+#if FASTBEE_ENABLE_PID_CONTROL
+        // Recheck the command deadline and hardware gate after LEDC inspection.
+        if (!FastBee::Robot::MotionPwm::allowsCommit(id.c_str(), permit)) return false;
+#endif
         ok = ledcWrite(pin, duty); // Retain the SDK boolean acknowledgement.
         // Acknowledge a logical requested level, not a measured pad/voltage.
         // AO zero may map to a nonzero minimum. Failure makes toggle unknown.
@@ -557,6 +584,12 @@ bool PeripheralManager::submitOrdinaryScalar(const String& id,
     result.evaluated = true;
     RecursiveMutexGuard lock(_mutex, 0);
     if (!lock.isLocked()) { result.reason = "CONTROL_BUSY"; return false; }
+#if FASTBEE_ENABLE_PID_CONTROL
+    if (command != Scalar::Stop && !FastBee::Robot::MotionPwm::allows(id.c_str(), context)) {
+        result.reason = "CONTROL_BUSY";
+        return false;
+    }
+#endif
     const auto config = peripherals.find(id);
     if (config == peripherals.end() || !FastBee::isOrdinaryScalarTarget(config->second) ||
         config->second.pinCount != 1) {

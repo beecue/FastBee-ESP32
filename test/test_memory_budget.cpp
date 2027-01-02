@@ -6,6 +6,7 @@
 #include <unity.h>
 #include <Arduino.h>
 #include "core/MemoryBudget.h"
+#include "core/FeatureFlags.h"
 #include "helpers/TestLogger.h"
 #include <string>
 #include <fstream>
@@ -32,6 +33,17 @@ void test_mqtts_budget_gate_boundaries() {
     TestLog::testStart("MemoryBudget: MQTTS Gate Boundaries");
 
     using FastBee::MemoryBudget;
+
+    // A Web response or a first rule allocation can reduce either pool
+    // between boot and reconnect. Gate on the remaining sample, including R0.
+    for (bool psram : {false, true}) {
+        const uint32_t free = psram ? 36000U : 52224U;
+        const uint32_t block = psram ? 16384U : 17408U;
+        for (int delta : {-1, 0, 1}) {
+            TEST_ASSERT_EQUAL(delta >= 0, MemoryBudget::canAttemptMqtts(free + delta, block, psram));
+            TEST_ASSERT_EQUAL(delta >= 0, MemoryBudget::canAttemptMqtts(free, block + delta, psram));
+        }
+    }
 
     TEST_ASSERT_FALSE(MemoryBudget::canAttemptMqtts(
         MemoryBudget::MQTTS_MIN_DRAM_FREE - 1,
@@ -580,10 +592,39 @@ void test_static_max_inflight_guard() {
     TestLog::testEnd(true);
 }
 
+// Check all 16 combinations of the board inputs using the actual default
+// expressions from FeatureFlags.h. Only the four input macros are substituted.
+#pragma push_macro("FASTBEE_ENABLE_SCREEN_UI")
+#pragma push_macro("CHIP_IS_ESP32S3")
+#pragma push_macro("FASTBEE_BOARD_OSPTEK_4PRO")
+#pragma push_macro("FASTBEE_USE_PSRAM")
+#undef FASTBEE_ENABLE_SCREEN_UI
+#undef CHIP_IS_ESP32S3
+#undef FASTBEE_BOARD_OSPTEK_4PRO
+#undef FASTBEE_USE_PSRAM
+#define FASTBEE_ENABLE_SCREEN_UI screen
+#define CHIP_IS_ESP32S3 s3
+#define FASTBEE_BOARD_OSPTEK_4PRO osptek
+#define FASTBEE_USE_PSRAM psram
+static void checkDisplayDriverDefaults() {
+    for (unsigned mask = 0; mask < 16; ++mask) {
+        const bool screen = mask & 1, s3 = mask & 2, osptek = mask & 4, psram = mask & 8;
+        const bool generic = screen && s3 && !osptek;
+        TEST_ASSERT_EQUAL_INT_MESSAGE(generic, FASTBEE_ENABLE_CST816D, "CST816D requires a generic S3 screen");
+        TEST_ASSERT_EQUAL_INT_MESSAGE(generic, FASTBEE_ENABLE_ST7796, "ST7796 requires a generic S3 screen");
+        TEST_ASSERT_EQUAL_INT_MESSAGE(generic && psram, FASTBEE_ENABLE_RGB_800X480,
+                                      "RGB 800x480 requires a generic S3 screen with PSRAM");
+    }
+}
+#pragma pop_macro("FASTBEE_USE_PSRAM")
+#pragma pop_macro("FASTBEE_BOARD_OSPTEK_4PRO")
+#pragma pop_macro("CHIP_IS_ESP32S3")
+#pragma pop_macro("FASTBEE_ENABLE_SCREEN_UI")
+
 /**
- * FeatureFlags 完整性守卫：新增宏必须在 platformio.ini 中至少一个
+ * FeatureFlags 完整性守卫：新增独立开关必须在 platformio.ini 中至少一个
  * profile/base 段显式配置，避免新宏遗漏导致各版本行为漂移。
- * 例外：按需覆盖宏（DS1302/LCD1602）设计上不写入 ini。
+ * DS1302/LCD1602 按需覆盖，通用屏幕驱动的派生默认值和独立定制扩展另验。
  */
 void test_feature_flags_ini_coverage() {
     TestLog::testStart("MemoryBudget: FeatureFlags platformio coverage");
@@ -593,7 +634,74 @@ void test_feature_flags_ini_coverage() {
     TEST_ASSERT_FALSE_MESSAGE(flags.empty(), "FeatureFlags.h must be readable");
     TEST_ASSERT_FALSE_MESSAGE(pio.empty(), "platformio.ini must be readable");
 
+    checkDisplayDriverDefaults();
+    TEST_ASSERT_TRUE_MESSAGE(pio.find("-DFASTBEE_USE_PSRAM=0") != std::string::npos &&
+                             pio.find("-DFASTBEE_USE_PSRAM=1") != std::string::npos,
+                             "Screen driver profiles must specify PSRAM availability");
     static const char* kOnDemand[] = { "FASTBEE_ENABLE_DS1302", "FASTBEE_ENABLE_LCD1602" };
+
+    // configure-build-features requires these keys to be absent from recommended flags.
+    const std::string extensions = readProjectFile("scripts/optional-device-features.js");
+    TEST_ASSERT_TRUE_MESSAGE(
+        !FASTBEE_EXT_PROTOCOL && !FASTBEE_EXT_MEDIA &&
+        flags.find("#if FASTBEE_EXT_PROTOCOL || FASTBEE_EXT_MEDIA || FASTBEE_ENABLE_BLE") != std::string::npos &&
+        flags.find("#if !FASTBEE_CUSTOM_FEATURES || !FASTBEE_ENABLE_WEB_SERVER") != std::string::npos,
+        "serial and media extensions must default off and require a dedicated custom image");
+    const struct { const char* name; const char* key; int value; } customOnly[] = {
+        {"FASTBEE_ENABLE_UART_FRAMES", "uartFrames", FASTBEE_ENABLE_UART_FRAMES},
+        {"FASTBEE_ENABLE_LORA_UART", "loraUart", FASTBEE_ENABLE_LORA_UART},
+        {"FASTBEE_ENABLE_SD_BACKGROUND", "sdBackground", FASTBEE_ENABLE_SD_BACKGROUND},
+        {"FASTBEE_ENABLE_SD_AUDIO", "sdAudio", FASTBEE_ENABLE_SD_AUDIO},
+        {"FASTBEE_ENABLE_ROBOT_PREVIEW", "robotPreview", FASTBEE_ENABLE_ROBOT_PREVIEW},
+        {"FASTBEE_ENABLE_ROBOT_CONSOLE", "robotConsole", FASTBEE_ENABLE_ROBOT_CONSOLE},
+        {"FASTBEE_ENABLE_DC_MOTOR", "dcMotor", FASTBEE_ENABLE_DC_MOTOR},
+        {"FASTBEE_ENABLE_PCNT", "pcnt", FASTBEE_ENABLE_PCNT},
+        {"FASTBEE_ENABLE_PID_CONTROL", "pidControl", FASTBEE_ENABLE_PID_CONTROL},
+        {"FASTBEE_ENABLE_MOTOR_CLOSED_LOOP", "motorClosedLoop", FASTBEE_ENABLE_MOTOR_CLOSED_LOOP},
+        {"FASTBEE_ENABLE_IMU_ICM42670P", "imuIcm42670p", FASTBEE_ENABLE_IMU_ICM42670P},
+        {"FASTBEE_ENABLE_ROBOT_BATTERY", "robotBattery", FASTBEE_ENABLE_ROBOT_BATTERY},
+        {"FASTBEE_ENABLE_LIDAR_MS200", "lidarMs200", FASTBEE_ENABLE_LIDAR_MS200},
+        {"FASTBEE_ENABLE_LIDAR_FULL_SCAN", "lidarFullScan", FASTBEE_ENABLE_LIDAR_FULL_SCAN},
+        {"FASTBEE_ENABLE_CHASSIS", "chassis", FASTBEE_ENABLE_CHASSIS},
+        {"FASTBEE_ENABLE_ODOMETRY", "odometry", FASTBEE_ENABLE_ODOMETRY},
+        {"FASTBEE_ENABLE_MICRO_ROS", "microRos", FASTBEE_ENABLE_MICRO_ROS},
+        {"FASTBEE_ENABLE_MICRO_ROS_UDP", "microRosUdp", FASTBEE_ENABLE_MICRO_ROS_UDP},
+        {"FASTBEE_ENABLE_MICRO_ROS_SERIAL", "microRosSerial", FASTBEE_ENABLE_MICRO_ROS_SERIAL},
+        {"FASTBEE_ENABLE_MICRO_ROS_SCALAR", "microRosScalar", FASTBEE_ENABLE_MICRO_ROS_SCALAR},
+        {"FASTBEE_ENABLE_MICRO_ROS_MOTION", "microRosMotion", FASTBEE_ENABLE_MICRO_ROS_MOTION},
+        {"FASTBEE_ENABLE_MICRO_ROS_SENSORS", "microRosSensors", FASTBEE_ENABLE_MICRO_ROS_SENSORS},
+        {"FASTBEE_ENABLE_MICRO_ROS_ODOMETRY", "microRosOdometry", FASTBEE_ENABLE_MICRO_ROS_ODOMETRY},
+        {"FASTBEE_ENABLE_MICRO_ROS_SCAN", "microRosScan", FASTBEE_ENABLE_MICRO_ROS_SCAN}
+    };
+    for (const auto& feature : customOnly) {
+        const std::string name = feature.name;
+        TEST_ASSERT_EQUAL_INT_MESSAGE(0, feature.value, feature.name);
+        const auto products = readProjectFile("scripts/product-profiles.js");
+        if (name == "FASTBEE_ENABLE_ROBOT_PREVIEW") {
+            const auto selector = readProjectFile("scripts/configure-build-features.js");
+            TEST_ASSERT_TRUE_MESSAGE(products.find("const previewMacro = '" + name + "'") != std::string::npos &&
+                                     selector.find(std::string(feature.key) + ": products.previewMacro") != std::string::npos &&
+                                     flags.find("!CHIP_IS_ESP32S3") != std::string::npos,
+                                     "robot preview must require a dedicated S3 build switch");
+        } else if (name == "FASTBEE_ENABLE_ROBOT_CONSOLE") {
+            TEST_ASSERT_TRUE_MESSAGE(products.find("const consoleMacro = '" + name + "'") != std::string::npos,
+                                     "robot console must use a derived flag");
+        } else if (products.find(std::string(feature.key) + ": '" + name + "'") != std::string::npos) {
+            TEST_ASSERT_TRUE_MESSAGE(flags.find("!CHIP_IS_ESP32S3") != std::string::npos &&
+                                     flags.find("FASTBEE_ENABLE_ROBOT_CONSOLE") != std::string::npos,
+                                     "robot capabilities must be limited to custom S3 builds");
+        } else {
+            TEST_ASSERT_TRUE_MESSAGE(extensions.find(std::string(feature.key) + ": '" + name + "'") != std::string::npos,
+                                     "custom extension must have a named build switch");
+        }
+        std::istringstream ini(pio);
+        std::string setting;
+        while (std::getline(ini, setting)) {
+            if (setting.find("-D" + name + "=") != std::string::npos)
+                TEST_ASSERT_TRUE_MESSAGE(setting.find(" ; fastbee-feature-override") != std::string::npos,
+                                         "custom extension must stay out of recommended flags");
+        }
+    }
 
     std::istringstream ss(flags);
     std::string line;
@@ -608,7 +716,12 @@ void test_feature_flags_ini_coverage() {
         for (const char* name : kOnDemand) {
             if (macro == name) { onDemand = true; break; }
         }
+        for (const auto& feature : customOnly) {
+            if (macro == feature.name) { onDemand = true; break; }
+        }
         if (onDemand) continue;
+        if (macro == "FASTBEE_ENABLE_CST816D" || macro == "FASTBEE_ENABLE_ST7796" ||
+            macro == "FASTBEE_ENABLE_RGB_800X480") continue;  // Checked above against all board inputs.
         std::string flag = "-D" + macro + "=";
         TEST_ASSERT_TRUE_MESSAGE(
             pio.find(flag) != std::string::npos,
@@ -618,9 +731,28 @@ void test_feature_flags_ini_coverage() {
     TestLog::testEnd(true);
 }
 
+void test_ai_budget_uses_psram_tls_reserve() {
+    TestLog::testStart("MemoryBudget: AI PSRAM TLS Reserve");
+
+    using FastBee::MemoryBudget;
+
+    TEST_ASSERT_FALSE(MemoryBudget::canAttemptAi(262143U, 50000U, 32768U, true));
+    TEST_ASSERT_FALSE(MemoryBudget::canAttemptAi(262144U,
+        MemoryBudget::MQTTS_MIN_DRAM_FREE - 1, MemoryBudget::MQTTS_MIN_LARGEST_BLOCK, true));
+    TEST_ASSERT_FALSE(MemoryBudget::canAttemptAi(262144U,
+        MemoryBudget::MQTTS_MIN_DRAM_FREE, MemoryBudget::MQTTS_MIN_LARGEST_BLOCK - 1, true));
+    TEST_ASSERT_TRUE(MemoryBudget::canAttemptAi(262144U, 38468U, 25588U, true));
+    TEST_ASSERT_FALSE(MemoryBudget::canAttemptAi(262144U, 50000U, 32768U, false));
+    TEST_ASSERT_TRUE(MemoryBudget::canAttemptAi(262144U,
+        MemoryBudget::MQTTS_NO_PSRAM_MIN_DRAM_FREE, MemoryBudget::MQTTS_NO_PSRAM_MIN_LARGEST_BLOCK, false));
+
+    TestLog::testEnd(true);
+}
+
 void test_memory_budget_group() {
     TestLog::groupStart("MemoryBudget Tests");
     RUN_TEST(test_mqtts_budget_gate_boundaries);
+    RUN_TEST(test_ai_budget_uses_psram_tls_reserve);
     RUN_TEST(test_mqtts_field_observed_s3_boot_budget);
     RUN_TEST(test_mqtts_field_observed_post_mqtt_restore_budget);
     RUN_TEST(test_mqtts_field_observed_ethernet_budget);

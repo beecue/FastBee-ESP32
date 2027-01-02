@@ -52,7 +52,7 @@ class HistoryRouteDispatchTests(unittest.TestCase):
         setup_signature = "void ScreenPanelRouteHandler::setupRoutes(AsyncWebServer* server)"
         setup = setup_signature + " {" + braced_block(routes, setup_signature) + "}"
         exec_routes = (ROOT / "src/network/handlers/PeriphExecRouteHandler.cpp").read_text(encoding="utf-8")
-        exec_signature = "void PeriphExecRouteHandler::setupRoutes(AsyncWebServer* server)"
+        exec_signature = "void PeriphExecRouteHandler::setupRoutes(AsyncWebServer* web)"
         exec_setup = exec_signature + " {" + braced_block(exec_routes, exec_signature) + "}"
         source = r'''
 #include <algorithm>
@@ -141,6 +141,8 @@ public:
         }
     }
 };
+#include "network/handlers/DirectRequestRoutes.h"
+static_assert(FASTBEE_COMPACT_HTTP_ROUTES == EXPECT_COMPACT);
 class ScreenPanelRouteHandler {
     void* _ctx = nullptr;
 public:
@@ -159,6 +161,7 @@ public:
     void handleGetDynamicEvents(AsyncWebServerRequest*) { selected = "dynamic"; }
     void handleGetEventCategories(AsyncWebServerRequest*) { selected = "categories"; }
     void handleGetTriggerTypes(AsyncWebServerRequest*) { selected = "trigger-types"; }
+    void handleGetActionTypes(AsyncWebServerRequest*) { selected = "action-types"; }
     void handleGetRecentResults(AsyncWebServerRequest*) { selected = "results"; }
     void handlePreflightRuleJson(AsyncWebServerRequest*, JsonVariant&) { selected = "preflight-json"; }
     void handleUpdateRuleJson(AsyncWebServerRequest*, JsonVariant&) { selected = "update-json"; }
@@ -196,15 +199,21 @@ int main(int argc, char** argv) {
         directory = pathlib.Path(cls.temporary.name)
         cls.process_env = dict(os.environ)
         cls.process_env["PATH"] = str(pathlib.Path(compiler).parent) + os.pathsep + cls.process_env.get("PATH", "")
+        (directory / "ESPAsyncWebServer.h").write_text("#pragma once\n", encoding="utf-8")
         cls.executables = {}
-        for name, body in (("production", source), ("plain-uri-regression", source.replace(
+        for name, body in (("production", source), ("fallback", source),
+                           ("plain-uri-regression", source.replace(
                 'AsyncURIMatcher::exact("/api/periph-exec/history")', '"/api/periph-exec/history"')),
                 ("plain-root-regression", source.replace(
                     'AsyncURIMatcher::exact("/api/periph-exec")', '"/api/periph-exec"'))):
             cpp = directory / f"{name}.cpp"
             cpp.write_text(body, encoding="utf-8")
             executable = directory / (name + (".exe" if os.name == "nt" else ""))
-            build = subprocess.run([compiler, "-std=c++17", "-Wall", "-Wextra", "-Werror", str(cpp), "-o", str(executable)],
+            compact = int(name != "fallback")
+            flags = ["-I", str(directory), "-I", str(ROOT / "include"),
+                     "-DCONFIG_ESPTOOLPY_FLASHSIZE_4MB=1", "-DCONFIG_IDF_TARGET_ESP32C6=1",
+                     f"-DFASTBEE_ENABLE_OTA={1 - compact}", f"-DEXPECT_COMPACT={compact}"]
+            build = subprocess.run([compiler, "-std=c++17", "-Wall", "-Wextra", "-Werror", *flags, str(cpp), "-o", str(executable)],
                                    capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, env=cls.process_env)
             if build.returncode:
                 raise AssertionError(build.stdout + build.stderr)
@@ -215,6 +224,8 @@ int main(int argc, char** argv) {
                                  "history" if history else "no-history", method], capture_output=True,
                                 text=True, timeout=10, env=self.process_env)
         self.assertEqual(result.returncode, 0, result.stderr)
+        if executable == "production":
+            self.assertEqual(result.stdout, self.dispatch(path, "fallback", history, method))
         return result.stdout
 
     def test_history_config_reaches_configuration_handler(self):

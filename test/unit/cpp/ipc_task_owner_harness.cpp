@@ -7,6 +7,7 @@
 #include <functional>
 #include <cstring>
 #include <freertos/task.h>
+#include <freertos/idf_additions.h>
 #include <esp_private/esp_ipc.h>
 #include "systems/TaskStackSnapshot.h"
 #include "network/TaskStackSnapshotJson.h"
@@ -20,6 +21,41 @@ static std::string mode;
 static bool busy0 = false;
 static uint32_t freeBytes = 50000;
 static unsigned sdkScans = 0;
+#if defined(FB_IDF_IPC_CREATION)
+extern "C" BaseType_t fastbeeCreateIpcTask(TaskFunction_t, const char*, uint32_t, void*, UBaseType_t,
+                                            TaskHandle_t*, BaseType_t);
+static unsigned creations = 0;
+static char tokens[3]{};
+static TaskHandle_t slots[2]{};
+static void ipcEntry(void*) { std::abort(); }
+static void wrongEntry(void*) { ++creations; }
+static const char* const noName = reinterpret_cast<const char*>(1);
+static uint32_t expectedDepth;
+static unsigned expectedPriority;
+static TaskFunction_t expectedEntry;
+static void* expectedArg;
+static int expectedCore;
+BaseType_t xTaskCreatePinnedToCore(TaskFunction_t entry, const char* name, uint32_t depth, void* arg,
+                                   UBaseType_t priority, TaskHandle_t* created, BaseType_t core) {
+    ++creations;
+    assert(entry == expectedEntry && name == noName && depth == expectedDepth && arg == expectedArg);
+    assert(priority == expectedPriority && core == expectedCore && created == &slots[core]);
+    if (core && mode == "creation_sdk_fail") return -7;
+    *created = core && mode == "creation_null" ? nullptr : &tokens[mode == "creation_same_handle" ? 0 : core];
+    return pdPASS;
+}
+static void create(int core) {
+    expectedCore = core;
+    expectedEntry = core && mode == "creation_different_entry" ? wrongEntry : ipcEntry;
+    expectedDepth = CONFIG_ESP_IPC_TASK_STACK_SIZE + (mode == "creation_wrong_depth" ? 4 : 0);
+    expectedPriority = mode == "creation_wrong_priority" ? 0 : 24;
+    expectedArg = reinterpret_cast<void*>(static_cast<uintptr_t>(mode == "creation_wrong_arg" ? 1 - core : core));
+    const unsigned before = creations;
+    const auto rc = fastbeeCreateIpcTask(expectedEntry, noName, expectedDepth, expectedArg, expectedPriority,
+                                         &slots[core], core);
+    assert(creations == before + 1 && rc == (core && mode == "creation_sdk_fail" ? -7 : pdPASS));
+}
+#endif
 int xPortGetCoreID() { return callbackCore; }
 int64_t esp_timer_get_time() { return clockUs; }
 void vTaskGetInfo(void* task, TaskStatus_t* out, int scan, unsigned state) {
@@ -32,7 +68,8 @@ void vTaskGetInfo(void* task, TaskStatus_t* out, int scan, unsigned state) {
     out->uxCurrentPriority = 24;
 }
 int esp_ipc_call_nonblocking(uint32_t core, void (*callback)(void*), void* arg) {
-    assert(core < 2); ++ipcCalls[core];
+    if (core >= 2) std::abort();
+    ++ipcCalls[core];
     if (busy0 && core == 0) return ESP_FAIL;
     if (mode == "sdk_reject") return ESP_ERR_INVALID_STATE;
     if (mode == "pending" || mode == "wrong_core") { callbacks[core] = callback; arguments[core] = arg; }
@@ -52,8 +89,19 @@ void* heap_caps_calloc(size_t n, size_t size, uint32_t) { return std::calloc(n, 
 void heap_caps_free(void* pointer) { std::free(pointer); }
 unsigned uxTaskGetNumberOfTasks() { return 2; }
 int xTaskGetSchedulerState() { return 1; }
-void* xTaskGetIdleTaskHandleForCore(int) { return nullptr; }
-void* xTimerGetTimerDaemonTaskHandle() { return nullptr; }
+void* xTaskGetIdleTaskHandleForCore(int core) {
+#if defined(FB_IDF_IPC_CREATION)
+    if (mode == "creation_idle_overlap") return slots[core];
+#endif
+    (void)core;
+    return nullptr;
+}
+void* xTimerGetTimerDaemonTaskHandle() {
+#if defined(FB_IDF_IPC_CREATION)
+    if (mode == "creation_timer_overlap") return slots[0];
+#endif
+    return nullptr;
+}
 unsigned uxTaskGetSystemState(TaskStatus_t* out, unsigned, unsigned*) {
     ++sdkScans;
     for (unsigned i = 0; i < 2; ++i) {
@@ -65,6 +113,18 @@ unsigned uxTaskGetSystemState(TaskStatus_t* out, unsigned, unsigned*) {
         out[i].uxCurrentPriority = 24;
     }
     clockUs += 50;
+#if defined(FB_IDF_IPC_CREATION)
+    // Reverse row order and change both task numbers between samples.
+    out[0].xHandle = &tokens[1];
+    out[1].xHandle = &tokens[0];
+    out[0].xTaskNumber += sdkScans;
+    out[1].xTaskNumber += sdkScans;
+    if (mode == "creation_missing_row" || (mode == "creation_later_loss" && sdkScans > 1))
+        out[1].xHandle = &tokens[2];
+    if (mode == "creation_duplicate_row") { out[2] = out[0]; out[2].xTaskNumber += 10; return 3; }
+    if (mode == "creation_duplicate_number") out[1].xTaskNumber = out[0].xTaskNumber;
+    if (mode == "creation_zero_number") out[1].xTaskNumber = 0;
+#endif
     return 2;
 }
 static void finish(uint32_t core) { callbackCore = core; callbacks[core](arguments[core]); }
@@ -115,6 +175,48 @@ JsonDocument makeJsonDocument(size_t) { return JsonDocument(); }
 }
 int main(int argc, char** argv) {
     assert(argc == 2); mode = argv[1];
+#if defined(FB_IDF_IPC_CREATION)
+    create(1);
+    if (mode != "creation_partial") create(0);
+    if (mode == "creation_repeated") create(1);
+    if (mode == "creation_memory") {
+        assert(captureTaskStackSnapshot(true, true).status == TaskStackCaptureStatus::MemoryPressure);
+        assert(!sdkScans);
+    } else if (mode == "creation_observe_route" || mode == "creation_default_route") {
+        AsyncWebServer server; WebHandlerContext context; AsyncWebServerRequest request;
+        setupTaskStackSnapshotRoute(&server, &context);
+        if (mode == "creation_observe_route") request.fields.push_back({"ipcMode", "observe-only"});
+        server.callback(&request);
+        JsonDocument doc; assert(!deserializeJson(doc, response) && doc["success"] == true);
+        assert(doc["data"]["ipcAttribution"]["reason"] == "IPC_CREATION_HANDLES_SAME_SNAPSHOT");
+        assert(doc["data"]["ipcAttribution"]["callerMayChangeSdkPriority"] == false);
+        assert(doc["data"]["tasks"][0]["sdkOwner"] == "ipc-core1");
+        assert(doc["data"]["tasks"][1]["sdkOwner"] == "ipc-core0" && sdkScans == 1);
+    } else {
+        for (unsigned pass = 0; pass < 2; ++pass) {
+            const auto sample = captureTaskStackSnapshot(false, pass != 0);
+            assert(sample.status == TaskStackCaptureStatus::Observed && sdkScans == pass + 1);
+            assert(sample.entries[0].highWaterBytes == 252 && sample.entries[1].highWaterBytes == 260);
+            if (mode == "creation_match" || (mode == "creation_later_loss" && !pass)) {
+                assert(sample.ipcAttribution.status == IpcOwnerStatus::Observed);
+                for (unsigned i = 0; i < 2; ++i) {
+                    assert(sample.ipcAttribution.cores[1-i].taskNumber == sample.entries[i].taskNumber);
+                    assert(sample.entries[i].permanentOwner ==
+                           (i ? TaskStackPermanentOwner::IpcCore0 : TaskStackPermanentOwner::IpcCore1));
+                }
+            } else {
+                assert(sample.ipcAttribution.status == IpcOwnerStatus::InvalidIdentity);
+                for (uint32_t i = 0; i < sample.count; ++i) {
+                    assert(sample.entries[i].permanentOwner != TaskStackPermanentOwner::IpcCore0);
+                    assert(sample.entries[i].permanentOwner != TaskStackPermanentOwner::IpcCore1);
+                }
+            }
+            clockUs += 31000000;
+        }
+    }
+    assert(!ipcCalls[0] && !ipcCalls[1] && !infoCalls);
+    return 0;
+#endif
     if (mode.find("route_") == 0) {
         AsyncWebServer server; WebHandlerContext context; AsyncWebServerRequest request;
         setupTaskStackSnapshotRoute(&server, &context); assert(server.callback);

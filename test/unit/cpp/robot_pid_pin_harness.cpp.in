@@ -1,0 +1,334 @@
+#include "core/ChipConfig.h"
+#include "core/FeatureFlags.h"
+#include "core/ManagedPinIo.h"
+#include "core/NativeOutputControl.h"
+#include "robot/MotionPwm.h"
+#include <cassert>
+#include <cstring>
+#include <map>
+#include <memory>
+#include <string>
+
+struct String : std::string {
+    using std::string::string;
+    bool isEmpty() const { return empty(); }
+};
+struct RecursiveMutexGuard {
+    explicit RecursiveMutexGuard(int, int = 0) {}
+    bool isLocked() const { return true; }
+};
+namespace OC = FastBee::OrdinaryControl;
+using Context = FastBee::OrdinaryControlContext;
+using Result = FastBee::OrdinaryControlResult;
+namespace FastBee {
+bool adcPinUnavailable(uint8_t) { return false; }
+void rememberOrdinaryControlResult(const Result& value, Result* out) { if (out) *out = value; }
+#if FASTBEE_ENABLE_PID_CONTROL
+namespace Robot {
+const char* initializingId = nullptr;
+bool MotionPwm::initializing(const char* id) { return id == initializingId; }
+}
+#endif
+#if FASTBEE_ENABLE_CHASSIS
+namespace Robot { bool robotMotionPinClaimed(uint8_t pin) { return pin == 16; } }
+#endif
+}
+
+// Arduino can join a channel already in use. A pin bus replacement drops
+// extra_type even when it reuses the same channel, pin and SDK allocation.
+constexpr int SOC_GPIO_PIN_COUNT = CHIP_MAX_GPIO + 1;
+struct Bus {
+    bool ledc = false;
+    int channel = -1;
+    const char* tag = nullptr;
+    bool input = false;
+} bus[SOC_GPIO_PIN_COUNT];
+unsigned attaches = 0, writes = 0, detaches = 0, gpioWrites = 0;
+bool detachOk = true;
+#if FASTBEE_ENABLE_PID_CONTROL || FASTBEE_ENABLE_CHASSIS
+bool tagOk = true;
+enum BusType { ESP32_BUS_TYPE_INIT, ESP32_BUS_TYPE_LEDC, ESP32_BUS_TYPE_GPIO, ESP32_BUS_TYPE_SPI };
+int foreign = -1;
+bool perimanPinIsValid(uint8_t pin) { return pin < SOC_GPIO_PIN_COUNT; }
+BusType perimanGetPinBusType(uint8_t pin) {
+    if (foreign == pin) return ESP32_BUS_TYPE_SPI;
+    if (bus[pin].input) return ESP32_BUS_TYPE_GPIO;
+    return bus[pin].ledc ? ESP32_BUS_TYPE_LEDC : ESP32_BUS_TYPE_INIT;
+}
+int8_t perimanGetPinBusNum(uint8_t pin) { return static_cast<int8_t>(bus[pin].channel); }
+const char* perimanGetPinBusExtraType(uint8_t pin) { return bus[pin].tag; }
+bool perimanSetPinBusExtraType(uint8_t pin, const char* tag) {
+    if (!bus[pin].ledc || !tagOk) return false;
+    bus[pin].tag = tag;
+    return true;
+}
+#endif
+bool ledcAttachChannel(uint8_t pin, uint32_t, uint8_t, uint8_t channel) {
+    ++attaches;
+    if (bus[pin].ledc) return false;
+    bus[pin] = {true, channel, nullptr};
+    return true;
+}
+bool ledcAttach(uint8_t pin, uint32_t frequency, uint8_t resolution) {
+    for (int channel = 0; channel < CHIP_MAX_PWM_CH; ++channel) {
+        bool available = true;
+        for (auto& item : bus) if (item.ledc && item.channel == channel) available = false;
+        if (available) return ledcAttachChannel(pin, frequency, resolution, channel);
+    }
+    return false;
+}
+bool ledcWrite(uint8_t pin, uint32_t) { ++writes; return bus[pin].ledc; }
+bool ledcDetach(uint8_t pin) {
+    ++detaches;
+    if (!bus[pin].ledc || !detachOk) return false;
+    bus[pin] = {};
+    return true;
+}
+constexpr int INPUT = 0, RF_MODE_TX = 1;
+void pinMode(uint8_t pin, int mode) {
+    assert(!bus[pin].ledc && mode == INPUT);
+    bus[pin].input = true;
+}
+uint32_t millis() { return 100; }
+#define LOG_ERRORF(...) ((void)0)
+
+enum class PeripheralType { GPIO_PWM_OUTPUT, GPIO_DIGITAL_OUTPUT, RADAR_SENSOR, RF_MODULE, ENCODER,
+                            STEPPER_MOTOR, DAC, PWM_SERVO };
+enum class PeripheralStatus { PERIPHERAL_INITIALIZED, PERIPHERAL_RUNNING };
+bool isAnalogInputType(PeripheralType) { return false; }
+bool isGpioDigitalInputType(PeripheralType) { return false; }
+struct PeripheralConfig {
+    String id;
+    uint8_t pin = 0, pinCount = 1;
+    bool enabled = true;
+    PeripheralType type = PeripheralType::GPIO_PWM_OUTPUT;
+    struct {
+        struct { bool passive = false; } gpio;
+        struct { int mode = 0; } rf;
+        struct {
+            uint8_t pwmChannel = 3, pwmResolution = 12;
+            int frequency = 50, minPulse = 500, maxPulse = 2500, minAngle = 0, maxAngle = 180;
+            bool inverted = false, releaseAfterMove = true;
+        } servo;
+    } params;
+    uint8_t configuredPinCount() const { return pinCount; }
+    uint8_t configuredPinAt(uint8_t) const { return pin; }
+    uint8_t getPrimaryPin() const { return pin; }
+    bool isModbusPeripheral() const { return false; }
+    bool isExpanderChannel() const { return false; }
+    bool usesPin(uint8_t p) const { return p == pin; }
+};
+struct State {
+    PeripheralStatus status = PeripheralStatus::PERIPHERAL_INITIALIZED;
+    uint32_t lastActivity = 0;
+    struct { struct { bool signalAttached = false; int currentAngle = -1, currentPulseUs = 0; } servo; } state;
+};
+struct ServoReleaseTickerData {
+    Context ordinaryContext;
+    OC::Permit ordinaryPermit;
+};
+struct PeripheralManager {
+    int _mutex = 0;
+    struct {
+        bool hasGpio(uint8_t) const { return false; }
+        bool hasDac(uint8_t) const { return false; }
+        bool conflicts(const char*, bool, uint8_t) const { return false; }
+        bool release(const char*, bool, uint8_t) { return true; }
+        bool releaseDac(const char*, bool, uint8_t) { return true; }
+        bool configure(const char*, bool, uint8_t, FastBee::ManagedGpioMode, bool) { ++gpioWrites; return true; }
+        bool writeDac(const char*, bool, uint8_t, uint8_t) { ++gpioWrites; return true; }
+    } _managedPinIo;
+    FastBee::LedcResourceSnapshot::Lease _ledcResourceLeases[FastBee::LedcResourceSnapshot::CAPACITY]{};
+    std::map<String, PeripheralConfig> peripherals;
+    std::map<String, State> runtimeStates;
+    std::map<String, ServoReleaseTickerData*> servoReleaseTickers;
+    bool controlOutputPinIsClaimed(uint8_t) const { return false; }
+    bool isValidPin(uint8_t pin) const { return pin < SOC_GPIO_PIN_COUNT; }
+    bool isReservedPin(uint8_t) const { return false; }
+    bool isInputOnlyPin(uint8_t) const { return false; }
+    bool checkPinConflict(uint8_t, const String& = "") const;
+    bool managedPinConflict(const PeripheralConfig&) const;
+    bool managedPinAvailableForAdc(uint8_t) const;
+    bool prepareScriptPin(uint8_t, uint8_t);
+    bool scriptPinReady(uint8_t, uint8_t) const;
+    bool writeScriptGpio(uint8_t, bool);
+    bool writeScriptDac(uint8_t, uint8_t);
+    bool writeScriptPwm(uint8_t, uint32_t);
+    bool releaseScriptPwm(uint8_t);
+    bool attachManagedLedc(const String&, uint8_t, uint32_t, uint8_t, uint8_t, bool = false);
+    bool detachManagedLedc(const String&, uint8_t, bool = false);
+#if FASTBEE_ENABLE_PID_CONTROL || FASTBEE_ENABLE_CHASSIS
+    bool managedLedcWritable(const String&, uint8_t, uint8_t, bool = false, bool = false) const;
+#endif
+    void snapshotLedcResources(FastBee::LedcResourceSnapshot&) const;
+    bool attachServoSignal(const PeripheralConfig&);
+    bool submitOrdinaryServo(const String&, int64_t, bool, const Context*, Result*);
+    bool releaseServoSignal(const String&, uint8_t, bool* = nullptr);
+    bool isServoConfigValid(const PeripheralConfig&) const { return true; }
+    bool servoDutyRange(int, int, int, int, uint32_t& lo, uint32_t& hi) {
+        lo = 100; hi = 500; return true;
+    }
+    int servoAngleToPulseUs(int, int, int, int, int, bool) { return 1500; }
+    uint32_t servoPulseUsToDuty(int, int, int, int, int) { return 307; }
+    bool inspectOrdinaryControlLocked(const String&, const Context&, OC::Intent, Result&, uint64_t&) { return true; }
+    bool commitOrdinaryControlLocked(const String&, const Context&, OC::Intent, Result&, uint64_t, bool,
+                                     OC::Permit&) { return true; }
+    bool ordinaryPermitCurrentLocked(const String&, const OC::Permit&) const { return true; }
+    void completeOrdinaryControlLocked(const String&, uint64_t, Result& result, bool ok, const char* failure) {
+        result.accepted = ok;
+        if (!ok) result.reason = failure;
+    }
+    ServoReleaseTickerData* prepareServoReleaseLocked(const String& id, bool& inserted) {
+        inserted = servoReleaseTickers.emplace(id, nullptr).second;
+        return new ServoReleaseTickerData;
+    }
+    bool startServoReleaseLocked(ServoReleaseTickerData&) { return true; }
+};
+
+// @production@
+
+int main() {
+    PeripheralManager pm;
+    FastBee::LedcResourceSnapshot snapshot;
+    assert(pm.prepareScriptPin(11, 0) && pm.writeScriptGpio(11, true) && gpioWrites == 1);
+#if FASTBEE_ENABLE_CHASSIS
+    assert(pm.checkPinConflict(16) && !pm.managedPinAvailableForAdc(16));
+    assert(!pm.writeScriptPwm(16, 5));
+#endif
+#if FASTBEE_ENABLE_PID_CONTROL
+    const char bound[32] = "drive";
+    FastBee::Robot::MotionPwm::protect(bound, 9);
+    const String id = "drive", embedded("drive\0x", 7);
+    auto denyScripts = [&] {
+        assert(pm.checkPinConflict(9) && pm.checkPinConflict(9, "other") && pm.checkPinConflict(9, embedded));
+        assert(!pm.managedPinAvailableForAdc(9));
+        assert(!pm.prepareScriptPin(9, 0) && !pm.prepareScriptPin(9, 1));
+        assert(!pm.writeScriptGpio(9, true) && !pm.writeScriptPwm(9, 5) && !pm.writeScriptDac(9, 1));
+        assert(!pm.attachManagedLedc("", 9, 5000, 8, 255, true));
+        assert(!pm.attachManagedLedc("other", 9, 1000, 10, 1));
+        assert(!pm.attachManagedLedc(id, 10, 1000, 10, 1));
+        assert(!pm.attachManagedLedc(id, 9, 1000, 10, 1));
+        assert(!attaches && !writes && !detaches && gpioWrites == 1);
+    };
+    denyScripts(); // absent
+    auto& motor = pm.peripherals[id];
+    motor.id = id;
+    motor.pin = 9;
+    motor.enabled = false;
+    denyScripts(); // disabled
+    motor.enabled = true;
+    motor.pin = 10;
+    denyScripts(); // configured on a different GPIO
+    motor.pin = 9;
+    assert(!pm.checkPinConflict(9, id) && !pm.managedPinConflict(motor));
+    motor.type = PeripheralType::GPIO_DIGITAL_OUTPUT;
+    assert(pm.managedPinConflict(motor));
+    motor.type = PeripheralType::GPIO_PWM_OUTPUT;
+    PeripheralConfig other = motor;
+    other.id = "other";
+    assert(pm.managedPinConflict(other));
+    pm.peripherals["other"] = other;
+    assert(pm.checkPinConflict(9, id)); // self-exclusion must not hide an alias
+    pm.peripherals.erase("other");
+    FastBee::Robot::initializingId = motor.id.c_str();
+    assert(!pm.attachManagedLedc(id, 9, 1000, 10, 1)); // same name, wrong initialization context
+    assert(pm.attachManagedLedc(motor.id, 9, 1000, 10, 1));
+    FastBee::Robot::initializingId = nullptr;
+    assert(pm.managedLedcWritable(id, 9, 1) && !pm.managedLedcWritable(id, 9, 2));
+    assert(!pm.releaseScriptPwm(9) && !pm.detachManagedLedc("other", 9));
+    assert(!pm.detachManagedLedc(embedded, 9) && !detaches);
+    assert(pm.detachManagedLedc(id, 9));
+    assert(!pm.writeScriptPwm(9, 42)); // boot reservation survives release
+#else
+    assert(!pm.checkPinConflict(9) && pm.managedPinAvailableForAdc(9));
+#endif
+    assert(pm.prepareScriptPin(12, 1) && pm.writeScriptPwm(12, 2));
+    assert(pm.writeScriptPwm(12, 3) && bus[12].channel == 0);
+    pm.snapshotLedcResources(snapshot);
+    assert(snapshot.count == 1 && snapshot.leases[0].commandScript && snapshot.leases[0].channel == 255);
+#if FASTBEE_ENABLE_PID_CONTROL || FASTBEE_ENABLE_CHASSIS
+    const unsigned before = attaches;
+    assert(!pm.attachManagedLedc("pan", 13, 50, 12, 0)); // script auto channel
+    bus[CHIP_MAX_GPIO] = {true, 2, nullptr}; // screen outside the PM ledger
+    assert(!pm.attachManagedLedc("pan", 13, 50, 12, 2));
+    assert(!pm.attachManagedLedc("pan", CHIP_MAX_GPIO, 50, 12, 3));
+    foreign = 13;
+    assert(!pm.attachManagedLedc("pan", 13, 50, 12, 1));
+    foreign = -1;
+    assert(attaches == before);
+    assert(pm.attachManagedLedc("pan", 13, 50, 12, 1));
+    assert(pm.detachManagedLedc("pan", 13));
+    bus[CHIP_MAX_GPIO].channel = -1;
+    assert(!pm.attachManagedLedc("pan", 13, 50, 12, 1)); // unverifiable channel
+    bus[CHIP_MAX_GPIO] = {};
+    bus[14] = {true, 0, nullptr};
+    const unsigned scriptWrites = writes;
+    assert(!pm.writeScriptPwm(12, 9) && writes == scriptWrites);
+    assert(pm.releaseScriptPwm(12) && !bus[12].ledc && bus[14].ledc);
+    bus[14] = {};
+#else
+    assert(pm.releaseScriptPwm(12));
+#endif
+
+    auto& servo = pm.peripherals["pan"];
+    servo.id = "pan";
+    servo.pin = 13;
+    servo.type = PeripheralType::PWM_SERVO;
+    auto& runtime = pm.runtimeStates[servo.id];
+    Context context;
+    auto move = [&] {
+        Result result;
+        const bool accepted = pm.submitOrdinaryServo(servo.id, 90, false, &context, &result);
+        assert(result.accepted == accepted);
+        // Simulate timer retirement. Exercise the actual captured-pin cleanup below.
+        delete pm.servoReleaseTickers.at(servo.id);
+        pm.servoReleaseTickers.clear();
+        return accepted;
+    };
+    assert(move() && runtime.state.servo.signalAttached);
+    bool attempted = false;
+    assert(!pm.releaseServoSignal(servo.id, 14, &attempted) && !attempted);
+#if FASTBEE_ENABLE_PID_CONTROL || FASTBEE_ENABLE_CHASSIS
+    auto priorWrites = writes, priorDetaches = detaches;
+    bus[14] = {true, 3, nullptr}; // alias appeared after the first movement
+    assert(!move() && writes == priorWrites);
+    assert(runtime.state.servo.currentPulseUs == 0 && runtime.state.servo.currentAngle == -1);
+    assert(!pm.releaseServoSignal(servo.id, 13, &attempted) && !attempted);
+    assert(writes == priorWrites && detaches == priorDetaches);
+    bus[14] = {};
+    bus[13].channel = 2; // changed bus, even if the tag was retained
+    assert(!move() && !pm.releaseServoSignal(servo.id, 13) && writes == priorWrites);
+    bus[13].channel = 3;
+#endif
+    detachOk = false;
+    assert(!pm.releaseServoSignal(servo.id, 13, &attempted) && attempted && bus[13].ledc);
+    detachOk = true;
+#if FASTBEE_ENABLE_PID_CONTROL || FASTBEE_ENABLE_CHASSIS
+    assert(!pm.managedLedcWritable(servo.id, 13, 3));
+    assert(pm.managedLedcWritable(servo.id, 13, 3, false, true));
+#endif
+    assert(pm.releaseServoSignal(servo.id, 13) && !runtime.state.servo.signalAttached);
+    assert(move() && pm.releaseServoSignal(servo.id, 13)); // same owner can restart
+#if FASTBEE_ENABLE_PID_CONTROL || FASTBEE_ENABLE_CHASSIS
+    assert(move());
+    priorWrites = writes;
+    priorDetaches = detaches;
+    bus[13] = {true, 3, nullptr}; // externally replaced, identical physical channel
+    assert(!move() && !pm.releaseServoSignal(servo.id, 13));
+    assert(!pm.detachManagedLedc(servo.id, 13));
+    assert(writes == priorWrites && detaches == priorDetaches && bus[13].ledc);
+    pm.snapshotLedcResources(snapshot);
+    assert(snapshot.count == 1 && snapshot.leases[0].cleanupFailed);
+    tagOk = false;
+    assert(!pm.attachManagedLedc("tilt", 15, 50, 12, 4));
+    assert(!pm.detachManagedLedc("tilt", 15) && detaches == priorDetaches && bus[15].ledc);
+    pm.snapshotLedcResources(snapshot);
+    assert(snapshot.count == 2 && snapshot.leases[1].cleanupFailed);
+    tagOk = true;
+    bus[13] = {}; // SDK has lost a retained channel. Block automatic allocation.
+    const auto previousAttaches = attaches;
+    assert(!pm.writeScriptPwm(12, 5) && attaches == previousAttaches);
+    assert(pm.attachManagedLedc("free", 17, 50, 12, 6));
+    assert(pm.detachManagedLedc("free", 17));
+#endif
+}

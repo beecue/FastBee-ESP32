@@ -24,9 +24,13 @@ class HealthMonitor;
 class UserManager;
 class AuthManager;
 class ProtocolManager;
+class AiConversationManager;
 class SystemHealth;
 #if FASTBEE_ENABLE_BLE
 class BLEProvisioner;
+#endif
+#if FASTBEE_ENABLE_SERIAL_PROVISION
+class SerialProvisioningService;
 #endif
 struct NetworkStatusInfo;
 
@@ -82,6 +86,9 @@ public:
      * @return 是否已初始化
      */
     bool isInitialized() const;
+#if FASTBEE_JC_V3_APP
+    bool jcLocalPanelOnly() const { return _jcLocalPanelOnly; }
+#endif
     
     /**
      * @brief 获取系统运行时间
@@ -102,6 +109,9 @@ public:
     UserManager* getUserManager() const;
     AuthManager* getAuthManager() const;
     ProtocolManager* getProtocolManager() const;
+#if FASTBEE_ENABLE_AI
+    AiConversationManager* getAiConversationManager() const;
+#endif
     
     /**
      * @brief 检测并回填设备身份标识（deviceId 和 MQTT clientId）
@@ -111,6 +121,9 @@ public:
     void ensureDeviceIdentity();
     
 private:
+#if FASTBEE_JC_V3_APP
+    bool _jcLocalPanelOnly = false;
+#endif
     // 私有方法 - 初始化阶段拆分
     bool initStorageAndFS();           // 阶段 1: 存储和文件系统
     bool initLogger();                 // 阶段 2: 日志系统
@@ -155,6 +168,9 @@ private:
     std::unique_ptr<ProtocolManager> protocolManager;
 #if FASTBEE_ENABLE_BLE
     std::unique_ptr<BLEProvisioner> bleProvisioner;   // BLE 蓝牙配网（按需启动，成功后自动释放）
+#endif
+#if FASTBEE_ENABLE_SERIAL_PROVISION
+    std::unique_ptr<SerialProvisioningService> serialProvisioner;
 #endif
 };
 

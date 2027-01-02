@@ -19,7 +19,10 @@ class ConfigStorageLoadOwnershipTests(unittest.TestCase):
         self.assertTrue(compiler and (headers / 'ArduinoJson.h').exists())
         source = ROOT / 'src/systems/ConfigStorage.cpp'
         before = hashlib.sha256(source.read_bytes()).hexdigest()
-        production = method(source.read_text(encoding='utf-8'), 'bool verifyJsonFile(')
+        text = source.read_text(encoding='utf-8')
+        production = '\n'.join(method(text, signature) for signature in (
+            'bool verifyJsonFile(', 'bool ConfigStorage::loadJSONConfigImpl(',
+            'ConfigStorage::JsonLoad ConfigStorage::loadJSONConfigChecked('))
         oracle = (ROOT / 'test/unit/cpp/config_storage_load_before.inc').read_text(encoding='utf-8')
         template = (ROOT / 'test/unit/cpp/config_storage_load_ownership_harness.cpp.in').read_text(encoding='utf-8')
         with tempfile.TemporaryDirectory(prefix='fastbee-config-load-') as temporary:
@@ -28,17 +31,21 @@ class ConfigStorageLoadOwnershipTests(unittest.TestCase):
             cpp.write_text(template.replace('@PRODUCTION@', production).replace('@ORACLE@', oracle), encoding='utf-8')
             environment = dict(os.environ)
             environment['PATH'] = str(Path(compiler).parent) + os.pathsep + environment.get('PATH', '')
-            build = subprocess.run([compiler, '-std=c++17', '-Wall', '-Wextra', '-Werror',
-                '-DARDUINOJSON_ENABLE_ARDUINO_STRING=0', '-DARDUINOJSON_ENABLE_STD_STRING=1',
-                '-I' + str(headers), str(cpp), '-Wl,--wrap=malloc,--wrap=realloc,--wrap=free', '-o', str(binary)],
-                capture_output=True, text=True, env=environment, timeout=60)
-            self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
-            run = subprocess.run([str(binary)], capture_output=True, text=True, env=environment, timeout=20)
-            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-            result = json.loads(run.stdout)
-            self.assertEqual(result['cases'], 7)
-            self.assertLess(result['ownershipPeakBytes'], result['copyPeakBytes'])
-            print(run.stdout.strip())
+            for cache in (0, 1):
+                with self.subTest(storage_cache=cache):
+                    build = subprocess.run([compiler, '-std=c++17', '-Wall', '-Wextra', '-Werror',
+                        f'-DFASTBEE_ENABLE_STORAGE_CACHE={cache}',
+                        '-DARDUINOJSON_ENABLE_ARDUINO_STRING=0', '-DARDUINOJSON_ENABLE_STD_STRING=1',
+                        '-I' + str(headers), str(cpp), '-Wl,--wrap=malloc,--wrap=realloc,--wrap=free', '-o', str(binary)],
+                        capture_output=True, text=True, env=environment, timeout=60)
+                    self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
+                    run = subprocess.run([str(binary)], capture_output=True, text=True, env=environment, timeout=20)
+                    self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+                    result = json.loads(run.stdout)
+                    self.assertEqual(result['cases'], 8)
+                    self.assertEqual(result['coldReadOpens'], 1 + cache)
+                    self.assertLess(result['ownershipPeakBytes'], result['copyPeakBytes'])
+                    print(run.stdout.strip())
         self.assertEqual(before, hashlib.sha256(source.read_bytes()).hexdigest())
 
 

@@ -11,12 +11,15 @@
 #include "utils/StaticPoolAllocator.h"
 #include "core/SensorSampleMetadata.h"
 
-// 传感器实例 map 节点池：96B/块 × 24 块 = 2.3KB DRAM 预分配。
+// 传感器实例 map 节点池：160B/块，容量按环境配置，首次业务分配时创建 backing。
 // 容纳最大节点 _Rb_tree_node<pair<uint8_t, ADC/NTCSensorInstance>>(~88B)，
 // 5 个实例 map 共享同一池；池耗尽优雅回退 malloc，功能不降级。
 // 传感器实例增删仅发生在配置变更/首读，池化后运行期零 malloc 碎片贡献。
 static constexpr size_t SENSOR_NODE_BLOCK_SIZE  = 160;
-static constexpr size_t SENSOR_NODE_BLOCK_COUNT = 24;
+#ifndef FASTBEE_SENSOR_NODE_BLOCK_COUNT
+#define FASTBEE_SENSOR_NODE_BLOCK_COUNT 24
+#endif
+static constexpr size_t SENSOR_NODE_BLOCK_COUNT = FASTBEE_SENSOR_NODE_BLOCK_COUNT;
 
 template <typename T>
 using SensorNodeAllocator = FastBee::PooledAllocator<T, SENSOR_NODE_BLOCK_SIZE, SENSOR_NODE_BLOCK_COUNT>;
@@ -126,7 +129,7 @@ public:
      * @return 读取值，失败返回 NAN
      */
     float readDHT(uint8_t pin, SensorDriverType type, const String& field,
-                  FastBee::SensorSampleMetadata* sample = nullptr);
+                  FastBee::SensorSampleMetadata* sample = nullptr, bool nonBlocking = false);
 
     /**
      * @brief 读取 DS18B20 温度
@@ -205,6 +208,7 @@ private:
         void* dht;          // DHT* (避免头文件暴露)
         SensorDriverType type;
         SensorReadResult lastRead;
+        uint64_t readyAtMs = 0;
         uint32_t nextRetryAt = 0;       // 失败退避截止时间 (millis)
         uint8_t consecutiveFailures = 0;
     };

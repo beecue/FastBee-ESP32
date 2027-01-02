@@ -48,11 +48,11 @@ function Resolve-ConfigSource {
     return $resolved
 }
 
-$c3ConfigSource = Resolve-ConfigSource -OverridePath $C3ConfigPath -RepositoryPath "docs\device-test-configs\com4-esp32c3-f4r0\config"
-$c6ConfigSource = Resolve-ConfigSource -OverridePath $C6ConfigPath -RepositoryPath "docs\c6-rgb-led-f4r0"
-$classicConfigSource = Resolve-ConfigSource -OverridePath $ClassicConfigPath -RepositoryPath "docs\device-test-configs\com16-esp32-f4r0\config"
-$s3F16ConfigSource = Resolve-ConfigSource -OverridePath $S3F16ConfigPath -RepositoryPath "docs\device-test-configs\com15-esp32s3-f16r8\config"
-$s3F8ConfigSource = Resolve-ConfigSource -OverridePath $S3F8ConfigPath -RepositoryPath "docs\waveshare-esp32s3-relay6ch"
+$c3ConfigSource = Resolve-ConfigSource -OverridePath $C3ConfigPath -RepositoryPath "docs\examples\pending\esp32c3-oled\config"
+$c6ConfigSource = Resolve-ConfigSource -OverridePath $C6ConfigPath -RepositoryPath "docs\examples\pending\esp32c6-rgb\config"
+$classicConfigSource = Resolve-ConfigSource -OverridePath $ClassicConfigPath -RepositoryPath "docs\examples\pending\puzhong-esp32\config"
+$s3F16ConfigSource = Resolve-ConfigSource -OverridePath $S3F16ConfigPath -RepositoryPath "docs\examples\pending\ecm50-a\config"
+$s3F8ConfigSource = Resolve-ConfigSource -OverridePath $S3F8ConfigPath -RepositoryPath "docs\examples\pending\waveshare-s3-relay-6ch\config"
 
 # Keep this order stable. USB flashing is serialized and the order is part of
 # the deployment audit requested for the five boards. The S3-F16R8 ECM50-A

@@ -41,8 +41,9 @@ int64_t esp_timer_get_time() { return 1000000; }
 #include "control_serializer.inc"
 struct AsyncWebServerRequest { int status=0; };
 struct Context {
-    bool authenticated=true;
+    bool authenticated=true, catalog=false;
     bool requireAuth(AsyncWebServerRequest* r) { if(!authenticated) r->status=401; return authenticated; }
+    bool getParamBool(AsyncWebServerRequest*, const char*, bool) { return catalog; }
     void sendError(AsyncWebServerRequest* r,int status,const char*) { r->status=status; }
 };
 struct GroupedControlItem { uint8_t group; String json; };
@@ -109,8 +110,11 @@ int main() {
     // Oversized or memory-degraded responses cannot silently discard a rule.
     manager.rules.begin()->second.name=String(std::string(CONTROL_ITEM_MAX_BYTES+1,'x'));
     route.handleGetControls(&request); assert(request.status==206);
+    manager.rules.begin()->second.name="catalog";
     pressure=true; route.handleGetControls(&request); assert(request.status==206); pressure=false;
-    features.dashboard=false; route.handleGetControls(&request); assert(request.status==503); features.dashboard=true;
+    features.dashboard=false; route.handleGetControls(&request); assert(request.status==503);
+    context.catalog=true; route.handleGetControls(&request); assert(request.status==200); context.catalog=false;
+    features.dashboard=true;
     context.authenticated=false; route.handleGetControls(&request); assert(request.status==401); context.authenticated=true;
     manager.rules.clear(); locks=false; route.handleGetControls(&request); assert(request.status==206); locks=true;
     stream=false; route.handleGetControls(&request); assert(request.status==503);

@@ -75,11 +75,13 @@ void zeroSpaceAndDuplicateCallbacks() {
     zero.poll(9999);assert(!zero.owner->tcp.closed);
     zero.poll(10000);assert(zero.owner->tcp.closed&&zero.closes==1);
     BasicFixture duplicate;duplicate.start(0);
-    for(uint32_t at:{1000U,5000U,9999U}) {
+    fakeMillis=1000;duplicate.owner->_onAck(static_cast<size_t>(-1),0);
+    assert(duplicate.owner->tcp.accepted==duplicate.expected());
+    for(uint32_t at:{5000U,10999U}) {
         fakeMillis=at;duplicate.owner->_onAck(static_cast<size_t>(-1),0);
         assert(!duplicate.owner->tcp.closed);
-    }
-    fakeMillis=10000;duplicate.owner->_onAck(static_cast<size_t>(-1),0);
+        }
+    fakeMillis=11000;duplicate.owner->_onAck(static_cast<size_t>(-1),0);
     assert(duplicate.owner->tcp.closed&&duplicate.basic->_state==RESPONSE_FAILED);
 }
 

@@ -16,12 +16,13 @@
 #include <new>
 #include <cstdlib>
 
-static bool hasPsram = true, failPsram = false, failAlloc = false;
+static bool hasPsram = true, failPsram = false, failInternal = false, failAlloc = false;
 static std::vector<unsigned> allocations;
 static bool psramFound() { return hasPsram; }
 static void* heap_caps_malloc(size_t bytes, unsigned caps) {
     allocations.push_back(caps);
-    if (failAlloc || (failPsram && (caps & MALLOC_CAP_SPIRAM))) return nullptr;
+    if (failAlloc || (failPsram && (caps & MALLOC_CAP_SPIRAM)) ||
+        (failInternal && (caps & MALLOC_CAP_INTERNAL))) return nullptr;
     void* result = malloc(bytes);
     if (result) MotorMemoryMock::regions.push_back({reinterpret_cast<uintptr_t>(result), bytes,
                                                    (caps & MALLOC_CAP_SPIRAM) == 0});
@@ -48,17 +49,25 @@ namespace FastBee { struct UartPortLease { static constexpr uint8_t PORT_COUNT=3
 static uint32_t motorNow() { return nowMs; }
 #define millis motorNow
 static bool failWorker = false, failLock = false;
+static unsigned workerStarts = 0, workerExits = 0;
+static std::function<void()> idleWait;
 static void* xSemaphoreCreateMutex() { return reinterpret_cast<void*>(1); }
 static int xSemaphoreTake(void*, TickType_t) { return failLock ? 0 : pdTRUE; }
 static void xSemaphoreGive(void*) {}
 static int xTaskCreate(void (*)(void*), const char*, int, void*, int, TaskHandle_t* task) {
     if (failWorker) return 0;
+    ++workerStarts;
     *task = reinterpret_cast<void*>(2); return pdPASS;
 }
 static void xTaskNotifyGive(void*) {}
-static void vTaskDelete(void*) {}
+static void vTaskDelete(void* task) { assert(!task); ++workerExits; }
 struct Yield {};
-static uint32_t ulTaskNotifyTake(int, uint32_t) { throw Yield{}; }
+static uint32_t ulTaskNotifyTake(int, uint32_t timeout) {
+    if (!idleWait) throw Yield{};
+    assert(timeout == 1000U);
+    idleWait();
+    return 0;
+}
 #define strlcpy motor_fixture_strlcpy
 static size_t strlcpy(char* out, const char* input, size_t capacity) {
     const size_t length = std::strlen(input);
@@ -107,6 +116,7 @@ struct ModbusHandler {
         OneShotResult result;result.error=ONESHOT_CONTROL_REJECTED;
         if (!snapshotOrdinaryMotorReference(FastBee::motorControlReference(dev),snapshot,current) ||
             !target.sameMapping(current) || !ticket.claim(nowMs, nowMs)) return result;
+        assert(esp_ptr_in_dram(ticket.gate) && !ticket.claim(nowMs, nowMs));
         const size_t before=frames.size();
         result=function==16 ? writeMultipleRegistersOnce(dev.slaveAddress,address,1,&value,true,timeout,0) :
             writeRegisterOnce(dev.slaveAddress,address,value,true,timeout,0);
@@ -247,7 +257,17 @@ struct PeripheralManager {
     bool ordinaryModbusWorkCurrent(const FastBee::ModbusControlTarget&,const FastBee::OrdinaryControlContext&,uint64_t, const char** rejectionReason=nullptr);
     bool finishOrdinaryModbusWork(const FastBee::ModbusControlTarget&,const FastBee::OrdinaryControlContext&,uint64_t,bool);
     void reset() {
-        for(auto& slot:_ordinaryModbus) { slot.~ModbusOrdinarySlot(); new(&slot) FastBee::ModbusOrdinarySlot(); }
+        for (auto& slot : _ordinaryModbus) {
+#if FASTBEE_BOARD_OSPTEK_4PRO
+            auto* gate = &slot.gateWord();
+            gate->store(0);
+#endif
+            slot.~ModbusOrdinarySlot();
+            new (&slot) FastBee::ModbusOrdinarySlot();
+#if FASTBEE_BOARD_OSPTEK_4PRO
+            slot.gate = gate;
+#endif
+        }
         epoch=7;generation.store(19);busy=false;
         _nextOrdinaryControlOperation=0;_nextOrdinaryControlGeneration=0;_ordinaryModbusRetiredFloor=0;
     }
@@ -331,6 +351,74 @@ static void reset() {
     assert(bus.frames.size() == 2 && !bus.frames[0].write && !bus.frames[1].write);
     bus.frames.clear(); service()->commands = {}; service()->worker = nullptr;
 }
+
+#if FASTBEE_BOARD_OSPTEK_4PRO
+static void checkOsptekMotorMemory(MotorControlService& motors, const String& ref) {
+    auto& slots = PeripheralManager::getInstance()._ordinaryModbus;
+    const auto initialRegions = MotorMemoryMock::regions.size();
+    assert(!slots.begin() && !slots.end()); // Status reads do not allocate a write table.
+    uint32_t operation = 0;
+    String error;
+    for (bool internal : {false, true}) {
+        failPsram = !internal;
+        failInternal = internal;
+        const auto before = allocations.size();
+        assert(!submitOutput(motors, ref, "reverse", 0, "no-storage", operation, error));
+        assert(!operation && error == "CONTROL_MEMORY_UNAVAILABLE");
+        assert(allocations.size() == before + (internal ? 2U : 1U));
+        assert(allocations[before] == (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        if (internal) assert(allocations.back() == (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+        assert(!slots.begin() && !slots.end() && MotorMemoryMock::regions.size() == initialRegions);
+        failPsram = failInternal = false;
+        runWorker();
+        assert(bus.frames.empty() && service()->selectNext() < 0);
+    }
+    const auto before = allocations.size();
+    assert(submitOutput(motors, ref, "forward", 0, "new-motion", operation, error));
+    const auto original = operation;
+    const auto* metadata = slots.begin();
+    auto* words = &slots[0].gateWord();
+    assert(slots.end() == metadata + 16 && allocations.size() == before + 2);
+    assert(MotorMemoryMock::regions.size() == initialRegions + 2);
+    const auto& internal = MotorMemoryMock::regions.back();
+    assert(internal.internal && internal.start == reinterpret_cast<uintptr_t>(words));
+    assert(internal.size == sizeof(*words) * 16);
+    for (size_t i = 0; i < 16; ++i) {
+        assert(!esp_ptr_in_dram(&slots[i]) && esp_ptr_in_dram(&slots[i].gateWord()));
+        assert(&slots[i].gateWord() == words + i && slots[i].gateWord().load() == 0);
+    }
+    const auto starts = workerStarts, exits = workerExits;
+    unsigned waits = 0;
+    idleWait = [&] {
+        ++waits;
+        assert(service()->worker && waits <= 3);
+        if (waits == 1) nowMs += 999;
+        else if (waits == 2) {
+            ++nowMs; // A stop arriving at the retirement boundary wins over shutdown.
+            assert(submitOutput(motors, ref, "stop", 0, "boundary-stop", operation, error));
+        } else nowMs += 1000;
+    };
+    runWorker();
+    idleWait = {};
+    assert(waits == 3 && workerExits == exits + 1 && !service()->worker && workerStarts == starts);
+    assert(bus.frames.size() == 2 && bus.frames[0].reg == 1 && bus.frames[1].reg == 3);
+    assert((words[0].load() & 3U) == 3U && !slots[0].workerReserved && !slots[0].inFlight);
+    // Retirement must not reopen a completed command, even when allocation
+    // and worker creation now fail. A later explicit request can start anew.
+    failWorker = failAlloc = true;
+    assert(submitOutput(motors, ref, "forward", 0, "new-motion", operation, error) && operation == original);
+    assert(!submitOutput(motors, ref, "reverse", 0, "worker-denied", operation, error));
+    assert(!operation && !service()->worker && service()->selectNext() < 0 && bus.frames.size() == 2);
+    failWorker = false;
+    assert(submitOutput(motors, ref, "stop", 0, "fresh-stop", operation, error));
+    assert(service()->worker && workerStarts == starts + 1);
+    runWorker();
+    failAlloc = false;
+    assert(bus.frames.size() == 3 && bus.frames.back().reg == 3);
+    assert(slots.begin() == metadata && &slots[0].gateWord() == words && allocations.size() == before + 2);
+}
+#endif
+
 int main(int argc, char** argv) {
     while(FastBee::SensorConfigEpoch::current()<7) FastBee::SensorConfigEpoch::advance();
     const std::string mode = argc > 1 ? argv[1] : "psram";
@@ -369,6 +457,21 @@ int main(int argc, char** argv) {
     assert(allocations.back() == ((hasPsram && !failPsram ? MALLOC_CAP_SPIRAM : MALLOC_CAP_INTERNAL) | MALLOC_CAP_8BIT));
     std::printf("Motor service cache: %zu bytes, allocation: %s\n", sizeof(Service), mode.c_str());
     String ref = motors.referenceForSlave(3);
+#if FASTBEE_BOARD_OSPTEK_4PRO
+    checkOsptekMotorMemory(motors, ref);
+    reset();
+#else
+    if (mode == "psram") {
+        // The normal S3 keeps its existing sixty-second idle window.
+        assert(submitOutput(motors, ref, "readStatus", 0, "", operation, error));
+        unsigned waits = 0;
+        idleWait = [&] { ++waits; assert(waits <= 60); nowMs += 1000; };
+        runWorker();
+        idleWait = {};
+        assert(waits == 60 && !service()->worker && !PeripheralManager::getInstance()._ordinaryModbus.begin());
+        reset();
+    }
+#endif
     assert(submitOutput(motors,ref, "forward", 0, "forward", operation, error));
     const uint32_t original = operation;
     assert(submitOutput(motors,ref, "forward", 0, "forward", operation, error) && operation == original);

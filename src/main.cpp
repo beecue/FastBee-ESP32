@@ -1,4 +1,9 @@
 // main.cpp
+#include "systems/A0Measurement.h"
+#if FASTBEE_BOARD_OSPTEK_4PRO && FASTBEE_OSPTEK_ACCEPTANCE
+#include "core/AudioService.h"
+#include "screen/ScreenRuntime.h"
+#endif
 #include "core/FastBeeFramework.h"
 #include "core/ChipConfig.h"
 #include "core/MemoryBudget.h"
@@ -8,8 +13,60 @@
 #include "network/TlsMemory.h"
 #include "systems/LoggerSystem.h"
 #include <esp_heap_caps.h>
+#if FASTBEE_HIWONDER_CAMERA_TRIAL || FASTBEE_JC_V3_APP
+#include <esp_log.h>
+#endif
+#if CONFIG_SOC_BT_SUPPORTED
 #include <esp_bt.h>
+#endif
 #include <esp_chip_info.h>
+#if FASTBEE_ROBOT_PROFILE == 5 || FASTBEE_ROBOT_PROFILE == 6
+#include <esp_flash.h>
+#include <esp_ota_ops.h>
+#include <esp_psram.h>
+static bool robotSlotReady() {
+    uint32_t size = 0;
+    if (esp_flash_get_physical_size(nullptr, &size) != ESP_OK || size != (4u << 20)) return false;
+#if FASTBEE_ROBOT_PROFILE == 6
+    if (!esp_psram_is_initialized() || esp_psram_get_size() != (2u << 20) || !ESP.getFreePsram()) return false;
+#else
+    // Do not probe uninitialized external RAM on an R0 build.
+    if (esp_psram_is_initialized()) return false;
+#endif
+    const auto* app = esp_ota_get_running_partition();
+    const auto* fs = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_SPIFFS, "spiffs");
+    const auto* nvs = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_NVS, "nvs");
+    const auto* ota = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_OTA, "otadata");
+    return app && app->subtype == ESP_PARTITION_SUBTYPE_APP_OTA_0 &&
+           app->address == 0x10000 && app->size == 0x340000 &&
+           nvs && nvs->address == 0x9000 && nvs->size == 0x5000 &&
+           ota && ota->address == 0xe000 && ota->size == 0x2000 &&
+           fs && fs->address == 0x350000 && fs->size == 0x0b0000;
+}
+#endif
+#if FASTBEE_JC_V3_APP
+#include <esp_flash.h>
+#include <esp_ota_ops.h>
+#include <esp_psram.h>
+#if FASTBEE_ENABLE_OTA || FASTBEE_ENABLE_OTA_FS || FASTBEE_ENABLE_CAMERA
+#error "JC factory slot has no OTA or generic camera endpoint"
+#endif
+static bool jcSlotReady() {
+    esp_chip_info_t info{};
+    esp_chip_info(&info);
+    uint32_t size = 0;
+    const auto* app = esp_ota_get_running_partition();
+    const auto* nvs = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_NVS, "nvs");
+    const auto* fs = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_SPIFFS, "spiffs");
+    return info.model == CHIP_ESP32P4 && info.revision == 302 &&
+           esp_flash_get_size(nullptr, &size) == ESP_OK && size == (16U << 20) &&
+           esp_psram_get_size() == (32U << 20) &&
+           app && app->subtype == ESP_PARTITION_SUBTYPE_APP_FACTORY &&
+           app->address == 0x20000 && app->size == 0x580000 &&
+           nvs && nvs->address == 0x5a0000 && nvs->size == 0x10000 &&
+           fs && fs->address == 0x5b0000 && fs->size == 0x170000;
+}
+#endif
 #include <esp_task_wdt.h>
 #include <esp_idf_version.h>
 #include <exception>
@@ -61,6 +118,31 @@ void setup() {
     Serial.enableReboot(false);
 #endif
     Serial.begin(115200);
+#if FASTBEE_ROBOT_PROFILE == 5 || FASTBEE_ROBOT_PROFILE == 6
+    if (!robotSlotReady()) {
+        Serial.println("ROBOT_F4_SLOT_REJECTED");
+        for (;;) delay(1000);
+    }
+#endif
+#if FASTBEE_HIWONDER_CAMERA_TRIAL || FASTBEE_JC_V3_APP
+    // Route both ROM putc (including ets_printf) and IDF logging to the
+    // existing HWCDC queue before any application output. The staged EP1
+    // guard covers HWCDC callers, not direct ROM/IDF writes to the FIFO.
+    // HWCDC uses this timeout per debug character while a host is attached.
+    // Keep a congested debug pipe from consuming the supervisor deadline.
+    Serial.setTxTimeoutMs(1);
+    Serial.setDebugOutput(true);
+    esp_log_set_vprintf([](const char* format, va_list args) -> int {
+        return static_cast<int>(Serial.vprintf(format, args));
+    });
+#endif
+#if FASTBEE_JC_V3_APP
+    if (!jcSlotReady()) {
+        Serial.println("JC_V3_SLOT_REJECTED");
+        for (;;) delay(1000);
+    }
+    Serial.println("JC_V3_SLOT_READY");
+#endif
     delay(100);  // 115200 波特率下 100ms 足够输出 ~1150 字节
 
     // 安装全局异常终止处理器（必须在任何可能抛异常的代码之前）
@@ -70,7 +152,7 @@ void setup() {
     // 通过 device.json 的 "bleReserve":true 可保留BT内存
     // ESP32-C6 只有 BLE 无 Classic
     // FASTBEE_ENABLE_BLE=1 时保留 BT 内存供 BLE 配网使用
-#if !FASTBEE_ENABLE_BLE
+#if CONFIG_SOC_BT_SUPPORTED && !FASTBEE_ENABLE_BLE
 // 芯片 BT 能力差异（经典 BTDM vs 仅 BLE）统一由 ChipConfig.h 提供
 #if CHIP_HAS_CLASSIC_BT
     esp_bt_controller_mem_release(ESP_BT_MODE_BTDM);
@@ -102,17 +184,19 @@ void setup() {
     Serial.printf("[BOOT] Free heap: %lu bytes\n", (unsigned long)ESP.getFreeHeap());
     Serial.printf("[BOOT] Max alloc: %lu bytes\n", (unsigned long)ESP.getMaxAllocHeap());
 #ifdef BOARD_HAS_PSRAM
-    Serial.printf("[BOOT] PSRAM size: %lu bytes\n", (unsigned long)ESP.getPsramSize());
-    Serial.printf("[BOOT] Free PSRAM: %lu bytes\n", (unsigned long)ESP.getFreePsram());
-    // 启用 PSRAM 分配策略：≥ 256字节的分配优先使用 PSRAM
-    // 为什么 256 而不是 512？
-    // - ESP32-S3 内部 DRAM 仅 ~320KB，WiFi+MQTT+WebServer 后只剩 ~18KB
-    // - AsyncWebServer 每个 HTTP 请求缓冲区 ~1-2KB，4096 阈值太高无法卸载到 PSRAM
-    // - lwIP TCP PCB (~200B) 和 FreeRTOS 栈必须在内部 DRAM，其它大部分分配可用 PSRAM
-    // - PSRAM 延迟比 DRAM 高 ~3x，但对 HTTP/JSON 响应构建无感知影响
-    // - 256 比 512 更积极地将中等分配卸载到 PSRAM，为 MQTT/TLS 释放更多 DRAM
-    heap_caps_malloc_extmem_enable(256);  // ≥ 256B 的分配请求优先用 PSRAM
-    Serial.println("[BOOT] PSRAM malloc enabled (threshold=256)");
+    const uint32_t psramSize = ESP.getPsramSize();
+    const uint32_t psramFree = ESP.getFreePsram();
+    const uint32_t psramBlock = ESP.getMaxAllocPsram();
+    Serial.printf("[BOOT] PSRAM size: %lu bytes\n", (unsigned long)psramSize);
+    Serial.printf("[BOOT] Free PSRAM: %lu bytes\n", (unsigned long)psramFree);
+    // 总线或初始化异常时，板卡宏甚至 psramFound() 均不能证明外部堆已注册。
+    // IDF 将大于 256 B 的默认分配优先放在 PSRAM，保留内部 DRAM 给任务栈和 DMA。
+    if (psramFound() && psramSize > 0 && psramFree > 256 && psramBlock > 256) {
+        heap_caps_malloc_extmem_enable(256);
+        Serial.println("[BOOT] PSRAM malloc enabled (threshold=256)");
+    } else {
+        Serial.printf("[BOOT] PSRAM unavailable for threshold=256, largest=%lu\n", (unsigned long)psramBlock);
+    }
 #else
     Serial.println("[BOOT] PSRAM: disabled (no-PSRAM build)");
 #endif
@@ -147,6 +231,9 @@ void setup() {
     // 使用 try/catch 包裹初始化，防止库代码异常导致 abort()
     try {
         if (!framework->initialize()) {
+#if FASTBEE_JC_V3_APP
+            if (framework->jcLocalPanelOnly()) return;
+#endif
             LOG_ERROR("[FATAL] Failed to initialize FastBee framework!");
             LOG_ERRORF("[FATAL] Remaining heap: %lu bytes", (unsigned long)ESP.getFreeHeap());
             // OTA 后首次启动即初始化失败：标记新固件无效，由 bootloader 回滚到上一稳定分区
@@ -174,12 +261,55 @@ void setup() {
 }
 
 void loop() {
+#if FASTBEE_JC_V3_APP
+    if (framework && framework->jcLocalPanelOnly()) {
+        delay(25);
+        return;
+    }
+#endif
     // OTA 自检窗口到期后确认新固件有效（非 OTA 后启动时空转）
     OtaSelfCheck::handle();
 
     // 运行框架主循环（异常保护：捕获非致命异常避免整个设备重启）
     try {
         framework->run();
+#if FASTBEE_BOARD_OSPTEK_4PRO && FASTBEE_OSPTEK_ACCEPTANCE
+        // Local bring-up only. No credentials, user content, or raw samples.
+        static uint32_t checkedAt = 0;
+        static unsigned checks = 0;
+        static uint32_t sampledAt = 0;
+        static const char* lastAudioState = nullptr;
+        const uint32_t now = millis();
+        if (checks < 90 && now - sampledAt >= 100U) {
+            sampledAt = now;
+            auto& audio = FastBee::AudioService::instance();
+            const char* state = audio.toneState();
+            if (state != lastAudioState) {
+                lastAudioState = state;
+                Serial.printf("[OSPTEST] up=%lu state=%s permit=%u\n",
+                              (unsigned long)now, state, audio.micPermitRemainingMs() != 0);
+            }
+        }
+        if (checks < 90 && now - checkedAt >= 4000U) {
+            checkedAt = now;
+            ++checks;
+            auto& screen = FastBee::Screen::ScreenRuntime::instance();
+            auto& audio = FastBee::AudioService::instance();
+            const auto caps = screen.systemActionCapabilities();
+            String reason;
+            screen.getLastError(reason);
+            const char* error = audio.error();
+            Serial.printf("[OSPTEST] up=%lu screen=%u display=%u touch=%u sleep=%u audio=%u state=%s err=%s panel=%.48s internal=%u largest=%u psram=%u\n",
+                          (unsigned long)now, screen.running(), caps.displayReady, caps.touchReady, screen.sleeping(),
+                          audio.enabled(), audio.toneState(), error ? error : "-", reason.c_str(),
+                          (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+                          (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+                          (unsigned)ESP.getFreePsram());
+        }
+#endif
+#if defined(FASTBEE_A0_MEASURE) && FASTBEE_A0_MEASURE
+        FastBee::A0::poll();
+#endif
     } catch (const std::bad_alloc& e) {
         // 内存分配失败：跳过本周期，让 MemGuard 处理内存恢复
         static unsigned long _badAllocWarn = 0;

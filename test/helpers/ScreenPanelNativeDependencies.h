@@ -51,7 +51,13 @@ public:
 };
 class FastBeeFramework {
 public:
-    static FastBeeFramework* getInstance() { unexpectedPanelRuntimeDependency(); }
+    static FastBeeFramework* getInstance() {
+#ifdef FASTBEE_TEST_OFFLINE_PANEL
+        return nullptr;
+#else
+        unexpectedPanelRuntimeDependency();
+#endif
+    }
     FBNetworkManager* getNetworkManager() const { unexpectedPanelRuntimeDependency(); }
 };
 
@@ -66,7 +72,11 @@ inline bool FastBee::Screen::ScreenRuntime::stop(String*) {
     unexpectedPanelRuntimeDependency();
 }
 inline bool FastBee::Screen::ScreenRuntime::running() const {
+#ifdef FASTBEE_TEST_OFFLINE_PANEL
+    return false;
+#else
     unexpectedPanelRuntimeDependency();
+#endif
 }
 inline bool FastBee::Screen::ScreenRuntime::sleeping() const {
     unexpectedPanelRuntimeDependency();
@@ -113,7 +123,8 @@ inline std::vector<ObservationSnapshot> PeriphExecManager::getObservationSnapsho
 inline std::vector<AsyncExecResult> PeriphExecManager::getRecentResults() {
     unexpectedPanelRuntimeDependency();
 }
-inline bool PeriphExecManager::runOnce(const String&, const String&, String*, AsyncExecResult*, const FastBee::OrdinaryControlContext*) {
+inline bool PeriphExecManager::runOnce(const String&, const String&, String*, AsyncExecResult*,
+                                       const FastBee::OrdinaryControlContext*, uint64_t) {
     unexpectedPanelRuntimeDependency();
 }
 inline PeripheralManager& PeripheralManager::getInstance() {

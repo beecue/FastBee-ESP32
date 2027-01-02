@@ -4,6 +4,7 @@ const assert = require('assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const vm = require('vm');
 const zlib = require('zlib');
 const { spawnSync } = require('child_process');
 const {
@@ -12,7 +13,9 @@ const {
     MODAL_CAPABILITY_REQUIREMENTS,
     PAGE_ROOT_CAPABILITY_REQUIREMENTS,
     PROTOCOL_TAB_CAPABILITY_REQUIREMENTS,
+    capabilitiesFromBuildFlags,
     capabilityRuleSatisfied,
+    resolveWebBuildContext,
     shouldIncludeMenu,
     shouldIncludeAsset
 } = require('./web-profile');
@@ -23,10 +26,86 @@ const ROOT_DIR = path.resolve(__dirname, '..');
 const WWW_DIR = path.join(ROOT_DIR, 'data', 'www');
 const BUILD_SCRIPT = path.join(ROOT_DIR, 'scripts', 'build-web-assets.js');
 const SMOKE_SCRIPT = path.join(ROOT_DIR, 'scripts', 'web-smoke-test.js');
+assert.strictEqual(shouldIncludeAsset('pages/fragments/device-mcp.html', {
+    compiledCapabilities: { aiAssistant: false, mcpConfigBridge: true }
+}), true, 'MCP-only firmware must include the device MCP configuration fragment');
+assert.strictEqual(shouldIncludeAsset('js/modules/device-mcp.js', {
+    compiledCapabilities: { aiAssistant: false, mcpConfigBridge: true }
+}), true, 'MCP-only firmware must include the device MCP configuration runtime');
+assert.strictEqual(shouldIncludeMenu('ai', {
+    compiledCapabilities: { aiAssistant: false, mcpConfigBridge: true }
+}), false, 'The retired AI workspace must not expose a sidebar menu');
+
+// A saved, uncompiled LCD is not a generic I2C probe. Protect this even
+// when an old snapshot says 'implemented' and no catalog is available.
+{
+    const {selectSource} = require('./optional-device-features');
+    const cases = [['rfid', 0, 'MFRC522', 'Rfid'], ['ds1302', 50, 'DS1302', 'Ds1302'],
+        ['lcd1602', 52, 'I2C LCD1602', 'Lcd1602']];
+    const sources = ['peripherals.js', 'peripheral-io.js'].map(name =>
+        fs.readFileSync(path.join(ROOT_DIR, 'web-src/modules/runtime', name), 'utf8'));
+    for (let mask = -1; mask < 8; mask++) {
+        const caps = mask < 0 ? {} : Object.fromEntries(cases.map(([key], bit) => [key, !!(mask & (1 << bit))]));
+        const app = {};
+        const AppState = { registerModule(name, methods) { Object.assign(app, methods); } };
+        for (const source of sources) vm.runInNewContext(selectSource(source, caps), {AppState});
+        cases.forEach(([key, type, typeName, method]) => {
+            const enabled = caps[key] !== false;
+            const item = {type, typeName, implemented: true};
+            assert.strictEqual(app._getPeripheralDiagnosticKind(item), enabled ? key : '');
+            assert.strictEqual(app._canOpenPeripheralDiagnostics(item), enabled);
+            assert.strictEqual(app._canOpenPeripheralDiagnostics({...item, implemented: false}), false);
+            assert.strictEqual(typeof app['runPeripheral' + method + 'Operation'] === 'function', enabled);
+        });
+        assert.strictEqual(app._getPeripheralDiagnosticKind({type: 2}), 'i2c-sensor');
+        assert.strictEqual(app._getPeripheralDiagnosticKind({type: 57}), 'pca9685');
+    }
+}
+
+// Unprofiled BLE must be rejected before any publish step.
+const unprofiledBleFlags = [
+    '-DFASTBEE_ENABLE_WEB_SERVER=1',
+    '-DFASTBEE_ENABLE_WEB_STATIC=1',
+    '-DFASTBEE_ENABLE_WEB_API=1',
+    '-DFASTBEE_ENABLE_BLE=1'
+];
+assert.throws(() => capabilitiesFromBuildFlags(unprofiledBleFlags, 'synthetic-ble-only'),
+    /设备扩展要求独立通用板/);
+
+function robotCase(mode = 'preview') {
+    const kit = mode === 'udp' || mode === 'serial';
+    const ros = mode === 'telemetry' || mode === 'plus' || kit;
+    const environment = ros ? 'esp32s3-F16R8' : 'esp32s3-F8R0';
+    const { plan } = require('./configure-build-features');
+    const { resolveBuildFlagsFromIni, PLATFORMIO_INI } = require('./web-profile');
+    const original = plan(fs.readFileSync(PLATFORMIO_INI, 'utf8'), [environment, '--reset']).text;
+    const product = plan(original, [environment, '--product']).text;
+    const local = 'dcMotor,pcnt,pidControl,motorClosedLoop,chassis,odometry';
+    const telemetry = 'microRos,microRosUdp,microRosScalar';
+    const plus = local + ',imuIcm42670p,robotBattery,lidarMs200,lidarFullScan,' + telemetry + ',microRosOdometry';
+    const options = kit ? ['--robot-dev', '--robot-kit', mode] : ros ? ['--robot-dev', '--on', mode === 'plus' ? plus : telemetry] :
+        ['--on', mode === 'preview' ? 'robotPreview' : local];
+    const preview = plan(kit ? original : product, [environment, ...options]).text;
+    return { environment, buildFlags: resolveBuildFlagsFromIni(preview, environment).buildFlags,
+        expected: {robotPreview: true, modbus: true, logViewer: false,
+            ...(mode === 'preview' ? {} : {robotConsole: true, [ros ? 'microRos' : 'chassis']: true}),
+            ...(mode === 'plus' || mode === 'udp' ? {chassis: true, lidarFullScan: true, microRosOdometry: true} : {}),
+            ...(kit ? {chassis: true, screenPanel: false, microRosSensors: true, microRosMotion: true,
+                [mode === 'udp' ? 'microRosScan' : 'microRosSerial']: true} : {})},
+        expectedRequestConcurrency: ros ? 2 : 1 };
+}
+
 const CASES = [
+    robotCase(),
+    robotCase('local'),
+    robotCase('telemetry'),
+    robotCase('plus'),
+    robotCase('udp'),
+    robotCase('serial'),
     {
         environment: 'esp32s3-F16R8',
-        expected: { ota: true, irRemote: true, rfLearn: true },
+        expected: { ota: true, irRemote: true, rfLearn: true,
+            wifiMap: true, sensorTrends: true, engineeringPreview: true, wifiCsi: false, espNow: false },
         expectedRequestConcurrency: 2
     },
     {
@@ -97,6 +176,48 @@ const CASES = [
             '-DFASTBEE_ENABLE_WEB_STATIC=1',
             '-DFASTBEE_ENABLE_WEB_API=1',
             '-DFASTBEE_ENABLE_REMOTE_RESOURCES=1'
+        ],
+        expectedRequestConcurrency: 1
+    },
+    {
+        environment: 'synthetic-camera',
+        expected: { mqtt: false, modbus: false, camera: true, periphExec: true },
+        buildFlags: [
+            '-DFASTBEE_ENABLE_WEB_SERVER=1',
+            '-DFASTBEE_ENABLE_WEB_STATIC=1',
+            '-DFASTBEE_ENABLE_WEB_API=1',
+            '-DFASTBEE_ENABLE_CAMERA=1',
+            '-DFASTBEE_ENABLE_PERIPH_EXEC=1'
+        ],
+        expectedRequestConcurrency: 1
+    },
+    {
+        environment: 'esp32s3-F16R8',
+        expected: {
+            ble: true, auth: true, session: true, webServer: true, webStatic: true, webApi: true,
+            mqtt: false, modbus: false, periphExec: false, wifiCsi: false, espNow: false
+        },
+        buildFlags: [
+            ...unprofiledBleFlags,
+            '-DFASTBEE_ENABLE_AUTH=1',
+            '-DFASTBEE_ENABLE_SESSION=1',
+            '-DFASTBEE_USE_PSRAM=1',
+            '-DFASTBEE_CUSTOM_FEATURES=1',
+            '-DFASTBEE_EXT_PROFILE=3',
+            '-DCORE_DEBUG_LEVEL=1'
+        ],
+        expectedRequestConcurrency: 2
+    },
+    {
+        environment: 'synthetic-measurements',
+        expected: { wifiMap: true, sensorTrends: true, engineeringPreview: true },
+        buildFlags: [
+            '-DFASTBEE_CUSTOM_FEATURES=1', '-DFASTBEE_ENABLE_WEB_SERVER=1',
+            '-DFASTBEE_ENABLE_WEB_STATIC=1', '-DFASTBEE_ENABLE_WEB_API=1',
+            '-DFASTBEE_ENABLE_DEVICE_CONTROL=1', '-DFASTBEE_ENABLE_PERIPH_EXEC=1',
+            '-DFASTBEE_ENABLE_MODBUS=1', '-DFASTBEE_ENABLE_WIFI_MAP=1',
+            '-DFASTBEE_ENABLE_SENSOR_TRENDS=1', '-DFASTBEE_ENABLE_SENSOR_DRIVER=1',
+            '-DFASTBEE_ENABLE_ENGINEERING_PREVIEW=1'
         ],
         expectedRequestConcurrency: 1
     },
@@ -201,6 +322,9 @@ function verifyCase({ environment, expected, buildFlags, expectedRequestConcurre
     }, `${environment}: manifest request governor profile`);
 
     const chunk1 = readGzipText('js/chunk-1-core.js');
+    for (const method of ['apiGetFresh', 'apiGet', 'apiPostJson']) {
+        assert(chunk1.includes('window.' + method + '='), environment + ': missing boot API ' + method);
+    }
     const builtLimits = chunk1.match(
         /WEB_PROFILE_REQUEST_LIMITS\s*=\s*Object\.freeze\(\{\s*maxConcurrent\s*:\s*(\d+)\s*,\s*maxWeight\s*:\s*(\d+)\s*\}\)/
     );
@@ -229,7 +353,47 @@ function verifyCase({ environment, expected, buildFlags, expectedRequestConcurre
     assert.deepStrictEqual(extractMenuPages(indexHtml), expectedMenus,
         `${environment}: sidebar menus must match compiled capabilities`);
 
+    const networkHtml = readGzipText('pages/network.html');
+    const networkJs = readGzipText('js/modules/network.js');
+    const ble = manifest.compiledCapabilities.ble;
+    assert.strictEqual(networkHtml.includes('id="ble-provision-card"'), ble, `${environment}: BLE provisioning card`);
+    for (const token of ['setupBleProvision', '/api/ble/provision/status', '/api/ble/provision/start', '/api/ble/provision/stop']) {
+        assert.strictEqual(networkJs.includes(token), ble, `${environment}: BLE provisioning ${token}`);
+    }
+    assert.ok(networkHtml.includes('id="wifi-measure"') && networkJs.includes('wifi-measure'),
+        `${environment}: missing signal comparison`);
+    assert.ok(networkHtml.includes('id="wifi-channels"') && networkJs.includes('wifi-channels'),
+        `${environment}: missing scan channel chart`);
+    const { wifiMap, wifiCsi, sensorTrends, deviceControl } = manifest.compiledCapabilities;
+    assert.strictEqual(networkHtml.includes('id="wifi-csi"'), wifiCsi, environment + ': CSI panel');
+    assert.strictEqual(networkHtml.includes('id="wifi-csi-assist"'), wifiCsi, environment + ': CSI idle assist');
+    assert.strictEqual(networkJs.includes('wifi-csi-assist'), wifiCsi, environment + ': CSI assist handlers');
+    assert.strictEqual(networkJs.includes('/api/network/csi'), wifiCsi, environment + ': CSI actions');
+    assert.strictEqual(networkHtml.includes('id="wifi-map"'), wifiMap, `${environment}: map panel`);
+    assert.strictEqual(networkJs.includes('wifi-points'), wifiMap, `${environment}: map handlers`);
+    if (deviceControl) {
+        for (const moduleId of ['device-control', 'device-control-view']) {
+            const script = readGzipText(`js/modules/${moduleId}.js`);
+            assert.strictEqual(script.includes('_dcBindTrends'), sensorTrends, `${environment}: trends in ${moduleId}`);
+        }
+    }
+
     const peripheralHtml = readGzipText('pages/peripheral.html');
+    const { definitions } = resolveWebBuildContext({ environment, buildFlags, argv: [] });
+    assert.strictEqual(peripheralHtml.includes('id="peripheral-resources-btn"'),
+        definitions.FASTBEE_BOARD_JC1060P470C !== '1',
+        `${environment}: resource snapshot availability`);
+    const bindings = peripheralHtml.indexOf('id="robot-axes"');
+    const hasAxes = ['dcMotor', 'pcnt', 'pidControl'].some(key => manifest.compiledCapabilities[key]);
+    assert.strictEqual(bindings >= 0, hasAxes, environment + ': robot axes require a compiled driver');
+    assert.strictEqual(shouldIncludeAsset('js/modules/robot-axes.js', context),
+        hasAxes || !!manifest.compiledCapabilities.microRos, environment + ': console setup module');
+    if (bindings >= 0) {
+        const list = peripheralHtml.indexOf('id="periph-pagination"');
+        const nextPage = peripheralHtml.indexOf('id="periph-exec-page"');
+        assert(list >= 0 && list < bindings && (nextPage < 0 || bindings < nextPage),
+            environment + ': keep robot bindings after the ordinary peripheral list');
+    }
     Object.entries(PAGE_ROOT_CAPABILITY_REQUIREMENTS).forEach(([rootId, rule]) => {
         assert.strictEqual(
             peripheralHtml.includes(`id="${rootId}"`),
@@ -240,6 +404,18 @@ function verifyCase({ environment, expected, buildFlags, expectedRequestConcurre
     const peripheralsCore = readGzipText('js/modules/peripherals.js');
     const peripheralSave = readGzipText('js/modules/peripheral-save.js');
     const peripheralIo = readGzipText('js/modules/peripheral-io.js');
+    const ioPanels = readGzipText('pages/fragments/peripheral-io.html');
+    for (const [key, method] of [['rfid', 'Rfid'], ['ds1302', 'Ds1302'], ['lcd1602', 'Lcd1602']]) {
+        const enabled = manifest.compiledCapabilities[key] !== false;
+        assert.strictEqual(ioPanels.includes('id="peripheral-' + key + '-panel"'), enabled,
+            environment + ': diagnostic panel ' + key);
+        assert.strictEqual(peripheralIo.includes('peripheral-' + key + '-'), enabled,
+            environment + ': diagnostic bindings ' + key);
+        assert.strictEqual(peripheralIo.includes('runPeripheral' + method + 'Operation'), enabled,
+            environment + ': diagnostic operation ' + key);
+    }
+    assert(ioPanels.includes('id="peripheral-i2c-sensor-panel"') && peripheralIo.includes('peripheral-i2c-scan-btn'),
+        environment + ': independent I2C diagnostics');
     ['peripheral-board-resources', 'peripheral-automation', 'peripheral-experiments'].forEach((removedId) => {
         assert.ok(!peripheralHtml.includes(removedId),
             `${environment}: peripheral workspace must not expose #${removedId}`);
@@ -315,12 +491,56 @@ function verifyCase({ environment, expected, buildFlags, expectedRequestConcurre
 
     const chunk2 = readGzipText('js/chunk-2-app.js');
     const moduleSequences = compiledModuleSequences(context);
+    assert.strictEqual(chunk2.includes('loadOptional'), manifest.compiledCapabilities.screenPanel,
+        'Only builds with the screen editor need its optional module entry');
     assert.deepStrictEqual(parseBuiltSequenceMap(chunk2), moduleSequences,
         `${environment}: runtime module sequences must not reference omitted assets`);
     assert.deepStrictEqual(moduleSequences['screen-panel'], manifest.compiledCapabilities.screenPanel
-        ? ['screen-panel-model', 'screen-panel'] : undefined,
+        ? ['screen-panel-model', 'screen-panel-geometry', 'screen-panel'] : undefined,
     `${environment}: screen panel must load its model first only when compiled`);
+    if (manifest.compiledCapabilities.screenPanel) {
+        // Run all three editor modules with the production property mapping before DOM or API access.
+        const app = {};
+        const context = vm.createContext({ AppState: app });
+        const loader = path.join(ROOT_DIR, 'web-src/js/module-loader.js');
+        vm.runInContext(fs.readFileSync(loader, 'utf8'), context, { filename: loader });
+        app.registerModule = (name, methods) => context.ModuleLoader.registerModule(name, methods, app);
+        for (const name of moduleSequences['screen-panel']) {
+            const editor = readGzipText(`js/modules/${name}.js`);
+            if (name === 'screen-panel') {
+                assert.strictEqual((editor.match(/stopJcMonitor/g) || []).length,
+                    manifest.compiledCapabilities.jcMonitor ? 2 : 0, environment + ': monitor shutdown hooks');
+            }
+            if (name !== 'screen-panel-geometry') {
+                assert.strictEqual(editor.includes('robot.hold'), !!manifest.compiledCapabilities.chassis,
+                    environment + ': dedicated drive card must follow chassis selection');
+            }
+            vm.runInContext(editor, context, { filename: name });
+            assert.ok(context.ModuleLoader.isLoaded(name), environment + ': editor module did not register ' + name);
+            if (name === 'screen-panel-model') {
+                app._screenPanelModelHelpers = new Proxy(app._screenPanelModelHelpers, {
+                    get(target, key) {
+                        assert.ok(Object.hasOwn(target, key), `${environment}: missing editor helper ${String(key)}`);
+                        return target[key];
+                    }
+                });
+            }
+        }
+        // The optional editor is compiled against the same private names but
+        // must never be included in the page's startup sequence.
+        vm.runInContext(readGzipText('js/modules/screen-panel-style.js'), context);
+        assert.ok(context.ModuleLoader.isLoaded('screen-panel-style'), environment + ': style module did not register');
+        const stop = new Error('reached event setup');
+        assert.strictEqual(typeof app._spSetupEvents, 'function');
+        app._spSetupEvents = () => { throw stop; };
+        assert.throws(() => app.loadScreenPanelPage(), error => error === stop);
+        assert.ok(app._spModel.config.pages.length > 0);
+    }
+    assert.deepStrictEqual(moduleSequences['ai-mcp'], manifest.compiledCapabilities.mcpConfigBridge ? [] : undefined,
+        `${environment}: MCP initialization must use the scripts already bundled with device-mcp.js`);
     if (manifest.compiledCapabilities.periphExec) {
+        assert.strictEqual(readGzipText('js/modules/periph-exec-sensor.js').includes('pe-engineering-preview'),
+            manifest.compiledCapabilities.engineeringPreview, environment + ': engineering preview');
         const editorSequence = moduleSequences['periph-exec-editor'] || [];
         assert.ok(editorSequence.includes('periph-exec-form'),
             `${environment}: periph exec editor must load the core form`);
@@ -328,9 +548,13 @@ function verifyCase({ environment, expected, buildFlags, expectedRequestConcurre
             `${environment}: periph exec editor must load the read-only draft wizard`);
         assert.ok(readGzipText('js/modules/periph-exec-templates.js').includes('applyPeriphExecTemplate'),
             `${environment}: draft wizard must be packaged, not only referenced`);
+        assert.strictEqual(readGzipText('js/modules/periph-exec-templates.js').includes('/api/features/voice'),
+            manifest.compiledCapabilities.voiceChat === true, `${environment}: voice draft capability mismatch`);
         assert.ok(!editorSequence.includes('periph-exec-sensor') && !editorSequence.includes('periph-exec-effects'),
             `${environment}: sensor/effects modules must remain on demand`);
         const periphExecCore = readGzipText('js/modules/periph-exec.js');
+        assert.strictEqual(periphExecCore.includes('openCameraRuleDraft'), environment === 'synthetic-camera',
+            environment + ': camera draft must follow the compiled camera capability');
         assert.ok(periphExecCore.includes('periph-exec-sensor') && periphExecCore.includes('periph-exec-effects'),
             `${environment}: periph exec core must route lazy action modules`);
         assert.ok(/registerModule\(["']periph-exec-sensor["']\s*,/.test(readGzipText('js/modules/periph-exec-sensor.js')),
@@ -339,6 +563,86 @@ function verifyCase({ environment, expected, buildFlags, expectedRequestConcurre
             `${environment}: effects extension must register with ModuleLoader`);
     }
     const chunk3 = readGzipText('js/chunk-3-state.js');
+    const robot = manifest.compiledCapabilities.robotPreview === true;
+    assert.strictEqual(chunk3.includes('robot-page'), robot, environment + ': robot route');
+    assert.strictEqual(readGzipText('index.html').includes('data-page="robot"'), robot);
+    const consoleEnabled = manifest.compiledCapabilities.robotConsole === true;
+    assert.strictEqual(chunk3.includes('loadRobotPage'), consoleEnabled);
+    const setup = manifest.compiledCapabilities.chassis || manifest.compiledCapabilities.microRos;
+    const robotSequence = setup ? ['robot-axes', 'robot'] : ['robot'];
+    assert.deepStrictEqual(moduleSequences.robot, consoleEnabled ? robotSequence : undefined);
+    assert(!fs.existsSync(path.join(WWW_DIR, 'pages/robot-console.html.gz')));
+    if (consoleEnabled) {
+        const html = readGzipText('pages/robot.html');
+        const js = readGzipText('js/modules/robot.js');
+        assert(html.includes('id="robot-page"') && html.includes('id="rb-manage"'));
+        assert.strictEqual(html.includes('id="rb-acquire"'), !!manifest.compiledCapabilities.chassis);
+        assert.strictEqual(html.includes('id="rb-agent"'), !!manifest.compiledCapabilities.microRos);
+        assert(js.includes('loadRobotPage'));
+        // Evaluate the published scripts without a DOM, clock, fetch or firmware.
+        // Registration must preserve both public methods and defer all device work.
+        const hooks = new Map(), modules = new Map();
+        const sandbox = vm.createContext({
+            window: {addEventListener() {}},
+            AppState: {
+                registerModule(name, methods) { modules.set(name, methods); },
+                onPageHide(name, fn) { hooks.set(name, fn); }
+            }
+        });
+        vm.runInContext(js, sandbox);
+        assert.strictEqual(typeof modules.get('robot')?.loadRobotPage, 'function');
+        assert.strictEqual(typeof hooks.get('robot'), 'function');
+        assert.strictEqual(modules.has('robot-axes'), false);
+        assert.strictEqual(modules.has('robot-video'), false);
+        const video = 'js/modules/robot-video.js';
+        assert.strictEqual(manifest.resources.includes(video), !!manifest.compiledCapabilities.chassis);
+        if (manifest.compiledCapabilities.chassis) {
+            vm.runInContext(readGzipText(video), sandbox);
+            assert.strictEqual(typeof modules.get('robot-video')?.robotJpegSize, 'function');
+            assert.strictEqual(typeof modules.get('robot-video')?.readRobotMultipart, 'function');
+        }
+        if (shouldIncludeAsset('js/modules/robot-axes.js', context)) {
+            const c = manifest.compiledCapabilities;
+            const split = !!(hasAxes && c.screenPanel && c.microRos && c.chassis);
+            if (split) {
+                const peripheral = readGzipText('js/modules/peripherals.js');
+                assert(/_loadModule\(["']robot-axis-editor["']/.test(peripheral));
+                vm.runInContext(peripheral, sandbox);
+                assert.strictEqual(typeof modules.get('robot-axis-editor')?.openRobotAxes, 'function');
+                assert.strictEqual(modules.has('robot-axes'), false);
+                assert.strictEqual(modules.get('robot-axis-editor').robotProtocol, undefined);
+            }
+            const axisSource = readGzipText('js/modules/robot-axes.js');
+            if (c.microRos && !c.microRosSensors && !c.microRosMotion && !c.microRosScan) {
+                assert(!axisSource.includes('multiMapping') && !axisSource.includes('robotTopicPlan'),
+                    environment + ': single publisher must not select the multi-topic plan');
+            }
+            vm.runInContext(axisSource, sandbox);
+            const config = modules.get('robot-axes');
+            assert.strictEqual(typeof config.openRobotAxes === 'function', hasAxes && !split);
+            assert.strictEqual(typeof (split ? modules.get('robot-axis-editor') : config).openRobotAxes === 'function', hasAxes);
+            assert.strictEqual(typeof hooks.get('robot-axes') === 'function', hasAxes);
+            assert.strictEqual(typeof config.createRobotCalibrationForm === 'function', !!c.chassis);
+            assert.strictEqual(typeof config.robotBoard === 'function', !!c.chassis && !c.screenPanel);
+            assert.strictEqual(typeof config.robotProtocol === 'function', !!c.microRos);
+            assert.strictEqual(typeof config.robotTopicPlan === 'function',
+                !!(c.microRos && (c.microRosSensors || c.microRosMotion || c.microRosScan)));
+        }
+    } else if (robot) {
+        const html = readGzipText('pages/robot.html');
+        assert(html.includes('id="robot-page"') && html.includes('只读预览') && html.includes('运动状态未知'));
+        assert(!/(?:<button|<script|<input|<form|data-action|\/api\/|on(?:click|load)=)/i.test(html));
+    }
+    const camera = environment === 'synthetic-camera';
+    assert.strictEqual(manifest.compiledCapabilities.camera, camera);
+    assert.deepStrictEqual(moduleSequences.camera, camera ? ['camera'] : undefined);
+    for (const token of ['camera-page', 'confirmCameraLeave', 'loadCameraPage', 'updateCameraDeveloperMode']) {
+        assert.strictEqual(chunk3.includes(token), camera, environment + ': ' + token);
+    }
+    if (camera) {
+        assert.ok(readGzipText('pages/camera.html').includes('camera-page'));
+        assert.ok(readGzipText('js/modules/camera.js').includes('loadCameraPage'));
+    }
     assert.ok(!chunk3.includes('peripheral-experiments'),
         `${environment}: state bundle must not reference the removed experiment workspace`);
     const expectedPreloads = ['device-page', 'network-page', 'peripheral-page'];

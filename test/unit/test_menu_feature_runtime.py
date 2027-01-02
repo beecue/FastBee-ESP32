@@ -22,7 +22,7 @@ const compact = (intent, runtime = 'no-memory') => ({ success: true, data: {
     ruleScript: 'no-memory', deviceControl: 'disabled' },
   featureIntent: { screenPanel: intent }
 } });
-async function probe(system, full, includePanel = true) {
+async function probe(system, full, includePanel = true, readback = null) {
   const calls = [];
   const menus = {};
   const getter = async path => {
@@ -52,6 +52,7 @@ async function probe(system, full, includePanel = true) {
   const deduplicated = pending === state.applyFeatureMenuVisibility();
   const initiallyReady = state._featureStatusReady;
   const initiallyActive = state._featureActive;
+  if (readback) await state.applyFeatureMenuVisibility(readback);
   await pending;
   return {
     calls, deduplicated, initiallyReady, initiallyActive, ready: state._featureStatusReady,
@@ -62,6 +63,8 @@ async function probe(system, full, includePanel = true) {
 }
 (async () => {
   const results = {
+    readback: await probe(primary, 'reject', true, panel(true, true)),
+    readbackError: await probe('reject', 'reject', true, panel(true, true)),
     fallback: await probe('reject', panel(true, true)),
     partial: await probe(primary, panel(true, true)),
     unavailable: await probe(primary, 'reject'),
@@ -104,6 +107,14 @@ class MenuFeatureRuntimeTests(unittest.TestCase):
             cwd=ROOT, check=True, capture_output=True, text=True, timeout=15,
         )
         cls.results = json.loads(result.stdout)
+
+    def test_readback_supersedes_older_status_without_an_extra_request(self):
+        for key in ('readback', 'readbackError'):
+            result = self.results[key]
+            self.assertTrue(result['completed'])
+            self.assertTrue(result['visible']['screen-panel'])
+            self.assertFalse(result['active']['modbus'])
+            self.assertEqual(['/api/system/status'], result['calls'])
 
     def test_full_fallback_does_not_query_itself_again(self):
         result = self.results["fallback"]

@@ -43,7 +43,7 @@ class PeripheralResourcePlannerTests(unittest.TestCase):
         self.assertIn('"pz-esp32-v1.2"', board)
         self.assertIn('"Espressif ESP32-C6-DevKitC-1 User Guide', board)
 
-    def compile_and_run(self, target=None):
+    def compile_and_run(self, target=None, *, native_cdc=False, robot=False):
         compiler = shutil.which("g++") or shutil.which("clang++")
         if compiler is None:
             self.skipTest("A C++17 compiler is required for the focused planner harness")
@@ -62,6 +62,9 @@ class PeripheralResourcePlannerTests(unittest.TestCase):
                 f"-I{ROOT / 'test/mocks'}",
                 f"-I{ROOT / 'include'}",
                 *(["-D" + target + "=1"] if target else []),
+                *(["-DFASTBEE_CUSTOM_FEATURES=1", "-DFASTBEE_ENABLE_ROBOT_PREVIEW=1",
+                   "-DFASTBEE_ROBOT_PROFILE=2", "-DFASTBEE_USE_PSRAM=1"] if robot else []),
+                *(["-DARDUINO_USB_MODE=1", "-DARDUINO_USB_CDC_ON_BOOT=1"] if native_cdc else []),
                 str(HARNESS),
                 str(BOARD_SOURCE),
                 str(SOURCE),
@@ -99,8 +102,17 @@ class PeripheralResourcePlannerTests(unittest.TestCase):
     def test_focused_cpp_harness(self):
         self.compile_and_run()
 
+    def test_s3_extended_display_claims(self):
+        self.compile_and_run("CONFIG_IDF_TARGET_ESP32S3")
+
+    def test_s3_robot_resources_without_motion_or_ros(self):
+        self.compile_and_run("CONFIG_IDF_TARGET_ESP32S3", robot=True)
+
     def test_c3_compiled_profile_and_resource_limits(self):
         self.compile_and_run("CONFIG_IDF_TARGET_ESP32C3")
+
+    def test_c3_native_usb_pins_remain_reserved_on_boot(self):
+        self.compile_and_run("CONFIG_IDF_TARGET_ESP32C3", native_cdc=True)
 
 
 if __name__ == "__main__":

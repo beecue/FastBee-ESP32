@@ -1,0 +1,8 @@
+{
+  "id": "jc1060p470c",
+  "name": "JC1060P470C",
+  "environment": null,
+  "kind": "layout",
+  "state": "reference",
+  "note": "仅屏幕布局，不能部署为整机方案"
+}

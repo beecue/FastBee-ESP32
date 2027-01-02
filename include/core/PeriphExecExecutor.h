@@ -111,7 +111,8 @@ public:
                                  const uint32_t* collectionStartedAt = nullptr,
                                  PreparedSensorRead* prepared = nullptr,
                                  const FastBee::UartEventOrigin& uartOrigin = {},
-                                 bool* sourceUnconfirmed = nullptr);
+                                 bool* sourceUnconfirmed = nullptr,
+                                 const String* pendingOledTarget = nullptr);
 
     // 按传感器类别推断默认数据通道名（仅用于通道选择/LCD 条目等内部用途，
     // 不作为上报 ID；上报 ID 通用规则见 reportActionResults：显式 dataField 优先，

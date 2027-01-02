@@ -20,10 +20,12 @@ function validateSavedLayout(saved) {
   return ids;
 }
 function expectedFooterIds(config) {
-  const ids = [config.settings.homePageId, ...(config.settings.bottomNavPageIds || []), ...config.pages.map(item => item.id)];
+  const ids = [config.settings.homePageId, ...(config.settings.bottomNavPageIds || [])];
+  if (!config.settings.compactNavigation) ids.push(...config.pages.map(item => item.id));
   const available = new Set(config.pages.map(item => item.id));
   const ordered = [...new Set(ids)].filter(id => available.has(id));
-  return config.pages.length > 5 ? [...ordered.slice(0, 4), '__more__'] : ordered.slice(0, 5);
+  const more = config.pages.length > 5 || ordered.length < available.size;
+  return more ? [...ordered.slice(0, 4), '__more__'] : ordered.slice(0, 5);
 }
 function validateConfiguredSystemControls(saved) {
   const actions = saved.config.pages.flatMap(item => item.cards).filter(card => card.kind === 'system');
@@ -74,6 +76,13 @@ if (process.argv.includes('--contract-only')) {
     const saved = { revision: 1, config, capabilities: { maxPages: 8, systemActions: ['brightness', 'sleep'] } };
     assert.equal(validateSavedLayout(saved).length, count);
     assert.deepEqual(expectedFooterIds(config), count <= 5 ? config.pages.map(item => item.id) : ['page0', 'page1', 'page2', 'page3', '__more__']);
+    config.settings.compactNavigation = true;
+    config.settings.bottomNavPageIds = ['page0'];
+    assert.deepEqual(expectedFooterIds(config), count === 1 ? ['page0'] : ['page0', '__more__']);
+    if (count >= 5) {
+      config.settings.bottomNavPageIds = ['page0', 'page4', 'page1'];
+      assert.deepEqual(expectedFooterIds(config), ['page0', 'page4', 'page1', '__more__']);
+    }
     config.pages[0].cards.push({ kind: 'system', systemActionId: 'brightness', visualType: 'slider', actionValue: 0 });
     assert.deepEqual(validateConfiguredSystemControls(saved).configured, ['brightness']);
     config.pages[0].cards[0].visualType = 'action';

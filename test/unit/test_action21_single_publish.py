@@ -28,8 +28,11 @@ def program():
     branch = branch[branch.index('{') + 1:branch.rfind('}')]
     fixture = (ROOT / 'test/unit/cpp/action21_single_publish_harness.cpp.in').read_text(encoding='utf-8')
     frozen = (ROOT / 'test/unit/cpp/action21_executor_before.inc').read_text(encoding='utf-8')
+    matcher = cpp_function(manager, 'void PeriphExecManager::dispatchEventMatchedRules(').replace(
+        'PeriphExecManager::dispatchEventMatchedRules(', 'PeriphExecManager::matchReal(', 1)
     return fixture.replace('// ACTUAL_ROUTING_METHODS', methods).replace(
-        '// ACTUAL_ACTION21_BODY', branch).replace('// FROZEN_ACTION21_BODY', frozen)
+        '// ACTUAL_ACTION21_BODY', branch).replace('// FROZEN_ACTION21_BODY', frozen).replace(
+        '// ACTUAL_MATCHER', matcher)
 
 
 class Action21SinglePublishTests(unittest.TestCase):
@@ -38,7 +41,8 @@ class Action21SinglePublishTests(unittest.TestCase):
         compiler = shutil.which('g++') or 'D:/msys64/ucrt64/bin/g++.exe'
         environment = dict(os.environ)
         environment['PATH'] = str(Path(compiler).parent) + os.pathsep + environment.get('PATH', '')
-        with tempfile.TemporaryDirectory(prefix='fastbee-action21-publish-') as directory:
+        (ROOT / 'tmp').mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='fastbee-action21-publish-', dir=ROOT / 'tmp') as directory:
             cpp = Path(directory) / 'action21.cpp'
             binary = Path(directory) / 'action21.exe'
             command = [compiler, '-std=c++17', '-Wall', '-Wextra', '-Werror',
@@ -52,6 +56,17 @@ class Action21SinglePublishTests(unittest.TestCase):
                 self.assertEqual(tested.returncode, expected, label + tested.stdout + tested.stderr)
                 print(label + ': ' + (tested.stdout.strip() or 'behavior assertion rejected mutant'))
             run(source, 0, 'action21 publication matrix')
+            base = command
+            libs = Path(os.environ.get('PLATFORMIO_LIBDEPS_DIR', str(SUPPORT / '.pio/libdeps')))
+            headers = next(libs.glob('*/ArduinoJson/src/ArduinoJson.h'))
+            command = [*base, '-DFASTBEE_ENABLE_CAMERA=1', '-DFASTBEE_CAMERA_PROFILE_VERIFIED=1',
+                       '-DFASTBEE_CAMERA_MIN_DRAM_KB=1', '-DFASTBEE_CAMERA_FLASH_KB=1',
+                       '-DFASTBEE_CAMERA_RAM_BYTES=1', '-I' + str(headers.parent),
+                       '-Wno-deprecated-declarations', str(ROOT / 'src/network/LiteralStringMatch.cpp')]
+            run(source, 0, 'camera reserved sources and MQTT fallback rejection')
+            command.append('-DFASTBEE_ENABLE_CAMERA_PERSON=1')
+            run(source, 0, 'camera predicate across dispatch, child rules and MQTT')
+            command = base
             mutations = {
                 'allow legacy dynamic event target': (
                     'if (action.targetPeriphId.isEmpty() && action.useReceivedValue) {',

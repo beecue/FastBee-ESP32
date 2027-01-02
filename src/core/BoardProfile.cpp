@@ -1,5 +1,37 @@
 #include "core/BoardProfile.h"
 #include "core/ChipConfig.h"
+#if FASTBEE_ENABLE_SD_AUDIO
+#include "peripherals/SdAudioPins.h"
+#endif
+#if FASTBEE_BOARD_JC1060P470C
+#include "camera/boards/Jc1060P470C.h"
+#elif defined(FASTBEE_PROBE_WAVESHARE_KIT)
+#if FASTBEE_BOARD_HIWONDER_P4C5_CAM || FASTBEE_ENABLE_CAMERA || \
+    (FASTBEE_PROBE_WAVESHARE_KIT != 32510 && FASTBEE_PROBE_WAVESHARE_KIT != 32511)
+#error "Conflicting, unsupported or unverified Waveshare probe selection"
+#endif
+#include "camera/boards/WaveshareP4Touch7B.h"
+#elif FASTBEE_BOARD_HIWONDER_P4C5_CAM
+#include "camera/boards/HiwonderP4C5Cam.h"
+#if FASTBEE_ENABLE_CAMERA && defined(ESP_PLATFORM)
+#include "camera/p4/CameraPlatform.h"
+#if FASTBEE_HIWONDER_CAMERA_TRIAL
+#include "camera/p4/HiwonderTrial.h"
+#endif
+namespace FastBee::Camera::Boards {
+#if FASTBEE_HIWONDER_CAMERA_TRIAL
+static const P4::CameraLimits limits = P4::HiwonderTrial::limits();
+#else
+static constexpr P4::CameraLimits limits{};
+#endif
+const Slot HiwonderP4C5Cam::slot{
+    "hiwonder-p4c5-cam/csi", fixed, sizeof(fixed) / sizeof(fixed[0]),
+    limits.verified, P4::cameraOwner<HiwonderP4C5Cam>(limits)};
+}  // namespace FastBee::Camera::Boards
+#endif
+#elif CHIP_IS_ESP32P4
+#error "Select a reviewed ESP32-P4 board profile"
+#endif
 #include <array>
 
 namespace FastBee {
@@ -61,6 +93,13 @@ constexpr std::array<BoardPinProfile, 49> makeS3Pins(bool octalPsram) {
             pin.risks = gpio <= 25 ? PIN_RISK_NOT_EXPOSED : PIN_RISK_FLASH;
             continue;
         }
+#if FASTBEE_ENABLE_SD_AUDIO
+        if (SdAudioPins::reserved(gpio)) {
+            pin.capabilities = PIN_CAP_NONE;
+            pin.policy = PinPolicy::HARD_FORBIDDEN;
+            continue;
+        }
+#endif
         if (gpio >= 1 && gpio <= 20) {
             pin.capabilities |= PIN_CAP_ADC;
             pin.adcUnit = gpio <= 10 ? 1 : 2;
@@ -79,11 +118,19 @@ constexpr std::array<BoardPinProfile, 49> makeS3Pins(bool octalPsram) {
 constexpr auto S3_OCTAL_PINS = makeS3Pins(true);
 constexpr auto S3_QUAD_PINS = makeS3Pins(false);
 constexpr BoardProfile S3_OCTAL_PROFILE = {
+#if FASTBEE_BOARD_OSPTEK_4PRO
+    BoardProfileId::ESP32_S3_GENERIC, "osptek-touch-lcd-4-pro", "OSPTEK Touch LCD 4 Pro (UNVERIFIED)",
+    "osptek-pro-candidate", "OSPTEK ddbedf98 board schematic and example",
+    S3_OCTAL_PINS.data(), S3_OCTAL_PINS.size(),
+    {1, 0, 1, 1, 8, 4, 4, 2, 4, 4, 2, false},
+    {5, 4, BOARD_PIN_NONE, BOARD_PIN_NONE, BOARD_PIN_NONE, BOARD_PIN_NONE, 44, 43, BOARD_PIN_NONE}
+#else
     BoardProfileId::ESP32_S3_GENERIC, "esp32-s3-octal", "ESP32-S3 with Octal PSRAM",
     "esp32-s3-v1", "Espressif ESP32-S3 datasheet and ESP-IDF GPIO capability masks",
     S3_OCTAL_PINS.data(), S3_OCTAL_PINS.size(),
     {1, 1, 2, 1, 8, 4, 4, 2, 4, 4, 2, true},
     {8, 9, 13, 11, 12, 10, 44, 43, BOARD_PIN_NONE}
+#endif
 };
 constexpr BoardProfile S3_QUAD_PROFILE = {
     BoardProfileId::ESP32_S3_GENERIC, "esp32-s3", "ESP32-S3",
@@ -253,7 +300,14 @@ const BoardProfile& getEsp32S3Profile(bool octalPsram) {
 }
 
 const BoardProfile& getCompiledBoardProfile() {
-#if CHIP_IS_ESP32C6
+#if FASTBEE_BOARD_JC1060P470C
+    return Camera::Boards::Jc1060P470C::profile;
+#elif defined(FASTBEE_PROBE_WAVESHARE_KIT)
+    return FASTBEE_PROBE_WAVESHARE_KIT == 32511 ? Camera::Boards::WaveshareP4Touch7B::cameraKit
+                                              : Camera::Boards::WaveshareP4Touch7B::base;
+#elif FASTBEE_BOARD_HIWONDER_P4C5_CAM
+    return Camera::Boards::HiwonderP4C5Cam::profile;
+#elif CHIP_IS_ESP32C6
     return C6_DEVKIT_PROFILE;
 #elif CHIP_IS_ESP32C3
     return C3_PROFILE;
@@ -278,6 +332,16 @@ const BoardProfile& getCompiledBoardProfile() {
 }
 
 const BoardProfile& getBoardProfile(BoardProfileId id) {
+#if FASTBEE_BOARD_JC1060P470C
+    if (id == BoardProfileId::JC1060P470C) return Camera::Boards::Jc1060P470C::profile;
+#endif
+#ifdef FASTBEE_PROBE_WAVESHARE_KIT
+    if (id == BoardProfileId::WAVESHARE_P4_TOUCH_7B) return Camera::Boards::WaveshareP4Touch7B::base;
+    if (id == BoardProfileId::WAVESHARE_P4_TOUCH_7B_C) return Camera::Boards::WaveshareP4Touch7B::cameraKit;
+#endif
+#if FASTBEE_BOARD_HIWONDER_P4C5_CAM
+    if (id == BoardProfileId::HIWONDER_P4C5_CAM) return Camera::Boards::HiwonderP4C5Cam::profile;
+#endif
     if (id == BoardProfileId::ESP32_C3_GENERIC) return C3_PROFILE;
     if (id == BoardProfileId::ESP32_WROOM_GENERIC) return CLASSIC_WROOM_PROFILE;
     if (id == BoardProfileId::ESP32_WROVER_GENERIC) return CLASSIC_WROVER_PROFILE;

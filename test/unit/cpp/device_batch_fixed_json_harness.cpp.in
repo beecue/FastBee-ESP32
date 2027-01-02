@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <climits>
 #include <iostream>
+#include <mutex>
 
 @NETWORK_TYPES@
 
@@ -68,13 +69,14 @@ struct ConfigStorage {
     bool fail = false;
     std::vector<Capture> attempted;
     static ConfigStorage& getInstance() { static ConfigStorage value; return value; }
+    static std::recursive_mutex& transactionMutex() { static std::recursive_mutex mutex; return mutex; }
     bool loadJSONConfig(const char* path, JsonDocument& doc) {
         calls.push_back(std::string("load:") + path);
         return !LittleFS.readFail && !deserializeJson(doc, LittleFS.files[path]);
     }
     bool saveJSONConfig(const char* path, const JsonDocument& doc) {
         calls.push_back(std::string("save:") + path); attempted.push_back(capture(doc));
-        if (fail) return false;
+        if (fail || LittleFS.writeFail) return false;
         LittleFS.files[path] = documentBytes(doc); return true;
     }
 };
@@ -199,10 +201,41 @@ struct Result {
     bool developerCache = false;
     int level = 0;
 };
-static void equal(const Result& a, const Result& b) {
+static void equal(const Result& a, const Result& b, bool atomicDeveloper = false) {
     assert(a.status == b.status && a.response == b.response && a.document == b.document);
-    assert(a.attempted == b.attempted && a.files == b.files && a.calls == b.calls);
-    assert(a.allocations == b.allocations && a.count == b.count && a.failures == b.failures);
+    const bool atomicCommit = atomicDeveloper &&
+        std::find(b.calls.begin(), b.calls.end(), "save:" + std::string(DEVICE_CONFIG_FILE)) != b.calls.end();
+    if (!atomicCommit) {
+        assert(a.attempted == b.attempted && a.files == b.files && a.calls == b.calls);
+        assert(a.allocations == b.allocations && a.count == b.count && a.failures == b.failures);
+    } else {
+        assert(a.attempted.empty() && b.attempted.size() == 1);
+        auto aFiles = a.files; auto bFiles = b.files;
+        const bool aDevice = aFiles.count(DEVICE_CONFIG_FILE);
+        assert(aDevice == bFiles.count(DEVICE_CONFIG_FILE));
+        if (aDevice) {
+            JsonDocument expected; JsonDocument actual;
+            assert(!deserializeJson(expected, aFiles[DEVICE_CONFIG_FILE]));
+            assert(!deserializeJson(actual, b.attempted[0].bytes));
+            assert(expected.as<JsonVariantConst>() == actual.as<JsonVariantConst>());
+            aFiles.erase(DEVICE_CONFIG_FILE); bFiles.erase(DEVICE_CONFIG_FILE);
+        }
+        assert(aFiles == bFiles);
+        auto calls = b.calls;
+        auto save = std::find(calls.begin(), calls.end(), "save:" + std::string(DEVICE_CONFIG_FILE));
+        assert(save != calls.end()); calls.erase(save);
+        auto direct = a.calls;
+        auto openWrite = std::find(direct.begin(), direct.end(),
+            "open:" + std::string(DEVICE_CONFIG_FILE) + ":w");
+        assert(openWrite != direct.end()); direct.erase(openWrite);
+        while (std::count(direct.begin(), direct.end(), "close") >
+               std::count(calls.begin(), calls.end(), "close")) {
+            direct.erase(std::find(direct.begin(), direct.end(), "close"));
+        }
+        std::sort(direct.begin(), direct.end());
+        std::sort(calls.begin(), calls.end());
+        assert(direct == calls);
+    }
     assert(a.cache == b.cache && a.developerCache == b.developerCache && a.level == b.level);
 }
 template<class Device, class Batch>
@@ -308,12 +341,17 @@ static Result run(unsigned mode, unsigned scenario, size_t fault = SIZE_MAX, boo
 static size_t check(unsigned mode, unsigned scenario, bool faults) {
     const auto before = run<DeviceOracle, BatchOracle>(mode, scenario);
     const auto after = run<DeviceCurrent, BatchCurrent>(mode, scenario);
-    equal(before, after);
+    if (mode == 3 && scenario == 10) {
+        assert(before.status == 200 && after.status == 500);
+        assert(after.response == "Failed to save device config");
+        return 1;
+    }
+    equal(before, after, mode == 3);
     size_t cases = 1;
     if (faults) for (bool persistent : {false, true}) for (size_t index = 0; index <= before.count; ++index) {
         const auto a = run<DeviceOracle, BatchOracle>(mode, scenario, index, persistent);
         const auto b = run<DeviceCurrent, BatchCurrent>(mode, scenario, index, persistent);
-        equal(a, b); ++cases;
+        equal(a, b, mode == 3); ++cases;
     }
     return cases;
 }

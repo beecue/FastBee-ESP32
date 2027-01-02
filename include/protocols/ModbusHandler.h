@@ -18,6 +18,11 @@
 #include "core/MotorTravelInterlock.h"
 #include "core/UartPortLease.h"
 #include "core/ModbusOrdinaryControl.h"
+#if FASTBEE_MODBUS_SLAVE_ENABLE
+#include "core/ModbusUartBinding.h"
+#include "protocols/ModbusReadOnlySlave.h"
+#include <atomic>
+#endif
 
 // Modbus异常码
 enum ModbusException : uint8_t {
@@ -223,6 +228,9 @@ struct ModbusConfig {
     uint16_t interFrameDelay;
     String configFile;
     uint8_t transferType;     // 传输类型: 0=JSON, 1=透传(RAW HEX)
+#if FASTBEE_MODBUS_SLAVE_ENABLE
+    String slaveSourceRef;
+#endif
     // workMode 已移除：工作模式由外设执行模块的轮询触发器自动推导
     //   有 POLL_TRIGGER 规则 → 主动轮询模式 (workMode=1)
     //   无 POLL_TRIGGER 规则 → MQTT指令模式 (workMode=0)
@@ -230,7 +238,7 @@ struct ModbusConfig {
     
     // 默认构造函数
     ModbusConfig() 
-        : mode(MODBUS_SLAVE),
+        : mode(MODBUS_MASTER),
           slaveAddress(1), 
           baudRate(9600), 
           txPin(17), 
@@ -250,33 +258,27 @@ public:
     bool begin(const ModbusConfig& config);
     bool begin(const String& configPath = FileSystem::PROTOCOL_CONFIG_FILE);
     void end();
-    
+
     // 运行时处理
     void handle();
     String getStatus() const;
     void appendUartHardwareSnapshot(JsonObject out) const {
         FastBee::appendModbusUartHardwareSnapshot(out, modbusSerial, config.rxPin, config.txPin);
     }
-    bool isRunning() const { return isInitialized; }
-    
-    // 数据操作
-    bool writeData(uint16_t address, const String& data);
-    bool writeData(const String& address, const String& data);
-    
-    // Modbus功能码实现（从站模式）
-    bool readCoils(uint16_t startAddr, uint16_t quantity, uint8_t* data);
-    bool readDiscreteInputs(uint16_t startAddr, uint16_t quantity, uint8_t* data);
-    bool readHoldingRegisters(uint16_t startAddr, uint16_t quantity, uint16_t* data);
-    bool readInputRegisters(uint16_t startAddr, uint16_t quantity, uint16_t* data);
-    bool writeSingleCoil(uint16_t addr, bool value);
-    bool writeSingleRegister(uint16_t addr, uint16_t value);
-    bool writeMultipleCoils(uint16_t startAddr, uint16_t quantity, uint8_t* data);
-    bool writeMultipleRegisters(uint16_t startAddr, uint16_t quantity, uint16_t* data);
-    
+    bool isRunning() const {
+#if FASTBEE_MODBUS_SLAVE_ENABLE
+        if (config.mode == MODBUS_SLAVE && _slaveFault.load() != SlaveFault::None) return false;
+#endif
+        return isInitialized;
+    }
+
+#if FASTBEE_MODBUS_SLAVE_ENABLE
+    void appendSlaveStatus(JsonObject out) const;
+    bool canLeaveMaster() const;
+#endif
+
     // 回调设置
     void setDataCallback(std::function<void(uint8_t, const String&)> callback);
-    void setRegisterReadCallback(std::function<uint16_t(uint16_t)> callback);
-    void setRegisterWriteCallback(std::function<void(uint16_t, uint16_t)> callback);
 
     // 状态变化回调（SSE 推送用）
     typedef std::function<void(const String&)> StatusChangeCallback;
@@ -291,7 +293,7 @@ public:
     static void sanitizeConfig(ModbusConfig& config);
 
     // === Master模式公有接口 ===
-    void setMode(ModbusMode mode);
+    // Mode changes require a complete ProtocolManager restart and fresh lease.
     ModbusMode getMode() const { return config.mode; }
     // 工作模式：由轮询任务配置自动推导，不再作为存储字段
     // 有轮询任务(taskCount>0) → 1(主动轮询模式)，无轮询任务 → 0(MQTT指令模式)
@@ -493,9 +495,7 @@ private:
     
     // 回调函数
     std::function<void(uint8_t, const String&)> dataCallback;
-    std::function<uint16_t(uint16_t)> registerReadCallback;
-    std::function<void(uint16_t, uint16_t)> registerWriteCallback;
-    
+
     // 状态变化回调（SSE 推送用）
     StatusChangeCallback _statusChangeCallback;
     uint32_t _lastStatusHash;  // 用于检测状态变化
@@ -509,31 +509,18 @@ public:
     uint16_t calculateCRC(const uint8_t* data, size_t length);
 private:
     bool validateFrame(const uint8_t* frame, size_t length);
-    void processModbusFrame(const uint8_t* frame, uint8_t length);
-    void sendResponse(const uint8_t* data, uint8_t length);
     void setTransmitMode(bool transmit);
-    
-    // Slave模式FC处理函数
+
 #if FASTBEE_MODBUS_SLAVE_ENABLE
+    friend class ProtocolManager;
+    FastBee::ModbusUartBinding _protocolUart;
     void handleSlave();
-    // FC handler 通用辅助
-    bool parseSlaveRequest(const uint8_t* frame, uint8_t length, uint8_t fc,
-                           uint16_t maxAddr, uint16_t maxQty,
-                           uint16_t& startAddr, uint16_t& quantity);
-    void sendSlaveReadResponse(uint8_t fc, const uint8_t* data, uint8_t byteCount);
-    void sendSlaveWriteAck(uint8_t fc, uint16_t startAddr, uint16_t quantity);
-    // FC handlers
-    void handleReadCoils(const uint8_t* frame, uint8_t length);
-    void handleReadDiscreteInputs(const uint8_t* frame, uint8_t length);
-    void handleReadHoldingRegisters(const uint8_t* frame, uint8_t length);
-    void handleReadInputRegisters(const uint8_t* frame, uint8_t length);
-    void handleWriteSingleCoil(const uint8_t* frame, uint8_t length);
-    void handleWriteSingleRegister(const uint8_t* frame, uint8_t length);
-    void handleWriteMultipleCoils(const uint8_t* frame, uint8_t length);
-    void handleWriteMultipleRegisters(const uint8_t* frame, uint8_t length);
-    void sendExceptionResponse(uint8_t slaveAddr, uint8_t functionCode, uint8_t exceptionCode);
+    FastBee::RtuSlave::Sample readSlaveSample() const;
+    FastBee::RtuSlave::Receiver _slaveReceiver;
+    enum class SlaveFault : uint8_t { None, Unavailable, Receive, Transmit };
+    std::atomic<SlaveFault> _slaveFault{SlaveFault::None};
 #endif
-    
+
     // 一次性操作通用发送/接收辅助（提取自readRegistersOnce的通用逻辑）
     OneShotResult sendOneShotRequest(const uint8_t* request, size_t reqLen,
                                       uint8_t expectedSlaveAddr,
@@ -676,13 +663,6 @@ private:
     // 保护整个读取、切片与缓存更新阶段，而非只保护串口收发阶段。
     uint16_t _mergeReadBuf[Protocols::MODBUS_MAX_REGISTERS_PER_READ];
     
-#if FASTBEE_MODBUS_SLAVE_ENABLE
-    // 寄存器模拟存储（从站模式使用）
-    uint16_t holdingRegisters[100];
-    uint16_t inputRegisters[100];
-    uint8_t coils[20];
-    uint8_t discreteInputs[20];
-#endif
 };
 
 #endif

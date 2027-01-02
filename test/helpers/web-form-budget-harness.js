@@ -141,11 +141,18 @@ async function checkEvents() {
         const forced = app[method](true), forcedCall = calls.at(-1);
         assert.notEqual(normal, forced); assert.notEqual(normalCall, forcedCall); assert.equal(forcedCall.fresh, true);
         normalCall.resolve({success: true, data: [{id: 'normal'}]}); await normal;
+        assert.equal(app[key + 'Promise'], forced, 'an older response cannot clear the new request');
         forcedCall.resolve({success: true, data: [{id: 'forced'}]}); await forced;
         delete context.apiGetFresh;
         const fallback = app[method](true); assert.equal(calls.at(-1).fresh, false);
         calls.at(-1).resolve({success: false, data: [{id: 'rejected-data'}]});
         assert.equal((await fallback).length, 0, 'unsuccessful response data is not cached');
+        assert.equal(app[key][0].id, 'forced', 'a failed response does not replace a known good catalog');
+        const invalidated = app[method](true);
+        app._clearPeriphExecEventCatalogCache();
+        calls.at(-1).resolve({success: true, data: [{id: 'stale'}]});
+        await invalidated;
+        assert.equal(app[key], null, 'late completion cannot repopulate a cleared catalog');
         context.apiGetFresh = getter(true);
     }
     app._clearPeriphExecEventCatalogCache();
@@ -214,9 +221,12 @@ async function checkRefillAndBindings() {
     app._updateDisplayFields = () => displayed++;
     for (const id of ['close-peripheral-modal', 'cancel-peripheral-btn', 'close-gpio-modal', 'cancel-gpio-btn'])
         calls.find(item => item.id === id && item.event === 'click').callback();
-    for (const id of ['display-touch-backend', 'display-backend', 'display-driver', 'display-backlight'])
-        calls.find(item => item.id === id).callback();
-    assert.equal(closed, 4); assert.equal(displayed, 4);
+    for (const id of ['display-backend', 'display-driver']) {
+        const bindings = calls.filter(item => item.id === id && item.event === 'change');
+        assert.equal(bindings.length, 1, id);
+        bindings[0].callback();
+    }
+    assert.equal(closed, 4); assert.equal(displayed, 2);
     let ir = 0, rf = 0;
     app.initIrManage = () => ir++; app.initRfManage = () => rf++;
     app._initIrManagePanel(); app._initRfManagePanel();
@@ -224,6 +234,34 @@ async function checkRefillAndBindings() {
     lazy.forEach(item => item.callback()); assert.equal(ir, 1); assert.equal(rf, 1);
     delete context.ModuleLoader; app._initIrManagePanel(); app._initRfManagePanel();
     assert.equal(ir, 1); assert.equal(rf, 1); assert.equal(errors.length, 0);
+
+    // The lazy form owns these local controls. A second full refresh would overwrite edits.
+    assert.equal(calls.some(item => item.id === 'display-touch-backend' || item.id === 'display-backlight'), false);
+    load(context, 'web-src/modules/runtime/peripheral-save.js');
+    context.escapeHtml = String;
+    const touch = {value: 'none', options: [{value: 'none'}, {value: 'gt911'}]};
+    const light = {valueAsNumber: -1}, i2c = {}, pwm = {}, spi = {closest: () => null};
+    const group = input => ({classList: {toggle(name, hide) {
+        assert.equal(name, 'is-hidden'); input.hidden = hide;
+    }}, querySelectorAll: () => [input]});
+    const fields = {'display-driver': {value: 'st7789', options: [{value: 'st7789'}]},
+        'display-touch-backend': touch, 'display-backlight': light,
+        'display-touch-fields': group(i2c), 'display-backlight-fields': group(pwm), 'display-spi-frequency': spi};
+    context.document.getElementById = id => fields[id] || null;
+    app._periphTypeCatalog = [{value: 56, driverOptions: [{backend: 'spi_tft', driver: 'st7789'}],
+        touchOptions: [{backend: 'none'}, {backend: 'gt911', touchSpiFrequencyMin: 4000000}]}];
+    app._prepareDisplay();
+    const state = () => [i2c.hidden, i2c.disabled, pwm.hidden, pwm.disabled, spi.min];
+    assert.deepEqual(state(), [true, true, true, true, '1000000']);
+    touch.value = 'gt911'; touch.onchange();
+    assert.deepEqual(state(), [false, false, true, true, '4000000']);
+    light.valueAsNumber = 0; light.oninput();
+    assert.deepEqual(state(), [false, false, false, false, '4000000']);
+    touch.value = 'none'; touch.onchange();
+    assert.deepEqual(state(), [true, true, false, false, '1000000']);
+    light.valueAsNumber = NaN; light.oninput();
+    assert.deepEqual(state(), [true, true, true, true, '1000000']);
+    assert.equal(displayed, 2);
 }
 Promise.resolve().then(() => {
     if (process.argv[2] === 'types') return checkTypes();

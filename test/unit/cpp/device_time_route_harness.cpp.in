@@ -51,9 +51,13 @@ struct AsyncWebServerResponse { int code = 0; std::string body; };
 struct AsyncWebServerRequest {
     AsyncWebServerResponse response;
     unsigned sends = 0, begins = 0;
-    AsyncWebServerResponse* beginResponse(int code, const char* mime, const String& body) {
-        ++begins; assert(std::string(mime) == "application/json");
-        response.code = code; response.body = body.c_str(); return &response;
+};
+struct AsyncBasicResponse {
+    template<class Writer>
+    static AsyncWebServerResponse* fastbeeJson(size_t length, Writer write) {
+        String body;
+        assert(write(body) == length && body.length() == length);
+        return new AsyncWebServerResponse{200, body.c_str()};
     }
 };
 struct AsyncWebServer {
@@ -88,7 +92,16 @@ bool sendJsonFromPsramBuffer(AsyncWebServerRequest*, JsonDocument&, size_t) {
 bool checkLowMemory(AsyncWebServerRequest*, size_t) { return false; }
 bool checkResponseMemory(AsyncWebServerRequest*, size_t) { return false; }
 void sendWithClose(AsyncWebServerRequest* request, AsyncWebServerResponse* response) {
-    assert(response == &request->response); ++request->sends;
+    assert(response && response->code == 200);
+    request->response = std::move(*response);
+    delete response;
+    ++request->begins;
+    ++request->sends;
+}
+void finishSmallJson(AsyncWebServerRequest* request, AsyncWebServerResponse* response,
+                     bool documentFailed = false) {
+    if (documentFailed) sendJsonError(request, 503, "JSON document allocation failed", 5);
+    else sendWithClose(request, response);
 }
 @REAL_SENDER@
 }

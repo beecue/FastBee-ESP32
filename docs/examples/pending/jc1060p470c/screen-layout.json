@@ -1,0 +1,358 @@
+{
+  "schemaVersion": 1,
+  "displayRef": null,
+  "settings": {
+    "brightnessPercent": 40,
+    "idleSleepSeconds": 120,
+    "touchBeepEnabled": false,
+    "controlConfirmIdleSeconds": 60,
+    "homePageId": "jc-home",
+    "themeId": "dark",
+    "palette": {
+      "background": "#091827",
+      "card": "#142E43",
+      "text": "#F0F8FF",
+      "accent": "#5BDCCF"
+    },
+    "background": {
+      "presetId": "solid"
+    },
+    "allowSystemRestart": false,
+    "bottomNavPageIds": [
+      "jc-home",
+      "jc-monitor",
+      "jc-camera",
+      "jc-voice",
+      "jc-settings"
+    ]
+  },
+  "pages": [
+    {
+      "id": "jc-home",
+      "title": "中控首页",
+      "layoutId": "mixed-grid",
+      "layoutMode": "canvas",
+      "logicalWidth": 1024,
+      "logicalHeight": 600,
+      "rotation": 0,
+      "background": {
+        "presetId": "soft-gradient"
+      },
+      "cards": [
+        {
+          "id": "home-time",
+          "kind": "clock",
+          "visualType": "clock",
+          "title": "设备时间",
+          "precision": 0,
+          "rect": { "x": 16, "y": 16, "w": 488, "h": 320 },
+          "requireConfirmation": false,
+          "historyMode": "none",
+          "palette": {
+            "card": "#103845"
+          }
+        },
+        {
+          "id": "home-weather",
+          "kind": "weather",
+          "visualType": "weather",
+          "title": "本地天气",
+          "precision": 1,
+          "rect": { "x": 520, "y": 16, "w": 488, "h": 320 },
+          "requireConfirmation": false,
+          "historyMode": "none",
+          "palette": {
+            "card": "#1C3356",
+            "accent": "#95C7FF"
+          }
+        },
+        {
+          "id": "home-network",
+          "kind": "data",
+          "visualType": "status",
+          "title": "网络状态",
+          "precision": 0,
+          "rect": { "x": 16, "y": 352, "w": 320, "h": 232 },
+          "requireConfirmation": false,
+          "historyMode": "none",
+          "sourceRef": "system.network"
+        },
+        {
+          "id": "home-camera",
+          "kind": "page-link",
+          "visualType": "navigation",
+          "title": "本地画面",
+          "precision": 0,
+          "rect": { "x": 352, "y": 352, "w": 320, "h": 232 },
+          "requireConfirmation": false,
+          "historyMode": "none",
+          "pageId": "jc-camera",
+          "palette": {
+            "accent": "#88D7FF"
+          }
+        },
+        {
+          "id": "home-voice",
+          "kind": "page-link",
+          "visualType": "navigation",
+          "title": "录音与回放",
+          "precision": 0,
+          "rect": { "x": 688, "y": 352, "w": 320, "h": 232 },
+          "requireConfirmation": false,
+          "historyMode": "none",
+          "pageId": "jc-voice",
+          "palette": {
+            "accent": "#FFC783"
+          }
+        }
+      ]
+    },
+    {
+      "id": "jc-monitor",
+      "title": "工业监控",
+      "layoutId": "mixed-grid",
+      "layoutMode": "canvas",
+      "logicalWidth": 1024,
+      "logicalHeight": 600,
+      "rotation": 0,
+      "palette": {
+        "background": "#0B1724",
+        "card": "#14283C",
+        "accent": "#77CAFF"
+      },
+      "background": {
+        "presetId": "grid"
+      },
+      "cards": [
+        {
+          "id": "monitor-signal",
+          "kind": "data",
+          "visualType": "gauge",
+          "title": "无线信号",
+          "precision": 0,
+          "rect": { "x": 16, "y": 16, "w": 320, "h": 360 },
+          "requireConfirmation": false,
+          "historyMode": "none",
+          "sourceRef": "system.wifiRssi",
+          "unit": "dBm",
+          "rangeMin": -100,
+          "rangeMax": -30,
+          "highAt": -60,
+          "highColor": "#64E3A2"
+        },
+        {
+          "id": "monitor-trend",
+          "kind": "chart",
+          "visualType": "line",
+          "title": "信号趋势",
+          "precision": 0,
+          "rect": { "x": 352, "y": 16, "w": 656, "h": 360 },
+          "requireConfirmation": false,
+          "historyMode": "recent10",
+          "sourceRef": "system.wifiRssi",
+          "unit": "dBm"
+        },
+        {
+          "id": "monitor-network",
+          "kind": "data",
+          "visualType": "status",
+          "title": "联网状态",
+          "precision": 0,
+          "rect": { "x": 16, "y": 392, "w": 320, "h": 192 },
+          "requireConfirmation": false,
+          "historyMode": "none",
+          "sourceRef": "system.network"
+        },
+        {
+          "id": "monitor-memory",
+          "kind": "data",
+          "visualType": "value",
+          "title": "内部可用内存",
+          "precision": 0,
+          "rect": { "x": 352, "y": 392, "w": 320, "h": 192 },
+          "requireConfirmation": false,
+          "historyMode": "none",
+          "sourceRef": "system.freeHeap",
+          "unit": "B"
+        },
+        {
+          "id": "monitor-uptime",
+          "kind": "data",
+          "visualType": "value",
+          "title": "运行时间",
+          "precision": 0,
+          "rect": { "x": 688, "y": 392, "w": 320, "h": 192 },
+          "requireConfirmation": false,
+          "historyMode": "none",
+          "sourceRef": "system.uptime",
+          "unit": "s"
+        }
+      ]
+    },
+    {
+      "id": "jc-camera",
+      "title": "摄像头待接入",
+      "layoutId": "mixed-grid",
+      "layoutMode": "canvas",
+      "logicalWidth": 1024,
+      "logicalHeight": 600,
+      "rotation": 0,
+      "palette": {
+        "background": "#091C2B",
+        "card": "#113249",
+        "accent": "#88D7FF"
+      },
+      "pixelArt": "0000000000001C007F0041005D005500550055005D0041007F00000000000000",
+      "cards": [
+        {
+          "id": "camera-home",
+          "kind": "page-link",
+          "visualType": "navigation",
+          "title": "本地预览待接入",
+          "precision": 0,
+          "rect": { "x": 576, "y": 16, "w": 432, "h": 276 },
+          "requireConfirmation": false,
+          "historyMode": "none",
+          "pageId": "jc-home"
+        },
+        {
+          "id": "camera-memory",
+          "kind": "data",
+          "visualType": "value",
+          "title": "内部可用内存",
+          "precision": 0,
+          "rect": { "x": 576, "y": 308, "w": 432, "h": 276 },
+          "requireConfirmation": false,
+          "historyMode": "none",
+          "sourceRef": "system.freeHeap",
+          "unit": "B"
+        }
+      ]
+    },
+    {
+      "id": "jc-voice",
+      "title": "语音待接入",
+      "layoutId": "mixed-grid",
+      "layoutMode": "canvas",
+      "logicalWidth": 1024,
+      "logicalHeight": 600,
+      "rotation": 0,
+      "palette": {
+        "background": "#201921",
+        "card": "#342931",
+        "accent": "#FFC783",
+        "text": "#FFF3E7"
+      },
+      "pixelArt": "0000000008001C001C001C001C005D004900410022001C0008001C0000000000",
+      "cards": [
+        {
+          "id": "voice-home",
+          "kind": "page-link",
+          "visualType": "navigation",
+          "title": "本地录放待接入",
+          "precision": 0,
+          "rect": { "x": 576, "y": 16, "w": 432, "h": 276 },
+          "requireConfirmation": false,
+          "historyMode": "none",
+          "pageId": "jc-home"
+        },
+        {
+          "id": "voice-network",
+          "kind": "data",
+          "visualType": "status",
+          "title": "网络状态",
+          "precision": 0,
+          "rect": { "x": 576, "y": 308, "w": 432, "h": 276 },
+          "requireConfirmation": false,
+          "historyMode": "none",
+          "sourceRef": "system.network"
+        }
+      ]
+    },
+    {
+      "id": "jc-settings",
+      "title": "系统设置",
+      "layoutId": "mixed-grid",
+      "layoutMode": "canvas",
+      "logicalWidth": 1024,
+      "logicalHeight": 600,
+      "rotation": 0,
+      "palette": {
+        "background": "#0E1A24",
+        "card": "#1A3041",
+        "accent": "#5BDCCF"
+      },
+      "cards": [
+        {
+          "id": "settings-brightness",
+          "kind": "system",
+          "visualType": "slider",
+          "title": "屏幕亮度",
+          "precision": 0,
+          "rect": { "x": 16, "y": 16, "w": 488, "h": 184 },
+          "requireConfirmation": false,
+          "historyMode": "none",
+          "systemActionId": "brightness",
+          "actionValue": 40
+        },
+        {
+          "id": "settings-sleep",
+          "kind": "system",
+          "visualType": "select",
+          "title": "自动息屏",
+          "precision": 0,
+          "rect": { "x": 16, "y": 216, "w": 488, "h": 184 },
+          "requireConfirmation": false,
+          "historyMode": "none",
+          "systemActionId": "sleep-time"
+        },
+        {
+          "id": "settings-confirm",
+          "kind": "system",
+          "visualType": "select",
+          "title": "操作确认间隔",
+          "precision": 0,
+          "rect": { "x": 16, "y": 416, "w": 488, "h": 168 },
+          "requireConfirmation": false,
+          "historyMode": "none",
+          "systemActionId": "confirm-idle"
+        },
+        {
+          "id": "settings-network",
+          "kind": "data",
+          "visualType": "status",
+          "title": "网络状态",
+          "precision": 0,
+          "rect": { "x": 520, "y": 16, "w": 488, "h": 184 },
+          "requireConfirmation": false,
+          "historyMode": "none",
+          "sourceRef": "system.network"
+        },
+        {
+          "id": "settings-memory",
+          "kind": "data",
+          "visualType": "value",
+          "title": "内部可用内存",
+          "precision": 0,
+          "rect": { "x": 520, "y": 216, "w": 488, "h": 184 },
+          "requireConfirmation": false,
+          "historyMode": "none",
+          "sourceRef": "system.freeHeap",
+          "unit": "B"
+        },
+        {
+          "id": "settings-uptime",
+          "kind": "data",
+          "visualType": "value",
+          "title": "运行时间",
+          "precision": 0,
+          "rect": { "x": 520, "y": 416, "w": 488, "h": 168 },
+          "requireConfirmation": false,
+          "historyMode": "none",
+          "sourceRef": "system.uptime",
+          "unit": "s"
+        }
+      ]
+    }
+  ]
+}

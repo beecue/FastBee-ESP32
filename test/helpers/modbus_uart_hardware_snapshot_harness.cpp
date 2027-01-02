@@ -52,6 +52,16 @@ GpioMock& GPIO = gpioStorage;
 struct Signals { struct { int signal; } pins[2]; };
 const Signals uart_periph_signal[3] = {{{{14},{15}}}, {{{17},{18}}}, {{{198},{199}}}};
 gpio_io_config_t pins[49];
+#define FASTBEE_BOARD_OSPTEK_4PRO 1
+constexpr int GPIO_PULLUP_ONLY = 0;
+int pullWrites = 0, pullError = 0;
+esp_err_t gpio_set_pull_mode(gpio_num_t pin, int mode) {
+    assert(pin == 45 && mode == GPIO_PULLUP_ONLY);
+    ++pullWrites;
+    if (pullError) return pullError;
+    pins[pin].pu = true; pins[pin].pd = false;
+    return ESP_OK;
+}
 int modeWrites = 0;
 void gpio_ll_output_disable(GpioMock*, uint32_t pin) { ++modeWrites; pins[pin].oe = false; }
 void gpio_ll_set_output_enable_ctrl(GpioMock*, uint8_t pin, bool peripheral, bool inverted) {
@@ -162,6 +172,15 @@ int main() {
     pins[16].oe = true; pins[16].fun_sel = 2;
     assert(FastBee::configureModbusReceiveOnlyPin(16, 17));
     assert(!pins[16].oe && pins[16].fun_sel == 2);
+    assert(!pullWrites);
+    pins[45].pd = true;
+    pins[45].oe = true;
+    pins[13].oe = true;
+    assert(FastBee::configureModbusReceiveOnlyPin(45, 13));
+    assert(pullWrites == 1 && pins[45].pu && !pins[45].pd && !pins[45].oe && pins[45].ie && pins[13].oe);
+    pullError = 1;
+    assert(!FastBee::configureModbusReceiveOnlyPin(45, 13));
+    assert(pullWrites == 2 && !pins[45].oe);
 #endif
     assert(doc["schemaVersion"] == 1 && doc["sampledAtMs"] == 1234);
     return 0;

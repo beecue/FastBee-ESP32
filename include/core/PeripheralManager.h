@@ -3,6 +3,7 @@
 
 #include <Arduino.h>
 #include <map>
+#include <memory>
 #include <vector>
 #include <functional>
 #include <LittleFS.h>
@@ -12,6 +13,9 @@
 #include "core/ModbusOrdinaryControl.h"
 #include "core/DisplayOutputTypes.h"
 #include "core/FeatureFlags.h"
+#if FASTBEE_MODBUS_SLAVE_ENABLE
+#include "core/ModbusUartBinding.h"
+#endif
 #include "core/CheckedActionTimer.h"
 #include <freertos/semphr.h>
 #include <freertos/queue.h>
@@ -33,10 +37,10 @@ namespace FastBee { struct PreflightContext; struct PreflightResult; }
 // 外设容器静态池参数（T1：根治 std::map 节点堆碎片）
 //   - BlockSize 256: 容纳 _Rb_tree_node<pair<const String, PeripheralConfig>>(~200B) 与
 //                     _Rb_tree_node<pair<const String, PeripheralRuntimeState>>(~120B)
-//   - BlockCount 32: 覆盖 ~16 个外设×2 容器，冷启动预分配 8KB DRAM
+//   - BlockCount 32: 覆盖 ~16 个外设×2 容器，首次业务分配时创建 8KB backing
 //   - 池耗尽会优雅回退 ::malloc（不限制外设上限）
 static constexpr size_t PERIPH_NODE_BLOCK_SIZE  = 256;
-static constexpr size_t PERIPH_NODE_BLOCK_COUNT = 32;
+static constexpr size_t PERIPH_NODE_BLOCK_COUNT = FASTBEE_PERIPH_NODE_BLOCK_COUNT;
 
 using PeripheralMapAllocator = FastBee::PooledAllocator<
     std::pair<const String, PeripheralConfig>,
@@ -68,8 +72,25 @@ struct AnalogReadSample {
     uint16_t raw = 0;
     uint8_t pin = 255, signalMode = 0, decimalPlaces = 0;
     float value = NAN, pinVoltage = NAN, calculatedCurrentMa = NAN;
+    uint64_t sampledAtMs = 0;
     AnalogInputQuality quality = AnalogInputQuality::READ_FAILED;
 };
+struct DigitalReadSample {
+    GPIOState state = GPIOState::STATE_UNDEFINED;
+    uint32_t sampledAtMs = 0;
+    uint32_t ageMs = 0;
+    bool valueValid = false;
+};
+inline DigitalReadSample makeDigitalReadSample(GPIOState state, uint32_t sampledAtMs, uint32_t capturedAtMs) {
+    DigitalReadSample sample;
+    sample.state = state;
+    sample.valueValid = state == GPIOState::STATE_LOW || state == GPIOState::STATE_HIGH;
+    if (sample.valueValid) {
+        sample.sampledAtMs = sampledAtMs;
+        sample.ageMs = capturedAtMs - sampledAtMs;
+    }
+    return sample;
+}
 class PeripheralManager {
 public:
     static PeripheralManager& getInstance();
@@ -120,6 +141,11 @@ public:
     const PeripheralConfig* getPeripheral(const String& id) const;
     bool getPeripheralSnapshot(const String& id, PeripheralConfig& snapshot,
                                uint32_t* sensorConfigVersion = nullptr) const;
+#if FASTBEE_MODBUS_SLAVE_ENABLE
+    bool bindModbusUartSnapshot(const String& id, PeripheralConfig& snapshot,
+                                FastBee::ModbusUartBinding& binding) const;
+    bool retireModbusSubDevices();
+#endif
     // Configuration review identity, valid only within this boot. Zero refuses
     // activation after lock failure or counter exhaustion; never wraps/reuses.
     uint64_t getConfigurationReviewVersion() const;
@@ -158,6 +184,13 @@ public:
     PeripheralStatus getPeripheralStatus(const String& id) const;
     PeripheralRuntimeState* getRuntimeState(const String& id);
     bool getRuntimeStateSnapshot(const String& id, PeripheralRuntimeState& snapshot) const;
+#if FASTBEE_ENABLE_IMU_ICM42670P
+    bool isRisingInterruptReadyByCStr(const char* id);
+#endif
+#if FASTBEE_ENABLE_ROBOT_BATTERY && FASTBEE_ENABLE_I2C_SENSORS
+    // Check the sensor and its current parent atomically without copying either ID.
+    bool isI2cSensorReady(const String& id);
+#endif
 
     // ========== 硬件初始化 ==========
 
@@ -190,6 +223,11 @@ public:
     // Nonzero only for a currently owned generic UART hardware initialization.
     uint32_t getUartReceiveGeneration(const String& id) const;
     bool isUartEventOriginCurrent(const FastBee::UartEventOrigin& origin) const;
+#if FASTBEE_ENABLE_UART_FRAMES
+    void pollUartFrameReceiver(bool suspend);
+    bool readUartFrame(const String& id, uint32_t epoch, FastBee::UartFrames::Sample& sample);
+    bool sendUartFrame(const String& id, uint32_t epoch, const String& literal);
+#endif
     TwoWire* getManagedI2cWire(const String& id);
     bool resolveI2cConfig(const PeripheralConfig& config, uint8_t& sda, uint8_t& scl,
                           uint32_t& frequency, String& errorMsg) const;
@@ -208,9 +246,9 @@ public:
     bool configurePin(uint8_t pin, PeripheralType type);
     bool configurePin(const PeripheralConfig& config);
 
-    // 读取GPIO状态
+    // 读取GPIO状态；可选输出实际成功采样的设备 millis() 时间。
     GPIOState readPin(uint8_t pin);
-    GPIOState readPin(const String& peripheralId);
+    GPIOState readPin(const String& peripheralId, uint32_t* sampledAtMs = nullptr);
 
     // 写入GPIO状态
     bool writePin(uint8_t pin, GPIOState state);
@@ -220,7 +258,7 @@ public:
     // 避免 String(periphId) 临时对象反复堆分配。
     // 普通 GPIO DI/DO/AI 快路径完全无堆操作；Modbus/雷达/编码器等
     // 特例外设内部回退一次 String 构造后委托原实现。
-    GPIOState readPinByCStr(const char* peripheralId);
+    GPIOState readPinByCStr(const char* peripheralId, uint32_t* sampledAtMs = nullptr);
     bool writePinByCStr(const char* peripheralId, GPIOState state);
     uint16_t readAnalogByCStr(const char* peripheralId);
     bool readAnalogSample(const String& peripheralId, AnalogReadSample& sample);
@@ -280,6 +318,9 @@ public:
     bool prepareConfigurationImport(JsonDocument& document,
         std::vector<PeripheralConfig>& candidates, const FastBee::PreflightContext& context,
         FastBee::PreflightResult& result, String& error);
+    bool prepareConfigurationImportFile(const char* path,
+        std::vector<PeripheralConfig>& candidates, const FastBee::PreflightContext& context,
+        std::unique_ptr<FastBee::PreflightResult>& result, String& error);
     bool commitConfigurationImport(JsonDocument& document, uint64_t expectedVersion, String& error);
 
     // ========== 系统状态 ==========
@@ -556,9 +597,13 @@ private:
     SemaphoreHandle_t _mutex = nullptr;
     uint64_t _configurationReviewVersion = 1; // Access only under _mutex.
     bool _configurationImportPending = false;
+    bool _configurationReadOnly = false;
 
     // 外设存储（T1：使用静态池 allocator，节点不再碎片化系统堆）
     PeripheralMap   peripherals;
+#if FASTBEE_MODBUS_SLAVE_ENABLE
+    bool modbusUartFrozenLocked(const String& id) const;
+#endif
     RuntimeStateMap runtimeStates;
     size_t _memorySuspendedCount = 0;
     // Protected by _mutex. Screen start waits outside this mutex; mutations
@@ -598,6 +643,13 @@ private:
              FastBee::SmallNodeAllocator<std::pair<const String, uint8_t>>> uartPortById;
     FastBee::UartPortLease uartPortLeases[FastBee::UartPortLease::PORT_COUNT];
     FastBee::UartReceiveGeneration uartReceiveGenerations;
+#if FASTBEE_ENABLE_UART_FRAMES
+    FastBee::UartFrames::Receiver uartFrameReceiver;
+    uint64_t uartFrameLastPoll = 0;
+#if FASTBEE_ENABLE_LORA_UART
+    FastBee::UartFrames::BatchFence uartFrameBatches;
+#endif
+#endif
 
     // Fixed ISR storage. The argument is an immutable generation token, never
     // a slot pointer that a late callback could mistake for a replacement.
@@ -636,6 +688,10 @@ private:
 
     // 内部方法
     bool validateConfig(const PeripheralConfig& config, String& errorMsg, bool checkRunningGraph = true) const;
+    bool appendConfigurationImportEntry(JsonVariant entry,
+        std::vector<PeripheralConfig>& candidates, String& error);
+    bool finalizeConfigurationImport(std::vector<PeripheralConfig>& candidates,
+        const FastBee::PreflightContext& context, FastBee::PreflightResult& result, String& error);
     bool setupHardware(const PeripheralConfig& config);
     bool setupSpiHardware(const PeripheralConfig& config);
     bool teardownSpiHardware(const PeripheralConfig& config);
@@ -670,6 +726,12 @@ private:
     bool setupPWMPin(const PeripheralConfig& config);
     bool attachManagedLedc(const String& id, uint8_t pin, uint32_t frequency,
                            uint8_t resolution, uint8_t channel, bool commandScript = false);
+#if FASTBEE_ENABLE_PID_CONTROL || FASTBEE_ENABLE_CHASSIS
+    // Hold the PM mutex through the write. Only an explicit zero-output
+    // cleanup may retry a retained lease after an unconfirmed detach.
+    bool managedLedcWritable(const String& id, uint8_t pin, uint8_t channel,
+                             bool commandScript = false, bool releasing = false) const;
+#endif
     bool detachManagedLedc(const String& id, uint8_t pin, bool commandScript = false);
     bool setupServoPin(const PeripheralConfig& config);
     bool attachServoSignal(const PeripheralConfig& config);

@@ -6,6 +6,17 @@
 namespace FastBee {
 namespace Screen {
 
+// Physical PWM capability stays with the display backend. Only the fixed
+// OSPTEK RGB panel can additionally dim the rendered image in software.
+template <typename DisplayCaps>
+inline bool screenBrightnessAdjustable(const DisplayCaps& caps) {
+#if FASTBEE_BOARD_OSPTEK_4PRO
+    return caps.brightness;
+#else
+    return caps.brightnessContinuous;
+#endif
+}
+
 template <typename Card> const char* screenMotorStartBlockReason(const Card& card, bool) {
     if (card.pending) return "未启动：请等待指令完成";
     if (card.motorSpeedDirty || card.motorPulseDirty) return "未启动：请先应用修改后的参数";
@@ -55,7 +66,8 @@ struct ScreenMotorLayout {
     ScreenPixelRect bounds;
     static constexpr int commandHeight = 64;
     bool valid() const { return bounds.w >= 240 && bounds.h >= 280; }
-    int rowHeight() const { return (bounds.h - commandHeight - 76) / 2; }
+    int footerHeight() const { return bounds.h >= 340 && bounds.w >= 360 ? 30 : 18; }
+    int rowHeight() const { return (bounds.h - commandHeight - footerHeight() - 58) / 2; }
     ScreenPixelRect parameter(unsigned row) const {
         return {static_cast<int16_t>(bounds.x + 12),
                 static_cast<int16_t>(bounds.y + 56 + row * rowHeight()),
@@ -71,7 +83,7 @@ struct ScreenMotorLayout {
     ScreenPixelRect command(unsigned column) const {
         const int width = (bounds.w - 44) / 3;
         return {static_cast<int16_t>(bounds.x + 12 + column * (width + 10)),
-                static_cast<int16_t>(bounds.y + bounds.h - commandHeight - 18),
+                static_cast<int16_t>(bounds.y + bounds.h - commandHeight - footerHeight()),
                 static_cast<int16_t>(width), commandHeight};
     }
     ScreenPixelRect direction(unsigned column) const { return command(column * 2); }

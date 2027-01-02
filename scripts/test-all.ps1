@@ -1,24 +1,13 @@
 ﻿# FastBee 统一测试矩阵入口。
-# 默认 Checks=static,native,build；build 阶段与 CI（.github/workflows/ci.yml
-# firmware-build）同口径：每个环境依次执行 pio run、pio run --target buildfs
-# 和 node scripts/test-build-artifacts.js --env=<env> --current-build 产物校验。
-# 需要只编译固件的快路径时传 -SkipFs，跳过 LittleFS 构建与产物校验。
+# 默认使用 ESP-IDF 构建并校验同源 PIO 对照。-Framework pio 可显式回退。
+# -SkipFs 只适用于 PIO 回退入口。
+# 日常抽测容量两端。-AllEnvironments 或 artifacts 默认覆盖发布矩阵，显式 -Environments 优先。
 [CmdletBinding()]
 param(
     [ValidateSet("doctor", "static", "native", "build", "artifacts", "device-smoke", "device-soak", "browser-quick", "browser", "all")]
     [string[]]$Checks = @("static", "native", "build"),
 
-    [string[]]$Environments = @(
-        "esp32-F4R0",
-        "esp32-F8R0",
-        "esp32-F8R8",
-        "esp32c3-F4R0",
-        "esp32c6-F4R0",
-        "esp32c6-F8R0",
-        "esp32s3-F8R0",
-        "esp32s3-F8R8",
-        "esp32s3-F16R8"
-    ),
+    [string[]]$Environments = @("esp32-F4R0", "esp32s3-F16R8"),
 
     [string]$BaseUrl = "",
     [string]$Port = "",
@@ -53,7 +42,10 @@ param(
     [switch]$SkipFs,
     [string]$DeviceSerial = "",
     [switch]$BrowserHeaded,
-    [switch]$ContinueOnError
+    [switch]$ContinueOnError,
+    [ValidateSet("idf", "pio")]
+    [string]$Framework = "idf",
+    [switch]$AllEnvironments
 )
 
 $ErrorActionPreference = "Stop"
@@ -75,6 +67,31 @@ if (-not $IsWin) {
 
 if ($Checks -contains "all") {
     $Checks = @("doctor", "static", "native", "build", "artifacts", "device-smoke", "device-soak", "browser-quick")
+}
+if ($SkipFs -and $Framework -ne "pio") { throw "-SkipFs requires -Framework pio" }
+
+[string[]]$ReleaseEnvironments = @(
+    "esp32-F4R0",
+    "esp32-F8R0",
+    "esp32-F8R8",
+    "esp32c3-F4R0",
+    "esp32c6-F4R0",
+    "esp32c6-F8R0",
+    "esp32s3-F8R0",
+    "esp32s3-F8R8",
+    "esp32s3-F16R0",
+    "esp32s3-F16R8"
+)
+if ($script:RootBoundParameters.ContainsKey("Environments")) {
+    # powershell -File 会把逗号分隔的环境列表作为一个字符串传入。
+    $Environments = @($Environments -split "," | Select-Object -Unique)
+} elseif ($AllEnvironments -or $Checks -contains "artifacts") {
+    $Environments = $ReleaseEnvironments
+}
+if (!$Environments) { throw "Missing firmware environment" }
+foreach ($envName in $Environments) {
+    # 旧专版名和待验目标不可折叠为同容量的通用构建。
+    if ($envName -cnotin $ReleaseEnvironments) { throw "Unknown or unapproved firmware environment: $envName" }
 }
 
 $Results = @()
@@ -169,6 +186,15 @@ function Get-NativeToolchainBinCandidates {
 
 function Ensure-NativeToolchainPath {
     if ((Test-CommandAvailable "gcc") -and (Test-CommandAvailable "g++")) {
+        $gccBin = Split-Path -Parent (Get-Command "gcc").Source
+        $gppBin = Split-Path -Parent (Get-Command "g++").Source
+        if ($gccBin -eq $gppBin) {
+            $pathParts = $env:Path -split [System.IO.Path]::PathSeparator
+            if ($pathParts.Count -eq 0 -or $pathParts[0] -ne $gccBin) {
+                $env:Path = "$gccBin$([System.IO.Path]::PathSeparator)$env:Path"
+            }
+            Write-Host "Using native toolchain: $gccBin" -ForegroundColor DarkCyan
+        }
         return
     }
 
@@ -311,6 +337,10 @@ function Invoke-NativeTests {
 }
 
 function Invoke-BuildMatrix {
+    if ($Framework -eq "idf") {
+        Invoke-External (@("node", (Join-Path "scripts" "run-firmware-tests.js"), "--framework=idf") + $Environments)
+        return
+    }
     # C8: pre-flight penv platformio core pin check (scripts/platformio-core-pin.json)
     Assert-PioCoreVersion
     # Build environments one by one to avoid long-running timeout. Keep local
@@ -318,13 +348,12 @@ function Invoke-BuildMatrix {
     # validates the current build artifacts (ci.yml firmware-build). -SkipFs
     # restores the fast firmware-only path.
     foreach ($envName in $Environments) {
-        $args = @("pio", "run", "-e", $envName, "--silent")
-        Invoke-External $args
+        Invoke-External @("pio", "run", "-e", $envName, "--silent")
         if ($SkipFs) {
             continue
         }
         Invoke-External @("pio", "run", "-e", $envName, "--target", "buildfs", "--silent")
-        Invoke-External @("node", (Join-Path "scripts" "test-build-artifacts.js"), "--env=$envName", "--current-build")
+        Invoke-External @("node", (Join-Path "scripts" "test-build-artifacts.js"), "--env=$envName", "--current-build", "--framework=pio")
     }
 }
 
@@ -332,83 +361,81 @@ function Invoke-ArtifactMatrix {
     $scriptPath = Join-Path (Join-Path $ProjectDir "scripts") "build-all-artifacts.ps1"
     $params = @{
         Environments = $Environments
+        Framework = $Framework
     }
     if ($CleanArtifacts) {
         $params.CleanOutput = $true
     }
-    if ($SkipBuildForArtifacts) {
+    if ($SkipBuildForArtifacts -or ($Framework -eq "idf" -and $Checks -contains "build")) {
         $params.SkipBuild = $true
     }
 
     $switches = @()
     if ($CleanArtifacts) { $switches += "-CleanOutput" }
-    if ($SkipBuildForArtifacts) { $switches += "-SkipBuild" }
+    if ($params.SkipBuild) { $switches += "-SkipBuild" }
+    $switches += "-Framework $Framework"
     $execPolicyArg = if ($IsWin) { "-ExecutionPolicy Bypass " } else { "" }
     Write-Host "${psExe} ${execPolicyArg}-File $(Join-Path scripts build-all-artifacts.ps1) -Environments $($Environments -join ',') $($switches -join ' ')" -ForegroundColor DarkCyan
     & $scriptPath @params
-}
-
-function Invoke-DeviceSmoke {
-    $args = @($psExe)
-    if ($IsWin) { $args += @("-ExecutionPolicy", "Bypass") }
-    $args += @(
-        "-File", (Join-Path "scripts" "smoke-test-device.ps1"),
-        "-BaseUrl", $BaseUrl,
-        "-Profile", $DeviceProfile,
-        "-Username", $Username,
-        "-Password", $Password,
-        "-TimeoutSec", [string]$TimeoutSec,
-        "-RetryCount", [string]$RetryCount,
-        "-DelayMs", [string]$DelayMs
-    )
-    if ($RequireNetworkConnected) { $args += "-RequireNetworkConnected" }
-    if ($RequireMqttConnected) { $args += "-RequireMqttConnected" }
-    Invoke-External $args
-}
-
-function Add-BoundExternalArgument {
-    param(
-        [ref]$Arguments,
-        [string]$ParameterName,
-        [object]$Value
-    )
-
-    if ($script:RootBoundParameters.ContainsKey($ParameterName)) {
-        $Arguments.Value += @("-$ParameterName", [string]$Value)
+    if ($LASTEXITCODE -ne 0) {
+        throw "Artifact build failed with exit code $LASTEXITCODE"
     }
 }
 
-function Invoke-DeviceSoak {
-    $reportPath = Join-Path $ReportDir ("soak-{0}-{1}.csv" -f $DeviceProfile, (Get-Date -Format "yyyyMMdd-HHmmss"))
-    $args = @($psExe)
-    if ($IsWin) { $args += @("-ExecutionPolicy", "Bypass") }
-    $args += @(
-        "-File", (Join-Path "scripts" "soak-test-device.ps1"),
-        "-BaseUrl", $BaseUrl,
-        "-Profile", $DeviceProfile,
-        "-Username", $Username,
-        "-Password", $Password,
-        "-Rounds", [string]$SoakRounds,
-        "-TimeoutSec", [string]$TimeoutSec,
-        "-RetryCount", [string]$RetryCount,
-        "-DelayMs", [string]$DelayMs,
-        "-StabilityPreset", $StabilityPreset,
-        "-ReportPath", $reportPath
-    )
-    Add-BoundExternalArgument -Arguments ([ref]$args) -ParameterName "MaxFailureRatePercent" -Value $MaxFailureRatePercent
-    Add-BoundExternalArgument -Arguments ([ref]$args) -ParameterName "MaxP95LatencyMs" -Value $MaxP95LatencyMs
-    Add-BoundExternalArgument -Arguments ([ref]$args) -ParameterName "MaxConsecutiveFailures" -Value $MaxConsecutiveFailures
-    Add-BoundExternalArgument -Arguments ([ref]$args) -ParameterName "MaxEndpointFailureRatePercent" -Value $MaxEndpointFailureRatePercent
-    Add-BoundExternalArgument -Arguments ([ref]$args) -ParameterName "MaxUptimeResetCount" -Value $MaxUptimeResetCount
-    Add-BoundExternalArgument -Arguments ([ref]$args) -ParameterName "MinHeapFreeBytes" -Value $MinHeapFreeBytes
-    Add-BoundExternalArgument -Arguments ([ref]$args) -ParameterName "MinHeapMaxAllocBytes" -Value $MinHeapMaxAllocBytes
-    Add-BoundExternalArgument -Arguments ([ref]$args) -ParameterName "MaxHeapFreeDropBytes" -Value $MaxHeapFreeDropBytes
-    Add-BoundExternalArgument -Arguments ([ref]$args) -ParameterName "MaxHeapMaxAllocDropBytes" -Value $MaxHeapMaxAllocDropBytes
-    Add-BoundExternalArgument -Arguments ([ref]$args) -ParameterName "MinPsramFreeBytes" -Value $MinPsramFreeBytes
-    Add-BoundExternalArgument -Arguments ([ref]$args) -ParameterName "MaxPsramFreeDropBytes" -Value $MaxPsramFreeDropBytes
-    if ($RequireNetworkConnected) { $args += "-RequireNetworkConnected" }
-    if ($RequireMqttConnected) { $args += "-RequireMqttConnected" }
-    Invoke-External $args
+function Protect-DeviceCheckMessage {
+    param([string]$Message)
+    if ($Password) { $Message = $Message.Replace($Password, "[redacted]") }
+    return $Message
+}
+
+function Invoke-DeviceCheck {
+    param([ValidateSet("smoke", "soak")][string]$Kind)
+
+    # 用脚本作用域隔离结果，凭据只通过内存中的参数表传递。
+    $scriptPath = Join-Path $PSScriptRoot "$Kind-test-device.ps1"
+    $options = @{
+        BaseUrl = $BaseUrl
+        Profile = $DeviceProfile
+        Username = $Username
+        Password = $Password
+        TimeoutSec = $TimeoutSec
+        RetryCount = $RetryCount
+        DelayMs = $DelayMs
+    }
+    if ($RequireNetworkConnected) { $options.RequireNetworkConnected = $true }
+    if ($RequireMqttConnected) { $options.RequireMqttConnected = $true }
+    if ($Kind -eq "soak") {
+        $options.Rounds = $SoakRounds
+        $options.StabilityPreset = $StabilityPreset
+        $options.ReportPath = Join-Path $ReportDir ("soak-{0}-{1}.csv" -f $DeviceProfile, (Get-Date -Format "yyyyMMdd-HHmmss"))
+        # 只传显式覆盖值，避免默认的 0 覆盖 release 预设。
+        foreach ($name in @(
+            "MaxFailureRatePercent", "MaxP95LatencyMs", "MaxConsecutiveFailures",
+            "MaxEndpointFailureRatePercent", "MaxUptimeResetCount", "MinHeapFreeBytes",
+            "MinHeapMaxAllocBytes", "MaxHeapFreeDropBytes", "MaxHeapMaxAllocDropBytes",
+            "MinPsramFreeBytes", "MaxPsramFreeDropBytes"
+        )) {
+            if ($script:RootBoundParameters.ContainsKey($name)) {
+                $options[$name] = $script:RootBoundParameters[$name]
+            }
+        }
+    }
+
+    # 子脚本可能抛出异常或显式 exit。不可沿用之前构建命令的退出码。
+    $previousExitCode = $global:LASTEXITCODE
+    try {
+        $global:LASTEXITCODE = 0
+        & $scriptPath @options *>&1 | Out-String -Stream -Width 4096 | ForEach-Object {
+            Write-Host (Protect-DeviceCheckMessage $_)
+        }
+        if ($global:LASTEXITCODE -ne 0) {
+            throw "Device $Kind check exited with code $global:LASTEXITCODE"
+        }
+    } catch {
+        throw (Protect-DeviceCheckMessage $_.Exception.Message)
+    } finally {
+        $global:LASTEXITCODE = $previousExitCode
+    }
 }
 
 function Invoke-BrowserQuick {
@@ -486,11 +513,11 @@ if ($Checks -contains "artifacts") {
 }
 if ($Checks -contains "device-smoke") {
     Assert-DeviceTarget -CheckName "device-smoke"
-    Invoke-TestStep -Name "device-smoke" -Action { Invoke-DeviceSmoke }
+    Invoke-TestStep -Name "device-smoke" -Action { Invoke-DeviceCheck -Kind smoke }
 }
 if ($Checks -contains "device-soak") {
     Assert-DeviceTarget -CheckName "device-soak"
-    Invoke-TestStep -Name "device-soak" -Action { Invoke-DeviceSoak }
+    Invoke-TestStep -Name "device-soak" -Action { Invoke-DeviceCheck -Kind soak }
 }
 if ($Checks -contains "browser-quick") {
     Assert-DeviceTarget -CheckName "browser-quick"

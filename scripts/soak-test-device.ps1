@@ -289,6 +289,7 @@ function Test-CheckSemantics {
     $data = Get-ObjectValue -Object $Response -Name "data"
 
     switch ($Name) {
+        "voice-rule-draft" { return (Test-VoiceDraftResponse -Data $data) }
         "system-status" {
             if ($null -eq $data) { return "missing data" }
             if ([string]::IsNullOrWhiteSpace([string](Get-ObjectValue -Object $data -Name "status"))) {

@@ -1,7 +1,238 @@
 {
   "version": 3,
-  "description": "Device API smoke/soak checks shared by smoke-test-device.ps1 and soak-test-device.ps1.",
+  "description": "Device API smoke/soak checks shared by smoke-test-device.ps1 and soak-test-device.ps1. serialProtocolChecks are non-HTTP contract references and are not executed as API requests.",
+  "serialProtocolChecks": [
+    {
+      "name": "serial-wifi-provision",
+      "protocol": "serial-provision-v1",
+      "test": "test/unit/test_serial_provisioning.py",
+      "realDevice": "NOT_RUN",
+      "description": "AP 或未联网 APSTA 的有界串口配网；密码仅经浏览器与设备串口传输，不进入 HTTP API、URL、存储或日志"
+    }
+  ],
   "checks": [
+    {
+      "name": "robot-axes",
+      "type": "capability-optional",
+      "method": "GET",
+      "path": "/api/robot/axes",
+      "allowedStatuses": [404, 409],
+      "skipSoak": true,
+      "skipReason": "仅读取已有轴绑定，未准入运动"
+    },
+    {
+      "name": "robot-reject-empty-axes",
+      "type": "capability-optional",
+      "method": "POST",
+      "path": "/api/robot/axes",
+      "body": "{}",
+      "allowedStatuses": [400, 403, 404, 409],
+      "skipSoak": true,
+      "skipReason": "仅核对缺失版本时拒绝整单"
+    },
+    {
+      "name": "robot-status",
+      "type": "capability-optional",
+      "method": "GET",
+      "path": "/api/robot/status",
+      "allowedStatuses": [
+        404,
+        409
+      ],
+      "skipSoak": true,
+      "skipReason": "S3 定制控制台只读查询，实机验证单独授权"
+    },
+    {
+      "name": "robot-config",
+      "type": "capability-optional",
+      "method": "GET",
+      "path": "/api/robot/config",
+      "allowedStatuses": [
+        404,
+        409
+      ],
+      "skipSoak": true,
+      "skipReason": "S3 定制控制台只读查询，实机验证单独授权"
+    },
+    {
+      "name": "robot-sensors",
+      "type": "capability-optional",
+      "method": "GET",
+      "path": "/api/robot/sensors",
+      "allowedStatuses": [
+        404,
+        409
+      ],
+      "skipSoak": true,
+      "skipReason": "S3 定制控制台只读查询，实机验证单独授权"
+    },
+    {
+      "name": "robot-reject-empty-config",
+      "type": "capability-optional",
+      "method": "POST",
+      "path": "/api/robot/config",
+      "body": "{}",
+      "allowedStatuses": [
+        400,
+        403,
+        404,
+        409
+      ],
+      "skipSoak": true,
+      "skipReason": "仅检查拒绝空对象，不修改配置、不发起控制"
+    },
+    {
+      "name": "robot-reject-empty-sensors",
+      "type": "capability-optional",
+      "method": "POST",
+      "path": "/api/robot/sensors",
+      "body": "{}",
+      "allowedStatuses": [
+        400,
+        403,
+        404,
+        409
+      ],
+      "skipSoak": true,
+      "skipReason": "仅检查拒绝空对象，不修改配置、不发起控制"
+    },
+    {
+      "name": "robot-reject-empty-control",
+      "type": "capability-optional",
+      "method": "POST",
+      "path": "/api/robot/control",
+      "body": "{}",
+      "allowedStatuses": [
+        400,
+        403,
+        404,
+        409
+      ],
+      "skipSoak": true,
+      "skipReason": "仅检查拒绝空对象，不修改配置、不发起控制"
+    },
+    {
+      "name": "jc-monitor-reject-empty-request",
+      "type": "capability-optional",
+      "method": "POST",
+      "path": "/api/screen-panel/monitor",
+      "body": "{}",
+      "allowedStatuses": [400, 403, 404, 409],
+      "skipSoak": true,
+      "skipReason": "只验证缺少查看标识的请求会被拒绝，不申请或获取图像"
+    },
+    {
+      "name": "camera-capabilities",
+      "type": "capability-optional",
+      "method": "GET",
+      "path": "/api/camera/capabilities",
+      "allowedStatuses": [
+        404
+      ],
+      "skipSoak": true,
+      "skipReason": "摄像头专版只读检查或拒绝无效请求，不启流、不改变配置"
+    },
+    {
+      "name": "camera-config",
+      "type": "capability-optional",
+      "method": "GET",
+      "path": "/api/camera/config",
+      "allowedStatuses": [
+        404
+      ],
+      "skipSoak": true,
+      "skipReason": "摄像头专版只读检查或拒绝无效请求，不启流、不改变配置"
+    },
+    {
+      "name": "camera-status",
+      "type": "capability-optional",
+      "method": "GET",
+      "path": "/api/camera/status",
+      "allowedStatuses": [
+        404
+      ],
+      "skipSoak": true,
+      "skipReason": "摄像头专版只读检查或拒绝无效请求，不启流、不改变配置"
+    },
+    {
+      "name": "camera-reject-invalid-preview",
+      "type": "capability-optional",
+      "method": "POST",
+      "path": "/api/camera/preview",
+      "body": "{}",
+      "allowedStatuses": [400, 403, 404, 409],
+      "skipSoak": true,
+      "skipReason": "只拒绝空请求，不请求实拍画面"
+    },
+    {
+      "name": "camera-reject-invalid-config",
+      "type": "capability-optional",
+      "method": "POST",
+      "path": "/api/camera/config",
+      "body": "{}",
+      "allowedStatuses": [
+        400,
+        403,
+        404,
+        409
+      ],
+      "skipSoak": true,
+      "skipReason": "摄像头专版只读检查或拒绝无效请求，不启流、不改变配置"
+    },
+    {
+      "name": "camera-reject-invalid-stop",
+      "type": "capability-optional",
+      "method": "POST",
+      "path": "/api/camera/stop",
+      "body": "{}",
+      "allowedStatuses": [
+        400,
+        403,
+        404,
+        409
+      ],
+      "skipSoak": true,
+      "skipReason": "摄像头专版只读检查或拒绝无效请求，不启流、不改变配置"
+    },
+    {
+      "name": "voice-reject-invalid-command",
+      "type": "capability-optional",
+      "method": "POST",
+      "path": "/api/features/voice",
+      "body": "command=invalid",
+      "allowedStatuses": [400, 403, 404, 409],
+      "skipSoak": true,
+      "skipReason": "仅检查未授权或无效命令，禁止创建语音会话或录音"
+    },
+    {
+      "name": "voice-binding-status",
+      "type": "capability-optional",
+      "method": "POST",
+      "path": "/api/features/voice",
+      "body": "command=status",
+      "allowedStatuses": [403, 404],
+      "skipSoak": true,
+      "skipReason": "专版开发模式下只读查询独立语音绑定、唤醒、免提状态及无正文的播报诊断，不切换免提、不申请授权、不录音、不录入或清除唤醒词"
+    },
+    {
+      "name": "ble-provision-state",
+      "type": "capability-optional",
+      "method": "GET",
+      "path": "/api/ble/provision/status",
+      "allowedStatuses": [403, 404],
+      "skipSoak": true,
+      "skipReason": "仅查编译、启动和试连结果，不开广播、不取配对码、不写配置"
+    },
+    {
+      "name": "audio-local-status",
+      "type": "capability-optional",
+      "method": "POST",
+      "path": "/api/features/audio",
+      "body": "command=status",
+      "allowedStatuses": [403, 404],
+      "skipSoak": true,
+      "skipReason": "专版开发模式下的同源只读状态，常规浸泡不触发音频或录音"
+    },
     {
       "name": "auth-session",
       "method": "GET",
@@ -52,6 +283,116 @@
       "path": "/api/system/capabilities"
     },
     {
+      "name": "voice-rule-draft",
+      "capability": "voiceDraft",
+      "capabilityEnabled": true,
+      "type": "capability-optional",
+      "method": "POST",
+      "path": "/api/features/voice",
+      "body": "command=draft",
+      "allowedStatuses": [403],
+      "skipSoak": true,
+      "skipReason": "只在支持语音草案的开发模式设备只读核对结构，不打印草案、不生成或执行规则"
+    },
+    {
+      "name": "mcp-capabilities",
+      "method": "GET",
+      "path": "/api/mcp/capabilities",
+      "description": "MCP 配置分节、schema 与内容 revision；要求认证和开发者模式"
+    },
+    {
+      "name": "mcp-config-snapshot",
+      "method": "GET",
+      "path": "/api/mcp/config/snapshot?sections=peripherals",
+      "description": "按分节返回脱敏快照并保留全局 revision；不包含网络或协议秘密明文"
+    },
+    {
+      "name": "mcp-config-preflight",
+      "type": "expect-error",
+      "method": "POST",
+      "path": "/api/mcp/config/preflight",
+      "jsonBody": true,
+      "body": {
+        "baseRevision": "",
+        "operations": []
+      },
+      "allowedStatuses": [400],
+      "skipSoak": true,
+      "skipReason": "使用空候选验证生产预检拒绝路径，不执行配置写入",
+      "description": "空草案必须被生产预检拒绝且不改变设备配置"
+    },
+    {
+      "name": "mcp-config-readback",
+      "type": "expect-error",
+      "method": "POST",
+      "path": "/api/mcp/config/readback",
+      "jsonBody": true,
+      "body": {
+        "operationId": "mcp-missing-operation"
+      },
+      "allowedStatuses": [400, 404],
+      "skipSoak": true,
+      "skipReason": "查询不存在的操作，验证只读恢复路径不重放写入",
+      "description": "不存在的操作只返回错误或不存在，不自动重试或回滚"
+    },
+    {
+      "name": "mcp-maintenance-execute",
+      "type": "expect-error",
+      "method": "POST",
+      "path": "/api/mcp/maintenance/execute",
+      "jsonBody": true,
+      "body": {},
+      "allowedStatuses": [400],
+      "skipSoak": true,
+      "skipReason": "高风险维护只由人工确认链路执行，冒烟只验证无效请求拒绝"
+    },
+    {
+      "name": "mcp-maintenance-operation",
+      "type": "expect-error",
+      "method": "GET",
+      "path": "/api/mcp/maintenance/operations/mcp-missing-operation",
+      "allowedStatuses": [404],
+      "skipSoak": true,
+      "skipReason": "只读查询不存在的维护操作，不重放维护动作"
+    },
+    {
+      "name": "mcp-maintenance-ota",
+      "type": "expect-error",
+      "method": "POST",
+      "path": "/api/mcp/maintenance/ota?operationId=mcp-missing-operation&index=0&final=true",
+      "allowedStatuses": [400],
+      "skipSoak": true,
+      "skipReason": "OTA 分片由浏览器本地 File 专用链路覆盖，普通浸泡不执行固件写入"
+    },
+    {
+      "name": "ai-config",
+      "method": "GET",
+      "path": "/api/ai/config",
+      "description": "AI 非秘密配置：onlineAssistantUrl/useCloudAssistant 可见，不含 apiKey"
+    },
+    {
+      "name": "ai-assistant-mode",
+      "type": "expect-error",
+      "method": "POST",
+      "path": "/api/ai/assistant-mode",
+      "jsonBody": true,
+      "body": {},
+      "allowedStatuses": [400, 404, 405],
+      "skipSoak": true,
+      "skipReason": "正式环境不注册模式写入，错误方法同时兼容旧固件，不能更改模式偏好",
+      "description": "正式环境只保留在线助手，旧模式接口的错误方法必须失败关闭"
+    },
+    {
+      "name": "ai-pairing-code",
+      "type": "expect-error",
+      "method": "GET",
+      "path": "/api/ai/pairing-code",
+      "allowedStatuses": [400, 404, 405],
+      "skipSoak": true,
+      "skipReason": "配对码只经已认证同源 POST /api/ai/pairing-code 生成；GET 必须失败关闭，冒烟不消耗一次性配对码",
+      "description": "配对码生成端点不提供免认证读取或 GET；错误方法被拒绝且不产生配对码"
+    },
+    {
       "name": "system-metrics",
       "method": "GET",
       "path": "/api/system/metrics"
@@ -77,9 +418,25 @@
       "path": "/api/network/status"
     },
     {
+      "name": "wifi-csi-reject-invalid-action",
+      "type": "capability-optional",
+      "method": "POST",
+      "path": "/api/network/csi",
+      "body": "{}",
+      "allowedStatuses": [400, 403, 404, 409],
+      "skipSoak": true,
+      "skipReason": "仅验证定制版拒绝空操作，禁止开始或续期感知"
+    },
+    {
       "name": "network-config",
       "method": "GET",
       "path": "/api/network/config?compact=1"
+    },
+    {
+      "name": "wifi-status",
+      "method": "GET",
+      "path": "/api/wifi/status",
+      "description": "WiFi 配网状态（provisioningState/provisioningError/mdnsDomain）；AP 配网态匿名，联网后需认证"
     },
     {
       "name": "mqtt-status",
@@ -175,6 +532,11 @@
       "path": "/api/peripherals?page=1&pageSize=5&compact=1"
     },
     {
+      "name": "peripherals-config",
+      "method": "GET",
+      "path": "/api/peripherals/config"
+    },
+    {
       "name": "peripheral-types",
       "method": "GET",
       "path": "/api/peripherals/types"
@@ -200,6 +562,19 @@
       ]
     },
     {
+      "name": "peripheral-read-i2c-scan",
+      "type": "expect-error",
+      "method": "GET",
+      "path": "/api/peripherals/read?id=panel_i2c&action=scan&startAddress=1",
+      "allowedStatuses": [
+        400,
+        401,
+        404,
+        409,
+        429
+      ]
+    },
+    {
       "name": "periph-exec-rules",
       "method": "GET",
       "path": "/api/periph-exec?page=1&pageSize=10"
@@ -218,6 +593,11 @@
       "name": "periph-exec-trigger-types",
       "method": "GET",
       "path": "/api/periph-exec/trigger-types"
+    },
+    {
+      "name": "periph-exec-action-types",
+      "method": "GET",
+      "path": "/api/periph-exec/action-types"
     },
     {
       "name": "periph-exec-static-events",

@@ -18,10 +18,17 @@
 #include "core/Pca9685ConfigSupport.h"
 #include "core/RfOutputAction.h"
 #include "core/ActionValueContract.h"
+#if FASTBEE_ENABLE_AUDIO
+#include "core/AudioRuleAction.h"
+#include "core/AudioService.h"
+#endif
 #include "core/ReportInstanceBinding.h"
 #include "core/SensorConfigEpoch.h"
 #include "core/MotorControlService.h"
 #include "core/PeriphExecManager.h"
+#if FASTBEE_ENABLE_CAMERA
+#include "core/PeriphExecConfigValidation.h"
+#endif
 #if FASTBEE_ENABLE_REMOTE_RESOURCES
 #include "protocols/RemoteResourceManager.h"
 #endif
@@ -41,6 +48,7 @@
 #endif
 #include "systems/LoggerSystem.h"
 #include "systems/ConfigStorage.h"
+#include "systems/ConfigTransaction.h"
 #include "systems/HealthMonitor.h"
 #include "systems/SystemRebooter.h"
 #include "core/MemoryBudget.h"
@@ -107,6 +115,22 @@ void invalidateSensorReadDisplay(const char* periphId, const char* dataField) {
     }
 }
 #endif
+#endif
+
+#if FASTBEE_ENABLE_LCD
+// Only an uninterrupted sequence of reads followed by an explicit OLED
+// frame owns the display. The borrowed target never outlives this rule.
+const String* pendingSensorOledTarget(const PeriphExecRule& rule, size_t first) {
+    for (size_t i = first; i < rule.actions.size(); ++i) {
+        const auto& action = rule.actions[i];
+        if (action.syncDelayMs || action.useReceivedValue) return nullptr;
+        if (action.actionType == static_cast<uint8_t>(ExecActionType::ACTION_SENSOR_READ)) continue;
+        if (i > first && action.actionType == static_cast<uint8_t>(ExecActionType::ACTION_OLED_DISPLAY) &&
+            !action.targetPeriphId.isEmpty() && !action.actionValue.isEmpty()) return &action.targetPeriphId;
+        break;
+    }
+    return nullptr;
+}
 #endif
 
 size_t sensorReadGroupSize(const PeriphExecRule& rule, size_t first) {
@@ -816,8 +840,12 @@ std::vector<ActionExecResult> PeriphExecExecutor::executeAllActions(
                 continue;
             }
             ActionExecResult ar;
+            const String* pendingOledTarget = nullptr;
+#if FASTBEE_ENABLE_LCD
+            pendingOledTarget = pendingSensorOledTarget(rule, actionIndex);
+#endif
             ok = executeSensorReadAction(action, ar, rule.recordHistory, &collectionStartedAt, nullptr,
-                traceOut ? traceOut->uartOrigin : FastBee::UartEventOrigin{}, &sourceUnconfirmed);
+                traceOut ? traceOut->uartOrigin : FastBee::UartEventOrigin{}, &sourceUnconfirmed, pendingOledTarget);
             ar.success = ok;
             if (ar.remark.isEmpty()) ar.remark = ok ? "success" : "sensor_read_failed";
             actionResults.push_back(ar);
@@ -826,6 +854,13 @@ std::vector<ActionExecResult> PeriphExecExecutor::executeAllActions(
             ActionExecResult ar;
             ok = _manager->getSdRecorderStatus(rule, ar);
             actionResults.push_back(ar); // Passive status only; never arm, recover or replay.
+#if FASTBEE_ENABLE_AUDIO
+        } else if (FastBee::isAudioRuleAction(action.actionType)) {
+            // Non-reportable: a queued tone does not confirm physical sound.
+            const auto result = FastBee::submitAudioRuleAction(action, FastBee::AudioService::instance());
+            ok = result.accepted;
+            appendActionResult(actionResults, String(), String(), ok, result.remark);
+#endif
         } else if (action.actionType == static_cast<uint8_t>(ExecActionType::ACTION_THERMOSTAT)) {
             ActionExecResult ar;
             ok = _manager->getThermostatStatus(rule, ar);
@@ -873,6 +908,28 @@ std::vector<ActionExecResult> PeriphExecExecutor::executeAllActions(
                 if (triggerEventId.isEmpty()) {
                     triggerEventId = effectiveValue.isEmpty() ? rule.id : effectiveValue;
                 }
+#if FASTBEE_ENABLE_CAMERA
+                const bool shortcut = FastBee::PeriphExecConfig::cameraTemplate(rule);
+                const auto validCameraTarget = [&]() {
+                    if (shortcut && (!rule.enabled || !traceOut || !traceOut->uartOrigin.cameraSource))
+                        return false;
+                    if (!traceOut || !traceOut->uartOrigin.cameraSource) return true;
+                    PeripheralConfig target;
+                    return !action.targetPeriphId.isEmpty() &&
+                           PeripheralManager::getInstance().getPeripheralSnapshot(triggerEventId, target) &&
+                           target.enabled && target.type == PeripheralType::DEVICE_EVENT;
+                };
+                if (triggerEventId.startsWith("cam:")) {
+                    ok = false;
+                    appendActionResult(actionResults, triggerEventId, effectiveValue, false,
+                        "CONFIG_RULE_CAMERA_SOURCE_RESERVED");
+                } else if (!validCameraTarget()) {
+                    ok = false;
+                    appendActionResult(actionResults, triggerEventId, effectiveValue, false,
+                        "CONFIG_RULE_CAMERA_DEVICE_EVENT_REQUIRED");
+                } else
+#endif
+                {
                 LOGGER.infof("[PeriphExec] Trigger device event: id=%s name=%s (data=%s)",
                              triggerEventId.c_str(), rule.name.c_str(), effectiveValue.c_str());
                 // 分发给规则（供其他规则订阅事件作为触发源），不受 reportAfterExec 控制
@@ -893,6 +950,7 @@ std::vector<ActionExecResult> PeriphExecExecutor::executeAllActions(
                     ok,
                     "event_triggered"
                 );
+                }
             }
         } else {
             // 将原始 receivedValue 透传给下层动作，便于 OLED_DISPLAY 等动作中 $value 占位符替换
@@ -2229,6 +2287,9 @@ bool PeriphExecExecutor::executeSensorReadGroup(const PeriphExecRule& rule,
     const bool committed = ready && sourceCurrent() && !operationDeadlineReached(deadlineAt) &&
         PeriphExecManager::getInstance().upsertSensorObservationBatch(
             updates, count, prepared[0].configVersion);
+#if FASTBEE_ENABLE_LCD
+    const String* pendingOledTarget = committed ? pendingSensorOledTarget(rule, first) : nullptr;
+#endif
     for (size_t i = 0; i < count; ++i) {
         results[i].success = committed;
         results[i].remark = sourceRejected ? "uart_source_unconfirmed" :
@@ -2239,7 +2300,7 @@ bool PeriphExecExecutor::executeSensorReadGroup(const PeriphExecRule& rule,
             !prepared[i].observation.label.isEmpty()) {
             const auto& value = prepared[i].observation;
             LCDManager::getInstance().updateSensorEntry(value.sourceRef, value.label,
-                prepared[i].processed, value.unit, prepared[i].decimals, prepared[i].configVersion);
+                prepared[i].processed, value.unit, prepared[i].decimals, prepared[i].configVersion, pendingOledTarget);
         }
 #endif
     }
@@ -2251,7 +2312,8 @@ bool PeriphExecExecutor::executeSensorReadAction(const ExecAction& action, Actio
                                                  const uint32_t* collectionStartedAt,
                                                  PreparedSensorRead* prepared,
                                                  const FastBee::UartEventOrigin& uartOrigin,
-                                                 bool* sourceUnconfirmed) {
+                                                 bool* sourceUnconfirmed,
+                                                 [[maybe_unused]] const String* pendingOledTarget) {
     if (sourceUnconfirmed) *sourceUnconfirmed = false;
     result = ActionExecResult{};
     result.hasSensorSample = true;
@@ -2385,23 +2447,8 @@ bool PeriphExecExecutor::executeSensorReadAction(const ExecAction& action, Actio
         }
 #if FASTBEE_ENABLE_SENSOR_DRIVER
     } else if (strcmp(category, "dht11") == 0 || strcmp(category, "dht22") == 0) {
-        // DHT11/DHT22 温湿度传感器
-        // Web 忙让位：DHT 位时序读取需关中断忙等（InterruptLock），
-        // WiFi 高负载下时序被拉伸会触发 "Interrupt wdt timeout on CPU1"
-        // panic（2026-08-10 现场：Web 响应期间 worker 读 DHT → 整机复位）。
-        // 前台窗口/静态传输在途时跳过物理读取，等下个轮询周期再读。
-        {
-            FastBeeFramework* fw = FastBeeFramework::getInstance();
-            WebConfigManager* wcm = fw ? fw->getWebConfigManager() : nullptr;
-            if (wcm && wcm->isWebBusy()) {
-                static unsigned long s_lastSkipLog = 0;
-                if (millis() - s_lastSkipLog > 30000UL) {
-                    LOGGER.info("[PeriphExec] Sensor read deferred: web busy (DHT timing-sensitive)");
-                    s_lastSkipLog = millis();
-                }
-                return false;
-            }
-        }
+        // DHT11/DHT22 温湿度传感器。当前驱动使用有界 RMT/脉冲捕获，
+        // 不关闭全局中断；Web 活动期间仍可读取，失败由超时、校验和及范围检查拒绝。
         PeripheralConfig cfg;
         if (!loadSensorReadSnapshot(pm, periphId, cfg)) return false;
         uint8_t pin = cfg.getPrimaryPin();
@@ -2409,7 +2456,7 @@ bool PeriphExecExecutor::executeSensorReadAction(const ExecAction& action, Actio
             LOGGER.warningf("[PeriphExec] Sensor read: peripheral '%s' has no valid pin", periphId);
             return false;
         }
-        // 保留引脚拦截：DHT 位时序读取会关中断忙等，若引脚落在芯片保留区
+        // 保留引脚拦截：即使读取有界，也不得把 DHT 启动信号输出到芯片保留总线
         // （如 S3 Octal Flash/PSRAM 总线 GPIO26-37）直接踩坏总线触发
         // TG1WDT/INT_WDT 复位循环（2026-08-13 实测）
         if (pm.isReservedPin(pin)) {
@@ -2741,7 +2788,7 @@ bool PeriphExecExecutor::executeSensorReadAction(const ExecAction& action, Actio
     if (LCDManager::getInstance().isInitialized() && strlen(label) > 0) {
         String entryId = String(periphId) + "_" + String(dataField);
         LCDManager::getInstance().updateSensorEntry(entryId, String(label), processed,
-            String(unit), decimals, sensorConfigVersion);
+            String(unit), decimals, sensorConfigVersion, pendingOledTarget);
     }
 #endif
 
@@ -2777,6 +2824,10 @@ bool PeriphExecExecutor::executeSystemAction(const ExecAction& action, const Fas
             if (!doc["features"][key.c_str()]["enabled"].set(enable) || doc.overflowed()) return false;
             auto& fm = FastBee::RuntimeFeatureManager::instance();
             FastBee::RuntimeFeatureManager::UserConfigSnapshot previousState;
+            // A rule worker must never wait on a writer that can be retiring this rule.
+            std::unique_lock<std::recursive_mutex> transaction(
+                FastBee::ConfigTransaction::mutex(), std::try_to_lock);
+            if (!transaction.owns_lock()) return false;
             if (!sourceCurrent()) return false;
             const auto updateResult = fm.updateAndSave(doc, &previousState);
             if (updateResult == FastBee::RuntimeFeatureManager::ConfigUpdateResult::NO_VALID_ENTRIES) {
@@ -2790,9 +2841,11 @@ bool PeriphExecExecutor::executeSystemAction(const ExecAction& action, const Fas
 
             // Retirement does not undo prior persistence or replay this action.
             if (!sourceCurrent()) return false;
+            FBNetworkManager* network = nullptr;
+            bool mirrorChanged = false;
             if (key == "mdns") {
                 FastBeeFramework* framework = FastBeeFramework::getInstance();
-                FBNetworkManager* network = framework
+                network = framework
                     ? static_cast<FBNetworkManager*>(framework->getNetworkManager())
                     : nullptr;
                 if (!network) {
@@ -2801,18 +2854,16 @@ bool PeriphExecExecutor::executeSystemAction(const ExecAction& action, const Fas
                     LOGGER.error("[PeriphExec] Feature toggle: network manager unavailable for mDNS mirror");
                     return false;
                 }
-                WiFiConfig networkConfig = network->getConfig();
                 if (!sourceCurrent()) return false;
-                if (networkConfig.enableMDNS != enable) {
-                    networkConfig.enableMDNS = enable;
-                    if (!network->updateConfig(networkConfig, true)) {
-                        fm.restoreUserConfig(previousState);
-                        if (!fm.saveCurrentConfig()) fm.loadConfig();
-                        LOGGER.error("[PeriphExec] Feature toggle: failed to save mDNS network mirror");
-                        return false;
-                    }
+                if (!network->saveMDNSMirror(enable, mirrorChanged)) {
+                    fm.restoreUserConfig(previousState);
+                    if (!fm.saveCurrentConfig()) fm.loadConfig();
+                    LOGGER.error("[PeriphExec] Feature toggle: failed to save mDNS network mirror");
+                    return false;
                 }
             }
+            transaction.unlock();
+            if (mirrorChanged && sourceCurrent()) network->applyMDNSConfig();
             LOGGER.infof("[PeriphExec] Feature '%s' %s, rebooting to apply...", key.c_str(), enable ? "enabled" : "disabled");
             if (!sourceCurrent()) return false;
             PeriphExecManager::getInstance().triggerEvent(EventType::EVENT_SYS_RESTART, "", uartOrigin);

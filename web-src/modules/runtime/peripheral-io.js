@@ -3,6 +3,20 @@
  */
 (function() {
     AppState.registerModule('peripheral-io', {
+        _getPeripheralDiagnosticBlockReason(peripheral) {
+            // A stopped/disabled PWM session must retain read-only status and
+            // explicit disable/stop access; server admission guards new output.
+            if (Number(peripheral?.type) === 57) return '';
+            if (peripheral?.diagnosticBlockedReason === 'protocol.modbus') {
+                return '此串口由 Modbus 协议管理，请到通信协议页面调试；终端收发已禁用，避免干扰总线';
+            }
+            if (peripheral?.enabled === false || peripheral?.diagnosticBlockedReason === 'disabled') {
+                return '外设已禁用，请先在外设管理中启用后再使用诊断';
+            }
+            if (peripheral?.memorySuspended || peripheral?.status?.memorySuspended) return '外设因内存保护暂停，请恢复后重试';
+            return '';
+        },
+
         _periphIoModalBound: false,
         _periphIoSession: null,
 
@@ -179,7 +193,10 @@
                 throw new Error('必须先显式配置 A7（7）和 B7（15）为数字输出');
             return new Promise((resolve, reject) => {
                 const dialog = document.createElement('dialog');
+                dialog.className = 'mcp-channels';
+                dialog.setAttribute('aria-labelledby', 'mcp-channels-title');
                 const title = document.createElement('h3');
+                title.id = 'mcp-channels-title';
                 title.textContent = '选择 MCP23017 整组通道';
                 const note = document.createElement('p');
                 note.textContent = '启用会复位芯片并写入选定输出的初始电平。请核对 RESET 接线、负载与下列电平；A7、B7 必须选中。不选的通道保持禁用。';
@@ -207,8 +224,10 @@
                 const warning = document.createElement('p');
                 warning.setAttribute('role', 'alert');
                 const cancel = document.createElement('button');
+                cancel.className = 'fb-btn'; cancel.autofocus = true;
                 cancel.type = 'button'; cancel.textContent = '取消';
                 const submit = document.createElement('button');
+                submit.className = 'fb-btn fb-btn-primary';
                 submit.type = 'submit'; submit.textContent = '确认接线与电平，启用所选通道';
                 const finish = (value) => { dialog.remove(); resolve(value); };
                 cancel.addEventListener('click', () => finish(null));
@@ -269,6 +288,7 @@
                 var button = document.getElementById(entry[0]);
                 if (button) button.addEventListener('click', () => this.runPeripheralSdOperation(entry[1]));
             });
+            /* ext:rfid:start */
             [
                 ['peripheral-rfid-scan-btn', 'scan'],
                 ['peripheral-rfid-read-btn', 'read-block'],
@@ -277,6 +297,7 @@
                 var button = document.getElementById(entry[0]);
                 if (button) button.addEventListener('click', () => this.runPeripheralRfidOperation(entry[1]));
             });
+            /* ext:rfid:end */
             [
                 ['peripheral-i2c-scan-btn', 'scan'],
                 ['peripheral-i2c-probe-btn', 'probe'],
@@ -286,6 +307,7 @@
                 var button = document.getElementById(entry[0]);
                 if (button) button.addEventListener('click', () => this.runPeripheralI2cOperation(entry[1]));
             });
+            /* ext:ds1302:start */
             var dsNow = document.getElementById('peripheral-ds1302-now-btn');
             if (dsNow) dsNow.addEventListener('click', () => this.fillPeripheralDs1302BrowserTime());
             [
@@ -296,6 +318,8 @@
                 var button = document.getElementById(entry[0]);
                 if (button) button.addEventListener('click', () => this.runPeripheralDs1302Operation(entry[1]));
             });
+            /* ext:ds1302:end */
+            /* ext:lcd1602:start */
             [
                 ['peripheral-lcd1602-write-btn', 'display'],
                 ['peripheral-lcd1602-clear-btn', 'clear'],
@@ -305,6 +329,7 @@
                 var button = document.getElementById(entry[0]);
                 if (button) button.addEventListener('click', () => this.runPeripheralLcd1602Operation(entry[1]));
             });
+            /* ext:lcd1602:end */
             this._periphIoModalBound = true;
         },
 
@@ -345,30 +370,34 @@
         _setPeripheralIoBusy(busy) {
             this._periphIoBusy = !!busy;
             const blocked = !!this._periphIoBlocked;
+            const restricted = [
+                'peripheral-uart-send-btn', 'peripheral-encoder-reset-btn', 'peripheral-sd-mount-btn',
+                'peripheral-sd-unmount-btn', 'peripheral-sd-recover-btn', 'peripheral-sd-write-btn', 'peripheral-sd-delete-btn',
+                'peripheral-i2c-release-btn',
+                /* ext:rfid:start */
+                'peripheral-rfid-read-btn', 'peripheral-rfid-write-btn',
+                /* ext:rfid:end */
+                /* ext:ds1302:start */
+                'peripheral-ds1302-set-btn', 'peripheral-ds1302-start-btn', 'peripheral-ds1302-stop-btn',
+                /* ext:ds1302:end */
+                /* ext:lcd1602:start */
+                'peripheral-lcd1602-write-btn', 'peripheral-lcd1602-clear-btn',
+                'peripheral-lcd1602-backlight-on-btn', 'peripheral-lcd1602-backlight-off-btn',
+                /* ext:lcd1602:end */
+            ];
             [
-                'peripheral-io-refresh-btn', 'peripheral-uart-read-btn', 'peripheral-uart-send-btn',
-                'peripheral-encoder-reset-btn', 'peripheral-sd-mount-btn', 'peripheral-sd-unmount-btn', 'peripheral-sd-recover-btn',
-                'peripheral-sd-list-btn', 'peripheral-sd-read-btn', 'peripheral-sd-write-btn',
-                'peripheral-sd-delete-btn', 'peripheral-rfid-scan-btn', 'peripheral-rfid-read-btn',
-                'peripheral-rfid-write-btn', 'peripheral-i2c-scan-btn', 'peripheral-i2c-probe-btn',
-                'peripheral-i2c-read-btn', 'peripheral-i2c-release-btn', 'peripheral-ds1302-set-btn',
-                'peripheral-ds1302-start-btn', 'peripheral-ds1302-stop-btn', 'peripheral-lcd1602-write-btn',
-                'peripheral-lcd1602-clear-btn', 'peripheral-lcd1602-backlight-on-btn',
-                'peripheral-lcd1602-backlight-off-btn'
-            ]
-                .forEach(function(id) {
-                    var el = document.getElementById(id);
-                    if (el) el.disabled = !!busy || blocked;
-                });
+                'peripheral-io-refresh-btn', 'peripheral-uart-read-btn', 'peripheral-sd-list-btn', 'peripheral-sd-read-btn',
+                /* ext:rfid:start */
+                'peripheral-rfid-scan-btn',
+                /* ext:rfid:end */
+                'peripheral-i2c-scan-btn', 'peripheral-i2c-probe-btn', 'peripheral-i2c-read-btn',
+                ...restricted
+            ].forEach(function(id) {
+                var el = document.getElementById(id);
+                if (el) el.disabled = !!busy || blocked;
+            });
             if (!busy && !this.isDeveloperModeEnabled()) {
-                [
-                    'peripheral-uart-send-btn', 'peripheral-encoder-reset-btn', 'peripheral-sd-mount-btn',
-                    'peripheral-sd-unmount-btn', 'peripheral-sd-recover-btn', 'peripheral-sd-write-btn', 'peripheral-sd-delete-btn',
-                    'peripheral-rfid-read-btn', 'peripheral-rfid-write-btn', 'peripheral-i2c-release-btn',
-                    'peripheral-ds1302-set-btn', 'peripheral-ds1302-start-btn', 'peripheral-ds1302-stop-btn',
-                    'peripheral-lcd1602-write-btn', 'peripheral-lcd1602-clear-btn',
-                    'peripheral-lcd1602-backlight-on-btn', 'peripheral-lcd1602-backlight-off-btn'
-                ].forEach((id) => {
+                restricted.forEach((id) => {
                     var el = document.getElementById(id);
                     if (el) { el.disabled = true; el.title = this.getDeveloperModeDisabledText(); }
                 });
@@ -409,10 +438,16 @@
                 encoder: 'peripheral-encoder-panel',
                 sd: 'peripheral-sd-panel',
                 pca9685: 'peripheral-pca9685-panel',
+                /* ext:rfid:start */
                 rfid: 'peripheral-rfid-panel',
+                /* ext:rfid:end */
                 'i2c-sensor': 'peripheral-i2c-sensor-panel',
+                /* ext:ds1302:start */
                 ds1302: 'peripheral-ds1302-panel',
+                /* ext:ds1302:end */
+                /* ext:lcd1602:start */
                 lcd1602: 'peripheral-lcd1602-panel'
+                /* ext:lcd1602:end */
             };
             Object.keys(panels).forEach(function(kind) {
                 var panel = document.getElementById(panels[kind]);
@@ -447,6 +482,9 @@
                     if (payload) payload.value = '';
                     this.clearPeripheralUartOutput();
                     this._setPeripheralIoText('peripheral-uart-read-quality', '尚未读取');
+                    /* ext:uartFrames:start */
+                    if (data.params?.frameMode) this._setPeripheralIoText('peripheral-io-title', '专用帧只读缓存');
+                    /* ext:uartFrames:end */
                     this.updatePeripheralUartPayloadState();
                 } else if (this._periphIoKind === 'encoder') {
                     this._setPeripheralIoText('peripheral-io-title', '编码器读数');
@@ -462,9 +500,11 @@
                     this._renderPeripheralSdData({statusAvailable: false});
                     this._setPeripheralIoText('peripheral-sd-output', '--');
                     this._updateSdContentCount();
+                /* ext:rfid:start */
                 } else if (this._periphIoKind === 'rfid') {
                     this._setPeripheralIoText('peripheral-io-title', 'MFRC522 RFID');
                     this._setPeripheralIoText('peripheral-rfid-output', '--');
+                /* ext:rfid:end */
                 } else if (this._periphIoKind === 'i2c-sensor') {
                     this._setPeripheralIoText('peripheral-io-title', 'I2C 探测与读取');
                     var driver = data.params?.driverName || data.params?.driver || data.driverName || data.driver || '--';
@@ -474,10 +514,13 @@
                     this._populatePeripheralDiagnosticChannels(data, driver);
                     this._setPeripheralIoText('peripheral-i2c-value', '--');
                     this._setPeripheralIoText('peripheral-i2c-output', '--');
+                /* ext:ds1302:start */
                 } else if (this._periphIoKind === 'ds1302') {
                     this._setPeripheralIoText('peripheral-io-title', 'DS1302 实时时钟');
                     this._clearPeripheralDs1302Reading('尚未读取');
                     this.fillPeripheralDs1302BrowserTime();
+                /* ext:ds1302:end */
+                /* ext:lcd1602:start */
                 } else if (this._periphIoKind === 'lcd1602') {
                     this._setPeripheralIoText('peripheral-io-title', 'LCD1602 字符显示');
                     var cols = Number(data.params?.cols || 16);
@@ -485,6 +528,7 @@
                         var input = document.getElementById(inputId);
                         if (input) input.maxLength = cols === 20 ? 20 : 16;
                     });
+                /* ext:lcd1602:end */
                 } else {
                     throw new Error('该外设没有可用的诊断面板');
                 }
@@ -493,7 +537,12 @@
                     this._setPeripheralIoError(this._periphIoBlocked);
                     return;
                 }
-                await this.refreshPeripheralIo(['encoder', 'ds1302', 'i2c-sensor'].indexOf(this._periphIoKind) >= 0);
+                await this.refreshPeripheralIo([
+                    /* ext:ds1302:start */
+                    'ds1302',
+                    /* ext:ds1302:end */
+                    'encoder', 'i2c-sensor'
+                ].includes(this._periphIoKind));
                 if (this._periphIoSession !== session) return;
                 this._schedulePeripheralIoPolling();
             } catch (err) {
@@ -509,8 +558,10 @@
             this._periphPcaStatus = null;
             this._stopPeripheralIoPolling();
             this._periphI2cOperation = null;
+            /* ext:rfid:start */
             var rfidKey = document.getElementById('peripheral-rfid-key');
             if (rfidKey) rfidKey.value = '';
+            /* ext:rfid:end */
             this._periphIoId = '';
             this._periphIoType = 0;
             this._periphIoKind = '';
@@ -557,14 +608,20 @@
                 this._renderPeripheralPca9685(data.pca9685);
             } else if (this._periphIoKind === 'sd') {
                 this._renderPeripheralSdData(data);
+            /* ext:rfid:start */
             } else if (this._periphIoKind === 'rfid') {
                 this._renderPeripheralRfidData(data);
+            /* ext:rfid:end */
             } else if (this._periphIoKind === 'i2c-sensor') {
                 this._renderPeripheralI2cData(data);
+            /* ext:ds1302:start */
             } else if (this._periphIoKind === 'ds1302') {
                 this._renderPeripheralDs1302Data(data);
+            /* ext:ds1302:end */
+            /* ext:lcd1602:start */
             } else if (this._periphIoKind === 'lcd1602') {
                 this._renderPeripheralLcd1602Data(data);
+            /* ext:lcd1602:end */
             }
         },
 
@@ -578,23 +635,50 @@
                 var path = readData ? '/api/peripherals/read' : '/api/peripherals/status';
                 var getter = (typeof apiGetFresh === 'function') ? apiGetFresh : apiGet;
                 var params = { id: this._periphIoId };
+                /* ext:uartFrames:start */
+                if (readData && this._periphIoKind === 'uart' && this._periphIoConfig?.params?.frameMode)
+                    params.action = 'frame';
+                /* ext:uartFrames:end */
                 if (readData && this._periphIoKind === 'sd') params.action = 'status';
                 if (readData && this._periphIoKind === 'i2c-sensor') {
                     params.action = 'read';
                     params.channel = document.getElementById('peripheral-i2c-channel')?.value || '';
                 }
+                /* ext:ds1302:start */
                 if (this._periphIoKind === 'ds1302') this._clearPeripheralDs1302Reading('读取中');
+                /* ext:ds1302:end */
                 if (this._periphIoKind === 'sd') this._renderPeripheralSdData({statusAvailable: false});
                 if (this._periphIoKind === 'uart' && readData) this._setPeripheralIoText('peripheral-uart-read-quality', '读取中；历史保留');
                 var res = await getter(path, params);
                 if (this._periphIoSession !== session) return;
                 if (!res || !res.success || !res.data) throw new Error(res?.message || res?.error || '读取失败');
+                /* ext:uartFrames:start */
+                if (this._periphIoKind === 'uart' && readData && this._periphIoConfig?.params?.frameMode) {
+                    const f = res.data;
+                    const expected = this._periphIoConfig.params;
+                    if (!f.cacheOnly || f.id !== this._periphIoId ||
+                        Object.keys(expected).some(k => k.startsWith('frame') && expected[k] !== f[k]) ||
+                        !['good', 'stale', 'unknown'].includes(f.quality)) throw new Error('缓存响应与当前绑定不一致');
+                    const valid = f.quality === 'good' && f.valueValid && f.frameVerified &&
+                        Number.isFinite(f.value) && Number.isFinite(f.ageMs) && f.ageMs >= 0 && f.ageMs <= f.maxAgeMs;
+                    this._setPeripheralIoText('peripheral-uart-read-quality', valid ?
+                        '读取时有效，接收距读取 ' + f.ageMs + ' ms。发送方身份未验证' :
+                        f.quality === 'stale' ? '缓存已过期' : '尚无有效帧');
+                    this._setPeripheralIoText('peripheral-uart-text-output', valid ? f.value + ' ' + f.unit : '--');
+                    this._setPeripheralIoText('peripheral-uart-hex-output',
+                        '接纳 ' + f.accepted + '，拒绝 ' + f.rejected + '，校验错误 ' + f.badCrc +
+                        '，超时 ' + f.timeouts + '，丢弃 ' + f.lost);
+                    return;
+                }
+                /* ext:uartFrames:end */
                 if (this._periphIoKind === 'uart' && readData && res.data.length === undefined) throw new Error('UART 接收长度未确认');
                 this._renderPeripheralIoReading(res.data);
             } catch (err) {
                 if (this._periphIoSession !== session) return;
                 if (this._periphIoKind === 'i2c-sensor') this._setPeripheralIoText('peripheral-i2c-value', '读取失败');
+                /* ext:ds1302:start */
                 if (this._periphIoKind === 'ds1302') this._clearPeripheralDs1302Reading('读取失败；旧日历不可作为当前值');
+                /* ext:ds1302:end */
                 if (this._periphIoKind === 'sd') this._renderPeripheralSdData({statusAvailable: false});
                 if (this._periphIoKind === 'pca9685') this._renderPeripheralPca9685(null);
                 if (this._periphIoKind === 'uart') {
@@ -603,6 +687,12 @@
                     this._setPeripheralIoText('peripheral-uart-rx-available', '--');
                     this._setPeripheralIoText('peripheral-uart-read-quality', readData
                         ? '读取未确认，RX可能已消费；轮询已停止，历史保留' : '状态获取失败；轮询已停止，历史保留');
+                    /* ext:uartFrames:start */
+                    if (this._periphIoConfig?.params?.frameMode) {
+                        this.clearPeripheralUartOutput();
+                        this._setPeripheralIoText('peripheral-uart-read-quality', '缓存不可用，已停止轮询');
+                    }
+                    /* ext:uartFrames:end */
                 }
                 this._setPeripheralIoError(err?.data?.message || err?.data?.error || err?.message || '读取失败');
             } finally {
@@ -723,9 +813,18 @@
                 count.classList.toggle('u-text-danger', !info.valid || info.bytes > 128);
             }
             if (send) send.disabled = this._periphIoBusy || !!this._periphIoBlocked || !this.isDeveloperModeEnabled() || !info.valid || info.bytes > 128;
+            /* ext:uartFrames:start */
+            const dedicated = !!this._periphIoConfig?.params?.frameMode;
+            if (payload) payload.disabled = dedicated;
+            if (send && dedicated) send.disabled = true;
+            if (count && dedicated) count.textContent = '专用帧禁止直接发送';
+            /* ext:uartFrames:end */
         },
 
         async sendPeripheralUart() {
+            /* ext:uartFrames:start */
+            if (this._periphIoConfig?.params?.frameMode) return;
+            /* ext:uartFrames:end */
             if (this._periphIoType !== 1 || !this._periphIoId || this._periphIoBusy || this._periphIoBlocked || !this.isDeveloperModeEnabled()) return;
             const session = this._periphIoSession, id = this._periphIoId;
             var info = this._getPeripheralUartPayloadInfo();
@@ -957,6 +1056,7 @@
             }
         },
 
+        /* ext:rfid:start */
         _normalizePeripheralHex(value) {
             return String(value || '').replace(/[\s:-]+/g, '').toUpperCase();
         },
@@ -1035,6 +1135,7 @@
                 this._setPeripheralIoBusy(false);
             }
         },
+        /* ext:rfid:end */
 
         _populatePeripheralDiagnosticChannels(config, driver) {
             var select = document.getElementById('peripheral-i2c-channel');
@@ -1154,6 +1255,7 @@
             }
         },
 
+        /* ext:ds1302:start */
         fillPeripheralDs1302BrowserTime() {
             var input = document.getElementById('peripheral-ds1302-datetime');
             if (!input) return;
@@ -1226,7 +1328,9 @@
                 this._setPeripheralIoBusy(false);
             }
         },
+        /* ext:ds1302:end */
 
+        /* ext:lcd1602:start */
         _renderPeripheralLcd1602Data(data) {
             this._setPeripheralIoText('peripheral-lcd1602-ready', data.initialized === undefined ? '--' : (data.initialized ? '已初始化' : '未初始化'));
             this._setPeripheralIoText('peripheral-lcd1602-size', data.cols && data.rows ? (data.cols + ' x ' + data.rows) : '--');
@@ -1283,6 +1387,7 @@
                 this._setPeripheralIoBusy(false);
             }
         },
+        /* ext:lcd1602:end */
 
     });
 })();

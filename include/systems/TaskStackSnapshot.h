@@ -17,9 +17,23 @@ struct TaskStackEntry {
     uint32_t taskNumber = 0;
     uint32_t priority = 0;
     uint32_t highWaterBytes = 0;
-    uint32_t state = 0;
+    uint8_t state = 0; // FreeRTOS eTaskState shares the last word with the owner.
     TaskStackPermanentOwner permanentOwner = TaskStackPermanentOwner::Unavailable;
 };
+static_assert(sizeof(TaskStackEntry) == 16, "Keep the 48-entry scalar snapshot within 768 bytes");
+
+// Only emit the same fixed SDK labels as the controlled snapshot API.
+// Never infer a task identity from priority, creation order or another boot.
+inline const char* taskStackOwnerLabel(TaskStackPermanentOwner owner) {
+    switch (owner) {
+        case TaskStackPermanentOwner::IdleCore0: return "idle-core0";
+        case TaskStackPermanentOwner::IdleCore1: return "idle-core1";
+        case TaskStackPermanentOwner::TimerDaemon: return "timer-daemon";
+        case TaskStackPermanentOwner::IpcCore0: return "ipc-core0";
+        case TaskStackPermanentOwner::IpcCore1: return "ipc-core1";
+        default: return "unknown";
+    }
+}
 
 // Owns only scalar copies. No RTOS handles, stack pointers or borrowed names.
 struct TaskStackSnapshot {

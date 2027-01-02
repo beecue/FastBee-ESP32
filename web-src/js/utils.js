@@ -115,38 +115,82 @@
                 text += ' · 查询时剩余占用约' + Math.ceil(control.holdRemainingMs / 1000) + '秒';
             return (text || '执行结果未确认') + '；未验证物理负载，不会自动重试输出';
         },
-        _observeManualOutput: async function(result, active) {
+        _observeManualOutput: async function(result, active, ruleId) {
             if (!active()) return;
-            var operation = result?.operationId, current = result;
-            if (result?.success !== true) { Notification.error(this._manualOutputMessage(result)); return; }
-            Notification.success('执行已提交；输出结果待确认');
-            if (!Number.isInteger(operation) || operation < 1) return;
-            for (var attempt = 0; attempt < 3; ++attempt) {
-                if (!active()) return;
-                if (['success', 'failed', 'rejected', 'cancelled', 'timed_out'].includes(current.state)) {
-                    if (current.state !== 'success') Notification.error(this._manualOutputMessage(current));
-                    else Notification.success('执行完成；本机结果不代表物理负载反馈');
-                    return;
-                }
-                await new Promise(resolve => setTimeout(resolve, 400 * (attempt + 1)));
-                if (!active()) return;
-                try {
-                    var response = await (typeof apiGetFresh === 'function' ? apiGetFresh : apiGet)(
-                        '/api/periph-exec/results', {operationId: operation, limit: 1});
-                    if (!active()) return;
-                    if (response?.success !== true || !Array.isArray(response.data)) throw new Error('执行状态响应无效');
-                    current = response.data.find(item => item.operationId === operation);
-                    if (!current) throw new Error('执行记录尚未确认');
-                } catch (error) {
-                    if (active()) Notification.error('执行结果未确认；请查看执行记录，不会自动重试输出');
-                    return;
-                }
+            const {operationId, executionBootId, queuedAt, peripheralConfigEpoch} = result;
+            const done = '执行完成，本机结果不代表物理负载反馈';
+            const unknown = '执行结果未确认，请现场核对设备，不会自动重试输出';
+            const failed = state => ['failed', 'rejected', 'cancelled', 'timed_out'].includes(state);
+            if (result.success !== true || failed(result.state)) {
+                Notification.error(this._manualOutputMessage(result));
+                return;
             }
-            if (!active()) return;
-            if (current.state === 'success') Notification.success('执行完成；本机结果不代表物理负载反馈');
-            else if (['failed', 'rejected', 'cancelled', 'timed_out'].includes(current.state))
-                Notification.error(this._manualOutputMessage(current));
-            else Notification.error('执行尚未确认完成；请查看执行记录，不会自动重试输出');
+            if (result.state === 'success') { Notification.success(done); return; }
+            const uint = n => Number.isInteger(n) && n >= 0 && n <= 0xffffffff;
+            if (!uint(operationId) || !operationId || !uint(executionBootId) || !uint(queuedAt) ||
+                !uint(peripheralConfigEpoch)) {
+                Notification.error(unknown);
+                return;
+            }
+            const read = async () => {
+                const response = await (typeof apiGetFresh === 'function' ? apiGetFresh : apiGet)(
+                    '/api/periph-exec/results', {operationId, includeBoot: 1, limit: 1});
+                const rows = response?.data;
+                const item = response?.success === true && Array.isArray(rows) && rows.length === 1 && rows[0];
+                if (!item || item.operationId !== operationId || item.executionBootId !== executionBootId ||
+                    item.queuedAt !== queuedAt || item.peripheralConfigEpoch !== peripheralConfigEpoch ||
+                    (ruleId != null && item.ruleId !== ruleId)) return null;
+                return item;
+            };
+
+            Notification.success('执行已提交，输出结果待确认');
+            let current;
+            for (const delay of [400, 800, 1200]) {
+                await new Promise(resolve => setTimeout(resolve, delay));
+                if (!active()) return;
+                current = await read().catch(() => null);
+                if (!active()) return;
+                if (!current) break;
+                if (current.state === 'success') { Notification.success(done); return; }
+                if (failed(current.state)) { Notification.error(this._manualOutputMessage(current)); return; }
+            }
+            const host = document.getElementById(this.currentPage + '-pending');
+            if (!host) {
+                Notification.error(current ? '执行尚未确认完成，不会自动重试输出' : unknown);
+                return;
+            }
+            const row = document.createElement('div');
+            const label = document.createElement('span');
+            const button = document.createElement('button');
+            row.className = 'u-hint-bar u-hint-bar-warning';
+            row.style.overflowWrap = 'anywhere';
+            button.className = 'fb-btn fb-btn-sm fb-btn-outline-primary';
+            button.type = 'button';
+            button.textContent = '查询本次结果';
+            const show = item => {
+                const state = item?.state;
+                const terminal = state === 'success' || failed(state);
+                const text = state === 'success' ? done : failed(state) ? this._manualOutputMessage(item) :
+                    state === 'queued' ? '排队中' : state === 'running' ? '执行中' : unknown;
+                const elapsed = terminal && uint(item.durationMs) ? ' · ' + item.durationMs + ' ms' : '';
+                label.textContent = (ruleId || '规则') + ' · #' + operationId + ' · ' + text + elapsed + ' ';
+                button.disabled = false;
+                if (terminal) {
+                    button.remove();
+                    if (state === 'success') row.className = 'u-hint-bar u-hint-bar-success';
+                }
+            };
+            button.onclick = async () => {
+                if (!active() || !button.isConnected || button.disabled) return;
+                button.disabled = true;
+                const item = await read().catch(() => null);
+                if (active() && row.isConnected) show(item);
+            };
+            row.append(label, button);
+            show(current);
+            while (host.childElementCount >= 3) host.lastElementChild.remove();
+            host.prepend(row);
+            Notification.error('执行尚未确认完成，可在本页查询本次结果，不会自动重试输出');
         },
         _ensurePeriphExecRunValueModal: function() {
             var modal = document.getElementById('periph-exec-run-value-modal');
@@ -376,6 +420,17 @@
                     if (e.key === 'Enter') { e.preventDefault(); done(field.value); }
                 });
             }
+            overlay.addEventListener('keydown', function(e) {
+                if (e.key !== 'Escape') return;
+                e.preventDefault();
+                e.stopImmediatePropagation();
+                done(input ? null : false);
+            });
+            overlay.addEventListener('click', function(e) {
+                if (e.target !== overlay) return;
+                e.stopImmediatePropagation();
+                done(input ? null : false);
+            });
             AppState.showModal(overlay);
             if (requireCheck && check) check.focus();
             else if (field) field.focus();

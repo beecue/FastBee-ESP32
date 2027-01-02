@@ -31,7 +31,7 @@ class ScreenFontRasterTests(unittest.TestCase):
         production = production.replace("private:\n    static void fontLine", "public:\n    static void fontLine")
         labels = (runtime + renderer_header
                   + (ROOT / "include/screen/PanelStatusText.h").read_text(encoding="utf-8")
-                  + (ROOT / "docs/device-test-configs/com8-com9-esp32s3-touch/config/screen_panel.json").read_text(encoding="utf-8"))
+                  + (ROOT / "docs/examples/pending/waveshare-s3-touch/config/screen_panel.json").read_text(encoding="utf-8"))
         codepoints = sorted({ord(char) for text in re.findall(r'"([^"\n]*)"', labels)
                              for char in text if '\u4e00' <= char <= '\u9fff'})
         harness = r'''

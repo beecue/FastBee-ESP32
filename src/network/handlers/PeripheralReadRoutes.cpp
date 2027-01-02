@@ -5,6 +5,10 @@
 #include "network/WebHandlerContext.h"
 #include "PeripheralRouteReadSupport.h"
 #include "core/FeatureFlags.h"
+#if FASTBEE_ENABLE_UART_FRAMES
+#include <esp_timer.h>
+#include "core/UartFrameParams.h"
+#endif
 #include "core/AsyncExecTypes.h"
 #include "core/PeripheralManager.h"
 #include "core/SensorDriverCache.h"
@@ -13,6 +17,7 @@
 #include "core/I2CBusManager.h"
 #include "core/SdAccess.h"
 #include "peripherals/SDCardManager.h"
+#include "peripherals/SensorDriver.h"
 #include "network/SDCardStatusJson.h"
 #if FASTBEE_ENABLE_DS1302
 #include "peripherals/drivers/DS1302Driver.h"
@@ -26,6 +31,7 @@
 #endif
 #include <ArduinoJson.h>
 #include <Wire.h>
+#include <cmath>
 #include <math.h>
 #include <vector>
 
@@ -66,6 +72,17 @@ void PeripheralRouteHandler::handleReadPeripheral(AsyncWebServerRequest* request
     FastBee::setFixedJsonField(data, "typeName", getPeripheralTypeName(config.type));
 
     const String requestedAction = ctx->getParamValue(request, "action", "");
+    // A cached page may outlive its custom firmware or the binding. Never
+    // dispatch this cache-only request to an ordinary serial or bus read.
+#if FASTBEE_ENABLE_UART_FRAMES
+    const bool frameTarget = config.type == PeripheralType::UART && config.params.uart.frame.mode;
+#else
+    constexpr bool frameTarget = false;
+#endif
+    if (requestedAction == "frame" && !frameTarget) {
+        ctx->sendError(request, 409, "UART_FRAME_BINDING_CHANGED: RX not consumed");
+        return;
+    }
     const bool localI2cSensor =
         config.type == PeripheralType::SENSOR_GENERIC &&
         config.params.sensor.driver[0] != '\0';
@@ -310,18 +327,20 @@ void PeripheralRouteHandler::handleReadPeripheral(AsyncWebServerRequest* request
         FastBee::setFixedJsonField(data, "unit", "count");
     } else if (config.type == PeripheralType::PWM_SERVO) {
         PeripheralRuntimeState runtimeState;
-        if (pm.getRuntimeStateSnapshot(id, runtimeState)) {
+        const bool known = config.enabled && pm.getRuntimeStateSnapshot(id, runtimeState) &&
+            !runtimeState.memorySuspended &&
+            (runtimeState.status == PeripheralStatus::PERIPHERAL_RUNNING ||
+             runtimeState.status == PeripheralStatus::PERIPHERAL_INITIALIZED) &&
+            runtimeState.state.servo.signalAttached && runtimeState.state.servo.currentPulseUs != 0;
+        FastBee::setFixedJsonField(data, "valueValid", known);
+        if (known) {
             FastBee::setFixedJsonField(data, "angle", runtimeState.state.servo.currentAngle);
             FastBee::setFixedJsonField(data, "pulseUs", runtimeState.state.servo.currentPulseUs);
             FastBee::setFixedJsonField(data, "value", runtimeState.state.servo.currentAngle);
         } else {
-            FastBee::setFixedJsonField(data, "angle", config.params.servo.initialAngle);
-            data["pulseUs"] = servoAngleToPulseUs(
-                config.params.servo.initialAngle,
-                config.params.servo.minAngle, config.params.servo.maxAngle,
-                config.params.servo.minPulse, config.params.servo.maxPulse,
-                config.params.servo.inverted);
-            FastBee::setFixedJsonField(data, "value", config.params.servo.initialAngle);
+            FastBee::setFixedJsonField(data, "angle", nullptr);
+            FastBee::setFixedJsonField(data, "pulseUs", nullptr);
+            FastBee::setFixedJsonField(data, "value", nullptr);
         }
         FastBee::setFixedJsonField(data, "unit", "deg");
     } else if (isAnalogInputConfigType(config.type)) {
@@ -353,6 +372,11 @@ void PeripheralRouteHandler::handleReadPeripheral(AsyncWebServerRequest* request
         else FastBee::setFixedJsonField(data, "calculatedCurrentMa", nullptr);
         FastBee::setFixedJsonField(data, "quality", analogInputQualityName(quality));
         FastBee::setFixedJsonField(data, "qualityCode", static_cast<uint8_t>(quality));
+        if (sample.sampled) {
+            FastBee::setFixedJsonField(data, "sampledAtMs", sample.sampledAtMs);
+            const uint32_t ageMs = static_cast<uint32_t>(millis()) - static_cast<uint32_t>(sample.sampledAtMs);
+            FastBee::setFixedJsonField(data, "ageMs", ageMs);
+        }
         if (isnan(converted) || isinf(converted)) {
             FastBee::setFixedJsonField(data, "value", nullptr);
             FastBee::setFixedJsonField(data, "valueValid", false);
@@ -361,9 +385,62 @@ void PeripheralRouteHandler::handleReadPeripheral(AsyncWebServerRequest* request
             FastBee::setFixedJsonField(data, "valueValid", true);
         }
     } else if (config.isGPIOPeripheral()) {
-        GPIOState state = pm.readPin(id);
+        uint32_t sampledAtMs = 0;
+        GPIOState state = pm.readPin(id, &sampledAtMs);
+        const DigitalReadSample sample = makeDigitalReadSample(state, sampledAtMs, static_cast<uint32_t>(millis()));
         FastBee::setFixedJsonField(data, "state", static_cast<int>(state));
         FastBee::setFixedJsonField(data, "stateName", (state == GPIOState::STATE_HIGH) ? "HIGH" : (state == GPIOState::STATE_LOW) ? "LOW" : "UNDEFINED");
+        FastBee::setFixedJsonField(data, "valueValid", sample.valueValid);
+        if (sample.valueValid) {
+            FastBee::setFixedJsonField(data, "value", state == GPIOState::STATE_HIGH ? 1 : 0);
+            FastBee::setFixedJsonField(data, "sampledAtMs", sample.sampledAtMs);
+            FastBee::setFixedJsonField(data, "ageMs", sample.ageMs);
+        } else {
+            FastBee::setFixedJsonField(data, "value", nullptr);
+        }
+#if FASTBEE_ENABLE_UART_FRAMES
+    } else if (config.type == PeripheralType::UART && config.params.uart.frame.mode) {
+        FastBee::UartFrames::Sample sample;
+        if (!pm.readUartFrame(id, sensorConfigVersion, sample)) {
+            ctx->sendError(request, 409, "UART_FRAME_NOT_READY: RX not consumed");
+            return;
+        }
+        const uint64_t now = static_cast<uint64_t>(esp_timer_get_time()) / 1000;
+        const bool fresh = sample.fresh(now);
+        const bool lora = config.params.uart.frame.mode == FastBee::UartFrames::LoRa;
+        FastBee::UartFrames::writeParams(data, config.params.uart.frame);
+        FastBee::setFixedJsonField(data, "framing", uartFramingName(config));
+        FastBee::setFixedJsonField(data, "cacheOnly", true);
+        FastBee::setFixedJsonField(data, "frameVerified", sample.known);
+        FastBee::setFixedJsonField(data, "sourceAuthenticated", false);
+        FastBee::setFixedJsonField(data, "valueValid", fresh);
+        FastBee::setFixedJsonField(data, "quality", !sample.known ? "unknown" : fresh ? "good" : "stale");
+        FastBee::setFixedJsonField(data, "maxAgeMs", sample.ttlMs);
+        FastBee::setFixedJsonField(data, "unit", lora ? "°C" : "");
+        if (sample.known && now >= sample.receivedMs) {
+            FastBee::setFixedJsonField(data, "receivedAtUptimeMs", sample.receivedMs);
+            FastBee::setFixedJsonField(data, "ageMs", now - sample.receivedMs);
+            if (lora) FastBee::setFixedJsonField(data, "sequence", sample.sequence);
+        }
+        if (fresh) FastBee::setFixedJsonField(data, "value", lora ? sample.value / 100.0 : sample.value);
+        else FastBee::setFixedJsonField(data, "value", nullptr);
+        FastBee::setFixedJsonField(data, "accepted", sample.accepted);
+        FastBee::setFixedJsonField(data, "rejected", sample.rejected);
+        FastBee::setFixedJsonField(data, "timeouts", sample.timeouts);
+        FastBee::setFixedJsonField(data, "badCrc", sample.badCrc);
+        FastBee::setFixedJsonField(data, "lost", sample.lost);
+#if FASTBEE_ENABLE_LORA_UART
+        if (lora) {
+            FastBee::setFixedJsonField(data, "wrongSource", sample.wrongSource);
+            FastBee::setFixedJsonField(data, "duplicate", sample.duplicate);
+            FastBee::setFixedJsonField(data, "outOfOrder", sample.outOfOrder);
+        }
+#endif
+        if (doc.overflowed()) {
+            ctx->sendError(request, 503, "UART_FRAME_RESPONSE_MEMORY_UNAVAILABLE");
+            return;
+        }
+#endif
     } else if (config.isCommunicationPeripheral()) {
         uint8_t buffer[UART_API_MAX_BYTES];
         size_t len = sizeof(buffer);
@@ -437,6 +514,37 @@ void PeripheralRouteHandler::handleReadPeripheral(AsyncWebServerRequest* request
             ctx->sendError(request, 503, "COMM_RESPONSE_MEMORY_UNAVAILABLE: received bytes may have been consumed");
             return;
         }
+    } else if (config.type == PeripheralType::ONE_WIRE) {
+        const auto sensorType = static_cast<SensorDriverType>(config.params.sensor.sensorType);
+        // Legacy type 44: pin ownership must stay current through acquisition.
+        // Never queue for the sensor bus while holding the manager lock.
+        FastBee::SensorSampleMetadata sample, second;
+        float temperature = NAN, humidity = NAN;
+        const bool valid = config.enabled &&
+            (sensorType == SensorDriverType::DHT11 || sensorType == SensorDriverType::DHT22) &&
+            pm.commitSensorRead(sensorConfigVersion, [&]() {
+                PeripheralRuntimeState state;
+                if (!pm.getRuntimeStateSnapshot(id, state) || state.memorySuspended ||
+                    (state.status != PeripheralStatus::PERIPHERAL_RUNNING &&
+                     state.status != PeripheralStatus::PERIPHERAL_INITIALIZED)) return false;
+                auto& driver = SensorDriver::getInstance();
+                temperature = driver.readDHT(config.getPrimaryPin(), sensorType, "temperature", &sample, true);
+                if (!std::isfinite(temperature) || sample.quality != FastBee::SensorSampleQuality::Good) return false;
+                humidity = driver.readDHT(config.getPrimaryPin(), sensorType, "humidity", &second, true);
+                return true;
+            });
+        FastBee::setFixedJsonField(data, "valueValid", valid);
+        if (sample.quality != FastBee::SensorSampleQuality::Unknown) {
+            FastBee::setFixedJsonField(data, "sampledAtMs", sample.sampledAtMs);
+            FastBee::setFixedJsonField(data, "ageMs", sample.capturedAtMs - sample.sampledAtMs);
+            FastBee::setFixedJsonField(data, "maxAgeMs", sample.maxAgeMs);
+        }
+        if (valid) FastBee::setFixedJsonField(data, "value", temperature);
+        else FastBee::setFixedJsonField(data, "value", nullptr);
+        if (valid && std::isfinite(humidity) && second.quality == FastBee::SensorSampleQuality::Good &&
+            second.sampledAtMs == sample.sampledAtMs) {
+            FastBee::setFixedJsonField(data, "humidity", humidity);
+        } else FastBee::setFixedJsonField(data, "humidity", nullptr);
     } else if (config.type == PeripheralType::RADAR_SENSOR) {
         bool detected = false;
         if (pm.readRadarState(id, detected)) {

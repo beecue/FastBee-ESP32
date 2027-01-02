@@ -13,6 +13,7 @@ export function createReport(seconds, interval = 60) {
     httpStatusCounts: {}, http429Count: 0, transportErrors: 0, pageErrorCount: 0,
     sseStreamErrors: 0, sseJsonErrors: 0,
     blockedWrites: 0, identityErrors: 0, invalidMeasurementSamples: 0,
+    authenticationRecoveryAttempts: 0, authenticationRecoveries: 0,
     measurementUnavailableSamples: 0, examples: [], errorTypeCounts: {},
     unverified: ['traceable-sensor-accuracy', 'physical-lamp-feedback', 'physical-edge-latency']};
 }
@@ -63,6 +64,7 @@ export function recordError(report, kind, value, at = new Date().toISOString()) 
   const text = typeof value === 'string' ? value : JSON.stringify(value);
   const errorType = value?.status ? 'HTTP_' + value.status :
     /10051/.test(text) ? 'NETWORK_UNREACHABLE' : /10065/.test(text) ? 'HOST_UNREACHABLE' :
+    /ERR_NETWORK_CHANGED|ERR_ADDRESS_UNREACHABLE/.test(text) ? 'HOST_NETWORK' :
     /ERR_CONNECTION_RESET/.test(text) ? 'CONNECTION_RESET' : /[Tt]imeout|TIMED_OUT/.test(text) ? 'TIMEOUT' : kind;
   const event = {at, kind, errorType, value};
   report.latestError = event; (report.lastErrorByKind ??= {})[kind] = event;

@@ -69,6 +69,7 @@ using TaskHandle_t=void*;
             'freertos/task.h': '''#pragma once
 #include "FreeRTOS.h"
 #include <cstdint>
+constexpr unsigned eInvalid = 5;
 struct TaskStatus_t {
     void* xHandle; const char* pcTaskName; unsigned xTaskNumber;
     unsigned eCurrentState, uxCurrentPriority, uxBasePriority, ulRunTimeCounter;
@@ -142,7 +143,7 @@ int xTaskGetSchedulerState();
     def test_internal_free_budget_cannot_use_psram(self): self.check('low_free')
     def test_internal_largest_budget(self): self.check('small_block')
     def test_severe_rejects_even_with_plentiful_heap(self): self.check('severe')
-    def test_sdk_scratch_oom_releases_other_allocation(self): self.check('scratch_oom')
+    def test_sdk_scratch_oom_skips_scalar_allocation(self): self.check('scratch_oom')
     def test_scalar_copy_oom_frees_sdk_scratch(self): self.check('scalar_oom')
     def test_negative_clock_prevents_sdk_scan(self): self.check('clock_negative')
     def test_clock_reversal_does_not_publish_unmeasured_data(self): self.check('clock_reverse')
@@ -158,7 +159,7 @@ int xTaskGetSchedulerState();
 
     def test_full_scan_callers_are_explicit_post_and_gated_health_sampler(self):
         source = (ROOT / 'src/network/handlers/SystemRouteHandler.cpp').read_text(encoding='utf-8')
-        self.assertIn('FastBee::setupTaskStackSnapshotRoute(server, ctx);', source)
+        self.assertIn('FastBee::setupTaskStackSnapshotRoute(web, ctx);', source)
         self.assertNotIn('captureTaskStackSnapshot(', source)
         health = (ROOT / 'src/systems/HealthMonitor.cpp').read_text(encoding='utf-8')
         # D6 \u9636\u6bb5\u4e00\uff1aHealthMonitor \u5185\u552f\u4e00\u8c03\u7528\u70b9\u5c31\u662f\u95e8\u63a7\u91c7\u6837\u65b9\u6cd5\u672c\u8eab\u3002

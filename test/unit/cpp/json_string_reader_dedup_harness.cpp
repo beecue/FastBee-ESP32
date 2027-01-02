@@ -80,12 +80,17 @@ Result parse(const std::string& bytes, unsigned mode, unsigned failAt = 0,
 
     String input(bytes.data(), static_cast<unsigned int>(bytes.size()));
     const std::string before(input.c_str(), input.length());
+    std::string importBytes = bytes;
     DeserializationError error;
     if (mode == 0) {
         error = deserializeJson(document, input, DeserializationOption::NestingLimit(nesting));
     } else if (mode == 1) {
         const String& constant = input;
         error = deserializeJson(document, constant, DeserializationOption::NestingLimit(nesting));
+    } else if (mode == 3) {
+        char* raw = importBytes.data();
+        error = deserializeJson(document, raw, importBytes.size(), DeserializationOption::NestingLimit(nesting));
+        assert(importBytes == bytes);
     } else {
         error = deserializeJson(document, input.c_str(), input.length(),
                                 DeserializationOption::NestingLimit(nesting));
@@ -99,6 +104,7 @@ Result parse(const std::string& bytes, unsigned mode, unsigned failAt = 0,
     // Parsed keys and values must remain owned after the request body/source
     // String is replaced/freed, including any partial DOM from a failed parse.
     input = String(std::string(4096, '!'));
+    for (char& c : importBytes) c = '!';
     std::string afterReplacement;
     serializeJson(document, afterReplacement);
     assert(afterReplacement == encoded);
@@ -113,6 +119,8 @@ Result compare(const std::string& bytes, unsigned failAt = 0,
     const auto bounded = parse(bytes, 2, failAt, nesting);
     assert(mutableString == constString);
     assert(mutableString == bounded);
+    const auto mutableBytes = parse(bytes, 3, failAt, nesting);
+    assert(mutableBytes == bounded);
     return bounded;
 }
 
@@ -125,6 +133,10 @@ void syntax() {
         R"({"one":1}{"two":2})", "[1][2]", "123tail", R"({"one":1} trailing)"
     };
     for (const auto& bytes : inputs) compare(bytes);
+    for (const size_t n : {511u, 512u, 24u * 1024u}) {
+        const std::string entry = "{\"x\":\"" + std::string(n - 8, 'z') + "\"}";
+        assert(entry.size() == n && compare(entry).error == "Ok");
+    }
     const char insideString[] = "{\"name\":\"a\0b\"}";
     const char afterRoot[] = "{\"name\":\"owned\"}\0garbage";
     compare(std::string(insideString, sizeof(insideString) - 1));

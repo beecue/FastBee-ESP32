@@ -12,6 +12,17 @@ static constexpr uint8_t CHIP_MAX_PWM_CH=16;
 static constexpr int INPUT=0, OUTPUT=1, INPUT_PULLUP=2, INPUT_PULLDOWN=3, LOW=0;
 static bool attachOk=true, detachOk=true, writeOk=true;
 static bool attachedPins[256]{};
+static bool timerOk=true;
+static uint8_t channels[256]{};
+static const char* tags[256]{};
+#if FASTBEE_ENABLE_CHASSIS
+enum { ESP32_BUS_TYPE_INIT, ESP32_BUS_TYPE_GPIO, ESP32_BUS_TYPE_LEDC, SOC_GPIO_PIN_COUNT=40 };
+bool perimanPinIsValid(uint8_t pin) { return pin<SOC_GPIO_PIN_COUNT; }
+int perimanGetPinBusType(uint8_t pin) { return attachedPins[pin]?ESP32_BUS_TYPE_LEDC:ESP32_BUS_TYPE_INIT; }
+int perimanGetPinBusNum(uint8_t pin) { return channels[pin]; }
+const char* perimanGetPinBusExtraType(uint8_t pin) { return tags[pin]; }
+bool perimanSetPinBusExtraType(uint8_t pin,const char* tag) { tags[pin]=tag;return true; }
+#endif
 static unsigned attaches=0, detaches=0, writes=0, modes=0;
 static std::recursive_mutex managerMutex;
 class RecursiveMutexGuard {
@@ -23,8 +34,9 @@ public:
     bool isLocked() const { return held; }
 private: std::recursive_mutex* mutex; bool held;
 };
-bool ledcAttachChannel(uint8_t pin,uint32_t,uint8_t,uint8_t) {
+bool ledcAttachChannel(uint8_t pin,uint32_t,uint8_t,uint8_t channel) {
     ++attaches;if(!attachOk || attachedPins[pin])return false;
+    channels[pin]=channel;tags[pin]=nullptr;
     attachedPins[pin]=true;return true;
 }
 bool ledcAttach(uint8_t pin,uint32_t frequency,uint8_t resolution) { return ledcAttachChannel(pin,frequency,resolution,255); }
@@ -62,7 +74,7 @@ struct PeripheralConfig {
 };
 bool isServoConfigValid(const PeripheralConfig&) { return true; }
 uint16_t servoAngleToPulseUs(int,int,int,int,int,bool) { return 1500; }
-uint32_t servoPulseUsToDuty(uint16_t,uint32_t,uint8_t) { return 100; }
+uint32_t servoPulseUsToDuty(uint16_t,uint32_t,uint8_t,uint16_t,uint16_t) { return 100; }
 struct Runtime { struct {
     struct { bool signalAttached=false;int currentAngle=0;uint16_t currentPulseUs=0; } servo;
     struct { GPIOState currentState=GPIOState::STATE_LOW; } gpio;
@@ -81,10 +93,11 @@ struct PeripheralManager {
     bool isReservedPin(uint8_t pin) const { return pin==6; }
     bool isInputOnlyPin(uint8_t pin) const { return pin==34; }
     bool writePin(const String&,GPIOState) { ++writes;return true; }
-    bool scheduleServoRelease(const String&) { return true; }
+    bool scheduleServoRelease(const String&) { return timerOk; }
     bool cancelServoRelease(const String&, bool = false) { return true; }
     PeripheralConfig* getPeripheral(const String& id) { auto it=peripherals.find(id);return it==peripherals.end()?nullptr:&it->second; }
     bool attachManagedLedc(const String&,uint8_t,uint32_t,uint8_t,uint8_t,bool=false);
+    bool managedLedcWritable(const String&,uint8_t,uint8_t,bool=false,bool=false) const;
     bool detachManagedLedc(const String&,uint8_t,bool=false);
     bool writeScriptPwm(uint8_t,uint32_t);
     bool releaseScriptPwm(uint8_t);
@@ -102,6 +115,40 @@ static FastBee::LedcResourceSnapshot observe(PeripheralManager& pm) {
 }
 int main(int argc,char** argv) {
     assert(argc==2);const std::string mode=argv[1];PeripheralManager pm;
+#if FASTBEE_ENABLE_CHASSIS
+    if(mode=="timer" || mode=="retire" || mode=="servo-owner" || mode=="buzzer-owner") {
+        PeripheralConfig config;
+        const bool buzzer=mode=="buzzer-owner";
+        config.type=buzzer?PeripheralType::GPIO_DIGITAL_OUTPUT:PeripheralType::PWM_SERVO;
+        config.params.servo.releaseAfterMove=true;
+        config.params.gpio.passive=buzzer;
+        pm.peripherals[config.id]=config;
+        auto& runtime=pm.runtimeStates[config.id];
+        if(mode=="timer" || mode=="retire") {
+            timerOk=false;detachOk=mode=="timer";
+            assert(!pm.setupServoPin(config) && writes==2 && detaches==1);
+            if(!detachOk) {
+                assert(runtime.state.servo.signalAttached && observe(pm).leases[0].cleanupFailed);
+                assert(!pm.setupServoPin(config) && attaches==1 && writes==2);
+                detachOk=true;
+                assert(pm.teardownNativeOutput(config));
+            }
+            assert(!runtime.state.servo.signalAttached && !attachedPins[18] && !observe(pm).count);
+            assert(pm.teardownNativeOutput(config) && modes==1);
+            timerOk=true;
+            assert(pm.setupServoPin(config) && attaches==2 && writes==3);
+            assert(pm.releaseServoSignal(config.id) && !observe(pm).count);
+        } else {
+            assert(pm.teardownNativeOutput(config) && !writes && !modes);
+            auto setup=[&]{return buzzer?pm.setupGPIOPin(config):pm.setupServoPin(config);};
+            assert(setup() && writes==1);
+            tags[18]="replacement";
+            assert(!setup() && !pm.teardownNativeOutput(config));
+            assert(writes==1 && !detaches && !modes && observe(pm).count==1);
+        }
+        return 0;
+    }
+#endif
     if(mode=="ledger") {
         for(uint8_t i=0;i<16;++i) {
             const uint8_t pin=i<6?i:i+1;

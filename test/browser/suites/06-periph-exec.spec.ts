@@ -3,33 +3,16 @@ import { Page } from '@playwright/test';
 
 /** 打开新增执行规则弹窗并等待就绪 */
 async function openExecModal(page: Page) {
-  // 等待 modal 元素存在于 DOM（页面片段可能异步加载）
-  await page.waitForSelector('#periph-exec-modal', { state: 'attached', timeout: 20000 });
+  // 编辑器和弹窗按需加载，第一次点击新增后才存在。
   const modal = page.locator('#periph-exec-modal');
-  // 先关闭可能残留的模态框
-  if (await modal.isVisible().catch(() => false)) {
-    await page.locator('#close-periph-exec-modal').click({ timeout: 2000 }).catch(() => {});
-    await page.waitForTimeout(500);
+  if (await modal.isVisible()) {
+    await modal.locator('#close-periph-exec-modal').click();
+    await expect(modal).toBeHidden();
   }
-  await page.click('#periph-exec-page-add-btn');
-  try {
-    await expect(modal).toBeVisible({ timeout: 6000 });
-  } catch {
-    // 重试点击，若仍不生效则 JS 直接调用（事件委托可能尚未绑定）
-    await page.click('#periph-exec-page-add-btn');
-    try {
-      await expect(modal).toBeVisible({ timeout: 6000 });
-    } catch {
-      await page.evaluate(() => {
-        if (typeof AppState !== 'undefined' && AppState.openPeriphExecModal) {
-          AppState.openPeriphExecModal();
-        }
-      });
-      await expect(modal).toBeVisible({ timeout: 8000 });
-    }
-  }
-  // 等待异步数据加载完成（Promise.all 获取外设列表/协议配置/执行规则）
-  await page.waitForTimeout(2000);
+  await page.locator('#periph-exec-page-add-btn').click();
+  await expect(modal).toBeVisible({ timeout: 20000 });
+  await expect(modal.locator('#save-periph-exec-btn')).toBeEnabled({ timeout: 20000 });
+  await expect(modal.locator('.pe-action-type').first()).toBeVisible();
 }
 
 /** 保存执行规则弹窗 */
@@ -175,6 +158,8 @@ test.describe('Suite-06: 外设执行', () => {
     // 基础字段应存在
     await expect(authPage.locator('#periph-exec-name')).toBeVisible();
     await expect(authPage.locator('#periph-exec-enabled')).toBeVisible();
+    await expect(authPage.locator('#periph-exec-report')).toBeHidden();
+    await authPage.locator('#pe-data-options summary').click();
     await expect(authPage.locator('#periph-exec-report')).toBeVisible();
     // 触发配置和动作配置容器应存在
     await expect(triggersContainer(authPage)).toBeVisible();
@@ -531,6 +516,7 @@ test.describe('Suite-06: 外设执行', () => {
 
   test('EXEC-032: 删除规则', async ({ authPage }) => {
     const deleteBtn = authPage.locator('#periph-exec-table-body button[data-pe-action="delete"]').first();
+    if (await deleteBtn.count()) await authPage.locator('#periph-exec-table-body .fb-table-action-menu-toggle').first().click();
     if (await deleteBtn.isVisible()) {
       // 监听 confirm 对话框
       authPage.once('dialog', dialog => dialog.accept());
@@ -543,6 +529,7 @@ test.describe('Suite-06: 外设执行', () => {
 
   test('EXEC-033: 规则启用/禁用切换', async ({ authPage }) => {
     const toggleBtn = authPage.locator('#periph-exec-table-body button[data-pe-action="toggle"]').first();
+    if (await toggleBtn.count()) await authPage.locator('#periph-exec-table-body .fb-table-action-menu-toggle').first().click();
     if (await toggleBtn.isVisible()) {
       await toggleBtn.click();
       await waitForDevice(authPage, 2000);
@@ -554,6 +541,7 @@ test.describe('Suite-06: 外设执行', () => {
 
   test('EXEC-042: 执行一次按钮', async ({ authPage }) => {
     const runBtn = authPage.locator('#periph-exec-table-body button[data-pe-action="run"]').first();
+    if (await runBtn.count()) await authPage.locator('#periph-exec-table-body .fb-table-action-menu-toggle').first().click();
     if (await runBtn.isVisible()) {
       // "执行一次"按钮应可见且可用（不受开发者模式限制）
       await expect(runBtn).toBeEnabled();
@@ -1336,7 +1324,6 @@ test.describe('Suite-06: 外设执行', () => {
         return;
       }
       // 轮询模式下 GPIO 低电平动作(1)应原样保留，不被强制为 Modbus 轮询(18)
-      // （_collectPeriphExecActions 仅对 actionType 0/18 做强制转换）
       expect(savedActionType).toBe(1);
       console.log(`[EXEC-098] 保存后 actionType=${savedActionType}（预期 1，未被强制为 18）`);
     } finally {
@@ -1663,20 +1650,97 @@ test.describe('Suite-06: 外设执行', () => {
 
   // ========== 场景: 命令脚本 (actionType=15) ==========
 
-  test('EXEC-120: 命令脚本应显示脚本输入区域，隐藏单行输入框', async ({ authPage }) => {
+  test('EXEC-120: 命令脚本仅显示脚本输入区域，切回 GPIO 恢复外设选择', async ({ authPage }) => {
     await openExecModal(authPage);
     const block = actionsContainer(authPage).locator('.periph-exec-config-item').first();
+    const target = block.locator('.pe-target-periph');
+    const gpio = target.locator('option[value]:not([value=""]):not([value^="modbus:"])').first();
+    if (await gpio.count()) await target.selectOption(await gpio.getAttribute('value') as string);
     await block.locator('.pe-action-type').selectOption('15');
-    await authPage.waitForTimeout(500);
-    // 脚本 textarea 应可见
     await expect(block.locator('.pe-action-value-script')).toBeVisible();
-    // 单行输入框：同 EXEC-110，设备旧镜像仍可见，待重新部署后恢复断言，此处暂不断言
-    // 目标外设可见
+    await expect(block.locator('.pe-action-value-group')).toBeHidden();
+    await expect(block.locator('.pe-target-group')).toBeHidden();
+    await expect(target).toHaveValue('');
+    await expect(block.locator('.pe-action-lazy-host .pe-help-text')).toContainText('PERIPH');
+    await block.locator('.pe-action-type').selectOption('0');
     await expect(block.locator('.pe-target-group')).toBeVisible();
-    // 帮助文本包含命令示例（页面存在多个 .pe-help-text，取主动作参数帮助）
-    const helpText = await block.locator('.pe-help-text').first().textContent();
-    expect(helpText).toContain('GPIO');
+    await expect(target).toHaveValue('');
   });
+
+  // Exercise the actual editor, preflight and save serializers without writing to a device.
+  for (const edit of [false, true]) {
+    test(edit ? 'EXEC-128: 编辑命令脚本保留旧目标和内容' : 'EXEC-127: 无外设可新增禁用的命令脚本规则', async ({ authPage: page }) => {
+      const id = 'exec_script_legacy';
+      const actions = (edit ? ['missing_gpio', 'modbus:3'] : ['']).map((targetPeriphId, index) => ({
+        actionType: 15, targetPeriphId, actionValue: 'DELAY ' + (index + 1),
+        syncDelayMs: 0, execMode: 0, useReceivedValue: false
+      }));
+      const rule = {
+        id, name: '旧脚本', enabled: false, reportAfterExec: false, allowPanelControl: false,
+        recordHistory: false, triggers: [{ triggerType: 1, timerMode: 0, intervalSec: 60 }], actions
+      };
+      const posts: { path: string; body: unknown }[] = [];
+      await page.route(/\/api\/(?:peripherals|protocol\/config|periph-exec(?:\/[\w-]+)?)(?:\?|$)/, route => {
+        const request = route.request();
+        const { pathname: path, searchParams } = new URL(request.url());
+        if (request.method() === 'GET') {
+          if (path === '/api/peripherals') return route.fulfill({ json: { success: true, data: [], total: 0 } });
+          if (path === '/api/protocol/config') return route.fulfill({ json: { success: true, data: {} } });
+          if (path === '/api/periph-exec' && searchParams.get('id') === id)
+            return route.fulfill({ json: { success: true, data: rule } });
+          if (edit && path === '/api/periph-exec')
+            return route.fulfill({ json: { success: true, data: [rule], total: 1, page: 1, pageSize: 10 } });
+          return route.fallback();
+        }
+        posts.push({ path, body: request.postDataJSON() });
+        const data = path === '/api/periph-exec/preflight' ? { allowed: true, requiresConfirmation: false, issues: [] } : {};
+        return route.fulfill({ json: { success: true, data } });
+      });
+      await page.evaluate(() => {
+        (window as any).apiInvalidateCache('/api/peripherals');
+        (window as any).apiInvalidateCache('/api/protocol/config');
+      });
+      if (edit) {
+        await page.locator('#periph-exec-refresh-btn').click();
+        await page.locator('[data-pe-action="edit"][data-id="' + id + '"]').click();
+        await expect(page.locator('#periph-exec-original-id')).toHaveValue(id);
+      } else await openExecModal(page);
+      const modal = page.locator('#periph-exec-modal');
+      const save = modal.locator('#save-periph-exec-btn');
+      await expect(save).toBeEnabled();
+      await modal.locator('#periph-exec-name').fill('禁用脚本');
+      const trigger = modal.locator('.pe-trigger-type');
+      if (!edit) {
+        if (await modal.locator('#periph-exec-enabled').isChecked()) await modal.locator('#periph-exec-enabled + span').click();
+        if (await modal.locator('#pe-data-options:not([open]) > summary').isVisible()) await modal.locator('#pe-data-options > summary').click();
+        if (await modal.locator('#periph-exec-report').isChecked()) await modal.locator('#periph-exec-report + span').click();
+        await trigger.selectOption('1');
+        await expect(modal.locator('.pe-target-periph option')).toHaveCount(1);
+        await modal.locator('.pe-action-type').selectOption('15');
+        await save.click();
+        await expect(modal.locator('#periph-exec-error')).toContainText('脚本内容不能为空');
+        expect(posts).toHaveLength(0);
+        await modal.locator('.pe-action-value-script').fill(actions[0].actionValue);
+      } else {
+        // Trigger changes rebuild every action, even for targets absent from the catalogue.
+        await trigger.selectOption('5');
+        await trigger.selectOption('1');
+      }
+      for (const [i, action] of actions.entries()) {
+        const block = actionsContainer(page).locator('.periph-exec-config-item').nth(i);
+        await expect(block.locator('.pe-action-type')).toHaveValue('15');
+        await expect(block.locator('.pe-target-group')).toBeHidden();
+        await expect(block.locator('.pe-action-value-script')).toHaveValue(action.actionValue);
+      }
+      await save.click();
+      await expect(modal).toBeHidden();
+      const expected = expect.objectContaining({ ...(edit ? { id } : {}), name: '禁用脚本', enabled: false, actions });
+      expect(posts).toEqual([
+        { path: '/api/periph-exec/preflight', body: { operation: edit ? 'update' : 'add', rule: expected } },
+        { path: edit ? '/api/periph-exec/update' : '/api/periph-exec', body: expected }
+      ]);
+    });
+  }
 
   // ========== 场景: GPIO 操作动作 (actionType=0~5) ==========
 
@@ -1727,10 +1791,8 @@ test.describe('Suite-06: 外设执行', () => {
     await block.locator('.pe-action-type').selectOption('6');
     await authPage.waitForTimeout(300);
     expect(await block.locator('.pe-target-group').isVisible().catch(() => false)).toBeFalsy();
-    // 恢复出厂 (7)
-    await block.locator('.pe-action-type').selectOption('7');
-    await authPage.waitForTimeout(300);
-    expect(await block.locator('.pe-target-group').isVisible().catch(() => false)).toBeFalsy();
+    // 恢复出厂只能通过受控维护入口操作。
+    await expect(block.locator('.pe-action-type option[value="7"]')).toHaveCount(0);
     // NTP同步 (8)
     await block.locator('.pe-action-type').selectOption('8');
     await authPage.waitForTimeout(300);
@@ -1742,8 +1804,9 @@ test.describe('Suite-06: 外设执行', () => {
   test('EXEC-124: 帮助文本随动作类型动态切换', async ({ authPage }) => {
     await openExecModal(authPage);
     const block = actionsContainer(authPage).locator('.periph-exec-config-item').first();
-    // 页面存在多个 .pe-help-text（Modbus 子设备/传感器高级参数），取主动作参数帮助
-    const helpEl = block.locator('.pe-help-text').first();
+    // 单行参数和懒加载的多行编辑器各自提供帮助，不能读取隐藏的 SD/RTC 提示。
+    const helpEl = block.locator('.pe-action-value-group .pe-help-text');
+    const panelHelp = block.locator('.pe-action-lazy-host .pe-help-text');
     // 发送指令 (10)
     await block.locator('.pe-action-type').selectOption('10');
     await authPage.waitForTimeout(300);
@@ -1766,12 +1829,11 @@ test.describe('Suite-06: 外设执行', () => {
     expect(await helpEl.textContent()).toContain('$value');
     // 命令脚本 (15)
     await block.locator('.pe-action-type').selectOption('15');
-    await authPage.waitForTimeout(300);
-    expect(await helpEl.textContent()).toContain('GPIO');
+    await expect(panelHelp).toContainText('GPIO');
     // OLED (27)
     await block.locator('.pe-action-type').selectOption('27');
-    await authPage.waitForTimeout(300);
-    expect(await helpEl.textContent()).toContain('OLED');
+    await expect(block.locator('.pe-action-value-oled')).toBeVisible();
+    await expect(panelHelp).toContainText('最多 6 行');
     // 显示屏 (24)
     await block.locator('.pe-action-type').selectOption('24');
     await authPage.waitForTimeout(300);

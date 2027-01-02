@@ -40,13 +40,17 @@ class MotorControlBehaviorTests(unittest.TestCase):
     def test_production_report_without_rule_feature(self):
         self._production_service_with_mock_bus(False)
 
-    def _production_service_with_mock_bus(self, rules):
+    def test_osptek_motor_storage_and_idle_worker(self):
+        self._production_service_with_mock_bus(True, osptek=True)
+
+    def _production_service_with_mock_bus(self, rules, osptek=False):
         root = Path(__file__).resolve().parents[2]
         compiler = shutil.which('g++') or shutil.which('clang++')
         if not compiler:
             compiler = str(Path('D:/msys64/ucrt64/bin/g++.exe'))
         json_header = next((root / '.pio/libdeps').glob('*/ArduinoJson/src/ArduinoJson.h'))
-        with tempfile.TemporaryDirectory(prefix='fastbee-motor-service-') as temp:
+        (root / 'tmp').mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=root / 'tmp', prefix='fastbee-motor-service-') as temp:
             temporary = Path(temp)
             source = (root / 'src/core/MotorControlService.cpp').read_text(encoding='utf-8')
             (temporary / 'motor_service_production.inc').write_text('\n'.join(
@@ -60,6 +64,7 @@ class MotorControlBehaviorTests(unittest.TestCase):
             build = subprocess.run([compiler, '-std=c++17', '-Wall', '-Wextra', '-Werror',
                                     '-DARDUINO_ARCH_ESP32=1', '-DCONFIG_IDF_TARGET_ESP32S3=1',
                                     '-DFASTBEE_ENABLE_MODBUS=1', '-DBOARD_HAS_PSRAM=1',
+                                    f'-DFASTBEE_BOARD_OSPTEK_4PRO={int(osptek)}',
                                     '-DFASTBEE_ENABLE_PERIPH_EXEC=' + ('1' if rules else '0'),
                                     '-DARDUINOJSON_ENABLE_STD_STRING=1', '-DARDUINOJSON_ENABLE_ARDUINO_STRING=0',
                                     *['-I' + str(p) for p in (temporary, root / 'test/helpers/motor_service_mocks',
@@ -67,7 +72,8 @@ class MotorControlBehaviorTests(unittest.TestCase):
                                     str(root / 'test/helpers/motor_service_harness.cpp'), '-o', executable],
                                    capture_output=True, text=True, encoding='utf-8', env=env, timeout=120)
             self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
-            for mode in (('psram', 'internal', 'fallback', 'failure') if rules else ('no-rules',)):
+            modes = ('psram', 'internal', 'fallback', 'failure') if rules else ('no-rules',)
+            for mode in (('osptek',) if osptek else modes):
                 with self.subTest(allocation=mode):
                     run = subprocess.run([executable, mode], capture_output=True, text=True, env=env, timeout=15)
                     self.assertEqual(run.returncode, 0, run.stdout + run.stderr)

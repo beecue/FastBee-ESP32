@@ -1,6 +1,7 @@
 """Exercise the production snapshot/cache paths with real ArduinoJson pools."""
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -42,10 +43,19 @@ class ScreenSnapshotCacheTests(unittest.TestCase):
         (temporary / 'snapshot_motor_types.inc').write_text(
             definition(motor, 'struct MotorControlState') + ';', encoding='utf-8')
         helpers = [
+            definition(manager, 'bool panelColor565('),
+            definition(manager, 'bool decodePanelPixelArt('),
+            manager[manager.index('namespace {\n\nstruct PanelLayoutSize'):manager.index('bool ScreenPanelManager::initialize()')],
             definition(manager, 'std::vector<ObservationSnapshot> panelObservationSnapshots('),
             definition(manager, 'class PanelLock') + ';',
-            definition(manager, 'template <size_t N>\nvoid copyText'),
-            'template <size_t N>\n' + definition(manager, 'void copyText(std::array<char, N>&'),
+            definition(manager, 'bool ScreenPanelManager::setActivePage(const ScreenPanelSnapshot&'),
+            definition(manager, 'bool ScreenPanelManager::loadInitialLayout('),
+            definition(manager, 'bool ScreenPanelManager::readLayoutLocked('),
+            definition(manager, 'bool ScreenPanelManager::releaseActiveLayout('),
+            definition(manager, 'void ScreenPanelManager::reportRenderedRevision('),
+            definition(manager, 'bool ScreenPanelManager::copyConfig('),
+            manager[manager.index('template <size_t N>\nvoid copyText'):
+                    manager.index('template <typename Snapshot>\nbool fillPanelSystemSource')],
             definition(manager, 'template <typename Snapshot>\nbool fillPanelSystemSource'),
             definition(manager, 'const char* panelAsyncExecErrorName('),
             definition(manager, 'bool panelAsyncExecStatusIsTerminal('),
@@ -63,15 +73,15 @@ class ScreenSnapshotCacheTests(unittest.TestCase):
         json_header = next((ROOT / '.pio/libdeps').glob('*/ArduinoJson/src/ArduinoJson.h'))
         for psram in (0, 1):
             binary = temporary / f'snapshot-{psram}.exe'
-            result = subprocess.run([
+            cls.build_args = [
                 compiler, '-std=c++17', '-Wall', '-Wextra', '-Werror',
                 '-Wno-class-memaccess', '-fstack-usage', '-DUNIT_TEST',
                 '-DARDUINO_ARCH_ESP32=1', f'-DFASTBEE_USE_PSRAM={psram}',
                 '-DFASTBEE_ENABLE_POINT_HISTORY=1', '-DFASTBEE_ENABLE_REMOTE_RESOURCES=1',
                 '-DARDUINOJSON_ENABLE_STD_STRING=1', '-DARDUINOJSON_ENABLE_ARDUINO_STRING=0',
                 *[f'-I{path}' for path in (temporary, ROOT / 'test/mocks', json_header.parent, ROOT / 'include')],
-                str(ROOT / 'test/unit/cpp/screen_snapshot_cache_harness.cpp'),
-                '-o', str(binary)], capture_output=True, text=True, encoding='utf-8',
+                str(ROOT / 'test/unit/cpp/screen_snapshot_cache_harness.cpp')]
+            result = subprocess.run([*cls.build_args, '-o', str(binary)], capture_output=True, text=True, encoding='utf-8',
                 errors='replace', env=cls.environment, timeout=60)
             if result.returncode:
                 cls.directory.cleanup()
@@ -88,12 +98,29 @@ class ScreenSnapshotCacheTests(unittest.TestCase):
                 result = subprocess.run([str(binary), name], capture_output=True, text=True,
                                         env=self.environment, timeout=15)
                 self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+                if name in ('capacity', 'roundtrips'):
+                    print(f'psram={psram} {result.stdout.strip()}')
 
     def test_layout_is_parsed_once_and_hidden_cards_are_not_refreshed(self):
         self.scenario('reuse')
 
+    def test_camera_snapshot_is_read_only_bounded_and_expires(self):
+        for person in (0, 1):
+            with self.subTest(person=person):
+                binary = Path(self.directory.name) / f'camera-{person}.exe'
+                args = ['-DFASTBEE_ENABLE_SCREEN_PANEL=1', '-DFASTBEE_ENABLE_CAMERA=1',
+                        f'-DFASTBEE_ENABLE_CAMERA_PERSON={person}', '-DFASTBEE_CAMERA_PROFILE_VERIFIED=1',
+                        '-DFASTBEE_CAMERA_MIN_DRAM_KB=1', '-DFASTBEE_CAMERA_FLASH_KB=1',
+                        '-DFASTBEE_CAMERA_RAM_BYTES=1']
+                subprocess.run([*self.build_args, *args, '-o', str(binary)],
+                               env=self.environment, check=True, timeout=60)
+                subprocess.run([str(binary), 'camera'], env=self.environment, check=True, timeout=15)
+
     def test_all_eight_pages_switch_without_rebuilding_or_losing_metadata(self):
         self.scenario('pages')
+
+    def test_d15_1000_app_roundtrips_reuse_snapshots_and_recover_from_pressure(self):
+        self.scenario('roundtrips')
 
     def test_sensor_stale_error_unknown_and_unit_transitions_clear_old_values(self):
         self.scenario('sensor')
@@ -116,6 +143,9 @@ class ScreenSnapshotCacheTests(unittest.TestCase):
     def test_parse_or_psram_failure_preserves_old_snapshot_and_can_recover(self):
         self.scenario('failure')
 
+    def test_failed_rebuild_releases_partial_pools_and_retries_on_the_requested_page(self):
+        self.scenario('pressure')
+
     def test_web_full_snapshot_remains_independent_and_refreshes_every_page(self):
         self.scenario('web')
 
@@ -124,6 +154,33 @@ class ScreenSnapshotCacheTests(unittest.TestCase):
 
     def test_sleep_time_switch_snapshot_uses_live_boolean_state(self):
         self.scenario('sleep-time-switch')
+
+    def test_layout_cost_exact_maximum_and_one_over_limit(self):
+        self.scenario('capacity')
+
+    def test_idle_layout_is_released_and_reloaded_only_for_the_committed_revision(self):
+        self.scenario('idle')
+
+    def test_cold_layout_validation_does_not_nest_inside_card_refresh(self):
+        source = (ROOT / 'src/core/ScreenPanelManager.cpp').read_text(encoding='utf-8')
+        capture = definition(source, 'bool ScreenPanelManager::captureSnapshot(')
+        refresh = definition(source, 'bool ScreenPanelManager::getSnapshotImpl(')
+        self.assertLess(capture.index('readLayoutLocked('), capture.index('getSnapshotImpl('))
+        self.assertNotIn('panelObservationSnapshots(', capture)
+        self.assertIn('panelObservationSnapshots(', refresh)
+        self.assertNotIn('readLayoutLocked(', refresh)
+        self.assertNotIn('loadConfigFile(', refresh)
+        self.assertNotIn('validateConfig(', refresh)
+        # Inlining the large callee would reserve its frame during the cold read again.
+        self.assertRegex(source, r'__attribute__\(\(noinline\)\)\s*(?:#endif\s*)?'
+                                 r'bool ScreenPanelManager::getSnapshotImpl\(')
+        self.scenario('cold-layout')
+        # Reuse the harness compiler's .su files. Host frame sizes are diagnostic
+        # only; stack headroom must be evaluated in the linked target image.
+        for report in Path(self.directory.name).glob('*.su'):
+            for line in report.read_text(encoding='utf-8', errors='replace').splitlines():
+                if 'lambda' not in line and ('captureSnapshot(' in line or 'getSnapshotImpl(' in line):
+                    print(f'host stack ({report.name}): {line}')
 
     def test_complete_manager_native_translation_unit_and_unity_cases(self):
         temporary = Path(self.directory.name)
@@ -149,7 +206,15 @@ int main() { UNITY_BEGIN(); test_screen_panel_manager_group(); return UNITY_END(
         result = subprocess.run([str(binary)], capture_output=True, text=True,
                                 env=self.environment, timeout=15)
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
-        self.assertIn('10 Tests 0 Failures 0 Ignored', result.stdout)
+        source = (ROOT / 'test/test_screen_panel_manager.cpp').read_text(encoding='utf-8')
+        registered = re.findall(r'^\s*RUN_TEST\((test_screen_panel_\w+)\);', source, re.MULTILINE)
+        self.assertGreaterEqual(len(set(registered)), 14)
+        self.assertIn('test_screen_panel_preflight_checks_live_contracts_without_persisting', registered)
+        self.assertIn('test_screen_panel_normalized_byte_limit_preserves_previous_input', registered)
+        self.assertIn('test_screen_panel_storage_limit_preserves_and_recovers_last_commit', registered)
+        passed = re.findall(r':(test_screen_panel_\w+):PASS\r?$', result.stdout, re.MULTILINE)
+        self.assertEqual(registered, passed, result.stdout)
+        self.assertIn(f'{len(registered)} Tests 0 Failures 0 Ignored', result.stdout)
 
 
 if __name__ == '__main__':

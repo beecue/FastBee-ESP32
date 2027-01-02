@@ -6,7 +6,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
-from test_io_expander_manager import ROOT, SOURCE, function
+from test_io_expander_manager import ROOT, function
 
 ROUTE = (ROOT / 'src/network/handlers/PeripheralRouteHandler.cpp').read_text(encoding='utf-8')
 ROUTE += '\n' + (ROOT / 'src/core/PeripheralPreflightRouteSupport.cpp').read_text(encoding='utf-8')
@@ -60,7 +60,8 @@ int main() {
 '''
         code = prefix + '\n'.join((
             function('void PeripheralManager::invalidateSensorConfigurationLocked('),
-            function('uint64_t PeripheralManager::getConfigurationReviewVersion('),
+            function('uint64_t PeripheralManager::getConfigurationReviewVersion(',
+                     (ROOT / 'src/core/PeripheralManagerRuntime.cpp').read_text(encoding='utf-8')),
             function('String mcpGroupReviewToken(', ROUTE),
         )) + main
         with tempfile.TemporaryDirectory(prefix='fastbee-mcp-review-') as directory:
@@ -91,7 +92,7 @@ int main() {
             self.assertNotIn(forbidden, preview)
 
     def test_public_example_is_disabled_and_has_explicit_required_output_owners(self):
-        document = json.loads((ROOT / 'docs/mcp23017-disabled-example-20261003.json').read_text(encoding='utf-8'))
+        document = json.loads((ROOT / 'docs/examples/peripherals/mcp23017/mcp23017-disabled-example-20261003.json').read_text(encoding='utf-8'))
         self.assertEqual(set(document), {'peripherals'})
         entries = document['peripherals']
         indexed = {item['id']: item for item in entries}

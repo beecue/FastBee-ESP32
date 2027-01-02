@@ -25,7 +25,7 @@
  *   - IR 接收器 VCC → 3.3V
  *   - IR 接收器 GND → GND
  *
- * 编译条件：FASTBEE_ENABLE_IR_REMOTE=1（以实际 platformio 环境为准；标准矩阵 esp32s3-F8R8 显式关闭）
+ * 编译条件：FASTBEE_ENABLE_IR_REMOTE=1（以实际 platformio 环境为准；ESP32-F4R0、ESP32-C3-F4R0、esp32c6-F4R0、S3-F8R0/F8R8 显式关闭）
  */
 
 /** @brief 学习模式状态 */
@@ -159,6 +159,9 @@ public:
 
     /** @brief 清除全部按键（清码），并持久化 */
     bool clearKeys(String* error = nullptr);
+
+    static bool validateKeysJson(const String& jsonArray, String& error);
+    bool replaceKeys(const String& jsonArray, String& error);
 
 private:
     IRRemoteDriver() = default;

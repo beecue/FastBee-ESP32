@@ -72,8 +72,7 @@ class LCD1602Driver {
 public:
     bool _initialized = false, _backlightOn = true, _busAcquired = false, _writeFailed = false;
     uint8_t _sdaPin = 255, _sclPin = 255, _cols = 16, _rows = 2, _address = 0;
-    std::function<uint8_t()> onDetect;
-    uint8_t detectAddress() { return onDetect ? onDetect() : 0; }
+    std::function<void()> onAcquired;
     void backlightOff() {}
     void clear() {}
     void end();
@@ -168,11 +167,11 @@ static void temporaryAndDisplayClients() {
         assert(!character._busAcquired);
     }
     assert(bus.clientCount() == 0);
-    std::unique_ptr<BusHolder> detectHolder;
-    character.onDetect = [&] { detectHolder.reset(new BusHolder); return 0; };
-    boundedRetirement([&] { assert(!character.begin(18, 19, LCD1602Config{})); }, 100);
+    std::unique_ptr<BusHolder> claimHolder;
+    character.onAcquired = [&] { claimHolder.reset(new BusHolder); };
+    boundedRetirement([&] { assert(!character.begin(18, 19, LCD1602Config{16, 2, 0x27, true})); }, 100);
     assert(!character._busAcquired);
-    detectHolder.reset();
+    claimHolder.reset();
     assert(bus.clientCount() == 0);
 }
 static void expanderDestructor() {

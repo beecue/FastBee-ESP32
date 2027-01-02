@@ -1,0 +1,42 @@
+{
+  "schemaVersion": 1,
+  "boardId": "waveshare-s3-touch",
+  "deploymentAllowed": false,
+  "environment": "esp32s3-F16R8",
+  "profileId": "touch-v4",
+  "title": "微雪 Rev4 温湿度首页与近十点趋势",
+  "features": [
+    "screenPanel",
+    "i2cSensors"
+  ],
+  "select": {
+    "peripherals": [
+      "panel_display",
+      "panel_i2c",
+      "sht30"
+    ],
+    "rules": [
+      "collect_sht30"
+    ],
+    "cards": [
+      "clock",
+      "temperature",
+      "humidity",
+      "temperature_trend",
+      "humidity_trend"
+    ]
+  },
+  "limits": "仅限原板 RGB 专版与共用 GPIO15/7 总线。保留 8 秒规则和驱动 10 秒采样，显示按样本时间去重。屏幕修订 47 尚待实物核对。",
+  "evidence": [
+    {
+      "date": "2026-11-11",
+      "scope": "SHT30 温度历史读数有效，不证明触控动作。",
+      "reportSha256": "5d472e637192baf2ab8d55d28fb649d1235067154cae495d913adbb77618f419"
+    },
+    {
+      "date": "2026-11-21",
+      "scope": "旧版配对、读取和保留配置仅作已验证接线参考。",
+      "reportSha256": "c316bea48949de9df0822e6cead3adb904030959635d5e8c0e149e80f7c412d2"
+    }
+  ]
+}

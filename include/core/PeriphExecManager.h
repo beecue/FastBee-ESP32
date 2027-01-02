@@ -76,7 +76,12 @@ using ModbusDirectControlCallback = std::function<bool(const String& sensorId, c
 // Modbus 动态事件列表填充
 using ModbusDynamicEventsCallback = std::function<void(JsonArray& arr)>;
 // MQTT 设备事件上报回调：(eventId, eventName, eventData) → true=已发布
+#if FASTBEE_ENABLE_CAMERA
+using MqttEventPublishCallback = std::function<bool(const String&, const String&, const String&,
+                                                    const FastBee::UartEventOrigin* cameraOrigin)>;
+#else
 using MqttEventPublishCallback = std::function<bool(const String& eventId, const String& eventName, const String& eventData)>;
+#endif
 
 // Keep the operation lifecycle bounded without reserving six inline traces on
 // devices that have never executed a rule. Allocation is explicit and fallible;
@@ -150,6 +155,14 @@ public:
     // after dropping the remote lock; rule execution and observations continue.
     bool getWeatherRuleReferences(std::vector<String>& references, bool reserve = false) const;
     void releaseWeatherRuleReferences();
+#if FASTBEE_ENABLE_CAMERA
+    // Called by the slot owner under the configuration transaction. Never
+    // wait for a rule mutation from the peripheral/owner lock hierarchy.
+    bool cameraRulesAllowRemoval(const char* peripheralId) const;
+    bool cameraTriggerMask(const char* peripheralId, uint8_t& mask) const;
+    bool cameraRuleSummary(const char* peripheralId, JsonObject entry) const;
+    bool changeCameraTemplate(const PeriphExecRule& candidate, String& errorMsg);
+#endif
     bool enableRule(const String& id);
     bool disableRule(const String& id);
     bool enableRuleAndSave(const String& id, String& errorMsg);
@@ -287,7 +300,8 @@ public:
     bool runOnce(const String& id, const String& receivedValue = "",
                  String* rejectionReason = nullptr,
                  AsyncExecResult* admittedOperation = nullptr,
-                 const FastBee::OrdinaryControlContext* control = nullptr);
+                 const FastBee::OrdinaryControlContext* control = nullptr,
+                 uint64_t expectedRevision = 0);
 
     // ========== 动作执行后数据上报（委托给 Scheduler） ==========
 
@@ -349,7 +363,7 @@ public:
 
     // 获取规则列表（需在持有 rulesMutex 时访问）
     // 使用 RuleMap typedef 指向封装了自定义 Allocator 的 map 类型
-    using RuleMapAllocator = FastBee::PooledAllocator<std::pair<const String, PeriphExecRule>, 192, 32>;
+    using RuleMapAllocator = FastBee::PooledAllocator<std::pair<const String, PeriphExecRule>, 192, FASTBEE_RULE_NODE_BLOCK_COUNT>;
     using RuleMap = std::map<String, PeriphExecRule, std::less<String>, RuleMapAllocator>;
     RuleMap& getRules() { return rules; }
 
@@ -414,6 +428,10 @@ public:
     void checkTimerTriggers(unsigned long now, bool modbusAvailable);
 
     // 事件匹配分发（内部使用）
+#if FASTBEE_ENABLE_CAMERA
+    // Pass to CameraSlotOwner::tick. No implicit DEVICE_EVENT publication.
+    static void cameraEvent(const char* eventId, uint32_t count, const FastBee::UartEventOrigin& origin);
+#endif
     void dispatchEventMatchedRules(const String& eventId, const String& eventData,
                                    const FastBee::UartEventOrigin& uartOrigin = {});
 
@@ -452,6 +470,9 @@ private:
     std::atomic<bool> _thermostatShutdown{false};
 
     enum class RuleMutationType : uint8_t {
+#if FASTBEE_ENABLE_CAMERA
+        CAMERA_LINK,
+#endif
         ADD,
         UPDATE,
         REMOVE,
@@ -495,6 +516,11 @@ private:
     bool writeConfigurationLocked(const RuleMap& sourceRules, const String& irKeys);
     bool _configurationRestartPending = false;
     bool _configurationLoadFailed = false;
+#if FASTBEE_ENABLE_CAMERA
+    // Protected by _rulesMutex. A RAM-only edit can remove a reference still
+    // present on flash. Only a successful load/commit restores certainty.
+    bool _cameraReferencesKnown = false;
+#endif
     mutable bool _weatherReferenceLease = false;
     const char* configurationWriteError() const {
         return _weatherReferenceLease ? "WEATHER_MIGRATION_BUSY" :
@@ -656,6 +682,7 @@ private:
 
     // ========== 常驻 Worker 任务池（D 方案：消除运行期 xTaskCreate 碎片）==========
     std::unique_ptr<PeriphExecWorkerPool> _workerPool;
+    SemaphoreHandle_t _workerLifecycleMutex = nullptr;
     bool _workersSuspendedForMemory = false;
     bool _workerSuspensionPending = false;
     bool _workerPoolDemandPending = false; // Also retains a rejected manual heavy-rule request.

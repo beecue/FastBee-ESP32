@@ -7,17 +7,61 @@ const {stripReviewedHtmlComments: strip} = require('../../scripts/web-html-comme
 const root = path.resolve(__dirname, '../..');
 const fragment = 'pages/modals.html';
 const reviewedFragments = [
+    'index.html', 'pages/dashboard.html', 'pages/fullscreen.html',
+    'pages/fragments/device-mcp.html',
     'pages/modals.html', 'pages/network.html', 'pages/admin.html',
-    'pages/features.html', 'pages/peripheral.html', 'pages/protocol.html',
+    'pages/features.html', 'pages/peripheral.html', 'pages/peripheral-modals.html', 'pages/protocol.html',
     'pages/rule-script.html', 'pages/fragments/device-ota.html',
-    'pages/fragments/protocol-modbus-rtu.html'
+    'pages/device.html', 'pages/fragments/protocol-mqtt.html',
+    'pages/fragments/protocol-modbus-rtu.html', 'setup.html', '404.html',
+    'pages/logs.html', 'pages/fragments/peripheral-io.html'
 ];
+for (const tag of ['script', 'style', 'noscript', 'title']) {
+    const body = '<' + tag + '><!-- keep -->\n  <tag></' + tag + '>';
+    assert.equal(strip('index.html', '<!-- remove -->' + body, true), body);
+}
+const icon = '<svg width="12"><circle cx="4" cy="5" r="1"/></svg>';
+assert.equal(strip('pages/dashboard.html', '<!-- card -->' + icon), icon);
+for (const changed of ['<svg><text> example </text></svg>', '<script>load()</script>']) {
+    const page = '<!-- keep -->' + changed;
+    assert.equal(strip('pages/fullscreen.html', page, true), page);
+}
 
 const text = '\n  <!-- description -->\n<button title="a > <!--keep-->" data-label=\'<!--also keep-->\'> x </button>\n';
 assert.equal(strip(fragment, text), text.replace('<!-- description -->', ''));
 assert.equal(strip('pages/other.html', text), text);
+const indented = '<div title=">\n  <">\r\n   <span> a\n   b </span> <b>X</b>\n  </div>';
+assert.equal(strip(fragment, '<input\n    title="x\n  y"\n\tvalue=" a ">', true),
+    '<input title="x\n  y" value=" a ">');
+assert.equal(strip(fragment, indented, true), '<div title=">\n  <">\n<span> a\n   b </span> <b>X</b>\n</div>');
+assert.equal(strip(fragment, '<p>\n <!-- label -->\n\n <b> X </b> <i> Y </i></p>', true),
+    '<p>\n<b> X </b> <i> Y </i></p>');
+for (const gap of [' ', '\u00a0\n ', 'x\n\n  ', '\n  <!-- ko if: ok -->\n ']) {
+    const source = '<p>' + gap + '<i> Y </i></p>';
+    assert.equal(strip(fragment, source, true), source);
+}
+for (const name of ['pages/logs.html', 'pages/fragments/peripheral-io.html']) {
+    const pre = '<pre class="log-content">\n\n   raw\n  bytes</pre>';
+    assert.equal(strip(name, '<p>\n  ' + pre + '</p>', true), '<p>\n' + pre + '</p>');
+    const nested = '<!-- keep --><pre><b>\n    nested</b></pre>';
+    assert.equal(strip(name, nested, true), nested);
+}
+for (const sensitive of ['<pre>', '<div style="white-space: pre-wrap">', '<textarea>']) {
+    assert.equal(strip(fragment, sensitive + indented, true), sensitive + indented);
+}
+const emptyControl = '<textarea placeholder="a > <!-- literal -->"></textarea>';
+assert.equal(strip('pages/device.html', '<!-- label -->' + emptyControl), emptyControl);
+for (const value of [' ', '<!-- user text -->', 'abc']) {
+    const source = '<!-- label --><textarea>' + value + '</textarea>';
+    assert.equal(strip('pages/device.html', source), source);
+}
 assert.equal(strip(fragment, '<!--[if IE]>legacy<![endif]--><!-- ko if: ok --><!-- /ko -->'),
     '<!--[if IE]>legacy<![endif]--><!-- ko if: ok --><!-- /ko -->');
+// Capability trimming can leave only indentation after the WiFi panel marker.
+const panelEnd = '</div><!-- /wifi-panel -->';
+const panelGap = '\n  <!-- optional panel -->\n  \n    ';
+assert.equal(strip('pages/network.html', panelEnd + panelGap + '</div>', true), panelEnd + '\n</div>');
+assert.equal(strip('pages/network.html', '<!-- /ko -->\n  </div>', true), '<!-- /ko -->\n  </div>');
 for (const tag of ['script','style','textarea','title','xmp','iframe','noembed','noframes','plaintext','svg','math']) {
     const html = '<!-- keep all --><' + tag + '>literal <!-- content --></' + tag + '>';
     assert.equal(strip(fragment, html), html, tag);
@@ -48,20 +92,42 @@ function captureWriter(removeComments) {
         ? {stripReviewedHtmlComments: (_, source) => source} : nativeRequire(name),
         mod, mod.exports, script, path.dirname(script));
     mod.exports.syncStaticAssets();
-    return output;
+    return {output, transform: mod.exports.transformStaticAssetContent};
 }
 
 (async () => {
-    const original = captureWriter(false), published = captureWriter(true);
+    const {output: original} = captureWriter(false);
+    const {output: published, transform} = captureWriter(true);
     assert.deepEqual([...published.keys()], [...original.keys()]);
     const rows = [];
     for (const [name, html] of original) {
         const optimized = published.get(name);
         if (!reviewedFragments.includes(name)) assert.equal(optimized, html, name);
         else {
-            assert.ok(html.includes('<!--') && optimized.length < html.length, 'real writer did not remove comments: ' + name);
-            assert.equal(optimized.replace(/<!--[\s\S]*?-->/g, ''), html.replace(/<!--[\s\S]*?-->/g, ''),
+            if (['pages/dashboard.html', 'pages/fragments/device-mcp.html', '404.html', 'setup.html', 'pages/logs.html'].includes(name)) {
+                assert.ok(!html.includes('<!--') && optimized.length < html.length, 'indent should shrink: ' + name);
+                if (name === 'pages/dashboard.html') {
+                    // The redesigned dashboard has no source comments. Exercise removal
+                    // on the same markup, including its SVGs, through the real writer.
+                    assert.equal(transform(name, '<!-- dashboard card -->' + html), optimized,
+                        'real writer did not remove comments: ' + name);
+                }
+            } else {
+                assert.ok(html.includes('<!--') && optimized.length < html.length, 'real writer did not remove comments: ' + name);
+            }
+            assert.equal(strip(name, html).replace(/<!--[\s\S]*?-->/g, ''), html.replace(/<!--[\s\S]*?-->/g, ''),
                 'changed non-comment bytes: ' + name);
+            if (name === 'index.html' || name === 'setup.html') {
+                const opaque = value => value.match(/<(script|style|title|noscript)>[\s\S]*?<\/\1>/gi);
+                assert.deepEqual(opaque(optimized), opaque(html));
+                if (name === 'index.html') assert.ok(optimized.includes('window.__fastbeeAssetVersion'));
+                rows.push({name, html, optimized});
+                continue;
+            }
+            const expected = strip(name, html).replace(/>[ \t\r\n]*\n[ \t\r\n]*</g, '>\n<')
+                .replace(/<[a-z][^<>"']*(?:"[^"]*"[^<>"']*|'[^']*'[^<>"']*)*>/gi,
+                    tag => tag.replace(/"[^"]*"|'[^']*'|\r?\n[ \t]*/g, part => /^[\r\n]/.test(part) ? ' ' : part));
+            assert.equal(optimized, expected, 'only remove reviewed indentation: ' + name);
             rows.push({name, html, optimized});
         }
     }
@@ -69,8 +135,7 @@ function captureWriter(removeComments) {
     const peripheralModals = original.get('pages/peripheral-modals.html');
     assert.ok(peripheralModals && peripheralModals.includes('id="peripheral-modal"'),
         'peripheral modal bundle must be published');
-    assert.equal(published.get('pages/peripheral-modals.html'), peripheralModals,
-        'unreviewed peripheral modal bundle must stay byte-identical');
+    assert.ok(published.get('pages/peripheral-modals.html').includes('id="peripheral-modal"'));
     const browser = await chromium.launch({headless: true});
     try {
         const page = await browser.newPage();
@@ -83,11 +148,15 @@ function captureWriter(removeComments) {
                     if (node.nodeType !== Node.ELEMENT_NODE) return [node.nodeName];
                     const children = [...node.childNodes].map(walk).filter(Boolean);
                     // Removed comments can merge adjacent text nodes; compare
-                    // their concatenated text without discarding any whitespace.
+                    // their concatenated text before accounting for indent.
                     const merged = [];
                     for (const child of children) {
                         if (child[0] === 'text' && merged.at(-1)?.[0] === 'text') merged.at(-1)[1] += child[1];
                         else merged.push(child);
+                    }
+                    for (const child of merged) {
+                        if (child[0] === 'text' && /^[ \t\n]*\n[ \t\n]*$/.test(child[1]) &&
+                            !['pre', 'textarea', 'style', 'script'].includes(node.localName)) child[1] = '\n';
                     }
                     return [node.localName, [...node.attributes].map(a => [a.name, a.value]),
                         'value' in node ? node.value : null, 'checked' in node ? node.checked : null, merged];
@@ -108,16 +177,15 @@ function captureWriter(removeComments) {
         });
         for (const script of ['web-src/js/page-loader.js','web-src/js/state-ui.js','web-src/modules/runtime/network.js'])
             await page.addScriptTag({content: fs.readFileSync(path.join(root, script), 'utf8')});
-        const interactions = await page.evaluate(({rows, peripheralModals}) => {
+        const interactions = await page.evaluate(rows => {
             const results = [];
             for (const variant of ['html','optimized']) {
                 document.body.innerHTML = rows.find(row => row.name === 'pages/network.html')[variant];
                 PageLoader._modalTemplates = {}; PageLoader._modalHosts = {};
                 PageLoader._cacheModalTemplates(rows.find(row => row.name === 'pages/modals.html')[variant], '',
                     ['change-password-modal', 'periph-exec-modal']);
-                // The peripheral editor bundle loads separately in production
-                // (PageLoader.loadPeripheralModals); it is not comment-stripped.
-                PageLoader._cacheModalTemplates(peripheralModals, '', ['peripheral-modal']);
+                // The peripheral editor bundle loads separately in production.
+                PageLoader._cacheModalTemplates(rows.find(row => row.name === 'pages/peripheral-modals.html')[variant], '', ['peripheral-modal']);
                 const modalIds = Object.keys(PageLoader._modalTemplates).sort(), closed = [];
                 for (let cycle = 0; cycle < 2; cycle += 1) for (const id of modalIds) {
                     const modal = PageLoader.mountModal(id);
@@ -155,7 +223,7 @@ function captureWriter(removeComments) {
                 results.push({modalIds, closed, saves, prevented, modes, staticVisible, dynamicHidden: group.style.display});
             }
             return results;
-        }, {rows, peripheralModals});
+        }, rows);
         assert.deepEqual(interactions[1], interactions[0], 'real modal/network consumer interaction drift');
         assert.equal(interactions[1].modalIds.length, 4);
         assert.ok(interactions[1].closed.every(Boolean));
@@ -171,5 +239,5 @@ function captureWriter(removeComments) {
         assert.equal(interactions[1].staticVisible, 'block');
         assert.equal(interactions[1].dynamicHidden, 'none');
     } finally {await browser.close();}
-    console.log('PASS reviewed HTML writer comments: exact non-comment bytes, DOM/form equivalence and real modal/network interactions');
+    console.log('PASS reviewed HTML writer: comments and whitespace-only indent, DOM/form equivalence and real modal/network interactions');
 })().catch(error => {console.error(error);process.exitCode = 1;});

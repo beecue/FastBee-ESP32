@@ -1,4 +1,4 @@
-﻿# FastBee-Arduino: Build All Artifacts Script
+﻿# FastBee-ESP32: Build All Artifacts Script
 # ==========================================
 # Unified Architecture v2.0 - Single Firmware Variant
 #
@@ -11,14 +11,18 @@
 #   • esp32c6-F8R0     → ESP32-C6, 8MB Flash, no PSRAM
 #   • esp32s3-F8R0     → ESP32-S3, 8MB Flash, no PSRAM
 #   • esp32s3-F8R8     → ESP32-S3, 8MB Flash + 8MB PSRAM
+#   • esp32s3-F16R0    → ESP32-S3, 16MB Flash, no PSRAM
 #   • esp32s3-F16R8    → ESP32-S3, 16MB Flash + 8MB PSRAM
 #
-# DEPRECATED: Product editions were removed; use the unified capability model.
-#              All features compile into single firmware; runtime budget control via FeatureBudget
+# Generic releases require the recommended compile-time capabilities.
+# Runtime feature selection and budget checks remain independent.
 #
 # USAGE:
-#   powershell scripts\build-all-artifacts.ps1                    # Build all 9 variants
+#   powershell scripts\build-all-artifacts.ps1                    # Build all 10 variants
 #   powershell scripts\build-all-artifacts.ps1 -Env s3,F4R0       # Build specific env(s)
+#   powershell scripts\build-all-artifacts.ps1 -SyncFimDocs       # Build, then sync merged images
+#                                                                 # to the FastBee-doc fim directory
+#                                                                 # for the online flasher page
 #
 # OUTPUT:
 #   dist\firmware\all-latest\manifest.json
@@ -33,6 +37,7 @@
 #   fastbee-esp32c6-F8R0.bin
 #   fastbee-esp32s3-F8R0.bin
 #   fastbee-esp32s3-F8R8.bin
+#   fastbee-esp32s3-F16R0.bin
 #   fastbee-esp32s3-F16R8.bin
 #
 
@@ -47,11 +52,15 @@ param(
         "esp32c6-F8R0",
         "esp32s3-F8R0",
         "esp32s3-F8R8",
+        "esp32s3-F16R0",
         "esp32s3-F16R8"
     ),
     [string]$OutputDir = "dist\firmware\all-latest",
     [switch]$SkipBuild,
-    [switch]$CleanOutput
+    [switch]$CleanOutput,
+    [switch]$SyncFimDocs,
+    [ValidateSet("idf", "pio")]
+    [string]$Framework = "idf"
 )
 
 $ErrorActionPreference = "Stop"
@@ -92,32 +101,8 @@ function ConvertTo-Hashtable {
 $ProjectDir = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot ".."))
 . (Join-Path $PSScriptRoot "firmware-build-lock.ps1")
 
-# ─── 预构建：清理可能锁住 .bin 文件的残留进程 ───────────────────────────────
-# PlatformIO 串口监视器退出后可能残留 esptool.exe / python.exe 进程，
-# 导致后续编译报错："另一个程序正在使用此文件，进程无法访问"
-function Kill-StaleProcesses {
-    $killed = 0
-    $procNames = @('esptool', 'python', 'xtensa-esp-elf-gcc', 'xtensa-esp-elf-g++', 'xtensa-esp-elf-ar', 'xtensa-esp-elf-ld')
-    foreach ($name in $procNames) {
-        Get-Process -Name $name -ErrorAction SilentlyContinue | ForEach-Object {
-            if ($name -eq 'python') {
-                if ($_.Path -notlike '*.platformio\*') { return }
-                # 与 deploy.ps1 同一口径：penv python 也可能在跑本仓长期任务
-                # （monitor-device-candidate.py 等），仅清理命令行确属构建活动的进程。
-                $cmdLine = (Get-CimInstance Win32_Process -Filter "ProcessId=$($_.Id)" -ErrorAction SilentlyContinue).CommandLine
-                if (-not $cmdLine -or $cmdLine -notmatch '-m platformio|platformio\.py|scons|[\\/]\.pio[\\/]') { return }
-            }
-            Write-Host "  Killing stale $name (PID $($_.Id))" -ForegroundColor Yellow
-            Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue
-            $killed++
-        }
-    }
-    if ($killed -gt 0) {
-        Write-Host "  Cleaned $killed stale process(es), waiting for file locks to release..." -ForegroundColor Yellow
-        Start-Sleep -Seconds 1
-    }
-}
-
+# The repository lock serializes this workspace. Other compiler and serial
+# processes can belong to independent workspaces and must remain untouched.
 # Release naming: fastbee-{chip}-F{flash}R{psram}.bin
 # Examples: fastbee-esp32-F4R0.bin, fastbee-esp32s3-F16R8.bin
 $OutputNameByEnv = @{
@@ -129,6 +114,7 @@ $OutputNameByEnv = @{
     "esp32c6-F8R0"   = "fastbee-esp32c6-F8R0.bin"
     "esp32s3-F8R0"   = "fastbee-esp32s3-F8R0.bin"
     "esp32s3-F8R8"   = "fastbee-esp32s3-F8R8.bin"
+    "esp32s3-F16R0"  = "fastbee-esp32s3-F16R0.bin"
     "esp32s3-F16R8"  = "fastbee-esp32s3-F16R8.bin"
 }
 $HardwareByEnv = @{
@@ -140,6 +126,7 @@ $HardwareByEnv = @{
     "esp32c6-F8R0"   = "ESP32-C6 8MB Flash"
     "esp32s3-F8R0"   = "ESP32-S3 8MB Flash"
     "esp32s3-F8R8"   = "ESP32-S3 8MB Flash + 8MB PSRAM"
+    "esp32s3-F16R0"  = "ESP32-S3 16MB Flash"
     "esp32s3-F16R8"  = "ESP32-S3 16MB Flash + 8MB PSRAM"
 }
 # 只收集完整固件文件(包含 bootloader + partitions + firmware + filesystem)
@@ -242,7 +229,6 @@ function Invoke-PioWithRetry {
     if ($envArg) {
         & pio run -e $envArg -t clean 2>$null | Out-Null
     }
-    Kill-StaleProcesses
 
     Write-Host ""
     Write-Host "[Retry] pio $($Arguments -join ' ')" -ForegroundColor Cyan
@@ -332,6 +318,13 @@ function Invoke-WebArchiveVerifier {
     return ($Json | ConvertFrom-Json)
 }
 
+function Assert-PioArtifacts {
+    param([string]$Environment)
+    if (-not $OutputNameByEnv.ContainsKey($Environment)) { throw "Unsupported PIO environment: $Environment" }
+    & node (Join-Path $PSScriptRoot "test-build-artifacts.js") "--env=$Environment" "--current-build" "--framework=pio"
+    if ($LASTEXITCODE -ne 0) { throw "PIO artifact verification failed for $Environment" }
+}
+
 function Copy-WebArtifactDirectory {
     param(
         [string]$SourceDirectory,
@@ -377,14 +370,25 @@ $firmwareLock = Enter-FastBeeFirmwareBuildLock `
     -Label "build-all-artifacts"
 $buildBlocked = $false
 try {
-Write-Host "[Pre-Build] Checking for stale processes..." -ForegroundColor Cyan
-Kill-StaleProcesses
 
 $OutputPath = Resolve-ProjectPath $OutputDir
 Set-Location $ProjectDir
 
+if (Select-String -LiteralPath "platformio.ini" -Pattern '^\s*-DFASTBEE_CUSTOM_FEATURES=1(?:\s|$)' -Quiet) {
+    throw "Custom feature selection is active. Reset it and rebuild before archiving a release."
+}
 if (Test-Path -LiteralPath $OutputPath -PathType Leaf) {
     throw "Output path points to a file, not a directory: $OutputPath"
+}
+# Reject stale IDF exports and incomplete PIO builds before touching a previous archive.
+if ($Framework -eq "pio" -and $SkipBuild) {
+    foreach ($EnvName in $Environments) {
+        Assert-PioArtifacts -Environment $EnvName
+        $prior = Get-Content -LiteralPath "dist/firmware/$EnvName/manifest.json" -Raw | ConvertFrom-Json
+        if ($prior.PSObject.Properties['customFeatures']) {
+            throw "Rebuild $EnvName with the recommended features before archiving."
+        }
+    }
 }
 if ((Test-Path -LiteralPath $OutputPath) -and $CleanOutput) {
     Clear-OutputDirectory $OutputPath
@@ -392,6 +396,7 @@ if ((Test-Path -LiteralPath $OutputPath) -and $CleanOutput) {
 New-Item -ItemType Directory -Path $OutputPath -Force | Out-Null
 
 $ReleaseManifest = [ordered]@{
+    framework = $Framework.ToLowerInvariant()
     generatedAt = [System.DateTime]::UtcNow.ToString("o")
     gitSha = Get-GitCommitSha
     outputDir = Get-ProjectRelativePath $OutputPath
@@ -409,11 +414,16 @@ foreach ($EnvName in $Environments) {
     Write-Host "=== FastBee $EnvName ===" -ForegroundColor Green
     $Metadata = Get-EnvironmentMetadata -Environment $EnvName
 
-    if (-not $SkipBuild) {
+    if ($Framework -eq "idf") {
+        $IdfArgs = @("scripts/run-firmware-tests.js", "--framework=idf", $EnvName)
+        if ($SkipBuild) { $IdfArgs += "--archive-only" }
+        & node @IdfArgs
+        if ($LASTEXITCODE -ne 0) { throw "IDF archive failed for $EnvName" }
+    } elseif (-not $SkipBuild) {
         Test-BuildCacheIntegrity -BuildEnv $EnvName
-        Kill-StaleProcesses
         Invoke-PioWithRetry -Arguments @("run", "-e", $EnvName)
         Invoke-PioWithRetry -Arguments @("run", "-e", $EnvName, "--target", "buildfs")
+        Assert-PioArtifacts -Environment $EnvName
     }
 
     $EnvDist = Join-Path $ProjectDir "dist\firmware\$EnvName"
@@ -421,6 +431,17 @@ foreach ($EnvName in $Environments) {
         throw "Missing artifact directory: $EnvDist"
     }
     $EnvWebDir = Join-Path $EnvDist "www"
+    $Built = Get-Content -LiteralPath (Join-Path $EnvDist "manifest.json") -Raw | ConvertFrom-Json
+    if ($Built.PSObject.Properties['customFeatures'] -or $Built.PSObject.Properties['boardProfile'] -or
+        ($Built.PSObject.Properties['imageId'] -and $Built.imageId -cne $EnvName) -or
+        ($Built.PSObject.Properties['releaseApproved'] -and $Built.releaseApproved -ne $true)) {
+        throw "Restricted or custom image cannot be archived as a generic release: $EnvName"
+    }
+    if ($Built.environment -ne $EnvName -or
+        ($Framework -eq "idf" -and $Built.framework -ne "idf") -or
+        ($Framework -eq "pio" -and $Built.framework -and $Built.framework -ne "pio")) {
+        throw "Framework or target mismatch for $EnvName"
+    }
     $SourceWebValidation = Invoke-WebArchiveVerifier -Environment $EnvName -WebDirectory $EnvWebDir
     $ReleaseWebDir = Join-Path (Join-Path $OutputPath $EnvName) "www"
     Copy-WebArtifactDirectory -SourceDirectory $EnvWebDir -DestinationDirectory $ReleaseWebDir
@@ -429,8 +450,13 @@ foreach ($EnvName in $Environments) {
         throw "Archived Web tree differs from the buildfs source for $EnvName"
     }
 
+    $DeployCommand = "powershell -ExecutionPolicy Bypass -File scripts\deploy.ps1 -Env $EnvName -Framework $Framework -Port COMx"
+    if ($Framework -eq "idf") { $DeployCommand += ' -UseExistingBuild' }
+    $DeployCommand += ' -FieldBackup "<same-device-backup.bin>" -ExpectedBackupSha256 "<backup-sha256>" -ExpectedMacSha256 "<mac-sha256>" -ExpectedPsramMiB <measured-psram-mib>'
+
     $Entry = [ordered]@{
         environment = $EnvName
+        framework = $Framework.ToLowerInvariant()
         filesystemProfile = $Profile
         hardware = $HardwareByEnv[$EnvName]
         chip = $Metadata.chip
@@ -441,7 +467,7 @@ foreach ($EnvName in $Environments) {
         otaSlots = $Metadata.otaSlots
         signature = $Metadata.signature
         releaseFile = $ReleaseName
-        deployCommand = "powershell -ExecutionPolicy Bypass -File scripts\deploy.ps1 -Env $EnvName -Port COMx"
+        deployCommand = $DeployCommand
         sourceDir = Get-ProjectRelativePath $EnvDist
         webAssets = [ordered]@{
             directory = Get-ProjectRelativePath $ReleaseWebDir
@@ -459,6 +485,18 @@ foreach ($EnvName in $Environments) {
         sha256 = [ordered]@{}
     }
 
+    if ($EnvName -in @('esp32s3-F8R8', 'esp32s3-F16R8')) {
+        $bus = if ($EnvName -eq 'esp32s3-F8R8') { 'qspi' } else { 'opi' }
+        if ($Built.psramBus -cne $bus) { throw "Missing or incompatible PSRAM bus for $EnvName" }
+        $Entry.psramBus = $bus
+    }
+    if ($Framework -eq "idf") {
+        $Entry.source = $Built.source
+        $Entry.build = $Built.build
+        if ($ReleaseManifest.environments.Count -and $ReleaseManifest.environments[0].source -ne $Built.source) {
+            throw "IDF inputs changed during archive for $EnvName"
+        }
+    }
     foreach ($SourceName in $FilesToCollect) {
         $DestName = $ReleaseName
         $CopiedName = Copy-Artifact -SourceDir $EnvDist -SourceName $SourceName -DestDir $OutputPath -DestName $DestName
@@ -491,30 +529,21 @@ $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 # ─── WP-71: 构建体积 delta 摘要和红线门禁 ──────────────────────────────
 $ReportPath = Join-Path $ProjectDir "artifacts\build-size-report.json"
 $BaselinePath = Join-Path $ProjectDir "scripts\.pio\build-baseline.json"
+if ($Framework -eq "idf") {
+    $BaselinePath = Join-Path $ProjectDir "scripts\.pio\build-baseline-idf.json"
+}
 New-Item -ItemType Directory -Force -Path (Split-Path -Parent $ReportPath) | Out-Null
 
 function Get-FirmwareSizeInfo {
     param([string]$Environment)
 
-    # PlatformIO normally emits firmware.bin. Some post-processing flows only
-    # keep factory.bin, so accept it as a fallback; never silently turn a
-    # missing artifact into a zero-byte baseline.
-    $candidates = @(
-        (Join-Path $ProjectDir ".pio\build\$Environment\firmware.bin"),
-        (Join-Path $ProjectDir ".pio\build\$Environment\factory.bin"),
-        (Join-Path $ProjectDir "dist\firmware\$Environment\firmware.bin"),
-        (Join-Path $ProjectDir "dist\firmware\$Environment\factory.bin")
-    )
-    foreach ($candidate in $candidates) {
-        if (Test-Path -LiteralPath $candidate -PathType Leaf) {
-            $item = Get-Item -LiteralPath $candidate
-            return [pscustomobject]@{
-                size = [int64]$item.Length
-                path = Get-ProjectRelativePath $candidate
-            }
-        }
+    # Both validators compare the archived app with the selected build. A
+    # default PIO cache may be stale when PLATFORMIO_BUILD_DIR is set.
+    $App = Join-Path $ProjectDir "dist\firmware\$Environment\firmware.bin"
+    return [pscustomobject]@{
+        size = [int64](Get-Item -LiteralPath $App).Length
+        path = Get-ProjectRelativePath $App
     }
-    throw "No firmware.bin or factory.bin found for $Environment; build artifacts are required for size reporting."
 }
 
 $currentSizes = @{}
@@ -543,12 +572,12 @@ $deltaReport = [ordered]@{
     } else { "unknown" }
 }
 
-$totalDeltaKB = 0
-$thresholdFlashKB = 2048  # 2KB 红线
-$thresholdWarningKB = 512 # 500B 警告
+$totalDeltaBytes = [int64]0
+$thresholdFlashKB = 2048  # KiB
+$thresholdWarningKB = 512 # KiB
 $appCapacityByFlashMB = @{
-    4 = 0x330000  # partitions/4MB.csv app0 (3.1875MB; single app)
-    8 = 0x380000  # partitions/8MB.csv app0/app1
+    4 = 0x340000  # partitions/4MB.csv app0 (3.25MB; single app)
+    8 = 0x3A0000  # partitions/8MB.csv app0/app1
     16 = 0x700000 # partitions/16MB.csv app0/app1
 }
 $capacityWarningPercent = 90
@@ -581,7 +610,7 @@ foreach ($env in $currentSizes.Keys) {
             status = "baseline-reset"
             flashKB = [math]::Round($currentSizes[$env].total / 1024, 2)
             deltaKB = "N/A (baseline missing)"
-            gate = "pass"
+            gate = $capacityGate
             artifact = $currentSizes[$env].firmwarePath
             appCapacityKB = [math]::Round($appCapacity / 1024, 2)
             usagePercent = $usagePercent
@@ -592,7 +621,7 @@ foreach ($env in $currentSizes.Keys) {
         $curr = $currentSizes[$env].total
         $delta = $curr - $prev
         $deltaKB = [math]::Round($delta / 1024, 2)
-        $totalDeltaKB += $deltaKB
+        $totalDeltaBytes += $delta
         
         $gate = "pass"
         if ($delta -gt ($thresholdFlashKB * 1024)) {
@@ -616,29 +645,37 @@ foreach ($env in $currentSizes.Keys) {
     }
 }
 
-$deltaReport.totalDeltaAcrossAllEnvsKB = [math]::Round($totalDeltaKB, 2)
-$hasCapacityBlock = @($deltaReport.Keys | Where-Object { $_ -match '^esp32' -and $deltaReport[$_].capacityGate -eq 'block' }).Count -gt 0
-$hasCapacityWarning = @($deltaReport.Keys | Where-Object { $_ -match '^esp32' -and $deltaReport[$_].capacityGate -eq 'warn' }).Count -gt 0
-$deltaReport.gateSummary = if ($hasCapacityBlock -or $totalDeltaKB -gt $thresholdFlashKB) { "BLOCKED" } elseif ($hasCapacityWarning -or $totalDeltaKB -gt $thresholdWarningKB) { "WARNING" } else { "PASSED" }
+# Apply both per-image and aggregate limits before rounding for display.
+$deltaReport.totalDeltaAcrossAllEnvsKB = [math]::Round($totalDeltaBytes / 1024, 2)
+$hasBlock = @($currentSizes.Keys | Where-Object { $deltaReport[$_].gate -eq 'block' }).Count -gt 0
+$hasWarning = @($currentSizes.Keys | Where-Object { $deltaReport[$_].gate -eq 'warn' }).Count -gt 0
+$deltaReport.gateSummary = if ($hasBlock -or $totalDeltaBytes -gt ($thresholdFlashKB * 1024)) {
+    "BLOCKED"
+} elseif ($hasWarning -or $totalDeltaBytes -gt ($thresholdWarningKB * 1024)) {
+    "WARNING"
+} else {
+    "PASSED"
+}
 
 # 保存报告
 $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 [System.IO.File]::WriteAllText($ReportPath, ($deltaReport | ConvertTo-Json -Depth 5), $Utf8NoBom)
 
-# 保存/更新基线
-$currentBaseline = @{}
-foreach ($env in $currentSizes.Keys) {
-    $currentBaseline[$env] = @{
-        total = $currentSizes[$env].total
-        firmwareBin = $currentSizes[$env].firmwareBin
-        firmwarePath = $currentSizes[$env].firmwarePath
-        recordedAt = Get-Date -Format "yyyy-MM-ddTHH:mm:ssZ"
+# Keep the last accepted baseline intact on failure and retain untested environments.
+if ($deltaReport.gateSummary -ne "BLOCKED") {
+    foreach ($env in $currentSizes.Keys) {
+        $baseline[$env] = @{
+            total = $currentSizes[$env].total
+            firmwareBin = $currentSizes[$env].firmwareBin
+            firmwarePath = $currentSizes[$env].firmwarePath
+            recordedAt = Get-Date -Format "yyyy-MM-ddTHH:mm:ssZ"
+        }
     }
+    if (-not (Test-Path (Split-Path $BaselinePath -Parent))) {
+        New-Item -ItemType Directory -Force -Path (Split-Path $BaselinePath -Parent) | Out-Null
+    }
+    [System.IO.File]::WriteAllText($BaselinePath, ($baseline | ConvertTo-Json -Depth 3), $Utf8NoBom)
 }
-if (-not (Test-Path (Split-Path $BaselinePath -Parent))) {
-    New-Item -ItemType Directory -Force -Path (Split-Path $BaselinePath -Parent) | Out-Null
-}
-[System.IO.File]::WriteAllText($BaselinePath, ($currentBaseline | ConvertTo-Json -Depth 3), $Utf8NoBom)
 
 if ($deltaReport.gateSummary -eq "BLOCKED") {
     Write-Host "[WP-71 GATE] BUILD BLOCKED: size delta or app partition capacity threshold exceeded!" -ForegroundColor Red
@@ -659,6 +696,16 @@ finally {
 
 if ($buildBlocked) { exit 1 }
 
+if ($SyncFimDocs) {
+    Write-Host ""
+    Write-Host "[FIM sync] Publishing merged images to FastBee-doc online-flasher directory..." -ForegroundColor Cyan
+    & node (Join-Path $ProjectDir "scripts\sync-fim-to-docs.js") "--source=$(Get-ProjectRelativePath $OutputPath)"
+    if ($LASTEXITCODE -ne 0) {
+        throw "FIM sync to FastBee-doc failed (exit $LASTEXITCODE)"
+    }
+}
+
 Write-Host ""
 Write-Host "All artifacts are ready:" -ForegroundColor Green
 Write-Host $OutputPath
+exit 0

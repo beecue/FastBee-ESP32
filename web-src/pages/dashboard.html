@@ -1,8 +1,5 @@
-<!-- 设备监控页面 -->
 <div id="dashboard-page" class="page page-layout-flat active">
-    <!-- 设备信息卡片 - 全宽布局 -->
     <div class="stats-grid dashboard-top-stats u-mb-0">
-        <!-- 设备基本信息 -->
         <div class="stat-card stat-card-primary">
             <div class="stat-card-top">
                 <div class="stat-card-text">
@@ -17,7 +14,6 @@
             </div>
         </div>
 
-        <!-- 运行时间 -->
         <div class="stat-card stat-card-success">
             <div class="stat-card-top">
                 <div class="stat-card-text">
@@ -29,29 +25,28 @@
             <div class="stat-desc">系统启动至今</div>
         </div>
 
-        <!-- 网络状态 -->
         <div class="stat-card stat-card-warning">
             <div class="stat-card-top">
                 <div class="stat-card-text">
                     <div class="stat-label">网络状态</div>
-                    <div class="stat-value fb-text-lg" id="monitor-network-status">--</div>
+                    <div class="stat-value fb-text-lg" id="monitor-network-status" role="status">检测中</div>
                 </div>
                 <div class="stat-card-icon stat-icon-warning"><svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><circle cx="12" cy="20" r="1" fill="currentColor"/></svg></div>
             </div>
             <div class="stat-desc" id="monitor-ip">--</div>
+            <button id="monitor-network-setup" type="button" class="fb-btn fb-btn-primary fb-btn-compact fb-hidden">去配置网络</button>
         </div>
     </div>
 
     <div class="message message-warning fb-hidden fb-mt-3" data-memory-pressure-notice role="status" aria-hidden="true"></div>
 
-    <!-- 资源使用情况 -->
     <div class="dashboard-section-header">
         <div class="dashboard-section-title">
             <span class="dashboard-section-bar"></span>
-            <span>资源使用情况</span>
+            <span>系统资源</span>
         </div>
-        <button class="fb-btn fb-btn-refresh" id="monitor-refresh-btn">
-            <span>刷新</span>
+        <button type="button" class="fb-btn fb-btn-refresh" id="monitor-refresh-btn">
+            <span>刷新全部</span>
         </button>
     </div>
     <div class="resource-grid">
@@ -121,17 +116,9 @@
                 </div>
             </div>
 
-    <!-- 当前网络状态 -->
-    <div class="dashboard-section-header">
-        <div class="dashboard-section-title">
-            <span class="dashboard-section-bar"></span>
-            <span>当前网络状态</span>
-        </div>
-        <button class="fb-btn fb-btn-refresh" id="dashboard-net-refresh-btn">
-            <span>刷新</span>
-        </button>
-    </div>
-    <div class="dashboard-network-grid">
+    <details class="fb-disclosure fb-mt-3" id="monitor-network-details">
+        <summary>网络详情与连接统计</summary>
+        <div class="dashboard-network-grid">
                 <div class="info-card">
                     <div class="info-card-header info-card-header-primary">
                         <span class="icon-network"></span> <span>STA
@@ -259,4 +246,5 @@
                     </div>
                 </div>
             </div>
+    </details>
 </div>

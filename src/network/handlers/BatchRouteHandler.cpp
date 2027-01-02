@@ -12,6 +12,7 @@
 #include "utils/TimeUtils.h"
 #include "network/SystemTimeStatus.h"
 #include "network/FixedJsonField.h"
+#include "network/DeviceConfigValidation.h"
 #include "network/RunningImageSizeJson.h"
 #include <ArduinoJson.h>
 #include <LittleFS.h>
@@ -414,6 +415,7 @@ bool BatchRouteHandler::buildSubResponse(AsyncWebServerRequest* request, const S
                 DeserializationError err = deserializeJson(fileCfg, f);
                 f.close();
                 if (!err) {
+                    FastBee::redactDeviceConfigSecrets(fileCfg.as<JsonObject>());
                     FastBee::setFixedJsonField(out, "success", true);
                     FastBee::setFixedJsonField(out, "data", fileCfg);
                     return true;

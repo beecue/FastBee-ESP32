@@ -1,0 +1,276 @@
+<div id="robot-page" class="page">
+  <style>
+    #robot-page {max-width:860px;margin:auto;font-size:14px;overflow-wrap:anywhere}
+    #robot-page [hidden] {display:none!important}
+    #robot-page :is(button,input,select,summary) {min-height:48px;min-width:48px;font:inherit;border-radius:10px}
+    #robot-page :is(button,summary) {cursor:pointer;font-weight:600;padding:6px 10px}
+    #robot-page button {border:1px solid var(--border);background:var(--bg-card);color:var(--text-primary);touch-action:manipulation}
+    #robot-page button:is([aria-pressed=true],.rb-main) {background:var(--primary-dark);color:white;border-color:transparent}
+    #robot-page button:disabled {opacity:.55;cursor:default}
+    #robot-page :focus-visible {outline:3px solid var(--primary-hover);outline-offset:2px}
+    #robot-page .rb-line {display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+    #robot-page .rb-row {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,128px),1fr));gap:8px}
+    #robot-page nav {margin:12px 0;display:flex;gap:6px;scroll-margin-top:88px}
+    #robot-page nav button {flex:1;border:0}
+    #robot-page nav button[aria-pressed=true] {color:var(--primary);background:var(--primary-light)}
+    #robot-page :is(section,details) {padding:16px;background:var(--bg-card);border-radius:12px;border:1px solid var(--border-secondary)}
+    #robot-page :is(p,h3,fieldset,details,.rb-row) {margin:6px 0}
+    #robot-page :is(input,select) {display:block;width:100%;padding:6px;border:1px solid var(--border);background:var(--bg-input);color:var(--text-primary)}
+    #robot-page fieldset {min-width:0;padding:8px;border:1px solid var(--border);border-radius:10px}
+    #robot-page :is(label,legend) {font-size:13px;min-width:0}
+    #robot-page :is(dt,summary) {color:var(--text-secondary)}
+    #robot-page dl {display:grid;grid-template-columns:fit-content(44%) minmax(0,1fr);gap:8px 14px;font-variant-numeric:tabular-nums}
+    #robot-page dd {margin:0}
+    #rb-head {position:sticky;top:0;background:var(--bg-card);padding:6px 8px;z-index:5;border-radius:10px;box-shadow:var(--shadow-sm)}
+    #rb-head strong {display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    #rb-alert {color:var(--danger-active);font-weight:600}
+    #robot-page #rb-estop {background:#b81e32;color:white;border:none}
+    #rb-result {white-space:pre-line}
+    #robot-page .rb-sectors {display:grid;grid-template-columns:repeat(auto-fit,minmax(90px,1fr));gap:6px}
+    #robot-page .rb-sectors span {font-size:12px;padding-bottom:4px;background:linear-gradient(var(--primary-dark),var(--primary-dark)) left bottom/0 3px no-repeat}
+  </style>
+  <div id="rb-head">
+    <div class="rb-line">
+      <div style="flex:1;min-width:0">
+        <strong id="rb-name">本机</strong>
+        <span id="rb-link" role="status">正在读取…</span>
+      </div>
+      <span id="rb-battery" hidden></span>
+      <!-- ext:chassis:start -->
+      <button type="button" id="rb-estop" hidden disabled>■ 紧急停止并锁定</button>
+      <!-- ext:chassis:end -->
+    </div>
+    <div id="rb-alert" role="alert"></div>
+  </div>
+  <nav aria-label="机器人视图">
+    <!-- ext:chassis:start -->
+    <button type="button" data-view="drive" aria-controls="rb-drive" hidden>驾驶</button>
+    <!-- ext:chassis:end -->
+    <button type="button" data-view="status" aria-controls="rb-status" aria-pressed="true">状态</button>
+    <button type="button" data-view="manage" aria-controls="rb-manage">管理</button>
+  </nav>
+  <div id="rb-notice" role="status"></div>
+  <div class="rb-line">
+    <button type="button" id="rb-retry" hidden>重新读取</button>
+    <!-- ext:chassis:start -->
+    <button type="button" id="rb-reset" hidden disabled>解除急停锁定</button>
+    <!-- ext:chassis:end -->
+  </div>
+  <!-- ext:chassis:start -->
+  <style>
+    #rb-drive {text-align:center}
+    #rb-pad {display:grid;grid-template-columns:repeat(3,1fr);gap:6px;max-width:324px;margin:8px auto;user-select:none;touch-action:none}
+    #rb-pad button {touch-action:none;padding:4px}
+    #rb-pad button[aria-pressed=true] {box-shadow:0 0 0 3px var(--primary-hover)}
+    #rb-stick {grid-column:1/4;justify-self:center;width:156px;aspect-ratio:1;border-radius:50%!important;background:var(--bg-content);border:2px solid var(--border);touch-action:none}
+    #rb-knob {display:block;width:48px;height:48px;background:var(--primary-dark);border-radius:50%;margin:auto}
+    #rb-drive .rb-line {justify-content:center}
+    #robot-page #rb-stop {background:var(--text-primary);color:var(--bg-card)}
+    #rb-drive[data-stick] #rb-stop {grid-row:2;grid-column:1/4}
+    #rb-aux {margin-top:6px}
+    #rb-preview {display:block;max-width:100%;max-height:40vh;margin:6px auto;background:#172333}
+    #rb-jog button[data-sign] {touch-action:none;user-select:none}
+    #rb-jog button[data-sign][aria-pressed=true] {background:var(--danger-active);color:white}
+    @media (max-height:540px) and (min-width:520px) {
+      #robot-page.active:has(#rb-drive:not([hidden])) {display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:6px}
+      #robot-page:has(#rb-drive:not([hidden])) > :not(#rb-head,nav) {grid-column:1/3}
+      #robot-page #rb-drive {display:grid;grid-template-columns:1fr 1fr;align-items:center;padding:4px;gap:4px}
+      #rb-pad {grid-column:2;grid-row:1/4;margin:0;width:100%;gap:3px}
+      #rb-stick {width:100px}
+      #rb-drive small {display:none}
+    }
+    @media (max-width:420px) {
+      #robot-page #rb-drive {padding:6px}
+      #rb-drive .rb-line {gap:4px}
+      #rb-battery {font-size:12px}
+      #robot-page #rb-estop {font-size:13px;padding:4px 6px}
+    }
+  </style>
+  <section id="rb-drive" hidden aria-label="手动驾驶">
+    <div>
+      <div class="rb-line">
+        <strong id="rb-owner"></strong>
+        <button type="button" class="rb-main" id="rb-acquire" disabled>申请接管</button>
+      </div>
+      <div id="rb-motion"></div>
+    </div>
+    <div id="rb-pad" role="group" aria-label="聚焦后按住方向键，空格停车">
+      <button type="button" id="rb-stick" aria-label="摇杆" hidden disabled><span id="rb-knob"></span></button>
+      <button type="button" data-key="ArrowUp" style="grid-column:2" disabled>↑ 前进</button>
+      <button type="button" data-key="ArrowLeft" style="grid-column:1" disabled>← 左转</button>
+      <button type="button" id="rb-stop" disabled>停车</button>
+      <button type="button" data-key="ArrowRight" disabled>右转 →</button>
+      <button type="button" data-key="ArrowDown" style="grid-column:2" disabled>↓ 后退</button>
+    </div>
+    <div class="rb-line">
+      <span>限速</span>
+      <button type="button" data-limit="0.25" aria-pressed="true" disabled>低</button>
+      <button type="button" data-limit="0.5" disabled>中</button>
+      <button type="button" data-limit="1" disabled>高</button>
+      <button type="button" id="rb-mode">摇杆</button>
+    </div>
+    <div>
+      <div id="rb-target"></div>
+      <small class="fb-text-muted">按住行驶，松开停车。方向键需先聚焦，空格停车。</small>
+    </div>
+  </section>
+  <section id="rb-aux" hidden aria-label="辅助操作">
+    <div class="rb-line">
+      <button type="button" id="rb-beep" hidden disabled>短鸣</button>
+      <button type="button" id="rb-watch" hidden disabled>查看图传</button>
+    </div>
+    <canvas id="rb-preview" width="1" height="1" aria-label="图传画面" hidden></canvas>
+    <div id="rb-videoStatus" role="status"></div>
+    <details id="rb-gimbal" hidden>
+      <summary>双轴云台</summary>
+      <div class="rb-row">
+        <label>水平角度 (°)<input type="number" id="rb-pan" step="1" disabled></label>
+        <label>俯仰角度 (°)<input type="number" id="rb-tilt" step="1" disabled></label>
+      </div>
+      <p id="rb-limits"></p>
+      <div class="rb-line">
+        <button type="button" id="rb-center" disabled>填入中位</button>
+        <button type="button" id="rb-turn" disabled>发送角度</button>
+      </div>
+    </details>
+    <p id="rb-auxResult" role="status"></p>
+  </section>
+  <!-- ext:chassis:end -->
+  <section id="rb-status" aria-label="状态">
+    <dl id="rb-metrics"></dl>
+    <!-- ext:microRos:start -->
+    <div id="rb-node" hidden>
+      <h3>micro-ROS</h3>
+      <p id="rb-agent"></p>
+      <p id="rb-topics"></p>
+      <button type="button" id="rb-enable" hidden>启用 micro-ROS</button>
+    </div>
+    <!-- ext:microRos:end -->
+    <details>
+      <summary>反馈与故障详情</summary>
+      <dl id="rb-detail"></dl>
+    </details>
+  </section>
+  <section id="rb-manage" hidden aria-label="管理">
+    <div class="rb-line">
+      <button type="button" id="rb-features">功能配置</button>
+      <button type="button" id="rb-peripheral">外设管理</button>
+      <button type="button" id="rb-reload">重读配置</button>
+    </div>
+    <p id="rb-edit"></p>
+    <!-- ext:robotBoard:start -->
+    <details id="rb-board" hidden><summary>亚博四轮配置对照</summary></details>
+    <!-- ext:robotBoard:end -->
+    <!-- ext:chassis:start -->
+    <details id="rb-jog" hidden>
+      <summary>单轮标定点动</summary>
+      <p>先释放驾驶控制，核对轮组并在现场确认安全。按住点动，松开即撤销许可。</p>
+      <label>轮组<select id="rb-wheelId" disabled></select></label>
+      <p id="rb-jogLimit"></p>
+      <div class="rb-line">
+        <button type="button" id="rb-reserve" disabled>申请点动许可</button>
+        <button type="button" data-sign="-1" disabled>按住反转</button>
+        <button type="button" data-sign="1" disabled>按住正转</button>
+      </div>
+      <p id="rb-jogResult" role="status"></p>
+    </details>
+    <!-- ext:chassis:end -->
+    <fieldset id="rb-form" disabled>
+      <!-- ext:chassis:start -->
+      <div id="rb-geometry" hidden>
+        <h3>差速底盘</h3>
+        <p>核对板卡和底盘，按实物顺序绑定已有外设 ID，再检查并保存。</p>
+        <label>底盘类型
+          <select id="rb-model">
+            <option value="none">未配置</option>
+            <option value="diff2">两轮差速</option>
+            <option value="diff4">四轮差速</option>
+          </select>
+        </label>
+        <div id="rb-dimensions" hidden>
+          <div class="rb-row">
+            <label>轮径 (mm)<input id="rb-diameterMm" type="number" min="1" max="1000" step="any" required></label>
+            <label>轮距 (mm)<input id="rb-trackMm" type="number" min="1" max="5000" step="any" required></label>
+            <label>速度上限 (m/s)<input id="rb-maxSpeedMps" type="number" min="0.001" max="10" step="any" required></label>
+          </div>
+          <div id="rb-wheels"></div>
+        </div>
+        <template id="rb-wheel">
+          <fieldset>
+            <legend></legend>
+            <div class="rb-row">
+              <label>电机 ID<input data-field="motor" maxlength="31" required></label>
+              <label>编码器 ID<input data-field="encoder" maxlength="31" required></label>
+              <label>方向<select data-field="reversed" required>
+                <option value="">请核对</option><option value="false">正向</option><option value="true">反向</option>
+              </select></label>
+            </div>
+          </fieldset>
+        </template>
+      </div>
+      <!-- ext:chassis:end -->
+      <!-- ext:microRos:start -->
+      <div id="rb-protocol" hidden>
+        <h3>micro-ROS</h3>
+        <div class="rb-row">
+          <label>传输<select id="rb-transport" required><option value="udp">UDP</option><option value="serial">串口</option></select></label>
+          <label>Agent 地址<input id="rb-host" autocomplete="off" maxlength="63"></label>
+          <label>端口<input id="rb-port" type="number" min="1" max="65535" required></label>
+        </div>
+        <details>
+          <summary>节点与域</summary>
+          <div class="rb-row">
+            <label>节点名<input id="rb-rosName" maxlength="31" required></label>
+            <label>命名空间<input id="rb-namespace" maxlength="31"></label>
+            <label>Domain ID<input id="rb-domain" type="number" min="0" max="101" required></label>
+          </div>
+        </details>
+        <h3>话题映射</h3>
+        <p>试验版仅支持一个 Float32 发布话题，频率 1 Hz。</p>
+        <div id="rb-mappings"></div>
+        <template id="rb-mapping">
+          <fieldset>
+            <div class="rb-row">
+              <label>方向<select data-field="direction" required><option value="pub">发布</option></select></label>
+              <label>话题<input data-field="topic" maxlength="63" required></label>
+              <label>消息类型<select data-field="type" required></select></label>
+              <label>数据源<select data-field="source" required></select></label>
+              <label>频率 (Hz)<input data-field="hz" type="number" value="1" min="1" max="1" required></label>
+              <button type="button">移除映射</button>
+            </div>
+          </fieldset>
+        </template>
+        <button type="button" id="rb-add">添加映射</button>
+      </div>
+      <!-- ext:microRos:end -->
+      <div class="rb-line">
+        <button type="button" id="rb-check" disabled>预检</button>
+        <button type="button" class="rb-main" id="rb-save" disabled>保存并回读</button>
+      </div>
+    </fieldset>
+    <p id="rb-result" role="status"></p>
+    <details id="rb-sense" hidden>
+      <summary>感知外设绑定</summary>
+      <p>按已核实的型号、接线和标定值填写。解除绑定将在保存后生效。</p>
+      <button type="button" id="rb-readSensors">读取绑定</button>
+      <fieldset id="rb-bindings" hidden disabled></fieldset>
+      <div class="rb-line">
+        <button type="button" id="rb-checkSensors" disabled>预检绑定</button>
+        <button type="button" id="rb-saveSensors" disabled>保存绑定并回读</button>
+      </div>
+      <p id="rb-senseResult" role="status"></p>
+    </details>
+    <!-- ext:microRos:start -->
+    <div id="rb-connection" hidden>
+      <button type="button" id="rb-template">亚博模板差异</button>
+      <div id="rb-diff" hidden></div>
+      <p>连接测试使用设备已保存的配置。</p>
+      <div class="rb-line">
+        <button type="button" id="rb-probe" disabled>测试连接</button>
+        <button type="button" id="rb-connect" disabled>连接</button>
+        <button type="button" id="rb-disconnect" disabled>断开</button>
+      </div>
+    </div>
+    <!-- ext:microRos:end -->
+  </section>
+</div>

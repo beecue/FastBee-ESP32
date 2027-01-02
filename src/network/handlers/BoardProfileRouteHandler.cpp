@@ -27,7 +27,7 @@ private:
 void PeripheralRouteHandler::handleGetBoardProfiles(AsyncWebServerRequest* request) {
     if (!ctx->requireAuth(request)) return;
     const FastBee::BoardProfile* active = nullptr;
-#if CHIP_IS_CLASSIC_ESP32 || CHIP_IS_ESP32C3 || CHIP_IS_ESP32C6 || CHIP_IS_ESP32S3
+#if CHIP_IS_CLASSIC_ESP32 || CHIP_IS_ESP32C3 || CHIP_IS_ESP32C6 || CHIP_IS_ESP32S3 || FASTBEE_BOARD_JC1060P470C || FASTBEE_HIWONDER_CAMERA_TRIAL
     active = &FastBee::getCompiledBoardProfile();
 #endif
     auto* response = new (std::nothrow) BoardProfilesResponse(active);

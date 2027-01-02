@@ -14,13 +14,13 @@
  * 功能：
  *   - I2C 接口（通常通过 PCF8574/PCF8574A 扩展板）
  *   - 支持 16x2 和 20x4 字符液晶
- *   - I2C 地址自动检测（0x20-0x27, 0x38-0x3F）
+ *   - 明确指定 I2C 地址（0x20-0x27, 0x38-0x3F），地址 0 不启动
  *   - 文本显示、光标控制、背光控制
  * 
  * 接线：
  *   - I2C SDA → ESP32 SDA (GPIO21)
  *   - I2C SCL → ESP32 SCL (GPIO22)
- *   - VCC → 5V
+ *   - 供电及电平转换按背包原理图核对，禁止将 5V 上拉直连 ESP32
  *   - GND → GND
  * 
  * 编译条件：FASTBEE_ENABLE_LCD1602=1
@@ -32,7 +32,7 @@
 struct LCD1602Config {
     uint8_t cols = 16;           // 列数（16 或 20）
     uint8_t rows = 2;            // 行数（2 或 4）
-    uint8_t i2cAddress = 0x27;   // I2C 地址（默认 0x27）
+    uint8_t i2cAddress = 0;      // 必须按实际背包型号和地址配置
     bool backlight = true;       // 背光开关
 };
 
@@ -172,7 +172,7 @@ public:
     void createChar(uint8_t location, uint8_t charmap[]);
     
     /**
-     * @brief 检测 I2C 地址
+     * @brief 仅诊断总线上回应的候选地址，不能据此判断型号或启动驱动
      * @return 检测到的地址，未找到返回 0
      */
     uint8_t detectAddress();

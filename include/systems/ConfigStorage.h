@@ -6,10 +6,12 @@
 #include <ArduinoJson.h>
 #include <LittleFS.h>
 #include <memory>
+#include <mutex>
 #include <freertos/semphr.h>
 #include "core/SystemConstants.h"
 #include "core/FeatureFlags.h"
 #include "core/interfaces/IConfigStorage.h"
+#include "systems/ConfigTransaction.h"
 
 // ============================================================================
 // ConfigStorage - 配置存储管理器（Meyers' Singleton）
@@ -26,6 +28,9 @@ public:
 
     // 获取单例实例（Meyers' Singleton，线程安全）
     static ConfigStorage& getInstance();
+    static std::recursive_mutex& transactionMutex() {
+        return FastBee::ConfigTransaction::mutex();
+    }
 
     // 简单判断是否可用
     static bool isInitialized();
@@ -55,6 +60,21 @@ public:
     // a dirty debounced cache entry. Does not apply a live runtime graph.
     bool saveImportedJSONConfig(const String& filename, const JsonDocument& config);
     bool loadJSONConfig(const String& filename, JsonDocument& config);
+    // 仅 Missing / Invalid 允许调用方初始化或重建配置。Unavailable 须保留两代文件。
+    enum class JsonLoad : uint8_t { Ok, Missing, Invalid, Unavailable };
+    // One-shot readers can skip serializing a second copy on a cache miss.
+    // Pending writes, existing cache hits and backup recovery still apply.
+    // A nonzero read limit also requests a small file buffer and a nonblocking
+    // cache lookup. Resource failures never authorize backup replacement.
+    JsonLoad loadJSONConfigChecked(const String& filename, JsonDocument& config, bool populateCache = true,
+                                   size_t maxReadBytes = 0);
+#if !FASTBEE_USE_PSRAM && (FASTBEE_ENABLE_ROBOT_BATTERY || FASTBEE_ENABLE_IMU_ICM42670P || FASTBEE_ENABLE_LIDAR_MS200)
+    // Read-only recovery of a small, already mounted configuration. The
+    // decoder borrows the source for one call. Only a definite syntax error
+    // may return Invalid and allow a backup read. No file is replaced here.
+    using StreamDecoder = JsonLoad (*)(void* context, int (*next)(void*), void* source);
+    JsonLoad readBoundedStream(const String& filename, size_t limit, StreamDecoder decoder, void* context);
+#endif
     // Compare and replace only MQTT, preserving the latest sibling sections.
     // Busy, conflict, malformed/failed storage return false without a new write.
     bool compareExchangeMqttConfig(JsonVariantConst expected, JsonVariantConst desired);
@@ -79,7 +99,8 @@ public:
     bool loadProtocolSection(const String& section, JsonDocument& outDoc);
 
     // 通用分段加载：从任意 JSON 文件中仅反序列化指定顶层 section（使用 ArduinoJson Filter）
-    // 适用于任何大配置文件的按需加载，降低堆峰值
+    // 文件正常时按需解析。缺节、类型不符或资源不足不回滚，失败保留原 outDoc。
+    // 主文件缺失或损坏时才尝试恢复，恢复需额外内存验证整份备份。
     // 返回 outDoc 结构保持 { "<section>": { ... } }，调用方按 outDoc[section] 访问
     bool loadConfigSection(const char* filename, const String& section, JsonDocument& outDoc);
 
@@ -91,7 +112,8 @@ public:
 
 private:
     bool saveJSONConfigImpl(const String& filename, const JsonDocument& config, bool forceImmediate = false);
-    bool loadJSONConfigImpl(const String& filename, JsonDocument& config);
+    bool loadJSONConfigImpl(const String& filename, JsonDocument& config, JsonLoad* failure = nullptr,
+                            bool populateCache = true, size_t maxReadBytes = 0);
     ConfigStorage();  // 私有构造（Meyers' Singleton）
     bool initializeInternal();
 
@@ -102,9 +124,9 @@ private:
     // RAII 缓存锁辅助类
     class CacheLock {
     public:
-        CacheLock(SemaphoreHandle_t mutex) : _mutex(mutex), _locked(false) {
+        CacheLock(SemaphoreHandle_t mutex, bool tryOnly = false) : _mutex(mutex), _locked(false) {
             if (_mutex) {
-                _locked = (xSemaphoreTake(_mutex, pdMS_TO_TICKS(100)) == pdTRUE);
+                _locked = (xSemaphoreTake(_mutex, tryOnly ? 0 : pdMS_TO_TICKS(100)) == pdTRUE);
             }
         }
         ~CacheLock() {

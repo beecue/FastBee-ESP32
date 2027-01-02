@@ -1,0 +1,9 @@
+{
+  "id": "esp32c3-oled",
+  "name": "ESP32-C3 OLED",
+  "environment": "esp32c3-F4R0",
+  "kind": "board",
+  "state": "testing",
+  "note": "需核对板本、温湿度传感器接线及 OLED 控制器",
+  "image": "images/case.png"
+}

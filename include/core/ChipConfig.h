@@ -26,11 +26,41 @@
 #if CONFIG_IDF_TARGET_ESP32 || CONFIG_IDF_TARGET_ESP32S3 || \
     CONFIG_IDF_TARGET_ESP32C3 || CONFIG_IDF_TARGET_ESP32C6
   #define CHIP_HAS_REVIEWED_INTERNAL_ATOMIC_STORAGE 1
+#elif CONFIG_IDF_TARGET_ESP32P4 && FASTBEE_P4_ATOMIC_CODEGEN_CHECKED && \
+      __riscv_xlen == 32 && __riscv_atomic == 1 && __GNUC__ == 14 && __GNUC_MINOR__ == 2
+  // IDF 5.5.4 P4 candidate only. probe_p4_atomic.py must accept the actual
+  // target flags before Ninja runs. Scope: bool loads/stores and aligned
+  // 32-bit words in internal DRAM. LR/SC may retry under contention.
+  #define CHIP_HAS_REVIEWED_INTERNAL_ATOMIC_STORAGE 1
 #else
   #define CHIP_HAS_REVIEWED_INTERNAL_ATOMIC_STORAGE 0
 #endif
 
-#if defined(CONFIG_IDF_TARGET_ESP32)
+#if CONFIG_IDF_TARGET_ESP32P4
+  #define CHIP_IS_ESP32P4      1
+  #ifdef __cplusplus
+    #include "BoardProfile.h"
+  #endif
+#else
+  #define CHIP_IS_ESP32P4      0
+#endif
+
+#if CHIP_IS_ESP32P4
+  // ESP32-P4 Series Datasheet v0.7 and IDF SOC_* capabilities.
+  // Only HP UARTs count. The LP UART is not a generic serial port.
+  #define CHIP_IS_CLASSIC_ESP32 0
+  #define CHIP_IS_ESP32C3      0
+  #define CHIP_IS_ESP32S3      0
+  #define CHIP_IS_ESP32C6      0
+  #define CHIP_MAX_GPIO       54
+  #define CHIP_HAS_DAC        0
+  #define CHIP_HAS_TOUCH      1
+  #define CHIP_MAX_PWM_CH     8
+  #define CHIP_DUAL_CORE      1
+  #define CHIP_UART_COUNT     5
+  #define CHIP_HAS_CLASSIC_BT 0
+  #define CHIP_NAME           "ESP32-P4"
+#elif defined(CONFIG_IDF_TARGET_ESP32)
   #define CHIP_IS_CLASSIC_ESP32 1
   #define CHIP_IS_ESP32C3      0
   #define CHIP_IS_ESP32S3      0
@@ -98,6 +128,16 @@
   #define CHIP_UART_COUNT     3
   #define CHIP_HAS_CLASSIC_BT 1
   #define CHIP_NAME           "ESP32"
+#endif
+
+// The native classic fallback and SDK macros set to zero are not a target grant.
+#if (CHIP_IS_CLASSIC_ESP32 && CONFIG_IDF_TARGET_ESP32) || \
+    (CHIP_IS_ESP32S3 && CONFIG_IDF_TARGET_ESP32S3) || \
+    (CHIP_IS_ESP32C3 && CONFIG_IDF_TARGET_ESP32C3) || \
+    (CHIP_IS_ESP32C6 && CONFIG_IDF_TARGET_ESP32C6) || CHIP_IS_ESP32P4
+  #define CHIP_HAS_EXPLICIT_TARGET 1
+#else
+  #define CHIP_HAS_EXPLICIT_TARGET 0
 #endif
 
 // UART/GPIO diagnostic snapshots decode S3-specific register layouts.
@@ -177,6 +217,13 @@
     #define CHIP_WEB_RESERVE_RESUME_LARGEST_BLOCK      16384U   // 且 blk8 ≥ 16KB
   #endif
 
+#elif CHIP_IS_ESP32P4
+  // Provisional Web floor only. Keep at least the largest S3 reserves
+  // while camera and hosted networking measurements are outstanding.
+  #define CHIP_WEB_RESERVE_SUSPEND_FREE_HEAP_BYTES   20480U
+  #define CHIP_WEB_RESERVE_SUSPEND_LARGEST_BLOCK     16384U
+  #define CHIP_WEB_RESERVE_RESUME_FREE_HEAP_BYTES    24576U
+  #define CHIP_WEB_RESERVE_RESUME_LARGEST_BLOCK      20480U
 // --- ESP32 经典系列 (DRAM 520KB) ---
 #else
   #if defined(CONFIG_SPIRAM_USE)
@@ -219,8 +266,14 @@
   static const uint8_t CHIP_INPUT_ONLY_PIN_COUNT = 0;
 #elif defined(CONFIG_IDF_TARGET_ESP32C3)
   // ESP32-C3: GPIO 11 = Flash VDD, GPIO 12-17 = Flash SPI (部分封装)
-  static const uint8_t CHIP_RESERVED_PINS[] = { 11, 12, 13, 14, 15, 16, 17 };
-  static const uint8_t CHIP_RESERVED_PIN_COUNT = 7;
+  // 原生 CDC 占用 D-/D+。旧配置在启动时也必须先拦截，避免 pinMode 解绑 HWCDC。
+  static const uint8_t CHIP_RESERVED_PINS[] = {
+      11, 12, 13, 14, 15, 16, 17,
+  #if ARDUINO_USB_MODE && ARDUINO_USB_CDC_ON_BOOT
+      18, 19,
+  #endif
+  };
+  static const uint8_t CHIP_RESERVED_PIN_COUNT = sizeof(CHIP_RESERVED_PINS) / sizeof(CHIP_RESERVED_PINS[0]);
   static const uint8_t CHIP_INPUT_ONLY_PINS[] = {};
   static const uint8_t CHIP_INPUT_ONLY_PIN_COUNT = 0;
 #elif defined(CONFIG_IDF_TARGET_ESP32C6)
@@ -229,6 +282,12 @@
   // GPIO24-30 = 封装内 Flash/PSRAM SPI。内嵌 Flash 变体（FH4）的 Flash SPI 占用 12-17。
   static const uint8_t CHIP_RESERVED_PINS[] = { 12, 13, 14, 15, 16, 17, 24, 25, 26, 27, 28, 29, 30 };
   static const uint8_t CHIP_RESERVED_PIN_COUNT = 13;
+  static const uint8_t CHIP_INPUT_ONLY_PINS[] = {};
+  static const uint8_t CHIP_INPUT_ONLY_PIN_COUNT = 0;
+#elif CHIP_IS_ESP32P4
+  // USB and strapping pins (including UART0). SPI0/1 has dedicated pads.
+  static const uint8_t CHIP_RESERVED_PINS[] = { 24, 25, 34, 35, 36, 37, 38 };
+  static const uint8_t CHIP_RESERVED_PIN_COUNT = sizeof(CHIP_RESERVED_PINS);
   static const uint8_t CHIP_INPUT_ONLY_PINS[] = {};
   static const uint8_t CHIP_INPUT_ONLY_PIN_COUNT = 0;
 #else
@@ -256,11 +315,24 @@ static inline bool chipIsAbsoluteForbiddenPin(uint8_t pin) {
   #endif
 #elif defined(CONFIG_IDF_TARGET_ESP32C3)
     // GPIO 12-17 = Flash SPI（内嵌 Flash 封装）
+  #if ARDUINO_USB_MODE && ARDUINO_USB_CDC_ON_BOOT
+    if (pin == 18 || pin == 19) return true;
+  #endif
     return (pin >= 12 && pin <= 17);
 #elif defined(CONFIG_IDF_TARGET_ESP32C6)
     // GPIO 12-17：内嵌 Flash 变体（FH4）的 Flash SPI；16/17 同时是 UART0 TX/RX；
     // 24-30 = 封装内 Flash/PSRAM SPI，寄存器操作直接 panic
     return (pin >= 12 && pin <= 17) || (pin >= 24 && pin <= 30);
+#elif CHIP_IS_ESP32P4
+    if (pin == 24 || pin == 25 || (pin >= 34 && pin <= 38)) return true;
+  #ifdef __cplusplus
+    // Raw users such as Ethernet also need the selected module's SDIO
+    // and camera reservations, even when camera support is compiled out.
+    const auto* row = FastBee::findBoardPin(FastBee::getCompiledBoardProfile(), pin);
+    return !row || row->policy == FastBee::PinPolicy::HARD_FORBIDDEN;
+  #else
+    return true;
+  #endif
 #else
     return (pin >= 6 && pin <= 11);
 #endif
@@ -279,6 +351,8 @@ static inline uint32_t chipGetDramTotalKb() {
     return 512;  // C6: 512KB DRAM (ESP32-C6 Series Document §3.8)
 #elif defined(CONFIG_IDF_TARGET_ESP32S3)
     return 512;  // S3: 512KB DRAM (ESP32-S3 Series Document §3.8)
+#elif CHIP_IS_ESP32P4
+    return 768;  // HP L2MEM shared by instructions/data, not free heap.
 #else
     return 520;  // ESP32 经典：520KB DRAM (ESP32 TRM §3.7)
 #endif
@@ -289,7 +363,7 @@ static inline uint32_t chipGetDramTotalKb() {
 #if defined(CONFIG_IDF_TARGET_ESP32C3) || defined(CONFIG_IDF_TARGET_ESP32C6)
   #define CHIP_FRAGMENTATION_SUSPEND_RATIO   0.35f  // 35%
   #define CHIP_FRAGMENTATION_CRITICAL_RATIO  0.25f  // 25%
-#elif defined(CONFIG_IDF_TARGET_ESP32S3)
+#elif defined(CONFIG_IDF_TARGET_ESP32S3) || CHIP_IS_ESP32P4
   #define CHIP_FRAGMENTATION_SUSPEND_RATIO   0.40f  // 40%
   #define CHIP_FRAGMENTATION_CRITICAL_RATIO  0.30f  // 30%
 #else
@@ -320,6 +394,10 @@ static inline uint32_t chipGetDramTotalKb() {
   #elif defined(CONFIG_IDF_TARGET_ESP32S3)
     // ESP32-S3 触摸引脚: T1=GPIO1 ~ T14=GPIO14
     static const uint8_t CHIP_TOUCH_PINS[] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14 };
+    static const uint8_t CHIP_TOUCH_PIN_COUNT = 14;
+  #elif CHIP_IS_ESP32P4
+    // P4 datasheet table 2-7. Board policy still controls access.
+    static const uint8_t CHIP_TOUCH_PINS[] = { 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 };
     static const uint8_t CHIP_TOUCH_PIN_COUNT = 14;
   #else
     // 默认兼容经典 ESP32（含 native 测试环境）

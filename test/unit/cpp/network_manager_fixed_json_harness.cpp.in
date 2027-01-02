@@ -3,6 +3,7 @@
 #include "document_json_probe.h"
 #include <ArduinoJson/Variant/JsonVariantVisitor.hpp>
 #include "network/FixedJsonField.h"
+#include "utils/SharedJsonSerializer.h"
 #include "core/SystemConstants.h"
 #include <climits>
 #include <algorithm>
@@ -127,12 +128,13 @@ struct WiFiFixture {
 struct NetworkUtils { static uint8_t rssiToPercentage(int32_t rssi); };
 @RSSI_FUNCTION@
 static const char* NETWORK_CONFIG_FILE = "/config/network.json";
-struct NetworkFixture { WiFiConfig wifiConfig; Preferences preferences; };
+struct NetworkFixture { WiFiConfig wifiConfig; Preferences preferences; bool networkReadBlocked_ = false; };
 #define DECLARE_NETWORK(Name) struct Name : NetworkFixture { \
     bool saveNetworkConfig(); String scanNetworks(); \
 };
 DECLARE_NETWORK(NetworkOracle)
 DECLARE_NETWORK(NetworkCurrent)
+struct NetworkDirect : NetworkCurrent { String scanNetworks(); };
 DECLARE_NETWORK(NetworkDraft)
 #undef DECLARE_NETWORK
 #define JsonDocument TrackedDocument
@@ -142,6 +144,7 @@ DECLARE_NETWORK(NetworkDraft)
 #define millis clockMillis
 #define delay clockDelay
 @NETWORK_WRITERS@
+@DIRECT_SCAN@
 #undef delay
 #undef millis
 #undef LOG_WARNING
@@ -172,6 +175,22 @@ template<class Writer> static void populate(Writer& writer, unsigned scenario) {
     c.cellular.txPin = -1; c.cellular.rxPin = INT8_MAX; c.cellular.pwrPin = INT8_MIN;
     c.cellular.apn = text;
     if (scenario) c.backupIPs = {"192.0.2.4", text, ""};
+    if (scenario == 2047 || scenario == 2048) {
+        // Keep each SSID within 32 bytes. Escaped quotes bring the complete
+        // document to exactly the specified byte count, including separators.
+        const std::string emptyRow =
+            R"({"ssid":"","rssi":-73,"strength":54,"channel":1,"encryption":"wpa2","bssid":"02:00:00:00:00:01"})";
+        size_t extra = scenario - (13 * emptyRow.size() + 12 + 2);
+        for (size_t i = 0; i < 13; ++i) {
+            const size_t n = std::min<size_t>(extra, 64);
+            const std::string ssid = std::string(n / 2, '"') + std::string(n % 2, 'x');
+            assert(ssid.size() <= 32);
+            WiFi.rows.push_back({String(ssid), "02:00:00:00:00:01", -73, 1, WIFI_AUTH_WPA2_PSK});
+            extra -= n;
+        }
+        assert(extra == 0);
+        return;
+    }
     const unsigned count = scenario == 0 ? 0 : scenario == 3 ? 20 : 8;
     for (unsigned i = 0; i < count; ++i)
         WiFi.rows.push_back({text + static_cast<unsigned>(i), "02:00:00:00:00:01",
@@ -190,6 +209,14 @@ template<class Writer> static Result run(Kind kind, unsigned scenario, bool stor
         overwriteInputs = [&] {
             writer.wifiConfig = WiFiConfig();
         };
+        if constexpr (std::is_same_v<Writer, NetworkCurrent>) {
+            if (kind == Kind::Save) {
+                writer.networkReadBlocked_ = true;
+                assert(!writer.saveNetworkConfig());
+                assert(result.effects.empty() && result.documents.empty() && allocator.events.empty());
+                writer.networkReadBlocked_ = false;
+            }
+        }
         if (kind == Kind::Save) result.returned = writer.saveNetworkConfig();
         if (kind == Kind::Scan) result.text = std::string(writer.scanNetworks());
         if (kind == Kind::Save) {
@@ -215,7 +242,18 @@ template<class Writer> static Result run(Kind kind, unsigned scenario, bool stor
 static Result compare(Kind kind, unsigned scenario, bool storageFailure,
         size_t failAt = std::numeric_limits<size_t>::max(), bool persistent = false) {
     const auto before = run<NetworkOracle>(kind, scenario, storageFailure, failAt, persistent);
-    assert(run<NetworkCurrent>(kind, scenario, storageFailure, failAt, persistent) == before);
+    auto expected = before;
+#ifdef OWNED_SCAN_OUTPUT
+    if (kind == Kind::Scan) {
+        assert(expected.documents.size() == 1);
+        const auto& doc = expected.documents.front();
+        // Only the output on failed serialization changes. Compare all other
+        // effects, allocation events and the actual document against A0.
+        if (doc.overflow || doc.bytes.size() > 2047) expected.text.clear();
+    }
+#endif
+    if (kind == Kind::Scan) assert(run<NetworkDirect>(kind, scenario, storageFailure, failAt, persistent) == expected);
+    assert(run<NetworkCurrent>(kind, scenario, storageFailure, failAt, persistent) == expected);
     assert(run<NetworkDraft>(kind, scenario, storageFailure, failAt, persistent) == before);
     return before;
 }
@@ -223,7 +261,37 @@ int main(int argc, char** argv) {
     assert(argc == 2);
     const std::string mode(argv[1]);
     const Kind kind = mode.find("save-") == 0 ? Kind::Save : Kind::Scan;
-    if (mode.find("-values") != std::string::npos) {
+    if (mode == "scan-boundaries") {
+        const auto exact = compare(kind, 2047, false);
+        assert(exact.text.size() == 2047 && exact.text == exact.documents.at(0).bytes);
+        const auto old = compare(kind, 2048, false);
+        assert(old.text.size() == 2047 && old.documents.at(0).bytes.size() == 2048);
+        assert(run<NetworkCurrent>(kind, 2048, false).text.empty());
+        assert(run<NetworkCurrent>(kind, 0, false).text == "[]");
+        assert(run<NetworkCurrent>(kind, 2047, false) == exact);
+    } else if (mode == "scan-output-oom") {
+        const auto baseline = compare(kind, 1, false);
+        assert(baseline.text.size() > 64 && baseline.text == baseline.documents.at(0).bytes);
+        for (bool reserve : {true, false}) {
+            String::rejectReserve = reserve;
+            String::rejectAppend = !reserve;
+            String::rejected = false;
+            auto failed = run<NetworkCurrent>(kind, 1, false);
+            assert(String::rejected && failed.text.empty());
+            String::rejected = false;
+            assert(run<NetworkDirect>(kind, 1, false) == failed);
+            assert(String::rejected);
+            failed.text = baseline.text;
+            assert(failed == baseline);
+            String::rejectReserve = String::rejectAppend = false;
+            assert(run<NetworkCurrent>(kind, 1, false) == baseline);
+        }
+    } else if (mode == "scan-document-recovery") {
+        const auto baseline = compare(kind, 1, false);
+        const auto failed = run<NetworkCurrent>(kind, 1, false, 0, true);
+        assert(failed.failures && failed.documents.at(0).overflow && failed.text.empty());
+        assert(run<NetworkCurrent>(kind, 1, false) == baseline);
+    } else if (mode.find("-values") != std::string::npos) {
         for (unsigned scenario = 0; scenario < 5; ++scenario)
             for (bool failure : {false, true}) compare(kind, scenario, failure);
     } else if (mode.find("-oom") != std::string::npos) {

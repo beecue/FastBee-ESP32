@@ -1,0 +1,9 @@
+{
+  "id": "esp32c6-rgb",
+  "name": "ESP32-C6 RGB",
+  "environment": "esp32c6-F4R0",
+  "kind": "board",
+  "state": "testing",
+  "note": "核对板型及 GPIO8 上的 RGB 器件",
+  "image": "images/case.png"
+}

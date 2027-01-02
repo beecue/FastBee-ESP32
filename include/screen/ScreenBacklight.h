@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <cstddef>
 
 namespace FastBee {
 namespace Screen {
@@ -13,6 +14,21 @@ constexpr uint8_t MIN_VISIBLE_BRIGHTNESS_PERCENT = 10;
 inline uint8_t normalizeBrightnessPercent(uint8_t percent) {
     if (percent > 100) return 100;
     return percent;
+}
+
+// The fixed OSPTEK display has a binary backlight. Scale the final RGB565
+// stripe, including overlays, without an extra framebuffer or I2C traffic.
+// Preserve 40% of each channel at the minimum so controls remain legible.
+inline void scalePictureBrightness(uint16_t* pixels, size_t count, uint8_t percent) {
+    if (percent >= 100) return;
+    const uint32_t gain = 102U + (154U * percent + 50U) / 100U;
+    for (size_t i = 0; i < count; ++i) {
+        const uint32_t pixel = pixels[i];
+        const uint32_t red = ((pixel >> 11U) * gain + 128U) >> 8U;
+        const uint32_t green = (((pixel >> 5U) & 63U) * gain + 128U) >> 8U;
+        const uint32_t blue = ((pixel & 31U) * gain + 128U) >> 8U;
+        pixels[i] = static_cast<uint16_t>((red << 11U) | (green << 5U) | blue);
+    }
 }
 
 // User brightness always remains visible (10..100% electrical brightness).

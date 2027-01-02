@@ -8,6 +8,7 @@
 #include <new>
 #include <cstring>
 #include "core/FastBeeFramework.h"
+#include "core/MemoryBudget.h"
 #include "systems/HealthMonitor.h"
 #include "utils/PsramJsonDocument.h"
 #include "network/JsonDocumentResponse.h"
@@ -175,7 +176,9 @@ inline void appendMemoryDegradationStatus(String& out) {
     out += String(optionalCount);
     out += F("},\"memoryDegradation\":{\"active\":");
     out += active ? F("true") : F("false");
-    out += F(",\"runtimeOnly\":true,\"level\":\"");
+    out += F(",\"runtimeOnly\":");
+    out += monitor->isMqttDisabledForMemory() ? F("false") : F("true");
+    out += F(",\"level\":\"");
     out += level;
     out += F("\",\"modbusStopped\":");
     out += modbusStopped ? F("true") : F("false");
@@ -337,12 +340,79 @@ inline void writeJsonEscapedString(AsyncResponseStream* response, const String& 
     response->print('"');
 }
 
+// Match WebHandlerContext's reject floor. Even a nothrow Basic response
+// constructs list nodes with ordinary new, which aborts on this firmware.
+inline bool smallJsonRejectSafe() {
+    return FastBee::MemoryBudget::dram8Free() >= 4096U &&
+           FastBee::MemoryBudget::dram8Largest() >= 1024U;
+}
+
+inline std::unique_ptr<AsyncWebServerResponse> smallJsonUnavailable(bool documentFailed) {
+    if (!smallJsonRejectSafe()) return {};
+    const char* message = documentFailed ? "JSON document allocation failed" :
+                                           "JSON response allocation failed";
+    char body[240];  // At most 235 bytes including four decimal uint32_t values.
+    const int n = snprintf(body, sizeof(body),
+        "{\"success\":false,\"message\":\"%s\",\"error\":\"%s\",\"code\":503,\"retryAfter\":5,"
+        "\"memory\":{\"heapFree\":%lu,\"heapMaxAlloc\":%lu"
+#if FASTBEE_USE_PSRAM
+        ",\"psramTotal\":%lu,\"psramFree\":%lu"
+#endif
+        "}}", message, message, (unsigned long)ESP.getFreeHeap(), (unsigned long)ESP.getMaxAllocHeap()
+#if FASTBEE_USE_PSRAM
+        , (unsigned long)ESP.getPsramSize(), (unsigned long)ESP.getFreePsram()
+#endif
+    );
+    if (n <= 0 || static_cast<size_t>(n) >= sizeof(body)) return {};
+    const size_t length = static_cast<size_t>(n);
+    std::unique_ptr<AsyncWebServerResponse> response(AsyncBasicResponse::fastbeeJson(
+        length, [&](String& out) { return out.concat(body, length) ? length : 0U; }));
+    if (!response || !smallJsonRejectSafe()) return {};
+    response->setCode(503);
+    if (!response->addHeader("Retry-After", "5")) return {};
+    const auto* retry = response->getHeader("Retry-After");
+    if (!retry || retry->value() != "5" || !smallJsonRejectSafe()) return {};
+    return response;
+}
+
+inline void finishSmallJson(AsyncWebServerRequest* request, AsyncWebServerResponse* primary,
+                            bool documentFailed = false) {
+    std::unique_ptr<AsyncWebServerResponse> response(primary);
+    if (!request || request->isSent() || request->getResponse() || !request->client()) return;
+    // Basic already installs Connection: close. Do not erase and allocate
+    // the same list node again when handing the response to the request.
+    const auto closes = [](const AsyncWebServerResponse& r) {
+        const auto* header = r.getHeader("Connection");
+        return header && header->value().equalsIgnoreCase("close");
+    };
+    if (response && !closes(*response)) response.reset();
+    if (!response) {
+        try {
+            response = smallJsonUnavailable(documentFailed);
+        } catch (const std::bad_alloc&) {
+            // A throwing allocator may also fail during header construction.
+        }
+        if (!response || !closes(*response)) {
+            response.reset();
+            // Returning alone triggers a throwing 501 allocation. Synchronous
+            // abort can destroy the client inside its receive callback. Follow
+            // LogRouteHandler: restore the server's 3 s RX idle timeout after
+            // pause(). Incoming traffic can extend it; this is not a deadline.
+            request->pause();
+            request->client()->setRxTimeout(3);
+            return;
+        }
+    }
+    request->send(response.release());
+}
+
 // Send JSON. Large fallback responses take ownership of doc; callers must not
 // reuse it after this call. The response releases it on completion/disconnect.
 inline void sendJsonStream(AsyncWebServerRequest* request, JsonDocument& doc) {
     const size_t responseSize = measureJson(doc);
     if (doc.overflowed()) {
-        sendJsonError(request, 503, "JSON document allocation failed", 5);
+        if (responseSize < 2048) finishSmallJson(request, nullptr, true);
+        else sendJsonError(request, 503, "JSON document allocation failed", 5);
         return;
     }
     if (responseSize >= 2048 || responseSize + 512 > ESP.getMaxAllocHeap()) {
@@ -359,11 +429,15 @@ inline void sendJsonStream(AsyncWebServerRequest* request, JsonDocument& doc) {
         return;
     }
     if (checkResponseMemory(request, responseSize)) return;
-    String json;
-    json.reserve(responseSize + 1);
-    serializeJson(doc, json);
-    AsyncWebServerResponse* response = request->beginResponse(200, "application/json", json);
-    sendWithClose(request, response);
+    AsyncWebServerResponse* response = nullptr;
+    try {
+        response = AsyncBasicResponse::fastbeeJson(responseSize, [&doc](String& body) {
+            return serializeJson(doc, body);
+        });
+    } catch (const std::bad_alloc&) {
+        // Constructor header allocation failed before the factory returned.
+    }
+    finishSmallJson(request, response);
 }
 
 // 发送带 success:true 包装的 JSON 文档

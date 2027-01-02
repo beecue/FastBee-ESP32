@@ -6,8 +6,8 @@
  *               用于 std::map / std::set 等节点型容器的堆碎片治理
  *
  * 设计目标（对应 FastBee 内存优化 T3）：
- *  - 无 PSRAM、非 S3 及 Native 保留内联 DRAM 池；支持 PSRAM 的 S3 按实际初始化状态优先申请外部池，失败回退同容量内部池
- *  - 池容量固定，S3 动态 backing 保留至设备生命周期结束，不因全局容器析构顺序提前释放
+ *  - 固件首次业务分配时创建 backing；支持 PSRAM 的 S3 优先申请外部池，失败回退同容量内部池
+ *  - 池容量固定，动态 backing 保留至设备生命周期结束，不因全局容器析构顺序提前释放
  *  - 运行期增删节点仅在池内 freelist 中串链，不触发 malloc/free，**根治堆碎片**
  *  - 池耗尽或 S3 两类 backing 均分配失败时回退到 ::malloc；节点分配失败保留既有 std::bad_alloc 路径
  *
@@ -25,6 +25,7 @@
  * @copyright: FastBee All rights reserved.
  */
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -38,14 +39,30 @@
 #include "core/FeatureFlags.h"
 #endif
 
-// Only S3 targets explicitly built for PSRAM use dynamic slab backing.
-// Other chips, no-PSRAM targets and native tests retain their inline arrays.
+// Firmware allocates backing on first business use. Native tests retain inline
+// arrays; S3 PSRAM targets try external storage before internal DRAM.
+#if defined(ARDUINO_ARCH_ESP32)
+#include <esp_heap_caps.h>
+#include <esp_memory_utils.h>
+#define FB_SLAB_DYNAMIC_STORAGE 1
+#else
+#define FB_SLAB_DYNAMIC_STORAGE 0
+#endif
 #if defined(ARDUINO_ARCH_ESP32) && CHIP_IS_ESP32S3 && \
     defined(BOARD_HAS_PSRAM) && defined(FASTBEE_USE_PSRAM) && FASTBEE_USE_PSRAM
-#include <esp_heap_caps.h>
 #define FB_SLAB_S3_PSRAM_STORAGE 1
 #else
 #define FB_SLAB_S3_PSRAM_STORAGE 0
+#endif
+
+#ifndef FASTBEE_PERIPH_NODE_BLOCK_COUNT
+#define FASTBEE_PERIPH_NODE_BLOCK_COUNT 32
+#endif
+#ifndef FASTBEE_RULE_NODE_BLOCK_COUNT
+#define FASTBEE_RULE_NODE_BLOCK_COUNT 32
+#endif
+#ifndef FASTBEE_SENSOR_NODE_BLOCK_COUNT
+#define FASTBEE_SENSOR_NODE_BLOCK_COUNT 24
 #endif
 
 namespace FastBee {
@@ -96,14 +113,14 @@ public:
     static constexpr size_t blockSize() noexcept { return BlockSize; }
     static constexpr size_t totalBytes() noexcept { return BlockSize * BlockCount; }
     bool storageAvailable() const noexcept {
-#if FB_SLAB_S3_PSRAM_STORAGE
+#if FB_SLAB_DYNAMIC_STORAGE
         return _pool != nullptr;
 #else
         return true;
 #endif
     }
     bool externalStorage() const noexcept {
-#if FB_SLAB_S3_PSRAM_STORAGE
+#if FB_SLAB_DYNAMIC_STORAGE
         return _externalStorage;
 #else
         return false;
@@ -119,7 +136,7 @@ private:
         alignas(alignof(std::max_align_t)) uint8_t raw[BlockSize];
     };
 
-#if FB_SLAB_S3_PSRAM_STORAGE
+#if FB_SLAB_DYNAMIC_STORAGE
     // Never free this backing: global maps may outlive a Meyers singleton's
     // destructor. Its fixed capacity is reserved for the device lifetime.
     Node* _pool = nullptr;
@@ -133,7 +150,7 @@ private:
     size_t _overflowCount = 0;
 
     bool isPoolAddress(void* p) const noexcept {
-#if FB_SLAB_S3_PSRAM_STORAGE
+#if FB_SLAB_DYNAMIC_STORAGE
         if (!_pool) return false;
 #endif
         const uintptr_t start = reinterpret_cast<uintptr_t>(_pool);
@@ -149,8 +166,9 @@ private:
 
     void reset() noexcept {
         _freeHead = nullptr;
-#if FB_SLAB_S3_PSRAM_STORAGE
+#if FB_SLAB_DYNAMIC_STORAGE
         constexpr size_t bytes = sizeof(Node) * BlockCount;
+#if FB_SLAB_S3_PSRAM_STORAGE
         // Capability checks describe initialized allocator memory, rather than
         // relying on the build name or physical PSRAM capacity alone.
         if (heap_caps_get_total_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) > 0) {
@@ -158,6 +176,7 @@ private:
                 alignof(Node), bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
             _externalStorage = (_pool != nullptr);
         }
+#endif
         if (!_pool) {
             _pool = static_cast<Node*>(heap_caps_aligned_alloc(
                 alignof(Node), bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
@@ -174,12 +193,33 @@ private:
     }
 };
 
+template <size_t BlockSize, size_t BlockCount>
+inline std::atomic<uint32_t>& sharedSlabPoolConstructionFlag() noexcept {
+    static std::atomic<uint32_t> constructed{0};
+#if defined(ARDUINO_ARCH_ESP32)
+    const auto* address = reinterpret_cast<const unsigned char*>(&constructed);
+    if (!esp_ptr_in_dram(address) || !esp_ptr_in_dram(address + sizeof(constructed) - 1)) {
+        std::abort();
+    }
+#else
+    static_assert(std::atomic<uint32_t>::is_always_lock_free,
+                  "Pool presence flag must be lock-free on this target");
+#endif
+    return constructed;
+}
+
 // 跨 T 共享的池访问函数：以 (BlockSize, BlockCount) 为唯一键
 // 避免多个 std::map<K,V> 同参数多池冗余（修复原设计中 Meyers 单例在模板内导致的 T 隔离问题）
 template <size_t BlockSize, size_t BlockCount>
 inline StaticSlabPool<BlockSize, BlockCount>& sharedSlabPool() noexcept {
     static StaticSlabPool<BlockSize, BlockCount> instance;
+    sharedSlabPoolConstructionFlag<BlockSize, BlockCount>().store(true, std::memory_order_release);
     return instance;
+}
+
+template <size_t BlockSize, size_t BlockCount>
+inline bool sharedSlabPoolExists() noexcept {
+    return sharedSlabPoolConstructionFlag<BlockSize, BlockCount>().load(std::memory_order_acquire);
 }
 
 // ── STL Allocator 适配器 ────────────────────────────────────────────────────
@@ -252,19 +292,23 @@ bool operator!=(const PooledAllocator<T1, B, N>& a, const PooledAllocator<T2, B,
 
 // ── 预设池参数（跨模块共享同一 Meyers 单例池）──────────────────────────
 // SmallNodePool: 小节点 std::map/std::set 专用（高频增删的节点型容器）
-//   - 64B/块 × 64 块 = 4KB DRAM 预分配
+//   - 64B/块 × 64 块 = 4KB backing，首次业务分配时创建
 //   - 容纳 _Rb_tree_node<pair<String, ulong>>(~40B)、_Rb_tree_node<String>(~32B)
 //             、_Rb_tree_node<pair<uint8_t, String>>(~36B)、_Rb_tree_node<pair<String, void*>>(~36B)
 //   - 适用于：_failureBackoff / _runningRuleIds / _buttonEventCache /
 //             actionTickers / pinToPeripheral / _pollSourceLast* 等高频小容器
 static constexpr size_t SMALL_NODE_BLOCK_SIZE  = 64;
-static constexpr size_t SMALL_NODE_BLOCK_COUNT = 64;
+#ifndef FASTBEE_SMALL_NODE_BLOCK_COUNT
+#define FASTBEE_SMALL_NODE_BLOCK_COUNT 64
+#endif
+static constexpr size_t SMALL_NODE_BLOCK_COUNT = FASTBEE_SMALL_NODE_BLOCK_COUNT;
 
 template <typename T>
 using SmallNodeAllocator = PooledAllocator<T, SMALL_NODE_BLOCK_SIZE, SMALL_NODE_BLOCK_COUNT>;
 
 } // namespace FastBee
 
+#undef FB_SLAB_DYNAMIC_STORAGE
 #undef FB_SLAB_S3_PSRAM_STORAGE
 
 #endif // FB_STATIC_POOL_ALLOCATOR_H

@@ -78,7 +78,25 @@ test.describe('Suite-21: 资源加载失败重试', () => {
     await expect.poll(() => cssRequests, { timeout: 20_000 }).toBeGreaterThanOrEqual(2);
   });
 
-  test('RETRY-004: 正常网络下全部资源一次加载成功（基线）', async ({ page }) => {
+  test('RETRY-004: 慢 CSS 不阻塞应用启动和登录交互', async ({ page }) => {
+    await page.route('**/css/main.css*', async () => {
+      await new Promise(() => {});
+    });
+
+    await page.goto('/', { waitUntil: 'domcontentloaded' });
+    await expect(page.locator('#login-page')).toBeVisible({ timeout: 2000 });
+    await expect.poll(() => page.evaluate(() =>
+      (window as unknown as { __fastbeeBootReady?: boolean }).__fastbeeBootReady === true
+    ), { timeout: 2000 }).toBe(true);
+    if (await page.locator('#login-page').isVisible()) {
+      await page.fill('#username', 'admin');
+      await expect(page.locator('#username')).toHaveValue('admin');
+    } else {
+      await expect(page.locator('#app-container')).toBeVisible();
+    }
+  });
+
+  test('RETRY-005: 正常网络下全部资源一次加载成功（基线）', async ({ page }) => {
     const failed: string[] = [];
     page.on('requestfailed', (req) => {
       const url = req.url();

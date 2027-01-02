@@ -56,9 +56,15 @@ async function waitForDevice(maxMs = 60_000): Promise<boolean> {
   return false;
 }
 
-async function getDeviceInfo(): Promise<Record<string, unknown> | null> {
+function readCounter(value: unknown): number | null {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 0xffffffff
+    ? value
+    : null;
+}
+
+async function getDeviceInfo() {
   const envelope = await fetchJson(`${BASE_URL}/api/system/status`, 15_000);
-  if (!envelope) return null;
+  if (!envelope || envelope.success === false) return null;
 
   const payload = envelope.data && typeof envelope.data === 'object'
     ? envelope.data as Record<string, unknown>
@@ -72,22 +78,31 @@ async function getDeviceInfo(): Promise<Record<string, unknown> | null> {
 
   return {
     firmwareVersion: payload.firmwareVersion || payload.version || 'unknown',
-    heapFree: memory.dram8Free ?? memory.heapFree ?? payload.freeHeap ?? 0,
-    heapSize: memory.dram8Total ?? memory.heapSize ?? 0,
-    heapMaxAlloc: memory.dram8Largest ?? memory.heapMaxAlloc ?? 0,
-    psramFree: memory.psramFree ?? 0,
-    psramSize: memory.psramTotal ?? 0,
-    uptime: uptimeValue ?? 0,
+    dramFree: readCounter(memory.dram8Free),
+    dramSize: readCounter(memory.dram8Total),
+    dramLargest: readCounter(memory.dram8Largest),
+    psramFree: readCounter(memory.psramFree),
+    psramSize: readCounter(memory.psramTotal),
+    uptime: readCounter(uptimeValue),
   };
 }
 
-function formatBytes(bytes: number): string {
+function formatBytes(bytes: number | null): string {
+  if (bytes === null) return 'N/A';
   if (bytes >= 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)}MB`;
   if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)}KB`;
   return `${bytes}B`;
 }
 
-function formatUptime(ms: number): string {
+function formatMemory(free: number | null, total: number | null): string {
+  const ratio = free !== null && total !== null && total > 0
+    ? ` (${((free / total) * 100).toFixed(1)}%)`
+    : '';
+  return `${formatBytes(free)} / ${formatBytes(total)}${ratio}`;
+}
+
+function formatUptime(ms: number | null): string {
+  if (ms === null) return 'N/A';
   const s = Math.floor(ms / 1000);
   const h = Math.floor(s / 3600);
   const m = Math.floor((s % 3600) / 60);
@@ -98,6 +113,11 @@ function formatUptime(ms: number): string {
 }
 
 async function stabilityGlobalSetup() {
+  // A failed preflight must not leave another device's baseline in place.
+  delete process.env.STABILITY_BASELINE_HEAP;
+  delete process.env.STABILITY_BASELINE_UPTIME;
+  delete process.env.STABILITY_BASELINE_PSRAM;
+
   const rounds = process.env.STABILITY_ROUNDS || '5';
   const workers = process.env.STABILITY_WORKERS || '2';
   const maxFailureRate = process.env.STABILITY_MAX_FAILURE_RATE_PERCENT || '0';
@@ -134,26 +154,17 @@ async function stabilityGlobalSetup() {
   console.log('\n[2/3] 采集设备信息...');
   const info = await getDeviceInfo();
   if (info) {
-    const heapFree = Number(info.heapFree || 0);
-    const heapSize = Number(info.heapSize || 0);
-    const psramFree = Number(info.psramFree || 0);
-    const uptime = Number(info.uptime || 0);
-    const firmware = info.firmwareVersion || info.version || 'unknown';
-
-    console.log(`  固件版本    : ${firmware}`);
+    const { dramFree, dramSize, dramLargest, psramFree, psramSize, uptime } = info;
+    console.log(`  固件版本    : ${info.firmwareVersion}`);
     console.log(`  运行时间    : ${formatUptime(uptime)}`);
-    console.log(`  DRAM 空闲   : ${formatBytes(heapFree)} / ${formatBytes(heapSize)} (${heapSize > 0 ? ((heapFree / heapSize) * 100).toFixed(1) : '?'}%)`);
-    if (psramFree > 0) {
-      const psramSize = Number(info.psramSize || 0);
-      console.log(`  PSRAM 空闲  : ${formatBytes(psramFree)} / ${formatBytes(psramSize)} (${psramSize > 0 ? ((psramFree / psramSize) * 100).toFixed(1) : '?'}%)`);
-    }
+    console.log(`  DRAM 空闲   : ${formatMemory(dramFree, dramSize)}`);
+    console.log(`  DRAM 最大块 : ${formatBytes(dramLargest)}`);
+    console.log(`  PSRAM 空闲  : ${formatMemory(psramFree, psramSize)}`);
 
     // 写入基线数据到环境变量，供测试过程对比
-    process.env.STABILITY_BASELINE_HEAP = String(heapFree);
-    process.env.STABILITY_BASELINE_UPTIME = String(uptime);
-    if (psramFree > 0) {
-      process.env.STABILITY_BASELINE_PSRAM = String(psramFree);
-    }
+    if (dramFree !== null) process.env.STABILITY_BASELINE_HEAP = String(dramFree);
+    if (uptime !== null) process.env.STABILITY_BASELINE_UPTIME = String(uptime);
+    if (psramFree !== null) process.env.STABILITY_BASELINE_PSRAM = String(psramFree);
   } else {
     console.log('[StabilitySetup] ⚠ 无法获取设备信息（API 可能受限）');
   }

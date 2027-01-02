@@ -1,8 +1,95 @@
 /** Editor drafts, deferred action panels and read-only save preflight. */
 (function() {
     // Materialize the static, trusted wizard only in a new-rule editor.
-const wizardMarkup = "<summary>从只读采集模板开始（新增规则）</summary><p class=\"u-help\">1. 选择已配置外设与字段；2. 预览；3. 填入禁用草稿。不会自动保存、启用或执行。</p><div class=\"config-form-grid\"><div class=\"fb-form-group\"><label for=\"pe-template-kind\">采集模板</label><select id=\"pe-template-kind\"><option value=\"\">-- 选择模板 --</option><option value=\"configured-sensor\">已配置 I2C 传感器通道 → 定时上报</option><option value=\"rtc-read\">DS1302 只读日历 → 定时上报</option><option value=\"sd-status\">SD 状态快照 → 定时文本上报</option><option value=\"configured-modbus\">已核对 Modbus 只读任务 → 定时上报</option></select></div><div class=\"fb-form-group\"><label for=\"pe-template-target\">实际外设 / 已保存任务</label><select id=\"pe-template-target\"></select></div><div id=\"pe-template-channel-group\" class=\"fb-form-group is-hidden\"><label for=\"pe-template-channel\">驱动测量通道</label><select id=\"pe-template-channel\"></select></div><div id=\"pe-template-property-group\" class=\"fb-form-group is-hidden\"><label for=\"pe-template-property\">平台物模型字段</label><input id=\"pe-template-property\" type=\"text\" maxlength=\"63\" placeholder=\"按实际物模型填写\"></div><div class=\"fb-form-group\"><label for=\"pe-template-interval\">采集间隔（秒）</label><input id=\"pe-template-interval\" type=\"number\" min=\"5\" max=\"86400\" step=\"1\" value=\"60\"></div></div><div id=\"pe-template-modbus-group\" class=\"u-help is-hidden\"><p>仅引用已保存的 FC03/FC04、1～64 个寄存器、有字段映射的任务；不配置串口，不生成控制设备或写命令。摘要不含完整倍率/字序，请先到协议配置核对。任务仍使用原索引，重排/替换任务后必须重新检查规则。</p><label class=\"fb-checkbox\"><input id=\"pe-template-modbus-reviewed\" type=\"checkbox\"><span>我已根据确切仪表型号/版本核对地址、功能码、寄存器、字序、倍率和单位</span></label></div><button id=\"pe-template-review\" class=\"fb-btn fb-btn-sm\" type=\"button\" disabled>预览草稿</button><p id=\"pe-template-preview\" class=\"u-help\" role=\"status\" aria-live=\"polite\"></p><label class=\"fb-checkbox\"><input id=\"pe-template-confirm\" type=\"checkbox\"><span>确认替换当前未保存的规则表单</span></label><button id=\"pe-template-apply\" class=\"fb-btn fb-btn-sm\" type=\"button\" disabled>填入禁用草稿</button>";
+const wizardMarkup = "<summary>新增规则模板</summary><p class=\"u-help\">选择外设和字段，预览后填入禁用草稿。不会自动保存或执行。</p><div class=\"config-form-grid\"><div class=\"fb-form-group\"><label for=\"pe-template-kind\">采集模板</label><select id=\"pe-template-kind\"><option value=\"\">-- 选择模板 --</option><option value=\"configured-sensor\">I2C 通道 → 定时上报</option><option value=\"rtc-read\">DS1302 只读日历 → 定时上报</option><option value=\"sd-status\">SD 状态快照 → 定时文本上报</option><option value=\"configured-modbus\">Modbus 只读任务 → 定时上报</option></select></div><div class=\"fb-form-group\"><label for=\"pe-template-target\">外设或任务</label><select id=\"pe-template-target\"></select></div><div id=\"pe-template-channel-group\" class=\"fb-form-group is-hidden\"><label for=\"pe-template-channel\">驱动测量通道</label><select id=\"pe-template-channel\"></select></div><div id=\"pe-template-property-group\" class=\"fb-form-group is-hidden\"><label for=\"pe-template-property\">平台物模型字段</label><input id=\"pe-template-property\" type=\"text\" maxlength=\"63\" placeholder=\"按实际物模型填写\"></div><div class=\"fb-form-group\"><label for=\"pe-template-interval\">采集间隔（秒）</label><input id=\"pe-template-interval\" type=\"number\" min=\"5\" max=\"86400\" step=\"1\" value=\"60\"></div></div><div id=\"pe-template-modbus-group\" class=\"u-help is-hidden\"><p>限已保存且有映射的 FC03/FC04 任务（1～64 个寄存器）。不配串口或生成写命令。请到通信协议核对参数。按索引引用，重排或替换后须复查。</p><label class=\"fb-checkbox\"><input id=\"pe-template-modbus-reviewed\" type=\"checkbox\"><span>已按仪表型号和版本核对地址、功能码、寄存器、字序、倍率和单位</span></label></div><button id=\"pe-template-review\" class=\"fb-btn fb-btn-sm\" type=\"button\" disabled>预览草稿</button><p id=\"pe-template-preview\" class=\"u-help\" role=\"status\" aria-live=\"polite\"></p><label class=\"fb-checkbox\"><input id=\"pe-template-confirm\" type=\"checkbox\"><span>确认替换当前未保存的规则表单</span></label><button id=\"pe-template-apply\" class=\"fb-btn fb-btn-sm\" type=\"button\" disabled>填入禁用草稿</button>";
     const field = name => document.getElementById('pe-template-' + name);
+    // Folded by the Web build. The device must also advertise voiceDraft at runtime.
+    const hasVoice = typeof FASTBEE_WEB_VOICE_DRAFT === 'undefined' || FASTBEE_WEB_VOICE_DRAFT;
+    const voiceMarkup = '<div id="pe-template-voice" class="fb-form-group is-hidden">' +
+        '<button type="button" class="fb-btn fb-btn-sm" id="pe-template-read">读取语音草案</button>' +
+        '<p id="pe-template-intent" class="u-help" role="status"></p>' +
+        '<label for="pe-template-level">按接线选择电平</label>' +
+        '<select id="pe-template-level"><option value="">-- 请选择 --</option><option value="0">高电平</option><option value="1">低电平</option></select></div>';
+    let voiceDraft, voiceRequest, voiceExpiry;
+    const voiceOutputs = app => (app._pePeripherals || []).filter(p => typeof p?.id === 'string' && p.id &&
+        !p.id.startsWith('modbus:') && Number(p.type) === 12 &&
+        p.enabled === true && p.featureActive !== false && !p.passive && !p.params?.passive);
+    // The thermostat panel is lazy-loaded. Use the same Celsius channel criteria
+    // without fetching it, excluding ID collisions in the shared ds: namespace.
+    const voiceSources = app => (app._peSensorSources || []).filter(s => s?.id && s.ruleEnabled !== false &&
+        ['°C', '℃', 'C'].includes(s.unit) && (app._pePeripherals || []).some(p =>
+            p.id === s.periphId && p.enabled === true && p.featureActive !== false) &&
+        !(app._pePeripherals || []).some(p => Number(p.type) === 1 && p.id === s.id && p.enabled !== false) &&
+        !(app._peDataSources || []).some(p => p.id === s.id));
+    const voiceIntent = d => '温度' + (d.above ? '高于' : '低于') + d.value + '℃ 时' +
+        (d.enable ? '打开' : '关闭') + d.name;
+    function resetVoiceDraft() {
+        if (voiceExpiry) clearTimeout(voiceExpiry);
+        voiceExpiry = null;
+        voiceDraft = voiceRequest = null;
+        if (!field('read')) return;
+        field('level').value = '';
+        field('read').disabled = false;
+        field('intent').textContent = '触屏确认后 5 分钟内读取。';
+    }
+    function voiceReadFailure(status, reason, applying) {
+        if (status === 401 || status === 403) return '请检查登录和开发权限';
+        if (status === 400 || status === 404) return '当前固件不支持语音草案';
+        if (status === 409 || reason === 'disabled') return '请先启用音频和 AI 语音';
+        if (reason === 'unbound') return '请先绑定独立语音';
+        if (reason === 'missing' || applying && !status) return '草案缺失、过期或已变化，请在触屏重新确认';
+        return '读取失败，请重试';
+    }
+    async function readVoiceDraft(app, applying) {
+        const seq = app._peEditLoadSeq, page = app._getPeriphExecPageGeneration();
+        const active = () => app._isPeriphExecEditLoadActive(seq, page) && app._peEditorDataReady &&
+            app._peVoiceDraftAvailable && field('kind')?.value === 'voice' &&
+            document.getElementById('periph-exec-original-id')?.value === '';
+        if (voiceRequest || !active() || !app.guardDeveloperModeAction() || app._peSavePending) return;
+        const started = performance.now(), previous = voiceDraft;
+        if (!applying) {
+            app._invalidatePeriphExecTemplatePreview();
+            app._refreshPeriphExecTemplateChoices(true);
+            field('preview').textContent = '';
+        }
+        const before = applying && app._periphExecFormFingerprint();
+        const request = voiceRequest = {applying};
+        field('read').disabled = field('apply').disabled = true;
+        field('intent').textContent = applying ? '核对中…' : '读取中…';
+        let response, status;
+        try { response = await apiPost('/api/features/voice', {command: 'draft'}, 4000); }
+        catch (error) { status = error?.status || -1; }
+        if (voiceRequest !== request || !active()) return;
+        voiceRequest = null;
+        field('read').disabled = false;
+        const d = response?.success === true && response.data?.draft;
+        if (!app.guardDeveloperModeAction() || app._peSavePending || !d || !Number.isInteger(d.id) || d.id < 1 ||
+            d.id > 0xffffffff || typeof d.above !== 'boolean' || typeof d.enable !== 'boolean' ||
+            !Number.isInteger(d.value) || d.value < 0 || d.value > 99 || typeof d.name !== 'string' ||
+            !/^[a-zA-Z0-9一-鿿]+$/.test(d.name) || utf8Size(d.name) > 36 ||
+            !Number.isInteger(d.remainingMs) || d.remainingMs > 300000 || d.remainingMs <= performance.now() - started ||
+            (applying && (previous.expires <= performance.now() || d.id !== previous.id || voiceIntent(d) !== voiceIntent(previous)))) {
+            resetVoiceDraft();
+            app._invalidatePeriphExecTemplatePreview();
+            field('intent').textContent = voiceReadFailure(status, response?.data?.reason, applying);
+            return;
+        }
+        if (!applying) {
+            voiceDraft = {...d, expires: started + d.remainingMs};
+            if (typeof setTimeout === 'function') voiceExpiry = setTimeout(() => {
+                if (!active()) return;
+                resetVoiceDraft();
+                app._invalidatePeriphExecTemplatePreview();
+                field('intent').textContent = '草案已过期，请在触屏重新确认';
+            }, voiceDraft.expires - performance.now());
+        }
+        field('intent').textContent = voiceIntent(d) + '。请核对读数和接线。';
+        if (applying && !request.changed) {
+            // Edits outside the wizard (including added actions) also revoke consent.
+            if (!before || before !== app._periphExecFormFingerprint()) app._invalidatePeriphExecTemplatePreview();
+            else app.applyPeriphExecTemplate(voiceDraft);
+        }
+    }
     const utf8Size = text => Array.from(text).reduce((size, character) => {
         const point = character.codePointAt(0);
         return size + (point <= 0x7f ? 1 : point <= 0x7ff ? 2 : point <= 0xffff ? 3 : 4);
@@ -342,17 +429,26 @@ const wizardMarkup = "<summary>从只读采集模板开始（新增规则）</su
         },
 
         _resetPeriphExecTemplateWizard(isNew) {
+            resetVoiceDraft();
+            this._peTemplatePreview = null;
             const root = field('wizard');
             if (!root) return;
             root.classList.toggle('is-hidden', !isNew);
             root.open = false;
-            this._peTemplatePreview = null;
             if (!isNew) return;
             if (!root.querySelector('#pe-template-kind')) root.innerHTML = wizardMarkup;
             if (!field('kind').querySelector('option[value="sd-record"]')) {
                 const option = document.createElement('option');
                 option.value = 'sd-record'; option.textContent = '数值采集来源 → SD 持续记录'; field('kind').appendChild(option);
-                root.querySelector('summary').textContent = '从采集或记录模板开始（新增规则）';
+                const voice = hasVoice && document.createElement('option');
+                if (hasVoice) {
+                    voice.value = 'voice'; voice.textContent = '语音草案 → 温度触发输出';
+                    voice.id = 'pe-template-voice-option';
+                    field('kind').appendChild(voice);
+                    field('kind').previousElementSibling.textContent = '规则模板';
+                    field('kind').parentElement.insertAdjacentHTML('afterend', voiceMarkup);
+                    field('read').addEventListener('click', () => readVoiceDraft(this, false));
+                }
             }
             field('kind').value = ''; field('interval').value = '60'; field('property').value = '';
             field('modbus-reviewed').checked = false;
@@ -367,6 +463,7 @@ const wizardMarkup = "<summary>从只读采集模板开始（新增规则）</su
             });
             root.addEventListener('change', event => {
                 if (event.target === field('confirm')) {
+                    if (voiceRequest?.applying) voiceRequest.changed = true;
                     field('apply').disabled = !(event.target.checked && this._peTemplatePreview);
                     return;
                 }
@@ -380,6 +477,7 @@ const wizardMarkup = "<summary>从只读采集模板开始（新增规则）</su
         },
 
         _invalidatePeriphExecTemplatePreview() {
+            if (voiceRequest?.applying) voiceRequest.changed = true;
             this._peTemplatePreview = null;
             field('confirm').checked = false; field('apply').disabled = true;
             field('preview').textContent = '选择已变化，请重新预览；当前规则表单未改变。';
@@ -404,6 +502,31 @@ const wizardMarkup = "<summary>从只读采集模板开始（新增规则）</su
             const sensor = kind === 'configured-sensor';
             const modbus = kind === 'configured-modbus';
             const recorder = kind === 'sd-record';
+            const voice = hasVoice && kind === 'voice';
+            const available = hasVoice && this._peEditorDataReady && this._peVoiceDraftAvailable && this.findFeature?.('voiceChat')?.compiled !== false;
+            if (hasVoice) field('voice-option').disabled = field('voice-option').hidden = !available;
+            field('wizard').querySelector('summary').textContent = '采集与记录模板' +
+                (available ? ' · 语音草案' : this._peEditorDataReady && this._peAudioRuleActions ? ' · 固件不支持语音草案' : '');
+            if (hasVoice) field('voice').classList.toggle('is-hidden', !voice);
+            field('interval').parentElement.classList.toggle('is-hidden', voice);
+            field('target').previousElementSibling.textContent = voice ? '数字输出' : '外设或任务';
+            if (resetTargets) resetVoiceDraft();
+            if (voice) {
+                if (resetTargets) {
+                    const outputs = voiceOutputs(this), sources = voiceSources(this);
+                    choices(field('target'), outputs.map(p => ({id: p.id, label: (p.name || p.id) + ' · ' + p.id})),
+                        outputs.length ? '-- 选择输出 --' : '请先配置并启用数字输出');
+                    choices(field('channel'), sources.map(s => ({id: s.id, label: (s.label || s.id) + ' · ' + s.id})),
+                        sources.length ? '-- 选择摄氏通道 --' : '请先配置并启用摄氏通道');
+                }
+                field('channel-group').classList.toggle('is-hidden', false);
+                field('channel-group').querySelector('label').textContent = '温度来源';
+                field('property-group').classList.toggle('is-hidden', true);
+                field('modbus-group').classList.toggle('is-hidden', true);
+                field('read').disabled = !available || !!voiceRequest;
+                field('review').disabled = !available;
+                return;
+            }
             const type = sensor ? 38 : kind === 'rtc-read' ? 50 : (kind === 'sd-status' || recorder) ? 37 : -1;
             if (resetTargets) {
                 const peripherals = this._peEditorDataReady === true ? (this._pePeripherals || []) : [];
@@ -431,6 +554,20 @@ const wizardMarkup = "<summary>从只读采集模板开始（新增规则）</su
         _buildPeriphExecTemplateDraft(input) {
             if (this._peEditorDataReady !== true) throw new Error('配置数据尚未加载成功');
             if (document.getElementById('periph-exec-original-id')?.value) throw new Error('模板只用于新增规则，不替换已保存规则');
+            if (hasVoice && input.kind === 'voice') {
+                const d = voiceDraft;
+                if (!this._peVoiceDraftAvailable || !d || d.expires <= performance.now()) throw new Error('请先读取有效语音草案');
+                if (!input.channel || voiceSources(this).filter(s => s.id === input.channel).length !== 1)
+                    throw new Error('请选择已启用的摄氏通道');
+                if (!input.target || voiceOutputs(this).filter(p => p.id === input.target).length !== 1 ||
+                    !['0', '1'].includes(input.level)) throw new Error('请选择数字输出与电平');
+                const suffix = d.value + '℃' + (d.enable ? '开' : '关') + d.name;
+                const name = (d.above ? '温度高于' : '温度低于') + suffix;
+                return {name: utf8Size(name) <= 48 ? name : (d.above ? '>' : '<') + suffix,
+                    enabled: false, reportAfterExec: false, recordHistory: false, allowPanelControl: false,
+                    triggers: [{triggerType: 4, eventId: 'ds:' + input.channel, operatorType: d.above ? 2 : 3, compareValue: String(d.value)}],
+                    actions: [{actionType: Number(input.level), targetPeriphId: input.target, actionValue: '', useReceivedValue: false}]};
+            }
             if (!['rtc-read', 'configured-sensor', 'configured-modbus', 'sd-status', 'sd-record'].includes(input.kind)) throw new Error('请选择采集或记录模板');
             if (input.kind === 'configured-modbus') {
                 const config = this._peTemplateModbusConfig;
@@ -440,9 +577,9 @@ const wizardMarkup = "<summary>从只读采集模板开始（新增规则）</su
                 if (!task || task !== config.master?.tasks?.[index] || task.enabled !== true) throw new Error('任务缺失、未启用或配置已变化');
                 if (![3,4].includes(task.functionCode) || !Number.isInteger(task.slaveAddress) || task.slaveAddress < 1 || task.slaveAddress > 247 ||
                     !Number.isInteger(task.startAddress) || task.startAddress < 0 || !Number.isInteger(task.quantity) || task.quantity < 1 ||
-                    task.quantity > 64 || task.startAddress + task.quantity > 65536) throw new Error('仅支持有效地址范围的 FC03/FC04、1～64 个寄存器只读任务');
+                    task.quantity > 64 || task.startAddress + task.quantity > 65536) throw new Error('请核对 FC03/FC04 地址和寄存器数量（1～64）');
                 if (!Array.isArray(task.mappings) || !task.mappings.length || task.mappings.some(m => !m ||
-                    typeof m.sensorId !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]{0,62}$/.test(m.sensorId) || !Number.isInteger(m.regOffset) || m.regOffset < 0 || m.regOffset >= task.quantity)) throw new Error('请先在协议配置核对有效字段映射');
+                    typeof m.sensorId !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]{0,62}$/.test(m.sensorId) || !Number.isInteger(m.regOffset) || m.regOffset < 0 || m.regOffset >= task.quantity)) throw new Error('请到通信协议核对字段映射');
                 if (input.reviewed !== true) throw new Error('请先核对仪表型号、地址、字序、倍率和单位并确认');
                 const interval = Number(input.interval);
                 if (!Number.isInteger(interval) || interval < 5 || interval > 86400) throw new Error('采集间隔须为 5～86400 秒的整数');
@@ -492,6 +629,8 @@ const wizardMarkup = "<summary>从只读采集模板开始（新增规则）</su
         },
 
         _readPeriphExecTemplateInput() {
+            if (hasVoice && field('kind').value === 'voice') return {kind: 'voice', id: voiceDraft?.id,
+                target: field('target').value, channel: field('channel').value, level: field('level').value};
             return {kind: field('kind').value, target: field('target').value, channel: field('channel').value,
                 property: field('property').value.trim(), interval: field('interval').value, reviewed: field('modbus-reviewed').checked};
         },
@@ -506,24 +645,30 @@ const wizardMarkup = "<summary>从只读采集模板开始（新增规则）</su
                 const input = this._readPeriphExecTemplateInput();
                 const draft = this._buildPeriphExecTemplateDraft(input);
                 this._peTemplatePreview = this._periphExecTemplateIdentity(input, draft);
+                if (hasVoice && input.kind === 'voice') {
+                    field('preview').textContent = voiceIntent(voiceDraft) + '。' + input.channel + ' → ' + input.target +
+                        (input.level === '0' ? ' 高电平' : ' 低电平') + '。可能重复输出，恢复后不反向。请核对接线。';
+                    return;
+                }
                 if (input.kind === 'sd-record') {
                     field('preview').textContent = 'SD 记录草稿：' + input.channel + ' → ' + input.target + '。保持禁用；保存启用后才持续写卡，手动执行只读状态。来源规则须唯一、启用并记录数值历史；先检查采样质量、挂载和轮转上限，旧文件会被覆盖。';
                     return;
                 }
                 field('preview').textContent = draft.name + '：每 ' + draft.triggers[0].intervalSec + ' 秒读取 ' + input.target +
                     (input.kind === 'sd-status' ? ' 的状态快照（以外设 ID 绑定 JSON 文本属性，含容量质量与年龄，不读写卡）' : input.kind === 'rtc-read' ? ' 的未带时区日历（不证明走时准确，不写时钟）' : input.kind === 'configured-modbus' ?
-                        ' 号已保存只读任务（沿用原字段映射；未自动验证仪表/串口/倍率，重排任务后需复查）' : ' / ' + input.channel + ' → ' + input.property) +
-                    '。规则保持禁用；执行后请求上报，MQTT 连接、平台字段与实际收到数据需另行验证。无数值历史、无屏幕控制，不改变接线、校准或协议配置。应用仅替换当前未保存表单，之后仍需检查并手动保存、启用。';
+                        ' 号只读任务（沿用原映射，仪表、串口和倍率需复查）' : ' / ' + input.channel + ' → ' + input.property) +
+                    '。仅填入禁用草稿，无历史或屏幕控制，不改接线、校准或协议。手动保存并启用后请核对 MQTT、平台字段和实际收报。';
             } catch (error) { field('preview').textContent = error.message; }
         },
 
-        applyPeriphExecTemplate() {
+        applyPeriphExecTemplate(verified) {
             if (!this.guardDeveloperModeAction() || this._peSavePending || !field('confirm').checked || !this._peTemplatePreview) return;
             let draft;
             try {
                 const input = this._readPeriphExecTemplateInput();
                 draft = this._buildPeriphExecTemplateDraft(input);
                 if (this._periphExecTemplateIdentity(input, draft) !== this._peTemplatePreview) throw new Error('输入或能力已变化，请重新预览');
+                if (hasVoice && input.kind === 'voice' && verified !== voiceDraft) return readVoiceDraft(this, true);
             } catch (error) {
                 this._invalidatePeriphExecTemplatePreview(); field('preview').textContent = error.message; return;
             }
@@ -537,8 +682,9 @@ const wizardMarkup = "<summary>从只读采集模板开始（新增规则）</su
             document.getElementById('periph-exec-actions').replaceChildren();
             this._createPeriphExecTriggerElement(draft.triggers[0], 0);
             this._createPeriphExecActionElement(draft.actions[0], 0);
+            if (voiceDraft) resetVoiceDraft();
             this._invalidatePeriphExecTemplatePreview();
-            field('preview').textContent = '禁用草稿已填入表单，尚未保存或执行。检查下方字段，保存后核对接线、数据质量和上报结果，再决定是否启用。';
+            field('preview').textContent = '已填入禁用草稿，未保存或执行。启用前请核对字段、接线与数据质量。';
         }
     });
 })();

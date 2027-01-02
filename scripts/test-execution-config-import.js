@@ -86,7 +86,7 @@ async function bundleOutcome(mode) {
     state._setConfigTransferStatus = value => statuses.push(value);
     state._readSelectedConfigEntries = async () => { if (mode === 'parse') throw new Error('invalid JSON'); return files; };
     state._showConfigTransferModal = async items => {
-        if (mode === 'cancel') throw new Error('用户取消');
+        if (mode === 'cancel') throw Object.assign(new Error('用户取消'), {code: 'CONFIG_TRANSFER_CANCELLED'});
         return mode === 'choose-duplicate' ? [items[3]] : items;
     };
     state._configTransferFetch = async url => {

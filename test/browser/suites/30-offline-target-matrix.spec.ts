@@ -28,14 +28,14 @@ const fixture = JSON.parse(readFileSync(
 )) as { profiles: Record<string, OfflineProfile> };
 
 const pages = [
-  { page: 'dashboard', root: 'dashboard-page', module: 'dashboard', title: '设备监控仪表盘' },
-  { page: 'device', root: 'device-page', module: 'device', title: '设备配置' },
+  { page: 'dashboard', root: 'dashboard-page', module: 'dashboard', title: '设备概览' },
+  { page: 'device', root: 'device-page', module: 'device', title: '系统设置' },
   { page: 'network', root: 'network-page', module: 'network', title: '网络设置' },
-  { page: 'peripheral', root: 'peripheral-page', module: 'peripheral', title: '外设配置' },
-  { page: 'periph-exec', root: 'periph-exec-page', module: 'peripheral', title: '外设执行' },
+  { page: 'peripheral', root: 'peripheral-page', module: 'peripheral', title: '外设管理' },
+  { page: 'periph-exec', root: 'periph-exec-page', module: 'peripheral', title: '自动化' },
   { page: 'protocol', root: 'protocol-page', module: 'protocol', title: '通信协议' },
-  { page: 'device-control', root: 'device-control-page', module: 'peripheral', title: '设备大屏', feature: 'deviceControl' },
-  { page: 'screen-panel', root: 'screen-panel-page', module: 'screen-panel', title: '设备屏幕', feature: 'screenPanel' },
+  { page: 'device-control', root: 'device-control-page', module: 'peripheral', title: '控制面板', feature: 'deviceControl' },
+  { page: 'screen-panel', root: 'screen-panel-page', module: 'screen-panel', title: '屏幕设计', feature: 'screenPanel' },
   { page: 'rule-script', root: 'rule-script-page', module: 'rule-script', title: '规则脚本', feature: 'ruleScript' },
   { page: 'logs', root: 'logs-page', module: 'logs', title: '设备日志', feature: 'logViewer' },
   { page: 'users', root: 'users-page', module: 'admin', title: '用户管理', feature: 'userAdmin' },
@@ -279,7 +279,7 @@ test.describe('Offline target capability and runtime matrix', () => {
       expect(snapshot.protocol.mqtt.enabled).toBe(profile.protocol.mqttEnabled);
       expect(snapshot.protocol.modbusRtu.enabled).toBe(profile.protocol.modbusEnabled);
 
-      const expectS3Network = key === 'esp32s3-F16R8';
+      const expectS3Network = key === 'esp32s3-F16R8' || key === 'esp32s3-F16R0';
       const expectOta = expectS3Network || key === 'esp32c6-F8R0';
       expect(snapshot.capabilities.ota).toBe(expectOta);
       expect(snapshot.capabilities.ethernet).toBe(expectS3Network);

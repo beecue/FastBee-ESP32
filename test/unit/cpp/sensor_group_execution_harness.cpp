@@ -25,7 +25,7 @@ DeserializationError deserializeJson(JsonDocument& doc, const String& text) {
     return deserializeJson(doc, text.c_str());
 }
 #include "sensor_group_types.inc"
-enum class ExecActionType : uint8_t { ACTION_SENSOR_READ = 19, CONTROL = 2 };
+enum class ExecActionType : uint8_t { ACTION_SENSOR_READ = 19, ACTION_OLED_DISPLAY = 27, CONTROL = 2 };
 enum class PeripheralType { SENSOR_GENERIC, I2C };
 struct ExecAction {
     String targetPeriphId = "sensor", actionValue;
@@ -72,7 +72,30 @@ struct FastBeeFramework {
     static FastBeeFramework* getInstance() { static FastBeeFramework instance; return &instance; }
     Monitor* getHealthMonitor() { return &monitor; }
 };
-#define FASTBEE_ENABLE_LCD 0
+#if FASTBEE_ENABLE_LCD
+// Compile the real cache and target checks, counting only the hardware-facing page calls.
+#define LCD_GUARD_OR_RETURN_VOID() ((void)0)
+#define LOG_WARNING(...) ((void)0)
+#define LOG_INFOF(...) ((void)0)
+namespace FastBee {
+struct SensorConfigEpoch { static bool matches(uint32_t version) { return version == 7; } };
+}
+static unsigned long nowMs = 100;
+unsigned long millis() { return nowMs; }
+struct LCDManager {
+    static LCDManager& getInstance() { static LCDManager lcd; return lcd; }
+    static constexpr uint8_t MAX_SENSOR_ENTRIES = 16;
+    std::vector<SensorDisplayEntry> _sensorEntries;
+    String _activeId = "oled";
+    bool _initialized = true;
+    int8_t _currentSensorPage = 0;
+    size_t pages = 0;
+    bool isInitialized() const { return _initialized; }
+    void showSensorPage(int8_t page) { assert(page == _currentSensorPage); ++pages; }
+    void updateSensorEntry(const String&, const String&, float, const String&, uint8_t, uint32_t,
+                           const String* = nullptr);
+};
+#endif
 struct PeriphExecManager {
     size_t publications = 0, snapshots = 0;
     bool commitResult = true;
@@ -99,11 +122,19 @@ public:
                                 const FastBee::UartEventOrigin& = {},bool* = nullptr);
     bool executeSensorReadAction(const ExecAction& action, ActionExecResult& result, bool history,
                                 const uint32_t* collection, PreparedSensorRead* prepared,
-                                const FastBee::UartEventOrigin& origin, bool* sourceUnconfirmed) {
+                                const FastBee::UartEventOrigin& origin, bool* sourceUnconfirmed,
+                                const String* = nullptr) {
         if (sourceUnconfirmed) *sourceUnconfirmed = false;
         prepared->observation.uartOrigin = origin;
         assert(prepared && collection && *collection == 90 && history);
         ++reads;
+#if FASTBEE_ENABLE_LCD
+        prepared->observation.sourceRef = reads == 1 ? "sensor_temperature" : "sensor_humidity";
+        prepared->observation.label = reads == 1 ? "temperature" : "humidity";
+        prepared->observation.unit = reads == 1 ? "C" : "%";
+        prepared->processed = reads == 1 ? 23.5f : 56.0f;
+        prepared->decimals = 1;
+#endif
         result.actualValue = "23.5"; result.targetPeriphId = action.targetPeriphId;
         prepared->observation.sampleTimestamp = reads == 2 && (fault == 2 || fault >= 10) ? 101 : 100;
         prepared->observation.sampleGroup = fault >= 10 ? (reads == 2 && fault == 11 ? 0 : reads == 2 && fault == 12 ? 74 : 73) : 0;
@@ -123,6 +154,77 @@ static ExecAction action(const char* channel,const char* mapping = "") {
         "\",\"dataField\":\"" + mapping + "\"}";
     return value;
 }
+#if FASTBEE_ENABLE_LCD
+static ExecAction oled() {
+    ExecAction display;
+    display.actionType = 27;
+    display.targetPeriphId = "oled";
+    display.actionValue = "FASTBEE";
+    return display;
+}
+static void oledBoundaries() {
+    PeriphExecRule rule{{action("temperature"), oled()}};
+    assert(pendingSensorOledTarget(rule, 0) == &rule.actions[1].targetPeriphId);
+    assert(!pendingSensorOledTarget(rule, 1));
+    assert(!pendingSensorOledTarget(rule, rule.actions.size()));
+    rule.actions = {action("temperature"), action("humidity"), oled()};
+    assert(pendingSensorOledTarget(rule, 0) == &rule.actions[2].targetPeriphId);
+    assert(pendingSensorOledTarget(rule, 1) == &rule.actions[2].targetPeriphId);
+    for (auto& step : rule.actions) {
+        step.syncDelayMs = 1;
+        assert(!pendingSensorOledTarget(rule, 0));
+        step.syncDelayMs = 0;
+        step.useReceivedValue = true;
+        assert(!pendingSensorOledTarget(rule, 0));
+        step.useReceivedValue = false;
+    }
+    rule.actions[1].actionType = 2;
+    assert(!pendingSensorOledTarget(rule, 0));
+    rule.actions = {action("temperature"), oled()};
+    rule.actions[1].targetPeriphId.clear();
+    assert(!pendingSensorOledTarget(rule, 0));
+    rule.actions[1] = oled();
+    rule.actions[1].actionValue.clear();
+    assert(!pendingSensorOledTarget(rule, 0));
+    rule.actions.pop_back();
+    assert(!pendingSensorOledTarget(rule, 0));
+}
+static void oledPublication() {
+    auto& lcd = LCDManager::getInstance();
+    auto& manager = PeriphExecManager::getInstance();
+    lcd = {};
+    PeripheralManager::getInstance() = {};
+    memoryLow = deadline = false;
+    PeriphExecRule rule{{action("temperature"), action("humidity"), oled()}};
+    auto publish = [&](bool commit) {
+        ++nowMs;
+        manager.commitResult = commit;
+        PeriphExecExecutor executor;
+        std::vector<ActionExecResult> results;
+        assert(executor.executeSensorReadGroup(rule, 0, 2, 90, 0, results) == commit);
+        assert(results.size() == 2 && results[0].success == commit && results[1].success == commit);
+    };
+    publish(false);
+    assert(lcd.pages == 0 && lcd._sensorEntries.empty());
+    publish(true);
+    assert(lcd.pages == 0 && lcd._sensorEntries.size() == 2);
+    assert(lcd._sensorEntries[0].id == "sensor_temperature" && lcd._sensorEntries[0].value == 23.5f);
+    assert(lcd._sensorEntries[1].id == "sensor_humidity" && lcd._sensorEntries[1].value == 56.0f);
+    publish(true);
+    assert(lcd.pages == 0 && lcd._sensorEntries.size() == 2);
+    const auto publishedAt = nowMs;
+    publish(false);
+    for (const auto& entry : lcd._sensorEntries)
+        assert(entry.valid && entry.configVersion == 7 && entry.timestamp == publishedAt);
+    rule.actions[2].targetPeriphId = "other";
+    publish(true);
+    assert(lcd.pages == 2);
+    rule.actions.pop_back();
+    lcd = {};
+    publish(true);
+    assert(lcd.pages == 2 && lcd._sensorEntries.size() == 2);
+}
+#endif
 static void groupingBoundaries() {
     PeriphExecRule rule{{action("temperature"),action("humidity")}};
     assert(sensorReadGroupSize(rule,0) == 2);
@@ -185,6 +287,8 @@ static void panelSourceBounds() {
     panelObservationSnapshots(document["pages"].as<JsonArrayConst>(),1,false);
     assert(manager.snapshots == 2);
     assert(manager.selected == std::vector<String>({"inactive","sensor_temperature","sensor_humidity"}));
+    panelObservationSnapshots(document["pages"].as<JsonArrayConst>(),2,true);
+    assert(manager.snapshots == 2); // preceding pages consumed the entire card budget
 }
 static void groupUartOrigin() {
     PeriphExecRule rule{{action("temperature"),action("humidity")}};
@@ -218,5 +322,8 @@ static void groupUartOrigin() {
 }
 int main() {
     groupingBoundaries(); groupExecution(); scanGroupExecution(); panelSourceBounds(); groupUartOrigin();
+#if FASTBEE_ENABLE_LCD
+    oledBoundaries(); oledPublication();
+#endif
     std::printf("PreparedSensorRead host sizeof=%zu; at most four objects on bounded heap, not worker stack\n",sizeof(PreparedSensorRead));
 }

@@ -26,18 +26,20 @@ struct SseStub {
 class WebConfigManager {
 public:
 #include "production_request_timestamp.inc"
-    bool isRunning = true;
+    std::atomic<bool> isRunning{true};
     SseStub* sseRouteHandler = nullptr;
     static constexpr unsigned long NO_REQUEST_WATCHDOG_MS = 120000UL;
     unsigned reaped = 0, events = 0;
-    bool requestDuringPcbCount = false;
+    bool requestDuringPcbCount = false, emptyPort = false;
+    unsigned checks = 0;
     unsigned long getLastWebRequestAgeMs() const;
     uint16_t countTcpConnections(uint8_t* timeWait) const { *timeWait = 2; return 3; }
     uint16_t countTcpConnectionsOnLocalPort(uint16_t port, uint8_t* timeWait) {
         CHECK(port == 80);
-        *timeWait = 2;
+        ++checks;
+        *timeWait = emptyPort ? 0 : 2;
         if (requestDuringPcbCount) lastRequestSeenMs = clockNow;
-        return 3;
+        return emptyPort ? 0 : 3;
     }
     uint8_t abortPcbsOnLocalPort(uint16_t port) {
         CHECK(port == 80);
@@ -96,34 +98,94 @@ int main() {
     manager.watchdog(clockNow);
     CHECK(manager.reaped == 1 && manager.events == 1);
 
+    checkAge(manager, 120000);
+    clockNow += 119999;
+    manager.watchdog(clockNow);
+    CHECK(manager.checks == 1 && manager.reaped == 1);
+    checkAge(manager, 239999);
+
     // An arriving request while counting PCBs invalidates the old decision.
     manager.lastRequestSeenMs = 100;
     clockNow = 240100;
     manager.requestDuringPcbCount = true;
     manager.watchdog(clockNow);
     CHECK(manager.reaped == 1 && manager.events == 1);
+    CHECK(manager.checks == 2);
+    checkAge(manager, 0);
     manager.requestDuringPcbCount = false;
 
     // Existing long-connection and disconnected-network exemptions remain.
     SseStub sse;
+    clockNow += 120000;
     sse.clients = 1;
     manager.sseRouteHandler = &sse;
     manager.lastRequestSeenMs = 100;
     manager.watchdog(clockNow);
     CHECK(manager.reaped == 1 && sse.closes == 0);
+    checkAge(manager, 360000);
+    clockNow += 120000;
     manager.sseRouteHandler = nullptr;
     manager.lastRequestSeenMs = 100;
     WiFi.state = 0;
     manager.watchdog(clockNow);
     CHECK(manager.reaped == 1);
+    checkAge(manager, 480000);
     WiFi.state = WL_CONNECTED;
 
+    // Replay the passive device trace. Rechecking an empty listener every
+    // two minutes must not reset noReq. An intervening callback wins.
+    manager.emptyPort = true;
+    for (unsigned i = 1; i <= 120; ++i) {
+        clockNow += 120000;
+        manager.watchdog(clockNow);
+        checkAge(manager, 480000 + i * 120000);
+        manager.watchdog(clockNow + 1);
+        CHECK(manager.checks == i + 2);
+    }
+    manager.requestDuringPcbCount = true;
+    clockNow += 120000;
+    manager.watchdog(clockNow);
+    ++clockNow;
+    checkAge(manager, 1);
+    manager.requestDuringPcbCount = false;
+    manager.emptyPort = false;
+
+    WebConfigManager wrapped;
+    wrapped.lastRequestSeenMs = 0xfffc0000U;
+    clockNow = 0xfffffff0U;
+    wrapped.watchdog(clockNow);
+    CHECK(wrapped.reaped == 1);
+    clockNow += 119999;
+    wrapped.watchdog(clockNow);
+    CHECK(wrapped.reaped == 1);
+    ++clockNow;
+    wrapped.watchdog(clockNow);
+    CHECK(wrapped.reaped == 2);
+
+    // Zero is uninitialized only while the listener is off. A legitimate
+    // request at millis() rollover must still age and re-enable cleanup.
+    WebConfigManager zero;
+    zero.isRunning = false;
+    clockNow = 120000;
+    checkAge(zero, 0);
+    zero.watchdog(clockNow);
+    CHECK(zero.checks == 0);
+    zero.isRunning = true;
+    clockNow = 119999;
+    checkAge(zero, 119999);
+    zero.watchdog(clockNow);
+    CHECK(zero.checks == 0);
+    ++clockNow;
+    zero.watchdog(clockNow);
+    CHECK(zero.reaped == 1 && zero.events == 1);
+
+    manager.isRunning = false;
     manager.lastRequestSeenMs = 0;
     checkAge(manager, 0);
     manager.watchdog(clockNow);
     CHECK(manager.reaped == 1);
     manager.lastRequestSeenMs = 100;
-    manager.isRunning = false;
+    checkAge(manager, 0);
     manager.watchdog(clockNow);
     CHECK(manager.reaped == 1);
     manager.isRunning = true;

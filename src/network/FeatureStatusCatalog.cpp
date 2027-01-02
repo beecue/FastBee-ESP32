@@ -38,6 +38,19 @@ const char* canonical(const char* value) {
     return nullptr;
 }
 
+#if FASTBEE_ENABLE_SD_BACKGROUND || FASTBEE_ENABLE_SD_AUDIO
+// One owned value per compiled feature, independent of document and worker lifetime.
+template <size_t N>
+bool captureSdState(JsonVariantConst value, char (&destination)[N]) {
+    const JsonString state = value.as<JsonString>();
+    if (destination[0] || state.isNull() || !state.size() || state.size() >= N ||
+        memchr(state.c_str(), '\0', state.size())) return false;
+    memcpy(destination, state.c_str(), state.size());
+    destination[state.size()] = '\0';
+    return true;
+}
+#endif
+
 class Writer {
 public:
     Writer(char* data, size_t capacity) : data_(data), capacity_(capacity) {}
@@ -99,6 +112,28 @@ FeatureStatusCatalog::FeatureStatusCatalog(const RuntimeFeatureManager& manager)
         snapshot.group = meta->group;
         snapshot.hwDep = meta->hwDep;
         snapshot.dependsOn = meta->dependsOn;
+#if FASTBEE_ENABLE_SD_BACKGROUND
+        if (!strcmp(snapshot.key, "sdBackground") &&
+            !captureSdState(object["sdMediaState"], sdBackgroundState_)) return;
+#endif
+#if FASTBEE_ENABLE_SD_AUDIO
+        if (!strcmp(snapshot.key, "sdAudio")) {
+            if (!captureSdState(object["sdMediaState"], sdAudioState_) ||
+                !object["sdPlaybackActive"].is<bool>()) return;
+            sdPlaybackActive_ = object["sdPlaybackActive"].as<bool>();
+        }
+#endif
+#if FASTBEE_ENABLE_AUDIO
+        if (!strcmp(snapshot.key, "audio")) {
+            const char* state = object["toneState"].as<const char*>();
+            const char* error = object["lastError"].as<const char*>();
+            if (!state || strlen(state) >= sizeof(toneState_) ||
+                (error && strlen(error) >= sizeof(lastAudioError_))) return;
+            strcpy(toneState_, state);
+            if (error) strcpy(lastAudioError_, error);
+            busyDrops_ = object["busyDrops"].as<uint32_t>();
+        }
+#endif
         snapshot.admission = canonical(object["admissionState"].as<const char*>());
         snapshot.instanceState = canonical(object["instanceState"].as<const char*>());
         snapshot.instanceScope = canonical(object["instanceScope"].as<const char*>());
@@ -168,8 +203,26 @@ bool FeatureStatusCatalog::nextFragment() {
             writer.flagField("requiresRestart", true);
             writer.flagField("bootEnabled", snapshot.flags & BootEnabled);
             writer.flagField("pendingRestart", snapshot.flags & PendingRestart);
-            writer.flagField("onDemand", snapshot.flags & OnDemand);
         }
+        if (snapshot.flags & (OnDemand | RequiresRestart))
+            writer.flagField("onDemand", snapshot.flags & OnDemand);
+#if FASTBEE_ENABLE_SD_BACKGROUND
+        if (!strcmp(snapshot.key, "sdBackground"))
+            writer.textField("sdMediaState", sdBackgroundState_);
+#endif
+#if FASTBEE_ENABLE_SD_AUDIO
+        if (!strcmp(snapshot.key, "sdAudio")) {
+            writer.textField("sdMediaState", sdAudioState_);
+            writer.flagField("sdPlaybackActive", sdPlaybackActive_);
+        }
+#endif
+#if FASTBEE_ENABLE_AUDIO
+        if (!strcmp(snapshot.key, "audio")) {
+            writer.textField("toneState", toneState_);
+            writer.numberField("busyDrops", busyDrops_);
+            if (lastAudioError_[0]) writer.textField("lastError", lastAudioError_);
+        }
+#endif
         writer.flagField("active", snapshot.flags & Active);
         writer.textField("activeMeaning", "admission_only");
         writer.textField("admissionState", snapshot.admission);

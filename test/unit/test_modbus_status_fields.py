@@ -22,7 +22,9 @@ SIGNATURES = (("void ModbusHandler::_notifyStatusChange(", 8),
 
 
 def declaration(source, name):
-    matches = re.findall(r"^\s*[^\n;{}]+?\b" + re.escape(name) + r"\s*;", source, re.M)
+    # A getter's "return isInitialized;" is not a field declaration.
+    matches = re.findall(r"^[ \t]*(?:bool|uint8_t|uint32_t|unsigned[ \t]+long|ModbusMode|StatusChangeCallback)"
+                         r"[ \t]+" + re.escape(name) + r"[ \t]*;", source, re.M)
     if len(matches) != 1:
         raise AssertionError("Production field declaration seam: " + name)
     return matches[0].strip() + "\n"

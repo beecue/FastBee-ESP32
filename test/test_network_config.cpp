@@ -2906,6 +2906,542 @@ void test_multi_network_mode_group() {
     TestLog::groupEnd();
 }
 
+// ========== AP+STA 有界试连（WiFi Provisioning Trial）生命周期测试 ==========
+// 镜像 FBNetworkManager::beginWifiProvisioning / updateWifiProvisioning 的契约语义：
+// 仅用于 AP、未联网 APSTA 或未联网 STA 的显式配网请求；试连有界（max(connectTimeout, 45s)）、非阻塞、
+// 失败恢复原 AP、成功持久化后保留 AP 60s 供页面读取结果，再结束临时状态。
+// 真实实现的源码级守护见 test_provision_api.cpp。
+
+namespace {
+
+struct MirrorTrialDriver {
+    int mode;              // WIFI_AP / WIFI_AP_STA / WIFI_STA（沿用 MockWiFi 枚举值）
+    wl_status_t status;
+    bool staIpValid;
+    bool apActive;
+    String apSsid;
+    int beginCount;        // WiFi.begin 调用次数（单航班证据）
+    int fullRestartCount;  // 整网重启次数（试连期间必须为 0）
+
+    MirrorTrialDriver()
+        : mode(WIFI_AP), status(WL_DISCONNECTED), staIpValid(false),
+          apActive(true), apSsid("fastbee-ap"), beginCount(0), fullRestartCount(0) {}
+};
+
+struct MirrorProvisioningTrial {
+    enum class State : uint8_t { IDLE, CONNECTING, CONNECTED, FAILED };
+    static constexpr uint32_t AP_HOLD_MS = 60000;  // 成功后 AP 保留 60s
+
+    MirrorTrialDriver wifi;
+    State state = State::IDLE;
+    String errorCode;      // 安全错误码（timeout/auth_failed/...），绝不含密码
+    String ssid;
+    String password;       // 仅内存；成功持久化或失败时立即清除
+    bool apOnlyBefore = true;
+    uint32_t startedAt = 0;
+    uint32_t finishedAt = 0;
+    uint32_t connectTimeoutMs = 10000;  // 复用既有 connectTimeout 作为有界上限
+    uint8_t lastDisconnectReason = 0;   // 镜像 WiFiManager::getLastDisconnectReason()
+    bool failOnSave = false;
+    bool configSaved = false;
+    String savedSsid;
+
+    bool beginTrial(const String& s, const String& p, String& err, uint32_t nowMs) {
+        err = "";
+        if (s.isEmpty() || s.length() > 32) { err = "invalid_ssid"; return false; }
+        const bool provisioningContext =
+            (wifi.mode == WIFI_AP) ||
+            (wifi.mode == WIFI_AP_STA && wifi.status != WL_CONNECTED) ||
+            (wifi.mode == WIFI_STA && wifi.status != WL_CONNECTED);
+        if (!provisioningContext) { err = "invalid_state"; return false; }
+        if (state == State::CONNECTING) {
+            return true;  // 单航班：重复提交复用当前尝试，不重启试连
+        }
+        ssid = s;
+        password = p;
+        errorCode = "";
+        apOnlyBefore = (wifi.mode == WIFI_AP);
+        startedAt = nowMs;
+        finishedAt = 0;
+        state = State::CONNECTING;
+        configSaved = false;
+        lastDisconnectReason = 0;
+        if (apOnlyBefore) wifi.mode = WIFI_AP_STA;  // 保留 AP，叠加 STA 试连
+        if (wifi.status != WL_DISCONNECTED) wifi.status = WL_DISCONNECTED;
+        wifi.beginCount++;
+        return true;
+    }
+
+    void failTrial(const char* safeCode, uint32_t nowMs) {
+        state = State::FAILED;
+        errorCode = safeCode;
+        finishedAt = nowMs;
+        password = "";
+        wifi.status = WL_DISCONNECTED;
+        wifi.staIpValid = false;
+        if (apOnlyBefore) wifi.mode = WIFI_AP;  // 恢复原 AP
+    }
+
+    // 安全错误码映射（与 FBNetworkManager::updateWifiProvisioning 逐字对齐）：
+    //   WL_NO_SSID_AVAIL      -> ssid_not_found
+    //   WL_CONNECT_FAILED     -> connect_failed
+    //   超时 + reason 2/15/205 -> auth_failed（认证失败，常见于密码错误）
+    //   超时 + reason 201      -> ssid_not_found
+    //   超时 + 其他/无 reason  -> timeout
+    //   持久化失败             -> save_failed
+    void update(uint32_t nowMs) {
+        if (state == State::CONNECTING) {
+            if (wifi.status == WL_CONNECTED && wifi.staIpValid) {
+                // 先持久化最终 STA 配置；保存失败不进入成功
+                if (failOnSave) {
+                    failTrial("save_failed", nowMs);
+                    return;
+                }
+                configSaved = true;
+                savedSsid = ssid;
+                password = "";
+                state = State::CONNECTED;
+                finishedAt = nowMs;
+                return;
+            }
+            if (wifi.status == WL_NO_SSID_AVAIL) {
+                failTrial("ssid_not_found", nowMs);
+                return;
+            }
+            if (wifi.status == WL_CONNECT_FAILED) {
+                failTrial("connect_failed", nowMs);
+                return;
+            }
+            const uint32_t timeoutMs = connectTimeoutMs < 45000UL ? 45000UL : connectTimeoutMs;
+            if (nowMs - startedAt >= timeoutMs) {  // 无符号减法，回绕安全
+                if (lastDisconnectReason == 2 || lastDisconnectReason == 15 ||
+                    lastDisconnectReason == 205) {
+                    failTrial("auth_failed", nowMs);
+                } else if (lastDisconnectReason == 201) {
+                    failTrial("ssid_not_found", nowMs);
+                } else {
+                    failTrial("timeout", nowMs);
+                }
+            }
+            return;
+        }
+        if (state == State::CONNECTED && finishedAt != 0 &&
+            nowMs - finishedAt >= AP_HOLD_MS) {
+            // 成功保留 60s 后结束临时状态：停 AP，进入纯 STA
+            wifi.apActive = false;
+            wifi.mode = WIFI_STA;
+            state = State::IDLE;
+        }
+    }
+};
+
+} // namespace
+
+/**
+ * @brief 新一轮试连前清理旧失败状态，避免首个驱动事件前误判
+ */
+void test_wifi_provisioning_begin_clears_stale_failure() {
+    TestLog::testStart("WiFi Provisioning: Begin Clears Stale Driver Failure");
+
+    MirrorProvisioningTrial trial;
+    trial.wifi.status = WL_NO_SSID_AVAIL;
+    String err;
+    TEST_ASSERT_TRUE(trial.beginTrial("HomeWiFi", "secret-pass", err, 1000));
+    TEST_ASSERT_EQUAL(WL_DISCONNECTED, trial.wifi.status);
+
+    trial.update(1100);
+    TEST_ASSERT_EQUAL((int)MirrorProvisioningTrial::State::CONNECTING, (int)trial.state);
+    TEST_ASSERT_EQUAL_STRING("", trial.errorCode.c_str());
+
+    trial.wifi.status = WL_CONNECTED;
+    trial.wifi.staIpValid = true;
+    trial.update(1200);
+    TEST_ASSERT_EQUAL((int)MirrorProvisioningTrial::State::CONNECTED, (int)trial.state);
+    TEST_ASSERT_EQUAL_STRING("HomeWiFi", trial.savedSsid.c_str());
+    TestLog::step("A stale terminal status cannot fail a new trial before its first driver event");
+
+    TestLog::testEnd(true);
+}
+
+/**
+ * @brief 初始 AP 保持可用：试连启动后 AP 不中断，STA 叠加为 APSTA
+ */
+void test_wifi_provisioning_begin_keeps_ap() {
+    TestLog::testStart("WiFi Provisioning: Begin Keeps AP Available");
+
+    MirrorProvisioningTrial trial;
+    String err;
+    TEST_ASSERT_TRUE(trial.beginTrial("HomeWiFi", "secret-pass", err, 1000));
+    TEST_ASSERT_EQUAL_STRING("", err.c_str());
+    TEST_ASSERT_EQUAL((int)MirrorProvisioningTrial::State::CONNECTING, (int)trial.state);
+    TestLog::step("Trial accepted in AP mode, state=CONNECTING");
+
+    TEST_ASSERT_TRUE(trial.wifi.apActive);
+    TEST_ASSERT_EQUAL_STRING("fastbee-ap", trial.wifi.apSsid.c_str());
+    TEST_ASSERT_EQUAL(WIFI_AP_STA, trial.wifi.mode);
+    TestLog::step("AP retained (APSTA), original AP SSID unchanged");
+
+    TEST_ASSERT_EQUAL(1, trial.wifi.beginCount);
+    TestLog::step("Exactly one STA trial attempt started");
+
+    TestLog::testEnd(true);
+}
+
+/**
+ * @brief CONNECTING 期间不重启整个网络
+ */
+void test_wifi_provisioning_connecting_no_full_restart() {
+    TestLog::testStart("WiFi Provisioning: CONNECTING Never Restarts Whole Network");
+
+    MirrorProvisioningTrial trial;
+    String err;
+    TEST_ASSERT_TRUE(trial.beginTrial("HomeWiFi", "secret-pass", err, 1000));
+
+    for (uint32_t t = 1100; t < 9000; t += 500) {
+        trial.update(t);
+        TEST_ASSERT_EQUAL((int)MirrorProvisioningTrial::State::CONNECTING, (int)trial.state);
+        TEST_ASSERT_EQUAL(0, trial.wifi.fullRestartCount);
+        TEST_ASSERT_TRUE(trial.wifi.apActive);
+        TEST_ASSERT_EQUAL(WIFI_AP_STA, trial.wifi.mode);
+    }
+    TestLog::step("During CONNECTING: no full restart, AP stays up, mode stays APSTA");
+
+    TestLog::testEnd(true);
+}
+
+/**
+ * @brief 只有获得 WL_CONNECTED 且有效 IP 才进入 CONNECTED
+ */
+void test_wifi_provisioning_connected_requires_valid_ip() {
+    TestLog::testStart("WiFi Provisioning: CONNECTED Requires WL_CONNECTED + Valid IP");
+
+    MirrorProvisioningTrial trial;
+    String err;
+    TEST_ASSERT_TRUE(trial.beginTrial("HomeWiFi", "secret-pass", err, 1000));
+
+    // WL_CONNECTED 但 DHCP 未完成（无有效 IP）：仍为 CONNECTING
+    trial.wifi.status = WL_CONNECTED;
+    trial.wifi.staIpValid = false;
+    trial.update(2000);
+    TEST_ASSERT_EQUAL((int)MirrorProvisioningTrial::State::CONNECTING, (int)trial.state);
+    TEST_ASSERT_FALSE(trial.configSaved);
+    TestLog::step("WL_CONNECTED without valid IP stays CONNECTING (DHCP pending)");
+
+    // 有效 IP 到达：进入 CONNECTED 并持久化
+    trial.wifi.staIpValid = true;
+    trial.update(2500);
+    TEST_ASSERT_EQUAL((int)MirrorProvisioningTrial::State::CONNECTED, (int)trial.state);
+    TEST_ASSERT_TRUE(trial.configSaved);
+    TEST_ASSERT_EQUAL_STRING("HomeWiFi", trial.savedSsid.c_str());
+    TEST_ASSERT_EQUAL_STRING("", trial.password.c_str());
+    TestLog::step("Valid IP: state=CONNECTED, config persisted, trial password cleared");
+
+    TestLog::testEnd(true);
+}
+
+void test_wifi_provisioning_dhcp_wait_has_boot_timeout_floor() {
+    TestLog::testStart("WiFi Provisioning: DHCP Wait Uses Bounded Boot Timeout Floor");
+
+    MirrorProvisioningTrial trial;
+    trial.connectTimeoutMs = 20000;
+    String err;
+    TEST_ASSERT_TRUE(trial.beginTrial("HomeWiFi", "secret-pass", err, 1000));
+    trial.wifi.status = WL_CONNECTED;
+    trial.wifi.staIpValid = false;
+
+    trial.update(45000);
+    TEST_ASSERT_EQUAL((int)MirrorProvisioningTrial::State::CONNECTING, (int)trial.state);
+    TEST_ASSERT_EQUAL_STRING("", trial.errorCode.c_str());
+
+    trial.update(46000);
+    TEST_ASSERT_EQUAL((int)MirrorProvisioningTrial::State::FAILED, (int)trial.state);
+    TEST_ASSERT_EQUAL_STRING("timeout", trial.errorCode.c_str());
+    TEST_ASSERT_EQUAL(WIFI_AP, trial.wifi.mode);
+    TEST_ASSERT_EQUAL_STRING("", trial.password.c_str());
+
+    TestLog::testEnd(true);
+}
+
+/**
+ * @brief 连接失败（WL_CONNECT_FAILED）进入 FAILED(connect_failed) 并恢复原 AP
+ * 注：auth_failed 只来自超时后按底层断开原因细分（reason 2/15/205）；
+ *     WL_CONNECT_FAILED 直判 connect_failed，二者不得混用。
+ */
+void test_wifi_provisioning_connect_failed_restores_ap() {
+    TestLog::testStart("WiFi Provisioning: WL_CONNECT_FAILED -> FAILED(connect_failed) + AP Restored");
+
+    MirrorProvisioningTrial trial;
+    String err;
+    TEST_ASSERT_TRUE(trial.beginTrial("HomeWiFi", "wrong-pass", err, 1000));
+
+    trial.wifi.status = WL_CONNECT_FAILED;
+    trial.update(3000);
+    TEST_ASSERT_EQUAL((int)MirrorProvisioningTrial::State::FAILED, (int)trial.state);
+    TEST_ASSERT_EQUAL_STRING("connect_failed", trial.errorCode.c_str());
+    TestLog::step("WL_CONNECT_FAILED -> FAILED with safe code connect_failed");
+
+    TEST_ASSERT_EQUAL(WIFI_AP, trial.wifi.mode);
+    TEST_ASSERT_TRUE(trial.wifi.apActive);
+    TEST_ASSERT_EQUAL_STRING("fastbee-ap", trial.wifi.apSsid.c_str());
+    TestLog::step("Original AP restored (pure AP mode)");
+
+    TEST_ASSERT_EQUAL_STRING("", trial.password.c_str());
+    TEST_ASSERT_FALSE(trial.configSaved);
+    TEST_ASSERT_EQUAL_STRING("", trial.savedSsid.c_str());
+    TestLog::step("Trial password cleared, nothing persisted on failure");
+
+    // 错误码必须是安全码，不含用户密码
+    TEST_ASSERT_TRUE(trial.errorCode.indexOf("wrong-pass") < 0);
+    TestLog::step("Error code contains no secret material");
+
+    TestLog::testEnd(true);
+}
+
+/**
+ * @brief 超时后按底层断开原因细分安全错误码（与实现逐字对齐）
+ * reason 2/15/205 -> auth_failed；reason 201 -> ssid_not_found；其他 -> timeout
+ */
+void test_wifi_provisioning_timeout_reason_error_mapping() {
+    TestLog::testStart("WiFi Provisioning: Timeout Reason -> Safe Error Code Mapping");
+
+    struct ReasonCase {
+        uint8_t reason;
+        const char* expected;
+    };
+    const ReasonCase cases[] = {
+        {2,   "auth_failed"},      // REASON_AUTH_EXPIRE
+        {15,  "auth_failed"},      // REASON_4WAY_HANDSHAKE_TIMEOUT（常见于密码错误）
+        {205, "auth_failed"},      // REASON_CONNECTION_FAIL
+        {201, "ssid_not_found"},   // REASON_NO_AP_FOUND
+        {0,   "timeout"},          // 无断开事件：纯超时
+        {1,   "timeout"},          // 其他原因不回传细节，统一 timeout
+    };
+
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        MirrorProvisioningTrial trial;
+        trial.connectTimeoutMs = 10000;
+        String err;
+        TEST_ASSERT_TRUE(trial.beginTrial("HomeWiFi", "secret-pass", err, 5000));
+        trial.lastDisconnectReason = cases[i].reason;
+        trial.update(5000 + 45000);
+        TEST_ASSERT_EQUAL((int)MirrorProvisioningTrial::State::FAILED, (int)trial.state);
+        TEST_ASSERT_EQUAL_STRING(cases[i].expected, trial.errorCode.c_str());
+        TEST_ASSERT_TRUE(trial.wifi.apActive);
+    }
+    TestLog::step("6 reason cases map to auth_failed/ssid_not_found/timeout exactly");
+
+    // 映射表与 /api/wifi/status 契约允许集合一致（防漂移）
+    const char* contractCodes[] = {"timeout", "auth_failed", "ssid_not_found",
+                                   "connect_failed", "save_failed"};
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        bool inContract = false;
+        for (size_t j = 0; j < sizeof(contractCodes) / sizeof(contractCodes[0]); j++) {
+            if (strcmp(cases[i].expected, contractCodes[j]) == 0) { inContract = true; break; }
+        }
+        TEST_ASSERT_TRUE_MESSAGE(inContract, "mapped code must stay within the contract set");
+    }
+    TestLog::step("All mapped codes stay within the status contract set");
+
+    TestLog::testEnd(true);
+}
+
+/**
+ * @brief 超时进入 FAILED 并恢复原 AP（以既有 connectTimeout 为有界上限）
+ */
+void test_wifi_provisioning_timeout_fails_restores_ap() {
+    TestLog::testStart("WiFi Provisioning: Timeout -> FAILED + Original AP Restored");
+
+    MirrorProvisioningTrial trial;
+    trial.connectTimeoutMs = 10000;
+    String err;
+    TEST_ASSERT_TRUE(trial.beginTrial("HomeWiFi", "secret-pass", err, 5000));
+
+    // 45 秒下限前保持 CONNECTING
+    trial.update(5000 + 44999);
+    TEST_ASSERT_EQUAL((int)MirrorProvisioningTrial::State::CONNECTING, (int)trial.state);
+    TestLog::step("Still CONNECTING just before the bounded timeout floor");
+
+    // 到达有界超时：FAILED(timeout)，AP 恢复
+    trial.update(5000 + 45000);
+    TEST_ASSERT_EQUAL((int)MirrorProvisioningTrial::State::FAILED, (int)trial.state);
+    TEST_ASSERT_EQUAL_STRING("timeout", trial.errorCode.c_str());
+    TEST_ASSERT_EQUAL(WIFI_AP, trial.wifi.mode);
+    TEST_ASSERT_TRUE(trial.wifi.apActive);
+    TestLog::step("At connectTimeout: FAILED(timeout), original AP restored");
+
+    TestLog::testEnd(true);
+}
+
+/**
+ * @brief 重复提交按单航班处理：CONNECTING 中的重复 begin 不重启试连
+ */
+void test_wifi_provisioning_single_flight_repeated_submit() {
+    TestLog::testStart("WiFi Provisioning: Repeated Submission Is Single-Flight");
+
+    MirrorProvisioningTrial trial;
+    String err;
+    TEST_ASSERT_TRUE(trial.beginTrial("HomeWiFi", "secret-pass", err, 1000));
+    const uint32_t startedAt = trial.startedAt;
+
+    // 相同凭据重复提交：受理但不重启
+    TEST_ASSERT_TRUE(trial.beginTrial("HomeWiFi", "secret-pass", err, 2000));
+    TEST_ASSERT_EQUAL(1, trial.wifi.beginCount);
+    TEST_ASSERT_EQUAL(startedAt, trial.startedAt);
+    TestLog::step("Same credentials re-submitted: accepted, attempt not restarted");
+
+    // 不同凭据重复提交：同样单航班，不覆盖进行中的尝试
+    TEST_ASSERT_TRUE(trial.beginTrial("OtherWiFi", "other-pass", err, 3000));
+    TEST_ASSERT_EQUAL(1, trial.wifi.beginCount);
+    TEST_ASSERT_EQUAL(startedAt, trial.startedAt);
+    TEST_ASSERT_EQUAL_STRING("HomeWiFi", trial.ssid.c_str());
+    TestLog::step("Different credentials re-submitted: in-flight attempt preserved");
+
+    TestLog::testEnd(true);
+}
+
+/**
+ * @brief 保存失败不进入成功：FAILED(save_failed)，AP 恢复
+ */
+void test_wifi_provisioning_save_failure_not_success() {
+    TestLog::testStart("WiFi Provisioning: Save Failure Does Not Report Success");
+
+    MirrorProvisioningTrial trial;
+    trial.failOnSave = true;
+    String err;
+    TEST_ASSERT_TRUE(trial.beginTrial("HomeWiFi", "secret-pass", err, 1000));
+
+    trial.wifi.status = WL_CONNECTED;
+    trial.wifi.staIpValid = true;
+    trial.update(2000);
+
+    TEST_ASSERT_EQUAL((int)MirrorProvisioningTrial::State::FAILED, (int)trial.state);
+    TEST_ASSERT_EQUAL_STRING("save_failed", trial.errorCode.c_str());
+    TEST_ASSERT_FALSE(trial.configSaved);
+    TEST_ASSERT_EQUAL(WIFI_AP, trial.wifi.mode);
+    TEST_ASSERT_TRUE(trial.wifi.apActive);
+    TestLog::step("Persist failure -> FAILED(save_failed), AP restored, nothing saved");
+
+    TestLog::testEnd(true);
+}
+
+/**
+ * @brief millis() 回绕不造成永久卡死：无符号减法保证超时仍触发
+ */
+void test_wifi_provisioning_millis_wrap_no_stall() {
+    TestLog::testStart("WiFi Provisioning: millis() Wrap Does Not Stall Trial");
+
+    MirrorProvisioningTrial trial;
+    trial.connectTimeoutMs = 10000;
+    String err;
+    const uint32_t nearWrap = 0xFFFFF000UL;
+    TEST_ASSERT_TRUE(trial.beginTrial("HomeWiFi", "secret-pass", err, nearWrap));
+
+    // 回绕后、45 秒下限前：仍 CONNECTING
+    trial.update(nearWrap + 44999UL);
+    TEST_ASSERT_EQUAL((int)MirrorProvisioningTrial::State::CONNECTING, (int)trial.state);
+    TestLog::step("After wrap, before timeout: still CONNECTING (wrap-safe elapsed)");
+
+    // 越过有界超时（回绕边界）：FAILED(timeout)，不会永久卡死
+    trial.update(nearWrap + 45000UL);
+    TEST_ASSERT_EQUAL((int)MirrorProvisioningTrial::State::FAILED, (int)trial.state);
+    TEST_ASSERT_EQUAL_STRING("timeout", trial.errorCode.c_str());
+    TestLog::step("Timeout fires correctly across the millis() wrap boundary");
+
+    // 很久以后再次 update：保持 FAILED，AP 仍可用
+    trial.update(0x00002710UL + 3600000UL);
+    TEST_ASSERT_EQUAL((int)MirrorProvisioningTrial::State::FAILED, (int)trial.state);
+    TEST_ASSERT_TRUE(trial.wifi.apActive);
+    TestLog::step("Terminal FAILED state stable, AP remains the recovery entry");
+
+    TestLog::testEnd(true);
+}
+
+/**
+ * @brief 成功后 AP 额外保留 60s 供页面读取结果，再结束临时状态进入纯 STA
+ */
+void test_wifi_provisioning_success_ap_hold_then_sta() {
+    TestLog::testStart("WiFi Provisioning: Success Holds AP 60s Then STA-Only");
+
+    MirrorProvisioningTrial trial;
+    String err;
+    TEST_ASSERT_TRUE(trial.beginTrial("HomeWiFi", "secret-pass", err, 1000));
+    trial.wifi.status = WL_CONNECTED;
+    trial.wifi.staIpValid = true;
+    trial.update(2000);
+    TEST_ASSERT_EQUAL((int)MirrorProvisioningTrial::State::CONNECTED, (int)trial.state);
+
+    // 保留期内：AP 仍可达，结果页可轮询
+    trial.update(2000 + 59999);
+    TEST_ASSERT_TRUE(trial.wifi.apActive);
+    TEST_ASSERT_EQUAL(WIFI_AP_STA, trial.wifi.mode);
+    TEST_ASSERT_EQUAL((int)MirrorProvisioningTrial::State::CONNECTED, (int)trial.state);
+    TestLog::step("Within 60s hold: AP still serving, state stays CONNECTED");
+
+    // 保留期结束：停 AP，进入纯 STA，临时状态清理
+    trial.update(2000 + 60000);
+    TEST_ASSERT_FALSE(trial.wifi.apActive);
+    TEST_ASSERT_EQUAL(WIFI_STA, trial.wifi.mode);
+    TEST_ASSERT_EQUAL((int)MirrorProvisioningTrial::State::IDLE, (int)trial.state);
+    TEST_ASSERT_TRUE(trial.configSaved);
+    TestLog::step("After 60s: AP stopped, STA-only, provisioning state back to IDLE");
+
+    TestLog::testEnd(true);
+}
+
+void test_wifi_provisioning_allows_disconnected_sta() {
+    TestLog::testStart("WiFi Provisioning: Disconnected STA Allowed");
+
+    MirrorProvisioningTrial trial;
+    trial.wifi.mode = WIFI_STA;
+    trial.wifi.status = WL_DISCONNECTED;
+    trial.wifi.apActive = false;
+
+    String err;
+    TEST_ASSERT_TRUE(trial.beginTrial("HomeWiFi", "secret-pass", err, 1000));
+    TEST_ASSERT_EQUAL(1, trial.wifi.beginCount);
+    TEST_ASSERT_EQUAL((int)MirrorProvisioningTrial::State::CONNECTING, (int)trial.state);
+
+    trial.wifi.status = WL_CONNECTED;
+    trial.wifi.staIpValid = true;
+    trial.update(2000);
+    TEST_ASSERT_EQUAL((int)MirrorProvisioningTrial::State::CONNECTED, (int)trial.state);
+    TEST_ASSERT_EQUAL_STRING("HomeWiFi", trial.savedSsid.c_str());
+    TestLog::step("Disconnected STA: trial starts and completes without AP fallback");
+
+    TestLog::testEnd(true);
+}
+
+/**
+ * @brief 非配网态拒绝试连：已连接 STA 路径不受影响
+ */
+void test_wifi_provisioning_rejected_on_connected_sta() {
+    TestLog::testStart("WiFi Provisioning: Rejected Outside Provisioning State");
+
+    MirrorProvisioningTrial trial;
+    trial.wifi.mode = WIFI_STA;
+    trial.wifi.status = WL_CONNECTED;
+    trial.wifi.staIpValid = true;
+    trial.wifi.apActive = false;
+
+    String err;
+    TEST_ASSERT_FALSE(trial.beginTrial("HomeWiFi", "secret-pass", err, 1000));
+    TEST_ASSERT_EQUAL_STRING("invalid_state", err.c_str());
+    TEST_ASSERT_EQUAL(0, trial.wifi.beginCount);
+    TEST_ASSERT_EQUAL((int)MirrorProvisioningTrial::State::IDLE, (int)trial.state);
+    TestLog::step("Connected STA: trial rejected with invalid_state, nothing started");
+
+    // 空 SSID 直接拒绝
+    trial.wifi.mode = WIFI_AP;
+    trial.wifi.status = WL_DISCONNECTED;
+    trial.wifi.apActive = true;
+    TEST_ASSERT_FALSE(trial.beginTrial("", "secret-pass", err, 1000));
+    TEST_ASSERT_EQUAL_STRING("invalid_ssid", err.c_str());
+    TEST_ASSERT_EQUAL(0, trial.wifi.beginCount);
+    TestLog::step("Empty SSID rejected with invalid_ssid");
+
+    TestLog::testEnd(true);
+}
+
 // ========== Additional Network Configuration Tests (Added 2026-08-27) ==========
 
 /**
@@ -2933,6 +3469,22 @@ void test_network_config_additional_group() {
 
     // 断电恢复测试
     RUN_TEST(test_power_loss_recovery_network_config);  // Power loss preserves LittleFS config
+
+    // AP+STA 有界试连生命周期测试（镜像 beginWifiProvisioning/updateWifiProvisioning 契约）
+    RUN_TEST(test_wifi_provisioning_begin_clears_stale_failure);
+    RUN_TEST(test_wifi_provisioning_begin_keeps_ap);
+    RUN_TEST(test_wifi_provisioning_connecting_no_full_restart);
+    RUN_TEST(test_wifi_provisioning_connected_requires_valid_ip);
+    RUN_TEST(test_wifi_provisioning_dhcp_wait_has_boot_timeout_floor);
+    RUN_TEST(test_wifi_provisioning_connect_failed_restores_ap);
+    RUN_TEST(test_wifi_provisioning_timeout_reason_error_mapping);
+    RUN_TEST(test_wifi_provisioning_timeout_fails_restores_ap);
+    RUN_TEST(test_wifi_provisioning_single_flight_repeated_submit);
+    RUN_TEST(test_wifi_provisioning_save_failure_not_success);
+    RUN_TEST(test_wifi_provisioning_millis_wrap_no_stall);
+    RUN_TEST(test_wifi_provisioning_success_ap_hold_then_sta);
+    RUN_TEST(test_wifi_provisioning_allows_disconnected_sta);
+    RUN_TEST(test_wifi_provisioning_rejected_on_connected_sta);
 
     TestLog::groupEnd();
 }

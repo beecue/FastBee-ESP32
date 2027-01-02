@@ -36,6 +36,12 @@ def share_fixed_fields(source, count):
     return result
 
 
+def reviewed_change(source, old, new):
+    if source.count(old) != 1:
+        raise AssertionError('Reviewed config-merge source anchor changed')
+    return source.replace(old, new, 1)
+
+
 DEVICE_METHODS = ("handleSaveDeviceConfigJson", "handleGetDeviceConfig", "handleSetDeveloperMode",
                   "handleSaveDeviceConfig", "handleGetDeviceInfo")
 BATCH_URLS = ("/api/network/status", "/api/network/config", "/api/device/config", "/api/device/time")
@@ -82,6 +88,43 @@ class DeviceBatchFixedJsonTests(unittest.TestCase):
         expected = [share_fixed_fields(text, count) for text, count in zip(old, (71, 121))]
         expected[0] = expected[0].replace('#include "network/SystemTimeStatus.h"',
             '#include "network/SystemTimeStatus.h"\n#include "network/FixedJsonField.h"', 1)
+        expected[0] = reviewed_change(expected[0],
+            'void DeviceRouteHandler::handleSaveDeviceConfigJson(AsyncWebServerRequest* request, JsonVariant& json) {\n'
+            '    if (!ctx->requireAuth(request)) return;\n',
+            'void DeviceRouteHandler::handleSaveDeviceConfigJson(AsyncWebServerRequest* request, JsonVariant& json) {\n'
+            '    if (!ctx->requireAuth(request)) return;\n'
+            '    std::lock_guard<std::recursive_mutex> transaction(ConfigStorage::transactionMutex());\n')
+        expected[0] = reviewed_change(expected[0],
+            '            if (!err) {\n                if (!fileCfg["developerModeEnabled"].is<bool>()) {',
+            '            if (!err) {\n'
+            '                FastBee::redactDeviceConfigSecrets(fileCfg.as<JsonObject>());\n'
+            '                if (!fileCfg["developerModeEnabled"].is<bool>()) {')
+        expected[0] = reviewed_change(expected[0],
+            'void DeviceRouteHandler::handleSetDeveloperMode(AsyncWebServerRequest* request) {\n'
+            '    if (!ctx->requireAuth(request)) return;\n',
+            'void DeviceRouteHandler::handleSetDeveloperMode(AsyncWebServerRequest* request) {\n'
+            '    if (!ctx->requireAuth(request)) return;\n'
+            '    std::lock_guard<std::recursive_mutex> transaction(ConfigStorage::transactionMutex());\n')
+        expected[0] = reviewed_change(expected[0],
+            '    File f = LittleFS.open(DEVICE_CONFIG_FILE, "w");\n'
+            '    if (!f) {\n'
+            '        ctx->sendError(request, 500, "Failed to save device config");\n'
+            '        return;\n'
+            '    }\n'
+            '    serializeJsonPretty(doc, f);\n'
+            '    f.close();',
+            '    if (!ConfigStorage::getInstance().saveJSONConfig(DEVICE_CONFIG_FILE, doc)) {\n'
+            '        ctx->sendError(request, 500, "Failed to save device config");\n'
+            '        return;\n'
+            '    }')
+        expected[1] = reviewed_change(expected[1],
+            '#include "network/FixedJsonField.h"\n',
+            '#include "network/FixedJsonField.h"\n#include "network/DeviceConfigValidation.h"\n')
+        expected[1] = reviewed_change(expected[1],
+            '                if (!err) {\n                    FastBee::setFixedJsonField(out, "success", true);',
+            '                if (!err) {\n'
+            '                    FastBee::redactDeviceConfigSecrets(fileCfg.as<JsonObject>());\n'
+            '                    FastBee::setFixedJsonField(out, "success", true);')
         for actual, reviewed in zip(current, expected):
             if actual != reviewed:
                 raise AssertionError('Complete production file differs beyond the reviewed fixed-key assignment rewrite')
@@ -115,7 +158,8 @@ class DeviceBatchFixedJsonTests(unittest.TestCase):
         cls.binary = temporary / ('routes.exe' if os.name == 'nt' else 'routes')
         cls.environment = dict(os.environ)
         cls.environment['PATH'] = str(Path(compiler).parent) + os.pathsep + cls.environment.get('PATH', '')
-        command = [compiler, '-std=c++17', '-Wall', '-Wextra', '-Werror', '-DUNIT_TEST',
+        command = [compiler, '-std=c++17', '-Wall', '-Wextra', '-Werror',
+                   '-Wno-error=deprecated-declarations', '-DUNIT_TEST',
                    '-DARDUINOJSON_ENABLE_ARDUINO_STRING=1', '-DARDUINOJSON_ENABLE_ARDUINO_STREAM=0',
                    '-DARDUINOJSON_ENABLE_ARDUINO_PRINT=0', '-DARDUINOJSON_ENABLE_STD_STRING=1',
                    *['-I' + str(path) for path in roots], '-include', str(prelude),

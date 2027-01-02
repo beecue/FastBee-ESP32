@@ -7,6 +7,9 @@
     const MAX_CONFIG_TRANSFER_BYTES = 128 * 1024;
 
     const MAX_CONFIG_BUNDLE_BYTES = 512 * 1024;
+    // A device error can have the same text as a local dialog cancellation.
+    const CANCEL_CODE = 'CONFIG_TRANSFER_CANCELLED';
+    const cancelled = () => Object.assign(new Error('用户取消'), { code: CANCEL_CODE });
     const CONFIG_MIGRATION_FILES = ['device.json', 'features.json', 'peripherals.json', 'periph_exec.json',
         'rule_scripts.json', 'screen_panel.json', 'point_history.json', 'ir_keys.json'];
     const CONFIG_PLAN_FILES = ['features.json', 'peripherals.json', 'periph_exec.json', 'screen_panel.json', 'point_history.json'];
@@ -113,6 +116,7 @@
                 if (actions.some(a => Number(a?.actionType) === 38)) warnings.push('SD动作38需固件支持；上报带质量的文本快照，非实时容量');
                 if (actions.some(a => Number(a?.actionType) === 39)) warnings.push('温控动作39需固件支持及有效摄氏来源，仅接受低电平吸合、上电高电平的独立原生数字输出');
                 if (actions.some(a => Number(a?.actionType) === 40)) warnings.push('SD记录动作40须禁用导入；目标为已启用的SD，来源须唯一、启用且记录数值历史。启用后持续写卡，手动执行只读状态；导入不包含日志或恢复故障。');
+                if (actions.some(a => [41,42,43,44].includes(Number(a?.actionType)))) warnings.push('音频动作 41–44 需要支持板载音频的固件。请在功能配置启用音频，音量和静音仅在本次运行中生效。');
                 if (actions.some(a => [10,29].includes(Number(a?.actionType)))) warnings.push('通用/串口发送：UART替换后限256字节，JSON目标须匹配所选外设；旧参数须预检，失败可能已部分发送，勿自动重试');
                 warnings.push('目标设备尚未解析外设/触发源/规则引用及动作能力；ID不自动修复');
             } else if (entry.name === 'rule_scripts.json') {
@@ -273,7 +277,11 @@
                 if (!Array.isArray(rule?.actions)) { unresolved++; continue; }
                 for (const action of rule.actions) {
                     if (peripheralActions.has(action?.actionType)) reference(action.targetPeriphId, undefined, action.actionType);
-                    else if (![6,7,8,9,31,32].includes(action?.actionType)) unresolved++;
+                    else if (![6,7,8,9,31,32,41,42,43,44].includes(action?.actionType)) unresolved++;
+                    if ([41,42,43,44].includes(action?.actionType) &&
+                        (action.targetPeriphId || action.useReceivedValue || rule.allowPanelControl)) {
+                        errors.push('音频动作须留空目标，不允许接收值替换或屏幕直接控制');
+                    }
                     if (action?.actionType === 40) {
                         if (rule.enabled !== false && rule.enabled !== 0) errors.push('SD记录规则必须明确禁用后导入');
                         let cfg;
@@ -433,7 +441,7 @@
                 }
                 function onCancel() {
                     cleanup();
-                    reject(new Error('用户取消'));
+                    reject(cancelled());
                 }
 
                 confirmBtn.addEventListener('click', onConfirm);
@@ -683,7 +691,7 @@
                     Notification.success('配置导出完成', '配置导入/导出');
                 })
                 .catch((err) => {
-                    if (err && err.message === '用户取消') {
+                    if (err?.code === CANCEL_CODE) {
                         this._setConfigTransferStatus('--');
                         return;
                     }
@@ -712,6 +720,9 @@
             };
             const screenPins = ['mosi','sclk','cs','dc','rst','backlight','touchSda','touchScl','touchInt','touchRst',
                 'rgbDe','rgbVsync','rgbHsync','rgbPclk','controlSda','controlScl'];
+            /* screen-xpt:start */
+            screenPins.push('touchCs', 'touchMiso');
+            /* screen-xpt:end */
             for (const peripheral of peripherals) {
                 if (!peripheral || typeof peripheral.id !== 'string' || !peripheral.id ||
                     !Array.isArray(peripheral.pins) || !peripheral.params || typeof peripheral.enabled !== 'boolean') {
@@ -842,7 +853,7 @@
                     save.removeEventListener('click', confirm); cancel.removeEventListener('click', abort); close.removeEventListener('click', abort);
                     AppState.hideModal('config-board-migration-modal');
                 };
-                const abort = () => { cleanup(); reject(new Error('用户取消')); };
+                const abort = () => { cleanup(); reject(cancelled()); };
                 const confirm = () => {
                     if (save.disabled || !ack.checked) return;
                     try { const result = this._applyBoardMigrationPins(model, read(), profile); cleanup(); resolve({files: result, baselines}); }
@@ -1048,7 +1059,7 @@
                     Notification.success(message, '配置导入/导出');
                 })
                 .catch((err) => {
-                    if (!writing && err && err.message === '用户取消') {
+                    if (!writing && err?.code === CANCEL_CODE) {
                         this._setConfigTransferStatus('--');
                         return;
                     }

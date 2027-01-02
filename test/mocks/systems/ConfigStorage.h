@@ -3,12 +3,17 @@
 
 #include <ArduinoJson.h>
 #include <LittleFS.h>
+#include <mutex>
 
 class ConfigStorage {
 public:
     static ConfigStorage& getInstance() {
         static ConfigStorage instance;
         return instance;
+    }
+    static std::recursive_mutex& transactionMutex() {
+        static std::recursive_mutex mutex;
+        return mutex;
     }
 
     void setSaveFailureCount(unsigned int count) {
@@ -71,6 +76,13 @@ public:
         LittleFS.remove(filename);
         LittleFS.rename(backupPath, filename);
         return true;
+    }
+
+    enum class JsonLoad : uint8_t { Ok, Missing, Invalid, Unavailable };
+    JsonLoad loadJSONConfigChecked(const String& filename, JsonDocument& config) {
+        if (loadJSONConfig(filename, config)) return JsonLoad::Ok;
+        return LittleFS.exists(filename) || LittleFS.exists(filename + ".bak")
+            ? JsonLoad::Invalid : JsonLoad::Missing;
     }
 
 private:

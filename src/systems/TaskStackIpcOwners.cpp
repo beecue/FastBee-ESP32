@@ -4,7 +4,7 @@
 #if defined(ESP_PLATFORM)
 #include <freertos/FreeRTOS.h>
 #endif
-#if CHIP_HAS_S3_IPC_OWNER_SNAPSHOT
+#if CHIP_HAS_S3_IPC_OWNER_SNAPSHOT && !defined(FB_IDF_IPC_CREATION)
 #include <esp_attr.h>
 #include <esp_timer.h>
 #include <esp_private/esp_ipc.h>
@@ -24,7 +24,11 @@ const char* ipcOwnerReason(IpcOwnerStatus status) {
         case IpcOwnerStatus::InvalidIdentity: return "IPC_IDENTITY_UNCONFIRMED";
         case IpcOwnerStatus::PublishedAfterCapture: return "IPC_IDENTITY_PUBLISHED_AFTER_CAPTURE";
         case IpcOwnerStatus::Partial: return "IPC_IDENTITIES_PARTIAL";
+#if defined(FB_IDF_IPC_CREATION)
+        case IpcOwnerStatus::Observed: return "IPC_CREATION_HANDLES_SAME_SNAPSHOT";
+#else
         case IpcOwnerStatus::Observed: return "CURRENT_IPC_CREATION_NUMBERS_SAME_BOOT";
+#endif
         default: return "NONBLOCKING_IPC_OWNER_UNSUPPORTED";
     }
 }

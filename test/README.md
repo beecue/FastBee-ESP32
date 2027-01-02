@@ -46,7 +46,7 @@ npm run test:regression
 npm ci --prefix test/browser
 npm run test:e2e:collect
 
-# 发布前：静态检查 + native + 9 个环境构建 + 固件产物校验
+# 发布前：静态检查 + native + 10 个环境构建 + 固件产物校验
 powershell -ExecutionPolicy Bypass -Command ".\scripts\test-all.ps1 -Checks static,native,build,artifacts"
 
 # 已有真实设备在线时，使用明确的 STA 地址追加设备冒烟测试
@@ -57,11 +57,11 @@ powershell -ExecutionPolicy Bypass -Command ".\scripts\test-all.ps1 -Checks devi
 
 `test/unit/cpp/*_harness.cpp` 替换全局 `operator new/delete` 时必须成组替换程序实际用到的全部形式（至少含 throwing `operator new`，不能只替换 nothrow 形式）。Windows 没有 ELF 式符号插入：exe 中未替换的 throwing `operator new` 会解析到 `libstdc++-6.dll` 的实现，而已替换的 `operator delete` 在 exe 一侧调用 `free`，跨分配域释放会被 Windows 堆判定为损坏（`0xC0000374`）。`test_modbus_relay_async` 曾因只替换 nothrow new 而以该码确定性失败（2026-10-14 定位并修复）；2026-10-15 D5 批次复核发现 `test_log_deferred_reader`、`test_logger_async_flush`、`test_logger_recent_runtime`、`test_logger_ring_runtime` 四个 logger 套件的 harness 存在同型缺陷（其中 recent 套件的替换块在 `test_logger_recent_runtime.py` 内联生成），已按同一模式补齐 throwing new 与 nothrow delete。
 
-`test-all.ps1` 不带参数时运行静态/主机回归、native 和 9 个固件环境构建；每个环境与 CI 同口径追加 LittleFS 构建（`pio run --target buildfs`）和 `test-build-artifacts.js --current-build` 产物校验，`-SkipFs` 可跳过这两项快路径。发布级产物打包需显式加入 `artifacts`；真机检查需显式给出 STA `-BaseUrl`，不会使用默认设备地址。
+`test-all.ps1` 不带参数时运行静态/主机回归、native 和固件抽测；每个环境与 CI 同口径追加 LittleFS 构建（`pio run --target buildfs`）和 `test-build-artifacts.js --current-build` 产物校验，`-SkipFs` 可跳过这两项快路径。发布级产物打包需显式加入 `artifacts`；真机检查需显式给出 STA `-BaseUrl`，不会使用默认设备地址。
 
 ## 关键回归门禁
 
-`scripts/validate-test-coverage.js` 除了检查 native 用例注册、默认测试入口和 9 个固件构建矩阵，还固定守护以下关键行为。删除或重命名对应测试时，`npm test` 会直接失败，避免功能改动后悄悄失去回归覆盖。
+`scripts/validate-test-coverage.js` 除了检查 native 用例注册、默认测试入口和 10 个常规固件环境。通用开发目标 esp32s3-F4R0 单独验证，两项 P4 继续待验。该脚本还固定守护以下关键行为。删除或重命名对应测试时，`npm test` 会直接失败，避免功能改动后悄悄失去回归覆盖。
 
 | 行为 | 主要自动化覆盖 |
 |------|----------------|
@@ -96,4 +96,4 @@ powershell -ExecutionPolicy Bypass -File scripts\smoke-test-device.ps1 -BaseUrl 
 powershell -ExecutionPolicy Bypass -File scripts\soak-test-device.ps1 -BaseUrl http://<device-sta-ip> -Profile unified -Rounds 100 -RequireNetworkConnected
 ```
 
-9 个正式发布环境统一使用 `-Profile unified`，不要再按芯片选择 `lite/standard/full`。主机/产物门禁不能证明设备实际烧录的 LittleFS 和配置内容；发布验证还应检查配置迁移、重启恢复和目标硬件能力。
+10 个正式发布环境统一使用 `-Profile unified`，不要再按芯片选择 `lite/standard/full`。主机/产物门禁不能证明设备实际烧录的 LittleFS 和配置内容；发布验证还应检查配置迁移、重启恢复和目标硬件能力。

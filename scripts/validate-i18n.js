@@ -41,4 +41,5 @@ if (/data-i18n|__fastbeeLoadZhChunks/.test(index) || /data-i18n/.test(fullscreen
     console.error('i18n validation failed: i18n residue attributes remain in active pages');
     process.exit(1);
 }
-console.log('i18n validation passed: embedded=true, localeSources=0');
+require('./test-web-locale');
+console.log('i18n validation passed: embedded=true, runtimeLocaleSources=0');

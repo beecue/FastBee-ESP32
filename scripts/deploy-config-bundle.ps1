@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet("esp32-F4R0", "esp32-F8R0", "esp32-F8R8", "esp32c3-F4R0", "esp32c6-F4R0", "esp32c6-F8R0", "esp32s3-F8R0", "esp32s3-F8R8", "esp32s3-F16R8")]
+    [ValidateSet("esp32-F4R0", "esp32-F8R0", "esp32-F8R8", "esp32c3-F4R0", "esp32c6-F4R0", "esp32c6-F8R0", "esp32s3-F8R0", "esp32s3-F8R8", "esp32s3-F16R0", "esp32s3-F16R8")]
     [string]$Env,
 
     [Parameter(Mandatory = $true)]
@@ -864,8 +864,9 @@ try {
     } else {
         $script:status = if ($BuildOnly) { "building" } else { "deploying" }
         $psExe = if (Test-Path Variable:IsWindows) { if ($IsWindows) { "powershell" } else { "pwsh" } } else { "powershell" }
-        $deployArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", (Join-Path $projectRoot "scripts\deploy.ps1"), "-Env", $Env, "-Port", $Port, "-SkipDoctor", "-SkipWeb")
+        $deployArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", (Join-Path $projectRoot "scripts\deploy.ps1"), "-Env", $Env, "-Framework", "pio", "-Port", $Port, "-SkipDoctor", "-SkipWeb")
         if ($BuildOnly) { $deployArgs += "-BuildOnly" }
+        else { $deployArgs += "-ReplaceDeviceConfiguration" }
         if ($SkipFirmware) { $deployArgs += "-SkipFirmware" }
         & $psExe @deployArgs
         if ($LASTEXITCODE -ne 0) { throw "scripts/deploy.ps1 failed with exit code $LASTEXITCODE" }

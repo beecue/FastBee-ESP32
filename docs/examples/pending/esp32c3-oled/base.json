@@ -1,0 +1,108 @@
+{
+  "schemaVersion": 1,
+  "boardId": "esp32c3-oled",
+  "deploymentAllowed": false,
+  "environment": "esp32c3-F4R0",
+  "profileId": "c3fh4-oled",
+  "title": "DHT11 温湿度与 OLED 每 10 秒刷新",
+  "features": [
+    "lcd"
+  ],
+  "select": {},
+  "limits": "保留原机 GPIO8 停用状态。核对板本、屏幕控制器与地址，GPIO18/19 留给 USB。上报标志沿用历史规则，不携带或开启 MQTT。",
+  "supplement": {
+    "peripherals": [
+      {
+        "enabled": true,
+        "id": "dht11_1",
+        "name": "dht11_1",
+        "params": {},
+        "pins": [
+          10
+        ],
+        "type": 44
+      },
+      {
+        "enabled": true,
+        "id": "oled",
+        "name": "oled",
+        "params": {
+          "height": 40,
+          "interface": 2,
+          "width": 72
+        },
+        "pins": [
+          5,
+          6
+        ],
+        "type": 36
+      }
+    ],
+    "rules": [
+      {
+        "id": "sample_dht11_1",
+        "name": "sample_dht11_1",
+        "enabled": true,
+        "execMode": 0,
+        "triggers": [
+          {
+            "triggerType": 5,
+            "triggerPeriphId": "",
+            "operatorType": 0,
+            "compareValue": "",
+            "timerMode": 0,
+            "intervalSec": 10,
+            "timePoint": "",
+            "eventId": "",
+            "pollResponseTimeout": 1000,
+            "pollMaxRetries": 2,
+            "pollInterPollDelay": 100
+          }
+        ],
+        "actions": [
+          {
+            "targetPeriphId": "dht11_1",
+            "actionType": 19,
+            "actionValue": "{\"channelField\":\"temperature\",\"sensorCategory\":\"dht11\",\"sensorLabel\":\"temperature\",\"unit\":\"°C\",\"dataField\":\"temperature\",\"decimalPlaces\":1,\"periphId\":\"dht11_1\"}",
+            "useReceivedValue": false,
+            "syncDelayMs": 0,
+            "execMode": 0
+          },
+          {
+            "targetPeriphId": "dht11_1",
+            "actionType": 19,
+            "actionValue": "{\"channelField\":\"humidity\",\"sensorCategory\":\"dht11\",\"sensorLabel\":\"humidity\",\"unit\":\"%RH\",\"dataField\":\"humidity\",\"decimalPlaces\":1,\"periphId\":\"dht11_1\"}",
+            "useReceivedValue": false,
+            "syncDelayMs": 0,
+            "execMode": 0
+          },
+          {
+            "targetPeriphId": "oled",
+            "actionType": 27,
+            "actionValue": "T: ${dht11_1.temperature}°C\nH: ${dht11_1.humidity}%RH\nFASTBEE",
+            "useReceivedValue": false,
+            "syncDelayMs": 0,
+            "execMode": 0
+          }
+        ],
+        "protocolType": 0,
+        "scriptContent": "",
+        "reportAfterExec": true,
+        "allowPanelControl": false,
+        "recordHistory": false
+      }
+    ]
+  },
+  "evidence": [
+    {
+      "date": "2026-11-30",
+      "scope": "同机已验类型 44、10 秒规则、双通道读数及回读。原机另有停用的 led_1，不在基础配置创建。",
+      "reportSha256": "08473545f9d80e8db2163d5fcd20c0ad29e5cb597305021a35430ef84cc0ce83"
+    },
+    {
+      "date": "2026-11-30",
+      "scope": "用户确认 OLED 可见温湿度，仅限该版本。",
+      "reportSha256": "70fb64121c5b1110dfab9973a786d2007b2518be298b0a19b1fa947bbfc6e3d6"
+    }
+  ]
+}

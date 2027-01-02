@@ -1202,7 +1202,7 @@ void test_regression_network_config_json_handler_precedes_legacy_post() {
     TEST_ASSERT_TRUE_MESSAGE(setMethod != std::string::npos,
         "Network config JSON handler must accept POST and PUT");
 
-    size_t addHandler = src.find("server->addHandler(networkJsonHandler)", setMethod);
+    size_t addHandler = src.find("web->addHandler(networkJsonHandler)", setMethod);
     TEST_ASSERT_TRUE_MESSAGE(addHandler != std::string::npos,
         "Network config JSON handler must be added to the server");
 
@@ -1305,19 +1305,29 @@ void test_regression_mqtt_save_content_action_autoPrefix() {
     size_t pubSavePos = saveBody.find("GP(\"mqtt_publishTopics\"");
     TEST_ASSERT_TRUE_MESSAGE(pubSavePos != std::string::npos,
         "publishTopics save block not found");
-    std::string pubSaveBlock = saveBody.substr(pubSavePos, 1200);
+    TEST_ASSERT_TRUE(saveBody.find("updateMqttTopics(mqtt, \"publishTopics\"") != std::string::npos);
+    const auto copyStart = src.find("void copyMqttTopicList(");
+    const auto updateStart = src.find("bool updateMqttTopics(", copyStart);
+    TEST_ASSERT_TRUE(copyStart != std::string::npos && updateStart != std::string::npos);
+    TEST_ASSERT_TRUE(src.find("copyMqttTopicList(mqtt[key].to<JsonArray>(), topics, publish)", updateStart)
+                     != std::string::npos);
+    const std::string pubSaveBlock = src.substr(copyStart, updateStart - copyStart);
     TEST_ASSERT_TRUE_MESSAGE(pubSaveBlock.find("\"content\"") == std::string::npos,
         "Save path must NOT include 'content' field (implicit by topicType)");
+    TEST_ASSERT_TRUE(pubSaveBlock.find("\"action\"") == std::string::npos);
     TestLog::step("Save path does NOT include 'content' (implicit)");
 
-    // autoPrefix 默认值必须为 true (与读取路径一致)
-    size_t pubAutoPrefix = pubSaveBlock.find("autoPrefix");
-    TEST_ASSERT_TRUE_MESSAGE(pubAutoPrefix != std::string::npos,
-        "autoPrefix not found in save path");
-    std::string autoPrefixLine = pubSaveBlock.substr(pubAutoPrefix, 50);
-    TEST_ASSERT_TRUE_MESSAGE(autoPrefixLine.find("true") != std::string::npos,
-        "autoPrefix default must be 'true' in save path (matching read path default)");
-    TestLog::step("autoPrefix default is 'true' in save path");
+    // Legacy rows omit autoPrefix. Reading or saving an unrelated setting
+    // must preserve their effective topic, including subscriptions.
+    TEST_ASSERT_TRUE_MESSAGE(pubSaveBlock.find("\"autoPrefix\", topicIn[\"autoPrefix\"] | false") != std::string::npos,
+        "Compact GET and save must default missing autoPrefix to false");
+    const std::string runtime = readRegressionSrcFile("src/protocols/MQTTClient.cpp");
+    const std::string fallback = "topic.autoPrefix = v[\"autoPrefix\"] | false;";
+    const auto first = runtime.find(fallback);
+    TEST_ASSERT_TRUE_MESSAGE(first != std::string::npos &&
+        runtime.find(fallback, first + fallback.size()) != std::string::npos,
+        "Publish and subscribe runtime defaults must match the form");
+    TestLog::step("Missing autoPrefix preserves the unprefixed MQTT topic");
 
     TestLog::testEnd(true);
 }
@@ -2205,12 +2215,15 @@ static void test_regression_mqtt_disabled_rejects_reconnect() {
     // 禁用时必须 stop 并 reset
     const size_t disabled = deferredBlock.find("if (!mqttEnabled)");
     const size_t stop = deferredBlock.find("if (!mqttClient->stop())", disabled);
-    const size_t retry = deferredBlock.find("mqttRestartPending = true", stop);
-    const size_t reject = deferredBlock.find("return false", retry);
+    const size_t busy = deferredBlock.find("const auto deferBusy =");
+    const size_t owner = deferredBlock.find("if (queueOnBusy)", busy);
+    const size_t retry = deferredBlock.find("mqttRestartPending = true", owner);
+    const size_t failed = deferredBlock.find("return false", retry);
+    const size_t reject = deferredBlock.find("return deferBusy()", stop);
     const size_t reset = deferredBlock.find("mqttClient.reset()", reject);
-    TEST_ASSERT_TRUE_MESSAGE(disabled != std::string::npos && stop != std::string::npos &&
-                             retry != std::string::npos && reject != std::string::npos &&
-                             reset != std::string::npos && stop < reject && reject < reset && reset < activeGuardPos,
+    TEST_ASSERT_TRUE_MESSAGE(busy < owner && owner < retry && retry < failed && failed < disabled &&
+                             disabled < stop && stop < reject && reject < reset && reset < activeGuardPos &&
+                             deferredBlock.find("mqttClient.reset()", disabled) == reset,
         "Disabled client destruction must wait for a successful stop; busy cleanup must remain pending");
     TestLog::step("ProtocolManager: restartMQTTDeferred checks mqtt.enabled before creating client");
 
@@ -2238,20 +2251,27 @@ static void test_regression_modbus_deferred_restart_before_heap_guard() {
     TEST_ASSERT_TRUE_MESSAGE(handlePos != std::string::npos,
                              "ProtocolManager::handle() not found");
     const auto handleEnd = pm.find("void ProtocolManager::handleMessage", handlePos);
-    const std::string handleBlock = pm.substr(
-        handlePos, handleEnd == std::string::npos ? std::string::npos : handleEnd - handlePos);
-    const auto pendingPos = handleBlock.find("if (modbusRestartPending)");
+    TEST_ASSERT_TRUE_MESSAGE(handleEnd != std::string::npos, "handle() boundary not found");
+    const std::string handleBlock = pm.substr(handlePos, handleEnd - handlePos);
+    const auto pendingPos = handleBlock.find("if (modbusRestartPending");
+    const auto roleRestart = handleBlock.find(
+        "|| modbusRoleGate.state() == FastBee::RtuSlave::RoleGate::State::Restart", pendingPos);
+    const auto readyPos = handleBlock.find("if (modbusRestartReady", pendingPos);
+    const auto clearPos = handleBlock.find("modbusRestartPending = false;", readyPos);
+    const auto restartPos = handleBlock.find("const ModbusRestartResult result = restartModbus();", clearPos);
     const auto heapGuardPos = handleBlock.find("if (!heapSufficient)");
     TEST_ASSERT_TRUE_MESSAGE(pendingPos != std::string::npos,
                              "handle() must consume Modbus deferred restart");
     TEST_ASSERT_TRUE_MESSAGE(heapGuardPos != std::string::npos,
                              "handle() must retain the general heap guard");
-    TEST_ASSERT_TRUE_MESSAGE(pendingPos < heapGuardPos,
-                             "Modbus deferred restart must be considered before general heap early return");
-    TEST_ASSERT_TRUE_MESSAGE(handleBlock.find("MODBUS_RESTART_MIN_DRAM") != std::string::npos,
-                             "Modbus deferred restart must use a dedicated DRAM admission gate");
-    TEST_ASSERT_TRUE_MESSAGE(handleBlock.find("MODBUS_RESTART_MIN_LARGEST") != std::string::npos,
-                             "Modbus deferred restart must check largest contiguous block");
+    TEST_ASSERT_TRUE_MESSAGE(pendingPos < roleRestart && roleRestart < readyPos &&
+                             readyPos < clearPos && clearPos < restartPos && restartPos < heapGuardPos,
+                             "Deferred restart and slave role changes must precede the general heap return");
+    const auto admission = handleBlock.substr(pendingPos, readyPos - pendingPos);
+    TEST_ASSERT_TRUE_MESSAGE(
+        admission.find("modbusFree >= FastBee::MemoryBudget::MODBUS_RESTART_MIN_DRAM &&") != std::string::npos &&
+        admission.find("modbusLargest >= FastBee::MemoryBudget::MODBUS_RESTART_MIN_LARGEST") != std::string::npos,
+        "Deferred restart must check both available DRAM and the largest contiguous block");
     TestLog::step("Deferred Modbus restart is consumed before the heavy-protocol early return with DRAM gates");
     TestLog::testEnd(true);
 }
@@ -2288,10 +2308,13 @@ static void test_regression_modbus_restart_distinguishes_intentional_idle() {
                              "restartModbus implementation block must be discoverable");
     const std::string restartBlock = manager.substr(restartPos, restartEnd - restartPos);
     const auto noTargetsPos = restartBlock.find("!hasEnabledPollTask && !hasEnabledSubDevice");
-    const auto idleReturnPos = restartBlock.find("ModbusRestartResult::IdleNoEnabledTargets");
+    const auto idleReturnPos = restartBlock.find(
+        "return completeRestart(ModbusRestartResult::IdleNoEnabledTargets);", noTargetsPos);
+    const auto branchEnd = restartBlock.find('}', noTargetsPos);
     TEST_ASSERT_TRUE_MESSAGE(noTargetsPos != std::string::npos && idleReturnPos != std::string::npos,
                              "all-disabled master templates must return intentional idle");
-    TEST_ASSERT_TRUE_MESSAGE(noTargetsPos < idleReturnPos,
+    TEST_ASSERT_TRUE_MESSAGE(noTargetsPos < idleReturnPos && idleReturnPos < branchEnd &&
+                             branchEnd != std::string::npos,
                              "intentional idle must be returned from the no-enabled-target branch");
 
     const auto bootPos = framework.find("[STEP11.2] Starting Modbus handler");
@@ -2353,7 +2376,7 @@ static void test_regression_factory_modbus_disabled_and_com15_explicit_topology(
     TEST_ASSERT_EQUAL_UINT(0, factory["modbusRtu"]["master"]["devices"].size());
 
     const std::string configText =
-        readRegressionSrcFile("docs/device-test-configs/com15-esp32s3-f16r8/config/protocol.json");
+        readRegressionSrcFile("docs/examples/pending/ecm50-a/config/protocol.json");
     TEST_ASSERT_FALSE_MESSAGE(configText.empty(), "Cannot read F16R8 protocol template");
 
     JsonDocument doc;
@@ -2388,7 +2411,7 @@ static void test_regression_factory_modbus_disabled_and_com15_explicit_topology(
     }
 
     JsonDocument execution;
-    const std::string executionText = readRegressionSrcFile("docs/device-test-configs/com15-esp32s3-f16r8/config/periph_exec.json");
+    const std::string executionText = readRegressionSrcFile("docs/examples/pending/ecm50-a/config/periph_exec.json");
     TEST_ASSERT_FALSE_MESSAGE(executionText.empty(), "COM15 execution configuration is required");
     TEST_ASSERT_FALSE_MESSAGE(deserializeJson(execution, executionText), "COM15 execution configuration must be valid JSON");
     size_t relayRules = 0;
@@ -2452,38 +2475,68 @@ static void test_regression_device_layout_security_factory_at_bottom() {
     std::string html = readRegressionSrcFile("web-src/pages/device.html");
     TEST_ASSERT_FALSE_MESSAGE(html.empty(), "Cannot read device.html");
 
-    // 1. 系统操作区不包含恢复出厂设置
-    size_t sysOpsPos = html.find("<!-- \xE7\xB3\xBB\xE7\xBB\x9F\xE6\x93\x8D\xE4\xBD\x9C\xE5\x8C\xBA -->");
-    TEST_ASSERT_TRUE_MESSAGE(sysOpsPos != std::string::npos,
-        "System operations section not found");
+    // The disclosure layout replaces the old section comments. Verify real
+    // panel boundaries, and keep the original guard for the legacy layout.
+    if (html.find("<details id=\"dev-backup\"") != std::string::npos) {
+        const auto advanced = html.find("id=\"dev-advanced\"");
+        const auto backup = html.find("<details id=\"dev-backup\"");
+        const auto login = html.find("<details id=\"dev-login\"");
+        const auto restart = html.find("<details id=\"dev-restart\"");
+        const auto reset = html.find("<details id=\"dev-reset\"");
+        TEST_ASSERT_TRUE_MESSAGE(advanced < backup && backup < login && login < restart &&
+                                 restart < reset && reset != std::string::npos,
+                                 "Advanced settings must separate backup, login, restart and reset in order");
+        const auto inside = [&](size_t panel, const char* id) {
+            const auto marker = std::string("id=\"") + id + "\"";
+            const auto position = html.find(marker);
+            const auto end = html.find("</details>", panel);
+            return end != std::string::npos && panel < position && position < end &&
+                   html.find(marker, position + 1) == std::string::npos;
+        };
+        TEST_ASSERT_TRUE_MESSAGE(html.find("</details>", backup) < login &&
+                                 html.find("</details>", login) < restart &&
+                                 html.find("</details>", restart) < reset &&
+                                 inside(backup, "dev-config-export-btn") && inside(login, "dev-sec-title") &&
+                                 inside(restart, "dev-restart-btn"),
+                                 "Login security must follow backup and stay separate from system actions");
+        TEST_ASSERT_TRUE_MESSAGE(inside(reset, "dev-sys-factory-title") && inside(reset, "dev-factory-confirm") &&
+                                 inside(reset, "dev-factory-password") && inside(reset, "dev-factory-btn") &&
+                                 html.find("<details", reset + 1) == std::string::npos,
+                                 "Only the last disclosure may contain factory reset and its confirmations");
+    } else {
+        // 1. 系统操作区不包含恢复出厂设置
+        size_t sysOpsPos = html.find("<!-- \xE7\xB3\xBB\xE7\xBB\x9F\xE6\x93\x8D\xE4\xBD\x9C\xE5\x8C\xBA -->");
+        TEST_ASSERT_TRUE_MESSAGE(sysOpsPos != std::string::npos,
+            "System operations section not found");
 
-    // 找到系统操作区的结束
-    size_t dataMgmtPos = html.find("<!-- \xE6\x95\xB0\xE6\x8D\xAE\xE7\xAE\xA1\xE7\x90\x86\xE5\x8C\xBA -->", sysOpsPos);
-    TEST_ASSERT_TRUE_MESSAGE(dataMgmtPos != std::string::npos,
-        "Data management section not found");
+        // 找到系统操作区的结束
+        size_t dataMgmtPos = html.find("<!-- \xE6\x95\xB0\xE6\x8D\xAE\xE7\xAE\xA1\xE7\x90\x86\xE5\x8C\xBA -->", sysOpsPos);
+        TEST_ASSERT_TRUE_MESSAGE(dataMgmtPos != std::string::npos,
+            "Data management section not found");
 
-    std::string sysOpsBlock = html.substr(sysOpsPos, dataMgmtPos - sysOpsPos);
-    TEST_ASSERT_TRUE_MESSAGE(sysOpsBlock.find("dev-sys-factory-title") == std::string::npos,
-        "Factory reset must NOT be in system operations section");
-    TestLog::step("Factory reset not in system operations section");
+        std::string sysOpsBlock = html.substr(sysOpsPos, dataMgmtPos - sysOpsPos);
+        TEST_ASSERT_TRUE_MESSAGE(sysOpsBlock.find("dev-sys-factory-title") == std::string::npos,
+            "Factory reset must NOT be in system operations section");
+        TestLog::step("Factory reset not in system operations section");
 
-    // 2. 底部区域必须同时包含安全策略和恢复出厂设置
-    size_t bottomPos = html.find("<!-- \xE5\xBA\x95\xE9\x83\xA8\xE5\x8C\xBA\xE5\x9F\x9F");
-    TEST_ASSERT_TRUE_MESSAGE(bottomPos != std::string::npos,
-        "Bottom section comment not found");
+        // 2. 底部区域必须同时包含安全策略和恢复出厂设置
+        size_t bottomPos = html.find("<!-- \xE5\xBA\x95\xE9\x83\xA8\xE5\x8C\xBA\xE5\x9F\x9F");
+        TEST_ASSERT_TRUE_MESSAGE(bottomPos != std::string::npos,
+            "Bottom section comment not found");
 
-    std::string bottomBlock = html.substr(bottomPos, 6000);
-    TEST_ASSERT_TRUE_MESSAGE(bottomBlock.find("dev-sec-title") != std::string::npos,
-        "Security policy must be in bottom section");
-    TEST_ASSERT_TRUE_MESSAGE(bottomBlock.find("dev-sys-factory-title") != std::string::npos,
-        "Factory reset must be in bottom section");
-    TestLog::step("Security policy + factory reset both in bottom section");
+        std::string bottomBlock = html.substr(bottomPos, 6000);
+        TEST_ASSERT_TRUE_MESSAGE(bottomBlock.find("dev-sec-title") != std::string::npos,
+            "Security policy must be in bottom section");
+        TEST_ASSERT_TRUE_MESSAGE(bottomBlock.find("dev-sys-factory-title") != std::string::npos,
+            "Factory reset must be in bottom section");
+        TestLog::step("Security policy + factory reset both in bottom section");
 
-    // 3. 安全策略必须在恢复出厂设置之前
-    size_t secPos = bottomBlock.find("dev-sec-title");
-    size_t factoryPos = bottomBlock.find("dev-sys-factory-title");
-    TEST_ASSERT_LESS_THAN((int)factoryPos, (int)secPos);
-    TestLog::step("Security policy appears before factory reset (left position)");
+        // 3. 安全策略必须在恢复出厂设置之前
+        size_t secPos = bottomBlock.find("dev-sec-title");
+        size_t factoryPos = bottomBlock.find("dev-sys-factory-title");
+        TEST_ASSERT_LESS_THAN((int)factoryPos, (int)secPos);
+        TestLog::step("Security policy appears before factory reset (left position)");
+    }
 
     // 4. 安全策略 inputs 不应有自定义行高样式
     TEST_ASSERT_TRUE_MESSAGE(html.find("style=\"font-size:12px;height:30px\"") == std::string::npos,
@@ -3990,7 +4043,7 @@ void test_regression_unified_web_bundles_rule_script() {
     TEST_ASSERT_TRUE_MESSAGE(
         webMod.find("resolveWebBuildContext()") != std::string::npos &&
         webMod.find("shouldIncludeAsset(relPath, BUILD_CONTEXT)") != std::string::npos &&
-        webMod.find("writeWebResourceManifest(WWW_DIR, BUILD_CONTEXT)") != std::string::npos,
+        webMod.find("writeWebResourceManifest(WWW_DIR, BUILD_CONTEXT, locale)") != std::string::npos,
         "web build must filter resources and emit a manifest from one compiled context");
 
     std::string adminB = readRegressionSrcFile("scripts/build-admin-bundle.js");
@@ -4011,11 +4064,11 @@ void test_regression_unified_web_bundles_rule_script() {
 }
 
 /**
- * @brief 统一出厂镜像只启用管理入口，重型模块必须通过 features.json 显式打开。
- * 这条守卫防止无 PSRAM 设备再次随镜像默认启动规则脚本/文件日志。
+ * @brief 通用（PSRAM）出厂源保留 Web/mDNS 管理入口；无 PSRAM 由暂存契约验证关闭。
+ * 这条守卫防止出厂源默认启动规则脚本/文件日志等重型模块。
  */
 void test_regression_factory_features_are_memory_safe() {
-    TestLog::testStart("Source: factory features keep no-PSRAM runtime light");
+    TestLog::testStart("Source: PSRAM factory features keep management services");
     std::string cfg = readRegressionSrcFile("test/fixtures/factory-config/features.json");
     TEST_ASSERT_FALSE_MESSAGE(cfg.empty(), "cannot read factory features fixture");
 
@@ -4275,7 +4328,6 @@ void test_regression_fastbee_ota_mqtt_defaults() {
 
     bool replyFound = false;
     bool commandFound = false;
-    bool enabledBinaryOtaFound = false;
     for (JsonObjectConst topic : mqtt["publishTopics"].as<JsonArrayConst>()) {
         const int topicType = topic["topicType"] | -1;
         const bool enabled = topic["enabled"] | false;
@@ -4283,7 +4335,6 @@ void test_regression_fastbee_ota_mqtt_defaults() {
         if (topicType == 5 && std::string(path) == "/{deviceNum}/http/upgrade/reply") {
             replyFound = enabled && !(topic["autoPrefix"] | true);
         }
-        if (topicType == 6 && enabled) enabledBinaryOtaFound = true;
     }
     for (JsonObjectConst topic : mqtt["subscribeTopics"].as<JsonArrayConst>()) {
         const int topicType = topic["topicType"] | -1;
@@ -4292,15 +4343,12 @@ void test_regression_fastbee_ota_mqtt_defaults() {
         if (topicType == 5 && std::string(path) == "/{deviceNum}/http/upgrade/set") {
             commandFound = enabled && !(topic["autoPrefix"] | true);
         }
-        if (topicType == 6 && enabled) enabledBinaryOtaFound = true;
     }
 
     TEST_ASSERT_TRUE_MESSAGE(replyFound,
         "OTA reply must be /{deviceNum}/http/upgrade/reply with autoPrefix disabled");
     TEST_ASSERT_TRUE_MESSAGE(commandFound,
         "OTA command must be /{deviceNum}/http/upgrade/set with autoPrefix disabled");
-    TEST_ASSERT_FALSE_MESSAGE(enabledBinaryOtaFound,
-        "Unsupported OTA_BINARY topics must not be enabled by default");
 
     std::string systemDefaults = readRegressionSrcFile("src/network/handlers/SystemRouteHandler.cpp");
     TEST_ASSERT_TRUE_MESSAGE(
@@ -4445,19 +4493,20 @@ void test_regression_fastbee_ota_topic_resolution_and_binary_guard() {
         otaLookup.find("if (!topic.enabled) return -1;") != std::string::npos,
         "OTA reply lookup must require the canonical resolved path and honor a disabled canonical row");
     TEST_ASSERT_TRUE_MESSAGE(
-        otaPublisher.find("findFastBeeOtaReplyTopicIndex()") != std::string::npos &&
+        otaPublisher.find("findFastBeeOtaReplyTopicIndex(topicType)") != std::string::npos &&
         otaPublisher.find("findEnabledPublishTopicIndex") == std::string::npos,
-        "OTA replies must not use an arbitrary enabled topicType=5 row");
+        "OTA replies must use the canonical reply row for their own protocol type");
 
     TEST_ASSERT_TRUE_MESSAGE(
-        mqtt.find("OTA_BINARY subscribe is not supported; topic forced disabled") != std::string::npos &&
-        mqtt.find("OTA_BINARY publish rejected because binary OTA is not supported") != std::string::npos &&
-        mqtt.find("OTA_BINARY message dropped because binary OTA is not supported") != std::string::npos,
-        "Firmware must disable OTA_BINARY at load, publish, and receive boundaries");
+        mqtt.find("topic forced disabled") == std::string::npos &&
+        mqtt.find("binary OTA is not supported") == std::string::npos &&
+        mqtt.find("/fetch/upgrade/reply") != std::string::npos &&
+        mqtt.find("/fetch/upgrade/set") != std::string::npos,
+        "Firmware must preserve OTA_BINARY and route its dedicated command and reply topics");
     TEST_ASSERT_TRUE_MESSAGE(
-        mqttUi.find("OTA二进制（暂不支持）") != std::string::npos &&
-        mqttUi.find("disabled: true") != std::string::npos,
-        "MQTT UI must not allow selecting unsupported binary OTA");
+        mqttUi.find("OTA二进制（暂不支持）") == std::string::npos &&
+        mqttUi.find("fastBeeBinaryOtaTopic") != std::string::npos,
+        "MQTT UI must allow selecting binary OTA with its canonical topic");
     TestLog::testEnd(true);
 }
 
@@ -4474,11 +4523,11 @@ void test_regression_fastbee_ota_success_reply_precedes_reboot() {
                              "FastBee OTA reply processor must exist");
     std::string process = manager.substr(processPos, processEnd - processPos);
 
-    size_t publishPos = process.find("publishOtaReply(payload)");
+    size_t publishPos = process.find("publishOtaReply(payload, event.topicType)");
     size_t successPos = process.find("STATUS_SUCCESS", publishPos);
     size_t clearPendingPos = process.find("fastBeeOtaHasPendingReply = false", publishPos);
     size_t rebootPos = process.find("SystemRebooter::scheduleReboot", publishPos);
-    size_t publishFailurePos = process.find("if (!mqttClient->publishOtaReply(payload))");
+    size_t publishFailurePos = process.find("if (!mqttClient->publishOtaReply(payload, event.topicType))");
     size_t publishFailureEnd = process.find("const bool otaSucceeded", publishFailurePos);
     size_t failureReleasePos = process.find(
         "if (event.status == FastBeeOtaProtocol::STATUS_FAILED)", publishFailureEnd);
@@ -4518,7 +4567,7 @@ void test_regression_fastbee_ota_success_reply_precedes_reboot() {
     size_t mqttGuardPos = command.find("if (!mqttClient)", parsePos);
     size_t connectionGuardPos = command.find("if (!mqttClient->getIsConnected())", mqttGuardPos);
     size_t usableReplyGuardPos = command.find(
-        "if (!mqttClient->hasUsableFastBeeOtaReplyTopic())", connectionGuardPos);
+        "if (!mqttClient->hasUsableFastBeeOtaReplyTopic(topicType))", connectionGuardPos);
     size_t replyAllocationPos = command.find("fastBeeOtaReplyQueues.ensureAndAcquire()", usableReplyGuardPos);
     size_t replyLeaseGuardPos = command.find("if (!replyStorage)", replyAllocationPos);
     size_t replyQueueGuardPos = command.find(
@@ -4733,6 +4782,37 @@ void test_regression_mqtt_queued_report_publish_failure_retries() {
     TestLog::testEnd(true);
 }
 
+/**
+ * @brief MCP 受控连接测试（device.mqtt.test）只发起一次显式连接尝试
+ * 暂存候选必须 autoReconnect=false，启动器不含任何重连循环
+ */
+static void test_regression_mcp_mqtt_test_single_attempt_no_reconnect() {
+    TestLog::testStart("Regression: MCP MQTT test single attempt, no reconnect loop");
+    std::string handler = readRegressionSrcFile("src/network/handlers/MqttRouteHandler.cpp");
+    TEST_ASSERT_FALSE_MESSAGE(handler.empty(), "Cannot read MqttRouteHandler.cpp");
+
+    size_t stagePos = handler.find("stageMqttTestConfig(JsonVariantConst");
+    TEST_ASSERT_TRUE_MESSAGE(stagePos != std::string::npos, "stageMqttTestConfig not found");
+    std::string stageBlock = handler.substr(stagePos, 2200);
+    TEST_ASSERT_TRUE_MESSAGE(stageBlock.find("\"autoReconnect\", false") != std::string::npos,
+        "MCP test staging must set autoReconnect=false (single explicit attempt)");
+    TEST_ASSERT_TRUE_MESSAGE(stageBlock.find("\"autoReconnect\", true") == std::string::npos,
+        "MCP test staging must not enable autoReconnect");
+
+    size_t startPos = handler.find("MqttRouteHandler::startMcpConnectionTest(JsonVariantConst");
+    TEST_ASSERT_TRUE_MESSAGE(startPos != std::string::npos, "startMcpConnectionTest not found");
+    const size_t startEnd = handler.find("\n}", startPos);
+    TEST_ASSERT_TRUE_MESSAGE(startEnd != std::string::npos, "startMcpConnectionTest body must be complete");
+    std::string startBlock = handler.substr(startPos, startEnd - startPos);
+    TEST_ASSERT_TRUE_MESSAGE(startBlock.find("while") == std::string::npos
+        && startBlock.find("for (") == std::string::npos,
+        "MCP connection test starter must not contain reconnect loops");
+    TEST_ASSERT_TRUE_MESSAGE(startBlock.find("restartMQTTDeferred") != std::string::npos,
+        "MCP test must reuse the controlled deferred-restart lifecycle");
+    TestLog::step("MqttRouteHandler: MCP test is a single bounded attempt without reconnect loop");
+    TestLog::testEnd(true);
+}
+
 void test_regression_guard_group() {
     TestLog::groupStart("Regression Guard Tests");
 
@@ -4830,6 +4910,7 @@ void test_regression_guard_group() {
     RUN_TEST(test_regression_mqtt_disabled_waits_for_runtime_status);
     RUN_TEST(test_regression_mqtt_disabled_stops_backend_client);
     RUN_TEST(test_regression_mqtt_disabled_rejects_reconnect);
+    RUN_TEST(test_regression_mcp_mqtt_test_single_attempt_no_reconnect);
     RUN_TEST(test_regression_modbus_deferred_restart_before_heap_guard);
     RUN_TEST(test_regression_modbus_restart_distinguishes_intentional_idle);
     RUN_TEST(test_regression_factory_modbus_disabled_and_com15_explicit_topology);

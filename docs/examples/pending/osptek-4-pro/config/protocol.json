@@ -1,0 +1,66 @@
+{
+  "mqtt": {
+    "enabled": false
+  },
+  "version": 2,
+  "modbusRtu": {
+    "enabled": true,
+    "mode": "master",
+    "peripheralId": "rs485",
+    "dePin": -1,
+    "transferType": 0,
+    "master": {
+      "tasks": [],
+      "devices": [
+        {
+          "deviceType": "motor",
+          "sensorId": "motor_controller",
+          "slaveAddress": 8,
+          "enabled": true,
+          "channelCount": 1,
+          "controlProtocol": 1,
+          "motorRegs": [
+            0,
+            1,
+            2,
+            5,
+            7
+          ],
+          "motorDecimals": 0,
+          "motorProtocol": {
+            "version": 1,
+            "readFunction": 3,
+            "writeFunction": 6,
+            "speedReadRegister": 5,
+            "pulseReadRegister": 7,
+            "forwardValue": 1,
+            "reverseValue": 1,
+            "stopValue": 1,
+            "finitePulseMove": true
+          },
+          "name": "步进电机 8"
+        }
+      ]
+    }
+  },
+  "remoteChannels": [],
+  "weatherSources": [
+    {
+      "id": "local",
+      "provider": "open-meteo",
+      "label": "天气",
+      "url": "",
+      "enabled": true,
+      "apiKey": "",
+      "location": "qujing",
+      "intervalSeconds": 1800,
+      "staleAfterSeconds": 3600
+    }
+  ],
+  "screenWeatherVersion": 1,
+  "screenWeatherRevision": 3,
+  "screenWeatherMigration": {
+    "retiredChannels": [],
+    "required": false
+  }
+}

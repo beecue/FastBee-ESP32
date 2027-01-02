@@ -9,7 +9,7 @@ from test.unit.test_screen_system_actions import braced_statement
 
 
 ROOT = Path(__file__).resolve().parents[2]
-BUNDLE = ROOT / "docs" / "device-test-configs" / "com8-com9-esp32s3-touch" / "config"
+BUNDLE = ROOT / "docs" / "examples" / "pending" / "waveshare-s3-touch" / "config"
 
 
 class WaveshareTouchLcd4BundleTests(unittest.TestCase):

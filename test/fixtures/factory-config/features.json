@@ -28,6 +28,8 @@
     "userAdmin": { "enabled": false },
     "ble": { "enabled": false },
     "ethernet": { "enabled": false },
-    "cellular": { "enabled": false }
+    "cellular": { "enabled": false },
+    "audio": { "enabled": false },
+    "voiceChat": { "enabled": false }
   }
 }

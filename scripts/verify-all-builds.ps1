@@ -1,7 +1,7 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    FastBee-Arduino 全环境编译验证脚本
+    FastBee-ESP32 全环境编译验证脚本
 .DESCRIPTION
     对 platformio.ini 中所有 9 个嵌入式环境执行编译验证（不生成固件包），
     并运行 native 单元测试。适用于 CI/CD 流水线和开发者本地验证。
@@ -27,6 +27,7 @@ param(
         "esp32c6-F8R0",
         "esp32s3-F8R0",
         "esp32s3-F8R8",
+        "esp32s3-F16R0",
         "esp32s3-F16R8"
     ),
     [switch]$SkipNative,
@@ -45,7 +46,7 @@ $verificationExitCode = 1
 try {
 
 Write-Host ""
-Write-Host "=== FastBee-Arduino Build Verification ===" -ForegroundColor Cyan
+Write-Host "=== FastBee-ESP32 Build Verification ===" -ForegroundColor Cyan
 Write-Host "Project: $ProjectDir"
 Write-Host "Environments: $($Environments -join ', ')"
 Write-Host "Started: $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')"

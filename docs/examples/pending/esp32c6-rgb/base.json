@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "boardId": "esp32c6-rgb",
+  "deploymentAllowed": false,
+  "environment": "esp32c6-F4R0",
+  "profileId": "esp32-c6-devkitc-1",
+  "title": "单颗板载 RGB 本地灯效",
+  "features": [
+    "neopixel"
+  ],
+  "select": {
+    "peripherals": [
+      "rgb_led"
+    ],
+    "rules": [
+      "exec_001"
+    ]
+  },
+  "limits": "仅 F4R0 参考。GPIO8 单灯、亮度 128、5 秒彩虹。灯效属于输出，默认停用。不能套用 F8R0 实测结果。",
+  "evidence": [
+    {
+      "date": "2026-09-12",
+      "scope": "环境只读接口 39/39，仅用于复用接口检查项，无灯光实物确认。",
+      "reportSha256": "87d31722111e028185ec0fe12fd3df5bc734c8963534510c923cd0aaf393f26d"
+    }
+  ]
+}

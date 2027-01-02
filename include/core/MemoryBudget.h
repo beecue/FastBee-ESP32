@@ -112,6 +112,14 @@ struct MemoryBudget {
                largestBlock >= MQTTS_NO_PSRAM_MIN_LARGEST_BLOCK);
     }
 
+    static constexpr uint32_t AI_MIN_PSRAM_FREE = 262144U;
+
+    static constexpr bool canAttemptAi(uint32_t psramFree, uint32_t dramFree,
+                                       uint32_t largestBlock, bool tlsPsram) {
+        return psramFree >= AI_MIN_PSRAM_FREE &&
+               canAttemptMqtts(dramFree, largestBlock, tlsPsram);
+    }
+
     static constexpr bool canRetryMqttsMemoryRecovery(uint32_t dramFree,
                                                        uint32_t largestBlock) {
         return dramFree >= MQTTS_MIN_DRAM_FREE &&

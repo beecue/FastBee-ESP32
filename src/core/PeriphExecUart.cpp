@@ -59,6 +59,15 @@ bool PeriphExecExecutor::executeUartSendAction(const ExecAction& action,
         return fail("UART_NOT_READY");
     // Exactly one local write. A false return may already have sent bytes; no
     // retry, RX consumption, peer verification or payload in the result/trace.
+#if FASTBEE_ENABLE_UART_FRAMES
+    if (current.params.uart.frame.mode) {
+        if (current.params.uart.frame.mode != FastBee::UartFrames::Binary ||
+            action.actionType != static_cast<uint8_t>(ExecActionType::ACTION_UART_SEND) ||
+            action.useReceivedValue || action.actionValue != payload) return fail("UART_FRAME_TX_DENIED");
+        if (!manager.sendUartFrame(action.targetPeriphId, currentVersion, payload))
+            return fail("UART_FRAME_WRITE_UNCONFIRMED");
+    } else
+#endif
     if (!manager.writeString(action.targetPeriphId, payload)) return fail("UART_WRITE_UNCONFIRMED");
     result.success = true;
     result.remark = "UART_LOCAL_ACCEPTED_PEER_UNVERIFIED";

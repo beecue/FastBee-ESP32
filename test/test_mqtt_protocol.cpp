@@ -3368,16 +3368,9 @@ void test_mqtts_ssl_memory_failure_defense() {
     TestLog::testEnd(true);
 }
 
-/**
- * @brief 无 PSRAM 设备 begin() 警告用户 MQTTS 可能失败
- *
- * 验证：
- * 1. begin() 中使用运行时 psramFound() 检测（而非编译期 BOARD_HAS_PSRAM 宏）
- * 2. 无 PSRAM 时仅显示警告日志，不强制回退到 mqtt
- * 3. 日志标记存在
- */
-void test_no_psram_forces_mqtt_in_begin() {
-    TestLog::testStart("MQTTS: No-PSRAM begin() Warns User");
+/** 无 PSRAM 仍允许 MQTTS，连接时依据实际内部内存准入。 */
+void test_mqtts_no_psram_preserves_scheme() {
+    TestLog::testStart("MQTTS: Admission uses DRAM, no downgrade");
 
     std::string content = readProjectFile("src/protocols/MQTTClient.cpp");
     TEST_ASSERT_TRUE_MESSAGE(!content.empty(), "MQTTClient.cpp must be readable");
@@ -3394,25 +3387,12 @@ void test_no_psram_forces_mqtt_in_begin() {
         "MQTTClient.h must NOT declare _mqttsSslFailureCount (removed in simplification)");
     TestLog::step("Old fallback member variables removed from header");
 
-    // 2. begin() 中使用运行时 psramFound() 检测（而非编译期宏）
     size_t beginFunc = content.find("bool MQTTClient::begin(");
-    TEST_ASSERT_TRUE_MESSAGE(
-        beginFunc != std::string::npos,
-        "begin() function must exist");
-
-    // 运行时检测：psramFound() 替代了编译期 #if !defined(BOARD_HAS_PSRAM)
-    size_t runtimeCheck = content.find("psramFound()", beginFunc);
-    TEST_ASSERT_TRUE_MESSAGE(
-        runtimeCheck != std::string::npos,
-        "begin() must use runtime psramFound() for PSRAM detection");
-    // begin() 中不应使用编译期 BOARD_HAS_PSRAM 宏来判断是否警告
-    // 注意：calloc 等地方仍可使用 BOARD_HAS_PSRAM，所以只检查 begin 函数范围内
-    std::string beginSection = content.substr(beginFunc, runtimeCheck - beginFunc + 200);
-    TEST_ASSERT_TRUE_MESSAGE(
-        beginSection.find("#if !defined(BOARD_HAS_PSRAM)") == std::string::npos,
-        "begin() must NOT use compile-time BOARD_HAS_PSRAM macro for PSRAM warning");
-
-    // 3. 无强制回退，仅显示警告日志（允许用户选择 mqtts）
+    TEST_ASSERT_TRUE(beginFunc != std::string::npos);
+    const auto reconnect = content.find("void MQTTClient::doReconnect(");
+    TEST_ASSERT_TRUE(reconnect != std::string::npos);
+    TEST_ASSERT_TRUE(content.find("MemoryBudget::MQTTS_NO_PSRAM_MIN_DRAM_FREE", reconnect) != std::string::npos);
+    TEST_ASSERT_TRUE(content.find("MemoryBudget::MQTTS_NO_PSRAM_MIN_LARGEST_BLOCK", reconnect) != std::string::npos);
     TEST_ASSERT_TRUE_MESSAGE(
         content.find("config.scheme = \"mqtt\"", beginFunc) == std::string::npos,
         "begin() must NOT force config.scheme to mqtt (allow user choice)");
@@ -3421,25 +3401,12 @@ void test_no_psram_forces_mqtt_in_begin() {
         "begin() must NOT force config.port to 1883 (allow user choice)");
     TestLog::step("begin() does NOT force mqtt for no-PSRAM devices (user can choose mqtts)");
 
-    // 4. 警告日志标记存在
-    TEST_ASSERT_TRUE_MESSAGE(
-        content.find("MQTTS(TLS) connection may fail due to insufficient memory") != std::string::npos,
-        "begin() must warn user about potential memory failure");
-    TEST_ASSERT_TRUE_MESSAGE(
-        content.find("Switch to mqtt:// if mqtts connection fails") != std::string::npos,
-        "begin() must suggest switching to mqtt");
-    TestLog::step("Warning log markers present");
-
+    TEST_ASSERT_TRUE(content.find("Switch to mqtt://") == std::string::npos);
+    TEST_ASSERT_TRUE(content.find("switch to mqtt://") == std::string::npos);
     TestLog::testEnd(true);
 }
 
-/**
- * @brief 协议 API 返回 tlsSupported 字段
- *
- * 验证：
- * 1. ProtocolRouteHandler.cpp 中包含 tlsSupported 字段
- * 2. 字段值基于运行时 psramFound() 检测（而非编译期宏）
- */
+/** 两个 TLS 支持字段报告编译能力，运行时准入与连接状态独立。 */
 void test_protocol_api_has_tls_supported() {
     TestLog::testStart("Protocol API: tlsSupported Field");
 
@@ -3451,14 +3418,12 @@ void test_protocol_api_has_tls_supported() {
         content.find("tlsSupported") != std::string::npos,
         "ProtocolRouteHandler must include tlsSupported in MQTT config response");
 
-    // 2. 字段值基于运行时 psramFound() 检测，而非编译期 BOARD_HAS_PSRAM
-    TEST_ASSERT_TRUE_MESSAGE(
-        content.find("psramFound()") != std::string::npos,
-        "tlsSupported must use runtime psramFound() detection");
-    TEST_ASSERT_TRUE_MESSAGE(
-        content.find("#if defined(BOARD_HAS_PSRAM)") == std::string::npos,
-        "tlsSupported must NOT use compile-time BOARD_HAS_PSRAM macro");
-    TestLog::step("tlsSupported field present and runtime-detected");
+    TEST_ASSERT_TRUE(content.find("\"tlsSupported\", FASTBEE_ENABLE_MQTT != 0") != std::string::npos);
+    std::string health = readProjectFile("src/systems/HealthMonitor.cpp");
+    TEST_ASSERT_TRUE(health.find("\"tls_supported\", FASTBEE_ENABLE_MQTT != 0") != std::string::npos);
+    std::string status = readProjectFile("src/network/handlers/MqttRouteHandler.cpp");
+    TEST_ASSERT_TRUE(status.find("\"tlsMemoryFailure\"") != std::string::npos);
+    TEST_ASSERT_TRUE(status.find("\"connected\"") != std::string::npos);
 
     // 3. 保存配置时不再强制回退：允许用户选择 mqtts（连接失败时会提示）
     TEST_ASSERT_TRUE_MESSAGE(
@@ -5000,6 +4965,8 @@ static bool mockRejectNoncanonicalFastBeeOtaTopic(
         const String& topicPath, int resolvedType, int matchedSubscriptionType,
         const String& deviceNum) {
     const bool otaTyped = resolvedType == 5 || matchedSubscriptionType == 5;
+    const bool binaryOtaTyped = resolvedType == 6 || matchedSubscriptionType == 6;
+    if (binaryOtaTyped) return topicPath != "/" + deviceNum + "/fetch/upgrade/set";
     return otaTyped && topicPath != "/" + deviceNum + "/http/upgrade/set";
 }
 
@@ -5012,6 +4979,10 @@ void test_mqtt_callback_rejects_noncanonical_ota_topic() {
         "/DEV001/upgrade/set", 5, 5, "DEV001"));
     TEST_ASSERT_TRUE(mockRejectNoncanonicalFastBeeOtaTopic(
         "/DEV001/http/upgrade/reply", 1, 5, "DEV001"));
+    TEST_ASSERT_FALSE(mockRejectNoncanonicalFastBeeOtaTopic(
+        "/DEV001/fetch/upgrade/set", 6, 6, "DEV001"));
+    TEST_ASSERT_TRUE(mockRejectNoncanonicalFastBeeOtaTopic(
+        "/DEV001/http/upgrade/set", 6, 6, "DEV001"));
     TEST_ASSERT_FALSE(mockRejectNoncanonicalFastBeeOtaTopic(
         "/1835/DEV001/function/get", 1, 1, "DEV001"));
 
@@ -7197,8 +7168,7 @@ void test_mqtt_protocol_group() {
     RUN_TEST(test_mqtts_ssl_memory_failure_defense);
     RUN_TEST(test_mqtts_ssl_memory_failure_does_not_reset_wifi);
 
-    // MQTTS 简化：无 PSRAM 设备 begin() 警告提示 + API tlsSupported
-    RUN_TEST(test_no_psram_forces_mqtt_in_begin);
+    RUN_TEST(test_mqtts_no_psram_preserves_scheme);
     RUN_TEST(test_protocol_api_has_tls_supported);
 
     // MQTTS TLS 动态内存管理测试（WiFiClientSecure 动态分配优化）

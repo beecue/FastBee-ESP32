@@ -24,6 +24,16 @@ assert.strictEqual(sanitizedNetwork.apPassword, 'admin123');
 assert.deepStrictEqual(sanitizedNetwork.networks, []);
 assert.strictEqual(network.staSSID, 'private-network', 'sanitizer must not mutate its source object');
 
+const device = sanitizeDocument('device.json', {
+    deviceName: 'preserved-name',
+    ai: { model: 'deepseek-chat', apiKey: 'nested-private-key', useCloudAssistant: false }
+});
+assert.strictEqual(device.deviceName, 'preserved-name');
+assert.strictEqual(device.ai.model, 'deepseek-chat');
+assert.strictEqual(Object.prototype.hasOwnProperty.call(device.ai, 'apiKey'), false);
+assert.strictEqual(device.ai.useCloudAssistant, false);
+assert.strictEqual(JSON.stringify(device).includes('nested-private-key'), false);
+
 const protocol = sanitizeDocument('protocol.json', {
     mqtt: {
         enabled: true,

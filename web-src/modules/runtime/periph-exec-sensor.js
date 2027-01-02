@@ -312,6 +312,10 @@
                 '<div class="fb-form-group"><label>工程量上限</label><input type="number" class="pe-sensor-loop-eng-max" step="any" value="' + (sensorCfg.engineeringMax !== undefined ? sensorCfg.engineeringMax : 100) + '"></div>' +
                 '<div class="fb-form-group"><label>采样次数</label><input type="number" class="pe-sensor-loop-samples" min="1" max="32" value="' + (sensorCfg.sampleCount !== undefined ? sensorCfg.sampleCount : 8) + '"></div></div>' +
                 '<label class="fb-checkbox fb-m-0"><input type="checkbox" class="pe-sensor-loop-map"' + (sensorCfg.mapToEngineering ? ' checked' : '') + '><span>映射到工程量范围</span></label>' +
+                /* engineering-preview:start */
+                '<label>试算电流 (mA)<input type="text" inputmode="decimal" autocomplete="off" class="pe-engineering-sample" maxlength="20" placeholder="留空取回路中点"></label>' +
+                '<output class="pe-engineering-preview pe-help-text" style="display:block;overflow-wrap:anywhere"></output>' +
+                /* engineering-preview:end */
                 '<small class="pe-help-text">默认返回 mA；启用映射后按 4-20mA 线性换算到工程量。分流电阻和寄存器范围请按实际硬件校准。</small></div>' +
                 '<div class="fb-form-group pe-sensor-calibration-group' + this._hiddenClass(!state.isDigital) + '">' +
                 '<div class="fb-form-group"><label>缩放系数</label><input type="number" class="pe-sensor-scale" step="any" value="' + sensorCfg.scaleFactor + '"></div>' +
@@ -566,6 +570,58 @@
             this._setSectionVisible(block.querySelector('.pe-sensor-ntc-group'), normCat === 'ntc');
             this._setSectionVisible(block.querySelector('.pe-sensor-current-loop-group'),
                 normCat === 'current_loop' || normCat === '4-20ma' || normCat === '4_20ma');
+            /* engineering-preview:start */
+            const preview = block.querySelector('.pe-engineering-preview');
+            if (preview) {
+                const panel = block.querySelector('.pe-sensor-group');
+                const field = key => panel.querySelector('.pe-sensor-' + key);
+                const f = Math.fround;
+                const read = key => {
+                    const input = field(key);
+                    return input.validity.valid ? f(input.valueAsNumber) : NaN;
+                };
+                const update = () => {
+                    if (field('extra-json').value.trim()) {
+                        preview.textContent = '高级参数可能覆盖表单，暂不预览';
+                        return;
+                    }
+                    const values = ['loop-min', 'loop-max', 'loop-eng-min', 'loop-eng-max', 'scale', 'offset',
+                        'decimals', 'loop-shunt', 'loop-gain', 'loop-offset', 'loop-samples'].map(read);
+                    const [lo, hi, a, b, scale, offset, decimals] = values;
+                    if (!values.every(Number.isFinite) || hi <= lo || a === b) {
+                        preview.textContent = '请核对回路上下限、工程量范围和校准参数';
+                        return;
+                    }
+                    const mapped = field('loop-map').checked;
+                    const unit = unitEl.value.trim() || (mapped ? '' : 'mA');
+                    const text = panel.querySelector('.pe-engineering-sample').value.trim();
+                    const middle = !text ? lo + (hi - lo) / 2 :
+                        /^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(text) ? Number(text) : NaN;
+                    // The input is already in calibrated mA. Match readCurrentLoop's
+                    // tolerance and clamp before the action's final scale and offset.
+                    const point = (value, index) => {
+                        const ma = f(value);
+                        if (!Number.isFinite(ma)) return '试算电流无效';
+                        const label = (index === 1 && text ? text : value) + ' mA → ';
+                        if (ma < f(lo - 1) || ma > f(hi + 1)) return label + '超出容差';
+                        const bounded = Math.min(hi, Math.max(lo, ma));
+                        let raw = ma;
+                        if (mapped) {
+                            const span = f(f(bounded - lo) * f(b - a));
+                            raw = f(a + f(span / f(hi - lo)));
+                        }
+                        const result = f(f(raw * scale) + offset);
+                        return label + (Number.isFinite(result) ? result.toFixed(decimals) + ' ' + unit +
+                            (mapped && ma !== bounded ? '（限幅）' : '') : '换算溢出');
+                    };
+                    preview.textContent = '换算预览（非实测） ' + [lo, middle, hi].map(point).join(' · ') +
+                        (mapped && (!unit || unit === 'mA') ? ' · 请核对工程单位' : '');
+                };
+                panel.oninput = ['current_loop', '4-20ma', '4_20ma'].includes(normCat) ? update : null;
+                if (panel.oninput) update();
+                else preview.textContent = '';
+            }
+            /* engineering-preview:end */
             var isDigital = DIGITAL_SENSORS.indexOf(normCat) >= 0 || normCat === 'configured';
             this._setSectionVisible(block.querySelector('.pe-sensor-calibration-group'), !isDigital);
             var advanced = block.querySelector('.pe-sensor-advanced-group');

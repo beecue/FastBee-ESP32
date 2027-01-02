@@ -1,3 +1,14 @@
+#if FASTBEE_ENABLE_AUDIO
+namespace FastBee {
+struct AudioService {
+    static AudioService& instance() { static AudioService service; return service; }
+    const char* toneState() const { return changed ? "transmitted" : "failed"; }
+    unsigned busyDrops() const { return changed ? 99 : 2; }
+    const char* error() const { return changed ? nullptr : "AUDIO_TX"; }
+    bool changed = false;
+};
+}
+#endif
 #define main featureSerializerOriginalMain
 #include "feature_status_serializer_harness.cpp"
 #undef main
@@ -203,6 +214,23 @@ int main(int argc, char** argv) {
     assert(argc == 2);
     if (std::string(argv[1]) == "snapshot") snapshotCases();
     else if (std::string(argv[1]) == "failure") failureCases();
+#if FASTBEE_ENABLE_AUDIO
+    else if (std::string(argv[1]) == "audio") {
+        FastBee::RuntimeFeatureManager manager;
+        configure(manager, 4, 2);
+        manager.features_[0].meta.key = "audio";
+        FastBee::FeatureStatusCatalog catalog(manager);
+        const auto length = catalog.measureLength();
+        FastBee::AudioService::instance().changed = true;
+        const auto payload = drain(catalog, 1);
+        JsonDocument actual;
+        assert(length && payload.size() == length && !deserializeJson(actual, payload));
+        const auto audio = actual["data"]["features"][0].as<JsonObjectConst>();
+        assert(audio["onDemand"].as<bool>() && !audio["requiresRestart"].as<bool>());
+        assert(audio["lastError"] == "AUDIO_TX" && audio["toneState"] == "failed" && audio["busyDrops"] == 2);
+        assert(actual["data"]["features"][1]["toneState"].isNull());
+    }
+#endif
     else assert(false);
     return 0;
 }

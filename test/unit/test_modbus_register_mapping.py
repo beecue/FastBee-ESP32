@@ -20,12 +20,19 @@ class ModbusRegisterMappingTests(unittest.TestCase):
         cls.addClassCleanup(cls.temp.cleanup)
         directory = Path(cls.temp.name)
         handler = (ROOT/'src/protocols/ModbusHandler.cpp').read_text(encoding='utf-8')
+        declarations = (ROOT/'include/protocols/ModbusHandler.h').read_text(encoding='utf-8')
+        enums = declarations[declarations.index('enum OneShotError'):declarations.index('};', declarations.index('enum OneShotError'))+2]
+        fields = declarations[declarations.index('    struct SlaveBackoffState {'):declarations.index('    // 线圈延时任务处理')]
+        counters = declarations[declarations.index('    SlaveBackoffState _slaveBackoff['):declarations.index('    PollTaskCache _taskCache[')]
+        (directory/'production_modbus_backoff.inc').write_text(enums + '\n' + fields + counters, encoding='utf-8')
         manager = (ROOT/'src/protocols/ProtocolManager.cpp').read_text(encoding='utf-8')
         start = handler.index('    // 应用寄存器映射生成 JSON')
         end = handler.index('    // 无映射配置:', start)
         direct_start = manager.index('            // JSON模式 + 有映射：应用映射转换')
         direct_end = manager.index('        } else {\n            // 无映射：', direct_start)
-        code = 'String ModbusHandler::collectCachedPollData() const {' + braced_block(handler, 'String ModbusHandler::collectCachedPollData() const') + '}\n'
+        code = handler[handler.index('class RecursiveSemaphoreGuard {'):handler.index('static bool fitTransactionPolicyToBudget(')]
+        code += handler[handler.index('bool ModbusHandler::_deadlineReached('):handler.index('ModbusHandler::~ModbusHandler(')]
+        code += 'String ModbusHandler::collectCachedPollData() const {' + braced_block(handler, 'String ModbusHandler::collectCachedPollData() const') + '}\n'
         code += 'String mappedReport(const PollTask& task, const OneShotResult& result, bool emitCallback, const std::function<void(uint8_t,const String&)>& dataCallback) {\n' + handler[start:end] + '\nreturn "[]"; }\n'
         code += 'void directReport(JsonObject t, const OneShotResult& readResult, JsonArray resultArr) {\n' + manager[direct_start:direct_end] + '\n}\n'
         (directory/'production_modbus_mapping.inc').write_text(code, encoding='utf-8')
@@ -46,5 +53,6 @@ class ModbusRegisterMappingTests(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
 
 
-for _mode in ('legacy', 'unsigned', 'signed', 'float', 'orders', 'invalid', 'short', 'zero', 'format', 'parser', 'outputs'):
+for _mode in ('legacy', 'unsigned', 'signed', 'float', 'orders', 'invalid', 'short', 'zero', 'format', 'parser', 'outputs', 'recovery',
+              'wide', 'wideinvalid', 'wideformat', 'wideparser'):
     setattr(ModbusRegisterMappingTests, 'test_' + _mode, lambda self, mode=_mode: self.check(mode))

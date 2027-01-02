@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from test.unit.screen_panel_fixture import scene_types
 
 ROOT = Path(os.environ.get("FASTBEE_TEST_ROOT", next(
     path for path in Path(__file__).resolve().parents if (path / "platformio.ini").is_file())))
@@ -22,9 +23,72 @@ from test_sensor_publication import definition
 
 SIGNATURES = (
     ("void appendPanelClock(", 4),
-    ("void ScreenPanelManager::appendCapabilities(", 33),
+    ("void ScreenPanelManager::appendCapabilities(", 42),
     ("void ScreenPanelManager::appendApplication(", 13),
-    ("void ScreenPanelManager::appendState(", 69),
+    ("void ScreenPanelManager::appendState(", 70),
+)
+
+# Extend the frozen serializer with the new optional display capabilities.
+DISPLAY_CAPABILITIES = (
+    '    out["canvas"] = true;',
+    '''    out["canvas"] = true;
+    out["palette"] = FASTBEE_ENABLE_SCREEN_UI != 0;
+    out["photo"] = FASTBEE_SCREEN_DESKTOP_EDIT != 0;
+#if FASTBEE_SCREEN_DESKTOP_EDIT
+    out["photoWidth"] = panelPhotoWidth();
+#endif
+    out["desktopEdit"] = FASTBEE_SCREEN_DESKTOP_EDIT != 0;
+#if FASTBEE_ENABLE_VOICE_CHAT
+    out["voiceChatCompiled"] = true;
+#endif
+    out["pixelArt"] = FASTBEE_ENABLE_SCREEN_UI != 0;''')
+
+# Permit only these exact additions in the source-shape check.
+CAPABILITY_EDITS = (
+    DISPLAY_CAPABILITIES,
+    ('    if (actionCapabilities.brightness) systemActions.add("brightness");',
+     '''#if FASTBEE_JC_V3_APP
+    if (actionCapabilities.displayReady && actionCapabilities.touchReady) systemActions.add("jc-snapshot");
+#endif
+    if (actionCapabilities.brightness) systemActions.add("brightness");'''),
+    ('    out["brightnessContinuous"] = actionCapabilities.brightnessContinuous;',
+     '''    out["brightnessContinuous"] = actionCapabilities.brightnessContinuous;
+#if FASTBEE_BOARD_OSPTEK_4PRO
+    out["brightnessSoftware"] = true;
+#endif'''),
+    ('    out["templates"] = true;',
+     '''    out["templates"] = true;
+#if (FASTBEE_BOARD_OSPTEK_4PRO || FASTBEE_RGB_REQUIRE_BOUNCE) && FASTBEE_ENABLE_SCREEN_UI && FASTBEE_ENABLE_MODBUS && FASTBEE_ENABLE_REMOTE_RESOURCES
+#if FASTBEE_ENABLE_AUDIO && FASTBEE_ENABLE_VOICE_CHAT
+    out["fourPageTemplate"] = "voice";
+#else
+    out["fourPageTemplate"] = "status";
+#endif
+#endif'''),
+    ('    out["touchBeep"] = actionCapabilities.buzzer;',
+     '    const bool touchFeedback = supportsTouchFeedback(actionCapabilities);\n'
+     '    out["touchBeep"] = touchFeedback;'),
+    ('    if (!actionCapabilities.restart) disabledReasons["systemRestart"] = interactionReason;',
+     '''#if FASTBEE_ENABLE_AUDIO
+    if (!touchFeedback) FastBee::setFixedJsonField(disabledReasons, "touchBeep",
+        interactionReason.isEmpty() ? String("请在功能配置中检查音频提示音的启用和资源状态") : interactionReason);
+#endif
+    if (!actionCapabilities.restart) disabledReasons["systemRestart"] = interactionReason;'''),
+    ('    if (actionCapabilities.buzzer) systemActions.add("touch-beep");',
+     '''    if (touchFeedback) systemActions.add("touch-beep");
+#if (FASTBEE_BOARD_OSPTEK_4PRO || FASTBEE_JC_V3_APP) && FASTBEE_ENABLE_AUDIO
+    if (actionCapabilities.displayReady && actionCapabilities.touchReady &&
+        FastBee::AudioService::instance().enabled()) systemActions.add("volume");
+#endif
+#if FASTBEE_ENABLE_AUDIO
+    if (actionCapabilities.displayReady && actionCapabilities.touchReady &&
+        FastBee::AudioService::instance().acceptsTones()) systemActions.add("local-audio");
+#endif
+#if FASTBEE_ENABLE_VOICE_CHAT
+    if (actionCapabilities.displayReady && actionCapabilities.touchReady &&
+        FastBee::RuntimeFeatureManager::instance().shouldEnable("voiceChat") &&
+        FastBee::AudioService::instance().enabled()) systemActions.add("voice-chat");
+#endif'''),
 )
 
 
@@ -52,10 +116,22 @@ class ScreenResponseFixedJsonTests(unittest.TestCase):
         folder = Path(cls.temp.name)
         source = (ROOT / "src/core/ScreenPanelManager.cpp").read_text(encoding="utf-8")
         oracle = (CPP / "screen_response_oracle.inc").read_text(encoding="utf-8")
-        actual = []
+        actual = ["inline unsigned panelPhotoWidth() { return 180; }", definition(source, "static bool supportsTouchFeedback(")]
         for signature, count in SIGNATURES:
             current = definition(source, signature)
             original = definition(oracle, signature)
+            if signature == "void ScreenPanelManager::appendCapabilities(":
+                for before, after in CAPABILITY_EDITS:
+                    if original.count(before) != 1:
+                        raise AssertionError("Frozen touch-feedback anchor changed: " + before)
+                    original = original.replace(before, after)
+            if signature == "void ScreenPanelManager::appendState(":
+                before = '            state["condition"] = JsonString(card.weatherCondition);'
+                if original.count(before) != 1:
+                    raise AssertionError("Frozen weather anchor changed")
+                original = original.replace(before, before + '''
+            if (card.weatherDescription[0])
+                state["description"] = JsonString(card.weatherDescription);''')
             reversed_body, replacements = re.subn(
                 r'FastBee::setFixedJsonField\((clock|out|disabledReasons|state|item|seriesItem), "([^"]+)", ([\s\S]*?)\);',
                 lambda m: m[1] + '["' + m[2] + '"] = ' + m[3] + ';', current)
@@ -64,11 +140,12 @@ class ScreenResponseFixedJsonTests(unittest.TestCase):
             actual.append(current)
         (folder / "screen_response_actual.inc").write_text("\n\n".join(actual), encoding="utf-8")
         original = oracle.replace("ScreenPanelManager::", "OracleScreenPanelManager::")
+        original = original.replace(*DISPLAY_CAPABILITIES)
         original = original.replace("appendPanelClock(", "appendPanelClockOracle(")
         (folder / "screen_response_original.inc").write_text(original, encoding="utf-8")
         header = (ROOT / "include/core/ScreenPanelManager.h").read_text(encoding="utf-8")
-        types = header[header.index("enum class ScreenCardKind"):header.index("struct ScreenPanelSnapshotCache;")]
-        poison = "std::array<ScreenPanelCardSnapshot, MAX_CARDS> cards{};"
+        types = scene_types(header)
+        poison = "ScreenPanelSlice<ScreenPanelCardSnapshot, MAX_CARDS> cards{};"
         if types.count(poison) != 1:
             raise AssertionError("Snapshot ownership seam changed")
         types = types.replace(poison, poison +
@@ -85,12 +162,18 @@ class ScreenResponseFixedJsonTests(unittest.TestCase):
         cls.env = dict(os.environ)
         cls.env["PATH"] = str(Path(compiler).parent) + os.pathsep + cls.env.get("PATH", "")
         cls.binaries = {}
-        for screen_ui in (0, 1):
-            binary = folder / ("screen-" + str(screen_ui) + ".exe")
+        cls.audio_binaries = {}
+        for screen_ui, audio, osptek, jc in ((0, 0, 0, 0), (1, 0, 0, 0), (1, 1, 0, 0),
+                                             (1, 1, 1, 0), (1, 1, 0, 1)):
+            binary = folder / f"screen-{screen_ui}-audio-{audio}-osptek-{osptek}-jc-{jc}.exe"
             command = [compiler, "-std=c++17", "-Wall", "-Wextra", "-Werror",
                 "-DARDUINOJSON_ENABLE_ARDUINO_STRING=0", "-DARDUINOJSON_ENABLE_STD_STRING=1",
                 "-DARDUINOJSON_ENABLE_ARDUINO_STREAM=0",
                 "-DFASTBEE_ENABLE_SCREEN_UI=" + str(screen_ui),
+                "-DFASTBEE_SCREEN_DESKTOP_EDIT=" + str(int(osptek or jc)),
+                "-DFASTBEE_ENABLE_AUDIO=" + str(audio),
+                "-DFASTBEE_BOARD_OSPTEK_4PRO=" + str(osptek),
+                "-DFASTBEE_JC_V3_APP=" + str(jc),
                 "-DFASTBEE_ENABLE_MODBUS=" + str(screen_ui),
                 "-I" + str(folder), "-I" + str(CPP), "-I" + str(ROOT / "test/unit/cpp"),
                 "-I" + str(SUPPORT / "test/mocks"), "-I" + str(ROOT / "include"),
@@ -101,7 +184,18 @@ class ScreenResponseFixedJsonTests(unittest.TestCase):
                 errors="replace", timeout=120, env=cls.env)
             if built.returncode:
                 raise AssertionError(built.stdout + built.stderr)
-            cls.binaries[screen_ui] = binary
+            if audio:
+                cls.audio_binaries[(osptek, jc)] = binary
+            else:
+                cls.binaries[screen_ui] = binary
+
+    def test_audio_touch_feedback(self):
+        for (osptek, jc), binary in self.audio_binaries.items():
+            with self.subTest(osptek=osptek, jc=jc):
+                run = subprocess.run([str(binary), "audio"], capture_output=True,
+                    text=True, encoding="utf-8", errors="replace", timeout=180, env=self.env)
+                self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+                self.assertIn("PASS audio scenarios=32", run.stdout)
 
     @classmethod
     def check_inputs(cls):

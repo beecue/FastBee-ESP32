@@ -171,6 +171,8 @@ private:
     uint32_t      consecutiveLowMemCount;  // 连续低内存计数
     uint32_t      consecutiveFragmentationCriticalCount;  // sustained fragmentation counter
     bool          running;
+    uint8_t       lastFullStackLogFlags = 0;  // D6 本次门控的串口结果，下一次采样前保留
+    static constexpr uint8_t FULL_STACK_SKIPPED = 16;
     
     // 内存阈值（根据 DRAM 总量动态计算）
     uint32_t criticalThreshold;

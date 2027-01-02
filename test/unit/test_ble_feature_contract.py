@@ -35,14 +35,16 @@ class BleFeatureContractTests(unittest.TestCase):
             FRAMEWORK,
             'if (FastBee::RuntimeFeatureManager::instance().shouldEnable("ble"))',
         )
-        self.assertIn("bleProvisioner.reset(new BLEProvisioner(network.get()))", block)
-        self.assertIn("webConfig->setBLEProvisioner(bleProvisioner.get())", block)
-        self.assertIn("bleProvisioner->begin(false)", block)
+        self.assertIn("bleProvisioner.reset(new (std::nothrow) BLEProvisioner(network.get()))", block)
+        ready = braced_block(block, 'if (bleProvisioner)')
+        self.assertIn("webConfig->setBLEProvisioner(bleProvisioner.get())", ready)
+        self.assertIn('setRuntimeDisabled("ble", "no-memory")', block)
+        self.assertNotIn("bleProvisioner->begin(", block)
 
         gate = FRAMEWORK.index(
             'if (FastBee::RuntimeFeatureManager::instance().shouldEnable("ble"))'
         )
-        allocation = FRAMEWORK.index("bleProvisioner.reset(new BLEProvisioner", gate)
+        allocation = FRAMEWORK.index("bleProvisioner.reset(new (std::nothrow) BLEProvisioner", gate)
         self.assertLess(gate, allocation)
 
     def test_api_start_is_gated_but_stop_remains_available_for_cleanup(self):
@@ -55,7 +57,11 @@ class BleFeatureContractTests(unittest.TestCase):
             "void ProvisionRouteHandler::handleBleProvisionStop(",
         )
         self.assertIn('shouldEnable("ble")', start)
-        self.assertLess(start.index('shouldEnable("ble")'), start.index("bleProvisioner->begin(true)"))
+        for gate in ('requireAuth(request)', 'requireSameOrigin(request)', 'WiFi.softAPIP()', 'shouldEnable("ble")'):
+            self.assertLess(start.index(gate), start.index("bleProvisioner->begin(true, code)"))
+        self.assertIn('addHeader("Cache-Control", "no-store")', start)
+        self.assertNotIn('LOG_', start)
+        self.assertIn('requireSameOrigin(request)', stop)
         self.assertIn("bleProvisioner->stop()", stop)
         self.assertNotIn('shouldEnable("ble")', stop)
 

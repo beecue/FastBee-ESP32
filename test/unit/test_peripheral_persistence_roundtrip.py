@@ -68,8 +68,40 @@ class PeripheralPersistenceRoundtripTests(unittest.TestCase):
         source = source_path.read_text(encoding="utf-8")
         baseline = baseline_path.read_text(encoding="utf-8").strip()
         drafted = scalar_draft(baseline)
-        # Preserve the original 144-site oracle file. The only reviewed schema
-        # extension below is independently spelled out for RTC boot policy.
+        # Keep the 144-site oracle frozen. Spell out the optional board CS
+        # separately for the reference and fixed serializers, as for RTC below.
+        anchor = '        params["controlTouchIntMask"] = display.controlTouchIntMask;'
+        fixed = '        FastBee::setFixedJsonField(params, "controlTouchIntMask", display.controlTouchIntMask);'
+        if baseline.count(anchor) != 1 or drafted.count(fixed) != 1:
+            raise AssertionError("Control mask oracle marker changed")
+        baseline = baseline.replace(anchor, anchor +
+            '\n        if (display.controlCsMask) params["controlCsMask"] = display.controlCsMask;')
+        drafted = drafted.replace(fixed, fixed +
+            '\n        if (display.controlCsMask) FastBee::setFixedJsonField(params, "controlCsMask", display.controlCsMask);')
+        # Keep the old scalar oracle intact. Pin the guarded UART extension
+        # including the disabled fallback for readers without frame support.
+        parity = '        FastBee::setFixedJsonField(params, "parity", config.params.uart.parity);'
+        if drafted.count(parity) != 1:
+            raise AssertionError("UART parity serializer marker changed")
+        drafted = drafted.replace(parity, parity + """
+#if FASTBEE_ENABLE_UART_FRAMES
+        if (config.params.uart.frame.mode) {
+            // Legacy readers must never boot this binding as an active raw UART.
+            FastBee::setFixedJsonField(obj, "enabled", false);
+            FastBee::setFixedJsonField(params, "frameEnabled", config.enabled);
+            FastBee::UartFrames::writeParams(params, config.params.uart.frame);
+        }
+#endif""", 1)
+        # XPT2046 is a separate S3-only extension. Keep legacy scalar counts frozen.
+        touch = '        FastBee::setFixedJsonField(namedPins, "touchRst", display.touchRst);'
+        if drafted.count(touch) != 1:
+            raise AssertionError("Display named pin marker changed")
+        fields = ('touchCs', 'touchMiso', 'touchSwapXY', 'touchXMin', 'touchXMax', 'touchYMin', 'touchYMax')
+        extra = '\n#if FASTBEE_ENABLE_SCREEN_UI && CHIP_IS_ESP32S3 && !FASTBEE_BOARD_OSPTEK_4PRO\n        if (display.usesXpt2046()) {\n'
+        for field in fields:
+            group = "namedPins" if field in ('touchCs', 'touchMiso') else 'params'
+            extra += f'            FastBee::setFixedJsonField({group}, "{field}", display.{field});\n'
+        drafted = drafted.replace(touch, touch + extra + "        }\n#endif")
         marker = '        params["trickleCharge"] = config.params.ds1302.trickleCharge;'
         extra = '\n        params["bootSeed"] = config.params.ds1302.bootSeed;\n' + \
             '        if (config.params.ds1302.utcOffsetMinutes != INT16_MIN)\n' + \
@@ -83,6 +115,18 @@ class PeripheralPersistenceRoundtripTests(unittest.TestCase):
         if drafted.count(fixed_marker) != 1:
             raise AssertionError("RTC fixed serializer marker changed")
         drafted = drafted.replace(fixed_marker, fixed_marker + delegated)
+        # Preserve every original scalar call. The camera-only branch is
+        # independently checked by the enabled-profile import harness.
+        anchor = '    JsonObject params = obj["params"].to<JsonObject>();'
+        if drafted.count(anchor) != 1:
+            raise AssertionError("Peripheral params marker changed")
+        drafted = drafted.replace(anchor, anchor + """
+#if FASTBEE_ENABLE_CAMERA
+    if (config.type == PeripheralType::CAMERA) {
+        FastBee::Camera::serializeInstance(params, config);
+        return;
+    }
+#endif""")
         current = definition(source, "void serializePersistedPeripheral(")
         if current != drafted:
             raise AssertionError("Production serializer changed beyond the reviewed scalar draft; review the frozen oracle")
@@ -135,6 +179,9 @@ class PeripheralPersistenceRoundtripTests(unittest.TestCase):
                    "-DARDUINOJSON_ENABLE_ARDUINO_STREAM=0",
                    *["-I" + str(path) for path in includes], str(translation_unit),
                    str(ROOT / "src/network/FixedJsonField.cpp"), "-o", str(cls.binary)]
+        cls.unsupported = temporary / ("unsupported.exe" if os.name == "nt" else "unsupported")
+        cls.unsupported_command = ["-DCONFIG_IDF_TARGET_ESP32C3=1" if arg == "-DCONFIG_IDF_TARGET_ESP32S3=1"
+                                   else arg for arg in command[:-2]] + ["-DFASTBEE_ENABLE_SCREEN_UI=0", "-o", str(cls.unsupported)]
         built = subprocess.run(command, capture_output=True, text=True, encoding="utf-8",
                                errors="replace", timeout=120, env=cls.environment)
         if built.returncode:
@@ -146,6 +193,14 @@ class PeripheralPersistenceRoundtripTests(unittest.TestCase):
         if after != cls.hashes:
             raise AssertionError("Persistence verification inputs changed during the run")
 
+    def test_unsupported_display_preserves_original_graph(self):
+        built = subprocess.run(self.unsupported_command, capture_output=True, text=True,
+                               encoding="utf-8", errors="replace", timeout=120, env=self.environment)
+        self.assertEqual(0, built.returncode, built.stdout + built.stderr)
+        result = subprocess.run([str(self.unsupported), "display-downgrade"], capture_output=True,
+                                text=True, timeout=30, env=self.environment)
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+
     def check(self, mode):
         result = subprocess.run([str(self.binary), mode], capture_output=True, text=True,
                                 encoding="utf-8", errors="replace", timeout=90, env=self.environment)
@@ -153,7 +208,7 @@ class PeripheralPersistenceRoundtripTests(unittest.TestCase):
         self.assertIn("PASS " + mode, result.stdout)
 
 
-for _mode in ("serializer-values", "serializer-oom", "save-load", "save-faults", "save-oom", "load-faults", "rtc-boot-parser"):
+for _mode in ("serializer-values", "serializer-oom", "save-load", "save-faults", "save-oom", "load-faults", "downgrade", "rtc-boot-parser"):
     setattr(PeripheralPersistenceRoundtripTests, "test_" + _mode.replace("-", "_"),
             lambda self, mode=_mode: self.check(mode))
 

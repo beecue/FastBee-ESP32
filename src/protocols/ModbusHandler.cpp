@@ -4,7 +4,7 @@
  * @copyright: FastBee All rights reserved.
  * @date: 2025-12-02 17:31:03
  *
- * Slave模式: 被动响应，支持功能码 0x01-0x06, 0x0F, 0x10
+ * Slave模式: 被动响应，仅开放只读功能码 0x01-0x04
  * Master模式: 阻塞式一次性读写操作，由 PeriphExec POLL_TRIGGER 调度执行
  * 支持异常响应: ILLEGAL_FUNCTION, ILLEGAL_DATA_ADDRESS, ILLEGAL_DATA_VALUE
  */
@@ -21,6 +21,15 @@
 #include <algorithm>
 #include <atomic>
 #include <esp_timer.h>
+#if FASTBEE_MODBUS_SLAVE_ENABLE
+#include "core/PeriphExecManager.h"
+#include "core/RuntimeFeatureManager.h"
+#include <cerrno>
+#include <cstdlib>
+#if defined(ARDUINO_ARCH_ESP32) || defined(ESP_PLATFORM)
+#include <driver/uart.h>
+#endif
+#endif
 #if defined(ARDUINO_ARCH_ESP32)
 #include <esp_system.h>
 #endif
@@ -169,12 +178,6 @@ ModbusHandler::ModbusHandler()
       _totalPollCount(0), _successPollCount(0), _failedPollCount(0), _timeoutPollCount(0), 
       _lastPollTime(0), _lastStatusHash(0),
       _slaveBackoffSkips(0), _slaveBackoffEvictions(0) {
-#if FASTBEE_MODBUS_SLAVE_ENABLE
-    memset(holdingRegisters, 0, sizeof(holdingRegisters));
-    memset(inputRegisters, 0, sizeof(inputRegisters));
-    memset(coils, 0, sizeof(coils));
-    memset(discreteInputs, 0, sizeof(discreteInputs));
-#endif
     memset(_slaveBackoff, 0, sizeof(_slaveBackoff));
     
     // 创建二值信号量（用于 OneShot 操作同步）
@@ -331,6 +334,8 @@ void ModbusHandler::_recordSlaveOutcome(uint8_t slaveAddress, OneShotError error
     const uint32_t backoffMs = _computeSlaveBackoffMs(
         slaveAddress, state->backoffLevel, error);
     state->cooldownUntil = now + backoffMs;
+    // Zero is the inactive sentinel. Preserve isolation across millis() wrap.
+    if (!state->cooldownUntil) state->cooldownUntil = UINT32_MAX;
     LOG_WARNINGF(
         "[Modbus] Slave %u failure=%u consecutive=%u; backoff=%lums level=%u",
         static_cast<unsigned>(slaveAddress), static_cast<unsigned>(error),
@@ -356,6 +361,23 @@ ModbusHandler::~ModbusHandler() {
 bool ModbusHandler::begin(const ModbusConfig& cfg) {
     MotorBusGuard lock(_oneShotSemaphore);
     if (!lock.held) return false;
+#if FASTBEE_MODBUS_SLAVE_ENABLE
+    // Replacements must drain through the manager, including master -> master.
+    if (isInitialized) return false;
+#endif
+    if (cfg.mode != MODBUS_MASTER) {
+#if FASTBEE_MODBUS_SLAVE_ENABLE
+        if (cfg.mode != MODBUS_SLAVE || !_protocolUart.owns() ||
+            cfg.slaveAddress < 1 || cfg.slaveAddress > 247 ||
+            cfg.dePin != 255 || cfg.baudRate < 9600 || cfg.baudRate > 115200 ||
+            !FastBee::RtuSlave::validSource(cfg.slaveSourceRef.c_str(), cfg.slaveSourceRef.length()) ||
+            !FastBee::RuntimeFeatureManager::instance().shouldEnable("modbus") ||
+            !FastBee::RuntimeFeatureManager::instance().shouldEnable("modbusSlave")) return false;
+#else
+        return false;
+#endif
+    }
+    if (isInitialized && (cfg.mode != config.mode || cfg.mode != MODBUS_MASTER)) return false;
     const bool hadLease = _uartLease.owned();
     if (!_uartLease.acquire(FastBee::serviceUartPort(CHIP_UART_COUNT), FastBee::ResourceConsumerRole::Modbus)) {
         LOG_ERROR("Modbus: UART_RESOURCE_BUSY; no pins or serial changed");
@@ -365,6 +387,19 @@ bool ModbusHandler::begin(const ModbusConfig& cfg) {
     if (isInitialized) invalidatePollObservations();
     invalidateCoilDelayTasksLocked("CONFIGURATION_REPLACED");
     this->config = cfg;
+#if FASTBEE_MODBUS_SLAVE_ENABLE
+    _slaveReceiver.reset();
+    if (config.mode == MODBUS_SLAVE) {
+        _slaveFault.store(SlaveFault::None);
+        if (config.slaveSourceRef != cfg.slaveSourceRef) {
+            if (!hadLease) _uartLease.releaseAfterStop();
+            return false;
+        }
+        config.master.taskCount = 0;
+        config.master.deviceCount = 0;
+        config.transferType = 0;
+    }
+#endif
     sanitizeConfig(this->config);
     memset(_slaveBackoff, 0, sizeof(_slaveBackoff));
     _slaveBackoffSkips = 0;
@@ -520,7 +555,8 @@ void ModbusHandler::sanitizeConfig(ModbusConfig& config) {
 
 bool ModbusHandler::begin(const String& configPath) {
     if (!loadConfigFromFile(configPath)) {
-        LOG_WARNING("Modbus: Failed to load config from file, using defaults");
+        LOG_WARNING("Modbus: Rejected unreadable or incompatible master config");
+        return false;
     }
     
     return begin(config);
@@ -530,6 +566,9 @@ void ModbusHandler::end() {
     {
     MotorBusGuard lock(_oneShotSemaphore);
     if (!lock.held) return;
+#if FASTBEE_MODBUS_SLAVE_ENABLE
+    _slaveReceiver.reset();
+#endif
     invalidateCoilDelayTasksLocked("HANDLER_STOPPED");
     _motorTravel.reset();
     if (isInitialized) {
@@ -541,6 +580,9 @@ void ModbusHandler::end() {
         if (modbusSerial) modbusSerial->end();
         _uartLease.releaseAfterStop();
     }
+#if FASTBEE_MODBUS_SLAVE_ENABLE
+    _protocolUart.release();
+#endif
     }
     retireOrdinaryDelayWork(); // No bus lock held across PM finalization.
 }
@@ -550,6 +592,9 @@ void ModbusHandler::end() {
 bool ModbusHandler::loadConfigFromFile(const String& configPath) {
     MotorBusGuard lock(_oneShotSemaphore);
     if (!lock.held) return false;
+#if FASTBEE_MODBUS_SLAVE_ENABLE
+    if (isInitialized) return false;
+#endif
     _motorTravel.reset();
     String actualPath = configPath.isEmpty() ? config.configFile : configPath;
     
@@ -576,6 +621,11 @@ bool ModbusHandler::loadConfigFromFile(const String& configPath) {
         return false;
     }
     
+    // Replace roles through ProtocolManager only. The legacy flat-file
+    // loader cannot authorize an extra server or retarget a running lease.
+    if (config.mode != MODBUS_MASTER || doc.containsKey("modbusRtu") ||
+        (doc.containsKey("enabled") && (!doc["enabled"].is<bool>() || !doc["enabled"].as<bool>())) ||
+        (doc.containsKey("mode") && doc["mode"] != "master")) return false;
     if (isInitialized) invalidatePollObservations();
     invalidateCoilDelayTasksLocked("CONFIGURATION_LOADED");
     if (doc.containsKey("slaveAddress"))
@@ -594,12 +644,6 @@ bool ModbusHandler::loadConfigFromFile(const String& configPath) {
         config.interFrameDelay = doc["interFrameDelay"].as<uint16_t>();
     if (doc.containsKey("configFile"))
         config.configFile = doc["configFile"].as<String>();
-    
-    // 解析工作模式
-    if (doc.containsKey("mode")) {
-        String modeStr = doc["mode"].as<String>();
-        config.mode = (modeStr == "master") ? MODBUS_MASTER : MODBUS_SLAVE;
-    }
     
     // 解析传输类型
     if (doc.containsKey("transferType")) {
@@ -857,7 +901,10 @@ bool ModbusHandler::initializeSerial() {
         return false;
     }
     modbusSerial->end();
-    
+#if FASTBEE_MODBUS_SLAVE_ENABLE && (defined(ARDUINO_ARCH_ESP32) || defined(ESP_PLATFORM))
+    // uart_tx_chars is valid only with the driver TX ring disabled.
+    if (config.mode == MODBUS_SLAVE) modbusSerial->setTxBufferSize(0);
+#endif
     modbusSerial->begin(config.baudRate, SERIAL_8N1, config.rxPin, config.txPin);
     if (!*modbusSerial) {
         LOG_ERROR("Modbus: UART driver initialization failed");
@@ -911,47 +958,137 @@ void ModbusHandler::handle() {
 // ============ Slave模式主循环 ============
 
 #if FASTBEE_MODBUS_SLAVE_ENABLE
-
-void ModbusHandler::handleSlave() {
-    while (modbusSerial->available()) {
-        static uint8_t buffer[256];
-        static uint8_t index = 0;
-        static unsigned long slaveLastByteTime = 0;
-        
-        uint8_t byte = modbusSerial->read();
-        unsigned long currentTime = millis();
-        
-        // 帧超时检测（3.5字符时间）
-        if (index > 0 &&
-            (currentTime - slaveLastByteTime) > modbusRtuFrameGapMs(config.baudRate)) {
-            index = 0;
-        }
-        
-        slaveLastByteTime = currentTime;
-        
-        if (index < sizeof(buffer)) {
-            buffer[index++] = byte;
-            
-            if (index >= 6) { // 最小Modbus帧长度
-                if (validateFrame(buffer, index)) {
-                    processModbusFrame(buffer, index);
-                    index = 0;
-                } else if (index >= sizeof(buffer)) {
-                    index = 0;
-                }
-            }
-        } else {
-            index = 0;
-        }
-    }
+bool ModbusHandler::canLeaveMaster() const {
+    if (config.mode != MODBUS_MASTER) return true;
+    if (!_oneShotSemaphore || xSemaphoreTake(_oneShotSemaphore, 0) != pdTRUE) return false;
+    const auto unresolved = [](const CoilDelayTask& task) {
+        return task.phase == CoilDelayTask::Phase::Pending ||
+               task.phase == CoilDelayTask::Phase::ResultUnknown;
+    };
+    bool ready = true;
+    for (const auto& task : coilDelayTasks) if (unresolved(task)) ready = false;
+    for (const auto& task : ordinaryCoilDelayTasks)
+        if (task.running || unresolved(task)) ready = false;
+    xSemaphoreGive(_oneShotSemaphore);
+    return ready;
 }
 
-#endif // FASTBEE_MODBUS_SLAVE_ENABLE (handleSlave)
+FastBee::RtuSlave::Sample ModbusHandler::readSlaveSample() const {
+    using namespace FastBee::RtuSlave;
+    Sample sample;
+    ObservationSnapshot observation;
+    if (!PeriphExecManager::getInstance().getObservation(config.slaveSourceRef, observation))
+        return sample;
+    const int64_t nowUs = esp_timer_get_time();
+    uint64_t age = UINT64_MAX;
+    if (nowUs >= 0 && observation.sampledAtMs <= uint64_t(nowUs) / 1000) {
+        age = uint64_t(nowUs) / 1000 - observation.sampledAtMs;
+        sample.ageMs = age >= UINT32_MAX ? UINT32_MAX - 1 : static_cast<uint32_t>(age);
+    }
+    if (observation.sourceRef != config.slaveSourceRef ||
+        observation.quality == ObservationQuality::ERROR) sample.quality = Quality::Fault;
+    // invalidateObservation marks the binding invalid when taking a source offline.
+    else if (observation.quality == ObservationQuality::OFFLINE) sample.quality = Quality::Offline;
+    else if (!observation.bindingValid) sample.quality = Quality::Fault;
+    else if (observation.quality == ObservationQuality::UNKNOWN) sample.quality = Quality::Unknown;
+    // getObservation includes the last millisecond. Compare before wire saturation.
+    else if (observation.stale || observation.quality == ObservationQuality::STALE ||
+             age > (observation.maxAgeMs ? observation.maxAgeMs :
+                    PeriphExecManager::SENSOR_CACHE_TTL_MS)) sample.quality = Quality::Stale;
+    else if (observation.quality != ObservationQuality::GOOD || !observation.hasValue ||
+             observation.valueType != "number" || !observation.error.isEmpty() ||
+             observation.value.length() > 48 || observation.value.isEmpty() ||
+             observation.value.length() != std::strlen(observation.value.c_str())) {
+        sample.quality = Quality::Fault;
+    } else {
+        char* end = nullptr;
+        errno = 0;
+        const float value = std::strtof(observation.value.c_str(), &end);
+        if (errno == ERANGE || !end || *end || !std::isfinite(value)) sample.quality = Quality::Fault;
+        else {
+            sample.quality = Quality::Good;
+            sample.value = value;
+        }
+    }
+    return sample;
+}
+
+void ModbusHandler::appendSlaveStatus(JsonObject out) const {
+    if (!isInitialized || config.mode != MODBUS_SLAVE) return;
+    const auto sample = readSlaveSample();
+    out["readOnly"] = true;
+    const auto fault = _slaveFault.load();
+    out["transport"] = fault == SlaveFault::None ? "ready" :
+        fault == SlaveFault::Transmit ? "tx-unknown" :
+        fault == SlaveFault::Receive ? "rx-failed" : "unavailable";
+    out["address"] = config.slaveAddress;
+    out["sourceRef"] = config.slaveSourceRef;
+    out["quality"] = static_cast<uint16_t>(sample.quality);
+    if (sample.ageMs != UINT32_MAX) out["ageMs"] = sample.ageMs;
+    if (sample.quality == FastBee::RtuSlave::Quality::Good) out["value"] = sample.value;
+}
+
+void ModbusHandler::handleSlave() {
+    // Only ProtocolManager's loop lease owns RX. A worker cannot originate a
+    // transaction while this instance is a slave. Never dispatch to rules.
+    if (_slaveFault.load() != SlaveFault::None) return;
+    if (!modbusSerial || !*modbusSerial || !_uartLease.owned() || !_protocolUart.owns()) {
+        _slaveReceiver.reset();
+        _slaveFault.store(SlaveFault::Unavailable);
+        return;
+    }
+    // A busy bus cannot monopolize the loop. Coalesced frames fail closed.
+    size_t budget = 128;
+    while (budget-- && modbusSerial->available() > 0) {
+        const int next = modbusSerial->read();
+        if (next < 0) {
+            _slaveReceiver.reset();
+            _slaveFault.store(SlaveFault::Receive);
+            return;
+        }
+        _slaveReceiver.push(static_cast<uint8_t>(next), micros());
+    }
+    if (modbusSerial->available() || !_slaveReceiver.complete(micros(), config.baudRate)) return;
+    FastBee::RtuSlave::Reply reply;
+    if (!_slaveReceiver.invalid) {
+        FastBee::RtuSlave::respond(_slaveReceiver.bytes, _slaveReceiver.length, config.slaveAddress,
+            [this]() { return readSlaveSample(); }, reply);
+    }
+    _slaveReceiver.reset();
+    // If a new request arrived during the bounded snapshot lookup, skip
+    // this response. Do not drive the bus over the master's next frame.
+    if (!*modbusSerial || !_uartLease.owned() || !_protocolUart.owns()) {
+        _slaveFault.store(SlaveFault::Unavailable);
+        return;
+    }
+    if (!reply.length || modbusSerial->available() ||
+        !FastBee::RuntimeFeatureManager::instance().shouldEnable("modbus") ||
+        !FastBee::RuntimeFeatureManager::instance().shouldEnable("modbusSlave")) return;
+    setTransmitMode(true);
+    bool complete = false;
+#if defined(ARDUINO_ARCH_ESP32) || defined(ESP_PLATFORM)
+    // HardwareSerial::write reports the requested length even on failure.
+    // One FIFO submission on the exclusively leased port, never a retry.
+    // 15 bytes at 9600 8N1 take <16 ms. Include scheduling margin.
+    constexpr auto port = static_cast<uart_port_t>(FastBee::serviceUartPort(CHIP_UART_COUNT));
+    complete = FastBee::RtuSlave::transmitOnce(reply,
+        [port](const uint8_t* bytes, size_t length) {
+            return uart_tx_chars(port, reinterpret_cast<const char*>(bytes), length);
+        },
+        [port]() { return uart_wait_tx_done(port, pdMS_TO_TICKS(50)) == ESP_OK; });
+#endif
+    setTransmitMode(false);
+    if (!complete) _slaveFault.store(SlaveFault::Transmit);
+}
+#endif
 
 String ModbusHandler::getStatus() const {
     if (!isInitialized) {
         return "Not initialized";
     }
+#if FASTBEE_MODBUS_SLAVE_ENABLE
+    if (config.mode == MODBUS_SLAVE && !isRunning()) return "transport-error";
+#endif
     
     String mode = (config.mode == MODBUS_MASTER) ? "Master" : "Slave";
     String status = mode + " - Addr:" + String(config.slaveAddress) +
@@ -969,164 +1106,6 @@ String ModbusHandler::getStatus() const {
     
     return status;
 }
-
-#if FASTBEE_MODBUS_SLAVE_ENABLE
-
-// ============ 数据操作 ============
-
-bool ModbusHandler::writeData(uint16_t address, const String& data) {
-    uint16_t length = min(data.length(), static_cast<size_t>(100));
-    
-    for (uint16_t i = 0; i < length; i++) {
-        holdingRegisters[address + i] = data[i];
-    }
-    
-    LOG_INFOF("Modbus: Written %d chars to address %d", length, address);
-    return true;
-}
-
-bool ModbusHandler::writeData(const String& address, const String& data) {
-    uint16_t addr = address.toInt();
-    return writeData(addr, data);
-}
-
-// ============ Modbus 寄存器读写函数 ============
-
-bool ModbusHandler::readCoils(uint16_t startAddr, uint16_t quantity, uint8_t* data) {
-    if (startAddr + quantity > sizeof(coils) * 8) {
-        return false;
-    }
-    
-    memset(data, 0, (quantity + 7) / 8);
-    
-    for (uint16_t i = 0; i < quantity; i++) {
-        uint8_t byteIndex = (startAddr + i) / 8;
-        uint8_t bitIndex = (startAddr + i) % 8;
-        
-        if (coils[byteIndex] & (1 << bitIndex)) {
-            data[i / 8] |= (1 << (i % 8));
-        }
-    }
-    
-    return true;
-}
-
-bool ModbusHandler::readDiscreteInputs(uint16_t startAddr, uint16_t quantity, uint8_t* data) {
-    if (startAddr + quantity > sizeof(discreteInputs) * 8) {
-        return false;
-    }
-    
-    memset(data, 0, (quantity + 7) / 8);
-    
-    for (uint16_t i = 0; i < quantity; i++) {
-        uint8_t byteIndex = (startAddr + i) / 8;
-        uint8_t bitIndex = (startAddr + i) % 8;
-        
-        if (discreteInputs[byteIndex] & (1 << bitIndex)) {
-            data[i / 8] |= (1 << (i % 8));
-        }
-    }
-    
-    return true;
-}
-
-bool ModbusHandler::readHoldingRegisters(uint16_t startAddr, uint16_t quantity, uint16_t* data) {
-    if (startAddr + quantity > sizeof(holdingRegisters) / sizeof(holdingRegisters[0])) {
-        return false;
-    }
-    
-    for (uint16_t i = 0; i < quantity; i++) {
-        if (registerReadCallback) {
-            data[i] = registerReadCallback(startAddr + i);
-        } else {
-            data[i] = holdingRegisters[startAddr + i];
-        }
-    }
-    
-    return true;
-}
-
-bool ModbusHandler::readInputRegisters(uint16_t startAddr, uint16_t quantity, uint16_t* data) {
-    if (startAddr + quantity > sizeof(inputRegisters) / sizeof(inputRegisters[0])) {
-        return false;
-    }
-    
-    for (uint16_t i = 0; i < quantity; i++) {
-        data[i] = inputRegisters[startAddr + i];
-    }
-    
-    return true;
-}
-
-bool ModbusHandler::writeSingleCoil(uint16_t addr, bool value) {
-    if (addr >= sizeof(coils) * 8) {
-        return false;
-    }
-    
-    uint8_t byteIndex = addr / 8;
-    uint8_t bitIndex = addr % 8;
-    
-    if (value) {
-        coils[byteIndex] |= (1 << bitIndex);
-    } else {
-        coils[byteIndex] &= ~(1 << bitIndex);
-    }
-    
-    return true;
-}
-
-bool ModbusHandler::writeSingleRegister(uint16_t addr, uint16_t value) {
-    if (addr >= sizeof(holdingRegisters) / sizeof(holdingRegisters[0])) {
-        return false;
-    }
-    
-    if (registerWriteCallback) {
-        registerWriteCallback(addr, value);
-    } else {
-        holdingRegisters[addr] = value;
-    }
-    
-    return true;
-}
-
-bool ModbusHandler::writeMultipleCoils(uint16_t startAddr, uint16_t quantity, uint8_t* data) {
-    if (startAddr + quantity > sizeof(coils) * 8) {
-        return false;
-    }
-    
-    for (uint16_t i = 0; i < quantity; i++) {
-        uint8_t byteIndex = (startAddr + i) / 8;
-        uint8_t bitIndex = (startAddr + i) % 8;
-        
-        if (data[i / 8] & (1 << (i % 8))) {
-            coils[byteIndex] |= (1 << bitIndex);
-        } else {
-            coils[byteIndex] &= ~(1 << bitIndex);
-        }
-    }
-    
-    return true;
-}
-
-bool ModbusHandler::writeMultipleRegisters(uint16_t startAddr, uint16_t quantity, uint16_t* data) {
-    if (startAddr + quantity > sizeof(holdingRegisters) / sizeof(holdingRegisters[0])) {
-        return false;
-    }
-    
-    for (uint16_t i = 0; i < quantity; i++) {
-        if (registerWriteCallback) {
-            registerWriteCallback(startAddr + i, data[i]);
-        } else {
-            holdingRegisters[startAddr + i] = data[i];
-        }
-    }
-    
-    return true;
-}
-
-// ============ CRC 与帧验证 ============
-
-#endif // FASTBEE_MODBUS_SLAVE_ENABLE (slave register ops)
 
 uint16_t ModbusHandler::calculateCRC(const uint8_t* data, size_t length) {
     uint16_t crc = 0xFFFF;
@@ -1153,307 +1132,10 @@ bool ModbusHandler::validateFrame(const uint8_t* frame, size_t length) {
     return calculatedCRC == receivedCRC;
 }
 
-#if FASTBEE_MODBUS_SLAVE_ENABLE
-
-// ============ 帧处理与响应 ============
-
-void ModbusHandler::sendResponse(const uint8_t* data, uint8_t length) {
-    setTransmitMode(true);
-    modbusSerial->write(data, length);
-    modbusSerial->flush();
-    setTransmitMode(false);
-}
-
-void ModbusHandler::sendExceptionResponse(uint8_t slaveAddr, uint8_t functionCode, uint8_t exceptionCode) {
-    uint8_t response[5];
-    response[0] = slaveAddr;
-    response[1] = functionCode | 0x80;
-    response[2] = exceptionCode;
-    uint16_t crc = calculateCRC(response, 3);
-    response[3] = crc & 0xFF;
-    response[4] = (crc >> 8) & 0xFF;
-    
-    sendResponse(response, 5);
-    LOG_WARNINGF("Modbus: Exception response FC=0x%02X, Ex=0x%02X", functionCode, exceptionCode);
-}
-
-void ModbusHandler::processModbusFrame(const uint8_t* frame, uint8_t length) {
-    uint8_t slaveAddress = frame[0];
-    uint8_t functionCode = frame[1];
-    
-    if (slaveAddress != config.slaveAddress && slaveAddress != 0) {
-        return;
-    }
-    
-    bool isBroadcast = (slaveAddress == 0);
-    
-    LOG_DEBUGF("Modbus: Received frame - Slave: %d, FC: 0x%02X, Len: %d",
-               slaveAddress, functionCode, length);
-    
-    switch (functionCode) {
-        case 0x01: if (!isBroadcast) handleReadCoils(frame, length); break;
-        case 0x02: if (!isBroadcast) handleReadDiscreteInputs(frame, length); break;
-        case 0x03: if (!isBroadcast) handleReadHoldingRegisters(frame, length); break;
-        case 0x04: if (!isBroadcast) handleReadInputRegisters(frame, length); break;
-        case 0x05: handleWriteSingleCoil(frame, length); break;
-        case 0x06: handleWriteSingleRegister(frame, length); break;
-        case 0x0F: handleWriteMultipleCoils(frame, length); break;
-        case 0x10: handleWriteMultipleRegisters(frame, length); break;
-        default:
-            if (!isBroadcast) {
-                sendExceptionResponse(config.slaveAddress, functionCode, MODBUS_EX_ILLEGAL_FUNCTION);
-            }
-            LOG_WARNINGF("Modbus: Unsupported function code 0x%02X", functionCode);
-            break;
-    }
-    
-    if (dataCallback) {
-        String dataStr = "FC:0x" + String(functionCode, HEX);
-        dataCallback(slaveAddress, dataStr);
-    }
-}
-
-// ============ FC handler 通用辅助 ============
-
-bool ModbusHandler::parseSlaveRequest(const uint8_t* frame, uint8_t length, uint8_t fc,
-                                      uint16_t maxAddr, uint16_t maxQty,
-                                      uint16_t& startAddr, uint16_t& quantity) {
-    if (length < 8) {
-        sendExceptionResponse(config.slaveAddress, fc, MODBUS_EX_ILLEGAL_DATA_VALUE);
-        return false;
-    }
-    startAddr = (frame[2] << 8) | frame[3];
-    quantity  = (frame[4] << 8) | frame[5];
-    if (quantity == 0 || quantity > maxQty) {
-        sendExceptionResponse(config.slaveAddress, fc, MODBUS_EX_ILLEGAL_DATA_VALUE);
-        return false;
-    }
-    if (startAddr + quantity > maxAddr) {
-        sendExceptionResponse(config.slaveAddress, fc, MODBUS_EX_ILLEGAL_DATA_ADDRESS);
-        return false;
-    }
-    return true;
-}
-
-void ModbusHandler::sendSlaveReadResponse(uint8_t fc, const uint8_t* data, uint8_t byteCount) {
-    uint8_t response[Protocols::MODBUS_BUFFER_SIZE];
-    response[0] = config.slaveAddress;
-    response[1] = fc;
-    response[2] = byteCount;
-    memcpy(&response[3], data, byteCount);
-    uint8_t respLen = 3 + byteCount;
-    uint16_t crc = calculateCRC(response, respLen);
-    response[respLen]     = crc & 0xFF;
-    response[respLen + 1] = (crc >> 8) & 0xFF;
-    sendResponse(response, respLen + 2);
-}
-
-void ModbusHandler::sendSlaveWriteAck(uint8_t fc, uint16_t startAddr, uint16_t quantity) {
-    uint8_t response[8];
-    response[0] = config.slaveAddress;
-    response[1] = fc;
-    response[2] = (startAddr >> 8) & 0xFF;
-    response[3] = startAddr & 0xFF;
-    response[4] = (quantity >> 8) & 0xFF;
-    response[5] = quantity & 0xFF;
-    uint16_t crc = calculateCRC(response, 6);
-    response[6] = crc & 0xFF;
-    response[7] = (crc >> 8) & 0xFF;
-    sendResponse(response, 8);
-}
-
-// ============ FC 0x01: 读线圈 ============
-
-void ModbusHandler::handleReadCoils(const uint8_t* frame, uint8_t length) {
-    uint16_t startAddr, quantity;
-    if (!parseSlaveRequest(frame, length, 0x01, sizeof(coils) * 8, 2000, startAddr, quantity))
-        return;
-    uint8_t byteCount = (quantity + 7) / 8;
-    uint8_t data[byteCount];
-    if (!readCoils(startAddr, quantity, data)) {
-        sendExceptionResponse(config.slaveAddress, 0x01, MODBUS_EX_SLAVE_DEVICE_FAILURE);
-        return;
-    }
-    sendSlaveReadResponse(0x01, data, byteCount);
-}
-
-// ============ FC 0x02: 读离散输入 ============
-
-void ModbusHandler::handleReadDiscreteInputs(const uint8_t* frame, uint8_t length) {
-    uint16_t startAddr, quantity;
-    if (!parseSlaveRequest(frame, length, 0x02, sizeof(discreteInputs) * 8, 2000, startAddr, quantity))
-        return;
-    uint8_t byteCount = (quantity + 7) / 8;
-    uint8_t data[byteCount];
-    if (!readDiscreteInputs(startAddr, quantity, data)) {
-        sendExceptionResponse(config.slaveAddress, 0x02, MODBUS_EX_SLAVE_DEVICE_FAILURE);
-        return;
-    }
-    sendSlaveReadResponse(0x02, data, byteCount);
-}
-
-// ============ FC 0x03: 读保持寄存器 ============
-
-void ModbusHandler::handleReadHoldingRegisters(const uint8_t* frame, uint8_t length) {
-    uint16_t startAddr, quantity;
-    if (!parseSlaveRequest(frame, length, 0x03,
-            sizeof(holdingRegisters) / sizeof(holdingRegisters[0]), 125, startAddr, quantity))
-        return;
-    uint16_t regData[125];
-    if (!readHoldingRegisters(startAddr, quantity, regData)) {
-        sendExceptionResponse(config.slaveAddress, 0x03, MODBUS_EX_SLAVE_DEVICE_FAILURE);
-        return;
-    }
-    uint8_t byteCount = quantity * 2;
-    uint8_t data[byteCount];
-    for (uint16_t i = 0; i < quantity; i++) {
-        data[i * 2]     = (regData[i] >> 8) & 0xFF;
-        data[i * 2 + 1] = regData[i] & 0xFF;
-    }
-    sendSlaveReadResponse(0x03, data, byteCount);
-}
-
-// ============ FC 0x04: 读输入寄存器 ============
-
-void ModbusHandler::handleReadInputRegisters(const uint8_t* frame, uint8_t length) {
-    uint16_t startAddr, quantity;
-    if (!parseSlaveRequest(frame, length, 0x04,
-            sizeof(inputRegisters) / sizeof(inputRegisters[0]), 125, startAddr, quantity))
-        return;
-    uint16_t regData[125];
-    if (!readInputRegisters(startAddr, quantity, regData)) {
-        sendExceptionResponse(config.slaveAddress, 0x04, MODBUS_EX_SLAVE_DEVICE_FAILURE);
-        return;
-    }
-    uint8_t byteCount = quantity * 2;
-    uint8_t data[byteCount];
-    for (uint16_t i = 0; i < quantity; i++) {
-        data[i * 2]     = (regData[i] >> 8) & 0xFF;
-        data[i * 2 + 1] = regData[i] & 0xFF;
-    }
-    sendSlaveReadResponse(0x04, data, byteCount);
-}
-
-// ============ FC 0x05: 写单个线圈 ============
-
-void ModbusHandler::handleWriteSingleCoil(const uint8_t* frame, uint8_t length) {
-    if (length < 8) {
-        sendExceptionResponse(config.slaveAddress, 0x05, MODBUS_EX_ILLEGAL_DATA_VALUE);
-        return;
-    }
-    uint16_t addr  = (frame[2] << 8) | frame[3];
-    uint16_t value = (frame[4] << 8) | frame[5];
-    if (value != 0xFF00 && value != 0x0000) {
-        sendExceptionResponse(config.slaveAddress, 0x05, MODBUS_EX_ILLEGAL_DATA_VALUE);
-        return;
-    }
-    if (addr >= sizeof(coils) * 8) {
-        sendExceptionResponse(config.slaveAddress, 0x05, MODBUS_EX_ILLEGAL_DATA_ADDRESS);
-        return;
-    }
-    if (!writeSingleCoil(addr, value == 0xFF00)) {
-        sendExceptionResponse(config.slaveAddress, 0x05, MODBUS_EX_SLAVE_DEVICE_FAILURE);
-        return;
-    }
-    if (frame[0] == 0) return;
-    sendResponse(frame, length);
-}
-
-// ============ FC 0x06: 写单个寄存器 ============
-
-void ModbusHandler::handleWriteSingleRegister(const uint8_t* frame, uint8_t length) {
-    if (length < 8) {
-        sendExceptionResponse(config.slaveAddress, 0x06, MODBUS_EX_ILLEGAL_DATA_VALUE);
-        return;
-    }
-    uint16_t addr  = (frame[2] << 8) | frame[3];
-    uint16_t value = (frame[4] << 8) | frame[5];
-    if (addr >= sizeof(holdingRegisters) / sizeof(holdingRegisters[0])) {
-        sendExceptionResponse(config.slaveAddress, 0x06, MODBUS_EX_ILLEGAL_DATA_ADDRESS);
-        return;
-    }
-    if (!writeSingleRegister(addr, value)) {
-        sendExceptionResponse(config.slaveAddress, 0x06, MODBUS_EX_SLAVE_DEVICE_FAILURE);
-        return;
-    }
-    if (frame[0] == 0) return;
-    sendResponse(frame, length);
-}
-
-// ============ FC 0x0F: 写多个线圈 ============
-
-void ModbusHandler::handleWriteMultipleCoils(const uint8_t* frame, uint8_t length) {
-    if (length < 10) {
-        sendExceptionResponse(config.slaveAddress, 0x0F, MODBUS_EX_ILLEGAL_DATA_VALUE);
-        return;
-    }
-    uint16_t startAddr = (frame[2] << 8) | frame[3];
-    uint16_t quantity  = (frame[4] << 8) | frame[5];
-    uint8_t byteCount  = frame[6];
-    if (quantity == 0 || quantity > 1968 ||
-        byteCount != (quantity + 7) / 8 ||
-        length < (uint8_t)(7 + byteCount + 2)) {
-        sendExceptionResponse(config.slaveAddress, 0x0F, MODBUS_EX_ILLEGAL_DATA_VALUE);
-        return;
-    }
-    if (startAddr + quantity > sizeof(coils) * 8) {
-        sendExceptionResponse(config.slaveAddress, 0x0F, MODBUS_EX_ILLEGAL_DATA_ADDRESS);
-        return;
-    }
-    if (!writeMultipleCoils(startAddr, quantity, (uint8_t*)&frame[7])) {
-        sendExceptionResponse(config.slaveAddress, 0x0F, MODBUS_EX_SLAVE_DEVICE_FAILURE);
-        return;
-    }
-    if (frame[0] == 0) return;
-    sendSlaveWriteAck(0x0F, startAddr, quantity);
-}
-
-// ============ FC 0x10: 写多个寄存器 ============
-
-void ModbusHandler::handleWriteMultipleRegisters(const uint8_t* frame, uint8_t length) {
-    if (length < 11) {
-        sendExceptionResponse(config.slaveAddress, 0x10, MODBUS_EX_ILLEGAL_DATA_VALUE);
-        return;
-    }
-    uint16_t startAddr = (frame[2] << 8) | frame[3];
-    uint16_t quantity  = (frame[4] << 8) | frame[5];
-    uint8_t byteCount  = frame[6];
-    if (quantity == 0 || quantity > 123 ||
-        byteCount != quantity * 2 ||
-        length < (uint8_t)(7 + byteCount + 2)) {
-        sendExceptionResponse(config.slaveAddress, 0x10, MODBUS_EX_ILLEGAL_DATA_VALUE);
-        return;
-    }
-    if (startAddr + quantity > sizeof(holdingRegisters) / sizeof(holdingRegisters[0])) {
-        sendExceptionResponse(config.slaveAddress, 0x10, MODBUS_EX_ILLEGAL_DATA_ADDRESS);
-        return;
-    }
-    uint16_t regData[123];
-    for (uint16_t i = 0; i < quantity; i++) {
-        regData[i] = (frame[7 + i * 2] << 8) | frame[7 + i * 2 + 1];
-    }
-    if (!writeMultipleRegisters(startAddr, quantity, regData)) {
-        sendExceptionResponse(config.slaveAddress, 0x10, MODBUS_EX_SLAVE_DEVICE_FAILURE);
-        return;
-    }
-    if (frame[0] == 0) return;
-    sendSlaveWriteAck(0x10, startAddr, quantity);
-}
-
-#endif // FASTBEE_MODBUS_SLAVE_ENABLE
-
 // ============ 回调设置 ============
 
 void ModbusHandler::setDataCallback(std::function<void(uint8_t, const String&)> callback) {
     this->dataCallback = callback;
-}
-
-void ModbusHandler::setRegisterReadCallback(std::function<uint16_t(uint16_t)> callback) {
-    this->registerReadCallback = callback;
-}
-
-void ModbusHandler::setRegisterWriteCallback(std::function<void(uint16_t, uint16_t)> callback) {
-    this->registerWriteCallback = callback;
 }
 
 void ModbusHandler::setStatusChangeCallback(StatusChangeCallback cb) {
@@ -1496,23 +1178,6 @@ void ModbusHandler::_notifyStatusChange() {
 // ============================================================================
 // Master模式实现
 // ============================================================================
-
-void ModbusHandler::setMode(ModbusMode newMode) {
-    if (config.mode == newMode) return;
-    
-    bool wasInitialized = isInitialized;
-    if (wasInitialized) {
-        end();
-    }
-    
-    config.mode = newMode;
-    
-    if (wasInitialized) {
-        begin(config);
-    }
-    
-    LOG_INFOF("Modbus: Mode changed to %s", (newMode == MODBUS_MASTER) ? "Master" : "Slave");
-}
 
 uint8_t ModbusHandler::getWorkMode() const {
     // 动态推导：有轮询任务配置 → 主动轮询模式(1)，无轮询任务 → MQTT指令模式(0)
@@ -2116,6 +1781,12 @@ OneShotError ModbusHandler::_executeModbusTransactionRaw(const uint8_t* request,
     }
 
     if (diagnostics) diagnostics->reset(request, reqLen);
+#if FASTBEE_MODBUS_SLAVE_ENABLE
+    if (config.mode != MODBUS_MASTER) {
+        if (diagnostics) diagnostics->reason = "MODBUS_MASTER_REQUIRED";
+        return ONESHOT_NOT_INITIALIZED;
+    }
+#endif
     // HardwareSerial::write reports the requested length even without a driver.
     const bool uartReady = modbusSerial && static_cast<bool>(*modbusSerial);
     if (diagnostics) {
@@ -3700,17 +3371,25 @@ void ModbusHandler::resetPollStatistics() {
 }
 
 String ModbusHandler::collectCachedPollData() const {
+    // A poll can publish into MQTT while holding this mutex. The monitor
+    // callback must never wait in the opposite direction or read half a batch.
+    RecursiveSemaphoreGuard pollStateLock(_pollStateMutex, 0);
+    if (!pollStateLock.isLocked()) return "[]";
     String json;
     json.reserve(512);
     json = "[";
     bool first = true;
+    const uint32_t now = millis();
 
     for (uint8_t i = 0; i < config.master.taskCount; i++) {
         const PollTask& task = config.master.tasks[i];
         if (!task.enabled) continue;
 
         const PollTaskCache& cache = _taskCache[i];
-        if (!cache.valid || cache.count == 0) continue;
+        // Apply the same age limit as getTaskHealthStatus before reporting.
+        if (!cache.valid || !cache.count || !cache.timestamp || cache.lastError ||
+            static_cast<uint32_t>(now - cache.timestamp) / 1000U >
+                std::max<uint32_t>(30, task.pollInterval * 3U)) continue;
 
         // 透传模式无映射，跳过
         if (config.transferType == 1 && task.mappingCount == 0) continue;

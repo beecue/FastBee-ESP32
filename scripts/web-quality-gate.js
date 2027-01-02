@@ -3,13 +3,18 @@
 const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
+const { isDeepStrictEqual } = require('node:util');
 const {
     ASSET_CAPABILITY_REQUIREMENTS,
+    PLATFORMIO_INI,
     RESOURCE_MANIFEST_NAME,
+    parseIni,
     readWebResourceManifest,
+    resolveWebBuildContext,
     shouldIncludeAsset
 } = require('./web-profile');
 const { createWebAssetReport, formatBytes } = require('./web-asset-report');
+const { targets: robotTargets } = require('./product-profiles');
 
 const ROOT_DIR = path.resolve(__dirname, '..');
 const WWW_DIR = path.join(ROOT_DIR, 'data', 'www');
@@ -29,61 +34,104 @@ const WEB_SOURCE_DIRS = [
 // handling. The measured r9->r19-r2 increase is about 28 KiB after removing
 // unused code. Allocate a bounded 32 KiB common-resource reserve for that
 // scope, not a compression claim. Boot/per-asset/DOM limits are unchanged.
+// 2026-11-17: Task 13 (self-service device pairing code) grows the four-module
+// ai.js bundle to a measured 26955 B gzip on esp32-F4R0; the single-asset
+// ceiling moves 26 KiB -> 27 KiB for that measured growth. Boot, runtime-bundle,
+// total, DOM and the per-capability combined-allowance rules are unchanged.
 // Evidence and acceptance boundaries: docs/system-improvement-web-resource-budget-20261003.md.
 const SYSTEM_PLAN_SHARED_RESERVE = 32 * 1024;
+// 2026-11-24: serial-provision-v1 capability metadata measures 313099 B
+// base/shared on esp32s3-F16R8, 11 B above the previous ceiling. Add only
+// 16 B (leaving a 5 B margin); all other resource ceilings are unchanged.
+const SERIAL_PROVISION_MANIFEST_RESERVE = 16;
 const DEFAULT_WEB_ASSET_BUDGETS = Object.freeze({
-    totalGzip: 281 * 1024 + SYSTEM_PLAN_SHARED_RESERVE,
+    totalGzip: 281 * 1024 + SYSTEM_PLAN_SHARED_RESERVE + SERIAL_PROVISION_MANIFEST_RESERVE,
     bootGzip: 66 * 1024,
-    singleAssetGzip: 26 * 1024,
+    singleAssetGzip: 27 * 1024,
     runtimeBundleGzip: 16 * 1024,
     gzipFiles: 53,
     staticHtmlNodesTotal: 3100,
     singleHtmlNodes: 920
 });
 
-// esp32s3-F16R8 measured 2026-09-17 after rotation, three-page templates,
-// forecast and history configuration: screenPanel's four lazy assets are
-// 31004 B gzip. Touch optimization reallocates 4.5 KiB of the shared reserve to
-// the four lazy assets after retiring remote-resource UI. The industrial UI
-// snapshot measures base/shared 285149 B, below the 279 KiB base allowance;
-// the remaining 0.5 KiB shared reserve is sufficient. Combined allowance
-// stays 36 KiB before the base reservation below; total, boot, per-asset and
-// DOM limits remain unchanged. Configuration conflict recovery and slider-size
-// validation measure 38788 B lazy, 279373 B base/shared, and 318161 B total.
-// Reserve 3 KiB from base/shared headroom: the resulting 276.5 KiB base/shared
-// ceiling still exceeds the measured base by 3763 B. The combined ceiling
-// was 315 KiB. The separately measured recovery reserve above makes the
-// pre-plan combined ceiling 317 KiB and base/shared ceiling 278.5 KiB.
-// The system-plan shared reserve above applies in addition to this history.
-// 2026-10-16: the screen UI refresh (theme variables, status-dot glow and
-// layout edge metrics) measures 40539 B lazy gzip on esp32s3-F16R8
-// (screen-panel.js 16380 + screen-panel-model.js 15702 + screen-panel.html
-// 3784 + screen-panel.css 4673). The B7 build-time CSS strip already removes
-// every provably dead rule and both panel modules are terser-minified with
-// property mangling, so no behavior-preserving slimming remains; the extra
-// space is borrowed from base/shared headroom (measured 313363 B, about
-// 2.0 KiB below the resulting allowance) per the note at the allocation below.
+// Screen resources are outside boot. Count the stylesheet, page and
+// runtime scripts together, even when the palette is never requested.
+// resolveWebAssetBudgets redistributes shared space without growing the total.
 const CAPABILITY_WEB_ASSET_BUDGETS = Object.freeze({
     screenPanel: Object.freeze({
         assets: Object.freeze([
             'js/modules/screen-panel.js',
             'js/modules/screen-panel-model.js',
+            'js/modules/screen-panel-geometry.js',
             'pages/screen-panel.html',
-            'css/screen-panel.css'
+            'css/screen-panel.css',
+            'js/modules/screen-panel-style.js'
         ]),
-        // Ordering, the sleep switch and the 2026-10-16 screen UI refresh
-        // (measured 40539 B lazy, 91 B over the old allowance) borrow 2.5 KiB
-        // from base/shared headroom; combined publish, boot and per-bundle
-        // ceilings remain unchanged.
         lazyGzip: 41 * 1024,
         sharedGzip: 0.5 * 1024,
         reallocatedBaseGzip: 5.5 * 1024,
-        gzipFiles: 4,
+        // One base file slot is assigned to the disclosure, without changing
+        // the published file count or the total screen allowance.
+        gzipFiles: 6,
+        reallocatedBaseFiles: 1,
+        deferred: 'js/modules/screen-panel-style.js',
+        initialGzip: 53 * 1024,
         staticHtmlNodesTotal: 220
+    }),
+    // MCP 配置沿用 42 KiB 上限；回调导航额外划转 128 B，总资源额度不增加。
+    // 旧 AI 工作台、模型表单与产品包资源不再发布，gzip 文件额度降为两个。
+    mcpConfigBridge: Object.freeze({
+        assets: Object.freeze(['js/modules/device-mcp.js', 'pages/fragments/device-mcp.html']),
+        lazyGzip: 42 * 1024 - 128,
+        sharedGzip: 0,
+        reallocatedBaseGzip: 2.25 * 1024 - 128,
+        gzipFiles: 2,
+        staticHtmlNodesTotal: 180
     })
 });
 
-function resolveWebAssetBudgets(manifest, baseBudgets = DEFAULT_WEB_ASSET_BUDGETS) {
+// The measurement tools share existing modules. Only generic S3 builds with
+// the 1,984 KiB filesystem can claim this reserve, once for the whole set.
+const MEASUREMENT_SHARED_RESERVE = 8 * 1024;
+function hasMeasurementReserve(manifest, context) {
+    const { environment, compiledCapabilities: caps, resources } = manifest;
+    if (!caps || !['esp32s3-F16R0', 'esp32s3-F16R8'].includes(environment)) return false;
+    const required = [];
+    if (caps.wifiMap === true || caps.wifiCsi === true) required.push('pages/network.html', 'js/modules/network.js');
+    if (caps.sensorTrends === true) required.push('js/modules/device-control.js', 'js/modules/device-control-view.js');
+    if (caps.engineeringPreview === true) required.push('js/modules/periph-exec-sensor.js');
+    if (!required.length || !required.every(asset => resources.includes(asset))) return false;
+
+    const ini = fs.readFileSync(PLATFORMIO_INI, 'utf8');
+    const sections = parseIni(ini);
+    const section = sections.get('env:' + environment);
+    const r8 = environment === 'esp32s3-F16R8';
+    const setting = key => section?.get(key)?.join();
+    const filesystem = setting('board_build.filesystem');
+    const fsType = filesystem === '${esp32_base.board_build.filesystem}'
+        ? sections.get('esp32_base')?.get('board_build.filesystem')?.join() : filesystem;
+    if (fsType !== 'littlefs' || (r8 && setting('board_build.psram') !== 'enabled') ||
+        setting('board') !== (r8 ? 'esp32-s3-devkitc1-n16r8' : 'esp32-s3-devkitc-1') ||
+        setting('board_build.flash_size') !== '16MB' ||
+        setting('board_build.partitions') !== 'partitions/16MB.csv') return false;
+    // A smaller data partition under the same filename must not inherit the tier.
+    const table = fs.readFileSync(path.join(ROOT_DIR, 'partitions/16MB.csv'), 'utf8');
+    const rows = table.split(/\r?\n/).filter(line => /^\s*spiffs\s*,/.test(line));
+    if (rows.length !== 1) return false;
+    const [, type, subtype, offset, size] = rows[0].split(',').map(field => field.trim());
+    if (type !== 'data' || subtype !== 'spiffs' || Number(offset) !== 0xe10000 || Number(size) !== 0x1f0000) return false;
+
+    // PIO passes resolved flags. Standalone checks can reconstruct the INI
+    // context, but must not grant extra space from a stale manifest alone.
+    const active = context || resolveWebBuildContext({ environment, platformioText: ini });
+    const defs = active.definitions;
+    return active.environment === environment && active.capabilityFingerprint === manifest.capabilityFingerprint &&
+        isDeepStrictEqual(active.compiledCapabilities, caps) &&
+        defs?.FASTBEE_USE_PSRAM === (r8 ? '1' : '0') &&
+        !Object.keys(defs).some(name => name.startsWith('FASTBEE_BOARD_') && defs[name] !== '0');
+}
+
+function resolveWebAssetBudgets(manifest, baseBudgets = DEFAULT_WEB_ASSET_BUDGETS, context = null) {
     const budgets = { ...baseBudgets, capabilityAllocations: [] };
     // Runtime settings and loose truthy values must never grant publish space.
     // Missing/invalid manifests retain the base limits and fail manifest checks.
@@ -91,14 +139,68 @@ function resolveWebAssetBudgets(manifest, baseBudgets = DEFAULT_WEB_ASSET_BUDGET
         manifest.runtimeConfigurationAffectsResources !== false ||
         !manifest.environment || !manifest.capabilityFingerprint ||
         !Array.isArray(manifest.resources)) return budgets;
+    if (hasMeasurementReserve(manifest, context)) {
+        budgets.measurementSharedReserve = MEASUREMENT_SHARED_RESERVE;
+        budgets.totalGzip += MEASUREMENT_SHARED_RESERVE;
+    }
     Object.entries(CAPABILITY_WEB_ASSET_BUDGETS).forEach(([capability, allocation]) => {
-        if (!manifest.compiledCapabilities || manifest.compiledCapabilities[capability] !== true ||
-            !allocation.assets.every((asset) => manifest.resources.includes(asset))) return;
+        const compiled = manifest.compiledCapabilities && manifest.compiledCapabilities[capability] === true;
+        if (!compiled || !allocation.assets.every((asset) => manifest.resources.includes(asset))) return;
         budgets.capabilityAllocations.push({ capability, ...allocation });
         budgets.totalGzip += allocation.lazyGzip + allocation.sharedGzip - (allocation.reallocatedBaseGzip || 0);
-        budgets.gzipFiles += allocation.gzipFiles;
+        budgets.gzipFiles += allocation.gzipFiles - (allocation.reallocatedBaseFiles || 0);
         budgets.staticHtmlNodesTotal += allocation.staticHtmlNodesTotal;
     });
+    // The initial page and optional style editor share one budget.
+    // Transfer 14 KiB from the bridge allocation (or base without a bridge).
+    // Keep combined, boot, per-file, file count and DOM limits unchanged.
+    const panel = budgets.capabilityAllocations.find(item => item.capability === 'screenPanel');
+    const bridge = budgets.capabilityAllocations.find(item => item.capability === 'mcpConfigBridge');
+    if (panel) {
+        panel.lazyGzip += 14 * 1024;
+        panel.staticHtmlNodesTotal += 32;
+        if (bridge) {
+            bridge.lazyGzip -= 14 * 1024 + 512;
+            bridge.staticHtmlNodesTotal -= 32;
+        }
+    }
+    // Robot navigation, axis controls and the image parser load on demand.
+    // Reassign existing slots only. The bridge retains at least 16000 bytes.
+    // A preview has no console and stays in the ordinary shared allowance.
+    const caps = manifest.compiledCapabilities;
+    if (bridge && caps.robotConsole === true && caps.robotPreview === true &&
+        robotTargets.includes(manifest.environment) &&
+        (!context || (context.environment === manifest.environment &&
+            context.capabilityFingerprint === manifest.capabilityFingerprint &&
+            isDeepStrictEqual(context.compiledCapabilities, caps)))) {
+        const paths = ['pages/robot.html', 'js/modules/robot.js', 'js/modules/robot-axes.js', 'js/modules/robot-video.js'];
+        const assets = paths.filter(asset => shouldIncludeAsset(asset, manifest));
+        if (paths.every(asset => manifest.resources.includes(asset) === assets.includes(asset))) {
+            // The screenless kit can reassign unused bridge bytes to the
+            // wizard. No change to the combined or base/shared allowance.
+            const kit = !panel && caps.screenPanel === false && manifest.environment === 'esp32s3-F16R8' &&
+                caps.chassis === true && caps.microRos === true && caps.microRosMotion === true;
+            const transfer = kit ? 6 * 1024 : 0;
+            bridge.lazyGzip -= 12032 + transfer;
+            // The split editor now ships exclusively on the peripheral page.
+            // Ring-fence its entire module, taking 14.125 KiB from shared
+            // and 1.25 KiB from the console. Neither pool nor total grows.
+            const editor = 'js/modules/peripherals.js';
+            const split = panel && caps.microRos === true && caps.chassis === true &&
+                [caps.dcMotor, caps.pcnt, caps.pidControl].includes(true) && manifest.resources.includes(editor);
+            const moved = split ? 1280 : 0;
+            if (split) budgets.capabilityAllocations.push({
+                capability: 'robotAxisEditor', assets: [editor],
+                lazyGzip: 14464 + moved, gzipFiles: 1, staticHtmlNodesTotal: 0
+            });
+            budgets.capabilityAllocations.push({
+                capability: 'robotConsole', assets,
+                lazyGzip: (caps.chassis === true || caps.dcMotor === true || caps.pidControl === true ||
+                    caps.pcnt === true ? 24 : 20) * 1024 + transfer - moved,
+                gzipFiles: assets.length, staticHtmlNodesTotal: 192
+            });
+        }
+    }
     return budgets;
 }
 
@@ -116,7 +218,7 @@ function walkFiles(directory, files = []) {
     return files;
 }
 
-function evaluateWebAssetReport(report, budgets = DEFAULT_WEB_ASSET_BUDGETS) {
+function evaluateWebAssetReport(report, budgets = DEFAULT_WEB_ASSET_BUDGETS, logComparison = null) {
     const issues = [];
     if (!report || !report.totals || !report.boot) return ['Web asset report is incomplete'];
 
@@ -159,6 +261,16 @@ function evaluateWebAssetReport(report, budgets = DEFAULT_WEB_ASSET_BUDGETS) {
         if (assets.length !== allocation.assets.length) {
             issues.push(`${allocation.capability} lazy asset set is incomplete`);
         }
+        if (allocation.deferred) {
+            const deferred = assets.find(item => item.path === allocation.deferred);
+            const extra = (report.assets || []).filter(item =>
+                /(^|\/)screen-panel[.-]/.test(item.path) && !allocation.assets.includes(item.path));
+            if (extra.length) issues.push('Undeclared screen assets: ' + extra.map(item => item.path).join(', '));
+            const initial = size - (deferred?.gzip || 0);
+            if (initial > allocation.initialGzip) {
+                issues.push(`${allocation.capability} initial gzip ${formatBytes(initial)} exceeds ${formatBytes(allocation.initialGzip)}`);
+            }
+        }
         if (size > allocation.lazyGzip) {
             issues.push(`${allocation.capability} lazy gzip ${formatBytes(size)} exceeds ${formatBytes(allocation.lazyGzip)}`);
         }
@@ -174,9 +286,17 @@ function evaluateWebAssetReport(report, budgets = DEFAULT_WEB_ASSET_BUDGETS) {
         lazyFileLimit += allocation.gzipFiles;
     });
     // Unused lazy-page space cannot hide growth in unrelated/shared assets.
-    if (lazyGzipLimit && report.totals.gzip - lazyGzip > budgets.totalGzip - lazyGzipLimit) {
-        issues.push(`base/shared gzip ${formatBytes(report.totals.gzip - lazyGzip)} exceeds ` +
-            `${formatBytes(budgets.totalGzip - lazyGzipLimit)}`);
+    const shared = report.totals.gzip - lazyGzip;
+    const limit = budgets.totalGzip - lazyGzipLimit;
+    if (logComparison && budgets.measurementSharedReserve) {
+        const reserve = budgets.measurementSharedReserve;
+        const totalMargin = budgets.totalGzip - report.totals.gzip;
+        logComparison(`Web gzip bytes: total=${report.totals.gzip} shared=${shared} ` +
+            `originalTotalMargin=${totalMargin - reserve} originalSharedMargin=${limit - reserve - shared} ` +
+            `tierTotalMargin=${totalMargin} tierSharedMargin=${limit - shared}`);
+    }
+    if (lazyGzipLimit && shared > limit) {
+        issues.push(`base/shared gzip ${formatBytes(shared)} exceeds ${formatBytes(limit)}`);
     }
     if (lazyFileLimit && gzipFiles - lazyFiles > budgets.gzipFiles - lazyFileLimit) {
         issues.push(`base gzip file count ${gzipFiles - lazyFiles} exceeds ${budgets.gzipFiles - lazyFileLimit}`);
@@ -410,9 +530,9 @@ function runWebQualityGate(options = {}) {
     try { manifest = readWebResourceManifest(options.wwwDir || WWW_DIR); } catch (_) {
         // validateResourceManifest below supplies the actionable parse error.
     }
-    const budgets = options.budgets || resolveWebAssetBudgets(manifest);
+    const budgets = options.budgets || resolveWebAssetBudgets(manifest, DEFAULT_WEB_ASSET_BUDGETS, options.context);
     const issues = []
-        .concat(evaluateWebAssetReport(report, budgets))
+        .concat(evaluateWebAssetReport(report, budgets, console.log))
         .concat(evaluateStaticHtmlDomStats(domStats, budgets))
         .concat(validateResourceManifest(options.wwwDir || WWW_DIR, options.context || null))
         .concat(validateLifecycleContracts(options.rootDir || ROOT_DIR));

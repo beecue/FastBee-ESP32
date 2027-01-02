@@ -1,5 +1,9 @@
 // Peripheral configuration admission. Runtime I/O remains in PeripheralManager.cpp.
 #include "core/PeripheralManager.h"
+#include "core/UartFrameParams.h"
+#if FASTBEE_ENABLE_CAMERA
+#include "core/CameraPeripheral.h"
+#endif
 #include "core/Pca9685ConfigSupport.h"
 #include "core/H1ParameterContract.h"
 #include "core/SensorConfigSupport.h"
@@ -46,6 +50,22 @@ bool PeripheralManager::validateConfig(const PeripheralConfig& config, String& e
         return false;
     }
 
+#if FASTBEE_BOARD_JC1060P470C
+    if (config.pinCount || (config.type == PeripheralType::SCREEN_DISPLAY && config.enabled
+#if FASTBEE_JC_V3_APP
+                            && !config.params.display.matchesJcV3()
+#endif
+                            )) {
+        errorMsg = "JC_BOARD_UNVERIFIED";
+        return false;
+    }
+#endif
+#if FASTBEE_BOARD_OSPTEK_4PRO
+    if (!config.osptekPeripheralAllowed()) {
+        errorMsg = "OSPTEK_BOARD_RESOURCE_CONFLICT";
+        return false;
+    }
+#endif
     if (config.type == PeripheralType::RESERVED_46) {
         errorMsg = "该外设类型已移除";
         return false;
@@ -57,6 +77,9 @@ bool PeripheralManager::validateConfig(const PeripheralConfig& config, String& e
     }
 
     if (checkRunningGraph && (config.type == PeripheralType::SDIO ||
+#if FASTBEE_ENABLE_CAMERA
+        config.type == PeripheralType::CAMERA ||
+#endif
         config.type == PeripheralType::PCA9685_PWM ||
         config.type == PeripheralType::DS1302_RTC ||
         config.type == PeripheralType::LCD1602 || config.type == PeripheralType::LCD ||
@@ -81,6 +104,19 @@ bool PeripheralManager::validateConfig(const PeripheralConfig& config, String& e
         }
     }
 
+#if FASTBEE_ENABLE_CAMERA
+    if (config.type == PeripheralType::CAMERA)
+        return FastBee::Camera::validateInstance(config, errorMsg);
+    const auto* camera = FastBee::Camera::compiledSlot();
+    if (camera) {
+        for (uint8_t i = 0; i < config.configuredPinCount(); ++i) {
+            if (camera->owns(config.configuredPinAt(i))) {
+                errorMsg = "CAMERA_FIXED_WIRING";
+                return false;
+            }
+        }
+    }
+#endif
     if (config.type == PeripheralType::PCA9685_PWM)
         return FastBee::validatePca9685Config(config, errorMsg);
 
@@ -129,6 +165,16 @@ bool PeripheralManager::validateConfig(const PeripheralConfig& config, String& e
         return true;
     }
     if (config.type == PeripheralType::IO_EXPANDER) {
+#if FASTBEE_BOARD_OSPTEK_4PRO
+        if (config.osptekBoardIo()) {
+            if (!config.osptekPeripheralAllowed() ||
+                !FastBee::H1Parameter::acceptsIoInterval(config.params.ioExpander.sampleInterval, true)) {
+                errorMsg = "IO_PROVIDER_INVALID: PCA9557 requires SDA5 SCL4 address 0x19 and 20..1000ms";
+                return false;
+            }
+            return true;
+        }
+#endif
         if (!memchr(config.params.ioExpander.driver, '\0', sizeof(config.params.ioExpander.driver)) ||
             (strcasecmp(config.params.ioExpander.driver, "PCF8574") != 0 && !isMcp23017(config)) ||
             !memchr(config.params.ioExpander.resetPeripheralId, '\0', sizeof(config.params.ioExpander.resetPeripheralId)) ||
@@ -165,24 +211,38 @@ bool PeripheralManager::validateConfig(const PeripheralConfig& config, String& e
         const auto& display = config.params.display;
         const bool rgb = memchr(display.backend, '\0', sizeof(display.backend)) &&
                          strcasecmp(display.backend, "rgb") == 0;
+        if (!display.boardWiringValid()) {
+            errorMsg = "DISPLAY_BOARD_WIRING_INVALID";
+            return false;
+        }
+        const bool osptek = display.matchesOsptekBoard();
+        const bool directRgb = display.matchesRgb800();
+        const bool st7796 = display.matchesSt7796();
         if (config.pinCount != 0) {
             errorMsg = "DISPLAY_PINS_INVALID: use params.pins named display pins";
             return false;
         }
+#if FASTBEE_JC_P4_DISPLAY
+        // Only a disabled draft with the exact probe wiring can pass.
+        if (display.matchesJcBoard()) return true;
+#endif
         if (!memchr(display.backend, '\0', sizeof(display.backend)) ||
             !memchr(display.driver, '\0', sizeof(display.driver)) ||
             !memchr(display.touchBackend, '\0', sizeof(display.touchBackend)) ||
             (!rgb && strcasecmp(display.backend, "spi_tft") != 0) ||
-            (rgb ? strcasecmp(display.driver, "st7701") != 0 :
+            (rgb ? (!directRgb && strcasecmp(display.driver, "st7701") != 0) :
                 (strcasecmp(display.driver, "st7789") != 0 &&
-                 strcasecmp(display.driver, "ili9341") != 0)) ||
+                 strcasecmp(display.driver, "ili9341") != 0 && !st7796)) ||
             (strcasecmp(display.touchBackend, "none") != 0 &&
-             strcasecmp(display.touchBackend, "gt911") != 0)) {
-            errorMsg = "DISPLAY_BACKEND_UNSUPPORTED: supported spi_tft with st7789/ili9341 and none/gt911 touch";
+#if FASTBEE_ENABLE_CST816D
+             (rgb || strcasecmp(display.touchBackend, "cst816d") != 0) &&
+#endif
+             strcasecmp(display.touchBackend, "gt911") != 0 && !display.usesXpt2046() && !osptek)) {
+            errorMsg = "DISPLAY_BACKEND_UNSUPPORTED: check the available display and touch drivers";
             return false;
         }
-        if (display.width < 128 || display.width > (rgb ? 480 : 320) ||
-            display.height < 128 || display.height > (rgb ? 480 : 320) ||
+        if (display.width < 128 || display.width > (directRgb ? 800 : rgb ? 480 : 320) ||
+            display.height < 128 || display.height > ((rgb || st7796) ? 480 : 320) ||
             display.rotation > 3 || display.colorDepth != 16 ||
             display.bufferLines < 1 || display.bufferLines > 64 ||
             display.brightness > 100 ||
@@ -190,16 +250,22 @@ bool PeripheralManager::validateConfig(const PeripheralConfig& config, String& e
             (display.backlight >= 0 && display.backlightChannel >= CHIP_MAX_PWM_CH) ||
             display.spiFrequency < 1000000UL || display.spiFrequency > 80000000UL ||
             (display.i2cFrequency != 100000UL && display.i2cFrequency != 400000UL)) {
-            errorMsg = "DISPLAY_PARAMS_INVALID: dimensions 128..320, RGB565, 1..64 lines and valid bus rates required";
+            errorMsg = "DISPLAY_PARAMS_INVALID: check driver size, RGB565, 1..64 lines and bus rates";
             return false;
         }
         const uint16_t shortSide = std::min(display.width, display.height);
         const uint16_t longSide = std::max(display.width, display.height);
-        if (!rgb && (shortSide > 240 || longSide > 320)) {
+        if (!rgb && !st7796 && (shortSide > 240 || longSide > 320)) {
             errorMsg = "DISPLAY_DIMENSIONS_UNSUPPORTED: ST7789/ILI9341 controller window is at most 240x320";
             return false;
         }
-        const bool touchEnabled = strcasecmp(display.touchBackend, "none") != 0;
+#if FASTBEE_ENABLE_SCREEN_UI && CHIP_IS_ESP32S3 && !FASTBEE_BOARD_OSPTEK_4PRO
+        if (display.usesXpt2046() && !display.xptCalibrationValid()) {
+            errorMsg = "DISPLAY_XPT2046_INVALID: shared SPI pins and calibrated edge values required";
+            return false;
+        }
+#endif
+        const bool touchEnabled = display.usesI2cTouch();
         const bool controlEnabled = rgb && memchr(display.controlBackend, '\0', sizeof(display.controlBackend)) &&
                                     strcasecmp(display.controlBackend, "none") != 0;
         if (rgb) {
@@ -208,16 +274,16 @@ bool PeripheralManager::validateConfig(const PeripheralConfig& config, String& e
             return false;
 #endif
             if (!memchr(display.rgbInitProfile, '\0', sizeof(display.rgbInitProfile)) ||
-                strcmp(display.rgbInitProfile, "st7701_type1") != 0 ||
-                display.width != 480 || display.height != 480 ||
-                display.rgbFrequency < 1000000UL || display.rgbFrequency > 16000000UL ||
+                (!directRgb && ((!osptek && strcmp(display.rgbInitProfile, "st7701_type1") != 0) ||
+                 display.width != 480 || display.height != 480 ||
+                 display.rgbFrequency < 1000000UL || (!osptek && display.rgbFrequency > 16000000UL))) ||
                 !display.hsyncPulseWidth || !display.vsyncPulseWidth ||
                 display.hsyncFrontPorch > 255 || display.hsyncPulseWidth > 255 || display.hsyncBackPorch > 255 ||
                 display.vsyncFrontPorch > 255 || display.vsyncPulseWidth > 255 || display.vsyncBackPorch > 255 ||
                 !memchr(display.controlBackend, '\0', sizeof(display.controlBackend)) ||
-                (controlEnabled && strcasecmp(display.controlBackend, "tca9554") != 0 &&
+                (controlEnabled && !osptek && strcasecmp(display.controlBackend, "tca9554") != 0 &&
                                    strcasecmp(display.controlBackend, "ch32v003") != 0)) {
-                errorMsg = "DISPLAY_RGB_PARAMS_INVALID: supported profile, 480x480 and bounded timings required";
+                errorMsg = "DISPLAY_RGB_PARAMS_INVALID: check profile, dimensions and timings";
                 return false;
             }
             for (uint8_t index = 10; index < 30; ++index) {
@@ -228,7 +294,7 @@ bool PeripheralManager::validateConfig(const PeripheralConfig& config, String& e
             }
             if (controlEnabled && (display.controlSda < 0 || display.controlScl < 0 ||
                 display.controlAddress < 8 || display.controlAddress > 0x77 ||
-                (touchEnabled && (display.controlAddress == 0x5D || display.controlAddress == 0x14)) ||
+                display.claimsTouchAddress(display.controlAddress) ||
                 (touchEnabled && (display.controlSda != display.touchSda ||
                                   display.controlScl != display.touchScl)) ||
                 !display.controlMasksDisjoint() ||
@@ -243,9 +309,10 @@ bool PeripheralManager::validateConfig(const PeripheralConfig& config, String& e
                 return false;
             }
         }
-        if (display.mosi < 0 || display.sclk < 0 || display.cs < 0 || (!rgb && display.dc < 0) ||
+        if ((!directRgb && (display.mosi < 0 || display.sclk < 0 || (!osptek && display.cs < 0))) ||
+            (!rgb && display.dc < 0) ||
             (touchEnabled && (display.touchSda < 0 || display.touchScl < 0)) ||
-            (!touchEnabled && (display.touchSda >= 0 || display.touchScl >= 0 ||
+            (!touchEnabled && !display.usesXpt2046() && (display.touchSda >= 0 || display.touchScl >= 0 ||
                                display.touchInt >= 0 || display.touchRst >= 0))) {
             errorMsg = "DISPLAY_PINS_INVALID: SPI pins and enabled touch SDA/SCL are required";
             return false;
@@ -253,8 +320,9 @@ bool PeripheralManager::validateConfig(const PeripheralConfig& config, String& e
         for (uint8_t i = 0; i < 32; ++i) {
             if (display.pinAt(i) < 0) continue;
             const uint8_t pin = static_cast<uint8_t>(display.pinAt(i));
-            if (!isValidPin(pin) || isReservedPin(pin) ||
-                (i != 8 && isInputOnlyPin(pin))) {
+            const bool fixedRgbPin = osptek && (pin == 0 || pin == 19 || pin == 20);
+            if ((!fixedRgbPin && (!isValidPin(pin) || isReservedPin(pin))) ||
+                (i != 8 && !(i == 7 && display.usesXpt2046()) && isInputOnlyPin(pin))) {
                 errorMsg = String("DISPLAY_PIN_UNUSABLE: GPIO") + String(pin);
                 return false;
             }
@@ -322,6 +390,12 @@ bool PeripheralManager::validateConfig(const PeripheralConfig& config, String& e
             break;
 
         case PeripheralType::UART:
+#if FASTBEE_ENABLE_UART_FRAMES
+            if (config.params.uart.frame.mode && !FastBee::UartFrames::admissible(config)) {
+                errorMsg = "UART_FRAME_INVALID: dedicated generic UART, 8 data bits and valid field mapping required";
+                return false;
+            }
+#endif
             // UART 波特率验证
             if (config.params.uart.baudRate == 0 || config.params.uart.baudRate > 5000000) {
                 errorMsg = "UART 波特率无效 (有效范围: 1-5000000)";
@@ -564,10 +638,8 @@ bool PeripheralManager::validateConfig(const PeripheralConfig& config, String& e
                 errorMsg = "LCD1602 尺寸仅支持 16x2 或 20x4";
                 return false;
             }
-            if (config.params.lcd1602.address != 0 &&
-                !((config.params.lcd1602.address >= 0x20 && config.params.lcd1602.address <= 0x27) ||
-                  (config.params.lcd1602.address >= 0x38 && config.params.lcd1602.address <= 0x3F))) {
-                errorMsg = "LCD1602 I2C 地址需为 0(自动)、0x20-0x27 或 0x38-0x3F";
+            if (!validLcd1602Address(config.params.lcd1602.address)) {
+                errorMsg = "LCD1602 I2C 地址请确认 0x20-0x27 或 0x38-0x3F";
                 return false;
             }
             break;

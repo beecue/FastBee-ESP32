@@ -22,11 +22,13 @@ class WebTcpWatchdogContractTests(unittest.TestCase):
         compiler = shutil.which("g++") or "D:/msys64/ucrt64/bin/g++.exe"
         self.assertTrue(pathlib.Path(compiler).exists(), "C++ compiler required")
         signature = "unsigned long WebConfigManager::getLastWebRequestAgeMs() const"
-        marker = "if (lastRequestSeenMs > 0 && isRunning)"
+        marker = "if (isRunning) {\n        const unsigned long noRequestDuration"
         atomic_member = re.search(
             r"std::atomic<uint32_t> lastRequestSeenMs\{0\};", HEADER
         )
         self.assertIsNotNone(atomic_member, "Request timestamp crosses task boundaries")
+        sweep = re.search(r"uint32_t lastNoRequestCheckMs = 0;", HEADER)
+        self.assertIsNotNone(sweep)
         with tempfile.TemporaryDirectory(prefix="fastbee-web-idle-") as directory:
             temporary = pathlib.Path(directory)
             (temporary / "production_request_age.inc").write_text(
@@ -34,14 +36,14 @@ class WebTcpWatchdogContractTests(unittest.TestCase):
                 encoding="utf-8",
             )
             (temporary / "production_request_watchdog.inc").write_text(
-                marker + " {" + braced_block(SOURCE, marker) + "}\n",
+                "if (isRunning) {" + braced_block(SOURCE[SOURCE.index(marker):], "if (isRunning)") + "}\n",
                 encoding="utf-8",
             )
             (temporary / "production_request_diag.inc").write_text(
                 braced_block(HEADER, "void getTcpDiag("), encoding="utf-8"
             )
             (temporary / "production_request_timestamp.inc").write_text(
-                atomic_member.group(0), encoding="utf-8"
+                atomic_member.group(0) + "\n" + sweep.group(0), encoding="utf-8"
             )
             executable = temporary / "watchdog.exe"
             environment = dict(os.environ)
@@ -70,6 +72,13 @@ class WebTcpWatchdogContractTests(unittest.TestCase):
         self.assertIn("webConfigManager->trackWebRequest();", activity)
         track = braced_block(SOURCE, "void WebConfigManager::trackWebRequest()")
         self.assertIn("lastRequestSeenMs = now", track)
+
+    def test_bind_and_retry_anchor_idle_clock_before_accepting_new_requests(self):
+        for method in ("bool WebConfigManager::start()", "void WebConfigManager::driveSoftRestartStateMachine()"):
+            block = braced_block(SOURCE, method)
+            calls = re.findall(r"lastRequestSeenMs = millis\(\);|server->begin\(\);", block)
+            self.assertGreater(len(calls), 0)
+            self.assertEqual(calls, ["lastRequestSeenMs = millis();", "server->begin();"] * (len(calls) // 2))
 
     def test_no_request_reaper_counts_only_port_80(self):
         start = SOURCE.index("NO_REQUEST_WATCHDOG_MS")

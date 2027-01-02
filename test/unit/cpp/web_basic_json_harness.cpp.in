@@ -1,0 +1,221 @@
+// Production Basic factory, header assembly, request ownership and pause.
+// Only String payloads contribute to the peak model. No real TCP transport.
+#include <ArduinoJson.h>
+#include <algorithm>
+#include <cassert>
+#include <cstdio>
+#include <cstring>
+#include <list>
+#include <memory>
+#include <new>
+#include <string>
+
+inline size_t live=0, peak=0;
+inline int fault=0, firstFault=0, secondFault=0, attempts=0, objects=0;
+namespace FastBee { namespace MemoryBudget {
+uint32_t free8=4096, block8=1024;
+uint32_t dram8Free(){return free8;}
+uint32_t dram8Largest(){return block8;}
+}}
+struct {
+    uint32_t getFreeHeap() const {return UINT32_MAX;}
+    uint32_t getMaxAllocHeap() const {return UINT32_MAX;}
+    uint32_t getPsramSize() const {return UINT32_MAX;}
+    uint32_t getFreePsram() const {return UINT32_MAX;}
+} ESP;
+struct String {
+    std::string value;
+    size_t bytes=0;
+    String()=default;
+    explicit String(size_t n): value(std::to_string(n)) {}
+    String(const char* s) { *this=s; }
+    ~String(){ live-=bytes; }
+    String(const String&)=delete;
+    String& operator=(const char* str) {
+        const size_t n=strlen(str);
+        if((fault==4 && n>=32) || (fault==5 && n==16)) return *this;
+        if(reserve(n)) value=str;
+        return *this;
+    }
+    bool reserve(size_t n){
+        if(n<32 || n<bytes) return true;
+        if(fault==1) return false;
+        live-=bytes; bytes=(n+16)&~size_t(15); live+=bytes; peak=std::max(peak,live);
+        value.reserve(n); return true;
+    }
+    bool concat(const char* p,size_t n) {
+        if(fault==2 || !reserve(value.size()+n)) return false;
+        value.append(p,n); return true;
+    }
+    bool concat(const char* p){return concat(p,strlen(p));}
+    bool concat(const String& s){return concat(s.c_str());}
+    bool concat(char c){return concat(&c,1);}
+    bool concat(uint8_t v){return concat(std::to_string(v).c_str());}
+    bool concat(int v){return concat(std::to_string(v).c_str());}
+    bool equalsIgnoreCase(const char* p) const {return value==p;}
+    bool operator!=(const char* p) const {return value!=p;}
+    String& operator+=(const char* p){concat(p,strlen(p));return *this;}
+    size_t write(const uint8_t* p,size_t n) {return concat(reinterpret_cast<const char*>(p),n)?n:0;}
+    size_t write(uint8_t b){return write(&b,1);}
+    bool isEmpty() const {return value.empty();}
+    size_t length() const {return value.size();}
+    const char* c_str() const {return value.c_str();}
+};
+struct AsyncWebHeader {
+    String key, val;
+    AsyncWebHeader(const char* k,const char* v):key(k),val(v){
+        // Throw while the actual addHeader emplaces a node, including the
+        // constructor case where nothrow new does not swallow exceptions.
+        if ((fault==6 && key.value=="Connection") || (fault==7 && key.value=="Retry-After"))
+            throw std::bad_alloc();
+        if ((fault==8 && key.value=="Connection") || (fault==9 && key.value=="Retry-After"))
+            val.value.clear();
+    }
+    const String& name() const {return key;}
+    const String& value() const {return val;}
+};
+constexpr int RESPONSE_SETUP=0;
+constexpr const char *T_text_plain="text/plain", *T_Connection="Connection", *T_close="close",
+    *T_Accept_Ranges="Accept-Ranges", *T_none="none", *T_Transfer_Encoding="Transfer-Encoding",
+    *T_chunked="chunked", *T_Content_Length="Content-Length", *T_Content_Type="Content-Type", *T_rn="\r\n";
+const char* responseCodeToString(int code){return code==503?"Service Unavailable":"OK";}
+struct AsyncWebServerRequest;
+struct AsyncWebServerResponse {
+    int _code=0;
+    int _state=RESPONSE_SETUP;
+    size_t _contentLength=0, _headLength=0;
+    bool _sendContentLength=true, _chunked=false;
+    String _contentType, head;
+    std::list<AsyncWebHeader> _headers;
+    virtual ~AsyncWebServerResponse()=default;
+    bool headerMustBePresentOnce(const String&) const {return true;}
+    bool addHeader(const char*,const char*,bool=true);
+    bool addHeader(const char* name,const String& v,bool replace){return addHeader(name,v.c_str(),replace);}
+    const AsyncWebHeader* getHeader(const char*) const;
+    void setCode(int);
+    bool _sourceValid() const {return true;}
+    void _assembleHead(String&,uint8_t);
+    void _respond(AsyncWebServerRequest*){_assembleHead(head,1);}
+    static void* operator new(size_t n,const std::nothrow_t&) noexcept {
+        fault=++attempts==1?firstFault:secondFault;
+        if(fault==3) return nullptr;
+        void* p=::operator new(n,std::nothrow);
+        if(p) ++objects;
+        return p;
+    }
+    static void operator delete(void* p) noexcept {--objects;::operator delete(p);}
+    static void operator delete(void* p,const std::nothrow_t&) noexcept {--objects;::operator delete(p);}
+};
+struct AsyncBasicResponse : AsyncWebServerResponse {
+    String _content;
+    AsyncBasicResponse(int code,const char* type,const char* content);
+    @FACTORY@
+};
+using AsyncWebServerRequestPtr=std::weak_ptr<AsyncWebServerRequest>;
+struct Client {
+    unsigned timeout=3;
+    void setRxTimeout(unsigned n){timeout=n;}
+    bool idleClose(uint32_t now,uint32_t last) const {return timeout && now-last>=timeout*1000;}
+};
+struct AsyncWebServerRequest {
+    Client transport;
+    Client* _client=&transport;
+    AsyncWebServerRequestPtr _this;
+    AsyncWebServerResponse* _response=nullptr;
+    bool _sent=false, _paused=false;
+    ~AsyncWebServerRequest(){delete _response;}
+    bool isSent() const {return _sent;}
+    AsyncWebServerResponse* getResponse() const {return _response;}
+    Client* client(){return _client;}
+    void send(AsyncWebServerResponse*);
+    void send(int,const char*,const char*){assert(false && "unexpected 501/500 fallback");}
+    void _send();
+    AsyncWebServerRequestPtr pause();
+};
+@METHODS@
+@HELPERS@
+bool checkResponseMemory(AsyncWebServerRequest*,size_t) {return false;}
+void sendSmall(AsyncWebServerRequest* request,JsonDocument& doc,size_t responseSize) {
+@SENDER@
+void run(size_t n, int injected, int secondary=0, bool documentFailed=false) {
+    assert(live==0 && objects==0);
+    JsonDocument doc;
+    const std::string prefix=u8"温度\"\n";
+    doc["v"]=prefix;
+    doc["v"]=prefix+std::string(n-measureJson(doc),'z');
+    std::string expected;
+    serializeJson(doc,expected);
+    assert(expected.size()==n);
+    peak=0;
+    firstFault=injected;
+    secondFault=secondary;
+    attempts=0;
+    AsyncWebServerRequest request;
+    if(documentFailed) finishSmallJson(&request,nullptr,true);
+    else sendSmall(&request,doc,n);
+    doc.clear();
+    fault=0;
+    const size_t constructionPeak=peak;
+    request._send();
+    if(secondary || !smallJsonRejectSafe()) {
+        assert(!request._sent && request._paused && !request.getResponse());
+        assert(!live && !objects && attempts==(secondary?2:1));
+        assert(request.transport.timeout==3);
+        assert(!request.transport.idleClose(3000,1500)); // active traffic extends idle time
+        assert(request.transport.idleClose(4500,1500));
+        return;
+    }
+    assert(request.isSent() && request.getResponse() && objects==1);
+    const auto* response=static_cast<AsyncBasicResponse*>(request.getResponse());
+    const auto& head=response->head.value;
+    assert(response->_contentType.value=="application/json");
+    assert(head.find("Connection: close\r\n")!=std::string::npos);
+    assert(head.find("Content-Type: application/json\r\n")!=std::string::npos);
+    assert(head.find("Content-Length: "+std::to_string(response->_content.length())+"\r\n")!=std::string::npos);
+    if(documentFailed || (injected && injected!=4)) {
+        assert(response->_code==503 && head.find("HTTP/1.1 503 ")==0);
+        assert(head.find("Retry-After: 5\r\n")!=std::string::npos);
+        JsonDocument error;
+        assert(!deserializeJson(error,response->_content.value));
+        const char* message=documentFailed?"JSON document allocation failed":"JSON response allocation failed";
+        assert(error["success"]==false && error["code"]==503 && error["retryAfter"]==5);
+        assert(error["error"]==message && error["message"]==message);
+        assert(error["memory"]["heapFree"]==UINT32_MAX && error["memory"]["heapMaxAlloc"]==UINT32_MAX);
+#if FASTBEE_USE_PSRAM
+        assert(error["memory"]["psramFree"]==UINT32_MAX && error["memory"]["psramTotal"]==UINT32_MAX);
+#else
+        assert(error["memory"]["psramFree"].isNull() && error["memory"]["psramTotal"].isNull());
+#endif
+    } else {
+        // Fault 4 rejects a second full String copy. Direct serialization still succeeds.
+        assert(response->_code==200 && response->_contentLength==n && response->_content.value==expected);
+        assert(constructionPeak==((n+16)&~size_t(15)));
+    }
+    finishSmallJson(&request,nullptr,true);
+    assert(request.getResponse()==response && objects==1);
+}
+int main() {
+    for (size_t n : {32u,255u,512u,768u,1016u,1536u,1816u,2046u,2047u}) run(n,0);
+    for (int i=0;i<64;++i) run(2047,0);
+    for (int i : {1,2,3,4,5,6,8}) run(2047,i);
+    run(32,0,0,true);
+    for (int i : {1,2,3,5,6,7,8,9}) run(2047,1,i);
+    FastBee::MemoryBudget::free8=4095; run(2047,3);
+    FastBee::MemoryBudget::free8=4096;
+    FastBee::MemoryBudget::block8=1023; run(2047,1);
+    FastBee::MemoryBudget::block8=1024;
+    firstFault=secondFault=fault=attempts=0;
+    {
+        AsyncWebServerRequest pending;
+        JsonDocument doc;
+        doc["a"]=1;
+        sendSmall(&pending,doc,measureJson(doc));
+        auto* first=pending.getResponse();
+        assert(first && !pending.isSent());
+        sendSmall(&pending,doc,measureJson(doc));
+        assert(first==pending.getResponse() && objects==1);
+    }
+    // Even a writer that incorrectly claims success cannot publish a short body.
+    assert(!AsyncBasicResponse::fastbeeJson(24,[](String&){return 24u;}));
+    assert(!live && !objects);
+}

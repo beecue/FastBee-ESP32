@@ -29,6 +29,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { safeObservationError, safeObservationEvents, safeObservationCaptureStats } from '../../scripts/lib/safe-observer-error.mjs';
 import { isReadOnlyBatch, isReadOnlyMotorStatus } from '../../scripts/lib/read-only-device-requests.mjs';
+import { isNavigatedAbortedRead } from '../../scripts/lib/menu-cancellation-evidence.mjs';
 import { waitForMainShellStyles } from '../../scripts/lib/browser-main-style-check.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -60,6 +61,7 @@ Options:
   --output-dir <path>        Fresh report directory
   --once                     Run one cycle per selected device
   --report-only              Rebuild reports from an existing output directory
+  --no-mqtt                  Refuse live full-menu runs while messaging tests are paused
   --allow-existing-output    Allow appending to an occupied output directory
   --help                     Show this help
 
@@ -322,6 +324,7 @@ function parseArgs() {
     if (a === '--help' || a === '-h') opts.help = true;
     else if (a === '--once') opts.once = true;
     else if (a === '--report-only') opts.reportOnly = true;
+    else if (a === '--no-mqtt') opts.noMqtt = true;
     else if (a === '--interval') opts.interval = parseInt(argv[++i], 10);
     else if (a === '--report-every') opts.reportEvery = parseInt(argv[++i], 10);
     else if (a === '--max-cycles') opts.maxCycles = parseInt(argv[++i], 10);
@@ -349,6 +352,10 @@ function parseArgs() {
     }
   }
   if (opts.once) opts.maxCycles = 1;
+  if (opts.noMqtt && !opts.help) throw new Error('--no-mqtt: full-menu runs and reports can include messaging data');
+  if (opts.minDurationHours > 0 && !opts.reportOnly && (!opts.deviceConfig || opts.allowExistingOutput)) {
+    throw new Error('Timed acceptance requires --device-config and a fresh output directory');
+  }
   if (!Number.isFinite(opts.interval) || opts.interval < 15) throw new Error('--interval must be at least 15 seconds');
   if (!Number.isFinite(opts.reportEvery) || opts.reportEvery < 1) throw new Error('--report-every must be at least 1');
   if (!Number.isFinite(opts.maxCycles) || opts.maxCycles < 0) throw new Error('--max-cycles must be zero or greater');
@@ -397,6 +404,26 @@ function readJsonl(file) {
     .filter(l => l.trim()).map(l => { try { return JSON.parse(l); } catch { return null; } })
     .filter(Boolean);
 }
+export function monitorProcessMetadata(reportOnly = false) {
+  return { pid: process.pid, startedAt: nowIso(), reportOnly: reportOnly === true };
+}
+
+export async function captureHttpError(resp, { maxBytes = 2048, privateDirectory } = {}) {
+  const status = resp.status();
+  const method = resp.request().method();
+  let publicPath = '/';
+  try { publicPath = new URL(resp.url()).pathname; } catch {}
+  const publicError = `${status} ${method} ${publicPath} HTTP_${status}`;
+  try {
+    const declared = Number(resp.headers()['content-length']);
+    const oversized = Number.isFinite(declared) && declared > maxBytes;
+    const body = oversized ? `[body omitted: ${declared} bytes]` : (await resp.text()).slice(0, maxBytes);
+    safeObservationError(new Error(`${method} ${publicPath} HTTP ${status}\n${body}`), 'http-body', { privateDirectory });
+  } catch (error) {
+    safeObservationError(error, 'http-body', { privateDirectory });
+  }
+  return publicError;
+}
 function pct(n, d) { return d > 0 ? (100 * n / d) : 0; }
 function percentile(arr, p) {
   if (!arr.length) return 0;
@@ -426,13 +453,18 @@ function assertFreshOutput() {
     throw new Error(`output directory already contains monitor data: ${occupied}; use a new directory or --allow-existing-output`);
   }
 }
-async function timedFetch(url, timeoutMs = 10_000, { requireJson = false } = {}) {
-  const t0 = Date.now();
+export async function timedFetch(url, timeoutMs = 10_000, { requireJson = false } = {}) {
+  const t0 = performance.now();
+  const elapsed = () => Math.ceil(performance.now() - t0);
+  let headersMs = null;
+  let status = 0;
   try {
-    const resp = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
-    const rtt = Date.now() - t0;
+    const resp = await fetch(url, { signal: AbortSignal.timeout(timeoutMs), redirect: 'manual' });
+    headersMs = elapsed();
+    status = resp.status;
     const text = await resp.text();
-    const result = { ok: resp.ok, status: resp.status, rtt, text };
+    const result = { ok: resp.ok, status, headersMs, rtt: elapsed(), text };
+    if (result.rtt > timeoutMs) return { ...result, ok: false, error: 'response deadline exceeded' };
     if (!resp.ok) return result;
     if (!text.trim()) {
       return { ...result, ok: false, error: 'empty response body' };
@@ -446,7 +478,7 @@ async function timedFetch(url, timeoutMs = 10_000, { requireJson = false } = {})
     }
     return result;
   } catch (e) {
-    return { ok: false, status: 0, rtt: Date.now() - t0, error: safeObservationError(e, 'probe') };
+    return { ok: false, status, headersMs, rtt: elapsed(), error: safeObservationError(e, 'probe') };
   }
 }
 
@@ -465,8 +497,12 @@ async function probeDevice(dev) {
     for (const c of candidates) {
       attempts++;
       const r = await timedFetch(`${c.base}/api/health`, 10_000, { requireJson: true });
-      if (r.ok) return { ok: true, base: c.base, via: c.via, rtt: r.rtt, status: r.status, attempts, transientFailures };
-      transientFailures.push({ via: c.via, status: r.status, error: r.error || `HTTP ${r.status}` });
+      const timing = { headersMs: r.headersMs, rtt: r.rtt, status: r.status };
+      if (r.ok && r.json?.success === true && r.json.data?.status === 'healthy') {
+        return { ok: true, base: c.base, via: c.via, ...timing, attempts, transientFailures,
+          degraded: r.json.data.degraded === true };
+      }
+      transientFailures.push({ via: c.via, ...timing, error: r.error || `HTTP ${r.status} invalid health` });
     }
     if (round === 0) await sleep(3_000);
   }
@@ -479,12 +515,14 @@ async function sampleMemory(base) {
   let r = null;
   for (let attempt = 1; attempt <= 2; attempt++) {
     r = await timedFetch(`${base}/api/system/status`, 10_000, { requireJson: true });
-    if (r.ok && r.json?.data && typeof r.json.data === 'object') break;
+    if (r.ok && r.json?.success === true && r.json.data?.status === 'running') break;
     if (r.ok) {
       r = { ...r, ok: false, error: 'invalid system status payload' };
     }
     transientFailures.push({
       attempt,
+      headersMs: r.headersMs,
+      rtt: r.rtt,
       status: r.status,
       error: r.error || `HTTP ${r.status}`,
     });
@@ -498,6 +536,7 @@ async function sampleMemory(base) {
       rssi: null,
       noMemoryFeatures: null,
       featureStates: null,
+      headersMs: r.headersMs,
       rtt: r.rtt,
       attempts: transientFailures.length,
       transientFailures,
@@ -505,25 +544,34 @@ async function sampleMemory(base) {
       error: r.error || (r.status ? `HTTP ${r.status}` : 'request failed'),
     };
   }
-  const data = r.json.data;
-  const features = data.features && typeof data.features === 'object' && !Array.isArray(data.features)
-    ? data.features
-    : {};
-  const noMemory = Object.values(features).filter(v => v === 'no-memory').length;
-  const memory = data.memory || {};
   return {
-    // S3 的 freeHeap/heapMaxAlloc 可能包含 PSRAM；WebMemoryGuard 依据的
-    // 是内部 8-bit DRAM。兼容尚未提供新字段的旧固件。
-    freeHeap: Number(memory.dram8Free ?? data.freeHeap ?? 0),
-    maxAlloc: Number(memory.dram8Largest ?? memory.heapMaxAlloc ?? 0),
-    uptime: Number(data.uptime || 0),
-    rssi: data.rssi ?? null,
-    noMemoryFeatures: noMemory,
-    featureStates: features,
+    ...statusMemory(r.json.data),
+    headersMs: r.headersMs,
     rtt: r.rtt,
     attempts: transientFailures.length + 1,
     transientFailures,
     status503: transientFailures.some(failure => failure.status === 503),
+  };
+}
+
+export function statusMemory(data) {
+  const counter = v => Number.isSafeInteger(v) && v >= 0 && v <= 0xffffffff ? v : null;
+  const features = data.features && typeof data.features === 'object' && !Array.isArray(data.features)
+    ? data.features
+    : null;
+  const memory = data.memory || {};
+  const flags = [data.degraded, memory.degraded, data.memoryDegradation?.active];
+  return {
+    // 保留旧固件的合计堆信息，但不混入内部 DRAM 序列。
+    freeHeap: counter(memory.dram8Free),
+    maxAlloc: counter(memory.dram8Largest),
+    heapFree: counter(memory.heapFree ?? data.freeHeap),
+    heapMaxAlloc: counter(memory.heapMaxAlloc),
+    uptime: counter(data.uptime),
+    degraded: flags.includes(true) ? true : flags.includes(false) ? false : null,
+    rssi: data.rssi ?? null,
+    noMemoryFeatures: features ? Object.values(features).filter(v => v === 'no-memory').length : null,
+    featureStates: features,
   };
 }
 
@@ -590,7 +638,11 @@ async function browserRound(
     });
     await route.abort('blockedbyclient');
   });
-  page.on('request', req => requestGenerations.set(req, pageGeneration));
+  const requestStartedAt = new WeakMap();
+  page.on('request', req => {
+    requestGenerations.set(req, pageGeneration);
+    requestStartedAt.set(req, Date.now());
+  });
   page.on('console', m => {
     if (m.type() === 'error') round.consoleErrors.push(safeObservationError(m.text(), 'console'));
   });
@@ -605,9 +657,9 @@ async function browserRound(
     // classify that old-generation close exactly like fetch/xhr navigation
     // cancellation. An EventSource failure in the current generation remains
     // a real error and is still recorded below.
-    const intentionalPageAbort = failure === 'net::ERR_ABORTED' &&
-      Date.now() <= navigationAbortUntil &&
-      Number.isInteger(requestGeneration) && requestGeneration < pageGeneration &&
+    const intentionalPageAbort = isNavigatedAbortedRead(req, failure, requestGeneration, pageGeneration,
+      { at: navigationAbortUntil - NAVIGATION_ABORT_WINDOW_MS, until: navigationAbortUntil,
+        generation: pageGeneration }, Date.now(), requestStartedAt.get(req)) &&
       ['fetch', 'xhr', 'eventsource'].includes(req.resourceType()) &&
       url.startsWith(`${base}/api/`);
     if (intentionalPageAbort) {
@@ -616,6 +668,7 @@ async function browserRound(
     }
     if (!url.includes('favicon')) round.httpErrors.push(safeObservationError(`failed ${req.method()} ${url} ${failure}`, 'request'));
   });
+  const pendingHttpErrors = new Set();
   page.on('response', resp => {
     const expectedSessionProbe = !authenticated && resp.status() === 401 &&
       resp.request().method() === 'GET' &&
@@ -624,11 +677,13 @@ async function browserRound(
       round.ignoredSession401++;
       return;
     }
-    if (resp.status() === 503) {
-      round.webguard503++;
-      round.httpErrors.push(`503 ${resp.request().method()} ${resp.url().slice(0, 120)}`);
-    } else if (resp.status() >= 400 && !resp.url().includes('favicon')) {
-      round.httpErrors.push(`${resp.status()} ${resp.request().method()} ${resp.url().slice(0, 120)}`);
+    if (resp.status() === 503) round.webguard503++;
+    if (resp.status() >= 400 && !resp.url().includes('favicon')) {
+      const pending = captureHttpError(resp).then(publicError => {
+        if (!closing) round.httpErrors.push(publicError);
+      });
+      pendingHttpErrors.add(pending);
+      pending.finally(() => pendingHttpErrors.delete(pending));
     }
   });
   page.on('dialog', d => d.accept().catch(() => {}));
@@ -783,6 +838,7 @@ async function browserRound(
   } catch (e) {
     round.login.error = safeObservationError(e, 'login');
   } finally {
+    await Promise.allSettled([...pendingHttpErrors]);
     closing = true;
     await page.close().catch(() => {});
   }
@@ -862,7 +918,7 @@ async function monitorDevice(dev, browserHolder, stopFlag) {
 
   while (!stopFlag.value) {
     cycle++;
-    const cycleStart = Date.now();
+    const cycleStart = performance.now();
     const rec = { t: nowIso(), cycle, device: dev.label, probe: null, round: null, mem: null, reboot: false, browserRetries: 0, error: null };
     let cycleTimedOut = false;
 
@@ -884,6 +940,9 @@ async function monitorDevice(dev, browserHolder, stopFlag) {
 
       // 2) 内存采样（周期首尾各一次，取尾部为当前水位）
       rec.mem = await sampleMemory(probe.base);
+      rec.sampleMs = performance.now();
+      rec.sampleWallMs = Date.now();
+      rec.clockOrigin = performance.timeOrigin;
       if (cycleTimedOut) return;
       if (observeUptime(rec.mem, rec, cycle)) await dropContext(); // session 失效
 
@@ -898,6 +957,9 @@ async function monitorDevice(dev, browserHolder, stopFlag) {
       if (rec.mem?.status503) {
         rec.skipped = 'system-status-503';
         log(`${dev.label} #${cycle} 降载：system status 返回 503，本轮跳过浏览器轮`);
+      } else if (!Number.isFinite(heapNow) || !Number.isFinite(maxAllocNow)) {
+        rec.skipped = 'internal-memory-unavailable';
+        log(`${dev.label} #${cycle} 缺少内部 DRAM 数据，本轮跳过浏览器操作`);
       } else if (heapNow < HARD_SKIP_HEAP) {
         rec.skipped = 'web-guard-low-heap';
         log(`${dev.label} #${cycle} 降载：heap=${heapNow} < ${HARD_SKIP_HEAP}，本轮跳过浏览器轮`);
@@ -1015,12 +1077,12 @@ async function monitorDevice(dev, browserHolder, stopFlag) {
       if (watchdog) clearTimeout(watchdog);
     }
 
-    rec.durationMs = Date.now() - cycleStart;
+    rec.durationMs = Math.ceil(performance.now() - cycleStart);
     appendJsonl(cyclesFile, rec);
     if (OPTS.maxCycles > 0 && cycle >= OPTS.maxCycles) break;
     if (stopFlag.value) break;
 
-    const elapsed = (Date.now() - cycleStart) / 1000;
+    const elapsed = (performance.now() - cycleStart) / 1000;
     const wait = Math.max(15, OPTS.interval - elapsed);
     await sleep(wait * 1000);
   }
@@ -1028,7 +1090,7 @@ async function monitorDevice(dev, browserHolder, stopFlag) {
 }
 
 // ─── 报告生成 ─────────────────────────────────────────
-function generateReport(extraReasons = []) {
+function generateReport(extraReasons = [], { finalReport = false, snapshot = false } = {}) {
   const t = nowIso();
   const L = []; // 行缓冲
   L.push('# FastBee 舰队 Web 稳定性测试报告');
@@ -1057,10 +1119,13 @@ function generateReport(extraReasons = []) {
   const verdict = evaluateAcceptance(summaries);
   verdict.reasons.push(...extraReasons);
   verdict.ok = verdict.reasons.length === 0;
+  verdict.finalReport = finalReport;
+  verdict.snapshot = snapshot;
   L.push('## 自动验收判定');
   L.push('');
   L.push(`**${verdict.ok ? 'PASS' : 'FAIL'}**`);
   L.push('');
+  L.push(`- 报告类型：${verdict.finalReport ? '最终验收' : '期中快照'}`);
   L.push(`- 要求的最短监测窗口：${OPTS.minDurationHours || 0} 小时`);
   if (verdict.reasons.length) {
     for (const reason of verdict.reasons) L.push(`- ${reason}`);
@@ -1103,8 +1168,8 @@ function summarize(dev, cycles, events) {
     perPage[m.page].tries++;
     if (m.ok) { perPage[m.page].ok++; perPage[m.page].ms.push(m.ms); }
   }
-  const activeHeaps = cycles.map(c => c.memAfter?.freeHeap ?? c.mem?.freeHeap).filter(v => Number.isFinite(v));
-  const activeMaxAllocs = cycles.map(c => c.memAfter?.maxAlloc ?? c.mem?.maxAlloc).filter(v => Number.isFinite(v));
+  const activeHeaps = cycles.map(c => c.memAfter?.freeHeap).filter(Number.isFinite);
+  const activeMaxAllocs = cycles.map(c => c.memAfter?.maxAlloc).filter(Number.isFinite);
   const cooldownHeaps = cycles.map(c => c.memCooldown?.freeHeap).filter(v => Number.isFinite(v));
   const cooldownMaxAllocs = cycles.map(c => c.memCooldown?.maxAlloc).filter(v => Number.isFinite(v));
   // Keep the report's historical names tied to the actual steady-state series.
@@ -1138,10 +1203,18 @@ function summarize(dev, cycles, events) {
   const first = cycles[0]?.t, last = cycles[total - 1]?.t;
   const firstMs = Date.parse(first || '');
   const lastMs = Date.parse(last || '');
-  const windowMs = Number.isFinite(firstMs) && Number.isFinite(lastMs) ? Math.max(0, lastMs - firstMs) : 0;
+  const wallMs = Number.isFinite(firstMs) && Number.isFinite(lastMs) ? Math.max(0, lastMs - firstMs) : 0;
+  const sampleWindowMs = continuousSampleWindow(cycles, OPTS.minDurationHours > 0
+    ? Math.max(OPTS.interval * 1000, OPTS.cycleTimeout + 15000) + OPTS.cycleTimeout : null);
+  const windowMs = sampleWindowMs ?? wallMs;
   const skipped = cycles.filter(c => c.skipped);
   const cycleErrors = cycles.filter(c => c.error);
   const statusErrors = cycles.flatMap(c => [c.mem?.error, c.memAfter?.error, c.memCooldown?.error]).filter(Boolean);
+  const samples = cycles.flatMap(c => [c.mem, c.memAfter, c.memCooldown]);
+  const degradedSamples = [...samples, ...cycles.map(c => c.probe)].filter(m => m?.degraded === true).length;
+  const statusRetries = samples.filter(m => m?.attempts > 1 || m?.transientFailures?.length).length;
+  const missingStatus = samples.filter(m => !Number.isFinite(m?.freeHeap) || !Number.isFinite(m?.maxAlloc)
+    || !Number.isFinite(m?.uptime) || typeof m?.degraded !== 'boolean' || !Number.isFinite(m?.noMemoryFeatures)).length;
   const probeRetries = cycles.reduce((n, c) => n + Math.max(0, Number(c.probe?.attempts || 0) - 1), 0);
   const browserRetries = cycles.reduce((n, c) => n + Number(c.browserRetries || 0), 0);
   const navigationRetries = rounds.reduce((n, c) => n + Number(c.round.navigationRetries || 0), 0);
@@ -1173,8 +1246,8 @@ function summarize(dev, cycles, events) {
     cooldownHeaps, cooldownMaxAllocs, noMemBefore, noMemAfter, noMemCooldown,
     noMemPeak, lastNoMemBefore, lastNoMemAfter, lastNoMemTransition,
     reboots, events,
-    consoleErrs, pageErrs, httpErrs, webguard503, domToasts, first, last, windowMs,
-    skipped, cycleErrors, statusErrors, probeRetries, browserRetries,
+    consoleErrs, pageErrs, httpErrs, webguard503, domToasts, first, last, windowMs, sampleWindowMs,
+    skipped, cycleErrors, statusErrors, probeRetries, browserRetries, degradedSamples, statusRetries, missingStatus,
     navigationRetries, interactionRetries, ignoredSession401,
     ignoredNavigationAborts, blockedMutations, mainShellStyleFailures, readOnlyPosts,
     menuSignatures, menuSetMismatches, expectedMenuFailures,
@@ -1189,6 +1262,24 @@ function summarize(dev, cycles, events) {
   };
 }
 
+// 旧报告仍可显示墙钟跨度。正式验收只认同一次进程内连续编号的有效状态采样。
+export function continuousSampleWindow(cycles, maxGapMs = null) {
+  if (!cycles.length || !Number.isFinite(cycles[0].clockOrigin)) return null;
+  for (const [i, row] of cycles.entries()) {
+    if (row.clockOrigin !== cycles[0].clockOrigin || row.cycle !== i + 1 || !row.mem || row.mem.error ||
+        !Number.isFinite(row.sampleMs) || row.sampleMs < 0 || (i && row.sampleMs <= cycles[i - 1].sampleMs)) return null;
+    if (maxGapMs !== null) {
+      if (!Number.isSafeInteger(row.sampleWallMs) || row.sampleWallMs <= 0) return null;
+      if (i) {
+        const wallGap = row.sampleWallMs - cycles[i - 1].sampleWallMs;
+        if (wallGap <= 0 || wallGap > maxGapMs || row.sampleMs - cycles[i - 1].sampleMs > maxGapMs) return null;
+      }
+    }
+  }
+  const elapsed = Math.floor(cycles.at(-1).sampleMs - cycles[0].sampleMs);
+  return maxGapMs === null ? elapsed : Math.min(elapsed, cycles.at(-1).sampleWallMs - cycles[0].sampleWallMs);
+}
+
 function evaluateAcceptance(summaries) {
   const reasons = [];
   const requiredWindowMs = OPTS.minDurationHours * 3_600_000;
@@ -1198,7 +1289,9 @@ function evaluateAcceptance(summaries) {
       reasons.push(`${p}: 没有监测周期`);
       continue;
     }
-    if (requiredWindowMs > 0 && s.windowMs < requiredWindowMs) {
+    if (requiredWindowMs > 0 && s.sampleWindowMs === null) {
+      reasons.push(`${p}: 缺少同一次运行的连续状态采样时间`);
+    } else if (requiredWindowMs > 0 && s.windowMs < requiredWindowMs) {
       reasons.push(`${p}: 实际窗口 ${(s.windowMs / 3_600_000).toFixed(3)}h，小于要求 ${OPTS.minDurationHours}h`);
     }
     if (s.online.length !== s.total) reasons.push(`${p}: 在线周期 ${s.online.length}/${s.total}`);
@@ -1206,6 +1299,9 @@ function evaluateAcceptance(summaries) {
     if (s.skipped.length) reasons.push(`${p}: ${s.skipped.length} 个周期因降载被跳过`);
     if (s.cycleErrors.length) reasons.push(`${p}: ${s.cycleErrors.length} 个周期发生看门狗或执行错误`);
     if (s.statusErrors.length) reasons.push(`${p}: system status 采样失败 ${s.statusErrors.length} 次`);
+    if (s.degradedSamples) reasons.push(`${p}: 状态报告降级 ${s.degradedSamples} 次`);
+    if (s.statusRetries) reasons.push(`${p}: 状态采样发生重试的样本 ${s.statusRetries} 个`);
+    if (requiredWindowMs > 0 && s.missingStatus) reasons.push(`${p}: 三阶段状态字段缺失 ${s.missingStatus} 次`);
     if (s.probeRetries) reasons.push(`${p}: HTTP 探针发生 ${s.probeRetries} 次瞬时失败后重试`);
     if (s.browserRetries) reasons.push(`${p}: 浏览器登录发生 ${s.browserRetries} 次重试`);
     if (s.navigationRetries + s.interactionRetries > 0) {
@@ -1450,7 +1546,9 @@ export function finalizeMonitorRun({ stopRequested, workerErrors }) {
 async function main() {
   if (OPTS.reportOnly) {
     fs.mkdirSync(OUT_DIR, { recursive: true });
-    const result = generateReport();
+    fs.writeFileSync(path.join(OUT_DIR, 'report-only-metadata.json'),
+      JSON.stringify(monitorProcessMetadata(true), null, 2), 'utf8');
+    const result = generateReport([], { finalReport: false, snapshot: true });
     console.log(`报告已生成: ${result.reportPath}`);
     return;
   }
@@ -1458,7 +1556,7 @@ async function main() {
   assertFreshOutput();
   fs.mkdirSync(OUT_DIR, { recursive: true });
   fs.writeFileSync(path.join(OUT_DIR, 'run-metadata.json'), JSON.stringify({
-    startedAt: nowIso(),
+    ...monitorProcessMetadata(false),
     deviceConfig: OPTS.deviceConfig,
     devices: DEVICES_ACTIVE.map(d => ({
       label: d.label,
@@ -1495,7 +1593,7 @@ async function main() {
 
   // 报告周期生成器
   const reportTimer = setInterval(() => {
-    try { generateReport(); log('📄 定期报告已更新'); } catch (e) { log(`报告生成失败: ${safeObservationError(e, 'report')}`); }
+    try { generateReport([], { finalReport: false, snapshot: true }); log('📄 定期报告已更新'); } catch (e) { log(`报告生成失败: ${safeObservationError(e, 'report')}`); }
   }, OPTS.interval * OPTS.reportEvery * 1000);
 
   // 各设备错峰启动（30s 间隔，避免同时冲击各自设备的 Web 服务）
@@ -1509,7 +1607,7 @@ async function main() {
 
   clearInterval(reportTimer);
   await browserHolder.browser.close().catch(() => {});
-  const result = generateReport(workerErrors);
+  const result = generateReport(workerErrors, { finalReport: true, snapshot: false });
   log(`═══ 监测结束（${finished ? '完成' : '中断'}），验收=${result.verdict.ok ? 'PASS' : 'FAIL'}，最终报告: ${result.reportPath} ═══`);
   if (runState.exitCode !== 0 || !result.verdict.ok) process.exitCode = 2;
 }
@@ -1519,7 +1617,7 @@ const isMainModule = process.argv[1] &&
 if (isMainModule) {
   main().catch(e => {
     console.error('监测器致命错误:', safeObservationError(e, 'fatal'));
-    try { generateReport(); } catch {}
+    try { generateReport([], { finalReport: true, snapshot: false }); } catch {}
     process.exit(1);
   });
 }

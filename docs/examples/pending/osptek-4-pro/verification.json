@@ -1,0 +1,8 @@
+{
+  "id": "osptek-4-pro",
+  "name": "OSPTEK 4 Pro",
+  "environment": "esp32s3-F16R8",
+  "kind": "board",
+  "state": "reference",
+  "note": "离线样例，核对 RGB、触摸及语音档案"
+}

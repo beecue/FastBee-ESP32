@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cassert>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -14,7 +15,15 @@
 using namespace FastBee::Screen;
 using String = std::string;
 #include "production_blend.inc"
+#define FASTBEE_ENABLE_RGB_800X480 1
+enum { MALLOC_CAP_SPIRAM = 1, MALLOC_CAP_8BIT = 2 };
+static size_t psramFree = 8U * 1024U * 1024U;
+static size_t psramAfterCache = psramFree;
 static int allocationAttempt = 0, failAllocation = 0, liveAllocations = 0;
+size_t heap_caps_get_free_size(int caps) {
+    assert(caps == (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    return liveAllocations == 2 ? psramAfterCache : psramFree;
+}
 void* allocatePreferred(size_t bytes) {
     if (++allocationAttempt == failAllocation) return nullptr;
     void* result = std::malloc(bytes);
@@ -35,13 +44,21 @@ struct Palette {
              success=6, text=7, danger=8, card=9;
 };
 Palette paletteFor(const char*) { return {}; }
-struct ScreenPanelPageSnapshot { char themeId[16] = {}, backgroundPresetId[16] = {}; };
+#include "production_palette.inc"
+enum class ScreenCardKind { CONTROL, SYSTEM, PAGE_LINK };
+bool appIcon(const char*) { return false; }
+struct ScreenPanelPageSnapshot {
+    unsigned firstCard = 0, cardCount = 0;
+    char themeId[16] = {}, backgroundPresetId[16] = {};
+    ScreenPanelPalette palette{};
+};
 struct ScreenPanelSnapshot {
+    unsigned cardCount = 0;
+    struct { ScreenCardKind kind; char iconId[16]; } cards[1]{};
     uint8_t activePageIndex = 0, pageCount = 1;
     ScreenPanelPageSnapshot pages[1];
     char themeId[16] = {}, backgroundPresetId[16] = {};
 };
-enum class ScreenCardKind { CONTROL, SYSTEM };
 enum class ScreenValueQuality { UNKNOWN, GOOD, STALE };
 struct ScreenPanelCardSnapshot {
     char id[41] = "test-card";
@@ -50,7 +67,7 @@ struct ScreenPanelCardSnapshot {
     ScreenValueQuality quality = ScreenValueQuality::UNKNOWN;
     char systemActionId[17] = {}, title[65] = {};
     char controlRef[32] = {}, sourceRef[32] = {}, value[16] = {}, unit[8] = {},
-         weatherCondition[16] = {}, weatherReason[32] = {}, weatherCity[16] = {}, error[32] = {};
+         weatherCondition[16] = {}, weatherReason[32] = {}, weatherCity[16] = {}, weatherDescription[32] = {}, error[32] = {};
     bool pending = false, hasWeatherTemperature = false;
     float weatherTemperature = 0;
 };
@@ -72,10 +89,23 @@ struct StripeCanvas {
     StripeCanvas(uint16_t* p, uint16_t w, uint16_t, uint16_t y, uint16_t h)
         : pixels(p), width(w), row(y), height(h) {}
     void clear(uint16_t v) { std::fill_n(pixels, width*height, v); }
+    void landscape(uint16_t a, bool) { clear(a); }
     void gradient(uint16_t a, uint16_t) { clear(a); }
     void paint() { std::copy_n(desired.data()+row*width, width*height, pixels); }
     void roundedRect(int,int,int,int,int,uint16_t color,uint16_t border) { buttonColor=color; buttonBorder=border; }
     void circle(int,int,int,uint16_t,bool) {}
+    static int renderedTier(int tier) { return tier; }
+    int lineWidth(const char*& text, int limit, int tier) {
+        int used = 0;
+        while (*text) {
+            const int bytes = static_cast<unsigned char>(*text) >= 0x80 ? 3 : 1;
+            const int advance = (tier == 4 ? 8 : 6) * (bytes == 1 ? 1 : 2);
+            if (used + advance > limit) break;
+            text += bytes;
+            used += advance;
+        }
+        return used;
+    }
     void text(int,int,const char* s,uint16_t,int,int) { labels.emplace_back(s); }
 };
 struct StripeRenderer {
@@ -89,7 +119,7 @@ struct StripeRenderer {
     bool _navigationOpen = false;
     void drawPageMenu(StripeCanvas& c, const ScreenPanelSnapshot&, const Palette&) { c.paint(); }
     void drawBackgroundDecoration(StripeCanvas&, const char*, const Palette&) {}
-    void drawPage(StripeCanvas& c, const ScreenPanelSnapshot&, const ScreenPanelPageSnapshot&, const Palette&) { c.paint(); }
+    void drawPage(StripeCanvas& c, const ScreenPanelSnapshot&, const ScreenPanelPageSnapshot&, const Palette&, const Palette&) { c.paint(); }
     void drawEmpty(StripeCanvas& c, const Palette&) { c.paint(); }
     void drawConfirmation(StripeCanvas& c, const ScreenPanelSnapshot&, const char*, const Palette&) { c.paint(); }
     void drawFaultIndicator(StripeCanvas&, const Palette&, uint8_t) const {}
@@ -98,6 +128,8 @@ struct StripeRenderer {
 #include "production_stripe_renderer.inc"
 };
 struct Display : IDisplayBackend {
+    DisplayCapabilities dimensions{};
+    DisplayCapabilities capabilities() const override { return dimensions; }
     std::vector<uint16_t> frame = std::vector<uint16_t>(480*480, 0);
     std::vector<unsigned> rows;
     int failRow = -1;
@@ -143,7 +175,33 @@ int main() {
         desired.back()++; assert(renderer.render(snapshot,"",error) && d.rows.size()==1 && d.frame==desired);
         renderer.end(); assert(liveAllocations==0);
     }
+    // PSRAM readings here are taken after the mandatory stripe allocation.
+    cfg.bufferLines=1;
+    d.dimensions={480,800};
+    psramFree=SCREEN_PSRAM_RESERVE+800*sizeof(StripeChangeCache::Entry)-1;
+    const int before=allocationAttempt;
+    assert(renderer.begin(&d,cfg,error) && !renderer._stripeEntries && error.empty());
+    assert(allocationAttempt==before+1 && liveAllocations==1 && renderer._bufferBytes==480*2);
+    ++psramFree;
+    // If the actual allocation leaves one byte too little, release only the cache.
+    psramAfterCache=SCREEN_PSRAM_RESERVE-1;
+    assert(renderer.begin(&d,cfg,error) && !renderer._stripeEntries && error.empty());
+    assert(allocationAttempt==before+3 && liveAllocations==1 && renderer._bufferBytes==480*2);
+    psramAfterCache=SCREEN_PSRAM_RESERVE;
+    assert(renderer.begin(&d,cfg,error) && renderer._stripeEntries && liveAllocations==2);
+    assert(renderer._bufferBytes==480*2+800*sizeof(StripeChangeCache::Entry));
+    renderer.end(); assert(liveAllocations==0);
+    d.dimensions={480,480};
     cfg.bufferLines=16;
+    for (bool shortBefore : {true,false}) {
+        psramFree=SCREEN_PSRAM_RESERVE+(shortBefore ? 0 : 30*sizeof(StripeChangeCache::Entry));
+        psramAfterCache=SCREEN_PSRAM_RESERVE-1;
+        d.rows.clear();
+        assert(renderer.begin(&d,cfg,error) && !renderer._stripeEntries && liveAllocations==1);
+        assert(renderer.render(snapshot,"",error) && renderer.render(snapshot,"",error) && d.rows.size()==60);
+        renderer.end(); assert(liveAllocations==0);
+    }
+    psramAfterCache=psramFree=8U*1024U*1024U;
     // Optional metadata allocation failure preserves rendering, not a black screen.
     failAllocation=allocationAttempt+2; d.rows.clear();
     assert(renderer.begin(&d,cfg,error) && !renderer._stripeEntries);
@@ -167,10 +225,22 @@ int main() {
     assert(canvas.labels.back()==u8"执行中"); card.pending=false;
     canvas.labels.clear(); card.hasWeatherTemperature=true; card.weatherTemperature=23.5;
     renderer.drawWeather(canvas,card,rect,palette);
-    assert(canvas.weatherIcon=="cloudy" && canvas.labels.front()==u8"待配置");
+    assert(canvas.weatherIcon.empty() && canvas.labels.front()==u8"待配置");
     for (const auto& label : canvas.labels) assert(label.find("23.5")==std::string::npos);
     std::strcpy(card.sourceRef,"weather.main"); canvas.labels.clear();
+    card.quality=ScreenValueQuality::GOOD;
+    std::strcpy(card.weatherCity,u8"北京"); std::strcpy(card.weatherDescription,u8"多云");
+    std::strcpy(card.weatherCondition,"cloudy");
     renderer.drawWeather(canvas,card,rect,palette);
-    assert(canvas.labels.front()=="23.5 C");
+    assert(canvas.labels.front()==u8"23.5 °C" && canvas.weatherIcon=="cloudy");
+    assert(canvas.labels[1]==u8"北京" && canvas.labels[2]==u8"多云");
+    for (auto reason : {"network_offline", "none", "disabled"}) {
+        canvas.labels.clear(); canvas.weatherIcon.clear();
+        card.quality=ScreenValueQuality::STALE;
+        std::strcpy(card.weatherReason,reason);
+        renderer.drawWeather(canvas,card,rect,palette);
+        assert(canvas.labels.size()==1 && canvas.labels[0]==weatherStatusText(reason,false,true));
+        assert(canvas.weatherIcon.empty());
+    }
     std::puts("Stripe renderer scenarios passed");
 }

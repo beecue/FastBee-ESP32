@@ -10,7 +10,7 @@ function option(name) {
 }
 const docsRoot = option('--docs-root');
 if (!docsRoot || !fs.existsSync(docsRoot)) {
-    console.error('Usage: node scripts/audit-device-docs.mjs --docs-root <FastBee-doc/src/device> [--review-dir <directory>] [--output <report.json>]');
+    console.error('Usage: node scripts/audit-device-docs.mjs --docs-root <FastBee-doc/docs/device> [--review-dir <directory>] [--output <report.json>]');
     process.exit(2);
 }
 const firmwareRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');

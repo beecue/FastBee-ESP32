@@ -1,0 +1,79 @@
+--- a/cores/esp32/HWCDC.cpp
++++ b/cores/esp32/HWCDC.cpp
+@@ -78,4 +78,18 @@
+ }
+ 
++// FastBee Hiwonder ESP32-P4 v1.3 only. An EP1 flush commits the packet.
++// A task on the other core must not commit while the IN_EMPTY handler
++// feeds the FIFO. Keep queue operations outside the cross-core lock.
++static portMUX_TYPE tx_ep1_mux = portMUX_INITIALIZER_UNLOCKED;
++static bool tx_feeding = false;
++
++static void ARDUINO_ISR_ATTR kickTxEndpoint() {
++  portENTER_CRITICAL_SAFE(&tx_ep1_mux);
++  if (!tx_feeding && usb_serial_jtag_ll_txfifo_writable()) {
++    usb_serial_jtag_ll_txfifo_flush();
++  }
++  portEXIT_CRITICAL_SAFE(&tx_ep1_mux);
++}
++
+ static void hw_cdc_isr_handler(void *arg) {
+   portBASE_TYPE xTaskWoken = 0;
+@@ -94,4 +108,7 @@
+       connected = true;
+     }
++    portENTER_CRITICAL_ISR(&tx_ep1_mux);
++    tx_feeding = true;
++    portEXIT_CRITICAL_ISR(&tx_ep1_mux);
+     if (tx_ring_buf != NULL && usb_serial_jtag_ll_txfifo_writable() == 1) {
+       // We disable the interrupt here so that the interrupt won't be triggered if there is no data to send.
+@@ -117,4 +134,7 @@
+       usb_serial_jtag_ll_clr_intsts_mask(USB_SERIAL_JTAG_INTR_SERIAL_IN_EMPTY);
+     }
++    portENTER_CRITICAL_ISR(&tx_ep1_mux);
++    tx_feeding = false;
++    portEXIT_CRITICAL_ISR(&tx_ep1_mux);
+   }
+ 
+@@ -184,5 +204,5 @@
+ 
+   // this will feed CDC TX FIFO to trigger IN_EMPTY
+-  usb_serial_jtag_ll_txfifo_flush();
++  kickTxEndpoint();
+   running = true;
+   return false;
+@@ -237,5 +257,5 @@
+   }
+   // flushes CDC FIFO
+-  usb_serial_jtag_ll_txfifo_flush();
++  kickTxEndpoint();
+ }
+ 
+@@ -254,5 +274,5 @@
+     xRingbufferSend(tx_ring_buf, (void *)(&c), 1, tx_timeout_ms / portTICK_PERIOD_MS);
+   }
+-  usb_serial_jtag_ll_txfifo_flush();
++  kickTxEndpoint();
+   usb_serial_jtag_ll_ena_intr_mask(USB_SERIAL_JTAG_INTR_SERIAL_IN_EMPTY);
+ }
+@@ -448,5 +468,5 @@
+       so_far += space;
+       // Now trigger the ISR to read data from the ring buffer.
+-      usb_serial_jtag_ll_txfifo_flush();
++      kickTxEndpoint();
+       if (connected) {
+         usb_serial_jtag_ll_ena_intr_mask(USB_SERIAL_JTAG_INTR_SERIAL_IN_EMPTY);
+@@ -469,5 +489,5 @@
+         to_send -= space;
+         // Now trigger the ISR to read data from the ring buffer.
+-        usb_serial_jtag_ll_txfifo_flush();
++        kickTxEndpoint();
+         if (connected) {
+           usb_serial_jtag_ll_ena_intr_mask(USB_SERIAL_JTAG_INTR_SERIAL_IN_EMPTY);
+@@ -516,5 +536,5 @@
+     if (uxItemsWaiting) {
+       // Now trigger the ISR to read data from the ring buffer.
+-      usb_serial_jtag_ll_txfifo_flush();
++      kickTxEndpoint();
+       if (connected) {
+         usb_serial_jtag_ll_ena_intr_mask(USB_SERIAL_JTAG_INTR_SERIAL_IN_EMPTY);

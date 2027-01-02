@@ -1,0 +1,56 @@
+{
+  "onlyForTests": true,
+  "candidate": {
+    "schemaVersion": 1,
+    "profileId": "touch-v4",
+    "revision": "v1",
+    "schemeId": "environment",
+    "version": 1,
+    "title": "温湿度采集",
+    "chip": "ESP32-S3",
+    "bindings": {
+      "touchSda": "15",
+      "touchScl": "7",
+      "i2cBus": "panel_i2c"
+    },
+    "instances": [
+      {
+        "instanceId": "climate",
+        "driverId": "sht30-i2c",
+        "driverVersion": "v1",
+        "bindings": {
+          "busPeripheralId": "panel_i2c",
+          "address": "68"
+        }
+      }
+    ],
+    "intents": [
+      {
+        "kind": "sample",
+        "sourceInstanceId": "climate",
+        "periodSeconds": 30
+      }
+    ],
+    "evidence": {
+      "reportSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "persisted": true,
+      "readback": true,
+      "observed": true,
+      "physicalConfirmed": true
+    }
+  },
+  "partial": {
+    "reportSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "persisted": true,
+    "readback": true,
+    "observed": true,
+    "physicalConfirmed": false
+  },
+  "mismatch": {
+    "revision": "v2"
+  },
+  "retired": "WITHDRAWN",
+  "forbidden": {
+    "network": {}
+  }
+}

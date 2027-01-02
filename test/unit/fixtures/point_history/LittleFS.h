@@ -53,6 +53,17 @@ struct File {
         if (!valid || pos >= size()) return -1;
         return static_cast<unsigned char>(LittleFS.files.at(path)[pos++]);
     }
+    int peek() const {
+        if (!valid || pos >= size()) return -1;
+        return static_cast<unsigned char>(LittleFS.files.at(path)[pos]);
+    }
+    int available() const { return valid && pos < size() ? static_cast<int>(size() - pos) : 0; }
+    size_t position() const { return pos; }
+    bool seek(size_t target) {
+        if (!valid || target > size()) return false;
+        pos = target;
+        return true;
+    }
     size_t readBytes(char* out, size_t count) {
         size_t copied = 0;
         for (; copied < count; ++copied) {

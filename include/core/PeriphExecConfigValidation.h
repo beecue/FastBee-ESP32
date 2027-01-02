@@ -5,13 +5,156 @@
 #include <memory>
 #include <new>
 #include "core/PeripheralExecution.h"
+#if FASTBEE_ENABLE_AUDIO
+#include "core/ActionValueContract.h"
+#endif
 #include "core/ResourceProfile.h"
 #include "core/RuleCompletionGraph.h"
+#if FASTBEE_ENABLE_ROBOT_BATTERY || FASTBEE_ENABLE_LIDAR_MS200
+#include "robot/RobotSensorEvents.h"
+#endif
+#if FASTBEE_ENABLE_CAMERA
+#include "camera/Events.h"
+#include "core/CameraCondition.h"
+#endif
 
 namespace FastBee {
 namespace PeriphExecConfig {
 
 constexpr size_t kMaxBytes = 96 * 1024;
+#if FASTBEE_ENABLE_ROBOT_BATTERY || FASTBEE_ENABLE_LIDAR_MS200
+inline bool robotEventAllowed(uint8_t type, const char* id, const char* target, const char* filter, uint8_t op) {
+    if (std::strncmp(id, "robot:", 6)) return true;
+    if (type != static_cast<uint8_t>(ExecTriggerType::EVENT_TRIGGER) || *target || *filter || op) return false;
+    for (uint8_t source : {Robot::BatteryLowSource, Robot::LidarNearSource}) {
+        const auto* name = Robot::robotSensorEventName(source);
+        if (name && !std::strcmp(name, id)) return true;
+    }
+    return false;
+}
+#endif
+
+#if FASTBEE_ENABLE_CAMERA
+// Never enter PeripheralManager under the rule mutex. The slot owner exposes
+// only its current attached identity and does not require a running stream.
+inline const char* validateCameraSource(uint8_t type, std::string_view id,
+        std::string_view target, std::string_view filter, uint8_t op, bool requireBinding) {
+    if (!Camera::eventPrefix(id)) return nullptr;
+    Camera::Event event;
+    std::string_view peripheral;
+    if (type != static_cast<uint8_t>(ExecTriggerType::EVENT_TRIGGER) ||
+        !Camera::parseEvent(id, peripheral, event) ||
+        (!target.empty() && target != peripheral))
+        return "CONFIG_CAMERA_EVENT_INVALID";
+    UartEventOrigin condition;
+    if (!Camera::captureCondition(condition, filter, op, requireBinding))
+        return "CONFIG_CAMERA_CONDITION_INVALID";
+    // Retain dormant rules at boot and when saving an unrelated edit.
+    // Runtime dispatch independently checks the live owner and generation.
+    if (!requireBinding) return nullptr;
+    if (!Camera::eventSupported(event)) return "CONFIG_CAMERA_EVENT_UNAVAILABLE";
+    const auto* slot = Camera::compiledSlot();
+    return slot && slot->owner->eventBound(peripheral) ? nullptr : "CONFIG_CAMERA_EVENT_UNBOUND";
+}
+
+inline bool cameraTarget(uint8_t type, const char* target, const char* value, bool dynamic) {
+    const char* id = fixedRuleActionEvent(type, target, value, dynamic, nullptr);
+    return id && Camera::eventPrefix(id);
+}
+
+// The shortcut owns only the exact, unmodified single-event template. A name,
+// source, or target match alone never grants permission to edit a custom rule.
+inline bool cameraTemplate(const PeriphExecRule& rule) {
+    if (rule.triggers.size() != 1 || rule.actions.size() != 1 || rule.execMode ||
+        rule.protocolType || !rule.scriptContent.isEmpty() || rule.allowPanelControl ||
+        rule.recordHistory || !rule.id.startsWith("exec_camera_")) return false;
+    const auto& t = rule.triggers.front();
+    const auto& a = rule.actions.front();
+    Camera::Event event;
+    std::string_view peripheral;
+    return t.triggerType == static_cast<uint8_t>(ExecTriggerType::EVENT_TRIGGER) &&
+           t.triggerPeriphId.isEmpty() && t.compareValue.isEmpty() && !t.operatorType &&
+           !t.timerMode && t.timePoint.isEmpty() && t.intervalSec == 60 &&
+           t.pollResponseTimeout == 1000 && t.pollMaxRetries == 2 && t.pollInterPollDelay == 100 &&
+           Camera::parseEvent({t.eventId.c_str(), t.eventId.length()}, peripheral, event) &&
+           Camera::eventSupported(event) && rule.name == Camera::eventLabel(event) &&
+           std::string_view(rule.id.c_str(), rule.id.length()).substr(12) == Camera::EventNames[static_cast<size_t>(event)] &&
+           a.actionType == static_cast<uint8_t>(ExecActionType::ACTION_TRIGGER_EVENT) &&
+           !a.targetPeriphId.isEmpty() && a.targetPeriphId.length() <= ResourceProfile::MAX_PERIPHERAL_ID_LEN &&
+           !a.targetPeriphId.startsWith("exec_") && !a.targetPeriphId.startsWith("mc:") &&
+           !a.targetPeriphId.startsWith("cam:") && !a.targetPeriphId.startsWith("modbus:") &&
+           a.actionValue.isEmpty() &&
+           !a.useReceivedValue && !a.syncDelayMs && !a.execMode;
+}
+
+inline bool emitsDeviceEvent(const PeriphExecRule& rule) {
+    for (const auto& a : rule.actions)
+        if (a.actionType == static_cast<uint8_t>(ExecActionType::ACTION_TRIGGER_EVENT)) return true;
+    return false;
+}
+
+template<class Topics>
+size_t cameraEventTopicCount(const Topics& topics) {
+    size_t count = 0;
+    for (const auto& topic : topics)
+        if (topic.enabled && topic.topicType == decltype(topic.topicType)::DEVICE_EVENT) {
+            if (topic.topic.isEmpty()) return 0;
+            ++count;
+        }
+    return count;
+}
+
+// Called under _rulesMutex, including for disabled drafts. Other independent
+// camera automations (e.g. a local output) do not consume a report slot.
+template<class Rules>
+const char* cameraConflict(const Rules& rules, const PeriphExecRule& candidate,
+                           const String* replacing = nullptr, bool activating = false) {
+    const bool shortcut = cameraTemplate(candidate);
+    for (const auto& trigger : candidate.triggers) {
+        if (trigger.triggerType != static_cast<uint8_t>(ExecTriggerType::EVENT_TRIGGER)) continue;
+        if (!trigger.eventId.startsWith("cam:")) {
+            if (candidate.enabled || activating) for (const auto& row : rules) {
+                if (replacing && row.first == *replacing) continue;
+                const auto& other = row.second;
+                if (other.enabled && cameraTemplate(other) &&
+                    (trigger.eventId == other.id || trigger.eventId == other.actions.front().targetPeriphId))
+                    return "CONFIG_CAMERA_LINK_DOWNSTREAM";
+            }
+            continue;
+        }
+        size_t reports = 0;
+        for (const auto& action : candidate.actions)
+            if (action.actionType == static_cast<uint8_t>(ExecActionType::ACTION_TRIGGER_EVENT)) ++reports;
+        if (reports > 1) return "CONFIG_CAMERA_DUPLICATE_SOURCE";
+        for (const auto& row : rules) {
+            if (replacing && row.first == *replacing) continue;
+            const auto& other = row.second;
+            for (const auto& t : other.triggers) {
+                if (t.triggerType != static_cast<uint8_t>(ExecTriggerType::EVENT_TRIGGER)) continue;
+                // A template must remain the sole match so the stop action
+                // never becomes ambiguous after a concurrent custom save.
+                if (t.eventId == trigger.eventId && (shortcut || cameraTemplate(other) ||
+                    (reports && emitsDeviceEvent(other))))
+                    return "CONFIG_CAMERA_DUPLICATE_SOURCE";
+                if (shortcut && candidate.enabled && other.enabled &&
+                    (t.eventId == candidate.id || t.eventId == candidate.actions.front().targetPeriphId))
+                    return "CONFIG_CAMERA_LINK_DOWNSTREAM";
+            }
+        }
+    }
+    return nullptr;
+}
+
+inline bool sameCameraTemplate(const PeriphExecRule& saved, const PeriphExecRule& replacement) {
+    return saved.runtimeRevision && saved.runtimeRevision != UINT64_MAX &&
+           saved.runtimeRevision == replacement.runtimeRevision &&
+           cameraTemplate(saved) && cameraTemplate(replacement) &&
+           saved.id == replacement.id && saved.enabled != replacement.enabled &&
+           saved.triggers.front().eventId == replacement.triggers.front().eventId &&
+           saved.actions.front().targetPeriphId == replacement.actions.front().targetPeriphId &&
+           replacement.enabled == replacement.reportAfterExec;
+}
+#endif
 
 // No allocation, truncation or default conversion in these checks. Null/missing
 // optional fields remain compatible with older files and receive loader defaults.
@@ -31,9 +174,36 @@ inline bool boolFits(JsonVariantConst value) {
     return value.isNull() || value.is<bool>() || uintFits(value, 1);
 }
 
+#if FASTBEE_ENABLE_CAMERA
+// Staged imports require a live binding. A board accepts a single camera
+// instance, so the eight event bits cover its entire report namespace.
+inline const char* recordCameraReports(JsonObjectConst rule, uint8_t& used) {
+    size_t reports = 0;
+    for (JsonObjectConst action : rule["actions"].as<JsonArrayConst>())
+        if (action["actionType"].as<uint8_t>() == static_cast<uint8_t>(ExecActionType::ACTION_TRIGGER_EVENT))
+            ++reports;
+    if (!reports) return nullptr;
+    uint8_t added = 0;
+    for (JsonObjectConst trigger : rule["triggers"].as<JsonArrayConst>()) {
+        std::string_view source;
+        Camera::Event event;
+        if (Camera::parseEvent(trigger["eventId"] | "", source, event))
+            added |= 1U << static_cast<unsigned>(event);
+    }
+    if ((used & added) || (added && reports > 1)) return "CONFIG_CAMERA_DUPLICATE_SOURCE";
+    used |= added;
+    return nullptr;
+}
+#endif
+
 // Exact rule IDs plus bounded temporary emission strings for streaming validation.
 // No hashes or truncation that could mistake a collision for an exact match.
 struct RuleReferenceIndex {
+#if FASTBEE_ENABLE_CAMERA
+    // Captured before taking the rules lock, only for the staged commit path.
+    bool peripheralImportPending = false;
+    uint8_t cameraReports = 0;
+#endif
     char ids[ResourceProfile::MAX_PERIPH_EXEC_RULES][ResourceProfile::MAX_RULE_ID_LEN + 1];
     size_t count = 0;
     size_t emittedBytes = 0;
@@ -81,12 +251,20 @@ struct RuleReferenceIndex {
         size_t target = 0;
         while (target < count && std::strcmp(ids[target], id ? id : "") != 0) ++target;
         if (target == count) return "CONFIG_RULE_EVENT_GRAPH_LIMIT";
+#if FASTBEE_ENABLE_CAMERA
+        if (!peripheralImportPending)
+            if (const char* issue = recordCameraReports(rule, cameraReports)) return issue;
+#endif
         // Match decodeConfigRule's legacy default and accepted boolean/0/1 forms.
         completion.setEnabled(target, rule["enabled"].isNull() || rule["enabled"].as<bool>());
         for (JsonObjectConst trigger : rule["triggers"].as<JsonArrayConst>()) {
             if (trigger["triggerType"].as<uint8_t>() != static_cast<uint8_t>(ExecTriggerType::EVENT_TRIGGER)) continue;
             const char* sourceId = trigger["eventId"].as<const char*>();
             if (!sourceId || !*sourceId) continue;
+#if FASTBEE_ENABLE_CAMERA
+            if (peripheralImportPending && Camera::eventPrefix(sourceId))
+                return "CONFIG_CAMERA_PERIPHERALS_PENDING";
+#endif
             for (size_t source = 0; source < count; ++source) {
                 if (std::strcmp(ids[source], sourceId) == 0) completion.addEdge(source, target);
                 for (size_t i = 0; i < MAX_ACTIONS_PER_RULE; ++i)
@@ -122,9 +300,16 @@ inline const char* validateRuleReferences(JsonObjectConst rule, const RuleRefere
     return nullptr;
 }
 
-inline const char* validateRule(JsonObjectConst rule) {
+inline const char* validateRule(JsonObjectConst rule
+#if FASTBEE_ENABLE_CAMERA
+        , bool requireBinding = true
+#endif
+) {
     if (rule.isNull()) return "CONFIG_RULE_OBJECT";
     if (!textFits(rule["id"], ResourceProfile::MAX_RULE_ID_LEN, true)) return "CONFIG_RULE_ID";
+#if FASTBEE_ENABLE_CAMERA
+    if (Camera::eventPrefix(rule["id"].as<const char*>())) return "CONFIG_CAMERA_EVENT_RESERVED";
+#endif
     if (!textFits(rule["name"], ResourceProfile::MAX_RULE_NAME_LEN, true)) return "CONFIG_RULE_NAME";
     if (!textFits(rule["scriptContent"], ResourceProfile::MAX_SCRIPT_CONTENT_LEN)) return "CONFIG_RULE_SCRIPT";
     if (!boolFits(rule["enabled"]) || !boolFits(rule["reportAfterExec"]) ||
@@ -145,21 +330,49 @@ inline const char* validateRule(JsonObjectConst rule) {
         for (const char* field : {"triggerPeriphId", "compareValue", "timePoint", "eventId"}) {
             if (!textFits(t[field], kMaxBytes)) return "CONFIG_TRIGGER_TEXT";
         }
+#if FASTBEE_ENABLE_ROBOT_BATTERY || FASTBEE_ENABLE_LIDAR_MS200
+        if (!robotEventAllowed(t["triggerType"].as<uint8_t>(), t["eventId"] | "", t["triggerPeriphId"] | "",
+                               t["compareValue"] | "", t["operatorType"].as<uint8_t>())) return "CONFIG_ROBOT_EVENT";
+#endif
+#if FASTBEE_ENABLE_CAMERA
+        if (const char* issue = validateCameraSource(t["triggerType"].as<uint8_t>(), t["eventId"] | "",
+                t["triggerPeriphId"] | "", t["compareValue"] | "", t["operatorType"].as<uint8_t>(),
+                requireBinding)) return issue;
+#endif
     }
     for (JsonVariantConst value : actions) {
         const JsonObjectConst a = value.as<JsonObjectConst>();
-        if (a.isNull() || !uintFits(a["actionType"], 40) || !uintFits(a["syncDelayMs"], UINT16_MAX) ||
+        if (a.isNull() || !uintFits(a["actionType"], COMPILED_RULE_ACTION_MAX) || !uintFits(a["syncDelayMs"], UINT16_MAX) ||
             !uintFits(a["execMode"], 1) || !boolFits(a["useReceivedValue"])) return "CONFIG_ACTION_TYPE";
         if (!textFits(a["targetPeriphId"], kMaxBytes) ||
             !textFits(a["actionValue"], ResourceProfile::MAX_ACTION_VALUE_LEN)) return "CONFIG_ACTION_TEXT";
+#if FASTBEE_ENABLE_CAMERA
+        if (cameraTarget(a["actionType"].as<uint8_t>(), a["targetPeriphId"] | "",
+                a["actionValue"] | "", a["useReceivedValue"].as<bool>())) return "CONFIG_CAMERA_EVENT_RESERVED";
+#endif
+#if FASTBEE_ENABLE_AUDIO
+        const uint8_t type = a["actionType"].as<uint8_t>();
+        if (isAudioRuleAction(type)) {
+            if (rule["allowPanelControl"].as<bool>()) return "PANEL_ACTION_NOT_ALLOWED";
+            if (const char* issue = validateAudioRuleAction(type, a["targetPeriphId"] | "",
+                    a["actionValue"] | "", a["useReceivedValue"].as<bool>())) return issue;
+        }
+#endif
     }
     return nullptr;
 }
 
 // Used by ordinary CRUD/save as well as the on-disk validator. Runtime fields
 // are deliberately ignored. All limits are the existing unified limits.
-inline const char* validateRule(const PeriphExecRule& rule) {
+inline const char* validateRule(const PeriphExecRule& rule
+#if FASTBEE_ENABLE_CAMERA
+        , bool requireBinding = true
+#endif
+) {
     if (rule.id.isEmpty() || rule.id.length() > ResourceProfile::MAX_RULE_ID_LEN) return "CONFIG_RULE_ID";
+#if FASTBEE_ENABLE_CAMERA
+    if (Camera::eventPrefix(rule.id.c_str())) return "CONFIG_CAMERA_EVENT_RESERVED";
+#endif
     if (rule.name.isEmpty() || rule.name.length() > ResourceProfile::MAX_RULE_NAME_LEN) return "CONFIG_RULE_NAME";
     if (rule.scriptContent.length() > ResourceProfile::MAX_SCRIPT_CONTENT_LEN) return "CONFIG_RULE_SCRIPT";
     if (rule.triggers.empty() || rule.triggers.size() > MAX_TRIGGERS_PER_RULE) return "CONFIG_TRIGGER_COUNT";
@@ -167,10 +380,29 @@ inline const char* validateRule(const PeriphExecRule& rule) {
     if (rule.execMode > 1 || rule.protocolType > 5) return "CONFIG_RULE_TYPE";
     for (const auto& t : rule.triggers) {
         if (t.triggerType > 5 || t.operatorType > 9 || t.timerMode > 1) return "CONFIG_TRIGGER_TYPE";
+#if FASTBEE_ENABLE_ROBOT_BATTERY || FASTBEE_ENABLE_LIDAR_MS200
+        if (!robotEventAllowed(t.triggerType, t.eventId.c_str(), t.triggerPeriphId.c_str(), t.compareValue.c_str(),
+                               t.operatorType)) return "CONFIG_ROBOT_EVENT";
+#endif
+#if FASTBEE_ENABLE_CAMERA
+        if (const char* issue = validateCameraSource(t.triggerType, {t.eventId.c_str(), t.eventId.length()},
+                {t.triggerPeriphId.c_str(), t.triggerPeriphId.length()}, {t.compareValue.c_str(), t.compareValue.length()},
+                t.operatorType, requireBinding)) return issue;
+#endif
     }
     for (const auto& a : rule.actions) {
-        if (a.actionType > 40 || a.execMode > 1) return "CONFIG_ACTION_TYPE";
+        if (a.actionType > COMPILED_RULE_ACTION_MAX || a.execMode > 1) return "CONFIG_ACTION_TYPE";
         if (a.actionValue.length() > ResourceProfile::MAX_ACTION_VALUE_LEN) return "CONFIG_ACTION_TEXT";
+#if FASTBEE_ENABLE_CAMERA
+        if (cameraTarget(a.actionType, a.targetPeriphId.c_str(), a.actionValue.c_str(), a.useReceivedValue))
+            return "CONFIG_CAMERA_EVENT_RESERVED";
+#endif
+#if FASTBEE_ENABLE_AUDIO
+        if (isAudioRuleAction(a.actionType)) {
+            if (rule.allowPanelControl) return "PANEL_ACTION_NOT_ALLOWED";
+            if (const char* issue = validateAudioRuleAction(a)) return issue;
+        }
+#endif
     }
     return nullptr;
 }
@@ -180,9 +412,15 @@ inline const char* validateDocument(JsonVariantConst root) {
     const JsonArrayConst rules = root["rules"].as<JsonArrayConst>();
     if (rules.size() > ResourceProfile::MAX_PERIPH_EXEC_RULES) return "CONFIG_RULE_COUNT";
     size_t index = 0;
+#if FASTBEE_ENABLE_CAMERA
+    uint8_t cameraReports = 0;
+#endif
     for (JsonVariantConst value : rules) {
         const char* error = validateRule(value.as<JsonObjectConst>());
         if (error) return error;
+#if FASTBEE_ENABLE_CAMERA
+        if (const char* issue = recordCameraReports(value.as<JsonObjectConst>(), cameraReports)) return issue;
+#endif
         for (size_t previous = 0; previous < index; ++previous) {
             if (std::strcmp(value["id"].as<const char*>(), rules[previous]["id"].as<const char*>()) == 0)
                 return "CONFIG_DUPLICATE_ID";

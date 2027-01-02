@@ -18,7 +18,7 @@ const path = require('path');
 const ROOT_DIR = path.resolve(__dirname, '..');
 
 const FIM_DEFAULT_DIR = process.env.FASTBEE_FIM_DIR ||
-    path.resolve(ROOT_DIR, '..', 'FastBee-doc', 'src', 'device', 'fim');
+    path.resolve(ROOT_DIR, '..', 'FastBee-doc', 'docs', 'device', 'fim');
 let FIM_DIR = process.argv.find(arg => arg.startsWith('--fim-dir='))?.split('=')[1] || FIM_DEFAULT_DIR;
 const REQUIRE_INPUT = process.argv.includes('--require');
 
@@ -37,67 +37,11 @@ const MANIFEST_PATH = path.join(FIM_DIR, 'manifest.json');
 const BUILD_ALL_SCRIPT = path.join(ROOT_DIR, 'scripts', 'build-all-artifacts.ps1');
 
 const ISSUES = [];
-const VALID_ENVS = [
-    'esp32-F4R0', 'esp32-F8R0', 'esp32-F8R8',
-    'esp32c3-F4R0', 'esp32c6-F4R0', 'esp32c6-F8R0',
-    'esp32s3-F8R0', 'esp32s3-F8R8', 'esp32s3-F16R8'
-];
-
-const FLASH_CAPABILITIES = {
-    '4': 4194304,
-    '8': 8388608,
-    '16': 16777216
-};
+const { createHash } = require('crypto');
+const { official, checkRelease, checkEntry } = require('./lib/firmware-identity');
 
 function readText(filePath) {
     return fs.readFileSync(filePath, 'utf8');
-}
-
-function normalizeManifestPath(manifestPath) {
-    // The docs repository historically stores paths as ./fim/<file>, while
-    // FIM_DIR already points at that fim directory.
-    return manifestPath
-        .replace(/^[.][\\/]/, '')
-        .replace(/^fim[\\/]/i, '')
-        .replace(/^[\\/]+/, '');
-}
-
-function inferEnvironment(entry) {
-    const source = [
-        entry.environment,
-        entry.env,
-        entry.name,
-        entry.path,
-        entry.releaseFile,
-        entry.files && entry.files['factory-with-fs.bin']
-    ].filter(Boolean).join(' ');
-    const match = source.match(/(esp32(?:c3|c6|s3)?-F(?:4|8|16)R(?:0|4|8))/i);
-    return match ? match[1] : '';
-}
-
-function normalizeManifestEntry(entry) {
-    const environment = entry.environment || entry.env || inferEnvironment(entry);
-    const filePath = entry.path || entry.releaseFile ||
-        (entry.files && entry.files['factory-with-fs.bin']) || '';
-    return {
-        ...entry,
-        env: environment,
-        name: entry.name || environment,
-        path: normalizeManifestPath(filePath),
-        flashMb: entry.flashMb ?? entry.flashMB
-    };
-}
-
-function getManifestEntries(manifestJson) {
-    if (Array.isArray(manifestJson.environments)) {
-        return manifestJson.environments.map(normalizeManifestEntry);
-    }
-    if (Array.isArray(manifestJson.files)) {
-        return manifestJson.files
-            .filter(entry => !entry.role || entry.role === 'merged')
-            .map(normalizeManifestEntry);
-    }
-    return [];
 }
 
 function extractBuildEnvs(psScriptText) {
@@ -123,64 +67,43 @@ function validateManifest() {
         
         console.log('\n[1] Parsing manifest.json...\n');
         
-        const manifestEntries = getManifestEntries(manifestJson);
-        if (manifestEntries.length === 0) {
-            ISSUES.push('manifest.json: missing non-empty "environments" or "files" array');
-            return;
+        const version = Object.hasOwn(manifestJson, 'schemaVersion') ? manifestJson.schemaVersion : 1;
+        if (!manifestJson.files) checkRelease(manifestJson);
+        if ((manifestJson.files && Object.keys(manifestJson).some(key => !['schemaVersion', 'files'].includes(key))) ||
+            ![1, 2].includes(version) ||
+            (version === 2 && !Array.isArray(manifestJson.files))) {
+            throw new Error('Unsupported or ambiguous manifest schema');
         }
-        
+        const manifestEntries = manifestJson.files ?? manifestJson.environments;
+        if (!Array.isArray(manifestEntries) || !manifestEntries.length)
+            throw new Error('Missing manifest entries');
         const manifestEnvs = new Set();
-        const declaredFiles = new Map();
-        
-        manifestEntries.forEach(env => {
-            if (!env.path) {
-                ISSUES.push(`Environment ${env.name}: missing "path" field`);
-                return;
+        const declaredFiles = new Set();
+        for (const entry of manifestEntries) {
+            const { file, size } = checkEntry(entry, manifestEnvs, version);
+            const declared = entry.path ?? entry.releaseFile ?? entry.files?.['factory-with-fs.bin'];
+            if (!declared || (manifestJson.files && (!entry.path || entry.role !== 'merged' ||
+                !entry.variant || !entry.env || entry.flashMb == null || entry.psramMb == null ||
+                entry.address !== '0x0'))) {
+                throw new Error(file + ': missing firmware metadata');
             }
-            
-            const normalizedPath = normalizeManifestPath(env.path);
-            const fimRoot = path.resolve(FIM_DIR);
-            const fullPath = path.resolve(fimRoot, normalizedPath);
-            const fimPrefix = fimRoot.endsWith(path.sep) ? fimRoot : `${fimRoot}${path.sep}`;
-            if (fullPath !== fimRoot && !fullPath.startsWith(fimPrefix)) {
-                ISSUES.push(`Unsafe manifest path outside FIM directory: ${env.path}`);
-                return;
-            }
+            const fullPath = path.join(FIM_DIR, file);
+            const stat = fs.lstatSync(fullPath);
+            if (!stat.isFile() || stat.size !== size ||
+                (entry.sizes && entry.sizes[file] !== size)) throw new Error(file + ': invalid size or file');
+            declaredFiles.add(file);
+            const digest = typeof entry.sha256 === 'string' ? entry.sha256 : entry.sha256?.[file];
+            if (Object.hasOwn(entry, 'sha256') &&
+                digest !== createHash('sha256').update(fs.readFileSync(fullPath)).digest('hex'))
+                throw new Error(file + ': sha256 mismatch');
+        }
 
-            const environment = env.env || inferEnvironment(env) || env.name;
-            manifestEnvs.add(environment);
-            if (!VALID_ENVS.includes(environment)) {
-                ISSUES.push(`Unknown manifest environment: ${environment}`);
-            }
-            
-            if (!fs.existsSync(fullPath)) {
-                ISSUES.push(`File not found: ${fullPath}`);
-                return;
-            }
-            
-            const fileSize = fs.statSync(fullPath).size;
-            declaredFiles.set(normalizedPath, { size: fileSize, env: environment });
-            
-            // Verify Flash capacity
-            const flashMb = env.flashMb;
-            if (flashMb && !FLASH_CAPABILITIES[flashMb]) {
-                ISSUES.push(`${env.path}: invalid flashMb=${flashMb} (expected 4/8/16)`);
-            } else if (flashMb) {
-                const expectedSize = FLASH_CAPABILITIES[flashMb];
-                if (fileSize !== expectedSize) {
-                    ISSUES.push(`${env.path}: size ${fileSize} ≠ declared ${flashMb}MB (${expectedSize})`);
-                }
-            }
-        });
-        
         // Check for orphaned files
         console.log('[2] Checking for orphaned .bin files...\n');
-        const allBinFiles = fs.readdirSync(FIM_DIR)
-            .filter(f => f.endsWith('.bin'));
-        
-        const referencedPaths = Array.from(declaredFiles.keys());
-        const orphaned = allBinFiles.filter(f => !referencedPaths.includes(f));
-        
+        const allBinFiles = fs.readdirSync(FIM_DIR, { recursive: true })
+            .filter(f => /\.bin$/i.test(f));
+        const orphaned = allBinFiles.filter(f => !declaredFiles.has(f));
+
         if (orphaned.length > 0) {
             ISSUES.push(`Orphaned .bin files (not in manifest): ${orphaned.join(', ')}`);
         }
@@ -190,6 +113,8 @@ function validateManifest() {
         const buildEnvs = extractBuildEnvs(readText(BUILD_ALL_SCRIPT));
         const buildEnvSet = new Set(buildEnvs);
         
+        if (buildEnvSet.size !== official.length || buildEnvs.length !== official.length ||
+            !official.every(env => buildEnvSet.has(env))) ISSUES.push('IDF and release environments differ');
         const missingInManifest = Array.from(buildEnvSet).filter(e => !manifestEnvs.has(e));
         const missingInBuild = Array.from(manifestEnvs).filter(e => !buildEnvSet.has(e));
         

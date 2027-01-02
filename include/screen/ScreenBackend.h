@@ -29,6 +29,7 @@ struct TouchPoint {
     uint8_t contactId = 0;
     bool pressed = false;
     uint32_t timestampMs = 0;
+    bool cancelled = false;  // Discard an interrupted gesture without executing a tap.
 };
 
 class IDisplayBackend {
@@ -54,9 +55,17 @@ public:
     virtual bool fill(uint16_t color) = 0;
     virtual bool setBrightness(uint8_t percent) = 0;
     virtual bool setSleep(bool sleeping) = 0;
+#if FASTBEE_JC_V3_APP
+    // Screen worker only. Keep DSI active while the C6 starts with the LEDs off.
+    virtual bool holdBootBacklight(bool) { return false; }
+#endif
     virtual bool setBuzzer(bool enabled) = 0;
     // Optional housekeeping on the display-owning task, never from an ISR.
     virtual void service(uint32_t nowMs) { (void)nowMs; }
+#if FASTBEE_ENABLE_SCREEN_UI && CHIP_IS_ESP32S3 && !FASTBEE_BOARD_OSPTEK_4PRO
+    // The display acquires both chip selects before sending its first command.
+    virtual const void* touchSpiOwner() const { return nullptr; }
+#endif
 };
 
 class ITouchBackend {
@@ -72,8 +81,21 @@ std::unique_ptr<IDisplayBackend> createDisplayBackend(
     const DisplayConfigParams& config, String& error);
 std::unique_ptr<IDisplayBackend> createRgbDisplayBackend(
     const DisplayConfigParams& config, String& error);
+#if FASTBEE_JC_P4_DISPLAY
+std::unique_ptr<IDisplayBackend> createJcDisplayBackend(
+    const DisplayConfigParams& config, String& error);
+#endif
 std::unique_ptr<ITouchBackend> createTouchBackend(
     const DisplayConfigParams& config, String& error);
+#if FASTBEE_ENABLE_SCREEN_UI && FASTBEE_ENABLE_CST816D
+std::unique_ptr<ITouchBackend> createCst816dTouchBackend(String& error);
+#endif
+#if FASTBEE_ENABLE_SCREEN_UI && CHIP_IS_ESP32S3 && !FASTBEE_BOARD_OSPTEK_4PRO
+std::unique_ptr<ITouchBackend> createXpt2046TouchBackend(const void* owner, String& error);
+#endif
+#if FASTBEE_BOARD_OSPTEK_4PRO
+std::unique_ptr<ITouchBackend> createFt6336TouchBackend(String& error);
+#endif
 
 }  // namespace Screen
 }  // namespace FastBee

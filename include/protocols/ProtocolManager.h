@@ -13,6 +13,9 @@
 #endif
 #if FASTBEE_ENABLE_MODBUS
 #include "ModbusHandler.h"
+#if FASTBEE_MODBUS_SLAVE_ENABLE
+#include "protocols/ModbusRoleGate.h"
+#endif
 #endif
 #include "core/PeripheralManager.h"
 
@@ -135,7 +138,10 @@ public:
     ModbusHandlerLease acquireModbusHandler(
         TickType_t timeout = pdMS_TO_TICKS(2000)) const;
 
+#if !FASTBEE_MODBUS_SLAVE_ENABLE
+    // Serving builds require a counted lease for every operation.
     ModbusHandler* getModbusHandler() const { return modbusHandler.get(); }
+#endif
 #else
     ModbusHandler* getModbusHandler() const { return nullptr; }
 #endif
@@ -161,9 +167,11 @@ public:
     /**
      * @brief 非阻塞重启MQTT（重新加载配置，由loop自动重连）
      * 用于HTTP handler中避免阻塞Web服务器
+     * queueOnBusy=false 时由调用方退避重试，不提交或消费配置热重启请求。
      */
     bool restartMQTTDeferred(bool forceRebuild = false,
-                             FastBee::MqttRestartResult* result = nullptr);
+                             FastBee::MqttRestartResult* result = nullptr,
+                             bool queueOnBusy = true);
 
     /**
      * @brief 异步请求重启MQTT（仅置标志，由 handle() 在 loopTask 中执行）
@@ -177,6 +185,8 @@ public:
      */
     // true: local stop completed; false: retained for loopTask after leases drain.
     bool stopMQTT();
+    bool suspendMQTTForMigration();
+    void resumeMQTTAfterMigration();
 
     // Empty lease: do not change/destroy adapters. On success the caller must
     // hold this exclusive lease through adapter recreation and all fallbacks.
@@ -198,16 +208,28 @@ public:
      * 注意：此方法栈开销大（~12KB），只能在 loopTask 中调用
      */
     ModbusRestartResult restartModbus();
+    ModbusRestartResult startModbusIfAbsent();
 
     /**
      * @brief 延迟重启Modbus（设置标志，由 handle() 在 loopTask 中执行）
      * 用于 HTTP handler 中避免在 AsyncTCP 小栈任务中执行
      */
     bool restartModbusDeferred();
+#if FASTBEE_MODBUS_SLAVE_ENABLE
+    bool canSwitchModbusRole() const;
+    bool persistModbusChange(const JsonDocument& document, String& error);
+    const char* modbusUnavailableReason() const;
+#endif
+    bool requestModbusStopAsync();
 
     // 延迟重启是否仍在等待 loopTask 消费。用于内存恢复路径避免在
     // handler 实际重建前重复排队或提前清除“Modbus 已停止”状态。
-    bool isModbusRestartPending() const { return modbusRestartPending; }
+    bool isModbusRestartPending() const {
+#if FASTBEE_MODBUS_SLAVE_ENABLE
+        if (modbusRoleGate.state() == FastBee::RtuSlave::RoleGate::State::Restart) return true;
+#endif
+        return modbusRestartPending;
+    }
 
     // 读取并清除最近一次实际重启结果。restartModbusDeferred() 只负责
     // 排队，HealthMonitor 通过该一次性结果区分“模板全部禁用”的正常
@@ -255,6 +277,9 @@ private:
     mutable SemaphoreHandle_t modbusLifecycleMutex = nullptr;
     mutable portMUX_TYPE modbusLeaseMux = portMUX_INITIALIZER_UNLOCKED;
     mutable uint16_t modbusActiveLeases = 0;
+#if FASTBEE_MODBUS_SLAVE_ENABLE
+    FastBee::RtuSlave::RoleGate modbusRoleGate;
+#endif
 #endif
     
     std::vector<ProtocolConfig> protocols;
@@ -268,11 +293,19 @@ private:
     bool isInitialized;
     bool shutdownComplete = false;
 #if FASTBEE_ENABLE_MODBUS
+#if FASTBEE_MODBUS_SLAVE_ENABLE
+    std::atomic<bool> modbusRestartPending{false};
+    std::atomic<bool> modbusStopPending{false};
+    std::atomic<bool> modbusShutdownPending{false};
+    std::atomic<bool> modbusRestartResultAvailable{false};
+    std::atomic<ModbusRestartResult> modbusLastRestartResult{ModbusRestartResult::Failed};
+#else
     volatile bool modbusRestartPending;  // 延迟重启标志，由 handle() 在 loopTask 中检查
     volatile bool modbusStopPending = false;
     volatile bool modbusShutdownPending = false;
     volatile bool modbusRestartResultAvailable = false;
     ModbusRestartResult modbusLastRestartResult = ModbusRestartResult::Failed;
+#endif
 #endif
 #if FASTBEE_ENABLE_MQTT
     std::atomic<bool> mqttRestartPending{false}; // Consumed by loopTask after leases drain.
@@ -280,6 +313,7 @@ private:
 
     struct FastBeeOtaReplyEvent {
         int32_t taskId;
+        MqttTopicType topicType;
         uint8_t status;
         uint8_t progress;
         char version[32];
@@ -309,11 +343,16 @@ private:
     void handleFastBeeOtaCommand(const String& message, MqttTopicType topicType);
     void queueFastBeeOtaReply(int32_t taskId, const String& version,
                               uint8_t status, uint8_t progress,
-                              const String& error = "");
+                              const String& error = "",
+                              MqttTopicType topicType = MqttTopicType::OTA_UPGRADE);
     void processFastBeeOtaReplies();
 #endif
 #if FASTBEE_ENABLE_MODBUS
     bool initModbus(void* config);
+#if FASTBEE_MODBUS_SLAVE_ENABLE
+    friend class ModbusRouteHandler; // Status only. Control routes use public admission.
+    bool retireModbusLocked();
+#endif
     ModbusHandlerLease acquireModbusHandlerInternal(TickType_t timeout,
                                                     bool allowPending) const;
     void releaseModbusHandlerLease();

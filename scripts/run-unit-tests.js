@@ -56,10 +56,58 @@ function compilerRuntimeDir() {
 const runtimeDir = compilerRuntimeDir();
 const env = { ...process.env, PYTHONDONTWRITEBYTECODE: '1' };
 if (runtimeDir) {
-    env.PATH = runtimeDir + path.delimiter + (env.PATH || '');
+    // Copying process.env loses Windows' case-insensitive lookup. Reuse the
+    // existing key so spawn never receives both Path and PATH.
+    const key = process.platform === 'win32'
+        ? Object.keys(env).find((name) => name.toUpperCase() === 'PATH') || 'PATH'
+        : 'PATH';
+    env[key] = runtimeDir + path.delimiter + (env[key] || '');
 }
 
-const result = spawnSync(python, ['-m', 'unittest', 'discover', '-s', 'test/unit', '-p', 'test_*.py', '-v'], {
+let args = ['-m', 'unittest', 'discover', '-s', 'test/unit', '-p', 'test_*.py', '-v'];
+const p4Only = process.argv[2] === '--drivers-p4';
+if (process.argv[2] === '--screen-lvgl') {
+    const archive = path.resolve(env.FASTBEE_LVGL_ARCHIVE || path.join(root, 'tmp/fastbee-gui/lvgl.zip'));
+    if (!fs.existsSync(archive)) {
+        console.error('Missing pinned LVGL 9.2.2 archive. Set FASTBEE_LVGL_ARCHIVE or supply tmp/fastbee-gui/lvgl.zip.');
+        process.exit(1);
+    }
+    const { runNodeScriptUnderFirmwareLock } = require('./firmware-build-lock-runner');
+    const status = runNodeScriptUnderFirmwareLock({ label: 'screen-lvgl-regression' });
+    if (status !== null) process.exit(status);
+    env.FASTBEE_LVGL_ARCHIVE = archive;
+    args = ['-m', 'unittest', '-v', 'test.unit.test_screen_probe', 'test.unit.test_screen_panel_layout',
+        'test.unit.test_screen_resource_snapshot',
+        'test.unit.test_screen_renderer_raster.JcScreenLayoutTests.test_v3_four_page_layout',
+        'test.unit.test_screen_renderer_raster.JcScreenLayoutTests.test_v3_voice_launcher_with_runtime_disabled',
+        'test.unit.test_screen_renderer_raster.ScreenRendererRasterTests',
+        'test.unit.test_screen_stripe_cache', 'test.unit.test_touch_screen_interactions'];
+} else if (process.argv[2] === '--drivers' || p4Only) {
+    const { runNodeScriptUnderFirmwareLock } = require('./firmware-build-lock-runner');
+    const status = runNodeScriptUnderFirmwareLock({ label: 'driver-host-regression' });
+    if (status !== null) process.exit(status);
+    const { drivers } = require('./driver-inventory-catalog');
+    const files = new Set(drivers.filter(d=>!p4Only || ['JD9165','GC2145','GT911','ES8311'].includes(d.id))
+        .map(driver => driver.test));
+    for (const suite of ['camera_bsp','camera_route_matrix','p4_application_probe','p4_arduino_probe',
+        'p4_firmware','jc_build','jc_dsi_patch','jc_layout','jc_v3','gt911_ownership']) {
+        files.add('test/unit/test_' + suite + '.py');
+    }
+    if (!p4Only) for (const suite of ['peripheral_resource_planner', 'sensor_group_execution', 'sensor_publication',
+        'legacy_sensor_quality', 'sensor_cache_demand', 'thermostat_runtime', 'motor_travel_admission',
+        'action21_single_publish', 'modbus_memory_recovery', 'mqtt_report_queue', 'rule_execution_revision']) {
+        files.add('test/unit/test_' + suite + '.py');
+    }
+    if ([...files].some(file => !file || !fs.existsSync(path.join(root, file)))) {
+        throw new Error('Every registered driver requires a runnable host suite');
+    }
+    // Discover each module by its import name, including helper imports from test/unit.
+    env.PYTHONPATH = [path.join(root, 'test/unit'), env.PYTHONPATH].filter(Boolean).join(path.delimiter);
+    args = ['-m', 'unittest', '-v', ...Array.from(files, file => path.basename(file, '.py'))];
+    args.push('test_screen_renderer_raster.JcScreenLayoutTests',
+        'test_feature_config_persistence_contract.FeatureConfigPersistenceContractTests.test_effective_registry_board_profiles');
+}
+const result = spawnSync(python, args, {
     cwd: root,
     env,
     stdio: 'inherit',
@@ -69,5 +117,12 @@ const result = spawnSync(python, ['-m', 'unittest', 'discover', '-s', 'test/unit
 if (result.error) {
     console.error(`Unable to start Python interpreter '${python}': ${result.error.message}`);
     process.exit(1);
+}
+if (result.status === 0 && process.argv[2] !== '--screen-lvgl') {
+    const jcWeb = spawnSync(process.execPath, ['test/unit/test_camera_jc_web.cjs'], {
+        cwd: root, env, stdio: 'inherit', windowsHide: true
+    });
+    if (jcWeb.error) throw jcWeb.error;
+    if (jcWeb.status !== 0) process.exit(jcWeb.status ?? 1);
 }
 process.exit(result.status === null ? 1 : result.status);

@@ -9,6 +9,9 @@
 #include "core/ChipConfig.h"
 #include "core/I2CBusManager.h"
 #include "core/SpiBusInitializer.h"
+#if FASTBEE_ENABLE_LIDAR_MS200
+#include "robot/SenseServices.h"
+#endif
 #include "peripherals/BoundedStreamRead.h"
 #include "systems/LoggerSystem.h"
 #include <driver/gpio.h>
@@ -94,6 +97,16 @@ bool PeripheralManager::writeData(const String& id, const uint8_t* data, size_t 
 
         // UART 发送
         case PeripheralType::UART: {
+#if FASTBEE_ENABLE_LIDAR_MS200
+            // The fault observer can revoke reception before the receiver
+            // releases its claim. Keep TX closed for that entire lifetime.
+            const auto port = uartPortById.find(id);
+            if (port != uartPortById.end() &&
+                FastBee::Robot::senseUartBound(uartReceiveGenerations.current(port->second))) return false;
+#endif
+#if FASTBEE_ENABLE_UART_FRAMES
+            if (config->params.uart.frame.mode) return false;
+#endif
             auto state = runtimeStates.find(id);
             if (state == runtimeStates.end() || state->second.memorySuspended) {
                 if (state != runtimeStates.end()) state->second.lastError = "UART_NOT_READY";
@@ -242,6 +255,9 @@ bool PeripheralManager::readData(const String& id, uint8_t* buffer, size_t& len)
 
         // UART 接收
         case PeripheralType::UART: {
+#if FASTBEE_ENABLE_UART_FRAMES
+            if (config->params.uart.frame.mode) { len = 0; return false; }
+#endif
             auto state = runtimeStates.find(id);
             if (state == runtimeStates.end() || state->second.memorySuspended) {
                 if (state != runtimeStates.end()) state->second.lastError = "UART_NOT_READY";
@@ -249,6 +265,9 @@ bool PeripheralManager::readData(const String& id, uint8_t* buffer, size_t& len)
             }
             if (HardwareSerial* serial = getUartSerial(id)) {
                 const uint32_t generation = getUartReceiveGeneration(id);
+#if FASTBEE_ENABLE_LIDAR_MS200
+                if (generation && !FastBee::Robot::senseUartReadAllowed(generation, buffer)) return false;
+#endif
                 const auto receiveCurrent = [&] {
                     return generation && getUartReceiveGeneration(id) == generation;
                 };

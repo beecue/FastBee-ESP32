@@ -31,9 +31,10 @@ class I2cClientRetirementTests(unittest.TestCase):
             "bool LCDManager::deinitialize(const String& expectedId)")]
         snippets += [definition(route, "struct ScanLease") + ";",
                      definition(lcd1602, "void LCD1602Driver::end()")]
-        # Exclude LCD command initialization after address detection; the real
-        # admission and failed-detection cleanup path are compiled verbatim.
+        # Pause between acquiring the bus and claiming the explicit address.
+        # A claim timeout must still retire the lease with a bounded wait.
         begin = definition(lcd1602, "bool LCD1602Driver::begin(")
+        begin = begin.replace("_busAcquired = true;", "_busAcquired = true; onAcquired();")
         snippets.append(begin[:begin.index("    // 初始化 LCD（4位模式）")] + "return true;\n}")
         guards = (ROOT / "include/core/AsyncExecTypes.h").read_text(encoding="utf-8")
         with tempfile.TemporaryDirectory(prefix="fastbee-i2c-retirement-") as directory:

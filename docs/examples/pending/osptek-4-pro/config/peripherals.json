@@ -1,0 +1,98 @@
+{
+  "peripherals": [
+    {
+      "id": "osptek_panel",
+      "name": "OSPTEK 480x480",
+      "type": 56,
+      "enabled": true,
+      "pins": [],
+      "params": {
+        "backend": "rgb",
+        "driver": "st7701",
+        "rgbInitProfile": "osptek_395_st7701s",
+        "touchBackend": "ft6336u",
+        "width": 480,
+        "height": 480,
+        "rotation": 0,
+        "colorDepth": 16,
+        "bufferLines": 20,
+        "brightness": 70,
+        "backlightActiveHigh": true,
+        "spiFrequency": 40000000,
+        "i2cFrequency": 100000,
+        "rgbFrequency": 12000000,
+        "hsyncFrontPorch": 20,
+        "hsyncPulseWidth": 10,
+        "hsyncBackPorch": 10,
+        "vsyncFrontPorch": 10,
+        "vsyncPulseWidth": 10,
+        "vsyncBackPorch": 10,
+        "hsyncIdleLow": false,
+        "vsyncIdleLow": false,
+        "pclkActiveNeg": false,
+        "controlBackend": "pca9557",
+        "controlAddress": 25,
+        "controlCsMask": 128,
+        "controlBacklightMask": 64,
+        "controlResetMask": 0,
+        "controlEnableMask": 0,
+        "controlBuzzerMask": 0,
+        "controlInactiveMask": 0,
+        "controlTouchIntMask": 0,
+        "touchBuzzerDurationMs": 30,
+        "pins": {
+          "mosi": 39,
+          "sclk": 38,
+          "cs": -1,
+          "dc": -1,
+          "rst": -1,
+          "backlight": -1,
+          "touchSda": 5,
+          "touchScl": 4,
+          "touchInt": -1,
+          "touchRst": -1,
+          "controlSda": 5,
+          "controlScl": 4,
+          "rgbDe": 47,
+          "rgbVsync": 21,
+          "rgbHsync": 14,
+          "rgbPclk": 48,
+          "rgbDataPins": [
+            0,
+            12,
+            11,
+            10,
+            9,
+            46,
+            3,
+            20,
+            19,
+            8,
+            18,
+            17,
+            16,
+            15,
+            7,
+            6
+          ]
+        }
+      }
+    },
+    {
+      "id": "rs485",
+      "name": "RS485 9600",
+      "type": 1,
+      "enabled": true,
+      "pins": [
+        45,
+        13
+      ],
+      "params": {
+        "baudRate": 9600,
+        "dataBits": 8,
+        "stopBits": 1,
+        "parity": 0
+      }
+    }
+  ]
+}

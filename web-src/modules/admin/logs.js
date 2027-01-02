@@ -32,11 +32,12 @@
         },
 
         _setLogBusy(kind, busy) {
-            const buttonId = kind === 'list' ? 'log-refresh-list-btn' : 'refresh-logs-btn';
-            const button = document.getElementById(buttonId);
+            if (kind === 'list') this._logListBusy = busy;
+            else this._logContentBusy = busy;
+            const button = document.getElementById('refresh-logs-btn');
             if (button) {
-                button.disabled = busy;
-                button.setAttribute('aria-busy', busy ? 'true' : 'false');
+                button.disabled = !!(this._logListBusy || this._logContentBusy);
+                button.setAttribute('aria-busy', String(button.disabled));
             }
             const content = document.getElementById('log-content');
             if (kind === 'content' && content) {
@@ -48,13 +49,8 @@
             if (this._logsEventsBound) return;
             this._logsEventsBound = true;
 
-            const refreshListBtn = document.getElementById('log-refresh-list-btn');
-            if (refreshListBtn) refreshListBtn.addEventListener('click', () => {
-                this.loadLogFileList({ noCache: true }).then(() => this.loadLogs({ noCache: true }));
-            });
-
             const refreshBtn = document.getElementById('refresh-logs-btn');
-            if (refreshBtn) refreshBtn.addEventListener('click', () => this.loadLogs({ noCache: true }));
+            if (refreshBtn) refreshBtn.addEventListener('click', () => this.loadLogsPage({ noCache: true }));
 
             const clearBtn = document.getElementById('clear-logs-btn');
             if (clearBtn) clearBtn.addEventListener('click', () => this.clearLogs());
@@ -75,8 +71,10 @@
             this._logCurrentSize = null;
             this._logCurrentTruncated = false;
             this._updateLogToolbarSummary();
-            return this.loadLogFileList(options).then(() => {
-                if (this.currentPage === 'logs') return this.loadLogs(options);
+            const list = this.loadLogFileList(options);
+            const seq = this._logListLoadSeq;
+            return list.then(() => {
+                if (this.currentPage === 'logs' && seq === this._logListLoadSeq) return this.loadLogs(options);
                 return null;
             });
         },
@@ -195,6 +193,7 @@
             if (this.currentPage !== 'logs') return;
             this._logListLoadSeq++;
             this._logContentLoadSeq++;
+            this._logListBusy = this._logContentBusy = false;
         });
     }
 })();

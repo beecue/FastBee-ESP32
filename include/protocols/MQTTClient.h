@@ -149,8 +149,8 @@ public:
     bool publishReportData(const char* payload, size_t length); // 零拷贝版本：发布直接引用调用方缓冲
     bool publishModbusRtuReport(const String& hexPayload); // 显式二进制 RTU 上报，不依赖 handler 生命周期
     bool publishModbusRtuReport(const char* hexPayload, size_t length); // 零拷贝版本
-    bool publishOtaReply(const String& payload);   // 发布 FastBee HTTPS OTA 状态（不经过规则脚本）
-    bool hasUsableFastBeeOtaReplyTopic() const;    // 规范 reply 主题是否已启用（OTA 写 Flash 前预检）
+    bool publishOtaReply(const String& payload, MqttTopicType topicType = MqttTopicType::OTA_UPGRADE);   // 发布 FastBee HTTPS OTA 状态（不经过规则脚本）
+    bool hasUsableFastBeeOtaReplyTopic(MqttTopicType topicType = MqttTopicType::OTA_UPGRADE) const;    // 规范 reply 主题是否已启用（OTA 写 Flash 前预检）
     bool publishDeviceEvent(const String& eventId, const String& eventName, const String& eventData); // 发布设备事件到 topicType=DEVICE_EVENT 主题（格式同 DATA_REPORT）
     bool queueReportData(const String& payload);   // 线程安全入队上报数据（异步任务调用）
     bool queueReportData(const char* payload, uint16_t length); // 零拷贝版本
@@ -249,7 +249,19 @@ public:
     String getReportTopic() const;
 
 private:
-    WiFiClient wifiClient;
+    // PubSubClient 2.8 polls available() continuously while waiting for CONNACK.
+    // Yield only on an empty handshake poll on the built-in plain transport.
+    class PlainClient final : public WiFiClient {
+    public:
+        bool connecting = false;
+        int available() override {
+            const int ready = WiFiClient::available();
+            if (ready != 0 || !connecting) return ready;
+            vTaskDelay(1);
+            return WiFiClient::available();
+        }
+    };
+    PlainClient wifiClient;
     FastBee::TlsTransportObservation _tlsOwner;
     WiFiClientSecure* _wifiClientSecure = nullptr;  // MQTTS (TLS) 传输层（动态分配，失败时销毁释放 ~20KB TLS 内存）
     std::atomic<bool> _tlsTransportAllocated{false}; // Status never reads a concurrently deleted pointer.
@@ -339,7 +351,7 @@ private:
 
     // 查找已启用的发布主题索引（按 topicType），找不到返回 -1
     int findEnabledPublishTopicIndex(MqttTopicType type) const;
-    int findFastBeeOtaReplyTopicIndex() const;
+    int findFastBeeOtaReplyTopicIndex(MqttTopicType topicType = MqttTopicType::OTA_UPGRADE) const;
     void normalizeFastBeeOtaTopics();
 
     // DATA_COMMAND 延迟处理队列（避免在 MQTT 回调中同步执行重操作）

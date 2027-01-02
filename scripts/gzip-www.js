@@ -11,6 +11,10 @@
  *   node scripts/gzip-www.js                         # build/stage only
  *   node scripts/gzip-www.js --upload --env=esp32-F4R0
  *   node scripts/gzip-www.js --upload --no-monitor --env=esp32-F4R0
+ *
+ * FASTBEE_DATA_SOURCE_DIR optionally replaces non-Web inputs such as config/;
+ * data/www is always rebuilt from web-src. --stage-dir/PLATFORMIO_DATA_DIR
+ * selects the LittleFS staging output directory.
  */
 
 const fs = require('fs');
@@ -20,13 +24,18 @@ const { gzipWebAsset } = require('./web-gzip');
 const { spawn } = require('child_process');
 const { buildWebModules } = require('./build-web-modules');
 const { generateManifest } = require('./generate-sw-manifest');
-const { getWebProfile } = require('./web-profile');
+const { getWebProfile, resolveRequestGovernorLimits, resolveWebBuildContext } = require('./web-profile');
 const { runWebQualityGate } = require('./web-quality-gate');
 const { withWebPublishLock } = require('./web-publish-lock');
 const { runNodeScriptUnderFirmwareLock } = require('./firmware-build-lock-runner');
 
-const DATA_DIR = path.join(__dirname, '..', 'data');
-const WWW_DIR = path.join(DATA_DIR, 'www');
+const REPO_DATA_DIR = path.join(__dirname, '..', 'data');
+// FASTBEE_DATA_SOURCE_DIR 仅替代 data/ 中的非 Web 输入（config 等）；
+// www 始终由 buildWebModules 从 web-src 重新生成，保持发布资源新鲜。
+const DATA_DIR = process.env.FASTBEE_DATA_SOURCE_DIR
+    ? path.resolve(process.env.FASTBEE_DATA_SOURCE_DIR)
+    : REPO_DATA_DIR;
+const WWW_DIR = path.join(REPO_DATA_DIR, 'www');
 const STAGING_ROOT_DIR = path.join(ROOT_DIR(), '.pio', 'fs-staging');
 const STAGING_RUN_ID = createStagingRunId();
 const STAGING_DATA_DIR = resolveStageDir();
@@ -246,8 +255,27 @@ function scriptPeripheralRefsAreKept(action, profilePeripheralIds) {
 }
 
 function transformProdConfigFile(sourcePath, normalizedRel) {
-    // 统一架构：不转换配置文件，直接返回 null（保持原文件）
-    return null;
+    // 仅转换仓库出厂配置；自定义部署数据中的用户显式选择必须原样保留。
+    if (DATA_DIR !== REPO_DATA_DIR ||
+        !['config/features.json', 'config/network.json'].includes(normalizedRel)) {
+        return null;
+    }
+    const context = resolveWebBuildContext();
+    if (resolveRequestGovernorLimits(context).memoryProfile === 'psram') return null;
+
+    const document = JSON.parse(fs.readFileSync(sourcePath, 'utf8').replace(/^\uFEFF/, ''));
+    if (normalizedRel === 'config/features.json') {
+        if (typeof document.features?.mdns?.enabled !== 'boolean') {
+            throw new Error('Factory features.json is missing boolean features.mdns.enabled');
+        }
+        document.features.mdns.enabled = false;
+    } else {
+        if (typeof document.enableMDNS !== 'boolean') {
+            throw new Error('Factory network.json is missing boolean enableMDNS');
+        }
+        document.enableMDNS = false;
+    }
+    return `${JSON.stringify(document, null, 2)}\n`;
 }
 
 function collectStageWhitelist(buildResult) {
@@ -427,13 +455,13 @@ function deleteOldGzFiles() {
     }
 }
 
-async function compressFile(filePath) {
+async function compressFile(filePath, cacheVersion) {
     const ext = path.extname(filePath).toLowerCase();
     if (!COMPRESS_EXTENSIONS.has(ext)) return;
     if (!shouldTouchWwwFile(filePath)) return;
 
     const content = fs.readFileSync(filePath);
-    const compressed = await gzipWebAsset(content);
+    const compressed = await gzipWebAsset(content, relativeFromWww(filePath), cacheVersion);
     const gzPath = `${filePath}.gz`;
 
     try {
@@ -457,12 +485,12 @@ async function compressFile(filePath) {
     console.log(`  Compressed: ${path.relative(WWW_DIR, filePath)} (${originalSize} -> ${compressedSize}, -${ratio}%)`);
 }
 
-async function compressAllFiles() {
+async function compressAllFiles(cacheVersion) {
     console.log('\n[Step 2] Compressing HTML/JS/CSS files...');
 
     const files = [];
     walkDir(WWW_DIR, (filePath) => files.push(filePath));
-    for (const filePath of files) await compressFile(filePath);
+    for (const filePath of files) await compressFile(filePath, cacheVersion);
 
     const totalRatio = stats.totalOriginalSize > 0
         ? ((1 - stats.totalCompressedSize / stats.totalOriginalSize) * 100).toFixed(1)
@@ -593,12 +621,12 @@ async function buildPublishStage() {
     }
 
     console.log('\n[Step 1] Generating SW manifest...');
-    generateManifest();
+    const { cacheVersion } = generateManifest();
 
     // 统一架构：始终生成 SW，能力差异由设备状态控制。
 
     deleteOldGzFiles();
-    await compressAllFiles();
+    await compressAllFiles(cacheVersion);
     if (stats.failedCompress > 0) {
         throw new Error(`Failed to create ${stats.failedCompress} gzip publish artifact(s)`);
     }

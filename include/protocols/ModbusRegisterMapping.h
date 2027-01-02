@@ -5,7 +5,7 @@
 
 struct RegisterMapping {
     uint8_t regOffset = 0;
-    uint8_t dataType = 0; // 0 uint16, 1 int16, 2 uint32, 3 int32, 4 float32
+    uint8_t dataType = 0; // 0 uint16, 1 int16, 2 uint32, 3 int32, 4 float32, 5 uint64, 6 int64, 7 float64
     uint8_t wordOrder = 0; // 0 high register first (legacy), 1 low register first
     float scaleFactor = 1.0f;
     uint8_t decimalPlaces = 1;
@@ -34,11 +34,11 @@ inline bool mappingText(JsonObjectConst object, const char* key, char (&output)[
 inline bool readModbusRegisterMapping(JsonObjectConst object, size_t quantity, RegisterMapping& output) {
     RegisterMapping parsed;
     if (object.isNull() || !mappingByte(object, "regOffset", 124, 0, parsed.regOffset) ||
-        !mappingByte(object, "dataType", 4, 0, parsed.dataType) ||
+        !mappingByte(object, "dataType", 7, 0, parsed.dataType) ||
         !mappingByte(object, "wordOrder", 1, 0, parsed.wordOrder) ||
         !mappingByte(object, "decimalPlaces", 6, 1, parsed.decimalPlaces) ||
         (parsed.dataType < 2 && parsed.wordOrder) ||
-        size_t(parsed.regOffset) + (parsed.dataType >= 2 ? 2 : 1) > quantity ||
+        size_t(parsed.regOffset) + (parsed.dataType >= 5 ? 4 : parsed.dataType >= 2 ? 2 : 1) > quantity ||
         !mappingText(object, "sensorId", parsed.sensorId, true) || !mappingText(object, "unit", parsed.unit)) return false;
     if (object.containsKey("scaleFactor")) {
         if (!object["scaleFactor"].is<double>()) return false;

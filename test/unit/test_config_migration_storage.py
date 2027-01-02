@@ -9,6 +9,12 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class ConfigMigrationStorageTests(unittest.TestCase):
+    def test_discard_uses_bounded_stack_paths_for_fixed_names(self):
+        source = (ROOT / 'src/systems/ConfigMigrationStorage.cpp').read_text(encoding='utf-8')
+        discard = source[source.index('bool Storage::discard('):source.index('bool recoverAtBoot()')]
+        self.assertNotIn('const String path=String(Discarded)+"/"+name', discard)
+        self.assertIn('char path[96]', discard)
+
     @classmethod
     def setUpClass(cls):
         compiler = shutil.which('g++') or shutil.which('clang++')
@@ -30,7 +36,8 @@ class ConfigMigrationStorageTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
 
 
-for _mode in ('staging', 'original-range', 'original-backup', 'review', 'commit', 'conflict', 'corrupt', 'capacity-hash-short-write',
+for _mode in ('staging', 'chunked-upload', 'original-range', 'original-backup', 'review', 'abandoned-preflight',
+              'abandoned-preflight-firmware-mismatch', 'commit', 'conflict', 'corrupt', 'capacity-hash-short-write',
               'install-failure', 'power-loss', 'discard-power-loss', 'discard-guards', 'orphan-preservation',
               'orphan-guards', 'orphan-rename-failure', 'orphan-power-loss', 'protected-paths'):
     setattr(ConfigMigrationStorageTests, 'test_'+_mode.replace('-', '_'),

@@ -5,7 +5,7 @@
 (function() {
     // This template follows its lazy page module and mounts only on demand.
     if (typeof PageLoader !== 'undefined') {
-        PageLoader._cacheModalTemplates("<div id=\"rule-script-modal\" class=\"modal\"><div class=\"modal-content u-modal-content-700\"><div class=\"modal-header\"><h2 class=\"modal-title\" id=\"rule-script-modal-title\"> 新增规则脚本</h2><button id=\"close-rule-script-modal\" class=\"modal-close-btn\">&times;</button></div><div class=\"modal-body\"><form id=\"rule-script-form\" class=\"fb-form\"><fieldset><input type=\"hidden\" id=\"rule-script-original-id\" value=\"\"><div class=\"fb-form-group\"><label for=\"rule-script-name\">规则名称</label><input type=\"text\" id=\"rule-script-name\" class=\"\" placeholder=\"例如: 数据格式转换\" required></div><div class=\"fb-form-group\"><label>启用</label><label class=\"toggle-switch\"><input type=\"checkbox\" id=\"rule-script-enabled\" checked><span class=\"toggle-slider\"></span></label></div><div class=\"fb-form-group\"><label for=\"rule-script-trigger-type\">触发类型</label><select id=\"rule-script-trigger-type\" class=\"\"><option value=\"0\">数据接收</option><option value=\"1\">数据上报</option></select></div><div class=\"fb-form-group\"><label for=\"rule-script-protocol-type\">协议类型</label><select id=\"rule-script-protocol-type\" class=\"\"><option value=\"0\">MQTT</option><option value=\"1\">Modbus RTU</option></select></div><div id=\"rule-script-topic-fields\" style=\"display:none;\"><div class=\"fb-form-group\"><label for=\"rule-script-source-topic\">源主题</label><input type=\"text\" id=\"rule-script-source-topic\" class=\"\" placeholder=\"例如: /device/sensor/data 或 /device/+/data\"><small>留空匹配所有 MQTT 消息，支持 + (单级) / # (多级) 通配符</small></div><div class=\"fb-form-group\"><label for=\"rule-script-target-topic\">目标主题</label><input type=\"text\" id=\"rule-script-target-topic\" class=\"\" placeholder=\"例如: /cloud/telemetry\"><small>留空不重定向，转换后发布到此主题</small></div></div><div class=\"fb-form-group\"><label for=\"rule-script-content\">脚本内容</label><textarea id=\"rule-script-content\" class=\"textarea-code\" maxlength=\"2048\" placeholder='{\"temp\": ${temperature}, \"humi\": ${humidity}}'></textarea><small>使用 ${key} 引用输入数据中的值，例如 ${temperature}</small></div><div id=\"rule-script-error\" class=\"message message-error is-hidden\"></div></fieldset></form></div><div class=\"modal-footer\"><button class=\"fb-btn\" id=\"cancel-rule-script-btn\" type=\"button\">取消</button><button class=\"fb-btn fb-btn-primary\" id=\"save-rule-script-btn\" type=\"button\">保存</button></div></div></div>", '', ['rule-script-modal']);
+        PageLoader._cacheModalTemplates("<div id=\"rule-script-modal\" class=\"modal\" role=\"dialog\" aria-modal=\"true\" aria-labelledby=\"rule-script-modal-title\"><div class=\"modal-content u-modal-content-700\"><div class=\"modal-header\"><h2 class=\"modal-title\" id=\"rule-script-modal-title\"> 新增规则脚本</h2><button id=\"close-rule-script-modal\" aria-label=\"关闭\" class=\"modal-close-btn\">&times;</button></div><div class=\"modal-body\"><form id=\"rule-script-form\" class=\"fb-form\"><fieldset><input type=\"hidden\" id=\"rule-script-original-id\" value=\"\"><div class=\"fb-form-group\"><label for=\"rule-script-name\">规则名称</label><input type=\"text\" id=\"rule-script-name\" class=\"\" placeholder=\"例如: 数据格式转换\" required></div><div class=\"fb-form-group\"><label for=\"rule-script-enabled\">启用规则</label><label class=\"toggle-switch\"><input type=\"checkbox\" id=\"rule-script-enabled\" checked><span class=\"toggle-slider\"></span></label></div><div class=\"fb-grid-2\"><div class=\"fb-form-group\"><label for=\"rule-script-trigger-type\">触发类型</label><select id=\"rule-script-trigger-type\" class=\"\"><option value=\"0\">数据接收</option><option value=\"1\">数据上报</option></select></div><div class=\"fb-form-group\"><label for=\"rule-script-protocol-type\">协议类型</label><select id=\"rule-script-protocol-type\" class=\"\"><option value=\"0\">MQTT</option><option value=\"1\">Modbus RTU</option></select></div></div><div id=\"rule-script-topic-fields\" style=\"display:none;\"><div class=\"fb-form-group\"><label for=\"rule-script-source-topic\">源主题</label><input type=\"text\" id=\"rule-script-source-topic\" class=\"\" placeholder=\"例如: /device/sensor/data 或 /device/+/data\"><small>留空匹配所有 MQTT 消息，支持 + (单级) / # (多级) 通配符</small></div><div class=\"fb-form-group\"><label for=\"rule-script-target-topic\">目标主题</label><input type=\"text\" id=\"rule-script-target-topic\" class=\"\" placeholder=\"例如: /cloud/telemetry\"><small>填写后将转换结果发布到此主题，留空不重定向</small></div></div><div class=\"fb-form-group\"><label for=\"rule-script-content\">脚本内容</label><textarea id=\"rule-script-content\" class=\"textarea-code\" maxlength=\"2048\" placeholder='{\"temp\": ${temperature}, \"humi\": ${humidity}}'></textarea><small>使用 ${key} 引用输入数据中的值，例如 ${temperature}</small></div><div id=\"rule-script-error\" role=\"alert\" class=\"message message-error is-hidden\"></div></fieldset></form></div><div class=\"modal-footer\"><button class=\"fb-btn\" id=\"cancel-rule-script-btn\" type=\"button\">取消</button><button class=\"fb-btn fb-btn-primary\" id=\"save-rule-script-btn\" type=\"button\">保存</button></div></div></div>", '', ['rule-script-modal']);
     }
 
     AppState.registerModule('rule-script', {
@@ -79,6 +79,7 @@
         _renderRuleScriptActionButton(action, id, label, className, enabledValue) {
             var locked = !this.isDeveloperModeEnabled();
             var attrs = 'data-rule-script-action="' + action + '" data-id="' + escapeHtml(id) + '"';
+            if (action === 'edit') attrs += ' data-row-primary';
             if (enabledValue !== undefined) attrs += ' data-enabled="' + (enabledValue ? 'true' : 'false') + '"';
             if (locked) attrs += ' disabled title="' + escapeHtml(this.getDeveloperModeDisabledText()) + '"';
             var actionClass = action === 'edit' ? ' fb-btn-action-edit' : '';
@@ -88,7 +89,7 @@
 
         _renderRuleScriptActions(rule) {
             let html = '';
-            html += '<div class="rule-script-actions" style="display:inline-flex;gap:6px;flex-wrap:nowrap;">';
+            html += '<div class="rule-script-actions u-table-action-row">';
             html += this._renderRuleScriptActionButton('edit', rule.id, '编辑', 'fb-btn-primary');
             html += rule.enabled
                 ? this._renderRuleScriptActionButton('toggle', rule.id, '禁用', 'fb-btn-warning', false)
@@ -116,7 +117,7 @@
             html += '<td>' + escapeHtml(protocolText) + '</td>';
             html += '<td>' + escapeHtml(topicText) + '</td>';
             html += '<td class="rule-script-stats-cell" style="white-space:nowrap;">' + escapeHtml(statsText) + '</td>';
-            html += '<td class="u-toolbar-sm" style="white-space:nowrap;min-width:180px;">';
+            html += '<td class="u-cell-nowrap">';
             html += this._renderRuleScriptActions(rule);
             html += '</td></tr>';
             return html;

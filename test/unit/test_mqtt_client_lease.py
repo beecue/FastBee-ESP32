@@ -1,5 +1,6 @@
 """Prepared lifetime/admission tests. No MQTT connection, firmware build or device I/O."""
 from pathlib import Path
+import os
 import shutil
 import subprocess
 import tempfile
@@ -36,6 +37,8 @@ class MqttClientLeaseTests(unittest.TestCase):
             'FastBee::MqttClientLease ProtocolManager::acquireMQTTClient(',
             'FastBee::MqttClientLifetime::Write ProtocolManager::prepareMqttNetworkSwitch()',
             'bool ProtocolManager::stopMQTT()', 'bool ProtocolManager::finishMqttStop()',
+            'bool ProtocolManager::suspendMQTTForMigration()',
+            'void ProtocolManager::resumeMQTTAfterMigration()',
             'void ProtocolManager::requestMqttRestartAsync()'))
         # Execute the real admission prefix. Replace config/TLS construction
         # only after successful admission; no claim to test the rebuild body.
@@ -63,7 +66,9 @@ class MqttClientLeaseTests(unittest.TestCase):
             raise AssertionError(result.stdout+result.stderr)
 
     def check(self, case):
-        result = subprocess.run([str(self.binary), case], capture_output=True, text=True, timeout=15)
+        environment = dict(os.environ)
+        environment['PATH'] = str(Path(shutil.which('g++') or shutil.which('clang++')).parent) + os.pathsep + environment.get('PATH', '')
+        result = subprocess.run([str(self.binary), case], capture_output=True, text=True, timeout=15, env=environment)
         self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
 
 
@@ -80,7 +85,10 @@ for _case in ('absent', 'available', 'writer', 'readers', 'move', 'move_assign',
               'network_failure_release', 'network_thread_busy',
               'network_production_defer', 'network_production_failure',
               'bound_report_rebuild', 'bound_report_lease', 'worker_stop_pending',
-              'worker_network_pending', 'status_cancelled'):
+              'worker_network_pending', 'status_cancelled', 'migration_absent_preserves_stop',
+              'migration_stopped_client_not_owned', 'migration_pending_stop_not_cleared',
+              'migration_active_resume_async', 'migration_pending_stop_allows_new_restart_request',
+              'migration_resume_preserves_pending_stop'):
     setattr(MqttClientLeaseTests, 'test_'+_case, lambda self, case=_case:self.check(case))
 
 

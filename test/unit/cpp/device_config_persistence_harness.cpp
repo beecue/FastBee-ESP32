@@ -4,6 +4,7 @@
 #include <network/FixedJsonField.h>
 #include <cassert>
 #include <map>
+#include <mutex>
 #include <string>
 
 static const char* DEVICE_CONFIG_FILE="/config/device.json";
@@ -15,6 +16,7 @@ struct ConfigStorage {
     bool fail=false;
     int writes=0;
     static ConfigStorage& getInstance() { static ConfigStorage storage; return storage; }
+    static std::recursive_mutex& transactionMutex() { static std::recursive_mutex mutex; return mutex; }
     bool loadJSONConfig(const char* path, JsonDocument& doc) { return !deserializeJson(doc,LittleFS.files[path]); }
     bool saveJSONConfig(const char* path, const JsonDocument& doc) {
         ++writes;
@@ -66,8 +68,13 @@ int main() {
     UserManager users;Context context;context.userManager=&users;
     DeviceRouteHandler route{&context};
     auto& storage=ConfigStorage::getInstance();
-    const std::string original=R"({"deviceName":"original","ntpServer1":"saved.example","timezone":"CUSTOM0","cacheDuration":86400,"developerModeEnabled":true})";
+    const std::string original=R"({"deviceName":"original","ntpServer1":"saved.example","timezone":"CUSTOM0","cacheDuration":86400,"developerModeEnabled":true,"ai":{"model":"deepseek-chat","apiKey":"nested-secret"}})";
     LittleFS.files[DEVICE_CONFIG_FILE]=original;
+    JsonDocument publicConfig;
+    assert(!deserializeJson(publicConfig,original));
+    FastBee::redactDeviceConfigSecrets(publicConfig.as<JsonObject>());
+    assert(publicConfig["ai"]["apiKey"].isNull());
+    assert(publicConfig["ai"]["model"]=="deepseek-chat");
     auto save=[&](const char* text){JsonDocument doc;assert(!deserializeJson(doc,text));JsonVariant body=doc.as<JsonVariant>();AsyncWebServerRequest request;route.handleSaveDeviceConfigJson(&request,body);return request.status;};
     for(const char* invalid:{"{}","[]","null",R"({"productNumber":1.5})",R"({"productNumber":-1})",R"({"productNumber":"12x"})",R"({"productNumber":"999999999999999999999999"})",R"({"syncInterval":1})",R"({"cacheDuration":-1})",R"({"enableNTP":"garbage"})",R"({"logLevel":"TRACE"})",R"({"maxLoginAttempts":256})",R"({"loginLockoutTime":-1})",R"({"minPasswordLength":33})",R"({"requireStrongPasswords":1})",R"({"developerModeEnabled":true})",R"({"deviceName":"mixed","minPasswordLength":8})"}) {
         assert(save(invalid)==400);assert(LittleFS.files[DEVICE_CONFIG_FILE]==original);assert(storage.writes==0);
@@ -80,6 +87,7 @@ int main() {
     JsonDocument committed;assert(!deserializeJson(committed,LittleFS.files[DEVICE_CONFIG_FILE]));
     assert(context.cacheDuration==0 && committed["enableNTP"].as<bool>()==false);
     assert(committed["ntpServer1"]=="saved.example" && committed["developerModeEnabled"].as<bool>());
+    assert(committed["ai"]["model"]=="deepseek-chat" && committed["ai"]["apiKey"]=="nested-secret");
     AsyncWebServerRequest form;form.params["deviceName"]="legacy-name";route.handleSaveDeviceConfig(&form);assert(form.status==200);
     assert(!deserializeJson(committed,LittleFS.files[DEVICE_CONFIG_FILE]));assert(committed["deviceName"]=="legacy-name" && committed["timezone"]=="CUSTOM0");
     const int deviceWrites=storage.writes;

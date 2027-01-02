@@ -4,6 +4,7 @@
  */
 
 #include <unity.h>
+#include "systems/TaskStackSnapshot.h"
 #include <Arduino.h>
 #include <fstream>
 #include <sstream>
@@ -919,7 +920,8 @@ void test_source_code_c3_platformio_config() {
 
     // C3 必须忽略 NimBLE（不支持经典蓝牙）
     TEST_ASSERT_TRUE_MESSAGE(
-        c3Section.find("lib_ignore = NimBLE-Arduino") != std::string::npos,
+        c3Section.find("lib_ignore") != std::string::npos &&
+        c3Section.find("NimBLE-Arduino") != std::string::npos,
         "C3 must ignore NimBLE-Arduino (no classic BT)");
     TestLog::step("NimBLE-Arduino ignored for C3");
 
@@ -1523,6 +1525,18 @@ void test_source_code_mqtt_publish_dram_protection() {
     TestLog::step(("Old ESP.getFreeHeap()<30000 occurrences: " + std::to_string(count30000) + " (should be 0)").c_str());
 
     TestLog::testEnd(true);
+}
+
+void test_periodic_stack_sdk_owner_labels() {
+    using Owner = FastBee::TaskStackPermanentOwner;
+    using FastBee::taskStackOwnerLabel;
+    TEST_ASSERT_EQUAL_STRING("idle-core0", taskStackOwnerLabel(Owner::IdleCore0));
+    TEST_ASSERT_EQUAL_STRING("idle-core1", taskStackOwnerLabel(Owner::IdleCore1));
+    TEST_ASSERT_EQUAL_STRING("timer-daemon", taskStackOwnerLabel(Owner::TimerDaemon));
+    TEST_ASSERT_EQUAL_STRING("ipc-core0", taskStackOwnerLabel(Owner::IpcCore0));
+    TEST_ASSERT_EQUAL_STRING("ipc-core1", taskStackOwnerLabel(Owner::IpcCore1));
+    TEST_ASSERT_EQUAL_STRING("unknown", taskStackOwnerLabel(Owner::Unavailable));
+    TEST_ASSERT_EQUAL_STRING("unknown", taskStackOwnerLabel(static_cast<Owner>(255)));
 }
 
 /**
@@ -2449,79 +2463,68 @@ void test_source_wdt_dynamic_panic_upgrade() {
     TestLog::testEnd(true);
 }
 
-/**
- * @brief LOOP-EXC-1: loop() 函数异常保护
- * 验证 main.cpp 中 loop() 包含 try/catch 包裹 framework->run()
- */
+// Limit source checks to the matching block. Ignore braces and decoy calls in comments/strings.
+static std::string loopSourceBlock(const std::string& code, const std::string& marker) {
+    auto pos = code.find(marker);
+    if (pos == std::string::npos) return {};
+    auto start = code.find('{', pos + marker.size());
+    if (start == std::string::npos || code.find(';', pos) < start) return {};
+    int depth = 1;
+    for (auto i = start + 1; i < code.size(); ++i) {
+        if (code[i] == '{') ++depth;
+        if (code[i] == '}' && --depth == 0) return code.substr(start, i - start + 1);
+    }
+    return {};
+}
+
+static bool checkLoopHandlers(const std::string& source, bool checkBadAlloc) {
+    static const std::regex ignored(R"re(//[^\r\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')re");
+    const auto body = loopSourceBlock(std::regex_replace(source, ignored, " "), "void loop()");
+    const auto guarded = loopSourceBlock(body, "try");
+    const auto bad = body.find("catch (const std::bad_alloc");
+    const auto standard = body.find("catch (const std::exception");
+    const auto unknown = body.find("catch (...)");
+    if (guarded.find("framework->run()") == std::string::npos ||
+        !(body.find("try") < bad && bad < standard && standard < unknown && unknown < body.size())) {
+        return false;
+    }
+    if (checkBadAlloc) {
+        const auto handler = loopSourceBlock(body, "catch (const std::bad_alloc");
+        return !handler.empty() && handler.find("scheduleReboot") == std::string::npos;
+    }
+    for (const auto* marker : {"catch (const std::exception", "catch (...)"}) {
+        if (loopSourceBlock(body, marker).find("SystemRebooter::scheduleReboot") == std::string::npos)
+            return false;
+    }
+    return true;
+}
+
 void test_source_loop_exception_protection() {
     TestLog::testStart("LOOP-EXC-1: loop() exception protection");
-    std::string content = readSrcFile("src/main.cpp");
-    TEST_ASSERT_TRUE_MESSAGE(!content.empty(), "main.cpp must be readable");
-
-    // 查找 loop() 函数
-    auto pos = content.find("void loop()");
-    TEST_ASSERT_TRUE_MESSAGE(pos != std::string::npos, "loop() must be defined");
-
-    // 截取 loop 函数体（~2000字符）
-    std::string loopBody = content.substr(pos, 2000);
-
-    // 必须有 try/catch 包裹
-    TEST_ASSERT_TRUE_MESSAGE(
-        loopBody.find("try {") != std::string::npos || loopBody.find("try{") != std::string::npos,
-        "loop() must have try block wrapping framework->run()");
-
-    // 必须捕获 std::exception
-    TEST_ASSERT_TRUE_MESSAGE(
-        loopBody.find("catch (const std::exception") != std::string::npos,
-        "loop() must catch std::exception");
-
-    // 必须捕获未知异常
-    TEST_ASSERT_TRUE_MESSAGE(
-        loopBody.find("catch (...)") != std::string::npos,
-        "loop() must catch unknown exceptions with catch(...)");
-
-    // 连续异常触发安全重启
-    TEST_ASSERT_TRUE_MESSAGE(
-        loopBody.find("SystemRebooter::scheduleReboot") != std::string::npos,
-        "loop() must schedule safe reboot after consecutive exceptions");
-
-    TestLog::step("loop() has try/catch with std::exception and catch(...) layers");
+    TEST_ASSERT_TRUE_MESSAGE(checkLoopHandlers(readSrcFile("src/main.cpp"), false),
+        "loop() must guard framework->run(), catch in order and schedule safe reboot for repeated exceptions");
     TestLog::testEnd(true);
 }
 
-/**
- * @brief LOOP-BAD-1: loop() bad_alloc 专用捕获
- * 验证 bad_alloc 异常被单独捕获（跳过周期而非重启）
- */
 void test_source_loop_bad_alloc_handling() {
     TestLog::testStart("LOOP-BAD-1: loop() bad_alloc handling");
-    std::string content = readSrcFile("src/main.cpp");
-    TEST_ASSERT_TRUE_MESSAGE(!content.empty(), "main.cpp must be readable");
-
-    // 查找 loop() 函数
-    auto pos = content.find("void loop()");
-    TEST_ASSERT_TRUE_MESSAGE(pos != std::string::npos, "loop() must be defined");
-
-    std::string loopBody = content.substr(pos, 2000);
-
-    // 必须有专门的 bad_alloc 捕获
-    TEST_ASSERT_TRUE_MESSAGE(
-        loopBody.find("catch (const std::bad_alloc") != std::string::npos,
-        "loop() must catch std::bad_alloc separately (non-fatal: skip cycle)");
-
-    // bad_alloc 不应触发重启（仅跳过周期）
-    // 验证 bad_alloc catch 块中不包含 scheduleReboot
-    auto badAllocPos = loopBody.find("catch (const std::bad_alloc");
-    auto nextCatch = loopBody.find("} catch", badAllocPos + 10);
-    if (badAllocPos != std::string::npos && nextCatch != std::string::npos) {
-        std::string badAllocBlock = loopBody.substr(badAllocPos, nextCatch - badAllocPos);
-        TEST_ASSERT_TRUE_MESSAGE(
-            badAllocBlock.find("scheduleReboot") == std::string::npos,
-            "bad_alloc catch must NOT schedule reboot (non-fatal, just skip cycle)");
-    }
-
-    TestLog::step("loop() catches bad_alloc separately (skip cycle, no reboot)");
+    TEST_ASSERT_TRUE_MESSAGE(checkLoopHandlers(readSrcFile("src/main.cpp"), true),
+        "loop() must catch bad_alloc first without scheduling a reboot");
     TestLog::testEnd(true);
+}
+
+void test_source_loop_handler_boundaries() {
+    const std::string start = "void loop() {\r\ntry { framework->run(); // }\r\n" + std::string(4096, ' ') + "}";
+    const std::string bad = " catch (const std::bad_alloc&) {}";
+    const std::string standard = " catch (const std::exception&) { SystemRebooter::scheduleReboot(); }";
+    const std::string unknown = " catch (...) { SystemRebooter::scheduleReboot(); }";
+    TEST_ASSERT_TRUE(checkLoopHandlers(start + bad + standard + unknown + "}", false));
+    TEST_ASSERT_FALSE(checkLoopHandlers(start + standard + bad + unknown + "}", false));
+    TEST_ASSERT_FALSE(checkLoopHandlers(start + bad + unknown + "}", true));
+    TEST_ASSERT_FALSE(checkLoopHandlers(start + bad + standard + "}\nvoid other() { try {}" + unknown + "}", false));
+    TEST_ASSERT_FALSE(checkLoopHandlers(start + " catch (const std::bad_alloc&) { scheduleReboot(); }" +
+                                        standard + unknown + "}", true));
+    TEST_ASSERT_FALSE(checkLoopHandlers("void loop() { framework->run(); try {}" + bad + standard + unknown + "}", false));
 }
 
 // ============================================================
@@ -3067,6 +3070,7 @@ void test_system_stability_group() {
     RUN_TEST(test_source_code_wifi_memory_protection);
     RUN_TEST(test_source_code_mqtt_publish_dram_protection);
     RUN_TEST(test_source_code_health_monitor_dram_fields);
+    RUN_TEST(test_periodic_stack_sdk_owner_labels);
 
     // WiFi STA 断开条件修复 & MQTT 网络门控回归测试
     RUN_TEST(test_source_code_wifi_disconnect_all_non_disconnected_states);
@@ -3095,6 +3099,7 @@ void test_system_stability_group() {
     RUN_TEST(test_source_wdt_dynamic_panic_upgrade);
     RUN_TEST(test_source_loop_exception_protection);
     RUN_TEST(test_source_loop_bad_alloc_handling);
+    RUN_TEST(test_source_loop_handler_boundaries);
 
     // WiFi AP 探测恢复机制回归测试
     RUN_TEST(test_source_code_ap_fallback_auto_flag);

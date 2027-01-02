@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.16)
+include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+idf_build_set_property(MINIMAL_BUILD ON)
+if(NOT JC_STAGE MATCHES "^[45]$")
+    message(FATAL_ERROR "Only T04 and T05 can use this isolated diagnostic")
+endif()
+set(PROJECT_VER "T0${JC_STAGE}-r302")
+project(fastbee-jc-t0${JC_STAGE})

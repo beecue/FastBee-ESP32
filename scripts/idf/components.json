@@ -1,0 +1,12 @@
+{
+  "espressif__mdns": {
+    "version": "1.11.0",
+    "hash": "1ebe3bd675bb9d1c58f52bc0b609b32f74e572b01c328f9e61282040c775495c",
+    "tree": "423231d1c3d0af61ca7dd11e91dbba8039a1e850db8a17a9824c4110b4405c33"
+  },
+  "joltwallet__littlefs": {
+    "version": "1.20.4",
+    "hash": "dcea25bcef2de023f089f5f01e8d8c46ad1b8ffef75861ad5ffb4098555839df",
+    "tree": "afd6a3122a0dad94c2807dfdb9a3d4edb054c7c36d39a84d4b2ded98424f5da6"
+  }
+}

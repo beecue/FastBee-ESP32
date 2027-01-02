@@ -7,14 +7,16 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[2]
-DOC_ROOT = Path(r"D:/project/gitlab/FastBee-doc/src/device")
-REVIEW_DIR = ROOT / "artifacts/device-doc-audit-20261011"
+DOC_ROOT = Path(os.environ.get("FASTBEE_DOC_ROOT", r"D:/project/gitlab/FastBee-doc/docs/device/v2"))
+REVIEW_DIR = Path(os.environ.get("FASTBEE_DOC_REVIEW_DIR", ROOT / "artifacts/device-doc-audit-20261011"))
 AUDITOR = ROOT / "scripts/audit-device-docs.mjs"
 
 
@@ -23,8 +25,10 @@ class DeviceDocFullAuditTests(unittest.TestCase):
         if not DOC_ROOT.is_dir():
             self.skipTest("FastBee-doc checkout is not available")
 
-        report = ROOT / "artifacts/device-doc-audit-20261011/.test-device-doc-report.json"
-        try:
+        # Keep the review input immutable, including when replaying an older audit.
+        (ROOT / "tmp").mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="fastbee-doc-audit-", dir=ROOT / "tmp") as directory:
+            report = Path(directory) / "report.json"
             result = subprocess.run(
                 [
                     "node", str(AUDITOR), "--docs-root", str(DOC_ROOT),
@@ -34,10 +38,7 @@ class DeviceDocFullAuditTests(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             payload = json.loads(report.read_text(encoding="utf-8"))
-            self.assertEqual(payload["documents"], 187)
+            self.assertEqual(payload["documents"], 183)
             self.assertEqual(payload["reviewedDocuments"], payload["documents"])
             self.assertIs(payload["passed"], True)
             self.assertEqual(payload["issues"], [])
-        finally:
-            if report.exists():
-                report.unlink()

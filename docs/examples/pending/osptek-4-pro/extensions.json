@@ -1,0 +1,174 @@
+{
+  "schemaVersion": 1,
+  "boardId": "osptek-4-pro",
+  "deploymentAllowed": false,
+  "extensions": [
+    {
+      "id": "weather",
+      "title": "天气卡",
+      "features": [],
+      "select": {
+        "cards": [
+          "overview-weather"
+        ],
+        "weather": [
+          "local"
+        ]
+      },
+      "limits": "只引用已有天气源，不带位置、网络或服务凭据。"
+    },
+    {
+      "id": "settings",
+      "title": "亮度、息屏与确认间隔",
+      "features": [],
+      "select": {
+        "cards": [
+          "brightness",
+          "sleep-time",
+          "confirm-idle",
+          "sleep"
+        ]
+      },
+      "limits": "保留确认保护，去掉重启操作。"
+    },
+    {
+      "id": "audio",
+      "title": "本地录放音与临时音量",
+      "features": [
+        "audio"
+      ],
+      "select": {
+        "cards": [
+          "local-audio",
+          "volume",
+          "touch-beep"
+        ]
+      },
+      "limits": "录音、播放与触摸提示音均待单独确认。"
+    },
+    {
+      "id": "voice",
+      "title": "语音对话",
+      "features": [
+        "voiceChat"
+      ],
+      "select": {
+        "cards": [
+          "ask"
+        ]
+      },
+      "limits": "依赖音频，配对、授权、唤醒词和录音不随配置复制。",
+      "requires": [
+        "audio"
+      ]
+    },
+    {
+      "id": "motor",
+      "title": "步进电机参考",
+      "features": [
+        "modbus"
+      ],
+      "select": {
+        "peripherals": [
+          "rs485"
+        ],
+        "devices": [
+          "motor_controller"
+        ],
+        "cards": [
+          "motor_control"
+        ]
+      },
+      "limits": "站 8，RX45/TX13，核定驱动、行程和限位后单独验收。"
+    },
+    {
+      "id": "room-sht30",
+      "title": "外接 SHT30 双通道采集",
+      "features": [
+        "i2cSensors"
+      ],
+      "select": {},
+      "limits": "依据后续扩展报告重建。共用 GPIO5/4 总线，先核对 0x44 型号与占用。只提供 room_sht_temperature 和 room_sht_humidity 两个数据源，不将修订 22 的卡片覆盖到修订 18。",
+      "supplement": {
+        "peripherals": [
+          {
+            "id": "room_i2c",
+            "name": "室内传感器共用总线",
+            "type": 2,
+            "enabled": false,
+            "pins": [
+              5,
+              4
+            ],
+            "params": {
+              "frequency": 100000,
+              "address": 0,
+              "isMaster": true
+            }
+          },
+          {
+            "id": "room_sht",
+            "name": "室内温湿度",
+            "type": 38,
+            "enabled": false,
+            "pins": [],
+            "params": {
+              "sensorType": 0,
+              "sampleInterval": 10000,
+              "driver": "SHT30",
+              "address": 68,
+              "mode": 0,
+              "frequency": 100000,
+              "busPeripheralId": "room_i2c"
+            }
+          }
+        ],
+        "rules": [
+          {
+            "id": "room_sample",
+            "name": "每 10 秒采集室内温湿度",
+            "enabled": false,
+            "execMode": 0,
+            "triggers": [
+              {
+                "triggerType": 1,
+                "triggerPeriphId": "",
+                "timerMode": 0,
+                "intervalSec": 10
+              }
+            ],
+            "actions": [
+              {
+                "targetPeriphId": "room_sht",
+                "actionType": 19,
+                "actionValue": "{\"periphId\":\"room_sht\",\"sensorCategory\":\"configured\",\"channelField\":\"temperature\",\"scaleFactor\":1,\"offset\":0,\"decimalPlaces\":1,\"sensorLabel\":\"室内温度\",\"unit\":\"°C\",\"dataField\":\"room_sht_temperature\"}",
+                "useReceivedValue": false,
+                "syncDelayMs": 0,
+                "execMode": 0
+              },
+              {
+                "targetPeriphId": "room_sht",
+                "actionType": 19,
+                "actionValue": "{\"periphId\":\"room_sht\",\"sensorCategory\":\"configured\",\"channelField\":\"humidity\",\"scaleFactor\":1,\"offset\":0,\"decimalPlaces\":1,\"sensorLabel\":\"室内湿度\",\"unit\":\"%RH\",\"dataField\":\"room_sht_humidity\"}",
+                "useReceivedValue": false,
+                "syncDelayMs": 0,
+                "execMode": 0
+              }
+            ],
+            "protocolType": 0,
+            "reportAfterExec": false,
+            "allowPanelControl": false,
+            "recordHistory": false
+          }
+        ]
+      },
+      "evidence": [
+        {
+          "date": "2026-12-26",
+          "scope": "修订 22 四次双通道 good，另有首次短读记录。仅复用拓扑与采集参数。",
+          "reportSha256": "807e1576000481f15e91a18ac99e1bd45e5e46d5595e31a4d056ad96a069319f"
+        }
+      ]
+    }
+  ]
+}

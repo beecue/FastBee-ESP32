@@ -2,6 +2,7 @@
 #define ASYNC_EXEC_TYPES_H
 
 #include <Arduino.h>
+#include <new>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 #include <freertos/task.h>
@@ -86,7 +87,7 @@ static constexpr size_t ASYNC_EXEC_RESULT_HISTORY_LIMIT = MAX_ASYNC_TASKS * 2;
 static constexpr unsigned long ASYNC_EXEC_OPERATION_TIMEOUT_MS = 30000UL;
 
 // ========== 异步执行上下文 ==========
-// 传递给 FreeRTOS 任务的参数结构体（堆分配，任务结束时自行释放）
+// 固定池持有上下文。投递成功后由 Worker 或关闭路径归还。
 
 class PeriphExecManager;   // 前向声明
 class MQTTClient;          // 前向声明
@@ -94,9 +95,9 @@ class MQTTClient;          // 前向声明
 struct AsyncExecContext {
     PeriphExecRule   ruleCopy;       // 规则的深拷贝（任务独立副本）
     String           receivedValue;  // 触发时捕获的值（用于 useReceivedValue 传递）
-    PeriphExecManager* manager;      // 回指管理器（用于记录结果）
-    MQTTClient*      mqtt;           // MQTT 客户端指针
-    SemaphoreHandle_t taskSlot;      // 完成后归还的计数信号量
+    PeriphExecManager* manager = nullptr; // 回指管理器（用于记录结果）
+    MQTTClient*      mqtt = nullptr;      // MQTT 客户端指针
+    SemaphoreHandle_t taskSlot = nullptr; // 完成后归还的计数信号量
     uint32_t         operationId = 0;
     uint32_t         peripheralConfigEpoch = 0; // Captured before worker enqueue, not at execution.
     FastBee::UartEventOrigin uartOrigin;
@@ -199,13 +200,7 @@ class AsyncExecContextPool {
 public:
     static constexpr size_t POOL_SIZE = 4;  // 最多4个并发异步任务
 
-    AsyncExecContextPool() : _mutex(nullptr), _exhaustCount(0) {
-        for (size_t i = 0; i < POOL_SIZE; i++) {
-            _inUse[i] = false;
-        }
-        // 创建互斥锁用于线程安全
-        _mutex = xSemaphoreCreateMutex();
-    }
+    AsyncExecContextPool() : _mutex(xSemaphoreCreateMutex()), _exhaustCount(0) {}
 
     ~AsyncExecContextPool() {
         if (_mutex) {
@@ -220,7 +215,7 @@ public:
 
     // 获取一个空闲的上下文（返回 nullptr 如果池满）
     AsyncExecContext* acquire() {
-        // 池内临界区只有固定数组扫描和一次对象重置。这里必须等待锁，
+        // 池内临界区只有固定数组扫描和状态更新。这里必须等待锁，
         // 否则把短暂锁竞争误报为池耗尽会造成规则被无故拒绝。
         MutexGuard lock(_mutex);
         if (!lock.isLocked()) {
@@ -228,9 +223,8 @@ public:
         }
 
         for (size_t i = 0; i < POOL_SIZE; i++) {
-            if (!_inUse[i]) {
-                _inUse[i] = true;
-                _pool[i] = AsyncExecContext();  // 重置为默认状态
+            if (_state[i] == SlotState::Free) {
+                _state[i] = SlotState::InUse;
                 return &_pool[i];
             }
         }
@@ -242,19 +236,22 @@ public:
     void release(AsyncExecContext* ctx) {
         if (!ctx) return;
 
-        // release 是所有权归还路径，不能因超时静默放弃，否则固定池槽会
-        // 永久泄漏并在长期运行后耗尽。临界区固定且极短，可靠等待锁。
-        MutexGuard lock(_mutex);
-        if (!lock.isLocked()) {
-            return;
+        size_t index = 0;
+        {
+            MutexGuard lock(_mutex);
+            if (!lock.isLocked()) return;
+            while (index < POOL_SIZE && &_pool[index] != ctx) ++index;
+            if (index == POOL_SIZE || _state[index] != SlotState::InUse) return;
+            _state[index] = SlotState::Releasing;
         }
 
-        for (size_t i = 0; i < POOL_SIZE; i++) {
-            if (&_pool[i] == ctx) {
-                _inUse[i] = false;
-                return;
-            }
-        }
+        // 归还时就释放规则、脚本和输入副本。原位重建避免大栈临时对象，
+        // 析构期间不持池锁，也不允许其他调用方复用或重复析构此槽。
+        ctx->~AsyncExecContext();
+        ::new (static_cast<void*>(ctx)) AsyncExecContext();
+
+        MutexGuard lock(_mutex);
+        if (lock.isLocked()) _state[index] = SlotState::Free;
     }
 
     // 获取当前使用数
@@ -263,7 +260,7 @@ public:
         if (!lock.isLocked()) return 0;
         size_t count = 0;
         for (size_t i = 0; i < POOL_SIZE; i++) {
-            if (_inUse[i]) count++;
+            if (_state[i] != SlotState::Free) count++;
         }
         return count;
     }
@@ -278,8 +275,9 @@ public:
     static constexpr size_t poolSize() { return POOL_SIZE; }
 
 private:
+    enum class SlotState : uint8_t { Free, InUse, Releasing };
     AsyncExecContext _pool[POOL_SIZE];
-    bool _inUse[POOL_SIZE];
+    SlotState _state[POOL_SIZE]{};
     mutable SemaphoreHandle_t _mutex;
     uint32_t _exhaustCount;  // 累计耗尽次数（acquire 返回 nullptr）
 };

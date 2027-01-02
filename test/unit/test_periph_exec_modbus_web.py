@@ -33,7 +33,7 @@ const {chromium} = require('./test/browser/node_modules/playwright');
       _syncRemoteActionValueState(){},
       _updatePeriphExecPanelOptions(){},
       _isNeoPixelTarget(){return false;},_isSetPwmTarget(){return false;},_isRfModuleTarget(){return false;},
-      _pePeripherals:[{id:'gpio',name:'GPIO',type:4}],
+      _pePeripherals:[{id:'gpio',name:'GPIO',type:12}],
       _modbusDevices:[{name:'Generic controller',deviceType:'motor',enabled:true}],
       _masterTasks:[{name:'Sample',enabled:true,slaveAddress:8,functionCode:3,startAddress:5,quantity:1}]
     }));
@@ -80,7 +80,20 @@ const {chromium} = require('./test/browser/node_modules/playwright');
       assert.equal(result.direct.actionType,17);assert.equal(result.direct.actionValue,'7:123');
       assert.equal(result.restored.actionType,18);assert(JSON.parse(result.restored.actionValue).ctrl);
     }
-    console.log('Modbus direct/legacy round-trip: 6 scenarios passed');
+    const pollActions = await page.evaluate(() => {
+      const app=AppState;
+      app.pollMode=true;
+      document.getElementById('periph-exec-actions').innerHTML='';
+      app._createPeriphExecActionElement({targetPeriphId:'gpio', actionType:0, syncDelayMs:25}, 0);
+      app._createPeriphExecActionElement({targetPeriphId:'gpio', actionType:1}, 1);
+      app._createPeriphExecActionElement({targetPeriphId:'modbus-task:0'}, 2);
+      return app._collectPeriphExecActions();
+    });
+    assert.deepStrictEqual(pollActions.map(a=>[a.actionType,a.targetPeriphId]),
+      [[0,'gpio'],[1,'gpio'],[18,'modbus-task:0']]);
+    assert.equal(pollActions[0].syncDelayMs,25);
+    assert.deepStrictEqual(JSON.parse(pollActions[2].actionValue), {poll:[0]});
+    console.log('Modbus direct/legacy and GPIO poll round-trip passed');
   } finally {await browser.close();}
 })().catch(error=>{console.error(error);process.exitCode=1;});
 """

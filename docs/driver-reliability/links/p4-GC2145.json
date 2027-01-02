@@ -1,0 +1,362 @@
+{
+  "anchorSha256": "7bced98c0bbce3ca5c0ed6993125a6cfbab279dad175079753db92357ea4cc02",
+  "applicationUnits": 235,
+  "archiveSha256": "07774e30eb2afe226e8ab5d4a6a24081c66331b3071dd6c6c604e7a49606d012",
+  "bsp": "4a4ab1ac92f84f7b54000b1e8992b71b4e5866f1425a49c09ff1b1178bfe4e30",
+  "buildFlags": [
+    "-DFASTBEE_BOARD_HIWONDER_P4C5_CAM=1",
+    "-DFASTBEE_ENABLE_AUDIO=0",
+    "-DFASTBEE_ENABLE_CAMERA=0",
+    "-DFASTBEE_ENABLE_CAMERA_PERSON=0",
+    "-DFASTBEE_ENABLE_SCREEN_PANEL=0",
+    "-DFASTBEE_ENABLE_SCREEN_UI=0",
+    "-DFASTBEE_ENABLE_VOICE_CHAT=0"
+  ],
+  "camera": false,
+  "cmakeSha256": "7ec742249fb8409c8a1af0127d091da0a0399358cfe5b38bf2313213077aa4d4",
+  "compiledUnits": 494,
+  "coprocessor": "esp32c5",
+  "disabled": {
+    "cmakeSha256": "9848a44670da63f95e0774775f4e3e634b9a0dd7f6eb001da2b8a1dda24a1857",
+    "elfSha256": "e47a4292365dd743d76d292fef3e75ab82f98645946c79b987b764601fe14812",
+    "ninjaSha256": "aacf92a249ddba763ad24ba348ba57ced154e4e03559ee6d4c1571bc6108a70d",
+    "witness": {
+      "loads": [
+        [
+          806354944,
+          104,
+          7
+        ],
+        [
+          1073741856,
+          2920538,
+          5
+        ],
+        [
+          1073741856,
+          4402212,
+          6
+        ],
+        [
+          1341128704,
+          114224,
+          7
+        ],
+        [
+          1341390848,
+          0,
+          6
+        ],
+        [
+          1343258624,
+          0,
+          6
+        ],
+        [
+          1343258648,
+          224,
+          6
+        ]
+      ],
+      "machine": "EM_RISCV",
+      "symbols": [
+        {
+          "address": 1075844720,
+          "kind": "STT_FUNC",
+          "name": "app_main",
+          "section": ".flash.text",
+          "segment": 1,
+          "size": 74
+        },
+        {
+          "address": 1073795176,
+          "kind": "STT_FUNC",
+          "name": "_Z5setupv",
+          "section": ".flash.text",
+          "segment": 1,
+          "size": 1088
+        },
+        {
+          "address": 1073796448,
+          "kind": "STT_FUNC",
+          "name": "_Z4loopv",
+          "section": ".flash.text",
+          "segment": 1,
+          "size": 794
+        },
+        {
+          "address": 1075710550,
+          "kind": "STT_FUNC",
+          "name": "esp_hosted_init",
+          "section": ".flash.text",
+          "segment": 1,
+          "size": 314
+        },
+        {
+          "address": 1073794150,
+          "kind": "STT_FUNC",
+          "name": "gc2145_detect",
+          "section": ".flash.text",
+          "segment": 1,
+          "size": 418
+        },
+        {
+          "address": 1073794568,
+          "kind": "STT_FUNC",
+          "name": "__esp_cam_sensor_detect_fn_gc2145_detect_ESP_CAM_SENSOR_MIPI_CSI",
+          "section": ".flash.text",
+          "segment": 1,
+          "size": 18
+        }
+      ]
+    }
+  },
+  "effective": {
+    "build/compile_commands.json": "a8af40a850f2995b3c8e3ff6eb34e5d31b333dcadbdc59b0711dd9d739077dfb",
+    "camera_anchor.cpp": "6925556b9f8741bd2079f407c532e9033c6199a01c65ec2796aa1561f038c3e1",
+    "dependencies.lock": "4397bb8875ac01a84c1fa050e901a4701a9e22af782a39eedee74a3310fcc1a8",
+    "main/CMakeLists.txt": "6157509042b2e82e977637bc7dcab3113ccd107f95bc0dee70ed314506e21992",
+    "sdkconfig": "dfd15b1f19c0a6ebc78e6780e945e3faad2c2e5958bd93cc442656c669118eba",
+    "sdkconfig.defaults": "b105f92c52935c55a67d1363a8d4774278f6a9218467a60a91e77232609342c0"
+  },
+  "elfSha256": "4aab2d8f6c68706402f60da3905031518d254cf1763dd8d0c730b6c61be54fcd",
+  "environment": "esp32p4-F16R32",
+  "flashMHz": 40,
+  "hardware": "NOT_RUN",
+  "inputs": "708579c7321229c28df05815012177596163ad80ba457ca88e888373c51d62da",
+  "minimumRevision": 100,
+  "mode": "component",
+  "ninjaSha256": "b12eee868c9afbb75c1496d02693351d5a395d1a804ff7a0bed9cb39e1a94680",
+  "profile": "hiwonder-p4c5-cam",
+  "profileStatus": "UNVERIFIED",
+  "releaseApproved": false,
+  "revisionAssumption": 103,
+  "synthetic": false,
+  "temporaryElfOnly": true,
+  "verified": false,
+  "witness": {
+    "loads": [
+      [
+        806354944,
+        104,
+        7
+      ],
+      [
+        1073741856,
+        3071480,
+        5
+      ],
+      [
+        1073741856,
+        4585572,
+        6
+      ],
+      [
+        1341128704,
+        118684,
+        7
+      ],
+      [
+        1341390848,
+        0,
+        6
+      ],
+      [
+        1343258624,
+        0,
+        6
+      ],
+      [
+        1343258648,
+        224,
+        6
+      ]
+    ],
+    "machine": "EM_RISCV",
+    "symbols": [
+      {
+        "address": 1075882204,
+        "kind": "STT_FUNC",
+        "name": "app_main",
+        "section": ".flash.text",
+        "segment": 1,
+        "size": 74
+      },
+      {
+        "address": 1073795228,
+        "kind": "STT_FUNC",
+        "name": "_Z5setupv",
+        "section": ".flash.text",
+        "segment": 1,
+        "size": 1088
+      },
+      {
+        "address": 1073796500,
+        "kind": "STT_FUNC",
+        "name": "_Z4loopv",
+        "section": ".flash.text",
+        "segment": 1,
+        "size": 794
+      },
+      {
+        "address": 1075748034,
+        "kind": "STT_FUNC",
+        "name": "esp_hosted_init",
+        "section": ".flash.text",
+        "segment": 1,
+        "size": 314
+      },
+      {
+        "address": 1073794202,
+        "kind": "STT_FUNC",
+        "name": "gc2145_detect",
+        "section": ".flash.text",
+        "segment": 1,
+        "size": 418
+      },
+      {
+        "address": 1073794620,
+        "kind": "STT_FUNC",
+        "name": "__esp_cam_sensor_detect_fn_gc2145_detect_ESP_CAM_SENSOR_MIPI_CSI",
+        "section": ".flash.text",
+        "segment": 1,
+        "size": 18
+      },
+      {
+        "address": 1073817456,
+        "kind": "STT_FUNC",
+        "name": "fastbee_camera_link_probe",
+        "section": ".flash.text",
+        "segment": 1,
+        "size": 78
+      },
+      {
+        "address": 1073818254,
+        "kind": "STT_FUNC",
+        "name": "_ZL8csiProbeRN7FastBee6Camera2P49CsiSourceINS0_6Boards15HiwonderP4C5CamEEE",
+        "section": ".flash.text",
+        "segment": 1,
+        "size": 44
+      },
+      {
+        "address": 1073847216,
+        "kind": "STT_FUNC",
+        "name": "_ZL13endpointProbeRN7FastBee6Camera2Gb8EndpointINS0_13CameraServiceINS0_2P412CameraDriverI5BoardLNS4_12VideoCapture6LayoutE2ELb0EEE8FeaturesEENS1_3UdpEEEmybSt17basic_string_viewIcSt11char_traitsIcEEmy",
+        "section": ".flash.text",
+        "segment": 1,
+        "size": 132
+      },
+      {
+        "address": 1073845932,
+        "kind": "STT_FUNC",
+        "name": "_ZN7FastBee6Camera2P412CameraDriverI5BoardLNS1_12VideoCapture6LayoutE2ELb0EE4nextEbbyRNS0_10AccessUnitE",
+        "section": ".flash.text",
+        "segment": 1,
+        "size": 216
+      },
+      {
+        "address": 1073841602,
+        "kind": "STT_FUNC",
+        "name": "_ZN7FastBee6Camera2P412CameraDriverI5BoardLNS1_12VideoCapture6LayoutE2ELb0EE5startENS0_5StageE",
+        "section": ".flash.text",
+        "segment": 1,
+        "size": 182
+      },
+      {
+        "address": 1073839460,
+        "kind": "STT_FUNC",
+        "name": "_ZN7FastBee6Camera2P412CameraDriverI5BoardLNS1_12VideoCapture6LayoutE2ELb0EE7releaseENS0_5StageE",
+        "section": ".flash.text",
+        "segment": 1,
+        "size": 102
+      },
+      {
+        "address": 1073818108,
+        "kind": "STT_FUNC",
+        "name": "_ZN7FastBee6Camera2P49CsiSourceINS0_6Boards15HiwonderP4C5CamEE8openSlotEv",
+        "section": ".flash.text",
+        "segment": 1,
+        "size": 90
+      },
+      {
+        "address": 1073818198,
+        "kind": "STT_FUNC",
+        "name": "_ZN7FastBee6Camera2P49CsiSourceINS0_6Boards15HiwonderP4C5CamEE9closeSlotEv",
+        "section": ".flash.text",
+        "segment": 1,
+        "size": 56
+      },
+      {
+        "address": 1075996080,
+        "kind": "STT_FUNC",
+        "name": "esp_video_init",
+        "section": ".flash.text",
+        "segment": 1,
+        "size": 18
+      },
+      {
+        "address": 1076047350,
+        "kind": "STT_FUNC",
+        "name": "esp_h264_enc_hw_new",
+        "section": ".flash.text",
+        "segment": 1,
+        "size": 1306
+      }
+    ]
+  },
+  "written": false,
+  "syntax": {
+    "applicationObjects": 0,
+    "applicationUnits": 235,
+    "bsp": "4a4ab1ac92f84f7b54000b1e8992b71b4e5866f1425a49c09ff1b1178bfe4e30",
+    "buildFlags": [
+      "-DFASTBEE_BOARD_HIWONDER_P4C5_CAM=1",
+      "-DFASTBEE_CAMERA_FLASH_KB=1",
+      "-DFASTBEE_CAMERA_MIN_DRAM_KB=1",
+      "-DFASTBEE_CAMERA_PROFILE_VERIFIED=1",
+      "-DFASTBEE_CAMERA_RAM_BYTES=1",
+      "-DFASTBEE_ENABLE_AUDIO=0",
+      "-DFASTBEE_ENABLE_CAMERA=1",
+      "-DFASTBEE_ENABLE_CAMERA_PERSON=0",
+      "-DFASTBEE_ENABLE_SCREEN_PANEL=0",
+      "-DFASTBEE_ENABLE_SCREEN_UI=0",
+      "-DFASTBEE_ENABLE_VOICE_CHAT=0",
+      "-fsyntax-only"
+    ],
+    "camera": false,
+    "compiledUnits": 236,
+    "coprocessor": "esp32c5",
+    "effective": {
+      "build/compile_commands.json": "dac753feec7647f8961760c8a10ac2b994b3f23b0d571662b22f7bf250efcaac",
+      "dependencies.lock": "4397bb8875ac01a84c1fa050e901a4701a9e22af782a39eedee74a3310fcc1a8",
+      "main/CMakeLists.txt": "8a7839363f8adbe8e8a1615c442384a8407829f7e05dc94bbffba7c273957c1d",
+      "main_person.cpp": "ce5fe3828acc9ce1ae371a29c9012c65bb4130810ae4fac2708e1f02db1314d5",
+      "sdkconfig": "0720c305a3987d535a44c03344f734549690e1dbf5110f8b3ea5728e5a6d3994",
+      "sdkconfig.defaults": "b51c81a0020396ff951a30247e715323f881d98d950173e4906900eb66789c4c"
+    },
+    "environment": "esp32p4-F16R32",
+    "flashMHz": 40,
+    "hardware": "NOT_RUN",
+    "inputs": "9e7a736990e25ac2d2e83f2b329770d78d324f6b98e54553462b4d645646caf9",
+    "linked": false,
+    "minimumRevision": 100,
+    "mode": "syntax",
+    "profile": "hiwonder-p4c5-cam",
+    "profileStatus": "UNVERIFIED",
+    "releaseApproved": false,
+    "revisionAssumption": 103,
+    "synthetic": true,
+    "temporaryElfOnly": false,
+    "verified": false,
+    "written": false
+  },
+  "detector": {
+    "mode": "STANDALONE_MODEL_ELF",
+    "inputSha256": "4c3017fc632cf47b6d92e5ce7b97b36377d4da34ac0c390b5987e965d5adc465",
+    "logSha256": "68a8a86e34843f7f35c94441da64ec929bb5ebb9ad42cf7c842b93672f8e89a1",
+    "elfSha256": "c65857939a57af1961de209942126339d7b6de4f8d18371f08184027357836f0",
+    "modelSha256": "0bc5326cab0f004c9525a2e3e83899b3e7a68796debb2d21c13935329b8006cc",
+    "inference": "NOT_RUN",
+    "hardware": "NOT_RUN"
+  }
+}

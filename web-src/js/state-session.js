@@ -13,8 +13,11 @@
     // keeping that token lets it override a fresh cookie because the server
     // intentionally gives an explicit Authorization header precedence.
     function clearLegacyAuthArtifacts() {
-        localStorage.removeItem('auth_token');
-        localStorage.removeItem('sessionId');
+        try {
+            localStorage.removeItem('auth_token');
+            localStorage.removeItem('sessionId');
+            localStorage.removeItem('password');
+        } catch (_) {} // Storage can be disabled independently of cookie authentication.
     }
 
     // ============ 会话验证 ============
@@ -53,9 +56,7 @@
      * @private
      */
     AppState._tryAutoLogin = function(remember, username) {
-        localStorage.removeItem('auth_token');
-        localStorage.removeItem('sessionId');
-        localStorage.removeItem('remember');
+        try { localStorage.removeItem('remember'); } catch (_) {}
         this._showLoginPage();
     };
 
@@ -71,24 +72,18 @@
         // application. This prevents closed/expired browser sessions from
         // retaining an SSE socket on memory-constrained targets.
         if (typeof this.disconnectSSE === 'function') this.disconnectSSE();
+        if (this.closeMobileSidebar) this.closeMobileSidebar();
         document.getElementById('login-page').style.display = 'flex';
         document.getElementById('app-container').classList.add('fb-hidden');
 
-
-        // 预填充已保存的用户名，默认不勾选"保持登录"
-        const savedUsername = localStorage.getItem('username');
-        const savedRemember = localStorage.getItem('remember') || 'false';
-        const usernameInput = document.getElementById('username');
-        const rememberCheckbox = document.getElementById('remember');
-        if (usernameInput && savedUsername) usernameInput.value = savedUsername;
-        if (rememberCheckbox) rememberCheckbox.checked = (savedRemember === 'true');
-        
-        // 清理历史密码字段 (安全加固)
-        if (localStorage.getItem('password')) {
-            const oldPwd = localStorage.getItem('password');
-            localStorage.removeItem('password');
-            console.warn('[WP-13] Cleared legacy password from localStorage for security');
-        }
+        // 只预填充用户选择记住的用户名。
+        try {
+            const savedUsername = localStorage.getItem('username');
+            const usernameInput = document.getElementById('username');
+            const rememberCheckbox = document.getElementById('remember');
+            if (usernameInput && savedUsername) usernameInput.value = savedUsername;
+            if (rememberCheckbox) rememberCheckbox.checked = localStorage.getItem('remember') === 'true';
+        } catch (_) {}
     };
 
     AppState._bootDashboardAfterAuth = async function() {
@@ -282,22 +277,18 @@
                     clearLegacyAuthArtifacts();
                     // Authentication is carried by the HttpOnly cookie set by
                     // the server; no session token is persisted in storage.
-                    if (remember) {
-                        localStorage.setItem('remember', 'true');
-                        localStorage.setItem('username', username);
-                        // 不再保存密码到 localStorage!
-                    } else {
-                        localStorage.removeItem('remember');
-                        localStorage.removeItem('username');
-                        // 同时清理密码字段 (即使之前存在)
-                        if (localStorage.getItem('password')) {
-                            localStorage.removeItem('password');
-                            console.warn('[WP-13] Removed password field from localStorage');
+                    try {
+                        if (remember) {
+                            localStorage.setItem('remember', 'true');
+                            localStorage.setItem('username', username);
+                        } else {
+                            localStorage.removeItem('remember');
+                            localStorage.removeItem('username');
                         }
-                    }
+                    } catch (_) {}
 
                     this.currentUser.name = res.username || username;
-                    sessionStorage.setItem('currentUsername', this.currentUser.name);
+                    try { sessionStorage.setItem('currentUsername', this.currentUser.name); } catch (_) {}
 
                     this._bootDashboardAfterAuth();
                     Notification.success('登录成功', '欢迎');
@@ -365,7 +356,6 @@
                     this.hideModal('change-password-modal');
                     // 修改密码后后端会踢出所有会话，需重新登录
                     setTimeout(() => {
-                        localStorage.removeItem('auth_token');
                         this._showLoginPage();
                     }, 1500);
                 } else {
@@ -396,11 +386,11 @@
             .then(() => {})
             .catch(() => {})
             .finally(() => {
-                localStorage.removeItem('auth_token');
-                localStorage.removeItem('sessionId');
-                localStorage.removeItem('password');
-                sessionStorage.removeItem('savedPassword');
-                sessionStorage.removeItem('currentUsername');
+                clearLegacyAuthArtifacts();
+                try {
+                    sessionStorage.removeItem('savedPassword');
+                    sessionStorage.removeItem('currentUsername');
+                } catch (_) {}
                 Notification.success('已成功退出登录', '退出登录');
             });
     };

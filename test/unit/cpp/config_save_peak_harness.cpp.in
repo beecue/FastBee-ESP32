@@ -1,6 +1,7 @@
 #include <ArduinoJson.h>
 #include "utils/SharedJsonSerializer.h"
 #include <cassert>
+#include <cerrno>
 #include <cstdlib>
 #include <iostream>
 #include <map>
@@ -10,6 +11,10 @@
 
 @TRACKER@
 using String = std::string;
+namespace FileSystem { const char* PROTOCOL_CONFIG_FILE="/config/protocol.json"; }
+namespace FastBee {
+bool validateProtocolConfigDocument(JsonVariantConst, String&) { return true; }
+}
 constexpr int FILE_READ = 0, FILE_WRITE = 1;
 static size_t readLimit = 128, readFailureAt = SIZE_MAX;
 static bool invalidReadLength = false;
@@ -20,7 +25,9 @@ static int closes = 0, flushes = 0, renames = 0, removes = 0;
 struct File {
     std::string* text; size_t index = 0; bool writing = false;
     explicit operator bool() const { return text; }
+    bool setBufferSize(size_t) { assert(false); return false; }
     size_t size() const { return hideSuffixSize ? advertisedSize : text->size(); }
+    size_t position() const { return index; }
     int read() {
         if (!text || index >= text->size() || index >= readFailureAt) return -1;
         return static_cast<unsigned char>((*text)[index++]);
@@ -65,6 +72,7 @@ struct Filesystem {
 #define LOG_ERROR(...) ((void)0)
 #define FASTBEE_ENABLE_STORAGE_CACHE 0
 struct ConfigStorage {
+    enum class JsonLoad : uint8_t { Ok, Missing, Invalid, Unavailable };
     bool _initialized = true;
     bool initializeInternal() {return true;}
     bool saveJSONConfigImpl(const String&,const JsonDocument&,bool forceImmediate=false);

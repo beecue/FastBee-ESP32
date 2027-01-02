@@ -1,0 +1,9 @@
+{
+  "id": "waveshare-s3-relay-6ch",
+  "name": "微雪 S3 六路继电器",
+  "environment": "esp32s3-F8R0",
+  "kind": "board",
+  "state": "testing",
+  "note": "核对输出极性、上电状态与 RS485 设备",
+  "image": "images/case.png"
+}

@@ -36,7 +36,7 @@ const featureCatalog = [
   { key: 'lcd1602', name: 'LCD1602 字符屏', group: 'peripheral', flashKB: 3, ramB: 100 },
   { key: 'commandScript', name: null, group: 'system', flashKB: 3, ramB: 500, dependsOn: 'ruleScript', requiresRestart: true },
   { key: 'mqtts', name: 'MQTTS (加密传输)', group: 'protocol', flashKB: 0, ramB: 43008 },
-  { key: 'deviceControl', name: '设备控制面板', group: 'system', flashKB: 27, ramB: 0 },
+  { key: 'deviceControl', name: '设备大屏', group: 'system', flashKB: 27, ramB: 0 },
   { key: 'ota', name: 'OTA 固件升级', group: 'system', flashKB: 10, ramB: 1024 },
   { key: 'otaFs', name: null, group: 'system', flashKB: 3, ramB: 500, dependsOn: 'ota' },
   { key: 'logViewer', name: '设备日志', group: 'system', flashKB: 4, ramB: 500 },
@@ -127,6 +127,7 @@ const features = [
   { key: 'i2cSensors', name: 'I2C 传感器采集', group: 'peripheral', compiled: true, userEnabled: true, active: true, budgetPassed: true, flashKB: 18, ramB: 2048 },
   { key: 'remoteResources', name: '远程资源', group: 'protocol', compiled: true, userEnabled: true, active: true, budgetPassed: true, flashKB: 34, ramB: 12288 },
   { key: 'screenPanel', name: '设备屏幕', group: 'system', compiled: true, userEnabled: true, active: true, budgetPassed: true, requiresRestart: true, flashKB: 180, ramB: 65536 },
+  { key: 'deviceControl', name: '设备大屏', group: 'system', compiled: true, userEnabled: false, active: false, budgetPassed: true, flashKB: 27, ramB: 0 },
 ];
 
 const peripheral = {
@@ -224,10 +225,14 @@ const initialRemoteResources = {
 };
 
 let weatherRevision = 1;
-let screenWeather = { id: 'main', enabled: true, location: 'shanghai', intervalSeconds: 1800, apiKey: 'offline-secret' };
+const legacyWeather = { id: 'main', provider: 'seniverse', enabled: true, location: 'shanghai', intervalSeconds: 1800, apiKey: 'offline-secret' };
+let screenWeather = { ...legacyWeather };
+function weatherPreview() {
+  return { city: screenWeather.location === 'shanghai' ? '上海' : screenWeather.location, temperature: 26.5, description: '晴' };
+}
 function screenWeatherPublic() {
   const { apiKey, ...data } = screenWeather;
-  return { ...data, revision: weatherRevision, hasApiKey: !!apiKey, migration: { required: false }, status: { preview: { city: '上海', temperature: 26.5, description: '晴' } } };
+  return { ...data, revision: weatherRevision, hasApiKey: !!apiKey, migration: { required: false }, status: screenWeather.enabled ? { preview: weatherPreview() } : {} };
 }
 let screenPanelRevision = 7;
 let screenPanelConfig = structuredClone(initialScreenPanelConfig);
@@ -239,7 +244,7 @@ let weatherTestLastRequest = {};
 
 function resetSmartPanelState() {
   weatherRevision = 1;
-  screenWeather = { id: 'main', enabled: true, location: 'shanghai', intervalSeconds: 1800, apiKey: 'offline-secret' };
+  screenWeather = { ...legacyWeather };
   screenPanelRevision = 7;
   screenPanelConfig = structuredClone(initialScreenPanelConfig);
   historyConfig = { revision: 0, enabled: true, sourceAllowlist: ['modbus.boiler.temperature', 'legacy.missing'], maxSources: 16, writesPaused: false };
@@ -457,13 +462,22 @@ function responseFor(pathname, searchParams = new URLSearchParams(), targetProfi
     case '/api/screen-panel/weather':
       return { success: true, data: screenWeatherPublic() };
     case '/api/screen-panel/weather/refresh':
-      return { success: true, data: { pending: false, preview: { city: '上海', temperature: 26.5, description: '晴' } } };
-    case '/api/screen-panel/config':
+      return { success: true, data: { pending: false, preview: weatherPreview() } };
+    case '/api/screen-panel/config': {
+      const config = structuredClone(screenPanelConfig);
+      if (searchParams.get('photo') !== '1') {
+        for (const page of config.pages) {
+          if (typeof page.photo !== 'string') continue;
+          let id = 2166136261;
+          for (const char of page.photo) id = Math.imul(id ^ char.charCodeAt(0), 16777619);
+          page.photo = id >>> 0;
+        }
+      }
       return {
         success: true,
         data: {
           revision: screenPanelRevision,
-          config: structuredClone(screenPanelConfig),
+          config,
           capabilities: {
             maxPages: 8, maxCards: 24, maxCardsPerPage: 12,
             displays: [structuredClone(displayPeripheral)],
@@ -471,9 +485,10 @@ function responseFor(pathname, searchParams = new URLSearchParams(), targetProfi
           application: { status: 'running', appliedRevision: screenPanelRevision, pendingRestart: false },
         },
       };
+    }
     case '/api/screen-panel/choices': {
       const items = [
-        { id: 'weather.main', sourceRef: 'weather.main', label: '上海天气', kind: 'weather', type: 'weather', unit: '°C', group: 'remote', available: true },
+        { id: 'weather.' + screenWeather.id, sourceRef: 'weather.' + screenWeather.id, label: '天气', kind: 'weather', type: 'weather', unit: '°C', group: 'remote', available: screenWeather.enabled },
         { id: 'modbus.boiler.temperature', sourceRef: 'modbus.boiler.temperature', label: '锅炉温度', kind: 'data', type: 'number', unit: '°C', group: 'local', available: true },
         { id: 'can.motor.rpm', sourceRef: 'can.motor.rpm', label: '电机转速', kind: 'data', type: 'number', unit: 'rpm', group: 'local', available: true },
         { id: 'i2c.room.humidity', sourceRef: 'i2c.room.humidity', label: '室内湿度', kind: 'data', type: 'number', unit: '%', group: 'local', available: true },
@@ -498,14 +513,14 @@ function responseFor(pathname, searchParams = new URLSearchParams(), targetProfi
           appliedRevision: screenPanelRevision,
           application: { status: 'running', appliedRevision: screenPanelRevision, pendingRestart: false },
           items: {
-            'weather.main': {
-              value: 26.5, temperature: 26.5, unit: '°C', condition: 'sunny', city: '上海', quality: 'good',
+            ['weather.' + screenWeather.id]: screenWeather.enabled ? {
+              value: 26.5, temperature: 26.5, unit: '°C', condition: 'sunny', city: weatherPreview().city, quality: 'good',
               forecast: [
                 { date: '09-17', condition: 'sunny', low: 21, high: 29 },
                 { date: '09-18', condition: 'cloudy', low: 22, high: 28 },
                 { date: '09-19', condition: 'rain', low: 20, high: 25 },
               ],
-            },
+            } : { quality: 'disabled' },
             'modbus.boiler.temperature': { value: 24.8, unit: '°C', quality: 'good' },
             'can.motor.rpm': { value: 1460, unit: 'rpm', quality: 'good' },
             'i2c.room.humidity': { value: 58.2, unit: '%', quality: 'good' },
@@ -761,6 +776,9 @@ const server = createServer(async (request, response) => {
 
   if (url.pathname === '/api/test/smart-panel-reset' && method === 'POST') {
     resetSmartPanelState();
+    if (url.searchParams.get('weather') === 'open-meteo') {
+      screenWeather = { id: 'local', provider: 'open-meteo', enabled: true, location: 'beijing', intervalSeconds: 1800 };
+    }
     sendJson(response, 200, { success: true }, method);
     return;
   }
@@ -776,8 +794,16 @@ const server = createServer(async (request, response) => {
     if (Number(body.expectedRevision) !== weatherRevision) {
       sendJson(response, 409, { success: false, error: '天气配置已被修改', data: { currentRevision: weatherRevision } }, method); return;
     }
-    screenWeather = { ...screenWeather, enabled: body.enabled === true, location: body.location,
-      intervalSeconds: Number(body.intervalSeconds), apiKey: body.apiKey || screenWeather.apiKey };
+    const provider = body.provider || screenWeather.provider;
+    if (!['open-meteo', 'seniverse'].includes(provider) || provider === 'open-meteo' && (body.apiKey || body.clearApiKey)) {
+      sendJson(response, 400, { success: false, error: '天气服务或密钥无效' }, method); return;
+    }
+    const apiKey = body.clearApiKey ? '' : body.apiKey || screenWeather.apiKey;
+    if (provider === 'seniverse' && body.enabled && !apiKey) {
+      sendJson(response, 400, { success: false, error: '请输入心知天气 API Key' }, method); return;
+    }
+    screenWeather = { ...screenWeather, provider, enabled: body.enabled === true, location: body.location,
+      intervalSeconds: Number(body.intervalSeconds), apiKey };
     weatherRevision++;
     sendJson(response, 200, { success: true, data: screenWeatherPublic() }, method); return;
   }
@@ -953,6 +979,18 @@ const server = createServer(async (request, response) => {
     const existing = peripherals.findIndex((item) => item.id === candidate.id);
     if (existing >= 0) peripherals[existing] = candidate;
     sendJson(response, 200, { success: existing >= 0, message: existing >= 0 ? 'Peripheral updated' : 'Peripheral not found' }, method);
+    return;
+  }
+
+  if ((url.pathname === '/api/periph-exec/enable' || url.pathname === '/api/periph-exec/disable') && method === 'POST') {
+    const body = await readPayload(request);
+    const rule = executionRules.find((item) => item.id === body.id);
+    if (!rule) {
+      sendJson(response, 404, { success: false, message: 'Rule not found' }, method);
+      return;
+    }
+    rule.enabled = url.pathname.endsWith('/enable');
+    sendJson(response, 200, { success: true, message: rule.enabled ? 'Rule enabled' : 'Rule disabled' }, method);
     return;
   }
 

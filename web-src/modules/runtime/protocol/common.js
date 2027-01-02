@@ -4,8 +4,6 @@
  *       最终 registerModule 调用由入口 protocol.js 在所有子模块加载完成后执行
  */
 (function() {
-    // This lazy module must also work when protocol is the first page opened.
-    const t = typeof window.t === 'function' ? window.t : (key, fallback) => fallback;
     Object.assign(AppState, {
 
         // ============ 状态变量 ============
@@ -48,6 +46,24 @@
                 return true;
             };
             var allDevicesBody = document.getElementById('all-devices-body');
+            /* ext:microRos:start */
+            const robotSummary = document.getElementById('robot-agent-summary');
+            if (bindOnce(document.getElementById('robot-agent-settings'), 'click', '__fbRobotSettings',
+                () => this.changePage('robot')) && robotSummary) {
+                const abort = new AbortController();
+                const timer = setTimeout(() => abort.abort(), 4000);
+                fetch('/api/robot/status', {credentials: 'same-origin', mode: 'same-origin', redirect: 'error',
+                    cache: 'no-store', signal: abort.signal}).then(async response => {
+                    const result = await response.json();
+                    if (!response.ok || result.success !== true || !result.data?.agent) throw new Error();
+                    const data = result.data;
+                    if (robotSummary.isConnected) robotSummary.textContent = !data.rosEnabled ? '未启用' :
+                        data.agent.state === 'running' ? '已连接' : '未连接';
+                }).catch(() => {
+                    if (robotSummary.isConnected) robotSummary.textContent = '连接状态未知';
+                }).finally(() => clearTimeout(timer));
+            }
+            /* ext:microRos:end */
             var modbusDevicesBody = document.getElementById('modbus-devices-body');
 
             // 如果关键表格元素尚未加载到 DOM，延迟绑定
@@ -83,8 +99,7 @@
                 } else if (newScheme === 'mqtt' && (currentPort === 8883 || !portEl.value)) {
                     portEl.value = 1883;
                 }
-                // 切换到 mqtts 时提醒内存占用与功能开关状态：
-                // TLS 握手需 ~42KB DRAM，功能配置页未启用时设备会拒绝连接
+                // TLS 功能已启用时，握手仍需通过实际内存准入。
                 if (newScheme === 'mqtts' && typeof Notification !== 'undefined' && typeof apiGet === 'function') {
                     apiGet('/api/features/status').then(function(res) {
                         var feats = res && res.data && res.data.features;
@@ -93,9 +108,9 @@
                         if (!f.compiled) {
                             Notification.warning('MQTTS 未编入当前固件，无法使用', 'MQTTS');
                         } else if (!f.active) {
-                            Notification.warning('TLS 需约 42KB 内存：请先到功能配置页启用「MQTTS 加密传输」，否则设备将拒绝连接', 'MQTTS');
+                            Notification.warning('请先在功能配置页启用 MQTTS 加密传输', 'MQTTS');
                         } else {
-                            Notification.info('MQTTS 已启用：TLS 握手约占用 42KB 内存', 'MQTTS');
+                            Notification.info('MQTTS 已启用，连接前将检查内部内存和最大连续块', 'MQTTS');
                         }
                     }).catch(function() { /* 状态查询失败不阻断配置流程 */ });
                 }
@@ -185,7 +200,7 @@
                 self._setProtocolActionLoading(self._modbusControlPendingButton, false);
                 self._modbusControlPendingButton = null;
                 self._modbusControlPendingIndex = -1;
-                Notification.error(t('common-load-fail-retry', '加载失败，请刷新重试'));
+                Notification.error('加载失败，请刷新重试');
             }, 20000);
 
             ModuleLoader.loadModule('protocol-modbus-control', function() {
@@ -204,7 +219,7 @@
                 if (typeof self._openCtrlModal === 'function' && targetIndex >= 0) {
                     self._openCtrlModal(targetIndex);
                 } else {
-                    Notification.error(t('common-load-fail-retry', '加载失败，请刷新重试'));
+                    Notification.error('加载失败，请刷新重试');
                 }
             });
         },
@@ -275,12 +290,14 @@
             };
         },
 
-        _renderMqttQosOptions(selectedQos) {
-            return [
-                '<option value="0"' + (selectedQos === 0 ? ' selected' : '') + '>0</option>',
-                '<option value="1"' + (selectedQos === 1 ? ' selected' : '') + '>1</option>',
-                '<option value="2"' + (selectedQos === 2 ? ' selected' : '') + '>2</option>'
-            ].join('');
+        _renderMqttQosOptions(selected, publish) {
+            const qos = publish ? [0] : [0, 1];
+            const options = qos.map(value =>
+                `<option value="${value}"${value === selected ? ' selected' : ''}>${value}</option>`
+            ).join('');
+            if (qos.includes(selected) || ![1, 2].includes(selected)) return options;
+            const reason = publish ? '实际发布 0' : '订阅不支持';
+            return options + `<option value="${selected}" selected disabled>${selected}（旧值，${reason}）</option>`;
         },
 
         // ========== UI 辅助 ==========

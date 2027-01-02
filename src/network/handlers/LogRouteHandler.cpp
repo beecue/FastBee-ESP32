@@ -1,4 +1,5 @@
 #include "network/handlers/LogRouteHandler.h"
+#include "network/handlers/DirectRequestRoutes.h"
 #include "core/MemoryBudget.h"
 #include "core/RuntimeFeatureManager.h"
 #include "network/handlers/HandlerUtils.h"
@@ -56,10 +57,10 @@ constexpr uint32_t LOG_READ_INTERNAL_JSON_PEAK_BYTES = 6144U;
 // ArduinoJson pool on ESP32, plus 512 bytes for allocation headroom.
 constexpr uint32_t LOG_INFO_INTERNAL_JSON_PEAK_BYTES = 1536U;
 constexpr uint32_t LOG_DIRECTORY_MAX_ENTRIES = 64U;
-constexpr uint32_t LOG_DIRECTORY_SCAN_BUDGET_MS = 120U;
+constexpr uint32_t LOG_DIRECTORY_SCAN_BUDGET_MS = 750U;
 constexpr uint32_t LOG_DIRECTORY_BATCH_ENTRIES = 4U;
 constexpr uint32_t LOG_DIRECTORY_YIELD_MS = LOG_DIRECTORY_SCAN_BUDGET_MS / 4U;
-constexpr uint32_t LOG_DIRECTORY_TOTAL_BUDGET_MS = 4000U;
+constexpr uint32_t LOG_DIRECTORY_TOTAL_BUDGET_MS = 15000U;
 
 void sendLogReadError(WebHandlerContext* ctx, AsyncWebServerRequest* request,
                       int status, const char* message, int retrySeconds);
@@ -89,7 +90,7 @@ public:
             static_cast<uint32_t>(millis() - batchStarted_) >= LOG_DIRECTORY_YIELD_MS) {
             // The existing log_read worker owns the directory and JSON through
             // every batch. Yield to network, sampling and display tasks; a slow
-            // individual VFS call is timed separately with the 120 ms limit.
+            // individual VFS call is timed separately with the 750 ms limit.
             vTaskDelay(1);
             batchStarted_ = millis();
             batchEntries_ = 0;
@@ -257,7 +258,7 @@ void deferLogFileOperation(WebHandlerContext* ctx, AsyncWebServerRequest* reques
         return;
     }
     TaskHandle_t handle = nullptr;
-    if (xTaskCreate(logReadTask, "log_read", LOG_READ_STACK_BYTES, job, 1, &handle) != pdPASS) {
+    if (xTaskCreate(logReadTask, "log_read", LOG_READ_STACK_BYTES, job, 2, &handle) != pdPASS) {
         delete job;
         active.store(false, std::memory_order_release);
         sendLogReadError(ctx, request, 503, "Log read task unavailable", 1);
@@ -346,7 +347,7 @@ LogRouteHandler::~LogRouteHandler() {
     featureOwner_.retiring();
     // WebConfigManager stops routes before destruction; drain this handler's
     // single admitted reader before its context is destroyed. File-lock waits
-    // have a deadline, and the read loop retains its 120 ms budget.
+    // have a deadline, and the read loop retains its 750 ms budget.
     while (fileReadActive_.load(std::memory_order_acquire) ||
            fileReadCleanupBusy_.load(std::memory_order_acquire)) {
         performMaintenance();
@@ -358,26 +359,21 @@ void LogRouteHandler::performMaintenance() {
     reapLogReadTask(fileReadTask_, fileReadCompleted_, fileReadActive_, fileReadCleanupBusy_);
 }
 
-void LogRouteHandler::setupRoutes(AsyncWebServer* server) {
+void LogRouteHandler::setupRoutes(AsyncWebServer* web) {
+#if FASTBEE_COMPACT_HTTP_ROUTES
+    using RouteOwner = std::remove_pointer_t<decltype(this)>;
+    FastBee::DirectRequestRoutes registrations{web, this};
+    auto* server = &registrations;
+#else
+    auto* server = web;
+#endif
 #if FASTBEE_ENABLE_LOG_VIEWER || FASTBEE_ENABLE_FILE_LOGGING
-    server->on("/api/logs/info", HTTP_GET, [this](AsyncWebServerRequest* request) {
-        handleInfo(request);
-    });
-    server->on("/api/logs/list", HTTP_GET, [this](AsyncWebServerRequest* request) {
-        handleList(request);
-    });
-    server->on("/api/logs", HTTP_GET, [this](AsyncWebServerRequest* request) {
-        handleRead(request);
-    });
-    server->on("/api/logs/clear", HTTP_POST, [this](AsyncWebServerRequest* request) {
-        handleClear(request);
-    });
-    server->on("/api/system/logs", HTTP_GET, [this](AsyncWebServerRequest* request) {
-        handleRead(request);
-    });
-    server->on("/api/system/logs", HTTP_DELETE, [this](AsyncWebServerRequest* request) {
-        handleClear(request);
-    });
+    server->on("/api/logs/info", HTTP_GET, FASTBEE_DIRECT_REQUEST(handleInfo(request)));
+    server->on("/api/logs/list", HTTP_GET, FASTBEE_DIRECT_REQUEST(handleList(request)));
+    server->on("/api/logs", HTTP_GET, FASTBEE_DIRECT_REQUEST(handleRead(request)));
+    server->on("/api/logs/clear", HTTP_POST, FASTBEE_DIRECT_REQUEST(handleClear(request)));
+    server->on("/api/system/logs", HTTP_GET, FASTBEE_DIRECT_REQUEST(handleRead(request)));
+    server->on("/api/system/logs", HTTP_DELETE, FASTBEE_DIRECT_REQUEST(handleClear(request)));
 #else
     (void)server;
 #endif

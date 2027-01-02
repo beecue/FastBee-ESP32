@@ -1,0 +1,111 @@
+{
+  "schemaVersion": 1,
+  "boardId": "waveshare-s3-touch",
+  "deploymentAllowed": false,
+  "extensions": [
+    {
+      "id": "weather",
+      "title": "天气卡",
+      "features": [],
+      "select": {
+        "cards": [
+          "local_weather"
+        ],
+        "weather": [
+          "home_weather"
+        ]
+      },
+      "limits": "仅引用已有天气源，网络和地点另行核对。"
+    },
+    {
+      "id": "manual",
+      "title": "手动采集",
+      "features": [],
+      "select": {
+        "cards": [
+          "card-mun1kgn2vd83b"
+        ]
+      },
+      "limits": "复用 collect_sht30，保留触屏确认。"
+    },
+    {
+      "id": "settings",
+      "title": "亮度、休眠和常亮设置",
+      "features": [],
+      "select": {
+        "cards": [
+          "brightness_25",
+          "sleep_time",
+          "card-mulhhkai562bg",
+          "card-mun1i6vmzy6fk"
+        ]
+      },
+      "limits": "不提供重启和触摸音，布局合并后需实测。"
+    },
+    {
+      "id": "pm",
+      "title": "PM 只读轮询",
+      "features": [
+        "modbus"
+      ],
+      "select": {
+        "peripherals": [],
+        "tasks": [
+          0
+        ],
+        "rules": [
+          "collect_pm"
+        ]
+      },
+      "limits": "原任务停用，需核对站 4 仪表。",
+      "requires": [
+        "bus"
+      ]
+    },
+    {
+      "id": "motor",
+      "title": "电机状态和控制参考",
+      "features": [
+        "modbus"
+      ],
+      "select": {
+        "peripherals": [],
+        "tasks": [
+          1,
+          2,
+          3,
+          4
+        ],
+        "devices": [
+          "motor_controller"
+        ],
+        "rules": [
+          "collect_motor",
+          "motor_forward",
+          "motor_reverse",
+          "motor_stop"
+        ],
+        "cards": [
+          "motor_control"
+        ]
+      },
+      "limits": "仅供检查，必须有 RX43/TX44 总线、行程和物理保护。原卡未要求确认，预览强制确认。",
+      "requires": [
+        "bus"
+      ]
+    },
+    {
+      "id": "bus",
+      "title": "RS485 串口",
+      "features": [
+        "modbus"
+      ],
+      "select": {
+        "peripherals": [
+          "rs485"
+        ]
+      },
+      "limits": "RX43/TX44 仅定义端口，不触发收发。"
+    }
+  ]
+}

@@ -7,11 +7,73 @@ const path = require('path');
 const zlib = require('zlib');
 const vm = require('vm');
 const { minifyRuntimeJS } = require('./minify-js');
+const { transformStaticAssetContent } = require('./build-web-modules');
 const { verifyWebReleaseAssets } = require('./verify-web-release-assets');
 
 const ROOT = path.resolve(__dirname, '..');
 const platformioText = fs.readFileSync(path.join(ROOT, 'platformio.ini'), 'utf8');
 const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'fastbee-web-release-'));
+
+// Verify the two entry pages through the real writer, including the version
+// hook used after minification and the globals shared by classic scripts.
+const scripts = html => [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(match => match[1]);
+for (const [name, count] of [['index.html', 4], ['setup.html', 1]]) {
+    const source = fs.readFileSync(path.join(ROOT, 'web-src', name), 'utf8');
+    const published = transformStaticAssetContent(name, source);
+    const blocks = scripts(published);
+    assert.strictEqual(blocks.length, count);
+    assert.ok(blocks.join('').length < scripts(source).join('').length, name);
+    blocks.forEach(code => new vm.Script(code));
+    if (name === 'index.html') {
+        const style = text => text.match(/<style>([\s\S]*?)<\/style>/)[1]
+            .replace(/\/\*[\s\S]*?\*\//g, '').replace(/\s+/g, ' ').trim();
+        assert.strictEqual(style(published), style(source), 'critical CSS must retain every declaration');
+        const context = {window: {}, document: {currentScript: {nonce: 'fixture'}}};
+        vm.runInNewContext(blocks[0].replace(/window\.__fastbeeAssetVersion\s*=\s*'[^']*';/,
+            "window.__fastbeeAssetVersion = 'test-build';"), context);
+        assert.strictEqual(context.window.__fastbeeResolveAssetUrl('/app.js'), '/app.js?v=test-build');
+        assert.strictEqual(context.window.__fastbeeResolveAssetUrl('/a?b'), '/a?b&v=test-build');
+        assert.strictEqual(context.fastbeeBootNonce, 'fixture');
+        for (const key of ['QueueStaticAsset','FetchAssetBody','FetchBootScript','LoadImageAsset'])
+            assert.strictEqual(typeof context.window['__fastbee' + key], 'function');
+    }
+}
+
+// Compression must leave the worker's cache identity, precache URLs and
+// registered lifecycle handlers intact. No browser network is involved here.
+const worker = fs.readFileSync(path.join(ROOT, 'web-src/sw.js.template'), 'utf8')
+    .replace('/*CACHE_VERSION*/', 'v-test')
+    .replace('/*PRECACHE_URLS*/', '["/","/index.html"]');
+for (const script of [worker, minifyRuntimeJS(worker)]) {
+    const events = [];
+    const context = {self: {addEventListener: name => events.push(name)}};
+    const identity = vm.runInNewContext(script + '\n;JSON.stringify([CACHE_NAME,PRECACHE_URLS])', context);
+    assert.deepStrictEqual(JSON.parse(identity), ['fastbee-static-v-test', ['/', '/index.html']]);
+    assert.deepStrictEqual(events, ['install', 'activate', 'fetch']);
+}
+
+// Reusing an ID must read the current node, including after a fragment swap.
+{
+    const {compactDomLookups} = require('./web-dom-lookups');
+    const calls = Array.from({length: 25}, (_, i) => 'document.getElementById("node-' + i + '")').join(',');
+    const source = '"use strict";globalThis.lookup=()=>[' + calls + '];';
+    const packed = compactDomLookups(source);
+    assert.ok(packed.length < source.length);
+    let version = 1;
+    const context = vm.createContext({document:{getElementById(id) {
+        assert.equal(this, context.document);
+        return id + '-' + version;
+    }}});
+    vm.runInContext(packed, context);
+    assert.equal(context.lookup()[0], 'node-0-1');
+    version++;
+    assert.equal(context.lookup()[24], 'node-24-2');
+    vm.runInContext(packed, context);
+    assert.equal(vm.runInContext('typeof $i', context), 'undefined');
+    for (const skipped of [source + 'var other=1;', 'let $i;' + source,
+        'globalThis.shadow=document=>[' + calls + '];', 'globalThis.text=' + JSON.stringify(calls) + ';'])
+        assert.equal(compactDomLookups(skipped), skipped);
+}
 
 // Exercise published runtime semantics, not merely the minifier's byte count.
 const runtimeFixture = [
@@ -32,6 +94,22 @@ assert.strictEqual(minifiedContext.answer.name, 'publicAction');
 assert.ok(runtimeMinified.includes('publicAction') && runtimeMinified.includes('publicValue'));
 assert.ok(!runtimeMinified.includes('readableLocal'), 'Local bindings should be reduced');
 assert.strictEqual(minifyRuntimeJS(runtimeFixture), runtimeMinified, 'Publish output must be deterministic');
+// Boot-only private state must be usable across separately emitted chunks.
+// Public action names, wire keys and version strings must be unchanged.
+{
+    const context = vm.createContext({});
+    const chunks = [
+        'globalThis.loader = {_moduleLoadingCount: 1, getStatus() {return {count:this._moduleLoadingCount};}};',
+        'loader._moduleLoadingCount++; globalThis.status = loader.getStatus();'
+    ].map(source => minifyRuntimeJS(source, true));
+    const key = require('./web-private-properties').MAPPING._moduleLoadingCount;
+    assert.ok(key && chunks.every(code => code.includes(key) && !code.includes('_moduleLoadingCount')));
+    chunks.forEach(code => vm.runInContext(code, context));
+    assert.strictEqual(context.status.count, 2);
+    const marker = "window.__fastbeeAssetVersion = '20261227-2042-0afe3287';";
+    vm.runInNewContext(minifyRuntimeJS(marker, true), {window: context});
+    assert.strictEqual(context.__fastbeeAssetVersion, '20261227-2042-0afe3287');
+}
 assert.throws(() => minifyRuntimeJS('function broken('), { name: 'SyntaxError' },
     'Malformed source must fail the build instead of publishing a partial script');
 
@@ -50,17 +128,18 @@ const chunkFixtures = [
 const originalChunks = vm.createContext({}), publishedChunks = vm.createContext({});
 for (const source of chunkFixtures) {
     vm.runInContext(source, originalChunks);
-    vm.runInContext(minifyRuntimeJS(source), publishedChunks);
+    vm.runInContext(minifyRuntimeJS(source, true), publishedChunks);
 }
 assert.deepStrictEqual(JSON.parse(JSON.stringify(publishedChunks.chunkResult)),
     JSON.parse(JSON.stringify(originalChunks.chunkResult)));
 assert.deepStrictEqual(JSON.parse(JSON.stringify(publishedChunks.chunkResult)),
     { value: 42, count: 1, name: 'chunkPublicAction', listenerName: 'stableListenerName', sameReference: true });
 const pressureFixture = '(function(){const WEB_PROFILE_REQUEST_LIMITS=Object.freeze({maxConcurrent:1,maxWeight:1});' +
-    'globalThis.pressure=WEB_PROFILE_REQUEST_LIMITS;})();';
-const pressureMinified = minifyRuntimeJS(pressureFixture);
+    'if(false){globalThis.deadBranch="not-in-boot"}globalThis.pressure=WEB_PROFILE_REQUEST_LIMITS;})();';
+const pressureMinified = minifyRuntimeJS(pressureFixture, true);
 assert.ok(pressureMinified.includes('WEB_PROFILE_REQUEST_LIMITS=Object.freeze({maxConcurrent:1,maxWeight:1})'),
     'Target-specific pressure constants must remain inspectable by the release verifier');
+assert.ok(!pressureMinified.includes('not-in-boot'), 'The profile marker must not disable core compression');
 const pressureContext = {};
 vm.runInNewContext(pressureMinified, pressureContext);
 assert.deepStrictEqual(JSON.parse(JSON.stringify(pressureContext.pressure)), {maxConcurrent:1,maxWeight:1});

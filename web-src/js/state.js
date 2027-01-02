@@ -1,7 +1,7 @@
 // ============================================================
 // AppState: 核心应用状态管理
 // 依赖: request-governor.js, notification.js, page-loader.js, module-loader.js
-// 子模块: state-theme.js, state-session.js, state-sse.js, state-ui.js
+// 子模块: state-session.js, state-sse.js, state-ui.js
 // ============================================================
 
 // escapeHtml 已由 utils.js 全局提供 (window.escapeHtml)，无需重复定义
@@ -21,11 +21,15 @@ var AppState = typeof AppState !== 'undefined' ? AppState : {
     _pageMapping: {
         'dashboard-page': 'dashboard',
         'protocol-page': 'protocol',
+        /* ext:robotPreview:start */
+        'robot-page': 'robot',
+        /* ext:robotPreview:end */
         'network-page': 'network',
         'device-page': 'device',
         'peripheral-page': 'peripheral',
         'periph-exec-page': 'peripheral',
         'screen-panel-page': 'screen-panel',
+        'camera-page': 'camera', // FASTBEE_CAMERA
         'device-control-page': 'peripheral',
         'logs-page': 'logs',
         'users-page': 'admin',
@@ -255,7 +259,7 @@ var AppState = typeof AppState !== 'undefined' ? AppState : {
     },
 
     getDeveloperModeDisabledText() {
-        return '开发环境已禁用，请到设备配置的高级配置中启用后再修改。';
+        return '请先在系统设置的维护页启用开发模式。';
     },
 
     guardDeveloperModeAction() {
@@ -305,20 +309,25 @@ var AppState = typeof AppState !== 'undefined' ? AppState : {
         if (typeof this.applyFeatureDeveloperModeState === 'function') {
             this.applyFeatureDeveloperModeState(scope);
         }
+        if (this.currentPage === 'camera' && this.updateCameraDeveloperMode) this.updateCameraDeveloperMode(); // FASTBEE_CAMERA
     },
 
     // ============ URL 参数处理 ============
     _handleUrlParams() {
         var params = new URLSearchParams(window.location.search);
-        var targetPage = params.get('page');
-        this._pendingHistoryTab = targetPage === 'screen-panel' && params.get('tab') === 'history';
+        var mcpCallback = params.has('onboarding');
+        var targetPage = params.get('page') || (mcpCallback ? 'device' : '');
+        this._pendingUrlTab = (mcpCallback || params.get('tab') === 'dev-mcp') && targetPage === 'device' ? 'dev-mcp' :
+            (targetPage === 'screen-panel' && params.get('tab') === 'history' ? 'history' : '');
         var goFullscreen = params.get('fullscreen') === '1';
         if (targetPage) {
             this._pendingUrlPage = targetPage;
             this._pendingUrlFullscreen = goFullscreen;
-            // 清除 URL 参数，避免刷新时重复触发
-            var cleanUrl = window.location.pathname;
-            window.history.replaceState({}, '', cleanUrl);
+            // MCP 交接参数由对应运行时一次性消费，其他页面参数仍立即清理。
+            if (!mcpCallback || targetPage !== 'device') {
+                var cleanUrl = window.location.pathname;
+                window.history.replaceState({}, '', cleanUrl);
+            }
         }
     },
 
@@ -329,16 +338,20 @@ var AppState = typeof AppState !== 'undefined' ? AppState : {
         var goFullscreen = this._pendingUrlFullscreen;
         delete this._pendingUrlPage;
         delete this._pendingUrlFullscreen;
-        // 跳转到指定页面
+        var tab = this._pendingUrlTab;
+        delete this._pendingUrlTab;
+        // 旧书签可能指向本镜像已裁剪的页面。保留已挂载的仪表盘，兼容旧监控页别名。
+        if (page !== 'monitor' && !this._pageMapping[page + '-page']) return;
         var navigation = this.changePage(page);
-        if (this._pendingHistoryTab) {
-            delete this._pendingHistoryTab;
-            Promise.resolve(navigation).then(() => {
-                if (this.currentPage !== 'screen-panel' || !this._spSwitchTopTab) return;
-                this._spSwitchTopTab('sp-config');
-                document.querySelector('.sp-history-settings')?.scrollIntoView({ block: 'center' });
-            });
-        }
+        if (tab) Promise.resolve(navigation).then(() => {
+            if (tab === 'dev-mcp') {
+                if (this.currentPage === 'device') this.showConfigTab('device-page', tab);
+                return;
+            }
+            if (this.currentPage !== 'screen-panel' || !this._spSwitchTopTab) return;
+            this._spSwitchTopTab('sp-config');
+            document.querySelector('.sp-history-settings')?.scrollIntoView({ block: 'center' });
+        });
         // 页面和功能门控完成后再进入全屏，避免禁用直达页的旧定时器误触发。
         if (goFullscreen && page === 'device-control') {
             var urlNavSeq = this._pageNavSeq;
@@ -361,10 +374,8 @@ var AppState = typeof AppState !== 'undefined' ? AppState : {
 
     // ============ 初始化 ============
     init() {
-        this.setupTheme();  // 主题初始化
         this.setupUserDropdown(); // 用户下拉菜单
         this.setupSidebarToggle();
-        this.setupLanguage();
         this.setupConfigTabs();
         this.setupEventListeners();
         this.setupGlobalEventDelegation(); // 全局事件委托
@@ -488,17 +499,9 @@ var AppState = typeof AppState !== 'undefined' ? AppState : {
     // showInlineError, clearInlineError, renderEmptyTableRow, toggleVisible,
     // setLoading, restoreButton, renderBadge, renderPagination,
     // setExclusiveActive, setupUserDropdown, toggleSection,
-    // setupSidebarToggle, toggleSidebar, collapseSidebar, expandSidebar
-
-    // ============ 主题管理（由 state-theme.js 注册） ============
+    // setupSidebarToggle, closeMobileSidebar
 
     // ============ 会话管理（由 state-session.js 注册） ============
-
-    // ============ 语言 ============
-    setupLanguage() {
-        // Web UI 统一使用中文硬编码，不加载语言包或请求多语言能力。
-        if (typeof localStorage !== 'undefined') localStorage.setItem('language', 'zh-CN');
-    },
 
     _getPageModuleMap() {
         return {
@@ -508,6 +511,10 @@ var AppState = typeof AppState !== 'undefined' ? AppState : {
             peripheral: 'peripherals',
             'periph-exec': 'periph-exec',
             'screen-panel': 'screen-panel',
+            camera: 'camera', // FASTBEE_CAMERA
+            /* ext:robotConsole:start */
+            robot: 'robot',
+            /* ext:robotConsole:end */
             protocol: 'protocol',
             'device-control': 'device-control',
             logs: 'logs',
@@ -535,6 +542,10 @@ var AppState = typeof AppState !== 'undefined' ? AppState : {
             peripheral: () => { this.loadPeripherals(); },
             'periph-exec': () => { this.loadPeriphExecPage(); },
             'screen-panel': () => { this.loadScreenPanelPage(); },
+            camera: () => this.loadCameraPage(), // FASTBEE_CAMERA
+            /* ext:robotConsole:start */
+            robot: () => this.loadRobotPage(),
+            /* ext:robotConsole:end */
             protocol: () => {
                 // 协议页每次进入都刷新轻量功能状态，避免启动期请求失败后
                 // 把临时的待定状态长期当成 Modbus 已禁用。
@@ -635,6 +646,16 @@ var AppState = typeof AppState !== 'undefined' ? AppState : {
                 this._loadModule('device-config', syncNtp);
             }
         }
+        if (pageId === 'device-page' && tabId !== 'dev-mcp' && typeof this.cancelDeviceVoiceTrial === 'function') {
+            this.cancelDeviceVoiceTrial();
+        }
+        if (pageId === 'device-page' && tabId === 'dev-mcp') {
+            const loadMcp = () => {
+                if (typeof this._loadDeviceMcpFragment === 'function') this._loadDeviceMcpFragment();
+            };
+            if (typeof this._loadDeviceMcpFragment === 'function') loadMcp();
+            else if (typeof this._loadModule === 'function') this._loadModule('device-config', loadMcp);
+        }
         // 切换到基本信息tab时自动加载硬件信息
         if (pageId === 'device-page' && tabId === 'dev-basic') {
             const loadHardware = () => {
@@ -679,19 +700,6 @@ var AppState = typeof AppState !== 'undefined' ? AppState : {
         // 确认修改密码
         const confirmPwd = document.getElementById('confirm-password-btn');
         if (confirmPwd) confirmPwd.addEventListener('click', () => this.changePassword());
-
-        // 移动端侧边栏：点击菜单项后自动收起
-        document.querySelectorAll('.menu-item').forEach(item => {
-            item.addEventListener('click', () => {
-                const sidebar = document.getElementById('sidebar');
-                if (sidebar && window.innerWidth <= 768 && sidebar.classList.contains('expanded')) {
-                    sidebar.classList.remove('expanded');
-                    this.sidebarCollapsed = true;
-                    const btn = document.getElementById('sidebar-toggle');
-                    if (btn) btn.textContent = '☰';
-                }
-            });
-        });
     },
 
     // ============ 登录（由 state-session.js 注册） ============
@@ -718,9 +726,9 @@ var AppState = typeof AppState !== 'undefined' ? AppState : {
      * 菜单优先读取轻量 system/status 的运行态与屏幕用户启用意图；
      * 仅在轻量端点不可用或旧固件缺少意图字段时回退完整接口。
      */
-    applyFeatureMenuVisibility() {
-        if (typeof apiGet !== 'function') return;
-        if (this._featureStatusPromise) return this._featureStatusPromise;
+    applyFeatureMenuVisibility(readback) {
+        if (!readback && typeof apiGet !== 'function') return;
+        if (!readback && this._featureStatusPromise) return this._featureStatusPromise;
         const map = this._featureMenuMap;
         const self = this;
         const featureKeys = Object.keys(map);
@@ -743,14 +751,13 @@ var AppState = typeof AppState !== 'undefined' ? AppState : {
             setMenuVisible('device', true);
         };
         const applyMenuState = function(active) {
+            // A save may finish while the older dashboard request is in flight.
+            if (!readback && self._featureStatusPromise !== tracked) return;
             applyMenuVisibility(active);
             self._featureActive = active;
             self._featureStatusReady = true;
             self.applyProtocolFeatureGate();
         };
-        const featureGetter = typeof apiGetSilentFresh === 'function'
-            ? apiGetSilentFresh
-            : apiGet;
 
         // 首次状态请求完成前隐藏可选项，但不要把待定值写入功能状态缓存。
         // 否则协议页会把一次启动期等待永久解释为 Modbus 已禁用。
@@ -780,7 +787,17 @@ var AppState = typeof AppState !== 'undefined' ? AppState : {
             return res;
         };
 
+        if (readback) {
+            // Reuse the complete, fresh response and supersede an older request.
+            const result = applyFeatureResponse(readback);
+            this._featureStatusPromise = null;
+            return Promise.resolve(result);
+        }
+        const featureGetter = typeof apiGetSilentFresh === 'function'
+            ? apiGetSilentFresh
+            : apiGet;
         const applySystemStatusFallback = function(res) {
+            if (self._featureStatusPromise !== tracked) return res;
             const states = res && res.success && res.data && res.data.features;
             if (!states || typeof states !== 'object') {
                 throw new Error('system feature status unavailable');
@@ -829,6 +846,7 @@ var AppState = typeof AppState !== 'undefined' ? AppState : {
         const request = featureGetter('/api/system/status')
             .then(applySystemStatusFallback)
             .catch(function() {
+                if (self._featureStatusPromise !== tracked) return;
                 return featureGetter('/api/features/status')
                     .then(applyFeatureResponse)
                     .catch(function() {
@@ -871,6 +889,15 @@ var AppState = typeof AppState !== 'undefined' ? AppState : {
 
     // ============ 页面切换 ============
     async changePage(page) {
+        if (this.closeMobileSidebar) this.closeMobileSidebar();
+        // FASTBEE_CAMERA_LEAVE_BEGIN
+        if (this.currentPage === 'camera' && this.confirmCameraLeave) {
+            if (this._cameraLeavePending) return;
+            this._cameraLeavePending = true;
+            try { if (!await this.confirmCameraLeave()) return; }
+            finally { this._cameraLeavePending = false; }
+        }
+        // FASTBEE_CAMERA_LEAVE_END
         const navSeq = (this._pageNavSeq || 0) + 1;
         this._pageNavSeq = navSeq;
         if (this._dcFullscreenLaunchTimer) {
@@ -951,30 +978,15 @@ var AppState = typeof AppState !== 'undefined' ? AppState : {
         }
         target.classList.add('active');
 
-        document.querySelectorAll('.menu-item').forEach(item => {
-            item.classList.toggle('active', item.dataset.page === normalizedPage);
-        });
-
-        const titleKey = `page-title-${normalizedPage}`;
         const titleEl = document.getElementById('page-title');
-        var _pageTitleMap = {
-            'page-title-dashboard': '设备监控仪表盘',
-            'page-title-protocol': '通信协议',
-            'page-title-network': '网络设置',
-            'page-title-device': '设备配置',
-            'page-title-system': '系统监控',
-            'page-title-logs': '设备日志',
-            'page-title-gpio': 'GPIO配置',
-            'page-title-peripheral': '外设配置',
-            'page-title-periph-exec': '外设执行',
-            'page-title-screen-panel': '设备屏幕',
-            'page-title-users': '用户管理',
-            'page-title-device-control': '设备大屏',
-            'page-title-rule-script': '规则脚本',
-            'page-title-admin': '用户管理',
-            'page-title-features': '功能配置'
-        };
-        if (titleEl) titleEl.textContent = _pageTitleMap[titleKey] || normalizedPage;
+        const label = document.getElementById('menu-' + normalizedPage);
+        if (titleEl) titleEl.textContent = label ? label.textContent : normalizedPage;
+        document.querySelectorAll('.menu-item').forEach(item => {
+            const active = item.dataset.page === normalizedPage;
+            item.classList.toggle('active', active);
+            if (active) item.setAttribute('aria-current', 'page');
+            else item.removeAttribute('aria-current');
+        });
 
         this.currentPage = normalizedPage;
         // 通知新页面模块进入（与 _pageHideHandlers 对称的生命周期钩子）

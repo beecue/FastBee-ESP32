@@ -145,6 +145,7 @@
                 <pre id="peripheral-sd-output" class="peripheral-io-output">--</pre>
             </section>
 
+            <!-- ext:rfid:start -->
             <section id="peripheral-rfid-panel" class="peripheral-io-section fb-hidden">
                 <div class="status-grid peripheral-io-status-grid">
                     <div class="status-item"><span class="status-label">读卡器</span><span id="peripheral-rfid-ready" class="status-value">--</span></div>
@@ -172,6 +173,7 @@
                 </div>
                 <pre id="peripheral-rfid-output" class="peripheral-io-output">--</pre>
             </section>
+            <!-- ext:rfid:end -->
 
             <section id="peripheral-i2c-sensor-panel" class="peripheral-io-section fb-hidden">
                 <p class="field-hint">用于检查 I2C 地址、接线和传感器读数；总线外设可扫描地址，传感器外设可选择通道读取。</p>
@@ -195,6 +197,7 @@
                 <pre id="peripheral-i2c-output" class="peripheral-io-output">--</pre>
             </section>
 
+            <!-- ext:ds1302:start -->
             <section id="peripheral-ds1302-panel" class="peripheral-io-section fb-hidden">
                 <div class="status-grid peripheral-io-status-grid">
                     <div class="status-item"><span class="status-label">初始化</span><span id="peripheral-ds1302-ready" class="status-value">--</span></div>
@@ -213,7 +216,9 @@
                 </div>
                 <pre id="peripheral-ds1302-output" class="peripheral-io-output">--</pre>
             </section>
+            <!-- ext:ds1302:end -->
 
+            <!-- ext:lcd1602:start -->
             <section id="peripheral-lcd1602-panel" class="peripheral-io-section fb-hidden">
                 <div class="status-grid peripheral-io-status-grid">
                     <div class="status-item"><span class="status-label">初始化</span><span id="peripheral-lcd1602-ready" class="status-value">--</span></div>
@@ -238,6 +243,7 @@
                 </div>
                 <pre id="peripheral-lcd1602-output" class="peripheral-io-output">--</pre>
             </section>
+            <!-- ext:lcd1602:end -->
         </div>
         <div class="modal-footer">
             <button class="fb-btn" id="cancel-peripheral-io-btn" type="button">关闭</button>

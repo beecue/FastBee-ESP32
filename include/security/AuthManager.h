@@ -121,6 +121,9 @@ public:
     bool revokeToken(const String& token) override;
     void shutdown() override;
     AuthResult verifySession(const String& sessionId, bool updateLastActivity = true) override;
+#if FASTBEE_ENABLE_WIFI_CSI || FASTBEE_ENABLE_CHASSIS
+    bool isSessionActorActive(uint64_t actor);
+#endif
     AuthResult login(const String& username, const String& password, const String& ipAddress, const String& userAgent) override;
     bool logout(const String& sessionId) override;
     bool forceLogout(const String& username) override;

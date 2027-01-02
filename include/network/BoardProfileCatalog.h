@@ -19,7 +19,11 @@ public:
 private:
     enum class Stage : uint8_t { ENVELOPE, PROFILE, PIN, PROFILE_END, END, DONE };
     bool nextFragment();
+#if FASTBEE_BOARD_JC1060P470C || FASTBEE_HIWONDER_CAMERA_TRIAL
+    const BoardProfile* profiles_[1];
+#else
     const BoardProfile* profiles_[7];
+#endif
     const BoardProfile* active_;
     const char* compiledChip_;
     char fragment_[1536];

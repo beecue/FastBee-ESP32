@@ -438,6 +438,32 @@ async function testRealWriterSerialization(tempRoot) {
     assert.ok(fs.existsSync(path.join(stageDir, 'www', 'setup.html.gz')));
 }
 
+async function testCustomDataSource(tempRoot) {
+    const sourceDir = path.join(tempRoot, 'custom-data-source');
+    const stageDir = path.join(tempRoot, 'custom-data-stage');
+    fs.cpSync(path.join(ROOT_DIR, 'data'), sourceDir, { recursive: true });
+    fs.writeFileSync(path.join(sourceDir, 'config', 'rule_scripts.json'), '{"rules":[]}\n');
+    const network = JSON.parse(fs.readFileSync(path.join(sourceDir, 'config', 'network.json'), 'utf8'));
+    network.apPassword = '';
+    network.staPassword = '';
+    fs.writeFileSync(path.join(sourceDir, 'config', 'network.json'), JSON.stringify(network, null, 2) + '\n');
+    const result = await runProcess(process.execPath, [
+        path.join(ROOT_DIR, 'scripts', 'gzip-www.js'),
+        '--no-upload',
+        '--no-monitor',
+        '--env=esp32s3-F16R8',
+        `--stage-dir=${stageDir}`
+    ], {
+        env: { ...process.env, FASTBEE_DATA_SOURCE_DIR: sourceDir },
+        timeoutMs: REAL_WRITER_PROCESS_TIMEOUT_MS
+    });
+    assertSuccessful(result, 'custom data source staging');
+    assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(stageDir, 'config', 'rule_scripts.json'), 'utf8')), { rules: [] });
+    const stagedNetwork = JSON.parse(fs.readFileSync(path.join(stageDir, 'config', 'network.json'), 'utf8'));
+    assert.strictEqual(stagedNetwork.apPassword, '');
+    assert.strictEqual(stagedNetwork.staPassword, '');
+}
+
 async function main() {
     const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'fastbee-web-lock-'));
     assert.ok(path.resolve(tempRoot).startsWith(path.resolve(os.tmpdir())), 'test cleanup must stay in the OS temp directory');
@@ -452,10 +478,11 @@ async function main() {
         testDeadAndExpiredRecovery(tempRoot);
         await testPublicWriterEntrypoints(tempRoot);
         await testRealWriterSerialization(tempRoot);
+        await testCustomDataSource(tempRoot);
     } finally {
         fs.rmSync(tempRoot, { recursive: true, force: true });
     }
-    console.log('Web publish lock contract OK: all public writers serialized, bounded wait, recovery, and unique staging');
+    console.log('Web publish lock contract OK: all public writers serialized, bounded wait, recovery, unique staging, and custom data sources');
 }
 
 if (runWorkerMode()) {

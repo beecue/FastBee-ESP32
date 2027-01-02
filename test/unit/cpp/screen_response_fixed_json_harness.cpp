@@ -20,6 +20,17 @@
 inline void convertToJson(const String& text, JsonVariant value) { value.set(std::string(text)); }
 inline void convertFromJson(JsonVariantConst value, String& text) { text = value.as<std::string>(); }
 #include "screen_response_types.inc"
+#if FASTBEE_ENABLE_AUDIO
+namespace FastBee {
+struct AudioService {
+    bool ready = false;
+    bool active = false;
+    bool enabled() const { return active; }
+    static AudioService& instance() { static AudioService service; return service; }
+    bool acceptsTones() const { return ready; }
+};
+}
+#endif
 static std::vector<std::string> sideEffects;
 static unsigned scenario = 0;
 static time_t deviceEpoch = 0;
@@ -233,8 +244,52 @@ static void check(const std::string& mode,unsigned value,unsigned budget,bool un
         std::abort();
     }
 }
+#if FASTBEE_ENABLE_AUDIO
+static void checkAudioFeedback() {
+    ScreenPanelManager manager;
+    for (unsigned bits = 0; bits < 32; ++bits) {
+        auto& caps = FastBee::Screen::ScreenRuntime::instance().capabilities;
+        caps = {};
+        caps.displayReady = bits & 1;
+        caps.touchConfigured = true;
+        caps.touchReady = bits & 2;
+        caps.buzzer = bits & 4;
+        FastBee::AudioService::instance().ready = bits & 8;
+        FastBee::AudioService::instance().active = bits & 16;
+        const bool feedback = caps.buzzer || (bits & 11) == 11;
+        JsonDocument doc;
+        manager.appendCapabilities(doc.to<JsonObject>());
+        assert(!doc.overflowed());
+        assert(doc["buzzer"].is<bool>() && doc["buzzer"] == caps.buzzer);
+        assert(doc["touchBeep"].is<bool>() && doc["touchBeep"] == feedback);
+        unsigned beepCount = 0, buzzerCount = 0, volumeCount = 0, snapshots = 0;
+        for (JsonVariantConst action : doc["systemActions"].as<JsonArrayConst>()) {
+            if (action == "touch-beep") ++beepCount;
+            if (action == "volume") ++volumeCount;
+            if (action == "jc-snapshot") ++snapshots;
+            if (action == "buzzer") ++buzzerCount;
+        }
+        assert(beepCount == unsigned(feedback) && buzzerCount == unsigned(caps.buzzer));
+        assert(volumeCount == unsigned((FASTBEE_BOARD_OSPTEK_4PRO || FASTBEE_JC_V3_APP) && (bits & 19) == 19));
+        assert(snapshots == unsigned(FASTBEE_JC_V3_APP && (bits & 3) == 3));
+        JsonObjectConst reasons = doc["disabledReasons"].as<JsonObjectConst>();
+        assert(reasons["buzzer"].isNull() == caps.buzzer);
+        if (feedback) assert(reasons["touchBeep"].isNull());
+        else if (!caps.displayReady) assert(reasons["touchBeep"] == "显示设备尚未就绪，请检查显示外设");
+        else if (!caps.touchReady) assert(reasons["touchBeep"] == "触摸控制器未就绪，正在重试");
+        else assert(reasons["touchBeep"] == "请在功能配置中检查音频提示音的启用和资源状态");
+    }
+}
+#endif
 int main(int argc,char** argv) {
     assert(argc==2);const std::string mode=argv[1];
+#if FASTBEE_ENABLE_AUDIO
+    if (mode == "audio") {
+        checkAudioFeedback();
+        std::puts("PASS audio scenarios=32");
+        return 0;
+    }
+#endif
     assert(mode=="clock" || mode=="capabilities" || mode=="application" || mode=="state");
     unsigned oomCases=0;
     for (unsigned value=0;value<16;++value) {

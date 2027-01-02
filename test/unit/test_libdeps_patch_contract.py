@@ -27,6 +27,63 @@ PATCH_SPEC.loader.exec_module(PATCH_MODULE)
 
 
 class LibdepsPatchContractTests(unittest.TestCase):
+    def test_basic_json_single_buffer_and_fail_closed(self):
+        import os
+        import shutil
+        from test.unit.zero_progress_support import copy_web_members, verify_old_fixture
+
+        compiler = shutil.which("g++") or "D:/msys64/ucrt64/bin/g++.exe"
+        headers = ROOT / ".pio/libdeps/native/ArduinoJson/src"
+        self.assertTrue((headers / "ArduinoJson.h").is_file())
+        with tempfile.TemporaryDirectory(prefix="fastbee-basic-json-") as folder:
+            work = pathlib.Path(folder)
+            library = work / "library"
+            copy_web_members(verify_old_fixture(), library)
+            self.assertTrue(PATCH_MODULE.apply_to_library(library, log=lambda _: None))
+            self.assertFalse(PATCH_MODULE.apply_to_library(library, log=lambda _: None))
+            impl = (library / "src/WebResponseImpl.h").read_text(encoding="utf-8")
+            factory = PATCH_MODULE._BASIC_JSON_FACTORY
+            self.assertEqual(impl.count(factory), 1)
+            with self.assertRaises(PATCH_MODULE.PatchError):
+                PATCH_MODULE._patch_web_response_impl_text(impl.replace("writer(response->_content)", "length"))
+
+            web = (library / "src/WebResponses.cpp").read_text(encoding="utf-8")
+            request = (library / "src/WebRequest.cpp").read_text(encoding="utf-8")
+            def function(text, signature):
+                start = text.index(signature)
+                return text[start:text.index("\n}", start) + 2]
+            methods = [function(web, signature) for signature in (
+                "AsyncBasicResponse::AsyncBasicResponse(int code, const char *contentType, const char *content)",
+                "void AsyncWebServerResponse::setCode(",
+                "bool AsyncWebServerResponse::addHeader(const char *name, const char *value",
+                "const AsyncWebHeader *AsyncWebServerResponse::getHeader(",
+                "void AsyncWebServerResponse::_assembleHead(",
+            )]
+            methods += [function(request, signature) for signature in (
+                "void AsyncWebServerRequest::send(AsyncWebServerResponse *response)",
+                "void AsyncWebServerRequest::_send()",
+                "AsyncWebServerRequestPtr AsyncWebServerRequest::pause()",
+            )]
+            handler = (ROOT / "include/network/handlers/HandlerUtils.h").read_text(encoding="utf-8")
+            helpers = handler[handler.index("inline bool smallJsonRejectSafe()"):
+                              handler.index("// Send JSON. Large fallback")]
+            start = handler.index("    if (checkResponseMemory(request, responseSize)) return;",
+                                  handler.index("inline void sendJsonStream("))
+            sender = handler[start:handler.index("\n}", start) + 2]
+            template = (ROOT / "test/unit/cpp/web_basic_json_harness.cpp.in").read_text(encoding="utf-8")
+            source = template.replace("@METHODS@", "\n".join(methods)).replace("@FACTORY@", factory)
+            source = source.replace("@HELPERS@", helpers)
+            cpp, exe = work / "body.cpp", work / "body.exe"
+            cpp.write_text(source.replace("@SENDER@", sender), encoding="utf-8")
+            env = dict(os.environ)
+            env["PATH"] = str(pathlib.Path(compiler).parent) + os.pathsep + env.get("PATH", "")
+            for psram in (0, 1):
+                subprocess.run([compiler, "-std=c++17", "-Wall", "-Wextra", "-Werror",
+                                f"-DFASTBEE_USE_PSRAM={psram}",
+                                "-DARDUINOJSON_ENABLE_ARDUINO_STRING=0", "-DARDUINOJSON_ENABLE_STD_STRING=1",
+                                "-I" + str(headers), str(cpp), "-o", str(exe)], env=env, check=True, timeout=90)
+                subprocess.run([str(exe)], env=env, check=True, timeout=20)
+
     def test_validator_requires_complete_four_file_finite_progress_contract(self):
         # Local import avoids a cycle: the extraction helper shares PATCH_MODULE.
         from test.unit.zero_progress_support import copy_web_members, verify_old_fixture

@@ -22,12 +22,15 @@ public:
                  String& status, String& error);
     bool requestRead(const String& id, String& error);
     bool getWeatherTestStatus(const String& id, JsonObject out);
+    // Cache-only reply for the screen. Never requests a refresh or waits for I/O.
+    void describeCurrentWeather(char* out, size_t capacity);
     void appendChoices(JsonArray sources, JsonArray controls);
     bool getValue(const String& ref, JsonObject value);
     // True when the active configuration declares this weather source,
     // even before the first fetch populates runtime snapshots.
     bool knowsConfiguredSource(const String& ref);
     void getConfig(JsonObject out);
+    void getConfigPlain(JsonObject out);
     bool saveConfig(JsonVariantConst submitted, String& error);
     void getScreenWeather(JsonObject out);
     bool saveScreenWeather(JsonVariantConst submitted, String& error);
@@ -59,6 +62,8 @@ private:
     // observation write is executing without mutex_.
     size_t activeExternalCommits_ = 0;
     bool workerActive_ = false;
+    bool weatherReady_ = false;
+    bool automaticScreenWeather_ = false;
     void applyConfig(JsonVariantConst config);
 #if FASTBEE_ENABLE_PERIPH_EXEC
     bool beginObservationCommit(bool weatherSource, const String& id,

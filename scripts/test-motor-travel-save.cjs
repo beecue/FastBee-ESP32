@@ -24,11 +24,14 @@ const clone = value => JSON.parse(JSON.stringify(value));
         const app = { guardDeveloperModeAction: () => true,
             _setCheckbox: (id, value) => { field(id).checked = value; },
             _setValue: (id, value) => { field(id).value = value; },
+            _setText: (id, value) => { field(id).textContent = String(value); },
             _loadUartPeripherals: id => { field('rtu-peripheral-id').value = id; },
             onModbusModeChange() {}, _loadModbusDevices() {}, _onTransferTypeChange() {},
             applyDeveloperModeState() {}, _getProtocolName: () => 'Modbus' };
-        const sandbox = { AppState: app, console, window: {},
-            document: { getElementById: field },
+        field('modbus-rtu-form');
+        const sandbox = { AppState: app, console, window: {}, setTimeout, clearTimeout,
+            // A lookup must not create optional role fields or live status widgets.
+            document: { getElementById: id => fields.get(id) ?? null },
             Notification: { warning() { throw new Error('unexpected warning'); }, success() {},
                 error(message) { errors.push(message); } },
             apiGet: async (url, params) => {
@@ -39,6 +42,7 @@ const clone = value => JSON.parse(JSON.stringify(value));
             apiPost: async (url, data) => {
                 calls.push({ url, data });
                 assert.equal(url, '/api/protocol/modbus-rtu/config');
+                assert.equal(data.modbusRtu_mode, 'master');
                 if (!ignoreWrite) stored.modbusRtu.master.devices = JSON.parse(data.modbusRtu_master_devices);
                 return { success: true };
             } };

@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FastBee · JC 联网诊断</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;max-width:42rem;padding:1rem;color:#173746;background:#f1f6f8;font:16px/1.6 system-ui}
+h1{font-size:1.35rem}h2{font-size:1.1rem;margin:0 0 .6rem}p{margin:.65rem 0}
+section{background:white;padding:1rem;border-radius:.8rem;margin:1rem 0;border:1px solid #d2e3e9}
+label{display:block}input,button{font:inherit;border-radius:.45rem;padding:.56rem .8rem;margin:.35rem 0 .7rem}
+input{width:100%;border:1px solid #78939e}button{background:#096960;color:white;border:0;cursor:pointer}
+button:disabled{opacity:.5;cursor:default}.secondary{background:#375769}#end{background:#893d39}
+small{display:block;color:#435d6c}#message{color:#80341c}#summary{font-weight:600}
+</style>
+<script src="/app.js" defer></script>
+<main>
+<h1>FastBee · JC 联网诊断</h1>
+<p id="summary" role="status">正在读取设备状态…</p>
+<small>限隔离测试网络，管理页使用本地 HTTP。请使用一次性测试凭据并关闭浏览器保存密码。切换 Wi-Fi 信道时，可能需要重新连接本机热点。</small>
+<p id="message" role="alert"></p>
+<section>
+<h2>连接 2.4 GHz 网络</h2>
+<p id="wifi">等待回读</p>
+<label>网络名称（最多 31 字节）<input id="ssid" autocomplete="off" spellcheck="false" maxlength="31"></label>
+<label>测试密码（8～63 个可打印 ASCII 字符）<input id="pass" type="password" autocomplete="new-password" maxlength="63"></label>
+<button id="join" disabled>连接</button>
+<button id="leave" class="secondary" disabled>断开 STA</button>
+</section>
+<section id="probe" hidden>
+<h2>MQTT 业务回环</h2>
+<p id="mqtt"></p>
+<label>同一局域网内的测试代理 IPv4 地址<input id="broker" autocomplete="off" inputmode="decimal" maxlength="15"></label>
+<small>仅限独立测试代理的 1883 端口，无加密、无账号。每 15 秒发送一次序号和内部可用内存，检查 QoS 1 回执和订阅回包。</small>
+<button id="start" disabled>开始测试</button>
+<button id="stop" class="secondary" disabled>停止 MQTT</button>
+</section>
+<section>
+<h2>资源观察</h2>
+<p id="memory">等待回读</p>
+</section>
+<button id="end" disabled>结束并关闭热点</button>
+</main>
+</html>

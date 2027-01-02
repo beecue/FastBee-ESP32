@@ -465,7 +465,7 @@ static void fillRuntime(PeripheralManager& manager, PeripheralType type) {
     state.controlOutputClaimed = true; state.controlOutputFault = scenario & 2U;
     state.controlOutputRetiring = true; state.controlOutputRetirementAttempts = 42;
     state.controlOutputRetirementFailed = scenario & 4U;
-    if (type == PeripheralType::PWM_SERVO) { state.state.servo.currentAngle = -45; state.state.servo.currentPulseUs = 1234; }
+    if (type == PeripheralType::PWM_SERVO) { state.state.servo.currentAngle = -45; state.state.servo.currentPulseUs = scenario == 7 ? 0 : 1234; state.state.servo.signalAttached = scenario != 31; }
     else if (type == PeripheralType::UART) { state.state.comm.bytesSent = 0xffffffffU; state.state.comm.bytesReceived = 23; state.state.comm.isConnected = true; state.state.comm.port = 255; state.state.comm.rxAvailable = 128; }
     else if (type == PeripheralType::ENCODER) {
         state.state.encoder.count = INT64_C(-9007199254740991); state.state.encoder.delta = INT64_C(4294967298);

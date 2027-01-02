@@ -1,6 +1,6 @@
 {
-  "name": "FastBee-Arduino ESLint Config",
-  "description": "JavaScript代码规范配置，用于FastBee-Arduino项目前端开发",
+  "name": "FastBee-ESP32 ESLint Config",
+  "description": "JavaScript代码规范配置，用于FastBee-ESP32项目前端开发",
   "rules": {
     "indent": ["error", 4, { "SwitchCase": 1 }],
     "quotes": ["warn", "single"],

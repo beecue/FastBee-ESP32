@@ -106,27 +106,28 @@ void test_band_diagnosis_function_exists() {
     TEST_ASSERT_TRUE_MESSAGE(pos != std::string::npos,
         "diagnoseBandMismatch() function definition not found");
 
-    std::string fnBody = content.substr(pos, 2000);
+    const auto end = content.find("\n}", pos);
+    TEST_ASSERT_TRUE_MESSAGE(end != std::string::npos, "Missing end of diagnoseBandMismatch");
+    const auto fnBody = content.substr(pos, end - pos);
+    const auto only = fnBody.find("if (has5GHz && !has24GHz)");
+    const auto mixed = fnBody.find("if (has24GHz && has5GHz)");
+    TEST_ASSERT_TRUE_MESSAGE(only != std::string::npos && mixed != std::string::npos && only < mixed,
+        "Band diagnosis must distinguish 5GHz-only and dual-band results");
+    const auto cleanup = fnBody.rfind("WiFi.scanDelete();", only);
+    TEST_ASSERT_TRUE_MESSAGE(cleanup != std::string::npos && fnBody.find("has24GHz = true") < cleanup &&
+        fnBody.find("has5GHz = true") < cleanup, "Release scan results after classifying matching networks");
 
-    // 检查关键逻辑
-    TEST_ASSERT_TRUE_MESSAGE(
-        fnBody.find("has5GHz") != std::string::npos &&
-        fnBody.find("has24GHz") != std::string::npos,
-        "diagnoseBandMismatch must track both 5GHz and 2.4GHz presence");
-
-    TEST_ASSERT_TRUE_MESSAGE(
-        fnBody.find("ONLY_5GHZ") != std::string::npos,
-        "diagnoseBandMismatch must return ONLY_5GHZ when network is 5GHz-only");
-
-    TEST_ASSERT_TRUE_MESSAGE(
-        fnBody.find("scanDelete") != std::string::npos,
-        "diagnoseBandMismatch must call WiFi.scanDelete() to free memory");
-
-    // 检查错误日志
-    TEST_ASSERT_TRUE_MESSAGE(
-        fnBody.find("only supports 5GHz") != std::string::npos ||
-        fnBody.find("ONLY_5GHZ") != std::string::npos,
-        "diagnoseBandMismatch must log clear error message for 5GHz-only networks");
+    // A hosted C5 radio on P4 accepts 5GHz only when 5GHz support was compiled in.
+    const auto onlyBody = fnBody.substr(only, mixed - only);
+    const std::regex decision(
+        R"(#if\s+CHIP_IS_ESP32P4\s*&&\s*CONFIG_ESP_HOSTED_CP_TARGET_ESP32C5\s*&&\s*CONFIG_SLAVE_SOC_WIFI_SUPPORT_5G\s+)"
+        R"([^#]*return\s+BandDiagnosis::BAND_OK;\s*#else\s+[^#]*return\s+BandDiagnosis::ONLY_5GHZ;\s*#endif)");
+    TEST_ASSERT_TRUE_MESSAGE(std::regex_search(onlyBody, decision),
+        "Only a 5GHz-capable hosted C5 may accept a 5GHz-only network");
+    TEST_ASSERT_TRUE_MESSAGE(onlyBody.find("only supports 5GHz") != std::string::npos,
+        "Unsupported 5GHz networks need an explicit diagnostic");
+    TEST_ASSERT_TRUE_MESSAGE(fnBody.find("return BandDiagnosis::MIXED_BAND;", mixed) != std::string::npos,
+        "Dual-band networks must return MIXED_BAND");
 }
 
 /**
@@ -279,6 +280,17 @@ void test_source_auth_failure_cooldown_is_nonblocking_and_resettable() {
         network.find("backoffInterval = max(backoffInterval, _authRetryCooldownMs)") != std::string::npos,
         "STA-only recovery must retain the bounded auth cooldown after boot retries");
     TEST_ASSERT_TRUE_MESSAGE(
+        network.find("lastReconnectAttempt = millis() +") == std::string::npos &&
+        network.find("if (staRetryDue(currentTime, backoffInterval))") != std::string::npos &&
+        std::regex_search(network, std::regex(R"(lastReconnectAttempt = currentTime;\s*_apStartFailed = true;)")) &&
+        std::regex_search(network, std::regex(R"(lastReconnectAttempt = millis\(\);\s*_apStartFailed = true;)")),
+        "Both AP fallback failures must start a cooldown anchored at the current time");
+    const auto attempt = network.find("attemptReconnect();");
+    const auto refresh = network.find("currentTime = millis();", attempt);
+    const auto probe = network.find("currentTime - _lastApProbeTime >= probeInterval", attempt);
+    TEST_ASSERT_TRUE_MESSAGE(attempt < refresh && refresh < probe && probe != std::string::npos,
+        "A successful fallback must not compare its fresh probe timestamp against a stale clock");
+    TEST_ASSERT_TRUE_MESSAGE(
         network.find("resetStaAuthBackoff();      // successful association clears auth cooldown") != std::string::npos,
         "A successful connection must restore the normal fast retry policy");
     TEST_ASSERT_TRUE_MESSAGE(
@@ -321,9 +333,8 @@ void test_source_connect_blocking_has_dram_check() {
         "connectToWiFiBlocking must check WIFI_CONNECT_MIN_DRAM at entry");
 
     TEST_ASSERT_TRUE_MESSAGE(
-        fnEntry.find("heap_caps_get_free_size") != std::string::npos ||
-        fnEntry.find("MALLOC_CAP_INTERNAL") != std::string::npos,
-        "connectToWiFiBlocking must check DRAM (MALLOC_CAP_INTERNAL)");
+        fnEntry.find("heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)") != std::string::npos,
+        "connectToWiFiBlocking must check internal byte-addressable DRAM");
 }
 
 /**
@@ -344,6 +355,9 @@ void test_source_ap_probe_has_dram_guard() {
     TEST_ASSERT_TRUE_MESSAGE(
         fnBody.find("WIFI_CONNECT_MIN_DRAM") != std::string::npos,
         "handleApModeWifiProbe must check WIFI_CONNECT_MIN_DRAM before probing");
+    TEST_ASSERT_TRUE_MESSAGE(
+        fnBody.find("heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)") != std::string::npos,
+        "AP recovery must exclude PSRAM and non-byte-addressable heap");
 
     TEST_ASSERT_TRUE_MESSAGE(
         fnBody.find("Probe skipped") != std::string::npos ||
@@ -1190,7 +1204,7 @@ void test_source_status_sync_preserves_network_manager_reconnect_count() {
 void test_c6_test_profile_disables_ap_fallback() {
     TestLog::testStart("Config: C6 test profile disables AP fallback");
 
-    std::string config = readSrcFile("docs/c6-rgb-led-f4r0/network.json");
+    std::string config = readSrcFile("docs/examples/pending/esp32c6-rgb/config/network.json");
     TEST_ASSERT_TRUE_MESSAGE(!config.empty(), "Failed to read C6 network.json");
     TEST_ASSERT_TRUE_MESSAGE(
         std::regex_search(config, std::regex("\\\"autoFailover\\\"\\s*:\\s*false")),

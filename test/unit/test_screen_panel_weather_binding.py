@@ -49,7 +49,7 @@ class ScreenPanelWeatherBindingTests(unittest.TestCase):
         self.assertIn("knowsWeatherSource(", body)
         self.assertIn("config_", body)
 
-    def test_knows_weather_source_matches_only_enabled_configured_sources(self):
+    def test_disabled_weather_retains_only_the_top_level_card_binding(self):
         from test.unit.test_screen_snapshot_cache import definition
         source = (ROOT / "include/protocols/RemoteResourceModel.h").read_text(encoding="utf-8")
         predicate = definition(source, "inline bool knowsWeatherSource")
@@ -61,7 +61,7 @@ INLINES
 int main() {
     JsonDocument doc;
     const char* json = R"json({"weatherSources":[{"id":"home_weather","enabled":true},
-        {"id":"off_weather","enabled":false}]})json";
+        {"id":"off_weather","enabled":false},{"id":"bad"},{"id":"","enabled":false}]})json";
     if (deserializeJson(doc, json)) return 2;
     auto cfg = doc.as<JsonVariantConst>();
     struct Case { const char* ref; bool expected; } cases[] = {
@@ -69,8 +69,13 @@ int main() {
         {"weather.home_weather.temperature", true},
         {"weather.home_weather.humidity", true},
         {"weather.home_weather.pressure", false},
-        {"weather.off_weather", false},
+        {"weather.off_weather", true},
         {"weather.off_weather.temperature", false},
+        {"weather.off_weather.humidity", false},
+        {"weather.off_weather.", false},
+        {"weather.off_weather.other", false},
+        {"weather.bad", false},
+        {"weather.", false},
         {"weather.missing", false},
         {"system.uptime", false},
         {"", false},

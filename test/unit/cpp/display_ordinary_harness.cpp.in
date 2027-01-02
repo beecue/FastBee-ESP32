@@ -16,9 +16,6 @@
 #include <map>
 #include <new>
 #include <vector>
-#define FASTBEE_ENABLE_SEVEN_SEGMENT 1
-#define FASTBEE_ENABLE_LCD 1
-#define FASTBEE_ENABLE_PERIPH_EXEC 1
 #define LOG_INFOF(...) ((void)0)
 #define LOG_INFO(...) ((void)0)
 constexpr int OUTPUT=1, INPUT=0, INPUT_PULLUP=2;
@@ -163,7 +160,6 @@ struct PeriphExecExecutor {
 // @helpers@
 // @common_production@
 // @display_production@
-enum class ExecActionType { ACTION_DISPLAY_NUMBER,ACTION_DISPLAY_TEXT,ACTION_DISPLAY_CLEAR,ACTION_OLED_DISPLAY };
 struct Action { String targetPeriphId="display"; };
 static String resolveSensorTemplate(const String& value) { return value; }
 static bool typed(PeripheralManager& pm,ExecActionType kind,const String& effectiveValue,

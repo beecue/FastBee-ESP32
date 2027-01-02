@@ -6,6 +6,7 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 
 const ROOT_DIR = path.resolve(__dirname, '..');
+const { development } = require('./lib/firmware-identity');
 const SUPPORTED_ENVIRONMENTS = [
     'esp32-F4R0',
     'esp32-F8R0',
@@ -15,6 +16,7 @@ const SUPPORTED_ENVIRONMENTS = [
     'esp32c6-F8R0',
     'esp32s3-F8R0',
     'esp32s3-F8R8',
+    'esp32s3-F16R0',
     'esp32s3-F16R8'
 ];
 const REQUIRED_DEPLOY_FILES = [
@@ -34,11 +36,39 @@ const ESP_FLASH_SIZE_NIBBLES = new Map([
 ]);
 const BUILD_INPUT_PATHS = [
     'platformio.ini', 'partitions', 'include', 'src', 'lib', 'data', 'web-src', 'patches',
-    'scripts/fastbee-artifacts.py', 'scripts/gzip-www.js'
+    'scripts/fastbee-artifacts.py', 'scripts/gzip-www.js', 'scripts/idf', 'scripts/optional-idf.js',
+    'CMakeLists.txt', 'dependencies.lock', 'vendor', 'package.json', 'package-lock.json'
 ];
 
 function sha256(filePath) {
     return crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
+}
+
+function resolveIdfBuild(environment) {
+    if (!SUPPORTED_ENVIRONMENTS.includes(environment) && !development.includes(environment))
+        throw new Error('Unsupported IDF environment');
+    const python = process.env.FASTBEE_IDF_PYTHON || path.join(ROOT_DIR, '.pio', 'idf-venv',
+        process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
+    const result = spawnSync(python, ['-B', path.join(__dirname, 'idf', 'artifacts.py'), environment], {
+        cwd: ROOT_DIR, encoding: 'utf8', windowsHide: true,
+        env: { ...process.env, PYTHONUTF8: '1', PYTHONNOUSERSITE: '1', PYTHONPATH: '', PYTHONHOME: '' }
+    });
+    if (result.error) throw result.error;
+    if (result.status !== 0) throw new Error(`IDF artifact check failed for ${environment}: ${result.stderr}`);
+    const receipt = JSON.parse(result.stdout);
+    if (receipt.env !== environment || !/^[a-f0-9]{64}$/.test(receipt.source) ||
+        sha256(receipt.merged) !== receipt.sha256) throw new Error('Invalid IDF artifact receipt');
+    const { offsets } = JSON.parse(fs.readFileSync(receipt.compare, 'utf8')).images;
+    const files = {
+        'bootloader.bin': receipt.bootloader, 'partitions.bin': receipt.partitions,
+        'boot_app0.bin': receipt.ota, 'firmware.bin': receipt.app, 'littlefs.bin': receipt.littlefs
+    };
+    const flashImages = Object.keys(files).map(file => {
+        if (!Number.isSafeInteger(offsets[file])) throw new Error('Missing IDF offset for ' + file);
+        return { file, offset: '0x' + offsets[file].toString(16) };
+    });
+    files['factory-with-fs.bin'] = receipt.merged;
+    return { receipt, files, flashImages };
 }
 
 function parseEnvironment(environment) {
@@ -73,6 +103,7 @@ class BuildArtifactsValidator {
             ? path.resolve(this.rootDir, platformioBuildDir)
             : path.join(this.rootDir, '.pio', 'build')));
         this.deployDir = path.resolve(options.deployDir || path.join(this.rootDir, 'dist', 'firmware'));
+        this.expectedFramework = options.expectedFramework;
         this.quiet = Boolean(options.quiet);
         this.headShaOverride = Object.prototype.hasOwnProperty.call(options, 'headSha') ? options.headSha : undefined;
         this.gitDirtyOverride = Object.prototype.hasOwnProperty.call(options, 'gitDirty') ? options.gitDirty : undefined;
@@ -199,12 +230,13 @@ class BuildArtifactsValidator {
         }
     }
 
-    validateEnvironment(environment, requireBuild = false) {
+    validateEnvironment(environment, requireBuild = false, checkedIdf = null) {
         const initialErrors = this.errors.length;
         const metadata = parseEnvironment(environment);
         this.checked += 1;
         this.log(`Checking ${environment}`);
-        if (!metadata || !SUPPORTED_ENVIRONMENTS.includes(environment)) {
+        const localOnly = development.includes(environment);
+        if (!metadata || (!SUPPORTED_ENVIRONMENTS.includes(environment) && !(requireBuild && localOnly))) {
             this.errors.push(`[${environment}] unsupported build environment`);
             return false;
         }
@@ -220,14 +252,54 @@ class BuildArtifactsValidator {
 
         const manifest = this.readJson(deployFiles['manifest.json'], `[${environment}] manifest.json`);
         if (!manifest) return false;
+        // Legacy PIO manifests omit framework. A cached IDF archive must never
+        // redirect an explicit PIO build to IDF receipt validation.
+        const framework = Object.hasOwn(manifest, 'framework') ? manifest.framework : 'pio';
+        if (this.expectedFramework && framework !== this.expectedFramework) {
+            this.errors.push(`[${environment}] expected ${this.expectedFramework} firmware, found ${manifest.framework}`);
+            return false;
+        }
+        if (framework === 'pio' && (Object.hasOwn(manifest, 'source') || Object.hasOwn(manifest, 'build'))) {
+            this.errors.push(`[${environment}] unexpected IDF receipt in PIO manifest`);
+            return false;
+        }
         if (manifest.environment !== environment) this.errors.push(`[${environment}] manifest environment mismatch`);
+        if (localOnly ? manifest.developmentOnly !== true : Object.hasOwn(manifest, 'developmentOnly')) {
+            this.errors.push(`[${environment}] development-only build marker mismatch`);
+        }
+        if (Object.hasOwn(manifest, 'customFeatures') && (!requireBuild || manifest.customFeatures !== true)) {
+            this.errors.push(`[${environment}] custom feature selection is for local builds only`);
+        }
+        if (Object.hasOwn(manifest, 'boardProfile') ||
+            (Object.hasOwn(manifest, 'imageId') && manifest.imageId !== environment) ||
+            (Object.hasOwn(manifest, 'releaseApproved') && manifest.releaseApproved !== !localOnly)) {
+            this.errors.push(`[${environment}] board-restricted image cannot be used as a generic build`);
+        }
         if (!validTimestamp(manifest.generatedAt)) this.errors.push(`[${environment}] manifest generatedAt is missing or invalid`);
         if (manifest.partitionTable !== `partitions/${metadata.flashMB}MB.csv`) {
             this.errors.push(`[${environment}] manifest partitionTable mismatch`);
         }
         this.validateEmbeddedImage(environment, deployFiles, manifest, metadata);
 
-        if (requireBuild) {
+        if (manifest.framework === 'idf') {
+            try {
+                const { receipt, files, flashImages } = checkedIdf || resolveIdfBuild(environment);
+                if (manifest.source !== receipt.source || manifest.build !== receipt.build ||
+                    manifest.customFeatures !== JSON.parse(fs.readFileSync(receipt.manifest, 'utf8')).customFeatures ||
+                    JSON.stringify(manifest.flashImages) !== JSON.stringify(flashImages)) {
+                    this.errors.push(`[${environment}] IDF provenance or offset mismatch`);
+                }
+                for (const [name, source] of Object.entries(files)) {
+                    if (sha256(source) !== sha256(path.join(deployEnvDir, name))) {
+                        this.errors.push(`[${environment}] IDF artifact mismatch: ${name}`);
+                    }
+                }
+            } catch (error) {
+                this.errors.push(`[${environment}] ${error.message}`);
+            }
+        } else if (checkedIdf || framework !== 'pio') {
+            this.errors.push(`[${environment}] unexpected firmware framework`);
+        } else if (requireBuild) {
             const buildEnvDir = path.join(this.buildDir, environment);
             if (!fs.existsSync(buildEnvDir) || !fs.statSync(buildEnvDir).isDirectory()) {
                 this.errors.push(`[${environment}] current build directory is missing: ${buildEnvDir}`);
@@ -342,6 +414,12 @@ class BuildArtifactsValidator {
                 this.errors.push(`[Manifest:${entry.environment}] SHA-256 mismatch`);
             }
             const sourceFactory = path.join(this.deployDir, entry.environment, 'factory-with-fs.bin');
+            const sourceManifest = this.readJson(path.join(path.dirname(sourceFactory), 'manifest.json'), entry.environment);
+            if ((manifest.framework || 'pio') !== (sourceManifest?.framework || 'pio') ||
+                (manifest.framework === 'idf' && (entry.framework !== 'idf' ||
+                    entry.source !== sourceManifest?.source || entry.build !== sourceManifest?.build))) {
+                this.errors.push(`[Manifest:${entry.environment}] framework or build mismatch`);
+            }
             if (fs.existsSync(sourceFactory) && sha256(sourceFactory) !== actualHash) {
                 this.errors.push(`[Manifest:${entry.environment}] release image differs from its per-environment factory image`);
             }
@@ -386,16 +464,20 @@ function parseArguments(args) {
         const argument = args[index];
         if (argument === '--current-build') options.currentBuild = true;
         else if (argument === '--quiet') options.quiet = true;
+        else if (/^--framework=(pio|idf)$/.test(argument) && !options.expectedFramework)
+            options.expectedFramework = argument.slice('--framework='.length);
         else if (argument.startsWith('--env=')) options.environments.push(argument.slice('--env='.length));
         else if (argument === '--env' && args[index + 1]) options.environments.push(args[++index]);
         else throw new Error(`Unknown argument: ${argument}`);
     }
     options.environments = uniqueEnvironmentList(options.environments);
-    const invalid = options.environments.filter((environment) => !SUPPORTED_ENVIRONMENTS.includes(environment));
+    const invalid = options.environments.filter((environment) => !SUPPORTED_ENVIRONMENTS.includes(environment) &&
+        !(options.currentBuild && development.includes(environment)));
     if (invalid.length > 0) throw new Error(`Unknown environment(s): ${invalid.join(', ')}`);
     if (options.environments.length > 0 && !options.currentBuild) {
         throw new Error('--env requires --current-build; release validation always checks the complete matrix');
     }
+    if (options.expectedFramework && !options.currentBuild) throw new Error('--framework requires --current-build');
     return options;
 }
 
@@ -405,7 +487,8 @@ function uniqueEnvironmentList(environments) {
 
 function runValidation(args = process.argv.slice(2), overrides = {}) {
     const cli = parseArguments(args);
-    const validator = new BuildArtifactsValidator({ ...overrides, quiet: cli.quiet });
+    const validator = new BuildArtifactsValidator({ ...overrides, quiet: cli.quiet,
+        expectedFramework: cli.expectedFramework ?? overrides.expectedFramework });
     const environments = cli.environments.length > 0 ? cli.environments : SUPPORTED_ENVIRONMENTS;
     const valid = cli.currentBuild
         ? validator.validateCurrentBuild(environments)
@@ -416,7 +499,9 @@ function runValidation(args = process.argv.slice(2), overrides = {}) {
 
 if (require.main === module) {
     try {
-        process.exitCode = runValidation() ? 0 : 1;
+        const { runNodeScriptUnderFirmwareLock } = require('./firmware-build-lock-runner');
+        const rc = runNodeScriptUnderFirmwareLock({ label: 'test-build-artifacts' });
+        process.exitCode = rc === null ? (runValidation() ? 0 : 1) : rc;
     } catch (error) {
         console.error(error.message);
         process.exitCode = 1;
@@ -424,6 +509,7 @@ if (require.main === module) {
 }
 
 module.exports = {
+    resolveIdfBuild,
     BuildArtifactsValidator,
     REQUIRED_BUILD_FILES,
     REQUIRED_DEPLOY_FILES,

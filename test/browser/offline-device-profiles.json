@@ -1,6 +1,15 @@
 {
   "schemaVersion": 1,
   "profiles": {
+    "esp32s3-F16R0": {
+      "chipModel": "ESP32-S3",
+      "flashBytes": 16777216,
+      "psramBytes": 0,
+      "memoryProfile": "none",
+      "enabledFeatures": ["webServer", "mdns", "i2cSensors", "modbus", "ethernet", "cellular"],
+      "protocol": { "mqttEnabled": false, "modbusEnabled": true },
+      "evidence": "platformio.ini source-only S3 16MB no-PSRAM fixture; not hardware acceptance"
+    },
     "esp32s3-F16R8": {
       "chipModel": "ESP32-S3",
       "flashBytes": 16777216,
@@ -18,7 +27,7 @@
         "mqttEnabled": false,
         "modbusEnabled": true
       },
-      "evidence": "docs/device-test-configs/com15-esp32s3-f16r8/config plus deploy-config-bundle ecm50a feature inference"
+      "evidence": "docs/examples/pending/ecm50-a/config plus deploy-config-bundle ecm50a feature inference"
     },
     "esp32c3-F4R0": {
       "chipModel": "ESP32-C3",
@@ -36,7 +45,7 @@
         "mqttEnabled": false,
         "modbusEnabled": true
       },
-      "evidence": "docs/device-test-configs/com4-esp32c3-f4r0/config plus deploy-config-bundle feature inference"
+      "evidence": "docs/examples/pending/esp32c3-oled/config plus deploy-config-bundle feature inference"
     },
     "esp32c6-F4R0": {
       "chipModel": "ESP32-C6",
@@ -52,7 +61,7 @@
         "mqttEnabled": false,
         "modbusEnabled": false
       },
-      "evidence": "docs/c6-rgb-led-f4r0 plus deploy-config-bundle feature inference"
+      "evidence": "docs/examples/pending/esp32c6-rgb/config plus deploy-config-bundle feature inference"
     },
     "esp32c6-F8R0": {
       "chipModel": "ESP32-C6",
@@ -83,7 +92,7 @@
         "mqttEnabled": false,
         "modbusEnabled": false
       },
-      "evidence": "docs/device-test-configs/com16-esp32-f4r0/config after deploy-config-bundle classic-no-psram reduction"
+      "evidence": "docs/examples/pending/puzhong-esp32/config after deploy-config-bundle classic-no-psram reduction"
     }
   }
 }

@@ -46,6 +46,11 @@ private:
 };
 
 const char* boardProfileChip(const BoardProfile& profile) {
+#if FASTBEE_HIWONDER_CAMERA_TRIAL
+    if (profile.id == BoardProfileId::HIWONDER_P4C5_CAM) return "ESP32-P4";
+#elif FASTBEE_BOARD_JC1060P470C
+    if (profile.id == BoardProfileId::JC1060P470C) return "ESP32-P4";
+#endif
     if (profile.id == BoardProfileId::ESP32_C3_GENERIC) return "ESP32-C3";
     if (profile.id == BoardProfileId::ESP32_S3_GENERIC) return "ESP32-S3";
     return profile.id == BoardProfileId::ESP32_C6_DEVKITC_1 ? "ESP32-C6" : "ESP32";
@@ -128,9 +133,13 @@ void writePin(JsonWriter& w, const BoardPinProfile& p) {
 } // namespace
 
 BoardProfileCatalog::BoardProfileCatalog(const BoardProfile* active, const char* compiledChip)
+#if FASTBEE_BOARD_JC1060P470C || FASTBEE_HIWONDER_CAMERA_TRIAL
+    : profiles_{&getCompiledBoardProfile()},
+#else
     : profiles_{&getPuzhongPzEsp32Profile(), &getEsp32C6DevKitC1Profile(),
                 &getEsp32C3Profile(), &getEsp32S3Profile(true), &getEsp32S3Profile(false),
                 &getEsp32ModuleProfile(false), &getEsp32ModuleProfile(true)},
+#endif
       active_(active), compiledChip_(compiledChip) {}
 
 void BoardProfileCatalog::rewind() {

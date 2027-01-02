@@ -11,7 +11,9 @@ import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 NETWORK = (ROOT / "src/network/NetworkManager.cpp").read_text(encoding="utf-8")
+WIFI_HEADER = (ROOT / "include/network/WiFiManager.h").read_text(encoding="utf-8")
 FEATURES = (ROOT / "src/core/RuntimeFeatureManager.cpp").read_text(encoding="utf-8")
+SYSTEM_ROUTE = (ROOT / "src/network/handlers/SystemRouteHandler.cpp").read_text(encoding="utf-8")
 
 
 def function_body(source, signature, next_signature):
@@ -48,6 +50,11 @@ def assert_in_order(test_case, source, *fragments):
 
 
 class NetworkMdnsFeatureContractTests(unittest.TestCase):
+    def test_dns_accessor_supports_const_readers(self):
+        header = (ROOT / "include/network/NetworkManager.h").read_text(encoding="utf-8")
+        self.assertIn("DNSManager* getDNSManager() const;", header)
+        self.assertIn("DNSManager* FBNetworkManager::getDNSManager() const {", NETWORK)
+
     @classmethod
     def setUpClass(cls):
         cls.initialize = function_body(
@@ -92,11 +99,33 @@ class NetworkMdnsFeatureContractTests(unittest.TestCase):
         self.assertEqual(1, self.load_features.count("f->explicitlyConfigured = true;"))
         self.assertIn("saveCurrentConfig()", canonical_rewrite)
         self.assertNotIn("explicitlyConfigured", canonical_rewrite)
-        self.assertIn('setUserEnabled("mdns", wifiConfig.enableMDNS)', migration)
+        self.assertIn('migrateLegacyMDNS(wifiConfig.enableMDNS)', migration)
+        self.assertNotIn('setUserEnabled("mdns", false)', migration)
         # Saving is still required when the legacy value equals the default:
         # it turns the old sparse file into a complete authoritative snapshot.
         self.assertNotIn("migrated", migration)
         self.assertIn("runtimeFeatures.saveCurrentConfig()", migration)
+
+    def test_temporary_read_failure_blocks_migration_and_network_writes_until_reloaded(self):
+        read = braced_block(NETWORK, "bool FBNetworkManager::loadNetworkConfig()")
+        write = braced_block(NETWORK, "bool FBNetworkManager::saveNetworkConfig()")
+        migration = braced_block(
+            self.initialize, "if (!networkReadBlocked_ && !runtimeFeatures.configReadBlocked())"
+        )
+        self.assertIn("runtimeFeatures.migrateLegacyMDNS", migration)
+        self.assertIn("wifiConfig.enableMDNS = configuredMDNS;", migration)
+        self.assertNotIn("LittleFS.exists(", read)
+        assert_in_order(
+            self, read,
+            "auto result = storage.loadJSONConfigChecked(path, doc);",
+            "if (result == ConfigStorage::JsonLoad::Unavailable)",
+            "result = storage.loadJSONConfigChecked(path, doc);",
+            "networkReadBlocked_ = result == ConfigStorage::JsonLoad::Unavailable;",
+            "if (networkReadBlocked_)", "return false;",
+            "if (loadFromFile(NETWORK_CONFIG_FILE))", "if (networkReadBlocked_) return false;",
+            'preferences.isKey("initialized")',
+        )
+        self.assertTrue(write.strip().startswith("if (networkReadBlocked_) return false;"))
 
     def test_explicit_features_mdns_overrides_stale_network_mirror(self):
         migration_guard = 'if (!runtimeFeatures.hasExplicitSetting("mdns"))'
@@ -131,14 +160,21 @@ class NetworkMdnsFeatureContractTests(unittest.TestCase):
         assert_in_order(
             self,
             self.update_config,
+            "FastBee::ConfigTransaction::mutex(), std::try_to_lock",
+            "if (!transaction.owns_lock())",
+            "RecursiveMutexGuard resourceLock(resourceMutex, 0);",
             'const bool previousFeatureMDNS = runtimeFeatures.isUserEnabled("mdns");',
             "const WiFiConfig previousConfig = wifiConfig;",
             "wifiConfig = effectiveConfig;",
             "if (mdnsFeatureChanged && !runtimeFeatures.saveCurrentConfig())",
             "saveSuccess = saveNetworkConfig();",
             "if (!saveSuccess)",
+            "if (mdnsConfigChanged && !restartRequired) applyMDNSConfig();",
             "dnsManager->setMDNSEnabled(shouldRunMDNS());",
         )
+        transaction_scope = braced_block(self.update_config, "bool credentialsChanged = false;")
+        self.assertIn("runtimeFeatures.restoreUserConfig(previousFeatureState);", transaction_scope)
+        self.assertNotIn("applyMDNSConfig()", transaction_scope)
         assert_in_order(
             self,
             feature_save_failure,
@@ -155,6 +191,24 @@ class NetworkMdnsFeatureContractTests(unittest.TestCase):
             "runtimeFeatures.saveCurrentConfig()",
             "return false;",
         )
+
+    def test_no_psram_factory_and_reset_defaults_disable_mdns(self):
+        mdns_at = FEATURES.index('registerFeature({"mdns",')
+        mdns_entry = FEATURES[mdns_at : mdns_at + 300]
+        self.assertIn("FASTBEE_USE_PSRAM != 0", mdns_entry)
+
+        default_network = function_body(
+            SYSTEM_ROUTE,
+            "static const char DEFAULT_NETWORK[] PROGMEM =",
+            'writeDefault("/config/network.json"',
+        )
+        self.assertIn("#if FASTBEE_USE_PSRAM", default_network)
+        self.assertIn('#else', default_network)
+        self.assertIn('#endif', default_network)
+        self.assertIn('\\"enableMDNS\\":true', default_network)
+        self.assertIn('\\"enableMDNS\\":false', default_network)
+        self.assertIn("bool enableMDNS = FASTBEE_USE_PSRAM != 0;", WIFI_HEADER)
+        self.assertIn('preferences.getBool("enable_mdns", FASTBEE_USE_PSRAM != 0)', NETWORK)
 
     def test_uncompiled_mdns_enable_is_rejected_and_runtime_gate_stays_closed(self):
         # The label is localized in production; anchor the registration by key.

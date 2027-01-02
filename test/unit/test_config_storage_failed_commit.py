@@ -50,6 +50,7 @@ class ConfigStorageFailedCommitTests(unittest.TestCase):
 #include <cstdint>
 #include <ctime>
 #include <map>
+#include <mutex>
 #include <string>
 #include <utility>
 #include "systems/ProtocolConfigGuard.h"
@@ -69,7 +70,12 @@ struct String : std::string {
 unsigned long fakeNow=100;
 unsigned long millis() { return fakeNow; }
 
+namespace FastBee {
+bool validateProtocolConfigDocument(JsonVariantConst, String&) { return true; }
+}
+
 struct ConfigStorage {
+    static std::recursive_mutex& transactionMutex() { static std::recursive_mutex mutex; return mutex; }
     struct Mutex { bool available=true, held=false; } _cacheMutex;
     struct CacheLock {
         Mutex& mutex; bool locked;

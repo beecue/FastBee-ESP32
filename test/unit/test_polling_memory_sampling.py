@@ -61,6 +61,8 @@ struct PeriphExecScheduler {
  MemoryGuardLevel _lastMemGuardLevel=MemoryGuardLevel::NORMAL;
  uint32_t _currentCheckPeriodMs=1000;
  static constexpr uint32_t CHECK_PERIOD_SEVERE_MS=4000;
+ static constexpr uint32_t CHECK_PERIOD_NORMAL_MS=1000, CHECK_PERIOD_WARN_MS=2000;
+ uint32_t getDynamicCheckPeriod(MemoryGuardLevel);
  void* _manager=this;
  unsigned admitted=0;
  void checkTimers();
@@ -87,11 +89,18 @@ int main(int argc,char** argv){
      s.checkTimers();CHECK(s.admitted==1 && !s._webReserveSuspended);
      internalFree=6000;internalLargest=3000;s=PeriphExecScheduler{};
      s.checkTimers();CHECK(s.admitted==0 && s._webReserveSuspended);
+     CHECK(s._currentCheckPeriodMs==4000);
+     // A transient reserve drop did not change the NORMAL guard level.
+     internalFree=35600;internalLargest=CHIP_IS_ESP32C3 ? 18420 : 32768;
+     nowMs+=1000;
+     s.checkTimers();
+     CHECK(!s._webReserveSuspended && s.admitted==1 && s._currentCheckPeriodMs==1000);
    }
  }
 }
 '''.replace('ENUM', definition(health, 'enum class MemoryGuardLevel')) \
-   .replace('NAMESPACE', namespace).replace('METHOD', prefix)
+   .replace('NAMESPACE', namespace).replace('METHOD', definition(
+       scheduler, 'uint32_t PeriphExecScheduler::getDynamicCheckPeriod(') + '\n' + prefix)
         compiler = shutil.which('g++') or shutil.which('clang++')
         self.assertIsNotNone(compiler, 'C++17 compiler required')
         with tempfile.TemporaryDirectory(prefix='fastbee-polling-sample-') as directory:

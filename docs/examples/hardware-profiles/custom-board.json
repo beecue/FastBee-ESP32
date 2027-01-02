@@ -1,0 +1,36 @@
+{
+  "board": {
+    "profileId": "custom",
+    "revision": "user-confirmed",
+    "confirmed": true
+  },
+  "instances": [
+    {
+      "instanceId": "office_dht11",
+      "driverId": "dht11",
+      "driverVersion": "v1",
+      "bindings": {
+        "data": "10"
+      },
+      "confirmed": true
+    },
+    {
+      "instanceId": "office_oled",
+      "driverId": "ssd1306-i2c",
+      "driverVersion": "v1",
+      "bindings": {
+        "sda": "5",
+        "scl": "6"
+      },
+      "confirmed": true
+    }
+  ],
+  "intents": [
+    {
+      "kind": "sample_and_display",
+      "sourceInstanceId": "office_dht11",
+      "displayInstanceId": "office_oled",
+      "periodSeconds": 10
+    }
+  ]
+}

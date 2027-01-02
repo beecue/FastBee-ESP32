@@ -52,7 +52,7 @@ class RtcTimeConsumerTests(unittest.TestCase):
 
     def check(self, kind, case):
         result = subprocess.run([str(self.binaries[kind]), case,
-                                 str(ROOT/'docs/rtc-ntp-writeback-disabled-example-20261004.json')],
+                                 str(ROOT/'docs/examples/peripherals/rtc/rtc-ntp-writeback-disabled-example-20261004.json')],
                                 capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
 

@@ -6,6 +6,7 @@
 #include <ArduinoJson.h>
 #include <Preferences.h>
 #include <LittleFS.h>
+#include <atomic>
 
 // 接口包含
 #include "core/interfaces/IAuthManager.h"
@@ -51,8 +52,9 @@ public:
     unsigned long scheduledRestartTime;
     uint32_t cacheDuration;  // 缓存时间(秒), 默认86400(24h), 0=no-cache
 
-    bool   webForegroundModeActive;
-    unsigned long webForegroundUntilMs;
+    std::atomic<bool> webForegroundModeActive;
+    std::atomic<bool> webForegroundDeadlineArmed{false};
+    std::atomic<uint32_t> webForegroundUntilMs;
 
     // 开发环境模式缓存（减少每次请求的文件IO）
     bool   devModeCacheValid;
@@ -101,6 +103,7 @@ public:
     bool       isDeveloperModeEnabled();
     bool       verifyCurrentUserPassword(AsyncWebServerRequest* request, const String& password);
     bool       requireDeveloperMode(AsyncWebServerRequest* request);
+    bool       requireSameOrigin(AsyncWebServerRequest* request);
 
     // ============ 响应辅助方法 ============
     void sendJsonResponse(AsyncWebServerRequest* request, int code,
@@ -129,7 +132,7 @@ public:
     // ============ 工具方法 ============
     String formatUptime(unsigned long ms);
     void   loadCacheDuration();
-    void   noteWebRequestActivity(unsigned long holdMs = 3500UL);
+    void   noteWebRequestActivity(unsigned long holdMs = 3500UL, bool staticRequest = false);
     void   maintainWebForegroundTaskBudget();
     // 是否有静态文件响应正在传输中（MQTT publish 门控用：
     // TLS publish 与在途响应竞争 lwIP/WiFi TX 会把响应卡死）

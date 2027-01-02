@@ -3,6 +3,11 @@
 #include "core/DriverRegistry.h"
 #include "core/FeatureInstanceRegistry.h"
 #include "core/RuntimeFeatureManager.h"
+#if FASTBEE_ENABLE_ROBOT_BATTERY && FASTBEE_ENABLE_I2C_SENSORS
+#include "core/I2CBusManager.h"
+#include <ArduinoJson.h>
+#include <optional>
+#endif
 #include "systems/LoggerSystem.h"
 
 #include <freertos/FreeRTOS.h>
@@ -14,6 +19,31 @@
 #include <esp_timer.h>
 
 namespace {
+#if FASTBEE_ENABLE_ROBOT_BATTERY && FASTBEE_ENABLE_I2C_SENSORS
+// Crossing between an ordinary rule and a managed binding must keep the
+// original byte-exact buildSensorDriverParams identity. Compare one scalar
+// at a time, with the same ArduinoJson formatting and no object/string pool.
+bool matchesCanonicalParams(const FastBee::ManagedIna226Params& p, const char* json) {
+    if (!json) return false;
+    JsonDocument scalar;
+    const auto field = [&](const char* prefix, auto value) {
+        const auto size = std::strlen(prefix);
+        if (std::strncmp(json, prefix, size) || !scalar.set(value)) return false;
+        json += size;
+        char digits[32];
+        const size_t n = serializeJson(scalar, digits, sizeof(digits));
+        if (!n || n >= sizeof(digits) || std::strncmp(json, digits, n)) return false;
+        json += n;
+        return true;
+    };
+    return field("{\"addr\":", p.address) && field(",\"sda\":", p.sda) &&
+           field(",\"scl\":", p.scl) && field(",\"frequency\":", p.frequency) &&
+           field(",\"mode\":", 0) && field(",\"shuntResistance\":", p.shuntResistance) &&
+           field(",\"maxCurrent\":", p.maxCurrent) && field(",\"conversionTimeUs\":", p.conversionTimeUs) &&
+           field(",\"averaging\":", p.averaging) && !std::strcmp(json, "}");
+}
+#endif
+
 class CacheMutexGuard {
 public:
     explicit CacheMutexGuard(void* handle, TickType_t wait = pdMS_TO_TICKS(3000))
@@ -84,15 +114,31 @@ bool SensorDriverCache::ensureMutex() const {
 
 SensorDriverCache::Entry* SensorDriverCache::findExact(
     const String& peripheralId, const char* driverName, uint8_t pin,
-    const String& params, uint32_t configVersion) {
+    const char* params, uint32_t configVersion
+#if FASTBEE_ENABLE_ROBOT_BATTERY && FASTBEE_ENABLE_I2C_SENSORS
+    , const Conversion* conversion
+#endif
+    ) {
     for (auto& slot : _entries) {
         if (!slot) continue;
         Entry& entry = *slot;
-        if (entry.used && entry.peripheralId == peripheralId &&
-            sensorNameEquals(entry.driverName.c_str(), driverName) && entry.pin == pin &&
-            entry.params == params && entry.configVersion == configVersion) {
-            return &entry;
+        if (!entry.used || entry.peripheralId != peripheralId || entry.pin != pin ||
+            entry.configVersion != configVersion || !sensorNameEquals(entry.driverName.c_str(), driverName))
+            continue;
+#if FASTBEE_ENABLE_ROBOT_BATTERY && FASTBEE_ENABLE_I2C_SENSORS
+        if (conversion && conversion->_token && conversion->_token != entry.readToken) continue;
+        if (const auto* typed = std::get_if<ManagedIna226Params>(&entry.params)) {
+            if (conversion ? conversion->params == *typed : matchesCanonicalParams(*typed, params)) return &entry;
+        } else if (const auto* text = std::get_if<String>(&entry.params)) {
+            if (!conversion && *text == params) return &entry;
+            if (conversion && matchesCanonicalParams(conversion->params, text->c_str())) {
+                entry.params = conversion->params;
+                return &entry;
+            }
         }
+#else
+        if (entry.params == params) return &entry;
+#endif
     }
     return nullptr;
 }
@@ -138,13 +184,51 @@ SensorDriverCache::Entry* SensorDriverCache::allocateEntry(String& errorMsg) {
     return oldest;
 }
 
+#if FASTBEE_ENABLE_ROBOT_BATTERY && FASTBEE_ENABLE_I2C_SENSORS
+bool SensorDriverCache::cancel(Conversion& conversion) {
+    if (!conversion._token && !conversion._owner) return true;
+    CacheMutexGuard guard(_mutex, 0);
+    if (!guard.locked()) return false;
+    for (auto& slot : _entries) {
+        if (!slot) continue;
+        const bool interrupted = conversion._token && slot->readToken == conversion._token;
+        const bool exclusive = conversion._owner && slot->exclusiveOwner == conversion._owner;
+        if (interrupted || (exclusive && !slot->readToken)) {
+            // Driver teardown also closes its bus lease. A busy bus must
+            // retain the token and entry, not block the shared robot worker.
+            I2CBusLock release(0);
+            if (!release.locked()) return false;
+            slot.reset();
+        }
+    }
+    conversion._token = 0;
+    conversion._owner = 0;
+    conversion._pending = false;
+    return true;
+}
+#endif
+
 bool SensorDriverCache::readChannel(const String& peripheralId,
                                     const char* driverName, uint8_t pin,
                                     const char* params, const char* channelName,
                                     float& value, String& unit,
                                     String& errorMsg, uint32_t sampleIntervalMs,
                                     uint32_t* sampleTimestamp, uint32_t configVersion,
-                                    const uint32_t* collectionStartedAt, SensorSampleMetadata* sampleMetadata) {
+                                    const uint32_t* collectionStartedAt,
+#if FASTBEE_ENABLE_ROBOT_BATTERY && FASTBEE_ENABLE_I2C_SENSORS
+                                    SensorSampleMetadata* sampleMetadata, Conversion* conversion
+#else
+                                    SensorSampleMetadata* sampleMetadata
+#endif
+                                    ) {
+#if FASTBEE_ENABLE_ROBOT_BATTERY && FASTBEE_ENABLE_I2C_SENSORS
+    const bool singleStep = conversion != nullptr;
+    const uint64_t resume = conversion ? conversion->_token : 0;
+    if (conversion) conversion->_pending = false;
+#else
+    constexpr bool singleStep = false;
+    constexpr uint64_t resume = 0;
+#endif
     if (sampleMetadata) *sampleMetadata = {};
     value = NAN;
     unit = "";
@@ -165,7 +249,7 @@ bool SensorDriverCache::readChannel(const String& peripheralId,
     const auto* metadata = DriverRegistry::getInstance().getMetadata(driverName);
     if (metadata && metadata->featureKey &&
         !RuntimeFeatureManager::instance().shouldEnable(metadata->featureKey)) {
-        if (_mutex.load(std::memory_order_acquire)) release(peripheralId);
+        if (!singleStep && _mutex.load(std::memory_order_acquire)) release(peripheralId);
         errorMsg = "I2C_SENSORS_UNAVAILABLE";
         return false;
     }
@@ -173,7 +257,7 @@ bool SensorDriverCache::readChannel(const String& peripheralId,
         errorMsg = "SENSOR_DRIVER_MUTEX_UNAVAILABLE";
         return false;
     }
-    CacheMutexGuard guard(_mutex);
+    CacheMutexGuard guard(_mutex, singleStep ? 0 : pdMS_TO_TICKS(3000));
     if (!guard.locked()) {
         errorMsg = "SENSOR_DRIVER_BUSY";
         return false;
@@ -183,13 +267,59 @@ bool SensorDriverCache::readChannel(const String& peripheralId,
         return false;
     }
 
-    const String normalizedParams = params ? String(params) : String();
+    // Compare the caller's immutable bytes directly. Repeated polls never
+    // allocate another parameter String while a conversion is in flight.
+    const char* normalizedParams = params ? params : "";
+#if FASTBEE_ENABLE_ROBOT_BATTERY && FASTBEE_ENABLE_I2C_SENSORS
+    if (conversion && (params || !sensorNameEquals(driverName, "INA226") || pin != conversion->params.sda)) {
+        errorMsg = "SENSOR_PARAMS_INVALID";
+        return false;
+    }
+    Entry* entry = findExact(peripheralId, driverName, pin, normalizedParams, configVersion, conversion);
+#else
     Entry* entry = findExact(peripheralId, driverName, pin, normalizedParams, configVersion);
+#endif
+    if (resume && (!entry || entry->readToken != resume)) {
+        errorMsg = "SENSOR_SCAN_CANCELLED";
+        return false;
+    }
+#if FASTBEE_ENABLE_ROBOT_BATTERY && FASTBEE_ENABLE_I2C_SENSORS
+    // Initialization and expiry can open/close a lease with a nonzero
+    // timeout. Admit those operations without waiting on the fast worker.
+    // Normal conversion polling still yields the bus between transactions.
+    std::optional<I2CBusLock> admission;
+    if (singleStep && (!entry || !entry->initialized ||
+        (entry->readToken && static_cast<uint32_t>(millis()) - entry->lastAttempt >=
+                             entry->driver->cooperativeReadBudgetMs()))) {
+        admission.emplace(0);
+        if (!admission->locked()) {
+            errorMsg = "SENSOR_I2C_BUSY";
+            return false;
+        }
+    }
+#endif
     if (!entry) {
+#if FASTBEE_ENABLE_ROBOT_BATTERY && FASTBEE_ENABLE_I2C_SENSORS
+        if (conversion && _nextReadToken == UINT64_MAX) {
+            errorMsg = "SENSOR_COOPERATIVE_ADMISSION_FAILED";
+            return false;
+        }
+#endif
         // A changed address/mode/pin must replace the old instance for this
         // peripheral before a new one is initialized.
         for (auto& current : _entries) {
-            if (current && current->used && current->peripheralId == peripheralId) clearEntry(*current);
+            if (!current || !current->used || current->peripheralId != peripheralId) continue;
+#if FASTBEE_ENABLE_ROBOT_BATTERY && FASTBEE_ENABLE_I2C_SENSORS
+            // A different key in the same PM epoch is not a cancellation.
+            // Neither a rule nor a managed reader can evict a live scan.
+            if (current->readToken && current->configVersion == configVersion &&
+                (singleStep || std::holds_alternative<ManagedIna226Params>(current->params)) &&
+                static_cast<uint32_t>(millis()) - current->lastAttempt < current->driver->cooperativeReadBudgetMs()) {
+                errorMsg = "SENSOR_DRIVER_BUSY";
+                return false;
+            }
+#endif
+            clearEntry(*current);
         }
         entry = allocateEntry(errorMsg);
         if (!entry) return false;
@@ -204,14 +334,33 @@ bool SensorDriverCache::readChannel(const String& peripheralId,
             std::strcmp(metadata->featureKey, "i2cSensors") == 0;
         entry->peripheralId = peripheralId;
         entry->driverName = driverName;
+#if FASTBEE_ENABLE_ROBOT_BATTERY && FASTBEE_ENABLE_I2C_SENSORS
+        bool stored = true;
+        if (conversion) entry->params = conversion->params;
+        else {
+            auto& text = std::get<String>(entry->params);
+            text = normalizedParams;
+            stored = text.length() == strlen(normalizedParams);
+        }
+#else
         entry->params = normalizedParams;
+        const bool stored = entry->params.length() == strlen(normalizedParams);
+#endif
+        if (!stored || entry->peripheralId != peripheralId || entry->driverName != driverName) {
+            clearEntry(*entry);
+            errorMsg = "SENSOR_DRIVER_MEMORY_UNAVAILABLE";
+            return false;
+        }
         entry->pin = pin;
         entry->configVersion = configVersion;
+#if FASTBEE_ENABLE_ROBOT_BATTERY && FASTBEE_ENABLE_I2C_SENSORS
+        if (conversion) entry->exclusiveOwner = conversion->_owner = ++_nextReadToken;
+#endif
     }
 
     const uint32_t now = static_cast<uint32_t>(millis());
     entry->lastUse = now;
-    if (entry->readToken) {
+    if (entry->readToken && !resume) {
         const uint32_t budget = entry->driver->cooperativeReadBudgetMs();
         if (budget && static_cast<uint32_t>(now - entry->lastAttempt) < budget) {
             errorMsg = "SENSOR_DRIVER_BUSY"; return false;
@@ -236,7 +385,12 @@ bool SensorDriverCache::readChannel(const String& peripheralId,
         }
         entry->lastAttempt = now;
         entry->attempted = true;
-        if (!entry->driver->init(pin, normalizedParams.isEmpty() ? nullptr : normalizedParams.c_str())) {
+        const bool initialized =
+#if FASTBEE_ENABLE_ROBOT_BATTERY && FASTBEE_ENABLE_I2C_SENSORS
+            conversion ? entry->driver->initManaged(conversion->params) :
+#endif
+            entry->driver->init(pin, *normalizedParams ? normalizedParams : nullptr);
+        if (!initialized) {
             const char* detail = entry->driver->getLastError();
             snprintf(entry->lastError, sizeof(entry->lastError), "%s",
                 detail && detail[0] ? detail : "SENSOR_DRIVER_INIT_FAILED");
@@ -250,6 +404,9 @@ bool SensorDriverCache::readChannel(const String& peripheralId,
             std::max<uint32_t>(1, entry->driver->getMinInterval()));
         LOG_INFOF("Sensor cache: initialized %s for %s", driverName, peripheralId.c_str());
     }
+#if FASTBEE_ENABLE_ROBOT_BATTERY && FASTBEE_ENABLE_I2C_SENSORS
+    if (!resume) admission.reset();
+#endif
     if (!SensorConfigEpoch::matches(configVersion)) {
         clearEntry(*entry);
         errorMsg = "SENSOR_CONFIG_CHANGED";
@@ -295,25 +452,26 @@ bool SensorDriverCache::readChannel(const String& peripheralId,
     if (!fresh) {
         // Failed channels of the same sample share the error and retry window,
         // rather than hammering an unplugged device once per channel.
-        if (entry->attempted && !entry->sample.success &&
+        if (!resume && entry->attempted && !entry->sample.success &&
             static_cast<uint32_t>(now - entry->lastAttempt) < entry->sampleIntervalMs) {
             errorMsg = entry->lastError;
             return false;
         }
-        entry->lastAttempt = now;
+        if (!resume) entry->lastAttempt = now;
         entry->attempted = true;
         SensorReading reading;
         const uint32_t cooperativeBudget = entry->driver->cooperativeReadBudgetMs();
         uint64_t completedGroup = 0;
         bool readOk = false;
         if (!cooperativeBudget) {
+            if (singleStep) { errorMsg = "SENSOR_STEP_UNSUPPORTED"; return false; }
             readOk = entry->driver->read(reading);
         } else {
-            if (cooperativeBudget > 1200 || _nextReadToken == UINT64_MAX) {
+            if (cooperativeBudget > 1200 || (!resume && _nextReadToken == UINT64_MAX)) {
                 errorMsg = "SENSOR_COOPERATIVE_ADMISSION_FAILED"; return false;
             }
-            const uint64_t token = ++_nextReadToken;
-            const uint32_t startedAt = static_cast<uint32_t>(millis());
+            const uint64_t token = resume ? resume : ++_nextReadToken;
+            const uint32_t startedAt = resume ? entry->lastAttempt : static_cast<uint32_t>(millis());
             entry->lastAttempt = startedAt;
             entry->readToken = token;
             entry->sampleGroup = 0;
@@ -344,11 +502,22 @@ bool SensorDriverCache::readChannel(const String& peripheralId,
                 const SensorReadStep step = entry->driver->readStep(reading);
                 if (step == SensorReadStep::Complete || step == SensorReadStep::Failed) {
                     entry->readToken = 0;
+#if FASTBEE_ENABLE_ROBOT_BATTERY && FASTBEE_ENABLE_I2C_SENSORS
+                    if (conversion) conversion->_token = 0;
+#endif
                     readOk = step == SensorReadStep::Complete &&
                         static_cast<uint32_t>(millis()) - startedAt < cooperativeBudget;
                     if (readOk) completedGroup = token;
                     break;
                 }
+#if FASTBEE_ENABLE_ROBOT_BATTERY && FASTBEE_ENABLE_I2C_SENSORS
+                if (conversion) {
+                    conversion->_token = token;
+                    conversion->_pending = true;
+                    errorMsg = "";
+                    return false;
+                }
+#endif
                 // The entry can be released/replaced/disabled after unlock.
                 // Keep only the value token and immutable request identity.
                 entry = nullptr;
@@ -429,6 +598,11 @@ bool SensorDriverCache::readChannel(const String& peripheralId,
     describeSensorSample(value, sampledAt, static_cast<uint64_t>(capturedUs) / 1000,
         entry->sampleIntervalMs, true, &captured);
     if (captured.quality != SensorSampleQuality::Good) { errorMsg = "SENSOR_READING_STALE"; return false; }
+#if FASTBEE_ENABLE_ROBOT_BATTERY && FASTBEE_ENABLE_I2C_SENSORS
+    // Only a successful consumer makes a private driver shared. In particular
+    // a rejected channel lookup must not orphan its address on robot teardown.
+    if (!conversion || conversion->_owner != entry->exclusiveOwner) entry->exclusiveOwner = 0;
+#endif
     captured.sampleGroup = entry->sampleGroup;
     if (sampleMetadata) *sampleMetadata = captured;
     if (sampleTimestamp) *sampleTimestamp = timestamp;

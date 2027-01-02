@@ -203,6 +203,11 @@ uint32_t PeriphExecScheduler::getDynamicCheckPeriod(MemoryGuardLevel level) {
 }
 
 void PeriphExecScheduler::checkTimers() {
+#if FASTBEE_ENABLE_UART_FRAMES
+    // Same timer task, before text dispatch and its data-source rule filter.
+    PeripheralManager::getInstance().pollUartFrameReceiver(
+        _memoryPressurePaused || _webReserveSuspended || !_manager);
+#endif
     // 内存保护暂停：HealthMonitor 检测到内存压力时暂停所有定时器；
     // 心跳放行：暂停期间每 120s 放行一次（CRITICAL 或 DRAM 低于外设执行
     // 门控时除外），保证遥测定时规则在长期 SEVERE 机型上不完全停摆
@@ -290,6 +295,9 @@ void PeriphExecScheduler::checkTimers() {
                      static_cast<unsigned int>(fragmentation));
         _webReserveSuspended = false;
         _webReserveSuspendedSince = 0;
+        // Reserve pressure can clear without a guard-level transition.
+        // Do not retain the 4 s suspension cadence on a healthy 1 s loop.
+        _currentCheckPeriodMs = getDynamicCheckPeriod(currentLevel);
     }
 
     // CRITICAL: 暂停非关键轮询，直接返回
@@ -379,6 +387,12 @@ void PeriphExecScheduler::triggerEvent(EventType eventType, const String& eventD
         LOGGER.warningf("[PeriphExec] Unknown event type: %d", (int)eventType);
         return;
     }
+#if FASTBEE_ENABLE_ROBOT_BATTERY || FASTBEE_ENABLE_LIDAR_MS200
+    // Only the sensor service may originate an alarm, even if the action
+    // emitting this event already has a live, inherited sensor observation.
+    if (eventType == EventType::EVENT_ROBOT_BATTERY_LOW || eventType == EventType::EVENT_ROBOT_LIDAR_NEAR)
+        return;
+#endif
 
     LOGGER.infof("[PeriphExec] Event triggered: %s (data=%s)", targetEventId, eventData.c_str());
 
@@ -393,6 +407,13 @@ void PeriphExecScheduler::triggerEvent(EventType eventType, const String& eventD
 
 void PeriphExecScheduler::triggerEventById(const String& eventId, const String& eventData,
                                           const FastBee::UartEventOrigin& uartOrigin, bool publishToMqtt) {
+#if FASTBEE_ENABLE_ROBOT_BATTERY || FASTBEE_ENABLE_LIDAR_MS200
+    if (eventId.startsWith("robot:")) return;
+#endif
+#if FASTBEE_ENABLE_CAMERA
+    // Only the camera owner's dedicated sink can enter matched rule dispatch.
+    if (eventId.startsWith("cam:")) return;
+#endif
     if (!PeripheralManager::getInstance().isUartEventOriginCurrent(uartOrigin)) return;
     const EventDef* def = findStaticEvent(eventId.c_str());
     if (def) {
@@ -430,6 +451,9 @@ void PeriphExecScheduler::triggerEventById(const String& eventId, const String& 
     }
 
     // 未匹配：仍尝试通知 MQTT（用户可能手动配置了某个非外设的事件 ID）
+#if FASTBEE_ENABLE_CAMERA
+    if (uartOrigin.cameraSource) return;
+#endif
     LOGGER.warningf("[PeriphExec] Unknown event ID: %s (no local event match)", eventId.c_str());
     if (publishToMqtt) _manager->notifyMqttEventPublish(eventId, String(), eventData, uartOrigin);
 }
@@ -532,6 +556,9 @@ void PeriphExecScheduler::checkSerialEvents() {
     // may mutate it recursively. Keep only IDs, then revalidate each read.
     std::vector<String> serialIds;
     pm.forEachPeripheral([&](const PeripheralConfig& config) {
+#if FASTBEE_ENABLE_UART_FRAMES
+        if (config.type == PeripheralType::UART && config.params.uart.frame.mode) return;
+#endif
         if (config.enabled && config.type == PeripheralType::UART) serialIds.push_back(config.id);
     });
     // Drop buffers for deleted, disabled, or repurposed UARTs so repeated
@@ -1071,6 +1098,9 @@ static const char* eventCategoryDescription(const char* cat) {
     if (strcmp(cat, "RFID") == 0) return "RFID射频卡识别事件";
     if (strcmp(cat, "红外") == 0) return "红外遥控编码接收事件";
     if (strcmp(cat, "RF") == 0) return "433MHz RF遥控编码接收事件";
+#if FASTBEE_ENABLE_ROBOT_BATTERY || FASTBEE_ENABLE_LIDAR_MS200
+    if (strcmp(cat, "机器人") == 0) return "本机传感器告警";
+#endif
     return "设备事件";
 }
 

@@ -4,6 +4,7 @@ The host SDK substitutes validate placement and OOM behavior; they do not prove
 ESP instruction timing. SDK disassembly and the firmware matrix are separate.
 """
 from pathlib import Path
+import os
 import shutil
 import subprocess
 import tempfile
@@ -34,6 +35,11 @@ class InternalAtomicStorageTests(unittest.TestCase):
         cls.directory = tempfile.TemporaryDirectory(prefix='fastbee-internal-atomic-')
         cls.addClassCleanup(cls.directory.cleanup)
         cls.binaries = {}
+        support = Path(os.environ.get('FASTBEE_TEST_SUPPORT_ROOT', ROOT))
+        json_include = Path(os.environ.get('FASTBEE_TEST_ARDUINOJSON_INCLUDE',
+                                           support / '.pio/libdeps/native/ArduinoJson/src'))
+        if not (json_include / 'ArduinoJson.h').is_file():
+            raise RuntimeError('Registered ArduinoJson headers required for the MQTT lifecycle fixture')
         flags = ['-std=c++17', '-pthread', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
                  '-DARDUINO_ARCH_ESP32=1', '-DCONFIG_IDF_TARGET_ESP32S3=1',
                  '-DFASTBEE_ENABLE_MQTT=1', '-DFASTBEE_ENABLE_MODBUS=0',
@@ -84,7 +90,7 @@ class InternalAtomicStorageTests(unittest.TestCase):
         route_cpp.write_text(fixture, encoding='utf-8')
         for name, sources, extra in (
             ('storage', [ROOT/'test/unit/cpp/internal_atomic_storage_harness.cpp'], []),
-            ('routes', [route_cpp], []),
+            ('routes', [route_cpp], ['-I'+str(json_include), '-DARDUINOJSON_ENABLE_ARDUINO_STRING=0']),
             ('control', [ROOT/'test/unit/cpp/control_output_harness.cpp',
                          ROOT/'src/core/PeripheralControlOutput.cpp'],
              ['-I'+str(ROOT/path) for path in ('test/unit/cpp/control_output_mocks',

@@ -85,6 +85,18 @@ public:
     void debugf  (const char* format, ...);
     void verbosef(const char* format, ...);
     
+#if !defined(ARDUINO_PARTITION_16MB) && \
+    ((defined(ARDUINO_PARTITION_4MB) && ARDUINO_PARTITION_4MB == 1) || \
+     (defined(ARDUINO_PARTITION_8MB) && ARDUINO_PARTITION_8MB == 1))
+    // 无模块宏共用单例查找和默认模块传参代码，保留原实例方法和日志过滤。
+    static void emitError(const char* message);
+    static void emitWarning(const char* message);
+    static void emitError(const String& message) { emitError(message.c_str()); }
+    static void emitWarning(const String& message) { emitWarning(message.c_str()); }
+    static void emitErrorf(const char* format, ...);
+    static void emitWarningf(const char* format, ...);
+#endif
+
     // ILoggerSystem 接口实现
     void logDebug(const String& message) override { debug(message); }
     void logInfo(const String& message) override { info(message); }
@@ -157,7 +169,13 @@ private:
     static FastBee::FeatureInstanceSnapshot observeFeatureInstance(const void* context);
 
     // 内部实现：使用栈缓冲区格式化，零堆分配
-    void log(LogLevel level, const char* message, const char* module);
+    // Only the periodic stack sampler requests serial outcomes. The accumulator
+    // belongs to the caller, so unrelated producers cannot affect its sample.
+    friend class HealthMonitor;
+    enum OutputFlag : uint8_t {
+        OutputFiltered = 1, OutputDisabled = 2, OutputShort = 4, OutputFormatFailed = 8
+    };
+    void log(LogLevel level, const char* message, const char* module, uint8_t* outputFlags = nullptr);
     void logFormatted(LogLevel level, const char* format, va_list args);
     void cleanupOldLogFiles();  // 清理多余的旧日志文件
 
@@ -255,8 +273,15 @@ private:
 // ============================================================================
 #define LOGGER LoggerSystem::getInstance()
 
+#if !defined(ARDUINO_PARTITION_16MB) && \
+    ((defined(ARDUINO_PARTITION_4MB) && ARDUINO_PARTITION_4MB == 1) || \
+     (defined(ARDUINO_PARTITION_8MB) && ARDUINO_PARTITION_8MB == 1))
+#define LOG_ERROR(msg)   LoggerSystem::emitError(msg)
+#define LOG_WARNING(msg) LoggerSystem::emitWarning(msg)
+#else
 #define LOG_ERROR(msg)   LOGGER.error  (msg)
 #define LOG_WARNING(msg) LOGGER.warning(msg)
+#endif
 
 // INFO 级别日志：FASTBEE_STRIP_INFO_LOGS=1 时编译时移除（节省字符串常量 Flash 占用）
 #if FASTBEE_STRIP_INFO_LOGS
@@ -297,8 +322,15 @@ private:
 #endif
 
 // 格式化日志宏
+#if !defined(ARDUINO_PARTITION_16MB) && \
+    ((defined(ARDUINO_PARTITION_4MB) && ARDUINO_PARTITION_4MB == 1) || \
+     (defined(ARDUINO_PARTITION_8MB) && ARDUINO_PARTITION_8MB == 1))
+#define LOG_ERRORF(fmt, ...)   LoggerSystem::emitErrorf(fmt, ##__VA_ARGS__)
+#define LOG_WARNINGF(fmt, ...) LoggerSystem::emitWarningf(fmt, ##__VA_ARGS__)
+#else
 #define LOG_ERRORF(fmt, ...)   LOGGER.errorf  (fmt, ##__VA_ARGS__)
 #define LOG_WARNINGF(fmt, ...) LOGGER.warningf(fmt, ##__VA_ARGS__)
+#endif
 
 #if FASTBEE_STRIP_INFO_LOGS
     #define LOG_INFOF(fmt, ...)    ((void)0)

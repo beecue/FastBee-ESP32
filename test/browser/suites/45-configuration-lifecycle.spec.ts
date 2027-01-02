@@ -18,7 +18,8 @@ test('old account save cannot close a newer user draft',async({authPage,navigate
 test('saving password policy invalidates previously cached user requirements',async({authPage,navigateTo})=>{
  await navigateTo('users');await navigateTo('device');await expect(authPage.locator('#dev-id')).toHaveValue('OFFLINE-UI');
  await authPage.evaluate(()=>{const w=window as any;w.__invalidated=[];const old=w.apiInvalidateCache;w.apiInvalidateCache=(key:string)=>{w.__invalidated.push(key);return old(key);};});
- await authPage.locator('[data-tab=dev-advanced]').click();await authPage.locator('#dev-sec-min-pwd-len').fill('12');
+ await authPage.locator('[data-tab=dev-advanced]').click();
+ await authPage.locator('#dev-login > summary').click();await authPage.locator('#dev-sec-min-pwd-len').fill('12');
  await authPage.route('**/api/device/config',async r=>{if(r.request().method()==='GET')return r.continue();await r.fulfill({json:{success:true}});});
  await authPage.locator('#device-security-form button[type=submit]').click();
  await expect.poll(()=>authPage.evaluate(()=>(window as any).__invalidated)).toContain('/api/users');
@@ -58,11 +59,15 @@ test('failed network load blocks every save until successful explicit retry',asy
   if(failed)return route.fulfill({json:{success:false,error:'离线读取失败'}});return route.continue();
  });
  await navigateTo('network');await expect(authPage.locator('#network-config-load-status')).toContainText('失败');
+ await expect(authPage.locator('#network-config-load-status')).toBeVisible();
  for(const name of ['wifi','ap','advanced','ethernet','cellular'])await expect(authPage.locator('#'+name+'-form button[type=submit]')).toBeDisabled();
  await authPage.evaluate(()=>{const a=(window as any).AppState;for(const name of ['saveNetworkConfig','saveAPConfig','saveAdvancedConfig','saveEthernetConfig','saveCellularConfig'])if(typeof a[name]==='function')a[name]();});
  expect(writes).toEqual([]);failed=false;
- await authPage.locator('#network-config-load-status button').click();await expect(authPage.locator('#network-config-load-status')).toContainText('已加载');
+ await authPage.locator('#network-config-load-status button').click();await expect(authPage.locator('#network-config-load-status')).toHaveText('');
+ await expect(authPage.locator('#network-config-load-status')).toBeHidden();
+ await authPage.waitForFunction(()=>(window as any).AppState?._networkConfigLoaded===true);
  for(const name of ['wifi','ap','advanced','ethernet','cellular'])await expect(authPage.locator('#'+name+'-form button[type=submit]')).toBeEnabled();
+ await authPage.locator('#wifi-form button[type=submit]').click();await expect.poll(()=>writes.length).toBe(1);
 });
 
 async function outputDraft(page:any,id:string){

@@ -2,6 +2,8 @@
 #include <ArduinoJson.h>
 #include "core/UartEventOrigin.h"
 #include "core/RuleOutputIdentity.h"
+#include "systems/ConfigTransaction.h"
+#include <thread>
 #include <cassert>
 #include <cstdint>
 #include <map>
@@ -9,6 +11,17 @@
 static bool busy=false, sourceLive=true;
 static std::string retireAt;
 static unsigned saves=0, mirrors=0, events=0, reboots=0, syncs=0;
+static bool failMirror=false;
+static unsigned rollbacks=0, applies=0;
+static bool competingWriterCanEnter() {
+    bool acquired=false;
+    std::thread writer([&] {
+        std::unique_lock<std::recursive_mutex> lock(FastBee::ConfigTransaction::mutex(), std::try_to_lock);
+        acquired=lock.owns_lock();
+    });
+    writer.join();
+    return acquired;
+}
 static void stage(const char* name) { if(retireAt==name) sourceLive=false; }
 struct MutexGuard { MutexGuard(int,int=0) {} bool isLocked() const {return !busy;} };
 struct Logger {template<class... T> void warningf(T...){} template<class... T> void infof(T...){}
@@ -28,23 +41,27 @@ struct PeriphExecManager {
     void refreshRuleRuntimeIndexesLocked(bool=true);
     bool isRuleExecutionCurrent(const PeriphExecRule&) const;
     static PeriphExecManager& getInstance(){static PeriphExecManager value;return value;}
-    void triggerEvent(EventType,const String&,const FastBee::UartEventOrigin&){++events;stage("event");}
+    void triggerEvent(EventType,const String&,const FastBee::UartEventOrigin&){assert(competingWriterCanEnter());++events;stage("event");}
 };
 struct PeripheralManager {static PeripheralManager& getInstance(){static PeripheralManager p;return p;}
     bool isUartEventOriginCurrent(const FastBee::UartEventOrigin& origin)const{return origin.unbound()||sourceLive;}};
-struct WiFiConfig {bool enableMDNS=false;};
-struct FBNetworkManager {WiFiConfig getConfig(){stage("get-network");return {};}
-    bool updateConfig(const WiFiConfig&,bool){++mirrors;stage("mirror");return true;}};
+struct FBNetworkManager {
+    bool saveMDNSMirror(bool enabled,bool& changed){
+        assert(enabled && !competingWriterCanEnter());
+        ++mirrors;stage("mirror");changed=!failMirror;return !failMirror;
+    }
+    void applyMDNSConfig(){assert(competingWriterCanEnter());++applies;}
+};
 struct FastBeeFramework {static FastBeeFramework* getInstance(){static FastBeeFramework f;return &f;}
-    void* getNetworkManager(){static FBNetworkManager network;return &network;}};
+    void* getNetworkManager(){stage("get-network");static FBNetworkManager network;return &network;}};
 namespace FastBee {
 struct RuntimeFeatureManager {
     struct UserConfigSnapshot{};
     enum class ConfigUpdateResult{NO_VALID_ENTRIES,SAVE_FAILED,SAVED};
     static RuntimeFeatureManager& instance(){static RuntimeFeatureManager value;return value;}
-    ConfigUpdateResult updateAndSave(const JsonDocument&,UserConfigSnapshot*){++saves;stage("save");return ConfigUpdateResult::SAVED;}
-    bool restoreUserConfig(const UserConfigSnapshot&){return true;}
-    bool saveCurrentConfig(){return true;} void loadConfig(){}
+    ConfigUpdateResult updateAndSave(const JsonDocument&,UserConfigSnapshot*){assert(!competingWriterCanEnter());++saves;stage("save");return ConfigUpdateResult::SAVED;}
+    bool restoreUserConfig(const UserConfigSnapshot&){assert(!competingWriterCanEnter());++rollbacks;return true;}
+    bool saveCurrentConfig(){assert(!competingWriterCanEnter());return true;} void loadConfig(){}
 };
 struct SystemTimeQuality {static void installSntpObserver(){stage("observer");}};
 struct SystemTimeZone {static bool startSntp(const char*,const char*,const char*){++syncs;return true;}};
@@ -86,7 +103,22 @@ int main(int argc,char**argv){
     if(mode=="ntp-retire"){action.actionType=8;retireAt="observer";}
     if(mode=="ota") action.actionType=9;
     if(mode=="unbound"){origin={};sourceLive=false;}
-    PeriphExecExecutor executor;bool ok=executor.executeSystemAction(action,origin,&retired);
+    PeriphExecExecutor executor;
+    if(mode=="transaction-busy"){
+        std::lock_guard<std::recursive_mutex> held(FastBee::ConfigTransaction::mutex());
+        std::thread worker([&]{assert(!executor.executeSystemAction(action,origin,&retired));});
+        worker.join();
+        assert(!saves && !mirrors && !events && !reboots && !applies);
+        return 0;
+    }
+    failMirror=mode=="mirror-failed";
+    bool ok=executor.executeSystemAction(action,origin,&retired);
+    if(failMirror){
+        assert(!ok && !retired && saves==1 && mirrors==1 && rollbacks==1 && !applies && !events && !reboots);
+        return 0;
+    }
+    if(mode=="mirror") assert(!applies);
+    if(mode=="normal") assert(applies==1);
     const bool expected=mode=="normal"||mode=="unbound";
     assert(ok==expected);assert(retired==(!expected&&mode!="ota"));
     assert(reboots==(expected?1U:0U));assert(syncs==0);

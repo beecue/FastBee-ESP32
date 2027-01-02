@@ -42,7 +42,14 @@ enum class ResourceKind : uint8_t {
     ENCODER_SLOT,
     SDMMC_HOST,
     IO_CHANNEL,
-    CONTROL_OUTPUT
+    CONTROL_OUTPUT,
+#if FASTBEE_ENABLE_CAMERA
+    CAMERA_SLOT,
+#endif
+#if FASTBEE_ENABLE_ROBOT_PREVIEW
+    PCNT_UNIT = 32,
+    MCPWM_OPERATOR,
+#endif
 };
 
 enum class ResourceShareMode : uint8_t {
@@ -119,7 +126,15 @@ enum class PreflightIssueCode : uint8_t {
     IO_REFERENCE_INVALID,
     IO_CHANNEL_CONFLICT,
     CONTROL_REFERENCE_INVALID,
-    CONTROL_OUTPUT_CONFLICT
+    CONTROL_OUTPUT_CONFLICT,
+#if FASTBEE_ENABLE_CAMERA
+    CAMERA_SLOT_INVALID,
+    CAMERA_SLOT_BUSY,
+#endif
+#if FASTBEE_ENABLE_ROBOT_PREVIEW
+    ROBOT_RESOURCE_INVALID = 64,
+    ROBOT_RESOURCE_BUSY,
+#endif
 };
 
 enum PreflightAcknowledgement : uint32_t {
@@ -151,7 +166,12 @@ struct CellularResourceConfig {
 struct PreflightContext {
     bool wifiActive = true;
     bool uart0ConsoleActive = true;
+#if FASTBEE_BOARD_OSPTEK_4PRO
+    // The dedicated build uses UART0. RGB startup verifies the released USB pads.
+    bool usbSerialJtagActive = false;
+#else
     bool usbSerialJtagActive = true;
+#endif
     bool jtagActive = false;
     uint32_t acknowledgements = ACK_NONE;
     EthernetResourceConfig ethernet;
@@ -173,6 +193,52 @@ struct ResourceClaim {
     uint32_t parameterB = 0;
     const char* ownerId = nullptr;
 };
+
+#if FASTBEE_ENABLE_ROBOT_PREVIEW
+// One table per boot. Restarting a service must not reset generations or
+// quarantine. The preview alone never requests this table.
+// The caller serializes changes under its resource lock. An ISR only queues
+// a copy of the handle. Never borrow an ownerId string beyond preflight.
+class RobotResourceLeases {
+public:
+    enum class State : uint8_t { Free, Active, Cleaning, Quarantined };
+    struct Handle {
+        uint32_t owner = 0;
+        uint32_t generation = 0;
+        uint8_t slot = 0xff;
+    };
+    static constexpr uint8_t capacity = 10; // 4 quadrature counters + 2 x 3 operators
+    // Bounded reservation for one peripheral or a complete group. A handle
+    // only proves resource ownership, never permission to move a motor.
+    struct Group {
+        Handle handles[capacity];
+        uint8_t count = 0;
+    };
+    static uint8_t slotFor(const BoardProfile& board, const ResourceClaim& claim);
+    bool acquire(const BoardProfile& board, const ResourceClaim& claim, uint32_t owner, Handle& handle);
+    bool acquireGroup(const BoardProfile& board, const ResourceClaim* claims, size_t count,
+                      uint32_t owner, Group& group);
+    bool accepts(const Handle& handle) const;
+    bool beginRelease(const Handle& handle);
+    bool finishRelease(const Handle& handle, bool hardwareReleased);
+    State state(uint8_t slot) const;
+    static RobotResourceLeases& instance() {
+        static RobotResourceLeases table;
+        return table;
+    }
+    RobotResourceLeases(const RobotResourceLeases&) = delete;
+    RobotResourceLeases& operator=(const RobotResourceLeases&) = delete;
+private:
+    RobotResourceLeases() = default;
+    ~RobotResourceLeases() = default;
+    struct Slot {
+        uint32_t owner = 0;
+        uint32_t generation = 0;
+        State state = State::Free;
+    } slots_[capacity];
+    bool matches(const Handle& handle, State expected) const;
+};
+#endif
 
 struct PreflightIssue {
     PreflightSeverity severity = PreflightSeverity::INFO;

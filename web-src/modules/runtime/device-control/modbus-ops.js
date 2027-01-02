@@ -249,56 +249,22 @@
             var dev = this._modbusDevices[devIdx];
             if (!dev) return false;
 
-            var decimals = dev.pidDecimals || 1;
+            var decimals = dev.pidDecimals ?? 1;
             var scaleFactor = Math.pow(10, decimals);
-            var numValue = parseFloat(value);
-            if (isNaN(numValue)) numValue = 0;
-
-            // SSE 数据已经是缩放后的值，需要转回原始值存储
-            var rawValue = Math.round(numValue * scaleFactor);
-
-            // 更新本地状态缓存
+            // SSE values are already scaled. Preserve unknown samples as null.
+            var raw = value === null ? null : Math.round(Number(value) * scaleFactor);
             var values = this._dcPidValues[devIdx] || {};
-            values[paramName] = rawValue;
+            values[paramName] = raw;
             this._dcPidValues[devIdx] = values;
 
-            // 直接更新 DOM 元素
+            // Labels are localized and "P" also occurs in "PV".
             var grid = document.getElementById('dc-pid-grid-' + devIdx);
-            if (!grid) return false;
-
-            // 找到对应的卡片并更新显示值
-            var cards = grid.querySelectorAll('.dc-pid-card');
-            for (var i = 0; i < cards.length; i++) {
-                var card = cards[i];
-                var labelEl = card.querySelector('.dc-pid-label');
-                if (!labelEl) continue;
-
-                // 根据标签文本判断是否匹配
-                var labelText = (labelEl.textContent || '').toLowerCase();
-                var paramLabels = {
-                    'pv': '过程值 PV',
-                    'sv': '设定值 SV',
-                    'out': '输出 %',
-                    'p': 'P 比例',
-                    'i': 'I 积分',
-                    'd': 'D 微分'
-                };
-
-                var expectedLabel = (paramLabels[paramName] || paramName).toLowerCase();
-                if (labelText.indexOf(expectedLabel) !== -1 || labelText.indexOf(paramName) !== -1) {
-                    // 更新显示值
-                    var valueEl = card.querySelector('.dc-pid-value');
-                    if (valueEl) {
-                        valueEl.textContent = numValue.toFixed(decimals);
-                    }
-                    // 更新输入框值（如果是可编辑参数）
-                    var inputEl = card.querySelector('.dc-pid-input');
-                    if (inputEl) {
-                        inputEl.value = numValue.toFixed(decimals);
-                    }
-                    break;
-                }
-            }
+            var card = grid && grid.querySelector('[data-pid-param="' + paramName + '"]');
+            if (!card) return false;
+            var text = this._formatDcScaledValue(raw, scaleFactor, decimals, paramName === 'out' ? '%' : '');
+            card.querySelector('.dc-pid-value').textContent = text;
+            var input = card.querySelector('.dc-pid-input');
+            if (input) input.value = text === '--' ? '' : text;
 
             return true;
         },
@@ -360,8 +326,9 @@
                             }
                         } else if (deviceType === 'pid') {
                             var pidParams = ['pv', 'sv', 'out', 'p', 'i', 'd'];
-                            var paramName = pidParams[parsedInfo.channel] || 'pv';
-                            if (this._updatePidUIFromSSE(devIdx, paramName, value)) {
+                            var paramName = pidParams[parsedInfo.channel];
+                            if (!paramName) continue;
+                            if (this._updatePidUIFromSSE(devIdx, paramName, sampleValid ? value : null)) {
                                 matched = true;
                                 continue;
                             }

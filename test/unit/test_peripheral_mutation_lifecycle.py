@@ -29,6 +29,7 @@ class PeripheralMutationLifecycleTests(unittest.TestCase):
         if not (Path(json_root) / 'ArduinoJson.h').is_file():
             raise RuntimeError('FASTBEE_TEST_ARDUINOJSON_INCLUDE must contain ArduinoJson.h')
         source = (ROOT / 'src/core/PeripheralManager.cpp').read_text(encoding='utf-8')
+        source += '\n' + (ROOT / 'src/core/PeripheralManagerRuntime.cpp').read_text(encoding='utf-8')
         header = (ROOT / 'include/core/PeripheralConfig.h').read_text(encoding='utf-8')
         update = definition(source, 'bool PeripheralManager::updatePeripheral(const String& id, const PeripheralConfig& config, String& errorMsg)')
         update = update[update.index('    const PeripheralConfig oldConfig ='):]

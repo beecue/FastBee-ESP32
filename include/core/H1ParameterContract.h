@@ -28,6 +28,9 @@ constexpr Field reference(const char* key, bool required) {
     return {key, Kind::Reference, "", 0, 0, 0, false, false, false, required, 40};
 }
 inline constexpr Field ioAddress = numeric("address", Kind::Integer, "", 0x20, 0x20, 0x27, true, true, false, false);
+#if FASTBEE_BOARD_OSPTEK_4PRO
+inline constexpr Field osptekIoAddress = numeric("address", Kind::Integer, "", 0x19, 0x19, 0x19);
+#endif
 inline constexpr Field ioInterval = numeric("sampleInterval", Kind::Integer, "ms", 20, 20, 1000, true, true, false, false);
 inline constexpr Field ioBus = reference("busPeripheralId", false);
 inline constexpr Field mcpReset = reference("resetPeripheralId", true);

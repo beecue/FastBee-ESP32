@@ -167,7 +167,15 @@ function checkActions(html, expectedCount, lockedCount) {
   const mqtt = { topic: '/device/report', qos: 2, enabled: true };
   const mqttHtml = app._buildMqttTopicItemHtml(0, mqtt, app._getMqttPublishTopicOptions(mqtt));
   assert.ok(mqttHtml.includes('value="/device/report"'));
-  assert.ok(mqttHtml.includes('<option value="2" selected>2</option>'));
+  const publishQos = mqttHtml.match(/<select class="mqtt-qos-input">([\s\S]*?)<\/select>/)[1];
+  assert.ok(publishQos.includes('<option value="2" selected disabled>2（旧值，实际发布 0）</option>'));
+  assert.ok(!publishQos.includes('<option value="1"'));
+  assert.strictEqual(app._renderMqttQosOptions(0, true), '<option value="0" selected>0</option>');
+  const subscribe = app._buildMqttTopicItemHtml(0, mqtt, app._getMqttSubscribeTopicOptions(mqtt));
+  const subscribeQos = subscribe.match(/<select class="mqtt-sub-qos-input">([\s\S]*?)<\/select>/)[1];
+  assert.ok(subscribeQos.includes('<option value="2" selected disabled>2（旧值，订阅不支持）</option>'));
+  assert.ok(subscribeQos.includes('<option value="1">1</option>'));
+  assert.ok(!app._renderMqttQosOptions(1, false).includes('value="2"'));
   assert.strictEqual(app._getProtocolIndexedItem({ closest: () => ({ dataset: { index: '3' } }) }, '.mqtt-topic-item').index, 3);
   assert.strictEqual(typeof app._renderAllDevices, 'undefined');
   assert.deepStrictEqual(requested, []);
@@ -175,6 +183,18 @@ function checkActions(html, expectedCount, lockedCount) {
   await new Promise(resolve => sandbox.ModuleLoader.loadModule('protocol-modbus-rtu', resolve));
   assert.deepStrictEqual(requested, ['protocol-full-config', 'protocol-modbus-rtu']);
   assert.ok(sandbox.ModuleLoader.isLoaded('protocol-modbus-rtu'));
+  const grid = tables['master-data-grid'] = { classList: { toggle() {} } };
+  const reading = { enabled: true, startAddress: 1, cachedData: { values: [0] }, status: 'ok' };
+  sandbox.window.formatModbusMapping = values => values[0];
+  for (const mappings of [[], [{ regOffset: 0 }]]) {
+    for (const failure of [{status: 'stale'}, {status: 'error'}, {lastError: 1},
+                           {cachedData: {values: [0], valid: false}}]) {
+      app._renderMasterDataGrid([{ ...reading, mappings, ...failure }]);
+      assert.ok(grid.innerHTML.includes('master-data-val">--</span>'));
+    }
+    app._renderMasterDataGrid([{ ...reading, mappings }]);
+    assert.ok(grid.innerHTML.includes('master-data-val">0</span>'));
+  }
   app._renderAllDevices();
   app._renderDeviceTable();
   assert.ok(tables['all-devices-body'].innerHTML.includes('colspan="6"'));

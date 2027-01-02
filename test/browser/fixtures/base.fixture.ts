@@ -688,6 +688,17 @@ async function restoreAuthState(page: Page): Promise<boolean> {
   }
 }
 
+/** Open the real drawer without overriding feature visibility or route guards. */
+export async function ensureNavigationOpen(page: Page): Promise<void> {
+  const sidebar = page.locator('#sidebar');
+  if (await sidebar.isVisible()) return;
+  const toggle = page.locator('#sidebar-toggle');
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  await expect(sidebar).toBeVisible();
+}
+
 export const test = base.extend<TestFixtures>({
   /**
    * 已认证的页面（登录态复用 + 健康检查节流 + 崩溃恢复）
@@ -793,6 +804,7 @@ export const test = base.extend<TestFixtures>({
       for (let attempt = 0; attempt <= maxRetries; attempt++) {
         // 菜单项偶发不可见（UI 残留状态）：click 失败也进入重试，reload 恢复后再试
         try {
+          await ensureNavigationOpen(page);
           await page.click(`.menu-item[data-page="${pageName}"]`, { timeout: 10_000 });
         } catch (clickErr) {
           if (attempt < maxRetries) {

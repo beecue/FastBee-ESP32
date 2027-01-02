@@ -30,6 +30,7 @@ private:
     void handlePreflightPeripheral(AsyncWebServerRequest* request);
     void handleImportConfiguration(AsyncWebServerRequest* request, bool commit);
     void handleGetPeripherals(AsyncWebServerRequest* request);
+    void handleGetPersistedConfiguration(AsyncWebServerRequest* request);
     void handleGetPeripheralTypes(AsyncWebServerRequest* request);
     void handleGetPeripheral(AsyncWebServerRequest* request);
     void handleAddPeripheral(AsyncWebServerRequest* request);

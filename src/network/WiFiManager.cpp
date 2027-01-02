@@ -9,6 +9,10 @@
 #include "systems/LoggerSystem.h"
 #include "utils/NetworkUtils.h"
 #include "core/FeatureFlags.h"
+#include "core/ChipConfig.h"
+#if FASTBEE_ENABLE_CAMERA || FASTBEE_JC_V3_GB
+#include "camera/NetworkLease.h"
+#endif
 #include <esp_heap_caps.h>  // heap_caps_get_free_size(MALLOC_CAP_INTERNAL)
 #include "systems/HealthMonitor.h"  // WIFI_CONNECT_MIN_DRAM / WIFI_RECONN_MIN_DRAM
 #include "core/FastBeeFramework.h"  // WiFi GOT_IP → MQTT 立即重连通知
@@ -19,6 +23,28 @@
 #endif
 #include <ArduinoJson.h>
 #include <LittleFS.h>
+
+#if CHIP_IS_ESP32P4 && CONFIG_ESP_HOSTED_CP_TARGET_ESP32C5 && CONFIG_SLAVE_SOC_WIFI_SUPPORT_5G
+#include <esp_wifi.h>
+#endif
+
+// Arduino's generic startup checks the host SoC. The C5 radio can instead
+// inherit a 5 GHz-only factory profile. Hosted requires a started radio.
+bool WiFiManager::ensureHostedAutoBand() {
+#if CHIP_IS_ESP32P4 && CONFIG_ESP_HOSTED_CP_TARGET_ESP32C5 && CONFIG_SLAVE_SOC_WIFI_SUPPORT_5G
+    wifi_band_mode_t mode = WIFI_BAND_MODE_AUTO;
+    auto err = esp_wifi_get_band_mode(&mode);
+    if (err == ESP_OK && mode == WIFI_BAND_MODE_AUTO) return true;
+    LOG_INFOF("[Hosted] band read=%d mode=%d", int(err), int(mode));
+    err = esp_wifi_set_band_mode(WIFI_BAND_MODE_AUTO);
+    if (err == ESP_OK) err = esp_wifi_get_band_mode(&mode);
+    if (err != ESP_OK || mode != WIFI_BAND_MODE_AUTO) {
+        LOG_ERRORF("[Hosted] auto band unavailable, err=%d mode=%d", int(err), int(mode));
+        return false;
+    }
+#endif
+    return true;
+}
 
 WiFiManager::WiFiManager() {
     wifiConfig = WiFiConfig();
@@ -67,6 +93,10 @@ bool WiFiManager::connectToWiFi() {
         LOG_INFOF("[WiFi] connectToWiFi: DRAM OK (dram=%lu)", (unsigned long)dramFree);
     }
     // 多 SSID 择优逻辑：如果配置了 networks 列表，扫描并选择最佳网络
+#if CHIP_IS_ESP32P4 && CONFIG_ESP_HOSTED_CP_TARGET_ESP32C5 && CONFIG_SLAVE_SOC_WIFI_SUPPORT_5G
+    if (WiFi.getMode() == WIFI_MODE_NULL && !WiFi.mode(WIFI_STA)) return false;
+    if (!ensureHostedAutoBand()) return false;
+#endif
     String targetSSID = wifiConfig.staSSID;
     String targetPassword = wifiConfig.staPassword;
 
@@ -180,6 +210,7 @@ bool WiFiManager::startAPMode() {
             (devName + "-" + getChipID().substring(0, 6)) : wifiConfig.apSSID;
 
         if (currentSSID.length() > 0 && currentSSID == expectedSSID) {
+            if (!ensureHostedAutoBand()) return false;
             LOG_INFO("WiFiManager: AP mode already active with correct configuration");
             return true;
         }
@@ -191,6 +222,9 @@ bool WiFiManager::startAPMode() {
         LOG_ERROR("WiFiManager: Failed to set WiFi mode");
         return false;
     }
+#if CHIP_IS_ESP32P4 && CONFIG_ESP_HOSTED_CP_TARGET_ESP32C5 && CONFIG_SLAVE_SOC_WIFI_SUPPORT_5G
+    if (!ensureHostedAutoBand()) return false;
+#endif
 
     // 配置 AP 网络参数（必须在 softAP 之前调用）
     // 使用配置的固定IP，如果冲突则自动切换备用网段
@@ -560,6 +594,10 @@ void WiFiManager::handleWiFiEvent(arduino_event_id_t event, const arduino_event_
             break;
 
         case ARDUINO_EVENT_WIFI_STA_GOT_IP:
+#if FASTBEE_ENABLE_CAMERA || FASTBEE_JC_V3_GB
+            // Even the same address after a reconnect belongs to a new link.
+            FastBee::Camera::networkLease().revoke();
+#endif
             lastDisconnectReason = 0;
             statusInfo.ipAddress = WiFi.localIP().toString();
             statusInfo.status = NetworkStatus::CONNECTED;
@@ -585,7 +623,16 @@ void WiFiManager::handleWiFiEvent(arduino_event_id_t event, const arduino_event_
             pendingGotIPEvent = true;
             break;
 
+#if FASTBEE_ENABLE_CAMERA || FASTBEE_JC_V3_GB
+        case ARDUINO_EVENT_WIFI_STA_LOST_IP:
+        case ARDUINO_EVENT_WIFI_STA_STOP:
+            FastBee::Camera::networkLease().revoke();
+            break;
+#endif
         case ARDUINO_EVENT_WIFI_STA_DISCONNECTED:
+#if FASTBEE_ENABLE_CAMERA || FASTBEE_JC_V3_GB
+            FastBee::Camera::networkLease().revoke();
+#endif
             // ESP32-C3 在 STA+AP 双模下可能会收到此事件，但实际 STA 仍然连接
             if (WiFi.status() == WL_CONNECTED) {
                 return;  // 忽略误报事件
@@ -830,6 +877,7 @@ BandDiagnosis WiFiManager::diagnoseBandMismatch(const String& ssid) {
     delay(300);
     WiFi.mode(WIFI_MODE_STA);
     delay(500);
+    if (!ensureHostedAutoBand()) return BandDiagnosis::NOT_FOUND;
 
     // 执行快速扫描，检查目标 SSID 的频段分布
     int numFound = WiFi.scanNetworks(false, true, false, 300);
@@ -872,10 +920,15 @@ BandDiagnosis WiFiManager::diagnoseBandMismatch(const String& ssid) {
     }
 
     if (has5GHz && !has24GHz) {
+#if CHIP_IS_ESP32P4 && CONFIG_ESP_HOSTED_CP_TARGET_ESP32C5 && CONFIG_SLAVE_SOC_WIFI_SUPPORT_5G
+        LOG_INFOF("[WiFi-Diag] '%s' seen only on 5GHz (supported by C5)", ssid.c_str());
+        return BandDiagnosis::BAND_OK;
+#else
         LOG_ERRORF("[WiFi-Diag] ERROR: '%s' only broadcasts on 5GHz (ch>14). "
                      "ESP32 only supports 2.4GHz (ch 1-14).", ssid.c_str());
         LOG_ERROR("WiFiManager: Network only supports 5GHz but device only supports 2.4GHz!");
         return BandDiagnosis::ONLY_5GHZ;
+#endif
     }
 
     if (has24GHz && has5GHz) {
@@ -933,11 +986,15 @@ bool WiFiManager::selectBestNetwork(String& outSSID, String& outPassword) {
         return false;
     }
 
-    // 排序：先按 priority 升序，同 priority 按 RSSI 降序
-    std::sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) {
-        if (a.priority != b.priority) return a.priority < b.priority;
-        return a.rssi > b.rssi;
-    });
+    // 最多 3 个配置网络，使用稳定插入排序避免通用排序模板开销
+    for (auto current = candidates.begin(); current != candidates.end(); ++current) {
+        for (auto position = current; position != candidates.begin(); --position) {
+            auto previous = position - 1;
+            if (previous->priority < position->priority ||
+                (previous->priority == position->priority && previous->rssi >= position->rssi)) break;
+            std::iter_swap(position, previous);
+        }
+    }
 
     outSSID = candidates[0].ssid;
     outPassword = candidates[0].password;

@@ -92,6 +92,7 @@ function runMainCssIntegration() {
 
     // Selectors proven referenced by web-src HTML/JS must survive stripping.
     ['.fb-btn', '.file-input-wrapper', '.dev-mode-locked', '.motor-run-badge',
+        '.protocol-action-btn--primary', '.protocol-action-btn--warning', '.protocol-action-btn--danger',
         '.fb-form-group', '@keyframes slideIn'].forEach((needle) => {
         assert.ok(result.css.includes(needle), `stripped main.css must keep ${needle}`);
     });
@@ -109,6 +110,10 @@ function runMainCssIntegration() {
         `${Buffer.byteLength(source, 'utf8')} -> ${Buffer.byteLength(result.css, 'utf8')} B`);
 }
 
+// A disabled slider must let its parent card receive a click after publishing.
+assert.strictEqual(minifyCSS('.card :disabled, .card :where(button:disabled) { pointer-events: none; }'),
+    '.card :disabled,.card :where(button:disabled){pointer-events:none}');
+assert.strictEqual(minifyCSS('.card:disabled { opacity: .4; }'), '.card:disabled{opacity:.4}');
 runFixtureTests();
 runMainCssIntegration();
 console.log('Web CSS strip tests OK');

@@ -2,6 +2,7 @@
 #if FASTBEE_ENABLE_PERIPH_EXEC
 
 #include "./network/handlers/PeriphExecRouteHandler.h"
+#include "network/handlers/DirectRequestRoutes.h"
 #include "core/MemoryBudget.h"
 #include "./network/handlers/HandlerUtils.h"
 #include "./network/WebHandlerContext.h"
@@ -20,7 +21,11 @@
 #include "core/SensorConfigEpoch.h"
 #include "core/ActionValueContract.h"
 #include "core/PeriphExecExecutor.h"  // guessSensorDataField（数据源字段推断与执行器同规则）
+#include "core/ActionTypeCatalog.h"   // 生产动作类型目录（MCP 能力载荷来源）
 #include "core/PeripheralManager.h"
+#if FASTBEE_ENABLE_CAMERA
+#include "core/PeriphExecConfigValidation.h"
+#endif
 #include "core/ChipConfig.h"
 #include "core/ResourceProfile.h"
 #include "core/RuntimeFeatureManager.h"
@@ -41,6 +46,7 @@
 #include <memory>
 #include <utility>
 #include <vector>
+#include <esp_random.h>
 #include <esp_timer.h>
 
 bool validateRemoteChannelRuleAction(const ExecAction& action,
@@ -58,6 +64,28 @@ uint32_t intervalSecondsFromInput(int value) {
     // Preserve an invalid negative input as zero so Manager applies the
     // trigger-specific lower bound instead of uint32_t wraparound becoming 24h.
     return value < 0 ? 0U : static_cast<uint32_t>(value);
+}
+
+// Validate the full value before narrowing. A malformed command must never
+// become GPIO action 0 via toInt(), or an audio action via uint8_t wraparound.
+uint8_t actionTypeFromText(const String& text) {
+    uint32_t value;
+    if (!HandlerUtils::parseUnsignedRangeParam(text, 0, FastBee::COMPILED_RULE_ACTION_MAX, value) ||
+        value == static_cast<uint8_t>(ExecActionType::ACTION_RESERVED_20)) return UINT8_MAX;
+    return static_cast<uint8_t>(value);
+}
+
+uint8_t actionTypeFromJson(JsonVariantConst raw) {
+    if (raw.isUnbound()) return 0;  // Legacy default only for an omitted field.
+    if (raw.is<uint8_t>()) {
+        const uint8_t value = raw.as<uint8_t>();
+        return value <= FastBee::COMPILED_RULE_ACTION_MAX &&
+               value != static_cast<uint8_t>(ExecActionType::ACTION_RESERVED_20) ? value : UINT8_MAX;
+    }
+    if (!raw.is<const char*>()) return UINT8_MAX;
+    const JsonString text = raw.as<JsonString>();
+    if (text.size() > 5 || text.size() != strlen(text.c_str())) return UINT8_MAX;
+    return actionTypeFromText(String(text.c_str()));
 }
 
 const char* const CONTROL_GROUP_HEADERS[CONTROL_GROUP_COUNT] = {
@@ -356,6 +384,12 @@ String escapePeriphExecJsonString(const String& value) {
         }
     }
     return out;
+}
+
+// Operation IDs start over after reboot. Only correlate receipts within this boot.
+uint32_t executionBootId() {
+    static const uint32_t boot = esp_random();
+    return boot;
 }
 
 const char* asyncExecStatusName(AsyncExecStatus status) {
@@ -659,37 +693,48 @@ PeriphExecRouteHandler::PeriphExecRouteHandler(WebHandlerContext* ctx)
     : ctx(ctx) {
 }
 
-void PeriphExecRouteHandler::setupRoutes(AsyncWebServer* server) {
+void PeriphExecRouteHandler::setupRoutes(AsyncWebServer* web) {
+#if FASTBEE_COMPACT_HTTP_ROUTES
+    using RouteOwner = std::remove_pointer_t<decltype(this)>;
+    FastBee::DirectRequestRoutes registrations{web, this};
+    auto* server = &registrations;
+#else
+    auto* server = web;
+#endif
     // Fixed endpoints must not consume unknown or compiled-out child routes.
     // DELETE retains its historical trailing slash; the rule ID is a query parameter.
 #if FASTBEE_ENABLE_CONFIG_TRANSFER
     server->on(AsyncURIMatcher::exact("/api/periph-exec/import-chunk"), HTTP_POST,
-              [this](AsyncWebServerRequest* request) { handleImportChunk(request); });
+              FASTBEE_DIRECT_REQUEST(handleImportChunk(request)));
 #endif
 
     // 设备控制API（按动作类型分组）
     server->on(AsyncURIMatcher::exact("/api/periph-exec/controls"), HTTP_GET,
-              [this](AsyncWebServerRequest* request) { handleGetControls(request); });
+              FASTBEE_DIRECT_REQUEST(handleGetControls(request)));
 
     // 触发事件相关API
     server->on(AsyncURIMatcher::exact("/api/periph-exec/events/static"), HTTP_GET,
-              [this](AsyncWebServerRequest* request) { handleGetStaticEvents(request); });
+              FASTBEE_DIRECT_REQUEST(handleGetStaticEvents(request)));
     
     server->on(AsyncURIMatcher::exact("/api/periph-exec/events/dynamic"), HTTP_GET,
-              [this](AsyncWebServerRequest* request) { handleGetDynamicEvents(request); });
+              FASTBEE_DIRECT_REQUEST(handleGetDynamicEvents(request)));
     
     server->on(AsyncURIMatcher::exact("/api/periph-exec/events/categories"), HTTP_GET,
-              [this](AsyncWebServerRequest* request) { handleGetEventCategories(request); });
+              FASTBEE_DIRECT_REQUEST(handleGetEventCategories(request)));
     
     server->on(AsyncURIMatcher::exact("/api/periph-exec/trigger-types"), HTTP_GET,
-              [this](AsyncWebServerRequest* request) { handleGetTriggerTypes(request); });
+              FASTBEE_DIRECT_REQUEST(handleGetTriggerTypes(request)));
+
+    // 生产动作类型目录（MCP 配对能力载荷来源；只读、编译期内容）
+    server->on(AsyncURIMatcher::exact("/api/periph-exec/action-types"), HTTP_GET,
+              FASTBEE_DIRECT_REQUEST(handleGetActionTypes(request)));
 
     server->on(AsyncURIMatcher::exact("/api/periph-exec/results"), HTTP_GET,
-              [this](AsyncWebServerRequest* request) { handleGetRecentResults(request); });
+              FASTBEE_DIRECT_REQUEST(handleGetRecentResults(request)));
 
     // 向后兼容：旧版系统事件API重定向到静态事件
     server->on(AsyncURIMatcher::exact("/api/periph-exec/system-events"), HTTP_GET,
-              [this](AsyncWebServerRequest* request) { handleGetStaticEvents(request); });
+              FASTBEE_DIRECT_REQUEST(handleGetStaticEvents(request)));
 
     // JSON body handlers for add/update（支持 triggers[]/actions[] 数组）
     auto* preflightJsonHandler = new AsyncCallbackJsonWebHandler(AsyncURIMatcher::exact("/api/periph-exec/preflight"),
@@ -698,44 +743,44 @@ void PeriphExecRouteHandler::setupRoutes(AsyncWebServer* server) {
         });
     preflightJsonHandler->setMethod(HTTP_POST);
     preflightJsonHandler->setMaxContentLength(12288);
-    server->addHandler(preflightJsonHandler);
+    web->addHandler(preflightJsonHandler);
 
     auto* updateJsonHandler = new AsyncCallbackJsonWebHandler(AsyncURIMatcher::exact("/api/periph-exec/update"),
         [this](AsyncWebServerRequest* request, JsonVariant& json) {
             handleUpdateRuleJson(request, json);
         });
     updateJsonHandler->setMethod(HTTP_POST);
-    server->addHandler(updateJsonHandler);
+    web->addHandler(updateJsonHandler);
 
     auto* addJsonHandler = new AsyncCallbackJsonWebHandler(AsyncURIMatcher::exact("/api/periph-exec"),
         [this](AsyncWebServerRequest* request, JsonVariant& json) {
             handleAddRuleJson(request, json);
         });
     addJsonHandler->setMethod(HTTP_POST);
-    server->addHandler(addJsonHandler);
+    web->addHandler(addJsonHandler);
 
     // 旧版 form-encoded fallback（向后兼容）
     server->on(AsyncURIMatcher::exact("/api/periph-exec/update"), HTTP_POST,
-              [this](AsyncWebServerRequest* request) { handleUpdateRule(request); });
+              FASTBEE_DIRECT_REQUEST(handleUpdateRule(request)));
 
     server->on(AsyncURIMatcher::exact("/api/periph-exec/enable"), HTTP_POST,
-              [this](AsyncWebServerRequest* request) { handleEnableRule(request); });
+              FASTBEE_DIRECT_REQUEST(handleEnableRule(request)));
 
     server->on(AsyncURIMatcher::exact("/api/periph-exec/disable"), HTTP_POST,
-              [this](AsyncWebServerRequest* request) { handleDisableRule(request); });
+              FASTBEE_DIRECT_REQUEST(handleDisableRule(request)));
 
     server->on(AsyncURIMatcher::exact("/api/periph-exec/run"), HTTP_POST,
-              [this](AsyncWebServerRequest* request) { handleRunOnce(request); });
+              FASTBEE_DIRECT_REQUEST(handleRunOnce(request)));
 
     server->on(AsyncURIMatcher::exact("/api/periph-exec/"), HTTP_DELETE,
-              [this](AsyncWebServerRequest* request) { handleDeleteRule(request); });
+              FASTBEE_DIRECT_REQUEST(handleDeleteRule(request)));
 
     server->on(AsyncURIMatcher::exact("/api/periph-exec"), HTTP_GET,
-              [this](AsyncWebServerRequest* request) { handleGetRules(request); });
+              FASTBEE_DIRECT_REQUEST(handleGetRules(request)));
 
     // 旧版 form-encoded add fallback
     server->on(AsyncURIMatcher::exact("/api/periph-exec"), HTTP_POST,
-              [this](AsyncWebServerRequest* request) { handleAddRule(request); });
+              FASTBEE_DIRECT_REQUEST(handleAddRule(request)));
 }
 
 // Dedicated, bounded upload. No action is dispatched and runtime rules remain
@@ -937,7 +982,7 @@ void PeriphExecRouteHandler::handleGetRules(AsyncWebServerRequest* request) {
             ptrs.push_back(&pair.second);
         }
 
-        auto addSensorSource = [&](const ExecAction& action) {
+        auto addSensorSource = [&](const ExecAction& action, bool ruleEnabled) {
             if (action.actionType != static_cast<uint8_t>(ExecActionType::ACTION_SENSOR_READ)) return;
             if (action.actionValue.isEmpty()) return;
 
@@ -981,37 +1026,71 @@ void PeriphExecRouteHandler::handleGetRules(AsyncWebServerRequest* request) {
             sensorSources += ",\"label\":\"" + escapePeriphExecJsonString(displayLabel) + "\"";
             sensorSources += ",\"periphId\":\"" + escapePeriphExecJsonString(periphId) + "\"";
             sensorSources += ",\"field\":\"" + escapePeriphExecJsonString(dataField) + "\"";
+            if (FASTBEE_ENABLE_VOICE_CHAT && !ruleEnabled) sensorSources += F(",\"ruleEnabled\":false");
             if (!unit.isEmpty()) sensorSources += ",\"unit\":\"" + escapePeriphExecJsonString(unit) + "\"";
             sensorSources += "}";
         };
 
-        for (const auto* rule : ptrs) {
-            if (!rule) continue;
-            for (const auto& action : rule->actions) {
-                addSensorSource(action);
+        // A disabled template may share a source ID with a live acquisition.
+        // Prefer the enabled definition on voice builds, retaining disabled-only
+        // sources for the regular editor and legacy ordering on other boards.
+        for (int pass = 0; pass < (FASTBEE_ENABLE_VOICE_CHAT ? 2 : 1); ++pass) {
+            for (const auto* rule : ptrs) {
+                if (!rule || (FASTBEE_ENABLE_VOICE_CHAT && rule->enabled != (pass == 0))) continue;
+                for (const auto& action : rule->actions) {
+                    addSensorSource(action, rule->enabled);
+                }
             }
         }
 
-        // Filter the entire collection before counting/paging, not just the
-        // selected page. Match the summaries used by the list selector.
+        // Keep the legacy name filter (including duplicate names). Match a
+        // rule once even when several of its triggers or actions qualify.
         if (!listFilter.isEmpty()) {
-            ptrs.erase(std::remove_if(ptrs.begin(), ptrs.end(), [&](const PeriphExecRule* rule) {
-                if (listFilter.startsWith("trigger:")) {
-                    return rule->triggers.empty() ||
-                        rule->triggers[0].triggerType != listFilter.substring(8).toInt();
+            const bool byTrigger = listFilter.length() == 9 && listFilter.startsWith("trigger:") &&
+                listFilter[8] >= '0' && listFilter[8] <= '9';
+            const int type = byTrigger ? listFilter[8] - '0' : -1;
+            if (byTrigger) {
+                ptrs.erase(std::remove_if(ptrs.begin(), ptrs.end(), [&](const PeriphExecRule* rule) {
+                    for (const auto& trigger : rule->triggers) {
+                        // 6 is a list alias only. Completion listeners use an
+                        // event trigger bound to the completed rule's ID.
+                        if (type == 6) {
+                            if (trigger.triggerType == static_cast<uint8_t>(ExecTriggerType::EVENT_TRIGGER) &&
+                                (trigger.eventId == "periph_exec_completed" ||
+                                 ruleMap.find(trigger.eventId) != ruleMap.end())) return false;
+                        } else if (trigger.triggerType == type) return false;
+                    }
+                    return true;
+                }), ptrs.end());
+            } else {
+                // Bound the wait once for the entire filter. Borrowed targets
+                // never leave the recursive guard or cross a Web callback.
+                RecursiveMutexGuard targets(pm.getMutex(), pdMS_TO_TICKS(50));
+                if (!targets.isLocked()) {
+                    HandlerUtils::sendJsonError(request, 503, "Peripherals busy, retry in 2s", 2);
+                    return;
                 }
-                PeripheralConfig target;
-                return rule->actions.empty() ||
-                    !pm.getPeripheralSnapshot(rule->actions[0].targetPeriphId, target) ||
-                    target.name != listFilter;
-            }), ptrs.end());
+                ptrs.erase(std::remove_if(ptrs.begin(), ptrs.end(), [&](const PeriphExecRule* rule) {
+                    for (const auto& action : rule->actions) {
+                        if (action.targetPeriphId.isEmpty()) continue;
+                        const PeripheralConfig* target = pm.getPeripheral(action.targetPeriphId);
+                        if (target && target->name == listFilter) return false;
+                    }
+                    return true;
+                }), ptrs.end());
+            }
         }
 
-        // 排序：启用的排前面，然后按名称排序
-        std::sort(ptrs.begin(), ptrs.end(), [](const PeriphExecRule* a, const PeriphExecRule* b) {
-            if (a->enabled != b->enabled) return a->enabled > b->enabled;
-            return strcmp(a->name.c_str(), b->name.c_str()) < 0;
-        });
+        // 排序：启用的排前面，然后按名称排序；规则数量有界，使用稳定插入排序
+        for (auto current = ptrs.begin(); current != ptrs.end(); ++current) {
+            for (auto position = current; position != ptrs.begin(); --position) {
+                auto previous = position - 1;
+                if ((*previous)->enabled > (*position)->enabled ||
+                    ((*previous)->enabled == (*position)->enabled &&
+                     strcmp((*previous)->name.c_str(), (*position)->name.c_str()) <= 0)) break;
+                std::iter_swap(position, previous);
+            }
+        }
 
         total = static_cast<int>(ptrs.size());
         page = std::min(page, std::max(1, (total + effectivePageSize - 1) / effectivePageSize));
@@ -1205,6 +1284,26 @@ void PeriphExecRouteHandler::handleGetRules(AsyncWebServerRequest* request) {
     }
 }
 
+#if FASTBEE_ENABLE_CAMERA
+// The legacy form parser uses toInt() and narrows to uint8_t. Check the
+// original bytes so an invalid operator can never become an equality test.
+static bool exactCameraForm(AsyncWebServerRequest* request, const ExecTrigger& trigger) {
+    if (!trigger.eventId.startsWith("cam:")) return true;
+    for (const char* key : {"triggerType", "operatorType", "compareValue"}) {
+        const auto* param = request->getParam(key, request->hasParam(key, true));
+        if (!param) continue;
+        const String& raw = param->value();
+        if (std::strcmp(key, "compareValue") == 0) {
+            if (raw.length() != trigger.compareValue.length() || raw != trigger.compareValue) return false;
+        } else {
+            const uint8_t decoded = key[0] == 't' ? trigger.triggerType : trigger.operatorType;
+            if (decoded > 9 || raw.length() != 1 || raw[0] != '0' + decoded) return false;
+        }
+    }
+    return true;
+}
+#endif
+
 // ========== 新增规则（form-encoded 向后兼容） ==========
 
 void PeriphExecRouteHandler::handleAddRule(AsyncWebServerRequest* request) {
@@ -1213,6 +1312,9 @@ void PeriphExecRouteHandler::handleAddRule(AsyncWebServerRequest* request) {
 
     PeriphExecRule rule;
     rule.id = ctx->getParamValue(request, "id", "");
+#if FASTBEE_ENABLE_CAMERA
+    if (rule.id.startsWith("exec_camera_") && !ctx->requireSameOrigin(request)) return;
+#endif
     rule.name = ctx->getParamValue(request, "name", "");
     rule.enabled = ctx->getParamBool(request, "enabled", true);
     rule.execMode = ctx->getParamInt(request, "execMode", 0);
@@ -1233,6 +1335,12 @@ void PeriphExecRouteHandler::handleAddRule(AsyncWebServerRequest* request) {
         ctx->getParamInt(request, "intervalSec", 60));
     t.timePoint = ctx->getParamValue(request, "timePoint", "");
     t.eventId = ctx->getParamValue(request, "eventId", "");
+#if FASTBEE_ENABLE_CAMERA
+    if (!exactCameraForm(request, t)) {
+        ctx->sendError(request, 400, "CONFIG_CAMERA_CONDITION_INVALID");
+        return;
+    }
+#endif
     t.pollResponseTimeout = ctx->getParamInt(request, "pollResponseTimeout", 1000);
     t.pollMaxRetries = ctx->getParamInt(request, "pollMaxRetries", 2);
     t.pollInterPollDelay = ctx->getParamInt(request, "pollInterPollDelay", 100);
@@ -1240,7 +1348,11 @@ void PeriphExecRouteHandler::handleAddRule(AsyncWebServerRequest* request) {
 
     ExecAction a;
     a.targetPeriphId = ctx->getParamValue(request, "targetPeriphId", "");
-    a.actionType = ctx->getParamInt(request, "actionType", 0);
+    a.actionType = actionTypeFromText(ctx->getParamValue(request, "actionType", "0"));
+    if (a.actionType == UINT8_MAX) {
+        ctx->sendError(request, 400, "Invalid actionType");
+        return;
+    }
     a.actionValue = ctx->getParamValue(request, "actionValue", "");
     a.useReceivedValue = ctx->getParamBool(request, "useReceivedValue", false);
     a.syncDelayMs = ctx->getParamInt(request, "syncDelayMs", 0);
@@ -1269,6 +1381,9 @@ void PeriphExecRouteHandler::handleUpdateRule(AsyncWebServerRequest* request) {
     if (!ctx->requireDeveloperMode(request)) return;
 
     String id = ctx->getParamValue(request, "id", "");
+#if FASTBEE_ENABLE_CAMERA
+    if (id.startsWith("exec_camera_") && !ctx->requireSameOrigin(request)) return;
+#endif
     if (id.isEmpty()) {
         ctx->sendError(request, 400, "Rule ID is required");
         return;
@@ -1306,6 +1421,12 @@ void PeriphExecRouteHandler::handleUpdateRule(AsyncWebServerRequest* request) {
         ctx->getParamInt(request, "intervalSec", static_cast<int>(t.intervalSec)));
     t.timePoint = ctx->getParamValue(request, "timePoint", t.timePoint);
     t.eventId = ctx->getParamValue(request, "eventId", t.eventId);
+#if FASTBEE_ENABLE_CAMERA
+    if (!exactCameraForm(request, t)) {
+        ctx->sendError(request, 400, "CONFIG_CAMERA_CONDITION_INVALID");
+        return;
+    }
+#endif
     t.pollResponseTimeout = ctx->getParamInt(request, "pollResponseTimeout", t.pollResponseTimeout);
     t.pollMaxRetries = ctx->getParamInt(request, "pollMaxRetries", t.pollMaxRetries);
     t.pollInterPollDelay = ctx->getParamInt(request, "pollInterPollDelay", t.pollInterPollDelay);
@@ -1316,7 +1437,11 @@ void PeriphExecRouteHandler::handleUpdateRule(AsyncWebServerRequest* request) {
         a = existing.actions[0]; // 复制现有 action 作为默认
     }
     a.targetPeriphId = ctx->getParamValue(request, "targetPeriphId", a.targetPeriphId);
-    a.actionType = ctx->getParamInt(request, "actionType", a.actionType);
+    a.actionType = actionTypeFromText(ctx->getParamValue(request, "actionType", String(a.actionType)));
+    if (a.actionType == UINT8_MAX) {
+        ctx->sendError(request, 400, "Invalid actionType");
+        return;
+    }
     a.actionValue = ctx->getParamValue(request, "actionValue", a.actionValue);
     a.useReceivedValue = ctx->getParamBool(request, "useReceivedValue", a.useReceivedValue);
     a.syncDelayMs = ctx->getParamInt(request, "syncDelayMs", a.syncDelayMs);
@@ -1430,6 +1555,9 @@ void PeriphExecRouteHandler::handleRunOnce(AsyncWebServerRequest* request) {
         FastBee::setFixedJsonField(doc, "message", operation.asyncExecution
             ? "Rule execution accepted" : "Rule execution finished");
         FastBee::setFixedJsonField(doc, "operationId", operation.operationId);
+        if (request->hasParam("includeBoot", true) && request->getParam("includeBoot", true)->value() == "1") {
+            FastBee::setFixedJsonField(doc, "executionBootId", executionBootId());
+        }
         FastBee::setFixedJsonField(doc, "state", asyncExecStatusName(operation.status));
         FastBee::setFixedJsonField(doc, "queuedAt", operation.queuedAt);
         FastBee::setFixedJsonField(doc, "peripheralConfigEpoch", operation.peripheralConfigEpoch);
@@ -1588,6 +1716,10 @@ void PeriphExecRouteHandler::handleGetRecentResults(AsyncWebServerRequest* reque
 
         items += F("{\"operationId\":");
         items.number(result.operationId);
+        if (operationFilter && request->hasParam("includeBoot") && request->getParam("includeBoot")->value() == "1") {
+            items += F(",\"executionBootId\":");
+            items.number(executionBootId());
+        }
         items += F(",\"ruleId\":\"");
         items.escaped(result.ruleId);
         items += F("\",\"ruleName\":\"");
@@ -1710,6 +1842,63 @@ void PeriphExecRouteHandler::handleGetStaticEvents(AsyncWebServerRequest* reques
 
 // ========== 获取动态事件列表（包含外设执行规则事件） ==========
 
+#if FASTBEE_ENABLE_CAMERA
+namespace {
+// Extend the existing serialized array one object at a time. Do not parse a
+// second copy of every rule, and never send a partial list on allocation failure.
+bool appendCameraEntry(String& array, const JsonDocument& entry) {
+    const size_t size = array.length();
+    if (entry.overflowed() || size < 2 || array[0] != '[' || array[size - 1] != ']') return false;
+    const size_t bytes = measureJson(entry);
+    const size_t expected = size + bytes + (size > 2 ? 1 : 0);
+    if (!array.reserve(expected)) return false;
+    array.remove(size - 1);
+    if (size > 2) array += ',';
+    if (serializeJson(entry, array) != bytes) return false;
+    array += ']';
+    return array.length() == expected;
+}
+
+bool appendCameraEvents(String& events) {
+    using namespace FastBee::Camera;
+    const auto* slot = compiledSlot();
+    if (!slot) return true;
+    char peripheral[FastBee::ResourceProfile::MAX_PERIPHERAL_ID_LEN + 1] = {};
+    char name[FastBee::ResourceProfile::MAX_PERIPHERAL_NAME_LEN + 1] = {};
+    {
+        auto& manager = PeripheralManager::getInstance();
+        RecursiveMutexGuard lock(manager.getMutex(), pdMS_TO_TICKS(50));
+        if (!lock.isLocked()) return false;
+        manager.forEachPeripheral([&](const PeripheralConfig& item) {
+            if (!item.enabled || item.type != PeripheralType::CAMERA ||
+                !slot->matches(item.params.camera.slotId) || item.id.length() >= sizeof(peripheral) ||
+                item.name.length() >= sizeof(name) || !eventPeripheral(item.id.c_str())) return;
+            std::memcpy(peripheral, item.id.c_str(), item.id.length() + 1);
+            std::memcpy(name, item.name.c_str(), item.name.length() + 1);
+        });
+    }
+    if (!peripheral[0] || !slot->owner->eventBound(peripheral)) return true;
+    JsonDocument entry;
+    for (size_t i = 0; i < static_cast<size_t>(Event::Invalid); ++i) {
+        const auto event = static_cast<Event>(i);
+        if (!eventSupported(event)) continue;
+        char id[EventIdBytes];
+        if (!makeEvent(id, peripheral, event)) return false;
+        char label[sizeof(name) + 48];
+        const int n = std::snprintf(label, sizeof(label), "%s · %s", name, eventLabel(event));
+        if (n < 0 || static_cast<size_t>(n) >= sizeof(label)) return false;
+        entry.clear();
+        entry["id"] = id;
+        entry["name"] = label;
+        entry["category"] = "摄像头";
+        entry["isDynamic"] = true;
+        if (!appendCameraEntry(events, entry)) return false;
+    }
+    return true;
+}
+} // namespace
+#endif
+
 void PeriphExecRouteHandler::handleGetDynamicEvents(AsyncWebServerRequest* request) {
     if (!ctx->requireAuth(request)) return;
 
@@ -1720,6 +1909,12 @@ void PeriphExecRouteHandler::handleGetDynamicEvents(AsyncWebServerRequest* reque
 
     PeriphExecManager& mgr = PeriphExecManager::getInstance();
     String eventsJson = mgr.getDynamicEventsJson();
+#if FASTBEE_ENABLE_CAMERA
+    if (!eventsJson.isEmpty() && !appendCameraEvents(eventsJson)) {
+        ctx->sendError(request, 503, "CAMERA_EVENT_CATALOG_UNAVAILABLE");
+        return;
+    }
+#endif
     if (eventsJson.isEmpty()) {
         AsyncWebServerResponse* response = request->beginResponse(200, "application/json",
             F("{\"success\":true,\"degraded\":true,\"message\":\"Low memory - dynamic events temporarily reduced\",\"data\":[]}"));
@@ -1735,6 +1930,17 @@ void PeriphExecRouteHandler::handleGetEventCategories(AsyncWebServerRequest* req
     if (!ctx->requireAuth(request)) return;
 
     String categoriesJson = PeriphExecManager::getEventCategoriesJson();
+#if FASTBEE_ENABLE_CAMERA
+    if (FastBee::Camera::compiledSlot()) {
+        JsonDocument category;
+        category["name"] = "摄像头";
+        category["description"] = "摄像头外设事件";
+        if (!appendCameraEntry(categoriesJson, category)) {
+            ctx->sendError(request, 503, "CAMERA_EVENT_CATALOG_UNAVAILABLE");
+            return;
+        }
+    }
+#endif
     HandlerUtils::sendJsonSuccess(request, categoriesJson);
 }
 
@@ -1745,6 +1951,105 @@ void PeriphExecRouteHandler::handleGetTriggerTypes(AsyncWebServerRequest* reques
 
     String triggerTypesJson = PeriphExecManager::getValidTriggerTypes();
     HandlerUtils::sendJsonSuccess(request, triggerTypesJson);
+}
+
+// ========== 获取生产动作类型目录 ==========
+
+namespace {
+class ActionTypeCatalogFragment final : public FastBee::JsonFragmentsResponse::Reader {
+public:
+    ActionTypeCatalogFragment() {
+        for (uint8_t value = 0; value <= FastBee::ActionTypeCatalog::ACTION_TYPE_MAX; ++value) {
+            JsonDocument document;
+            FastBee::ActionTypeCatalog::writeActionType(document.to<JsonObject>(), value);
+            if (document.overflowed()) { length_ = 0; return; }
+            lengths_[value] = measureJson(document);
+            length_ += lengths_[value] + (value ? 1U : 0U);
+        }
+    }
+
+    size_t length() const override { return length_; }
+
+    size_t read(uint8_t* destination, size_t capacity) override {
+        size_t written = 0;
+        while (written < capacity && action_ <= FastBee::ActionTypeCatalog::ACTION_TYPE_MAX) {
+            const size_t comma = action_ ? 1U : 0U;
+            if (comma && !offset_) {
+                destination[written++] = ',';
+                ++offset_;
+                if (written == capacity) break;
+            }
+            if (!actionReady_) {
+                FastBee::ActionTypeCatalog::writeActionType(document_.to<JsonObject>(), action_);
+                if (!document_.overflowed()) actionReady_ = true;
+            }
+            if (document_.overflowed()) {
+                document_.clear();
+                return written ? written : FastBee::JsonFragmentsResponse::Reader::TryAgain;
+            }
+            RangeWriter writer(destination + written, offset_ - comma, capacity - written);
+            FastBee::serializeJsonShared(document_, writer);
+            if (!writer.written) return written ? written : FastBee::JsonFragmentsResponse::Reader::TryAgain;
+            written += writer.written;
+            offset_ += writer.written;
+            if (offset_ == lengths_[action_] + comma) {
+                document_.clear();
+                actionReady_ = false;
+                ++action_;
+                offset_ = 0;
+            }
+        }
+        return written;
+    }
+
+private:
+    struct RangeWriter {
+        uint8_t* destination;
+        size_t skip, capacity, written = 0;
+        RangeWriter(uint8_t* destination, size_t skip, size_t capacity)
+            : destination(destination), skip(skip), capacity(capacity) {}
+        size_t write(uint8_t byte) { return write(&byte, 1); }
+        size_t write(const uint8_t* bytes, size_t length) {
+            const size_t skipped = std::min(skip, length);
+            skip -= skipped;
+            const size_t copied = std::min(length - skipped, capacity - written);
+            if (copied) memcpy(destination + written, bytes + skipped, copied);
+            written += copied;
+            return length;
+        }
+    };
+    JsonDocument document_;
+    size_t lengths_[FastBee::ActionTypeCatalog::ACTION_TYPE_MAX + 1] = {};
+    size_t length_ = 0;
+    size_t offset_ = 0;
+    uint8_t action_ = 0;
+    bool actionReady_ = false;
+};
+} // namespace
+
+void PeriphExecRouteHandler::handleGetActionTypes(AsyncWebServerRequest* request) {
+    if (!ctx->requireAuth(request)) return;
+    char prefix[160];
+    const int prefixBytes = snprintf(prefix, sizeof(prefix),
+        "{\"success\":true,\"data\":{\"schemaVersion\":%u,\"firmwareVersion\":\"%s\",\"actions\":[",
+        unsigned(FastBee::ActionTypeCatalog::SCHEMA_VERSION), SystemInfo::VERSION);
+    String head(prefix);
+    String footer(F("]}}"));
+    std::unique_ptr<ActionTypeCatalogFragment> fragment(new (std::nothrow) ActionTypeCatalogFragment());
+    std::unique_ptr<FastBee::JsonFragmentsResponse> response(
+        new (std::nothrow) FastBee::JsonFragmentsResponse(
+            3, FastBee::JsonFragmentsResponse::Storage::OwnedStrings));
+    if (prefixBytes <= 0 || static_cast<size_t>(prefixBytes) >= sizeof(prefix) ||
+        head.length() != static_cast<size_t>(prefixBytes) ||
+        !fragment || !response ||
+        !response->set(0, std::move(head)) || !response->setReader(1, std::move(fragment)) ||
+        !response->set(2, std::move(footer)) || !response->_sourceValid()) {
+        response.reset();
+        fragment.reset();
+        HandlerUtils::sendJsonError(request, 503, "Action type catalog unavailable", 5);
+        return;
+    }
+    HandlerUtils::sendWithClose(request, response.release());
 }
 
 // ========== JSON → PeriphExecRule 解析辅助 ==========
@@ -1790,6 +2095,25 @@ void PeriphExecRouteHandler::parseRuleFromJson(JsonObject& obj, PeriphExecRule& 
                 jsonInt(tObj["intervalSec"], 60));
             t.timePoint = tObj["timePoint"] | "";
             t.eventId = tObj["eventId"] | "";
+#if FASTBEE_ENABLE_CAMERA
+            // Preserve invalidity across the legacy integer/String projection.
+            // A truncated ID must never turn into a different valid trigger.
+            if (FastBee::Camera::eventPrefix(tObj["eventId"] | "")) {
+                const auto type = tObj["triggerType"];
+                const bool exactType = (type.is<uint8_t>() && type.as<uint8_t>() == 4) ||
+                    (type.is<const char*>() && type.as<JsonString>().size() == 1 && type == "4");
+                const auto op = tObj["operatorType"];
+                const bool exactOperator = op.isNull() || op.is<uint8_t>() ||
+                    (op.is<const char*>() && op.as<JsonString>().size() == 1 && t.operatorType <= 9 &&
+                     op.as<const char*>()[0] == '0' + t.operatorType);
+                const auto complete = [](JsonVariantConst field, const String& decoded) {
+                    return field.isNull() || (field.is<const char*>() && field.as<JsonString>().size() == decoded.length());
+                };
+                if (!exactType || !exactOperator || !complete(tObj["eventId"], t.eventId) ||
+                    !complete(tObj["triggerPeriphId"], t.triggerPeriphId) ||
+                    !complete(tObj["compareValue"], t.compareValue)) t.eventId = "cam:";
+            }
+#endif
             // 轮询触发通信参数
             t.pollResponseTimeout = jsonInt(tObj["pollResponseTimeout"], 1000);
             t.pollMaxRetries = jsonInt(tObj["pollMaxRetries"], 2);
@@ -1807,7 +2131,24 @@ void PeriphExecRouteHandler::parseRuleFromJson(JsonObject& obj, PeriphExecRule& 
         for (JsonObject aObj : actArr) {
             ExecAction a;
             a.targetPeriphId = aObj["targetPeriphId"] | "";
-            a.actionType = jsonInt(aObj["actionType"], 0);
+            a.actionType = actionTypeFromJson(aObj["actionType"]);
+#if FASTBEE_ENABLE_AUDIO
+            if (FastBee::isAudioRuleAction(a.actionType)) {
+                // The legacy defaults below are lossy for wrong JSON types
+                // and embedded NUL. Reject before projecting to String.
+                const auto text = [](JsonVariant value) {
+                    if (value.isNull()) return true;
+                    if (!value.is<const char*>()) return false;
+                    const JsonString s = value.as<JsonString>();
+                    return s.size() == strlen(s.c_str());
+                };
+                if ((!aObj["actionType"].is<uint8_t>() &&
+                     (!text(aObj["actionType"]) || String(a.actionType) != aObj["actionType"].as<const char*>())) ||
+                    !text(aObj["targetPeriphId"]) || !text(aObj["actionValue"]) ||
+                    (!aObj["useReceivedValue"].isNull() && !aObj["useReceivedValue"].is<bool>()))
+                    a.actionType = UINT8_MAX;
+            }
+#endif
             a.actionValue = aObj["actionValue"] | "";
             a.useReceivedValue = aObj["useReceivedValue"] | false;
             a.syncDelayMs = jsonInt(aObj["syncDelayMs"], 0);
@@ -1818,13 +2159,6 @@ void PeriphExecRouteHandler::parseRuleFromJson(JsonObject& obj, PeriphExecRule& 
 }
 
 namespace {
-bool parseStrictLong(const String& text, long& value) {
-    if (text.isEmpty()) return false;
-    char* end = nullptr;
-    value = strtol(text.c_str(), &end, 10);
-    return end && end != text.c_str() && *end == '\0';
-}
-
 bool parseClockTime(const String& value) {
     if (value.length() != 5 || value[2] != ':') return false;
     if (!isDigit(value[0]) || !isDigit(value[1]) ||
@@ -1963,6 +2297,10 @@ void PeriphExecRouteHandler::handlePreflightRuleJson(AsyncWebServerRequest* requ
         addIssue("RULE_LIMIT_REACHED", "error", "rule",
                  String("Rule limit reached for ") + FastBee::ResourceProfile::NAME);
     }
+#if FASTBEE_ENABLE_CAMERA
+    if (FastBee::Camera::eventPrefix(candidate.id.c_str()))
+        addIssue("CONFIG_CAMERA_EVENT_RESERVED", "error", "rule.id", "Camera event IDs are reserved");
+#endif
     if (candidate.id.length() > FastBee::ResourceProfile::MAX_RULE_ID_LEN) {
         addIssue("RULE_ID_TOO_LONG", "error", "rule.id", "Rule ID exceeds profile limit");
     }
@@ -1993,6 +2331,14 @@ void PeriphExecRouteHandler::handlePreflightRuleJson(AsyncWebServerRequest* requ
                  String("Maximum triggers per rule: ") + MAX_TRIGGERS_PER_RULE);
     }
 
+    // Keep both String temporaries in the same full expression as the original
+    // call. The JSON writer must still receive Strings, including on allocation failure.
+    auto addFieldIssue = [&](const char* code, const char* severity, const String& path,
+                             const char* suffix, const char* message,
+                             uint8_t issueRisk = 0) __attribute__((noinline)) {
+        addIssue(code, severity, path + suffix, message, issueRisk);
+    };
+
     PeripheralManager& peripherals = PeripheralManager::getInstance();
     for (size_t index = 0; index < candidate.triggers.size(); ++index) {
         const ExecTrigger& trigger = candidate.triggers[index];
@@ -2008,36 +2354,45 @@ void PeriphExecRouteHandler::handlePreflightRuleJson(AsyncWebServerRequest* requ
         }
         if ((trigger.triggerType == 0 || trigger.triggerType == 5) &&
             trigger.operatorType > static_cast<uint8_t>(ExecOperator::NOT_CONTAIN)) {
-            addIssue("INVALID_OPERATOR", "error", path + ".operatorType",
+            addFieldIssue("INVALID_OPERATOR", "error", path, ".operatorType",
                      "operatorType must be between 0 and 9");
         }
         if (trigger.triggerType == 0 && trigger.triggerPeriphId.isEmpty()) {
-            addIssue("TRIGGER_SOURCE_REQUIRED", "error", path + ".triggerPeriphId",
+            addFieldIssue("TRIGGER_SOURCE_REQUIRED", "error", path, ".triggerPeriphId",
                      "Platform trigger requires a source identifier");
         }
         if (trigger.triggerType == 1) {
             if (trigger.timerMode > 1) {
-                addIssue("INVALID_TIMER_MODE", "error", path + ".timerMode",
+                addFieldIssue("INVALID_TIMER_MODE", "error", path, ".timerMode",
                          "timerMode must be interval(0) or daily(1)");
             } else if (trigger.timerMode == 0 &&
                        (trigger.intervalSec < PERIPH_EXEC_TIMER_INTERVAL_MIN_SEC ||
                         trigger.intervalSec > PERIPH_EXEC_INTERVAL_MAX_SEC)) {
-                addIssue("INVALID_TIMER_INTERVAL", "error", path + ".intervalSec",
+                addFieldIssue("INVALID_TIMER_INTERVAL", "error", path, ".intervalSec",
                          "Timer interval must be between 1 and 86400 seconds");
             } else if (trigger.timerMode == 1 && !parseClockTime(trigger.timePoint)) {
-                addIssue("INVALID_DAILY_TIME", "error", path + ".timePoint",
+                addFieldIssue("INVALID_DAILY_TIME", "error", path, ".timePoint",
                          "Daily time must use HH:MM (00:00-23:59)");
             }
         }
+#if FASTBEE_ENABLE_CAMERA
+        // The reserved prefix also needs validation on non-event triggers.
+        if (FastBee::Camera::eventPrefix(trigger.eventId.c_str())) {
+            if (const char* issue = FastBee::PeriphExecConfig::validateCameraSource(trigger.triggerType,
+                    trigger.eventId.c_str(), trigger.triggerPeriphId.c_str(), trigger.compareValue.c_str(),
+                    trigger.operatorType, true))
+                addFieldIssue(issue, "error", path, ".eventId", "Current camera event binding required");
+        } else
+#endif
         if (trigger.triggerType == 4) {
             if (trigger.eventId.isEmpty()) {
-                addIssue("EVENT_ID_REQUIRED", "error", path + ".eventId",
+                addFieldIssue("EVENT_ID_REQUIRED", "error", path, ".eventId",
                          "Event trigger requires eventId");
             } else if (!findStaticEvent(trigger.eventId.c_str())) {
                 PeripheralConfig eventSource;
                 if (!peripherals.getPeripheralSnapshot(trigger.eventId, eventSource) ||
                     eventSource.type != PeripheralType::DEVICE_EVENT) {
-                    addIssue("UNVERIFIED_EVENT_ID", "warning", path + ".eventId",
+                    addFieldIssue("UNVERIFIED_EVENT_ID", "warning", path, ".eventId",
                              "Event is not a built-in or configured DEVICE_EVENT source", 1);
                 }
             }
@@ -2045,19 +2400,19 @@ void PeriphExecRouteHandler::handlePreflightRuleJson(AsyncWebServerRequest* requ
         if (trigger.triggerType == 5) {
             if (trigger.intervalSec < PERIPH_EXEC_POLL_INTERVAL_MIN_SEC ||
                 trigger.intervalSec > PERIPH_EXEC_INTERVAL_MAX_SEC) {
-                addIssue("INVALID_POLL_INTERVAL", "error", path + ".intervalSec",
+                addFieldIssue("INVALID_POLL_INTERVAL", "error", path, ".intervalSec",
                          "Poll interval must be between 5 and 86400 seconds");
             }
             if (trigger.pollResponseTimeout < 100 || trigger.pollResponseTimeout > 5000) {
-                addIssue("INVALID_POLL_TIMEOUT", "error", path + ".pollResponseTimeout",
+                addFieldIssue("INVALID_POLL_TIMEOUT", "error", path, ".pollResponseTimeout",
                          "Poll timeout must be between 100 and 5000 ms");
             }
             if (trigger.pollMaxRetries > 3) {
-                addIssue("INVALID_POLL_RETRIES", "error", path + ".pollMaxRetries",
+                addFieldIssue("INVALID_POLL_RETRIES", "error", path, ".pollMaxRetries",
                          "Poll retries must be between 0 and 3");
             }
             if (trigger.pollInterPollDelay < 20 || trigger.pollInterPollDelay > 1000) {
-                addIssue("INVALID_POLL_DELAY", "error", path + ".pollInterPollDelay",
+                addFieldIssue("INVALID_POLL_DELAY", "error", path, ".pollInterPollDelay",
                          "Inter-poll delay must be between 20 and 1000 ms");
             }
         }
@@ -2074,13 +2429,23 @@ void PeriphExecRouteHandler::handlePreflightRuleJson(AsyncWebServerRequest* requ
     for (size_t index = 0; index < candidate.actions.size(); ++index) {
         const ExecAction& action = candidate.actions[index];
         const String path = String("rule.actions[") + index + "]";
-        if (action.actionType > 39 || action.actionType == 20) {
-            addIssue("INVALID_ACTION_TYPE", "error", path + ".actionType",
-                     "actionType must be 0-39 and cannot use reserved slot 20");
+        if (action.actionType > FastBee::COMPILED_RULE_ACTION_MAX || action.actionType == 20) {
+            addFieldIssue("INVALID_ACTION_TYPE", "error", path, ".actionType",
+                     "Action is not compiled into this firmware or uses reserved slot 20");
             continue;
         }
+#if FASTBEE_ENABLE_AUDIO
+        if (FastBee::isAudioRuleAction(action.actionType)) {
+            if (!action.targetPeriphId.isEmpty())
+                addFieldIssue("AUDIO_TARGET_NOT_ALLOWED", "error", path, ".targetPeriphId",
+                         "Board audio actions do not use a peripheral target");
+            if (candidate.allowPanelControl)
+                addIssue("PANEL_ACTION_NOT_ALLOWED", "error", path,
+                         "Audio actions are not panel-control actions");
+        }
+#endif
         if (action.execMode > 1) {
-            addIssue("INVALID_ACTION_EXEC_MODE", "error", path + ".execMode",
+            addFieldIssue("INVALID_ACTION_EXEC_MODE", "error", path, ".execMode",
                      "Action execMode must be 0 or 1");
         }
         if (action.actionType == static_cast<uint8_t>(ExecActionType::ACTION_SD_STATUS)) {
@@ -2099,11 +2464,11 @@ void PeriphExecRouteHandler::handlePreflightRuleJson(AsyncWebServerRequest* requ
             }
         }
         if (action.syncDelayMs > 10000) {
-            addIssue("ACTION_DELAY_TOO_LONG", "error", path + ".syncDelayMs",
+            addFieldIssue("ACTION_DELAY_TOO_LONG", "error", path, ".syncDelayMs",
                      "Action delay cannot exceed 10000 ms");
         }
         if (action.actionValue.length() > FastBee::ResourceProfile::MAX_ACTION_VALUE_LEN) {
-            addIssue("ACTION_VALUE_TOO_LONG", "error", path + ".actionValue",
+            addFieldIssue("ACTION_VALUE_TOO_LONG", "error", path, ".actionValue",
                      "Action value exceeds profile limit");
         }
 
@@ -2115,23 +2480,23 @@ void PeriphExecRouteHandler::handlePreflightRuleJson(AsyncWebServerRequest* requ
         }
 #if !FASTBEE_ENABLE_OTA
         if (action.actionType == 9) {
-            addIssue("OTA_NOT_COMPILED", "error", path + ".actionType",
+            addFieldIssue("OTA_NOT_COMPILED", "error", path, ".actionType",
                      "OTA action is not compiled into this firmware");
         }
 #endif
         if (action.actionType == 15 &&
             !FastBee::RuntimeFeatureManager::instance().shouldEnable("commandScript")) {
-            addIssue("SCRIPT_FEATURE_DISABLED", "error", path + ".actionType",
+            addFieldIssue("SCRIPT_FEATURE_DISABLED", "error", path, ".actionType",
                      "Command script feature is disabled");
         }
         if ((action.actionType == 16 || action.actionType == 17 || action.actionType == 18) &&
             !FastBee::RuntimeFeatureManager::instance().shouldEnable("modbus")) {
-            addIssue("MODBUS_FEATURE_DISABLED", "error", path + ".actionType",
+            addFieldIssue("MODBUS_FEATURE_DISABLED", "error", path, ".actionType",
                      "Modbus feature is disabled");
         }
 #if !FASTBEE_ENABLE_REMOTE_RESOURCES
         if (action.actionType == 34) {
-            addIssue("REMOTE_RESOURCES_NOT_COMPILED", "error", path + ".actionType",
+            addFieldIssue("REMOTE_RESOURCES_NOT_COMPILED", "error", path, ".actionType",
                      "Remote resources are not compiled into this firmware");
         }
 #endif
@@ -2147,21 +2512,19 @@ void PeriphExecRouteHandler::handlePreflightRuleJson(AsyncWebServerRequest* requ
                          remoteErrorMessage);
             }
         }
-        if (action.actionType == 34 &&
-            (action.targetPeriphId.isEmpty() || !action.actionValue.isEmpty() ||
-             action.useReceivedValue)) {
+        if (action.actionType == 34 && action.targetPeriphId.isEmpty()) {
             addIssue("INVALID_REMOTE_READ", "error", path,
                      "Remote read requires a source ID and no action value");
         }
 
         if (actionNeedsPeripheral(action.actionType)) {
             if (action.targetPeriphId.isEmpty()) {
-                addIssue("ACTION_TARGET_REQUIRED", "error", path + ".targetPeriphId",
+                addFieldIssue("ACTION_TARGET_REQUIRED", "error", path, ".targetPeriphId",
                          "This action requires a target peripheral");
             } else {
                 PeripheralConfig target;
                 if (!peripherals.getPeripheralSnapshot(action.targetPeriphId, target)) {
-                    addIssue("ACTION_TARGET_NOT_FOUND", "error", path + ".targetPeriphId",
+                    addFieldIssue("ACTION_TARGET_NOT_FOUND", "error", path, ".targetPeriphId",
                              "Target peripheral does not exist");
                 } else {
                     if (!actionTargetMatches(action.actionType, target)) {
@@ -2169,12 +2532,12 @@ void PeriphExecRouteHandler::handlePreflightRuleJson(AsyncWebServerRequest* requ
                                  String("Action is incompatible with ") + getPeripheralTypeName(target.type));
                     }
                     if (!target.enabled) {
-                        addIssue("ACTION_TARGET_DISABLED", "warning", path + ".targetPeriphId",
+                        addFieldIssue("ACTION_TARGET_DISABLED", "warning", path, ".targetPeriphId",
                                  "Target peripheral is currently disabled", 1);
                     }
                     if (target.type == PeripheralType::UART && (action.actionType == 10 || action.actionType == 29)) {
                         if (const char* error = FastBee::validateUartAction(action))
-                            addIssue(error, "error", path + ".actionValue", "Invalid UART payload; maximum 256 expanded bytes");
+                            addFieldIssue(error, "error", path, ".actionValue", "Invalid UART payload; maximum 256 expanded bytes");
                         addIssue("UART_LOCAL_ONLY", "warning", path,
                                  "One local write only; peer receipt is unverified. Partial writes must not be blindly retried", 1);
                     }
@@ -2186,60 +2549,28 @@ void PeriphExecRouteHandler::handlePreflightRuleJson(AsyncWebServerRequest* requ
             PeriphExecRule targetRule;
             if (action.targetPeriphId.isEmpty() ||
                 !manager.getRuleSnapshot(action.targetPeriphId, targetRule)) {
-                addIssue("TARGET_RULE_NOT_FOUND", "error", path + ".targetPeriphId",
+                addFieldIssue("TARGET_RULE_NOT_FOUND", "error", path, ".targetPeriphId",
                          "Rule-control action requires an existing target rule");
             }
         }
+#if FASTBEE_ENABLE_CAMERA
+        if (FastBee::PeriphExecConfig::cameraTarget(action.actionType, action.targetPeriphId.c_str(),
+                action.actionValue.c_str(), action.useReceivedValue))
+            addFieldIssue("CONFIG_CAMERA_EVENT_RESERVED", "error", path, ".targetPeriphId", "Camera event IDs are reserved");
+#endif
         if (action.actionType == 21 && action.targetPeriphId.isEmpty()) {
-            addIssue("EVENT_TARGET_REQUIRED", "error", path + ".targetPeriphId",
+            addFieldIssue("EVENT_TARGET_REQUIRED", "error", path, ".targetPeriphId",
                      "Trigger-event action requires an event ID");
         }
         if (action.actionType == 31 || action.actionType == 32) {
-            if (action.actionValue != "webServer" && action.actionValue != "mdns") {
-                addIssue("FEATURE_NOT_ALLOWED", "error", path + ".actionValue",
-                         "Feature actions may only target webServer or mdns");
-            }
             if (risk < 1) risk = 1;
         }
 
-        long numeric = 0;
-        if (!action.useReceivedValue && (action.actionType == 2 || action.actionType == 3)) {
-            if (!parseStrictLong(action.actionValue, numeric) || numeric < 50 || numeric > 60000) {
-                addIssue("INVALID_EFFECT_INTERVAL", "error", path + ".actionValue",
-                         "Blink/breathe interval must be 50-60000 ms");
-            }
-        }
-        if (!action.useReceivedValue && action.actionType == 4) {
-            if (!parseStrictLong(action.actionValue, numeric) || numeric < 0 || numeric > 65535) {
-                addIssue("INVALID_PWM_VALUE", "error", path + ".actionValue",
-                         "PWM value must be between 0 and 65535");
-            }
-        }
-        if (!action.useReceivedValue && action.actionType == 5) {
-            uint8_t dacValue = 0;
-            if (!FastBee::parseDacActionValue(action.actionValue.c_str(), action.actionValue.length(), dacValue)) {
-                addIssue("INVALID_DAC_VALUE", "error", path + ".actionValue",
-                         "DAC value must be between 0 and 255");
-            }
-        }
-        if (action.actionType == 15 && action.actionValue.isEmpty()) {
-            addIssue("SCRIPT_ACTION_EMPTY", "error", path + ".actionValue",
-                     "Script action requires command content");
-        }
-        if (action.actionType == 18) {
-            JsonDocument poll;
-            if (action.actionValue.isEmpty() || deserializeJson(poll, action.actionValue.c_str(), action.actionValue.length()) ||
-                (!poll["poll"].is<JsonArray>() && !poll["ctrl"].is<JsonArray>())) {
-                addIssue("INVALID_MODBUS_POLL", "error", path + ".actionValue",
-                         "Modbus poll value must be JSON with poll or ctrl array");
-            }
-        }
-        if (action.actionType == 19) {
-            JsonDocument sensor;
-            if (action.actionValue.isEmpty() || deserializeJson(sensor, action.actionValue.c_str(), action.actionValue.length())) {
-                addIssue("INVALID_SENSOR_CONFIG", "error", path + ".actionValue",
-                         "Sensor read actionValue must be valid JSON");
-            }
+        // 动作值形态：与 ActionValueContract 的共享生产校验器同源（目录生成消费同一实现），
+        // 覆盖电平/数值/枚举/JSON/Modbus 写/UART 命令等逐动作契约
+        if (const char* valueError = FastBee::validateRuleActionValue(
+                action.actionType, action.actionValue.c_str(), action.useReceivedValue)) {
+            addFieldIssue(valueError, "error", path, ".actionValue", "Invalid action value for this action type");
         }
     }
 
@@ -2276,6 +2607,9 @@ void PeriphExecRouteHandler::handleAddRuleJson(AsyncWebServerRequest* request, J
     const char* idStr = obj["id"] | (const char*)nullptr;
     if (idStr && idStr[0] != '\0') rule.id = idStr;
     parseRuleFromJson(obj, rule);
+#if FASTBEE_ENABLE_CAMERA
+    if (rule.id.startsWith("exec_camera_") && !ctx->requireSameOrigin(request)) return;
+#endif
 
     if (rule.name.isEmpty()) {
         ctx->sendError(request, 400, "Rule name is required");
@@ -2300,7 +2634,8 @@ void PeriphExecRouteHandler::handleGetControls(AsyncWebServerRequest* request) {
     // This is the device-control dashboard's aggregate read model. Keep the
     // execution-rule CRUD and run endpoints available when the optional page
     // is disabled, but do not spend RAM building its dedicated payload.
-    if (!FastBee::RuntimeFeatureManager::instance().shouldEnable("deviceControl")) {
+    const bool catalogOnly = ctx->getParamBool(request, "catalog", false);
+    if (!catalogOnly && !FastBee::RuntimeFeatureManager::instance().shouldEnable("deviceControl")) {
         ctx->sendError(request, 503, "Device control disabled by runtime feature config");
         return;
     }
@@ -2394,11 +2729,62 @@ void PeriphExecRouteHandler::handleGetControls(AsyncWebServerRequest* request) {
 
 // ========== JSON body: 更新规则 ==========
 
+#if FASTBEE_ENABLE_CAMERA
+static void changeCameraLink(WebHandlerContext* ctx, AsyncWebServerRequest* request, JsonObjectConst payload) {
+    using namespace FastBee::PeriphExecConfig;
+    if (!ctx->requireSameOrigin(request)) return;
+    // Nested request cannot accidentally reach the legacy general update path:
+    // older firmware will reject it for the missing top-level rule id.
+    const auto link = payload["cameraLink"].as<JsonObjectConst>();
+    if (payload.size() != 1 || link.size() != 6 ||
+        !textFits(link["id"], FastBee::ResourceProfile::MAX_RULE_ID_LEN, true) ||
+        !textFits(link["eventId"], FastBee::Camera::EventIdBytes - 1, true) ||
+        !textFits(link["targetPeriphId"], FastBee::ResourceProfile::MAX_PERIPHERAL_ID_LEN, true) ||
+        !textFits(link["revision"], 20, true) ||
+        !link["enabled"].is<bool>() || !link["reportAfterExec"].is<bool>()) {
+        ctx->sendError(request, 400, "CONFIG_CAMERA_LINK_INVALID");
+        return;
+    }
+    PeriphExecRule candidate;
+    auto& mgr = PeriphExecManager::getInstance();
+    if (!mgr.getRuleSnapshot(link["id"].as<const char*>(), candidate) || !cameraTemplate(candidate) ||
+        candidate.id != link["id"].as<const char*>() ||
+        candidate.triggers.front().eventId != link["eventId"].as<const char*>() ||
+        candidate.actions.front().targetPeriphId != link["targetPeriphId"].as<const char*>() ||
+        String(static_cast<unsigned long long>(candidate.runtimeRevision)) != link["revision"].as<const char*>()) {
+        ctx->sendError(request, 409, "CONFIG_CAMERA_LINK_CHANGED");
+        return;
+    }
+    candidate.enabled = link["enabled"].as<bool>();
+    candidate.reportAfterExec = link["reportAfterExec"].as<bool>();
+    if (candidate.enabled && candidate.reportAfterExec) {
+        bool unique = false;
+#if FASTBEE_ENABLE_MQTT
+        if (ctx->protocolManager) {
+            auto lease = ctx->protocolManager->acquireMQTTClient();
+            unique = lease && !lease->isConnectionTestOnly() && cameraEventTopicCount(lease->getConfig().publishTopics) == 1;
+        }
+#endif
+        if (!unique) {
+            ctx->sendError(request, 409, "CONFIG_CAMERA_UNIQUE_TOPIC_REQUIRED");
+            return;
+        }
+    }
+    String error;
+    if (mgr.changeCameraTemplate(candidate, error)) ctx->sendSuccess(request, "Rule updated");
+    else ctx->sendError(request, 409, error);
+}
+#endif
+
 void PeriphExecRouteHandler::handleUpdateRuleJson(AsyncWebServerRequest* request, JsonVariant& json) {
     if (!ctx->requireAuth(request)) return;
     if (!ctx->requireDeveloperMode(request)) return;
 
     JsonObject obj = json.as<JsonObject>();
+#if FASTBEE_ENABLE_CAMERA
+    if (!obj["cameraLink"].isUnbound()) return changeCameraLink(ctx, request, obj);
+    if (strncmp(obj["id"] | "", "exec_camera_", 12) == 0 && !ctx->requireSameOrigin(request)) return;
+#endif
     // as<String>() 对缺失字段返回 "null" 字符串，用 | 运算符安全提取
     const char* idStr = obj["id"] | "";
     String id = idStr;

@@ -28,6 +28,125 @@ def cpp_function(source, marker):
 
 
 class PeriphExecConfigPersistenceTests(unittest.TestCase):
+    def test_camera_rule_references(self):
+        manager = (ROOT / 'src/core/PeriphExecManager.cpp').read_text(encoding='utf-8')
+        queries = (ROOT / 'src/core/PeriphExecRuleQueries.cpp').read_text(encoding='utf-8')
+        header = (ROOT / 'include/core/PeriphExecManager.h').read_text(encoding='utf-8')
+        store = (ROOT / 'src/core/PeriphExecConfigStore.cpp').read_text(encoding='utf-8')
+        write = cpp_function(store, 'bool PeriphExecManager::writeConfigurationLocked(')
+        load = cpp_function(store, 'bool PeriphExecManager::loadConfiguration(')
+        self.assertLess(write.index('commitAtomicWrite('), write.index('_cameraReferencesKnown = true'))
+        self.assertLess(load.index('rules.swap(candidate)'), load.index('_cameraReferencesKnown = true'))
+        for source, signature in ((manager, 'addRule(const PeriphExecRule& rule, String&'),
+                                  (manager, 'updateRule(const String& id, const PeriphExecRule& rule, String&'),
+                                  (manager, 'applyRuleMutationTransactional('),
+                                  (store, 'importConfigurationFile(')):
+            body = cpp_function(source, 'bool PeriphExecManager::' + signature)
+            self.assertLess(body.index('ConfigTransaction::mutex()'), body.index('configurationImportPending()'))
+            self.assertLess(body.index('configurationImportPending()'), body.index('MutexGuard lock(_rulesMutex'))
+        methods = '\n'.join((
+            cpp_function(manager, 'static bool hasCameraSource('),
+            cpp_function(queries, 'bool PeriphExecManager::cameraRulesAllowRemoval('),
+            cpp_function(queries, 'bool PeriphExecManager::cameraTriggerMask('),
+            cpp_function(manager, 'bool PeriphExecManager::removeRule(const String& id)'),
+            cpp_function(manager, 'bool PeriphExecManager::removeRuleLocked('),
+            cpp_function(manager, 'bool PeriphExecManager::updateRule(const String& id, const PeriphExecRule& rule, String&'),
+            cpp_function(header, 'const char* configurationWriteError()').replace(
+                'configurationWriteError()', 'PeriphExecManager::configurationWriteError()')))
+        program = r"""
+#include <Arduino.h>
+#include <cassert>
+#include <map>
+#include <mutex>
+#include <vector>
+#include "camera/Events.h"
+namespace FastBee::ConfigTransaction {
+std::recursive_mutex& mutex() { static std::recursive_mutex value; return value; }
+}
+struct MutexGuard {
+    static inline bool available = true;
+    MutexGuard(int, int ticks=0) { assert(ticks==0); }
+    bool isLocked() const { return available; }
+};
+struct PeripheralManager {
+    static PeripheralManager& getInstance() { static PeripheralManager pm; return pm; }
+    bool pending=false;
+    bool configurationImportPending() const { return pending; }
+};
+struct { void infof(const char*,const char*) {} } LOGGER;
+struct Trigger { String eventId; };
+struct PeriphExecRule { bool enabled; std::vector<Trigger> triggers; };
+struct PeriphExecManager {
+    int _rulesMutex=1;
+    bool _configurationLoadFailed=false, _configurationRestartPending=false;
+    bool _weatherReferenceLease=false, _cameraReferencesKnown=false;
+    std::map<String,PeriphExecRule> rules;
+    const char* configurationWriteError() const;
+    bool cameraRulesAllowRemoval(const char*) const;
+    bool cameraTriggerMask(const char*, uint8_t&) const;
+    bool removeRule(const String&);
+    bool removeRuleLocked(const String&,String&);
+    bool updateRule(const String&,const PeriphExecRule&,String&);
+    bool updateRuleLocked(const String& id,const PeriphExecRule& rule,String&) {
+        rules[id]=rule; return true;
+    }
+    bool configError(String& error,const char* msg){ error=msg;return false; }
+    void refreshRuleRuntimeIndexesLocked() {}
+};
+// PRODUCTION
+int main() {
+    PeriphExecManager m;
+    auto canRemove=[&]{ return m.cameraRulesAllowRemoval("front"); };
+    uint8_t mask = 0xff;
+    assert(!m.cameraTriggerMask("front",mask) && mask==0xff);
+    assert(!canRemove());
+    m._cameraReferencesKnown=true;
+    assert(canRemove() && !m.cameraRulesAllowRemoval(nullptr) && !m.cameraRulesAllowRemoval(""));
+    MutexGuard::available=false;
+    assert(!canRemove());
+    MutexGuard::available=true;
+    for (bool* blocked : {&m._configurationLoadFailed,&m._configurationRestartPending,&m._weatherReferenceLease}) {
+        *blocked=true; assert(!canRemove()); *blocked=false;
+    }
+    m.rules["a"]={true,{{"other"},{"cam:front2:person_enter"}}};
+    assert(m.cameraTriggerMask("front",mask) && mask==0);
+    assert(canRemove());
+    m.rules["b"]={false,{{"cam:front:person_enter"}}};
+    assert(m.cameraTriggerMask("front",mask) && mask==1);
+    m.rules["c"]={true,{{"cam:front:recovered"}}};
+    assert(m.cameraTriggerMask("front",mask) && mask==129);
+    m.rules.erase("c");
+    assert(!canRemove()); // Retain disabled/uncompiled detector sources.
+    m.rules["b"].enabled=true;
+    assert(!canRemove());
+    String error;
+    PeripheralManager::getInstance().pending=true;
+    assert(!m.updateRule("b",{true,{{"cam:front:recovered"}}},error));
+    assert(error=="CONFIG_CAMERA_PERIPHERALS_PENDING");
+    assert(m.updateRule("b",{false,{{"other"}}},error));
+    PeripheralManager::getInstance().pending=false;
+    assert(!canRemove()); // Old reference persists until commit.
+    m._cameraReferencesKnown=true;
+    assert(canRemove());
+    m.rules["b"]={false,{{"cam:front:recovered"}}};
+    assert(!canRemove() && m.removeRule("b") && !canRemove());
+    m._cameraReferencesKnown=true;
+    assert(canRemove());
+    m.rules["b"]={false,{{"cam:bad"}}};
+    assert(!canRemove());
+}
+"""
+        (ROOT / 'tmp').mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='fastbee-camera-references-', dir=ROOT / 'tmp') as directory:
+            path = Path(directory) / 'references.cpp'
+            path.write_text(program.replace('// PRODUCTION', methods), encoding='utf-8')
+            binary = Path(directory) / 'references.exe'
+            subprocess.run(['g++', '-std=c++17', '-Wall', '-Wextra', '-Werror',
+                            '-DFASTBEE_ENABLE_CAMERA=1', '-DFASTBEE_ENABLE_CAMERA_PERSON=0',
+                            '-I' + str(SUPPORT / 'test/mocks'), '-I' + str(ROOT / 'include'),
+                            str(path), '-o', str(binary)], check=True, timeout=60)
+            subprocess.run([str(binary)], check=True, timeout=10)
+
     def test_real_file_validation_load_migration_and_pending_restart(self):
         source = (ROOT / 'src/core/PeriphExecManager.cpp').read_text(encoding='utf-8')
         store = (ROOT / 'src/core/PeriphExecConfigStore.cpp').read_text(encoding='utf-8')

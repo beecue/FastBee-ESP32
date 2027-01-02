@@ -1,0 +1,146 @@
+<div id="device-mcp-panel">
+    <section class="fb-panel fb-mb-3">
+        <div class="fb-card-header fb-panel-header u-header-between-wrap">
+            <h3 class="fb-panel-title">在线 AI 助手</h3>
+            <span id="ai-mcp-state" class="badge badge-warning" role="status">未配对</span>
+        </div>
+        <div class="fb-card-body fb-panel-body">
+            <div id="ai-online-card">
+                <div class="ota-inline-action-row">
+                    <div class="ota-inline-input-wrap">
+                        <h4 id="ai-online-title" class="u-value-lg fb-m-0 u-mb-10">正在准备设备配对</h4>
+                        <p id="ai-online-guide" class="fb-m-0 fb-text-gray">正在读取连接状态…</p>
+                        <div id="ai-mcp-state-detail" class="u-text-danger"></div>
+                    </div>
+                    <div class="u-flex-wrap-gap">
+                        <button id="ai-open-online" type="button" class="fb-btn fb-btn-primary fb-btn-action" disabled>打开在线 AI 助手</button>
+                        <button id="ai-mcp-resume" type="button" class="fb-btn fb-btn-action is-hidden">恢复当前会话</button>
+                    </div>
+                </div>
+                <div class="u-flex-wrap-gap u-mt-15 fb-text-gray u-fs-13" style="padding-top:14px;border-top:1px solid var(--border-secondary)">
+                    <span id="ai-background-state" role="status">后台运行授权：未允许</span>
+                    <label id="ai-background-control" class="fb-checkbox fb-m-0" title="切换到在线助手时保持当前设备的心跳和任务通道；离页或断网时仍会停止">
+                        <input id="ai-background-allow" type="checkbox" role="switch">允许后台保持连接
+                    </label>
+                    <button id="ai-mcp-disconnect" type="button" class="fb-btn fb-btn-link is-hidden">断开并清除会话</button>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <section class="fb-panel fb-mb-3">
+        <div class="fb-card-header fb-panel-header u-header-between-wrap">
+            <h3 class="fb-panel-title">设备配对</h3>
+            <button id="ai-pairing-refresh" type="button" class="fb-btn fb-btn-secondary fb-btn-compact">更新配对码</button>
+        </div>
+        <div class="fb-card-body fb-panel-body">
+            <table class="fb-table fb-table--fluid fb-w-full fb-fs-13" style="min-width:0">
+                <tbody>
+                    <tr>
+                        <td class="u-table-label-cell">设备编号</td>
+                        <td>
+                            <div class="u-flex-wrap-gap">
+                                <code id="ai-pairing-device">—</code>
+                                <button id="ai-pairing-device-copy" type="button" class="fb-btn fb-btn-secondary fb-btn-compact" disabled>复制编号</button>
+                            </div>
+                        </td>
+                    </tr>
+                    <tr>
+                        <td class="u-table-label-cell">配对码</td>
+                        <td>
+                            <div class="u-flex-wrap-gap">
+                                <code id="ai-pairing-code" style="color:var(--primary);font-size:23px;font-weight:700;letter-spacing:3px">—</code>
+                                <span id="ai-pairing-expiry" class="status-badge status-badge-warning is-hidden"></span>
+                                <button id="ai-pairing-copy" type="button" class="fb-btn fb-btn-secondary fb-btn-compact" disabled>复制配对码</button>
+                            </div>
+                        </td>
+                    </tr>
+                </tbody>
+            </table>
+            <p class="u-note-card u-mt-15 fb-m-0 fb-text-gray u-fs-12">配对码 5 分钟内有效，仅用于本次连接。配对码不会写入设备配置或浏览器存储；更新后，旧配对码立即失效。</p>
+            <div id="ai-pairing-status" class="fb-text-gray u-mt-10" role="status"></div>
+        </div>
+    </section>
+
+    <!-- mcp-voice:start -->
+    <section id="ai-voice-panel" class="fb-panel fb-mb-3 is-hidden" hidden>
+        <div class="fb-card-header fb-panel-header u-header-between-wrap">
+            <h3 class="fb-panel-title">触屏语音对话</h3>
+            <button id="ai-voice-refresh" type="button" class="fb-btn fb-btn-link fb-btn-compact is-hidden" hidden>刷新状态</button>
+        </div>
+        <div class="fb-card-body fb-panel-body">
+            <div id="ai-voice-binding" role="status" class="u-mb-10"></div>
+            <div class="u-flex-wrap-gap">
+                <button id="ai-voice-bind" type="button" class="fb-btn fb-btn-primary is-hidden" hidden disabled
+                    data-confirm="绑定后，设备重启或重新联网也可独立对话。按住触屏说话，松开后录音将上传并消耗企业模型额度。仅用于语音问答，无设备读取和控制权限。可在此解除绑定，或由管理员在云端撤销。上传地址 ">绑定独立语音</button>
+                <button id="ai-voice-trial" type="button" class="fb-btn fb-btn-link is-hidden" hidden disabled>开启语音试用（120 秒）</button>
+                <button id="ai-voice-forget" type="button" class="fb-btn fb-btn-link is-hidden" hidden disabled
+                    data-confirm="这台设备将删除语音凭据，恢复使用时需重新绑定。如需同时撤销云端授权，请在管理后台撤销。">解除本机绑定</button>
+            </div>
+            <div id="ai-voice-scope" class="u-mt-10 u-fs-13 is-hidden" hidden>
+                <label class="fb-checkbox">
+                    <input id="ai-voice-read-status" type="checkbox" autocomplete="off" disabled>
+                    仅本次试用允许查询本机 MQTT 连接状态和可用内存
+                </label>
+            </div>
+            <div id="ai-voice-status" class="fb-text-gray u-fs-13" role="status"></div>
+            <fieldset id="ai-wake" class="u-note-card u-mt-15 u-fs-13 is-hidden" hidden disabled style="min-width:0">
+                <legend>本地唤醒词</legend>
+                <p class="fb-m-0 u-mb-10">默认不监听。录入前请启用音频和 AI 语音助手，完成本机绑定。</p>
+                <div class="u-flex-wrap-gap">
+                    <label>唤醒词 <input id="ai-wake-word" type="text" size="8" autocomplete="off" placeholder="3～6 个汉字"></label>
+                    <button id="ai-wake-learn" type="button" class="fb-btn fb-btn-primary"
+                        data-confirm="录入完成后替换原唤醒词，免提需重新开启。声学特征仅保存在设备。配置语音卡后，各页面和息屏时都会本地监听，不自动上传。确认开始录入？">开始录入</button>
+                    <button id="ai-wake-clear" type="button" class="fb-btn fb-btn-secondary"
+                        data-confirm="停用本地唤醒并清除声学特征？此操作不会解除语音绑定。">停用并清除</button>
+                </div>
+                <p id="ai-wake-state" role="status" data-off="未监听" data-ready="暂停监听，等待语音卡和音频可用"
+                    data-learning="录入中" data-listening="本机监听中" data-awake="已唤醒" data-failed="录入或监听失败"
+                    data-retry="请重录本次样本" data-invalid="请输入 3～6 个汉字，不含空格或标点。"></p>
+                <button id="ai-wake-handsfree" type="button" hidden disabled class="fb-btn fb-btn-primary is-hidden">关闭免提</button>
+                <p>开始后 180 秒内，在触屏「本地录放」点授权，分三次按住录音，每次说同一个唤醒词后松开。此时录音按钮用于学习唤醒词，授权到期可再点授权。点击上方「刷新状态」查看进度。</p>
+                <p class="fb-m-0">设备比对声音相似度，不识别文字，可能误唤醒。配置完整语音卡后，各页面和息屏时均可本地唤醒，自动切到语音页。触控和确认期间暂停监听。默认按住说话，不会自动上传。要开启免提，请在触屏语音页点「开启免提」，阅读说明，再按住确认键 2 秒。每次提问前需说唤醒词，看到「请说话」后提问，停顿后自动发送。重启后需重新确认。</p>
+            </fieldset>
+            <div id="ai-voice-enterprise" class="is-hidden u-mt-15" hidden>
+                <div class="u-note-card u-fs-13 u-mb-10">
+                    <strong>先在后台「MCP智能助手」准备两个码</strong>
+                    <div>1. 在「服务设置」获取公司授权码。</div>
+                    <div>2. 在「设备接入」点击「创建设备配对码」，5 分钟内使用。</div>
+                </div>
+                <button id="ai-voice-switch" type="button" class="fb-btn fb-btn-primary is-hidden" hidden disabled>断开自助会话，填写企业码</button>
+                <details id="ai-voice-credentials" class="fb-form">
+                    <summary>已有企业配对码</summary>
+                    <p id="ai-voice-pair-guide" class="fb-text-gray u-fs-13"></p>
+                    <div class="fb-form-group">
+                        <label for="ai-voice-code">企业一次性配对码</label>
+                        <input id="ai-voice-code" type="password" maxlength="64" autocomplete="off">
+                    </div>
+                    <div class="fb-form-group">
+                        <label for="ai-voice-license">公司授权码</label>
+                        <input id="ai-voice-license" type="password" maxlength="128" autocomplete="off">
+                    </div>
+                    <button id="ai-voice-pair" type="button" class="fb-btn fb-btn-primary" disabled>连接企业会话</button>
+                    <div id="ai-voice-pair-status" class="u-fs-13" role="status"></div>
+                </details>
+            </div>
+        </div>
+    </section>
+    <!-- mcp-voice:end -->
+
+    <details class="fb-disclosure" id="ai-custom-service">
+        <summary>自定义服务地址</summary>
+        <div class="fb-card-body fb-panel-body">
+            <form id="ai-mcp-form" class="fb-form">
+                <div class="fb-form-group">
+                    <label for="ai-mcp-url">MCP 云端 HTTPS 地址</label>
+                    <input id="ai-mcp-url" type="url" placeholder="https://ca.fastbee.cn" required>
+                    <small class="fb-text-gray">默认无需修改；私有部署时请同时使用配套的在线助手地址。变更地址后需要重新配对。</small>
+                </div>
+                <div class="device-form-actions">
+                    <button id="ai-save-mcp" type="submit" class="fb-btn fb-btn-primary fb-btn-action fb-btn-action-wide">保存服务地址</button>
+                </div>
+            </form>
+            <div id="ai-config-status" class="fb-text-gray u-mt-15" role="status"></div>
+        </div>
+    </details>
+</div>

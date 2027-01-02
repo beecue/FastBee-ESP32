@@ -11,6 +11,9 @@
 #include <Arduino.h>
 #include <functional>
 #include "core/FeatureOwnerLifetime.h"
+#if FASTBEE_ENABLE_WIFI_CSI || FASTBEE_ENABLE_ESP_NOW
+#include <atomic>
+#endif
 
 // 前向声明
 class AsyncWebServer;
@@ -162,6 +165,10 @@ public:
      * @return 是否正在进行OTA
      */
     bool isOTAInProgress() const;
+#if FASTBEE_ENABLE_WIFI_CSI || FASTBEE_ENABLE_ESP_NOW
+    // 额外计入正在准入的写入会话和 URL 任务，保留 isOTAInProgress 的原有含义。
+    bool busyForWifiTrial() const;
+#endif
     
     /**
      * @brief 获取已上传的大小
@@ -198,7 +205,12 @@ private:
     static const uint32_t OTA_MIN_FREE_DRAM = 20480;
 
     // 成员变量
+#if FASTBEE_ENABLE_WIFI_CSI || FASTBEE_ENABLE_ESP_NOW
+    // 无线试验准入会从另一任务读取，OTA 结束和超时回收路径不持有启动锁。
+    std::atomic<bool> otaInProgress;
+#else
     bool otaInProgress;               ///< OTA是否进行中
+#endif
     bool otaUploadMode;               ///< 是否为 Web 上传型 OTA（区别于 URL 下载型）
     unsigned long otaStartTime;       ///< OTA开始时间
     unsigned long otaLastChunkTime;   ///< 上传型 OTA 最近一个分块到达时间

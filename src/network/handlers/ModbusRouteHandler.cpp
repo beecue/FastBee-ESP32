@@ -2,6 +2,7 @@
 #if FASTBEE_ENABLE_MODBUS
 
 #include "./network/handlers/ModbusRouteHandler.h"
+#include "network/handlers/DirectRequestRoutes.h"
 #include "core/MemoryBudget.h"
 #include "./network/handlers/HandlerUtils.h"
 #include "./network/WebHandlerContext.h"
@@ -375,79 +376,58 @@ void ModbusRouteHandler::dispatchRelayRequest(AsyncWebServerRequest* request,
 // 璺敱娉ㄥ唽
 // ============================================================================
 
-void ModbusRouteHandler::setupRoutes(AsyncWebServer* server) {
+void ModbusRouteHandler::setupRoutes(AsyncWebServer* web) {
+#if FASTBEE_COMPACT_HTTP_ROUTES
+    using RouteOwner = std::remove_pointer_t<decltype(this)>;
+    FastBee::DirectRequestRoutes registrations{web, this};
+    auto* server = &registrations;
+#else
+    auto* server = web;
+#endif
     // Modbus Master API
     server->on("/api/modbus/status", HTTP_GET,
-              [this](AsyncWebServerRequest* request) {
-        handleGetModbusStatus(request);
-    });
+              FASTBEE_DIRECT_REQUEST(handleGetModbusStatus(request)));
 
     server->on("/api/modbus/write", HTTP_POST,
-              [this](AsyncWebServerRequest* request) {
-        handleModbusWrite(request);
-    });
+              FASTBEE_DIRECT_REQUEST(handleModbusWrite(request)));
 
     // Modbus 閫氱敤鎺у埗 API锛堢嚎鍦堛€佸瘎瀛樺櫒璇诲啓锛岃澶囧弬鏁帮級
     server->on("/api/modbus/coil/control", HTTP_POST,
-              [this](AsyncWebServerRequest* request) {
-        dispatchRelayRequest(request, &ModbusRouteHandler::handleModbusCoilControl);
-    });
+              FASTBEE_DIRECT_REQUEST(dispatchRelayRequest(request, &ModbusRouteHandler::handleModbusCoilControl)));
 
     server->on("/api/modbus/coil/batch", HTTP_POST,
-              [this](AsyncWebServerRequest* request) {
-        dispatchRelayRequest(request, &ModbusRouteHandler::handleModbusCoilBatch);
-    });
+              FASTBEE_DIRECT_REQUEST(dispatchRelayRequest(request, &ModbusRouteHandler::handleModbusCoilBatch)));
 
     server->on("/api/modbus/coil/delay", HTTP_POST,
-              [this](AsyncWebServerRequest* request) {
-        dispatchRelayRequest(request, &ModbusRouteHandler::handleModbusCoilDelay);
-    });
+              FASTBEE_DIRECT_REQUEST(dispatchRelayRequest(request, &ModbusRouteHandler::handleModbusCoilDelay)));
 
     server->on("/api/modbus/coil/status", HTTP_GET,
-              [this](AsyncWebServerRequest* request) {
-        dispatchRelayRequest(request, &ModbusRouteHandler::handleModbusCoilStatus);
-    });
+              FASTBEE_DIRECT_REQUEST(dispatchRelayRequest(request, &ModbusRouteHandler::handleModbusCoilStatus)));
 
     server->on("/api/modbus/device/address", HTTP_POST,
-              [this](AsyncWebServerRequest* request) {
-        handleModbusDeviceAddress(request);
-    });
+              FASTBEE_DIRECT_REQUEST(handleModbusDeviceAddress(request)));
 
     server->on("/api/modbus/device/baudrate", HTTP_POST,
-              [this](AsyncWebServerRequest* request) {
-        handleModbusDeviceBaudrate(request);
-    });
+              FASTBEE_DIRECT_REQUEST(handleModbusDeviceBaudrate(request)));
 
     server->on("/api/modbus/device/inputs", HTTP_GET,
-              [this](AsyncWebServerRequest* request) {
-        handleModbusDiscreteInputs(request);
-    });
+              FASTBEE_DIRECT_REQUEST(handleModbusDiscreteInputs(request)));
 
     // Modbus 閫氱敤瀵勫瓨鍣ㄨ鍐?API
     server->on("/api/modbus/register/read", HTTP_GET,
-              [this](AsyncWebServerRequest* request) {
-        handleModbusRegisterRead(request);
-    });
+              FASTBEE_DIRECT_REQUEST(handleModbusRegisterRead(request)));
 
     server->on("/api/modbus/register/write", HTTP_POST,
-              [this](AsyncWebServerRequest* request) {
-        handleModbusRegisterWrite(request);
-    });
+              FASTBEE_DIRECT_REQUEST(handleModbusRegisterWrite(request)));
 
     server->on("/api/modbus/register/batch-write", HTTP_POST,
-              [this](AsyncWebServerRequest* request) {
-        handleModbusRegisterBatchWrite(request);
-    });
+              FASTBEE_DIRECT_REQUEST(handleModbusRegisterBatchWrite(request)));
 
     // Modbus 鐢垫満鎺у埗 API
     server->on("/api/modbus/motor/control", HTTP_POST,
-              [this](AsyncWebServerRequest* request) {
-        handleModbusMotorControl(request);
-    });
+              FASTBEE_DIRECT_REQUEST(handleModbusMotorControl(request)));
     server->on("/api/modbus/motor/state", HTTP_GET,
-              [this](AsyncWebServerRequest* request) {
-        handleModbusMotorControl(request);
-    });
+              FASTBEE_DIRECT_REQUEST(handleModbusMotorControl(request)));
 }
 
 // ============================================================================
@@ -469,7 +449,11 @@ void ModbusRouteHandler::handleGetModbusStatus(AsyncWebServerRequest* request) {
         return;
     }
 
+#if FASTBEE_MODBUS_SLAVE_ENABLE
+    auto modbusLease = pm->acquireModbusHandlerInternal(pdMS_TO_TICKS(2000), true);
+#else
     auto modbusLease = pm->acquireModbusHandler(pdMS_TO_TICKS(2000));
+#endif
     ModbusHandler* modbus = modbusLease.get();
 
     // 鍐呭瓨妫€鏌ワ細Modbus 鐘舵€佸搷搴斿彲鑳藉寘鍚ぇ閲忎换鍔℃暟鎹?
@@ -486,9 +470,15 @@ void ModbusRouteHandler::handleGetModbusStatus(AsyncWebServerRequest* request) {
 
     if (!modbus) {
         // Modbus 鏈垵濮嬪寲鏃惰繑鍥炵┖鐘舵€佽€岄潪 404
+#if FASTBEE_MODBUS_SLAVE_ENABLE
+        FastBee::setFixedJsonField(data, "mode", "unknown");
+        FastBee::setFixedJsonField(data, "workMode", 0);
+        FastBee::setFixedJsonField(data, "status", pm->modbusUnavailableReason());
+#else
         FastBee::setFixedJsonField(data, "mode", "master");
         FastBee::setFixedJsonField(data, "workMode", 1);
         FastBee::setFixedJsonField(data, "status", "stopped");
+#endif
         FastBee::setFixedJsonField(data, "taskCount", 0);
         // 鍒濆鍖栫粺璁″瓧娈典负0
         FastBee::setFixedJsonField(data, "totalPolls", 0);
@@ -496,7 +486,11 @@ void ModbusRouteHandler::handleGetModbusStatus(AsyncWebServerRequest* request) {
         FastBee::setFixedJsonField(data, "failedPolls", 0);
         FastBee::setFixedJsonField(data, "timeoutPolls", 0);
         data["tasks"].to<JsonArray>();
+#if FASTBEE_MODBUS_SLAVE_ENABLE
+        FastBee::setFixedJsonField(health, "riskLevel", "unknown");
+#else
         FastBee::setFixedJsonField(health, "riskLevel", "low");
+#endif
         FastBee::setFixedJsonField(health, "enabledTaskCount", 0);
         FastBee::setFixedJsonField(health, "minPollInterval", 0);
         FastBee::setFixedJsonField(health, "maxPollInterval", 0);
@@ -642,7 +636,12 @@ void ModbusRouteHandler::handleGetModbusStatus(AsyncWebServerRequest* request) {
                 }
             }
         } else {
+#if FASTBEE_MODBUS_SLAVE_ENABLE
+            modbus->appendSlaveStatus(data["slave"].to<JsonObject>());
+            FastBee::setFixedJsonField(health, "riskLevel", modbus->isRunning() ? "low" : "high");
+#else
             FastBee::setFixedJsonField(health, "riskLevel", "low");
+#endif
             FastBee::setFixedJsonField(health, "enabledTaskCount", 0);
             FastBee::setFixedJsonField(health, "minPollInterval", 0);
             FastBee::setFixedJsonField(health, "maxPollInterval", 0);

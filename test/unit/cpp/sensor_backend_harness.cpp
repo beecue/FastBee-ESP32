@@ -417,21 +417,21 @@ static void legacyFrameTests() {
     Wire.reset(TwoWire::Device::STREAM);
     std::unique_ptr<ISensorDriver> aht(registry.createDriver("AHT20"));
     assert(aht && aht->init(21, "{\"sda\":21,\"scl\":22}"));
-    Wire.stream = {0x08, 0x80, 0, 0x08, 0, 0};
+    Wire.stream = {0x08, 0x80, 0, 0x08, 0, 0, 0x51};
     assert(aht->read(reading) && reading.values[0] == 50 && reading.values[1] == 50);
-    Wire.stream[0] = 0x88;
+    Wire.stream[0] = 0x88; Wire.stream[6] = 0xbd;
     assert(!aht->read(reading) && !reading.success);
-    Wire.stream[0] = 0;
+    Wire.stream[0] = 0; Wire.stream[6] = 0x8b;
     assert(!aht->read(reading) && strstr(aht->getLastError(), "CALIBRATED"));
     aht->deinit();
     Wire.reset(TwoWire::Device::STREAM);
-    Wire.stream = {0x08, 0x80, 0x00, 0x08, 0x00, 0x00};
+    Wire.stream = {0x08, 0x80, 0x00, 0x08, 0x00, 0x00, 0x51};
     auto& cache = SensorDriverCache::instance();
     float temperature; String unit, error; uint32_t timestamp = 0;
     assert(cache.readChannel("aht-reset", "AHT20", 21, "{}", "temperature",
         temperature, unit, error, 1000, &timestamp));
     const unsigned calibrations = Wire.ahtCalibrations;
-    Wire.stream[0] = 0; // The physical sensor lost its calibrated status.
+    Wire.stream[0] = 0; Wire.stream[6] = 0x8b; // The physical sensor lost its calibrated status.
     sensorTestNow += 1000;
     assert(!cache.readChannel("aht-reset", "AHT20", 21, "{}", "temperature",
         temperature, unit, error, 1000, &timestamp));
@@ -439,6 +439,7 @@ static void legacyFrameTests() {
     assert(!cache.readChannel("aht-reset", "AHT20", 21, "{}", "humidity",
         temperature, unit, error, 1000, &timestamp));
     assert(Wire.ahtCalibrations == calibrations);
+    Wire.stream[6] = 0x51; // Next sample after recalibration has status 0x08.
     sensorTestNow += 1000;
     assert(cache.readChannel("aht-reset", "AHT20", 21, "{}", "temperature",
         temperature, unit, error, 1000, &timestamp));

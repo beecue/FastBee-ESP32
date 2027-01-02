@@ -19,14 +19,16 @@ const source = fs.readFileSync('web-src/modules/runtime/protocol/protocol-config
         const app = {
             _protocolConfig: { compact: true, modbusRtu: { enabled: true, master: {} } },
             _setValue(id, value) { field(id).value = String(value); },
+            _setText(id, value) { field(id).textContent = String(value); },
             _setCheckbox(id, value) { field(id).checked = value; },
             _loadUartPeripherals(id) { field('rtu-peripheral-id').value = id; },
             onModbusModeChange() {}, _loadModbusDevices() {}, _onTransferTypeChange() {},
             refreshMasterStatus() {}, _startMasterStatusRefresh() {}, applyDeveloperModeState() {},
             guardDeveloperModeAction: () => true, _getProtocolName: () => 'Modbus'
         };
-        const sandbox = { AppState: app, window: {}, console,
-            document: { getElementById: id => id === 'modbus-rtu-form' ? null : field(id) },
+        const sandbox = { AppState: app, window: {}, console, setTimeout, clearTimeout,
+            // A lookup must not create optional role fields or live status widgets.
+            document: { getElementById: id => fields.get(id) ?? null },
             Notification: { success() {}, warning(message) { throw Error(message); }, error(message) { throw Error(message); } },
             apiGet: async (url, params) => {
                 assert.equal(url, '/api/protocol/config');
@@ -36,6 +38,7 @@ const source = fs.readFileSync('web-src/modules/runtime/protocol/protocol-config
             },
             apiPost: async (url, data) => {
                 assert.equal(url, '/api/protocol/modbus-rtu/config');
+                assert.equal(data.modbusRtu_mode, 'master');
                 assert.equal(data.modbusRtu_peripheralId, stored.modbusRtu.peripheralId);
                 assert.equal(data.modbusRtu_dePin, String(pin === 255 ? -1 : pin));
                 writes++;

@@ -6,13 +6,23 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { CAPABILITY_MACROS, parseIni, resolveBuildFlagsFromIni,
-    resolveWebBuildContext } = require('./web-profile');
+const { ASSET_CAPABILITY_REQUIREMENTS, CAPABILITY_MACROS: baseMacros, capabilityRuleSatisfied,
+    parseIni, resolveBuildFlagsFromIni, resolveWebBuildContext } = require('./web-profile');
 
+const { macros: optionalMacros } = require('./optional-device-features');
+
+// Include custom build switches without adding them to the default Web capability fingerprint.
+for (const [name, macro] of Object.entries(optionalMacros)) {
+    if (Object.hasOwn(baseMacros, name) && baseMacros[name] !== macro) throw new Error('Inconsistent capability ' + name);
+}
+const products = require('./product-profiles');
+const CAPABILITY_MACROS = { ...baseMacros, ...optionalMacros, ...products.macros,
+    robotPreview: products.previewMacro, robotConsole: products.consoleMacro };
 const ROOT = path.resolve(__dirname, '..');
 const OUTPUT = 'docs/generated-build-capabilities.md';
 const MARKER = '<!-- generated: scripts/generate-build-capabilities.js; do not edit tables -->';
-const SOURCES = ['platformio.ini', 'scripts/web-profile.js', 'scripts/generate-build-capabilities.js'];
+const SOURCES = ['platformio.ini', 'scripts/web-profile.js', 'scripts/optional-device-features.js',
+    'scripts/product-profiles.js', 'scripts/generate-build-capabilities.js'];
 const normalize = (text) => String(text).replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
 const hash = (text) => crypto.createHash('sha256').update(normalize(text), 'utf8').digest('hex');
 
@@ -70,6 +80,7 @@ function render(report) {
         '刷新：node scripts/generate-build-capabilities.js --write；只读校验：node scripts/generate-build-capabilities.js --check。',
         '现有 validate-build-matrix.js / Host static 同时检查本表是否过期。运行时 features.json、预算、依赖、初始化和设备接线不参与本表生成。', '',
         '## 构建环境', '',
+        '**esp32s3-F4R0 仅供独立开发验证。** 其余十项为常规构建环境。串口遥测 `-ros` 候选是独立工程，不能使用本表判断兼容性。', '',
         'Flash/PSRAM 数字来自环境命名，不是设备探测；PlatformIO board 是构建定义，不是已验收的成品板修订。RGB 专用固件不在 canonical 表中。', '',
         '| 环境 | PlatformIO board | 命名 Flash MB | 命名 PSRAM MB | 分区文件 |',
         '| --- | --- | ---: | ---: | --- |'];
@@ -83,6 +94,28 @@ function render(report) {
     const labels = { included: '包含', excluded: '裁剪', 'not-declared': '未声明', 'implementation-missing': '未实现（宏已声明启用）' };
     for (const [key, macro] of Object.entries(CAPABILITY_MACROS)) {
         lines.push('| ' + cell(key + ' / ' + macro) + ' | ' + report.environments.map((env) => labels[env.capabilityStates[key]]).join(' | ') + ' |');
+    }
+    lines.push('', '## AI 助手能力语义', '',
+        '以下派生状态由上方构建宏与 Web 资产规则显式计算，不是独立构建宏。',
+        'FASTBEE_ENABLE_AI 显示“未声明”不得读作设备没有 AI 助手：该宏在 FeatureFlags.h 的固件默认值为 0（不编译本地模型对话 job），',
+        '与 Web resolver 的按 false 处理一致。正式环境均关闭本地对话，设备配置中的 MCP 页签由 FASTBEE_ENABLE_MCP_CONFIG 承载，unified_flags 已对全部正式环境显式声明 =1。',
+        '旧 AI 工作台菜单和页面不再发布；MCP 分片与运行时只按 mcpConfigBridge 发布。出厂 device.json 的 ai 子对象预置在线助手地址与 MCP 基地址。', '',
+        '| 派生能力 | ' + report.environments.map((env) => cell(env.environment)).join(' | ') + ' |',
+        '| --- | ' + report.environments.map(() => '---').join(' | ') + ' |');
+    const mcpAssetNames = ['pages/fragments/device-mcp.html', 'js/modules/device-mcp.js'];
+    const mcpAssetContext = (env) => ({ compiledCapabilities: Object.fromEntries(
+        Object.entries(env.capabilityStates).map(([key, state]) => [key, state === 'included'])) });
+    const derivedRows = [
+        ['设备配置 MCP 页签与配置桥（mcpConfigBridge）',
+            (env) => env.capabilityStates.mcpConfigBridge === 'included'],
+        ['MCP 配置资产（' + mcpAssetNames.join('、') + '，按 Web 资产规则解析）',
+            (env) => mcpAssetNames.every((asset) =>
+                capabilityRuleSatisfied(ASSET_CAPABILITY_REQUIREMENTS[asset] || [], mcpAssetContext(env)))],
+        ['本地模型对话 job（FASTBEE_ENABLE_AI 编译值，未声明按固件默认 0）',
+            (env) => env.capabilityStates.aiAssistant === 'included']
+    ];
+    for (const [label, included] of derivedRows) {
+        lines.push('| ' + cell(label) + ' | ' + report.environments.map((env) => (included(env) ? '包含' : '不含')).join(' | ') + ' |');
     }
     lines.push('', '## 可重现来源', '',
         '以下是去 BOM、CRLF 归一为 LF 后的 UTF-8 文本 SHA256，避免 Git 换行策略导致误报；不是镜像或原始字节 SHA256。没有时间戳、绝对路径或设备信息。', '',

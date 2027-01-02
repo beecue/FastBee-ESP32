@@ -47,6 +47,64 @@ def scalar_draft(source, expected):
     return transformed
 
 
+def with_current_action_admission(source):
+    # Apply only the reviewed admission change to each frozen preflight.
+    # Differential tests still compare every writer and all emitted fields.
+    previous = '''        if (action.actionType > 39 || action.actionType == 20) {
+            addIssue("INVALID_ACTION_TYPE", "error", path + ".actionType",
+                     "actionType must be 0-39 and cannot use reserved slot 20");
+            continue;
+        }'''
+    current = '''        if (action.actionType > FastBee::COMPILED_RULE_ACTION_MAX || action.actionType == 20) {
+            addIssue("INVALID_ACTION_TYPE", "error", path + ".actionType",
+                     "Action is not compiled into this firmware or uses reserved slot 20");
+            continue;
+        }
+#if FASTBEE_ENABLE_AUDIO
+        if (FastBee::isAudioRuleAction(action.actionType)) {
+            if (!action.targetPeriphId.isEmpty())
+                addIssue("AUDIO_TARGET_NOT_ALLOWED", "error", path + ".targetPeriphId",
+                         "Board audio actions do not use a peripheral target");
+            if (candidate.allowPanelControl)
+                addIssue("PANEL_ACTION_NOT_ALLOWED", "error", path,
+                         "Audio actions are not panel-control actions");
+        }
+#endif'''
+    if source.count(previous) != 1:
+        raise AssertionError("Frozen action admission changed")
+    source = source.replace(previous, current)
+    # Pin the camera-only checks separately. Both frozen oracles keep their
+    # original response assignments and still reject any other route drift.
+    camera_checks = (
+        ('    if (candidate.id.length() > FastBee::ResourceProfile::MAX_RULE_ID_LEN) {',
+         '''#if FASTBEE_ENABLE_CAMERA
+    if (FastBee::Camera::eventPrefix(candidate.id.c_str()))
+        addIssue("CONFIG_CAMERA_EVENT_RESERVED", "error", "rule.id", "Camera event IDs are reserved");
+#endif'''),
+        ('        if (trigger.triggerType == 4) {',
+         '''#if FASTBEE_ENABLE_CAMERA
+        // The reserved prefix also needs validation on non-event triggers.
+        if (FastBee::Camera::eventPrefix(trigger.eventId.c_str())) {
+            if (const char* issue = FastBee::PeriphExecConfig::validateCameraSource(trigger.triggerType,
+                    trigger.eventId.c_str(), trigger.triggerPeriphId.c_str(), trigger.compareValue.c_str(),
+                    trigger.operatorType, true))
+                addIssue(issue, "error", path + ".eventId", "Current camera event binding required");
+        } else
+#endif'''),
+        ('        if (action.actionType == 21 && action.targetPeriphId.isEmpty()) {',
+         '''#if FASTBEE_ENABLE_CAMERA
+        if (FastBee::PeriphExecConfig::cameraTarget(action.actionType, action.targetPeriphId.c_str(),
+                action.actionValue.c_str(), action.useReceivedValue))
+            addIssue("CONFIG_CAMERA_EVENT_RESERVED", "error", path + ".targetPeriphId", "Camera event IDs are reserved");
+#endif'''),
+    )
+    for anchor, block in camera_checks:
+        if source.count(anchor) != 1:
+            raise AssertionError("Frozen camera admission anchor changed: " + anchor)
+        source = source.replace(anchor, block + "\n" + anchor)
+    return source
+
+
 def shared_route_draft(source):
     # A quoted semicolon is part of the RHS, not its statement terminator.
     source = re.sub(r'\b(ruleDoc|response|result|doc)\["([^"\n]+)"\][ \t]*=\s*'
@@ -63,6 +121,25 @@ def shared_route_draft(source):
             variable + r'\.targetPeriphId\);[\s\S]*?        FastBee::setFixedJsonField\(' +
             target + r', "execMode", ' + variable + r'\.execMode\);')
         source = re.sub(pattern, "        writeRuleActionFields(" + target + ", " + variable + ");", source)
+    # Keep the independent oracle intact. Only literal suffix/message calls
+    # move into the helper, never the dynamically composed diagnostics.
+    if source.startswith("void PeriphExecRouteHandler::handlePreflightRuleJson("):
+        anchor = '    PeripheralManager& peripherals = PeripheralManager::getInstance();'
+        helper = '''    // Keep both String temporaries in the same full expression as the original
+    // call. The JSON writer must still receive Strings, including on allocation failure.
+    auto addFieldIssue = [&](const char* code, const char* severity, const String& path,
+                             const char* suffix, const char* message,
+                             uint8_t issueRisk = 0) __attribute__((noinline)) {
+        addIssue(code, severity, path + suffix, message, issueRisk);
+    };
+
+'''
+        source, count = re.subn(
+            r'addIssue\(("[A-Z_]+"|issue|error|valueError), ("error"|"warning"), path \+ ("\.\w+"),(?=\s*")',
+            r'addFieldIssue(\1, \2, path, \3,', source)
+        if count != 29 or source.count(anchor) != 1:
+            raise AssertionError("Reviewed preflight field diagnostics changed")
+        source = source.replace(anchor, helper + anchor)
     return source
 
 
@@ -123,6 +200,7 @@ class PeriphExecFixedJsonTests(unittest.TestCase):
         source = source_path.read_text(encoding="utf-8")
         oracle = oracle_path.read_text(encoding="utf-8")
         old = [definition(oracle, signature) for signature in SIGNATURES]
+        old[1] = with_current_action_admission(old[1])
         draft = [shared_route_draft(scalar_draft(function, count)) for function, count in zip(old, (26, 13, 22))]
         current = [definition(source, signature) for signature in SIGNATURES]
         for actual, baseline, proposed in zip(current, old, draft):

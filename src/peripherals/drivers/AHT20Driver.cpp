@@ -2,6 +2,7 @@
 #if FASTBEE_ENABLE_SENSOR_DRIVER
 
 #include "core/DriverRegistry.h"
+#include "peripherals/drivers/SensorCrc8.h"
 #include "core/interfaces/ISensorDriver.h"
 #include "peripherals/drivers/I2CSensorBus.h"
 
@@ -37,7 +38,11 @@ public:
         JsonDocument doc;
         if (!_bus.open(this, getName(), params, doc)) return false;
         const uint8_t initialize[] = {0xBE, 0x08, 0x00};
-        _ready = _bus.write(initialize, sizeof(initialize));
+        if (!_bus.write(initialize, sizeof(initialize))) {
+            _bus.close();
+            return false;
+        }
+        _ready = true;
         delay(10);
         return _ready;
     }
@@ -48,8 +53,10 @@ public:
         const uint8_t trigger[] = {0xAC, 0x33, 0x00};
         if (!_bus.write(trigger, sizeof(trigger))) return false;
         delay(80);
-        uint8_t data[6];
+        uint8_t data[7];
         if (!_bus.read(data, sizeof(data))) return false;
+        // Validate status as well as payload before deciding to recalibrate.
+        if (FastBee::sensorCrc8(data, 6) != data[6]) return _bus.fail("AHT20_CRC_FAILED");
         if (data[0] & 0x80) return _bus.fail("AHT20_CONVERSION_NOT_READY");
         if (!(data[0] & 0x08)) return _bus.fail("AHT20_NOT_CALIBRATED");
         uint32_t rawHum = (static_cast<uint32_t>(data[1]) << 12) |

@@ -14,3 +14,10 @@ class WebPrivatePropertiesTests(unittest.TestCase):
         result = subprocess.run(['node', 'test/unit/test_web_private_properties.cjs', '--env=esp32s3-F8R0'],
             cwd=ROOT, env=environment, capture_output=True, text=True, encoding='utf-8', timeout=180)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_published_panel_contracts(self):
+        for script in ('test_web_remote_panels', 'test_modbus_panel_render', 'test_periph_select_options'):
+            with self.subTest(script=script):
+                result = subprocess.run(['node', f'test/unit/{script}.cjs'], cwd=ROOT,
+                    capture_output=True, text=True, encoding='utf-8', timeout=90)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

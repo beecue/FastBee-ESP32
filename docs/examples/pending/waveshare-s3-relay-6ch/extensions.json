@@ -1,0 +1,120 @@
+{
+  "schemaVersion": 1,
+  "boardId": "waveshare-s3-relay-6ch",
+  "deploymentAllowed": false,
+  "extensions": [
+    {
+      "id": "sensor",
+      "title": "温湿度只读任务模板",
+      "features": [
+        "modbus"
+      ],
+      "select": {
+        "tasks": [
+          0
+        ]
+      },
+      "limits": "仅引用 master.tasks，不使用 devices 中的旧传感器占位。站 1、FC03、寄存器 0/1 及倍率 0.1 须先核对厂家资料。"
+    },
+    {
+      "id": "ch1",
+      "title": "继电器 CH1",
+      "features": [],
+      "select": {
+        "peripherals": [
+          "relay1"
+        ],
+        "rules": [
+          "platform_relay1"
+        ]
+      },
+      "limits": "GPIO1 仅供接线复核，初值 0 不等于触点断开。需隔离负载、确认极性与上电安全。"
+    },
+    {
+      "id": "ch2",
+      "title": "继电器 CH2",
+      "features": [],
+      "select": {
+        "peripherals": [
+          "relay2"
+        ],
+        "rules": [
+          "platform_relay2"
+        ]
+      },
+      "limits": "GPIO2 仅供接线复核，初值 0 不等于触点断开。需隔离负载、确认极性与上电安全。"
+    },
+    {
+      "id": "ch3",
+      "title": "继电器 CH3",
+      "features": [],
+      "select": {
+        "peripherals": [
+          "relay3"
+        ],
+        "rules": [
+          "platform_relay3"
+        ]
+      },
+      "limits": "GPIO41 仅供接线复核，初值 0 不等于触点断开。需隔离负载、确认极性与上电安全。"
+    },
+    {
+      "id": "ch4",
+      "title": "继电器 CH4",
+      "features": [],
+      "select": {
+        "peripherals": [
+          "relay4"
+        ],
+        "rules": [
+          "platform_relay4"
+        ]
+      },
+      "limits": "GPIO42 仅供接线复核，初值 0 不等于触点断开。需隔离负载、确认极性与上电安全。"
+    },
+    {
+      "id": "ch5",
+      "title": "继电器 CH5",
+      "features": [],
+      "select": {
+        "peripherals": [
+          "relay5"
+        ],
+        "rules": [
+          "platform_relay5"
+        ]
+      },
+      "limits": "GPIO45 仅供接线复核，初值 0 不等于触点断开。需隔离负载、确认极性与上电安全。"
+    },
+    {
+      "id": "ch6",
+      "title": "继电器 CH6",
+      "features": [],
+      "select": {
+        "peripherals": [
+          "relay6"
+        ],
+        "rules": [
+          "platform_relay6"
+        ]
+      },
+      "limits": "GPIO46 仅供接线复核，初值 0 不等于触点断开。需隔离负载、确认极性与上电安全。"
+    },
+    {
+      "id": "rgb",
+      "title": "板载 RGB",
+      "features": [
+        "neopixel"
+      ],
+      "select": {
+        "peripherals": [
+          "rgb"
+        ],
+        "rules": [
+          "platform_rgb"
+        ]
+      },
+      "limits": "GPIO38 单灯、亮度 64。初始化可能产生输出，平台控制另需授权。"
+    }
+  ]
+}

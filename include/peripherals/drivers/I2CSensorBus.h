@@ -57,10 +57,28 @@ public:
         const int scl = doc["scl"] | defaultScl;
         const uint32_t frequency = doc["frequency"] |
             (activeFrequency ? activeFrequency : 100000UL);
+        return acquire(owner, static_cast<uint8_t>(address), sda, scl, frequency);
+    }
+
+#if FASTBEE_ENABLE_ROBOT_BATTERY && FASTBEE_ENABLE_I2C_SENSORS
+    bool openManaged(const void* owner, const char* driver, uint8_t address,
+                     uint8_t sda, uint8_t scl, uint32_t frequency) {
+        I2CBusLock admissionLock(0);
+        if (!admissionLock.locked()) return fail("SENSOR_I2C_BUSY");
+        if (!close()) return false;
+        const auto* meta = sensorDriverMetadata(driver);
+        if (!meta || address > 127 || !meta->supportsAddress(address)) return fail("SENSOR_ADDRESS_INVALID");
+        return acquire(owner, address, sda, scl, frequency);
+    }
+#endif
+
+private:
+    bool acquire(const void* owner, uint8_t address, int sda, int scl, uint32_t frequency) {
         if (sda < 0 || sda > 48 || scl < 0 || scl > 48 || sda == scl) {
             return fail("SENSOR_I2C_PINS_INVALID");
         }
         if (frequency != 100000 && frequency != 400000) return fail("SENSOR_I2C_FREQUENCY_INVALID");
+        auto& manager = I2CBusManager::instance();
         String error;
         if (!manager.acquire(owner, sda, scl, frequency, error, ResourceConsumerRole::Sensor)) return fail(error.c_str());
         _owner = owner;
@@ -75,6 +93,7 @@ public:
         return true;
     }
 
+public:
     bool close() {
         if (_owner && !I2CBusManager::instance().release(_owner, 100)) {
             return fail("SENSOR_I2C_BUSY");

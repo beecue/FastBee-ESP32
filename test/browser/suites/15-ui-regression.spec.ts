@@ -52,6 +52,699 @@ async function isRuntimeModbusReady(page: import('@playwright/test').Page): Prom
   return page.evaluate(() => (window as any).AppState?._featureActive?.modbus === true);
 }
 
+test('WEB-UX-ROBOT-002: 定制包控制台与外设绑定按能力加载，预检不写入', async ({page}, info) => {
+  test.skip(info.project.name !== 'offline-ui', '只拦截本机离线服务');
+  const manifest = await (await page.request.get('/web-resource-manifest.json')).json();
+  const compiled = manifest.compiledCapabilities;
+  test.skip(!compiled.robotConsole, '只测带操作台的定制资源');
+  const calls: string[] = [];
+  const writes: any[] = [];
+  const config = {revision: 0,
+    ...(compiled.chassis && {drive: {model: 'none', wheels: [], diameterMm: 0, trackMm: 0, maxSpeedMps: 0}}),
+    ...(compiled.microRos && {ros: {transport: 'udp', host: '', port: 8888, namespace: '/', domain: 0, node: 'fastbee', mappings: []}})};
+  const axes = {version: 1, revision: 7, maxAxes: 2, closedLoop: !!compiled.motorClosedLoop,
+    ...(compiled.dcMotor && {motors: []}), ...(compiled.pcnt && {encoders: []}), ...(compiled.pidControl && {pids: []})};
+  await page.route('**/api/robot/**', async route => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.split('/').pop()!;
+    calls.push(path);
+    if (req.method() === 'POST') writes.push(req.postDataJSON());
+    const data = path === 'axes' ? axes : path === 'config' ? config : {
+      deviceId: 'bench-id', owner: 'none', enabled: false, available: false, canAcquire: false,
+      reason: 'ROBOT_DISABLED', capabilities: {chassis: !!compiled.chassis, drive: !!compiled.dcMotor,
+        microRos: !!compiled.microRos, udp: !!compiled.microRosUdp, maxWheels: 2},
+      revision: 0, rosEnabled: false, agent: {state: 'stopped', tx: 0, rx: 0}
+    };
+    await route.fulfill({json: {success: true, data}});
+  });
+  await page.setViewportSize({width: 360, height: 780});
+  await page.goto('/?page=robot');
+  await expect(page.locator('#rb-name')).toContainText('bench-id');
+  await expect(page.locator('#rb-acquire')).toHaveCount(compiled.chassis ? 1 : 0);
+  await expect(page.locator('#rb-agent')).toHaveCount(compiled.microRos ? 1 : 0);
+  expect(writes).toHaveLength(0);
+  await page.evaluate(() => (window as any).AppState.changePage('peripheral'));
+  const panel = page.locator('#robot-axes');
+  if (compiled.dcMotor || compiled.pcnt || compiled.pidControl) {
+    await panel.locator('summary').click();
+    await expect(panel.locator('[role=status]')).toContainText('已读取绑定');
+    await panel.getByRole('button', {name: '预检', exact: true}).click();
+    await expect(panel.locator('[role=status]')).toContainText('预检通过');
+    expect(writes).toHaveLength(1);
+    expect(writes[0]).toMatchObject({revision: 7, dryRun: true});
+    expect(writes[0]).not.toHaveProperty('maxAxes');
+    expect(writes[0]).not.toHaveProperty('closedLoop');
+  } else {
+    await expect(panel).toHaveCount(0);
+    expect(calls).not.toContain('axes');
+  }
+  expect(calls).not.toContain('control');
+});
+
+test('WEB-UX-ROBOT-001: 机器人预览按固件裁剪，直达后只读，离页清理', async ({ page }, info) => {
+  test.skip(info.project.name !== 'offline-ui', '仅用于离线发布资源');
+  const manifest = await (await page.request.get('/web-resource-manifest.json')).json();
+  const compiled = manifest.compiledCapabilities.robotPreview === true;
+  test.skip(manifest.compiledCapabilities.robotConsole === true, '操作台另由 58-robot-console 覆盖');
+  const requests: string[] = [];
+  const pages: string[] = [];
+  page.on('request', request => {
+    const path = new URL(request.url()).pathname;
+    if (path === '/pages/robot.html') pages.push(path);
+    if (/^\/api\/(robot|micro[-_]?ros|motion|motor)(\/|$)/i.test(path)) requests.push(path);
+  });
+  await page.setViewportSize({ width: 360, height: 780 });
+  await page.goto('/?page=robot');
+  await page.waitForFunction(() => (window as any).__fastbeeBootReady === true);
+  const menu = page.locator('[data-page="robot"]');
+  const panel = page.locator('#robot-page');
+  await expect(menu).toHaveCount(compiled ? 1 : 0);
+  if (compiled) {
+    await expect(panel).toBeVisible();
+    await expect(panel).toContainText('只读预览');
+    await expect(panel).toContainText('运动状态未知');
+    await expect(panel.locator('button, input, form, [data-action]')).toHaveCount(0);
+    expect(await panel.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+    expect(pages).toHaveLength(1);
+    await page.evaluate(async () => (window as any).AppState.changePage('dashboard'));
+  }
+  // 裁剪镜像须自行保留已挂载的仪表盘，测试不能替它恢复导航。
+  await expect(page.locator('#dashboard-page')).toBeVisible();
+  await expect(panel).toHaveCount(0);
+  if (compiled) {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await menu.click();
+    await expect(panel).toBeVisible();
+    await expect(page.locator('#page-title')).toHaveText('机器人');
+  } else {
+    expect(pages).toEqual([]);
+  }
+  expect(requests).toEqual([]);
+});
+
+test.describe('WEB-UX-WIFI-TOOLS: WiFi 安装工具', () => {
+  test.beforeEach(({}, info) => {
+    test.skip(info.project.name !== 'offline-ui', '只在离线发布资源上模拟网络状态');
+  });
+
+  async function mockStation(page: import('@playwright/test').Page) {
+    const station = {
+      deviceNetworkType: 0, connected: true, status: 'connected', mode: 'STA',
+      ssid: 'bench', macAddress: '02:00:00:00:00:01', connectedTime: 60, rssi: -60,
+    };
+    const samples: number[] = [];
+    let requests = 0;
+    await page.route(/\/api\/network\/status(?:\?|$)/, async route => {
+      requests++;
+      await route.fulfill({ json: { success: true, data: { ...station, rssi: samples.shift() ?? station.rssi } } });
+    });
+    return { station, samples, requests: () => requests };
+  }
+
+  test('比较两点，每轮六个读数，手动停止和隐藏后不再采集', async ({ authPage: page, navigateTo }) => {
+    const { samples, requests } = await mockStation(page);
+    await navigateTo('network');
+    await expect(page.locator('#wifi-ssid-display')).toHaveText('bench');
+    await page.locator('#wifi-diagnostics > summary').click();
+    await page.clock.install();
+    const button = page.locator('#wifi-measure');
+    const result = page.locator('#wifi-analysis');
+    async function measure(nextLabel: string) {
+      const before = requests();
+      await button.click();
+      await expect(button).toHaveText('停止');
+      // 分段推进，让真实 fetch 和请求队列在两个采样时刻之间完成。
+      await expect.poll(async () => {
+        await page.clock.fastForward(1000);
+        return button.textContent();
+      }, { intervals: [100], timeout: 12_000 }).toBe(nextLabel);
+      expect(requests() - before).toBe(6);
+    }
+    await measure('测 B 点');
+    await expect(result).toContainText(/A 点.*中位数 -60 dBm.*极差 0 dB/s);
+    samples.push(-70, -69, -62, -66, -66, -62);
+    await measure('重新测量');
+    await expect(result).toContainText(/A 点.*B 点.*中位数 -66 dBm.*极差 8 dB/s);
+    await expect(result).toContainText('A 点强 6 dB');
+    await page.locator('#wifi-status-panel').screenshot({ path: uiScreenshotPath('wifi-comparison.png') });
+
+    await button.click();
+    await expect(button).toHaveText('停止');
+    await button.click();
+    await expect(result).toContainText('已停止');
+    await expect(button).toHaveText('测 A 点');
+    await button.click();
+    await expect(button).toHaveText('停止');
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await expect(button).toHaveText('测 A 点');
+    await expect(result).toBeEmpty();
+    const stopped = requests();
+    await page.clock.fastForward(12_000);
+    expect(requests()).toBe(stopped);
+    await page.evaluate(() => {
+      Reflect.deleteProperty(document, 'hidden');
+      Reflect.deleteProperty(document, 'visibilityState');
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await button.click();
+    await expect(button).toHaveText('停止');
+    await navigateTo('dashboard');
+    await navigateTo('network');
+    await expect(button).toHaveText('测 A 点');
+    await expect(result).toBeEmpty();
+  });
+
+  test('AP、蜂窝、离线和占位 RSSI 不计入测量', async ({ authPage: page, navigateTo }) => {
+    const { station, requests } = await mockStation(page);
+    await navigateTo('network');
+    await expect(page.locator('#wifi-ssid-display')).toHaveText('bench');
+    await page.locator('#wifi-diagnostics > summary').click();
+    const button = page.locator('#wifi-measure');
+    const result = page.locator('#wifi-analysis');
+    await page.clock.install();
+    const original = { ...station };
+    for (const data of [{ mode: 'AP' }, { deviceNetworkType: 2 }, { connected: false }, { rssi: 0 }, { rssi: null }]) {
+      Object.assign(station, original, data);
+      const before = requests();
+      await button.click();
+      await page.clock.fastForward(5000);
+      await expect.poll(requests, { timeout: 10_000 }).toBe(before + 1);
+      await expect(result).toContainText('无法测量', { timeout: 10_000 });
+      await expect(button).toHaveText('测 A 点', { timeout: 10_000 });
+      await expect(result).not.toContainText('dBm');
+    }
+  });
+
+  test('覆盖图按需测量、重测、停止和离页清理', async ({ authPage: page, navigateTo }) => {
+    const { station, requests } = await mockStation(page);
+    await navigateTo('network');
+    await expect(page.locator('#wifi-ssid-display')).toHaveText('bench');
+    await page.locator('#wifi-diagnostics > summary').click();
+    const map = page.locator('#wifi-map');
+    const manifest = await (await page.request.get('/web-resource-manifest.json')).json();
+    const compiled = manifest.compiledCapabilities.wifiMap;
+    expect(typeof compiled).toBe('boolean');
+    if (process.env.FASTBEE_EXPECT_WIFI_MAP !== undefined)
+      expect(compiled).toBe(process.env.FASTBEE_EXPECT_WIFI_MAP === '1');
+    if (!compiled) {
+      await expect(map).toHaveCount(0);
+      return;
+    }
+    await page.setViewportSize({ width: 360, height: 800 });
+    await page.clock.install();
+    const points = map.locator('#wifi-points button');
+    const csv = map.locator('#wifi-map-csv');
+    const button = page.locator('#wifi-measure');
+    const before = requests();
+    await map.locator('summary').click();
+    await expect(points).toHaveCount(64);
+    await expect(csv).toBeDisabled();
+    await expect(points.last()).toHaveText('H8');
+    expect(await map.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    expect(requests()).toBe(before);
+    for (const [index, rssi] of [[0, -56], [63, -82], [0, -65]]) {
+      station.rssi = rssi;
+      const count = requests();
+      const position = points.nth(index);
+      await position.press('Enter');
+      await expect(button).toHaveText('停止');
+      await expect.poll(async () => {
+        await page.clock.fastForward(1000);
+        return position.textContent();
+      }, { intervals: [100], timeout: 15_000 }).toBe(String(rssi));
+      expect(requests() - count).toBe(6);
+      await expect(button).toHaveText('清空测点');
+    }
+    await expect(points.last()).toHaveText('-82');
+    await expect(points.nth(5)).toHaveText('A6');
+    await points.nth(2).click();
+    await button.click();
+    await page.clock.fastForward(8000);
+    await expect(points.nth(2)).toHaveText('A3');
+    await expect(points.first()).toHaveText('-65');
+    // Only completed numeric readings, with a remeasurement replacing the prior value.
+    const current = requests();
+    await page.evaluate(() => {
+      const revoke = URL.revokeObjectURL;
+      URL.revokeObjectURL = url => {
+        (window as any).lastRevokedCsv = url;
+        revoke.call(URL, url);
+      };
+    });
+    const downloaded = page.waitForEvent('download');
+    await csv.click();
+    const file = await downloaded;
+    expect(file.suggestedFilename()).toBe('wifi-map.csv');
+    let text = '';
+    for await (const chunk of await file.createReadStream()) text += chunk.toString();
+    expect(text).toBe('row,column,median_dBm,range_dB\r\n1,1,-65,0\r\n8,8,-82,0');
+    await page.clock.fastForward(1);
+    expect(await page.evaluate(() => (window as any).lastRevokedCsv)).toBe(file.url());
+    expect(requests()).toBe(current);
+    await map.screenshot({ path: uiScreenshotPath('wifi-map-mobile.png') });
+    await map.locator('summary').click();
+    await expect(points).toHaveCount(0);
+    await map.locator('summary').click();
+    await expect(points.last()).toHaveText('H8');
+    await expect(csv).toBeDisabled();
+    await points.last().click();
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await expect(points).toHaveCount(0);
+    await expect(csv).toBeDisabled();
+    await expect(button).toHaveText('测 A 点');
+    await expect(page.locator('#wifi-analysis')).toBeEmpty();
+  });
+
+  test('网络切换丢弃部分样本，停止时忽略在途响应', async ({ authPage: page, navigateTo }) => {
+    const { station } = await mockStation(page);
+    await navigateTo('network');
+    await expect(page.locator('#wifi-ssid-display')).toHaveText('bench');
+    await page.locator('#wifi-diagnostics > summary').click();
+    const button = page.locator('#wifi-measure');
+    const result = page.locator('#wifi-analysis');
+    await page.clock.install();
+    await button.click();
+    await expect(result).toContainText('1/6');
+    station.ssid = 'another';
+    await page.clock.fastForward(5000);
+    await expect(result).toContainText('无法测量');
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    await page.route('**/api/network/status', async route => {
+      await pending;
+      await route.fulfill({ json: { success: true, data: station } });
+    });
+    const started = page.waitForRequest('**/api/network/status');
+    await button.click();
+    await page.clock.fastForward(5000);
+    await started;
+    await button.click();
+    const done = page.waitForResponse('**/api/network/status');
+    release();
+    await done;
+    await page.clock.fastForward(6000);
+    await expect(result).toHaveText('已停止');
+  });
+
+  async function csiPage(page: import('@playwright/test').Page, navigateTo: (name: string) => Promise<void>,
+    reply: (action: string) => unknown, renewStatus = 200) {
+    await mockStation(page);
+    const posts: {action: string; id?: number; confirmed?: boolean}[] = [];
+    await page.route(/\/api\/network\/csi(?:\?|$)/, async route => {
+      const req = route.request();
+      expect(req.method()).toBe('POST');
+      expect(new URL(req.url()).search).toBe('');
+      expect(req.headers()['content-type']).toContain('application/json');
+      const body = req.postDataJSON();
+      posts.push(body);
+      await route.fulfill({ status: body.action === 'renew' ? renewStatus : 200, json: await reply(body.action) });
+    });
+    await navigateTo('network');
+    await expect(page.locator('#wifi-ssid-display')).toHaveText('bench');
+    await page.locator('#wifi-diagnostics > summary').click();
+    await page.evaluate(() => (window as any).__fbHookObserver?.disconnect());
+    const button = page.locator('#wifi-csi');
+    const result = page.locator('#wifi-csi-result');
+    await page.clock.install();
+    const start = async () => {
+      await button.click();
+      await expect(page.locator('#fb-confirm-ok')).toBeDisabled();
+      await page.locator('#fb-confirm-check').check();
+      await page.locator('#fb-confirm-ok').click();
+    };
+    return { posts, button, result, start, assist: page.locator('#wifi-csi-assist') };
+  }
+
+  const csiSample = { id: 857139, samples: 72, dropped: 0, gapMs: 325, remainingMs: 280000 };
+
+  test('WiFi CSI 功能配置区分用户选择、预算不足和按需准入，刷新不启动采集', async ({ authPage: page, navigateTo }) => {
+    test.skip(process.env.FASTBEE_EXPECT_WIFI_CSI !== '1', '定制 S3 的 CSI 入口');
+    const feature = {
+      key: 'wifiCsi', name: 'WiFi 感知（试验）', group: 'network', compiled: true,
+      userEnabled: false, active: false, budgetPassed: true, onDemand: true,
+      dependsOn: 'webServer', hwDep: 'S3-F16R8 连接自有 WiFi，需在网络页单独确认', flashKB: 96, ramB: 16384
+    };
+    let posts = 0;
+    await page.route('**/api/network/csi*', route => { posts++; return route.abort(); });
+    await page.route('**/api/features/status*', route => route.fulfill({ json: { success: true, data: { features: [
+      { key: 'webServer', name: 'Web 服务', group: 'network', compiled: true, userEnabled: true, active: true },
+      feature
+    ] } } }));
+    await navigateTo('features');
+    const row = page.locator('[data-feature-key="wifiCsi"]');
+    await expect(row).toContainText('用户未启用');
+    await expect(row).toContainText('网络页单独确认');
+    await expect(row.locator('[data-feature-resource="ram"]')).toHaveText('16.0KB');
+    await expect(row.locator('[data-feature-toggle]')).not.toBeChecked();
+    feature.userEnabled = true;
+    feature.budgetPassed = false;
+    await page.locator('#features-refresh-btn').click();
+    await expect(row).toContainText('内存预算不足');
+    feature.budgetPassed = feature.active = true;
+    await page.locator('#features-refresh-btn').click();
+    await expect(row).toContainText('已准入 · 按需使用');
+    await expect(row.locator('[data-feature-toggle]')).toBeChecked();
+    expect(posts).toBe(0);
+  });
+
+  test('WiFi CSI 默认裁剪，启用后须知情确认，仅单路续期，手动停止清空摘要', async ({ authPage: page, navigateTo }) => {
+    const states = ['starting', 'calibrating', 'insufficient', 'changed', 'quiet', 'stopping'];
+    const { posts, button, result, start, assist } = await csiPage(page, navigateTo, () => {
+      const state = states.shift();
+      const quality = state === 'starting' ? { samples: 0, gapMs: 0 } :
+        state === 'insufficient' ? { dropped: 1, reason: 'dropped' } : {};
+      return { success: true, data: { ...csiSample, ...quality, state } };
+    });
+    if (process.env.FASTBEE_EXPECT_WIFI_CSI !== '1') {
+      await expect(button).toHaveCount(0);
+      await expect(assist).toHaveCount(0);
+      await expect(result).toHaveCount(0);
+      expect(await page.evaluate(() => fetch('/js/modules/network.js').then(r => r.text()))).not.toContain('/api/network/csi');
+      expect(posts).toHaveLength(0);
+      return;
+    }
+    await page.setViewportSize({ width: 360, height: 800 });
+    await expect(assist).not.toBeChecked();
+    await assist.check();
+    await button.click();
+    await expect(assist).toBeDisabled();
+    await expect(page.locator('#fb-confirm-modal')).toContainText('空闲网络补样');
+    await expect(page.locator('#fb-confirm-modal')).toContainText('1.5 秒');
+    await expect(page.locator('#fb-confirm-modal')).toContainText(/空场校准.*知情同意/s);
+    await page.locator('#fb-confirm-modal [data-fbc-close]').first().click();
+    await expect(assist).toBeEnabled();
+    await expect(assist).not.toBeChecked();
+    await page.clock.fastForward(6000);
+    expect(posts).toHaveLength(0);
+    await start();
+    await expect(result).toContainText('等待开始');
+    expect(posts).toEqual([{ action: 'start', confirmed: true }]);
+    await page.clock.fastForward(1800);
+    expect(posts).toHaveLength(1);
+    for (const state of ['校准中', '样本不足', '活动变化', '未见明显变化']) {
+      await page.clock.fastForward(state === '校准中' ? 3200 : 5000);
+      await expect(result).toContainText(state);
+      if (state === '样本不足') await expect(result).toContainText(/存在无效或丢弃样本.*丢弃 1/);
+    }
+    expect(posts.slice(1)).toEqual(Array(4).fill({ action: 'renew', id: csiSample.id }));
+    await expect(result).toContainText('样本 72 · 丢弃 0 · 最大间隔 325 ms');
+    expect(await result.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await button.click();
+    await expect(result).toHaveText('本页已停止 · 设备清理中');
+    await expect.poll(() => posts.length).toBe(6);
+    expect(posts[5]).toEqual({ action: 'stop', id: csiSample.id });
+    await page.clock.fastForward(20000);
+    expect(posts).toHaveLength(6);
+  });
+
+  test('WiFi CSI 补样仅本次有效，慢续期单路等待，不追发', async ({ authPage: page, navigateTo }) => {
+    test.skip(process.env.FASTBEE_EXPECT_WIFI_CSI !== '1', '定制 S3 的 CSI 入口');
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    const { posts, button, result, start, assist } = await csiPage(page, navigateTo, async action => {
+      if (action === 'renew') await pending;
+      const state = action === 'start' ? 'calibrating' : action === 'stop' ? 'stopping' : 'quiet';
+      return { success: true, data: { ...csiSample, state } };
+    });
+    await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now() + 2000)));
+    // 在请求合并之前记录调用，防止多次续期被相同 POST 的去重掩盖。
+    await page.evaluate(() => {
+      const w = window as any, post = w.apiPostJson;
+      w.csiCalls = [];
+      w.apiPostJson = (url: string, body: any, timeout: number) => {
+        if (url === '/api/network/csi') w.csiCalls.push([body.action, timeout]);
+        return post(url, body, timeout);
+      };
+    });
+    const calls = () => page.evaluate(() => (window as any).csiCalls);
+    await assist.check();
+    await start();
+    await expect(result).toContainText('校准中');
+    await expect(assist).toBeDisabled();
+    await page.clock.runFor(1499);
+    expect(await calls()).toEqual([['start', 4000]]);
+    await page.clock.runFor(1);
+    await expect.poll(() => posts[1]).toEqual({ action: 'renew', id: csiSample.id });
+    await page.clock.runFor(1800);
+    expect(await calls()).toEqual([['start', 4000], ['renew', 4000]]);
+    release();
+    await expect(result).toContainText('未见明显变化');
+    await page.clock.runFor(1499);
+    expect(await calls()).toHaveLength(2);
+    await page.clock.runFor(1);
+    await expect.poll(() => posts[2]).toEqual({ action: 'renew', id: csiSample.id });
+    await button.click();
+    await expect(assist).toBeEnabled();
+    await expect(assist).not.toBeChecked();
+    await expect.poll(() => posts[3]).toEqual({ action: 'stop', id: csiSample.id });
+    await page.clock.fastForward(16000);
+    expect(await calls()).toHaveLength(4);
+  });
+
+  test('WiFi CSI 补样续期被限流时只停止一次，冷却后不自动重试', async ({ authPage: page, navigateTo }) => {
+    test.skip(process.env.FASTBEE_EXPECT_WIFI_CSI !== '1', '定制 S3 的 CSI 入口');
+    const { posts, result, start, assist } = await csiPage(page, navigateTo, action =>
+      action === 'renew' ? { success: false, error: '请求限流' } :
+        { success: true, data: { ...csiSample, state: action === 'start' ? 'calibrating' : 'stopping' } }, 429);
+    await assist.check();
+    await start();
+    await expect(result).toContainText('校准中');
+    await page.clock.fastForward(1500);
+    await expect(result).toContainText('请求限流');
+    await expect(assist).toBeEnabled();
+    await expect(assist).not.toBeChecked();
+    // stop 也经 Governor，允许等到 429 的冷却结束再发出。
+    await page.clock.fastForward(16000);
+    await expect.poll(() => posts[2]).toEqual({ action: 'stop', id: csiSample.id });
+    expect(posts.map(p => p.action)).toEqual(['start', 'renew', 'stop']);
+  });
+
+  test('WiFi CSI 补样遇轻度压力让回普通节拍，设备繁忙则停止', async ({ authPage: page, navigateTo }) => {
+    test.skip(process.env.FASTBEE_EXPECT_WIFI_CSI !== '1', '定制 S3 的 CSI 入口');
+    const { posts, result, start, assist } = await csiPage(page, navigateTo, action => ({
+      success: true, data: { ...csiSample, state: action === 'start' ? 'starting' : 'calibrating' }
+    }));
+    const pressure = (activeRank: number) => page.evaluate(rank => {
+      (window as any).apiGetGovernorState = () => ({
+        pressure: { activeRank: rank }, queueLength: 0, inflightWeight: 0, cooldownUntil: 0
+      });
+    }, activeRank);
+    await assist.check();
+    await start();
+    await expect(result).toContainText('等待开始');
+    await pressure(1);
+    await page.clock.fastForward(1500);
+    expect(posts).toHaveLength(1);
+    await page.clock.fastForward(3500);
+    await expect(result).toContainText('校准中');
+    await pressure(2);
+    await page.clock.fastForward(1500);
+    await expect(result).toContainText('设备忙');
+    await expect.poll(() => posts[2]).toEqual({ action: 'stop', id: csiSample.id });
+    await pressure(0);
+    await page.clock.fastForward(16000);
+    expect(posts.map(p => p.action)).toEqual(['start', 'renew', 'stop']);
+  });
+
+  test('WiFi CSI 只解释已知质量原因，选网先停采集', async ({ authPage: page, navigateTo }) => {
+    test.skip(process.env.FASTBEE_EXPECT_WIFI_CSI !== '1', '定制 S3 的 CSI 入口');
+    const reasons = ['no_samples', 'unsupported', 'unstable', 'gap', 'sparse', 'overrun', 'collecting', 'unknown-private-value'];
+    const { posts, result, start } = await csiPage(page, navigateTo, action => ({
+      success: true, data: { ...csiSample, state: action === 'stop' ? 'stopping' : 'insufficient',
+        windowMs: reasons.length === 1 ? 20000 : 10000, reason: reasons.shift(), samples: 0, gapMs: 10000 }
+    }));
+    let scans = 0;
+    await page.route('**/api/wifi/scan*', route => { scans++; return route.abort(); });
+    await start();
+    await expect(result).toContainText('本机链路暂无样本');
+    for (const text of ['20 MHz', '保持空场', '采样间隔过长', '有效样本太少', '错过统计窗口', '再观察 10 秒', '20 秒参考 · 样本不足 · 样本 0']) {
+      await page.clock.fastForward(5000);
+      await expect(result).toContainText(text);
+    }
+    await expect(result).not.toContainText('unknown-private-value');
+    await page.locator('#wifi-scan-btn').click();
+    await expect(result).toContainText('已停止感知');
+    await expect.poll(() => posts[posts.length - 1]?.action).toBe('stop');
+    await page.clock.fastForward(16000);
+    expect(posts).toHaveLength(9);
+    expect(scans).toBe(0);
+  });
+
+  test('WiFi CSI 隐页回收迟到的启动，断线和离页后不自动恢复', async ({ authPage: page, navigateTo }) => {
+    test.skip(process.env.FASTBEE_EXPECT_WIFI_CSI !== '1', '定制 S3 的 CSI 入口');
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    let id = 0;
+    const { posts, result, start, assist } = await csiPage(page, navigateTo, async action => {
+      if (action === 'start' && ++id === 1) await pending;
+      return { success: true, data: { ...csiSample, id, state: 'calibrating' } };
+    });
+    await assist.check();
+    await start();
+    await expect.poll(() => posts.length).toBe(1);
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    release();
+    await expect.poll(() => posts[1]).toEqual({ action: 'stop', id: 1 });
+    await page.evaluate(() => {
+      Reflect.deleteProperty(document, 'hidden');
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await page.clock.fastForward(6000);
+    await expect(result).toHaveText('本页已停止');
+    expect(posts).toHaveLength(2);
+    await expect(assist).not.toBeChecked();
+    await assist.check();
+    await start();
+    await expect(result).toContainText('校准中');
+    await page.evaluate(() => window.dispatchEvent(new Event('offline')));
+    await expect.poll(() => posts[3]).toEqual({ action: 'stop', id: 2 });
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await page.clock.fastForward(6000);
+    expect(posts).toHaveLength(4);
+    await expect(assist).not.toBeChecked();
+    await assist.check();
+    await start();
+    await expect(result).toContainText('校准中');
+    await navigateTo('dashboard');
+    await expect.poll(() => posts[5]).toEqual({ action: 'stop', id: 3 });
+    await navigateTo('network');
+    await page.clock.fastForward(16000);
+    expect(posts).toHaveLength(6);
+    await expect(result).toBeEmpty();
+    await expect(assist).toBeEnabled();
+    await expect(assist).not.toBeChecked();
+  });
+
+  test('WiFi CSI 拒绝、无效摘要、过期和旧会话均不得继续采集', async ({ authPage: page, navigateTo }) => {
+    test.skip(process.env.FASTBEE_EXPECT_WIFI_CSI !== '1', '定制 S3 的 CSI 入口');
+    const replies = [
+      { success: false, error: '未启用 WiFi 感知' },
+      { success: true, data: { ...csiSample, state: 'changed', samples: null } },
+      { success: true, data: { ...csiSample, state: 'calibrating', remainingMs: 2000 } },
+      { success: true, data: { ...csiSample, state: 'calibrating' } },
+      { success: true, data: { ...csiSample, state: 'changed', id: 99 } },
+    ];
+    const { posts, result, start } = await csiPage(page, navigateTo, action =>
+      action === 'stop' ? { success: true } : replies.shift());
+    await start();
+    await expect(result).toHaveText('未启用 WiFi 感知');
+    await start();
+    await expect(result).toContainText('摘要无效');
+    await expect.poll(() => posts[2]).toEqual({ action: 'stop', id: csiSample.id });
+    await start();
+    await expect(result).toContainText('校准中');
+    await page.clock.fastForward(3000);
+    await expect.poll(() => posts[4]).toEqual({ action: 'stop', id: csiSample.id });
+    await start();
+    await expect(result).toContainText('校准中');
+    await page.clock.fastForward(5000);
+    await expect(result).toContainText('感知不可用');
+    await expect.poll(() => posts[7]).toEqual({ action: 'stop', id: csiSample.id });
+    await page.clock.fastForward(20000);
+    expect(posts).toHaveLength(8);
+  });
+
+  test('WiFi CSI 续期超时停止，迟到的旧摘要不能覆盖重新确认的会话', async ({ authPage: page, navigateTo }) => {
+    test.skip(process.env.FASTBEE_EXPECT_WIFI_CSI !== '1', '定制 S3 的 CSI 入口');
+    let id = 0;
+    const { posts, result, start, assist } = await csiPage(page, navigateTo, action => {
+      if (action === 'start') id++;
+      return { success: true, data: { ...csiSample, id, state: 'calibrating' } };
+    });
+    // 模拟响应头已到、正文迟迟未完成。超时后才交付第一轮摘要。
+    await page.evaluate(() => {
+      const w = window as any;
+      const post = w.apiPostJson;
+      w.apiPostJson = (url: string, body: any, timeout: number) => {
+        if (url === '/api/network/csi' && body.action === 'renew' && body.id === 1) {
+          return new Promise(resolve => { w.finishRenew = resolve; });
+        }
+        return post(url, body, timeout);
+      };
+    });
+    await assist.check();
+    await start();
+    await expect(result).toContainText('校准中');
+    await page.clock.fastForward(1500);
+    await page.waitForFunction(() => !!(window as any).finishRenew);
+    await page.clock.fastForward(5000);
+    await expect(result).toContainText('超时');
+    await expect.poll(() => posts[1]).toEqual({ action: 'stop', id: 1 });
+    await expect(assist).not.toBeChecked();
+    await start();
+    await expect(result).toContainText('校准中');
+    await page.evaluate(data => (window as any).finishRenew({ success: true, data }),
+      { ...csiSample, state: 'changed', id: 1 });
+    await expect(result).toContainText('校准中');
+    await page.clock.fastForward(5000);
+    await expect.poll(() => posts[3]).toEqual({ action: 'renew', id: 2 });
+    await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
+    await expect.poll(() => posts[4]).toEqual({ action: 'stop', id: 2 });
+  });
+
+  test('手动扫描展示信道分布，窄屏可选网且 SSID 按文本显示', async ({ authPage: page, navigateTo }) => {
+    const ssid = 'test"><b>bench</b>';
+    let scans = 0;
+    await page.route(/\/api\/wifi\/scan(?:\?|$)/, async route => {
+      scans++;
+      await route.fulfill({ json: { success: true, count: 26, networks: [
+        { ssid, rssi: -42, channel: 6, encryption: 'wpa2' },
+        { ssid: 'other', rssi: -68, channel: 6, encryption: 'open' },
+        { ssid: 'third', rssi: -59, channel: 11, encryption: 'wpa3' },
+      ] } });
+    });
+    await navigateTo('network');
+    await page.setViewportSize({ width: 390, height: 844 });
+    expect(scans).toBe(0);
+    await page.locator('#wifi-scan-btn').click();
+    const modal = page.locator('#wifi-modal-body');
+    const chart = modal.locator('#wifi-channels');
+    await expect(chart.locator('[title]')).toHaveCount(14);
+    await expect(chart.locator('[title="信道 6：2 个"]')).toHaveCount(1);
+    await expect(modal).toContainText('3/26');
+    await expect(modal).toContainText(/非占用率|不代表.*占用率/);
+    await expect(modal.locator('.wifi-grid-item')).toHaveCount(3);
+    await expect(modal.locator('.wifi-ssid b')).toHaveCount(0);
+    await expect(modal).toContainText('可能来自缓存');
+    expect(await chart.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+    await page.screenshot({ path: uiScreenshotPath('wifi-channels-mobile.png') });
+    await modal.getByText(ssid, { exact: true }).click();
+    await expect(page.locator('#wifi-ssid')).toHaveValue(ssid);
+    await expect(page.locator('#wifi-security')).toHaveValue('wpa2');
+    expect(scans).toBe(1);
+  });
+
+  test('扫描限制条数，忽略无效信道，空列表和失败替换旧图', async ({ authPage: page, navigateTo }) => {
+    const replies = [
+      { success: true, data: Array.from({ length: 21 }, (_, i) =>
+        ({ ssid: 'repeat', rssi: -50, channel: i < 18 ? 14 : i === 18 ? 0 : i === 19 ? 15 : 1 })) },
+      { success: true, networks: [], count: 0 },
+      { success: false, error: 'scan_busy' },
+    ];
+    await page.route('**/api/wifi/scan', route => route.fulfill({ json: replies.shift() }));
+    await navigateTo('network');
+    const modal = page.locator('#wifi-modal-body');
+    for (const message of ['20/未知', '未找到WiFi网络', '扫描正在进行中']) {
+      await page.locator('#wifi-scan-btn').click();
+      await expect(modal).toContainText(message);
+      if (message === '20/未知') {
+        await expect(modal.locator('.wifi-grid-item')).toHaveCount(20);
+        await expect(modal.locator('[title="信道 14：18 个"]')).toHaveCount(1);
+        await expect(modal.locator('[title="信道 1：0 个"]')).toHaveCount(1);
+      } else await expect(modal.locator('#wifi-channels')).toHaveCount(0);
+      await page.locator('#close-wifi-modal').click();
+    }
+    expect(replies).toHaveLength(0);
+  });
+});
+
 test.describe('Suite-15: UI布局与视觉回归', () => {
 
   // ========== 登录页布局 ==========
@@ -71,11 +764,15 @@ test.describe('Suite-15: UI布局与视觉回归', () => {
   });
 
   test('UI-002: 侧边栏菜单对齐', async ({ authPage }) => {
-    const menuItems = authPage.locator('.menu-item');
+    // 可选项穿插在各组内，隐藏的入口不应占行。
+    for (const page of ['dashboard', 'peripheral', 'network', 'device', 'features']) {
+      await expect(authPage.locator(`.menu-item[data-page="${page}"]`)).toBeVisible();
+    }
+    const menuItems = authPage.locator('.menu-item:visible');
     const count = await menuItems.count();
     expect(count).toBeGreaterThanOrEqual(5);
     // 各菜单项应有合理的垂直位置
-    for (let i = 0; i < Math.min(count, 5); i++) {
+    for (let i = 0; i < count; i++) {
       const box = await menuItems.nth(i).boundingBox();
       expect(box).toBeTruthy();
       expect(box!.height).toBeGreaterThan(20);
@@ -724,51 +1421,33 @@ test.describe('Suite-15: UI布局与视觉回归', () => {
     await expect(authPage.locator('#app-container')).toBeVisible();
   });
 
-  // ========== 主题切换 ==========
+  // ========== 固定浅色主题 ==========
 
-  test('UI-014: 暗色主题切换', async ({ authPage }) => {
-    const toggleBtn = authPage.locator('#user-dropdown-btn');
-    if (await toggleBtn.isVisible()) {
-      await toggleBtn.click();
-      await authPage.waitForTimeout(500);
-      const themeToggle = authPage.locator('#theme-toggle-item, [data-action="toggleTheme"]').first();
-      if (await themeToggle.isVisible()) {
-        await themeToggle.click();
-        await authPage.waitForTimeout(1000);
-        await authPage.screenshot({ path: uiScreenshotPath('UI-014-dark-theme.png') });
-      }
-    }
+  test('UI-014: 用户菜单无主题切换入口', async ({ authPage }) => {
+    await authPage.locator('#user-dropdown-btn').click();
+    await expect(authPage.locator('#theme-toggle-item, [data-action="toggleTheme"]')).toHaveCount(0);
   });
 
-  test('UI-015: 亮色主题切换', async ({ authPage }) => {
-    // 切回亮色
-    const toggleBtn = authPage.locator('#user-dropdown-btn');
-    if (await toggleBtn.isVisible()) {
-      await toggleBtn.click();
-      await authPage.waitForTimeout(500);
-      const themeToggle = authPage.locator('#theme-toggle-item, [data-action="toggleTheme"]').first();
-      if (await themeToggle.isVisible()) {
-        await themeToggle.click();
-        await authPage.waitForTimeout(1000);
-        await authPage.screenshot({ path: uiScreenshotPath('UI-015-light-theme.png') });
-      }
-    }
+  test('UI-015: 固定浅色主题', async ({ authPage }) => {
+    await expect(authPage.locator('html')).not.toHaveAttribute('data-theme', 'dark');
+    await expect(authPage.locator('body')).toHaveCSS('background-color', 'rgb(243, 245, 247)');
+    await authPage.screenshot({ path: uiScreenshotPath('UI-015-light-theme.png') });
   });
 
-  // ========== 语言切换 ==========
+  // ========== 构建语言（两套发布目录的离线组合见 scripts/test-web-locale-entries.cjs） ==========
 
-  test('UI-016: 中英文切换-登录页', async ({ page }) => {
+  test('UI-016: 登录页语言由发布资源决定', async ({ page }) => {
+    const lang = process.env.FASTBEE_WEB_LOCALE || 'zh-CN';
+    expect(['zh-CN', 'en']).toContain(lang);
     await gotoWithRetry(page);
-    await expect(page.locator('#login-page')).toBeVisible();
-    // 切换到英文
-    const langSelect = page.locator('#login-language-select');
-    if (await langSelect.isVisible()) {
-      await langSelect.selectOption('en');
-      await page.waitForTimeout(1000);
-      await page.screenshot({ path: uiScreenshotPath('UI-016-login-en.png') });
-      // 切回中文
-      await langSelect.selectOption('zh-CN');
-      await page.waitForTimeout(1000);
+    for (const reload of [false, true]) {
+      if (reload) await page.reload();
+      await expect(page.locator('html')).toHaveAttribute('lang', lang);
+      await expect(page.locator('#login-page')).toBeVisible();
+      await expect(page.locator('#login-language-select, #language-select')).toHaveCount(0);
+      await expect(page.locator('#username-label')).toHaveText(lang === 'en' ? 'Username' : '用户名');
+      await expect(page.locator('#login-button')).toHaveText(lang === 'en' ? 'Sign in' : '登录系统');
+      await expect(page.locator('#login-button')).toBeEnabled();
     }
   });
 
@@ -851,6 +1530,7 @@ test.describe('Suite-15: UI布局与视觉回归', () => {
   test('UI-023: 配置导入导出入口位于设备高级配置', async ({ authPage, navigateTo }) => {
     await navigateTo('device');
     await authPage.locator('[data-tab="dev-advanced"]').click();
+    await authPage.locator('#dev-backup > summary').click();
     await expect(authPage.locator('#dev-config-import-btn')).toBeVisible();
     await expect(authPage.locator('#dev-config-export-btn')).toBeVisible();
   });
@@ -929,6 +1609,7 @@ test.describe('Suite-15: UI布局与视觉回归', () => {
       for (let round = 0; round < 5; round++) {
         await navigateTo('device-control');
         await expect(authPage.locator('#device-control-page')).toBeVisible();
+        await expect(authPage.locator('#page-title')).toHaveText(/^(控制面板|Control panel)$/);
         await navigateTo('dashboard');
       }
       const additions = await authPage.evaluate(() => (window as any).__dcDocumentListenerAdds);
@@ -1233,5 +1914,355 @@ test.describe('Suite-15: UI布局与视觉回归', () => {
     const focusRestored = await authPage.evaluate(() =>
       !!document.activeElement && document.activeElement.id === 'add-peripheral-btn');
     expect(focusRestored).toBe(true);
+  });
+
+  test('UI-032: 导航分组、随文字着色的图标与固定浅色主题 @quick', async ({ authPage }, info) => {
+    const menu = authPage.getByRole('navigation', { name: /^(主菜单|Main menu)$/ });
+    await expect(menu).toBeVisible();
+    const items = menu.locator('.menu-item');
+    if (info.project.name === 'offline-ui') {
+      const { compiledCapabilities: caps } = await (await authPage.request.get('/web-resource-manifest.json')).json();
+      const expected = ['dashboard', caps.deviceControl && 'device-control',
+        'peripheral', caps.periphExec && 'periph-exec', caps.ruleScript && 'rule-script',
+        caps.screenPanel && 'screen-panel', 'network', (caps.mqtt || caps.modbus) && 'protocol',
+        'device', 'features', caps.logViewer && 'logs', caps.userAdmin && 'users',
+        caps.robotPreview && 'robot', caps.camera && 'camera'].filter(Boolean);
+      expect(await items.evaluateAll(nodes => nodes.map(el => el.getAttribute('data-page')))).toEqual(expected);
+    } else {
+      const features: { key: string; compiled: boolean }[] = await authPage.evaluate(async () =>
+        (await (await fetch('/api/features/status')).json()).data.features);
+      const mapped = { deviceControl: 'device-control', ruleScript: 'rule-script', logViewer: 'logs', userAdmin: 'users' };
+      let count = 7; // Dashboard, device, network, peripherals, execution, protocol and features
+      for (const [key, target] of Object.entries(mapped)) {
+        const feature = features.find(row => row.key === key);
+        expect(feature, key).toBeDefined();
+        const present = feature?.compiled ? 1 : 0;
+        await expect(menu.locator(`[data-page="${target}"]`)).toHaveCount(present);
+        count += present;
+      }
+      const optional = menu.locator('.menu-item:is([data-page="screen-panel"], [data-page="camera"], [data-page="robot"])');
+      await expect(items).toHaveCount(count + await optional.count());
+    }
+    const menuIcons = items.locator('.menu-icon[class*="fb-icon-"][aria-hidden="true"]');
+    await expect(menuIcons).toHaveCount(await items.count());
+    const icons = await menuIcons.evaluateAll(nodes => nodes.map(icon => {
+      const glyph = getComputedStyle(icon, '::before');
+      return {
+        mask: glyph.maskImage,
+        ink: glyph.backgroundColor,
+        foreground: getComputedStyle(icon.closest('.menu-item')!).color,
+        panel: getComputedStyle(icon.closest('#sidebar')!).backgroundColor,
+      };
+    }));
+    for (const icon of icons) {
+      expect(icon.mask).toContain('data:image/svg+xml');
+      expect(icon.ink).toBe(icon.foreground);
+      expect(icon.ink).not.toBe(icon.panel);
+    }
+    await expect(authPage.locator('#theme-toggle-item')).toHaveCount(0);
+    expect(await authPage.locator('html').getAttribute('data-theme')).not.toBe('dark');
+    const mainCss = await authPage.evaluate(() => fetch('/css/main.css').then(response => response.text()));
+    expect(mainCss).not.toContain('[data-theme="dark"]');
+    expect(mainCss).not.toContain('.theme-toggle');
+    expect(mainCss).not.toContain('.fb-icon-moon');
+    const stateJs = await authPage.evaluate(() => fetch('/js/chunk-3-state.js').then(response => response.text()));
+    expect(stateJs).not.toContain('toggleTheme');
+    expect(stateJs).not.toContain('setupTheme');
+    const networkJs = await authPage.evaluate(() => fetch('/js/modules/network.js').then(response => response.text()));
+    expect(networkJs).not.toContain('网络配置已加载');
+    const fontFamily = await authPage.locator('body').evaluate((body: HTMLElement) => getComputedStyle(body).fontFamily);
+    expect(fontFamily).toContain('system-ui');
+  });
+
+  test('UI-034: 手机首屏保留可展开导航 @quick', async ({ authPage }) => {
+    await authPage.setViewportSize({ width: 390, height: 844 });
+    const toggle = authPage.locator('#sidebar-toggle');
+    const sidebar = authPage.locator('#sidebar');
+    await expect(toggle).toBeVisible();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(sidebar).toBeHidden();
+    await toggle.click();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    await expect(authPage.locator('.sidebar-menu .menu-item[data-page="dashboard"]')).toBeVisible();
+    await expect(authPage.locator('.sidebar-menu .menu-item[data-page="features"]')).toBeVisible();
+    await authPage.keyboard.press('Escape');
+    await expect(sidebar).toBeHidden();
+    await expect(toggle).toBeFocused();
+    await toggle.click();
+    await sidebar.locator('.menu-item[data-page="features"]').click();
+    await expect(authPage.locator('#features-page.active')).toBeVisible();
+    await expect(sidebar).toBeHidden();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(authPage.locator('#content-area')).not.toHaveAttribute('inert', '');
+  });
+
+  test('UI-033: FBConfirm 所有关闭路径均可靠 settle 并恢复焦点 @quick', async ({ authPage }) => {
+    await authPage.evaluate(() => (window as any).__fbHookObserver?.disconnect());
+    const results = await authPage.evaluate(async () => {
+      const w = window as any;
+      const settle = (promise: Promise<any>) => Promise.race([
+        promise,
+        new Promise(resolve => setTimeout(() => resolve('PENDING'), 150)),
+      ]);
+      (document.getElementById('user-dropdown-btn') as HTMLElement).focus();
+      const escape = settle(w.FBConfirm({ message: 'Esc close' }));
+      await new Promise(resolve => setTimeout(resolve, 0));
+      document.getElementById('fb-confirm-modal').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      const escapeResult = await escape;
+      const overlay = settle(w.FBConfirm({ message: 'Overlay close' }));
+      await new Promise(resolve => setTimeout(resolve, 0));
+      document.getElementById('fb-confirm-modal').dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      const overlayResult = await overlay;
+      const cancel = settle(w.FBConfirm({ message: 'Cancel close' }));
+      await new Promise(resolve => setTimeout(resolve, 0));
+      (document.querySelector('#fb-confirm-modal .fb-btn[data-fbc-close]') as HTMLElement).click();
+      const cancelResult = await cancel;
+      const inputEscape = settle(w.FBConfirm({ input: { label: '值', value: 'x' } }));
+      await new Promise(resolve => setTimeout(resolve, 0));
+      document.getElementById('fb-confirm-modal').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      const inputResult = await inputEscape;
+      const focused = (document.activeElement as HTMLElement).id;
+      const danger = w.FBConfirm({ message: '危险操作', danger: true, requireCheck: true });
+      await new Promise(resolve => setTimeout(resolve, 0));
+      const initiallyDisabled = (document.getElementById('fb-confirm-ok') as HTMLButtonElement).disabled;
+      (document.getElementById('fb-confirm-check') as HTMLInputElement).click();
+      const enabledAfterCheck = !(document.getElementById('fb-confirm-ok') as HTMLButtonElement).disabled;
+      (document.getElementById('fb-confirm-ok') as HTMLButtonElement).click();
+      const dangerResult = await danger;
+      return { escapeResult, overlayResult, cancelResult, inputResult, focused,
+        initiallyDisabled, enabledAfterCheck, dangerResult };
+    });
+    expect(results).toEqual({ escapeResult: false, overlayResult: false, cancelResult: false,
+      inputResult: null, focused: 'user-dropdown-btn', initiallyDisabled: true,
+      enabledAfterCheck: true, dangerResult: true });
+  });
+
+  // ========== 配网页真实状态（Task 4） ==========
+
+  const SETUP_TEST_PASSWORD = 'setup-e2e-pass-9182';
+
+  /** 仅缩短轮询节奏，不改生产默认值或浏览器偏好 */
+  async function prepareSetupPage(page: import('@playwright/test').Page, overrides?: { intervalMs?: number; timeoutMs?: number }) {
+    await page.addInitScript((opts) => {
+      (window as any).__fbi = opts.intervalMs;
+      (window as any).__fbt = opts.timeoutMs;
+    }, { intervalMs: overrides?.intervalMs ?? 120, timeoutMs: overrides?.timeoutMs ?? 0 });
+  }
+
+  test('UI-027J: 配网页提交后有界轮询，仅在 connected=true 与真实 IP 时显示成功入口 @quick', async ({ page }) => {
+    test.setTimeout(60_000);
+    await prepareSetupPage(page);
+    let connectCalls = 0;
+    let statusCalls = 0;
+    await page.route('**/api/wifi/connect', async route => {
+      connectCalls++;
+      await route.fulfill({ json: { success: true, data: { ssid: 'OfficeWiFi', provisioning: true } } });
+    });
+    await page.route('**/api/wifi/status', async route => {
+      statusCalls++;
+      const settled = statusCalls >= 4;
+      await route.fulfill({ json: { success: true, data: settled ? {
+        networkMode: 'apsta', connected: true, ipAddress: '10.52.122.2', ssid: 'OfficeWiFi',
+        provisioningState: 'connected', mdnsDomain: 'fastbee-a1b2',
+      } : {
+        networkMode: 'apsta', connected: false, ipAddress: '192.168.4.1',
+        provisioningState: 'connecting', mdnsDomain: 'fastbee-a1b2',
+      } } });
+    });
+
+    await page.goto('/setup.html');
+    await expect(page.locator('#pageTitle')).toBeVisible();
+    await page.fill('#ssid', 'OfficeWiFi');
+    await page.fill('#password', SETUP_TEST_PASSWORD);
+    await page.click('#connectBtn');
+
+    // HTTP 200 只是受理：受理后不得直接显示成功入口
+    await expect(page.locator('#connectBtn')).toBeDisabled();
+    expect(await page.locator('#message').textContent() || '').not.toContain('fastbee.local');
+
+    // 提交后进入轮询（约 1 秒间隔，测试中提速），真实成功才显示入口
+    await expect.poll(() => statusCalls, { timeout: 10_000 }).toBeGreaterThanOrEqual(4);
+    const message = page.locator('#message');
+    await expect(message).toContainText('http://fastbee.local', { timeout: 10_000 });
+    await expect(message).toContainText('http://fastbee-a1b2.local');
+    await expect(message).toContainText('http://10.52.122.2');
+    await expect(page.locator('#connStatus')).toHaveText(process.env.FASTBEE_WEB_LOCALE === 'en' ? 'Connected' : '已连接');
+    await expect(page.locator('#ipAddr')).toHaveText('10.52.122.2');
+    // 成功后表单保持禁用（设备已联网，无需重复提交），轮询停止
+    await expect(page.locator('#connectBtn')).toBeDisabled();
+    const callsAtSuccess = statusCalls;
+    await page.waitForTimeout(800);
+    expect(statusCalls).toBe(callsAtSuccess);
+    expect(connectCalls).toBe(1);
+  });
+
+  test('UI-027K: 配网失败显示安全错误码并重启用表单 @quick', async ({ page }) => {
+    test.setTimeout(60_000);
+    await prepareSetupPage(page);
+    let statusCalls = 0;
+    await page.route('**/api/wifi/connect', async route => {
+      await route.fulfill({ json: { success: true, data: { ssid: 'OfficeWiFi', provisioning: true } } });
+    });
+    await page.route('**/api/wifi/status', async route => {
+      statusCalls++;
+      const failed = statusCalls >= 2;
+      await route.fulfill({ json: { success: true, data: failed ? {
+        networkMode: 'ap', connected: false, ipAddress: '192.168.4.1',
+        provisioningState: 'failed', provisioningError: 'auth_failed', mdnsDomain: 'fastbee',
+      } : {
+        networkMode: 'apsta', connected: false, ipAddress: '192.168.4.1',
+        provisioningState: 'connecting', mdnsDomain: 'fastbee',
+      } } });
+    });
+
+    await page.goto('/setup.html');
+    await page.fill('#ssid', 'OfficeWiFi');
+    await page.fill('#password', SETUP_TEST_PASSWORD);
+    await page.click('#connectBtn');
+
+    const message = page.locator('#message');
+    await expect(message).toContainText(process.env.FASTBEE_WEB_LOCALE === 'en' ? 'Connection failed' : '连接失败', { timeout: 10_000 });
+    await expect(message).toContainText('auth_failed');
+    await expect(message).toContainText(process.env.FASTBEE_WEB_LOCALE === 'en' ? 'Check the WiFi password' : '请核对 WiFi 密码');
+    await expect(page.locator('#password')).toHaveValue('');
+    expect(await message.textContent() || '').not.toContain('fastbee.local');
+    // 失败重启用表单，轮询停止
+    await expect(page.locator('#connectBtn')).toBeEnabled();
+    const callsAtFailure = statusCalls;
+    await page.waitForTimeout(800);
+    expect(statusCalls).toBe(callsAtFailure);
+  });
+
+  test('UI-027F: mDNS 域名缺失时成功提示显示 IP 兜底 @quick', async ({ page }) => {
+    test.setTimeout(60_000);
+    await prepareSetupPage(page);
+    await page.route('**/api/wifi/connect', async route => {
+      await route.fulfill({ json: { success: true, data: { ssid: 'OfficeWiFi', provisioning: true } } });
+    });
+    let statusCalls = 0;
+    await page.route('**/api/wifi/status', async route => {
+      statusCalls++;
+      const settled = statusCalls >= 2;
+      // mdnsDomain 缺失（空字符串）
+      await route.fulfill({ json: { success: true, data: settled ? {
+        networkMode: 'apsta', connected: true, ipAddress: '172.20.10.5', ssid: 'OfficeWiFi',
+        provisioningState: 'connected', mdnsDomain: '',
+      } : {
+        networkMode: 'apsta', connected: false, ipAddress: '192.168.4.1',
+        provisioningState: 'connecting', mdnsDomain: '',
+      } } });
+    });
+
+    await page.goto('/setup.html');
+    await page.fill('#ssid', 'OfficeWiFi');
+    await page.fill('#password', SETUP_TEST_PASSWORD);
+    await page.click('#connectBtn');
+
+    const message = page.locator('#message');
+    await expect(message).toContainText('http://fastbee.local', { timeout: 10_000 });
+    await expect(message).toContainText('http://172.20.10.5');
+    const text = await message.textContent() || '';
+    expect(text).not.toContain('undefined');
+    expect(text).not.toContain('null');
+  });
+
+  test('UI-027G: 配网全流程密码不写入浏览器存储且页面无跨域请求 @quick', async ({ page }) => {
+    test.setTimeout(60_000);
+    await prepareSetupPage(page);
+    const requestUrls: string[] = [];
+    page.on('request', request => requestUrls.push(request.url()));
+    await page.route('**/api/wifi/connect', async route => {
+      await route.fulfill({ json: { success: true, data: { ssid: 'OfficeWiFi', provisioning: true } } });
+    });
+    let statusCalls = 0;
+    await page.route('**/api/wifi/status', async route => {
+      statusCalls++;
+      const settled = statusCalls >= 2;
+      await route.fulfill({ json: { success: true, data: settled ? {
+        networkMode: 'apsta', connected: true, ipAddress: '10.52.122.2', ssid: 'OfficeWiFi',
+        provisioningState: 'connected', mdnsDomain: 'fastbee',
+      } : {
+        networkMode: 'apsta', connected: false, ipAddress: '192.168.4.1',
+        provisioningState: 'connecting', mdnsDomain: 'fastbee',
+      } } });
+    });
+
+    await page.goto('/setup.html');
+    await page.fill('#ssid', 'OfficeWiFi');
+    await page.fill('#password', SETUP_TEST_PASSWORD);
+    await page.click('#connectBtn');
+    await expect(page.locator('#message')).toContainText('http://fastbee.local', { timeout: 10_000 });
+
+    // 密码绝不进入 localStorage/sessionStorage
+    const storageDump = await page.evaluate(() =>
+      JSON.stringify(window.localStorage) + '|' + JSON.stringify(window.sessionStorage));
+    expect(storageDump).not.toContain(SETUP_TEST_PASSWORD);
+    // 全部请求保持同源（离线 mock 源）
+    const origin = new URL(page.url()).origin;
+    for (const url of requestUrls) {
+      expect(url.startsWith(origin), `cross-origin request detected: ${url}`).toBe(true);
+    }
+  });
+
+  test('UI-027H: 离页（pagehide）停止配网状态轮询 @quick', async ({ page }) => {
+    test.setTimeout(60_000);
+    await prepareSetupPage(page);
+    await page.route('**/api/wifi/connect', async route => {
+      await route.fulfill({ json: { success: true, data: { ssid: 'OfficeWiFi', provisioning: true } } });
+    });
+    let statusCalls = 0;
+    await page.route('**/api/wifi/status', async route => {
+      statusCalls++;
+      await route.fulfill({ json: { success: true, data: {
+        networkMode: 'apsta', connected: false, ipAddress: '192.168.4.1',
+        provisioningState: 'connecting', mdnsDomain: 'fastbee',
+      } } });
+    });
+
+    await page.goto('/setup.html');
+    await page.fill('#ssid', 'OfficeWiFi');
+    await page.fill('#password', SETUP_TEST_PASSWORD);
+    await page.click('#connectBtn');
+    await expect.poll(() => statusCalls, { timeout: 10_000 }).toBeGreaterThanOrEqual(2);
+
+    await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
+    const callsAtLeave = statusCalls;
+    await page.waitForTimeout(800);
+    expect(statusCalls).toBe(callsAtLeave);
+  });
+
+  test('UI-027I: 轮询有界，超时显示真实失败并重启用表单 @quick', async ({ page }) => {
+    test.setTimeout(60_000);
+    await prepareSetupPage(page, { intervalMs: 100, timeoutMs: 1200 });
+    await page.route('**/api/wifi/connect', async route => {
+      await route.fulfill({ json: { success: true, data: { ssid: 'OfficeWiFi', provisioning: true } } });
+    });
+    let statusCalls = 0;
+    await page.route('**/api/wifi/status', async route => {
+      statusCalls++;
+      await route.fulfill({ json: { success: true, data: {
+        networkMode: 'apsta', connected: false, ipAddress: '192.168.4.1',
+        provisioningState: 'connecting', mdnsDomain: 'fastbee',
+      } } });
+    });
+
+    await page.goto('/setup.html');
+    await page.fill('#ssid', 'OfficeWiFi');
+    await page.fill('#password', SETUP_TEST_PASSWORD);
+    await page.click('#connectBtn');
+
+    // 200 受理 + 持续 connecting 不得假成功，超时须先核对状态。
+    const message = page.locator('#message');
+    await expect(message).toContainText(process.env.FASTBEE_WEB_LOCALE === 'en' ? 'Connection unconfirmed' : '连接结果待确认', { timeout: 15_000 });
+    await expect(page.locator('#password')).toHaveValue('');
+    await expect(message).toContainText('timeout');
+    await expect(message).toContainText('http://fastbee.local');
+    expect(await message.textContent() || '').not.toContain(process.env.FASTBEE_WEB_LOCALE === 'en' ? 'Connected, access at' : '已连接，可访问');
+    await expect(page.locator('#connectBtn')).toBeEnabled();
+    // 超时后停止轮询（有界）
+    await expect.poll(() => statusCalls, { timeout: 10_000 }).toBeGreaterThanOrEqual(3);
+    const callsAtTimeout = statusCalls;
+    await page.waitForTimeout(800);
+    expect(statusCalls).toBe(callsAtTimeout);
   });
 });

@@ -6,11 +6,6 @@
 (function () {
     'use strict';
 
-    // 页面文案统一使用中文；保留此兼容助手供现有提示调用点使用。
-    function t(key, fallback) {
-        return fallback || key;
-    }
-
     function getEl(id) {
         return document.getElementById(id);
     }
@@ -54,6 +49,8 @@
             const root = getEl('ota-upload-form');
             if (root && root._otaBound) return;
             if (root) root._otaBound = true;
+            // 页面初次挂载时等待当前设备的能力回读。
+            this._otaSupported = false;
             this._otaConfigLoaded = false;
             const configForm = getEl('ota-config-form');
             if (configForm) configForm.addEventListener('submit', (e) => {
@@ -111,9 +108,13 @@
                     const caps = (res && res.success && res.data) ? res.data : null;
                     const supported = !!caps && caps.ota === true;
                     if (caps && typeof caps.ota === 'boolean') this._applyOtaCapability(supported);
+                    else this._updateOtaStatusUI(null);
                     return supported;
                 })
-                .catch(() => false);
+                .catch(() => {
+                    if (this._otaActive(epoch)) this._updateOtaStatusUI(null);
+                    return false;
+                });
 
             // 固件信息：当前版本、Flash 总量、可升级空间
             getter('/api/system/info')
@@ -247,10 +248,11 @@
                 .then(res => {
                     if (!this._otaActive(epoch)) return;
                     const body = (res && res.success && res.data) ? res.data : null;
-                    if (body) this._updateOtaStatusUI(body);
+                    this._updateOtaStatusUI(body);
                 })
                 .catch(err => {
                     if (typeof window.isPageAbortError === 'function' && window.isPageAbortError(err)) return;
+                    if (this._otaActive(epoch)) this._updateOtaStatusUI(null);
                 });
         },
 
@@ -266,8 +268,8 @@
             if (badge) {
                 badge.className = 'status-badge ' + (online ? 'status-online' : 'status-offline');
                 badge.textContent = online
-                    ? t('dev-ota-network-online', '已联网')
-                    : t('dev-ota-network-offline', '未联网');
+                    ? '已联网'
+                    : '未联网';
             }
 
             const hint = getEl('ota-network-hint');
@@ -303,6 +305,7 @@
             }
             const fileInput = getEl('ota-file');
             if (fileInput) fileInput.disabled = !this._otaSupported;
+            if (!this._otaSupported) this._updateOtaStatusUI(null, '不支持');
             const urlInput = getEl('ota-url');
             if (urlInput) urlInput.disabled = !this._otaSupported || !this._otaNetworkOnline;
             this._updateButtonStates();
@@ -321,15 +324,15 @@
             const url = input ? input.value.trim() : '';
             if (!this._isValidOtaUrl(url, false)) {
                 this._showOtaMessage('ota-online-message', false,
-                    t('dev-ota-url-invalid', '请输入有效的固件下载地址（http/https）'));
+                    '请输入有效的固件下载地址（http/https）');
                 return;
             }
             if (!this._otaNetworkOnline) {
                 this._showOtaMessage('ota-online-message', false,
-                    t('dev-ota-no-network-hint', '当前未检测到可用的网络连接，请先连接网络，或选择本地文件上传方式升级。'));
+                    '当前未检测到可用的网络连接，请先连接网络，或选择本地文件上传方式升级。');
                 return;
             }
-            if (!await FBConfirm({ title: '在线升级', message: t('dev-ota-confirm-online', '确定从该地址下载固件并升级？升级过程中请勿断电。'), danger: true })) return;
+            if (!await FBConfirm({ title: '在线升级', message: '确定从该地址下载固件并升级？升级过程中请勿断电。', danger: true })) return;
 
             this._setBusy(true);
             this._resetProgress();
@@ -339,12 +342,12 @@
                     if (!this._otaActive(epoch)) return;
                     if (res && res.success) {
                         this._showOtaMessage('ota-online-message', true,
-                            t('dev-ota-download-started', '固件下载已开始，请关注升级进度'));
+                            '固件下载已开始，请关注升级进度');
                         this._startPolling();
                     } else {
                         this._setBusy(false);
                         this._showOtaMessage('ota-online-message', false,
-                            (res && (res.error || res.message)) || t('dev-ota-start-failed', '启动升级失败'));
+                            (res && (res.error || res.message)) || '启动升级失败');
                     }
                 })
                 .catch(err => {
@@ -352,7 +355,7 @@
                     if (typeof window.isPageAbortError === 'function' && window.isPageAbortError(err)) return;
                     this._setBusy(false);
                     this._showOtaMessage('ota-online-message', false,
-                        (err && err.message) || t('dev-ota-start-failed', '启动升级失败'));
+                        (err && err.message) || '启动升级失败');
                 });
         },
 
@@ -362,15 +365,15 @@
             const input = getEl('ota-file');
             const nameEl = getEl('ota-file-name');
             if (!input || !input.files || input.files.length === 0) {
-                if (nameEl) nameEl.textContent = t('no-file-selected', '未选择任何文件');
+                if (nameEl) nameEl.textContent = '未选择任何文件';
                 return;
             }
             const file = input.files[0];
             if (!file.name.toLowerCase().endsWith('.bin')) {
                 this._showOtaMessage('ota-upload-message', false,
-                    t('dev-ota-file-invalid', '请选择 .bin 格式的固件文件'));
+                    '请选择 .bin 格式的固件文件');
                 input.value = '';
-                if (nameEl) nameEl.textContent = t('no-file-selected', '未选择任何文件');
+                if (nameEl) nameEl.textContent = '未选择任何文件';
                 return;
             }
             if (nameEl) nameEl.textContent = file.name + ' (' + formatBytes(file.size) + ')';
@@ -386,7 +389,7 @@
             const input = getEl('ota-file');
             if (!input || !input.files || input.files.length === 0) {
                 this._showOtaMessage('ota-upload-message', false,
-                    t('dev-ota-file-empty', '请先选择固件文件'));
+                    '请先选择固件文件');
                 return;
             }
             const file = input.files[0];
@@ -396,16 +399,16 @@
             }
             if (!file.name.toLowerCase().endsWith('.bin')) {
                 this._showOtaMessage('ota-upload-message', false,
-                    t('dev-ota-file-invalid', '请选择 .bin 格式的固件文件'));
+                    '请选择 .bin 格式的固件文件');
                 return;
             }
             // 固件大于可用升级空间时提前拦截（服务端 beginOTA 亦会校验）
             if (this._otaFreeSketchSpace > 0 && file.size > this._otaFreeSketchSpace) {
                 this._showOtaMessage('ota-upload-message', false,
-                    t('dev-ota-file-too-large', '固件大小超出可用升级空间'));
+                    '固件大小超出可用升级空间');
                 return;
             }
-            if (!await FBConfirm({ title: '固件上传升级', message: t('dev-ota-confirm-upload', '确认上传固件并升级？升级过程中设备将重启，请勿断电。'), danger: true })) return;
+            if (!await FBConfirm({ title: '固件上传升级', message: '确认上传固件并升级？升级过程中设备将重启，请勿断电。', danger: true })) return;
 
             this._setBusy(true);
             this._resetProgress();
@@ -438,11 +441,11 @@
                             throw new Error((data && data.error) || 'upload failed');
                         }
                         // final 分块响应：写入完成，设备将在 3 秒后重启
-                        self._setProgress(100, t('dev-ota-writing-done', '固件写入完成'));
+                        self._setProgress(100, '固件写入完成');
                         self._showOtaMessage('ota-upload-message', true,
-                            t('dev-ota-restarting', '升级完成，设备正在重启...'));
+                            '升级完成，设备正在重启...');
                         if (typeof Notification !== 'undefined' && Notification.success) {
-                            Notification.success(t('dev-ota-restarting', '升级完成，设备正在重启...'), 'OTA');
+                            Notification.success('升级完成，设备正在重启...', 'OTA');
                         }
                         self._pollDeviceRecovery();
                     });
@@ -452,7 +455,7 @@
                     if (typeof window.isPageAbortError === 'function' && window.isPageAbortError(err)) return;
                     self._setBusy(false);
                     self._showOtaMessage('ota-upload-message', false,
-                        t('dev-ota-upload-failed', '固件上传失败') + ': ' + (err.message || err));
+                        '固件上传失败' + ': ' + (err.message || err));
                 });
         },
 
@@ -477,30 +480,33 @@
             } else if (body.current_size > 0) {
                 // 大小未知：仅展示已写入量
                 this._setProgress(body.progress || 0,
-                    formatBytes(body.current_size) + t('dev-ota-size-unknown', '（总大小未知）'));
+                    formatBytes(body.current_size) + '（总大小未知）');
             } else {
                 this._setProgress(body.progress || 0, '');
             }
         },
 
-        _updateOtaStatusUI(body) {
+        _updateOtaStatusUI(body, unavailable = '状态未知') {
             const badge = getEl('ota-status-badge');
             if (badge) {
-                if (body.in_progress) {
+                if (!body) {
+                    badge.className = 'status-badge status-detecting';
+                    badge.textContent = unavailable;
+                } else if (body.in_progress) {
                     badge.className = 'status-badge status-connecting';
-                    badge.textContent = t('dev-ota-status-upgrading', '升级中');
+                    badge.textContent = '升级中';
                 } else if (body.error) {
                     badge.className = 'status-badge status-offline';
-                    badge.textContent = t('dev-ota-status-failed', '失败');
+                    badge.textContent = '失败';
                 } else if (body.progress >= 100) {
                     badge.className = 'status-badge status-online';
-                    badge.textContent = t('dev-ota-status-done', '已完成');
+                    badge.textContent = '已完成';
                 } else {
                     badge.className = 'status-badge status-online';
-                    badge.textContent = t('dev-ota-ready', '就绪');
+                    badge.textContent = '就绪';
                 }
             }
-            this._updateProgressBar(body);
+            if (body) this._updateProgressBar(body);
         },
 
         /**
@@ -522,7 +528,7 @@
                     self._stopPolling();
                     self._setBusy(false);
                     self._showOtaMessage('ota-online-message', false,
-                        t('dev-ota-poll-timeout', '升级状态轮询超时，请刷新页面检查设备状态'));
+                        '升级状态轮询超时，请刷新页面检查设备状态');
                     return;
                 }
 
@@ -543,7 +549,7 @@
                         if (body.progress >= 100 && !body.error) {
                             self._stopPolling();
                             self._showOtaMessage('ota-online-message', true,
-                                t('dev-ota-restarting', '升级完成，设备正在重启...'));
+                                '升级完成，设备正在重启...');
                             self._pollDeviceRecovery();
                         } else if (body.error) {
                             self._stopPolling();
@@ -608,7 +614,7 @@
                     self._otaRecoveryTimer = null;
                     self._setBusy(false);
                     self._showOtaMessage('ota-online-message', false,
-                        t('dev-ota-recovery-timeout', '设备恢复超时，请手动刷新页面'));
+                        '设备恢复超时，请手动刷新页面');
                     return;
                 }
 

@@ -135,7 +135,7 @@ public:
     unsigned long getSeverePressureSinceMs() const { return severePressureSinceMs; }
     size_t copyRecoveryEvents(WebRecoveryEvent* out, size_t maxEvents) const;
 
-    /// 停摆取证诊断：TCP 连接总数 / TIME_WAIT 数 / 距上次 HTTP 请求的毫秒数
+    /// 停摆取证诊断：全端口 TCP 连接总数 / TIME_WAIT 数 / Web 空闲毫秒数（首次请求前从服务启动计时）
     /// 供框架 STATUS 心跳输出，用于判定停摆时是连接积压、请求停流还是其他原因
     void getTcpDiag(uint16_t& total, uint8_t& timeWait, unsigned long& lastReqAgeMs) const {
         timeWait = 0;
@@ -149,7 +149,7 @@ private:
     static constexpr size_t MAX_RECOVERY_EVENTS = 8;
 
     AsyncWebServer* server;
-    bool isRunning;
+    std::atomic<bool> isRunning;
 
     // 共享上下文（所有 Handler 通过指针引用）
     std::unique_ptr<WebHandlerContext> ctx;
@@ -292,6 +292,7 @@ private:
 
     // ── Web 服务看门狗：检测 isRunning=true 但端口未监听的情况 ──
     std::atomic<uint32_t> lastRequestSeenMs{0};    // AsyncTCP 写入，维护任务读取
+    uint32_t lastNoRequestCheckMs = 0;            // 仅维护任务读写，无请求检查不刷新 HTTP 活动时间
     unsigned long lastListenCheckMs = 0;           // 上次端口监听检查时间
     uint8_t  listenCheckFailCount = 0;             // 连续检测到端口未监听的次数
     static constexpr unsigned long LISTEN_CHECK_INTERVAL_MS = 30000UL;  // 30s 检查一次

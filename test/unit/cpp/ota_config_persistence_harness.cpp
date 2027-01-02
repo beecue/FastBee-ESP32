@@ -3,6 +3,7 @@
 #include "network/FixedJsonField.h"
 #include <cassert>
 #include "protocols/FastBeeOTAProtocol.h"
+#include "protocols/MqttSecureIntent.h"
 #include "network/OtaConfigStorage.h"
 #include "utils/PsramJsonDocument.h"
 
@@ -69,6 +70,20 @@ int main() {
     result = Result{};
     apply(doc, &mqttSave);
     assert(result.mqtt && String(doc["mqtt"]["otaBaseUrl"] | "") == "https://old/releases");
+    for (const char* key : {"disabled_by_memory", "disable_mqtt_by_memory"}) {
+        JsonDocument protectedDoc;
+        assert(!deserializeJson(protectedDoc, original));
+        protectedDoc["mqtt"][key] = true;
+        protectedDoc["mqtt"]["enabled"] = true;
+        const auto before = serialized(protectedDoc);
+        result = Result{};
+        apply(protectedDoc, &mqttSave);
+        assert(result.error == 400 && result.normalized == 0 && serialized(protectedDoc) == before);
+        Request ota{{{"mqtt_otaBaseUrl", "https://new/releases"}}};
+        result = Result{};
+        apply(protectedDoc, &ota);
+        assert(!result.error && !result.mqtt && protectedDoc["mqtt"][key] == true);
+    }
 
     JsonDocument loaded;
     String error;

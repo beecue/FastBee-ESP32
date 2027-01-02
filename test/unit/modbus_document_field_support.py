@@ -50,6 +50,52 @@ def oracle_program(program, names):
         draft, count = re.subn(r'\b(doc|document|denied)\["([^"]+)"\]\s*=\s*([^;\n]*);',
             lambda match: 'FastBee::setFixedJsonField(' + match[1] + ', "' +
                 match[2] + '", ' + match[3] + ');', old)
+        if name == "handleGetModbusStatus":
+            access = '    auto modbusLease = pm->acquireModbusHandler(pdMS_TO_TICKS(2000));'
+            if draft.count(access) != 1:
+                raise AssertionError("Missing Modbus status lease")
+            draft = draft.replace(access, '''#if FASTBEE_MODBUS_SLAVE_ENABLE
+    auto modbusLease = pm->acquireModbusHandlerInternal(pdMS_TO_TICKS(2000), true);
+#else
+''' + access + '''
+#endif''')
+            # The serving build reports lease uncertainty and transport faults.
+            # Preserve the entire previous master response in the trimmed build.
+            site = '''        FastBee::setFixedJsonField(data, "mode", "master");
+        FastBee::setFixedJsonField(data, "workMode", 1);
+        FastBee::setFixedJsonField(data, "status", "stopped");'''
+            if draft.count(site) != 1:
+                raise AssertionError("Missing guarded Modbus status branch 0")
+            draft = draft.replace(site, '''#if FASTBEE_MODBUS_SLAVE_ENABLE
+        FastBee::setFixedJsonField(data, "mode", "unknown");
+        FastBee::setFixedJsonField(data, "workMode", 0);
+        FastBee::setFixedJsonField(data, "status", pm->modbusUnavailableReason());
+#else
+        FastBee::setFixedJsonField(data, "mode", "master");
+        FastBee::setFixedJsonField(data, "workMode", 1);
+        FastBee::setFixedJsonField(data, "status", "stopped");
+#endif''')
+            site = '''        FastBee::setFixedJsonField(health, "riskLevel", "low");
+        FastBee::setFixedJsonField(health, "enabledTaskCount", 0);'''
+            if draft.count(site) != 1:
+                raise AssertionError("Missing guarded Modbus status branch 1")
+            draft = draft.replace(site, '''#if FASTBEE_MODBUS_SLAVE_ENABLE
+        FastBee::setFixedJsonField(health, "riskLevel", "unknown");
+#else
+        FastBee::setFixedJsonField(health, "riskLevel", "low");
+#endif
+        FastBee::setFixedJsonField(health, "enabledTaskCount", 0);''')
+            site = '''        } else {
+            FastBee::setFixedJsonField(health, "riskLevel", "low");'''
+            if draft.count(site) != 1:
+                raise AssertionError("Missing guarded Modbus status branch 2")
+            draft = draft.replace(site, '''        } else {
+#if FASTBEE_MODBUS_SLAVE_ENABLE
+            modbus->appendSlaveStatus(data["slave"].to<JsonObject>());
+            FastBee::setFixedJsonField(health, "riskLevel", modbus->isRunning() ? "low" : "high");
+#else
+            FastBee::setFixedJsonField(health, "riskLevel", "low");
+#endif''')
         if count != EXPECTED_COUNTS[name] or current != draft:
             raise AssertionError("Exact integrated document field body required: " + name)
         program = program.replace(current, old, 1)

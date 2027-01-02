@@ -45,6 +45,7 @@ class LongTermMonitorScopeTests(unittest.TestCase):
         append_missing_final_cycle=False,
         blocked_mutations=None,
         style_failures=None,
+        after_fields=None,
         legacy_round_fields=False,
     ):
         config_path = temp / "fleet-live.json"
@@ -78,6 +79,7 @@ class LongTermMonitorScopeTests(unittest.TestCase):
         if no_memory_after is not None:
             memory_after["noMemoryFeatures"] = no_memory_after
         memory_cooldown = dict(memory_after)
+        memory_after.update(after_fields or {})
         cycle = {
             "t": "2026-09-16T00:00:00.000Z",
             "cycle": 1,
@@ -373,6 +375,61 @@ class LongTermMonitorScopeTests(unittest.TestCase):
             self.assertTrue(
                 any("菜单集合不匹配" in reason and "logs" in reason for reason in verdict["reasons"])
             )
+
+    def test_browser_status_degradation_retries_and_missing_after_fail(self):
+        for fields, expected in [
+            ({"degraded": True}, "状态报告降级"),
+            ({"attempts": 2}, "状态采样发生重试"),
+            ({"freeHeap": None}, "活动期内部 DRAM 样本"),
+        ]:
+            with self.subTest(fields=fields), tempfile.TemporaryDirectory() as tmp:
+                verdict = self._run_menu_report(Path(tmp), {}, CORE_MENUS, after_fields=fields)
+                self.assertFalse(verdict["ok"])
+                self.assertIn(expected, str(verdict["reasons"]))
+
+    def test_browser_internal_memory_and_complete_body_timing(self):
+        script = r"""
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { continuousSampleWindow, statusMemory, timedFetch } from './test/browser/fleet-stability-monitor.mjs';
+const first = {cycle:1, clockOrigin:100, sampleMs:15.9, mem:{}};
+const last = {...first, cycle:2, sampleMs:28800015.8};
+assert.equal(continuousSampleWindow([first,last]), 28799999);
+for (const change of [{clockOrigin:101}, {sampleMs:1}, {cycle:3}, {mem:{error:'failed'}}, {sampleMs:null}]) {
+    assert.equal(continuousSampleWindow([first,{...last,...change}]), null);
+}
+const old = statusMemory({freeHeap: 90123, memory: {heapMaxAlloc: 56789}});
+assert.equal(old.heapFree, 90123);
+assert.equal(old.heapMaxAlloc, 56789);
+for (const key of ['freeHeap','maxAlloc','uptime','noMemoryFeatures','degraded']) assert.equal(old[key], null);
+const current = statusMemory({degraded:false, memoryDegradation:{active:true},
+    memory:{dram8Free:0,dram8Largest:'2048'}, features:{screen:'no-memory'}});
+assert.equal(current.freeHeap, 0);
+assert.equal(current.maxAlloc, null);
+assert.equal(current.degraded, true);
+assert.equal(current.noMemoryFeatures, 1);
+const server = http.createServer((req,res) => {
+    res.writeHead(200, {'Content-Length': req.url === '/partial' ? 8 : 2, Connection:'close'});
+    res.write('{');
+    setTimeout(() => res.end('}'), 150);
+});
+await new Promise(done => server.listen(0, '127.0.0.1', done));
+try {
+    const url = 'http://127.0.0.1:' + server.address().port;
+    const full = await timedFetch(url, 3000, {requireJson:true});
+    assert.equal(full.ok, true);
+    assert.ok(full.rtt >= 130 && full.headersMs < full.rtt);
+    const partial = await timedFetch(url+'/partial', 3000, {requireJson:true});
+    assert.equal(partial.ok, false);
+    assert.equal(partial.status, 200);
+} finally {server.close();}
+"""
+        with tempfile.TemporaryDirectory() as temp:
+            result = subprocess.run(
+                ["node", "--input-type=module", "-e", script, "--", "--output-dir", temp],
+                cwd=ROOT, capture_output=True, text=True, timeout=20,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_browser_monitor_menu_gate_accepts_different_feature_sets(self):
         feature_sets = [
@@ -690,13 +747,14 @@ class LongTermMonitorScopeTests(unittest.TestCase):
     def test_browser_monitor_ignores_only_expected_browser_noise(self):
         self.assertIn("expectedSessionProbe", self.browser_source)
         self.assertIn("/api/auth/session", self.browser_source)
-        self.assertIn("failure === 'net::ERR_ABORTED'", self.browser_source)
-        self.assertIn("Date.now() <= navigationAbortUntil", self.browser_source)
+        cancellation = (ROOT / "scripts/lib/menu-cancellation-evidence.mjs").read_text(encoding="utf-8")
+        self.assertIn("reason !== 'net::ERR_ABORTED'", cancellation)
+        self.assertIn("now <= navigation.until", cancellation)
         self.assertIn("NAVIGATION_ABORT_WINDOW_MS", self.browser_source)
         self.assertIn("const NAVIGATION_ABORT_WINDOW_MS = 10_000", self.browser_source)
         self.assertIn("const requestGenerations = new WeakMap()", self.browser_source)
-        self.assertIn("requestGeneration < pageGeneration", self.browser_source)
-        self.assertIn("page.on('request', req => requestGenerations.set(req, pageGeneration))", self.browser_source)
+        self.assertIn("requestGeneration < generation", cancellation)
+        self.assertIn("requestGenerations.set(req, pageGeneration);", self.browser_source)
         self.assertIn("['fetch', 'xhr', 'eventsource'].includes(req.resourceType())", self.browser_source)
         self.assertIn("url.startsWith(`${base}/api/`)", self.browser_source)
         self.assertIn("ignoredNavigationAborts", self.browser_source)
@@ -739,10 +797,57 @@ class LongTermMonitorScopeTests(unittest.TestCase):
         self.assertIn("const workerErrors = collectWorkerErrors(workerResults, DEVICES_ACTIVE)", self.browser_source)
         self.assertIn("export function collectWorkerErrors", self.browser_source)
         self.assertIn("export function finalizeMonitorRun", self.browser_source)
-        self.assertIn("generateReport(workerErrors)", self.browser_source)
+        self.assertIn(
+            "generateReport(workerErrors, { finalReport: true, snapshot: false })",
+            self.browser_source,
+        )
         self.assertIn("const runState = finalizeMonitorRun", self.browser_source)
         self.assertIn("process.exitCode = 2", self.browser_source)
         self.assertIn("fleet-stability-verdict.json", self.browser_source)
+
+    def test_browser_monitor_bounds_private_http_evidence_and_identifies_process(self):
+        source = r'''
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {captureHttpError, monitorProcessMetadata} from './test/browser/fleet-stability-monitor.mjs';
+const privateDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'fastbee-http-evidence-'));
+const response = {
+  status: () => 503,
+  url: () => 'http://device.local/api/logs?token=secret-query',
+  request: () => ({method: () => 'GET'}),
+  headers: () => ({}),
+  text: async () => '{"error":"Log file is busy","password":"secret-value"}' + 'x'.repeat(100),
+};
+const publicError = await captureHttpError(response, {maxBytes: 48, privateDirectory});
+assert.equal(publicError, '503 GET /api/logs HTTP_503');
+assert.ok(!publicError.includes('secret'));
+assert.ok(!publicError.includes('Log file is busy'));
+const privateFiles = fs.readdirSync(privateDirectory);
+assert.equal(privateFiles.length, 1);
+const privateRaw = fs.readFileSync(path.join(privateDirectory, privateFiles[0]), 'utf8');
+assert.ok(privateRaw.includes('Log file is busy'));
+assert.ok(!privateRaw.includes('x'.repeat(100)));
+const running = monitorProcessMetadata(false);
+const reportOnly = monitorProcessMetadata(true);
+assert.equal(running.pid, process.pid);
+assert.equal(running.reportOnly, false);
+assert.equal(reportOnly.reportOnly, true);
+assert.ok(!Number.isNaN(Date.parse(running.startedAt)));
+assert.ok(!Number.isNaN(Date.parse(reportOnly.startedAt)));
+console.log('bounded private HTTP evidence and process metadata passed');
+'''
+        result = subprocess.run(
+            ["node", "--input-type=module", "--eval", source],
+            cwd=ROOT,
+            text=True,
+            encoding="utf-8",
+            capture_output=True,
+            check=False,
+            timeout=20,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_browser_monitor_rejected_worker_injection_forces_failure_exit(self):
         source = r'''
@@ -794,6 +899,425 @@ console.log('worker failure contract passed');
         serial = self.source.index("Invoke-SerialSnapshot -Cycle", loop)
         http = self.source.index("if (-not $NoHttp)", loop)
         self.assertLess(serial, http)
+
+    def test_serial_d6_coverage_preserves_gaps_and_never_splices_windows(self):
+        import shutil
+        shell = shutil.which("pwsh") or shutil.which("powershell")
+        if not shell:
+            self.skipTest("PowerShell required for serial coverage replay")
+        definitions = self.source[self.source.index("function Get-SerialCoverage"):
+                                  self.source.index("function Get-HttpDeviceSummaries")]
+        clean = dict(summaries=145, validGroups=145, incompleteGroups=0, badFrames=0,
+                     skips={}, minHwmBytes=512, unknownOwnerRows=1, eventsOmitted=0,
+                     timingAvailable=True, minGapMs=600000, maxGapMs=600000,
+                     wallMinGapMs=600000, wallMaxGapMs=600000, wallSpanMs=86400000,
+                     wallGapsOver600s=0, wallGapsUnder300s=0, bootMarkers=0,
+                     gapsOver600s=0, gapsUnder300s=0, validSpanMs=86400000, continuous24h=True)
+        half = dict(clean, validSpanMs=43200000, wallSpanMs=43200000, summaries=73, validGroups=73, continuous24h=False)
+        gap = dict(clean, badFrames=1, badFrameMissingPrefix=1, gateSamples=12, gateChanges=2,
+                   maxGapMs=720625, minGapMs=360000, gapsOver600s=1,
+                   wallMaxGapMs=720626, wallGapsOver600s=1)
+        broken = dict(clean, validGroups=144, incompleteGroups=1, observedMinimumBytes=400, skips={"CAPTURE_BUSY": 1})
+        legacy = dict(summaries=2, skips={}, minHwmBytes=0)
+        fixtures = [("COM99", half), ("COM99", half), ("COM98", gap), ("COM98", broken),
+                    ("COM97", clean), ("COM96", legacy), ("COM96", {}),
+                    ("COM94", dict(clean, minHwmBytes=511)), ("COM93", dict(clean, wallSpanMs=None)),
+                    ("COM93", dict(clean, wallMaxGapMs=600001)), ("COM93", dict(clean, bootMarkers=1)),
+                    ("COM93", dict(clean, gateEventsOmitted=1)),
+                    ("COM93", dict(clean, gateOutputFailures=1, gateFlagMask=4))]
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp) / "serial-coverage.ps1"
+            script.write_text(definitions + """
+$ErrorActionPreference = 'Stop'
+$devices = foreach ($n in 99,98,97,96,95,94,93) { [pscustomobject]@{Port="COM$n"} }
+$serialPath = Join-Path $PSScriptRoot 'serial.jsonl'
+@(Get-SerialCoverage) | ConvertTo-Json -Depth 5 -Compress
+""", encoding="utf-8-sig")
+            (Path(tmp) / "serial.jsonl").write_text("".join(
+                json.dumps(dict(port=port, status="failed" if port == "COM94" else "success",
+                                telemetry=dict(taskStack=stack, staMatched=True, staCoverage=True, staReports=2881))) + "\n"
+                for port, stack in fixtures), encoding="utf-8")
+            replay = subprocess.run([shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+                                    check=True, capture_output=True, text=True, timeout=20)
+        rows = {entry["port"]: entry for entry in json.loads(replay.stdout)}
+        self.assertEqual(43200000, rows["COM99"]["d6LongestObservedSpanMs"])
+        self.assertEqual(43200000, rows["COM99"]["d6LongestObservedWallSpanMs"])
+        self.assertEqual(0, rows["COM99"]["d6Continuous24hWindows"])
+        self.assertEqual(2, rows["COM99"]["d6UnknownOwnerRows"])
+        self.assertEqual(720625, rows["COM98"]["d6MaxGapMs"])
+        self.assertEqual(720626, rows["COM98"]["d6WallMaxGapMs"])
+        self.assertEqual(1, rows["COM98"]["d6BadFrameMissingPrefix"])
+        self.assertEqual(12, rows["COM98"]["d6GateSamples"])
+        self.assertEqual(2, rows["COM98"]["d6GateChanges"])
+        for key in ("d6BadFrames", "d6IncompleteGroups", "d6Skips", "d6GapsOver600s", "d6WallGapsOver600s"):
+            self.assertEqual(1, rows["COM98"][key])
+        self.assertEqual(0, rows["COM98"]["d6Continuous24hWindows"])
+        self.assertEqual(1, rows["COM98"]["d6Below512Windows"])
+        self.assertEqual(400, rows["COM98"]["d6ObservedMinimumBytes"])
+        self.assertEqual(1, rows["COM97"]["d6Continuous24hWindows"])
+        self.assertEqual(0, rows["COM96"]["d6MinHwmBytes"])
+        self.assertEqual(2, rows["COM96"]["windowsWithoutD6Timing"])
+        self.assertEqual(2, rows["COM96"]["windowsWithoutD6GroupChecks"])
+        self.assertEqual(1, rows["COM96"]["windowsWithoutD6"])
+        self.assertIsNone(rows["COM96"]["d6MaxGapMs"])
+        self.assertIsNone(rows["COM95"]["d6MinHwmBytes"])
+        self.assertEqual(1, rows["COM94"]["d6Below512Windows"])
+        self.assertEqual(1, rows["COM94"]["d6Continuous24hWindows"])
+        self.assertEqual(1, rows["COM93"]["windowsWithoutD6WallTiming"])
+        self.assertEqual(1, rows["COM93"]["d6BootMarkers"])
+        self.assertEqual(1, rows["COM93"]["d6GateEventsOmitted"])
+        self.assertEqual(4, rows["COM93"]["d6GateFlagMask"])
+        self.assertEqual(0, rows["COM93"]["d6Continuous24hWindows"])
+
+    def test_d6_failure_receipt_checks_inputs_and_preserves_reader_failure(self):
+        import shutil
+        shell = shutil.which("pwsh") or shutil.which("powershell")
+        if not shell:
+            self.skipTest("PowerShell required")
+        definitions = self.source[self.source.index("function Get-D6InputHashes"):
+                                  self.source.index("function Update-DeviceHttpScopes")]
+        (ROOT / "tmp").mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=ROOT / "tmp") as tmp:
+            script = Path(tmp) / "fixture.ps1"
+            script.write_text(definitions + r"""
+$ErrorActionPreference = 'Stop'
+$projectRoot = $runDir = $PSScriptRoot
+$fleetPath = Join-Path $runDir 'fleet'
+New-Item -Type Directory -Path (Join-Path $runDir 'scripts') | Out-Null
+Set-Content -LiteralPath (Join-Path $runDir 'scripts/test-device-health.js') -Value 'fixture'
+$NoMqtt = $NoHttp = $PinIdentity = $pinnedSerialOnly = $true
+function Write-Event { param($Event) }
+function Assert-MonitorUsbIdentity { param($Device) }
+function Invoke-BoundCapture {
+    param($Device, $Arguments)
+    Set-Content -LiteralPath $jsonPath -Value '{}'
+    if ($Cycle -eq 2) { Set-Content -LiteralPath $fleetPath -Value 'changed'; return 0 }
+    if ($Cycle -eq 3) { throw 'usb' }
+    return 1
+}
+foreach ($n in 1..3) {
+    Set-Content -LiteralPath $fleetPath -Value 'private-fixture'
+    try { Invoke-SerialSnapshot $n @([pscustomobject]@{Port='COM99'}) | Out-Null }
+    catch { if ($_.Exception.Message -notin @('usb', 'Missing or unexpected port in serial capture.')) { throw } }
+}
+""", encoding="utf-8-sig")
+            subprocess.run([shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+                           check=True, capture_output=True, timeout=15)
+            receipts = [json.loads(p.read_text(encoding="utf-8-sig"))
+                        for p in sorted(Path(tmp).glob("*.receipt.json"))]
+            self.assertEqual([1, 0, None], [r["childExit"] for r in receipts])
+            self.assertEqual([True, False, True], [r["inputUnchanged"] for r in receipts])
+            self.assertNotIn("private-fixture", json.dumps(receipts))
+            for receipt in receipts:
+                self.assertFalse(receipt["completed"])
+                self.assertEqual(64, len(receipt["resultSha256"]))
+
+    def test_bound_capture_passes_private_address_only_to_the_expected_child(self):
+        import shutil
+        shell = shutil.which("pwsh") or shutil.which("powershell")
+        if not shell:
+            self.skipTest("PowerShell required")
+        definitions = self.source[self.source.index("function Invoke-BoundCapture"):
+                                  self.source.index("function Invoke-SerialSnapshot")]
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp) / "parent.ps1"
+            (Path(tmp) / "child fixture.js").write_text("""
+const ok = process.env.FASTBEE_EXPECTED_STA === "192.0.2.33" &&
+    process.argv.slice(2).join(" ") === "--port COM99 --watch-parent";
+console.log(process.env.FASTBEE_EXPECTED_STA);
+process.exit(ok ? 0 : 1);
+""", encoding="utf-8")
+            script.write_text(definitions + """
+$ErrorActionPreference = 'Stop'
+$projectRoot = $PSScriptRoot
+$serialSeconds = 2
+$script:checks = 0
+function Assert-MonitorUsbIdentity { param($Device)
+    if ($Device.Port -ne 'COM99') { throw 'unexpected port' }
+    $script:checks++
+}
+$env:FASTBEE_EXPECTED_STA = 'parent'
+$device = [pscustomobject]@{Port='COM99';Url='http://192.0.2.33'}
+$rc = Invoke-BoundCapture $device @('child fixture.js','--port','COM99')
+@($rc,$script:checks,$env:FASTBEE_EXPECTED_STA) | ConvertTo-Json
+""", encoding="utf-8-sig")
+            result = subprocess.run([shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+                                    check=True, capture_output=True, timeout=15)
+        self.assertEqual([0, 2, "parent"], json.loads(result.stdout))
+
+    def test_monitor_requires_fresh_dual_clock_coverage_per_selected_channel(self):
+        import shutil
+        shell = shutil.which("pwsh") or shutil.which("powershell")
+        if not shell:
+            self.skipTest("PowerShell required")
+        definitions = self.source[self.source.index("function Add-MonitorSample"):
+                                  self.source.index("function Test-HttpRowOperational")]
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp) / "coverage.ps1"
+            script.write_text(definitions + """
+$ErrorActionPreference = 'Stop'
+$devices = @([pscustomobject]@{Port='COM99'})
+$httpChecks = @([pscustomobject]@{Name='health'})
+$script:requiredDurationSeconds = 600
+$script:cycleCount = 2
+$script:resumeCount = 0
+$r = foreach ($case in 'ok','sleep','missing','gap','wall','resume','reversed') {
+    $script:sampleSpans = @{}
+    Add-MonitorSample COM99/serial 1 1
+    Add-MonitorSample COM99/health 2 2
+    if ($case -ne 'sleep') { Add-MonitorSample COM99/serial 601 601 }
+    if ($case -notin 'missing','sleep') {
+        Add-MonitorSample COM99/health $(if ($case -eq 'gap') {603} else {602}) $(if ($case -eq 'wall') {601} elseif ($case -eq 'reversed') {1} else {602})
+    }
+    $script:resumeCount = [int]($case -eq 'resume')
+    Test-MonitorCoverage @()
+}
+$r | ConvertTo-Json
+""", encoding="utf-8-sig")
+            result = subprocess.run([shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+                                    check=True, capture_output=True, timeout=15)
+        self.assertEqual([True] + [False] * 6, json.loads(result.stdout))
+
+    def test_read_only_monitor_body_failures_and_recovery(self):
+        import gzip
+        import shutil
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        shell = shutil.which("pwsh") or shutil.which("powershell")
+        curl = shutil.which("curl.exe") or shutil.which("curl")
+        if not shell or not curl:
+            self.skipTest("PowerShell and curl needed for HTTP probe replay")
+        status = b'{"success":true,"data":{"uptime":42,"ipAddress":"127.0.0.1","degraded":false}}'
+        pinned = status[:-2] + (b',"macAddress":"02:00:00:00:12:34","memory":'
+                                b'{"guardLevel":"NORMAL","dram8Free":34000,"dram8Largest":18000}}}')
+        health = b'{"success":true,"data":{"timestamp":23,"status":"healthy","memory":{"critical":false}}}'
+        index = b'<!DOCTYPE html><html><body><h1 id="login-title">Test</h1></body></html>'
+        # No production fleet, serial reader, login or device access.
+        cases = [
+            ("api-health", 200, health, "", ""),
+            ("api-status", 200, status, "", ""),
+            ("web-root", 200, gzip.compress(index), "gzip", ""),
+            ("api-status", 200, b"", "", "invalid-api-body"),
+            ("api-health", 200, b'{"success":true', "", "invalid-api-body"),
+            ("api-health", 200, b'{"success":false}', "", "invalid-api-body"),
+            ("api-status", 200, b'{"success":true,"data":{}}', "", "invalid-api-body"),
+            ("api-status", 200, status.replace(b"42", b'"42"'), "", "invalid-api-body"),
+            ("api-status", 200, status.replace(b".1\"", b".2\""), "", "invalid-api-body"),
+            ("api-health", 200, health[:-1] + b',"bad":"\xff"}', "", "invalid-utf8"),
+            ("api-health", 200, health.replace(b'false', b'true'), "", "device-degraded"),
+            ("api-status", 200, status.replace(b'false', b'true'), "", "device-degraded"),
+            ("web-root", 200, index[:-12], "", "invalid-web-body"),
+            ("web-root", 200, b"<html>setup</html>", "", "invalid-web-body"),
+            ("api-status", 206, status, "", "http-206"),
+            ("api-health", 503, b'{"code":503,"retryAfter":5,"message":"low memory"}', "", "http-503-controlled"),
+            ("api-status", 200, status, "short", "partial-response"),
+            ("api-health", 302, b"", "redirect", "http-302"),
+            ("api-status", 200, status, "", ""),
+            ("api-status", 200, status[:-2] + b',"features":{"example":"no-memory"}}}', "", "device-degraded"),
+            ("api-status", 200, status, "stall", "host-deadline"),
+            ("api-status", 200, pinned.replace(b":34", b":33"), "", "identity-mismatch"),
+            ("api-status", 200, status, "", "identity-mismatch"),
+            ("api-status", 200, pinned.replace(b'dram8Free', b'freeHeap'), "", "missing-internal-memory"),
+            ("api-status", 200, pinned, "", ""),
+        ]
+        release_stall = threading.Event()
+
+        class Probe(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                i = int(self.path.strip("/"))
+                _, code, body, encoding, _ = cases[i]
+                self.send_response(code)
+                if encoding == "redirect":
+                    self.send_header("Location", "/0")
+                if encoding == "gzip":
+                    self.send_header("Content-Encoding", "gzip")
+                self.send_header("Content-Length", str(len(body) + int(encoding == "short")))
+                self.end_headers()
+                if encoding == "stall":
+                    self.wfile.write(body[:1])
+                    release_stall.wait(8)
+                    return
+                self.wfile.write(body)
+
+        (ROOT / "tmp").mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=ROOT / "tmp", prefix="http replay ") as tmp, \
+                ThreadingHTTPServer(("127.0.0.1", 0), Probe) as server:
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                definitions = self.source[self.source.index("function Get-CurlTransportError"):
+                                          self.source.index("function Write-HttpRows")]
+                # Make curl's own timeout longer only for the stalled response.
+                # The actual parent must end the process and release its output
+                # file while the local server is still holding the body open.
+                stalled = definitions[definitions.index("function Invoke-HttpProbe"):]
+                self.assertIn("--max-time $HttpTimeoutSec", stalled)
+                stalled = stalled.replace("function Invoke-HttpProbe", "function Invoke-StalledProbe", 1)
+                stalled = stalled.replace("--max-time $HttpTimeoutSec", "--max-time 30", 1)
+                script = Path(tmp) / "replay.ps1"
+                script.write_text(definitions + stalled + """
+$ErrorActionPreference = 'Stop'
+function Write-Event { $script:failures++ }
+$script:failures = 0
+$runDir = $PSScriptRoot
+$curlPath = $args[0]
+$HttpTimeoutSec = 3
+$device = [pscustomobject]@{ Name='local'; Port='fixture'; Url=$args[1]; HttpScope='sta'; ExpectedMac='02:00:00:00:12:34' }
+$rows = for ($i=2; $i -lt $args.Count; $i++) {
+    $PinIdentity = $i -ge ($args.Count - 4)
+    $check = [pscustomobject]@{Name=$args[$i]; Path=('/'+($i-2))}
+    if ($i -eq ($args.Count - 5)) {
+        $HttpTimeoutSec = 1
+        Invoke-StalledProbe -Device $device -Check $check -Cycle $i
+        $HttpTimeoutSec = 3
+    } else {
+        Invoke-HttpProbe -Device $device -Check $check -Cycle $i
+    }
+}
+@{rows=$rows; failures=$script:failures; degraded=$script:httpDegraded} | ConvertTo-Json -Depth 4
+""", encoding="utf-8-sig")
+                result = subprocess.run([shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                                         str(script), curl, "http://127.0.0.1:" + str(server.server_port),
+                                         *(case[0] for case in cases)], check=True, capture_output=True, timeout=75)
+            finally:
+                release_stall.set()
+                server.shutdown()
+                thread.join()
+            report = json.loads(result.stdout)
+            self.assertEqual(len(report["rows"]), len(cases))
+            for i, (row, case) in enumerate(zip(report["rows"], cases)):
+                with self.subTest(index=i):
+                    self.assertEqual(row["FailureKind"], case[4])
+                    self.assertEqual(row["Success"] and not row["Degraded"], not case[4])
+            self.assertEqual(report["failures"], sum(bool(c[4]) and c[1] != 503 for c in cases))
+            self.assertEqual(report["degraded"], 1)
+            stalled = report["rows"][-5]
+            self.assertTrue(stalled["HostDeadlineExceeded"])
+            self.assertEqual(-1, stalled["CurlExit"])
+            self.assertIsNone(stalled["CurlElapsedMs"])
+            self.assertIsNone(stalled["FirstByteMs"])
+            self.assertGreaterEqual(stalled["ElapsedMs"], 950)
+            self.assertLess(stalled["ElapsedMs"], 5000)
+            self.assertEqual(len(cases[2][2]), report["rows"][2]["DeclaredBodyBytes"])
+            self.assertEqual(len(cases[2][2]), report["rows"][2]["WireBodyBytes"])
+            latest = report["rows"][-1]
+            self.assertEqual(34000, latest["Dram8Free"])
+            self.assertEqual(18000, latest["Dram8Largest"])
+            self.assertTrue(latest["IdentityVerified"])
+            self.assertIsNone(report["rows"][-3]["Dram8Free"])
+            self.assertEqual(len(pinned), latest["WireBodyBytes"])
+            self.assertEqual(len(pinned), latest["DeclaredBodyBytes"])
+            self.assertFalse(latest["HostDeadlineExceeded"])
+            self.assertGreaterEqual(latest["ElapsedMs"], latest["CurlElapsedMs"])
+            self.assertGreaterEqual(latest["FirstByteMs"], latest["ConnectMs"])
+            self.assertGreaterEqual(latest["BodyMs"], 0)
+            self.assertAlmostEqual(latest["FirstByteMs"], latest["ConnectMs"] + latest["WaitFirstByteMs"], places=3)
+            self.assertAlmostEqual(latest["CurlElapsedMs"], latest["FirstByteMs"] + latest["BodyMs"], places=3)
+            self.assertFalse(list(Path(tmp).glob("http-body-*.tmp")))
+
+    def test_pinned_fleet_fails_before_probing_stale_or_changed_sta(self):
+        import shutil
+        shell = shutil.which("pwsh") or shutil.which("powershell")
+        if not shell:
+            self.skipTest("PowerShell required for fleet binding replay")
+        definitions = self.source[self.source.index("function Update-DeviceHttpScopes"):
+                                  self.source.index("function Update-ElapsedMonitorTime")]
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp) / "pin.ps1"
+            script.write_text(definitions + """
+$ErrorActionPreference = 'Stop'
+function Write-Event {}
+function Assert-MonitorUsbIdentity { param($Device) }
+$script:lastNetworkMode = @{}
+$PinIdentity = $true
+$FleetFile = 'fixture.json'
+$devices = @([pscustomobject]@{Name='fixture'; Port='COM99'; Url='http://192.0.2.33'; HttpScope='sta'})
+$rows = foreach ($ip in @('192.0.2.33', '192.0.2.44', '', 'missing')) {
+    $result = [pscustomobject]@{port='COM99'; status='success'; telemetry=[pscustomobject]@{networkMode='STA'; ip=$ip; staReports=2}}
+    if ($ip -eq 'missing') { $result = $null }
+    try { Update-DeviceHttpScopes -SerialResults @($result) -Cycle 1; 'accepted' }
+    catch { 'stopped' }
+}
+$changes = foreach ($flag in 'staReports','staAddressChanged','staInterrupted','uptimeResets','uptimeAmbiguous','serialOverflows','serialDecodeErrors') {
+    $t = @{networkMode='STA'; ip='192.0.2.33'; staReports=2}
+    $t[$flag] = 1
+    $result = [pscustomobject]@{port='COM99'; status='success'; telemetry=$t}
+    try { Update-DeviceHttpScopes -SerialResults @($result) -Cycle 1; 'accepted' }
+    catch { 'stopped' }
+}
+@{ rows=$rows; changes=$changes; url=$devices[0].Url } | ConvertTo-Json
+""", encoding="utf-8-sig")
+            proc = subprocess.run([shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+                                  check=True, capture_output=True, timeout=15)
+            data = json.loads(proc.stdout)
+            self.assertEqual(["accepted", "stopped", "stopped", "stopped"], data["rows"])
+            self.assertEqual(["stopped"] * 7, data["changes"])
+            self.assertEqual("http://192.0.2.33", data["url"])
+        self.assertIn('if ($NoMqtt) { $args += "--no-mqtt" }', self.source)
+        self.assertIn('if ($NoMqtt -and !$NoHttp -and !$PinIdentity)', self.source)
+        self.assertIn('if ($PinIdentity -and $serialResult.ExitCode -ne 0)', self.source)
+        self.assertIn('Add-Member -NotePropertyName uptimeResets', self.source)
+        self.assertIn('$savedOptions.noMqtt -ne [bool]$NoMqtt', self.source)
+        self.assertIn('$savedOptions.pinIdentity -ne [bool]$PinIdentity', self.source)
+        self.assertIn('$savedDevice.expectedMac -ne [string]$device.ExpectedMac', self.source)
+        self.assertIn('$savedDevice.usbInstanceSha256 -ne [string]$device.UsbInstanceSha256', self.source)
+
+    def test_usb_and_neighbor_checks_fail_closed_before_http_without_live_probes(self):
+        import shutil
+        shell = shutil.which("pwsh") or shutil.which("powershell")
+        if not shell:
+            self.skipTest("PowerShell required for USB and neighbor binding replay")
+        begin = self.source.index("function Get-MonitorUsbDigest")
+        end = self.source.index("\nif ($PinIdentity)", begin)
+        # Replace every host-dependent call with a fixture. No PnP, serial, ARP or HTTP access.
+        helpers = self.source[begin:end]
+        helpers = helpers[:helpers.index("function Get-MonitorActiveMac")] + helpers[helpers.index("function Assert-MonitorNeighborIdentity"):]
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp) / "usb-pin.ps1"
+            script.write_text(helpers + r"""
+$ErrorActionPreference = 'Stop'
+function Get-CimInstance {
+    param($ClassName,$Filter,$OperationTimeoutSec,$ErrorAction)
+    if ($Filter -notmatch 'COM99') { throw 'unexpected target' }
+    if ($scenario -eq 'absent') { return }
+    $id = if ($scenario -eq 'swap') { 'USB\Fixture\Ab' } else { 'USB\Fixture\ab' }
+    [pscustomobject]@{ PNPDeviceID=$id; Present=$true; ConfigManagerErrorCode=[int]($scenario -eq 'broken') }
+}
+function Get-MonitorActiveMac {
+    param($Address)
+    $script:probes++
+    if ($Address -ne '192.0.2.33') { throw 'unexpected address' }
+    if ($scenario -eq 'timeout') { throw 'timeout' }
+    if ($scenario -eq 'conflict') { return '02:00:00:00:12:35' }
+    return '02:00:00:00:12:34'
+}
+function Get-NetNeighbor {
+    param($AddressFamily,$IPAddress,$ErrorAction)
+    $state = if ($scenario -eq 'stale') { 'Stale' } else { 'Reachable' }
+    $entry = [pscustomobject]@{State=$state; LinkLayerAddress='02-00-00-00-12-34'}
+    $entry
+    if ($scenario -eq 'multiple') { $entry }
+}
+$scenario='ok'
+$device = [pscustomobject]@{Port='COM99'; Url='http://192.0.2.33'; ExpectedMac='02:00:00:00:12:34'; UsbInstanceSha256=(Get-MonitorUsbDigest -Port COM99)}
+$script:probes=0
+$rows = foreach ($scenario in 'ok','absent','broken','swap','conflict','timeout','stale','multiple') {
+    try { Assert-MonitorNeighborIdentity -Device $device; 'accepted' }
+    catch { 'stopped' }
+}
+@{ rows=$rows; probes=$script:probes } | ConvertTo-Json
+""", encoding="utf-8-sig")
+            result = subprocess.run([shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+                                    check=True, capture_output=True, timeout=15)
+        data = json.loads(result.stdout)
+        self.assertEqual(["accepted"] + ["stopped"] * 7, data["rows"])
+        self.assertEqual(5, data["probes"])
+        cycle = self.source[self.source.index("while (-not $script:durationComplete"):]
+        self.assertLess(cycle.index("Assert-MonitorNeighborIdentity"), cycle.index("Invoke-HttpProbe"))
 
     def test_aux_monitor_is_strictly_read_only(self):
         self.assertIn('$acceptanceMode = "strict-read-only"', self.source)
@@ -914,6 +1438,116 @@ console.log('worker failure contract passed');
         self.assertIn('type = "serial-port-missing"', self.source)
         self.assertIn('$script:serialCaptureFailures -gt 0', self.source)
         self.assertIn('$script:serialMissingPorts -gt 0', self.source)
+
+    def test_serial_command_errors_classify_missing_and_busy_ports(self):
+        # FileNotFound / 系统找不到指定的文件 -> serial-port-missing,
+        # PermissionError / Access is denied -> serial-port-busy.
+        self.assertIn('系统找不到指定的文件|FileNotFoundError', self.source)
+        self.assertIn('Access is denied|PermissionError', self.source)
+        self.assertIn('type = "serial-port-busy"', self.source)
+        # The command-error branch of serial-port-missing carries exitCode,
+        # distinct from the result-gap branch that carries device.
+        self.assertIn('type = "serial-port-missing"; cycle = $Cycle; exitCode', self.source)
+        self.assertIn('type = "serial-port-missing"; cycle = $Cycle; device', self.source)
+        # The generic command-error bucket must remain as a fallback.
+        self.assertIn('type = "serial-command-error"', self.source)
+        # Counter accounting is unchanged: every command error still counts.
+        self.assertGreaterEqual(self.source.count('$script:serialCaptureFailures++'), 2)
+
+    def test_serial_zero_byte_unknown_capture_is_classified_silent(self):
+        # A status-unknown result with no captured boot log is silent rather
+        # than a generic capture gap, while non-empty unknown stays a gap.
+        self.assertIn('type = "serial-capture-gap"', self.source)
+        self.assertIn('type = "serial-capture-silent"', self.source)
+        # Unknown counter is shared and unchanged.
+        self.assertIn('$script:serialUnknown++', self.source)
+
+    def test_aux_monitor_resume_artifact_accounting_counts_classified_events(self):
+        # Resume must keep command errors (including classified busy/missing)
+        # in serialCaptureFailures and missing-port result gaps in
+        # serialMissingPorts, using payload fields to distinguish the same
+        # event type name.
+        self.assertIn('function Restore-ResumeArtifacts', self.source)
+        self.assertIn('[string]$_.type -eq "serial-port-missing" -and $_.PSObject.Properties.Name -contains "exitCode"', self.source)
+        self.assertIn('[string]$_.type -eq "serial-port-missing" -and $_.PSObject.Properties.Name -notcontains "exitCode"', self.source)
+        self.assertIn('"serial-port-busy"', self.source)
+        self.assertIn('"serial-command-error"', self.source)
+        self.assertIn('"serial-capture-error"', self.source)
+
+    def test_curl_discovery_selects_one_executable_when_multiple_are_installed(self):
+        self.assertIn(
+            'Get-Command curl.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1',
+            self.source,
+        )
+        self.assertIn(
+            'Get-Command curl -CommandType Application -ErrorAction Stop | Select-Object -First 1',
+            self.source,
+        )
+
+    def test_curl_transport_failures_reach_the_monitor_failure_accounting(self):
+        self.assertIn('$start.RedirectStandardError = $true', self.source)
+        self.assertIn('$stderr = $process.StandardError.ReadToEndAsync()', self.source)
+        self.assertIn('$curlExit = $process.ExitCode', self.source)
+        self.assertIn('$process.WaitForExit($remaining)', self.source)
+        self.assertIn('Get-CurlTransportError -ExitCode $curlExit', self.source)
+
+    def test_browser_monitor_distinguishes_snapshot_and_final_report(self):
+        # report-only must produce a snapshot verdict and markdown label
+        with tempfile.TemporaryDirectory() as temp_dir:
+            temp = Path(temp_dir)
+            verdict = self._run_menu_report(
+                temp,
+                {
+                    "deviceControl": "disabled",
+                    "ruleScript": "disabled",
+                    "logViewer": "disabled",
+                    "userAdmin": "disabled",
+                },
+                CORE_MENUS,
+            )
+            self.assertIn("finalReport", verdict)
+            self.assertIn("snapshot", verdict)
+            self.assertFalse(verdict["finalReport"])
+            self.assertTrue(verdict["snapshot"])
+            report = (temp / "report" / "fleet-stability-report.md").read_text(
+                encoding="utf-8"
+            )
+            self.assertIn("期中快照", report)
+            self.assertNotIn("最终验收", report)
+
+        # Source-level contract: generateReport accepts report-type flags and
+        # every invocation passes them consistently.
+        self.assertIn(
+            "function generateReport(extraReasons = [], { finalReport = false, snapshot = false } = {})",
+            self.browser_source,
+        )
+        snapshot_call = "generateReport([], { finalReport: false, snapshot: true })"
+        final_call = "generateReport(workerErrors, { finalReport: true, snapshot: false })"
+        fatal_call = "generateReport([], { finalReport: true, snapshot: false })"
+        self.assertIn(snapshot_call, self.browser_source)
+        self.assertIn(final_call, self.browser_source)
+        self.assertIn(fatal_call, self.browser_source)
+
+        report_only_start = self.browser_source.index("if (OPTS.reportOnly)")
+        report_only_end = self.browser_source.index("assertFreshOutput();")
+        self.assertIn(
+            snapshot_call, self.browser_source[report_only_start:report_only_end]
+        )
+
+        timer_start = self.browser_source.index("setInterval")
+        timer_end = self.browser_source.index(
+            "const workerResults = await Promise.allSettled"
+        )
+        self.assertIn(snapshot_call, self.browser_source[timer_start:timer_end])
+
+        end_start = self.browser_source.index(
+            "const workerResults = await Promise.allSettled"
+        )
+        end_end = self.browser_source.index("if (runState.exitCode !== 0")
+        self.assertIn(final_call, self.browser_source[end_start:end_end])
+
+        fatal_start = self.browser_source.index("main().catch")
+        self.assertIn(fatal_call, self.browser_source[fatal_start:])
 
 
 if __name__ == "__main__":

@@ -72,6 +72,7 @@ struct Logger {
 } LOGGER;
 #define LOG_DEBUGF(...) ((void)0)
 constexpr int pdTRUE=1;
+#define pdMS_TO_TICKS(x) (x)
 struct MutexGuard { explicit MutexGuard(int,int=0) {} bool isLocked() const { return true; } };
 int xSemaphoreTake(int,int) { return pdTRUE; }
 void xSemaphoreGive(int) {}
@@ -136,7 +137,7 @@ struct PeriphExecWorkerPool {
 };
 bool isTerminalSystemAction(uint8_t action) { return action==6; }
 struct PeriphExecManager {
-    int _rulesMutex=1,_runningRulesMutex=2,_taskSlotSemaphore=3;
+    int _rulesMutex=1,_runningRulesMutex=2,_taskSlotSemaphore=3,_workerLifecycleMutex=4;
     std::map<String,PeriphExecRule> rules;
     std::set<String> _runningRuleIds;
     std::map<String,unsigned long> _runningStartTime,_failureBackoff;
@@ -162,7 +163,7 @@ struct PeriphExecManager {
     bool enableRule(const String&);
     bool setRuleEnabledLocked(const String&,bool,String&);
     bool runOnce(const String&,const String&,String*,AsyncExecResult*,
-                 const FastBee::OrdinaryControlContext* = nullptr);
+                 const FastBee::OrdinaryControlContext* = nullptr,uint64_t = 0);
     bool dispatchAsync(const PeriphExecRule&,const String&,String*,AsyncExecResult*,
         const FastBee::UartEventOrigin& = {}, const FastBee::OrdinaryControlContext* = nullptr,
         FastBee::OrdinaryControl::Source = FastBee::OrdinaryControl::Source::Rule);
@@ -264,6 +265,10 @@ int main() {
         assert(!manager.sanitizeRuleForSafety(rule) && rule.enabled);
         manager.rules[rule.id]=rule; assert(manager.enableRule(rule.id));
         String reason; AsyncExecResult admitted;
+        admitted.operationId=99;
+        assert(!manager.runOnce(rule.id,"",&reason,&admitted,nullptr,rule.runtimeRevision+1));
+        assert(reason=="rule_revision_unconfirmed" && !admitted.operationId);
+        assert(!manager.admissions && !manager.executions);
         assert(manager.runOnce(rule.id,"",&reason,&admitted));
         assert(manager.executions==2 && manager.admissions==1 && admitted.operationId==1);
         assert(admitted.ordinaryControl.request.actor.identity==rule.outputActor);

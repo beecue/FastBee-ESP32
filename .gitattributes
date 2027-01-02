@@ -39,5 +39,6 @@
 *.otf binary
 *.eot binary
 *.pdf binary
+*.xlsx binary
 *.gz binary
 *.zip binary

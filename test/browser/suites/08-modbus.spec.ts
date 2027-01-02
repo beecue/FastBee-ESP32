@@ -210,7 +210,7 @@ test.describe('Suite-08: Modbus RTU', () => {
 
   // ========== 场景D: 设备控制操作 ==========
 
-  test('MOD-030: 设备控制面板打开', async ({ authPage }) => {
+  test('MOD-030: 设备大屏打开', async ({ authPage }) => {
     const ctrlBtn = authPage.locator('#master-config-section button:has-text("控制")').first();
     if (await ctrlBtn.isVisible()) {
       await ctrlBtn.click();

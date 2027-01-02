@@ -32,9 +32,13 @@ test.describe('Suite-11: 设备日志', () => {
     expect(content).toBeTruthy();
   });
 
-  test('LOG-005: 日志刷新列表按钮 @quick', async ({ authPage }) => {
-    await authPage.click('#log-refresh-list-btn');
-    await authPage.waitForTimeout(2000);
+  test('LOG-005: 一次刷新文件列表和选中日志 @quick', async ({ authPage }) => {
+    await expect(authPage.locator('#refresh-logs-btn')).toBeEnabled();
+    await Promise.all([
+      authPage.waitForResponse(response => new URL(response.url()).pathname === '/api/logs/list'),
+      authPage.waitForResponse(response => new URL(response.url()).pathname === '/api/logs'),
+      authPage.click('#refresh-logs-btn'),
+    ]);
     await expect(authPage.locator('#log-file-select')).toBeVisible();
   });
 
@@ -89,7 +93,7 @@ test.describe('Suite-11: 设备日志', () => {
     await expect(authPage.locator('#logs-page .fb-card-header-actions')).toBeVisible();
     await expect(authPage.locator('#log-file-select')).toBeVisible();
     await expect(authPage.locator('#log-meta')).toContainText(/个文件/);
-    await expect(authPage.locator('#log-refresh-list-btn')).toBeVisible();
+    await expect(authPage.locator('#logs-page button', { hasText: '刷新' })).toHaveCount(1);
     await expect(authPage.locator('#refresh-logs-btn')).toBeVisible();
     await expect(authPage.locator('#clear-logs-btn')).toBeVisible();
   });

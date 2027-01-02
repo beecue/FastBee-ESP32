@@ -19,6 +19,11 @@ const CAPABILITY_MACROS = Object.freeze({
     webServer: 'FASTBEE_ENABLE_WEB_SERVER',
     webStatic: 'FASTBEE_ENABLE_WEB_STATIC',
     webApi: 'FASTBEE_ENABLE_WEB_API',
+    wifiMap: 'FASTBEE_ENABLE_WIFI_MAP',
+    wifiCsi: 'FASTBEE_ENABLE_WIFI_CSI',
+    espNow: 'FASTBEE_ENABLE_ESP_NOW',
+    sensorTrends: 'FASTBEE_ENABLE_SENSOR_TRENDS',
+    engineeringPreview: 'FASTBEE_ENABLE_ENGINEERING_PREVIEW',
     auth: 'FASTBEE_ENABLE_AUTH',
     session: 'FASTBEE_ENABLE_SESSION',
     mqtt: 'FASTBEE_ENABLE_MQTT',
@@ -44,6 +49,9 @@ const CAPABILITY_MACROS = Object.freeze({
     ruleScript: 'FASTBEE_ENABLE_RULE_SCRIPT',
     deviceControl: 'FASTBEE_ENABLE_DEVICE_CONTROL',
     screenPanel: 'FASTBEE_ENABLE_SCREEN_PANEL',
+    camera: 'FASTBEE_ENABLE_CAMERA',
+    audio: 'FASTBEE_ENABLE_AUDIO',
+    voiceChat: 'FASTBEE_ENABLE_VOICE_CHAT',
     remoteResources: 'FASTBEE_ENABLE_REMOTE_RESOURCES',
     ota: 'FASTBEE_ENABLE_OTA',
     otaFs: 'FASTBEE_ENABLE_OTA_FS',
@@ -52,15 +60,23 @@ const CAPABILITY_MACROS = Object.freeze({
     userAdmin: 'FASTBEE_ENABLE_USER_ADMIN',
     configTransfer: 'FASTBEE_ENABLE_CONFIG_TRANSFER',
     ble: 'FASTBEE_ENABLE_BLE',
+    serialProvision: 'FASTBEE_ENABLE_SERIAL_PROVISION',
     ethernet: 'FASTBEE_ENABLE_ETHERNET',
     cellular: 'FASTBEE_ENABLE_CELLULAR',
-    i18n: 'FASTBEE_ENABLE_I18N'
+    i18n: 'FASTBEE_ENABLE_I18N',
+    aiAssistant: 'FASTBEE_ENABLE_AI',
+    mcpConfigBridge: 'FASTBEE_ENABLE_MCP_CONFIG'
 });
 
 // Independently loadable optional resources are listed here. Array rules mean
 // "all capabilities" for backward compatibility; object rules can also express
 // shared surfaces such as the protocol page, which exists for MQTT or Modbus.
 const ASSET_CAPABILITY_REQUIREMENTS = Object.freeze({
+    'pages/robot.html': ['robotPreview'],
+    'js/modules/robot.js': ['robotConsole'],
+    'js/modules/robot-video.js': ['robotConsole', 'chassis'],
+    // One configuration bundle also serves standalone telemetry nodes.
+    'js/modules/robot-axes.js': { anyOf: ['dcMotor', 'pcnt', 'pidControl', 'microRos'] },
     'js/modules/dashboard-fullscreen.js': ['deviceControl'],
     'js/modules/device-control.js': ['deviceControl'],
     'js/modules/device-control-view.js': ['deviceControl'],
@@ -81,8 +97,13 @@ const ASSET_CAPABILITY_REQUIREMENTS = Object.freeze({
     'pages/fragments/protocol-mqtt.html': ['mqtt'],
 
     'js/modules/screen-panel-model.js': ['screenPanel'],
+    'js/modules/screen-panel-geometry.js': ['screenPanel'],
+    'js/modules/screen-panel-style.js': ['screenPanel'],
     'js/modules/screen-panel.js': ['screenPanel'],
     'pages/screen-panel.html': ['screenPanel'],
+    'pages/camera.html': { anyOf: ['camera', 'jcGb'] },
+    'js/modules/camera.js': ['camera'],
+    'js/modules/jc-monitor.js': ['jcMonitor'],
     'css/screen-panel.css': ['screenPanel'],
 
     'js/modules/periph-exec.js': ['periphExec'],
@@ -102,7 +123,9 @@ const ASSET_CAPABILITY_REQUIREMENTS = Object.freeze({
     'pages/admin.html': ['userAdmin'],
 
     'js/modules/ir-remote.js': ['irRemote'],
-    'js/modules/rf-remote.js': ['rfLearn']
+    'js/modules/rf-remote.js': ['rfLearn'],
+    'js/modules/device-mcp.js': ['mcpConfigBridge'],
+    'pages/fragments/device-mcp.html': ['mcpConfigBridge']
 });
 
 // Every sidebar item must be classified here. Keeping the base pages in the
@@ -110,17 +133,19 @@ const ASSET_CAPABILITY_REQUIREMENTS = Object.freeze({
 // deliberately chosen, instead of silently shipping a link to a missing page.
 const MENU_CAPABILITY_REQUIREMENTS = Object.freeze({
     dashboard: [],
-    device: [],
-    network: [],
+    'device-control': ['deviceControl'],
     peripheral: [],
     'periph-exec': ['periphExec'],
-    protocol: { anyOf: ['mqtt', 'modbus'] },
-    'screen-panel': ['screenPanel'],
-    'device-control': ['deviceControl'],
     'rule-script': ['ruleScript'],
+    'screen-panel': ['screenPanel'],
+    network: [],
+    protocol: { anyOf: ['mqtt', 'modbus'] },
+    device: [],
+    features: [],
     logs: ['logViewer'],
     users: ['userAdmin'],
-    features: []
+    robot: ['robotPreview'],
+    camera: { anyOf: ['camera', 'jcGb'] }
 });
 
 // Some source files intentionally contain several independently mounted page
@@ -245,14 +270,54 @@ function defineEnabled(value) {
     return !/^(?:0|false|off|no|disabled)?$/i.test(String(value).trim());
 }
 
-function capabilitiesFromBuildFlags(buildFlags) {
+function capabilitiesFromBuildFlags(buildFlags, environment = '') {
     const definitions = parseDefines(buildFlags);
-    return Object.fromEntries(Object.entries(CAPABILITY_MACROS).map(([capability, macro]) => [
+    const capabilities = Object.fromEntries(Object.entries(CAPABILITY_MACROS).map(([capability, macro]) => [
         capability,
         // The legacy OTA_FS flag describes partition/release compatibility.
         // There is no U_FS/U_SPIFFS writer; an asserted macro is not support.
-        capability !== 'otaFs' && defineEnabled(definitions[macro])
+        capability === 'camera' ? definitions[macro] === '1' :
+            capability !== 'otaFs' && defineEnabled(definitions[macro])
     ]));
+    if (capabilities.wifiMap || capabilities.sensorTrends || capabilities.wifiCsi || capabilities.engineeringPreview || capabilities.espNow) {
+        // Only the complete, browser-only tool set ships on the general S3-F16R8.
+        // Radio trials and any subset still require a marked custom build.
+        const standardTools = environment === 'esp32s3-F16R8' &&
+            capabilities.wifiMap && capabilities.sensorTrends && capabilities.engineeringPreview &&
+            !capabilities.wifiCsi && !capabilities.espNow &&
+            !Object.keys(definitions).some(name => name.startsWith('FASTBEE_BOARD_') && defineEnabled(definitions[name]));
+        if (!standardTools && definitions.FASTBEE_CUSTOM_FEATURES !== '1')
+            throw new Error('非推荐测量工具组合仅限定制固件，请使用 configure:features 选择');
+        if (!capabilities.webServer || !capabilities.webStatic || !capabilities.webApi)
+            throw new Error('测量工具依赖设备 Web 静态资源和 API');
+        if (capabilities.engineeringPreview && (!capabilities.periphExec || !capabilities.sensorDriver))
+            throw new Error('engineeringPreview 依赖 periphExec 和 sensorDriver');
+        if (capabilities.espNow && (capabilities.wifiCsi || !capabilities.serialProvision ||
+            definitions.FASTBEE_ESPNOW_S3_F16R8 !== '1'))
+            throw new Error('espNow 依赖 S3-F16R8 本地串口，不能与 wifiCsi 同时编入');
+        if (capabilities.wifiCsi && definitions.FASTBEE_CSI_S3_F16R8 !== '1')
+            throw new Error('wifiCsi 缺少 S3-F16R8 定制标记');
+        if ((capabilities.wifiCsi || capabilities.espNow) && (
+            definitions.FASTBEE_USE_PSRAM !== '1' || !capabilities.auth || !capabilities.session ||
+            capabilities.camera || capabilities.audio || capabilities.voiceChat ||
+            defineEnabled(definitions.FASTBEE_ENABLE_LORA_UART) || defineEnabled(definitions.FASTBEE_BOARD_OSPTEK_4PRO)))
+            throw new Error('wifiCsi 与 espNow 仅支持通用 S3-F16R8、PSRAM 与登录会话，不可叠加摄像头、音频或 LoRa');
+        // The current control page gets its SSE runtime from device-control-modbus.js.
+        if (capabilities.sensorTrends && (!capabilities.deviceControl || !capabilities.periphExec || !capabilities.modbus))
+            throw new Error('sensorTrends 依赖 deviceControl、periphExec 和当前提供 SSE 的 modbus 模块');
+    }
+    if (environment === 'esp32p4-F16R32' && definitions.FASTBEE_BOARD_JC1060P470C === '1' &&
+        definitions.FASTBEE_JC_P4_DISPLAY === '1' && definitions.FASTBEE_JC_V3_APP === '1' &&
+        capabilities.screenPanel) capabilities.jcMonitor = true;
+    // JC7 uses its integrated sensor. Never expose generic camera slots or
+    // automation actions just to make the platform settings page available.
+    if (capabilities.jcMonitor && definitions.FASTBEE_JC_V3_GB === '1' && !capabilities.camera &&
+        capabilities.auth && capabilities.session && capabilities.webServer && capabilities.webStatic &&
+        capabilities.webApi && !Object.keys(definitions).some(name => name.startsWith('FASTBEE_BOARD_') &&
+            name !== 'FASTBEE_BOARD_JC1060P470C' && defineEnabled(definitions[name]))) capabilities.jcGb = true;
+    require('./optional-device-features').validate(definitions, environment, capabilities);
+    require('./product-profiles').validateRobot(buildFlags, definitions, environment, capabilities);
+    return capabilities;
 }
 
 function readArgValue(argv, names) {
@@ -313,7 +378,9 @@ function resolveWebBuildContext(options = {}) {
     }
 
     const definitions = parseDefines(resolved.buildFlags);
-    const compiledCapabilities = capabilitiesFromBuildFlags(resolved.buildFlags);
+    const compiledCapabilities = capabilitiesFromBuildFlags(resolved.buildFlags, resolved.environment);
+    if ((compiledCapabilities.wifiCsi || compiledCapabilities.espNow) && resolved.environment !== 'esp32s3-F16R8')
+        throw new Error('wifiCsi 和 espNow 仅支持 esp32s3-F16R8');
     const fingerprintInput = JSON.stringify({
         environment: resolved.environment,
         definitions: Object.fromEntries(Object.entries(definitions).sort(([left], [right]) => left.localeCompare(right)))
@@ -342,7 +409,10 @@ function capabilityRuleSatisfied(rule, context = resolveWebBuildContext()) {
 
 function shouldIncludeAsset(relPath, context = resolveWebBuildContext()) {
     const normalized = String(relPath || '').replace(/\\/g, '/').replace(/^\.\//, '');
+    // A console build replaces the preview at its existing public URL.
+    if (normalized === 'pages/robot-console.html') return false;
     if (normalized === 'pages/fragments/protocol-remote-resources.html' || normalized === 'js/modules/protocol/remote-resources.js') return false;
+    if (['pages/ai.html', 'css/ai.css', 'js/modules/ai.js', 'js/modules/product-bundle.js'].includes(normalized)) return false;
     const requirements = ASSET_CAPABILITY_REQUIREMENTS[normalized] || [];
     return capabilityRuleSatisfied(requirements, context);
 }
@@ -384,7 +454,7 @@ function walkFiles(directory, files = []) {
     return files;
 }
 
-function writeWebResourceManifest(wwwDir, context = resolveWebBuildContext()) {
+function writeWebResourceManifest(wwwDir, context = resolveWebBuildContext(), locale) {
     const manifestPath = path.join(wwwDir, RESOURCE_MANIFEST_NAME);
     const resources = walkFiles(wwwDir)
         .filter((filePath) => filePath !== manifestPath && !filePath.endsWith('.gz'))
@@ -400,6 +470,7 @@ function writeWebResourceManifest(wwwDir, context = resolveWebBuildContext()) {
     }
     const manifest = {
         schemaVersion: 1,
+        ...(locale ? { locale } : {}),
         environment: context.environment,
         capabilitySource: context.source,
         capabilityFingerprint: context.capabilityFingerprint,

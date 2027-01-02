@@ -36,7 +36,9 @@ struct rmt_data_t { unsigned duration0=0,level0=0,duration1=0,level1=0; };
 static std::string scenario;
 static uint64_t nowUs=0,releasedAt=0,armedAt=0;
 static bool active=false,armed=false,delivered=false,cleanupBlocked=false,interrupted=false;
+static bool releaseFailed=false;
 static unsigned line=1,initCalls=0,armCalls=0,hardwareCalls=0;
+static unsigned lowStarts=0,lowReleases=0;
 static rmt_data_t* output=nullptr;
 static size_t* countOutput=nullptr;
 static std::vector<rmt_data_t> frame;
@@ -57,10 +59,17 @@ static void expireHostLow(){
 }
 static int gpio_set_level(int,unsigned v){
     ++hardwareCalls;
+    if(scenario=="drive-low-fail"&&!v)return -1;
+    if(scenario=="release-fail"&&v&&line==0&&armed&&!releaseFailed){
+        releaseFailed=true;
+        return -1;
+    }
     // A task can also be preempted after the final completion check. Keep this
     // remaining race visible as a failed frame, never fabricated sensor data.
     if(scenario=="arm-expiry-after-check"&&v&&line==0&&armed&&!delivered)nowUs+=12000;
     expireHostLow();
+    if(line==1&&!v)++lowStarts;
+    if(line==0&&v)++lowReleases;
     if(v&&line==0&&armed)releasedAt=nowUs;
     line=v;return 0;
 }
@@ -75,7 +84,8 @@ static bool rmtReadAsync(int,rmt_data_t* data,size_t* count){
     if(scenario=="arm-retry-fail"&&armCalls==2)return false;
     output=data;countOutput=count;armed=true;delivered=false;
     armedAt=nowUs;
-    if((scenario=="arm-preempted"||scenario=="arm-preempted-dht22"||scenario=="arm-retry-fail")&&armCalls==1)nowUs+=12000;
+    if((scenario=="arm-preempted"||scenario=="arm-preempted-dht22"||scenario=="arm-retry-fail"||
+        scenario=="arm-preempted-micros-wrap"||scenario=="arm-event-deferred")&&armCalls==1)nowUs+=12000;
     if(scenario=="arm-preempted-repeat")nowUs+=12000;
     if(scenario=="arm-delay-short")nowUs+=9000;
     expireHostLow();
@@ -83,7 +93,15 @@ static bool rmtReadAsync(int,rmt_data_t* data,size_t* count){
 }
 static bool rmtReceiveCompleted(int){
     ++hardwareCalls;
+    if(scenario=="pre-release-poll-preempted"&&line==0&&armed&&!delivered){
+        // The old pre-release query runs before the timer task can publish
+        // completion of the already expired hardware capture.
+        nowUs+=12000;
+        expireHostLow();
+        return false;
+    }
     expireHostLow();
+    if(scenario=="arm-event-deferred"&&line==0&&delivered)return false;
     if(delivered)return true;
     if(line==0)return false;
     if(scenario=="cpu-preempted"&&!interrupted){nowUs+=2000;interrupted=true;}
@@ -105,6 +123,7 @@ static void makeFrame(std::array<uint8_t,5> bytes){
     }
     pulses.push_back({0,50});pulses.push_back({1,10000});
     if(scenario=="no-response")pulses={{1,10000}};
+    if(scenario=="held-low-frame")pulses={{0,10000}};
     for(size_t n=0;n<pulses.size();n+=2){
         rmt_data_t symbol;symbol.level0=pulses[n][0];symbol.duration0=pulses[n][1];
         if(n+1<pulses.size()){symbol.level1=pulses[n+1][0];symbol.duration1=pulses[n+1][1];}
@@ -145,11 +164,15 @@ int main(int argc,char** argv){
     if(scenario=="range")bytes={110,0,24,0,134};
     if(scenario=="checksum")bytes[4]^=1;
     if(scenario=="wrap")nowUs=static_cast<uint64_t>(UINT32_MAX)*1000ULL-22000;
+    if(scenario=="arm-preempted-micros-wrap")nowUs=static_cast<uint64_t>(UINT32_MAX)-24000;
     cleanupBlocked=scenario=="cleanup-recovery";
     makeFrame(bytes);
     float humidity=NAN,temperature=NAN;
     DhtReadDiagnostic diagnostic;
-    const bool valid=scenario=="valid"||scenario=="dht22"||scenario=="negative"||scenario=="no-prefix"||scenario=="release-prefix"||scenario=="cpu-preempted"||scenario=="wrap"||scenario=="arm-preempted"||scenario=="arm-preempted-dht22"||scenario=="arm-delay-short";
+    const bool valid=scenario=="valid"||scenario=="dht22"||scenario=="negative"||
+        scenario=="no-prefix"||scenario=="release-prefix"||scenario=="cpu-preempted"||scenario=="wrap"||
+        scenario=="arm-preempted"||scenario=="arm-preempted-dht22"||scenario=="arm-delay-short"||
+        scenario=="pre-release-poll-preempted"||scenario=="arm-preempted-micros-wrap";
     const auto before=nowUs;
     try{
         bool result=readDhtBounded(10,type,humidity,temperature,&diagnostic);
@@ -157,12 +180,14 @@ int main(int argc,char** argv){
         if(scenario=="stuck-low")phase="idle_low";
         if(scenario=="init-fail")phase="rmt_init";
         if(scenario=="config-fail")phase="rmt_config";
+        if(scenario=="drive-low-fail")phase="rmt_drive_low";
+        if(scenario=="release-fail")phase="rmt_release";
         if(scenario=="arm-fail")phase="rmt_arm";
         if(scenario=="arm-retry-fail")phase="rmt_arm";
         if(scenario=="arm-preempted-repeat")phase="rmt_arm_expired";
         if(scenario=="timeout")phase="rmt_timeout";
         if(scenario=="no-response")phase="rmt_preamble";
-        if(scenario=="arm-expiry-after-check")phase="rmt_preamble";
+        if(scenario=="arm-expiry-after-check"||scenario=="held-low-frame"||scenario=="arm-event-deferred")phase="rmt_low_only";
         if(scenario=="truncated")phase="rmt_short_frame";
         if(scenario=="long-pulse")phase="rmt_bit_pulse";
         if(scenario=="checksum")phase="checksum";
@@ -172,8 +197,25 @@ int main(int argc,char** argv){
         if(valid&&(std::fabs(humidity-expectedHumidity)>.05||std::fabs(temperature-expectedTemperature)>.05))throw std::string("decoded values incorrect");
         if(nowUs-before>62000)throw std::string("read exceeded bounded timeout");
         if((scenario=="arm-preempted"||scenario=="arm-preempted-dht22"||scenario=="arm-preempted-repeat"||scenario=="arm-retry-fail")&&armCalls!=2)throw std::string("expired RX must be retried exactly once");
+        if(scenario=="arm-preempted-micros-wrap"&&armCalls!=2)
+            throw std::string("expired RX across micros wrap must be rearmed once");
         if(scenario=="arm-delay-short"&&armCalls!=1)throw std::string("unexpired RX was retried");
         if(scenario=="arm-expiry-after-check"&&armCalls!=1)throw std::string("late expiry was hidden by an extra retry");
+        if((scenario=="pre-release-poll-preempted"||scenario=="arm-event-deferred")&&armCalls!=1)
+            throw std::string("unconfirmed RX must not be rearmed");
+        if((scenario=="pre-release-poll-preempted"||scenario=="arm-preempted-micros-wrap"||scenario=="arm-event-deferred")&&
+           (lowStarts!=1||lowReleases!=1))
+            throw std::string("capture generated more or fewer than one DHT start pulse");
+        if((scenario=="arm-expiry-after-check"||scenario=="held-low-frame"||scenario=="arm-event-deferred")&&
+           (diagnostic.lowUs!=10000||diagnostic.highUs!=0||diagnostic.bit!=-1))
+            throw std::string("low-only shape was not preserved");
+        if((scenario=="drive-low-fail"||scenario=="release-fail"||scenario=="held-low-frame"||scenario=="arm-event-deferred")&&
+           (!std::isnan(humidity)||!std::isnan(temperature)))
+            throw std::string("failed capture yielded a reading");
+        if(scenario=="drive-low-fail"&&(armCalls!=0||nowUs-before>=20000))
+            throw std::string("read continued after failing to drive low");
+        if(scenario=="release-fail"&&(!releaseFailed||armCalls!=1||line!=1||nowUs-before>=25000))
+            throw std::string("failed release did not clean up promptly");
         if(scenario=="cleanup-recovery"){
             const auto calls=initCalls;
             const auto observedTime=nowUs;

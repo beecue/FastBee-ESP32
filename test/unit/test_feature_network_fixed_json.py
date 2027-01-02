@@ -84,6 +84,12 @@ class FeatureStatusSerializerTests(SerializerFixtureBase):
         header = (ROOT / "include/core/RuntimeFeatureManager.h").read_text(encoding="utf-8")
         oracle_header = header.replace("FASTBEE_RUNTIME_FEATURE_MANAGER_H", "FASTBEE_ORACLE_FEATURE_MANAGER_H")
         oracle_header = oracle_header.replace("RuntimeFeatureManager", "OracleFeatureManager")
+        # Keep the reference serializer and its original pair of boot flags.
+        # Production now records a single bounded snapshot for all drivers.
+        oracle_header = oracle_header.replace("class OracleFeatureManager {", """class OracleFeatureManager {
+    public:
+        bool ioExpanderBootEnabled_ = false, i2cSensorsBootEnabled_ = false;
+        """)
         (cls.temp / "oracle_feature_manager.h").write_text(oracle_header, encoding="utf-8")
         signatures = (
             "const RuntimeFeatureManager::FeatureState* RuntimeFeatureManager::findFeature(",
@@ -142,6 +148,12 @@ class FeatureStatusCatalogTests(FeatureStatusSerializerTests):
 
     def test_snapshot_matches_existing_schema_and_never_rereads_live_state(self):
         self.check(self.catalog, "snapshot")
+
+    def test_audio_diagnostics_survive_streaming_without_live_rereads(self):
+        audio = self.compile("feature_status_catalog_harness.cpp", "feature-catalog-audio",
+            ["-DARDUINOJSON_ENABLE_ARDUINO_STRING=0", "-DESP_PLATFORM=1", "-DFASTBEE_TEST_ARDUINO_HEX_MACRO=1",
+             "-DFASTBEE_ENABLE_AUDIO=1", "-DUNIT_TEST=1"], ("src/network/FeatureStatusCatalog.cpp",))
+        self.check(audio, "audio")
 
     def test_small_slices_disconnect_and_preflight_reject_oversize_or_oom(self):
         self.check(self.catalog, "failure")

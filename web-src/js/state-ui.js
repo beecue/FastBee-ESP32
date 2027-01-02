@@ -331,27 +331,22 @@
 
         if (!dropdownBtn || !dropdownMenu) return;
 
-        // 切换下拉菜单显示
-        dropdownBtn.addEventListener('click', function(e) {
-            e.stopPropagation();
-            var dropdown = dropdownBtn.closest('.user-dropdown');
-            dropdown.classList.toggle('open');
+        var dropdown = dropdownBtn.closest('.user-dropdown');
+        function setOpen(open) {
+            dropdown.classList.toggle('open', open);
+            dropdownBtn.setAttribute('aria-expanded', String(open));
+        }
+        dropdownBtn.addEventListener('click', function() {
+            setOpen(!dropdown.classList.contains('open'));
         });
-
-        // 点击外部关闭下拉菜单
         document.addEventListener('click', function(e) {
-            if (!dropdownBtn.contains(e.target) && !dropdownMenu.contains(e.target)) {
-                var dropdown = dropdownBtn.closest('.user-dropdown');
-                if (dropdown) dropdown.classList.remove('open');
-            }
+            if (!dropdownBtn.contains(e.target) && dropdown.classList.contains('open')) setOpen(false);
         });
-
-        // 点击菜单项后关闭下拉菜单
-        dropdownMenu.querySelectorAll('.dropdown-item').forEach(function(item) {
-            item.addEventListener('click', function() {
-                var dropdown = dropdownBtn.closest('.user-dropdown');
-                if (dropdown) dropdown.classList.remove('open');
-            });
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'Escape' && dropdown.classList.contains('open')) {
+                setOpen(false);
+                dropdownBtn.focus();
+            }
         });
     };
 
@@ -373,60 +368,50 @@
 
     // ============ 侧边栏 ============
     AppState.setupSidebarToggle = function() {
-        var self = this;
-        var btn = document.getElementById('sidebar-toggle');
-        if (btn) btn.addEventListener('click', function() { self.toggleSidebar(); });
-        if (localStorage.getItem('sidebarCollapsed') === 'true') this.collapseSidebar();
-    };
+        const sidebar = document.getElementById('sidebar');
+        const btn = document.getElementById('sidebar-toggle');
+        const content = document.getElementById('content-area');
+        if (!sidebar || !btn) return;
+        const mobile = window.matchMedia('(max-width: 768px)');
+        let desktopOpen = true;
+        try { desktopOpen = localStorage.getItem('sidebarCollapsed') !== 'true'; } catch (_) {}
 
-    AppState.toggleSidebar = function() {
-        // 移动端使用 expanded 类，桌面端使用 collapsed 类
-        var sidebar = document.getElementById('sidebar');
-        if (!sidebar) return;
-
-        // 检测是否为移动端
-        var isMobile = window.innerWidth <= 768;
-
-        if (isMobile) {
-            // 移动端：切换 expanded 类
-            if (sidebar.classList.contains('expanded')) {
-                sidebar.classList.remove('expanded');
-                this.sidebarCollapsed = true;
-                var btn = document.getElementById('sidebar-toggle');
-                if (btn) btn.textContent = '☰';
-            } else {
-                sidebar.classList.add('expanded');
-                this.sidebarCollapsed = false;
-                var btn2 = document.getElementById('sidebar-toggle');
-                if (btn2) btn2.textContent = '✕';
+        const show = open => {
+            this.sidebarCollapsed = !open;
+            sidebar.classList.toggle('expanded', mobile.matches && open);
+            sidebar.classList.toggle('collapsed', !mobile.matches && !open);
+            sidebar.inert = !open;
+            if (content) content.inert = mobile.matches && open;
+            btn.setAttribute('aria-expanded', String(open));
+        };
+        const reset = () => show(!mobile.matches && desktopOpen);
+        reset();
+        mobile.addEventListener('change', reset);
+        btn.addEventListener('click', () => {
+            show(this.sidebarCollapsed);
+            if (!mobile.matches) {
+                desktopOpen = !this.sidebarCollapsed;
+                try { localStorage.setItem('sidebarCollapsed', String(this.sidebarCollapsed)); } catch (_) {}
+            } else if (!this.sidebarCollapsed) {
+                const current = sidebar.querySelector('.menu-item.active:not([aria-hidden="true"])') || sidebar.querySelector('.menu-item');
+                if (current) current.focus();
             }
-        } else {
-            // 桌面端：使用原有逻辑
-            this.sidebarCollapsed ? this.expandSidebar() : this.collapseSidebar();
-        }
-    };
-
-    AppState.collapseSidebar = function() {
-        var sidebar = document.getElementById('sidebar');
-        if (sidebar) {
-            sidebar.classList.add('collapsed');
-            sidebar.classList.remove('expanded');
-            this.sidebarCollapsed = true;
-            localStorage.setItem('sidebarCollapsed', 'true');
-            var btn = document.getElementById('sidebar-toggle');
-            if (btn) btn.textContent = '☰';
-        }
-    };
-
-    AppState.expandSidebar = function() {
-        var sidebar = document.getElementById('sidebar');
-        if (sidebar) {
-            sidebar.classList.remove('collapsed');
-            this.sidebarCollapsed = false;
-            localStorage.setItem('sidebarCollapsed', 'false');
-            var btn = document.getElementById('sidebar-toggle');
-            if (btn) btn.textContent = '✕';
-        }
+        });
+        const close = this.closeMobileSidebar = () => {
+            if (mobile.matches && !this.sidebarCollapsed) {
+                show(false);
+                btn.focus();
+            }
+        };
+        document.addEventListener('click', e => {
+            if (!mobile.matches || this.sidebarCollapsed || sidebar.contains(e.target) || btn.contains(e.target)) return;
+            // 避免关闭抽屉的同一次触摸误触下层控制按钮。
+            e.preventDefault();
+            e.stopPropagation();
+            close();
+        }, true);
+        document.addEventListener('keydown', e => { if (e.key === 'Escape') close(); });
+        window.addEventListener('pagehide', close);
     };
 
 })();

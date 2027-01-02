@@ -1,12 +1,12 @@
 import { defineConfig, devices } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
+import { offlineSuiteDir } from './evidence-paths';
 
 const host = process.env.OFFLINE_UI_HOST || '127.0.0.2';
 const port = process.env.OFFLINE_UI_PORT || '41739';
 const baseURL = `http://${host}:${port}`;
-const artifactRoot = process.env.FASTBEE_TEST_ARTIFACT_ROOT?.trim();
-const suiteArtifacts = artifactRoot ? path.resolve(artifactRoot, 'offline-ui') : '';
+const suiteArtifacts = offlineSuiteDir('offline-ui');
 const profileFixture = JSON.parse(readFileSync(
   path.join(__dirname, 'offline-device-profiles.json'),
   'utf8'
@@ -39,18 +39,18 @@ process.env.TEST_DELAY_MS = process.env.TEST_DELAY_MS || '0';
 
 export default defineConfig({
   testDir: './suites',
-  outputDir: suiteArtifacts ? path.join(suiteArtifacts, 'browser') : '../../artifacts/test-results/offline-ui',
+  outputDir: path.join(suiteArtifacts, 'browser'),
   fullyParallel: false,
   forbidOnly: !!process.env.CI,
   retries: 0,
   workers: 1,
   timeout: 240_000,
-  reporter: suiteArtifacts ? [['list'], ['json', { outputFile: path.join(suiteArtifacts, 'browser-results.json') }]] : [['list']],
-  grep: /UI-005E|UI-005F|UI-005G|UI-007A|UI-007C|UI-031|UI-025A|UI-026A|UI-027|FCFG-004A|WEB-(?:SEC|UX|GENERIC|MATRIX|PANEL)-|WEB-00[1-4]|AI-/,
+  reporter: [['list'], ['json', { outputFile: path.join(suiteArtifacts, 'browser-results.json') }]],
+  grep: /UI-005E|UI-005F|UI-005G|UI-007A|UI-007C|UI-031|UI-032|UI-033|UI-034|UI-025A|UI-026A|UI-027|FCFG-(?:004A|013)|WEB-(?:SEC|UX|GENERIC|MATRIX|PANEL)-|WEB-00[1-4]|AI maintenance|AI-/,
   webServer: {
     command: 'node offline-ui-server.mjs',
     url: `${baseURL}/api/health`,
-    timeout: 120_000,
+    timeout: Number(process.env.OFFLINE_UI_START_TIMEOUT_MS || 120_000),
     reuseExistingServer: false,
   },
   use: {
@@ -65,7 +65,7 @@ export default defineConfig({
   projects: [
     {
       name: 'offline-ui',
-      testMatch: /15-ui-regression\.spec\.ts|22-feature-config\.spec\.ts|24-web-smooth-access\.spec\.ts|26-device-control-lifecycle\.spec\.ts|27-web-security-lifecycle\.spec\.ts|29-generic-peripheral-integration\.spec\.ts|31-screen-panel\.spec\.ts|32-periph-exec-remote\.spec\.ts|42-screen-panel-recovery\.spec\.ts/,
+      testMatch: /15-ui-regression\.spec\.ts|22-feature-config\.spec\.ts|24-web-smooth-access\.spec\.ts|26-device-control-lifecycle\.spec\.ts|27-web-security-lifecycle\.spec\.ts|29-generic-peripheral-integration\.spec\.ts|31-screen-panel\.spec\.ts|32-periph-exec-remote\.spec\.ts|42-screen-panel-recovery\.spec\.ts|51-ai-chat\.spec\.ts|54-ai-mcp-chat\.spec\.ts|55-device-mcp-config\.spec\.ts|57-screen-designer\.spec\.ts|58-robot-console\.spec\.ts/,
     },
     ...matrixProjects,
   ],

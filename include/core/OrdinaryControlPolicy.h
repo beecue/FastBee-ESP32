@@ -7,7 +7,7 @@
 namespace FastBee {
 namespace OrdinaryControl {
 
-enum class Source : uint8_t { None, Rule, Mqtt, Http, Screen };
+enum class Source : uint8_t { None, Rule, Mqtt, Http, Screen, Ros };
 enum class Phase : uint8_t { Idle, Executing, Held, Producing, Retiring, Fault };
 enum class Intent : uint8_t { Write, ReplaceOwnedProducer, Stop };
 
@@ -26,6 +26,9 @@ inline uint8_t priority(Source source) {
     return isManual(source) ? 2 : source == Source::None ? 0 : 1;
 }
 inline bool validSource(Source source) {
+#if defined(FASTBEE_ENABLE_MICRO_ROS_MOTION) && FASTBEE_ENABLE_MICRO_ROS_MOTION
+    if (source == Source::Ros) return true; // automatic only, no manual override
+#endif
     return source == Source::Rule || source == Source::Mqtt ||
            source == Source::Http || source == Source::Screen;
 }

@@ -1,0 +1,612 @@
+{
+  "schemaVersion": 1,
+  "displayRef": null,
+  "settings": {
+    "brightnessPercent": 58,
+    "idleSleepSeconds": 0,
+    "touchBeepEnabled": false,
+    "controlConfirmIdleSeconds": 60,
+    "homePageId": "apps",
+    "themeId": "dark",
+    "palette": {
+      "background": "#101B27",
+      "card": "#1D3041",
+      "accent": "#6ED5D4",
+      "text": "#F1F7FA"
+    },
+    "background": {
+      "presetId": "solid"
+    },
+    "allowSystemRestart": false,
+    "bottomNavPageIds": [
+      "apps",
+      "health",
+      "display",
+      "media",
+      "voice"
+    ]
+  },
+  "pages": [
+    {
+      "id": "health",
+      "title": "运行状态",
+      "layoutId": "mixed-grid",
+      "layoutMode": "canvas",
+      "logicalWidth": 1024,
+      "logicalHeight": 600,
+      "rotation": 0,
+      "palette": {
+        "background": "#101B27",
+        "card": "#1D3041",
+        "accent": "#6ED5D4",
+        "text": "#F1F7FA"
+      },
+      "background": {
+        "presetId": "solid"
+      },
+      "cards": [
+        {
+          "palette": {
+            "card": "#1D3041",
+            "accent": "#6ED5D4"
+          },
+          "highAt": -60,
+          "highColor": "#51DCD2",
+          "id": "health-signal",
+          "kind": "data",
+          "visualType": "bar",
+          "title": "无线信号",
+          "unit": "dBm",
+          "precision": 0,
+          "sourceRef": "system.wifiRssi",
+          "rect": {
+            "x": 352,
+            "y": 27,
+            "w": 648,
+            "h": 170
+          },
+          "requireConfirmation": false,
+          "historyMode": "none",
+          "rangeMin": -100,
+          "rangeMax": -30
+        },
+        {
+          "palette": {
+            "card": "#1D3041",
+            "accent": "#6ED5D4"
+          },
+          "id": "health-trend",
+          "kind": "chart",
+          "visualType": "line",
+          "title": "信号趋势",
+          "unit": "dBm",
+          "precision": 0,
+          "sourceRef": "system.wifiRssi",
+          "rect": {
+            "x": 352,
+            "y": 215,
+            "w": 648,
+            "h": 358
+          },
+          "requireConfirmation": false,
+          "historyMode": "recent10"
+        },
+        {
+          "palette": {
+            "card": "#1D3041",
+            "accent": "#6ED5D4"
+          },
+          "id": "health-network",
+          "kind": "data",
+          "visualType": "value",
+          "title": "网络连接",
+          "precision": 0,
+          "sourceRef": "system.network",
+          "rect": {
+            "x": 24,
+            "y": 27,
+            "w": 312,
+            "h": 170
+          },
+          "requireConfirmation": false,
+          "historyMode": "none"
+        },
+        {
+          "palette": {
+            "card": "#1D3041",
+            "accent": "#6ED5D4"
+          },
+          "id": "health-uptime",
+          "kind": "data",
+          "visualType": "value",
+          "title": "运行时间",
+          "unit": "s",
+          "precision": 0,
+          "sourceRef": "system.uptime",
+          "rect": {
+            "x": 24,
+            "y": 215,
+            "w": 312,
+            "h": 170
+          },
+          "iconId": "clock",
+          "requireConfirmation": false,
+          "historyMode": "none"
+        },
+        {
+          "palette": {
+            "card": "#1D3041",
+            "accent": "#6ED5D4"
+          },
+          "id": "health-heap",
+          "kind": "data",
+          "visualType": "value",
+          "title": "内部可用内存",
+          "unit": "B",
+          "precision": 0,
+          "sourceRef": "system.freeHeap",
+          "rect": {
+            "x": 24,
+            "y": 403,
+            "w": 312,
+            "h": 170
+          },
+          "requireConfirmation": false,
+          "historyMode": "none"
+        }
+      ]
+    },
+    {
+      "id": "display",
+      "title": "屏幕设置",
+      "layoutId": "mixed-grid",
+      "layoutMode": "canvas",
+      "logicalWidth": 1024,
+      "logicalHeight": 600,
+      "rotation": 0,
+      "palette": {
+        "background": "#101B27",
+        "card": "#1D3041",
+        "accent": "#6ED5D4",
+        "text": "#F1F7FA"
+      },
+      "background": {
+        "presetId": "solid"
+      },
+      "cards": [
+        {
+          "palette": {
+            "card": "#1D3041",
+            "accent": "#6ED5D4"
+          },
+          "id": "display-brightness",
+          "kind": "system",
+          "visualType": "slider",
+          "title": "屏幕亮度",
+          "precision": 0,
+          "systemActionId": "brightness",
+          "actionValue": 55,
+          "rect": {
+            "x": 24,
+            "y": 27,
+            "w": 624,
+            "h": 170
+          },
+          "requireConfirmation": false,
+          "historyMode": "none"
+        },
+        {
+          "palette": {
+            "card": "#1D3041",
+            "accent": "#6ED5D4"
+          },
+          "id": "display-sleep",
+          "kind": "system",
+          "visualType": "action",
+          "title": "立即息屏",
+          "precision": 0,
+          "systemActionId": "sleep",
+          "rect": {
+            "x": 664,
+            "y": 309,
+            "w": 336,
+            "h": 264
+          },
+          "requireConfirmation": false,
+          "historyMode": "none"
+        },
+        {
+          "palette": {
+            "card": "#1D3041",
+            "accent": "#6ED5D4"
+          },
+          "id": "display-timeout",
+          "kind": "system",
+          "visualType": "select",
+          "title": "自动息屏",
+          "precision": 0,
+          "systemActionId": "sleep-time",
+          "rect": {
+            "x": 24,
+            "y": 215,
+            "w": 624,
+            "h": 170
+          },
+          "requireConfirmation": false,
+          "historyMode": "none"
+        },
+        {
+          "palette": {
+            "card": "#1D3041",
+            "accent": "#6ED5D4"
+          },
+          "id": "display-awake",
+          "kind": "system",
+          "visualType": "switch",
+          "title": "保持常亮",
+          "precision": 0,
+          "systemActionId": "sleep-time",
+          "rect": {
+            "x": 664,
+            "y": 27,
+            "w": 336,
+            "h": 264
+          },
+          "iconId": "switch",
+          "requireConfirmation": false,
+          "historyMode": "none"
+        },
+        {
+          "palette": {
+            "card": "#1D3041",
+            "accent": "#6ED5D4"
+          },
+          "id": "display-volume",
+          "kind": "system",
+          "visualType": "slider",
+          "title": "外放音量",
+          "precision": 0,
+          "systemActionId": "volume",
+          "rect": {
+            "x": 24,
+            "y": 403,
+            "w": 624,
+            "h": 170
+          },
+          "requireConfirmation": false,
+          "historyMode": "none"
+        }
+      ]
+    },
+    {
+      "id": "media",
+      "title": "摄像头监控",
+      "layoutId": "mixed-grid",
+      "layoutMode": "canvas",
+      "logicalWidth": 1024,
+      "logicalHeight": 600,
+      "rotation": 0,
+      "palette": {
+        "background": "#101B27",
+        "card": "#1D3041",
+        "accent": "#6ED5D4",
+        "text": "#F1F7FA"
+      },
+      "background": {
+        "presetId": "solid"
+      },
+      "cards": [
+        {
+          "palette": {
+            "card": "#1D3041",
+            "accent": "#6ED5D4"
+          },
+          "id": "media-photo",
+          "kind": "system",
+          "visualType": "action",
+          "title": "拍照与监控",
+          "precision": 0,
+          "systemActionId": "jc-snapshot",
+          "rect": {
+            "x": 24,
+            "y": 18,
+            "w": 976,
+            "h": 410
+          },
+          "requireConfirmation": false,
+          "historyMode": "none"
+        },
+        {
+          "palette": {
+            "card": "#1D3041",
+            "accent": "#6ED5D4"
+          },
+          "id": "media-voice",
+          "kind": "system",
+          "visualType": "action",
+          "title": "本地录放",
+          "precision": 0,
+          "systemActionId": "local-audio",
+          "rect": {
+            "x": 24,
+            "y": 446,
+            "w": 480,
+            "h": 136
+          },
+          "requireConfirmation": false,
+          "historyMode": "none"
+        },
+        {
+          "palette": {
+            "card": "#1D3041",
+            "accent": "#6ED5D4"
+          },
+          "id": "media-volume",
+          "kind": "system",
+          "visualType": "slider",
+          "title": "外放音量",
+          "precision": 0,
+          "systemActionId": "volume",
+          "rect": {
+            "x": 520,
+            "y": 446,
+            "w": 480,
+            "h": 136
+          },
+          "requireConfirmation": false,
+          "historyMode": "none"
+        }
+      ]
+    },
+    {
+      "id": "apps",
+      "title": "中控首页",
+      "layoutId": "mixed-grid",
+      "layoutMode": "canvas",
+      "logicalWidth": 1024,
+      "logicalHeight": 600,
+      "rotation": 0,
+      "palette": {
+        "background": "#101B27",
+        "card": "#1D3041",
+        "accent": "#6ED5D4",
+        "text": "#F1F7FA"
+      },
+      "themeId": "dark",
+      "background": {
+        "presetId": "solid"
+      },
+      "cards": [
+        {
+          "palette": {
+            "accent": "#23597A",
+            "text": "#F1F7FA"
+          },
+          "id": "apps-card-1",
+          "kind": "page-link",
+          "visualType": "navigation",
+          "title": "运行状态",
+          "precision": 1,
+          "pageId": "health",
+          "rect": {
+            "x": 92,
+            "y": 379,
+            "w": 168,
+            "h": 164
+          },
+          "iconId": "app-line",
+          "requireConfirmation": false,
+          "historyMode": "none"
+        },
+        {
+          "palette": {
+            "accent": "#30506B",
+            "text": "#F1F7FA"
+          },
+          "id": "apps-card-2",
+          "kind": "page-link",
+          "visualType": "navigation",
+          "title": "屏幕设置",
+          "precision": 1,
+          "pageId": "display",
+          "rect": {
+            "x": 316,
+            "y": 379,
+            "w": 168,
+            "h": 164
+          },
+          "iconId": "app-settings",
+          "requireConfirmation": false,
+          "historyMode": "none"
+        },
+        {
+          "palette": {
+            "accent": "#096965",
+            "text": "#F1F7FA"
+          },
+          "id": "apps-card-3",
+          "kind": "page-link",
+          "visualType": "navigation",
+          "title": "摄像头监控",
+          "precision": 1,
+          "pageId": "media",
+          "rect": {
+            "x": 540,
+            "y": 379,
+            "w": 168,
+            "h": 164
+          },
+          "iconId": "app-control",
+          "requireConfirmation": false,
+          "historyMode": "none"
+        },
+        {
+          "palette": {
+            "accent": "#116576",
+            "text": "#F1F7FA"
+          },
+          "id": "apps-card-voice",
+          "kind": "page-link",
+          "visualType": "navigation",
+          "title": "AI 语音",
+          "precision": 1,
+          "pageId": "voice",
+          "rect": {
+            "x": 764,
+            "y": 379,
+            "w": 168,
+            "h": 164
+          },
+          "iconId": "app-local-audio",
+          "requireConfirmation": false,
+          "historyMode": "none"
+        },
+        {
+          "palette": {
+            "card": "#162C40",
+            "accent": "#6ED5D4"
+          },
+          "id": "apps-time",
+          "kind": "clock",
+          "visualType": "clock",
+          "title": "本地时间",
+          "precision": 0,
+          "rect": {
+            "x": 32,
+            "y": 36,
+            "w": 288,
+            "h": 224
+          },
+          "requireConfirmation": false,
+          "historyMode": "none"
+        },
+        {
+          "palette": {
+            "card": "#162C40",
+            "accent": "#6ED5D4"
+          },
+          "id": "apps-network",
+          "kind": "data",
+          "visualType": "value",
+          "title": "网络连接",
+          "precision": 0,
+          "sourceRef": "system.network",
+          "rect": {
+            "x": 704,
+            "y": 36,
+            "w": 288,
+            "h": 224
+          },
+          "requireConfirmation": false,
+          "historyMode": "none"
+        }
+      ],
+      "photo": "nXiVeP+qVQCdeJVY/6pVAJ13lVj/qlUAnXeVWP+qVQCdeJVY/6pVAJ13lXj/qlUAnXiVWP+qVQCdd5VY/6pVAJ13lVj/qlUAnXiVWP+qVQCdeJV4/6ppAJ14lVj/qlUAnXiVeP+qVQCdd5VY+qpVAKV4lVj/qlUAnXeVWP+qVQCleJVYv6pVBKV4lXj/qpUApXiVeP+qVQCdeJVY/6pVAJ14lVj/qlUAnXiVWP+qVQCleJV4/6pVAJ13lXj/qlUAnXiVWP+qVQCleJV4/6pVAJ14lVj/qlUAnXiVWP+qVQCdeJV4/6pVAJ13lVj/qlUAnXiVWP+qVQCdeJVY/6pVAJ13lVj/qlkAnXiVWP+qVQCdeJVY/6pVBJ14lVj/qlUArZeld/+qVQGtl6V4/6pVAK2XpXf/qlUArZeld/+qVQCtl6V3/6pVBK2XpXf/qlUArZeld++qVQCtl6V3/6pVAK2XpXf/qlUArZeld/+qVQCtl6V3/6pVAK2XpXf/qlUArZeld/6qVQStl6V3/6pVQK2XpXf/qlUArZeld/+qVQCtl6V3/6pVAK2XpXf/qlUBrZeld/+qVQCtl6V3/6pVAK2XpXf/qlUArZeld/+qVQCtl6V3/6pVAK2XpXf+qlUArZeleP+qVQCtl6V3/6pVAK2XpXf/qlUArZeleP+qVQCtl6V3/6pVBK2XpXj/qlUArZeleP+qVQCtl6V3/6pVAK2XpXj/qlUArZeld/+qVQCtl6V3/6pVAK2XpXf/qlUAvbetl7+qVQC9l7WX/6pVAL2XtZf/qlUAvbe1l/+qVQC9t7WX/6pVAL23tZf/qlUAvZe1l/+qVQC9l7WX/6pVAL2XtZf/qlUAvZe1l/+qVQC9t7WX/6pVAL2XrZf/qlUAvbe1l/+qVQC9t7WX/6pVAL2XrZf/qlUAvbetl/+qVQC9t7WX/6pZAL23tZf/qlUAvbe1l/+qVQC9l7WX/6pVAL2XtZf/qlUAvZe1l/+qVQC9l62X/6pVAL23rZe/qlUAvZe1l/+qVQC9l7WX/6pVAL2XtZf/qlUAvbe1l/+qVQG9t7WX/6plEL23tZf/qlUAvbe1l/+qVRC9t7WX/6pVAL23tZf/qlUAvZetl/+qVQC9t7WX/6pVAL2XtZf/qlUAzba9t/+qVQDNtr2W/6pVAM22vbb/qlUAzba9lv+qVQDNtr2W/6pVAM22xbf/qlUAzbbFt/+qVQDNtr2W/6pVAM22vZb/qlUAzbbFt/+qVQDNtr2W+qpVAM22vZb/qlUAzbbFt/+qVQDNtr2W/6pVAM22vZb/qlUAzba9lv+qVUDNtr22/6pVAM22vZb/qlUAzba9lv+qVQDNtr2W/6pVAM22vZb/qlVAzba9lv+qVQDNtr2W/6pVAM22vZb/qlUAzba9lv+qVQDNtr2W/6pVAM22vZb/qlUAzba9l/+qVQDNtr23/6pVAM22vbf/qlUAzba9lv+qVQDNtr23/6pVAM22vbf/qlUAzba9lv+qVQDNtr2X/6pVAM22vbf/qlUA3dXNtv+qVQDd1c22/6pVAN3Vzbb/qlUA3dXNtv+qVQDd1c22/6pVAN3Vzbb/qlUA3dXNtv+qVQDd1c22/6pVAN3Vzbb/qlUA3bXNtv+qVQDd1c22/6pVAN3Vzbb/qlUA3dXNtv+qVQDd1c22/6pVAN3Vzbb/qlUA3dXNtv+qVQD+U822//+/Kv5TzbYPAgAAzbb+Uw9////+U822////qN3Vzbb/qlUA3dXNtv+qVQDd1c22/6pVAN3Vzbb/qlUA3dXNtv+qVQDd1c22/6pVAN3VzbbvqlUA3dXNtv+qVQDd1c22/6pVAN3Vzbb/qlUA3dXNtv+qVQDd1c22/6pVAN3Vzbb/qlUA3dbNtv+qVQDd1s22/6pVAN3Vzbb/qlUAbJbl1f8AAABsle31//0AAGyV7dX///AArVXt9a////zt1d3V/6pVAO3V3dX/qlUA7fXd1f+qVQDt1d3V/6pVAO313dX/qlUA7dXd1f+qVQDt1d3V/6pVAO3V3dX/qlUA7dXd1f+qVQDt1d3V/6pVAO3V3dX/qlUA7dXdtf+qVQD+U93VPz8uKv5T/lOroqiq/lP+U6ri6qrd1f5TAwMDV+3V3dX/qlUA7dXd1f+qVQDt1d3Vv6pVAO3V3dX/qlUA7dXd1f+qVQDt1d3V/6pVAO3V3dX/qlUA7dXd1f+qVQDt1d3V/qpVAO313dX/qlUA7dXd1f+qVQDt1d3V/6pVAO313dX/qqoVZHXt9f//PwBkdeXV//8AAGR15dX//wAAbLZslqprUABstmy27lUVRnTWbLabVhUG7fVsti////90tvX0//3AAHTW9hX////w9fTt9f+qVUD19O3V/6pVAfX07dT/qVUA9fTt1P+qVQT19O3U/6pVAPX07dT/qlUQ9fTt1f+qVUD19O3V/6pVAPX07dX/qlUA9fTt1P+aVQD19O3U+2pVAO3U/lP//AAA7dT+U/8/AQX19O3U/6pVAPXU7dX/qlUA9fTt1f+qVQD19O3U/6pVAPX07dT/qlUA9fTt1P+qVQD19O3U/6pVAPX07dTvqlUA9fTt1fqqVQD19O3U/6pVAPX07dX/qlUAXHX19P///z9kVfYU//8LAGRV7hUPAAAAZHVkVWsaGlpkdWR1tpUVVWR1ZHUfL+qvU/N0tv//AABT83TW///8AGyVdNb6+v/8dNZ01q5CgiJ013TWvhomRXz3dNafZhpX9hV09wP///989/X0/6lQAHz39fT/VlVUnZj+FP/4AACdmPYU///4AJWY9hX////89hX19P+maVH19PX0r35lAPX19fT/qlpE9fT19HqlVQD19PX0Flqq/vYU9fT6qqmB9fT19J5qVRT19PX06plVBfX09fT/WlUQ9fT19L9rFQT2FfX0/qaZUfX19fTqqmUA9hX19L+rmgH2FfX0/+qZRZ2Y9fT///8HnZn19P//AgBklfYV//9VFWR19hX/PwEAZHX19AMAAABkdWR1ulWYWWR1ZHX/v4gqZFVkdfsrb/9kdWR1NpZapmR1ZHW++qmoU/NT82slAQFT81Pz/+pVBWyVU/M/////U/N01v/AAABT83z3///wAFPzfPf////wfRd89xcXVhZ9F3z3+qoXBZ2ZfRc/////fReduf/wAACFF52Z///4AI03nZj////8/hWdmAf///+dmPYV/wAAAJ2Y9hX//QAAnZj2Ff///wDuFvX0//6qqPYV9fS/vqUE9hX19P/qahWdufX0////P52Z9hX//w8AnZn2Ff8CAACdmfYV/wAAAJ2Z9hX/8AAAnZn2Nf8vAABklfYVb1VVBWR1pbn//wMAZHWluP8BAABkdWR15v9Wh2R1ZHWaqeYlZHVkdaeqVgBkdWR1UxBFRGRVZHWSm///S9Jkdf///x9LsmR1//8DAEvTZHX/AQAAU/NT8xqqqqtT81Pz//71lFPzU/MKqqq/U/NT82obCgtT81Pzf/3K4lPzU/NualoqU/NUE0IV6vx9F1PzD////1PzhRf/8AAAVBSFF///9ABcFIU3////wI03hTeqKWs5hTeduf9AAACNN52Z//9AAI1YnZj///9AnbmdmVZRVq+dmKW4/7qmgJ2Y9hX/AAAAnZj2Nv8AAACdmKW5q6tZEZ2Znbmvf2lFnZmdmKuaGZV01p25////A2y2nZn/PwAAbJWduT8AAABkdWyVr1paF2R1ZJUbKysYZHVkdRethmZkdWR1Vkam+lPzZHX///8PS9Nkdf//LwBL02R1//8AAEvSZHX/AAAAS9JL00Kapp9LskvTSpeWq0vTS9MHX18/bJVT8////wBslVPz////AGyVU/P///8AbLZT8////wB0tlPz////AHTWU/P///8AdNZT8////wB89lPz////AHz2VBP///8AhRdcFP///wCNF1w0////AI03XDR///8AZFSdV6oAAP9kdaV3qqoA/2yVtXaqplT/vZWFN7///wHd1I03qv//BfYTjVf///8B/hONN////wDdtIUXqvr/UMWVfPaa//9AdNatdgYAAP+lVmy2/v//AJ1XbJX///8AlTdkdf///0CFF2R1/v//AIUXXBSqqvoAfPZT86rq/wBT83TWGgAA/3S2U/P///8AbLVL0v///wBslUvS////AGyVS7L///8AZHVLsv///wBkdUvS////AGR1S7L///8AEepkdf///9BkVGR1v6SkRGRVbJX/qlUQZFVslf+qVVBkdWyV/+lgQGR1bLb6qZVAbJV0tvuqZVBslXS2+qmlUHzWdLUGVqq7dLZ89uqpVQB0toT2/qqVUHzWhPbvqlVQhNWVFvqppVSM1Z02+qmVUJT1rTX6pZVQvVWlFRZaW2/Vk7U0Flpba/Xy1XIWGldb3XL18m9rGxq1NNWUW1sWBqUVtVWrWhYFlPWlNatbWgWE1Z02r2taBYTWjRarWlUFfLWE9v9rVgV0tXzWr2pWAWyVfNavWlYBbJV0tv9qVgVkdWyVv1dVBWR1bJW7WlUAZFRkdauqVgVcVGR0vlZVBVw0ZFX/ZlUBXDRkVa9WFRRcNFxUq1ZVQFw0XFTqmWRUEckR6vvqlUFkVRGpP////xHJZFX/8AAAEclkVf////BkNGR1/6mVAGRUbHX+uqUQZFRslfqpVUBkVGyV+qpVAGRUdLX/qpUAbHR0tf+qVQBsdHy1/qpVAGx1fNX+qlVAdJSE1f+qlUB8lIzV+qqVUISUnPX6qZVQjLStFPqllVDFU6TTFhpaa+2xxRIGWlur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"
+    },
+    {
+      "id": "voice",
+      "title": "AI 语音",
+      "layoutId": "mixed-grid",
+      "layoutMode": "canvas",
+      "logicalWidth": 1024,
+      "logicalHeight": 600,
+      "rotation": 0,
+      "palette": {
+        "background": "#101B27",
+        "card": "#1D3041",
+        "accent": "#6ED5D4",
+        "text": "#F1F7FA"
+      },
+      "background": {
+        "presetId": "solid"
+      },
+      "cards": [
+        {
+          "palette": {
+            "card": "#1D3041",
+            "accent": "#6ED5D4"
+          },
+          "id": "voice-chat",
+          "kind": "system",
+          "visualType": "action",
+          "title": "AI 语音对话",
+          "precision": 0,
+          "systemActionId": "voice-chat",
+          "rect": {
+            "x": 24,
+            "y": 27,
+            "w": 576,
+            "h": 546
+          },
+          "requireConfirmation": false,
+          "historyMode": "none"
+        },
+        {
+          "palette": {
+            "card": "#1D3041",
+            "accent": "#6ED5D4"
+          },
+          "id": "voice-network",
+          "kind": "data",
+          "visualType": "value",
+          "title": "网络连接",
+          "precision": 0,
+          "sourceRef": "system.network",
+          "rect": {
+            "x": 616,
+            "y": 27,
+            "w": 384,
+            "h": 170
+          },
+          "requireConfirmation": false,
+          "historyMode": "none"
+        },
+        {
+          "palette": {
+            "card": "#1D3041",
+            "accent": "#6ED5D4"
+          },
+          "highAt": -60,
+          "highColor": "#51DCD2",
+          "id": "voice-signal",
+          "kind": "data",
+          "visualType": "bar",
+          "title": "无线信号",
+          "unit": "dBm",
+          "precision": 0,
+          "sourceRef": "system.wifiRssi",
+          "rect": {
+            "x": 616,
+            "y": 215,
+            "w": 384,
+            "h": 170
+          },
+          "requireConfirmation": false,
+          "historyMode": "none",
+          "rangeMin": -100,
+          "rangeMax": -30
+        },
+        {
+          "palette": {
+            "card": "#1D3041",
+            "accent": "#6ED5D4"
+          },
+          "id": "voice-volume",
+          "kind": "system",
+          "visualType": "slider",
+          "title": "外放音量",
+          "precision": 0,
+          "systemActionId": "volume",
+          "rect": {
+            "x": 616,
+            "y": 403,
+            "w": 384,
+            "h": 170
+          },
+          "requireConfirmation": false,
+          "historyMode": "none"
+        }
+      ]
+    }
+  ]
+}

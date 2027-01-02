@@ -1,0 +1,140 @@
+// Synthetic host traits. No board, driver, worker or network starts here.
+#include <ArduinoJson.h>
+#include <cassert>
+#include <cstdio>
+#include <cstdlib>
+#include <mutex>
+#include "core/FeatureInstanceRegistry.h"
+#define FASTBEE_ENABLE_AUDIO 1
+#define FASTBEE_ENABLE_VOICE_CHAT 1
+#define FASTBEE_ENABLE_MQTT 1
+#define FASTBEE_ENABLE_WEB_SERVER 1
+#define private public
+#include "core/FeatureBudget.h"
+#include "core/RuntimeFeatureManager.h"
+#include "core/AudioService.h"
+#undef private
+
+static struct {
+    unsigned reads, sync, warnings, suspend[2], voice[2], cancel, requestCancel, wakeLoads, wakeReleases;
+} calls{};
+static uint32_t freeBytes, nowMs;
+static uint32_t millis() { return nowMs; }
+static struct { void printf(const char*, ...) {} } Serial;
+static void warning(const char*, unsigned long kib, const char* feature, unsigned need) {
+    assert(kib == freeBytes / 1024U && need == 32 && !std::strcmp(feature, "audio"));
+    ++calls.warnings;
+}
+#define LOG_WARNINGF warning
+
+namespace FastBee {
+// @constants@
+struct MemoryBudget {
+    static uint32_t dram8Free() { ++calls.reads; return freeBytes; }
+};
+struct VoiceBindingStore { bool load() { return false; } };
+struct AudioService::VoiceTrial {
+    using Phase = VoicePhase;
+    Phase phase = Phase::Ready;
+    Feedback feedback = Feedback::None;
+    VoiceLocalAction action{};
+    uint32_t ticket = 0, retryAt = 0;
+    bool confirmed = false;
+    char answer[kAnswerBytes]{};
+    struct { void requestCancel() { ++calls.requestCancel; } } client;
+};
+AudioService& AudioService::instance() { static AudioService audio; return audio; }
+void AudioService::cancelLocked() { ++calls.cancel; }
+void AudioService::loadWakeLocked() { ++calls.wakeLoads; }
+void AudioService::releaseWakeLocked() { ++calls.wakeReleases; }
+void RuntimeFeatureManager::generateDefaults() { std::abort(); }  // Must not query admission before load.
+// @methods@
+}  // namespace FastBee
+
+#define ESP_PLATFORM 1
+// @budgets@
+
+int main() {
+    using namespace FastBee;
+    constexpr uint32_t K = 1024;
+    auto& registry = FeatureBudgetRegistry::instance();
+    auto& manager = RuntimeFeatureManager::instance();
+    auto& audio = AudioService::instance();
+    manager.registerFeature({"audio", "Audio", "system", 0, 0, true, true});
+    manager.registerFeature({"voiceChat", "Voice", "system", 0, 0, true, true, nullptr, "audio", 0, true});
+    manager.registerFeature({"mqtts", "TLS", "network", 0, 0, true, true});
+    manager.registerFeature({"webServer", "Web", "network", 0, 0, true, true});
+
+    registry.recheck();
+    assert(!registry.checked() && !calls.reads && !calls.sync && !calls.warnings);
+    freeBytes = 40 * K;
+    registry.runChecks();
+    assert(registry.checked() && registry.deniedCount_ == 1 && registry.isDenied("mqtts"));
+    const auto denied = registry.denied_[0];
+    auto sample = [&](uint32_t bytes, unsigned expectedWarnings) {
+        freeBytes = bytes;
+        const auto before = calls;
+        const auto intent = manager.captureUserConfig();
+        registry.recheck();
+        assert(calls.reads == before.reads + 1 && calls.sync == before.sync + 1);
+        assert(calls.warnings == expectedWarnings);
+        assert(calls.suspend[0] + calls.suspend[1] == before.suspend[0] + before.suspend[1] + 1);
+        assert(calls.voice[0] + calls.voice[1] == before.voice[0] + before.voice[1] + unsigned(manager.loaded()));
+        assert(registry.checked() && registry.deniedCount_ == 1 && registry.denied_[0] == denied);
+        for (size_t i = 0; i < manager.featureCount(); ++i) {
+            const auto& f = manager.features_[i];
+            assert(f.budgetPassed == (std::strcmp(f.meta.key, "mqtts") != 0));
+            assert(f.userEnabled == intent.enabled(i) && f.explicitlyConfigured == intent.isExplicit(i));
+        }
+    };
+    sample(32 * K, 0);  // First sync before config load cannot start voice.
+    manager.loaded_ = true;
+    manager.setNetworkReady(true);
+    manager.findFeature("webServer")->budgetPassed = false;  // Stale status, same KiB must repair it.
+    sample(33 * K - 1, 0);
+    sample(32 * K, 0);
+    assert(audio.voiceEnabled_ && audio.bindingKnown_ && !audio.bound_ && !audio.voice_);
+    assert(calls.wakeLoads == 1 && !calls.cancel && !calls.requestCancel);
+    sample(32 * K - 1, 1);
+    sample(31 * K + 5, 1);
+    sample(32 * K, 1);
+    sample(31 * K, 2);
+    assert(manager.shouldEnable("audio") && !manager.shouldEnable("mqtts") && !audio.suspended_);
+
+    AudioService::VoiceTrial owner;
+    audio.voice_ = &owner;
+    audio.bound_ = true;
+    nowMs = UINT32_MAX - 10;
+    assert(manager.setUserEnabled("audio", false) && !manager.isUserEnabled("voiceChat"));
+    sample(31 * K, 2);
+    assert(!audio.voiceEnabled_ && owner.phase == AudioService::VoicePhase::Closing && calls.requestCancel == 1);
+    const auto retry = owner.retryAt;
+    assert(nowMs - retry == kCleanupRetryMs);
+    nowMs = 20;
+    sample(31 * K, 2);
+    // Characterize current first-at-risk selection: disabled audio precedes enabled Web below 30 KiB.
+    sample(29 * K, 3);
+    assert(manager.shouldEnable("webServer") && !manager.shouldEnable("audio"));
+    assert(audio.voice_ == &owner && owner.retryAt == retry && nowMs - retry > kCleanupRetryMs);
+    assert(calls.wakeReleases == 3 && calls.requestCancel == 1 && !calls.cancel);
+
+    audio.voice_ = nullptr;  // Simulate owner retirement only, never infer actual cleanup.
+    audio.bound_ = false;
+    assert(manager.setUserEnabled("audio", true) && manager.setUserEnabled("voiceChat", true));
+    freeBytes = 64 * K;
+    registry.runChecks();  // Must not revoke the boot denial on memory recovery.
+    sample(freeBytes, 3);
+    assert(audio.voiceEnabled_ && !audio.bound_ && calls.wakeLoads == 2);
+    manager.setRuntimeDisabled("audio", "test");
+    assert(audio.suspended_ && calls.cancel == 1);
+    sample(freeBytes, 3);
+    sample(freeBytes, 3);
+    assert(audio.suspended_ && !audio.voiceEnabled_ && calls.cancel == 1);
+    manager.clearRuntimeDisabled("audio");
+    sample(freeBytes, 3);
+    assert(!audio.suspended_ && audio.voiceEnabled_ && calls.wakeLoads == 3 && calls.wakeReleases == 5);
+    assert(!manager.shouldEnable("mqtts") && manager.shouldEnable("voiceChat"));
+    std::printf("B2 sync=%u warnings=%u suspend=%u resume=%u voiceOff=%u voiceOn=%u cancel=%u requestCancel=%u\n",
+                calls.sync, calls.warnings, calls.suspend[1], calls.suspend[0], calls.voice[0], calls.voice[1],
+                calls.cancel, calls.requestCancel);
+}

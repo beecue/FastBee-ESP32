@@ -13,6 +13,8 @@ Host unit 的 test_action_contract_catalog 检查表格和来源是否过期。�
 - 通用动作 10 仍须逐命令校验；保留号 20、退役号 33 和非自动化恢复出厂动作 7 不能据本表宣称可执行。
 - 模式 0 为本机普通配置；模式 1 为 ioSource=1；模式 2 为 passive=true；模式 3 为两者同时。非 GPIO 类型不因此获得扩展器/PWM 能力。
 - 动作 39 温控的枚举样本额外指定单引脚、非反相、初始 HIGH；匹配数字输出不表示任意 GPIO 配置可作温控，也不代替来源、时效、独占及接线校验。
+- 仅编入音频的固件提供动作 41～44。41 播放内置音效或语音，42 请求停止（空值），43 设置运行时音量（整数 0～100），44 设置运行时静音（on 或 off）。均须留空目标且禁止接收值替换。入队不证明扬声器已发声。
+- 动作 41 支持提示音 tone、告警音 alert 和离线短句 notice（请注意）、warning（检测到异常）、restored（已恢复正常）、done（操作完成）。短句不启用麦克风，不联网，不接受任意文本。音频忙时仅告警音可抢占普通播放或录放。
 - 主机谓词证据不是九环境固件或板卡/驱动/场景实物证据；不自动提升任何 E3～E5 状态。引脚、字段质量、迁移及运行资源矩阵仍需独立补齐。
 
 ## 动作目标
@@ -60,6 +62,10 @@ Host unit 的 test_action_contract_catalog 检查表格和来源是否过期。�
 | 38 | ACTION_SD_STATUS | 是 | 37 | 无 |
 | 39 | ACTION_THERMOSTAT | 是 | 12（单引脚、非反相、初始 HIGH；另有温控来源与独占约束） | 1: + / -12; 2: + / -12; 3: + / -12 |
 | 40 | ACTION_SD_RECORD | 是 | 37（SDSPI既有owner；唯一数值采集来源；单记录器；执行只读状态） | 无 |
+| 41 | ACTION_AUDIO_TONE | 否 | 不适用，另有目标命名空间/系统约束 | 无 |
+| 42 | ACTION_AUDIO_STOP | 否 | 不适用，另有目标命名空间/系统约束 | 无 |
+| 43 | ACTION_AUDIO_VOLUME | 否 | 不适用，另有目标命名空间/系统约束 | 无 |
+| 44 | ACTION_AUDIO_MUTE | 否 | 不适用，另有目标命名空间/系统约束 | 无 |
 
 ## 外设类型定义
 
@@ -139,22 +145,22 @@ unknown 保留未知；timeoutBudgetMs 为空表示没有该预算字段，不�
 | 来源 | 文本 SHA256 |
 | --- | --- |
 | include/core/PeripheralActionContract.h | 4ca0194550b3c50d6ec61aaad819642482e900cf105a1ade6078c58397eb4886 |
-| include/core/PeripheralConfig.h | a7f83779b5065d59f34eda5d5e7954f969f47746270ec796d1dddd4bb56244c9 |
-| include/core/PeripheralTypes.h | 961b277d81260f165601e7df2d15e10baaf21a908fc8fefac9c9edb1862f8488 |
-| include/core/PeripheralExecution.h | 63b0682bc67bacc198b1168dfc223cd9c1b0cf0c7823777ac62b4fc749f91e46 |
+| include/core/PeripheralConfig.h | 15cf3a92236f49b8803a19ae07f9b57046df288049796ca5545a54454b296ffd |
+| include/core/PeripheralTypes.h | f7b355352576467964150f9216967e1a1892acfee161f05aa5d48644106e12ac |
+| include/core/PeripheralExecution.h | fc3014b29a370875ab673ac3d1ae1306b3738df41160afbda36d395b3fe2c6d2 |
 | include/core/ActionContractMetadata.h | b7bb50db5a05c9d2a7fecc65d19e4ddffda312d6e26dfa195573b941841c7989 |
-| include/core/ActionValueContract.h | 425de5fe97697cf6b45831f28ec3842f4952c756d91eec16a167e8c11e071416 |
+| include/core/ActionValueContract.h | 9f3e45902b020f9aeb15389ee6673aea0574354d99c28feb3815ad1837b46c3b |
 | include/core/SensorDriverMetadata.h | c4b8ba78ed299f9eff4d7f4fbbc558c89908fccadfb3323bc0abf5c8fd73a5cf |
 | include/peripherals/drivers/ADS1115Contract.h | 14b5e470b8a0aa1e1a11c28122c52afc5186b3ef9526a5e2b270631048cde8ab |
 | include/network/ActionContractJson.h | b9f9b2e46bd9887a5045b880404d1dc4c5c6fbf8e682336da74b4998605e5098 |
 | src/network/RuleActionContracts.cpp | 344d3854f3ffd9abef28225656a3715548de6189c26d277da2ab4284b834e37b |
 | src/core/Pca9685ConfigSupport.cpp | 6f2dfb9e71964741590084b27f98c28271196ba83fbb00c6f7fedb16def7d51e |
-| include/core/H1ParameterContract.h | 251ca4891523f6952c85cd8faa996be9bdaeba2691e6a7a9afdb255459fd3b93 |
-| include/core/H1ParameterJson.h | fbf2b97109f04df119640b0ca27bf631e997a09d9a69495c69426b2c6a78e57c |
-| src/core/H1ParameterJson.cpp | 3d3888d11d9087ef89932e979937213134a767872e6fc84778cfa308becab3fd |
+| include/core/H1ParameterContract.h | 518c2d119d737438f233afb2a56bef7ce9954a82d21c8d7b25fd49752ce32dcb |
+| include/core/H1ParameterJson.h | bdb345748432ba04d12ecc606612bfbd76100c8eba3b44a9b41b33b42c0ec4df |
+| src/core/H1ParameterJson.cpp | 864b07a80c87b621016d894aa2fa6c5b8a481f02d9affbaad0bc2abbb96402d1 |
 | include/peripherals/drivers/PCA9685Contract.h | c74b2c49f4abf542fea4a13b2659b8da52b78e6bb6e9c49e416a3777ef620e90 |
-| include/core/FeatureFlags.h | de0d0bd62623a0afef4ee9844e8cdaaaf0537605bb8347a039a8dafdc84ab146 |
-| include/core/ChipConfig.h | 0321dac4a991ab434aa5e903ca6f0d4a7e35941cefff9cf4efa0fed5c7b3207e |
+| include/core/FeatureFlags.h | 36f3b7b92f36810b242bc8640c91569e0cd5f6c1d59c1b428f486538c0359d7f |
+| include/core/ChipConfig.h | 414d18b4e9d0a1dd1f487f014c6caff160d45e061e9a5af07c1356ad28a39014 |
 | include/systems/GpioConfig.h | 80d5cc4c212cce0499e9d56365907bb4b34b4fc249088d2813ad9a30f967da1d |
-| test/mocks/Arduino.h | d1cba5a59d088df95393710a5144cf85e1b2d7d162ec0b9933469bfad925f930 |
-| scripts/generate-action-contracts.py | 0461f3ded9989139f6d5750f7b32f280adb38a53853027a07082834f28406447 |
+| test/mocks/Arduino.h | 84051ad4fce5f15c39106f82ca814eaf370bc5824475da56a917cf09bc7513ee |
+| scripts/generate-action-contracts.py | e4e5d46c439515fb012910aedf54d7ed91d0f698d9c5670f572e0eee590a6129 |

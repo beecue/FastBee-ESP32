@@ -85,6 +85,7 @@ public:
         (folder/'core/PeripheralManager.h').write_text(header, encoding='utf-8')
         (folder/'core/AsyncExecTypes.h').write_text(r'''
 #pragma once
+unsigned long millis();
 extern bool managerBusy;
 extern unsigned managerHeld;
 #define pdMS_TO_TICKS(value) (value)
@@ -111,7 +112,8 @@ struct RecursiveMutexGuard {
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
 
 
-for _mode in ('zero','failure','filter','calibration','init','unavailable','gpio_resolution'):
+for _mode in ('zero','failure','filter','calibration','init','unavailable','gpio_resolution',
+              'loop_fault','calibrated_loop_fault','loop_clamp'):
     setattr(PeripheralManagerAnalogTests,'test_'+_mode,lambda self,mode=_mode:self.check(mode))
 
 if __name__=='__main__':

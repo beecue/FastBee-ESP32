@@ -1,0 +1,9 @@
+{
+  "id": "ecm50-a",
+  "name": "ECM50-A",
+  "environment": "esp32s3-F16R8",
+  "kind": "board",
+  "state": "testing",
+  "note": "核对 A1/A2 冲突与仪表寄存器",
+  "image": "images/case.png"
+}

@@ -2,7 +2,7 @@
 /**
  * validate-generic-architecture.js - 通用型架构守卫（静态门禁）
  *
- * FastBee-Arduino 固件必须是通用型设计：同一份源码适配
+ * FastBee-ESP32 固件必须是通用型设计：同一份源码适配
  * ESP32 / ESP32-C3 / ESP32-S3 / ESP32-C6 等多芯片，设备差异只允许通过：
  *   1. include/core/ChipConfig.h 集中定义（芯片能力/保留引脚/阈值）
  *   2. include/core/ResourceProfile.h、include/network/WebMemoryGuard.h

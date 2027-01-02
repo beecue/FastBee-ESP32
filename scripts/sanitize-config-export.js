@@ -50,6 +50,7 @@ function sanitizeDocument(fileName, source) {
     if (normalizedName === 'device.json') {
         if (Object.prototype.hasOwnProperty.call(result, 'productNumber')) result.productNumber = 0;
         if (Object.prototype.hasOwnProperty.call(result, 'location')) result.location = '';
+        if (result.ai && typeof result.ai === 'object' && !Array.isArray(result.ai)) delete result.ai.apiKey;
     }
     if (normalizedName === 'network.json') {
         result.staSSID = '';

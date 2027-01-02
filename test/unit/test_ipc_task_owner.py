@@ -22,8 +22,19 @@ class IpcTaskOwnerTests(unittest.TestCase):
             'esp_timer.h': '#pragma once\n#include <cstdint>\nint64_t esp_timer_get_time();\n',
             'esp_heap_caps.h': '#pragma once\n#include <cstddef>\n#include <cstdint>\nconstexpr uint32_t MALLOC_CAP_INTERNAL=1,MALLOC_CAP_8BIT=2;\nsize_t heap_caps_get_free_size(uint32_t);\nsize_t heap_caps_get_largest_free_block(uint32_t);\nvoid* heap_caps_calloc(size_t,size_t,uint32_t);\nvoid heap_caps_free(void*);\n',
             'freertos/FreeRTOS.h': '#pragma once\n#ifndef configNUMBER_OF_CORES\n#define configNUMBER_OF_CORES 2\n#endif\n#ifndef configUSE_TRACE_FACILITY\n#define configUSE_TRACE_FACILITY 1\n#endif\n#define INCLUDE_uxTaskGetStackHighWaterMark 1\n#define INCLUDE_xTaskGetSchedulerState 1\n#define INCLUDE_xTaskGetIdleTaskHandle 1\n#define CONFIG_FREERTOS_SMP 0\n#define configUSE_TIMERS 1\n#define CONFIG_ESP_IPC_ENABLE 1\n#define CONFIG_ESP_IPC_USES_CALLERS_PRIORITY 1\nconstexpr int taskSCHEDULER_NOT_STARTED=0,pdFALSE=0;\nusing UBaseType_t=unsigned;\nusing TaskHandle_t=void*;\n',
-            'freertos/task.h': '#pragma once\n#include "FreeRTOS.h"\n#include <cstdint>\nconstexpr unsigned eRunning=0;\nstruct TaskStatus_t{void*xHandle;const char*pcTaskName;unsigned xTaskNumber,eCurrentState,uxCurrentPriority,uxBasePriority,ulRunTimeCounter;void*pxStackBase;uint32_t usStackHighWaterMark;};\nvoid vTaskGetInfo(void*,TaskStatus_t*,int,unsigned);\nint xPortGetCoreID();\nunsigned uxTaskGetNumberOfTasks();\nunsigned uxTaskGetSystemState(TaskStatus_t*,unsigned,unsigned*);\nunsigned uxTaskGetStackHighWaterMark(void*);\nint xTaskGetSchedulerState();\n',
-            'freertos/idf_additions.h': '#pragma once\n#include "task.h"\nvoid* xTaskGetIdleTaskHandleForCore(int);\n',
+            'freertos/task.h': '#pragma once\n#include "FreeRTOS.h"\n#include <cstdint>\nconstexpr unsigned eRunning=0,eInvalid=5;\nstruct TaskStatus_t{void*xHandle;const char*pcTaskName;unsigned xTaskNumber,eCurrentState,uxCurrentPriority,uxBasePriority,ulRunTimeCounter;void*pxStackBase;uint32_t usStackHighWaterMark;};\nvoid vTaskGetInfo(void*,TaskStatus_t*,int,unsigned);\nint xPortGetCoreID();\nunsigned uxTaskGetNumberOfTasks();\nunsigned uxTaskGetSystemState(TaskStatus_t*,unsigned,unsigned*);\nunsigned uxTaskGetStackHighWaterMark(void*);\nint xTaskGetSchedulerState();\n',
+            'freertos/idf_additions.h': '''#pragma once
+#include "task.h"
+void* xTaskGetIdleTaskHandleForCore(int);
+using BaseType_t = int;
+using TaskFunction_t = void (*)(void*);
+constexpr int pdPASS = 1, configMAX_PRIORITIES = 25;
+BaseType_t xTaskCreatePinnedToCore(TaskFunction_t,const char*,uint32_t,void*,UBaseType_t,TaskHandle_t*,BaseType_t);
+''',
+            'esp_idf_version.h': '''#pragma once
+#define ESP_IDF_VERSION_VAL(a,b,c) (((a)<<16)|((b)<<8)|(c))
+#define ESP_IDF_VERSION ESP_IDF_VERSION_VAL(5,5,4)
+''',
             'freertos/timers.h': '#pragma once\n#include "task.h"\nvoid* xTimerGetTimerDaemonTaskHandle();\n',
             'esp_private/esp_ipc.h': '#pragma once\n#include <cstdint>\nconstexpr int ESP_OK=0,ESP_FAIL=-1,ESP_ERR_INVALID_STATE=0x103;\nint esp_ipc_call_nonblocking(uint32_t,void(*)(void*),void*);\n',
         }
@@ -50,6 +61,10 @@ class IpcTaskOwnerTests(unittest.TestCase):
         ipc_gate = ['-DCONFIG_FREERTOS_NUMBER_OF_CORES=2', '-DCONFIG_FREERTOS_USE_TRACE_FACILITY=1',
                     '-DCONFIG_ESP_IPC_ENABLE=1']
         for variant, flags in (('s3', ['-DESP_PLATFORM=1', '-DCONFIG_IDF_TARGET_ESP32S3=1', *ipc_gate]),
+                ('hybrid', ['-DESP_PLATFORM=1', '-DCONFIG_IDF_TARGET_ESP32S3=1', *ipc_gate,
+                            '-DFB_IDF_IPC_CREATION=1', '-DCONFIG_ESP_IPC_TASK_STACK_SIZE=1536']),
+                ('classic', ['-DESP_PLATFORM=1', '-DCONFIG_IDF_TARGET_ESP32=1', *ipc_gate,
+                             '-DFB_IDF_IPC_CREATION=1', '-DCONFIG_ESP_IPC_TASK_STACK_SIZE=1536']),
                 ('single', ['-DESP_PLATFORM=1', '-DCONFIG_IDF_TARGET_ESP32S3=1', '-DconfigNUMBER_OF_CORES=1',
                     '-DCONFIG_FREERTOS_NUMBER_OF_CORES=1', '-DCONFIG_FREERTOS_USE_TRACE_FACILITY=1',
                     '-DCONFIG_ESP_IPC_ENABLE=1']),
@@ -101,6 +116,24 @@ class IpcTaskOwnerTests(unittest.TestCase):
     def test_real_route_default_preserves_explicit_diagnostic(self): self.check('route_default')
     def test_real_route_rejects_unknown_empty_duplicate_and_file_parameters(self): self.check('route_invalid')
     def test_real_route_observe_only_preserves_auth_and_developer_checks(self): self.check('route_auth')
+
+    def test_hybrid_passive_creation_maps_only_both_current_handles(self):
+        for case in ('match', 'observe_route', 'default_route', 'memory', 'later_loss'):
+            with self.subTest(case=case):
+                self.check('creation_' + case, 'hybrid')
+
+    def test_classic_dual_core_uses_both_live_handles_and_configured_stack_size(self):
+        for case in ('match', 'observe_route', 'later_loss', 'wrong_depth', 'partial', 'idle_overlap',
+                     'repeated', 'duplicate_number', 'wrong_arg', 'same_handle'):
+            with self.subTest(case=case):
+                self.check('creation_' + case, 'classic')
+
+    def test_hybrid_creation_or_live_snapshot_conflicts_never_label_one_core(self):
+        for case in ('partial', 'sdk_fail', 'null', 'repeated', 'same_handle', 'wrong_arg', 'different_entry',
+                     'wrong_depth', 'wrong_priority', 'missing_row', 'duplicate_row', 'duplicate_number',
+                     'zero_number', 'idle_overlap', 'timer_overlap'):
+            with self.subTest(case=case):
+                self.check('creation_' + case, 'hybrid')
 
 
 if __name__ == '__main__':

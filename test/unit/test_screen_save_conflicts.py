@@ -13,7 +13,7 @@ function fixture(minified) {
   document:{getElementById:id=>fields[id] ||= {value:'',textContent:'',classList:{toggle(){}}}}};
  sandbox.window = sandbox;
  const context = vm.createContext(sandbox);
- for (const file of ['screen-panel-model','screen-panel']) {
+ for (const file of ['screen-panel-model','screen-panel-geometry','screen-panel']) {
   const src = fs.readFileSync('web-src/modules/runtime/'+file+'.js','utf8');
   vm.runInContext(minified ? minifyJS(src) : src, context);
  }
@@ -25,6 +25,111 @@ function fixture(minified) {
 }
 async function scenario(name,minified) {
  const {app,h,m,sandbox,fields}=fixture(minified);
+ if(name==='templates') {
+  for (const size of [{width:1024,height:600},{width:480,height:480},{width:320,height:240}]) {
+   for(const turn of [0,90,180,270]) {
+    const rect={x:0,y:size.height-60,w:88,h:60};
+    const rotated=h.rotateRect(rect,size,turn);
+    const viewport=h.rotatedSize(size,turn);
+    assert.ok(rotated.x>=0 && rotated.y>=0 && rotated.x+rotated.w<=viewport.width && rotated.y+rotated.h<=viewport.height);
+    assert.deepEqual({...h.unrotateRect(rotated,size,turn)},rect);
+   }
+  }
+  m.capabilities.palette=true;
+  m.choices=[{ref:'probe.temperature',type:'number',label:'温度',unit:'°C'},
+   {ref:'probe.humidity',type:'number',label:'湿度',unit:'%'},
+   {ref:'rule.hidden',type:'switch',allowPanelControl:false}];
+  for(const template of ['ocean','forest','home']) {
+   const page=h.buildPageTemplate(template,m.config,m.choices,{width:480,height:480},0,'home');
+   m.config.pages=[page];
+   app._spLayoutTemplatePage(page,m.config);
+   assert.deepEqual(Array.from(h.validateConfig(m.config,app).errors),[]);
+   assert.equal(page.cards.some(card=>card.controlRef==='rule.hidden'),false);
+   assert.equal(page.cards.filter(card=>card.kind===(template==='ocean'?'gauge':'data')).length,2);
+   const wire=h.sanitizeConfig(m.config,m.choices);
+   assert.equal(wire.pages[0].palette.accent,page.palette.accent);
+   assert.equal(new Set(page.cards.map(card=>card.id)).size,page.cards.length);
+  }
+  return;
+ }
+ if(name==='colors') {
+  const card={kind:'gauge',highAt:0,highColor:'#FF4400'};
+  for (const [value,quality,expected] of [['0','good',true],['30.5','good',true],[-1,'good',false],
+      ['','good',false],[' ','good',false],[false,'good',false],['NaN','good',false],
+      ['30','stale',false],['30','offline',false],['30','error',false]]) {
+   const node={style:{}};
+   app._spCardState=()=>({value,quality});
+   app._spPaint({style:{setProperty(){}},querySelectorAll:()=>[node]}, {},{},card);
+   assert.equal(node.style.color,expected?card.highColor:undefined);
+  }
+  const errors=[];
+  h.checkStyle({...card,kind:'control'},true,errors);
+  assert.equal(errors.length,1);
+  assert.equal(h.parseColor('0, 128, 255'),'#0080ff');
+  assert.equal(h.parseColor('0, 128, 256'),null);
+  return;
+ }
+ if(name==='style-read') {
+  m.capabilities.palette=true;
+  m.config.settings.palette={accent:'#1234ab'};
+  app.currentPage='screen-panel';
+  m.loadId=1;
+  let reads=0,posts=0,stored,mode;
+  sandbox.apiPostJson=async(path,body)=>{
+   posts++;
+   stored=structuredClone(body.config);
+   return {success:true,data:{revision:34,config:stored}};
+  };
+  sandbox.apiGetFresh=async(path)=>{
+   assert.equal(path,'/api/screen-panel/config');
+   reads++;
+   let config=structuredClone(stored);
+   if(mode==='corrupt') config.settings.palette.accent='#000000';
+   if(mode==='leave') ++m.loadId;
+   if(mode==='late-edit') m.config.settings.palette.accent='#ed4321';
+   return {success:true,data:{revision:mode==='race'?35:34,config}};
+  };
+  for(mode of ['race','corrupt','leave']) {
+   assert.equal(await app._spSave(),false);
+   assert.equal(m.dirty,true);
+   assert.equal(m.revision,33);
+  }
+  mode='late-edit';
+  assert.equal(await app._spSave(),true);
+  assert.equal(m.savedConfig.settings.palette.accent,'#1234ab');
+  assert.equal(m.config.settings.palette.accent,'#ed4321');
+  assert.equal(m.dirty,true);
+  assert.equal(reads,4);
+  assert.equal(posts,4);
+  return;
+ }
+ if(name==='group') {
+  const p=m.config.pages[0];
+  p.layoutMode='canvas';
+  p.cards=[8,176].map((x,i)=>({id:'d'+i,kind:'data',sourceRef:'sensor.temp',rect:{x,y:8+i*16,w:152,h:144}}));
+  app._spSelect(['d0','d1']);
+  const initial=JSON.stringify(p.cards);
+  app._spArrange(0);
+  assert.equal(JSON.stringify(p.cards),initial);
+  assert.equal(m.undo.length,0);
+  app._spArrange(3);
+  assert.equal(p.cards[1].rect.y,8);
+  assert.equal(m.undo.length,1);
+  app._spRenderCanvasTools=()=>{};
+  app._spCopy();
+  app._spPaste();
+  assert.equal(p.cards.length,4);
+  assert.equal(new Set(p.cards.map(c=>c.id)).size,4);
+  assert.equal(p.cards[2].sourceRef,'sensor.temp');
+  assert.equal(app._spSelection().length,2);
+  app._spDeleteCard();
+  assert.equal(p.cards.length,2);
+  app._spUndo();
+  assert.equal(app._spCurrentPage().cards.length,4);
+  app._spRedo();
+  assert.equal(app._spCurrentPage().cards.length,2);
+  return;
+ }
  if(name==='slider') {
   const p=m.config.pages[0];p.layoutId='data-detail';
   p.cards=['brightness','sleep-time','touch-beep','confirm-idle','sleep'].map((kind,i)=>Object.assign({id:'c'+i,kind},h.CARD_DEFAULTS[kind]));
@@ -112,6 +217,18 @@ class ScreenSaveConflictTests(unittest.TestCase):
         result = subprocess.run(['node', '-e', PROBE, name], cwd=ROOT,
                                 capture_output=True, text=True, encoding='utf-8')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_styled_save_verifies_fresh_revision_and_retains_new_edits(self):
+        self.scenario('style-read')
+
+    def test_palette_on_real_string_values_and_invalid_samples(self):
+        self.scenario('colors')
+
+    def test_colored_templates_keep_authorized_sources_and_unique_ids(self):
+        self.scenario('templates')
+
+    def test_multi_selection_moves_atomically_and_preserves_bindings(self):
+        self.scenario('group')
 
     def test_slider_template_and_save_guard(self):
         self.scenario('slider')

@@ -1,0 +1,69 @@
+#include <cassert>
+#include <cstdint>
+#include <cstring>
+#include <memory>
+#include <string>
+#include <utility>
+#include <Arduino.h>
+#include "network/JsonFragmentsResponse.h"
+
+@CACHED_STATUS_READER@
+
+struct StatusCache {
+    std::shared_ptr<String> json;
+};
+
+static std::string readAll(FastBee::JsonFragmentsResponse& response) {
+    std::string output;
+    uint8_t buffer[7];
+    for (size_t guard = 0; guard < 128; ++guard) {
+        const size_t count = response._fillBuffer(buffer, sizeof(buffer));
+        assert(count != FastBee::JsonFragmentsResponse::Reader::TryAgain);
+        if (count == 0) return output;
+        output.append(reinterpret_cast<const char*>(buffer), count);
+        assert(output.size() <= response._contentLength);
+    }
+    assert(false && "response did not finish within its declared length");
+    return {};
+}
+
+int main() {
+    auto cached = std::make_shared<String>("{\"success\":true,\"data\":{\"status\":\"running\"}}");
+    String* const originalAddress = cached.get();
+    const std::string expected = cached->c_str();
+
+    FastBee::JsonFragmentsResponse first(1, FastBee::JsonFragmentsResponse::Storage::OwnedStrings);
+    assert(first.setReader(0, std::make_unique<CachedStatusReader>(cached)));
+    assert(first._sourceValid());
+    assert(first._contentLength == expected.size());
+    assert(first._contentType == "application/json");
+    assert(readAll(first) == expected);
+    assert(cached.get() == originalAddress);
+
+    FastBee::JsonFragmentsResponse second(1, FastBee::JsonFragmentsResponse::Storage::OwnedStrings);
+    assert(second.setReader(0, std::make_unique<CachedStatusReader>(cached)));
+    assert(second._sourceValid());
+    assert(readAll(second) == expected);
+    assert(cached.get() == originalAddress);
+    assert(cached.use_count() >= 1);
+
+    StatusCache _statusCache;
+    _statusCache.json = cached;
+    FastBee::JsonFragmentsResponse inFlight(1, FastBee::JsonFragmentsResponse::Storage::OwnedStrings);
+    assert(inFlight.setReader(0, std::make_unique<CachedStatusReader>(_statusCache.json)));
+    uint8_t prefixBuffer[5];
+    const size_t prefixCount = inFlight._fillBuffer(prefixBuffer, sizeof(prefixBuffer));
+    assert(prefixCount == sizeof(prefixBuffer));
+    const std::string prefix(reinterpret_cast<const char*>(prefixBuffer), prefixCount);
+    const std::string suffix = expected.substr(prefixCount);
+
+@CACHE_REBUILD_ASSIGN@
+    assert(_statusCache.json);
+    *_statusCache.json = "{\"different\":true}";
+    assert(readAll(inFlight) == suffix);
+    assert(prefix + suffix == expected);
+    assert(cached.get() == originalAddress);
+
+    puts("SYSTEM_STATUS_CACHE_RESPONSE_PASS");
+    return 0;
+}

@@ -2,24 +2,10 @@
 #if FASTBEE_ENABLE_SENSOR_DRIVER
 
 #include "core/DriverRegistry.h"
+#include "peripherals/drivers/SensorCrc8.h"
 #include "peripherals/drivers/SHT31Driver.h"
 
 #include <ArduinoJson.h>
-
-namespace {
-
-uint8_t crc8(const uint8_t* data, size_t len) {
-    uint8_t crc = 0xFF;
-    for (size_t i = 0; i < len; ++i) {
-        crc ^= data[i];
-        for (uint8_t bit = 0; bit < 8; ++bit) {
-            crc = (crc & 0x80) ? static_cast<uint8_t>((crc << 1) ^ 0x31) : static_cast<uint8_t>(crc << 1);
-        }
-    }
-    return crc;
-}
-
-} // namespace
 
 const char* SHT31Driver::getChannelName(uint8_t channel) const {
     switch (channel) {
@@ -44,6 +30,7 @@ bool SHT31Driver::init(uint8_t pin, const char* params) {
     // open() owns bounded admission and replacement of any existing lease.
     if (!_bus.open(this, getName(), params, doc)) return false;
     _ready = _bus.write(nullptr, 0);
+    if (!_ready) _bus.close();
     return _ready;
 }
 
@@ -55,7 +42,7 @@ bool SHT31Driver::read(SensorReading& reading) {
     delay(20);
     uint8_t data[6];
     if (!_bus.read(data, sizeof(data))) return false;
-    if (crc8(data, 2) != data[2] || crc8(data + 3, 2) != data[5]) {
+    if (FastBee::sensorCrc8(data, 2) != data[2] || FastBee::sensorCrc8(data + 3, 2) != data[5]) {
         return _bus.fail("SHT3X_CRC_FAILED");
     }
     uint16_t rawTemp = (static_cast<uint16_t>(data[0]) << 8) | data[1];

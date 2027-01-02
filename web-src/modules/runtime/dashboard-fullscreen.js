@@ -93,7 +93,7 @@
 
                     // 设备信息
                     var device = data.device || {};
-                    self._setText('monitor-chip-model', device.chipModel || 'ESP32');
+                    self._setText('monitor-chip-model', device.chipModel || '--');
                     self._setText('monitor-cpu-freq', device.cpuFreqMHz || '--');
                     self._setText('monitor-sdk', device.sdkVersion || '--');
 
@@ -105,40 +105,28 @@
                     var network = data.network || {};
                     self._renderConnectionStatus(
                         'monitor-network-status',
-                        network.connected === true,
-                        network.ssid || 'N/A'
+                        network.connected,
+                        network.ssid
                     );
                     self._setText('monitor-ip', network.ipAddress || '--');
 
-                    // Flash 存储
-                    var flash = data.flash || {};
-                    self._setText('monitor-flash-percent', (flash.usagePercent || 0) + '%');
-                    self._setBar('monitor-flash-bar', flash.usagePercent || 0);
-                    self._setText('monitor-flash-used', self._formatBytes(flash.used || 0));
-                    self._setText('monitor-flash-free', self._formatBytes(flash.free || 0));
-                    self._setText('monitor-flash-total', self._formatBytes(flash.total || 0));
-                    self._setText('monitor-flash-sketch', self._formatBytes(flash.sketchSize || 0));
-
-                    // 内存
-                    var memory = data.memory || {};
-                    var memoryPercent = (memory.usagePercent !== undefined) ? memory.usagePercent : (memory.heapUsagePercent || 0);
-                    var memoryUsed = (memory.used !== undefined) ? memory.used : (memory.heapUsed || 0);
-                    var memoryFree = (memory.free !== undefined) ? memory.free : (memory.heapFree || 0);
-                    var memoryTotal = (memory.total !== undefined) ? memory.total : (memory.heapTotal || 0);
-                    self._setText('monitor-heap-percent', memoryPercent + '%');
-                    self._setBar('monitor-heap-bar', memoryPercent);
-                    self._setText('monitor-heap-used', self._formatBytes(memoryUsed));
-                    self._setText('monitor-heap-free', self._formatBytes(memoryFree));
-                    self._setText('monitor-heap-total', self._formatBytes(memoryTotal));
-                    self._setText('monitor-heap-min', self._formatBytes(memory.heapMinFree || 0));
-
-                    // 文件系统
-                    var fs = data.filesystem || {};
-                    self._setText('monitor-fs-percent', (fs.usagePercent || 0) + '%');
-                    self._setBar('monitor-fs-bar', fs.usagePercent || 0);
-                    self._setText('monitor-fs-used', self._formatBytes(fs.used || 0));
-                    self._setText('monitor-fs-free', self._formatBytes(fs.free || 0));
-                    self._setText('monitor-fs-total', self._formatBytes(fs.total || 0));
+                    // 未返回的计数显示占位符，保留真实的零值。
+                    const bytes = value => Number.isFinite(value) && value >= 0 ? self._formatBytes(value) : '--';
+                    const resource = (name, stats) => {
+                        const id = 'monitor-' + name + '-';
+                        const pct = stats.usagePercent ?? stats.heapUsagePercent;
+                        const known = Number.isFinite(pct) && pct >= 0 && pct <= 100;
+                        self._setText(id + 'percent', known ? pct + '%' : '--');
+                        self._setBar(id + 'bar', known ? pct : 0);
+                        self._setText(id + 'used', bytes(stats.used ?? stats.heapUsed));
+                        self._setText(id + 'free', bytes(stats.free ?? stats.heapFree));
+                        self._setText(id + 'total', bytes(stats.total ?? stats.heapTotal));
+                    };
+                    resource('flash', data.flash || {});
+                    resource('heap', data.memory || {});
+                    resource('fs', data.filesystem || {});
+                    self._setText('monitor-flash-sketch', bytes(data.flash?.sketchSize));
+                    self._setText('monitor-heap-min', bytes(data.memory?.heapMinFree));
 
                 })
                 .catch(function(err) {
@@ -231,13 +219,13 @@
 
             // RSSI
             var rssi = d.rssi;
-            if (rssi !== undefined && rssi !== null && rssi !== '') {
-                var pct = d.signalStrength || 0;
+            if (d.connected !== false && Number.isInteger(rssi) && rssi < 0 && rssi >= -127) {
+                var pct = Number.isFinite(d.signalStrength) ? d.signalStrength : null;
                 var toneClass = pct >= 70 ? 'u-text-success' : pct >= 40 ? 'u-text-warning' : 'u-text-danger';
                 var rssiEl = document.getElementById('ns-rssi');
                 if (rssiEl) {
-                    rssiEl.className = toneClass;
-                    rssiEl.textContent = String(rssi) + ' dBm (' + String(pct) + '%)';
+                    rssiEl.className = pct === null ? '' : toneClass;
+                    rssiEl.textContent = String(rssi) + ' dBm' + (pct === null ? '' : ' (' + String(pct) + '%)');
                 }
             } else {
                 var emptyRssiEl = document.getElementById('ns-rssi');
@@ -258,19 +246,19 @@
             };
             setText('ns-mode', modeLabel[d.mode] || d.mode || '--');
             var actualDomain = d.mdnsDomain || d.customDomain;
-            setText('ns-mdns', d.enableMDNS ? (actualDomain ? actualDomain + '.local' : '已启用') : '禁用');
+            setText('ns-mdns', d.enableMDNS == null ? '--' : d.enableMDNS ? (actualDomain ? actualDomain + '.local' : '已启用') : '禁用');
             setText('ns-reconnect', d.reconnectAttempts !== undefined ? d.reconnectAttempts + ' 次' : '--');
             setText('ns-tx-count', d.txCount !== undefined ? d.txCount + ' 条' : '--');
             setText('ns-rx-count', d.rxCount !== undefined ? d.rxCount + ' 条' : '--');
             this._renderBadge(
                 'ns-internet',
-                d.internetAvailable ? 'success' : 'danger',
-                d.internetAvailable ? '可访问' : '不可访问'
+                d.internetAvailable == null ? 'info' : d.internetAvailable ? 'success' : 'danger',
+                d.internetAvailable == null ? '--' : d.internetAvailable ? '可访问' : '不可访问'
             );
             this._renderBadge(
                 'ns-conflict',
-                d.conflictDetected ? 'danger' : 'success',
-                d.conflictDetected ? '已检测到冲突' : '无冲突'
+                d.conflictDetected == null ? 'info' : d.conflictDetected ? 'danger' : 'success',
+                d.conflictDetected == null ? '--' : d.conflictDetected ? '已检测到冲突' : '无冲突'
             );
             setText('ns-uptime', d.uptimeFormatted || '--');
         },
@@ -455,13 +443,17 @@
         _renderConnectionStatus: function(id, connected, ssid) {
             var el = document.getElementById(id);
             if (!el) return;
+            if (typeof connected !== 'boolean') {
+                el.textContent = '状态未知';
+                return;
+            }
             el.textContent = '';
             var dot = document.createElement('span');
             dot.className = connected ? 'u-text-success' : 'u-text-danger';
             dot.textContent = '●';
             el.appendChild(dot);
             el.appendChild(document.createTextNode(
-                connected ? ' 已连接 (' + String(ssid || 'N/A') + ')' : ' 未连接'
+                connected ? ' 已连接' + (ssid ? ' (' + String(ssid) + ')' : '') : ' 未连接'
             ));
         },
 

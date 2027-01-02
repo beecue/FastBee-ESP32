@@ -61,4 +61,21 @@ assert(triggerIssues(null).some(issue => issue.includes('trigger references unkn
 assert(triggerIssues(0, 'missing_relay').some(issue => issue.includes('action references unknown peripheral')),
     'platform commands must still validate their physical action targets');
 
+const emptyRules = new Map([
+    ['periph_exec.json', {rules: []}],
+    ['rule_scripts.json', {rules: []}]
+]);
+function validateEmptyFixture(expectNoRules) {
+    const issues = [];
+    validatePeripherals({source: 'fixture', peripherals: {}, expectNoRules}, emptyRules, issues);
+    return issues;
+}
+assert.deepStrictEqual(validateEmptyFixture(true), []);
+assert(validateEmptyFixture(false).some(issue => issue.includes('no enabled')));
+for (const name of emptyRules.keys()) {
+    emptyRules.get(name).rules.push({id: 'unexpected', enabled: false});
+    assert(validateEmptyFixture(true).some(issue => issue.includes('expected empty')));
+    emptyRules.get(name).rules.pop();
+}
+
 console.log('FastBee device configuration semantic fingerprint and platform trigger contracts OK');

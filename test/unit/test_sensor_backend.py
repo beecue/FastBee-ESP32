@@ -34,8 +34,10 @@ class SensorBackendTests(unittest.TestCase):
                        str(ROOT / "src/peripherals/drivers/BMP280Driver.cpp"),
                        str(ROOT / "src/peripherals/drivers/MPU6050Driver.cpp"),
                        "-o", str(executable)]
+            # Compiling nine C++ translation units on a busy Windows host can exceed 90 s.
+            # Keep this build budget separate from the sensor behavior timeout below.
             build = subprocess.run(command, cwd=ROOT, capture_output=True, text=True,
-                                   encoding="utf-8", errors="replace", timeout=90)
+                                   encoding="utf-8", errors="replace", timeout=240)
             self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
             result = subprocess.run([str(executable)], cwd=ROOT, capture_output=True,
                                     text=True, encoding="utf-8", errors="replace", timeout=15)

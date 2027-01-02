@@ -12,6 +12,7 @@
 #include "core/Ds18b20Address.h"
 #include <cassert>
 #include <cmath>
+#include <cfloat>
 #include <map>
 #include <memory>
 #include <functional>
@@ -42,21 +43,29 @@ struct PeripheralManager {
 };
 constexpr int OUTPUT=1,INPUT=0,ADC_11db=3,DHT11=11,DHT22=22;
 constexpr float DEVICE_DISCONNECTED_C=-127;
-constexpr uint32_t DHT_STALE_CACHE_WINDOW_MS=10000,SENSOR_FAILURE_BACKOFF_INITIAL_MS=5000,SENSOR_FAILURE_BACKOFF_MAX_MS=60000;
+// @DHT_STALE_CACHE_WINDOW_MS@
+// @SENSOR_FAILURE_BACKOFF_INITIAL_MS@
+// @SENSOR_FAILURE_BACKOFF_MAX_MS@
 #define FASTBEE_ENABLE_DS18B20 1
 unsigned long millis(){return static_cast<uint32_t>(clockMs);}
 int64_t esp_timer_get_time(){return static_cast<int64_t>(clockMs)*1000;}
 static std::function<void()> delayHook;
 void delay(unsigned long ms){clockMs+=ms;if(delayHook)delayHook();}
 void delayMicroseconds(unsigned int){}
+static bool observedTryLock=false;
 struct SensorBusLock {
     bool acquired;
-    SensorBusLock():acquired(!busBusy){if(acquired)++held;}
+    explicit SensorBusLock(bool nonBlocking=false):acquired(!busBusy){
+        observedTryLock=nonBlocking;
+        if(acquired)++held;
+    }
     ~SensorBusLock(){if(acquired)--held;}
 };
 int sensor_bus_mutex(){return 1;}
 bool sensor_pin_valid(uint8_t pin){return pin<40;}
-void pinMode(uint8_t,int){assert(held);}
+static unsigned pinChanges=0,dhtLive=0;
+static bool denyDht=false,denyNode=false;
+void pinMode(uint8_t,int){assert(held);++pinChanges;}
 void digitalWrite(uint8_t,int){assert(held);}
 unsigned long pulseIn(uint8_t,int,unsigned long){assert(held);++pulseReads;return pulse;}
 namespace FastBee {
@@ -71,7 +80,12 @@ AdcStatus readTransientAdcBatch(uint8_t, uint16_t* samples, uint8_t count) {
 }
 }
 struct DHT {
-    DHT(uint8_t,uint8_t){}
+    static void* operator new(size_t n, const std::nothrow_t&) noexcept {
+        return denyDht ? nullptr : (std::malloc)(n);
+    }
+    static void operator delete(void* p) noexcept { (std::free)(p); }
+    DHT(uint8_t,uint8_t){++dhtLive;}
+    ~DHT(){--dhtLive;}
     void begin(){assert(held);}
     float readHumidity(){assert(held);++dhtReads;return humidity;}
     float readTemperature(){assert(held);return temperature;}
@@ -107,7 +121,13 @@ namespace FastBee {struct RuntimeFeatureManager {
     static RuntimeFeatureManager& instance(){static RuntimeFeatureManager value;return value;}
     bool shouldEnable(const char*){return dsEnabled;}
 };}
-template<class T> using SensorNodeAllocator=std::allocator<T>;
+template<class T> struct SensorNodeAllocator : std::allocator<T> {
+    template<class U> struct rebind { using other = SensorNodeAllocator<U>; };
+    T* allocate(size_t count) {
+        if (denyNode) throw std::bad_alloc();
+        return std::allocator<T>::allocate(count);
+    }
+};
 // @types@
 // Observation is covered by the owner harness; this fixture isolates reads.
 FastBee::FeatureInstanceSnapshot SensorDriver::observeDs18b20Instances() const { return {}; }
@@ -117,6 +137,88 @@ int main(int argc,char** argv){
     assert(argc==2);const String mode=argv[1];
     auto& driver=SensorDriver::getInstance();FastBee::SensorSampleMetadata sample;
     using Quality=FastBee::SensorSampleQuality;
+    if(mode=="dht_try_lock"){
+        busBusy=true;
+        const auto before=clockMs;
+        assert(std::isnan(driver.readDHT(4,SensorDriverType::DHT11,"humidity",&sample,true)));
+        assert(observedTryLock && !dhtReads && !held && clockMs==before && sample.quality==Quality::Unknown);
+        busBusy=false;
+        for (int offset : {0, 99}) {
+            clockMs=before+offset;
+            assert(std::isnan(driver.readDHT(4,SensorDriverType::DHT11,"temperature",&sample,true)));
+            assert(!held && !dhtReads && clockMs==before+offset);
+        }
+        ++clockMs;
+        assert(driver.readDHT(4,SensorDriverType::DHT11,"temperature",&sample,true)==20);
+        assert(observedTryLock && !held && dhtReads==1 && sample.quality==Quality::Good);
+        assert(driver.readDHT(4,SensorDriverType::DHT11,"humidity",&sample)==45);
+        assert(!observedTryLock && !held && dhtReads==1);
+        return 0;
+    }
+    if(mode=="node_failure"){
+        ADCSensorCalibration cal; CurrentLoopCalibration loop; NTCSensorCalibration ntc;
+        denyNode=true;
+        for (int attempt=0; attempt<8; ++attempt) {
+            assert(std::isnan(driver.readDHT(4,SensorDriverType::DHT11,"temperature",&sample)));
+            assert(std::isnan(driver.readUltrasonic(5,6,&sample)));
+            assert(std::isnan(driver.readCurrent(7,cal,&sample)));
+            assert(std::isnan(driver.readCurrentLoop(8,loop,&sample)));
+            assert(std::isnan(driver.readVoltage(9,cal,&sample)));
+            assert(std::isnan(driver.readNTC(10,ntc,&sample)));
+            assert(std::isnan(driver.readDS18B20(11,0,&sample)));
+            assert(!dhtLive && !held && !pmHeld && !pinChanges && !dhtReads && !adcReads && !pulseReads);
+            assert(sample.quality==Quality::Unknown && dsDeleted==unsigned(attempt+1));
+        }
+        denyNode=false;
+        assert(driver.readDHT(4,SensorDriverType::DHT11,"temperature",&sample)==20);
+        assert(driver.readUltrasonic(5,6,&sample)>0);
+        assert(std::isfinite(driver.readCurrent(7,cal,&sample)));
+        assert(std::isfinite(driver.readCurrentLoop(8,loop,&sample)));
+        assert(std::isfinite(driver.readVoltage(9,cal,&sample)));
+        assert(std::isfinite(driver.readNTC(10,ntc,&sample)));
+        assert(driver.readDS18B20(11,0,&sample)==23);
+        driver.releaseAll();
+        assert(!held && !pmHeld && !dhtLive && dsDeleted==9);
+        return 0;
+    }
+    if(mode=="dht_replacement_failure"){
+        assert(driver.readDHT(4,SensorDriverType::DHT11,"temperature",&sample)==20);
+        denyDht=true;
+        assert(std::isnan(driver.readDHT(4,SensorDriverType::DHT22,"humidity",&sample)));
+        assert(dhtLive==1 && sample.quality==Quality::Unknown);
+        assert(driver.readDHT(4,SensorDriverType::DHT11,"humidity",&sample)==45 && dhtReads==1);
+        denyDht=false; denyNode=true;
+        assert(driver.readDHT(4,SensorDriverType::DHT22,"humidity",&sample)==45 && dhtReads==2);
+        driver.releaseAll();
+        assert(!held && !dhtLive);
+        return 0;
+    }
+    if(mode=="adc_overflow"){
+        ADCSensorCalibration cal; CurrentLoopCalibration loop; NTCSensorCalibration ntc;
+        cal.offset=INFINITY;loop.inputOffset=NAN;
+        assert(std::isnan(driver.readCurrent(4,cal,&sample)) && !adcReads);
+        assert(std::isnan(driver.readCurrentLoop(5,loop,&sample)) && !adcReads);
+        cal.offset=-FLT_MAX; cal.sensitivity=0.1f;
+        assert(std::isnan(driver.readCurrent(4,cal,&sample)) && sample.quality==Quality::Unknown);
+        assert(!driver._adcSensorInstances.at(4).lastRead.success);
+        loop.inputOffset=0;loop.mapToEngineering=true;
+        loop.engineeringMin=-FLT_MAX;loop.engineeringMax=FLT_MAX;
+        assert(std::isnan(driver.readCurrentLoop(5,loop,&sample)) && sample.quality==Quality::Unknown);
+        assert(!driver._adcSensorInstances.at(5).lastRead.success);
+        cal.ratio=FLT_MAX;
+        assert(std::isnan(driver.readVoltage(6,cal,&sample)) && sample.quality==Quality::Unknown);
+        assert(!driver._adcSensorInstances.at(6).lastRead.success);
+        // Recover at the same calibration and time, without a cached infinity.
+        adc=100;
+        assert(std::isfinite(driver.readVoltage(6,cal,&sample)) && sample.quality==Quality::Good);
+        ntc.bCoefficient=1;
+        assert(std::isnan(driver.readNTC(7,ntc,&sample)) && sample.quality==Quality::Unknown);
+        assert(!driver._ntcInstances.at(7).lastRead.success);
+        adc=2048;
+        assert(std::isfinite(driver.readNTC(7,ntc,&sample)) && sample.quality==Quality::Good);
+        assert(!held && !pmHeld);
+        return 0;
+    }
     if(mode=="adc_pin_conflict"){
         ADCSensorCalibration cal; CurrentLoopCalibration loop; NTCSensorCalibration ntc;
         adcPinOwned=true;
@@ -153,7 +255,23 @@ int main(int argc,char** argv){
         }
         assert(driver.readDHT(4,SensorDriverType::DHT11,"temperature",&sample)==20);
         const auto sampled=sample.sampledAtMs;assert(sample.quality==Quality::Good);
-        if(mode=="dht_cache"){
+        if(mode=="dht_failed_pair"){
+            // U06 reproduced at the bus seam. The old frame has expired
+            // and the second field must not start a new transaction.
+            clockMs=sampled+10045;humidity=NAN;
+            assert(std::isnan(driver.readDHT(4,SensorDriverType::DHT11,"temperature",&sample)));
+            assert(sample.quality!=Quality::Good && dhtReads==2 && !held);
+            clockMs+=100;humidity=48;temperature=21;
+            assert(std::isnan(driver.readDHT(4,SensorDriverType::DHT11,"humidity",&sample)));
+            assert(sample.quality!=Quality::Good && dhtReads==2 && !held);
+            clockMs=sampled+10045+30224;
+            assert(driver.readDHT(4,SensorDriverType::DHT11,"temperature",&sample)==21);
+            const auto recovered=sample.sampledAtMs;
+            assert(recovered>sampled && sample.quality==Quality::Good && dhtReads==3);
+            clockMs+=100;
+            assert(driver.readDHT(4,SensorDriverType::DHT11,"humidity",&sample)==48);
+            assert(sample.sampledAtMs==recovered && sample.quality==Quality::Good && dhtReads==3 && !held);
+        }else if(mode=="dht_cache"){
             clockMs+=100;assert(driver.readDHT(4,SensorDriverType::DHT11,"humidity",&sample)==45);
             assert(dhtReads==1 && sample.sampledAtMs==sampled && sample.capturedAtMs==clockMs);
         }else if(mode=="dht_stale"){

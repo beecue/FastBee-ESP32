@@ -11,10 +11,15 @@ using String = std::string;
 static unsigned failures=0, successPaths=0;
 static int responseCode=0;
 class AsyncWebServerResponse {};
-class AsyncWebServerRequest {
-public:
-    AsyncWebServerResponse* beginResponse(int code,const char*,const String&) {
-        static AsyncWebServerResponse response;responseCode=code;return &response;
+class AsyncWebServerRequest {};
+struct AsyncBasicResponse {
+    template<class Writer>
+    static AsyncWebServerResponse* fastbeeJson(size_t length, Writer write) {
+        static AsyncWebServerResponse response;
+        String body;
+        assert(write(body) == length && body.size() == length);
+        responseCode = 200;
+        return &response;
     }
 };
 struct Esp { size_t getMaxAllocHeap() const { return 100000; } } ESP;
@@ -29,6 +34,11 @@ bool sendJsonFromPsramBuffer(AsyncWebServerRequest*,JsonDocument&,size_t) { ++su
 bool checkLowMemory(AsyncWebServerRequest*,size_t) { return false; }
 bool checkResponseMemory(AsyncWebServerRequest*,size_t) { return false; }
 void sendWithClose(AsyncWebServerRequest*,AsyncWebServerResponse*) { ++successPaths; }
+void finishSmallJson(AsyncWebServerRequest* request, AsyncWebServerResponse* response,
+                     bool documentFailed = false) {
+    if (documentFailed) sendJsonError(request, 503, "JSON document allocation failed", 5);
+    else sendWithClose(request, response);
+}
 #include "resource_send_under_test.inc"
 }
 class FailingAllocator : public ArduinoJson::Allocator {

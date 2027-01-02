@@ -3,21 +3,43 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <limits>
 
 namespace FastBee {
 // Registers are already decoded from the RTU big-endian bytes. wordOrder only
-// chooses the order of the two registers of a 32-bit value; it never swaps bytes.
+// chooses register order within a 32/64-bit value; it never swaps bytes.
+inline uint64_t modbusRegisterWords64(const uint16_t* words, size_t offset, uint8_t wordOrder) {
+    uint64_t value = 0;
+    for (size_t i = 0; i < 4; ++i) {
+        const size_t index = wordOrder ? offset + 3 - i : offset + i;
+        value = (value << 16) | words[index];
+    }
+    return value;
+}
+
 inline bool decodeModbusRegisterValue(const uint16_t* words, size_t count,
                                      size_t offset, uint8_t type, uint8_t wordOrder,
                                      double scale, double& value) {
-    if (!words || type > 4 || wordOrder > 1 || (type < 2 && wordOrder) ||
+    if (!words || type > 7 || wordOrder > 1 || (type < 2 && wordOrder) ||
         !std::isfinite(scale) || std::fabs(scale) > std::numeric_limits<float>::max() ||
-        offset >= count || (type >= 2 && count - offset < 2)) return false;
+        offset >= count || (type >= 5 && count - offset < 4) ||
+        (type >= 2 && type < 5 && count - offset < 2)) return false;
     double raw = words[offset];
     if (type == 1 && words[offset] >= 0x8000U) raw -= 65536.0;
-    if (type >= 2) {
+    if (type >= 5) {
+        const uint64_t bits = modbusRegisterWords64(words, offset, wordOrder);
+        if (type == 5) raw = static_cast<double>(bits);
+        else if (type == 6) raw = static_cast<double>(static_cast<int64_t>(bits));
+        else {
+            static_assert(sizeof(double) == sizeof(bits) && std::numeric_limits<double>::is_iec559,
+                          "Modbus float64 requires IEEE 754 binary64");
+            double decoded;
+            std::memcpy(&decoded, &bits, sizeof(decoded));
+            raw = decoded;
+        }
+    } else if (type >= 2) {
         const uint32_t bits = (uint32_t(words[offset + wordOrder]) << 16) |
                               words[offset + 1 - wordOrder];
         if (type == 2) raw = bits;
@@ -129,6 +151,29 @@ inline bool formatModbusMapping(const uint16_t* words, size_t count, const Mappi
                                char* output, size_t capacity) {
     double value;
     if (!output || !capacity || !decodeModbusMapping(words, count, mapping, value)) return false;
+    if ((mapping.dataType == 5 || mapping.dataType == 6) && mapping.scaleFactor == 1.0f) {
+        const uint64_t bits = modbusRegisterWords64(words, mapping.regOffset, mapping.wordOrder);
+        const bool negative = mapping.dataType == 6 && (bits >> 63) != 0;
+        uint64_t magnitude = negative ? ~bits + 1 : bits;
+        char reversed[20];
+        size_t integerLength = 0;
+        do {
+            reversed[integerLength++] = char('0' + magnitude % 10);
+            magnitude /= 10;
+        } while (magnitude);
+        const size_t decimals = mapping.decimalPlaces;
+        const size_t length = integerLength + (negative ? 1 : 0) + (decimals ? decimals + 1 : 0);
+        if (length >= capacity) return false;
+        size_t cursor = 0;
+        if (negative) output[cursor++] = '-';
+        for (size_t position = integerLength; position-- > 0;) output[cursor++] = reversed[position];
+        if (decimals) {
+            output[cursor++] = '.';
+            for (size_t i = 0; i < decimals; ++i) output[cursor++] = '0';
+        }
+        output[cursor] = '\0';
+        return true;
+    }
     return formatModbusFixed(value, mapping.decimalPlaces, output, capacity);
 }
 }

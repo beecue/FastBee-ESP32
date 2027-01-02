@@ -44,9 +44,9 @@
 3. 在现有公共资源管理中补充组合预算与有界并发反馈，覆盖首次执行和功能启停。估计不足时明确标为估计，不承诺精确的剩余可配置数量。
 4. 用相同的外设配置/执行机制覆盖不同芯片、带/不带 PSRAM、容量边界、重复导入、驱动初始化失败、浏览器突发和恢复。实际部署按目标逐台验收。
 
-当前收尾证据：[两台设备记录](../artifacts/remaining-two-devices-20260922.md)、[已有通用性审查](../artifacts/r12-generality-review.md)。设备实测版本与本地未部署改动须分别追踪。
+历史证据保存在本机 `artifacts/` 目录，不随 Git 分发。两台设备记录见 `remaining-two-devices-20260922.md`，通用性审查见 `r12-generality-review.md`。设备实测版本与本地未部署改动须分别追踪。
 
-本轮并行审查补充：[配置容量与事务](../artifacts/r14-config-capacity-review.md)记录修复前问题，后续实现及测试见[配置安全结果](../artifacts/r14-config-safety-result.md)。[HTTP 生命周期](../artifacts/r14-http-lifecycle-review.md)用真实函数复现了关闭连接时 `tcp_close` 返回 `ERR_MEM` 后强制中止、丢弃排队正文的组合；尚无现场证据将其认定为 C3 本次截断的唯一原因，实际修复与部署以发布记录为准。
+同目录下的 `r14-config-capacity-review.md` 记录了配置容量与事务修复前的问题，后续实现及测试见 `r14-config-safety-result.md`。`r14-http-lifecycle-review.md` 用真实函数复现了关闭连接时 `tcp_close` 返回 `ERR_MEM` 后强制中止、丢弃排队正文的组合。尚无现场证据将其认定为 C3 本次截断的唯一原因，实际修复与部署以发布记录为准。
 
 配置错误反馈：`CONFIG_MEMORY_PRESSURE` 表示当前内部可用/连续内存或保守组合预算不足；`CONFIG_RULE_COUNT`、`CONFIG_TRIGGER_COUNT`、`CONFIG_ACTION_COUNT` 表示既有数量上限；`CONFIG_DUPLICATE_ID` 表示重复规则标识；`CONFIG_LOAD_FAILED` 表示启动配置未完整加载，禁止覆盖原文件；`CONFIG_PENDING_RESTART` 表示新配置已经提交，需重启后继续修改。这些状态不代表规则被自动删除或持久关闭。
 

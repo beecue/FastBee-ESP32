@@ -10,10 +10,13 @@ const loader = fs.readFileSync('web-src/js/page-loader.js', 'utf8');
 const tick = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function probe(minified) {
   const calls = {};
+  let notifyCancelRequest;
+  const cancelRequest = new Promise(resolve => { notifyCancelRequest = resolve; });
   const server = http.createServer((req, res) => {
     calls[req.url] = (calls[req.url] || 0) + 1;
     res.writeHead(200, {'Content-Type':'text/html'});
     res.flushHeaders(); // No Content-Length: exercise the actual chunked path.
+    if (req.url === '/cancel') notifyCancelRequest();
     if (req.url === '/hang' || req.url === '/cancel') return;
     if (req.url === '/truncate' && calls[req.url] === 1) {
       res.write('<partial>'); setTimeout(() => res.destroy(), 10); return;
@@ -47,7 +50,11 @@ async function probe(minified) {
     const controller = new AbortController();
     const cancelled = page._enqueueOp(() => page._fetchWithRetry(base + '/cancel', 3, controller.signal));
     const cancellation = assert.rejects(cancelled, e => e.name === 'AbortError');
-    await tick(120); controller.abort(); await cancellation;
+    // Abort the in-flight request only after the server has seen it. On a
+    // loaded host a fixed delay may expire while the operation is still queued.
+    await Promise.race([cancelRequest, cancellation]);
+    controller.abort();
+    await cancellation;
     assert.equal(calls['/cancel'], 1, 'caller cancellation never retries');
     const already = new AbortController(); already.abort();
     await assert.rejects(page._fetchWithRetry(base + '/never', 3, already.signal), e => e.name === 'AbortError');

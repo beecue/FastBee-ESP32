@@ -15,6 +15,14 @@
         new TextEncoder().encode(value).length <= maximum && !/[\x00-\x1f]/.test(value);
     const keys = (value, allowed) => value && typeof value === 'object' && !Array.isArray(value) &&
         Object.keys(value).every(key => allowed.includes(key));
+    function resetReview(self, view, apply, confirm) {
+        self._mbInstrumentReview = null;
+        self._mbInstrumentNonce = (self._mbInstrumentNonce || 0) + 1;
+        view.textContent = '';
+        confirm.checked = false;
+        apply.disabled = true;
+        return self._mbInstrumentNonce;
+    }
     Object.assign(AppState, {
         openModbusInstrument() {
             if (!this.guardDeveloperModeAction()) return;
@@ -23,15 +31,22 @@
             const panel = document.createElement('details');
             panel.open = true;
             panel.innerHTML = '<summary>导入只读仪表模板</summary>' +
-                '<p class="field-hint">先在外设配置核对UART波特率、校验位及停止位。模板只添加禁用草稿，保存和启用仍需分别操作。</p>' +
+                '<p class="field-hint">先在外设管理中核对UART波特率、校验位及停止位。模板只添加禁用草稿，保存和启用仍需分别操作。</p>' +
                 '<label for="mb-template-kind">模板</label>' +
                 '<select id="mb-template-kind"><option value="sdm120">SDM120-Modbus 电压（资料V2.4）</option><option value="file">导入模板文件</option></select>' +
-                '<label for="mb-template-file">版本1仪表模板</label><input id="mb-template-file" type="file" accept=".json,application/json">' +
+                '<div hidden><label for="mb-template-file">版本1仪表模板</label><input id="mb-template-file" type="file" accept=".json,application/json"></div>' +
                 '<label for="mb-template-address">实际从站地址</label><input id="mb-template-address" type="number" min="1" max="247" step="1" placeholder="1～247">' +
                 '<button type="button" class="fb-btn fb-btn-sm" data-action="previewModbusInstrument">预览</button>' +
                 '<p id="mb-template-preview" class="field-hint" role="status" aria-live="polite"></p>' +
                 '<label class="fb-checkbox"><input id="mb-template-confirm" type="checkbox"><span>已核对确切型号、资料版本、串口参数及从站地址</span></label>' +
                 '<button id="mb-template-apply" type="button" class="fb-btn fb-btn-sm" data-action="applyModbusInstrument" disabled>添加禁用草稿</button>';
+            const field = key => panel.querySelector('#mb-template-' + key);
+            const kind = field('kind'), file = field('file'), address = field('address');
+            kind.onchange = file.onchange = address.oninput = address.onchange = () => {
+                file.parentElement.hidden = kind.value !== 'file';
+                if (file.parentElement.hidden) file.value = '';
+                resetReview(this, field('preview'), field('apply'), field('confirm'));
+            };
             opener.replaceWith(panel);
             this.applyDeveloperModeState(panel);
             panel.querySelector('summary').focus();
@@ -77,16 +92,17 @@
             const apply = document.getElementById('mb-template-apply');
             const confirm = document.getElementById('mb-template-confirm');
             if (!view || !apply || !confirm) return;
-            this._mbInstrumentReview = null; apply.disabled = true; confirm.checked = false;
-            const nonce = (this._mbInstrumentNonce || 0) + 1; this._mbInstrumentNonce = nonce;
+            const nonce = resetReview(this, view, apply, confirm);
             const before = this._modbusInstrumentInputs();
             const kind = document.getElementById('mb-template-kind').value;
             const file = document.getElementById('mb-template-file').files?.[0];
             try {
                 let plan = voltage;
                 if (kind === 'file') {
-                    if (!file || file.size < 2 || file.size > 16384) fail('请选择最多16KB的仪表模板 JSON 文件');
-                    plan = JSON.parse(await file.text());
+                    if (!file || file.size < 2 || file.size > 16384) fail('请选择 2 至 16384 字节的仪表模板 JSON 文件');
+                    const content = await file.text();
+                    if (nonce !== this._mbInstrumentNonce) return;
+                    plan = JSON.parse(content);
                 } else if (kind !== 'sdm120') fail('请选择仪表模板');
                 if (nonce !== this._mbInstrumentNonce || document.getElementById('mb-template-preview') !== view ||
                     before !== this._modbusInstrumentInputs() ||

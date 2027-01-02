@@ -16,7 +16,7 @@
             </div>
             <div class="u-meta-item">
                 <span class="u-text-secondary">状态：</span>
-                <span id="ota-status-badge" class="status-badge status-online">就绪</span>
+                <span id="ota-status-badge" role="status" class="status-badge status-detecting">检测中</span>
             </div>
             <div class="u-meta-item">
                 <span class="u-text-secondary">Flash空间：</span>
@@ -28,9 +28,10 @@
             </div>
             <div class="u-meta-item">
                 <span class="u-text-secondary">网络状态：</span>
-                <span id="ota-network-badge" class="status-badge status-offline">检测中</span>
+                <span id="ota-network-badge" class="status-badge status-detecting">检测中</span>
             </div>
         </div>
+        <p class="field-hint fb-mt-3"><strong>升级注意事项</strong>　请先备份配置。升级时请勿断电或关闭页面，成功后设备会自动重启。</p>
         <!-- 进度条 -->
         <div id="ota-progress-wrap" class="is-hidden u-mt-15">
             <div class="u-progress-meta">
@@ -47,38 +48,46 @@
     </div>
 </div>
 
-<!-- 平台 OTA 配置与手动下载地址分别保存 -->
+<!-- 本地上传升级 -->
 <div class="fb-panel">
     <div class="fb-card-header fb-panel-header">
-        <h4 class="fb-panel-title"><span>平台 OTA 设置</span></h4>
+        <h4 class="fb-panel-title"><span>本地上传升级</span></h4>
     </div>
     <div class="fb-card-body fb-panel-body-lg">
-        <form id="ota-config-form" class="fb-form">
-            <div class="fb-form-group ota-inline-action-row u-mb-0">
+        <form id="ota-upload-form" class="fb-form" enctype="multipart/form-data">
+            <div class="fb-form-group ota-inline-action-row u-mb-15">
                 <div class="ota-inline-input-wrap">
-                    <label for="ota-base-url">固件下载基址（HTTP/HTTPS）</label>
-                    <input type="url" id="ota-base-url" maxlength="512"
-                        placeholder="https://platform.example.com" disabled>
-                    <small class="field-hint">平台下发相对固件路径时使用；留空时从 MQTT Broker 主机推导 HTTPS 基址。完整固件地址不受此项影响。不支持账号、密码、查询参数或片段。</small>
-                    <small class="field-hint">默认推荐 HTTPS；HTTP 适用于可信局域网，传输内容不加密。</small>
+                    <label for="ota-file">应用固件 (.bin)</label>
+                    <div class="file-input-wrapper file-input-wrapper-top">
+                        <input type="file" id="ota-file" accept=".bin"
+                            class="is-hidden">
+                        <button type="button" class="fb-btn fb-btn-secondary fb-btn-compact"
+                            data-action="triggerOtaFileSelect">选择文件</button>
+                        <span id="ota-file-name" class="file-name-display">未选择任何文件</span>
+                    </div>
+                    <small class="help-text-block">请选择与板卡匹配的应用固件，勿上传合并镜像。</small>
                 </div>
-                <button type="submit" id="ota-config-save-btn" class="fb-btn fb-btn-primary ota-action-btn" disabled>保存 OTA 设置</button>
+                <button type="submit" class="fb-btn fb-btn-primary ota-action-btn"
+                    id="ota-upload-btn" disabled>
+                    <span>上传升级</span>
+                </button>
             </div>
         </form>
-        <div id="ota-config-message" class="is-hidden u-mt-10" style="font-size:13px"></div>
+        <!-- 本地上传操作反馈消息区 -->
+        <div id="ota-upload-message" class="is-hidden u-mt-10" style="font-size:13px"></div>
     </div>
 </div>
 
 <!-- 在线升级 -->
 <div class="fb-panel">
-    <div class="fb-card-header fb-panel-header-info">
+    <div class="fb-card-header fb-panel-header">
         <h4 class="fb-panel-title"><span>在线升级</span></h4>
     </div>
     <div class="fb-card-body fb-panel-body-lg">
         <!-- 无外网连接提示：引导用户先联网或改用本地上传 -->
         <div id="ota-network-hint" class="fb-hidden u-mb-15"
             style="padding:10px 12px;border-radius:6px;background:var(--warning-bg,#fff7e6);color:var(--warning-text,#ad6800);font-size:13px">
-            <span>当前未检测到可用的网络连接，请先连接网络，或选择本地文件上传方式升级。</span>
+            <span>未检测到网络连接。请先联网，或使用上方的本地上传。</span>
         </div>
         <form id="ota-url-form" class="fb-form">
             <div class="fb-form-group ota-inline-action-row u-mb-15">
@@ -89,7 +98,7 @@
                     <div id="ota-url-hint" class="is-hidden u-mt-10"></div>
                 </div>
                 <button type="submit" class="fb-btn fb-btn-primary ota-action-btn"
-                    id="ota-url-btn">
+                    id="ota-url-btn" disabled>
                     <span>在线升级</span>
                 </button>
             </div>
@@ -99,45 +108,22 @@
     </div>
 </div>
 
-<!-- 本地上传升级 -->
-<div class="fb-panel">
-    <div class="fb-card-header fb-panel-header-warning">
-        <h4 class="fb-panel-title"><span>本地上传升级</span></h4>
-    </div>
-    <div class="fb-card-body fb-panel-body-lg">
-        <form id="ota-upload-form" class="fb-form" enctype="multipart/form-data">
-            <div class="fb-form-group ota-inline-action-row u-mb-15">
+<!-- 平台 OTA 配置与手动下载地址分别保存 -->
+<details class="fb-disclosure" id="ota-platform">
+    <summary>平台 OTA 设置</summary>
+    <div>
+        <form id="ota-config-form" class="fb-form">
+            <div class="fb-form-group ota-inline-action-row u-mb-0">
                 <div class="ota-inline-input-wrap">
-                    <label for="ota-file">选择固件文件
-                        (.bin)</label>
-                    <div class="file-input-wrapper file-input-wrapper-top">
-                        <input type="file" id="ota-file" accept=".bin"
-                            class="is-hidden">
-                        <button type="button" class="fb-btn fb-btn-secondary fb-btn-compact"
-                            data-action="triggerOtaFileSelect">选择文件</button>
-                        <span id="ota-file-name" class="file-name-display">未选择任何文件</span>
-                    </div>
-                    <small class="help-text-block">仅支持
-                        .bin 格式的固件文件</small>
+                    <label for="ota-base-url">固件下载基址（HTTP/HTTPS）</label>
+                    <input type="url" id="ota-base-url" maxlength="512"
+                        placeholder="https://platform.example.com" disabled>
+                    <small class="field-hint">仅用于平台下发的相对路径。留空时使用 MQTT 服务器推导的 HTTPS 地址。请勿填写账号、密码、查询参数或片段。</small>
+                    <small class="field-hint">推荐 HTTPS。HTTP 不加密，仅限可信局域网。</small>
                 </div>
-                <button type="submit" class="fb-btn fb-btn-primary ota-action-btn"
-                    id="ota-upload-btn">
-                    <span>上传升级</span>
-                </button>
+                <button type="submit" id="ota-config-save-btn" class="fb-btn fb-btn-primary ota-action-btn" disabled>保存 OTA 设置</button>
             </div>
         </form>
-        <!-- 本地上传操作反馈消息区 -->
-        <div id="ota-upload-message" class="is-hidden u-mt-10" style="font-size:13px"></div>
+        <div id="ota-config-message" class="is-hidden u-mt-10" style="font-size:13px"></div>
     </div>
-</div>
-
-<!-- OTA升级说明 -->
-<div class="u-note-card u-note-card-warning">
-    <h4 class="u-note-title u-note-title-warning"><span>升级注意事项</span></h4>
-    <ul class="u-note-list">
-        <li>升级过程中请勿断开电源或关闭浏览器</li>
-        <li>确保固件版本与当前硬件兼容</li>
-        <li>升级成功后设备将自动重启</li>
-        <li>建议在升级前备份重要配置</li>
-    </ul>
-</div>
+</details>

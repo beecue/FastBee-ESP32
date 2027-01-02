@@ -4,6 +4,89 @@
  * 依赖: periph-exec.js (核心模块) 先加载
  */
 (function() {
+    function option(value, label, selected) {
+        return '<option value="' + escapeHtml(value) + '"' + (selected ? ' selected' : '') + '>' + escapeHtml(label) + '</option>';
+    }
+
+    function group(label, options) {
+        return options ? '<optgroup label="' + escapeHtml(label) + '">' + options + '</optgroup>' : '';
+    }
+
+    // Both selectors use the original master-task index, including gaps left by disabled tasks.
+    function taskOptions(tasks, prefix, selected) {
+        const codes = {1: 'FC01', 2: 'FC02', 3: 'FC03', 4: 'FC04'};
+        let html = '';
+        for (let i = 0; i < tasks.length; i++) {
+            const t = tasks[i];
+            if (t.enabled === false) continue;
+            const name = t.name || t.label || ('Slave ' + (t.slaveAddress || 1));
+            const desc = (codes[t.functionCode] || 'FC03') + ' @' + (t.startAddress || 0) + ' x' + (t.quantity || 10);
+            const id = prefix + i;
+            html += option(id, name + ' (' + desc + ')', id === selected);
+        }
+        return html;
+    }
+
+    function field(label, control) {
+        return '<div class="fb-form-group pe-field-stack-compact"><label class="pe-field-label-compact">' +
+            label + '</label>' + control + '</div>';
+    }
+
+    function select(name, options) {
+        return '<select class="pe-modbus-' + name + '">' + options + '</select>';
+    }
+
+    function renderModbusControl(app, container, dev, actionValue, trigger) {
+        if (!dev) {
+            container.innerHTML = '<span class="pe-empty-inline">未找到对应子设备</span>';
+            app._setSectionVisible(container, true);
+            return;
+        }
+        var selChannel = ''; var selAction = ''; var selValue = ''; var selParam = '';
+        if (actionValue) {
+            try {
+                var parsed = JSON.parse(actionValue);
+                if (parsed.ctrl && parsed.ctrl.length > 0) {
+                    var c = parsed.ctrl[0];
+                    selChannel = String(c.c || 0); selAction = c.a || ''; selValue = escapeHtml(String(c.v || 0)); selParam = c.p || '';
+                }
+            } catch(e) {}
+        }
+        let html = '<div class="pe-modbus-select-grid">';
+        const dt = dev.deviceType || 'relay';
+        if (dt !== 'motor') {
+            let channels = '';
+            for (let ch = 0; ch < (dev.channelCount || 2); ch++) {
+                channels += option(String(ch), 'CH' + ch, String(ch) === selChannel);
+            }
+            html += field(trigger ? '匹配通道' : '选择通道', select('channel-select', channels));
+        }
+        if (dt === 'relay' || dt === 'motor') {
+            const actions = dt === 'relay'
+                ? option('on', '打开', selAction !== 'off') + option('off', '关闭', selAction === 'off')
+                : option('forward', '正转', selAction === 'forward') + option('reverse', '反转', selAction === 'reverse') +
+                    option('stop', '停止', selAction === 'stop');
+            html += field(trigger ? '匹配动作' : '子设备动作', select('action-select', actions));
+        } else if (dt === 'pwm') {
+            const maxPwm = dev.pwmResolution === 10 ? 1023 : (dev.pwmResolution === 16 ? 65535 : 255);
+            html += field('占空比', '<input type="number" class="pe-modbus-action-value" min="0" max="' + maxPwm +
+                '" value="' + (selValue || 0) + '">');
+        } else if (dt === 'pid') {
+            const param = selParam === 'I' || selParam === 'D' ? selParam : 'P';
+            html += '<div class="pe-pid-fields">' +
+                field('参数', select('action-param', ['P', 'I', 'D'].map(p => option(p, p, p === param)).join(''))) +
+                field('值', '<input type="number" class="pe-modbus-action-value" value="' + (selValue || 0) + '">') +
+                '</div>';
+        }
+        html += '</div>';
+        container.innerHTML = html;
+        if (!trigger) {
+            if (dt === 'motor') container.classList.add('pe-ctrl-single');
+            else container.classList.remove('pe-ctrl-single');
+        }
+        app._setSectionVisible(container, true);
+    }
+
     Object.assign(AppState, {
 
         // ============ Risk notice / Modbus health ============
@@ -49,14 +132,9 @@
         },
 
         _getPeriphExecRiskMeta(level) {
-            switch (String(level || 'medium').toLowerCase()) {
-                case 'high':
-                    return { text: '高', className: 'modbus-risk-high' };
-                case 'low':
-                    return { text: '低', className: 'modbus-risk-low' };
-                default:
-                    return { text: '中', className: 'modbus-risk-medium' };
-            }
+            const risk = String(level || 'medium').toLowerCase();
+            const key = risk === 'high' || risk === 'low' ? risk : 'medium';
+            return {text: key === 'high' ? '高' : key === 'low' ? '低' : '中', className: 'modbus-risk-' + key};
         },
 
         _formatPeriphExecAge(ageSec) {
@@ -74,38 +152,25 @@
         },
 
         _buildPeriphExecFormWarnings(triggers) {
-            var warnings = [];
-            (triggers || []).filter(function(trigger) {
-                return trigger && trigger.triggerType === 5;
-            }).forEach(function(trigger) {
-                var intervalSec = Number(trigger.intervalSec || 0);
-                var timeoutMs = Number(trigger.pollResponseTimeout || 0);
-                var retries = Number(trigger.pollMaxRetries || 0);
-                var interDelayMs = Number(trigger.pollInterPollDelay || 0);
-                if (intervalSec > 0 && intervalSec < 5) {
-                    warnings.push('轮询间隔 (秒) < 5s');
-                }
-                if (timeoutMs > 3000) {
-                    warnings.push('响应超时 (ms) > 3000ms');
-                }
-                if (retries > 2) {
-                    warnings.push('最大重试次数 > 2');
-                }
-                if (interDelayMs > 0 && interDelayMs < 100) {
-                    warnings.push('请求间隔 (ms) < 100ms');
-                }
+            const warnings = new Set();
+            (triggers || []).forEach(trigger => {
+                if (trigger?.triggerType !== 5) return;
+                const interval = Number(trigger.intervalSec || 0);
+                const timeout = Number(trigger.pollResponseTimeout || 0);
+                const retries = Number(trigger.pollMaxRetries || 0);
+                const delay = Number(trigger.pollInterPollDelay || 0);
+                if (interval > 0 && interval < 5) warnings.add('轮询间隔 (秒) < 5s');
+                if (timeout > 3000) warnings.add('响应超时 (ms) > 3000ms');
+                if (retries > 2) warnings.add('最大重试次数 > 2');
+                if (delay > 0 && delay < 100) warnings.add('请求间隔 (ms) < 100ms');
             });
-            return warnings.filter(function(msg, idx, list) {
-                return msg && list.indexOf(msg) === idx;
-            });
+            return Array.from(warnings);
         },
 
         _resolvePeriphExecRiskLevel(formWarningCount, health) {
-            var current = health && health.riskLevel ? String(health.riskLevel).toLowerCase() : 'low';
+            const current = health?.riskLevel ? String(health.riskLevel).toLowerCase() : 'low';
             if (formWarningCount >= 2) return 'high';
-            if (formWarningCount >= 1 && current === 'low') return 'medium';
-            if (current === 'low') return 'medium';
-            return current;
+            return current === 'low' ? 'medium' : current;
         },
 
         _refreshPeriphExecRiskNotice(options) {
@@ -114,12 +179,8 @@
 
             var triggers = this._collectPeriphExecTriggers();
             var actions = this._collectPeriphExecActions();
-            var hasPollTrigger = triggers.some(function(trigger) {
-                return trigger && trigger.triggerType === 5;
-            });
-            var hasModbusPollAction = actions.some(function(action) {
-                return action && action.actionType === 18;
-            });
+            const hasPollTrigger = triggers.some(trigger => trigger?.triggerType === 5);
+            const hasModbusPollAction = actions.some(action => action?.actionType === 18);
 
             if (!(hasPollTrigger && hasModbusPollAction)) {
                 noteEl.classList.add('is-hidden');
@@ -147,12 +208,13 @@
                 '<p class="u-text-secondary u-mb-0">' + escapeHtml('轮询触发搭配 Modbus 采集动作时，规则执行、串口总线和 Web 服务会同时承压，频率过高时容易出现响应变慢。') + '</p>';
 
             if (health) {
+                const metric = (label, value) => '<span class="modbus-health-metric"><span class="u-text-muted u-fs-12">' +
+                    escapeHtml(label) + '</span><strong>' + escapeHtml(value) + '</strong></span>';
                 html += '<div class="modbus-health-metrics u-mb-12">' +
-                    '<span class="modbus-health-metric"><span class="u-text-muted u-fs-12">' + escapeHtml('启用任务') + '</span><strong>' + escapeHtml(String(health.enabledTaskCount ?? 0)) + '</strong></span>' +
-                    '<span class="modbus-health-metric"><span class="u-text-muted u-fs-12">' + escapeHtml('最小间隔') + '</span><strong>' + escapeHtml(health.minPollInterval ? (health.minPollInterval + 's') : '--') + '</strong></span>' +
-                    '<span class="modbus-health-metric"><span class="u-text-muted u-fs-12">' + escapeHtml('最近轮询') + '</span><strong>' + escapeHtml(this._formatPeriphExecAge(health.lastPollAgeSec)) + '</strong></span>' +
-                    '<span class="modbus-health-metric"><span class="u-text-muted u-fs-12">' + escapeHtml('超时率') + '</span><strong>' + escapeHtml(this._formatPeriphExecPercent(health.timeoutRate)) + '</strong></span>' +
-                    '</div>';
+                    metric('启用任务', String(health.enabledTaskCount ?? 0)) +
+                    metric('最小间隔', health.minPollInterval ? health.minPollInterval + 's' : '--') +
+                    metric('最近轮询', this._formatPeriphExecAge(health.lastPollAgeSec)) +
+                    metric('超时率', this._formatPeriphExecPercent(health.timeoutRate)) + '</div>';
             }
 
             if (warnings.length > 0) {
@@ -173,119 +235,35 @@
             if (!selectEl) return;
             var html = '<option value="">' + (execRuleOnly ? '-- 选择执行规则 --' : '-- 选择外设 --') + '</option>';
             if (execRuleOnly) {
-                // 规则控制动作：仅显示已配置的外设执行规则
-                var rules = this._peExecRules || [];
-                if (rules.length > 0) {
-                    html += '<optgroup label="' + escapeHtml('执行规则') + '">';
-                    rules.forEach(function(r) {
-                        var stateTxt = r.enabled !== false ? '启用' : '禁用';
-                        html += '<option value="' + escapeHtml(r.id) + '">' + escapeHtml((r.name || r.id) + ' [' + stateTxt + ']') + '</option>';
-                    });
-                    html += '</optgroup>';
-                }
-                selectEl.innerHTML = html;
-                if (selectedValue) selectEl.value = selectedValue;
-                return;
-            }
-            if (eventOnly) {
-                // 触发事件动作: 仅显示设备事件外设 (type=60)
-                var eventPeriphs = [];
-                (this._pePeripherals || []).forEach(p => {
-                    if (p.type === 60) eventPeriphs.push(p);
+                let rules = '';
+                (this._peExecRules || []).forEach(r => {
+                    rules += option(r.id, (r.name || r.id) + ' [' + (r.enabled !== false ? '启用' : '禁用') + ']');
                 });
-                if (eventPeriphs.length > 0) {
-                    html += '<optgroup label="' + escapeHtml('设备事件') + '">';
-                    eventPeriphs.forEach(p => {
-                        html += '<option value="' + escapeHtml(p.id) + '">' + escapeHtml(p.name + ' (' + p.id + ')') + '</option>';
-                    });
-                    html += '</optgroup>';
-                }
-                selectEl.innerHTML = html;
-                if (selectedValue) selectEl.value = selectedValue;
-                return;
-            }
-            if (pollOnly) {
-                // 轮询触发模式: 仅显示 Modbus 采集类子设备
-                var tasks = this._masterTasks || [];
-                var fcNames = {1: 'FC01', 2: 'FC02', 3: 'FC03', 4: 'FC04'};
-                var hasTask = false;
-                for (var ti = 0; ti < tasks.length; ti++) { if (tasks[ti].enabled !== false) { hasTask = true; break; } }
-                if (hasTask) {
-                    html += '<optgroup label="' + escapeHtml('采集设备') + '">';
-                    for (var i = 0; i < tasks.length; i++) {
-                        var t = tasks[i];
-                        if (t.enabled === false) continue;
-                        var label = t.name || t.label || ('Slave ' + (t.slaveAddress || 1));
-                        var desc = (fcNames[t.functionCode] || 'FC03') + ' @' + (t.startAddress || 0) + ' x' + (t.quantity || 10);
-                        var val = 'modbus-task:' + i;
-                        html += '<option value="' + escapeHtml(val) + '">' + escapeHtml(label + ' (' + desc + ')') + '</option>';
-                    }
-                    html += '</optgroup>';
-                }
+                html += group('执行规则', rules);
+            } else if (pollOnly && !eventOnly) {
+                html += group('采集设备', taskOptions(this._masterTasks || [], 'modbus-task:'));
             } else {
-                var gpioPeriphs = [];
+                let peripherals = '';
                 (this._pePeripherals || []).forEach(p => {
-                    if (p.type !== 51) gpioPeriphs.push(p);
+                    if (eventOnly ? p.type === 60 : p.type !== 51) peripherals += option(p.id, p.name + ' (' + p.id + ')');
                 });
-                var modbusDevices = this._modbusDevices || [];
-                var typeLabels = {relay: '继电器', pwm: 'PWM', pid: 'PID', motor: '步进电机'};
-                if (gpioPeriphs.length > 0) {
-                    html += '<optgroup label="' + escapeHtml('硬件外设') + '">';
-                    gpioPeriphs.forEach(p => {
-                        html += '<option value="' + escapeHtml(p.id) + '">' + escapeHtml(p.name + ' (' + p.id + ')') + '</option>';
-                    });
-                    html += '</optgroup>';
-                }
-                var hasModbus = false;
-                for (var mi = 0; mi < modbusDevices.length; mi++) {
-                    if (modbusDevices[mi].enabled !== false) { hasModbus = true; break; }
-                }
-                if (hasModbus) {
-                    html += '<optgroup label="' + escapeHtml('Modbus 子设备') + '">';
-                    for (var j = 0; j < modbusDevices.length; j++) {
-                        var d = modbusDevices[j];
+                html += group(eventOnly ? '设备事件' : '硬件外设', peripherals);
+                if (!eventOnly) {
+                    const devices = this._modbusDevices || [];
+                    const labels = {relay: '继电器', pwm: 'PWM', pid: 'PID', motor: '步进电机'};
+                    let options = '';
+                    for (let i = 0; i < devices.length; i++) {
+                        const d = devices[i];
                         if (d.enabled === false) continue;
-                        var devId = 'modbus:' + j;
-                        var dt = typeLabels[d.deviceType] || d.deviceType || '';
-                        var label = (d.name || ('Device ' + (j + 1))) + ' (' + dt + ', Addr ' + (d.slaveAddress || 1) + ')';
-                        html += '<option value="' + escapeHtml(devId) + '">' + escapeHtml(label) + '</option>';
+                        const type = labels[d.deviceType] || d.deviceType || '';
+                        const name = d.name || ('Device ' + (i + 1));
+                        options += option('modbus:' + i, name + ' (' + type + ', Addr ' + (d.slaveAddress || 1) + ')');
                     }
-                    html += '</optgroup>';
+                    html += group('Modbus 子设备', options);
                 }
             }
             selectEl.innerHTML = html;
             if (selectedValue) selectEl.value = selectedValue;
-        },
-
-        // ============ Data sources ============
-
-        _extractDataSources(protocolConfig) {
-            const sources = [];
-            if (!protocolConfig) return sources;
-            const rtu = protocolConfig.modbusRtu;
-            const isTransparent = rtu && (rtu.transferType === 1);
-            if (rtu && rtu.enabled && rtu.master) {
-                // 采集任务（tasks）
-                if (rtu.master.tasks) {
-                    rtu.master.tasks.forEach(task => {
-                        if (!task.enabled) return;
-                        if (task.mappings && task.mappings.length > 0) {
-                            // JSON 模式或透传模式下有映射的任务：从映射提取数据源
-                            task.mappings.forEach(m => {
-                                if (m.sensorId) sources.push({ id: m.sensorId, label: (task.name || task.label || 'Modbus') + '/' + m.sensorId });
-                            });
-                        } else if (isTransparent) {
-                            // 透传模式下无映射的任务：将整个任务作为数据源
-                            var taskId = task.name || task.label || ('Slave' + (task.slaveAddress || 1));
-                            var dsId = 'modbus_raw_' + (task.slaveAddress || 0);
-                            sources.push({ id: dsId, label: taskId + ' (透传)' });
-                        }
-                    });
-                }
-                // 控制设备（devices）不在 _peDataSources 中重复添加
-                // 它们通过 _modbusDevices 在事件下拉列表的「控制设备」分组中展示
-            }
-            return sources;
         },
 
         // ============ Poll tasks / Modbus device panel ============
@@ -311,21 +289,9 @@
                     if (parts.length > 0 && parts[0].trim()) selTaskIdx = parseInt(parts[0].trim());
                 }
             }
-            var fcNames = {1: 'FC01', 2: 'FC02', 3: 'FC03', 4: 'FC04'};
-            var html = '<div class="pe-modbus-select-grid">';
-            html += '<div class="fb-form-group pe-field-stack-compact">';
-            html += '<label class="pe-field-label-compact">选择采集任务</label>';
-            html += '<select class="pe-modbus-device-select">';
-            html += '<option value="">--</option>';
-            for (var i = 0; i < tasks.length; i++) {
-                var t = tasks[i]; if (t.enabled === false) continue;
-                var label = t.name || t.label || ('Slave ' + (t.slaveAddress || 1));
-                var desc = (fcNames[t.functionCode] || 'FC03') + ' @' + (t.startAddress || 0) + ' x' + (t.quantity || 10);
-                var val = 'sensor-' + i;
-                html += '<option value="' + val + '"' + (val === ('sensor-' + selTaskIdx) ? ' selected' : '') + '>' + escapeHtml(label + ' (' + desc + ')') + '</option>';
-            }
-            html += '</select></div></div>';
-            container.innerHTML = html;
+            const options = '<option value="">--</option>' + taskOptions(tasks, 'sensor-', 'sensor-' + selTaskIdx);
+            container.innerHTML = '<div class="pe-modbus-select-grid">' +
+                field('选择采集任务', select('device-select', options)) + '</div>';
         },
 
         _onPeriphDeviceSelect(selectEl) {
@@ -340,6 +306,7 @@
             var isRtc = [35, 36, 37, 38].includes(Number(block.querySelector('.pe-action-type')?.value));
             var isModbus = !isRtc && (block.querySelector('.pe-target-periph')?.value || '').indexOf('modbus:') === 0;
             block.querySelectorAll('.pe-action-type option').forEach(function(option) {
+                if (['7', '9', '20', '33'].includes(option.value)) return;
                 var restricted = isModbus && ['16', '17', '18'].indexOf(option.value) < 0;
                 if (restricted) {
                     option.dataset.modbusRestricted = '1';
@@ -374,39 +341,31 @@
             var isModbus = periphId && periphId.indexOf('modbus:') === 0;
             var isModbusTask = periphId && periphId.indexOf('modbus-task:') === 0;
             var actionTypeGroup = block.querySelector('.pe-action-type-group');
-            var actionValueGroup = block.querySelector('.pe-action-value-group');
-            var recvGroup = block.querySelector('.pe-use-received-value-group');
-            var pollTasksGroup = block.querySelector('.pe-poll-tasks-group');
-            var sensorGroup = block.querySelector('.pe-sensor-group');
-            var ctrlPanel = block.querySelector('.pe-modbus-ctrl-panel');
+            const controls = ['.pe-action-value-group', '.pe-use-received-value-group', '.pe-poll-tasks-group',
+                '.pe-sensor-group'].map(selector => block.querySelector(selector));
+            const ctrlPanel = block.querySelector('.pe-modbus-ctrl-panel');
             if (isModbusTask) {
-                // 采集类子设备：隐藏所有动作配置字段（仅轮询采集，无需控制）
+                // 采集任务只轮询，不显示控制配置。
                 this._mountPeriphExecLazyActionPanel(block, -1);
                 this._setSectionVisible(actionTypeGroup, false);
-                this._setSectionVisible(actionValueGroup, false);
-                this._setSectionVisible(recvGroup, false);
-                this._setSectionVisible(pollTasksGroup, false);
-                this._setSectionVisible(sensorGroup, false);
+                controls.forEach(group => this._setSectionVisible(group, false));
                 this._setSectionVisible(ctrlPanel, false);
-            } else if (isModbus && !isModbusTask) {
+            } else if (isModbus) {
                 if (selectedAction === 16 || selectedAction === 17) {
                     this._setSectionVisible(actionTypeGroup, true);
                     this.onPeriphExecActionTypeChangeInBlock(selectedAction, index);
                     return;
                 }
                 this._mountPeriphExecLazyActionPanel(block, -1);
-                var actionSelect = block.querySelector('.pe-action-type');
+                const actionSelect = block.querySelector('.pe-action-type');
                 if (actionSelect) actionSelect.value = '18';
                 this._setSectionVisible(actionTypeGroup, true);
-                this._setSectionVisible(actionValueGroup, false);
-                this._setSectionVisible(recvGroup, false);
-                this._setSectionVisible(pollTasksGroup, false);
-                this._setSectionVisible(sensorGroup, false);
+                controls.forEach(group => this._setSectionVisible(group, false));
                 this._showModbusCtrlPanel(ctrlPanel, periphId, '');
             } else {
                 this._setSectionVisible(ctrlPanel, false);
                 this._setSectionVisible(actionTypeGroup, true);
-                var actionType = block.querySelector('.pe-action-type');
+                const actionType = block.querySelector('.pe-action-type');
                 if (actionType) this.onPeriphExecActionTypeChangeInBlock(actionType.value, index);
             }
             this._syncModbusActionOptions(block);
@@ -422,150 +381,11 @@
         },
 
         _showModbusCtrlPanel(container, periphId, actionValue) {
-            if (!container) return;
-            var dev = this._getModbusDeviceByPeriphId(periphId);
-            if (!dev) {
-                container.innerHTML = '<span class="pe-empty-inline">未找到对应子设备</span>';
-                this._setSectionVisible(container, true);
-                return;
-            }
-            var selChannel = ''; var selAction = ''; var selValue = ''; var selParam = '';
-            if (actionValue) {
-                try {
-                    var parsed = JSON.parse(actionValue);
-                    if (parsed.ctrl && parsed.ctrl.length > 0) {
-                        var c = parsed.ctrl[0];
-                        selChannel = String(c.c || 0); selAction = c.a || ''; selValue = String(c.v || 0); selParam = c.p || '';
-                    }
-                } catch(e) {}
-            }
-            var html = '<div class="pe-modbus-select-grid">';
-            var dt = dev.deviceType || 'relay';
-            if (dt !== 'motor') {
-                html += '<div class="fb-form-group pe-field-stack-compact">';
-                html += '<label class="pe-field-label-compact">选择通道</label>';
-                html += '<select class="pe-modbus-channel-select">';
-                for (var ch = 0; ch < (dev.channelCount || 2); ch++) {
-                    html += '<option value="' + ch + '"' + (String(ch) === selChannel ? ' selected' : '') + '>CH' + ch + '</option>';
-                }
-                html += '</select></div>';
-            }
-            if (dt === 'relay') {
-                html += '<div class="fb-form-group pe-field-stack-compact">';
-                html += '<label class="pe-field-label-compact">子设备动作</label>';
-                html += '<select class="pe-modbus-action-select">' +
-                    '<option value="on"' + (selAction === 'off' ? '' : ' selected') + '>打开</option>' +
-                    '<option value="off"' + (selAction === 'off' ? ' selected' : '') + '>关闭</option></select>';
-                html += '</div>';
-            } else if (dt === 'pwm') {
-                var maxPwm = dev.pwmResolution === 10 ? 1023 : (dev.pwmResolution === 16 ? 65535 : 255);
-                html += '<div class="fb-form-group pe-field-stack-compact">';
-                html += '<label class="pe-field-label-compact">占空比</label>';
-                html += '<input type="number" class="pe-modbus-action-value" min="0" max="' + maxPwm + '" value="' + (selValue || 0) + '">';
-                html += '</div>';
-            } else if (dt === 'pid') {
-                html += '<div class="pe-pid-fields">';
-                html += '<div class="fb-form-group pe-field-stack-compact">';
-                html += '<label class="pe-field-label-compact">参数</label>';
-                html += '<select class="pe-modbus-action-param">' +
-                    '<option value="P"' + (selParam === 'I' || selParam === 'D' ? '' : ' selected') + '>P</option>' +
-                    '<option value="I"' + (selParam === 'I' ? ' selected' : '') + '>I</option>' +
-                    '<option value="D"' + (selParam === 'D' ? ' selected' : '') + '>D</option></select>';
-                html += '</div>';
-                html += '<div class="fb-form-group pe-field-stack-compact">';
-                html += '<label class="pe-field-label-compact">值</label>';
-                html += '<input type="number" class="pe-modbus-action-value" value="' + (selValue || 0) + '">';
-                html += '</div>';
-                html += '</div>';
-            } else if (dt === 'motor') {
-                html += '<div class="fb-form-group pe-field-stack-compact">';
-                html += '<label class="pe-field-label-compact">子设备动作</label>';
-                html += '<select class="pe-modbus-action-select">' +
-                    '<option value="forward"' + (selAction === 'forward' ? ' selected' : '') + '>正转</option>' +
-                    '<option value="reverse"' + (selAction === 'reverse' ? ' selected' : '') + '>反转</option>' +
-                    '<option value="stop"' + (selAction === 'stop' ? ' selected' : '') + '>停止</option></select>';
-                html += '</div>';
-            }
-            html += '</div>';
-            container.innerHTML = html;
-            // 电机类型只有子设备动作一个字段，添加 pe-ctrl-single 使其与执行外设并排显示
-            if (dt === 'motor') {
-                container.classList.add('pe-ctrl-single');
-            } else {
-                container.classList.remove('pe-ctrl-single');
-            }
-            this._setSectionVisible(container, true);
+            if (container) renderModbusControl(this, container, this._getModbusDeviceByPeriphId(periphId), actionValue, false);
         },
 
         _showModbusTriggerCtrlPanel(container, deviceIndex, actionValue) {
-            if (!container) return;
-            var devices = this._modbusDevices || [];
-            var dev = devices[deviceIndex];
-            if (!dev) {
-                container.innerHTML = '<span class="pe-empty-inline">未找到对应子设备</span>';
-                this._setSectionVisible(container, true);
-                return;
-            }
-            var selChannel = ''; var selAction = ''; var selValue = ''; var selParam = '';
-            if (actionValue) {
-                try {
-                    var parsed = JSON.parse(actionValue);
-                    if (parsed.ctrl && parsed.ctrl.length > 0) {
-                        var c = parsed.ctrl[0];
-                        selChannel = String(c.c || 0); selAction = c.a || ''; selValue = String(c.v || 0); selParam = c.p || '';
-                    }
-                } catch(e) {}
-            }
-            var html = '<div class="pe-modbus-select-grid">';
-            var dt = dev.deviceType || 'relay';
-            if (dt !== 'motor') {
-                html += '<div class="fb-form-group pe-field-stack-compact">';
-                html += '<label class="pe-field-label-compact">匹配通道</label>';
-                html += '<select class="pe-modbus-channel-select">';
-                for (var ch = 0; ch < (dev.channelCount || 2); ch++) {
-                    html += '<option value="' + ch + '"' + (String(ch) === selChannel ? ' selected' : '') + '>CH' + ch + '</option>';
-                }
-                html += '</select></div>';
-            }
-            if (dt === 'relay') {
-                html += '<div class="fb-form-group pe-field-stack-compact">';
-                html += '<label class="pe-field-label-compact">匹配动作</label>';
-                html += '<select class="pe-modbus-action-select">' +
-                    '<option value="on"' + (selAction === 'off' ? '' : ' selected') + '>打开</option>' +
-                    '<option value="off"' + (selAction === 'off' ? ' selected' : '') + '>关闭</option></select>';
-                html += '</div>';
-            } else if (dt === 'motor') {
-                html += '<div class="fb-form-group pe-field-stack-compact">';
-                html += '<label class="pe-field-label-compact">匹配动作</label>';
-                html += '<select class="pe-modbus-action-select">' +
-                    '<option value="forward"' + (selAction === 'forward' ? ' selected' : '') + '>正转</option>' +
-                    '<option value="reverse"' + (selAction === 'reverse' ? ' selected' : '') + '>反转</option>' +
-                    '<option value="stop"' + (selAction === 'stop' ? ' selected' : '') + '>停止</option></select>';
-                html += '</div>';
-            } else if (dt === 'pwm') {
-                var maxPwm = dev.pwmResolution === 10 ? 1023 : (dev.pwmResolution === 16 ? 65535 : 255);
-                html += '<div class="fb-form-group pe-field-stack-compact">';
-                html += '<label class="pe-field-label-compact">占空比</label>';
-                html += '<input type="number" class="pe-modbus-action-value" min="0" max="' + maxPwm + '" value="' + (selValue || 0) + '">';
-                html += '</div>';
-            } else if (dt === 'pid') {
-                html += '<div class="pe-pid-fields">';
-                html += '<div class="fb-form-group pe-field-stack-compact">';
-                html += '<label class="pe-field-label-compact">参数</label>';
-                html += '<select class="pe-modbus-action-param">' +
-                    '<option value="P"' + (selParam === 'I' || selParam === 'D' ? '' : ' selected') + '>P</option>' +
-                    '<option value="I"' + (selParam === 'I' ? ' selected' : '') + '>I</option>' +
-                    '<option value="D"' + (selParam === 'D' ? ' selected' : '') + '>D</option></select>';
-                html += '</div>';
-                html += '<div class="fb-form-group pe-field-stack-compact">';
-                html += '<label class="pe-field-label-compact">值</label>';
-                html += '<input type="number" class="pe-modbus-action-value" value="' + (selValue || 0) + '">';
-                html += '</div>';
-                html += '</div>';
-            }
-            html += '</div>';
-            container.innerHTML = html;
-            this._setSectionVisible(container, true);
+            if (container) renderModbusControl(this, container, (this._modbusDevices || [])[deviceIndex], actionValue, true);
         },
 
         _onCtrlDeviceToggle(checkbox) {

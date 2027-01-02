@@ -7,6 +7,7 @@
 #include "core/PeripheralConfig.h"
 #include "core/BoardProfile.h"
 #include "core/PeripheralResourcePlanner.h"
+#include "core/ChipConfig.h"
 
 using namespace FastBee;
 
@@ -260,8 +261,20 @@ void testC3ProfileAndPreflight() {
     PreflightContext acknowledged;
     acknowledged.acknowledgements = ACK_STRAPPING_PIN;
     assert(run(c3, nullptr, 0, makeGpio("strap", 8), PreflightOperation::ADD, acknowledged).allowed);
-    result = run(c3, nullptr, 0, makeGpio("usb", 18));
-    assert(!result.allowed && result.hasIssue(PreflightIssueCode::PIN_USB_SERIAL_JTAG_ACTIVE));
+    for (uint8_t pin : {18, 19}) {
+        result = run(c3, nullptr, 0, makeGpio("usb", pin));
+        assert(!result.allowed && result.hasIssue(PreflightIssueCode::PIN_USB_SERIAL_JTAG_ACTIVE));
+#if defined(CONFIG_IDF_TARGET_ESP32C3)
+        // Restored peripherals hit both chip-level gates without a Web preflight.
+        const bool reserved = memchr(CHIP_RESERVED_PINS, pin, CHIP_RESERVED_PIN_COUNT) != nullptr;
+#if ARDUINO_USB_MODE && ARDUINO_USB_CDC_ON_BOOT
+        assert(reserved && chipIsAbsoluteForbiddenPin(pin));
+#else
+        assert(!reserved && !chipIsAbsoluteForbiddenPin(pin));
+#endif
+        assert(!chipIsAbsoluteForbiddenPin(10) && !chipIsAbsoluteForbiddenPin(20));
+#endif
+    }
     result = run(c3, nullptr, 0, makeGpio("console", 21));
     assert(!result.allowed && result.hasIssue(PreflightIssueCode::PIN_UART0_ACTIVE));
     assert(run(c3, nullptr, 0, makeAdc("adc1", 0)).allowed);
@@ -357,6 +370,12 @@ void testExistingRiskDiagnosticsDoNotLeakIntoCandidatePreflight() {
 
 void testI2cSharingAndAddressExclusion() {
     const BoardProfile& c6 = getEsp32C6DevKitC1Profile();
+    auto oled = makeLcd1602("oled", 23, 22, 0x27);
+    oled.type = PeripheralType::LCD;
+    oled.params.lcd.interface = 2;
+    auto overlap = run(c6, &oled, 1, makeLcd1602("backpack", 23, 22, 0x3C));
+    assert(!overlap.allowed && overlap.hasIssue(PreflightIssueCode::I2C_ADDRESS_CONFLICT));
+    assert(run(c6, &oled, 1, makeLcd1602("backpack", 23, 22, 0x27)).allowed);
     PeripheralConfig existing[] = {makeI2c("sensor-a", 23, 22, 0x68)};
 
     PeripheralConfig shared = makeI2c("sensor-b", 23, 22, 0x76);
@@ -373,6 +392,24 @@ void testI2cSharingAndAddressExclusion() {
     result = run(c6, existing, 1, wrongPins);
     assert(!result.allowed);
     assert(result.hasIssue(PreflightIssueCode::I2C_BUS_PINS_MISMATCH));
+}
+
+void testMixedBusConflictRecovery() {
+    const auto& profile = getEsp32C6DevKitC1Profile();
+    PeripheralConfig live[] = {
+        makeI2c("meter", 23, 22, 0x40), makeI2c("clock", 23, 22, 0x68),
+        makeSpi("display", 20, 19, 21, 18), makeUart("link", 2, 3)
+    };
+    for (int cycle = 0; cycle < 32; ++cycle) {
+        auto result = run(profile, live, 4, makeI2c("second", 23, 22, 0x40));
+        assert(!result.allowed && result.hasIssue(PreflightIssueCode::I2C_ADDRESS_CONFLICT));
+        result = run(profile, live, 4, makeSpi("card", 20, 19, 21, 18));
+        assert(!result.allowed && result.hasIssue(PreflightIssueCode::SPI_CS_CONFLICT));
+        assert(!run(profile, live, 4, makeGpio("relay", 22)).allowed);
+        assert(!run(profile, live, 4, makeGpio("relay", 3)).allowed);
+        assert(run(profile, live, 4, makeSpi("card", 20, 19, 21, 10)).allowed);
+        assert(run(profile, live, 4, makeI2c("second", 23, 22, 0x41)).allowed);
+    }
 }
 
 void testSpiSharingAndCsExclusion() {
@@ -572,6 +609,17 @@ void testDisplayClaimsSpiTouchAndBacklightResources() {
     assert(hasSpiBus && hasSpiCs && hasI2cBus);
     assert(hasPrimaryTouchAddress && hasSecondaryTouchAddress);
     assert(hasBacklightChannel);
+#if FASTBEE_ENABLE_CST816D
+    auto capacitive = display;
+    strcpy(capacitive.params.display.touchBackend, "cst816d");
+    strcpy(capacitive.params.display.controlBackend, "none");
+    PeripheralConfig owner[] = {makeI2c("existing", 32, 33, 0x15)};
+    result = run(pz, owner, 1, capacitive);
+    assert(!result.allowed && result.hasIssue(PreflightIssueCode::I2C_ADDRESS_CONFLICT));
+    owner[0] = makeI2c("other", 32, 33, 0x14);
+    result = run(pz, owner, 1, capacitive);
+    assert(result.allowed && result.hasIssue(PreflightIssueCode::RESOURCE_SHARED));
+#endif
 
     PeripheralConfig sharedI2c[] = {makeI2c("sensor", 32, 33, 0x76)};
     result = run(pz, sharedI2c, 1, display);
@@ -673,6 +721,32 @@ void testRgbDisplaySharesI2cButOwnsAllDataAndCommandPins() {
     };
     result = runRgb(nullptr, 0, display);
     assert(result.allowed);
+#if FASTBEE_ENABLE_RGB_800X480
+    auto wide = display;
+    auto& panel = wide.params.display;
+    strcpy(panel.driver, "rgb565");
+    strcpy(panel.rgbInitProfile, "rgb_800x480");
+    strcpy(panel.controlBackend, "none");
+    panel.width = 800;
+    panel.rgbFrequency = 18000000;
+    panel.hsyncPulseWidth = panel.vsyncPulseWidth = 1;
+    panel.hsyncFrontPorch = 20; panel.hsyncBackPorch = 40;
+    panel.vsyncFrontPorch = 5; panel.vsyncBackPorch = 10;
+    panel.pclkActiveNeg = true;
+    panel.controlAddress = panel.controlResetMask = panel.controlEnableMask = panel.controlInactiveMask = 0;
+    panel.cs = panel.mosi = panel.sclk = panel.controlSda = panel.controlScl = -1;
+    assert(panel.matchesRgb800());
+    auto proof = runRgb(nullptr, 0, wide);
+    assert(proof.allowed);
+    for (size_t i = 0; i < proof.claimCount; ++i) {
+        assert(proof.claims[i].kind != ResourceKind::SPI_BUS && proof.claims[i].kind != ResourceKind::SPI_CS);
+    }
+    panel.touchSda = -1;
+    assert(runRgb(nullptr, 0, wide).hasIssue(PreflightIssueCode::PIN_REQUIRED));
+    panel.touchSda = 15;
+    panel.rgbPclk = panel.rgbHsync;
+    assert(runRgb(nullptr, 0, wide).hasIssue(PreflightIssueCode::PIN_DUPLICATED));
+#endif
     cfg.controlTouchIntMask=0x04;
     assert(runRgb(nullptr,0,display).allowed);
     for(uint8_t invalidMask : {uint8_t(0x06),uint8_t(0x20),uint8_t(0x40)}) {
@@ -860,13 +934,111 @@ void testClassicPsramIsNeverAnAcknowledgableOutput() {
 
 }  // namespace
 
+static void testCapacityBoundaries() {
+    PreflightResult result;
+    PeripheralResourcePlanner planner(getEsp32S3Profile(), {}, result);
+    ResourceClaim claim;
+    claim.kind = ResourceKind::CONTROL_OUTPUT;
+    claim.ownerId = "original";
+    claim.state = ClaimState::ACTIVE;
+    for (size_t i = 0; i < 160; ++i) {
+        claim.unit = i;
+        assert(planner.addClaim(claim));
+    }
+    assert(result.allowed && result.claimCount == 160);
+    claim.unit = 160;
+    assert(!planner.addClaim(claim) && result.claimsTruncated && result.claimCount == 160);
+    result.reset();
+    claim.state = ClaimState::DORMANT;
+    for (size_t i = 0; i < 49; ++i) {
+        claim.unit = i;
+        claim.ownerId = "original";
+        assert(planner.addClaim(claim));
+        claim.ownerId = "other";
+        if (i < 48) assert(planner.addClaim(claim));
+        else assert(!planner.addClaim(claim));
+    }
+    assert(result.issueCount == 48 && result.issuesTruncated && !result.allowed);
+}
+
+#if FASTBEE_ENABLE_ROBOT_PREVIEW
+static void testRobotResources() {
+    const BoardProfile& board = getEsp32S3Profile();
+    PreflightResult result;
+    PeripheralResourcePlanner planner(board, {}, result);
+    auto& leases = RobotResourceLeases::instance();
+    RobotResourceLeases::Handle handles[10], other;
+    ResourceClaim c;
+    c.ownerId = "wheel";
+    c.state = ClaimState::ACTIVE;
+    c.kind = ResourceKind::PCNT_UNIT;
+    ResourceClaim request[] = {c, c};
+    RobotResourceLeases::Group group;
+    assert(!leases.acquireGroup(board, request, 2, 1, group));
+    assert(!group.count && leases.state(0) == RobotResourceLeases::State::Free);
+    assert(!leases.acquireGroup(board, request, 11, 1, group));
+    request[1].kind = ResourceKind::MCPWM_OPERATOR;
+    assert(leases.acquireGroup(board, request, 2, 1, group) && group.count == 2);
+    assert(!leases.acquireGroup(board, request, 2, 2, group));
+    for (uint8_t i = 0; i < group.count; ++i) {
+        assert(leases.beginRelease(group.handles[i]));
+        assert(leases.finishRelease(group.handles[i], true));
+    }
+    for (uint8_t i = 0; i < 10; ++i) {
+        c.kind = i < 4 ? ResourceKind::PCNT_UNIT : ResourceKind::MCPWM_OPERATOR;
+        c.unit = i < 4 ? i : (i - 4) / 3;
+        c.index = i < 4 ? 0 : (i - 4) % 3;
+        assert(planner.addClaim(c));
+        assert(leases.acquire(board, c, i + 1, handles[i]));
+        assert(handles[i].slot == i && leases.accepts(handles[i]));
+        assert(!leases.acquire(board, c, 12, other));
+    }
+    assert(!planner.addClaim(c) && result.hasIssue(PreflightIssueCode::ROBOT_RESOURCE_BUSY));
+    c.index = 3;
+    assert(!planner.addClaim(c) && result.hasIssue(PreflightIssueCode::ROBOT_RESOURCE_INVALID));
+    assert(!leases.acquire(board, c, 1, other));
+    c.kind = ResourceKind::PCNT_UNIT;
+    c.index = 0;
+    c.unit = 4;
+    assert(!leases.acquire(board, c, 1, other));
+    c.unit = 0;
+    assert(!leases.acquire(getEsp32ModuleProfile(), c, 1, other));
+    auto stale = handles[0];
+    auto wrong = stale;
+    wrong.owner = 3;
+    assert(!leases.beginRelease(wrong) && !leases.finishRelease(stale, true));
+    for (int i = 0; i < 100; ++i) {
+        const auto previous = handles[0];
+        assert(leases.beginRelease(previous) && !leases.accepts(previous));
+        assert(!leases.acquire(board, c, 1, other));
+        assert(leases.finishRelease(previous, true));
+        assert(leases.acquire(board, c, 1, handles[0]));
+        assert(!leases.accepts(previous) && !leases.beginRelease(stale));
+        assert(!leases.finishRelease(previous, true));
+    }
+    assert(leases.beginRelease(handles[0]));
+    assert(!leases.finishRelease(handles[0], false));
+    assert(leases.state(0) == RobotResourceLeases::State::Quarantined);
+    assert(!leases.acquire(board, c, 1, other) && !leases.accepts(handles[0]));
+    auto& restarted = RobotResourceLeases::instance();
+    assert(!restarted.accepts(stale) && !restarted.acquire(board, c, 1, other));
+    assert(restarted.state(0) == RobotResourceLeases::State::Quarantined);
+    assert(leases.accepts(handles[1]));
+}
+#endif
+
 int main() {
+    testCapacityBoundaries();
+#if FASTBEE_ENABLE_ROBOT_PREVIEW
+    testRobotResources();
+#endif
     testClassicPsramIsNeverAnAcknowledgableOutput();
     testBoardProfiles();
     testC3ProfileAndPreflight();
     testPinPoliciesAndCapabilities();
     testExistingRiskDiagnosticsDoNotLeakIntoCandidatePreflight();
     testI2cSharingAndAddressExclusion();
+    testMixedBusConflictRecovery();
     testMcpAndPcfResourceReferences();
     testSpiSharingAndCsExclusion();
     testC6ExclusiveResourcesAndSdspiOnly();

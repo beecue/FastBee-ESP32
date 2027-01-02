@@ -54,6 +54,12 @@ const EventDef STATIC_EVENTS[] = {
     {EventType::EVENT_IR_CODE_RECEIVED, "ir_code_received", "红外编码接收", "红外"},
     // RF 遥控事件
     {EventType::EVENT_RF_CODE_RECEIVED, "rf_code_received", "RF编码接收", "RF"},
+#if FASTBEE_ENABLE_ROBOT_BATTERY
+    {EventType::EVENT_ROBOT_BATTERY_LOW, "robot:batteryLow", "机器人电池欠压", "机器人"},
+#endif
+#if FASTBEE_ENABLE_LIDAR_MS200
+    {EventType::EVENT_ROBOT_LIDAR_NEAR, "robot:lidarNear", "雷达扇区近距告警", "机器人"},
+#endif
     // 终止标记
     {EventType::NONE, nullptr, nullptr, nullptr}
 };

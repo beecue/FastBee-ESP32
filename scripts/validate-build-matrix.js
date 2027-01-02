@@ -30,7 +30,7 @@ const ENV_EXPECTATIONS = {
         psram: false,
         ds18b20: true,
         ota: false,
-        libIgnore: ['NimBLE-Arduino'],
+        libIgnore: ['IRremoteESP8266', 'NimBLE-Arduino'],
         networkAdapters: { ethernet: false, cellular: false },
         adapterSourceFilter: 'wifi-only',
         forbiddenAdapterLibs: ['TinyGSM', 'SSLClient']
@@ -68,7 +68,21 @@ const ENV_EXPECTATIONS = {
         psram: false,
         ds18b20: true,
         ota: false,
-        libIgnore: ['NimBLE-Arduino'],
+        libIgnore: ['IRremoteESP8266', 'NimBLE-Arduino'],
+        networkAdapters: { ethernet: false, cellular: false },
+        adapterSourceFilter: 'wifi-only',
+        forbiddenAdapterLibs: ['TinyGSM', 'SSLClient']
+    },
+    'esp32s3-F4R0': {
+        board: 'esp32-s3-devkitc-1',
+        partition: 'partitions/4MB.csv',
+        flashSize: '4MB',
+        uploadFlashSize: '4MB',
+        psram: false,
+        ds18b20: true,
+        screen: false,
+        ota: false,
+        libIgnore: ['IRremoteESP8266', 'NimBLE-Arduino'],
         networkAdapters: { ethernet: false, cellular: false },
         adapterSourceFilter: 'wifi-only',
         forbiddenAdapterLibs: ['TinyGSM', 'SSLClient']
@@ -80,6 +94,7 @@ const ENV_EXPECTATIONS = {
         psram: false,
         ds18b20: true,
         ota: true,
+        libIgnore: ['IRremoteESP8266', 'NimBLE-Arduino'],
         networkAdapters: { ethernet: true, cellular: true },
         adapterSourceFilter: 'all-adapters',
         requiredAdapterLibs: ['TinyGSM', 'SSLClient']
@@ -92,7 +107,7 @@ const ENV_EXPECTATIONS = {
         psram: false,
         ds18b20: true,
         ota: false,
-        libIgnore: ['NimBLE-Arduino'],
+        libIgnore: ['IRremoteESP8266', 'NimBLE-Arduino'],
         networkAdapters: { ethernet: false, cellular: false },
         adapterSourceFilter: 'wifi-only',
         forbiddenAdapterLibs: ['TinyGSM', 'SSLClient']
@@ -122,6 +137,19 @@ const ENV_EXPECTATIONS = {
         adapterSourceFilter: 'all-adapters',
         requiredAdapterLibs: ['TinyGSM', 'SSLClient']
     },
+    'esp32s3-F16R0': {
+        board: 'esp32-s3-devkitc-1',
+        partition: 'partitions/16MB.csv',
+        flashSize: '16MB',
+        uploadFlashSize: '16MB',
+        psram: false,
+        ds18b20: true,
+        ota: true,
+        libIgnore: ['IRremoteESP8266', 'NimBLE-Arduino'],
+        networkAdapters: { ethernet: true, cellular: true },
+        adapterSourceFilter: 'all-adapters',
+        requiredAdapterLibs: ['TinyGSM', 'SSLClient']
+    },
     'esp32s3-F16R8': {
         board: 'esp32-s3-devkitc1-n16r8',
         partition: 'partitions/16MB.csv',
@@ -137,10 +165,10 @@ const ENV_EXPECTATIONS = {
     }
 };
 
-// All nine memory-qualified environments are formal release targets. Extra
+// All ten memory-qualified environments are formal release targets. Extra
 // vendor-specific board definitions should be kept outside the release set
 // or added here with their own partition and runtime expectations.
-const SPECIAL_PURPOSE_ENVS = [];
+const { development: SPECIAL_PURPOSE_ENVS, official } = require('./lib/firmware-identity');
 
 const FLAG_SECTION_REQUIREMENTS = {
     esp32c3_runtime_flags: [
@@ -489,7 +517,7 @@ function validateEnvExpectations(platformioText, issues) {
         const buildFlags = extractIniList(platformioText, sectionName, 'build_flags');
         requireTokens(`${label} build_flags`, buildFlags, expectation.buildFlags || [], issues);
         const resolvedScreenFlags = resolveIniBuildFlags(platformioText, sectionName);
-        const expectedScreen = envName.startsWith('esp32s3-') ? '1' : '0';
+        const expectedScreen = envName.startsWith('esp32s3-') && expectation.screen !== false ? '1' : '0';
         for (const macro of ['FASTBEE_ENABLE_SCREEN_PANEL', 'FASTBEE_ENABLE_SCREEN_UI']) {
             if (getLastBuildFlagValue(resolvedScreenFlags, macro) !== expectedScreen) {
                 issues.push(`${label}: ${macro} must resolve to ${expectedScreen}; device screens are S3-only`);
@@ -766,7 +794,7 @@ function extractReadmeOptionValues(line, optionName) {
 function validateDocumentedEnvironmentRows(text, label, firmwareEnvs, issues) {
     const allowed = new Set(firmwareEnvs);
     text.split(/\r?\n/).forEach((line, index) => {
-        const match = line.match(/^\|\s*`?(esp32(?:c3|c6|s3)?-F\d+R\d+)`?\s*\|/);
+        const match = line.match(/^\|\s*`?(esp32(?:c3|c6|s3)?-F\d+R\d+(?:-ros)?)`?\s*\|/);
         if (match && !allowed.has(match[1])) {
             issues.push(`${label}:${index + 1}: documented environment '${match[1]}' is absent from the release matrix`);
         }
@@ -1024,7 +1052,8 @@ function main() {
     const firmwareEnvs = allPlatformioEnvs.filter((envName) => envName !== 'native');
     const releaseEnvs = firmwareEnvs.filter((envName) => !SPECIAL_PURPOSE_ENVS.includes(envName));
     const defaultEnvs = extractIniList(platformioText, 'platformio', 'default_envs');
-    const testAllEnvs = extractPowerShellStringArray(testAllText, 'Environments');
+    const sampleEnvs = extractPowerShellStringArray(testAllText, 'Environments');
+    const testAllEnvs = extractPowerShellStringArray(testAllText, 'ReleaseEnvironments');
     const buildAllEnvs = extractPowerShellStringArray(buildAllText, 'Environments');
     const outputNameByEnv = extractPowerShellHashtable(buildAllText, 'OutputNameByEnv');
     const hardwareByEnv = extractPowerShellHashtable(buildAllText, 'HardwareByEnv');
@@ -1038,20 +1067,31 @@ function main() {
     }
     validateNoDuplicates(`${rel(PLATFORMIO_PATH)} env sections`, allPlatformioEnvs, issues);
     validateSameSet('ENV_EXPECTATIONS coverage', Object.keys(ENV_EXPECTATIONS), firmwareEnvs, issues);
+    validateSameSet('Development targets', Object.keys(require('./idf/development.json')), SPECIAL_PURPOSE_ENVS, issues);
+    validateSameSet('Official release targets', official, releaseEnvs, issues);
 
     if (defaultEnvs.length === 0) {
         issues.push(`${rel(PLATFORMIO_PATH)}: [platformio] default_envs is empty`);
     }
     defaultEnvs.forEach((envName) => {
-        if (!firmwareEnvs.includes(envName)) {
+        if (!releaseEnvs.includes(envName)) {
             issues.push(`${rel(PLATFORMIO_PATH)}: default_envs references non-firmware environment '${envName}'`);
         }
     });
 
-    // 发布流水线脚本只覆盖出厂环境（不含开发/参考板）
-    validateNoDuplicates(`${rel(TEST_ALL_PATH)} default Environments`, testAllEnvs, issues);
+    // 日常抽测和全量归档分开校验。两种入口均不允许把专版或待验目标加入通用矩阵。
+    const { parseOptions } = require('./run-firmware-tests');
+    validateNoDuplicates(`${rel(TEST_ALL_PATH)} default Environments`, sampleEnvs, issues);
+    validateSameSet(`${rel(TEST_ALL_PATH)} default Environments`, sampleEnvs, parseOptions([]).environments, issues);
+    if (!sampleEnvs.length || sampleEnvs.length >= releaseEnvs.length || setDifference(sampleEnvs, releaseEnvs).length) {
+        issues.push(`${rel(TEST_ALL_PATH)}: default environments must be a nonempty subset of release targets`);
+    }
+    for (const flag of ['--all', '--archive-only']) {
+        validateSameSet(`run-firmware-tests.js ${flag}`, parseOptions([flag]).environments, releaseEnvs, issues);
+    }
+    validateNoDuplicates(`${rel(TEST_ALL_PATH)} ReleaseEnvironments`, testAllEnvs, issues);
     validateNoDuplicates(`${rel(BUILD_ALL_PATH)} default Environments`, buildAllEnvs, issues);
-    validateSameSet(`${rel(TEST_ALL_PATH)} default Environments`, testAllEnvs, releaseEnvs, issues);
+    validateSameSet(`${rel(TEST_ALL_PATH)} ReleaseEnvironments`, testAllEnvs, releaseEnvs, issues);
     validateSameSet(`${rel(BUILD_ALL_PATH)} default Environments`, buildAllEnvs, releaseEnvs, issues);
     validateMapCoverage(`${rel(BUILD_ALL_PATH)} OutputNameByEnv`, outputNameByEnv, releaseEnvs, issues);
     validateMapCoverage(`${rel(BUILD_ALL_PATH)} HardwareByEnv`, hardwareByEnv, releaseEnvs, issues);
@@ -1086,7 +1126,7 @@ function main() {
         process.exit(1);
     }
 
-    console.log(`FastBee build matrix OK: firmwareEnvs=${firmwareEnvs.length}, releaseEnvs=${releaseEnvs.length}, default=${defaultEnvs.join(',')}`);
+    console.log(`FastBee build matrix OK: firmwareEnvs=${firmwareEnvs.length}, releaseEnvs=${releaseEnvs.length}, default=${defaultEnvs.join(',')}, sample=${sampleEnvs.join(',')}`);
 }
 
 if (require.main === module) main();

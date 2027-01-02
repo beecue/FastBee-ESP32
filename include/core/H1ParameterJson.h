@@ -16,6 +16,7 @@ inline bool acceptsH1JsonField(const H1Parameter::Field& field, JsonVariantConst
         H1Parameter::accepts(field, value.as<double>());
 }
 void serializeH1Field(JsonObject object, const H1Parameter::Field& field);
-void serializeIoProviderFields(JsonObject descriptor, bool mcp);
+void serializeIoProviderFields(JsonObject descriptor, bool mcp,
+                               const H1Parameter::Field& address = H1Parameter::ioAddress);
 void serializePca9685Fields(JsonObject descriptor);
 }

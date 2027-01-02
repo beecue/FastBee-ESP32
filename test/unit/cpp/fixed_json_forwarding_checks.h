@@ -40,6 +40,16 @@ void compareSet(JsonDocument& expected, JsonDocument& actual,
 }
 
 inline void run() {
+#if !defined(ARDUINO_PARTITION_16MB) && \
+    ((defined(ARDUINO_PARTITION_4MB) && ARDUINO_PARTITION_4MB == 1) || \
+     (defined(ARDUINO_PARTITION_8MB) && ARDUINO_PARTITION_8MB == 1))
+    static_assert(FastBee::FixedJsonDetail::isSmallTemporary<int>);
+    static_assert(!FastBee::FixedJsonDetail::isSmallTemporary<int&>);
+    static_assert(!FastBee::FixedJsonDetail::isSmallTemporary<volatile unsigned>);
+    static_assert(!FastBee::FixedJsonDetail::isSmallTemporary<const char*>);
+    static_assert(!FastBee::FixedJsonDetail::isSmallTemporary<char>);
+    static_assert(!FastBee::FixedJsonDetail::isSmallTemporary<NoncopyableValue>);
+#endif
     bool reachedComplete = false, reachedFailure = false;
     for (unsigned limit = 0; limit < 128; ++limit) {
         FieldProbeAllocator previousAllocator(limit), actualAllocator(limit);
@@ -62,6 +72,17 @@ inline void run() {
         compareSet(expected, actual, "mutableNumber", mutableNumber);
         compareSet(expected, actual, "rvalueNumber", int32_t(-90001));
         compareSet(expected, actual, "boolean", false);
+        compareSet(expected, actual, "signedByte", int8_t(-127));
+        compareSet(expected, actual, "unsignedShort", uint16_t(65535));
+        compareSet(expected, actual, "unsignedMax", uint32_t(0xffffffffu));
+        compareSet(expected, actual, "fraction", -0.125f);
+        compareSet(expected, actual, "wide", uint64_t(1) << 52);
+        volatile unsigned changing = 43;
+        compareSet(expected, actual, "volatile", changing);
+        unsigned evaluations = 0;
+        const bool oldResult = FastBee::fixedJsonFieldForWrite(expected, "docValue").set(int32_t(-1));
+        const bool newResult = FastBee::setFixedJsonField(actual, "docValue", -int32_t(++evaluations));
+        assert(evaluations == 1 && oldResult == newResult);
         compareSet(expected, actual, "null", nullptr);
         static const char immutable[] = "long static text without decay";
         char mutableText[] = "mutable text must be copied before local storage changes";

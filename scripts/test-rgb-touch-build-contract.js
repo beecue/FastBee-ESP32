@@ -12,15 +12,14 @@
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
+const { identity } = require('./lib/firmware-identity');
+const { parseIni, resolveBuildFlagsFromIni } = require('./web-profile');
 
 const ROOT = path.resolve(__dirname, '..');
-const TOUCH_BUNDLE = path.join(ROOT, 'docs', 'device-test-configs', 'com8-com9-esp32s3-touch', 'config');
+const TOUCH_BUNDLE = path.join(ROOT, 'docs', 'examples', 'pending', 'waveshare-s3-touch', 'config');
 const CONTRACT_FILE = path.join(TOUCH_BUNDLE, '..', 'rgb-build-contract.json');
 const RGB_BACKEND_SOURCE = path.join(ROOT, 'src', 'screen', 'RgbDisplayBackend.cpp');
-const OPTIONAL_CANDIDATE_INI = path.join(ROOT, 'artifacts', 'platformio-screen-r1.ini');
-const OPTIONAL_BUILD_REPORTS = [
-    path.join(ROOT, 'artifacts', 'screen-r1-build.json')
-];
+const PLATFORMIO_INI = path.join(ROOT, 'platformio.ini');
 
 const EXPECTED = Object.freeze({
     backend: 'rgb',
@@ -28,7 +27,8 @@ const EXPECTED = Object.freeze({
     height: 480,
     bufferLines: 16,
     rgbFrequency: 12000000,
-    environment: 'esp32s3-F16R8-screen'
+    environment: 'esp32s3-F16R8',
+    boardProfile: 'screen'
 });
 
 function readJson(filePath) {
@@ -47,23 +47,38 @@ function findTouchDisplay(bundle) {
 }
 
 function parseCandidateIni(text) {
-    const section = text.match(/\[env:([^\]\r\n]+)\]/);
-    const flags = [...text.matchAll(/^\s*(-DFASTBEE_RGB_[A-Z_]+=-?\d+)\s*$/gm)]
-        .map((match) => match[1]);
+    const sections = parseIni(text);
+    const environments = [...sections.keys()].filter((name) => name.startsWith('env:'));
+    if (environments.length !== 1) throw new Error('Expected one RGB candidate environment');
+    const section = sections.get(environments[0]);
+    // Only the candidate's own build_flags can attest its explicit policy.
+    // In particular, build_unflags and a later revision of the base cannot.
+    const flags = (section.get('build_flags') || []).flatMap((line) => line.split(/[\s,]+/));
     const sdkLines = text.split(/\r?\n/)
         .map((line) => line.trim())
         .filter((line) => line && !line.startsWith(';'));
     return {
-        environment: section ? section[1].trim() : '',
+        environment: environments[0].slice(4),
         flags,
         sdkLines,
         text
     };
 }
 
+function requireMcpOnly(flags) {
+    for (const [macro, value] of [['FASTBEE_ENABLE_AI', 0], ['FASTBEE_ENABLE_MCP_CONFIG', 1]]) {
+        const expected = `-D${macro}=${value}`;
+        const override = new RegExp(`(?:^|-[DU]\\s*)${macro}\\b`);
+        if (!flags.includes(expected) || flags.some((flag) => flag !== expected && override.test(flag))) {
+            throw new Error(`RGB touch requires ${expected} without conflicting overrides`);
+        }
+    }
+}
+
 function candidateFromContract(contract) {
     return {
         environment: contract.environment,
+        boardProfile: contract.boardProfile,
         flags: [...contract.buildFlags],
         sdkLines: [
             ...contract.sdkConfig,
@@ -92,8 +107,9 @@ function validateTouchBuildContract({ bundle, candidateIni, build }) {
 
     const linesFlags = candidateIni.flags.filter((flag) => flag.startsWith('-DFASTBEE_RGB_BOUNCE_LINES='));
     const requireFlags = candidateIni.flags.filter((flag) => flag.startsWith('-DFASTBEE_RGB_REQUIRE_BOUNCE='));
-    if (candidateIni.environment !== EXPECTED.environment) {
-        fail(`candidate environment must be ${EXPECTED.environment}`);
+    const expected = identity(EXPECTED.environment, EXPECTED.boardProfile);
+    if (identity(candidateIni.environment, candidateIni.boardProfile).imageId !== expected.imageId) {
+        fail('candidate environment or RGB profile mismatch');
     }
     if (linesFlags.length !== 1 || linesFlags[0] !== `-DFASTBEE_RGB_BOUNCE_LINES=${EXPECTED.bufferLines}`) {
         fail('candidate ini must set exactly one 16-line FASTBEE_RGB_BOUNCE_LINES macro');
@@ -101,6 +117,7 @@ function validateTouchBuildContract({ bundle, candidateIni, build }) {
     if (requireFlags.length !== 1 || requireFlags[0] !== '-DFASTBEE_RGB_REQUIRE_BOUNCE=1') {
         fail('candidate ini must require the RGB bounce buffer');
     }
+    requireMcpOnly(candidateIni.flags);
     for (const required of [
         'CONFIG_SPIRAM_XIP_FROM_PSRAM=y',
         'CONFIG_SPIRAM_FETCH_INSTRUCTIONS=y',
@@ -118,7 +135,8 @@ function validateTouchBuildContract({ bundle, candidateIni, build }) {
     // bytes * two buffers.  Keep the expression visible so a changed geometry
     // cannot silently retain the old 30,720-byte contract.
     const expectedBounceBytes = EXPECTED.width * EXPECTED.bufferLines * 2 * 2;
-    if (build.environment !== EXPECTED.environment) fail('build report environment does not match candidate ini');
+    if (identity(build.environment, build.boardProfile).imageId !== expected.imageId)
+        fail('build report environment or board profile does not match candidate ini');
     if (build.exitCode !== 0) fail('build report must have exitCode=0');
     if (build.sourceStable !== true) fail('build report must prove sourceStable=true');
     if (build.sdkRecompiled !== false) fail('build report must prove sdkRecompiled=false');
@@ -156,56 +174,77 @@ function expectRejected(label, mutate, fixtures) {
     );
 }
 
+// Ordinary host checks have no selected build. Never mix a historical r7
+// overlay with an r1 report just because both exist in the ignored cache.
+function selectedCandidate(args) {
+    const options = args.filter((arg) => arg !== '--require-build-report');
+    // Preserve the original report selection for the standalone strict flag.
+    if (!options.length) return args.length ? 'screen-r1' : null;
+    const selection = options[0].match(/^--candidate=(screen-r[0-9]+)$/);
+    if (options.length !== 1 || !selection) throw new Error('Expected one --candidate=screen-r<N>');
+    return selection[1];
+}
+
 function main() {
+    const selected = selectedCandidate(process.argv.slice(2));
     const contract = readJson(CONTRACT_FILE);
+    const baseIni = readText(PLATFORMIO_INI);
+    requireMcpOnly(resolveBuildFlagsFromIni(baseIni, EXPECTED.environment).buildFlags);
     validateGenericDefaults(readText(RGB_BACKEND_SOURCE));
     const fixtures = {
         bundle: readJson(path.join(TOUCH_BUNDLE, 'peripherals.json')),
-        contract,
-        iniText: fs.existsSync(OPTIONAL_CANDIDATE_INI) ? readText(OPTIONAL_CANDIDATE_INI) : null,
-        build: null
+        candidateIni: candidateFromContract(contract),
+        build: {
+            environment: contract.environment,
+            boardProfile: contract.boardProfile,
+            exitCode: 0,
+            sourceStable: contract.sourceStable,
+            sdkRecompiled: contract.sdkRecompiled,
+            requestedBounceLines: contract.requestedBounceLines,
+            requestedBounceBytes: contract.requestedBounceBytes,
+            bounceRequired: contract.bounceRequired,
+            lcdRgbRestartInVsync: contract.lcdRgbRestartInVsync
+        }
     };
-    const contractCandidate = candidateFromContract(contract);
-    const contractBuild = {
-        environment: contract.environment,
-        exitCode: 0,
-        sourceStable: contract.sourceStable,
-        sdkRecompiled: contract.sdkRecompiled,
-        requestedBounceLines: contract.requestedBounceLines,
-        requestedBounceBytes: contract.requestedBounceBytes,
-        bounceRequired: contract.bounceRequired,
-        lcdRgbRestartInVsync: contract.lcdRgbRestartInVsync
-    };
-    fixtures.candidateIni = contractCandidate;
-    fixtures.build = contractBuild;
-    // The tracked contract is always checked. Generated candidate ini/report
-    // files are ignored build outputs, so validate them when present without
-    // making ordinary host tests depend on a previous local build.
-    const result = validateTouchBuildContract({
-        bundle: fixtures.bundle,
-        candidateIni: contractCandidate,
-        build: contractBuild
-    });
-    if (fixtures.iniText) {
-        validateTouchBuildContract({
-            bundle: fixtures.bundle,
-            candidateIni: parseCandidateIni(fixtures.iniText),
-            build: contractBuild
-        });
-    }
-    const reportPath = OPTIONAL_BUILD_REPORTS.find((filePath) => fs.existsSync(filePath));
-    if (reportPath) {
-        fixtures.build = readJson(reportPath);
-        validateTouchBuildContract({
-            bundle: fixtures.bundle,
-            candidateIni: contractCandidate,
-            build: fixtures.build
-        });
-    }
-    if (process.argv.includes('--require-build-report') && !reportPath) {
-        throw new Error('No generated RGB touch build report found; run a touch candidate build first');
+    const result = validateTouchBuildContract(fixtures);
+    if (selected) {
+        const text = readText(path.join(ROOT, 'artifacts', `platformio-${selected}.ini`));
+        const candidateIni = parseCandidateIni(text);
+        const build = readJson(path.join(ROOT, 'artifacts', `${selected}-build.json`));
+        assert.strictEqual(build.candidateId, selected, 'RGB report must match the selected candidate');
+        validateTouchBuildContract({ bundle: fixtures.bundle, candidateIni, build });
+        requireMcpOnly(resolveBuildFlagsFromIni(baseIni + '\n' + text, candidateIni.environment).buildFlags);
     }
 
+    // Reproduce the old overlay without reading historical artifacts on CI.
+    const overlay = `[env:${contract.legacyEnvironment}]
+build_flags =
+    -DFASTBEE_ENABLE_AI=0 -DFASTBEE_ENABLE_MCP_CONFIG=1`;
+    requireMcpOnly(parseCandidateIni(overlay).flags);
+    assert.throws(() => requireMcpOnly(parseCandidateIni(overlay.replace('AI=0', 'AI=1')).flags),
+        /FASTBEE_ENABLE_AI=0/);
+    assert.throws(() => requireMcpOnly(parseCandidateIni(overlay.replace('build_flags', 'build_unflags')).flags),
+        /FASTBEE_ENABLE_AI=0/);
+    assert.strictEqual(selectedCandidate([]), null);
+    assert.strictEqual(selectedCandidate(['--require-build-report']), 'screen-r1');
+    assert.strictEqual(selectedCandidate(['--candidate=screen-r7']), 'screen-r7');
+    assert.throws(() => selectedCandidate(['--candidate=screen-r1', '--candidate=screen-r7']));
+    expectRejected('local model enabled alongside the disabled flag', (broken) => {
+        broken.candidateIni.flags.push('-DFASTBEE_ENABLE_AI=1');
+    }, fixtures);
+    expectRejected('MCP bridge removed', (broken) => {
+        broken.candidateIni.flags = broken.candidateIni.flags.filter((flag) => flag !== '-DFASTBEE_ENABLE_MCP_CONFIG=1');
+    }, fixtures);
+    expectRejected('MCP bridge disabled after enable', (broken) => {
+        broken.candidateIni.flags.push('-DFASTBEE_ENABLE_MCP_CONFIG=0');
+    }, fixtures);
+    expectRejected('generic S3 image with no RGB profile', (broken) => {
+        broken.build.environment = EXPECTED.environment;
+        delete broken.build.boardProfile;
+    }, fixtures);
+    expectRejected('different RGB profile', (broken) => {
+        broken.candidateIni.boardProfile = 'osptek-touch-lcd-4-pro';
+    }, fixtures);
     expectRejected('32-line candidate', (broken) => {
         broken.candidateIni.flags = broken.candidateIni.flags.map((flag) =>
             flag.startsWith('-DFASTBEE_RGB_BOUNCE_LINES=') ? '-DFASTBEE_RGB_BOUNCE_LINES=32' : flag);
@@ -230,11 +269,8 @@ function main() {
         broken.bundle.peripherals.find((item) => item.type === 56).params.bufferLines = 32;
     }, fixtures);
 
-    const checked = [
-        'tracked contract',
-        fixtures.iniText ? 'local candidate ini' : null,
-        reportPath ? `build report ${path.basename(reportPath)}` : null
-    ].filter(Boolean).join(' + ');
+    const checked = selected ? `tracked contract + ${selected} ini and report`
+        : 'tracked contract + base flags, no generated build verified';
     console.log(`RGB touch build contract OK (${checked}): ${EXPECTED.width}x${EXPECTED.height}, ${EXPECTED.bufferLines} lines, ${result.expectedBounceBytes} bytes`);
 }
 

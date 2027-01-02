@@ -4,6 +4,9 @@
 #include "protocols/MQTTClient.h"
 #include "systems/ConfigStorage.h"
 #include "core/FastBeeFramework.h"
+#if FASTBEE_ENABLE_SCREEN_UI
+#include "core/RuntimeFeatureManager.h"
+#endif
 #include "core/PeriphExecManager.h"
 #include "network/NetworkManager.h"
 #include "network/OTAManager.h"
@@ -14,6 +17,7 @@
 #include <WiFiClientSecure.h>
 #include <cctype>
 #include <cmath>
+#include <cstdio>
 #include <esp_heap_caps.h>
 #include <freertos/task.h>
 #include <time.h>
@@ -24,7 +28,9 @@ extern const uint8_t x509_crt_bundle_end[] asm("_binary_x509_crt_bundle_end");
 class Guard {
     SemaphoreHandle_t mutex_;
 public:
-    explicit Guard(SemaphoreHandle_t m) : mutex_(m) { if (mutex_) xSemaphoreTakeRecursive(mutex_,portMAX_DELAY); }
+    explicit Guard(SemaphoreHandle_t m, TickType_t wait = portMAX_DELAY)
+        : mutex_(m && xSemaphoreTakeRecursive(m, wait) == pdTRUE ? m : nullptr) {}
+    explicit operator bool() const { return mutex_ != nullptr; }
     ~Guard() { if (mutex_) xSemaphoreGiveRecursive(mutex_); }
 };
 using FastBee::WeatherSchedule::Reason;
@@ -35,6 +41,14 @@ bool weatherNetworkConnected() {
     auto* fw=FastBeeFramework::getInstance();
     auto* network=fw ? static_cast<FBNetworkManager*>(fw->getNetworkManager()) : nullptr;
     return network && network->isNetworkConnected();
+}
+
+bool automaticWeatherEnabled() {
+#if FASTBEE_ENABLE_SCREEN_UI
+    return FastBee::RuntimeFeatureManager::instance().shouldEnable("screenPanel");
+#else
+    return false;
+#endif
 }
 
 bool otaBusy() {
@@ -73,60 +87,97 @@ public:
 };
 bool fetchWeather(JsonObjectConst source,JsonDocument& normalized,Reason& reason,Diagnostics& memory) {
     auto fail=[&](Reason value) { reason=value; return false; };
-    auto* fw=FastBeeFramework::getInstance();
-    auto* network=fw ? static_cast<FBNetworkManager*>(fw->getNetworkManager()) : nullptr;
-    const bool tlsPsram=FastBee::TlsMemory::usesPsram();
-    memory.sampledAtMs=millis(); memory.phase="worker_admission";
-    memory.workerFree=heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT);
-    memory.workerLargest=heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT);
-    memory.requiredFree=requiredFree(false,tlsPsram);
-    memory.requiredLargest=requiredLargest(false,tlsPsram);
-    reason=admission(network && network->isNetworkConnected(), time(nullptr)>=1577836800,
-        otaBusy(), memory.workerFree, memory.workerLargest,
-        network && network->getNetworkType()==NetworkType::NET_4G, false, tlsPsram);
-    if (reason!=Reason::None) { memory.phase="worker_blocked"; return false; }
-    // Fixed HTTPS endpoint: imported configuration can never redirect credentials.
+    if (!FastBee::RemoteResourceModel::supportedWeather(source)) return fail(Reason::Provider);
+    const bool open=source["provider"]=="open-meteo";
+    // Each leg independently admits TLS, closes the socket and frees its response.
+    auto request=[&](const String& url, JsonDocument& parsed) {
+        auto* fw=FastBeeFramework::getInstance();
+        auto* network=fw ? static_cast<FBNetworkManager*>(fw->getNetworkManager()) : nullptr;
+        const bool tlsPsram=FastBee::TlsMemory::usesPsram();
+        memory.sampledAtMs=millis(); memory.phase="worker_admission";
+        memory.workerFree=heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT);
+        memory.workerLargest=heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT);
+        memory.requiredFree=requiredFree(false,tlsPsram);
+        memory.requiredLargest=requiredLargest(false,tlsPsram);
+        reason=admission(network && network->isNetworkConnected(), time(nullptr)>=1577836800,
+            otaBusy(), memory.workerFree, memory.workerLargest,
+            network && network->getNetworkType()==NetworkType::NET_4G, false, tlsPsram);
+        if (reason!=Reason::None) { memory.phase="worker_blocked"; return false; }
+        WiFiClientSecure secure;
+        HTTPClient http;
+        {
+            const size_t caSize=x509_crt_bundle_end-x509_crt_bundle_start;
+            if (!caSize) return fail(Reason::TlsConfiguration);
+            secure.setCACertBundle(x509_crt_bundle_start,caSize);
+            secure.setHandshakeTimeout(10);
+        }
+        if (!http.begin(static_cast<NetworkClient&>(secure),url)) return fail(Reason::Transport);
+        http.setConnectTimeout(5000);
+        http.setTimeout(8000);
+        http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
+        http.setReuse(false);
+        http.addHeader("Accept","application/json");
+        const int status=http.GET();
+        memory.phase="request_completed"; memory.sampledAtMs=millis();
+        memory.requestFree=heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT);
+        memory.requestLargest=heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT);
+        if (status<=0) {
+            http.end(); return fail(Reason::Transport);
+        }
+        const Reason httpReason=status==401 || status==403 ? (open ? Reason::Provider : Reason::Authentication) :
+            status==429 ? Reason::RateLimit : status!=200 ? Reason::Provider : Reason::None;
+        if (status>=300 && status<400) {
+            reason=Reason::Provider;
+            http.end(); return false;
+        }
+        if (http.getSize()>static_cast<int>(FastBee::RemoteResourceModel::MAX_BODY)) { http.end(); return fail(Reason::Response); }
+        BoundedResponse response;
+        const int received=http.writeToStream(&response);
+        http.end();
+        if (received<0 || response.exceeded || !response.body.length()) return fail(Reason::Response);
+        auto e=deserializeJson(parsed,response.body.c_str(), response.body.length(),DeserializationOption::NestingLimit(12));
+        if (e) return fail(httpReason==Reason::None ? Reason::Response : httpReason);
+        reason=open ? Reason::None : FastBee::RemoteResourceModel::providerFailure(parsed.as<JsonVariantConst>());
+        if (reason!=Reason::None) return false;
+        if (httpReason!=Reason::None) return fail(httpReason);
+        return true;
+    };
+    JsonDocument parsed;
+    const char* location=source["location"] | "";
+    if (!*location) return fail(Reason::Location);
+    if (open) {
+        String city="北京";
+        String coordinates="latitude=39.9075&longitude=116.3972";
+        if (strcmp(location,"北京") && strcmp(location,"北京市") && strcasecmp(location,"beijing")) {
+            const char* key=source["apiKey"] | "";
+            if (*key && strstr(location,key)) return fail(Reason::Location);
+            JsonDocument geo;
+            String search="https://geocoding-api.open-meteo.com/v1/search?name=";
+            search+=escaped(location);
+            search+="&count=1&language=zh&format=json";
+            if (!request(search,geo)) return false;
+            const auto result=geo["results"][0].as<JsonObjectConst>();
+            if (!geo["error"].isNull() || !result["latitude"].is<double>() || !result["longitude"].is<double>() ||
+                !FastBee::RemoteResourceModel::boundedText(result["name"],80,true)) return fail(Reason::Location);
+            const double lat=result["latitude"].as<double>(), lon=result["longitude"].as<double>();
+            if (!std::isfinite(lat) || !std::isfinite(lon) || std::abs(lat)>90 || std::abs(lon)>180)
+                return fail(Reason::Location);
+            city=result["name"].as<const char*>();
+            coordinates=String("latitude=")+String(lat,5)+"&longitude="+String(lon,5);
+        }
+        String url="https://api.open-meteo.com/v1/forecast?";
+        url+=coordinates;
+        url+="&current=temperature_2m,weather_code,is_day,relative_humidity_2m&timeformat=unixtime&temperature_unit=celsius";
+        if (!request(url,parsed)) return false;
+        if (!FastBee::RemoteResourceModel::parseOpenMeteo(parsed.as<JsonVariantConst>(),city.c_str(),
+                time(nullptr),normalized.to<JsonObject>()) || normalized.overflowed()) return fail(Reason::Response);
+        return true;
+    }
+    // Only the fixed Seniverse endpoint can receive its stored API key.
     String url="https://api.seniverse.com/v3/weather/now.json";
     url+="?key="+escaped(source["apiKey"] | "");
-    url+="&location="+escaped(source["location"] | "beijing")+"&language=zh-Hans&unit=c";
-    WiFiClientSecure secure;
-    HTTPClient http;
-    {
-        const size_t caSize=x509_crt_bundle_end-x509_crt_bundle_start;
-        if (!caSize) return fail(Reason::TlsConfiguration);
-        secure.setCACertBundle(x509_crt_bundle_start,caSize);
-        secure.setHandshakeTimeout(10);
-    }
-    if (!http.begin(static_cast<NetworkClient&>(secure),url)) return fail(Reason::Transport);
-    http.setConnectTimeout(5000);
-    http.setTimeout(8000);
-    http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
-    http.setReuse(false);
-    http.addHeader("Accept","application/json");
-    const int status=http.GET();
-    memory.phase="request_completed"; memory.sampledAtMs=millis();
-    memory.requestFree=heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT);
-    memory.requestLargest=heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT);
-    if (status<=0) {
-        http.end(); return fail(Reason::Transport);
-    }
-    const Reason httpReason=status==401 || status==403 ? Reason::Authentication :
-        status==429 ? Reason::RateLimit : status!=200 ? Reason::Provider : Reason::None;
-    if (status>=300 && status<400) {
-        reason=Reason::Provider;
-        http.end(); return false;
-    }
-    if (http.getSize()>static_cast<int>(FastBee::RemoteResourceModel::MAX_BODY)) { http.end(); return fail(Reason::Response); }
-    BoundedResponse response;
-    const int received=http.writeToStream(&response);
-    http.end();
-    if (received<0 || response.exceeded || !response.body.length()) return fail(Reason::Response);
-    JsonDocument parsed;
-    auto e=deserializeJson(parsed,response.body.c_str(), response.body.length(),DeserializationOption::NestingLimit(12));
-    if (e) return fail(httpReason==Reason::None ? Reason::Response : httpReason);
-    reason=FastBee::RemoteResourceModel::providerFailure(parsed.as<JsonVariantConst>());
-    if (reason!=Reason::None) return false;
-    if (httpReason!=Reason::None) return fail(httpReason);
+    url+="&location="+escaped(location)+"&language=zh-Hans&unit=c";
+    if (!request(url,parsed)) return false;
     std::string parseError;
     bool ok=FastBee::RemoteResourceModel::parseWeather(source,parsed.as<JsonVariantConst>(),normalized.to<JsonObject>(),parseError);
     reason=ok ? Reason::None : Reason::Response; return ok;
@@ -141,6 +192,7 @@ bool RemoteResourceManager::initialize() {
     if (!mutex_) return false;
     Guard lock(mutex_);
     if (activeExternalCommits_) return false;
+    weatherReady_ = false;
     JsonDocument all;
     if (!ConfigStorage::getInstance().loadJSONConfig("/config/protocol.json",all)) return false;
     weatherRevision_ = all["screenWeatherRevision"] | 1U;
@@ -163,14 +215,21 @@ bool RemoteResourceManager::initialize() {
         if (topic.length() && retiredTopics_.size() < 8 &&
             std::find(retiredTopics_.begin(),retiredTopics_.end(),topic)==retiredTopics_.end()) retiredTopics_.push_back(topic);
     }
+    const bool noSource = !all["weatherSources"].size();
     if (!migrated && !(weatherMigration_["required"] | false)) {
-        all["remoteChannels"] = sources["remoteChannels"]; all["weatherSources"] = sources["weatherSources"];
+        all["remoteChannels"] = sources["remoteChannels"];
+        // A blank installation follows the screen switch. Never persist its
+        // transient default as an explicitly enabled or disabled weather feed.
+        if (noSource) all["weatherSources"].to<JsonArray>();
+        else all["weatherSources"] = sources["weatherSources"];
         all["screenWeatherVersion"] = 1; all["screenWeatherRevision"] = weatherRevision_;
         all["screenWeatherMigration"] = weatherMigration_;
         if (!ConfigStorage::getInstance().saveJSONConfig("/config/protocol.json",all)) return false;
-    } else if (migrated && all["screenWeatherMigration"].is<JsonObjectConst>()) {
+    } else if (migrated && !(weatherMigration_["required"] | false) && all["screenWeatherMigration"].is<JsonObjectConst>()) {
         weatherMigration_.set(all["screenWeatherMigration"]);
     }
+    automaticScreenWeather_ = noSource && !(weatherMigration_["required"] | false);
+    if (automaticScreenWeather_) sources["weatherSources"][0]["enabled"] = automaticWeatherEnabled();
     std::string error;
     if (!RemoteResourceModel::validate(sources.as<JsonVariantConst>(),error)) return false;
     applyConfig(sources.as<JsonVariantConst>());
@@ -181,6 +240,7 @@ void RemoteResourceManager::getScreenWeather(JsonObject out) {
     Guard lock(mutex_);
     const auto source = config_["weatherSources"][0].as<JsonObjectConst>();
     out["revision"] = weatherRevision_; out["id"] = source["id"] | "local";
+    out["provider"] = source["provider"] | "open-meteo";
     out["enabled"] = source["enabled"] | false; out["location"] = source["location"] | "beijing";
     out["intervalSeconds"] = source["intervalSeconds"] | 1800U;
     out["hasApiKey"] = strlen(source["apiKey"] | "") != 0;
@@ -233,7 +293,10 @@ bool RemoteResourceManager::saveScreenWeather(JsonVariantConst submitted, String
 void RemoteResourceManager::applyConfig(JsonVariantConst config) {
     // A repeated form save must not reset freshness, manual rate limits or a
     // request already in flight when the source settings have not changed.
-    if (config_.as<JsonVariantConst>() == config) return;
+    if (config_.as<JsonVariantConst>() == config) {
+        weatherReady_ = !config_.overflowed();
+        return;
+    }
 #if FASTBEE_ENABLE_PERIPH_EXEC
     for (const char* collection : {"remoteChannels", "weatherSources"}) {
         for (JsonObjectConst previous : config_[collection].as<JsonArrayConst>()) {
@@ -263,6 +326,7 @@ void RemoteResourceManager::applyConfig(JsonVariantConst config) {
         s.sourceRevision=RemoteResourceModel::sourceRevision(w).c_str();
         weather_.push_back(std::move(s));
     }
+    weatherReady_ = !config_.overflowed();
 }
 
 void RemoteResourceManager::redact(JsonObject config) {
@@ -324,6 +388,14 @@ void RemoteResourceManager::getConfig(JsonObject out) {
     out["capabilities"]["weatherTestMinIntervalSeconds"]=300;
 }
 
+void RemoteResourceManager::getConfigPlain(JsonObject out) {
+    Guard lock(mutex_);
+    out["remoteChannels"]=config_["remoteChannels"];
+    out["weatherSources"]=config_["weatherSources"];
+    if (!out["remoteChannels"].is<JsonArray>()) out["remoteChannels"].to<JsonArray>();
+    if (!out["weatherSources"].is<JsonArray>()) out["weatherSources"].to<JsonArray>();
+}
+
 bool RemoteResourceManager::saveConfig(JsonVariantConst submitted,String& error) {
     if (!mutex_) { error="Remote resources not initialized"; return false; }
     Guard lock(mutex_);
@@ -348,6 +420,7 @@ bool RemoteResourceManager::saveConfig(JsonVariantConst submitted,String& error)
     all["weatherSources"]=next["weatherSources"];
     if (!ConfigStorage::getInstance().saveJSONConfig("/config/protocol.json",all)) { error="Cannot save remote resources"; return false; }
     ++weatherRevision_;
+    automaticScreenWeather_ = false;
     applyConfig(next.as<JsonVariantConst>());
     error=""; return true;
 }
@@ -361,9 +434,15 @@ void RemoteResourceManager::appendChoices(JsonArray sources,JsonArray controls) 
     Guard lock(mutex_);
     (void)controls;
     for (JsonObjectConst w:config_["weatherSources"].as<JsonArrayConst>()) {
-        if (!(w["enabled"] | false)) continue;
+        if (!RemoteResourceModel::identifier(w["id"] | "") || !w["enabled"].is<bool>()) continue;
         String ref=String("weather.")+(w["id"] | "");
         JsonObject group=sources.add<JsonObject>(); group["id"]=ref; group["sourceRef"]=ref; group["label"]=w["label"]; group["type"]="weather"; group["group"]="weather";
+        if (!(w["enabled"] | false)) {
+            group["available"]=false;
+            group["unavailable"]=true;
+            group["error"]="天气未启用";
+            continue;
+        }
         for (auto field:{"temperature"}) {
             JsonObject s=sources.add<JsonObject>(); s["id"]=ref+"."+field; s["sourceRef"]=ref+"."+field;
             s["label"]=String(w["label"] | "")+" "+field; s["type"]="number"; s["unit"]=!strcmp(field,"temperature") ? "°C":"%"; s["group"]="weather";
@@ -381,7 +460,14 @@ bool RemoteResourceManager::getValue(const String& ref,JsonObject out) {
         for (JsonObjectConst w:config_["weatherSources"].as<JsonArrayConst>()) if (s.id==w["id"].as<String>()) { cfg=w; break; }
         out["sourceRef"]=ref; out["updatedMs"]=s.updatedMs; out["error"]=s.error;
         out["reason"]=code(s.reason);
-        out["quality"]=!s.known ? "unknown" : now-s.updatedMs>(cfg["staleAfterSeconds"] | 7200U)*1000U ? "stale" : "good";
+        const bool available=weatherReady_ && s.known && s.reason==Reason::None && !s.failures && !s.error.length();
+        const bool stale=now-s.updatedMs>(cfg["staleAfterSeconds"] | 3600U)*1000U;
+        out["quality"]=!available ? "unknown" : stale ? "stale" : "good";
+        // Diagnostics keep the previous preview. Cards only show current data.
+        if (!available || stale) {
+            out.remove("weather"); out.remove("value"); out.remove("unit");
+            return ref==base || ref==base+".temperature" || ref==base+".humidity";
+        }
         if (ref==base) {
             out["weather"]=s.value.as<JsonVariantConst>();
             out["unit"]=s.value["unit"];
@@ -480,6 +566,57 @@ bool RemoteResourceManager::getWeatherTestStatus(const String& id,JsonObject out
     return false;
 }
 
+void RemoteResourceManager::describeCurrentWeather(char* out, size_t capacity) {
+    if (!out || !capacity) return;
+    // Never show a partial place name, temperature or UTF-8 character.
+    const auto reply = [out, capacity](const char* text) {
+        const size_t bytes = strlen(text);
+        if (bytes < capacity) memcpy(out, text, bytes + 1);
+        else out[0] = '\0';
+    };
+    if (!mutex_) return reply("天气服务尚未就绪");
+    Guard lock(mutex_, 0);
+    if (!lock) return reply("天气服务正忙，请稍后再试");
+    if (!weatherReady_) return reply("天气服务尚未就绪");
+    const auto sources = config_.as<JsonObjectConst>()["weatherSources"].as<JsonArrayConst>();
+    const auto source = sources[0].as<JsonObjectConst>();
+    const char* key = source["apiKey"] | "";
+    if (sources.size() != 1 || weather_.size() != 1 || !(source["enabled"] | false) ||
+        !RemoteResourceModel::supportedWeather(source) || !*(source["location"] | "") ||
+        (weatherMigration_.as<JsonObjectConst>()["required"] | false))
+        return reply("请在「设备屏幕」的「天气配置」中设置城市并启用天气");
+    if (source["provider"] == "seniverse" && !*key) return reply("请设置心知天气密钥或切换到免费天气");
+
+    const auto& state = weather_.front();
+    if (!state.id.length() || strcmp(state.id.c_str(), source["id"] | "") || !state.sourceRevision.length())
+        return reply("天气配置已变化，请稍后再试");
+    if (state.reason != Reason::None) return reply(WeatherSchedule::message(state.reason));
+    if (state.error.length() || state.failures) return reply("天气更新失败，请稍后再试");
+    if (!state.known) return reply("尚未获取天气，请稍后再试");
+    const uint32_t validSeconds = source["staleAfterSeconds"] | 3600U;
+    if (validSeconds < 300 || validSeconds > 604800 || millis() - state.updatedMs > validSeconds * 1000U)
+        return reply("天气数据已过期，请等待更新");
+
+    const auto value = state.value.as<JsonObjectConst>();
+    const char* city = value["city"] | "";
+    const char* description = value["description"] | "";
+    const auto safeText = [key](const char* text) {
+        if (!*text || strlen(text) > 80 || (*key && strstr(text, key))) return false;
+        for (auto p = text; *p; ++p)
+            if (static_cast<unsigned char>(*p) < 32 || *p == 127) return false;
+        return true;
+    };
+    const double temperature = value["temperature"].as<double>();
+    if (state.value.overflowed() || !safeText(city) || !safeText(description) ||
+        value["unit"] != "°C" || !value["temperature"].is<double>() ||
+        !std::isfinite(temperature) || temperature < -100 || temperature > 100)
+        return reply("天气数据不完整，请等待更新");
+    const int length = temperature == static_cast<int>(temperature)
+        ? snprintf(out, capacity, "%s，%s，气温%d摄氏度", city, description, static_cast<int>(temperature))
+        : snprintf(out, capacity, "%s，%s，气温%.1f摄氏度", city, description, temperature);
+    if (length < 0 || static_cast<size_t>(length) >= capacity) out[0] = '\0';
+}
+
 void RemoteResourceManager::tick() {
     if (!mutex_) return;
     (void)FastBee::TlsMemory::ensureAllocator();
@@ -487,6 +624,19 @@ void RemoteResourceManager::tick() {
     auto* fw=FastBeeFramework::getInstance();
     auto* network=fw ? static_cast<FBNetworkManager*>(fw->getNetworkManager()) : nullptr;
     Guard lock(mutex_);
+    if (!weatherReady_) return;
+    if (automaticScreenWeather_) {
+        const bool enabled = automaticWeatherEnabled();
+        if (enabled != (config_["weatherSources"][0]["enabled"] | false)) {
+            if (activeExternalCommits_) return;
+            JsonDocument next;
+            if (!next.set(config_.as<JsonVariantConst>())) return;
+            next["weatherSources"][0]["enabled"] = enabled;
+            if (next.overflowed()) return;
+            applyConfig(next.as<JsonVariantConst>());
+        }
+        if (!enabled) return;
+    }
     if (workerActive_ || weather_.empty()) return;
     const uint32_t now=millis();
     // Check prerequisites before allocating the worker/TLS buffers. Blocked sources
@@ -579,8 +729,10 @@ void RemoteResourceManager::collectWeather() {
         s.memory=memory;
         uint32_t now=millis();
         uint32_t interval=(source["intervalSeconds"] | 1800U)*1000U;
+        if (ok && !s.value.set(parsed.as<JsonVariantConst>())) {
+            s.known=false; ok=false; reason=Reason::Memory;
+        }
         if (ok) {
-            s.value.set(parsed.as<JsonVariantConst>());
             s.updatedMs=now; s.known=true; s.error=""; s.reason=Reason::None;
             observed=true; sampledAt=now;
             s.failures=0;
@@ -594,6 +746,13 @@ void RemoteResourceManager::collectWeather() {
         break;
     }
     }
+#if defined(ARDUINO_ARCH_ESP32) && FASTBEE_RGB_SCAN_TELEMETRY == 1
+    if (source["provider"]=="open-meteo") {
+        if (observed) Serial.printf("[WEATHER] source=open-meteo ok=1 temp10=%d code=%d\n",
+            static_cast<int>(std::lround(parsed["temperature"].as<double>()*10)),parsed["weatherCode"].as<int>());
+        else Serial.printf("[WEATHER] source=open-meteo ok=0 reason=%u\n",static_cast<unsigned>(reason));
+    }
+#endif
 #if FASTBEE_ENABLE_PERIPH_EXEC
     const String sourceRevision=
         RemoteResourceModel::sourceRevision(source.as<JsonObjectConst>()).c_str();

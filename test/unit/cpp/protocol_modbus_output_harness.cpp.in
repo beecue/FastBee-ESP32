@@ -210,8 +210,8 @@ int main(int argc,char** argv) {
             if(mqtt.available)assert(mqtt.topic=="devices/7/set" && mqtt.data=="payload");
         } else if(scenario=="slave" || scenario=="slave_failure") {
             bus.mode=MODBUS_SLAVE;bus.slaveAccepted=scenario=="slave";
-            assert(protocol.sendData(ProtocolType::MODBUS,"12","00342")==bus.slaveAccepted);
-            assert(bus.slaveWrites==1 && bus.slaveRegister==12 && bus.slaveData=="00342");
+            assert(!protocol.sendData(ProtocolType::MODBUS,"12","00342"));
+            assert(!bus.slaveWrites);
         } else {
             assert(scenario=="unknown");
             assert(!protocol.sendData(static_cast<ProtocolType>(255),"7:12","1"));

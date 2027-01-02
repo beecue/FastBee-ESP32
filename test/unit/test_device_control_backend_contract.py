@@ -43,6 +43,8 @@ class DeviceControlBackendContractTests(unittest.TestCase):
         self.assertLess(auth, gate)
         self.assertLess(gate, manager)
         self.assertIn("Device control disabled by runtime feature config", controls)
+        self.assertIn('getParamBool(request, "catalog", false)', controls)
+        self.assertIn("!catalogOnly &&", controls)
         # A single occurrence in the entire route implementation proves the
         # feature gate was not copied into CRUD, rule execution, or event APIs.
         self.assertEqual(1, ROUTE.count('shouldEnable("deviceControl")'))
@@ -111,6 +113,15 @@ class DeviceControlBackendContractTests(unittest.TestCase):
         self.assertIn("stream allocation failed", controls)
         for group in ("gpio", "modbus", "system", "script", "sensor", "other"):
             self.assertIn(f'\\"{group}\\":[]', degraded)
+
+
+class DeviceListOrderingTests(unittest.TestCase):
+    def test_bounded_lists_use_stable_insertion_sort(self):
+        for relative in ("src/network/handlers/PeripheralRouteHandler.cpp",
+                         "src/network/handlers/PeriphExecRouteHandler.cpp"):
+            source = (ROOT / relative).read_text(encoding="utf-8")
+            self.assertNotIn("std::sort", source, relative)
+            self.assertIn("std::iter_swap", source, relative)
 
 
 if __name__ == "__main__":

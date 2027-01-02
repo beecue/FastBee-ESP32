@@ -1,0 +1,41 @@
+// S3 C0 link-only fixture. No startup call, SDK registration, buffer access or device operation.
+#include <esp_wifi.h>
+#include <type_traits>
+#include "WifiCsiSession.h"
+
+#if !CONFIG_IDF_TARGET_ESP32S3 || !CONFIG_SOC_WIFI_CSI_SUPPORT || !CONFIG_ESP_WIFI_CSI_ENABLED
+#error "C0 requires the existing S3 CSI-capable SDK configuration"
+#endif
+
+static_assert(std::is_same<decltype(&esp_wifi_set_csi_rx_cb), esp_err_t (*)(wifi_csi_cb_t, void*)>::value);
+static_assert(std::is_same<decltype(&esp_wifi_set_csi_config), esp_err_t (*)(const wifi_csi_config_t*)>::value);
+static_assert(std::is_same<decltype(&esp_wifi_set_csi), esp_err_t (*)(bool)>::value);
+
+struct Hooks {
+    bool (*attach)(uint32_t);
+    bool (*disable)();
+    bool (*detach)();
+    bool (*drained)();
+    void (*release)();
+};
+
+using Session = FastBee::Lab::WifiCsiSession<Hooks>;
+static_assert(sizeof(Hooks) == 20 && sizeof(Session) == 48 && sizeof(Session::Summary) == 24);
+
+// One externally rooted symbol keeps all tested paths live under --gc-sections.
+// Storage is caller-owned. Do not count the tester's ABI as a device allocation.
+extern "C" bool fastbee_c0_probe(Session& session, const Session::Admission& admission,
+                                 Session::Summary& result, bool& confirmed, unsigned action,
+                                 uint32_t now, uint32_t id, uint32_t value, uint16_t bytes,
+                                 bool hasBuffer, bool invalidPrefix) {
+    switch (action) {
+        case 0: return session.start(now, bytes, admission, confirmed);
+        case 1: session.observe(id, now, value, bytes, hasBuffer, invalidPrefix); break;
+        case 2: session.drop(id, now, value); break;
+        case 3: return session.poll(now, admission, result);
+        case 4: return session.stop();
+        case 5: return result.meets(id, value, bytes);
+        default: return false;
+    }
+    return session.idle();
+}

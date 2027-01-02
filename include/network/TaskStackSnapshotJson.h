@@ -14,7 +14,11 @@ inline void writeTaskStackSnapshotJson(JsonObject data, const TaskStackSnapshot&
     FastBee::setFixedJsonField(data, "stackUnit", "bytes");
     FastBee::setFixedJsonField(data, "nameStatus", "unavailable");
     FastBee::setFixedJsonField(data, "permanentOwnerScope", "sdk-idle-timer-and-observed-ipc-only");
+#if defined(FB_IDF_IPC_CREATION)
+    FastBee::setFixedJsonField(data, "permanentOwnerBasis", "idle-timer-handle-equality;ipc-creation-handle-equality-same-boot");
+#else
     FastBee::setFixedJsonField(data, "permanentOwnerBasis", "idle-timer-handle-equality;ipc-current-task-creation-number-same-boot");
+#endif
     JsonObject ipc = data["ipcAttribution"].to<JsonObject>();
     FastBee::setFixedJsonField(ipc, "status", sample.ipcAttribution.status == IpcOwnerStatus::Observed ? "observed" : "unknown");
     FastBee::setFixedJsonField(ipc, "reason", ipcOwnerReason(sample.ipcAttribution.status));

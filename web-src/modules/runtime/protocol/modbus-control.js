@@ -96,19 +96,15 @@
             if (pidAutoEl) pidAutoEl.checked = false;
             this._coilAutoRefreshErrors = 0;
             this._pidAutoRefreshErrors = 0;
-            if (this._activeDeviceIdx >= 0) {
-                var cacheKey = 'dev_' + this._activeDeviceIdx;
-                if (this._coilStates.length > 0) this._deviceCoilCache[cacheKey] = this._coilStates.slice();
-                if (this._pwmStates.length > 0) this._devicePwmCache[cacheKey] = this._pwmStates.slice();
-                if (this._pidValues && Object.keys(this._pidValues).length > 0) {
-                    this._devicePidCache[cacheKey] = JSON.parse(JSON.stringify(this._pidValues));
-                }
+            var previous = this._modbusDevices[this._activeDeviceIdx];
+            if (previous && previous.deviceType === 'relay' && this._coilStates.length &&
+                this._coilStates.every(value => typeof value === 'boolean')) {
+                this._deviceCoilCache['dev_' + this._activeDeviceIdx] = this._coilStates.slice();
             }
             this._activeDeviceIdx = idx;
             this._modbusCtrlGeneration = (this._modbusCtrlGeneration || 0) + 1;
             if (this._protocolMotorSyncTimer) clearTimeout(this._protocolMotorSyncTimer);
             this._protocolMotorAcknowledged = '';
-            this._protocolMotorReport(null);
             localStorage.setItem('modbus_active_device', String(idx));
             var dev = this._modbusDevices[idx];
             var type = dev.deviceType || 'relay';
@@ -132,23 +128,11 @@
             this._updateDelayChannelSelect();
             var newCacheKey = 'dev_' + idx;
             if (type === 'pwm') {
-                if (this._devicePwmCache[newCacheKey]) {
-                    this._pwmStates = this._devicePwmCache[newCacheKey].slice();
-                    this._renderPwmGrid();
-                } else {
-                    this._pwmStates = [];
-                    this._renderPwmGrid(!deviceOffline);
-                    if (!deviceOffline) this.refreshPwmStatus();
-                }
+                this._pwmStates = [];
+                this._renderPwmGrid(!deviceOffline);
             } else if (type === 'pid') {
-                if (this._devicePidCache[newCacheKey]) {
-                    this._pidValues = JSON.parse(JSON.stringify(this._devicePidCache[newCacheKey]));
-                    this._renderPidGrid();
-                } else {
-                    this._pidValues = {};
-                    this._renderPidGrid(!deviceOffline);
-                    if (!deviceOffline) this.refreshPidStatus();
-                }
+                this._pidValues = {};
+                this._renderPidGrid(!deviceOffline);
             } else if (type === 'motor') {
                 ['speed', 'pulse'].forEach(function(param) {
                     var input = document.getElementById('modbus-ctrl-motor-' + param);
@@ -158,7 +142,7 @@
                 });
                 this._applyProtocolMotorState({ parametersKnown: false, lastAcknowledgedAction: '' });
             } else {
-                if (this._deviceCoilCache[newCacheKey]) {
+                if (!deviceOffline && this._deviceCoilCache[newCacheKey]) {
                     this._coilStates = this._deviceCoilCache[newCacheKey].slice();
                     this._renderCoilGrid();
                 } else {
@@ -168,6 +152,8 @@
                 }
             }
             AppState.showModal(modal);
+            if (type === 'pwm' && !deviceOffline) this.refreshPwmStatus();
+            if (type === 'pid' && !deviceOffline) this.refreshPidStatus();
             if (type === 'motor' && !deviceOffline) this._startProtocolMotorSync();
             if (deviceOffline) {
                 this._setCtrlModalOffline(true, '设备离线，当前控制不可操作');
@@ -221,6 +207,66 @@
             }
         },
 
+        // Esc 可直接隐藏弹窗，同一索引也可能已换成另一台设备。
+        _registerViewCurrent(type) {
+            const index = this._activeDeviceIdx;
+            const device = this._modbusDevices?.[index];
+            const generation = this._modbusCtrlGeneration;
+            const modal = document.getElementById('modbus-device-ctrl-modal');
+            return () => device?.deviceType === type && device.enabled !== false &&
+                index === this._activeDeviceIdx && this._modbusDevices?.[index] === device &&
+                generation === this._modbusCtrlGeneration && (!this.currentPage || this.currentPage === 'protocol') &&
+                modal?.isConnected && modal.style.display !== 'none';
+        },
+
+        // PWM 与 PID 共用一次性寄存器读取。每次打开重新读取，不把缓存当成当前状态。
+        async _readControlRegisters(type, p, startAddress, quantity, apply) {
+            const current = this._registerViewCurrent(type);
+            if (!current()) return;
+            const request = {};
+            this._modbusRegisterRead = request;
+            const isPid = type === 'pid';
+            const max = isPid ? 65535 : p.maxValue;
+            const limit = 32; // MODBUS_ONESHOT_BUFFER_SIZE
+            let res;
+            if (Number.isInteger(quantity) && quantity > 0 && quantity <= limit &&
+                Number.isInteger(startAddress) && startAddress >= 0 && startAddress + quantity <= 65536) {
+                try {
+                    // Fresh 仍会合并同 URL 的在途请求，仅在本次弹窗内复用。
+                    const get = typeof apiGetSilentFresh === 'function' ? apiGetSilentFresh : apiGetSilent;
+                    res = await get('/api/modbus/register/read', {
+                        slaveAddress: p.slaveAddress, startAddress, quantity, functionCode: 3,
+                        _t: this._modbusCtrlGeneration
+                    });
+                } catch {
+                    // 请求失败与不完整响应都回到未知状态。
+                }
+            }
+            if (!current() || request !== this._modbusRegisterRead) return;
+            const values = res?.data?.values;
+            if (res?.success === true && Array.isArray(values) && values.length === quantity &&
+                (res.data.count === undefined || res.data.count === quantity) &&
+                (res.data.startAddress === undefined || res.data.startAddress === startAddress) &&
+                values.every(v => Number.isInteger(v) && v >= 0 && v <= max)) {
+                this._markCtrlModalOnline();
+                if (isPid) this._pidAutoRefreshErrors = 0;
+                apply(values);
+            } else {
+                if (isPid) {
+                    this._pidAutoRefreshErrors++;
+                    this._stopPidAutoRefreshOnErrors();
+                    this._pidValues = {};
+                    this._renderPidGrid();
+                } else {
+                    this._pwmStates = [];
+                    this._renderPwmGrid();
+                }
+                this._setCtrlModalOffline(true, isPid && quantity > limit
+                    ? 'PID 寄存器地址跨度过大 (>' + limit + ')' : res?.error || '设备离线，当前控制不可操作');
+            }
+            if (res?.debug) this._appendDebugLog(res.debug, isPid ? 'PID Read' : 'ReadRegs FC03');
+        },
+
         // ========== PWM 控制 ==========
 
         _getPwmParams() {
@@ -246,7 +292,12 @@
                 return;
             }
             for (var i = 0; i < p.channelCount; i++) {
-                var val = i < this._pwmStates.length ? this._pwmStates[i] : 0;
+                var val = this._pwmStates[i];
+                if (!Number.isInteger(val)) {
+                    html += '<div class="pwm-card"><div class="pwm-ch">CH' + i + '</div>'
+                        + '<span class="pwm-pct">--</span></div>';
+                    continue;
+                }
                 var pct = p.maxValue > 0 ? Math.round(val / p.maxValue * 100) : 0;
                 html += '<div class="pwm-card">'
                     + '<div class="pwm-ch">CH' + i + '</div>'
@@ -259,51 +310,35 @@
             grid.innerHTML = html;
         },
 
-        async refreshPwmStatus() {
+        refreshPwmStatus() {
             var p = this._getPwmParams();
-            try {
-                var res = await apiGetSilent('/api/modbus/register/read', {
-                    slaveAddress: p.slaveAddress, startAddress: p.regBase,
-                    quantity: p.channelCount, functionCode: 3
-                });
-                if (res && res.success && res.data && res.data.values) {
-                    this._markCtrlModalOnline();
-                    this._pwmStates = res.data.values;
-                    var cacheKey = 'dev_' + this._activeDeviceIdx;
-                    this._devicePwmCache[cacheKey] = this._pwmStates.slice();
-                    this._renderPwmGrid();
-                    this._appendDebugLog(res.debug, 'ReadRegs FC03');
-                } else if (res && !res.success) {
-                    this._setCtrlModalOffline(true, res.error || '设备离线，当前控制不可操作');
-                }
-            } catch (e) {
-                if (this._pwmStates.length === 0) {
-                    var p2 = this._getPwmParams();
-                    this._pwmStates = new Array(p2.channelCount).fill(0);
-                }
+            return this._readControlRegisters('pwm', p, p.regBase, p.channelCount, values => {
+                this._pwmStates = values.slice();
                 this._renderPwmGrid();
-                this._setCtrlModalOffline(true, '设备离线，当前控制不可操作');
-            }
+            });
         },
 
         async setPwmChannel(ch, value) {
-            if (this._isCtrlModalOffline()) return;
+            const current = this._registerViewCurrent('pwm');
+            if (!current() || this._isCtrlModalOffline()) return;
             var p = this._getPwmParams();
             try {
                 var res = await apiPostPriority('/api/modbus/register/write', {
                     slaveAddress: p.slaveAddress, registerAddress: p.regBase + ch, value: value
                 });
-                if (res && res.success) {
+                if (current() && !this._isCtrlModalOffline() && res && res.success) {
+                    this._modbusRegisterRead = null;
                     if (ch < this._pwmStates.length) this._pwmStates[ch] = value;
                     this._appendDebugLog(res.debug, 'WriteReg CH' + ch + '=' + value);
                 }
             } catch (e) {
-                Notification.error('操作失败');
+                if (current()) Notification.error('操作失败');
             }
         },
 
         async batchPwm(action) {
-            if (this._isCtrlModalOffline()) return;
+            const current = this._registerViewCurrent('pwm');
+            if (!current() || this._isCtrlModalOffline()) return;
             var p = this._getPwmParams();
             var values = [];
             var fillVal = action === 'max' ? p.maxValue : 0;
@@ -313,13 +348,14 @@
                     slaveAddress: p.slaveAddress, startAddress: p.regBase,
                     values: JSON.stringify(values)
                 });
-                if (res && res.success) {
+                if (current() && !this._isCtrlModalOffline() && res && res.success) {
+                    this._modbusRegisterRead = null;
                     this._pwmStates = values;
                     this._renderPwmGrid();
                     Notification.success('操作成功');
                 }
             } catch (e) {
-                Notification.error('操作失败');
+                if (current()) Notification.error('操作失败');
             }
         },
 
@@ -353,11 +389,11 @@
             var dev = (this._activeDeviceIdx >= 0 && this._modbusDevices)
                 ? this._modbusDevices[this._activeDeviceIdx] : null;
             var pidA = dev ? (dev.pidAddrs || [0,1,2,3,4,5]) : [0,1,2,3,4,5];
-            var decimals = dev ? (dev.pidDecimals || 1) : 1;
+            var decimals = dev?.pidDecimals ?? 1;
             return {
                 slaveAddress: dev ? (dev.slaveAddress || 1) : 1,
-                pvAddr: pidA[0] || 0, svAddr: pidA[1] || 1, outAddr: pidA[2] || 2,
-                pAddr: pidA[3] || 3, iAddr: pidA[4] || 4, dAddr: pidA[5] || 5,
+                pvAddr: pidA[0] ?? 0, svAddr: pidA[1] ?? 1, outAddr: pidA[2] ?? 2,
+                pAddr: pidA[3] ?? 3, iAddr: pidA[4] ?? 4, dAddr: pidA[5] ?? 5,
                 decimals: decimals,
                 scaleFactor: Math.pow(10, decimals)
             };
@@ -418,47 +454,19 @@
             var minAddr = Math.min.apply(null, addrs);
             var maxAddr = Math.max.apply(null, addrs);
             var quantity = maxAddr - minAddr + 1;
-            if (quantity > 125) {
-                Notification.warning('PID 寄存器地址跨度过大 (>' + 125 + ')');
-                return;
-            }
-            var self = this;
-            apiGetSilent('/api/modbus/register/read', {
-                slaveAddress: p.slaveAddress, startAddress: minAddr, quantity: quantity, functionCode: 3
-            }).then(function(res) {
-                if (res && res.success && res.data && res.data.values) {
-                    self._markCtrlModalOnline();
-                    self._pidAutoRefreshErrors = 0;
-                    var vals = res.data.values;
-                    self._pidValues = {
-                        pv: vals[p.pvAddr - minAddr], sv: vals[p.svAddr - minAddr],
-                        out: vals[p.outAddr - minAddr], p: vals[p.pAddr - minAddr],
-                        i: vals[p.iAddr - minAddr], d: vals[p.dAddr - minAddr]
-                    };
-                    var cacheKey = 'dev_' + self._activeDeviceIdx;
-                    self._devicePidCache[cacheKey] = JSON.parse(JSON.stringify(self._pidValues));
-                    self._renderPidGrid();
-                } else {
-                    self._pidAutoRefreshErrors++;
-                    self._stopPidAutoRefreshOnErrors();
-                    self._setCtrlModalOffline(true, (res && res.error) || '设备离线，当前控制不可操作');
-                }
-                if (res && res.debug) {
-                    self._appendDebugLog(res.debug.tx ? { tx: res.debug.tx, rx: res.debug.rx } : null, 'PID Read');
-                }
-            }).catch(function() {
-                self._pidAutoRefreshErrors++;
-                self._stopPidAutoRefreshOnErrors();
-                if (!self._pidValues || Object.keys(self._pidValues).length === 0) {
-                    self._pidValues = { pv: 0, sv: 0, out: 0, p: 0, i: 0, d: 0 };
-                }
-                self._renderPidGrid();
-                self._setCtrlModalOffline(true, '设备离线，当前控制不可操作');
+            return this._readControlRegisters('pid', p, minAddr, quantity, vals => {
+                this._pidValues = {
+                    pv: vals[p.pvAddr - minAddr], sv: vals[p.svAddr - minAddr],
+                    out: vals[p.outAddr - minAddr], p: vals[p.pAddr - minAddr],
+                    i: vals[p.iAddr - minAddr], d: vals[p.dAddr - minAddr]
+                };
+                this._renderPidGrid();
             });
         },
 
         setPidRegister(paramName, rawValue) {
-            if (this._isCtrlModalOffline()) return;
+            const current = this._registerViewCurrent('pid');
+            if (!current() || this._isCtrlModalOffline()) return;
             var p = this._getPidParams();
             var addrMap = { sv: p.svAddr, p: p.pAddr, i: p.iAddr, d: p.dAddr };
             var addr = addrMap[paramName];
@@ -467,10 +475,10 @@
             apiPostPriority('/api/modbus/register/write', {
                 slaveAddress: p.slaveAddress, registerAddress: addr, value: rawValue
             }).then(function(res) {
+                if (!current() || self._isCtrlModalOffline()) return;
                 if (res && res.success) {
+                    self._modbusRegisterRead = null;
                     self._pidValues[paramName] = rawValue;
-                    var cacheKey = 'dev_' + self._activeDeviceIdx;
-                    self._devicePidCache[cacheKey] = JSON.parse(JSON.stringify(self._pidValues));
                     self._renderPidGrid();
                 }
                 if (res && res.debug) {
@@ -496,14 +504,15 @@
 
         _schedulePidAutoRefresh() {
             var self = this;
+            const current = this._registerViewCurrent('pid');
             this._stopPidAutoRefresh();
             this._pidAutoRefreshTimer = setTimeout(function() {
                 self._pidAutoRefreshTimer = null;
                 var autoRefreshEl = document.getElementById('modbus-ctrl-pid-auto-refresh');
-                if (!autoRefreshEl || !autoRefreshEl.checked) return;
+                if (!current() || !autoRefreshEl || !autoRefreshEl.checked) return;
                 Promise.resolve(self.refreshPidStatus()).finally(function() {
                     var nextAutoRefreshEl = document.getElementById('modbus-ctrl-pid-auto-refresh');
-                    if (nextAutoRefreshEl && nextAutoRefreshEl.checked) {
+                    if (current() && nextAutoRefreshEl && nextAutoRefreshEl.checked) {
                         self._schedulePidAutoRefresh();
                     }
                 });

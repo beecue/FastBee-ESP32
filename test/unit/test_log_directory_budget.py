@@ -21,9 +21,13 @@ class LogDirectoryBudgetTests(unittest.TestCase):
                         'log_directory_r5_before.inc' if baseline == 'r5' else
                         'log_directory_metadata_before.inc')
             historical = (ROOT/'test/unit/cpp'/filename).read_text(encoding='utf-8')
+        constants = source[source.index('constexpr uint32_t LOG_READ_STACK_BYTES'):source.index('class LogDirectoryScanBudget')]
+        if baseline:
+            constants = constants.replace('LOG_DIRECTORY_SCAN_BUDGET_MS = 750U', 'LOG_DIRECTORY_SCAN_BUDGET_MS = 120U')
+            constants = constants.replace('LOG_DIRECTORY_TOTAL_BUDGET_MS = 15000U', 'LOG_DIRECTORY_TOTAL_BUDGET_MS = 4000U')
         replacements = {
             '@KIND@': definition(source, 'enum class LogReadKind')+';',
-            '@CONSTANTS@': source[source.index('constexpr uint32_t LOG_READ_STACK_BYTES'):source.index('class LogDirectoryScanBudget')],
+            '@CONSTANTS@': constants,
             '@SCAN@': definition(historical or source, 'class LogDirectoryScanBudget')+';',
             '@PEAK@': definition(source, 'uint32_t logReadPeakBytes('),
             '@LIVE@': definition(source, 'bool logClientLive('),
@@ -73,5 +77,9 @@ class LogDirectoryBudgetTests(unittest.TestCase):
 
     def test_actual_individual_vfs_budget_accepts_129ms_and_wrap(self):
         self.run_reader(operation_r6=True)
+
+    def test_log_read_worker_does_not_use_idle_priority(self):
+        source = (ROOT/'src/network/handlers/LogRouteHandler.cpp').read_text(encoding='utf-8')
+        self.assertIn('xTaskCreate(logReadTask, "log_read", LOG_READ_STACK_BYTES, job, 2, &handle)', source)
 
 if __name__=='__main__': unittest.main()

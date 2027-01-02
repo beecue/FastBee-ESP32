@@ -1,6 +1,7 @@
 #include "protocols/MqttClientLease.h"
 #include "protocols/MqttMemoryDeadline.h"
 #include "protocols/MqttReportRetirement.h"
+#include "protocols/MqttSecureIntent.h"
 #include "network/NetworkTransitionGuard.h"
 #include <cassert>
 #include <cstring>
@@ -15,14 +16,6 @@ unsigned delays = 0, clientTouches = 0;
 unsigned configReads = 0, reboots = 0;
 unsigned configWrites = 0, downgrades = 0, independentRestores = 0;
 using String = std::string;
-struct JsonObject {};
-struct JsonDocument {
-    JsonDocument& operator[](const char*) { return *this; }
-    template<class T> T as() const { return true; }
-    template<class T> bool is() const { return true; }
-    template<class T> T operator|(T fallback) const { return fallback; }
-    template<class T> JsonDocument& operator=(const T&) { return *this; }
-};
 namespace HandlerUtils {
 template<class F> bool updateJsonConfig(const char*, F update) {
     ++configWrites; JsonDocument doc; update(doc); return true;
@@ -32,7 +25,13 @@ namespace FileSystem { const char* PROTOCOL_CONFIG_FILE = "fixture-only"; }
 [[maybe_unused]] struct { template<class... T> void printf(const char*, T...) {} void println(const char*) {} } Serial;
 struct ConfigStorage {
     static ConfigStorage& getInstance() { static ConfigStorage value; return value; }
-    bool loadProtocolSection(const char*, JsonDocument&) { ++configReads; return true; }
+    bool loadProtocolSection(const char*, JsonDocument& doc) {
+        ++configReads;
+        // A read past the storage guard must be observable, even if the
+        // secure-intent helper would otherwise reject an empty fixture.
+        doc["mqtt"]["enabled"] = true;
+        return true;
+    }
 };
 struct SystemRebooter {
     static void scheduleConfigReboot(const char*) { ++reboots; }
@@ -60,7 +59,8 @@ struct ProtocolManager {
     void handleLifecycleForTest();
     unsigned rebuilds = 0;
     bool restartMQTT();
-    bool restartMQTTDeferred(bool forceRebuild = false, FastBee::MqttRestartResult* result = nullptr);
+    bool restartMQTTDeferred(bool forceRebuild = false, FastBee::MqttRestartResult* result = nullptr,
+                             bool queueOnBusy = true);
     bool stopMQTT();
     bool finishMqttStop();
     void requestMqttRestartAsync();

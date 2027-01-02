@@ -23,6 +23,7 @@ $EnvMap = @{
     "esp32c6-F8R0"   = "fastbee-esp32c6-F8R0.bin"
     "esp32s3-F8R0"   = "fastbee-esp32s3-F8R0.bin"
     "esp32s3-F8R8"   = "fastbee-esp32s3-F8R8.bin"
+    "esp32s3-F16R0"  = "fastbee-esp32s3-F16R0.bin"
     "esp32s3-F16R8"  = "fastbee-esp32s3-F16R8.bin"
 }
 

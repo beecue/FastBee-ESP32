@@ -63,7 +63,12 @@ function findAssetReferences(assetPath, files, root = ROOT) {
         const fullPath = path.join(root, relativePath);
         if (!fs.existsSync(fullPath) || fs.statSync(fullPath).size > 2 * 1024 * 1024) return;
         const text = fs.readFileSync(fullPath, 'utf8');
-        if (variants.some((variant) => text.includes(variant))) references.push(relativePath);
+        // A manual can link to a neighbouring asset without a repository prefix.
+        // Require an actual relative Markdown link, not a bare filename mention.
+        const target = path.posix.relative(path.posix.dirname(normalize(relativePath)), normalizedAsset);
+        const linked = /\.md$/i.test(relativePath) &&
+            (text.includes(`](${target})`) || text.includes(`](./${target})`));
+        if (linked || variants.some((variant) => text.includes(variant))) references.push(relativePath);
     });
     return references.sort();
 }
@@ -91,8 +96,13 @@ function validateManifest(manifest, files, issues, root = ROOT, warnings = []) {
             issues.push(`${label}: owner, classification, and a supported status are required`);
         }
         const fullPath = path.join(root, relativePath);
-        if (entry.status !== 'removed' && !fs.existsSync(fullPath)) issues.push(`${relativePath}: manifest target is missing`);
-        const isTracked = files.includes(relativePath);
+        // A fresh checkout has no local builds. Still reject any committable files under their roots.
+        const localOutput = entry.status === 'retain-generated' && entry.tracked === false;
+        if (!localOutput && entry.status !== 'removed' && !fs.existsSync(fullPath)) {
+            issues.push(`${relativePath}: manifest target is missing`);
+        }
+        const isTracked = files.includes(relativePath) ||
+            (localOutput && files.some((file) => file.startsWith(`${relativePath}/`)));
         if (typeof entry.tracked === 'boolean' && entry.tracked !== isTracked) {
             issues.push(`${relativePath}: tracked=${entry.tracked} does not match Git inventory (${isTracked})`);
         }
@@ -116,7 +126,8 @@ function auditRepository(options = {}) {
     const files = committableFiles(root);
     const entries = validateManifest(manifest, files, issues, root, warnings);
 
-    const images = files.filter((file) => file.startsWith('images/') && IMAGE_PATTERN.test(file));
+    const images = files.filter((file) => (file.startsWith('images/') || file.startsWith('docs/examples/')) &&
+        IMAGE_PATTERN.test(file) && fs.existsSync(path.join(root, file)));
     const references = {};
     const unreferenced = [];
     images.forEach((image) => {

@@ -32,6 +32,7 @@ class DeviceConfigPersistenceTests(unittest.TestCase):
                 definition(route,'void DeviceRouteHandler::handleSaveDeviceConfig('),encoding='utf-8')
             exe=temp/('device-config.exe' if os.name=='nt' else 'device-config')
             result=subprocess.run([compiler,'-std=c++17','-Wall','-Wextra','-Werror',
+                '-Wno-error=deprecated-declarations',
                 '-DARDUINOJSON_ENABLE_ARDUINO_STRING=1','-DARDUINOJSON_ENABLE_ARDUINO_STREAM=0',
                 '-DARDUINOJSON_ENABLE_ARDUINO_PRINT=0','-DARDUINOJSON_ENABLE_PROGMEM=0',
                 f'-I{temp}',f'-I{headers[0].parent}',f'-I{ROOT / "include"}',

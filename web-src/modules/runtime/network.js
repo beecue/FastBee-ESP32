@@ -3,6 +3,299 @@
  * 包含网络配置加载/保存、WiFi扫描、AP配置、高级配置
  */
 (function() {
+    // 只在网络页保留本轮读数。状态请求沿用 Governor 的 fresh 去重和超时。
+    let resetMeasure, reading, lastRead = -Infinity, scanVersion = 0;
+    function clearScan() {
+        scanVersion++;
+        document.getElementById('wifi-modal-body')?.replaceChildren();
+        document.removeEventListener('visibilitychange', clearScan);
+    }
+
+    function bindMeasure(app) {
+        const button = document.getElementById('wifi-measure');
+        const output = document.getElementById('wifi-analysis');
+        if (!button || !output) return;
+        output.style.whiteSpace = 'pre-line';
+        let timer, first, previous;
+        /* wifi-map:start */
+        const map = document.getElementById('wifi-map');
+        const grid = document.getElementById('wifi-points');
+        const csv = document.getElementById('wifi-map-csv');
+        const rows = [];
+        let selected;
+        /* wifi-map:end */
+        const reset = (message = '') => {
+            clearTimeout(timer);
+            timer = first = previous = resetMeasure = null;
+            /* wifi-map:start */
+            if (map) {
+                selected = null;
+                rows.length = 0;
+                csv.disabled = true;
+                map.open = false;
+                grid.replaceChildren();
+            }
+            /* wifi-map:end */
+            button.textContent = '测 A 点';
+            output.textContent = message;
+            document.removeEventListener('visibilitychange', hide);
+            window.removeEventListener('pagehide', hide);
+        };
+        const hide = () => reset();
+        /* wifi-map:start */
+        if (csv) csv.onclick = () => {
+            if (!map.open || !map.isConnected || document.hidden || !rows.length) return;
+            const a = document.createElement('a');
+            a.download = 'wifi-map.csv';
+            a.href = URL.createObjectURL(new Blob(['row,column,median_dBm,range_dB\r\n', rows.filter(Boolean).join('\r\n')], {type: 'text/csv'}));
+            try { a.click(); } finally { setTimeout(() => URL.revokeObjectURL(a.href), 0); }
+        };
+        if (map) map.ontoggle = () => {
+            if (!map.open) {
+                if (grid.childElementCount) reset();
+                return;
+            }
+            if (timer || reading || app._networkStatusPollingTimer) return reset('请等待当前测量或刷新结束');
+            first = previous = null;
+            output.textContent = '';
+            button.textContent = '清空测点';
+            resetMeasure = reset;
+            document.addEventListener('visibilitychange', hide);
+            window.addEventListener('pagehide', hide);
+            for (let i = 0; i < 64; ++i) {
+                const cell = document.createElement('button');
+                const label = 'ABCDEFGH'[Math.floor(i / 8)] + (i % 8 + 1);
+                cell.type = 'button';
+                cell.style.cssText = 'min-height:36px;border:0;border-radius:4px;padding:0;font-size:11px;cursor:pointer;background:#edf2f7;color:#52657a';
+                cell.textContent = label;
+                cell.title = label;
+                cell.onclick = () => {
+                    if (timer) return;
+                    if (reading) {
+                        output.textContent = '请等待上次读取结束';
+                        return;
+                    }
+                    selected = { cell, i };
+                    button.click();
+                };
+                grid.appendChild(cell);
+            }
+        };
+        /* wifi-map:end */
+        button.onclick = () => {
+            /* wifi-map:start */
+            const { cell, i } = selected || {};
+            selected = null;
+            if (map?.open && !cell) {
+                if (!timer) return reset();
+                clearTimeout(timer);
+                timer = null;
+                output.textContent = '已停止，保留已完成的测点';
+                button.textContent = '清空测点';
+                return;
+            }
+            if (!cell)
+            /* wifi-map:end */
+            {
+                if (timer) return reset('已停止');
+                if (!first) reset();
+            }
+            if (reading || app._networkStatusPollingTimer) return reset('请等待网络刷新结束');
+            resetMeasure = reset;
+            document.addEventListener('visibilitychange', hide);
+            window.addEventListener('pagehide', hide);
+            button.textContent = '停止';
+            const point =
+                /* wifi-map:start */
+                cell ? cell.title :
+                /* wifi-map:end */
+                first ? 'B 点' : 'A 点';
+            const samples = [];
+            const show = text => { output.textContent = (first?.text || '') + point + text; };
+            show(' 采集中…');
+            const read = async () => {
+                const id = timer;
+                reading = true;
+                lastRead = performance.now();
+                const res = await apiGetSilentFresh('/api/network/status').catch(() => null);
+                reading = false;
+                if (id !== timer || document.hidden || app.currentPage !== 'network') return;
+                const data = res?.success && res.data;
+                const rssi = data?.rssi;
+                if (data?.deviceNetworkType !== 0 || data.connected !== true || data.mode !== 'STA' ||
+                    !data.ssid || !data.macAddress || !Number.isInteger(rssi) || rssi >= 0 || rssi < -127 ||
+                    !Number.isFinite(data.connectedTime) ||
+                    performance.now() - lastRead >= 5000 || (previous && (data.ssid !== previous.ssid ||
+                    data.macAddress !== previous.macAddress || data.connectedTime < previous.connectedTime))) {
+                    return reset('无法测量，请检查设备与 WiFi 连接后重测');
+                }
+                previous = data;
+                app._updateNetworkStatus(data);
+                samples.push(rssi);
+                if (samples.length < 6) {
+                    show(` ${samples.length}/6 · ${rssi} dBm`);
+                    timer = setTimeout(read, 5000);
+                    return;
+                }
+                timer = null;
+                samples.sort((a, b) => a - b);
+                const median = (samples[2] + samples[3]) / 2;
+                show(` 6 次 · 中位数 ${median} dBm · 极差 ${samples[5] - samples[0]} dB\n`);
+                /* wifi-map:start */
+                if (cell) {
+                    rows[i] = [Math.floor(i / 8) + 1, i % 8 + 1, median, samples[5] - samples[0]];
+                    csv.disabled = false;
+                    cell.textContent = median;
+                    cell.style.fontSize = String(median).length > 4 ? '9px' : '11px';
+                    cell.style.background = median >= -60 ? '#087652' : median >= -75 ? '#185bb3' : '#a4420a';
+                    cell.style.color = 'white';
+                    cell.setAttribute('aria-label', output.textContent);
+                    button.textContent = '清空测点';
+                    return;
+                }
+                /* wifi-map:end */
+                if (!first) {
+                    first = { median, text: output.textContent };
+                    button.textContent = '测 B 点';
+                } else {
+                    const diff = median - first.median;
+                    output.textContent += diff ? `${diff > 0 ? 'B' : 'A'} 点强 ${Math.abs(diff)} dB` : '两点相同';
+                    first = previous = null;
+                    button.textContent = '重新测量';
+                }
+            };
+            timer = setTimeout(read, Math.max(0, 5000 - (performance.now() - lastRead)));
+        };
+    }
+
+    /* wifi-csi:start */
+    let stopCsi, startPending;
+    function bindCsi(app) {
+        const button = document.getElementById('wifi-csi');
+        const assist = document.getElementById('wifi-csi-assist');
+        if (!button || !assist) return;
+        assist.checked = false;
+        const output = document.getElementById('wifi-csi-result');
+        const label = button.textContent;
+        const post = body => apiPostJson('/api/network/csi', body, 4000).catch(e => e?.data);
+        let generation = 0;
+        button.onclick = async () => {
+            if (stopCsi) return stopCsi();
+            if (startPending) return output.textContent = '请等待上次请求结束';
+            const seq = ++generation;
+            const assisted = assist.checked;
+            const interval = assisted ? 1500 : 5000;
+            assist.disabled = true;
+            let id, timer;
+            const release = async id => {
+                const res = await post({ action: 'stop', id });
+                if (generation === seq && !document.hidden && output.isConnected &&
+                    res?.success && res.data?.id === id && res.data.state === 'stopping')
+                    output.textContent += ' · 设备清理中';
+            };
+            const stop = reason => {
+                if (stopCsi !== stop) return;
+                stopCsi = null;
+                clearTimeout(timer);
+                assist.checked = assist.disabled = false;
+                document.removeEventListener('visibilitychange', stop);
+                window.removeEventListener('pagehide', stop);
+                window.removeEventListener('offline', stop);
+                button.textContent = label;
+                output.textContent = typeof reason === 'string' ? reason : '本页已停止';
+                if (id) release(id);
+            };
+            stopCsi = stop;
+            document.addEventListener('visibilitychange', stop);
+            window.addEventListener('pagehide', stop);
+            window.addEventListener('offline', stop);
+            const confirmed = await FBConfirm({
+                title: label, message: '请固定设备并空场校准。连续两轮保持空场，每轮 10 秒，低流量时可延长至 20 秒。移动设备后须重新开始。最长 5 分钟，离页停止。' +
+                    (assisted ? '\n' + assist.parentElement.textContent.trim() : ''),
+                requireCheck: true, checkLabel: '仅使用自有设备和接入点，已取得场内人员知情同意'
+            });
+            if (stopCsi !== stop) return;
+            if (!confirmed) return stop('');
+            let last = Date.now(), end = last + 300000;
+            const tick = async () => {
+                const now = Date.now();
+                if (document.hidden || !navigator.onLine || app.currentPage !== 'network' ||
+                    now >= end || now - last >= 15000 || now < last) return stop();
+                // 不把启动或续期留在繁忙队列中，避免页面隐藏后才发出。
+                const load = apiGetGovernorState();
+                if (load.queueLength || load.inflightWeight > 1 || load.pressure.activeRank > 1 ||
+                    load.cooldownUntil > now) return stop('设备忙，已停止');
+                // 只在空闲时加快同一路续期，有其他请求或轻度压力时让回普通节拍。
+                if (assisted && id && (load.inflightWeight || load.pressure.activeRank) && now - last < 5000) {
+                    timer = setTimeout(tick, Math.min(last + 5000, end) - now);
+                    return;
+                }
+                last = now;
+                timer = setTimeout(() => stop('请求超时，本页已停止'), 5000);
+                // 启动报文没有 id，请求队列会合并相同报文，等旧启动结算后再允许确认。
+                if (!id) startPending = true;
+                const res = await post(id ? { action: 'renew', id } : { action: 'start', confirmed: true });
+                if (!id) startPending = false;
+                const data = res?.success === true && res.data;
+                const validId = Number.isInteger(data?.id) && data.id > 0 && data.id <= 0xffffffff;
+                // 启动未回包就退出时，只回收该次会话，不显示结果或恢复续期。
+                if (stopCsi !== stop) {
+                    if (!id && validId) release(data.id);
+                    return;
+                }
+                if (!id && validId) id = data.id;
+                const state = { starting: '等待开始', calibrating: '校准中', insufficient: '样本不足', changed: '活动变化', quiet: '未见明显变化' }[data?.state];
+                if (!validId || data.id !== id) return stop(res?.error || '感知不可用，请检查功能配置和 WiFi 连接');
+                if (data.state === 'stopped' || data.state === 'stopping') {
+                    id = null;
+                    return stop(data.state === 'stopped' ? '已停止' : '设备清理中');
+                }
+                const { samples, dropped, gapMs, remainingMs, reason, windowMs = 10000 } = data;
+                if (typeof state !== 'string' || ![samples, dropped, gapMs, remainingMs].every(n => Number.isSafeInteger(n) && n >= 0) ||
+                    ![10000, 20000].includes(windowMs) || samples + dropped > windowMs / 100 ||
+                    gapMs > windowMs || remainingMs > 300000)
+                    return stop('摘要无效，已停止');
+                const hint = data.state === 'insufficient' && {
+                    collecting: '流量较低，再观察 10 秒',
+                    no_samples: '本机链路暂无样本', unsupported: '需 20 MHz 有效样本',
+                    sparse: '有效样本太少', gap: '采样间隔过长', dropped: '存在无效或丢弃样本',
+                    unstable: '请保持空场，等待重新校准', overrun: '设备忙，错过统计窗口'
+                }[reason];
+                const elapsed = Date.now() - now;
+                end = Math.min(end, now + remainingMs);
+                if (document.hidden || app.currentPage !== 'network' || elapsed < 0 || elapsed >= 5000 || Date.now() >= end) return stop();
+                clearTimeout(timer);
+                const title = (windowMs === 20000 ? '20 秒参考 · ' : '') + state + (typeof hint === 'string' ? ' · ' + hint : '');
+                output.textContent = `${title} · 样本 ${samples} · 丢弃 ${dropped} · 最大间隔 ${gapMs} ms · 剩余 ${Math.ceil((end - now - elapsed) / 1000)} 秒`;
+                // 回包已错过下一次续期时，从回包后再等一轮，不补发。
+                const delay = elapsed < interval ? interval - elapsed : interval;
+                const left = end - now - elapsed;
+                timer = left <= delay ? setTimeout(stop, left) : setTimeout(tick, delay);
+            };
+            button.textContent = '停止感知';
+            output.textContent = '启动中…';
+            tick();
+        };
+    }
+    /* wifi-csi:end */
+
+    function wifiChannels(networks, count) {
+        const bins = Array(14).fill(0);
+        for (const { channel } of networks) {
+            if (Number.isInteger(channel) && channel >= 1 && channel <= 14) bins[channel - 1]++;
+        }
+        const max = Math.max(1, ...bins);
+        const bars = bins.map((n, i) =>
+            `<span title="信道 ${i + 1}：${n} 个">${n || ''}<b style="display:block;background:var(--primary);border-radius:3px;height:${60 * n / max}px"></b>${i + 1}</span>`
+        ).join('');
+        const total = Number.isInteger(count) && count >= networks.length ? count : '未知';
+        const chart = document.getElementById('wifi-chart').content.cloneNode(true);
+        chart.querySelector('span').textContent = `${networks.length}/${total}${total > networks.length ? '（已截取）' : ''}`;
+        chart.querySelector('time').textContent = new Date().toLocaleTimeString();
+        chart.querySelector('#wifi-channels').innerHTML = bars;
+        return chart;
+    }
+
     AppState.registerModule('network', {
         _networkModeChangeTimer: null,
         _networkRefreshTimer: null,
@@ -16,6 +309,9 @@
         // ============ 事件绑定 ============
         setupNetworkEvents() {
             const pageRoot = document.getElementById('network-page');
+            /* ext:ble:start */
+            if (pageRoot?.dataset.eventsBound === 'true' && this._endBleView === null) this.setupBleProvision();
+            /* ext:ble:end */
             if (!pageRoot || pageRoot.dataset.eventsBound === 'true') return;
             pageRoot.dataset.eventsBound = 'true';
             // 联网方式切换
@@ -67,7 +363,9 @@
             }
 
             this.setupStatusRefresh();
+            /* network-ble:start */
             this.setupBleProvision();
+            /* network-ble:end */
             this._filterNetworkTypesByCapabilities();
         },
 
@@ -94,6 +392,10 @@
          * 联网方式切换处理
          */
         _onNetworkTypeChange(value) {
+            if (value !== '0') resetMeasure?.();
+            /* wifi-csi:start */
+            if (value !== '0') stopCsi?.();
+            /* wifi-csi:end */
             const panels = ['wifi-panel', 'ethernet-panel', 'cellular-panel'];
             panels.forEach(id => {
                 const el = document.getElementById(id);
@@ -202,20 +504,9 @@
             return html;
         },
 
-        _getWifiLockIcon(isEncrypted) {
-            return isEncrypted
-                ? '<span class="wifi-lock-icon-secure">🔒</span>'
-                : '<span class="wifi-lock-icon-open">🔓</span>';
-        },
-
-        // SSID 可能含引号/尖括号，插入 HTML/属性前必须转义
+        // 统一复用 utils.js 的文本及引号转义，避免 SSID 破坏属性边界。
         _escapeHtml(s) {
-            return String(s == null ? '' : s)
-                .replace(/&/g, '&amp;')
-                .replace(/</g, '&lt;')
-                .replace(/>/g, '&gt;')
-                .replace(/"/g, '&quot;')
-                .replace(/'/g, '&#39;');
+            return window.escapeHtml(s);
         },
 
         _ensureWifiModalEvents(modal) {
@@ -253,12 +544,12 @@
                     const advanced = data.advanced || {};
 
                     // ========== 联网方式 ==========
-                    const networkType = network.networkType !== undefined ? network.networkType.toString() : '0';
+                    const networkType = String(network.networkType ?? 0);
                     this._setValue('network-type', networkType);
                     this._onNetworkTypeChange(networkType);
 
                     // ========== 基本配置 ==========
-                    this._setValue('wifi-mode', network.mode !== undefined ? network.mode.toString() : '2');
+                    this._setValue('wifi-mode', network.mode ?? '2');
 
                     // STA 配置
                     this._setValue('wifi-ssid', sta.ssid || '');
@@ -269,9 +560,9 @@
                     this._setValue('ap-ssid', ap.ssid || '');
                     this._setValue('ap-password', ap.password || '');
                     this._setValue('ap-ip', ap.ip || '192.168.4.1');
-                    this._setValue('ap-channel', ap.channel !== undefined ? ap.channel.toString() : '1');
+                    this._setValue('ap-channel', ap.channel ?? '1');
                     this._setValue('ap-hidden', ap.hidden ? '1' : '0');
-                    this._setValue('ap-max-connections', ap.maxConnections !== undefined ? ap.maxConnections.toString() : '4');
+                    this._setValue('ap-max-connections', ap.maxConnections ?? '4');
 
                     // ========== 高级配置 ==========
                     const ipConfigType = network.ipConfigType !== undefined ? network.ipConfigType : 0;
@@ -290,29 +581,29 @@
                     this._updateMDNSUrlPreview();
 
                     // 连接设置
-                    this._setValue('connect-timeout', advanced.connectTimeout !== undefined ? advanced.connectTimeout.toString() : '10000');
-                    this._setValue('reconnect-interval', advanced.reconnectInterval !== undefined ? advanced.reconnectInterval.toString() : '5000');
-                    this._setValue('max-reconnect-attempts', advanced.maxReconnectAttempts !== undefined ? advanced.maxReconnectAttempts.toString() : '5');
-                    this._setValue('conflict-detection', advanced.conflictDetection !== undefined ? advanced.conflictDetection.toString() : '3');
+                    this._setValue('connect-timeout', advanced.connectTimeout ?? '10000');
+                    this._setValue('reconnect-interval', advanced.reconnectInterval ?? '5000');
+                    this._setValue('max-reconnect-attempts', advanced.maxReconnectAttempts ?? '5');
+                    this._setValue('conflict-detection', advanced.conflictDetection ?? '3');
 
                     // ========== 以太网配置 ==========
                     const eth = data.ethernet || {};
-                    this._setValue('eth-mosi', eth.spiMosi !== undefined ? eth.spiMosi.toString() : '11');
-                    this._setValue('eth-miso', eth.spiMiso !== undefined ? eth.spiMiso.toString() : '13');
-                    this._setValue('eth-sck', eth.spiSck !== undefined ? eth.spiSck.toString() : '12');
-                    this._setValue('eth-cs', eth.csPin !== undefined ? eth.csPin.toString() : '47');
-                    this._setValue('eth-rst', eth.rstPin !== undefined ? eth.rstPin.toString() : '48');
-                    this._setValue('eth-int', eth.intPin !== undefined ? eth.intPin.toString() : '14');
+                    this._setValue('eth-mosi', eth.spiMosi ?? '11');
+                    this._setValue('eth-miso', eth.spiMiso ?? '13');
+                    this._setValue('eth-sck', eth.spiSck ?? '12');
+                    this._setValue('eth-cs', eth.csPin ?? '47');
+                    this._setValue('eth-rst', eth.rstPin ?? '48');
+                    this._setValue('eth-int', eth.intPin ?? '14');
 
                     // ========== 4G 配置 ==========
                     const cell = data.cellular || {};
-                    this._setValue('cell-tx', cell.txPin !== undefined ? cell.txPin.toString() : '39');
-                    this._setValue('cell-rx', cell.rxPin !== undefined ? cell.rxPin.toString() : '40');
-                    this._setValue('cell-pwr', cell.pwrPin !== undefined ? cell.pwrPin.toString() : '38');
-                    this._setValue('cell-baud', cell.baudRate !== undefined ? cell.baudRate.toString() : '115200');
+                    this._setValue('cell-tx', cell.txPin ?? '39');
+                    this._setValue('cell-rx', cell.rxPin ?? '40');
+                    this._setValue('cell-pwr', cell.pwrPin ?? '38');
+                    this._setValue('cell-baud', cell.baudRate ?? '115200');
                     this._setValue('cell-apn', cell.apn || 'CMNET');
                     this._networkConfigLoaded = true;
-                    this._networkLoadState('网络配置已加载', true);
+                    this._networkLoadState('', true);
 
                 })
                 .catch(err => {
@@ -344,6 +635,7 @@
                 root.prepend(status);
             }
             status.textContent = message;
+            status.classList.toggle('fb-hidden', !message);
             if (retry) {
                 const button = document.createElement('button');
                 button.type = 'button'; button.className = 'fb-btn fb-btn-sm';
@@ -354,6 +646,7 @@
         },
 
         _networkCanSave(formId) {
+            resetMeasure?.();
             const form = document.getElementById(formId);
             return this._networkConfigLoaded === true && this.currentPage === 'network' &&
                 form && !form.querySelector('button[type="submit"]')?.disabled;
@@ -400,6 +693,14 @@
         },
 
         _stopNetworkPageWork() {
+            /* ext:ble:start */
+            this._endBleView?.();
+            /* ext:ble:end */
+            /* wifi-csi:start */
+            stopCsi?.();
+            /* wifi-csi:end */
+            resetMeasure?.();
+            clearScan();
             this._networkConfigSeq = (this._networkConfigSeq || 0) + 1;
             this._networkConfigLoaded = false;
             this._stopNetworkStatusPolling();
@@ -452,6 +753,7 @@
          * @param {number} intervalMs - 轮询间隔（毫秒），默认 5000
          */
         _startNetworkStatusPolling(durationMs, btn, btnTextEl, originalText, intervalMs) {
+            resetMeasure?.();
             this._stopNetworkStatusPolling();
             durationMs = durationMs || 240000;
             intervalMs = intervalMs || 5000;
@@ -564,7 +866,7 @@
 
                         const data = res.data || {};
                         let message = '网络设置保存成功！';
-                        let noticeMessage = '网络模式切换提醒：';
+                        let noticeMessage = '';
 
                         if (data.restartRequired) {
                             message += '\n' + this._renderWifiNote('网络配置变更需要重启网络服务才能生效，请等待约10秒...');
@@ -575,16 +877,13 @@
 
                         if (mode === 0 || modeText === 'STA') {
                             if (data.mdnsDomain) {
-                                const hint = '可通过域名 http://' + data.mdnsDomain + ' 访问Web服务';
-                                message += '\n' + this._renderWifiNote(hint);
-                                noticeMessage += '切换到STA模式后，可通过 http://' + data.mdnsDomain + ' 访问';
+                                noticeMessage = '切换到 STA 后，可通过 http://' + data.mdnsDomain + ' 访问';
                             }
                         } else if (mode === 1 || modeText === 'AP') {
-                            const hint = '请先连接热点 [' + (data.apSSID || 'fastbee-ap') + ']，然后访问 http://' + (data.apIP || '192.168.4.1') + ' 或 http://fastbee.local';
-                            message += '\n' + this._renderWifiNote(hint);
-                            noticeMessage += '切换到AP模式后，请连接热点 [' + (data.apSSID || 'fastbee-ap') + '] 访问 http://' + (data.apIP || '192.168.4.1') + ' 或 http://fastbee.local';
+                            noticeMessage = '切换到 AP 后，请连接热点 [' + (data.apSSID || 'fastbee-ap') + '] 访问 http://' + (data.apIP || '192.168.4.1') + ' 或 http://fastbee.local';
                         }
 
+                        if (noticeMessage) message += '\n' + noticeMessage;
                         message += '\n' + this._renderWifiNote('如无法访问，请刷新页面或重新连接网络。');
                         this._setWifiModeNotice(noticeMessage);
 
@@ -619,7 +918,6 @@
                 })
                 .catch(err => {
                     if (saveSeq !== this._networkConfigSeq || this.currentPage !== 'network') return;
-                    console.error('Save network config failed:', err);
                     // 区分超时（请求可能未到达）vs 连接断开（设备主动重启网络）
                     const isTimeout = err && err.name === 'AbortError';
                     const isConnectionClosed = err && (
@@ -697,7 +995,6 @@
                 })
                 .catch(err => {
                     if (saveSeq !== this._networkConfigSeq || this.currentPage !== 'network') return;
-                    console.error('Save AP config failed:', err);
                     Notification.error('保存失败', '网络设置');
                 })
                 .finally(() => {
@@ -771,7 +1068,6 @@
                 })
                 .catch(err => {
                     if (saveSeq !== this._networkConfigSeq || this.currentPage !== 'network') return;
-                    console.error('Save advanced config failed:', err);
                     Notification.error('保存失败', '网络设置');
                 })
                 .finally(() => {
@@ -786,6 +1082,7 @@
          * 保存以太网配置
          */
         saveEthernetConfig() {
+            if (typeof FASTBEE_WEB_ETHERNET !== 'undefined' && !FASTBEE_WEB_ETHERNET) return false;
             if (!this._networkCanSave('ethernet-form')) return;
             const saveSeq = this._networkConfigSeq;
             const config = {
@@ -839,6 +1136,7 @@
          * 保存4G配置
          */
         saveCellularConfig() {
+            if (typeof FASTBEE_WEB_CELLULAR !== 'undefined' && !FASTBEE_WEB_CELLULAR) return false;
             if (!this._networkCanSave('cellular-form')) return;
             const saveSeq = this._networkConfigSeq;
             const config = {
@@ -890,11 +1188,20 @@
          * 扫描 WiFi 网络
          */
         async scanWifiNetworks() {
+            /* wifi-csi:start */
+            if (stopCsi) {
+                stopCsi('已停止感知，请稍后再次选择网络');
+                return;
+            }
+            /* wifi-csi:end */
+            resetMeasure?.();
+            const version = ++scanVersion;
+            document.addEventListener('visibilitychange', clearScan);
             const scanBtn = document.getElementById('wifi-scan-btn');
             const modal = await this._ensureModalForAction('wifi-modal');
             const modalBody = document.getElementById('wifi-modal-body');
 
-            if (!modal || !modalBody) return;
+            if (!modal || !modalBody || version !== scanVersion) return;
 
             this.showModal(modal);
             this._ensureWifiModalEvents(modal);
@@ -902,11 +1209,12 @@
 
             if (scanBtn) {
                 scanBtn.disabled = true;
-                scanBtn.innerHTML = '… 扫描中...';
+                scanBtn.textContent = '扫描中…';
             }
 
             apiGet('/api/wifi/scan')
                 .then(res => {
+                    if (version !== scanVersion) return;
                     if (!res || !res.success) {
                         if (res && res.error === 'scan_busy') {
                             modalBody.innerHTML = '<div class="wifi-scan-state is-warning"><div class="wifi-scan-state-text">扫描正在进行中，请稍后再试</div></div>';
@@ -920,7 +1228,8 @@
                     }
 
                     // 后端返回 {networks:[...], success, count}；兼容旧版 data 字段
-                    const networks = res.networks || res.data || [];
+                    const list = res.networks || res.data;
+                    const networks = Array.isArray(list) ? list.slice(0, 20).filter(Boolean) : [];
 
                     if (networks.length === 0) {
                         modalBody.innerHTML = '<div class="wifi-scan-state"><div class="wifi-scan-state-text">未找到WiFi网络</div></div>';
@@ -937,30 +1246,23 @@
                         const signalClass = net.rssi > -50 ? 'strong' : net.rssi > -70 ? 'medium' : 'weak';
                         // 优先用 encryption 字符串；旧固件仅有 encrypted 布尔时兜底推导
                         const encryption = net.encryption || (net.encrypted ? 'wpa2' : 'open');
-                        const isOpen = encryption === 'open';
-                        const encryptIcon = this._getWifiLockIcon(!isOpen);
+                        const encryptIcon = encryption === 'open' ? '🔓' : '🔒';
                         const encryptionEsc = this._escapeHtml(encryption);
                         const encLabel = this._escapeHtml(encryptLabels[encryption] || encryption);
                         const ssidEsc = this._escapeHtml(net.ssid);
                         const rssiEsc = this._escapeHtml(net.rssi);
 
-                        html += `
-                            <div class="wifi-grid-item" data-ssid="${ssidEsc}" data-encryption="${encryptionEsc}">
-                                <div class="wifi-info">
-                                    <div class="wifi-ssid">${ssidEsc}</div>
-                                    <div class="wifi-meta">
-                                        ${encryptIcon} ${encLabel}
-                                    </div>
-                                </div>
-                                <div class="wifi-signal ${signalClass}">
-                                    ${rssiEsc} dBm
-                                </div>
-                            </div>
-                        `;
+                        const channel = Number.isInteger(net.channel) && net.channel >= 1 && net.channel <= 14
+                            ? 'CH ' + net.channel : '';
+                        html += `<div class="wifi-grid-item" data-ssid="${ssidEsc}" data-encryption="${encryptionEsc}">` +
+                            `<div class="wifi-info"><div class="wifi-ssid">${ssidEsc}</div>` +
+                            `<div class="wifi-meta">${encryptIcon} ${encLabel} ${channel}</div></div>` +
+                            `<div class="wifi-signal ${signalClass}">${rssiEsc} dBm</div></div>`;
                     });
                     html += '</div>';
 
                     modalBody.innerHTML = html;
+                    modalBody.prepend(wifiChannels(networks, res.count));
 
                     modalBody.querySelectorAll('.wifi-grid-item').forEach(item => {
                         item.addEventListener('click', (e) => {
@@ -988,13 +1290,13 @@
                     });
                 })
                 .catch(err => {
-                    console.error('WiFi scan failed:', err);
+                    if (version !== scanVersion) return;
                     modalBody.innerHTML = this._renderWifiScanState('扫描失败，请稍后重试');
                 })
                 .finally(() => {
                     if (scanBtn) {
                         scanBtn.disabled = false;
-                        scanBtn.innerHTML = '选择Wifi网络';
+                        scanBtn.textContent = '扫描并选择 WiFi';
                     }
                 });
         },
@@ -1023,7 +1325,6 @@
                 .catch(err => {
                     // 页面切换导致的请求中止属预期行为，静默返回（不重试、不误报 DNS 失败）
                     if (typeof window.isPageAbortError === 'function' && window.isPageAbortError(err)) return;
-                    console.error('Failed to load network status:', err);
                     // DNS解析失败（如4G模式关闭WiFi后mDNS不可用）无需重试
                     if (this._isDnsError(err)) {
                         console.warn('[Network] DNS resolution failed, device may be unreachable via current hostname');
@@ -1075,7 +1376,6 @@
                     });
                 })
                 .catch(err => {
-                    console.warn('Network status fallback failed:', err);
                     if (typeof window.isPageAbortError === 'function' && window.isPageAbortError(err)) return;
                     this._showNetworkStatusFailure('网络状态请求失败，请检查设备连接');
                 });
@@ -1119,6 +1419,9 @@
          * 更新网络状态显示
          */
         _updateNetworkStatus(data) {
+            /* wifi-csi:start */
+            if (data.deviceNetworkType !== 0 || data.connected !== true || data.mode !== 'STA') stopCsi?.();
+            /* wifi-csi:end */
             // 优先使用API返回的设备实际联网类型，若无则回退到选择框值
             const networkType = document.getElementById('network-type');
             const typeValue = (data.deviceNetworkType !== undefined)
@@ -1196,9 +1499,9 @@
             document.getElementById('wifi-ip-display').textContent = data.ipAddress || '--';
             
             // 信号强度
-            if (data.rssi !== undefined && data.rssi !== 0) {
-                const signalPercent = data.signalStrength || 0;
-                document.getElementById('wifi-signal-display').textContent = `${data.rssi} dBm (${signalPercent}%)`;
+            if (status === 'connected' && Number.isInteger(data.rssi) && data.rssi < 0 && data.rssi >= -127) {
+                const strength = Number.isFinite(data.signalStrength) ? ' (' + data.signalStrength + '%)' : '';
+                document.getElementById('wifi-signal-display').textContent = data.rssi + ' dBm' + strength;
             } else {
                 document.getElementById('wifi-signal-display').textContent = '--';
             }
@@ -1220,6 +1523,7 @@
          * 更新以太网状态显示
          */
         _updateEthernetStatus(data) {
+            if (typeof FASTBEE_WEB_ETHERNET !== 'undefined' && !FASTBEE_WEB_ETHERNET) return false;
             const statusBadge = document.getElementById('eth-status-badge');
             if (statusBadge) {
                 statusBadge.className = 'status-badge';
@@ -1256,6 +1560,7 @@
          * 更新4G蜂窝状态显示
          */
         _updateCellularStatus(data) {
+            if (typeof FASTBEE_WEB_CELLULAR !== 'undefined' && !FASTBEE_WEB_CELLULAR) return false;
             const statusBadge = document.getElementById('cell-status-badge');
             if (statusBadge) {
                 statusBadge.className = 'status-badge';
@@ -1310,6 +1615,17 @@
          * 初始化网络状态刷新按钮
          */
         setupStatusRefresh() {
+            bindMeasure(this);
+            const tools = document.getElementById('wifi-diagnostics');
+            tools?.addEventListener('toggle', () => {
+                if (!tools.open) resetMeasure?.();
+            });
+            /* wifi-csi:start */
+            bindCsi(this);
+            tools?.addEventListener('toggle', () => {
+                if (!tools.open) stopCsi?.();
+            });
+            /* wifi-csi:end */
             const refreshBtn = document.getElementById('refresh-status-btn');
             if (refreshBtn) {
                 refreshBtn.addEventListener('click', () => {
@@ -1323,94 +1639,122 @@
             }
         },
 
+        /* network-ble:start */
         // ============ 蓝牙配网（BLE Provisioning）============
 
         /**
          * 绑定蓝牙配网面板事件（页面加载时调用一次）
          */
         setupBleProvision() {
-            const startBtn = document.getElementById('ble-prov-start-btn');
-            if (startBtn) startBtn.addEventListener('click', () => this.startBleProvision());
-
-            const stopBtn = document.getElementById('ble-prov-stop-btn');
-            if (stopBtn) stopBtn.addEventListener('click', () => this.stopBleProvision());
-
-            const refreshBtn = document.getElementById('ble-prov-refresh-btn');
-            if (refreshBtn) {
-                refreshBtn.addEventListener('click', () => {
-                    refreshBtn.disabled = true;
-                    this.loadBleProvisionStatus();
-                    this._scheduleNetworkPageTask(() => { refreshBtn.disabled = false; }, 1500);
-                });
-            }
-
-            // 首次进入页面时探测固件是否支持 BLE 配网（不支持则隐藏面板）
-            this.loadBleProvisionStatus();
-        },
-
-        /**
-         * 加载蓝牙配网状态（不支持时隐藏面板）
-         */
-        loadBleProvisionStatus() {
-            const card = document.getElementById('ble-provision-card');
-            if (!card) return;
-
-            apiGet('/api/ble/provision/status')
-                .then(res => {
-                    if (!res || !res.success || !res.data || !res.data.supported) {
+            this._endBleView?.();
+            const view = new AbortController();
+            const {signal} = view;
+            const current = () => !signal.aborted && this.currentPage === 'network' && !document.hidden;
+            const get = id => document.getElementById('ble-prov-' + id);
+            let request, version = 0, timer, expiry;
+            const clear = () => {
+                clearTimeout(expiry);
+                const output = get('pairing');
+                if (!output) return;
+                output.textContent = '';
+                output.classList.add('fb-hidden');
+            };
+            const invalidate = () => {
+                version++;
+                request?.abort();
+                request = null;
+                clearTimeout(timer);
+                clear();
+            };
+            this._endBleView = () => {
+                invalidate();
+                view.abort();
+                this._endBleView = null;
+            };
+            const read = async () => {
+                if (!current() || request) return;
+                const id = ++version;
+                const card = document.getElementById('ble-provision-card');
+                if (!card) return;
+                clearTimeout(timer);
+                try {
+                    const res = await apiGet('/api/ble/provision/status');
+                    if (id !== version || !current()) return;
+                    if (!res?.success || !res.data?.compiled) {
+                        clear();
                         this.hideElement(card);
                         return;
                     }
                     this.showElement(card, 'block');
+                    if (!['starting','advertising','connected'].includes(res.data.state)) clear();
                     this._updateBleProvisionUI(res.data);
-                })
-                .catch(() => this.hideElement(card));
+                    if (res.data.running) timer = setTimeout(read, 3000);
+                } catch {
+                    if (!current() || id !== version) return;
+                    clear();
+                    this._showBleProvisionMessage(false, '状态未知，请刷新确认。');
+                }
+            };
+            const send = async start => {
+                if (!current() || request) return;
+                invalidate();
+                const id = version;
+                const attempt = request = new AbortController();
+                const timeout = setTimeout(() => attempt.abort(), 8000);
+                const started = Date.now();
+                get('start-btn').disabled = get('stop-btn').disabled = true;
+                try {
+                    const response = await fetch(start ? '/api/ble/provision/start' : '/api/ble/provision/stop', {
+                        method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'error',
+                        mode: 'same-origin', signal: attempt.signal
+                    });
+                    const result = await response.json();
+                    if (!current() || id !== version || attempt.signal.aborted) return;
+                    if (!response.ok || !result?.success) throw new Error();
+                    if (start) {
+                        const left = 120000 - (Date.now() - started);
+                        const output = get('pairing');
+                        if (!output || left <= 0 || left > 120000 || response.status !== 202 ||
+                            result.data?.expiresIn !== 120 || !/^[1-9]\d{5}$/.test(result.data.pairing)) throw new Error();
+                        output.textContent = '本次配对码 ' + result.data.pairing;
+                        output.classList.remove('fb-hidden');
+                        expiry = setTimeout(clear, left);
+                    }
+                    this._showBleProvisionMessage(true, start ? '已申请启动，请核对广播状态。' : '已申请停止。');
+                } catch {
+                    if (current() && id === version) this._showBleProvisionMessage(false, '请核对登录、热点和配网状态。');
+                } finally {
+                    clearTimeout(timeout);
+                    if (current() && id === version) {
+                        request = null;
+                        read();
+                    }
+                }
+            };
+            document.addEventListener('visibilitychange', () => document.hidden ? invalidate() : read(), {signal});
+            window.addEventListener('pagehide', invalidate, {signal});
+            get('start-btn')?.addEventListener('click', () => send(true), {signal});
+            get('stop-btn')?.addEventListener('click', () => send(false), {signal});
+            get('refresh-btn')?.addEventListener('click', read, {signal});
+            read();
         },
-
-        /**
-         * 启动蓝牙配网广播
-         */
-        startBleProvision() {
-            const btn = document.getElementById('ble-prov-start-btn');
-            if (btn) btn.disabled = true;
-
-            apiPost('/api/ble/provision/start')
-                .then(res => {
-                    this._showBleProvisionMessage(res && res.success, res && res.message);
-                    this.loadBleProvisionStatus();
-                })
-                .catch(() => this._showBleProvisionMessage(false))
-                .finally(() => { if (btn) btn.disabled = false; });
-        },
-
-        /**
-         * 停止蓝牙配网并释放内存
-         */
-        stopBleProvision() {
-            const btn = document.getElementById('ble-prov-stop-btn');
-            if (btn) btn.disabled = true;
-
-            apiPost('/api/ble/provision/stop')
-                .then(res => {
-                    this._showBleProvisionMessage(res && res.success, res && res.message);
-                    this.loadBleProvisionStatus();
-                })
-                .catch(() => this._showBleProvisionMessage(false))
-                .finally(() => { if (btn) btn.disabled = false; });
-        },
-
-        /**
-         * 根据状态数据刷新蓝牙配网面板 UI
-         */
         _updateBleProvisionUI(data) {
             const badge = document.getElementById('ble-prov-state-badge');
             if (badge) {
                 // 状态 → 徽章样式 + 中文标签
                 const stateMap = {
-                                    'idle':        { cls: 'status-disconnected', text: '未启动' },
-                                    'advertising': { cls: 'status-ap-mode',      text: '广播中' },
-                                    'connected':   { cls: 'status-connected',    text: '已连接' },
-                                    'provisioned': { cls: 'status-connected',    text: '已配网' }
+                    idle: { cls: 'status-disconnected', text: '未启动' },
+                    disabled: { cls: 'status-disconnected', text: '请先在功能配置启用' },
+                    unavailable: { cls: 'status-disconnected', text: '服务不可用，请检查启动状态' },
+                    starting: { cls: 'status-ap-mode', text: '准备中' },
+                    advertising: { cls: 'status-ap-mode', text: '广播中' },
+                    connected: { cls: 'status-connected', text: '手机已连接' },
+                    joining: { cls: 'status-ap-mode', text: '连接路由器中' },
+                    committing: { cls: 'status-ap-mode', text: '正在保存，停止无法撤回' },
+                    provisioned: { cls: 'status-connected', text: 'WiFi 已连接' },
+                    failed: { cls: 'status-disconnected', text: '未确认联网' },
+                    closing: { cls: 'status-disconnected', text: '停止中' },
+                    cleanup_pending: { cls: 'status-disconnected', text: '释放未确认，禁止重开' }
                 };
                 const info = stateMap[data.state] || stateMap['idle'];
                 badge.className = 'status-badge ' + info.cls;
@@ -1423,12 +1767,10 @@
             };
             setText('ble-prov-adv-name', data.advName || '--');
             setText('ble-prov-connected', data.connected ? '是' : '否');
-            setText('ble-prov-result', data.provisioned ? '成功' : '--');
-
-            // 运行中禁用启动按钮，未运行时禁用停止按钮
+            setText('ble-prov-result', data.provisioned ? 'WiFi 已连接' : data.persisted ? '已保存，未确认联网' : '--');
             const startBtn = document.getElementById('ble-prov-start-btn');
             const stopBtn = document.getElementById('ble-prov-stop-btn');
-            if (startBtn) startBtn.disabled = !!data.running;
+            if (startBtn) startBtn.disabled = !data.supported || !!data.running;
             if (stopBtn) stopBtn.disabled = !data.running;
         },
 
@@ -1453,6 +1795,7 @@
                 if (errEl) errEl.classList.add('fb-hidden');
             }, 5000);
         },
+        /* network-ble:end */
 
     });
 

@@ -10,7 +10,9 @@ from test.unit.test_sensor_publication import definition
 ROOT = Path(__file__).resolve().parents[2]
 
 
-class LedcResourceLifecycleTests(unittest.TestCase):
+class LedcFixture(unittest.TestCase):
+    chassis = False
+
     @classmethod
     def setUpClass(cls):
         compiler = shutil.which('g++') or shutil.which('clang++')
@@ -18,11 +20,9 @@ class LedcResourceLifecycleTests(unittest.TestCase):
             raise RuntimeError('C++17 compiler required')
         ledger = (ROOT / 'src/core/PeripheralManagerLedc.cpp').read_text(encoding='utf-8')
         manager = (ROOT / 'src/core/PeripheralManager.cpp').read_text(encoding='utf-8')
-        methods = '\n'.join(definition(ledger, signature) for signature in (
-            'bool PeripheralManager::attachManagedLedc(', 'bool PeripheralManager::detachManagedLedc(',
-            'bool PeripheralManager::writeScriptPwm(', 'bool PeripheralManager::releaseScriptPwm(',
-            'void PeripheralManager::snapshotLedcResources('))
-        methods += '\n' + '\n'.join(definition(manager, signature) for signature in (
+        methods = '\n'.join(line for line in ledger.splitlines() if not line.startswith('#include'))
+        gpio = (ROOT / 'src/core/PeripheralManagerGpio.cpp').read_text(encoding='utf-8')
+        methods += '\n' + '\n'.join(definition(gpio, signature) for signature in (
             'bool PeripheralManager::setupGPIOPin(', 'bool PeripheralManager::setupPWMPin(',
             'bool PeripheralManager::attachServoSignal(', 'bool PeripheralManager::setupServoPin('))
         servo = (ROOT / 'src/core/PeripheralManagerServoControl.cpp').read_text(encoding='utf-8')
@@ -39,6 +39,7 @@ class LedcResourceLifecycleTests(unittest.TestCase):
         cpp.write_text(harness.replace('// @production@', methods), encoding='utf-8')
         cls.binary = folder / ('ledc.exe' if os.name == 'nt' else 'ledc')
         built = subprocess.run([compiler, '-std=c++17', '-pthread', '-Wall', '-Wextra', '-Werror',
+            '-DFASTBEE_ENABLE_CHASSIS=' + str(int(cls.chassis)),
             '-I' + str(ROOT / 'include'), str(cpp), '-o', str(cls.binary)],
             capture_output=True, text=True, timeout=90)
         if built.returncode:
@@ -48,6 +49,8 @@ class LedcResourceLifecycleTests(unittest.TestCase):
         result = subprocess.run([str(self.binary), case], capture_output=True, text=True, timeout=20)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+
+class LedcResourceLifecycleTests(LedcFixture):
     def test_success_identity_capacity_and_owner_reuse(self): self.run_case('ledger')
     def test_rejected_attach_does_not_publish_or_mutate(self): self.run_case('admission')
     def test_failed_detach_retains_target_and_blocks_reuse(self): self.run_case('retained')

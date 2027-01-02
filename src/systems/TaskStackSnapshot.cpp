@@ -13,7 +13,76 @@
 #include <freertos/timers.h>
 #endif
 
+#if defined(FB_IDF_IPC_CREATION)
+#include "core/ChipConfig.h"
+#include <esp_idf_version.h>
+#include <type_traits>
+#if !(CHIP_IS_CLASSIC_ESP32 || CHIP_IS_ESP32S3) || CONFIG_FREERTOS_NUMBER_OF_CORES != 2 || \
+    !CONFIG_ESP_IPC_ENABLE || !CONFIG_FREERTOS_USE_TRACE_FACILITY || CONFIG_FREERTOS_SMP || \
+    ESP_IDF_VERSION != ESP_IDF_VERSION_VAL(5, 5, 4)
+#error "Unreviewed IDF IPC task creation path"
+#endif
+#endif
+
 namespace FastBee {
+
+#if defined(FB_IDF_IPC_CREATION)
+// The pinned esp_ipc.c constructor is the sole writer, before scheduler start.
+// Keep zero-initialized storage: C++ dynamic initialization may run later.
+struct IpcCreation {
+    TaskHandle_t handles[2];
+    TaskFunction_t entry;
+    bool invalid;
+};
+static DRAM_ATTR IpcCreation ipcCreation{};
+
+extern "C" __attribute__((noinline, used)) BaseType_t fastbeeCreateIpcTask(
+    TaskFunction_t entry, const char* name, uint32_t depth, void* arg, UBaseType_t priority,
+    TaskHandle_t* created, BaseType_t core) {
+    const auto result = xTaskCreatePinnedToCore(entry, name, depth, arg, priority, created, core);
+    if (result != pdPASS || !created || !*created || !entry || (core != 0 && core != 1) ||
+        reinterpret_cast<uintptr_t>(arg) != static_cast<uintptr_t>(core) ||
+        depth != CONFIG_ESP_IPC_TASK_STACK_SIZE || priority != configMAX_PRIORITIES - 1 ||
+        ipcCreation.handles[core] || (ipcCreation.entry && entry != ipcCreation.entry) ||
+        *created == ipcCreation.handles[1 - core]) {
+        ipcCreation.invalid = true;
+    } else {
+        ipcCreation.entry = entry;
+        ipcCreation.handles[core] = *created;
+    }
+    return result;
+}
+static_assert(std::is_same_v<decltype(&fastbeeCreateIpcTask), decltype(&xTaskCreatePinnedToCore)>);
+
+static void matchIpcCreation(TaskStackSnapshot& out, const TaskStatus_t* rows, UBaseType_t count) {
+    auto& proof = out.ipcAttribution;
+    proof.fixedRamBytes = sizeof(ipcCreation);
+    proof.status = IpcOwnerStatus::InvalidIdentity;
+    for (auto& item : proof.cores) item.status = IpcOwnerStatus::InvalidIdentity;
+    if (ipcCreation.invalid || !ipcCreation.handles[0] || !ipcCreation.handles[1]) return;
+    TaskStackEntry* found[2]{};
+    for (unsigned core = 0; core < 2; ++core) {
+        for (UBaseType_t i = 0; i < count; ++i) {
+            if (rows[i].xHandle != ipcCreation.handles[core]) continue;
+            auto& row = out.entries[i];
+            if (found[core] || !row.taskNumber || row.permanentOwner != TaskStackPermanentOwner::Unavailable) return;
+            found[core] = &row;
+        }
+        if (!found[core]) return;
+        // A duplicate creation number would make the exported scalar ambiguous.
+        // Never use the number itself to select a row.
+        for (UBaseType_t i = 0; i < count; ++i) {
+            if (&out.entries[i] != found[core] && out.entries[i].taskNumber == found[core]->taskNumber) return;
+        }
+    }
+    for (unsigned core = 0; core < 2; ++core) {
+        found[core]->permanentOwner = core == 0 ? TaskStackPermanentOwner::IpcCore0 : TaskStackPermanentOwner::IpcCore1;
+        proof.cores[core].status = IpcOwnerStatus::Observed;
+        proof.cores[core].taskNumber = found[core]->taskNumber;
+    }
+    proof.status = IpcOwnerStatus::Observed;
+}
+#endif
 
 const char* taskStackCaptureReason(TaskStackCaptureStatus status) {
     switch (status) {
@@ -77,9 +146,12 @@ TaskStackSnapshot captureTaskStackSnapshot(bool severeMemoryPressure, bool reque
     };
     std::unique_ptr<TaskStatus_t, FreeScratch> scratch(static_cast<TaskStatus_t*>(
         heap_caps_calloc(TaskStackSnapshot::CAPACITY, sizeof(TaskStatus_t), caps)));
+    if (!scratch) {
+        out.status = TaskStackCaptureStatus::AllocationFailed;
+        return out;
+    }
     out.entries.reset(new (std::nothrow) TaskStackEntry[TaskStackSnapshot::CAPACITY]);
-    if (!scratch || !out.entries) {
-        out.entries.reset();
+    if (!out.entries) {
         out.status = TaskStackCaptureStatus::AllocationFailed;
         return out;
     }
@@ -89,7 +161,11 @@ TaskStackSnapshot captureTaskStackSnapshot(bool severeMemoryPressure, bool reque
         out.status = TaskStackCaptureStatus::ClockUnavailable;
         return out;
     }
+#if defined(FB_IDF_IPC_CREATION)
+    (void)requestIpcIdentity; // Both modes are passive on the hybrid S3.
+#else
     out.ipcAttribution = sampleIpcTaskOwners(startedUs, requestIpcIdentity);
+#endif
     // Only scheduler-lifetime SDK handles are eligible. Never look up dynamic
     // task names, read writable trace task numbers, or re-query captured handles.
     TaskHandle_t idle0 = nullptr, idle1 = nullptr, timer = nullptr;
@@ -122,14 +198,16 @@ TaskStackSnapshot captureTaskStackSnapshot(bool severeMemoryPressure, bool reque
             : TaskStackCaptureStatus::SdkFailed;
         return out;
     }
+    static_assert(eInvalid <= UINT8_MAX, "FreeRTOS task states must fit the snapshot field");
     for (UBaseType_t i = 0; i < captured; ++i) {
         // TaskStatus_t owns these scalars. pcTaskName/xHandle/pxStackBase can
         // already refer to a deleted task: never dereference or re-query them.
         out.entries[i] = {static_cast<uint32_t>(scratch.get()[i].xTaskNumber),
             static_cast<uint32_t>(scratch.get()[i].uxCurrentPriority),
             static_cast<uint32_t>(scratch.get()[i].usStackHighWaterMark),
-            static_cast<uint32_t>(scratch.get()[i].eCurrentState),
+            static_cast<uint8_t>(scratch.get()[i].eCurrentState),
             matchTaskStackPermanentOwner(scratch.get()[i].xHandle, idle0, idle1, timer)};
+#if !defined(FB_IDF_IPC_CREATION)
         if (out.entries[i].permanentOwner == TaskStackPermanentOwner::Unavailable &&
             out.ipcAttribution.status == IpcOwnerStatus::Observed) {
             for (uint32_t core = 0; core < 2; ++core) {
@@ -138,7 +216,11 @@ TaskStackSnapshot captureTaskStackSnapshot(bool severeMemoryPressure, bool reque
                 }
             }
         }
+#endif
     }
+#if defined(FB_IDF_IPC_CREATION)
+    matchIpcCreation(out, scratch.get(), captured);
+#endif
     out.count = static_cast<uint32_t>(captured);
     out.status = TaskStackCaptureStatus::Observed;
 #else

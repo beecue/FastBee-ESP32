@@ -12,7 +12,7 @@ const output = outputArg ? path.resolve(root, outputArg.slice(9)) : path.join(ro
 if (fs.existsSync(output)) throw new Error('Fresh Web configuration evidence directory required: ' + output);
 fs.mkdirSync(output, { recursive: true });
 const stage = fs.mkdtempSync(path.join(output, 'build-'));
-for (const item of ['scripts', 'web-src', 'include', 'platformio.ini']) {
+for (const item of ['scripts', 'web-src', 'include', 'platformio.ini', 'partitions/16MB.csv']) {
   fs.cpSync(path.join(root, item), path.join(stage, item), { recursive: true });
 }
 fs.mkdirSync(path.join(stage, 'data/www'), { recursive: true });

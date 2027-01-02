@@ -21,7 +21,7 @@ export function deriveLiveOptions(config, overrides = {}) {
   assert.ok(weatherCards.every(card => /^weather\.[A-Za-z0-9_-]+$/.test(card.sourceRef || '')),
     'Weather card has no valid source binding');
   const weatherIds = [...new Set(weatherCards.map(card => card.sourceRef.slice('weather.'.length)))];
-  assert.ok(weatherIds.length <= 1, 'Seniverse cards must use the shared weather source');
+  assert.ok(weatherIds.length <= 1, 'Weather cards must use the shared weather source');
   const weatherId = overrides.weatherId ?? weatherIds[0];
   assert.ok(weatherId === undefined || weatherIds.includes(weatherId), 'Requested weather is not bound to a configured card');
   return { sources, weatherId, historyCardIds: historyCards.filter(card => sources.includes(card.sourceRef)).map(card => card.id) };
@@ -34,6 +34,15 @@ export function validateWeatherSecrets(value) {
       'Weather response contains a forbidden credential or retired field');
     validateWeatherSecrets(nested);
   }
+}
+
+function validateActiveWeather(configuration) {
+  validateWeatherSecrets(configuration);
+  assert.equal(configuration.enabled, true, 'Configured weather component is disabled');
+  const provider = configuration.provider ?? 'seniverse';
+  assert.ok(['open-meteo', 'seniverse'].includes(provider), 'Unknown weather provider');
+  assert.ok(typeof configuration.location === 'string' && configuration.location.trim(), 'Missing city');
+  if (provider === 'seniverse') assert.equal(configuration.hasApiKey, true, 'Seniverse credential not configured');
 }
 
 function weatherEvidence(weather) {
@@ -90,6 +99,13 @@ export function validateLiveData(state, weather, { sources, weatherId, historyCa
 
 const option = key => process.argv.find(arg => arg.startsWith(`--${key}=`))?.slice(key.length + 3);
 if (process.argv.includes('--contract-only')) {
+  const free = { enabled: true, provider: 'open-meteo', hasApiKey: false, location: '北京' };
+  validateActiveWeather(free);
+  validateActiveWeather({ enabled: true, location: 'beijing', hasApiKey: true });
+  for (const variant of [{ enabled: false }, { provider: 'seniverse' }, { provider: 'other' },
+                         { location: ' ' }, { apiKey: 'forbidden' }]) {
+    assert.throws(() => validateActiveWeather({ ...free, ...variant }));
+  }
   const state = { available: true, application: { runtime: { running: true } },
     clock: { valid: true, quality: 'good', time: '17:00' },
     items: { temp: { quality: 'good', value: '24.2' },
@@ -183,9 +199,7 @@ if (process.argv.includes('--contract-only')) {
     let weather;
     if (opts.weatherId !== undefined) {
       const configuration = await get(WEATHER_CONFIG_ROUTE);
-      validateWeatherSecrets(configuration);
-      assert.equal(configuration.enabled, true, 'Configured weather component is disabled');
-      assert.equal(configuration.hasApiKey, true, 'Seniverse credential not configured');
+      validateActiveWeather(configuration);
       assert.equal(configuration.id, opts.weatherId, 'Weather component uses a different shared source');
       weather = await get(weatherStatusRoute(opts.weatherId));
       validateWeatherSecrets(weather);

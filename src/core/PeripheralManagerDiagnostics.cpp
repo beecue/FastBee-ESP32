@@ -5,6 +5,13 @@
  */
 
 #include "core/PeripheralManager.h"
+#if FASTBEE_ENABLE_PID_CONTROL
+#include "robot/MotionPwm.h"
+#include <cstring>
+#endif
+#if FASTBEE_ENABLE_CHASSIS
+#include "robot/RobotMotion.h"
+#endif
 #include "core/AsyncExecTypes.h"
 #include "core/ChipConfig.h"
 #include "systems/LoggerSystem.h"
@@ -86,6 +93,10 @@ bool PeripheralManager::isValidPin(uint8_t pin) const {
 
 // 检查引脚是否为系统保留引脚
 bool PeripheralManager::isReservedPin(uint8_t pin) const {
+#if FASTBEE_ENABLE_CAMERA
+    const auto* camera = FastBee::getCompiledBoardProfile().camera;
+    if (camera && camera->owns(pin)) return true;
+#endif
     for (uint8_t i = 0; i < CHIP_RESERVED_PIN_COUNT; i++) {
         if (CHIP_RESERVED_PINS[i] == pin) {
             return true;
@@ -105,6 +116,16 @@ bool PeripheralManager::isInputOnlyPin(uint8_t pin) const {
 }
 
 bool PeripheralManager::checkPinConflict(uint8_t pin, const String& excludeId) const {
+#if FASTBEE_ENABLE_PID_CONTROL
+    // Boot registration outlives missing, disabled and failed PWM configs.
+    // Excluding the exact configured ID still checks every other producer.
+    if (FastBee::Robot::MotionPwm::protectedPin(pin) &&
+        (excludeId.isEmpty() || excludeId.length() != std::strlen(excludeId.c_str()) ||
+         !FastBee::Robot::MotionPwm::protectedOutput(excludeId.c_str()))) return true;
+#endif
+#if FASTBEE_ENABLE_CHASSIS
+    if (FastBee::Robot::robotMotionPinClaimed(pin)) return true;
+#endif
 #if FASTBEE_ENABLE_NEOPIXEL
     // A rolled-back configuration must not erase a quarantined SDK resource.
     if (fastbeeNeoPixelProjectPinRetained(pin)) return true;

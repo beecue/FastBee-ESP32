@@ -91,6 +91,7 @@ void test_rfm_first_run_generates_defaults() {
     // 统一镜像默认只保留管理入口；外设/协议由功能配置显式启用。
     TEST_ASSERT_TRUE(mgr.shouldEnable("webServer"));
     TEST_ASSERT_TRUE(mgr.shouldEnable("mdns"));
+    TEST_ASSERT_FALSE(mgr.isUserEnabled("aiAssistant"));
     TEST_ASSERT_FALSE(mgr.shouldEnable("lcd"));
     TEST_ASSERT_FALSE(mgr.shouldEnable("neopixel"));
     TEST_ASSERT_FALSE(mgr.shouldEnable("modbus"));
@@ -102,6 +103,15 @@ void test_rfm_first_run_generates_defaults() {
 
     JsonDocument saved;
     TEST_ASSERT_FALSE(deserializeJson(saved, g_mockFiles["/config/features.json"]));
+    // NetworkManager can still restore a legacy selection from network.json
+    // or NVS even if no previous features.json ever existed.
+    TEST_ASSERT_FALSE(mgr.hasExplicitSetting("mdns"));
+    TEST_ASSERT_TRUE(saved["features"]["mdns"].isNull());
+    TEST_ASSERT_EQUAL(mgr.featureCount() - 1, saved["features"].size());
+    TEST_ASSERT_TRUE(mgr.migrateLegacyMDNS(false));
+    TEST_ASSERT_TRUE(mgr.saveCurrentConfig());
+    TEST_ASSERT_FALSE(deserializeJson(saved, g_mockFiles["/config/features.json"]));
+    TEST_ASSERT_FALSE(saved["features"]["mdns"]["enabled"].as<bool>());
     JsonObject savedFeatures = saved["features"];
     TEST_ASSERT_EQUAL(mgr.featureCount(), savedFeatures.size());
     for (size_t i = 0; i < mgr.featureCount(); ++i) {
@@ -150,6 +160,8 @@ void test_rfm_sparse_config_defers_missing_mdns() {
     TEST_ASSERT_TRUE(mgr.isUserEnabled("lcd"));
     TEST_ASSERT_FALSE(mgr.hasExplicitSetting("mdns"));
     TEST_ASSERT_EQUAL_STRING(sparse.c_str(), g_mockFiles["/config/features.json"].c_str());
+    TEST_ASSERT_FALSE(mgr.isUserEnabled("aiAssistant"));
+    TEST_ASSERT_FALSE(mgr.hasExplicitSetting("aiAssistant"));
     TEST_ASSERT_FALSE(LittleFS.exists("/config/features.json.bak"));
 }
 
@@ -159,6 +171,7 @@ void test_rfm_update_save_failure_restores_memory_snapshot() {
     TEST_ASSERT_TRUE(mgr.loadConfig());
     TEST_ASSERT_TRUE(mgr.isUserEnabled("mdns"));
     TEST_ASSERT_FALSE(mgr.isUserEnabled("lcd"));
+    const bool mdnsExplicitBeforeUpdate = mgr.hasExplicitSetting("mdns");
 
     JsonDocument update;
     update["features"]["mdns"]["enabled"] = false;
@@ -171,7 +184,7 @@ void test_rfm_update_save_failure_restores_memory_snapshot() {
                       static_cast<int>(result));
     TEST_ASSERT_TRUE(mgr.isUserEnabled("mdns"));
     TEST_ASSERT_FALSE(mgr.isUserEnabled("lcd"));
-    TEST_ASSERT_FALSE(mgr.hasExplicitSetting("mdns"));
+    TEST_ASSERT_EQUAL(mdnsExplicitBeforeUpdate, mgr.hasExplicitSetting("mdns"));
     TEST_ASSERT_TRUE(mgr.restoreUserConfig(previous));
 }
 
@@ -186,6 +199,7 @@ void test_rfm_reset_restores_complete_defaults() {
     TEST_ASSERT_TRUE(mgr.resetToDefaults());
     TEST_ASSERT_TRUE(mgr.isUserEnabled("webServer"));
     TEST_ASSERT_TRUE(mgr.isUserEnabled("mdns"));
+    TEST_ASSERT_FALSE(mgr.isUserEnabled("aiAssistant"));
     TEST_ASSERT_FALSE(mgr.isUserEnabled("lcd"));
     TEST_ASSERT_TRUE(mgr.hasExplicitSetting("mdns"));
 
@@ -250,10 +264,11 @@ void test_rfm_dependency_cascade() {
 // Optional recent storage is 32 fixed-width lines plus two indexes. File
 // logging also admits its ring indexes, allocator/control reserve and the
 // PSRAM profile's transient drain stack. Derive the expected cost from those
-// payloads and host ABI widths rather than the production budget helper.
+// payloads and firmware ABI widths rather than the production budget helper.
 static constexpr uint32_t kRfmExpectedLogBundleRamB =
     32U * 128U + 2U * sizeof(uint8_t) +
-    2048U + 2U * sizeof(size_t) + sizeof(unsigned long) + 512U
+    2048U + 2U * sizeof(size_t) + sizeof(unsigned long) +
+    (alignof(size_t) - sizeof(unsigned long)) + 512U
 #if FASTBEE_USE_PSRAM
     + 4096U
 #endif
@@ -305,7 +320,7 @@ void test_rfm_bundled_features_follow_primary() {
     uint32_t estimatedFlashKB = 0;
     uint32_t estimatedRamB = 0;
     mgr.estimateFromJson(legacyEstimate, estimatedFlashKB, estimatedRamB);
-    TEST_ASSERT_EQUAL_UINT32(currentFlashKB - 18, estimatedFlashKB);
+    TEST_ASSERT_EQUAL_UINT32(currentFlashKB, estimatedFlashKB);
     TEST_ASSERT_EQUAL_UINT32(currentRamB - (2548U + kRfmExpectedLogBundleRamB), estimatedRamB);
 }
 
@@ -398,8 +413,12 @@ void test_rfm_estimation() {
         enable["features"][key]["enabled"] = true;
     }
     TEST_ASSERT_TRUE(mgr.updateFromJson(enable));
-    // 显式启用后的合计: lcd20+neopixel12+sevenSegment3+ds18b20 5+modbus20+ruleScript 8 = 68KB
-    TEST_ASSERT_GREATER_OR_EQUAL(68, mgr.estimateFlashKB());
+    uint32_t compiledFlash = 0;
+    for (size_t index = 0; index < mgr.featureCount(); ++index) {
+        const auto* meta = mgr.getFeatureAt(index);
+        if (meta->compiled) compiledFlash += meta->flashKB;
+    }
+    TEST_ASSERT_EQUAL_UINT32(compiledFlash, mgr.estimateFlashKB());
     TEST_ASSERT_GREATER_THAN(0, mgr.estimateRamB());
 
     // estimateFromJson 预估新配置
@@ -407,7 +426,15 @@ void test_rfm_estimation() {
     doc["features"]["irRemote"]["enabled"] = true;
     uint32_t flashKB = 0, ramB = 0;
     mgr.estimateFromJson(doc, flashKB, ramB);
-    TEST_ASSERT_GREATER_THAN(mgr.estimateFlashKB(), flashKB);
+    TEST_ASSERT_EQUAL_UINT32(compiledFlash, flashKB);
+    TEST_ASSERT_EQUAL_UINT32(mgr.estimateRamB() + 300, ramB);
+    TEST_ASSERT_FALSE(mgr.isUserEnabled("irRemote"));
+    TEST_ASSERT_TRUE(mgr.updateFromJson(doc));
+    TEST_ASSERT_EQUAL_UINT32(compiledFlash, mgr.estimateFlashKB());
+    TEST_ASSERT_EQUAL_UINT32(ramB, mgr.estimateRamB());
+    JsonDocument summary;
+    mgr.getStatusSummaryJson(summary.to<JsonObject>());
+    TEST_ASSERT_EQUAL_UINT32(compiledFlash, summary["totalFlashKB"].as<uint32_t>());
 }
 
 // Test 6: 未编译功能不允许通过 API 开启
@@ -568,7 +595,39 @@ void test_rfm_filesystem_ota_is_not_implemented_or_a_required_bundle() {
     TEST_ASSERT_TRUE(found);
 }
 
+void test_rfm_audio_and_voice_are_independent_disabled_capabilities() {
+    resetMockFs();
+    auto& mgr = RuntimeFeatureManager::instance();
+    TEST_ASSERT_TRUE(mgr.loadConfig());
+    TEST_ASSERT_TRUE(mgr.featureCount() <= RuntimeFeatureManager::kMaxFeatures);
+    unsigned found = 0;
+    for (size_t index = 0; index < mgr.featureCount(); ++index) {
+        const auto& item = *mgr.getFeatureAt(index);
+        if (strcmp(item.key, "audio") && strcmp(item.key, "voiceChat")) continue;
+        ++found;
+        TEST_ASSERT_FALSE(item.defaultEnabled);
+        TEST_ASSERT_FALSE(mgr.isUserEnabled(item.key));
+        TEST_ASSERT_FALSE(mgr.shouldEnable(item.key));
+        TEST_ASSERT_FALSE(mgr.setUserEnabled(item.key, true));
+        if (!strcmp(item.key, "voiceChat")) {
+            TEST_ASSERT_EQUAL_STRING("audio", item.dependsOn);
+            TEST_ASSERT_TRUE(item.requiresNetwork);
+        } else {
+            TEST_ASSERT_NULL(item.dependsOn);
+            TEST_ASSERT_FALSE(item.requiresNetwork);
+        }
+    }
+    TEST_ASSERT_EQUAL(2, found);
+    JsonDocument request;
+    request["features"]["mdns"]["enabled"] = !mgr.isUserEnabled("mdns");
+    request["features"]["voiceChat"]["enabled"] = true;
+    const auto original = mgr.captureUserConfig();
+    TEST_ASSERT_FALSE(mgr.updateFromJson(request));
+    TEST_ASSERT_EQUAL(original.enabledMask, mgr.captureUserConfig().enabledMask);
+}
+
 void test_runtime_feature_manager_group() {
+    RUN_TEST(test_rfm_audio_and_voice_are_independent_disabled_capabilities);
     RUN_TEST(test_rfm_first_run_generates_defaults);
     RUN_TEST(test_rfm_sparse_config_canonicalized_once);
     RUN_TEST(test_rfm_sparse_config_defers_missing_mdns);

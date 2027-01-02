@@ -94,6 +94,16 @@ secretValues.forEach((secret) => {
     assert(!issues.some((issue) => issue.includes(secret)), 'credential values must never appear in diagnostics');
 });
 
+const gatewayIssues = [];
+validateForbiddenTracked(['tools/jc-gb28181/gateway.py', 'tools/jc-gb28181/endpoint.cpp'], gatewayIssues);
+assert.deepStrictEqual(gatewayIssues, []);
+for (const file of ['tools/other/gateway.py', 'tools/jc-gb28181/build/gateway.py',
+    'tools/jc-gb28181/config.json', 'tools/jc-gb28181/test_platform.class', 'tools/jc-gb28181/capture.mp4']) {
+    const blocked = [];
+    validateForbiddenTracked([file], blocked);
+    assert.strictEqual(blocked.length, 1, file);
+}
+
 const privatePathIssues = [];
 validateForbiddenTracked([
     '.device-config-backups/latest/example/network.json',
@@ -104,15 +114,23 @@ assert(privatePathIssues.some((issue) => issue.startsWith('.device-config-backup
 assert(privatePathIssues.some((issue) => issue.startsWith('docs/.device-config-backups/')),
     'legacy docs device configuration backups must never be tracked');
 
-const ignoreResult = spawnSync(
-    'git',
-    ['check-ignore', '--no-index', '-q', '.device-config-backups/latest/example/network.json'],
-    { cwd: ROOT, encoding: 'utf8', windowsHide: true }
-);
-assert.ifError(ignoreResult.error);
-assert.strictEqual(ignoreResult.status, 0,
-    'repository-root .device-config-backups/ must be ignored by Git');
+function assertIgnored(relativePath, expected) {
+    const result = spawnSync('git', ['check-ignore', '--no-index', '-q', '--', relativePath],
+        { cwd: ROOT, encoding: 'utf8', windowsHide: true });
+    assert.ifError(result.error);
+    assert.strictEqual(result.status, expected ? 0 : 1,
+        relativePath + (expected ? ' must be ignored' : ' must remain trackable') + ': ' + result.stderr);
+}
+
+[
+    '.device-config-backups/latest/example/network.json', 'docs/.device-config-backups/example.json',
+    '.env', '.env.local', 'test/browser/.env.production', 'tmp/test-results/example.json',
+    'data/www/index.html.gz', 'data/www/assets/other.png', 'data/www/assets/js/main.js.gz'
+].forEach((file) => assertIgnored(file, true));
+
+[
+    'data/www/assets/logo.png', 'data/www/assets/favicon.ico', 'web-src/index.html',
+    '.env.example', '.env.sample', 'test/browser/.env.template'
+].forEach((file) => assertIgnored(file, false));
 
 console.log('FastBee public configuration credential gate contract OK');
-
-require('./test-repository-retention');

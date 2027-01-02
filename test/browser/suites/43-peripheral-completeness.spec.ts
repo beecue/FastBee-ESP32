@@ -144,6 +144,8 @@ test('peripheral invalid pins and save rejection retain draft and unlock retry',
   });
   await authPage.locator('#save-peripheral-btn').click();
   await expect(authPage.locator('#peripheral-modal')).toBeVisible();
+  // Keep the rejection route installed until the asynchronous preflight has returned.
+  await expect(authPage.locator('#peripheral-preflight-result')).toContainText('无效引脚');
   expect(writes).toEqual([]);
   await authPage.unroute('**/api/peripherals/preflight');
   await authPage.locator('#peripheral-pins-input').fill('15');

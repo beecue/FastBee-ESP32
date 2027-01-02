@@ -36,7 +36,31 @@ class ControlOutputIntegrationTests(unittest.TestCase):
             'bool PeripheralManager::startActionTicker('):
             with self.subTest(signature=signature):
                 function=body(source,signature)
-                if signature == 'bool PeripheralManager::setupHardware(':
+                method=signature.split('::',1)[1].split('(',1)[0]
+                if method in ('updatePeripheral','removePeripheral','enablePeripheral',
+                              'disablePeripheral','initHardware','deinitHardware'):
+                    # Only the manager lock and these earlier refusals may precede the claim check.
+                    expected=['{','RecursiveMutexGuard lock(_mutex);','#if FASTBEE_MODBUS_SLAVE_ENABLE']
+                    frozen='!lock.isLocked() || modbusUartFrozenLocked(id)'
+                    if method=='updatePeripheral':
+                        expected.extend([
+                            'if ('+frozen+' || modbusUartFrozenLocked(config.id)) {',
+                            'errorMsg = "MODBUS_UART_STOP_REQUIRED"; return false;',
+                            '}', '#endif',
+                            'if (pca9685Owns(id)) { errorMsg = "PCA_STOP_REQUIRED"; return false; }',
+                            'if (controlOutputIsClaimed(id)) { errorMsg = "CONTROL_OUTPUT_OWNED"; return false; }'])
+                    elif method=='enablePeripheral':
+                        expected.extend([
+                            'if ('+frozen+') {',
+                            'lastEnableError = "MODBUS_UART_STOP_REQUIRED"; return false;',
+                            '}', '#endif',
+                            'if (controlOutputIsClaimed(id)) { lastEnableError = "CONTROL_OUTPUT_OWNED"; return false; }'])
+                    else:
+                        expected.extend(['if ('+frozen+') return false;', '#endif',
+                                         'if (controlOutputIsClaimed(id)) return false;'])
+                    statements=[line.strip() for line in function.splitlines() if line.strip()]
+                    self.assertEqual(expected,statements[:len(expected)])
+                elif signature == 'bool PeripheralManager::setupHardware(':
                     # Both independent refusals precede hardware dispatch. A
                     # retained NeoPixel pin guard may report an error first.
                     admission=function[:function.index('    if (config.type == PeripheralType::PCA9685_PWM)')]

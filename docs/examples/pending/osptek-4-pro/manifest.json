@@ -1,0 +1,90 @@
+{
+  "schemaVersion": 1,
+  "preparedAt": "2026-12-17",
+  "timezone": "Asia/Shanghai",
+  "deviceId": "com18-osptek4pro",
+  "status": "SANITIZED_TEST_FIXTURE",
+  "sanitized": true,
+  "deploymentAllowed": false,
+  "source": {
+    "type": "verified-same-device-flash",
+    "firmware": "r35",
+    "webRevision": 33,
+    "screenRevision": 18
+  },
+  "target": {
+    "environment": "esp32s3-F16R8-osptek4pro",
+    "ports": [
+      "COM18"
+    ],
+    "expectedChip": "ESP32-S3",
+    "expectedFlashBytes": 16777216,
+    "expectedPsramBytes": 8388608,
+    "board": "osptek-touch-lcd-4-pro",
+    "boardVerification": "UNVERIFIED"
+  },
+  "configuration": {
+    "files": [
+      {
+        "path": "config/device.json",
+        "bytes": 341,
+        "sha256": "6d9eaa300eca56357d33781c3dd16f4468b9cc13ee99c58c0af80155d2057955"
+      },
+      {
+        "path": "config/features.json",
+        "bytes": 1465,
+        "sha256": "d2355bac133de6cbd0112a9ac7540edb7bb5e754a2fd8a37d49d80eb019f16f6"
+      },
+      {
+        "path": "config/network.json",
+        "bytes": 419,
+        "sha256": "211c89c785881658e1b35778c2d3503722c0a74377a6cab9f9ae667a81a05577"
+      },
+      {
+        "path": "config/periph_exec.json",
+        "bytes": 18,
+        "sha256": "e1095bab5e6ca59b7c8d3fa2b164bfe7f831c9eb6c81a66bff22811276e35d99"
+      },
+      {
+        "path": "config/peripherals.json",
+        "bytes": 2188,
+        "sha256": "3b5c42a08fae33ce2b25479606e66c589fd92e0283b6a1466cc12ff60dbe8bad"
+      },
+      {
+        "path": "config/protocol.json",
+        "bytes": 1412,
+        "sha256": "1a127b8f57ec1d8efe7695abccbf1dca579765dbcdd93936ed9f810074b06a64"
+      },
+      {
+        "path": "config/rule_scripts.json",
+        "bytes": 18,
+        "sha256": "e1095bab5e6ca59b7c8d3fa2b164bfe7f831c9eb6c81a66bff22811276e35d99"
+      },
+      {
+        "path": "config/screen_panel.json",
+        "bytes": 7837,
+        "sha256": "359a12f3ff9f8ea1b485a0c0faedc8b71f2d08e889d979c206760a4e6582f9f4"
+      }
+    ],
+    "publicCounts": {
+      "peripherals": 2,
+      "executionRules": 0,
+      "scriptRules": 0,
+      "modbusDevices": 1,
+      "modbusTasks": 0,
+      "pages": 4,
+      "cards": 14
+    },
+    "privateMergeRequired": true,
+    "neverImportBlankCredentials": true,
+    "remainingTemplateFiles": [],
+    "redactionDifferences": [
+      "identity",
+      "network",
+      "AI endpoints",
+      "MQTT",
+      "two disabled scripts",
+      "private storage excluded"
+    ]
+  }
+}

@@ -1,6 +1,6 @@
 # ESP32 分区表文件
 
-本目录包含 FastBee-Arduino 项目使用的 ESP32 分区表配置文件。
+本目录包含 FastBee-ESP32 项目使用的 ESP32 分区表配置文件。
 
 ## 文件说明
 
@@ -18,9 +18,9 @@
 - **布局**:
   - NVS: 20KB
   - OTA Data: 8KB
-  - App0: 3.5MB (固件 - 活动)
-  - App1: 3.5MB (固件 - OTA 更新)
-  - LittleFS: 960KB (文件系统)
+  - App0: 3.625MB (固件 - 活动)
+  - App1: 3.625MB (固件 - OTA 更新)
+  - LittleFS: 704KB (文件系统)
 
 ### 16MB.csv (16MB Flash)
 - **适用设备**: ESP32-S3 (16MB Flash + PSRAM)

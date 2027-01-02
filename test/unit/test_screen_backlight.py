@@ -32,10 +32,36 @@ class ScreenBacklightTests(unittest.TestCase):
 #include <cassert>
 #include <cstdint>
 #include "screen/ScreenBacklight.h"
+#include "screen/ScreenInteraction.h"
 using FastBee::Screen::backlightDuty;
 using FastBee::Screen::normalizeBrightnessPercent;
+using FastBee::Screen::scalePictureBrightness;
 struct PwmCase { uint8_t percent; bool sleeping; bool activeHigh; uint8_t duty; };
 int main() {
+    struct Capabilities { bool brightness,brightnessContinuous; };
+    assert(!FastBee::Screen::screenBrightnessAdjustable(Capabilities{true,false}));
+    assert(FastBee::Screen::screenBrightnessAdjustable(Capabilities{true,true}));
+    // Preserve guard pixels and every channel separately. The minimum must
+    // leave white/primary controls legible even on a full-black background.
+    uint16_t prior[5]{};
+    for (unsigned level=0; level<=100; ++level) {
+        uint16_t frame[]={0xCAFE,0,0xFFFF,0xF800,0x07E0,0x001F,0xBEEF};
+        scalePictureBrightness(frame+1,5,level);
+        assert(frame[0]==0xCAFE && frame[6]==0xBEEF && frame[1]==0);
+        assert(!(frame[3] & ~0xF800) && !(frame[4] & ~0x07E0) && !(frame[5] & ~0x001F));
+        assert(frame[2]==(frame[3]|frame[4]|frame[5]));
+        for (unsigned i=0;i<5;++i) {
+            assert(frame[i+1]>=prior[i]);
+            prior[i]=frame[i+1];
+        }
+        if (level==0) assert(frame[3]==(12<<11) && frame[4]==(25<<5) && frame[5]==12);
+        if (level==100) assert(frame[2]==0xFFFF);
+    }
+    for (uint32_t original=0; original<=0xFFFF; ++original) {
+        uint16_t pixel=original;
+        scalePictureBrightness(&pixel,1,100);
+        assert(pixel==original);
+    }
     assert(normalizeBrightnessPercent(0) == 0);
     assert(normalizeBrightnessPercent(1) == 1);
     assert(normalizeBrightnessPercent(10) == 10);
@@ -66,7 +92,7 @@ int main() {
     }
 }
 """
-        sample = json.loads((ROOT / 'docs/device-test-configs/com8-com9-esp32s3-touch/config/peripherals.json').read_text(encoding='utf-8'))
+        sample = json.loads((ROOT / 'docs/examples/pending/waveshare-s3-touch/config/peripherals.json').read_text(encoding='utf-8'))
         panel = next(item for item in sample['peripherals'] if item['id'] == 'panel_display')
         cpp = cpp.replace('PANEL_ACTIVE_HIGH', json.dumps(panel['params']['backlightActiveHigh']))
         with tempfile.TemporaryDirectory(prefix='fastbee-backlight-table-') as temporary:
@@ -128,12 +154,23 @@ int main(){
   assert(!s.setSleep(true)&&!s._sleeping&&s.commands.back()==CMD_SLPOUT);
   failed=false;assert(s.setSleep(true)&&duty==expect(0)&&s.commands.back()==CMD_SLPIN);
   assert(s.setBrightness(70)&&duty==expect(0));
-  assert(s.setSleep(false)&&duty==expect(186)&&s.commands.back()==CMD_SLPOUT);
+  failed=true;
+  assert(!s.setSleep(false)&&s._sleeping&&s.commands.back()==CMD_SLPIN);
+  assert(s._brightness==70&&duty==expect(0));
+  failed=false;
+  assert(s.setSleep(false)&&!s._sleeping&&duty==expect(186)&&s.commands.back()==CMD_SLPOUT);
   assert(s.setBrightness(0)&&s.setSleep(true)&&s.setSleep(false)&&duty==expect(26));
  }
- Spi noPwm;noPwm._config.backlight=-1;
+ Spi noPwm;noPwm._config.backlight=-1;noPwm._backlightAttached=false;
  assert(noPwm.setBrightness(100));assert(!noPwm.setBrightness(0));
  assert(noPwm.setSleep(true)&&noPwm.setSleep(false));
+ // Touch wake and layout refresh stage the saved brightness before SLPOUT.
+ for(int i=0;i<2;++i){
+  assert(noPwm.setSleep(true)&&noPwm._sleeping);
+  assert(noPwm.setBrightness(70));
+  assert(noPwm.setSleep(false)&&!noPwm._sleeping&&noPwm.commands.back()==CMD_SLPOUT);
+  assert(!noPwm.setBrightness(70));
+ }
 }
 '''.replace('METHODS', methods)
         with tempfile.TemporaryDirectory(prefix='fastbee-backlight-') as temporary:

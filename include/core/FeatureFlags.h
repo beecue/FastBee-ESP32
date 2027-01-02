@@ -11,6 +11,60 @@
 #ifndef FEATURE_FLAGS_H
 #define FEATURE_FLAGS_H
 
+// No shipping profile has measured camera costs yet. The independent IDF
+// component probe does not advertise a FastBee camera capability.
+#ifndef FASTBEE_ENABLE_CAMERA
+#define FASTBEE_ENABLE_CAMERA 0
+#endif
+#ifndef FASTBEE_ENABLE_CAMERA_PERSON
+#define FASTBEE_ENABLE_CAMERA_PERSON 0
+#endif
+#if FASTBEE_ENABLE_CAMERA_PERSON && !FASTBEE_ENABLE_CAMERA
+#error "FASTBEE_ENABLE_CAMERA_PERSON requires FASTBEE_ENABLE_CAMERA"
+#endif
+#if FASTBEE_ENABLE_CAMERA
+#if !FASTBEE_CAMERA_PROFILE_VERIFIED || FASTBEE_CAMERA_MIN_DRAM_KB <= 0 || \
+    FASTBEE_CAMERA_FLASH_KB <= 0 || FASTBEE_CAMERA_RAM_BYTES <= 0
+#error "Camera requires a verified board profile and measured resource costs"
+#endif
+#endif
+
+#ifndef FASTBEE_ENABLE_AI
+#define FASTBEE_ENABLE_AI 0
+#endif
+
+// Only the dedicated panel builds supply a codec, amplifier and reserved pins.
+// A voice trial additionally requires a live enterprise pairing handoff.
+#ifndef FASTBEE_ENABLE_AUDIO
+#define FASTBEE_ENABLE_AUDIO 0
+#endif
+#ifndef FASTBEE_ENABLE_VOICE_CHAT
+#define FASTBEE_ENABLE_VOICE_CHAT 0
+#endif
+#if FASTBEE_ENABLE_VOICE_CHAT && !FASTBEE_ENABLE_AUDIO
+#error "FASTBEE_ENABLE_VOICE_CHAT requires FASTBEE_ENABLE_AUDIO"
+#endif
+#if FASTBEE_ENABLE_VOICE_CHAT && !defined(UNIT_TEST) && !defined(FASTBEE_VOICE_SERVER_HOST)
+#define FASTBEE_VOICE_SERVER_HOST "ca.fastbee.cn"
+#endif
+#if FASTBEE_ENABLE_AUDIO && !defined(UNIT_TEST)
+#include "core/ChipConfig.h"
+#if FASTBEE_BOARD_JC1060P470C && CHIP_IS_ESP32P4
+#if FASTBEE_ENABLE_VOICE_CHAT && !FASTBEE_JC_V3_APP
+#error "JC1060 voice requires the V3 application, never the offline probe"
+#endif
+#elif !FASTBEE_BOARD_OSPTEK_4PRO || !CHIP_IS_ESP32S3
+#error "Audio requires the ESP32-S3 OSPTEK 4 Pro board profile"
+#endif
+#endif
+
+#ifndef FASTBEE_ENABLE_MCP_CONFIG
+#define FASTBEE_ENABLE_MCP_CONFIG 1
+#endif
+#ifndef FASTBEE_ENABLE_MCP_MAINTENANCE
+#define FASTBEE_ENABLE_MCP_MAINTENANCE 1
+#endif
+
 // Device screens are supported on ESP32-S3. Host tests retain the generic
 // model; production targets explicitly set these capabilities in platformio.ini.
 // Runtime enablement is independent: buffers are allocated only when enabled.
@@ -19,6 +73,34 @@
 #endif
 #ifndef FASTBEE_ENABLE_SCREEN_UI
 #define FASTBEE_ENABLE_SCREEN_UI FASTBEE_ENABLE_SCREEN_PANEL
+#endif
+// Generic S3 panels share the existing screenPanel lifetime. Evaluate after
+// ChipConfig.h is in scope. Each optional driver can be compiled out with =0.
+#define FASTBEE_GENERIC_S3_DISPLAY (FASTBEE_ENABLE_SCREEN_UI && CHIP_IS_ESP32S3 && !FASTBEE_BOARD_OSPTEK_4PRO)
+#ifndef FASTBEE_ENABLE_CST816D
+#define FASTBEE_ENABLE_CST816D FASTBEE_GENERIC_S3_DISPLAY
+#endif
+#ifndef FASTBEE_ENABLE_ST7796
+#define FASTBEE_ENABLE_ST7796 FASTBEE_GENERIC_S3_DISPLAY
+#endif
+#ifndef FASTBEE_ENABLE_RGB_800X480
+#define FASTBEE_ENABLE_RGB_800X480 (FASTBEE_GENERIC_S3_DISPLAY && FASTBEE_USE_PSRAM)
+#endif
+#ifndef FASTBEE_JC_V3_GB
+#define FASTBEE_JC_V3_GB 0
+#endif
+#if FASTBEE_JC_V3_GB && (!FASTBEE_JC_V3_APP || FASTBEE_ENABLE_CAMERA || !FASTBEE_ENABLE_SCREEN_PANEL)
+#error "Native JC video requires the V3 screen and exclusive ownership of its CSI camera"
+#endif
+#ifndef FASTBEE_JC_V3_APP
+#define FASTBEE_JC_V3_APP 0
+#endif
+#if FASTBEE_JC_V3_APP && (!FASTBEE_JC_P4_DISPLAY || !CHIP_IS_ESP32P4 || !FASTBEE_ENABLE_AUDIO)
+#error "JC V3 requires the P4 panel and local audio"
+#endif
+
+#if FASTBEE_JC_P4_DISPLAY && (!FASTBEE_BOARD_JC1060P470C || !FASTBEE_ENABLE_SCREEN_UI)
+#error "JC display requires the JC1060 board and screen UI"
 #endif
 #ifndef FASTBEE_ENABLE_POINT_HISTORY
 #define FASTBEE_ENABLE_POINT_HISTORY 1
@@ -61,8 +143,8 @@
 
 /**
  * @brief Modbus 从站模式支持
- * 默认：启用（设为0可节省 ~440B RAM + ~10KB Flash）
- * 需要：FASTBEE_ENABLE_MODBUS=1
+ * 默认关闭。仅在专用协议构建中开放只读映射。
+ * 依赖 FASTBEE_ENABLE_MODBUS 和 FASTBEE_ENABLE_PERIPH_EXEC。
  */
 #ifndef FASTBEE_MODBUS_SLAVE_ENABLE
 #define FASTBEE_MODBUS_SLAVE_ENABLE 0
@@ -125,13 +207,16 @@
 #endif
 
 /**
- * @brief BLE 蓝牙通信支持（预设已移除；配网统一由 AP+STA 双模自动切换处理）
- * 默认：禁用（所有预设均为 0，宏仅保留用于兼容旧配置）
- * 占用：约 80KB Flash（NimBLE 库）
- * 需要：NimBLE-Arduino 库
+ * @brief ESP32-S3 F16R8 通用板可选的限时 WiFi 配网。
+ * 推荐预设均关闭。依赖 SDK 的 NimBLE、受保护 AP 和已认证的本地手动开启。
+ * 需单独测量镜像增量和控制器内部 RAM 预留。
  */
 #ifndef FASTBEE_ENABLE_BLE
     #define FASTBEE_ENABLE_BLE 0
+#endif
+
+#ifndef FASTBEE_ENABLE_SERIAL_PROVISION
+    #define FASTBEE_ENABLE_SERIAL_PROVISION 1
 #endif
 
 // ============================================================================
@@ -563,6 +648,120 @@
 #define FASTBEE_USE_PSRAM 1
 #endif
 
+#if FASTBEE_JC_V3_APP && FASTBEE_ENABLE_VOICE_CHAT && !defined(UNIT_TEST)
+#if !FASTBEE_USE_PSRAM || !defined(BOARD_HAS_PSRAM) || !FASTBEE_ENABLE_MCP_CONFIG || \
+    !FASTBEE_ENABLE_WEB_SERVER || !FASTBEE_ENABLE_WEB_API || !FASTBEE_ENABLE_WEB_STATIC || \
+    !FASTBEE_ENABLE_AUTH || !FASTBEE_ENABLE_SESSION || FASTBEE_BOARD_OSPTEK_4PRO
+#error "JC V3 voice requires PSRAM and authenticated MCP pairing on the dedicated panel"
+#endif
+#endif
+
+// Both renderers share the same bounded image and local editing path.
+#if FASTBEE_ENABLE_SCREEN_UI && FASTBEE_USE_PSRAM
+#include "core/ChipConfig.h"
+#endif
+#if FASTBEE_ENABLE_SCREEN_UI && FASTBEE_USE_PSRAM && CHIP_HAS_EXPLICIT_TARGET && (CHIP_IS_ESP32S3 || CHIP_IS_ESP32P4)
+#define FASTBEE_SCREEN_DESKTOP_EDIT 1
+#else
+#define FASTBEE_SCREEN_DESKTOP_EDIT 0
+#endif
+
+// Optional custom desktop builds only. Screen enablement still belongs to screenPanel.
+#ifndef FASTBEE_SCREEN_LVGL
+#define FASTBEE_SCREEN_LVGL 0
+#endif
+#if FASTBEE_SCREEN_LVGL
+#include "core/ChipConfig.h"
+#if (!FASTBEE_ENABLE_SCREEN_UI || !FASTBEE_USE_PSRAM || \
+    (!CHIP_IS_ESP32S3 && !CHIP_IS_ESP32P4))
+#error "LVGL desktop requires a P4 or S3 screen with PSRAM"
+#endif
+#endif
+
+// C1 仅限通用 S3-F16R8 定制镜像。目标和 SDK 的 CSI 支持在采集器中复核。
+#ifndef FASTBEE_ENABLE_WIFI_CSI
+#define FASTBEE_ENABLE_WIFI_CSI 0
+#endif
+#ifndef FASTBEE_ENABLE_ESP_NOW
+#define FASTBEE_ENABLE_ESP_NOW 0
+#endif
+#ifndef FASTBEE_ENABLE_UART_FRAMES
+#define FASTBEE_ENABLE_UART_FRAMES 0
+#endif
+#ifndef FASTBEE_ENABLE_LORA_UART
+#define FASTBEE_ENABLE_LORA_UART 0
+#endif
+#ifndef FASTBEE_ENABLE_SD_BACKGROUND
+#define FASTBEE_ENABLE_SD_BACKGROUND 0
+#endif
+#ifndef FASTBEE_ENABLE_SD_AUDIO
+#define FASTBEE_ENABLE_SD_AUDIO 0
+#endif
+#define FASTBEE_EXT_PROTOCOL (FASTBEE_MODBUS_SLAVE_ENABLE || FASTBEE_ENABLE_UART_FRAMES || FASTBEE_ENABLE_LORA_UART)
+#define FASTBEE_EXT_MEDIA (FASTBEE_ENABLE_SD_BACKGROUND || FASTBEE_ENABLE_SD_AUDIO)
+#if FASTBEE_EXT_PROTOCOL || FASTBEE_EXT_MEDIA || FASTBEE_ENABLE_BLE
+// Independent custom images only. The CLI also verifies the named capacity profile.
+#if !FASTBEE_CUSTOM_FEATURES || !FASTBEE_ENABLE_WEB_SERVER || !FASTBEE_ENABLE_WEB_API || \
+    !FASTBEE_ENABLE_WEB_STATIC || !FASTBEE_ENABLE_AUTH || !FASTBEE_ENABLE_SESSION || \
+    FASTBEE_BOARD_OSPTEK_4PRO || FASTBEE_BOARD_JC1060P470C || FASTBEE_ENABLE_WIFI_CSI || \
+    FASTBEE_ENABLE_ESP_NOW || FASTBEE_ENABLE_CAMERA || FASTBEE_ENABLE_AUDIO || FASTBEE_ENABLE_VOICE_CHAT
+#error "Optional I/O requires a dedicated authenticated general-purpose image"
+#endif
+#if (FASTBEE_EXT_PROTOCOL + FASTBEE_EXT_MEDIA + FASTBEE_ENABLE_BLE) != 1
+#error "Build media, serial protocols and BLE separately"
+#endif
+#if FASTBEE_MODBUS_SLAVE_ENABLE && FASTBEE_ENABLE_LORA_UART
+#error "Modbus slave and LoRa need separate profiles (32 feature slots)"
+#endif
+#if FASTBEE_EXT_PROFILE == 1
+#if FASTBEE_USE_PSRAM || !FASTBEE_ENABLE_UART_FRAMES || FASTBEE_MODBUS_SLAVE_ENABLE
+#error "ESP32-F8R0 only admits the serial frame profile"
+#endif
+#elif FASTBEE_EXT_PROFILE == 2
+#if !FASTBEE_USE_PSRAM || !FASTBEE_EXT_MEDIA
+#error "S3-F8R8 only admits the media profile"
+#endif
+#elif FASTBEE_EXT_PROFILE != 3 || !FASTBEE_USE_PSRAM
+#error "Missing or inconsistent device extension profile"
+#endif
+#if !defined(UNIT_TEST)
+#include "sdkconfig.h"
+#include "core/ChipConfig.h"
+#if !CHIP_HAS_EXPLICIT_TARGET || (FASTBEE_EXT_PROFILE == 1 && !CHIP_IS_CLASSIC_ESP32) || \
+    (FASTBEE_EXT_PROFILE != 1 && !CHIP_IS_ESP32S3)
+#error "Wrong target for this device extension"
+#endif
+#endif
+#if (FASTBEE_EXT_PROTOCOL && !FASTBEE_ENABLE_PERIPH_EXEC) || \
+    (FASTBEE_MODBUS_SLAVE_ENABLE && !FASTBEE_ENABLE_MODBUS) || \
+    (FASTBEE_ENABLE_LORA_UART && !FASTBEE_ENABLE_UART_FRAMES)
+#error "Serial protocol dependencies not compiled"
+#endif
+#if FASTBEE_ENABLE_SD_BACKGROUND && (!FASTBEE_ENABLE_SCREEN_PANEL || !FASTBEE_ENABLE_SCREEN_UI)
+#error "SD backgrounds require the panel renderer and editor"
+#endif
+#if FASTBEE_ENABLE_SD_AUDIO && (!defined(FASTBEE_SD_I2S_BCLK) || !defined(FASTBEE_SD_I2S_WS) || !defined(FASTBEE_SD_I2S_DOUT))
+#error "SD playback requires explicit I2S pins"
+#endif
+#if FASTBEE_ENABLE_BLE && (!defined(CORE_DEBUG_LEVEL) || CORE_DEBUG_LEVEL > 1)
+#error "Disable verbose Arduino BLE library logs before building provisioning"
+#endif
+#endif
+#if FASTBEE_ENABLE_WIFI_CSI && !FASTBEE_CSI_S3_F16R8
+#error "WiFi CSI requires the S3-F16R8 profile"
+#endif
+#if FASTBEE_ENABLE_ESP_NOW && (!FASTBEE_ESPNOW_S3_F16R8 || FASTBEE_ENABLE_WIFI_CSI || !FASTBEE_ENABLE_SERIAL_PROVISION)
+#error "ESP-NOW collector requires the dedicated S3-F16R8 profile, local serial and CSI disabled"
+#endif
+#if FASTBEE_ENABLE_WIFI_CSI || FASTBEE_ENABLE_ESP_NOW
+#if !FASTBEE_CUSTOM_FEATURES || !FASTBEE_USE_PSRAM || \
+    !FASTBEE_ENABLE_WEB_SERVER || !FASTBEE_ENABLE_WEB_API || !FASTBEE_ENABLE_WEB_STATIC || \
+    !FASTBEE_ENABLE_AUTH || !FASTBEE_ENABLE_SESSION || FASTBEE_BOARD_OSPTEK_4PRO || \
+    FASTBEE_ENABLE_CAMERA || FASTBEE_ENABLE_AUDIO || FASTBEE_ENABLE_VOICE_CHAT || FASTBEE_ENABLE_LORA_UART
+#error "Radio trials require the dedicated S3-F16R8 custom profile and authenticated Web UI"
+#endif
+#endif
+
 /**
  * @brief 日志缓冲区大小（字节）
  * 默认：256
@@ -627,6 +826,164 @@ using FastBeeJsonDocLarge = JsonDocument;
  */
 #ifndef FASTBEE_ENABLE_I18N
 #define FASTBEE_ENABLE_I18N 0
+#endif
+
+// Independent opt-ins for development images. The read-only preview never
+// implies a driver, a runtime feature slot or a middleware dependency.
+#ifndef FASTBEE_ENABLE_ROBOT_PREVIEW
+#define FASTBEE_ENABLE_ROBOT_PREVIEW 0
+#endif
+#ifndef FASTBEE_ENABLE_ROBOT_CONSOLE
+#define FASTBEE_ENABLE_ROBOT_CONSOLE 0
+#endif
+#ifndef FASTBEE_ENABLE_DC_MOTOR
+#define FASTBEE_ENABLE_DC_MOTOR 0
+#endif
+#ifndef FASTBEE_ENABLE_PCNT
+#define FASTBEE_ENABLE_PCNT 0
+#endif
+#ifndef FASTBEE_ENABLE_PID_CONTROL
+#define FASTBEE_ENABLE_PID_CONTROL 0
+#endif
+#ifndef FASTBEE_ENABLE_MOTOR_CLOSED_LOOP
+#define FASTBEE_ENABLE_MOTOR_CLOSED_LOOP 0
+#endif
+#ifndef FASTBEE_ENABLE_IMU_ICM42670P
+#define FASTBEE_ENABLE_IMU_ICM42670P 0
+#endif
+#ifndef FASTBEE_ENABLE_ROBOT_BATTERY
+#define FASTBEE_ENABLE_ROBOT_BATTERY 0
+#endif
+#ifndef FASTBEE_ENABLE_LIDAR_MS200
+#define FASTBEE_ENABLE_LIDAR_MS200 0
+#endif
+#ifndef FASTBEE_ENABLE_LIDAR_FULL_SCAN
+#define FASTBEE_ENABLE_LIDAR_FULL_SCAN 0
+#endif
+#ifndef FASTBEE_ENABLE_CHASSIS
+#define FASTBEE_ENABLE_CHASSIS 0
+#endif
+#ifndef FASTBEE_ENABLE_ODOMETRY
+#define FASTBEE_ENABLE_ODOMETRY 0
+#endif
+#ifndef FASTBEE_ENABLE_MICRO_ROS
+#define FASTBEE_ENABLE_MICRO_ROS 0
+#endif
+#ifndef FASTBEE_ENABLE_MICRO_ROS_UDP
+#define FASTBEE_ENABLE_MICRO_ROS_UDP 0
+#endif
+#ifndef FASTBEE_ENABLE_MICRO_ROS_SERIAL
+#define FASTBEE_ENABLE_MICRO_ROS_SERIAL 0
+#endif
+#ifndef FASTBEE_ENABLE_MICRO_ROS_SCALAR
+#define FASTBEE_ENABLE_MICRO_ROS_SCALAR 0
+#endif
+#ifndef FASTBEE_ENABLE_MICRO_ROS_MOTION
+#define FASTBEE_ENABLE_MICRO_ROS_MOTION 0
+#endif
+#ifndef FASTBEE_ENABLE_MICRO_ROS_SENSORS
+#define FASTBEE_ENABLE_MICRO_ROS_SENSORS 0
+#endif
+#ifndef FASTBEE_ENABLE_MICRO_ROS_ODOMETRY
+#define FASTBEE_ENABLE_MICRO_ROS_ODOMETRY 0
+#endif
+#ifndef FASTBEE_ENABLE_MICRO_ROS_SCAN
+#define FASTBEE_ENABLE_MICRO_ROS_SCAN 0
+#endif
+#ifndef FASTBEE_ROBOT_DEVELOPMENT
+#define FASTBEE_ROBOT_DEVELOPMENT 0
+#endif
+
+// Mirror scripts/product-profiles.js for direct firmware builds, including
+// host harnesses that do not invoke either builder.
+#if FASTBEE_ENABLE_MICROROS || FASTBEE_ENABLE_ROBOT || FASTBEE_ENABLE_MCPWM || FASTBEE_ENABLE_IMU_QMI8658 || \
+    FASTBEE_ENABLE_IMU_FUSION
+#error "Unverified robot feature or alias not admitted"
+#endif
+#if (FASTBEE_ENABLE_ROBOT_PREVIEW | FASTBEE_ENABLE_ROBOT_CONSOLE | FASTBEE_ROBOT_DEVELOPMENT | \
+     FASTBEE_ENABLE_DC_MOTOR | FASTBEE_ENABLE_PCNT | FASTBEE_ENABLE_PID_CONTROL | FASTBEE_ENABLE_MOTOR_CLOSED_LOOP | \
+     FASTBEE_ENABLE_IMU_ICM42670P | FASTBEE_ENABLE_ROBOT_BATTERY | FASTBEE_ENABLE_LIDAR_MS200 | \
+     FASTBEE_ENABLE_LIDAR_FULL_SCAN | FASTBEE_ENABLE_CHASSIS | FASTBEE_ENABLE_ODOMETRY | FASTBEE_ENABLE_MICRO_ROS | \
+     FASTBEE_ENABLE_MICRO_ROS_UDP | FASTBEE_ENABLE_MICRO_ROS_SERIAL | FASTBEE_ENABLE_MICRO_ROS_SCALAR | \
+     FASTBEE_ENABLE_MICRO_ROS_MOTION | FASTBEE_ENABLE_MICRO_ROS_SENSORS | FASTBEE_ENABLE_MICRO_ROS_ODOMETRY | \
+     FASTBEE_ENABLE_MICRO_ROS_SCAN) & ~1
+#error "Robot feature flags must be 0 or 1"
+#endif
+#if FASTBEE_ENABLE_ROBOT_CONSOLE != (FASTBEE_ENABLE_DC_MOTOR || FASTBEE_ENABLE_PCNT || FASTBEE_ENABLE_PID_CONTROL || \
+    FASTBEE_ENABLE_MOTOR_CLOSED_LOOP || FASTBEE_ENABLE_IMU_ICM42670P || FASTBEE_ENABLE_ROBOT_BATTERY || \
+    FASTBEE_ENABLE_LIDAR_MS200 || FASTBEE_ENABLE_LIDAR_FULL_SCAN || FASTBEE_ENABLE_CHASSIS || \
+    FASTBEE_ENABLE_ODOMETRY || FASTBEE_ENABLE_MICRO_ROS) || (FASTBEE_ENABLE_ROBOT_CONSOLE && !FASTBEE_ENABLE_ROBOT_PREVIEW)
+#error "Robot modules are not admitted without a dedicated console and matching profile"
+#endif
+#if FASTBEE_ENABLE_ROBOT_PREVIEW
+#include "core/ChipConfig.h"
+#if FASTBEE_ENABLE_ROBOT_PREVIEW != 1 || !CHIP_HAS_EXPLICIT_TARGET || !CHIP_IS_ESP32S3 || \
+    FASTBEE_ROBOT_PROFILE < 1 || FASTBEE_ROBOT_PROFILE > 6 || \
+    ((FASTBEE_ROBOT_PROFILE % 2 == 0) != (FASTBEE_USE_PSRAM != 0)) || \
+    FASTBEE_CUSTOM_FEATURES != 1 || FASTBEE_ENABLE_WEB_SERVER != 1 || FASTBEE_ENABLE_WEB_API != 1 || \
+    FASTBEE_ENABLE_WEB_STATIC != 1 || FASTBEE_ENABLE_AUTH != 1 || FASTBEE_ENABLE_SESSION != 1 || \
+    FASTBEE_ENABLE_PERIPH_EXEC != 1 || \
+    FASTBEE_BOARD_OSPTEK_4PRO || FASTBEE_BOARD_JC1060P470C || FASTBEE_ENABLE_WIFI_CSI || FASTBEE_ENABLE_ESP_NOW || \
+    FASTBEE_ENABLE_CAMERA || FASTBEE_ENABLE_AUDIO || FASTBEE_ENABLE_VOICE_CHAT || defined(FASTBEE_EXT_PROFILE)
+#error "Robot preview requires a matching dedicated ESP32-S3 profile and authenticated Web"
+#endif
+#elif defined(FASTBEE_ROBOT_PROFILE)
+#error "Robot profile requires the preview"
+#endif
+#if FASTBEE_ROBOT_PROFILE == 5 || FASTBEE_ROBOT_PROFILE == 6
+// The two single-slot S3 controllers share a fixed robot and network surface.
+#if !FASTBEE_ENABLE_MICRO_ROS || !FASTBEE_ENABLE_MICRO_ROS_SCALAR || \
+    (FASTBEE_ENABLE_MICRO_ROS_SERIAL && (!FASTBEE_ENABLE_MICRO_ROS_MOTION || FASTBEE_ENABLE_MICRO_ROS_SCAN)) || \
+    !FASTBEE_ENABLE_MICRO_ROS_ODOMETRY || (FASTBEE_ROBOT_PROFILE == 5 && FASTBEE_ENABLE_MICRO_ROS_MOTION) || \
+    FASTBEE_ENABLE_MICRO_ROS_MOTION != FASTBEE_ENABLE_MICRO_ROS_SENSORS || \
+    FASTBEE_ENABLE_MICRO_ROS_SCAN != FASTBEE_ENABLE_LIDAR_FULL_SCAN || \
+    (FASTBEE_ENABLE_MICRO_ROS_SCAN && !FASTBEE_ENABLE_MICRO_ROS_MOTION) || \
+    !FASTBEE_ENABLE_MOTOR_CLOSED_LOOP || !FASTBEE_ENABLE_IMU_ICM42670P || \
+    !FASTBEE_ENABLE_ROBOT_BATTERY || !FASTBEE_ENABLE_LIDAR_MS200 || \
+    !FASTBEE_ENABLE_I2C_SENSORS || !FASTBEE_ENABLE_SENSOR_DRIVER || !FASTBEE_ENABLE_GPIO || \
+    !FASTBEE_ENABLE_AP_MODE || FASTBEE_ENABLE_OTA || FASTBEE_ENABLE_OTA_FS || \
+    (defined(BOARD_HAS_PSRAM) != (FASTBEE_ROBOT_PROFILE == 6))
+#error "Expected the complete authenticated S3 F4 robot control configuration"
+#endif
+#endif
+#if FASTBEE_ENABLE_MOTOR_CLOSED_LOOP && (!FASTBEE_ENABLE_DC_MOTOR || !FASTBEE_ENABLE_PCNT || !FASTBEE_ENABLE_PID_CONTROL)
+#error "Motor closed loop requires dcMotor, pcnt and pidControl"
+#endif
+#if FASTBEE_ENABLE_CHASSIS && !FASTBEE_ENABLE_DC_MOTOR
+#error "Chassis requires dcMotor"
+#endif
+#if FASTBEE_ENABLE_ODOMETRY && (!FASTBEE_ENABLE_CHASSIS || !FASTBEE_ENABLE_PCNT)
+#error "Odometry requires chassis and pcnt"
+#endif
+#if FASTBEE_ENABLE_LIDAR_FULL_SCAN && (!FASTBEE_ENABLE_LIDAR_MS200 || !FASTBEE_USE_PSRAM)
+#error "Full lidar scan requires lidarMs200 and PSRAM"
+#endif
+#if FASTBEE_ENABLE_LIDAR_FULL_SCAN && FASTBEE_ROBOT_PROFILE == 2 && \
+    (FASTBEE_ENABLE_DC_MOTOR || FASTBEE_ENABLE_PCNT || FASTBEE_ENABLE_PID_CONTROL || \
+     FASTBEE_ENABLE_IMU_ICM42670P || FASTBEE_ENABLE_ROBOT_BATTERY)
+#error "S3-F8R8 full lidar scan requires a dedicated lidar-only trial"
+#endif
+#if FASTBEE_ENABLE_MICRO_ROS
+#if (FASTBEE_ROBOT_PROFILE != 4 && FASTBEE_ROBOT_PROFILE != 5 && FASTBEE_ROBOT_PROFILE != 6) || !FASTBEE_ROBOT_DEVELOPMENT
+#error "micro-ROS requires a development S3-F16R8 or dedicated F4 control profile"
+#endif
+#if (FASTBEE_ENABLE_MICRO_ROS_UDP + FASTBEE_ENABLE_MICRO_ROS_SERIAL) != 1
+#error "micro-ROS requires exactly one transport"
+#endif
+#if !FASTBEE_ENABLE_MICRO_ROS_SCALAR && !FASTBEE_ENABLE_MICRO_ROS_MOTION && !FASTBEE_ENABLE_MICRO_ROS_SENSORS && \
+    !FASTBEE_ENABLE_MICRO_ROS_ODOMETRY && !FASTBEE_ENABLE_MICRO_ROS_SCAN
+#error "micro-ROS requires at least one message group"
+#endif
+#if (FASTBEE_ENABLE_MICRO_ROS_MOTION && !FASTBEE_ENABLE_CHASSIS) || \
+    (FASTBEE_ENABLE_MICRO_ROS_SENSORS && !FASTBEE_ENABLE_IMU_ICM42670P) || \
+    (FASTBEE_ENABLE_MICRO_ROS_ODOMETRY && !FASTBEE_ENABLE_ODOMETRY) || \
+    (FASTBEE_ENABLE_MICRO_ROS_SCAN && !FASTBEE_ENABLE_LIDAR_FULL_SCAN)
+#error "micro-ROS message group requires its local data source"
+#endif
+#elif FASTBEE_ROBOT_DEVELOPMENT || FASTBEE_ENABLE_MICRO_ROS_UDP || FASTBEE_ENABLE_MICRO_ROS_SERIAL || \
+    FASTBEE_ENABLE_MICRO_ROS_SCALAR || FASTBEE_ENABLE_MICRO_ROS_MOTION || FASTBEE_ENABLE_MICRO_ROS_SENSORS || \
+    FASTBEE_ENABLE_MICRO_ROS_ODOMETRY || FASTBEE_ENABLE_MICRO_ROS_SCAN
+#error "Robot development marker, transport and message groups require micro-ROS"
 #endif
 
 #endif // FEATURE_FLAGS_H

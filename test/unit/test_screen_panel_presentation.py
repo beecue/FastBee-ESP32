@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from test.unit.screen_panel_fixture import scene_types
 
 from test.unit.test_screen_snapshot_cache import definition
 
@@ -24,7 +25,7 @@ class ScreenPanelPresentationTests(unittest.TestCase):
             self.skipTest("Requires a C++17 compiler")
         source = (ROOT / "src/core/ScreenPanelManager.cpp").read_text(encoding="utf-8")
         header = (ROOT / "include/core/ScreenPanelManager.h").read_text(encoding="utf-8")
-        snapshots = header[header.index("enum class ScreenCardKind"):header.index("struct ScreenPanelSnapshotCache;")]
+        snapshots = scene_types(header)
         restart = definition(source, 'if (cardKind == "system")')
         schema = definition(source, 'if (!card["sourceRefs"].isNull())')
         admission = source[source.index("            String seriesUnit;"):source.index('            if (kind != "control") continue;')]
@@ -77,7 +78,7 @@ async function probe(minified) {
   };
   sandbox.window = sandbox;
   const context = vm.createContext(sandbox);
-  for (const module of ['screen-panel-model', 'screen-panel']) {
+  for (const module of ['screen-panel-model', 'screen-panel-geometry', 'screen-panel']) {
     const raw = fs.readFileSync(`web-src/modules/runtime/${module}.js`, 'utf8');
     vm.runInContext(minified ? minifyJS(raw) : raw, context);
   }
@@ -102,10 +103,10 @@ async function probe(minified) {
   let bar = app._spCurrentCard();
   assert.equal(app._spValidateConfig(model.config).errors.length, 0);
   assert.equal(helper.sanitizeConfig(model.config, model.choices).pages[0].cards[0].sourceRefs.join(','), 'a,b,c,d');
-  bar.sourceRefs = ['a','a']; assert.match(app._spValidateConfig(model.config).errors.join(), /不重复/);
+  bar.sourceRefs = ['a','a']; assert.match(app._spValidateConfig(model.config).errors.join(), /柱状图最多四项，首项为主来源，不可重复/);
   bar.sourceRefs = ['a','bad']; assert.match(app._spValidateConfig(model.config).errors.join(), /同单位/);
   bar.sourceRefs = ['a','switch']; assert.match(app._spValidateConfig(model.config).errors.join(), /同单位/);
-  bar.sourceRefs = ['a','b','c','d','bad']; assert.match(app._spValidateConfig(model.config).errors.join(), /四个/);
+  bar.sourceRefs = ['a','b','c','d','bad']; assert.match(app._spValidateConfig(model.config).errors.join(), /最多四项/);
   assert.equal(helper.normalizeConfig({pages:[{cards:[{kind:'bar',sourceRefs:bar.sourceRefs}]}]}).pages[0].cards[0].sourceRefs.length, 5);
   bar.sourceRefs = ['a','b'];
   const series = [{ sourceRef:'a',label:'Primary',value:'25',unit:'C',quality:'good',updatedMs:12300 },
@@ -198,11 +199,15 @@ bool _restartSaveFailed=false,_restartWithoutHistorySave=false;
 void* _mutex=nullptr;
 std::array<String,24> _operationCardIds{};
 std::array<uint32_t,24> _operationIds{};
-bool restart(JsonDocument& config, bool target, uint32_t& operationId, String& error) {
+bool _persisted=true;
+uint32_t _revision=7;
+bool restart(JsonDocument& config, bool target, uint32_t& operationId, String& error,
+             uint32_t expectedRevision=7, ScreenActionKind kind=ScreenActionKind::SYSTEM_RESTART,
+             bool voiceConfirmed=false) {
     operationId=0;error="";
     const char* cardId="restart";
     const String cardKind="system";
-    const ScreenActionKind kind=ScreenActionKind::SYSTEM_RESTART;
+    const uint32_t revision=7;
     JsonObjectConst selected=config["card"].as<JsonObjectConst>();
     @RESTART@
     return false;
@@ -238,7 +243,16 @@ int main() {
     assert(String(state["cards"][1]["series"][1]["sourceRef"]|"")=="c");
     assert(state["clock"]["valid"].as<bool>());
     config.clear();config["settings"]["allowSystemRestart"]=true;config["card"]["systemActionId"]="restart";config["card"]["requireConfirmation"]=true;
-    uint32_t operation=999;ota.busy=true;_restartSaveFailed=true;
+    uint32_t operation=999;ota.busy=false;
+    assert(!restart(config,false,operation,error,0));
+    assert(!restart(config,false,operation,error,6));
+    assert(!restart(config,false,operation,error,7,ScreenActionKind::SYSTEM_ACTION));
+    assert(!restart(config,false,operation,error,7,ScreenActionKind::SYSTEM_RESTART,true));
+    assert(!restart(config,true,operation,error));
+    _revision=8;assert(!restart(config,false,operation,error));_revision=7;
+    _persisted=false;assert(!restart(config,false,operation,error));_persisted=true;
+    assert(!operation&&!SystemRebooter::count);
+    ota.busy=true;_restartSaveFailed=true;
     assert(!restart(config,false,operation,error)&&operation==0&&SystemRebooter::count==0&&_restartSaveFailed);
     assert(error.indexOf("OTA")>=0 && !restart(config,true,operation,error));
     ota.busy=false;assert(restart(config,false,operation,error)&&operation&&SystemRebooter::count==1);

@@ -4,6 +4,9 @@
 #include <Arduino.h>
 #include <atomic>
 #include <vector>
+#if FASTBEE_ENABLE_SD_AUDIO || FASTBEE_ENABLE_SD_BACKGROUND
+#include "peripherals/SdMedia.h"
+#endif
 
 struct SDCardStatus {
     // Passive diagnostic snapshot, not a fresh card-presence/capacity probe.
@@ -55,6 +58,15 @@ public:
     static constexpr size_t MAX_LIST_ENTRIES = 32;
 
     static SDCardManager& getInstance();
+#if FASTBEE_ENABLE_SD_AUDIO || FASTBEE_ENABLE_SD_BACKGROUND
+    // Bind at request admission, without opening the file or initiating any I/O.
+    bool bindMedia(FastBee::SdMedia::Source& source, bool* busyBeforeIo = nullptr) const;
+    // For a manager-issued source only. Revocation is observable without taking
+    // the SPI or card lock while waiting for the next I2S descriptor.
+    bool mediaCurrent(const FastBee::SdMedia::Source& source) const;
+    bool readMedia(FastBee::SdMedia::Source& source, uint32_t offset, uint8_t* out,
+                   size_t len, bool* busyBeforeIo = nullptr);
+#endif
 
     bool configureAndMount(const String& ownerId, uint8_t sckPin,
                            uint8_t mosiPin, uint8_t misoPin, uint8_t csPin,
@@ -114,6 +126,17 @@ private:
     mutable std::atomic<void*> _mutex{nullptr};
     SDCardStatus _status;
     uint64_t _recordingGeneration = 1, _recordingRecovery = 0;
+#if FASTBEE_ENABLE_SD_AUDIO || FASTBEE_ENABLE_SD_BACKGROUND
+#if FASTBEE_ENABLE_SD_BACKGROUND
+    std::atomic<uint32_t> _backgroundRevision{1};
+#endif
+#if FASTBEE_ENABLE_SD_AUDIO
+    std::atomic<uint32_t> _musicRevision{1};
+#endif
+    uint32_t mediaRevision(FastBee::SdMedia::Kind kind) const;
+    void invalidateAllMediaLocked();
+    void invalidateMediaLocked(const String& path);
+#endif
 };
 
 #endif // SD_CARD_MANAGER_H

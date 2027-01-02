@@ -11,7 +11,9 @@ param(
     [string[]]$Ports = @("COM4", "COM11", "COM15", "COM16"),
     [string[]]$SkipHttpPorts = @(),
     [switch]$NoHttp,
-    [switch]$NoSerial
+    [switch]$NoSerial,
+    [switch]$NoMqtt,
+    [switch]$PinIdentity
 )
 
 $ErrorActionPreference = "Stop"
@@ -20,8 +22,19 @@ Set-Location $projectRoot
 
 if ($DurationHours -le 0) { throw "DurationHours must be greater than zero." }
 if ($IntervalSeconds -lt 5) { throw "IntervalSeconds must be at least 5." }
+if ($HttpTimeoutSec -lt 1) { throw "HttpTimeoutSec must be positive." }
 if ($SerialSeconds -lt 2) { throw "SerialSeconds must be at least 2." }
 if ($NoHttp -and $NoSerial) { throw "NoHttp and NoSerial cannot both be enabled." }
+if (($PinIdentity -or $NoMqtt) -and [string]::IsNullOrWhiteSpace($FleetFile)) {
+    throw "PinIdentity and NoMqtt require an explicit FleetFile."
+}
+if ($NoMqtt -and !$NoHttp -and !$PinIdentity) {
+    throw "NoMqtt HTTP diagnostics require PinIdentity. Use NoHttp for a serial-only capture."
+}
+$pinnedSerialOnly = $PinIdentity -and $NoMqtt -and $NoHttp
+if ($PinIdentity -and (($NoHttp -and !$NoMqtt) -or $NoSerial -or $SkipHttpPorts.Count)) {
+    throw "PinIdentity requires serial coverage and either HTTP or NoMqtt serial-only mode."
+}
 
 $resumeRequested = -not [string]::IsNullOrWhiteSpace($ResumeRunDir)
 if ($resumeRequested) {
@@ -49,8 +62,8 @@ $acceptanceMode = "strict-read-only"
 
 # The built-in catalog remains the generic repository test bench. A physical
 # acceptance run must pass a separate FleetFile so current ports and DHCP
-# addresses do not overwrite this reusable matrix. Serial snapshots remain
-# authoritative and replace the scope/address after startup.
+# addresses do not overwrite this reusable matrix. Serial discovery of a
+# different address is supported only on the legacy built-in test bench.
 $deviceCatalog = @(
     [pscustomobject]@{ Name = "ESP32-C3-F4R0"; Port = "COM4"; Url = "http://192.168.5.55"; HttpScope = "sta"; HttpSkip = $false },
     [pscustomobject]@{ Name = "ESP32-C6-F4R0"; Port = "COM11"; Url = "http://192.168.5.19"; HttpScope = "sta"; HttpSkip = $false },
@@ -90,13 +103,26 @@ if (-not [string]::IsNullOrWhiteSpace($FleetFile)) {
             $port -notmatch '^COM[1-9][0-9]*$' -or
             -not [System.Net.IPAddress]::TryParse($ip, [ref]$parsedIp) -or
             $parsedIp.AddressFamily -ne [System.Net.Sockets.AddressFamily]::InterNetwork -or
-            $ip -eq "0.0.0.0") {
+            $ip -ne $parsedIp.ToString() -or $ip -eq "0.0.0.0") {
             throw "FleetFile contains an invalid label, serial port, or IPv4 address."
+        }
+        $mac = ([string]$_.mac).Trim().ToUpperInvariant().Replace("-", ":")
+        if ($PinIdentity -and ($mac -notmatch '^[0-9A-F][02468ACE](:[0-9A-F]{2}){5}$' -or $mac -eq "00:00:00:00:00:00")) {
+            throw "PinIdentity requires a unicast mac for every entry."
+        }
+        $usbHash = ([string]$_.usbInstanceSha256).Trim().ToUpperInvariant()
+        if ($PinIdentity -and (($NoMqtt -or $usbHash) -and $usbHash -notmatch '^[0-9A-F]{64}$')) {
+            throw "PinIdentity with NoMqtt requires a fixed usbInstanceSha256 for each device."
+        }
+        if ($PinIdentity -and ($parsedIp.GetAddressBytes()[0] -in @(0,127) -or $parsedIp.GetAddressBytes()[0] -ge 224)) {
+            throw "PinIdentity requires a unicast LAN address."
         }
         [pscustomobject]@{
             Name = $name
             Port = $port
             Url = "http://$ip"
+            ExpectedMac = if ($PinIdentity) { $mac } else { $null }
+            UsbInstanceSha256 = if ($PinIdentity) { $usbHash } else { $null }
             HttpScope = "sta"
             HttpSkip = $false
         }
@@ -104,6 +130,12 @@ if (-not [string]::IsNullOrWhiteSpace($FleetFile)) {
     $duplicatePorts = @($deviceCatalog | Group-Object Port | Where-Object Count -gt 1)
     if ($duplicatePorts.Count -gt 0) {
         throw "FleetFile contains duplicate serial port(s): $($duplicatePorts.Name -join ', ')"
+    }
+    foreach ($field in @("Name", "Url", "ExpectedMac")) {
+        if ($field -eq "ExpectedMac" -and !$PinIdentity) { continue }
+        if (@($deviceCatalog | Group-Object $field | Where-Object Count -gt 1).Count) {
+            throw "FleetFile contains duplicate $field."
+        }
     }
     if (-not $PSBoundParameters.ContainsKey("Ports")) { $Ports = @($deviceCatalog.Port) }
 }
@@ -114,6 +146,85 @@ $knownPorts = @($deviceCatalog.Port)
 $unknownPorts = @($normalizedPorts | Where-Object { $knownPorts -notcontains $_ })
 if ($unknownPorts.Count -gt 0) { throw "Unknown device port(s): $($unknownPorts -join ', ')" }
 $devices = @($deviceCatalog | Where-Object { $normalizedPorts -contains $_.Port })
+if ($pinnedSerialOnly -and $devices.Count -ne 1) {
+    throw "Pinned serial-only diagnostics require exactly one port."
+}
+
+function Get-MonitorUsbDigest {
+    param([string]$Port)
+    if ($Port -notmatch '^COM[1-9][0-9]*$') { throw "Invalid serial target." }
+    $rows = @(Get-CimInstance -ClassName Win32_PnPEntity -Filter "Name LIKE '%($Port)' AND PNPDeviceID LIKE 'USB%'" -OperationTimeoutSec 5 -ErrorAction Stop)
+    if ($rows.Count -ne 1 -or !$rows[0].Present -or $null -eq $rows[0].ConfigManagerErrorCode -or
+        $rows[0].ConfigManagerErrorCode -ne 0 -or $rows[0].PNPDeviceID -notmatch '^USB\\') {
+        throw "USB identity unavailable on $Port."
+    }
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $bytes = [Text.Encoding]::UTF8.GetBytes([string]$rows[0].PNPDeviceID)
+        return [BitConverter]::ToString($sha.ComputeHash($bytes)).Replace("-", "")
+    } finally { $sha.Dispose() }
+}
+
+function Assert-MonitorUsbIdentity {
+    param([object]$Device)
+    if ((Get-MonitorUsbDigest -Port $Device.Port) -ne $Device.UsbInstanceSha256) {
+        throw "USB identity changed on $($Device.Port)."
+    }
+}
+
+function Get-MonitorActiveMac {
+    param([string]$Address)
+    if (-not ("FastBeeMonitorArp" -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Threading.Tasks;
+public static class FastBeeMonitorArp {
+    [DllImport("iphlpapi.dll")]
+    private static extern int SendARP(uint address, uint source, byte[] mac, ref uint length);
+    public static string Resolve(uint address) {
+        var request = Task.Run(() => {
+            byte[] mac = new byte[8];
+            uint length = (uint)mac.Length;
+            int rc = SendARP(address, 0, mac, ref length);
+            if (rc != 0 || length != 6) throw new InvalidOperationException("SendARP failed, rc=" + rc);
+            return BitConverter.ToString(mac, 0, 6).Replace('-', ':');
+        });
+        if (!request.Wait(5000)) throw new TimeoutException("SendARP timeout");
+        return request.Result;
+    }
+}
+'@
+    }
+    $bytes = [Net.IPAddress]::Parse($Address).GetAddressBytes()
+    return [FastBeeMonitorArp]::Resolve([BitConverter]::ToUInt32($bytes, 0))
+}
+
+function Assert-MonitorNeighborIdentity {
+    param([object]$Device)
+    Assert-MonitorUsbIdentity -Device $Device
+    $address = ([uri]$Device.Url).Host
+    if ((Get-MonitorActiveMac -Address $address) -ne $Device.ExpectedMac) {
+        throw "Active MAC identity changed on $($Device.Port)."
+    }
+    $neighbors = @(Get-NetNeighbor -AddressFamily IPv4 -IPAddress $address -ErrorAction Stop)
+    if ($neighbors.Count -ne 1 -or $neighbors[0].State -ne "Reachable" -or
+        ([string]$neighbors[0].LinkLayerAddress).Replace("-", ":") -ne $Device.ExpectedMac) {
+        throw "Neighbor identity missing or ambiguous on $($Device.Port)."
+    }
+}
+
+if ($PinIdentity) {
+    foreach ($device in $devices) {
+        # Legacy MAC-only fleets can pin the enumerated USB instance at entry.
+        # Restricted captures always need an independently verified digest.
+        if (!$device.UsbInstanceSha256) { $device.UsbInstanceSha256 = Get-MonitorUsbDigest -Port $device.Port }
+        else { Assert-MonitorUsbIdentity -Device $device }
+    }
+    if (@($devices | Group-Object UsbInstanceSha256 | Where-Object Count -gt 1).Count) {
+        throw "Two selected devices share a USB identity."
+    }
+}
 
 foreach ($device in $devices) {
     if ($SkipHttpPorts -contains $device.Port) {
@@ -127,6 +238,7 @@ $httpChecks = @(
     [pscustomobject]@{ Name = "api-health"; Path = "/api/health" },
     [pscustomobject]@{ Name = "api-status"; Path = "/api/system/status" }
 )
+if ($PinIdentity) { $httpChecks = @($httpChecks[2], $httpChecks[0], $httpChecks[1]) }
 
 $script:startedAt = Get-Date
 $script:cycleCount = 0
@@ -154,11 +266,15 @@ $script:completionStatus = "running"
 $script:requiredDurationSeconds = [double]($DurationHours * 3600)
 $script:elapsedMonitorSeconds = 0.0
 $script:elapsedAtSessionStart = 0.0
-$script:sessionStartedAt = Get-Date
+$script:sessionTimer = [System.Diagnostics.Stopwatch]::new()
 $script:resumeCount = 0
+$script:sampleSpans = @{}
+$script:sampleDeadline = $script:requiredDurationSeconds
+$script:windowClosed = $false
+$script:coverageComplete = $false
 
-$curl = Get-Command curl.exe -CommandType Application -ErrorAction SilentlyContinue
-if (-not $curl) { $curl = Get-Command curl -CommandType Application -ErrorAction Stop }
+$curl = Get-Command curl.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+if (-not $curl) { $curl = Get-Command curl -CommandType Application -ErrorAction Stop | Select-Object -First 1 }
 $curlPath = $curl.Source
 
 function Get-StateValue {
@@ -206,6 +322,9 @@ if ($resumeRequested) {
         [int]$savedOptions.intervalSeconds -ne $IntervalSeconds -or
         [int]$savedOptions.httpTimeoutSec -ne $HttpTimeoutSec -or
         [int]$savedOptions.serialSeconds -ne $SerialSeconds -or
+        [bool]$savedOptions.noMqtt -ne [bool]$NoMqtt -or
+        [bool]$savedOptions.pinIdentity -ne [bool]$PinIdentity -or
+        [bool]$savedOptions.fixedFleet -ne [bool]$FleetFile -or
         [bool]$savedOptions.noHttp -ne [bool]$NoHttp -or
         [bool]$savedOptions.noSerial -ne [bool]$NoSerial) {
         throw "Resume monitor options do not match the original interval/timeouts/coverage mode."
@@ -256,14 +375,18 @@ if ($resumeRequested) {
     $script:requiredDurationSeconds = [double](Get-StateValue -State $resumeState -Name "requiredDurationSeconds" -DefaultValue ($DurationHours * 3600))
     $script:elapsedMonitorSeconds = [double](Get-StateValue -State $resumeState -Name "elapsedMonitorSeconds" -DefaultValue 0)
     $script:elapsedAtSessionStart = $script:elapsedMonitorSeconds
-    $script:sessionStartedAt = Get-Date
     $script:resumeCount = [int](Get-StateValue -State $resumeState -Name "resumeCount" -DefaultValue 0) + 1
     $DurationHours = $script:requiredDurationSeconds / 3600
 
     foreach ($savedDevice in @(Get-StateValue -State $resumeState -Name "devices" -DefaultValue @())) {
         $device = $devices | Where-Object { $_.Port -eq ([string]$savedDevice.port).ToUpperInvariant() } | Select-Object -First 1
         if ($null -ne $device) {
-            if (-not [string]::IsNullOrWhiteSpace([string]$savedDevice.url)) { $device.Url = [string]$savedDevice.url }
+            if ($FleetFile) {
+                if ($savedDevice.url -ne $device.Url -or [string]$savedDevice.expectedMac -ne [string]$device.ExpectedMac -or
+                    [string]$savedDevice.usbInstanceSha256 -ne [string]$device.UsbInstanceSha256) {
+                    throw "Resume identity differs from the fixed fleet."
+                }
+            } elseif (-not [string]::IsNullOrWhiteSpace([string]$savedDevice.url)) { $device.Url = [string]$savedDevice.url }
             if (-not [string]::IsNullOrWhiteSpace([string]$savedDevice.scope)) { $device.HttpScope = [string]$savedDevice.scope }
         }
     }
@@ -329,38 +452,107 @@ function Invoke-HttpProbe {
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     $status = 0
     $bodyText = ""
+    $encodingError = $false
     $success = $false
     $degraded = $false
     $message = ""
     $curlExit = -1
     $failureKind = ""
+    $connectMs = $firstByteMs = $bodyMs = $wireBytes = $null
+    $curlElapsedMs = $waitFirstByteMs = $declaredBytes = $null
+    $hostDeadline = $false
+    $budgetMs = 1000.0 * $HttpTimeoutSec
+    $marker = ""
+    $dramFree = $dramLargest = $guardLevel = $null
+    $verifiedIdentity = $null
     $bodyPath = Join-Path $runDir ("http-body-{0:D7}-{1}-{2}.tmp" -f $Cycle, $Device.Port, $Check.Name)
+    $bodyPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($bodyPath)
+    if (Test-Path -LiteralPath $bodyPath) { throw "HTTP body staging path is already in use." }
     try {
         # The long-run acceptance transport is intentionally constrained to an
         # explicit GET. Do not add authentication, mutation, reboot, or action
         # endpoints here; browser/login coverage belongs to the separate Web run.
-        $curlOutput = @(& $curlPath --noproxy "*" --silent --show-error --location `
-            --request "GET" --connect-timeout $HttpTimeoutSec --max-time $HttpTimeoutSec `
-            --output $bodyPath --write-out "__FASTBEE_HTTP__%{http_code}|%{time_total}" `
-            ($base + $Check.Path) 2>&1)
-        $curlExit = $LASTEXITCODE
-        $marker = ($curlOutput | Where-Object { [string]$_ -match '__FASTBEE_HTTP__([0-9]{3})\|([0-9.]+)' } | Select-Object -Last 1)
-        if ([string]$marker -match '__FASTBEE_HTTP__([0-9]{3})\|([0-9.]+)') {
-            [int]::TryParse($Matches[1], [ref]$status) | Out-Null
-            [double]$elapsedSeconds = 0
-            if ([double]::TryParse($Matches[2], [System.Globalization.NumberStyles]::Float,
-                [System.Globalization.CultureInfo]::InvariantCulture, [ref]$elapsedSeconds)) {
-                $sw.Stop()
-                $sw = [pscustomobject]@{ ElapsedMilliseconds = [Math]::Round($elapsedSeconds * 1000) }
+        # curl's transfer clock excludes process startup. Start the executable
+        # directly and cap process exit and pipe draining by one host deadline.
+        $target = $base + $Check.Path
+        if ($target -match '["\r\n]' -or $bodyPath -match '["\r\n]') { throw "Invalid HTTP argument." }
+        $format = '__FASTBEE_HTTP__%{http_code}|%{time_total}|%{time_connect}|%{time_starttransfer}|%{size_download}|%header{content-length}'
+        $start = [Diagnostics.ProcessStartInfo]::new()
+        $start.FileName = $curlPath
+        $start.UseShellExecute = $false
+        $start.CreateNoWindow = $true
+        $start.RedirectStandardOutput = $true
+        $start.RedirectStandardError = $true
+        $start.Arguments = '--disable --noproxy "*" --silent --compressed --request "GET" ' +
+            "--connect-timeout $HttpTimeoutSec --max-time $HttpTimeoutSec " +
+            ('--output "{0}" --write-out "{1}" "{2}"' -f $bodyPath, $format, $target)
+        $process = [Diagnostics.Process]::Start($start)
+        try {
+            $stdout = $process.StandardOutput.ReadToEndAsync()
+            $stderr = $process.StandardError.ReadToEndAsync()
+            $remaining = [int][Math]::Max(0.0, [Math]::Ceiling($budgetMs - $sw.Elapsed.TotalMilliseconds))
+            if (!$process.WaitForExit($remaining)) {
+                $hostDeadline = $true
+            } else {
+                $curlExit = $process.ExitCode
+                $remaining = [int][Math]::Max(0.0, [Math]::Ceiling($budgetMs - $sw.Elapsed.TotalMilliseconds))
+                $hostDeadline = ![Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($stdout, $stderr), $remaining)
+            }
+            if (!$hostDeadline) { $marker = $stdout.Result.Trim() }
+        } finally {
+            try {
+                if (!$process.HasExited) {
+                    # Only terminate this probe. Windows PowerShell has no
+                    # Kill(bool) overload, and there is no command shell.
+                    try {
+                        if ($PSVersionTable.PSVersion.Major -ge 7) { $process.Kill($true) }
+                        else { $process.Kill() }
+                    } catch [InvalidOperationException] {
+                        if (!$process.HasExited) { throw }
+                    }
+                    if (!$process.WaitForExit(1000)) { throw "HTTP probe could not be stopped." }
+                }
+            } finally {
+                $process.Dispose()
             }
         }
-        if (Test-Path -LiteralPath $bodyPath -PathType Leaf) {
-            $bodyText = [System.IO.File]::ReadAllText($bodyPath, [System.Text.Encoding]::UTF8)
+        if ($marker -match '^__FASTBEE_HTTP__([0-9]{3})\|(\d+(?:\.\d+)?)\|(\d+(?:\.\d+)?)\|(\d+(?:\.\d+)?)\|(\d+)\|(\d*)$') {
+            $status = [int]$Matches[1]
+            $curlElapsedMs = [Math]::Round(([double]$Matches[2] * 1000), 3)
+            if ([double]$Matches[3] -gt 0) { $connectMs = [Math]::Round(([double]$Matches[3] * 1000), 3) }
+            if ([double]$Matches[4] -gt 0) {
+                $firstByteMs = [Math]::Round(([double]$Matches[4] * 1000), 3)
+                if ($null -ne $connectMs) { $waitFirstByteMs = [Math]::Round(($firstByteMs - $connectMs), 3) }
+                $bodyMs = [Math]::Round(($curlElapsedMs - $firstByteMs), 3)
+            }
+            $wireBytes = [long]$Matches[5]
+            if ($Matches[6] -ne "") { $declaredBytes = [long]$Matches[6] }
         }
-        $success = ($curlExit -eq 0 -and $status -ge 200 -and $status -lt 300)
-        if ($curlExit -ne 0) {
+        if (Test-Path -LiteralPath $bodyPath -PathType Leaf) {
+            try {
+                $utf8 = [System.Text.UTF8Encoding]::new($false, $true)
+                $bodyText = $utf8.GetString([System.IO.File]::ReadAllBytes($bodyPath))
+            } catch [System.Text.DecoderFallbackException] {
+                $encodingError = $true
+            }
+        }
+        $sw.Stop()
+        $hostDeadline = $hostDeadline -or $sw.Elapsed.TotalMilliseconds -ge $budgetMs
+        $success = ($curlExit -eq 0 -and $status -eq 200 -and !$hostDeadline)
+        if ($hostDeadline) {
+            $failureKind = "host-deadline"
+            $message = $failureKind
+        } elseif ($curlExit -ne 0) {
             $failureKind = Get-CurlTransportError -ExitCode $curlExit
             $message = "$failureKind (curl exit=$curlExit)"
+        } elseif ($null -eq $curlElapsedMs) {
+            $success = $false
+            $failureKind = "invalid-transfer-metrics"
+            $message = $failureKind
+        } elseif ($null -ne $declaredBytes -and $wireBytes -ne $declaredBytes) {
+            $success = $false
+            $failureKind = "body-length-mismatch"
+            $message = $failureKind
         } elseif (-not $success) {
             $failureKind = "http-$status"
             $message = "HTTP $status"
@@ -368,26 +560,75 @@ function Invoke-HttpProbe {
             $message = "OK"
         }
     } finally {
-        if ($sw -is [System.Diagnostics.Stopwatch]) { $sw.Stop() }
+        $sw.Stop()
         Remove-Item -LiteralPath $bodyPath -Force -ErrorAction SilentlyContinue
     }
 
     $body = $null
-    if (-not [string]::IsNullOrWhiteSpace($bodyText)) {
+    if ($Check.Name -ne "web-root" -or $status -eq 503) {
         try {
             $body = $bodyText | ConvertFrom-Json -ErrorAction Stop
         } catch {
-            # The root page is HTML; only API responses need JSON inspection.
             $body = $null
+        }
+    }
+
+    # A completed transfer alone does not prove the device served the intended page or API.
+    if ($success) {
+        if ($encodingError) {
+            $failureKind = "invalid-utf8"
+        } elseif ($Check.Name -eq "web-root") {
+            if ($bodyText -notmatch '<html\b' -or $bodyText -notmatch 'id=["'']login-title["'']' -or
+                $bodyText -notmatch '</html>\s*$') {
+                $failureKind = "invalid-web-body"
+            }
+        } else {
+            $data = $body.data
+            $isStatus = $Check.Name -eq "api-status"
+            $stamp = if ($isStatus) { $data.uptime } else { $data.timestamp }
+            if ($bodyText.TrimStart() -notmatch '^\{' -or $body.success -isnot [bool] -or !$body.success -or
+                $data -isnot [pscustomobject] -or ($stamp -isnot [long] -and $stamp -isnot [int]) -or
+                $stamp -lt 0 -or $stamp -gt [uint32]::MaxValue -or
+                ($isStatus -and $data.ipAddress -ne ([uri]$base).Host) -or
+                (!$isStatus -and $data.status -ne "healthy")) {
+                $failureKind = "invalid-api-body"
+            } elseif ($isStatus -and $PinIdentity -and ($data.macAddress -isnot [string] -or
+                $data.macAddress.Replace("-", ":") -ne $Device.ExpectedMac)) {
+                $failureKind = "identity-mismatch"
+            } elseif ($data.degraded -or $data.memory.critical -or $data.memory.degraded -or
+                $data.memoryDegradation.active -or ($data.features -and
+                    @($data.features.PSObject.Properties | Where-Object Value -eq "no-memory").Count)) {
+                $failureKind = "device-degraded"
+            }
+            if ($isStatus -and $failureKind -in @("", "device-degraded")) {
+                if ($PinIdentity) { $verifiedIdentity = $true }
+                $memory = $data.memory
+                if (($memory.dram8Free -is [int] -or $memory.dram8Free -is [long]) -and $memory.dram8Free -ge 0) {
+                    $dramFree = $memory.dram8Free
+                }
+                if (($memory.dram8Largest -is [int] -or $memory.dram8Largest -is [long]) -and $memory.dram8Largest -ge 0) {
+                    $dramLargest = $memory.dram8Largest
+                }
+                if ($memory.guardLevel -is [string] -and $memory.guardLevel -in @("NORMAL", "WARN", "SEVERE", "CRITICAL")) {
+                    $guardLevel = $memory.guardLevel
+                }
+                if ($PinIdentity -and !$failureKind -and ($null -eq $dramFree -or $null -eq $dramLargest)) {
+                    $failureKind = "missing-internal-memory"
+                }
+            }
+        }
+        if ($failureKind) {
+            $success = $false
+            $message = $failureKind
         }
     }
 
     if ($status -eq 503) { $script:http503++ }
 
     # A structured 503 is expected backpressure on no-PSRAM devices, not a crash.
-    if (-not $success -and $status -eq 503 -and $null -ne $body) {
+    if (!$hostDeadline -and $failureKind -eq "http-503" -and $curlExit -eq 0 -and $status -eq 503 -and $null -ne $body) {
         $props = @($body.PSObject.Properties.Name)
-        $code = if ($props -contains "code") { [int]$body.code } else { 0 }
+        $code = if ($props -contains "code") { [string]$body.code } else { "" }
         $hasRetry = $props -contains "retryAfter"
         $text = if ($props -contains "message") { [string]$body.message } else { "" }
         if ($code -eq 503 -and $hasRetry -and $text -match "memory pressure|low memory|memory guard|temporarily unavailable") {
@@ -422,7 +663,19 @@ function Invoke-HttpProbe {
         Success = $success
         Skipped = $false
         Degraded = $degraded
-        ElapsedMs = [int]$sw.ElapsedMilliseconds
+        ElapsedMs = [Math]::Round($sw.Elapsed.TotalMilliseconds, 3)
+        CurlElapsedMs = $curlElapsedMs
+        HostDeadlineExceeded = $hostDeadline
+        WaitFirstByteMs = $waitFirstByteMs
+        DeclaredBodyBytes = $declaredBytes
+        ConnectMs = $connectMs
+        FirstByteMs = $firstByteMs
+        BodyMs = $bodyMs
+        WireBodyBytes = $wireBytes
+        Dram8Free = $dramFree
+        Dram8Largest = $dramLargest
+        GuardLevel = $guardLevel
+        IdentityVerified = $verifiedIdentity
         Message = $message
     }
 }
@@ -437,16 +690,131 @@ function Write-HttpRows {
     }
 }
 
+function Get-D6InputHashes {
+    return [ordered]@{
+        monitor = (Get-FileHash -LiteralPath $PSCommandPath -Algorithm SHA256 -ErrorAction Stop).Hash
+        reader = (Get-FileHash -LiteralPath (Join-Path $projectRoot 'scripts/test-device-health.js') -Algorithm SHA256 -ErrorAction Stop).Hash
+        fleet = (Get-FileHash -LiteralPath $fleetPath -Algorithm SHA256 -ErrorAction Stop).Hash
+    }
+}
+
+function Invoke-BoundCapture {
+    param([object]$Device, [string[]]$Arguments)
+    # Only this child receives the expected address. EOF tells it to close
+    # its serial reader if the parent disappears or a USB check fails.
+    $start = [Diagnostics.ProcessStartInfo]::new()
+    $start.FileName = (Get-Command node -CommandType Application | Select-Object -First 1).Source
+    $start.WorkingDirectory = $projectRoot
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardInput = $true
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    $start.EnvironmentVariables["FASTBEE_EXPECTED_STA"] = ([uri]$Device.Url).Host
+    $start.Arguments = (@($Arguments + '--watch-parent' | ForEach-Object {
+        if ($_ -match '["\r\n]') { throw "Invalid capture argument." }
+        '"' + $_ + '"'
+    }) -join ' ')
+    Assert-MonitorUsbIdentity -Device $Device
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $nextBeat = 60
+    $previousBeat = 0
+    $previousWall = [datetime]::UtcNow
+    $child = [Diagnostics.Process]::Start($start)
+    try {
+        $stdout = $child.StandardOutput.ReadToEndAsync()
+        $stderr = $child.StandardError.ReadToEndAsync()
+        while (!$child.WaitForExit(30000)) {
+            if ($timer.Elapsed.TotalSeconds -gt $SerialSeconds + 30) { throw "Serial reader exceeded its time budget." }
+            Assert-MonitorUsbIdentity -Device $Device
+            if ($pinnedSerialOnly -and $timer.Elapsed.TotalSeconds -ge $nextBeat) {
+                $now = [datetime]::UtcNow
+                $elapsed = $timer.ElapsedMilliseconds
+                Write-Event @{ t = $now.ToString('o'); type = 'd6-heartbeat'
+                    elapsedMs = $elapsed; usbMatched = $true }
+                if ($elapsed - $previousBeat -gt 90000 -or $now -le $previousWall -or
+                    ($now - $previousWall).TotalSeconds -gt 90) { throw "D6 heartbeat interrupted." }
+                $previousBeat = $elapsed
+                $previousWall = $now
+                $nextBeat += 60
+            }
+        }
+        if ($timer.Elapsed.TotalSeconds -gt $SerialSeconds + 30) { throw "Serial reader completed late." }
+        Assert-MonitorUsbIdentity -Device $Device
+        # Never persist raw output from the restricted path.
+        return $child.ExitCode
+    } finally {
+        $child.StandardInput.Close()
+        try {
+            if (!$child.WaitForExit(5000)) {
+                if ($PSVersionTable.PSVersion.Major -ge 7) { $child.Kill($true) }
+                else {
+                    # Windows PowerShell lacks Process.Kill(entireProcessTree).
+                    & "$env:SystemRoot\System32\taskkill.exe" /PID $child.Id /T /F | Out-Null
+                }
+                if (!$child.WaitForExit(5000)) { throw "Serial process tree did not stop." }
+            }
+        } finally { $child.Dispose() }
+    }
+}
+
 function Invoke-SerialSnapshot {
-    param([int]$Cycle)
-    $jsonPath = Join-Path $runDir ("serial-{0:D5}.json" -f $Cycle)
+    param([int]$Cycle, [object[]]$Devices)
+    $suffix = if ($PinIdentity) { "-" + $devices[0].Port } else { "" }
+    $jsonPath = Join-Path $runDir ("serial-{0:D5}{1}.json" -f $Cycle,$suffix)
+    if (Test-Path -LiteralPath $jsonPath) { throw "Capture evidence already exists." }
     $ports = ($devices.Port -join ",")
     $args = @("scripts/test-device-health.js", "--ports", $ports, "--seconds", $SerialSeconds, "--json", $jsonPath)
-    $output = & node @args 2>&1 | Out-String
-    $exitCode = $LASTEXITCODE
+    if ($NoMqtt) { $args += "--no-mqtt" }
+    if ($PinIdentity) {
+        $args += "--require-sta"
+        foreach ($device in $devices) { Assert-MonitorUsbIdentity -Device $device }
+    }
+    if ($pinnedSerialOnly) {
+        $receipt = [ordered]@{
+            started = [datetime]::UtcNow.ToString('o'); formalAcceptance = $false
+            before = Get-D6InputHashes; after = $null; inputUnchanged = $null
+            childExit = $null; resultSha256 = $null; completed = $false
+        }
+        $receiptPath = "$jsonPath.receipt.json"
+        if (Test-Path -LiteralPath $receiptPath) { throw "Capture receipt already exists." }
+        try {
+            $exitCode = Invoke-BoundCapture -Device $devices[0] -Arguments $args
+            $receipt.childExit = $exitCode
+        } finally {
+            # Parent-side evidence survives a reader failure or loss of USB.
+            # Missing end hashes mean unknown, never a claim of input drift.
+            $receipt.ended = [datetime]::UtcNow.ToString('o')
+            try {
+                $receipt.after = Get-D6InputHashes
+                $receipt.inputUnchanged = ($receipt.before | ConvertTo-Json -Compress) -ceq ($receipt.after | ConvertTo-Json -Compress)
+            } catch { $receipt.inputUnchanged = $null }
+            if (Test-Path -LiteralPath $jsonPath -PathType Leaf) {
+                try { $receipt.resultSha256 = (Get-FileHash -LiteralPath $jsonPath -Algorithm SHA256 -ErrorAction Stop).Hash }
+                catch { $receipt.resultSha256 = $null }
+            }
+            $receipt.completed = $receipt.childExit -eq 0 -and $receipt.inputUnchanged -eq $true -and !!$receipt.resultSha256
+            $receipt | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $receiptPath -Encoding UTF8
+        }
+        if (!$receipt.completed) { $exitCode = 1 }
+        $output = "Restricted serial capture exited with code $exitCode."
+    } elseif ($NoMqtt -and $PinIdentity) {
+        $exitCode = Invoke-BoundCapture -Device $devices[0] -Arguments $args
+        $output = "Restricted serial capture exited with code $exitCode."
+    } else {
+        $output = & node @args 2>&1 | Out-String
+        $exitCode = $LASTEXITCODE
+    }
     if ($exitCode -ne 0) {
         $script:serialCaptureFailures++
-        Write-Event @{ t = (Get-Date).ToUniversalTime().ToString("o"); type = "serial-command-error"; cycle = $Cycle; exitCode = $exitCode; message = ($output.Trim() | Select-Object -Last 4) -join " " }
+        $commandErrorMessage = ($output.Trim() | Select-Object -Last 4) -join " "
+        if ($commandErrorMessage -match '系统找不到指定的文件|FileNotFoundError') {
+            Write-Event @{ t = (Get-Date).ToUniversalTime().ToString("o"); type = "serial-port-missing"; cycle = $Cycle; exitCode = $exitCode; message = $commandErrorMessage }
+        } elseif ($commandErrorMessage -match 'Access is denied|PermissionError') {
+            Write-Event @{ t = (Get-Date).ToUniversalTime().ToString("o"); type = "serial-port-busy"; cycle = $Cycle; exitCode = $exitCode; message = $commandErrorMessage }
+        } else {
+            Write-Event @{ t = (Get-Date).ToUniversalTime().ToString("o"); type = "serial-command-error"; cycle = $Cycle; exitCode = $exitCode; message = $commandErrorMessage }
+        }
     }
     $snapshot = $null
     if (Test-Path -LiteralPath $jsonPath) {
@@ -459,6 +827,9 @@ function Invoke-SerialSnapshot {
     }
 
     $results = @($snapshot.results)
+    if ($PinIdentity -and ($results.Count -ne 1 -or $results[0].port -ne $devices[0].Port)) {
+        throw "Missing or unexpected port in serial capture."
+    }
     $observedPorts = @($results | ForEach-Object { [string]$_.port })
     foreach ($missingPort in @($devices.Port | Where-Object { $observedPorts -notcontains $_ })) {
         $script:serialMissingPorts++
@@ -474,7 +845,11 @@ function Invoke-SerialSnapshot {
             # A short monitor window may legitimately receive no line. Track
             # that capture gap separately from an explicit health failure.
             $script:serialUnknown++
-            Write-Event @{ t = (Get-Date).ToUniversalTime().ToString("o"); type = "serial-capture-gap"; cycle = $Cycle; device = [string]$result.port; telemetry = $result.telemetry }
+            if ([string]::IsNullOrWhiteSpace([string]$result.bootLog)) {
+                Write-Event @{ t = (Get-Date).ToUniversalTime().ToString("o"); type = "serial-capture-silent"; cycle = $Cycle; device = [string]$result.port; telemetry = $result.telemetry }
+            } else {
+                Write-Event @{ t = (Get-Date).ToUniversalTime().ToString("o"); type = "serial-capture-gap"; cycle = $Cycle; device = [string]$result.port; telemetry = $result.telemetry }
+            }
         }
 
         $port = [string]$result.port
@@ -495,8 +870,17 @@ function Invoke-SerialSnapshot {
         # Uptime is reported in seconds; tolerate a short capture gap but
         # record any real reboot/reset immediately.
         if ($null -ne $uptime -and $script:previousUptime.ContainsKey($port) -and $uptime -lt ($script:previousUptime[$port] - 5)) {
-            $script:uptimeResets++
-            Write-Event @{ t = (Get-Date).ToUniversalTime().ToString("o"); type = "uptime-reset"; cycle = $Cycle; device = $port; previous = $script:previousUptime[$port]; current = $uptime }
+            $previous = $script:previousUptime[$port]
+            $window = [Math]::Max(600.0, [double]($IntervalSeconds + $devices.Count * ($SerialSeconds + 3 * $HttpTimeoutSec)))
+            if ($previous -le 4294967 -and (4294967 - $previous + $uptime) -le $window) {
+                $script:serialCaptureFailures++
+                Write-Event @{ t = (Get-Date).ToUniversalTime().ToString("o"); type = "uptime-ambiguous"; cycle = $Cycle; device = $port; previous = $previous; current = $uptime }
+                $telemetry | Add-Member -NotePropertyName uptimeAmbiguous -NotePropertyValue 1 -Force
+            } else {
+                $script:uptimeResets++
+                Write-Event @{ t = (Get-Date).ToUniversalTime().ToString("o"); type = "uptime-reset"; cycle = $Cycle; device = $port; previous = $previous; current = $uptime }
+                $telemetry | Add-Member -NotePropertyName uptimeResets -NotePropertyValue ([long]$telemetry.uptimeResets + 1) -Force
+            }
         }
         if ($null -ne $uptime) { $script:previousUptime[$port] = $uptime }
 
@@ -506,6 +890,7 @@ function Invoke-SerialSnapshot {
             port = $port
             status = [string]$result.status
             telemetry = $telemetry
+            capture = $result.capture
             bootLog = [string]$result.bootLog
         }
         ($record | ConvertTo-Json -Compress -Depth 8) | Add-Content -LiteralPath $serialPath -Encoding UTF8
@@ -515,8 +900,24 @@ function Invoke-SerialSnapshot {
 }
 
 function Update-DeviceHttpScopes {
-    param([object[]]$SerialResults, [int]$Cycle)
+    param([object[]]$SerialResults, [int]$Cycle, [object[]]$Targets = $devices)
 
+    if ($PinIdentity) {
+        foreach ($device in $Targets) {
+            $serial = @($SerialResults | Where-Object { $_.port -eq $device.Port })
+            if ($serial.Count -ne 1 -or $serial[0].status -ne "success" -or
+                $serial[0].telemetry.networkMode -ne "STA" -or
+                $serial[0].telemetry.staReports -lt 2 -or $serial[0].telemetry.staAddressChanged -or
+                $serial[0].telemetry.staInterrupted -or $serial[0].telemetry.uptimeResets -or
+                $serial[0].telemetry.uptimeAmbiguous -or $serial[0].telemetry.serialOverflows -or $serial[0].telemetry.serialDecodeErrors -or
+                $serial[0].telemetry.taskStack.bootMarkers -or
+                ($NoMqtt -and ($true -ne $serial[0].telemetry.staMatched -or $true -ne $serial[0].telemetry.staCoverage)) -or
+                (!$NoMqtt -and $serial[0].telemetry.ip -ne ([uri]$device.Url).Host)) {
+                throw "STA identity missing or changed on $($device.Port)."
+            }
+            Assert-MonitorUsbIdentity -Device $device
+        }
+    }
     foreach ($result in $SerialResults) {
         $device = $devices | Where-Object { $_.Port -eq [string]$result.port } | Select-Object -First 1
         if ($null -eq $device -or $null -eq $result.telemetry) { continue }
@@ -540,7 +941,13 @@ function Update-DeviceHttpScopes {
         } elseif ($mode -eq "STA") {
             $device.HttpScope = "sta"
             if (-not [string]::IsNullOrWhiteSpace([string]$result.telemetry.ip)) {
-                $device.Url = "http://$([string]$result.telemetry.ip)"
+                if ($FleetFile) {
+                    if ($result.telemetry.ip -ne ([uri]$device.Url).Host) {
+                        throw "STA address changed on $($device.Port). Verify the fleet before restarting."
+                    }
+                } else {
+                    $device.Url = "http://$([string]$result.telemetry.ip)"
+                }
             }
         } else {
             $device.HttpScope = "unavailable"
@@ -563,9 +970,54 @@ function Update-DeviceHttpScopes {
 }
 
 function Update-ElapsedMonitorTime {
-    $sessionSeconds = [Math]::Max(0, ((Get-Date) - $script:sessionStartedAt).TotalSeconds)
+    $sessionSeconds = $script:sessionTimer.Elapsed.TotalSeconds
     $script:elapsedMonitorSeconds = $script:elapsedAtSessionStart + $sessionSeconds
-    $script:durationComplete = $script:elapsedMonitorSeconds -ge $script:requiredDurationSeconds
+    $script:durationComplete = $script:elapsedMonitorSeconds -ge $script:requiredDurationSeconds -and
+        $script:elapsedMonitorSeconds -ge $script:sampleDeadline -and
+        (!$script:windowClosed -or $script:coverageComplete)
+}
+
+function Add-MonitorSample {
+    param([string]$Key, [double]$Mono, [double]$Wall)
+    if (!$script:sampleSpans.ContainsKey($Key)) {
+        $script:sampleSpans[$Key] = [ordered]@{
+            key = $Key; samples = 1; firstMono = $Mono; firstWall = $Wall
+            lastMono = $Mono; lastWall = $Wall; maxGap = 0.0; invalidClock = $false
+        }
+        return
+    }
+    $span = $script:sampleSpans[$Key]
+    $monoGap = $Mono - $span.lastMono
+    $wallGap = $Wall - $span.lastWall
+    if ($monoGap -le 0 -or $wallGap -le 0) { $span.invalidClock = $true }
+    $span.maxGap = [Math]::Max($span.maxGap, [Math]::Max($monoGap, $wallGap))
+    $span.lastMono = $Mono
+    $span.lastWall = $Wall
+    $span.samples++
+}
+
+function Test-MonitorCoverage {
+    param([object[]]$SerialStats)
+    if ($script:resumeCount -or !$script:cycleCount) { return $false }
+    if ($pinnedSerialOnly -and $script:requiredDurationSeconds -ge 86400) {
+        return ($SerialStats.Count -eq 1 -and $SerialStats[0].windows -eq 1 -and
+            $SerialStats[0].d6Continuous24hWindows -eq 1 -and
+            $SerialStats[0].d6LongestObservedSpanMs -ge 1000 * $script:requiredDurationSeconds -and
+            $SerialStats[0].d6LongestObservedWallSpanMs -ge 1000 * $script:requiredDurationSeconds)
+    }
+    foreach ($device in $devices) {
+        $channels = @()
+        if (!$NoSerial) { $channels += "serial" }
+        if (!$NoHttp) { $channels += $httpChecks.Name }
+        foreach ($channel in $channels) {
+            $span = $script:sampleSpans["$($device.Port)/$channel"]
+            if (!$span -or $span.samples -lt 2 -or $span.samples -ne $script:cycleCount -or
+                $span.invalidClock -or $span.maxGap -gt 600 -or
+                $span.lastMono - $span.firstMono -lt $script:requiredDurationSeconds -or
+                $span.lastWall - $span.firstWall -lt $script:requiredDurationSeconds) { return $false }
+        }
+    }
+    return $true
 }
 
 function Test-HttpRowOperational {
@@ -634,6 +1086,135 @@ function Get-MonitorPercentile {
     return [double]$sorted[$index]
 }
 
+function Get-SerialCoverage {
+    # A window without a D6 summary is unobserved. Its duration alone
+    # cannot establish whether a snapshot was due, skipped or lost.
+    $stats = @{}
+    foreach ($device in $devices) {
+        $stats[$device.Port] = [ordered]@{
+            port = $device.Port; windows = 0; windowsWithoutDram = 0
+            windowsWithoutLargest = 0; windowsWithoutD6 = 0
+            d6Summaries = 0; d6Skips = 0; d6MinHwmBytes = $null; d6ObservedMinimumBytes = $null
+            windowsWithoutD6GroupChecks = 0; windowsWithoutD6Timing = 0
+            d6ValidGroups = 0; d6BadFrames = 0; d6IncompleteGroups = 0
+            d6UnknownOwnerRows = 0; d6EventsOmitted = 0
+            d6GateSamples = 0; d6GateChanges = 0; d6GateEventsOmitted = 0
+            d6GateOutputFailures = 0; d6GateFlagErrors = 0; d6GateFlagMask = 0
+            d6BadFrameMissingPrefix = 0; d6BadFrameMultiplePrefixes = 0
+            d6BadFrameMissingEnd = 0; d6BadFrameUnterminated = 0
+            serialOverflows = 0; serialDecodeErrors = 0
+            d6GapsOver600s = 0; d6GapsUnder300s = 0
+            d6BootMarkers = 0; d6Below512Windows = 0; windowsWithoutD6WallTiming = 0
+            d6WallGapsOver600s = 0; d6WallGapsUnder300s = 0
+            d6WallMaxGapMs = $null; d6LongestObservedWallSpanMs = $null
+            d6MaxGapMs = $null; d6LongestObservedSpanMs = $null; d6Continuous24hWindows = 0
+            observedDramSpanMs = $null; dramMinimum = $null; largestMinimum = $null
+        }
+    }
+    if (Test-Path -LiteralPath $serialPath -PathType Leaf) {
+        Get-Content -LiteralPath $serialPath -Encoding UTF8 | ForEach-Object {
+            $row = $_ | ConvertFrom-Json -ErrorAction Stop
+            $stat = $stats[$row.port]
+            $stat.windows++
+            $t = $row.telemetry
+            if (!$t.dramFree.samples) { $stat.windowsWithoutDram++ }
+            if (!$t.largestBlock.samples) { $stat.windowsWithoutLargest++ }
+            if (!$t.taskStack.summaries) { $stat.windowsWithoutD6++ }
+            $stat.d6Summaries += [long]$t.taskStack.summaries
+            $windowSkips = 0
+            foreach ($reason in $t.taskStack.skips.PSObject.Properties) {
+                $windowSkips += [long]$reason.Value
+            }
+            $stat.d6Skips += $windowSkips
+            $stack = $t.taskStack
+            $lowStack = ($null -ne $stack.minHwmBytes -and $stack.minHwmBytes -lt 512) -or
+                ($null -ne $stack.observedMinimumBytes -and $stack.observedMinimumBytes -lt 512)
+            if ($lowStack) { $stat.d6Below512Windows++ }
+            $stat.d6BootMarkers += [long]$stack.bootMarkers
+            $stat.serialOverflows += [long]$t.serialOverflows
+            $stat.serialDecodeErrors += [long]$t.serialDecodeErrors
+            if ($null -eq $stack.validGroups) {
+                # Older snapshots counted summary lines only. Their groups are unknown.
+                $stat.windowsWithoutD6GroupChecks++
+            } else {
+                $stat.d6ValidGroups += [long]$stack.validGroups
+                $stat.d6BadFrames += [long]$stack.badFrames
+                $stat.d6IncompleteGroups += [long]$stack.incompleteGroups
+                $stat.d6UnknownOwnerRows += [long]$stack.unknownOwnerRows
+                $stat.d6EventsOmitted += [long]$stack.eventsOmitted
+                $stat.d6GateSamples += [long]$stack.gateSamples
+                $stat.d6GateChanges += [long]$stack.gateChanges
+                $stat.d6GateEventsOmitted += [long]$stack.gateEventsOmitted
+                $stat.d6GateOutputFailures += [long]$stack.gateOutputFailures
+                $stat.d6GateFlagErrors += [long]$stack.gateFlagErrors
+                $stat.d6GateFlagMask = $stat.d6GateFlagMask -bor [long]$stack.gateFlagMask
+                $stat.d6BadFrameMissingPrefix += [long]$stack.badFrameMissingPrefix
+                $stat.d6BadFrameMultiplePrefixes += [long]$stack.badFrameMultiplePrefixes
+                $stat.d6BadFrameMissingEnd += [long]$stack.badFrameMissingEnd
+                $stat.d6BadFrameUnterminated += [long]$stack.badFrameUnterminated
+            }
+            # Offsets are local to one open serial handle. Never join windows,
+            # infer a missed count from elapsed time or reuse a prior boot's task IDs.
+            if ($stack.timingAvailable -ne $true -or $null -eq $stack.wallSpanMs) {
+                $stat.windowsWithoutD6WallTiming++
+            } else {
+                $stat.d6WallGapsOver600s += [long]$stack.wallGapsOver600s
+                $stat.d6WallGapsUnder300s += [long]$stack.wallGapsUnder300s
+                if ($null -ne $stack.wallMaxGapMs -and ($null -eq $stat.d6WallMaxGapMs -or $stack.wallMaxGapMs -gt $stat.d6WallMaxGapMs)) {
+                    $stat.d6WallMaxGapMs = $stack.wallMaxGapMs
+                }
+                if ($null -eq $stat.d6LongestObservedWallSpanMs -or $stack.wallSpanMs -gt $stat.d6LongestObservedWallSpanMs) {
+                    $stat.d6LongestObservedWallSpanMs = $stack.wallSpanMs
+                }
+            }
+            if ($stack.timingAvailable -ne $true -or $null -eq $stack.validSpanMs) {
+                $stat.windowsWithoutD6Timing++
+            } else {
+                $stat.d6GapsOver600s += [long]$stack.gapsOver600s
+                $stat.d6GapsUnder300s += [long]$stack.gapsUnder300s
+                if ($null -ne $stack.maxGapMs -and ($null -eq $stat.d6MaxGapMs -or $stack.maxGapMs -gt $stat.d6MaxGapMs)) {
+                    $stat.d6MaxGapMs = $stack.maxGapMs
+                }
+                if ($null -eq $stat.d6LongestObservedSpanMs -or $stack.validSpanMs -gt $stat.d6LongestObservedSpanMs) {
+                    $stat.d6LongestObservedSpanMs = $stack.validSpanMs
+                }
+                # Coverage and the 512 B safety threshold are distinct. A low
+                # watermark still fails the health check and monitor exit.
+                if (($row.status -eq "success" -or ($row.status -eq "failed" -and $lowStack)) -and
+                    $true -eq $t.staMatched -and $true -eq $t.staCoverage -and $t.staReports -ge 2 -and
+                    $stack.continuous24h -eq $true -and !$stack.bootMarkers -and
+                    !$t.uptimeResets -and !$t.uptimeAmbiguous -and !$t.staAddressChanged -and !$t.staInterrupted -and
+                    !$t.serialOverflows -and !$t.serialDecodeErrors -and !$stack.gateEventsOmitted -and
+                    !$stack.gateOutputFailures -and !$stack.gateFlagErrors -and
+                    $stack.wallSpanMs -ge 86400000 -and $stack.wallMinGapMs -ge 300000 -and
+                    $null -ne $stack.wallMaxGapMs -and $stack.wallMaxGapMs -le 600000 -and
+                    !$stack.wallGapsOver600s -and !$stack.wallGapsUnder300s -and
+                    $stack.validSpanMs -ge 86400000 -and $stack.minGapMs -ge 300000 -and
+                    $null -ne $stack.maxGapMs -and $stack.maxGapMs -le 600000 -and
+                    $stack.validGroups -ge 145 -and $stack.validGroups -eq $stack.summaries -and
+                    !$stack.incompleteGroups -and !$stack.badFrames -and !$stack.eventsOmitted -and
+                    !$stack.gapsOver600s -and !$stack.gapsUnder300s -and !$windowSkips) {
+                    $stat.d6Continuous24hWindows++
+                }
+            }
+            if ($null -ne $row.capture.dramSpanMs) {
+                $stat.observedDramSpanMs = [long]$stat.observedDramSpanMs + [long]$row.capture.dramSpanMs
+            }
+            $values = @{
+                dramMinimum = $t.dramFree.min; largestMinimum = $t.largestBlock.min
+                d6MinHwmBytes = $t.taskStack.minHwmBytes
+                d6ObservedMinimumBytes = $stack.observedMinimumBytes
+            }
+            foreach ($key in $values.Keys) {
+                if ($null -ne $values[$key] -and ($null -eq $stat[$key] -or $values[$key] -lt $stat[$key])) {
+                    $stat[$key] = $values[$key]
+                }
+            }
+        }
+    }
+    foreach ($device in $devices) { [pscustomobject]$stats[$device.Port] }
+}
+
 function Get-HttpDeviceSummaries {
     $allRows = if (Test-Path -LiteralPath $httpPath -PathType Leaf) {
         @(Import-Csv -LiteralPath $httpPath)
@@ -665,6 +1246,16 @@ function Get-HttpDeviceSummaries {
         }
 
         $latencies = @($attempted | ForEach-Object { [double]$_.ElapsedMs })
+        $statusRows = @($attempted | Where-Object Check -eq "api-status")
+        $memory = foreach ($key in @("Dram8Free", "Dram8Largest")) {
+            $measurements = @($statusRows | Where-Object { [string]$_.$key -match '^\d+$' } | ForEach-Object { [long]$_.$key })
+            [ordered]@{
+                metric = $key; samples = $measurements.Count; missing = $statusRows.Count - $measurements.Count
+                minimum = ($measurements | Measure-Object -Minimum).Minimum
+                first = $measurements[0]; last = $measurements[-1]
+                drop = if ($measurements.Count -ge 2) { $measurements[0] - $measurements[-1] } else { $null }
+            }
+        }
         $statusCounts = @($attempted | Group-Object Status | Sort-Object { [int]$_.Name } | ForEach-Object {
             [ordered]@{ status = [int]$_.Name; count = $_.Count }
         })
@@ -679,6 +1270,7 @@ function Get-HttpDeviceSummaries {
             port = $device.Port
             url = $device.Url
             attemptedChecks = $attempted.Count
+            internalMemory = $memory
             successfulChecks = $successfulChecks.Count
             failedChecks = $attempted.Count - $successfulChecks.Count
             successRatePct = $checkRate
@@ -770,8 +1362,13 @@ function Restore-ResumeArtifacts {
     }
     if ($eventRows.Count -gt 0) {
         $script:events = $eventRows.Count
-        $script:serialCaptureFailures = @($eventRows | Where-Object { [string]$_.type -in @("serial-command-error", "serial-capture-error") }).Count
-        $script:serialMissingPorts = @($eventRows | Where-Object { [string]$_.type -eq "serial-port-missing" }).Count
+        $script:serialCaptureFailures = @($eventRows | Where-Object {
+            [string]$_.type -in @("serial-command-error", "serial-capture-error", "serial-port-busy", "uptime-ambiguous") -or
+            ([string]$_.type -eq "serial-port-missing" -and $_.PSObject.Properties.Name -contains "exitCode")
+        }).Count
+        $script:serialMissingPorts = @($eventRows | Where-Object {
+            [string]$_.type -eq "serial-port-missing" -and $_.PSObject.Properties.Name -notcontains "exitCode"
+        }).Count
         $script:uptimeResets = @($eventRows | Where-Object { [string]$_.type -eq "uptime-reset" }).Count
         $maxEventCycle = @($eventRows | ForEach-Object { [int]$_.cycle } | Measure-Object -Maximum).Maximum
         if ($null -ne $maxEventCycle) { $script:cycleCount = [Math]::Max($script:cycleCount, [int]$maxEventCycle) }
@@ -800,6 +1397,9 @@ function Write-State {
             intervalSeconds = $IntervalSeconds
             httpTimeoutSec = $HttpTimeoutSec
             serialSeconds = $SerialSeconds
+            noMqtt = [bool]$NoMqtt
+            pinIdentity = [bool]$PinIdentity
+            fixedFleet = [bool]$FleetFile
             noHttp = [bool]$NoHttp
             noSerial = [bool]$NoSerial
             skipHttpPorts = @($SkipHttpPorts)
@@ -823,7 +1423,7 @@ function Write-State {
         durationComplete = $script:durationComplete
         exitCode = $script:monitorExitCode
         outputDir = (Resolve-Path $runDir).Path
-        devices = @($devices | ForEach-Object { [ordered]@{ name = $_.Name; port = $_.Port; url = $_.Url; scope = $_.HttpScope } })
+        devices = @($devices | ForEach-Object { [ordered]@{ name = $_.Name; port = $_.Port; url = $_.Url; scope = $_.HttpScope; expectedMac = $_.ExpectedMac; usbInstanceSha256 = $_.UsbInstanceSha256 } })
         httpDeviceState = @($devices | ForEach-Object {
             $state = $script:httpDeviceState[$_.Port]
             [ordered]@{
@@ -846,23 +1446,31 @@ Write-Log "Output: $((Resolve-Path $runDir).Path)"
 Write-Log "Devices: $($devices.Name -join ', ')"
 
 try {
+    $script:sessionTimer.Start()
     Update-ElapsedMonitorTime
     while (-not $script:durationComplete -and ($MaxCycles -le 0 -or $script:cycleCount -lt $MaxCycles)) {
         $script:cycleCount++
-        $cycleStarted = Get-Date
+        $cycleStarted = $script:sessionTimer.Elapsed.TotalSeconds
         Write-Log "Cycle $($script:cycleCount) started"
 
-        $serialResult = $null
-        if (-not $NoSerial) {
-            $serialResult = Invoke-SerialSnapshot -Cycle $script:cycleCount
-            Update-DeviceHttpScopes -SerialResults $serialResult.Results -Cycle $script:cycleCount
+        $rows = @()
+        foreach ($device in $devices) {
+          if (!$NoSerial -and ($PinIdentity -or $device.Port -eq $devices[0].Port)) {
+            $selected = if ($PinIdentity) { @($device) } else { $devices }
+            $serialResult = Invoke-SerialSnapshot -Cycle $script:cycleCount -Devices $selected
+            if ($PinIdentity -and $serialResult.ExitCode -ne 0) {
+                throw "Serial capture failed before HTTP identity verification."
+            }
+            Update-DeviceHttpScopes -SerialResults $serialResult.Results -Cycle $script:cycleCount -Targets $selected
+            foreach ($result in $serialResult.Results) {
+                if ($result.status -eq "success") {
+                    Add-MonitorSample "$($result.port)/serial" $script:sessionTimer.Elapsed.TotalSeconds ([DateTime]::UtcNow.Ticks / 1e7)
+                }
+            }
             $failedCount = @($serialResult.Results | Where-Object { $_.status -in @("failed", "error") }).Count
             Write-Log "Cycle $($script:cycleCount) serial: $(@($serialResult.Results).Count) ports, failures=$failedCount"
-        }
-
-        $rows = @()
-        if (-not $NoHttp) {
-            foreach ($device in $devices) {
+          }
+          if (-not $NoHttp) {
                 $deviceRows = @()
                 if ($device.HttpScope -in @("ap-not-routed", "unavailable")) {
                     $isAp = $device.HttpScope -eq "ap-not-routed"
@@ -875,7 +1483,10 @@ try {
                     }
                     foreach ($check in $httpChecks) {
                         $deviceRows += [pscustomobject]@{
-                            Timestamp = (Get-Date).ToUniversalTime().ToString("o"); Cycle = $script:cycleCount; Device = $device.Name; Port = $device.Port; Url = $device.Url + $check.Path; Check = $check.Name; Scope = $device.HttpScope; Status = -1; Success = $null; Skipped = $true; Degraded = $false; CurlExit = -1; FailureKind = "skipped"; ElapsedMs = 0; Message = $skipMessage
+                            Timestamp = (Get-Date).ToUniversalTime().ToString("o"); Cycle = $script:cycleCount; Device = $device.Name; Port = $device.Port; Url = $device.Url + $check.Path; Check = $check.Name; Scope = $device.HttpScope; Status = -1; Success = $null; Skipped = $true; Degraded = $false; CurlExit = -1; FailureKind = "skipped"; ElapsedMs = $null; Message = $skipMessage
+                            ConnectMs = $null; FirstByteMs = $null; BodyMs = $null; WireBodyBytes = $null
+                            CurlElapsedMs = $null; HostDeadlineExceeded = $null; WaitFirstByteMs = $null; DeclaredBodyBytes = $null
+                            Dram8Free = $null; Dram8Largest = $null; GuardLevel = $null; IdentityVerified = $null
                         }
                         if ($isAp) { $script:httpSkippedAp++ } else { $script:httpSkippedUnavailable++ }
                     }
@@ -884,35 +1495,66 @@ try {
                     continue
                 }
                 foreach ($check in $httpChecks) {
+                    if ($PinIdentity) {
+                        try { Assert-MonitorNeighborIdentity -Device $device }
+                        catch {
+                            Write-HttpRows -Rows ($rows + $deviceRows)
+                            Write-Event @{ t = (Get-Date).ToUniversalTime().ToString("o"); type = "binding-failure"; cycle = $script:cycleCount; port = $device.Port; check = $check.Name }
+                            throw
+                        }
+                    }
                     $deviceRows += Invoke-HttpProbe -Device $device -Check $check -Cycle $script:cycleCount
+                    if (Test-HttpRowOperational -Row $deviceRows[-1]) {
+                        Add-MonitorSample "$($device.Port)/$($check.Name)" $script:sessionTimer.Elapsed.TotalSeconds ([DateTime]::UtcNow.Ticks / 1e7)
+                    }
+                    if ($PinIdentity -and $check.Name -eq "api-status" -and !$deviceRows[-1].IdentityVerified) {
+                        Write-HttpRows -Rows ($rows + $deviceRows)
+                        throw "HTTP identity missing or changed on $($device.Port)."
+                    }
                 }
                 $rows += $deviceRows
                 Update-DeviceHttpAvailability -Device $device -Rows $deviceRows -Cycle $script:cycleCount
-            }
-            Write-HttpRows -Rows $rows
+          }
         }
+        Write-HttpRows -Rows $rows
 
         $httpCycleFailures = @($rows | Where-Object { -not $_.Skipped -and -not (Test-HttpRowOperational -Row $_) }).Count
         $httpCycleDegraded = @($rows | Where-Object { $_.Degraded }).Count
         $httpCycleSkippedAp = @($rows | Where-Object { $_.Scope -eq "ap-not-routed" }).Count
         Write-Log "Cycle $($script:cycleCount) web: checks=$($rows.Count), failures=$httpCycleFailures, controlled503=$httpCycleDegraded, curl18=$(@($rows | Where-Object CurlExit -eq 18).Count), curl28=$(@($rows | Where-Object CurlExit -eq 28).Count), skippedAp=$httpCycleSkippedAp"
+        # Take a final sample after the requested interval. Sleeping to a
+        # deadline or combining two sessions never completes the window.
+        if ($script:cycleCount -eq 1 -and !($pinnedSerialOnly -and $DurationHours -ge 24)) {
+            $script:sampleDeadline += $script:sessionTimer.Elapsed.TotalSeconds
+        }
         Write-State -Status "running"
 
-        $elapsed = ((Get-Date) - $cycleStarted).TotalSeconds
+        $elapsed = $script:sessionTimer.Elapsed.TotalSeconds - $cycleStarted
         $sleepSeconds = [Math]::Max(1, [int]($IntervalSeconds - $elapsed))
         Update-ElapsedMonitorTime
-        $remainingSeconds = [Math]::Max(0, $script:requiredDurationSeconds - $script:elapsedMonitorSeconds)
-        if ($sleepSeconds -gt 0 -and $remainingSeconds -gt 0) {
-            Start-Sleep -Seconds ([Math]::Min($sleepSeconds, [Math]::Ceiling($remainingSeconds)))
-            Write-State -Status "running"
+        if ($script:durationComplete -and !$resumeRequested -and !($pinnedSerialOnly -and $DurationHours -ge 24) -and $cycleStarted -lt $script:sampleDeadline) {
+            $script:durationComplete = $false
+        }
+        if (!$script:durationComplete -and ($MaxCycles -le 0 -or $script:cycleCount -lt $MaxCycles)) {
+            Start-Sleep -Seconds $sleepSeconds
         }
     }
+    $script:sessionTimer.Stop()
+    $serialStats = @(Get-SerialCoverage)
+    $script:windowClosed = $true
+    $script:coverageComplete = Test-MonitorCoverage -SerialStats $serialStats
     Update-ElapsedMonitorTime
+    $stackIssues = @($serialStats | Where-Object {
+        $_.d6Below512Windows -or $_.d6BootMarkers -or $_.d6BadFrames -or $_.d6IncompleteGroups -or
+        $_.d6Skips -or $_.d6GapsOver600s -or $_.d6GapsUnder300s -or $_.d6WallGapsOver600s -or
+        $_.d6WallGapsUnder300s -or $_.serialOverflows -or $_.serialDecodeErrors -or
+        $_.d6EventsOmitted -or $_.d6GateEventsOmitted -or $_.d6GateOutputFailures -or $_.d6GateFlagErrors
+    }).Count
     $hasCoverageGaps = (-not $NoHttp -and ($script:httpSkippedAp -gt 0 -or $script:httpSkippedUnavailable -gt 0))
     $hasIssues = $script:httpFailures -gt 0 -or $script:httpDegraded -gt 0 -or
         $script:serialFailures -gt 0 -or $script:serialUnknown -gt 0 -or
         $script:serialCaptureFailures -gt 0 -or $script:serialMissingPorts -gt 0 -or
-        $script:uptimeResets -gt 0 -or $hasCoverageGaps
+        $script:uptimeResets -gt 0 -or $hasCoverageGaps -or $stackIssues
     $script:completionStatus = if (-not $script:durationComplete -or $script:cycleCount -eq 0) {
         $script:monitorExitCode = 2
         "incomplete"
@@ -927,6 +1569,9 @@ try {
     Write-Log "Long-term monitor $($script:completionStatus): cycles=$($script:cycleCount), httpFailures=$($script:httpFailures), curl18=$($script:httpCurl18), curl28=$($script:httpCurl28), http503=$($script:http503), httpSkippedAp=$($script:httpSkippedAp), httpSkippedUnavailable=$($script:httpSkippedUnavailable), serialFailures=$($script:serialFailures), serialUnknown=$($script:serialUnknown), serialCaptureFailures=$($script:serialCaptureFailures), serialMissingPorts=$($script:serialMissingPorts), uptimeResets=$($script:uptimeResets), events=$($script:events)"
 }
 catch {
+    $script:sessionTimer.Stop()
+    $script:windowClosed = $true
+    $script:coverageComplete = $false
     Update-ElapsedMonitorTime
     $script:monitorExitCode = 1
     $script:completionStatus = "failed"
@@ -949,12 +1594,16 @@ finally {
         durationHoursRequested = $DurationHours
         durationHoursActive = $script:elapsedMonitorSeconds / 3600
         durationHoursActual = $script:elapsedMonitorSeconds / 3600
+        sampleSpans = @($script:sampleSpans.Values)
+        coverageComplete = $script:coverageComplete
+        formalAcceptance = $false
         durationHoursWallClock = ((Get-Date) - $script:startedAt).TotalHours
         durationComplete = $script:durationComplete
         resumeCount = $script:resumeCount
         intervalSeconds = $IntervalSeconds
         monitorOptions = [ordered]@{
             intervalSeconds = $IntervalSeconds; httpTimeoutSec = $HttpTimeoutSec; serialSeconds = $SerialSeconds
+            noMqtt = [bool]$NoMqtt; pinIdentity = [bool]$PinIdentity; fixedFleet = [bool]$FleetFile
             noHttp = [bool]$NoHttp; noSerial = [bool]$NoSerial; skipHttpPorts = @($SkipHttpPorts)
         }
         cycles = $script:cycleCount
@@ -975,6 +1624,7 @@ finally {
         events = $script:events
         exitCode = $script:monitorExitCode
         httpByDevice = $httpByDevice
+        serialByDevice = @(Get-SerialCoverage)
         devices = @($devices | ForEach-Object { [ordered]@{ name = $_.Name; port = $_.Port; url = $_.Url; scope = $_.HttpScope } })
         files = [ordered]@{ http = $httpPath; serial = $serialPath; events = $eventsPath; state = $statePath }
     }

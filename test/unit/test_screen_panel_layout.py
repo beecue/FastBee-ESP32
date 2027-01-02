@@ -54,7 +54,95 @@ const detail = helpers.normalizeConfig({ pages: [{ id: 'system', layoutMode: 'te
   cards: ['brightness', 'sleep-time', 'touch-beep', 'confirm-idle', 'sleep'].map((kind, index) => ({ id: 'system-' + index, kind })) }] });
 helpers.layoutTemplatePage(detail.pages[0], detail, layoutContext);
 
-process.stdout.write(JSON.stringify({ dense: check(dense.pages[0]), stale: check(stale.pages[0]), detail: check(detail.pages[0]) }));
+const assert = require('node:assert/strict');
+const semantic = helpers.defaultConfig();
+semantic.pages = ['clock','brightness','line','local-audio','motor'].map((kind,i) =>
+  ({id: i ? 'p'+i : 'home', title:'同名', cards:[{kind}]}));
+const picked = helpers.buildPageTemplate('desktop',semantic,[],{width:480,height:480},0,'desk');
+assert.equal(picked.cards.map(c=>c.iconId).join(','),'app-home,app-settings,app-line,app-local-audio,app-control');
+assert.equal(helpers.validateConfig({...semantic,pages:[]},{
+  _spEnsureModel:()=>({}), _spLimits:()=>({})
+}).errors[0], '至少保留一个页面');
+let desktops = 0;
+for (const [width, height] of [[320,240], [240,320], [480,480], [800,480], [1024,600]]) {
+  for (let n = 1; n <= 7; ++n) {
+    const config = helpers.defaultConfig();
+    config.pages = Array.from({length:n}, (_,i) => ({...config.pages[0], id:i?'p'+i:'home', title:'同名'}));
+    const before = JSON.stringify(config);
+    const page = helpers.buildPageTemplate('desktop', config, [], {width,height}, 0, 'desk');
+    helpers.layoutTemplatePage(page,config,{_spReferenceSize:()=>({width,height})});
+    assert.equal(JSON.stringify(config), before);
+    assert.equal(page.cards.length, n);
+    assert.equal(page.layoutMode, 'canvas');
+    assert.equal(check(page).nonOverlapping, true);
+    config.pages.push(page);
+    const wire = helpers.sanitizeConfig(config);
+    const loaded = helpers.normalizeConfig(wire);
+    const restored = loaded.pages[n];
+    const limits = {maxPages:8, maxCardsPerPage:12, maxCards:24};
+    const validation = {
+      _spEnsureModel: () => ({config:loaded, choices:[], displays:[]}),
+      _spLimits: () => limits, _spReferenceSize: p => p.canvas,
+      _spEnsurePageRects: p => helpers.ensurePageRects(p, loaded, validation),
+    };
+    const errors = () => helpers.validateConfig(loaded, validation).errors;
+    assert.equal(errors().join(), '');
+    const valid = JSON.stringify(loaded);
+    limits.maxCards = n - 1;
+    assert.ok(errors().some(message => message.includes('组件总数超过')));
+    limits.maxCards = 24;
+    restored.cards[0].targetPageId = 'missing';
+    assert.ok(errors().some(message => message.includes('有效目标页')));
+    restored.cards[0].targetPageId = 'home';
+    assert.equal(JSON.stringify(loaded), valid);
+    assert.equal(wire.settings.homePageId, 'home');
+    assert.equal(wire.pages[n].background.presetId, 'dusk');
+    loaded.settings.background.presetId = 'lake';
+    assert.equal(helpers.sanitizeConfig(loaded).settings.background.presetId, 'lake');
+    for (const [index, card] of restored.cards.entries()) {
+      const {x,y,w,h} = card.rect;
+      assert.ok([x,y,w,h].every(v => v % 8 === 0));
+      assert.ok(x >= 8 && y >= 8 && x+w <= width-8 && y+h <= height-8);
+      assert.ok(w >= 72 && h >= 56 && h * (1 - Math.min(.3,72/height)) >= 44);
+      assert.equal(card.kind, 'page-link');
+      assert.equal(card.targetPageId, config.pages[index].id);
+      assert.equal(card.iconId, page.cards[index].iconId);
+      assert.ok(Object.hasOwn(helpers.appIcons, card.iconId));
+      assert.ok(!card.controlRef && !card.sourceRef && !card.systemActionId);
+    }
+    ++desktops;
+  }
+}
+// The JC canvas uses 600 logical rows. The navigation bar leaves 528 physical
+// rows, including on the camera page where the bottom actions must remain usable.
+const jc = JSON.parse(fs.readFileSync('docs/examples/pending/jc1060p470c/jt6-layout.json', 'utf8'));
+const saved = helpers.sanitizeConfig(helpers.normalizeConfig(jc));
+const home = saved.pages.find(p => p.id === saved.settings.homePageId);
+const shortcuts = home.cards.filter(c => c.kind === 'page-link');
+const footprint = {storageVersion:1, touchUiMigration:2, revision:4294967295, config:saved};
+const tablet = {
+  bytes: Buffer.byteLength(JSON.stringify(footprint)) + 19,
+  photo: saved.pages.filter(p => p.photo).length === 1 &&
+    home.photo === jc.pages.find(p => p.id === home.id).photo && helpers.validPhoto(home.photo, 144),
+  targets: shortcuts.map(c => c.pageId),
+  aligned: shortcuts.every((c, i) => {
+    const {x, y, w, h} = c.rect, first = shortcuts[0].rect;
+    return y === first.y && w === first.w && h === first.h && w >= 156 &&
+      Math.floor(h * 528 / 600) >= 140 && x === first.x + i * (shortcuts[1].rect.x - first.x);
+  }),
+  pages: saved.pages.map((p, i) => {
+    const rects = p.cards.map(c => c.rect);
+    return p.layoutMode === 'canvas' && p.logicalWidth === 1024 && p.logicalHeight === 600 &&
+      p.cards.length === jc.pages[i].cards.length && rects.every((a, j) => {
+        const b = jc.pages[i].cards[j].rect;
+        return ['x','y','w','h'].every(k => a[k] === b[k]) && a.x >= 24 && a.y >= 18 &&
+          a.x + a.w <= 1000 && a.y + a.h <= 582 && a.w > 0 && Math.floor(a.h * 528 / 600) >= 118 &&
+          rects.slice(j + 1).every(r => a.x + a.w + 16 <= r.x || r.x + r.w + 16 <= a.x ||
+            a.y + a.h + 18 <= r.y || r.y + r.h + 18 <= a.y);
+      });
+  })
+};
+process.stdout.write(JSON.stringify({ desktops, tablet, dense: check(dense.pages[0]), stale: check(stale.pages[0]), detail: check(detail.pages[0]) }));
 """
 
 
@@ -70,6 +158,17 @@ class ScreenPanelLayoutTests(unittest.TestCase):
     def test_dense_template_cards_fit_above_navigation_footer_without_overlap(self):
         self.assertTrue(self.results["dense"]["withinContent"])
         self.assertTrue(self.results["dense"]["nonOverlapping"])
+
+    def test_desktop_roundtrip_and_touch_size(self):
+        self.assertEqual(self.results["desktops"], 35)
+
+    def test_jc_tablet_wallpaper_spacing_and_shortcuts_survive_designer(self):
+        tablet = self.results["tablet"]
+        self.assertLessEqual(tablet["bytes"], 20480)
+        self.assertEqual(tablet["photo"], [144, 88, 8448])
+        self.assertEqual(tablet["targets"], ["health", "display", "media", "voice"])
+        self.assertTrue(tablet["aligned"])
+        self.assertEqual(tablet["pages"], [True] * 5)
 
     def test_existing_overlapping_template_rects_are_rebuilt(self):
         self.assertTrue(self.results["stale"]["withinContent"])

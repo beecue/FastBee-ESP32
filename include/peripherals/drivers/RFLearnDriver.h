@@ -54,6 +54,8 @@ public:
     bool upsertKey(const String& name, const String& code, uint8_t bitLength, uint16_t pulseWidth, String& error);
     bool deleteKey(const String& name, String* error = nullptr);
     bool clearKeys(String* error = nullptr);
+    static bool validateKeysJson(const String& jsonArray, String& error);
+    bool replaceKeys(const String& jsonArray, String& error);
     static volatile uint32_t _isrLastEdgeTime;
     static volatile uint16_t _isrPulseBuffer[];
     static volatile uint8_t _isrPulseCount;

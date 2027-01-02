@@ -60,11 +60,52 @@ inline bool setFixedJsonValue(JsonVariant field, Value&& value) {
     }
 }
 
+#if !defined(ARDUINO_PARTITION_16MB) && \
+    ((defined(ARDUINO_PARTITION_4MB) && ARDUINO_PARTITION_4MB == 1) || \
+     (defined(ARDUINO_PARTITION_8MB) && ARDUINO_PARTITION_8MB == 1))
+namespace FixedJsonDetail {
+// Share a value-taking call across key lengths. Only temporaries of the
+// built-in scalar types below are materialized before the member lookup.
+// Keep lvalues (including volatile reads) and custom converters on the
+// forwarding path, where allocation can precede the read.
+template <typename T>
+constexpr bool isSmallTemporary =
+    std::is_same<T, bool>::value || std::is_same<T, float>::value ||
+    std::is_same<T, signed char>::value || std::is_same<T, unsigned char>::value ||
+    std::is_same<T, short>::value || std::is_same<T, unsigned short>::value ||
+    std::is_same<T, int>::value || std::is_same<T, unsigned int>::value ||
+    (sizeof(long) == sizeof(int32_t) &&
+     (std::is_same<T, long>::value || std::is_same<T, unsigned long>::value));
+
+template <typename T>
+using Word = std::conditional_t<std::is_same<T, bool>::value || std::is_same<T, float>::value,
+                                T, std::conditional_t<std::is_signed<T>::value, int32_t, uint32_t>>;
+
+template <typename Root, typename T>
+#if defined(__GNUC__) && !defined(__clang__)
+__attribute__((noinline, noclone))
+#elif defined(__clang__)
+__attribute__((noinline))
+#endif
+inline bool writeWord(Root root, const char* key, T value) {
+    return setFixedJsonScalar(fixedJsonFieldForWrite(root, key), value);
+}
+}  // namespace FixedJsonDetail
+#endif
+
 // Evaluate the RHS before looking up/allocating the member, as proxy assignment
 // does. Forwarding preserves mutable arrays (copied), literal arrays (linked),
 // pointer values, signedness and JsonString ownership in ArduinoJson::set().
 template <size_t N, typename Value>
 inline bool setFixedJsonField(JsonObject object, const char (&staticKey)[N], Value&& value) {
+#if !defined(ARDUINO_PARTITION_16MB) && \
+    ((defined(ARDUINO_PARTITION_4MB) && ARDUINO_PARTITION_4MB == 1) || \
+     (defined(ARDUINO_PARTITION_8MB) && ARDUINO_PARTITION_8MB == 1))
+    if constexpr (FixedJsonDetail::isSmallTemporary<Value>) {
+        return FixedJsonDetail::writeWord<JsonObject, FixedJsonDetail::Word<Value>>(
+            object, staticKey, value);
+    }
+#endif
     using Source = typename std::remove_reference<Value>::type;
     if constexpr (std::is_array<Source>::value &&
                   std::is_same<typename std::remove_extent<Source>::type, const char>::value) {
@@ -77,6 +118,14 @@ inline bool setFixedJsonField(JsonObject object, const char (&staticKey)[N], Val
 
 template <size_t N, typename Value>
 inline bool setFixedJsonField(JsonDocument& document, const char (&staticKey)[N], Value&& value) {
+#if !defined(ARDUINO_PARTITION_16MB) && \
+    ((defined(ARDUINO_PARTITION_4MB) && ARDUINO_PARTITION_4MB == 1) || \
+     (defined(ARDUINO_PARTITION_8MB) && ARDUINO_PARTITION_8MB == 1))
+    if constexpr (FixedJsonDetail::isSmallTemporary<Value>) {
+        return FixedJsonDetail::writeWord<JsonDocument&, FixedJsonDetail::Word<Value>>(
+            document, staticKey, value);
+    }
+#endif
     using Source = typename std::remove_reference<Value>::type;
     if constexpr (std::is_array<Source>::value &&
                   std::is_same<typename std::remove_extent<Source>::type, const char>::value) {

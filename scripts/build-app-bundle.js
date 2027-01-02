@@ -38,7 +38,6 @@ const BUNDLE_SOURCES = [
     { dir: JS_SRC_DIR, file: 'module-loader.js' },
     { dir: JS_SRC_DIR, file: 'api-preloader.js' },
     { dir: JS_SRC_DIR, file: 'state.js' },
-    { dir: JS_SRC_DIR, file: 'state-theme.js' },
     { dir: JS_SRC_DIR, file: 'state-session.js' },
     { dir: JS_SRC_DIR, file: 'state-sse.js' },
     { dir: JS_SRC_DIR, file: 'state-ui.js' },
@@ -67,7 +66,6 @@ const CHUNK_DEFINITIONS = [
         outName: 'chunk-3-state.js',
         files: [
             { dir: JS_SRC_DIR, file: 'state.js' },
-            { dir: JS_SRC_DIR, file: 'state-theme.js' },
             { dir: JS_SRC_DIR, file: 'state-session.js' },
             { dir: JS_SRC_DIR, file: 'state-sse.js' },
             { dir: JS_SRC_DIR, file: 'state-ui.js' },
@@ -127,9 +125,9 @@ function buildAppChunks(options = {}) {
 
     CHUNK_GROUPS.forEach((chunk) => {
         const raw = buildChunkContent(chunk, options);
-        // Parse each complete classic-script chunk and shorten local bindings
-        // only. Cross-chunk globals, properties and function names stay public.
-        const finalContent = noMinify ? raw : minifyRuntimeJS(raw);
+        // Cross-chunk globals, public properties and exported functions stay
+        // intact. Private member names use the same fixed map across chunks.
+        const finalContent = noMinify ? raw : minifyRuntimeJS(raw, true);
         const outPath = path.join(WWW_JS_DIR, chunk.outName);
         fs.writeFileSync(outPath, finalContent, 'utf8');
         results.push({

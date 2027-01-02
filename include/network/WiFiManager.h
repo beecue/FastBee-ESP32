@@ -6,6 +6,7 @@
 #include <vector>
 #include <algorithm>
 #include "core/SystemConstants.h"
+#include "core/FeatureFlags.h"
 
 /**
  * @brief 联网方式类型（决定物理层通道）
@@ -67,7 +68,7 @@ enum class IPFailoverStrategy {
  * @brief WiFi 频段诊断结果
  */
 enum class BandDiagnosis : uint8_t {
-    BAND_OK = 0,       // 网络有 2.4GHz 频段可用
+    BAND_OK = 0,       // 网络有设备支持的频段可用
     ONLY_5GHZ = 1,     // 网络仅 5GHz，设备不支持
     NOT_FOUND = 2,     // 扫描未发现目标 SSID
     MIXED_BAND = 3     // 网络同时有 2.4GHz 和 5GHz（2.4GHz 可连接）
@@ -160,7 +161,10 @@ struct WiFiConfig {
     
     // 域名配置
     String customDomain = "fastbee";
-    bool enableMDNS = true;
+#ifndef FASTBEE_USE_PSRAM
+#define FASTBEE_USE_PSRAM 1
+#endif
+    bool enableMDNS = FASTBEE_USE_PSRAM != 0;
     
     // 以太网配置 (W5500)
     EthernetConfig ethernet;
@@ -216,6 +220,9 @@ typedef std::function<void(NetworkStatus, const String&)> NetworkEventCallback;
  */
 class WiFiManager {
 public:
+    // 每次重新启动 Hosted C5 无线驱动后，在扫描或配置热点前同步频段。
+    static bool ensureHostedAutoBand();
+
     WiFiManager();
     ~WiFiManager();
     

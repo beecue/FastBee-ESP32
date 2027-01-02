@@ -183,7 +183,7 @@ class AnalogInputContractTests(unittest.TestCase):
 
     def test_s3_f16r8_ai_bundle_enables_engineering_conversion(self):
         bundle = json.loads(
-            (ROOT / "docs/device-test-configs/com15-esp32s3-f16r8/config/peripherals.json").read_text(encoding="utf-8")
+            (ROOT / "docs/examples/pending/ecm50-a/config/peripherals.json").read_text(encoding="utf-8")
         )
         peripherals = {item["id"]: item for item in bundle["peripherals"]}
         expected_ranges = {
@@ -220,7 +220,7 @@ class AnalogInputContractTests(unittest.TestCase):
         )
 
         exec_bundle = json.loads(
-            (ROOT / "docs/device-test-configs/com15-esp32s3-f16r8/config/periph_exec.json").read_text(encoding="utf-8")
+            (ROOT / "docs/examples/pending/ecm50-a/config/periph_exec.json").read_text(encoding="utf-8")
         )
         collect_rule = next(rule for rule in exec_bundle["rules"] if rule["id"] == "s3_collect_inputs")
         ai_actions = [
@@ -239,7 +239,7 @@ class AnalogInputContractTests(unittest.TestCase):
 
     def test_s3_f16r8_sensor_report_ids_are_unique_and_channels_stay_correct(self):
         exec_bundle = json.loads(
-            (ROOT / "docs/device-test-configs/com15-esp32s3-f16r8/config/periph_exec.json").read_text(encoding="utf-8")
+            (ROOT / "docs/examples/pending/ecm50-a/config/periph_exec.json").read_text(encoding="utf-8")
         )
         collect_rule = next(rule for rule in exec_bundle["rules"] if rule["id"] == "s3_collect_inputs")
         self.assertNotIn("s3_optional_sht30", {rule["id"] for rule in exec_bundle["rules"]})
@@ -310,10 +310,10 @@ class AnalogInputContractTests(unittest.TestCase):
 
     def test_s3_f16r8_modbus_templates_match_executor_indices(self):
         protocol = json.loads(
-            (ROOT / "docs/device-test-configs/com15-esp32s3-f16r8/config/protocol.json").read_text(encoding="utf-8")
+            (ROOT / "docs/examples/pending/ecm50-a/config/protocol.json").read_text(encoding="utf-8")
         )
         exec_bundle = json.loads(
-            (ROOT / "docs/device-test-configs/com15-esp32s3-f16r8/config/periph_exec.json").read_text(encoding="utf-8")
+            (ROOT / "docs/examples/pending/ecm50-a/config/periph_exec.json").read_text(encoding="utf-8")
         )
         master = protocol["modbusRtu"]["master"]
         rules = {rule["id"]: rule for rule in exec_bundle["rules"]}

@@ -13,6 +13,7 @@
  * - /api/wifi/connect 扩展参数（userId/deviceNum/extra）写入 device.json
  * - 不带扩展参数时兼容性不受影响
  * - 扩展参数为空时 device.json 不被修改
+ * - setup.html 消费真实配网状态（1s 有界轮询/成功条件/失败重启用/离页停止）守护
  */
 
 #include <unity.h>
@@ -995,6 +996,481 @@ static void test_wifi_api_routes_and_public_access() {
 }
 
 // ---------------------------------------------------------------------------
+// 测试：FBNetworkManager 有界试连接口源码守护
+// 契约：beginWifiProvisioning / updateWifiProvisioning 存在；试连以
+// max(connectTimeout, 45s) 为有界上限；成功后 AP 保留 60s；试连密码绝不进入日志
+// ---------------------------------------------------------------------------
+static void test_wifi_provisioning_manager_api_guard() {
+    TestLog::testStart("Provision: NetworkManager Bounded Trial API Guard");
+
+    std::string hdr = _readProvisionSrcFile("include/network/NetworkManager.h");
+    TEST_ASSERT_FALSE_MESSAGE(hdr.empty(), "NetworkManager.h must be readable");
+    TEST_ASSERT_TRUE_MESSAGE(
+        hdr.find("beginWifiProvisioning") != std::string::npos,
+        "NetworkManager.h must declare beginWifiProvisioning(ssid, password, error)");
+    TEST_ASSERT_TRUE_MESSAGE(
+        hdr.find("updateWifiProvisioning") != std::string::npos,
+        "NetworkManager.h must declare updateWifiProvisioning(nowMs)");
+    TestLog::step("Header declares beginWifiProvisioning + updateWifiProvisioning");
+
+    std::string src = _readProvisionSrcFile("src/network/NetworkManager.cpp");
+    TEST_ASSERT_FALSE_MESSAGE(src.empty(), "NetworkManager.cpp must be readable");
+    TEST_ASSERT_TRUE_MESSAGE(
+        src.find("FBNetworkManager::beginWifiProvisioning") != std::string::npos,
+        "beginWifiProvisioning must be implemented");
+    TEST_ASSERT_TRUE_MESSAGE(
+        src.find("FBNetworkManager::updateWifiProvisioning") != std::string::npos,
+        "updateWifiProvisioning must be implemented");
+    TestLog::step("Implementation exists for both provisioning entry points");
+
+    // 有界上限与开机连接一致保留 45s 下限；成功后 AP 额外保留 60s
+    TEST_ASSERT_TRUE_MESSAGE(
+        src.find("_wifiProvStartedAt") != std::string::npos,
+        "Trial must record a start timestamp for the bounded timeout");
+    TEST_ASSERT_TRUE_MESSAGE(
+        src.find("60000") != std::string::npos,
+        "Success path must retain the AP for 60s so the page can read the result");
+    TestLog::step("Bounded timeout state + 60s AP hold present");
+
+    // 安全错误码映射必须与状态契约逐字一致（防镜像/实现漂移）：
+    // WL_CONNECT_FAILED -> connect_failed；WL_NO_SSID_AVAIL -> ssid_not_found；
+    // 超时按断开原因细分 auth_failed / ssid_not_found / timeout；持久化失败 save_failed
+    TEST_ASSERT_TRUE_MESSAGE(
+        src.find("failWifiProvisioning(\"connect_failed\", nowMs)") != std::string::npos,
+        "WL_CONNECT_FAILED must map to connect_failed");
+    TEST_ASSERT_TRUE_MESSAGE(
+        src.find("failWifiProvisioning(\"auth_failed\", nowMs)") != std::string::npos,
+        "auth reason mapping must produce auth_failed");
+    TEST_ASSERT_TRUE_MESSAGE(
+        src.find("failWifiProvisioning(\"ssid_not_found\", nowMs)") != std::string::npos,
+        "no-AP mapping must produce ssid_not_found");
+    TEST_ASSERT_TRUE_MESSAGE(
+        src.find("failWifiProvisioning(\"timeout\", nowMs)") != std::string::npos,
+        "timeout mapping must produce timeout");
+    TEST_ASSERT_TRUE_MESSAGE(
+        src.find("failWifiProvisioning(\"save_failed\", nowMs)") != std::string::npos,
+        "persist failure must produce save_failed");
+    // auth_failed 只允许来自超时后的断开原因细分，不得直判 WL_CONNECT_FAILED
+    size_t connFailedPos = src.find("if (linkStatus == WL_CONNECT_FAILED)");
+    TEST_ASSERT_TRUE_MESSAGE(connFailedPos != std::string::npos,
+        "WL_CONNECT_FAILED branch must exist");
+    size_t connBranchEnd = src.find("failWifiProvisioning(\"connect_failed\", nowMs)", connFailedPos);
+    TEST_ASSERT_TRUE_MESSAGE(connBranchEnd != std::string::npos &&
+                             connBranchEnd - connFailedPos < 300,
+        "WL_CONNECT_FAILED branch must settle with connect_failed (not auth_failed)");
+    TestLog::step("Safe error code mapping literals verified (no mirror drift)");
+
+    // 配置变更与持久化必须与 updateConfig 使用同一资源互斥（防并发写中途重启网络）
+    size_t beginPos = src.find("FBNetworkManager::beginWifiProvisioning");
+    size_t updatePos = src.find("FBNetworkManager::updateWifiProvisioning");
+    size_t failPos = src.find("FBNetworkManager::failWifiProvisioning");
+    TEST_ASSERT_TRUE_MESSAGE(beginPos != std::string::npos && updatePos != std::string::npos,
+        "provisioning function definitions must exist");
+    std::string beginBody = src.substr(beginPos, updatePos - beginPos);
+    std::string updateBody = src.substr(updatePos,
+        (failPos != std::string::npos ? failPos : src.size()) - updatePos);
+    TEST_ASSERT_TRUE_MESSAGE(
+        beginBody.find("RecursiveMutexGuard") != std::string::npos,
+        "beginWifiProvisioning must serialize state mutation with the updateConfig mutex");
+    TEST_ASSERT_TRUE_MESSAGE(
+        updateBody.find("RecursiveMutexGuard") != std::string::npos,
+        "updateWifiProvisioning must serialize wifiConfig mutation + save with the updateConfig mutex");
+    TEST_ASSERT_TRUE_MESSAGE(
+        beginBody.find("PeripheralManager::getInstance().getMutex()") != std::string::npos &&
+        updateBody.find("PeripheralManager::getInstance().getMutex()") != std::string::npos,
+        "Both must use the same PeripheralManager resource mutex as updateConfig");
+    TestLog::step("updateConfig-consistent mutex guard present in both functions");
+
+    size_t disconnectPos = beginBody.find("WiFi.disconnect(false)");
+    size_t wifiBeginPos = beginBody.find("WiFi.begin(ssid.c_str(), password.c_str())");
+    TEST_ASSERT_TRUE_MESSAGE(
+        disconnectPos != std::string::npos && wifiBeginPos != std::string::npos &&
+        disconnectPos < wifiBeginPos && beginBody.find("delay(100)") != std::string::npos,
+        "A new trial must clear and settle stale STA state before WiFi.begin");
+    TestLog::step("New trials reset stale STA state before starting the driver connection");
+
+    // 试连密码绝不写入日志：所有引用 _wifiProvPassword 的行不得含 LOG
+    TEST_ASSERT_TRUE_MESSAGE(
+        src.find("_wifiProvPassword") != std::string::npos,
+        "Trial password must be held in a dedicated member cleared on settle");
+    std::istringstream lines(src);
+    std::string line;
+    while (std::getline(lines, line)) {
+        if (line.find("_wifiProvPassword") != std::string::npos) {
+            TEST_ASSERT_TRUE_MESSAGE(
+                line.find("LOG") == std::string::npos,
+                "Trial password member must never appear in a log statement");
+        }
+    }
+    TestLog::step("No log statement references the trial password member");
+
+    TestLog::testEnd(true);
+}
+
+// ---------------------------------------------------------------------------
+// 测试：/api/wifi/connect 配网分支源码守护
+// 契约：AP 配网态走 beginWifiProvisioning 并返回 data.provisioning=true；
+// 已连接 STA 的既有 updateConfig 配置更新路径保持不变；
+// 匿名权限仍由 allowAnonymousProvisioning() 决定，认证由 requireAuth 兜底
+// ---------------------------------------------------------------------------
+static void test_wifi_connect_route_provisioning_branch_guard() {
+    TestLog::testStart("Provision: /api/wifi/connect Provisioning Branch Guard");
+
+    std::string src = _readProvisionSrcFile("src/network/handlers/ProvisionRouteHandler.cpp");
+    TEST_ASSERT_FALSE_MESSAGE(src.empty(), "ProvisionRouteHandler.cpp must be readable");
+
+    size_t connectPos = src.find("void ProvisionRouteHandler::handleWiFiConnect");
+    TEST_ASSERT_TRUE_MESSAGE(connectPos != std::string::npos,
+        "handleWiFiConnect implementation must exist");
+    size_t connectEnd = src.find("void ProvisionRouteHandler::", connectPos + 1);
+    if (connectEnd == std::string::npos) connectEnd = src.size();
+    std::string body = src.substr(connectPos, connectEnd - connectPos);
+
+    TEST_ASSERT_TRUE_MESSAGE(
+        body.find("allowAnonymousProvisioning()") != std::string::npos &&
+        body.find("requireAuth") != std::string::npos,
+        "handleWiFiConnect must keep anonymous-AP + auth-otherwise gating");
+    TestLog::step("Auth/same-origin gating preserved");
+
+    TEST_ASSERT_TRUE_MESSAGE(
+        body.find("beginWifiProvisioning") != std::string::npos,
+        "AP provisioning state must start a bounded trial via beginWifiProvisioning");
+    TEST_ASSERT_TRUE_MESSAGE(
+        body.find("\"provisioning\"") != std::string::npos,
+        "Provisioning accept response must carry data.provisioning=true");
+    // 单航班：重复提交时必须回报真实在连 SSID，而非本次提交但未生效的值
+    TEST_ASSERT_TRUE_MESSAGE(
+        body.find("getWifiProvisioningSsid") != std::string::npos,
+        "Accept response must echo the in-flight trial SSID (single-flight honesty)");
+    TestLog::step("Provisioning branch: beginWifiProvisioning + data.provisioning flag + in-flight SSID echo");
+
+    // 源文件不得包含字面 NUL 字节（保持文本可搜索/可 diff）
+    TEST_ASSERT_TRUE_MESSAGE(
+        src.find('\0') == std::string::npos,
+        "ProvisionRouteHandler.cpp must not contain literal NUL bytes");
+
+    // 已连接 STA 的既有配置更新路径必须保留
+    TEST_ASSERT_TRUE_MESSAGE(
+        body.find("updateConfig") != std::string::npos,
+        "Legacy connected-STA path must keep updateConfig persistence");
+    TEST_ASSERT_TRUE_MESSAGE(
+        body.find("WiFi configuration saved, connecting...") != std::string::npos,
+        "Legacy connected-STA success message must be preserved");
+    TestLog::step("Legacy connected-STA config update path unchanged");
+
+    TestLog::testEnd(true);
+}
+
+// ---------------------------------------------------------------------------
+// 测试：/api/wifi/status 配网状态字段源码守护 + 设备 API 矩阵登记
+// 契约：data.provisioningState（idle|connecting|connected|failed）、
+// 可选 data.provisioningError、实际 data.mdnsDomain（不带 .local 后缀）
+// ---------------------------------------------------------------------------
+static void test_wifi_status_provisioning_fields_guard() {
+    TestLog::testStart("Provision: /api/wifi/status Provisioning Fields Guard");
+
+    std::string src = _readProvisionSrcFile("src/network/handlers/ProvisionRouteHandler.cpp");
+    TEST_ASSERT_FALSE_MESSAGE(src.empty(), "ProvisionRouteHandler.cpp must be readable");
+
+    size_t statusPos = src.find("void ProvisionRouteHandler::handleWiFiStatus");
+    TEST_ASSERT_TRUE_MESSAGE(statusPos != std::string::npos,
+        "handleWiFiStatus implementation must exist");
+    size_t statusEnd = src.find("void ProvisionRouteHandler::handleWiFiConfig", statusPos + 1);
+    if (statusEnd == std::string::npos) statusEnd = src.size();
+    std::string body = src.substr(statusPos, statusEnd - statusPos);
+
+    TEST_ASSERT_TRUE_MESSAGE(
+        body.find("provisioningState") != std::string::npos,
+        "handleWiFiStatus must report data.provisioningState");
+    TEST_ASSERT_TRUE_MESSAGE(
+        body.find("provisioningError") != std::string::npos,
+        "handleWiFiStatus must report optional data.provisioningError");
+    TEST_ASSERT_TRUE_MESSAGE(
+        body.find("mdnsDomain") != std::string::npos,
+        "handleWiFiStatus must report data.mdnsDomain");
+    TestLog::step("Status fields provisioningState/provisioningError/mdnsDomain present");
+
+    // 状态取值必须覆盖契约四态
+    TEST_ASSERT_TRUE_MESSAGE(body.find("\"idle\"") != std::string::npos, "state idle required");
+    TEST_ASSERT_TRUE_MESSAGE(body.find("\"connecting\"") != std::string::npos, "state connecting required");
+    TEST_ASSERT_TRUE_MESSAGE(body.find("\"connected\"") != std::string::npos, "state connected required");
+    TEST_ASSERT_TRUE_MESSAGE(body.find("\"failed\"") != std::string::npos, "state failed required");
+    TestLog::step("All four contract states emitted");
+
+    // 设备 API 测试矩阵必须登记 /api/wifi/status
+    std::string matrix = _readProvisionSrcFile("scripts/device-api-test-matrix.json");
+    TEST_ASSERT_FALSE_MESSAGE(matrix.empty(), "device-api-test-matrix.json must be readable");
+    TEST_ASSERT_TRUE_MESSAGE(
+        matrix.find("/api/wifi/status") != std::string::npos,
+        "device-api-test-matrix.json must register /api/wifi/status");
+    TestLog::step("device-api-test-matrix.json registers /api/wifi/status");
+
+    TestLog::testEnd(true);
+}
+
+// ---------------------------------------------------------------------------
+// 测试：/api/wifi/status 配网状态响应格式（镜像契约）
+// ---------------------------------------------------------------------------
+static void test_wifi_status_provisioning_response_format() {
+    TestLog::testStart("Provision: WiFi Status Provisioning Response Format");
+
+    // CONNECTING 中间态：无错误码，mdnsDomain 不带 .local 后缀
+    JsonDocument doc;
+    doc["success"] = true;
+    JsonObject data = doc["data"].to<JsonObject>();
+    data["networkMode"] = "apsta";
+    data["connected"] = false;
+    data["ipAddress"] = "192.168.4.1";
+    data["provisioningState"] = "connecting";
+    data["mdnsDomain"] = "fastbee";
+
+    String json;
+    serializeJson(doc, json);
+    JsonDocument parsed;
+    deserializeJson(parsed, json);
+
+    TEST_ASSERT_EQUAL_STRING("connecting",
+        parsed["data"]["provisioningState"].as<const char*>());
+    TEST_ASSERT_TRUE_MESSAGE(
+        parsed["data"]["provisioningError"].isNull(),
+        "provisioningError must be absent while connecting");
+    TEST_ASSERT_EQUAL_STRING("fastbee", parsed["data"]["mdnsDomain"].as<const char*>());
+    TEST_ASSERT_TRUE_MESSAGE(
+        String(parsed["data"]["mdnsDomain"].as<const char*>()).indexOf(".local") < 0,
+        "mdnsDomain must not carry the .local suffix");
+    TestLog::step("connecting: state present, no error, mdnsDomain without .local");
+
+    // FAILED 终态：安全错误码存在且不含秘密
+    JsonDocument doc2;
+    doc2["success"] = true;
+    JsonObject d2 = doc2["data"].to<JsonObject>();
+    d2["networkMode"] = "ap";
+    d2["connected"] = false;
+    d2["provisioningState"] = "failed";
+    d2["provisioningError"] = "timeout";
+    d2["mdnsDomain"] = "fastbee";
+
+    String json2;
+    serializeJson(doc2, json2);
+    JsonDocument p2;
+    deserializeJson(p2, json2);
+    TEST_ASSERT_EQUAL_STRING("failed", p2["data"]["provisioningState"].as<const char*>());
+    const char* provErr = p2["data"]["provisioningError"].as<const char*>();
+    TEST_ASSERT_NOT_NULL(provErr);
+    // 允许的安全错误码集合
+    const char* allowed[] = {"timeout", "auth_failed", "ssid_not_found",
+                             "connect_failed", "save_failed"};
+    bool codeOk = false;
+    for (size_t i = 0; i < sizeof(allowed) / sizeof(allowed[0]); i++) {
+        if (strcmp(provErr, allowed[i]) == 0) { codeOk = true; break; }
+    }
+    TEST_ASSERT_TRUE_MESSAGE(codeOk, "provisioningError must be a safe bounded code");
+    TestLog::step("failed: provisioningError is a safe bounded code");
+
+    // 成功终态：connected=true 与 ipAddress 来自真实 STA 状态
+    JsonDocument doc3;
+    doc3["success"] = true;
+    JsonObject d3 = doc3["data"].to<JsonObject>();
+    d3["networkMode"] = "apsta";
+    d3["connected"] = true;
+    d3["ipAddress"] = "10.52.122.2";
+    d3["ssid"] = "fastbeecn";
+    d3["provisioningState"] = "connected";
+    d3["mdnsDomain"] = "fastbee";
+
+    String json3;
+    serializeJson(doc3, json3);
+    JsonDocument p3;
+    deserializeJson(p3, json3);
+    TEST_ASSERT_TRUE(p3["data"]["connected"].as<bool>());
+    TEST_ASSERT_EQUAL_STRING("10.52.122.2", p3["data"]["ipAddress"].as<const char*>());
+    TEST_ASSERT_EQUAL_STRING("connected", p3["data"]["provisioningState"].as<const char*>());
+    TestLog::step("connected: real STA connected=true + ipAddress preserved");
+
+    TestLog::testEnd(true);
+}
+
+// ---------------------------------------------------------------------------
+// 测试：setup.html 消费真实配网状态源码守护（Task 4 契约）
+// 契约：提交后按 1 秒间隔有界轮询 /api/wifi/status；HTTP 200 仅表示受理；
+// connected===true + 真实 STA IP 才是成功；成功显示默认 fastbee.local 主入口
+// + 实际 mdnsDomain/IP 兜底；失败/超时重启用表单；离页停止轮询；
+// 密码不写入存储/日志；无跨域 fetch；不自动关闭页面
+// ---------------------------------------------------------------------------
+static void test_setup_page_provisioning_polling_guard() {
+    TestLog::testStart("Provision: setup.html Real Provisioning State Guard");
+
+    std::string html = _readProvisionSrcFile("web-src/setup.html");
+    TEST_ASSERT_FALSE_MESSAGE(html.empty(), "web-src/setup.html must be readable");
+
+    // 消费真实状态接口；旧的固定 10 秒提示与 /api/network/config 读取必须移除
+    TEST_ASSERT_TRUE_MESSAGE(
+        html.find("'/api/wifi/status'") != std::string::npos,
+        "setup page must poll /api/wifi/status for real provisioning state");
+    TEST_ASSERT_TRUE_MESSAGE(
+        html.find("/api/network/config") == std::string::npos,
+        "setup page must not read /api/network/config for the provisioning result");
+    TEST_ASSERT_TRUE_MESSAGE(
+        html.find("setTimeout(checkStatus, 10000)") == std::string::npos,
+        "fixed 10s one-shot wait must be replaced by bounded polling");
+    TestLog::step("Polls /api/wifi/status; legacy fixed wait + config read removed");
+
+    // A single deadline covers both the connect request and every status request.
+    TEST_ASSERT_TRUE_MESSAGE(
+        html.find("POLL_INTERVAL_MS = window.__fbi || 1000,") != std::string::npos &&
+        html.find("POLL_TIMEOUT_MS = window.__fbt || 90000;") != std::string::npos,
+        "polling must default to 1s ticks with a 90s timeout");
+    const char* sequence[] = {
+        "var signal = (poll = new AbortController()).signal",
+        "deadline = setTimeout(endPoll, POLL_TIMEOUT_MS, 'unconfirmed')",
+        "var formData = new FormData(this)",
+        "document.getElementById('password').value = ''",
+        "await fetch('/api/wifi/connect', { method: 'POST', body: formData, signal })",
+        "if (signal.aborted) return;",
+        "var tick = async function()",
+        "await fetch('/api/wifi/status', { signal })",
+        "await resp.json()",
+        "if (signal.aborted) return;",
+        "if (data.provisioningState === 'failed') { endPoll(data.provisioningError || 'timeout'); return; }",
+        "if (data.connected === true && realStaIp(data.ipAddress)) { stopPoll(); showSuccess(data); return; }",
+        "pollTimer = setTimeout(tick, POLL_INTERVAL_MS)",
+        "pollTimer = setTimeout(tick, POLL_INTERVAL_MS)"
+    };
+    size_t cursor = 0;
+    for (const char* step : sequence) {
+        cursor = html.find(step, cursor);
+        TEST_ASSERT_TRUE_MESSAGE(cursor != std::string::npos, step);
+        cursor += std::strlen(step);
+    }
+    TEST_ASSERT_TRUE_MESSAGE(
+        html.find("setInterval") == std::string::npos,
+        "polling must use a bounded setTimeout chain, not setInterval");
+    TestLog::step("1s serial ticks and abort guards share the connect deadline");
+
+    // 消费 Task 3 契约字段
+    TEST_ASSERT_TRUE_MESSAGE(
+        html.find("provisioningState") != std::string::npos,
+        "must consume data.provisioningState");
+    TEST_ASSERT_TRUE_MESSAGE(
+        html.find("provisioningError") != std::string::npos,
+        "must consume data.provisioningError");
+    TEST_ASSERT_TRUE_MESSAGE(
+        html.find("mdnsDomain") != std::string::npos,
+        "must consume data.mdnsDomain");
+    TestLog::step("Consumes provisioningState/provisioningError/mdnsDomain");
+
+    // HTTP 200 仅受理：成功文案只允许在 showSuccess 内出现一次
+    const size_t successFnPos = html.find("function showSuccess(data)");
+    const size_t successCopy = html.find("已连接，可访问：");
+    const size_t notification = html.find("showMessage(text, 'success')");
+    TEST_ASSERT_TRUE_MESSAGE(
+        successFnPos != std::string::npos && successCopy > successFnPos &&
+        successCopy == html.rfind("已连接，可访问：") && successCopy < notification &&
+        notification < html.find("function endPoll", successFnPos) &&
+        html.find("'success'") == html.rfind("'success'"),
+        "the only success notification must live inside showSuccess");
+    const size_t successCall = html.find("showSuccess(data);");
+    TEST_ASSERT_TRUE_MESSAGE(
+        successCall != std::string::npos && successCall == html.rfind("showSuccess(data);"),
+        "only connected status with a real STA address may stop polling and show success");
+    TestLog::step("200 accept is not success; success copy only in showSuccess");
+
+    // 成功条件：connected===true + 真实 STA IP（排除 AP 地址与 0.0.0.0）
+    TEST_ASSERT_TRUE_MESSAGE(
+        html.find("data.connected === true && realStaIp(data.ipAddress)") != std::string::npos,
+        "success must require data.connected === true");
+    TEST_ASSERT_TRUE_MESSAGE(
+        html.find("ip !== '192.168.4.1'") != std::string::npos,
+        "AP address must be excluded from the real STA IP check");
+    TEST_ASSERT_TRUE_MESSAGE(
+        html.find("ip !== '0.0.0.0'") != std::string::npos,
+        "0.0.0.0 must be excluded from the real STA IP check");
+    TestLog::step("Success requires connected===true + real STA IP (no AP/0.0.0.0)");
+
+    // 成功展示：默认 fastbee.local 主入口 + 实际 mdnsDomain + IP 兜底（无条件追加）
+    size_t nextFn = html.find("function ", successFnPos + 1);
+    std::string successBody = html.substr(successFnPos,
+        (nextFn != std::string::npos ? nextFn : html.size()) - successFnPos);
+    TEST_ASSERT_TRUE_MESSAGE(
+        successBody.find("http://fastbee.local") != std::string::npos,
+        "success must always show the default http://fastbee.local entry");
+    TEST_ASSERT_TRUE_MESSAGE(
+        successBody.find("data.mdnsDomain") != std::string::npos,
+        "success must show the actual mdnsDomain when present");
+    TEST_ASSERT_TRUE_MESSAGE(
+        successBody.find("data.ipAddress") != std::string::npos,
+        "success must always show the real STA IP fallback");
+    size_t mdnsRef = successBody.find("data.mdnsDomain");
+    size_t ipRef = successBody.find("data.ipAddress");
+    TEST_ASSERT_TRUE_MESSAGE(
+        ipRef > mdnsRef,
+        "IP fallback must be appended after the mdns conditional (unconditional)");
+    TestLog::step("Success shows fastbee.local + actual mdnsDomain + IP fallback");
+
+    // 失败与超时都展示安全错误码并经 endPoll 重启用表单
+    const size_t stopPos = html.find("function stopPoll()");
+    const size_t hidePos = html.find("window.addEventListener('pagehide'");
+    const size_t hideEnd = html.find("});", hidePos);
+    TEST_ASSERT_TRUE_MESSAGE(stopPos < hidePos && hidePos < hideEnd && hideEnd != std::string::npos,
+                             "poll cleanup and pagehide handler must exist");
+    const std::string stopBody = html.substr(stopPos, hidePos - stopPos);
+    TEST_ASSERT_TRUE_MESSAGE(
+        stopBody.find("clearTimeout(pollTimer)") != std::string::npos &&
+        stopBody.find("clearTimeout(deadline)") != std::string::npos &&
+        stopBody.find("if (poll) poll.abort()") != std::string::npos,
+        "stopPoll must cancel both timers and the in-flight request");
+    TEST_ASSERT_TRUE_MESSAGE(
+        html.find("function endPoll(text) {") != std::string::npos &&
+        html.find("stopPoll();", html.find("function endPoll(text)")) < html.find("if (text === 'unconfirmed')") &&
+        html.find("连接结果待确认") != std::string::npos &&
+        html.find("showMessage('连接失败：'") != std::string::npos &&
+        html.find("connectBtn.disabled = false;", html.find("function endPoll(text)")) <
+            html.find("document.getElementById('wifiForm')"),
+        "failure and timeout must stop polling and re-enable the form");
+    TEST_ASSERT_TRUE_MESSAGE(
+        html.substr(hidePos, hideEnd - hidePos).find("stopPoll()") != std::string::npos &&
+        html.substr(hidePos, hideEnd - hidePos).find("document.getElementById('password').value = ''") != std::string::npos,
+        "pagehide must stop polling");
+    TestLog::step("failure, timeout and pagehide cancel pending requests and timers");
+
+    // 密码不写入任何存储/日志（页面整体无 console、无写存储）
+    TEST_ASSERT_TRUE_MESSAGE(
+        html.find("localStorage.setItem") == std::string::npos,
+        "setup page must not persist anything to localStorage");
+    TEST_ASSERT_TRUE_MESSAGE(
+        html.find("sessionStorage") == std::string::npos,
+        "setup page must not use sessionStorage");
+    TEST_ASSERT_TRUE_MESSAGE(
+        html.find("console") == std::string::npos,
+        "setup page must not log anything (no console usage at all)");
+    TestLog::step("No storage writes and no console usage (password never stored/logged)");
+
+    // 无跨域 fetch、不自动关闭页面
+    TEST_ASSERT_TRUE_MESSAGE(
+        html.find("fetch('http") == std::string::npos &&
+        html.find("fetch(\"http") == std::string::npos,
+        "all fetches must stay same-origin relative");
+    TEST_ASSERT_TRUE_MESSAGE(
+        html.find("window.close") == std::string::npos,
+        "page must not auto-close after provisioning");
+    TestLog::step("Same-origin fetch only; no auto close");
+
+    // SSID 按纯文本展示，不通过 HTML 解析。
+    TEST_ASSERT_TRUE_MESSAGE(
+        html.find("'/api/wifi/scan'") != std::string::npos,
+        "existing scan flow must be preserved");
+    TEST_ASSERT_TRUE_MESSAGE(
+        html.find("child(row, 'span', 'wifi-ssid', n.ssid)") != std::string::npos &&
+        html.find("node.textContent = text;") != std::string::npos &&
+        html.find("innerHTML") == std::string::npos &&
+        html.find("insertAdjacentHTML") == std::string::npos,
+        "scan results must render untrusted SSIDs as text");
+    TestLog::step("Scan flow + text-only SSID rendering preserved");
+
+    TestLog::testEnd(true);
+}
+
+// ---------------------------------------------------------------------------
 // 测试组入口
 // ---------------------------------------------------------------------------
 void test_provision_api_group() {
@@ -1018,6 +1494,15 @@ void test_provision_api_group() {
     RUN_TEST(test_wifi_config_requires_params);
     RUN_TEST(test_wifi_config_saves_both_configs);
     RUN_TEST(test_wifi_api_routes_and_public_access);
+
+    // 新增：AP+STA 有界试连与真实配网状态
+    RUN_TEST(test_wifi_provisioning_manager_api_guard);
+    RUN_TEST(test_wifi_connect_route_provisioning_branch_guard);
+    RUN_TEST(test_wifi_status_provisioning_fields_guard);
+    RUN_TEST(test_wifi_status_provisioning_response_format);
+
+    // 新增：配网页消费真实配网状态（Task 4）
+    RUN_TEST(test_setup_page_provisioning_polling_guard);
 
     TestLog::groupEnd();
 }

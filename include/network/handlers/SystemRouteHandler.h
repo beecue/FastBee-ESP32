@@ -3,6 +3,7 @@
 
 #include <ESPAsyncWebServer.h>
 #include <Arduino.h>
+#include <memory>
 #include "core/FeatureFlags.h"
 
 class WebHandlerContext;
@@ -15,9 +16,20 @@ class WebHandlerContext;
  */
 class SystemRouteHandler {
 public:
+    struct FactoryResetResult {
+        bool success = false;
+        bool partial = false;
+        int restoredFiles = 0;
+        int failedCount = 0;
+        int status = 500;
+        String error;
+        String failedFiles;
+    };
+
     explicit SystemRouteHandler(WebHandlerContext* ctx);
 
     void setupRoutes(AsyncWebServer* server);
+    FactoryResetResult executeFactoryResetForMcp(AsyncWebServerRequest* request, const String& password);
 
 private:
     WebHandlerContext* ctx;
@@ -25,8 +37,9 @@ private:
 
     // 状态响应缓存
     struct ResponseCache {
-        String json;
+        std::shared_ptr<String> json;
         unsigned long timestamp;
+        uint32_t enabledMask = 0;
         bool valid;
         ResponseCache() : timestamp(0), valid(false) {}
     };

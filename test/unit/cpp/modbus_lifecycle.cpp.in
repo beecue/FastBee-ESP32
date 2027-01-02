@@ -1,0 +1,131 @@
+#include "core/ModbusUartBinding.h"
+#include "protocols/ModbusRoleGate.h"
+#include <cassert>
+#include <map>
+#include <memory>
+#include <string>
+
+#define FASTBEE_MODBUS_SLAVE_ENABLE 1
+#define pdMS_TO_TICKS(n) (n)
+#define portENTER_CRITICAL(ptr) ((void)(ptr))
+#define portEXIT_CRITICAL(ptr) ((void)(ptr))
+using String = std::string;
+using TickType_t = unsigned;
+struct RecursiveMutexGuard {
+    bool held;
+    RecursiveMutexGuard(bool lock, TickType_t) : held(lock) {}
+    bool isLocked() const { return held; }
+};
+using ModbusLifecycleGuard = RecursiveMutexGuard;
+enum class PeripheralType { UART, OTHER };
+struct PeripheralConfig { String id; PeripheralType type; bool enabled; };
+struct PeripheralManager {
+    bool _mutex = true, _configurationImportPending = false;
+    std::map<String, PeripheralConfig> peripherals;
+    bool bindModbusUartSnapshot(const String&, PeripheralConfig&, FastBee::ModbusUartBinding&) const;
+    bool modbusUartFrozenLocked(const String&) const;
+    static PeripheralManager& getInstance() { static PeripheralManager pm; return pm; }
+    bool retireModbusSubDevices() { return true; }
+};
+namespace FastBee {
+struct RuntimeFeatureManager {
+    bool enabled = true;
+    static RuntimeFeatureManager& instance() { static RuntimeFeatureManager f; return f; }
+    bool shouldEnable(const char*) const { return enabled; }
+};
+struct FeatureBudgetRegistry {
+    bool denied = false;
+    static FeatureBudgetRegistry& instance() { static FeatureBudgetRegistry f; return f; }
+    bool isDenied(const char*) const { return denied; }
+};
+}
+struct PeriphExecManager {
+    static PeriphExecManager& getInstance() { static PeriphExecManager m; return m; }
+    void setModbusReadCallback(std::nullptr_t) {}
+    void setModbusRawSendCallback(std::nullptr_t) {}
+};
+struct Handler {
+    bool unresolved = false;
+    static inline unsigned ended = 0;
+    bool canLeaveMaster() const { return !unresolved; }
+    void end() { ++ended; }
+};
+enum class ModbusRestartResult { Started, DeferredBusy, Failed };
+struct ProtocolManager {
+    bool modbusLifecycleMutex = true, modbusShutdownPending = false;
+    bool modbusStopPending = false, modbusRestartPending = false;
+    mutable unsigned modbusActiveLeases = 0;
+    int modbusLeaseMux = 0;
+    std::unique_ptr<Handler> modbusHandler;
+    FastBee::RtuSlave::RoleGate modbusRoleGate;
+    unsigned starts = 0;
+    struct ModbusHandlerLease {
+        ProtocolManager* owner = nullptr;
+        ModbusHandlerLease() = default;
+        ModbusHandlerLease(ProtocolManager* p, Handler*) : owner(p) {}
+        explicit operator bool() const { return owner; }
+        ~ModbusHandlerLease() { if (owner) --owner->modbusActiveLeases; }
+    };
+    ModbusHandlerLease acquireModbusHandlerInternal(TickType_t, bool) const;
+    ModbusRestartResult startModbusIfAbsent();
+    ModbusRestartResult restartModbus() {
+        ++starts;
+        modbusHandler.reset(new Handler());
+        return ModbusRestartResult::Started;
+    }
+    unsigned getActiveModbusLeaseCount() const { return modbusActiveLeases; }
+    bool retireModbusLocked();
+};
+
+@PRODUCTION@
+
+int main() {
+    auto& pm = PeripheralManager::getInstance();
+    FastBee::ModbusUartBinding binding;
+    PeripheralConfig snapshot{};
+    auto& uart = pm.peripherals["rs485"];
+    uart = {"rs485", PeripheralType::UART, true};
+    pm._mutex = false;
+    assert(!pm.bindModbusUartSnapshot("rs485", snapshot, binding));
+    pm._mutex = true;
+    pm._configurationImportPending = true;
+    assert(!pm.bindModbusUartSnapshot("rs485", snapshot, binding));
+    pm._configurationImportPending = false;
+    uart.enabled = false;
+    assert(!pm.bindModbusUartSnapshot("rs485", snapshot, binding));
+    uart.enabled = true;
+    assert(pm.bindModbusUartSnapshot("rs485", snapshot, binding));
+    pm.peripherals["another"] = {"another", PeripheralType::UART, true};
+    assert(pm.modbusUartFrozenLocked("rs485") && !pm.modbusUartFrozenLocked("another"));
+    binding.release();
+    assert(!pm.modbusUartFrozenLocked("rs485"));
+
+    ProtocolManager m;
+    using Result = ModbusRestartResult;
+    m.modbusLifecycleMutex = false;
+    assert(m.startModbusIfAbsent() == Result::Failed);
+    m.modbusLifecycleMutex = true;
+    assert(m.startModbusIfAbsent() == Result::Started);
+    m.modbusHandler->unresolved = true;
+    assert(m.startModbusIfAbsent() == Result::DeferredBusy && m.starts == 1);
+    assert(!m.retireModbusLocked() && !Handler::ended);
+    auto& f = FastBee::RuntimeFeatureManager::instance();
+    f.enabled = false;
+    assert(!m.acquireModbusHandlerInternal(0, false));
+    assert(m.acquireModbusHandlerInternal(0, true)); // Status/maintenance still work.
+    f.enabled = true;
+    FastBee::FeatureBudgetRegistry::instance().denied = true;
+    assert(!m.acquireModbusHandlerInternal(0, false));
+    FastBee::FeatureBudgetRegistry::instance().denied = false;
+    m.modbusHandler->unresolved = false;
+    {
+        auto lease = m.acquireModbusHandlerInternal(0, false);
+        assert(lease && !m.retireModbusLocked());
+    }
+    assert(m.modbusRoleGate.reserve(false, false));
+    m.modbusRoleGate.publish(true, true);
+    assert(!m.acquireModbusHandlerInternal(0, true));
+    assert(m.retireModbusLocked() && Handler::ended == 1 && !m.modbusHandler);
+    m.modbusRoleGate.complete(false);
+    assert(m.startModbusIfAbsent() == Result::DeferredBusy && m.starts == 1);
+}

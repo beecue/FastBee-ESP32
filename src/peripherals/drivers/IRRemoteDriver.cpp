@@ -521,4 +521,45 @@ bool IRRemoteDriver::_editKeyMap(const String& name, uint64_t value, const Strin
 #endif
 }
 
+bool IRRemoteDriver::validateKeysJson(const String& jsonArray, String& error) {
+#if !FASTBEE_ENABLE_PERIPH_EXEC
+    (void)jsonArray;
+    error = "IR_KEYS_STORE_DISABLED";
+    return false;
+#else
+    std::vector<IrKeyEntry> candidate;
+    const bool valid = parseIrKeys(jsonArray, candidate);
+    error = valid ? "" : "IR_KEYS_INVALID";
+    return valid;
+#endif
+}
+
+bool IRRemoteDriver::replaceKeys(const String& jsonArray, String& error) {
+#if !FASTBEE_ENABLE_PERIPH_EXEC
+    (void)jsonArray;
+    error = "IR_KEYS_STORE_DISABLED";
+    return false;
+#else
+    if (!_mutex.load(std::memory_order_acquire)) { error = "IR_UNAVAILABLE"; return false; }
+    IrMutation mutation(_keyMutation);
+    if (!mutation.held) { error = "IR_KEYS_BUSY"; return false; }
+    try {
+        std::vector<IrKeyEntry> candidate;
+        if (!parseIrKeys(jsonArray, candidate)) { error = "IR_KEYS_INVALID"; return false; }
+        String normalized;
+        if (!candidate.empty() && !serializeIrKeys(candidate, normalized)) { error = "IR_KEYS_MEMORY"; return false; }
+        auto& manager = PeriphExecManager::getInstance();
+        String source;
+        if (!manager.copyIrKeysJson(source)) { error = "IR_KEYS_SOURCE_UNCONFIRMED"; return false; }
+        if (!manager.setIrKeysJson(normalized, &source)) { error = "IR_KEYS_COMMIT_UNCONFIRMED"; return false; }
+        IrGuard lock(_mutex.load(std::memory_order_acquire), portMAX_DELAY);
+        if (!lock.held) { error = "IR_KEYS_PUBLISH_UNCONFIRMED"; return false; }
+        _keyMap.swap(candidate);
+        _keyMapLoaded = true;
+        error = "";
+        return true;
+    } catch (const std::bad_alloc&) { error = "IR_KEYS_MEMORY"; return false; }
+#endif
+}
+
 #endif // FASTBEE_ENABLE_IR_REMOTE

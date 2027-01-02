@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 1,
+  "display": { "id": "panel_display", "type": 56, "params": { "width": 480, "height": 480, "rotation": 0 } },
+  "capabilities": { "maxPages": 8, "maxCards": 24, "palette": true, "pixelArt": true, "touch": true, "brightnessContinuous": true, "sleep": true },
+  "choices": [
+    {"kind":"source","sourceRef":"sensor.temp","label":"温度","type":"number","unit":"℃","available":true},
+    {"kind":"source","sourceRef":"sensor.humidity","label":"湿度","type":"number","unit":"%","available":true},
+    {"kind":"source","sourceRef":"sensor.light","label":"光照","type":"number","unit":"lx","available":true},
+    {"kind":"source","sourceRef":"system.network","label":"网络","type":"status","available":true},
+    {"kind":"control","controlRef":"rule.fan","label":"风扇","type":"switch","available":true,"allowPanelControl":true},
+    {"kind":"control","controlRef":"rule.pump","label":"水泵","type":"switch","available":true,"allowPanelControl":true}
+  ],
+  "existing": {
+    "schemaVersion": 1, "displayRef": "panel_display",
+    "settings": {"themeId":"dark","homePageId":"overview","bottomNavPageIds":["overview","detail"],"palette":{"accent":"#49DDFF"}},
+    "pages": [
+      {"id":"overview","title":"环境","layoutId":"mixed-grid","layoutMode":"canvas","logicalWidth":480,"logicalHeight":480,"rotation":0,"cards":[
+        {"id":"t1","kind":"data","visualType":"gauge","sourceRef":"sensor.temp","title":"温度","rangeMin":0,"rangeMax":100,"highAt":30,"highColor":"#FF0000","rect":{"x":8,"y":8,"w":224,"h":200}},
+        {"id":"detailLink","kind":"page-link","visualType":"navigation","title":"详情","pageId":"detail","rect":{"x":8,"y":232,"w":224,"h":80}}
+      ]},
+      {"id":"detail","title":"详情","layoutMode":"canvas","logicalWidth":480,"logicalHeight":480,"rotation":0,"cards":[
+        {"id":"fan","kind":"control","title":"风扇","visualType":"switch","controlRef":"rule.fan","requireConfirmation":true,"bindingFingerprint":"AABBCCDD","rect":{"x":8,"y":8,"w":224,"h":112}}
+      ]}
+    ]
+  },
+  "cases": [
+    {"id":"greenhouse","width":480,"height":480,"expectedCards":[4,2,2,2]},
+    {"id":"portrait","width":240,"height":320,"rotation":0},
+    {"id":"landscape","width":240,"height":320,"rotation":90},
+    {"id":"no-display","display":null},
+    {"id":"read-only","touch":false},
+    {"id":"stale","sourceRef":"sensor.temp","quality":"stale","value":0},
+    {"id":"invalid-ref","sourceRef":"missing.input","expected":"blocked"},
+    {"id":"incomplete","remove":["sensor.light","rule.fan"],"expected":"unbound"}
+  ]
+}

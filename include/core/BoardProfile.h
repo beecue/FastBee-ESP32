@@ -5,6 +5,10 @@
 
 namespace FastBee {
 
+#if FASTBEE_ENABLE_CAMERA
+namespace Camera { struct Slot; }
+#endif
+
 constexpr uint8_t BOARD_PIN_NONE = 0xFF;
 
 enum class BoardProfileId : uint8_t {
@@ -13,7 +17,15 @@ enum class BoardProfileId : uint8_t {
     ESP32_S3_GENERIC = 2,
     ESP32_C3_GENERIC = 3,
     ESP32_WROOM_GENERIC = 4,
-    ESP32_WROVER_GENERIC = 5
+    ESP32_WROVER_GENERIC = 5,
+    HIWONDER_P4C5_CAM = 6,
+#if FASTBEE_BOARD_JC1060P470C
+    JC1060P470C = 9,
+#endif
+#ifdef FASTBEE_PROBE_WAVESHARE_KIT
+    WAVESHARE_P4_TOUCH_7B = 7,
+    WAVESHARE_P4_TOUCH_7B_C = 8,
+#endif
 };
 
 // A policy is intentionally separate from electrical capabilities. A pin can
@@ -107,6 +119,9 @@ struct BoardProfile {
     size_t pinCount;
     BoardResourceLimits resources;
     BoardDefaultPins defaults;
+#if FASTBEE_ENABLE_CAMERA
+    const Camera::Slot* camera = nullptr;
+#endif
 };
 
 const BoardProfile& getPuzhongPzEsp32Profile();

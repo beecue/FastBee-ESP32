@@ -414,12 +414,12 @@
 
         _dcGetPidParams: function(devIdx) {
             var dev = this._modbusDevices[devIdx] || {};
-            var pidA = dev.pidAddrs || [0,1,2,3,4,5];
-            var decimals = dev.pidDecimals || 1;
+            var pidA = dev.pidAddrs || [];
+            var decimals = dev.pidDecimals ?? 1;
             return {
                 slaveAddress: dev.slaveAddress || 1,
-                pvAddr: pidA[0] || 0, svAddr: pidA[1] || 1, outAddr: pidA[2] || 2,
-                pAddr: pidA[3] || 3, iAddr: pidA[4] || 4, dAddr: pidA[5] || 5,
+                pvAddr: pidA[0] ?? 0, svAddr: pidA[1] ?? 1, outAddr: pidA[2] ?? 2,
+                pAddr: pidA[3] ?? 3, iAddr: pidA[4] ?? 4, dAddr: pidA[5] ?? 5,
                 decimals: decimals,
                 scaleFactor: Math.pow(10, decimals)
             };
@@ -438,37 +438,37 @@
             var self = this;
             var generation = this._dcLifecycleGeneration;
             var p = this._dcGetPidParams(devIdx);
-            if (!p.slaveAddress) return Promise.resolve();
+            function unavailable() {
+                if (!self._dcIsLifecycleActive(generation)) return;
+                delete self._dcPidValues[devIdx];
+                self._dcRerenderPidGrid(devIdx);
+                self._dcUpdatePanelOnlineState(devIdx, false);
+            }
             var addrs = [p.pvAddr, p.svAddr, p.outAddr, p.pAddr, p.iAddr, p.dAddr];
             var minAddr = Math.min.apply(null, addrs);
             var maxAddr = Math.max.apply(null, addrs);
             var quantity = maxAddr - minAddr + 1;
-            if (quantity > 125) return Promise.resolve();
+            // The one-shot register endpoint returns at most 32 unsigned words.
+            if (!p.slaveAddress || !addrs.every(Number.isInteger) || minAddr < 0 ||
+                maxAddr > 65535 || quantity > 32) return Promise.resolve(unavailable());
             return apiGetSilent('/api/modbus/register/read', {
                 slaveAddress: p.slaveAddress, startAddress: minAddr,
                 quantity: quantity, functionCode: 3
             }).then(function(res) {
                 if (!self._dcIsLifecycleActive(generation)) return;
-                if (res && res.success && res.data && res.data.values) {
-                    var vals = res.data.values;
-                    self._dcPidValues[devIdx] = {
-                        pv: vals[p.pvAddr - minAddr], sv: vals[p.svAddr - minAddr],
-                        out: vals[p.outAddr - minAddr], p: vals[p.pAddr - minAddr],
-                        i: vals[p.iAddr - minAddr], d: vals[p.dAddr - minAddr]
-                    };
-                    self._dcRerenderPidGrid(devIdx);
-                    self._dcUpdatePanelOnlineState(devIdx, true);
-                } else {
-                    self._dcUpdatePanelOnlineState(devIdx, false);
-                }
-            }).catch(function() {
-                if (!self._dcIsLifecycleActive(generation)) return;
-                if (!self._dcPidValues[devIdx]) {
-                    self._dcPidValues[devIdx] = { pv: 0, sv: 0, out: 0, p: 0, i: 0, d: 0 };
-                    self._dcRerenderPidGrid(devIdx);
-                }
-                self._dcUpdatePanelOnlineState(devIdx, false);
-            });
+                var vals = res?.data?.values;
+                if (res?.success !== true || !Array.isArray(vals) || vals.length !== quantity ||
+                    (res.data.count !== undefined && res.data.count !== quantity) ||
+                    (res.data.startAddress !== undefined && res.data.startAddress !== minAddr) ||
+                    !vals.every(v => Number.isInteger(v) && v >= 0 && v <= 65535)) return unavailable();
+                self._dcPidValues[devIdx] = {
+                    pv: vals[p.pvAddr - minAddr], sv: vals[p.svAddr - minAddr],
+                    out: vals[p.outAddr - minAddr], p: vals[p.pAddr - minAddr],
+                    i: vals[p.iAddr - minAddr], d: vals[p.dAddr - minAddr]
+                };
+                self._dcRerenderPidGrid(devIdx);
+                self._dcUpdatePanelOnlineState(devIdx, true);
+            }).catch(unavailable);
         },
 
         _dcRerenderPidGrid: function(devIdx) {

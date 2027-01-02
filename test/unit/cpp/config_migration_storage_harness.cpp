@@ -44,6 +44,14 @@ int main(int argc,char** argv){
         assert(!storage.append(Session,2,1,reinterpret_cast<const uint8_t*>("x"),1,error));
         assert(!storage.append("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",2,0,reinterpret_cast<const uint8_t*>("new"),3,error));
         Selection selection{2,3};assert(!storage.begin(Session,&selection,1,error));verifyOld();
+    }else if(mode=="chunked-upload"){
+        Selection selected{2,9000};assert(storage.begin(Session,&selected,1,error));
+        const std::string text(9000,'x');
+        assert(storage.appendText(Session,2,text,error));
+        Manifest manifest;assert(storage.inspect(Session,manifest,error));
+        assert(manifest.entries[2].candidate.size==text.size());
+        assert(LittleFS.files[Storage::slotPath(2,Slot::Candidate).c_str()]==text);
+        assert(storage.discard(Session,error));verifyOld();
     }else if(mode=="original-range"){
         upload(storage);const unsigned mutations=LittleFS.mutations;
         const auto bytes=[](const char* text){return reinterpret_cast<const uint8_t*>(text);};
@@ -72,6 +80,11 @@ int main(int argc,char** argv){
         assert(!storage.prepare(Session,revision.c_str(),[](const Manifest&,void*,String&){return false;},nullptr,error));
         assert(!storage.prepare(Session,revision.c_str(),[](const Manifest&,void*,String&){LittleFS.files[active(9)]="concurrent";return true;},nullptr,error));
         assert(storage.phase()==Phase::None);assert(LittleFS.files[active(9)]=="concurrent");
+    }else if(mode=="abandoned-preflight"){
+        upload(storage);assert(storage.phase()==Phase::None);
+        assert(recoverAtBoot());assert(!storage.occupied());verifyOld();
+    }else if(mode=="abandoned-preflight-firmware-mismatch"){
+        upload(storage);ESP.firmware="different";assert(recoverAtBoot());assert(!storage.occupied());verifyOld();
     }else if(mode=="commit"){
         ready(storage);verifyOld();assert(recoverAtBoot());assert(storage.phase()==Phase::Committed);
         for(bool backup:{false,true}){assert(LittleFS.files[active(2,backup)]=="new");assert(LittleFS.files[active(3,backup)]=="add");}

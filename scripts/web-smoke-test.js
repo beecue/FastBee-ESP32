@@ -29,13 +29,101 @@ function read(relPath) {
     return fs.readFileSync(path.join(ROOT_DIR, relPath), 'utf8');
 }
 
+// Parse only the published scripts. An unrelated queue comparison, string or
+// commented-out guard must not satisfy a completed request's response check.
+function guardNodes(root) {
+    const nodes = [];
+    function visit(node) {
+        if (!node || !node.type) return;
+        nodes.push(node);
+        for (const child of Object.values(node)) {
+            if (Array.isArray(child)) child.forEach(visit);
+            else if (child && typeof child === 'object') visit(child);
+        }
+    }
+    visit(root);
+    return nodes;
+}
+
+function inspectGuard(source, key, check) {
+    let tree;
+    try { tree = require('acorn').parse(source, { ecmaVersion: 'latest' }); }
+    catch { return false; }
+    const nodes = guardNodes(tree);
+    const method = nodes.find(n => n.type === 'Property' && n.key.name === key)?.value;
+    const text = n => n ? source.slice(n.start, n.end).replace(/\s+/g, '') : '';
+    return method?.type === 'FunctionExpression' && check(method, text, nodes);
+}
+
 function hasPageNavigationStaleGuard(source) {
-    const execute = source.match(/_execute\s*:\s*function[\s\S]*?(?=_isCooldownError\s*:)/);
-    if (!execute) return false;
-    // Verify rejection of an old page's response, independently of the text
-    // returned by the shared page-abort error helper or local variable names.
-    return /if\s*\([^{}]*\.pageGen\s*<\s*[\w$]+\._pageGen[^{}]*\)\s*\{\s*[\w$]+\.reject\s*\(/.test(execute[0]) &&
-        /\._pageAborted\s*=\s*true/.test(source);
+    return inspectGuard(source, '_execute', (fn, text, nodes) => {
+        const entry = fn.params[0]?.name;
+        const self = fn.body.body[0]?.declarations?.find(d => d.init?.type === 'ThisExpression')?.id.name;
+        const callback = guardNodes(fn).find(n => n.type === 'CallExpression' &&
+            n.callee.property?.name === 'then')?.arguments[0];
+        const body = callback?.body?.body;
+        if (!entry || !self || !body?.length) return false;
+        const older = entry + '.pageGen<' + self + '._pageGen';
+        const options = entry + '.options';
+        const resolve = entry + '.resolve(' + callback.params[0]?.name + ')';
+        const first = body[0];
+        let reject;
+        if (first.type === 'IfStatement') {
+            if (text(first.test) !== older + '&&!(' + options + '&&' + options + '.staleOk===true)' ||
+                first.consequent.body?.[1]?.type !== 'ReturnStatement' ||
+                text(body.at(-1).expression) !== resolve) return false;
+            reject = first.consequent.body[0].expression;
+        } else {
+            // Terser inverts the condition and swaps the reject and success arms.
+            const branch = first.expression;
+            if (branch?.type !== 'ConditionalExpression' ||
+                text(branch.test) !== '!(' + older + ')||' + options + '&&!0===' + options + '.staleOk' ||
+                text(branch.consequent.expressions?.at(-1) || branch.consequent) !== resolve) return false;
+            reject = branch.alternate;
+        }
+        const helper = reject?.arguments?.[0]?.callee?.name;
+        if (!helper || text(reject) !== entry + '.reject(' + helper + '())') return false;
+        return nodes.some(n => {
+            if (n.type !== 'FunctionDeclaration' || n.id?.name !== helper) return false;
+            const [create, mark, done] = n.body.body;
+            const error = create?.declarations?.[0];
+            if (error?.init?.type !== 'NewExpression' || error.init.callee.name !== 'Error') return false;
+            const name = error.id.name;
+            return (text(mark?.expression) === name + '._pageAborted=true' && text(done?.argument) === name) ||
+                text(mark?.argument) === name + '._pageAborted=!0,' + name;
+        });
+    });
+}
+
+function hasMqttConnectingGuard(source) {
+    return inspectGuard(source, '_updateMqttStatusUI', (fn, text) => {
+        const nodes = guardNodes(fn);
+        const data = nodes.find(n => n.type === 'VariableDeclarator' &&
+            text(n.init) === fn.params[0]?.name + '||{}')?.id.name;
+        if (!data) return false;
+        const flag = nodes.find(n => n.type === 'VariableDeclarator' &&
+            [data + '.connecting===true', '!0===' + data + '.connecting'].includes(text(n.init)))?.id.name;
+        if (!flag) return false;
+        return nodes.some(n => {
+            if (n.type !== 'IfStatement' && n.type !== 'ConditionalExpression') return false;
+            const error = n.test.right?.argument?.name;
+            if (!error || text(n.test) !== flag + '&&!' + error ||
+                text(n.alternate?.test) !== flag + '&&' + error) return false;
+            return guardNodes(n.consequent).some(a => a.type === 'AssignmentExpression' &&
+                a.left.property?.name === 'className' && a.right.value === 'mqtt-status-badge mqtt-status-connecting');
+        });
+    });
+}
+
+// Mutate only in-memory copies of the same published code. Each negative must
+// be valid JS and lose the guard, otherwise the smoke check itself has failed.
+function checkPublishedGuard(source, guard, message, mutations) {
+    if (!guard(source)) return fail(message);
+    for (const [pattern, replacement] of mutations) {
+        const changed = source.replace(pattern, replacement);
+        new Function(changed); // Parse only, as in checkJavascriptSyntax.
+        assert(changed !== source && !guard(changed), message + ' (negative control: ' + replacement + ')');
+    }
 }
 
 const REQUIRED_GZIP_ASSETS = [
@@ -206,6 +294,12 @@ function checkUiRegressionGuards(files, manifest) {
 
     const deviceConfig = readGzipText('js/modules/device-config.js.gz');
     const peripheralsCore = readGzipText('js/modules/peripherals.js.gz');
+    if (manifest.compiledCapabilities?.jcMonitor) {
+        const peripheralPage = readGzipText('pages/peripheral.html.gz');
+        assert(!peripheralPage.includes('peripheral-resources-btn') &&
+            peripheralPage.includes('peripheral-refresh-btn') && peripheralPage.includes('add-peripheral-btn'),
+            'JC1060P470C must omit the unsupported resource snapshot and keep refresh and add');
+    }
     const peripheralSave = readGzipText('js/modules/peripheral-save.js.gz');
     const peripheralIo = readGzipText('js/modules/peripheral-io.js.gz');
     const capabilityContext = {
@@ -237,12 +331,21 @@ function checkUiRegressionGuards(files, manifest) {
     }
 
     assert(allJs.includes('apiBatchGetMany'), 'batchGetMany API missing from built JS');
-    assert(hasPageNavigationStaleGuard(allJs), 'page-navigation stale response guard missing');
+    checkPublishedGuard(readGzipText('js/chunk-1-core.js.gz'), hasPageNavigationStaleGuard,
+        'page-navigation stale response guard missing', [
+            [/\.pageGen\s*</g, '.pageGen>'],
+            [/[\w$]+\.pageGen\s*<\s*[\w$]+\._pageGen/g, 'false'],
+            [/\.reject\(\s*[\w$]+\(\)\s*\)/g, '.resolve(null)'],
+            [/\._pageAborted\s*=\s*(?:true|!0)/g, '._pageAborted=false'],
+            [/!0===([\w$]+\.options\.staleOk)|([\w$]+\.options\.staleOk)\s*===\s*true/g, 'false===$1$2']
+        ]);
     assert(protocolEntry.includes('_setProtocolFragmentLoading'), 'protocol loading placeholder helper missing');
     assert(!/正在加载\s*Modbus RTU/.test(protocolEntry + protocolFull + modbusRtu), 'old Modbus RTU loading detail text leaked into build');
     assert(!/fb-loading-placeholder-detail/.test(protocolEntry + protocolFull + modbusRtu), 'old loading detail DOM leaked into build');
-    assert(/!![A-Za-z_$][\w$]*\.connecting\b/.test(protocolEntry),
-        'MQTT status UI connecting-state guard missing');
+    const connecting = /!0===([\w$]+\.connecting)\b|([\w$]+\.connecting)\s*===\s*true/g;
+    checkPublishedGuard(protocolEntry, hasMqttConnectingGuard, 'MQTT status UI connecting-state guard missing', [
+        [connecting, 'false'], [connecting, 'false===$1$2'], [connecting, '!!$1$2']
+    ]);
     assert(allJs.includes('autoStartStarted'), 'MQTT status UI auto-start guard missing');
     assert(allJs.includes('mqtt-status-connecting'), 'MQTT status connecting badge class missing');
 
@@ -774,8 +877,10 @@ function checkDeveloperModeAndModalEventBinding() {
         const headerIndex = pageHtml.indexOf('fb-card-header-toolbar');
         const summaryIndex = pageHtml.indexOf(`id="${summaryId}"`);
         const actionsIndex = pageHtml.indexOf('class="fb-card-header-actions"');
-        const bodyIndex = pageHtml.indexOf('class="fb-card-body"');
-        assert(headerIndex >= 0 && headerIndex < summaryIndex
+        // Optional cards such as robot bindings can precede the list.
+        const bodyIndex = pageHtml.indexOf('class="fb-card-body"', headerIndex);
+        const filterIndex = pageHtml.indexOf('id="' + pageName + '-filter-', headerIndex);
+        assert(headerIndex >= 0 && headerIndex < filterIndex && filterIndex < summaryIndex
             && summaryIndex < actionsIndex && actionsIndex < bodyIndex,
             `${pageName} filter, summary, and actions must share the card header toolbar`);
     });

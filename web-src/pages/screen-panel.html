@@ -1,41 +1,86 @@
 <div id="screen-panel-page" class="page page-layout-flat">
 <link rel="stylesheet" href="./css/screen-panel.css">
-<div class="sp-shell">
-<div class="sp-body">
+<div class="sp-shell sp-body">
 <div id="sp-page-message" class="sp-page-message fb-hidden" role="alert"></div>
-<section id="sp-config" class="config-content active" aria-label="屏幕编辑工作区">
-<div id="sp-draft-recovery" class="sp-page-message fb-hidden">发现布局草稿 <button id="sp-draft-restore" type="button" class="fb-btn fb-btn-sm">恢复</button> <button id="sp-draft-discard" type="button" class="fb-btn fb-btn-sm">丢弃</button></div>
-<header class="sp-editor-heading">
-<div class="sp-heading-main"><strong id="sp-editor-title">设备屏幕</strong><span id="sp-runtime-badge" class="status-badge status-badge-neutral" role="status" aria-live="polite">正在读取状态</span><span id="sp-apply-summary" class="sp-header-summary">屏幕配置尚未加载</span><button id="sp-refresh-btn" type="button" class="fb-btn sp-icon-button" title="重新加载配置" aria-label="重新加载配置">↻</button></div>
-<div class="sp-property-tabs" role="group" aria-label="属性分类"><button id="sp-properties-toggle" type="button" class="fb-btn fb-btn-sm" aria-pressed="true">页面属性</button><button id="sp-component-properties" type="button" class="fb-btn fb-btn-sm" aria-pressed="false">组件属性</button><button id="sp-global-settings" type="button" class="fb-btn fb-btn-sm" aria-pressed="false">全局属性</button><details class="sp-more"><summary class="fb-btn sp-icon-button" title="更多" aria-label="更多">⋯</summary><div id="sp-more-actions"><button id="sp-history-settings" type="button" class="fb-btn">数据记录</button><button id="sp-weather-settings" type="button" class="fb-btn">天气配置</button><button id="sp-export-config" type="button" class="fb-btn">导出布局</button><button id="sp-import-config" type="button" class="fb-btn">导入布局</button></div></details></div>
+<section id="sp-config" class="config-content active" aria-label="触屏布局">
+<div id="sp-draft-recovery" class="sp-page-message fb-hidden sp-edit-only">发现布局草稿 <button id="sp-draft-restore" class="fb-btn">恢复</button> <button id="sp-draft-discard" class="fb-btn">丢弃</button></div>
+<header class="sp-save-bar">
+<div class="sp-row"><strong>触屏布局</strong><span id="sp-runtime-badge" class="status-badge" role="status">读取中</span><span id="sp-dirty-state"></span><button id="sp-refresh-btn" class="fb-btn sp-edit-only" title="保留草稿">重载配置</button></div>
+<div class="sp-row">
+<button id="sp-undo" class="fb-btn sp-square sp-edit-only" title="撤销" aria-label="撤销" disabled>↶</button>
+<button id="sp-redo" class="fb-btn sp-square sp-edit-only" title="恢复" aria-label="恢复" disabled>↷</button>
+<button id="sp-preview-toggle" class="fb-btn" aria-pressed="false">屏幕预览</button>
+<button id="sp-monitor" class="fb-btn sp-edit-only" hidden>查看监控</button>
+<button id="sp-save-config" class="fb-btn fb-btn-primary sp-edit-only">保存并应用</button>
+<input id="sp-import-file" type="file" accept="application/json,.json" hidden>
+</div>
 </header>
+<span id="sp-apply-summary" class="sp-muted fb-hidden"></span>
 <div id="sp-layout-editor" class="sp-editor-layout">
-<aside class="sp-toolbox" aria-label="页面与组件库">
-<nav class="sp-toolbox-nav" aria-label="工具分区"><button type="button" data-sp-section="sp-page-tools">页面</button><button type="button" data-sp-section="sp-layout-tools">布局</button><button type="button" data-sp-section="sp-component-tools">组件</button></nav>
-<div class="sp-toolbox-content"><div id="sp-page-tools" class="sp-page-bar"><div class="sp-section-heading"><h3>页面</h3><span id="sp-page-limit" class="sp-help" role="status"></span></div>
-<div id="sp-page-tabs" class="sp-page-tabs" role="tablist" aria-label="屏幕页面"></div>
-<div class="sp-page-add-row">
+<aside class="sp-toolbox sp-edit-only" aria-label="页面与组件库">
+<nav class="sp-toolbox-nav" aria-label="工具分区"><button data-sp-section="sp-page-tools" class="active">页面</button><button data-sp-section="sp-component-tools">组件库</button><button data-sp-section="sp-layout-tools">布局</button><button id="sp-mobile-properties">属性</button></nav>
+<div class="sp-toolbox-content"><div id="sp-page-tools"><div class="sp-heading"><h3>页面</h3><span id="sp-page-limit" class="sp-muted" role="status"></span></div>
+<div id="sp-page-tabs" role="tablist" aria-label="页面"></div>
+<div class="sp-row sp-add">
 <select id="sp-page-preset" aria-label="新增页面模板">
 <option value="blank">空白页面</option>
+<option value="desktop">应用桌面</option>
+<option id="sp-voice-page" value="voice-chat" hidden>AI 语音</option>
 <option value="weather">天气与时间</option>
 <option value="data">采集数据</option>
-<option value="motor">电机控制</option><option value="system">系统设置</option><option value="trend">温湿度趋势</option><option value="control">已绑定控制</option>
+<option value="motor">步进电机</option><option value="system">系统设置</option><option value="trend">温湿度趋势</option><option value="control">已绑定控制</option>
 <option value="execute">执行一次</option>
 </select>
-<button id="sp-page-add" type="button" class="fb-btn fb-btn-primary sp-icon-button" title="添加页面" aria-label="添加页面">+</button>
+<button id="sp-page-add" class="fb-btn sp-square" title="添加页面" aria-label="添加页面">+</button>
 </div>
-<div class="sp-page-actions" role="group" aria-label="管理当前页面">
-<button id="sp-page-rename" type="button" class="fb-btn fb-btn-sm">重命名</button>
-<button id="sp-page-home" type="button" class="fb-btn sp-icon-button" title="设为首页" aria-label="设为首页">⌂</button>
-<button id="sp-page-up" type="button" class="fb-btn fb-btn-sm sp-icon-button" title="页面前移" aria-label="页面前移">↑</button>
-<button id="sp-page-down" type="button" class="fb-btn fb-btn-sm sp-icon-button" title="页面后移" aria-label="页面后移">↓</button>
-<button id="sp-page-delete" type="button" class="fb-btn sp-icon-button fb-text-danger" title="删除页面" aria-label="删除页面">×</button>
+<div class="sp-row" role="group" aria-label="页面操作">
+<button id="sp-page-rename" class="fb-btn">重命名</button>
+<button id="sp-page-home" class="fb-btn sp-square" title="设为首页" aria-label="设为首页">⌂</button>
+<button id="sp-page-up" class="fb-btn sp-square" title="页面前移" aria-label="页面前移">↑</button>
+<button id="sp-page-down" class="fb-btn sp-square" title="页面后移" aria-label="页面后移">↓</button>
+<button id="sp-page-delete" class="fb-btn sp-square fb-text-danger" title="删除页面" aria-label="删除页面">×</button>
 </div>
-<button id="sp-generate-three-screen" type="button" class="fb-btn fb-btn-sm">生成起始界面</button>
+<div class="sp-pair">
+<button id="sp-generate-three-screen" class="fb-btn">生成起始界面</button>
+<button id="sp-generate-four-screen" class="fb-btn fb-hidden">四页模板</button>
 </div>
-<div id="sp-layout-tools" class="sp-toolbox-section">
+</div>
+<div id="sp-component-tools" class="sp-component-library">
+<input id="sp-search" type="search" aria-label="搜索组件" placeholder="搜索组件" maxlength="32">
+<h3>常用组件</h3>
+<button data-sp-add="data">数值</button>
+<button data-sp-add="clock">时钟</button>
+<button data-sp-add="line">10点折线</button>
+<button data-sp-add="status">状态</button>
+<button data-sp-add="voice-chat" aria-describedby="sp-voice-hint" data-disabled-hint="需触摸、音频和 AI 语音助手" data-ready-hint="拖入画布，拖角缩放">AI 语音</button>
+<button data-sp-add="motor">步进电机</button>
+<button data-sp-add="page-link">页面入口</button>
+<button class="fb-hidden" data-sp-add="jc-snapshot">拍照与监控</button>
+<button data-sp-add="local-audio">本地录放</button>
+<p id="sp-voice-hint" class="sp-muted"></p>
+</div>
+<div class="sp-component-library">
+<h3>更多显示</h3>
+<button data-sp-add="gauge">仪表</button>
+<button data-sp-add="bar">柱状</button>
+<button data-sp-add="weather">天气</button>
+</div>
+<div class="sp-component-library">
+<h3>控制</h3>
+<button data-sp-add="control">开关/场景</button>
+<button data-sp-add="execute">执行一次</button>
+<button data-sp-add="brightness">设置亮度</button>
+<button disabled class="fb-hidden" data-sp-add="volume">临时音量</button>
+<button data-sp-add="sleep-time">自动息屏</button>
+<button data-sp-add="sleep">立即息屏</button>
+<button data-sp-add="buzzer">蜂鸣器</button>
+<button data-sp-add="touch-beep">触摸音</button>
+<button data-sp-add="confirm-idle">操作确认</button>
+<button data-sp-add="restart">重启设备</button>
+</div>
+<div id="sp-layout-tools">
 <h3>布局</h3>
-<label class="sp-field-stack" for="sp-layout-template">模板
+<label class="sp-field-stack">模板
 <select id="sp-layout-template">
 <option value="mixed-grid">混合卡片</option>
 <option value="info-home">信息首页</option>
@@ -43,123 +88,102 @@
 <option value="data-detail">信息详情</option>
 </select>
 </label>
-<div class="sp-segmented" role="group" aria-label="排版方式">
-<button type="button" data-sp-layout-mode="template" class="is-active">模板排版</button>
-<button type="button" data-sp-layout-mode="canvas">自由拖拽</button>
+<div class="sp-row sp-modes" role="group" aria-label="排版方式">
+<button data-sp-layout-mode="template" class="is-active">模板排版</button>
+<button data-sp-layout-mode="canvas">自由拖拽</button>
 </div>
-<button id="sp-apply-template" type="button" class="fb-btn fb-w-full">重新排版</button>
-</div>
-<div id="sp-component-tools" class="sp-toolbox-section">
-<h3>显示内容</h3>
-<div class="sp-component-library">
-<button type="button" draggable="true" data-sp-add="data" data-icon="123">数值</button>
-<button type="button" draggable="true" data-sp-add="status" data-icon="●">状态</button>
-<button type="button" draggable="true" data-sp-add="gauge" data-icon="◔">仪表</button>
-<button type="button" draggable="true" data-sp-add="bar" data-icon="▂▅▇">柱状</button>
-<button type="button" draggable="true" data-sp-add="line" data-icon="╱╲">10点折线</button>
-<button type="button" draggable="true" data-sp-add="clock" data-icon="◷">时钟</button>
-<button type="button" draggable="true" data-sp-add="weather" data-icon="☀">心知天气</button>
-<button type="button" draggable="true" data-sp-add="page-link" data-icon="→">页面入口</button>
-</div>
-</div>
-<div class="sp-toolbox-section">
-<h3>控制</h3>
-<div class="sp-component-library">
-<button type="button" draggable="true" data-sp-add="motor" data-icon="↻">电机控制</button>
-<button type="button" draggable="true" data-sp-add="control" data-icon="○">开关/场景</button>
-<button type="button" draggable="true" data-sp-add="execute" data-icon="▶">执行一次</button>
-<button type="button" draggable="true" data-sp-add="brightness" data-icon="☼">设置亮度</button>
-<button type="button" draggable="true" data-sp-add="sleep-time" data-icon="◷">自动息屏</button>
-<button type="button" draggable="true" data-sp-add="sleep" data-icon="◐">立即息屏</button>
-<button type="button" draggable="true" data-sp-add="buzzer" data-icon="♪">提示音</button>
-<button type="button" draggable="true" data-sp-add="touch-beep" data-icon="♪">触摸音</button>
-<button type="button" draggable="true" data-sp-add="confirm-idle" data-icon="✓">操作确认</button>
-<button type="button" draggable="true" data-sp-add="restart" data-icon="↻">重启设备</button>
-</div>
+<button id="sp-apply-template" class="fb-btn fb-w-full">重新排版</button>
 </div>
 </div></aside>
 <main class="sp-canvas-column">
 <div class="sp-canvas-toolbar">
-<span id="sp-canvas-size">参考尺寸 480 × 480</span>
-<button id="sp-preview-refresh-btn" type="button" class="fb-btn fb-btn-sm sp-icon-button" title="刷新数据" aria-label="刷新数据">↻</button>
-<button id="sp-undo" type="button" class="fb-btn fb-btn-sm sp-icon-button" title="撤销" aria-label="撤销" disabled>↶</button>
-<button id="sp-redo" type="button" class="fb-btn fb-btn-sm sp-icon-button" title="恢复" aria-label="恢复" disabled>↷</button>
+<strong id="sp-editor-title"></strong>
+<div class="sp-row sp-edit-only">
+<button id="sp-grid-snap" class="fb-btn" aria-pressed="true" title="按 8 像素对齐">8 px 吸附</button>
+<button id="sp-reset-draft" class="fb-btn">放弃修改</button>
+<button id="sp-preview-refresh-btn" class="fb-btn" title="仅刷新预览数据">刷新数据</button>
 </div>
-<div class="sp-canvas-stage"><div id="sp-editor-frame" class="sp-editor-frame">
-<div id="sp-editor-canvas" class="sp-render-surface sp-editor-canvas" tabindex="0"
-aria-label="设备屏幕布局画布"></div>
+<span id="sp-canvas-size"></span>
+</div>
+<div class="sp-canvas-stage"><div id="sp-editor-frame">
+<div id="sp-editor-canvas" class="sp-render-surface sp-editor-canvas" tabindex="0" aria-label="画布"></div>
 </div></div>
-<div id="sp-layout-error" class="sp-layout-error fb-hidden" role="alert"></div>
+<div class="sp-canvas-status"><span id="sp-canvas-notice" role="status"></span><span id="sp-validation-summary"></span></div>
+<div id="sp-layout-error" class="sp-page-message is-error fb-hidden" role="alert"></div>
 </main>
-<aside id="sp-inspector" class="sp-inspector" aria-label="属性"><button id="sp-properties-close" type="button" class="fb-btn fb-btn-sm sp-drawer-close">完成编辑</button><div id="sp-component-inspector"> </div>                <section id="sp-weather-properties" class="sp-config-section fb-hidden" aria-labelledby="sp-weather-heading">
-<div class="sp-config-section-heading"><h3 id="sp-weather-heading">心知天气</h3><small>天气组件共用此配置</small>
+<div class="sp-property-tabs sp-edit-only" role="group" aria-label="属性分类"><button id="sp-properties-toggle" class="fb-btn" aria-pressed="true">页面属性</button><button id="sp-component-properties" class="fb-btn" aria-pressed="false">组件属性</button><button id="sp-global-settings" class="fb-btn" aria-pressed="false">全局属性</button><details class="sp-more"><summary class="fb-btn sp-square" title="更多" aria-label="更多">⋯</summary><div id="sp-more-actions"><button id="sp-history-settings" class="fb-btn">数据记录</button><button id="sp-weather-settings" class="fb-btn">天气配置</button><button id="sp-export-config" class="fb-btn">导出布局</button><button id="sp-export-page" class="fb-btn">导出当前页</button><button id="sp-import-config" class="fb-btn">导入布局或单页</button></div></details></div>
+<aside id="sp-inspector" class="sp-inspector sp-edit-only" aria-label="属性"><button id="sp-properties-close" class="fb-btn">完成编辑</button><details id="sp-colors" class="sp-config-section"><summary>配色与图片</summary></details><div id="sp-component-inspector"></div>
+<section id="sp-geometry" class="sp-config-section fb-hidden">
+<div class="sp-heading"><span id="sp-minimum" class="sp-muted"></span><button id="sp-lock-position" class="fb-btn" aria-pressed="false">锁定位置</button></div>
+</section>
+<section id="sp-weather-properties" class="sp-config-section fb-hidden" aria-labelledby="sp-weather-heading">
+<div class="sp-heading"><h3 id="sp-weather-heading">天气</h3>
 <label class="sp-checkbox"><input id="sp-weather-enabled" type="checkbox">启用</label></div>
-<div id="sp-weather-fields" class="sp-config-toolbar-fields">
-<label>API Key<input id="sp-weather-key" type="password" maxlength="256" autocomplete="new-password" placeholder="输入心知天气 API Key"></label>
-<label class="sp-checkbox"><input id="sp-weather-clear-key" type="checkbox">清除 Key 并停用天气</label><label>城市<input id="sp-weather-location" type="text" maxlength="80" placeholder="例如 beijing"></label>
-<label>自动更新<select id="sp-weather-interval"><option value="900">15 分钟</option><option value="1800">30 分钟</option><option value="3600">60 分钟</option></select></label>
+<div id="sp-weather-fields" class="sp-fields">
+<label>城市<input id="sp-weather-location" type="text" maxlength="80"></label>
+<details id="sp-weather-options"><summary>更多设置</summary>
+<label>自动更新<select id="sp-weather-interval"><option value="900">15 分钟</option><option value="1800" selected>30 分钟</option><option value="3600">60 分钟</option></select></label>
+<label id="sp-weather-provider-field">天气服务（切换保留密钥）<select id="sp-weather-provider"><option value="open-meteo">Open-Meteo（免密钥）</option><option value="seniverse">心知天气</option></select></label>
+</details>
+<div id="sp-weather-credentials" class="sp-fields fb-hidden">
+<label>心知天气 API Key<input id="sp-weather-key" type="password" maxlength="256" autocomplete="new-password"></label>
+<label class="sp-checkbox"><input id="sp-weather-clear-key" type="checkbox">清除 Key 并停用天气</label>
+</div>
 </div>
 <label id="sp-weather-migration" class="sp-field-stack fb-hidden">选择保留的天气来源<select id="sp-weather-legacy"></select></label>
-<div class="sp-source-actions"><span id="sp-weather-status" role="status">正在读取天气配置</span><button id="sp-weather-refresh" type="button" class="fb-btn fb-btn-sm">更新天气</button></div>
+<p id="sp-weather-status" class="sp-muted" role="status"></p>
+<div class="sp-row"><button id="sp-weather-refresh" class="fb-btn">更新天气</button><button id="sp-weather-save" class="fb-btn fb-btn-primary">保存并应用</button></div>
+<p id="sp-weather-credits" class="sp-muted fb-hidden">天气数据 <a href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer">Open-Meteo</a> · 地名 <a href="https://www.geonames.org/" target="_blank" rel="noopener noreferrer">GeoNames</a> · 免费服务限非商业用途 · <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a></p>
 </section>
 <section id="sp-history-properties" class="sp-config-section sp-history-settings fb-hidden" aria-labelledby="sp-history-heading">
-<div class="sp-config-section-heading"><h3 id="sp-history-heading">最近记录</h3></div>
-<div class="sp-history-settings-grid">
+<h3 id="sp-history-heading">最近记录</h3>
+<div class="sp-fields">
 <label class="sp-checkbox"><input id="sp-history-enabled" type="checkbox">启用数值历史</label>
-<label class="sp-field-stack" for="sp-history-sources">记录来源
-<select id="sp-history-sources" multiple size="4" aria-describedby="sp-history-status"></select>
-</label>
-<div class="sp-history-actions">
-<span id="sp-history-status" class="sp-muted" role="status"></span>
-</div>
+<label>记录来源<select id="sp-history-sources" multiple size="4" aria-describedby="sp-history-status"></select></label>
+<div id="sp-history-status" class="sp-muted" role="status"></div>
 </div>
 </section>
-<section id="sp-page-properties" class="sp-config-section"><h3>页面外观</h3><label class="sp-field-stack">主题<select id="sp-page-theme"><option value="">继承全局</option><option value="dark">深色</option><option value="light">浅色</option><option value="high-contrast">高对比度</option></select></label><label class="sp-field-stack">背景<select id="sp-page-background"><option value="">继承全局</option><option value="solid">纯色</option><option value="gradient">轻渐变</option><option value="geometry">几何线条</option></select></label><p class="sp-help">继承全局外观，独立设置仅影响本页。</p></section><div id="sp-global-properties" class="fb-hidden">                <section class="sp-config-section" aria-labelledby="sp-display-heading">
-<div class="sp-config-section-heading">
+<section id="sp-page-properties" class="sp-config-section"><h3>页面外观</h3><label class="sp-field-stack">主题<select id="sp-page-theme"><option value="">继承全局</option><option value="dark">深色</option><option value="light">浅色</option><option value="high-contrast">高对比度</option></select></label><label class="sp-field-stack">背景<select id="sp-page-background"><option value="photo" hidden disabled>自定义图片</option><option value="">继承全局</option><option value="solid">纯色</option><option value="gradient">轻渐变</option><option value="geometry">几何线条</option></select></label><div class="sp-pair"><button class="sp-render-surface" data-theme="dark" data-background="dusk">暮山 · 深色</button>
+<button class="sp-render-surface" data-theme="dark" data-background="lake">月湖 · 深色</button></div>
+<p class="sp-muted">仅本页，可撤销</p></section><div id="sp-global-properties" class="fb-hidden">
+<section class="sp-config-section" aria-labelledby="sp-display-heading">
+<div class="sp-heading">
 <h3 id="sp-display-heading">显示与外观</h3>
-<button type="button" class="fb-btn fb-btn-sm" data-sp-nav="peripheral">显示外设</button>
+<button class="fb-btn" data-sp-nav="peripheral">显示外设</button>
 </div>
-<div class="sp-config-toolbar-fields">
+<div class="sp-fields">
 <label>显示设备<select id="sp-display-ref"></select></label>
 <label>主题<select id="sp-theme-id"><option value="dark">深色</option><option value="light">浅色</option><option value="high-contrast">高对比度</option></select></label>
 <label>背景<select id="sp-background-id"><option value="solid">纯色</option><option value="gradient">轻渐变</option><option value="geometry">几何线条</option></select></label>
 </div>
 </section>
 <section class="sp-config-section" aria-labelledby="sp-behavior-heading">
-<div class="sp-config-section-heading"><h3 id="sp-behavior-heading">触摸与息屏</h3></div>
-<div class="sp-screen-settings-grid">
-<label>默认亮度<input id="sp-brightness" type="range" min="0" max="100" value="70"><output id="sp-brightness-output">70%</output><small class="sp-muted">0% 保持可见；息屏关闭背光</small></label>
+<h3 id="sp-behavior-heading">触摸与息屏</h3>
+<div class="sp-fields">
+<label>默认亮度<input id="sp-brightness" type="range" min="0" max="100" value="70"><output id="sp-brightness-output"></output><small>0% 仍亮，息屏关背光</small></label>
 <label class="sp-checkbox"><input id="sp-auto-sleep-enabled" type="checkbox" role="switch" aria-controls="sp-idle-sleep">自动息屏</label>
 <label>闲置时长<select id="sp-idle-sleep"><option value="0">关闭</option><option value="30">30 秒</option><option value="60">1 分钟</option><option value="120">2 分钟</option><option value="300">5 分钟</option><option value="600">10 分钟</option></select></label>
-<small id="sp-sleep-capability" class="sp-muted fb-hidden" role="status"></small>
-<label class="sp-checkbox"><input id="sp-touch-beep" type="checkbox" checked>触摸提示音</label><small id="sp-beep-capability" class="sp-muted">触摸时播放短提示音</small>
-<label>闲置后重新确认<input id="sp-confirm-idle" type="number" min="15" max="600" step="1" value="60"><small class="sp-muted">15–600秒，停止免确认</small></label>
+<small id="sp-sleep-capability" class="fb-hidden" role="status"></small>
+<label class="sp-checkbox"><input id="sp-touch-beep" type="checkbox" checked>触摸提示音</label><small id="sp-beep-capability"></small>
+<label>闲置后重新确认<input id="sp-confirm-idle" type="number" min="15" max="600" value="60"><small>15–600 秒，停止免确认</small></label>
 </div>
-<p class="sp-muted">触摸任意位置唤醒，首次触摸不触发动作。</p>
+<p class="sp-muted">首次触摸仅唤醒</p>
 </section>
 <section class="sp-config-section" aria-labelledby="sp-permission-heading">
-<div class="sp-config-section-heading">
 <h3 id="sp-permission-heading">屏幕操作</h3>
-</div>
 <label class="sp-checkbox"><input id="sp-allow-restart" type="checkbox">允许从屏幕重启设备</label>
-<small class="sp-muted">关闭时禁用屏幕重启组件；开启后仍需在设备上二次确认。</small>
-<div id="sp-system-capabilities" class="sp-capability-list" aria-live="polite"></div>
+<small>需二次确认</small>
+<div id="sp-system-capabilities" class="sp-muted" role="status"></div>
 </section>
-<label class="sp-field-stack">底栏页面<select id="sp-bottom-nav" multiple size="5"></select><small>保留首页；超过五页显示更多。</small></label></div></aside>
+<section class="sp-config-section" aria-labelledby="sp-nav-heading">
+<h3 id="sp-nav-heading">底栏页面</h3>
+<button type="button" id="sp-nav-compact" class="fb-btn" hidden>精简底栏</button>
+<select id="sp-bottom-nav" aria-labelledby="sp-nav-heading" multiple size="5"></select>
+<small>保留首页，按住 Ctrl 多选</small>
+</section></div>
+</aside>
 </div>
 <div id="sp-config-locked" class="u-hint-bar u-hint-bar-warning fb-hidden" role="status"></div>
-<div class="sp-save-bar">
-<div>
-<strong id="sp-dirty-state">已保存</strong>
-<span id="sp-validation-summary" class="sp-muted"></span>
-</div>
-<div class="sp-save-actions">
-<input id="sp-import-file" type="file" accept="application/json,.json" hidden>
-<button id="sp-reset-draft" type="button" class="fb-btn">撤销修改</button>
-<button id="sp-save-config" type="button" class="fb-btn fb-btn-primary">保存并应用</button>
-</div>
-</div>
 </section>
-</div>
 </div>
 </div>

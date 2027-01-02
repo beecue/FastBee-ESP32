@@ -6,7 +6,13 @@
  * @date 2025-12-02
  */
 
+#include "systems/A0Measurement.h"
 #include "core/FastBeeFramework.h"
+#if FASTBEE_ENABLE_ROBOT_CONSOLE
+#include "robot/RobotBoard.h"
+#include "robot/RobotService.h"
+#endif
+#include "core/ChipConfig.h"
 #include "network/LiteralStringMatch.h"
 #include "core/SystemConstants.h"
 #include "core/FeatureFlags.h"
@@ -14,6 +20,21 @@
 #include "core/MemoryBudget.h"
 #include "core/FeatureBudget.h"
 #include "core/RuntimeFeatureManager.h"
+#if FASTBEE_JC_V3_GB
+#include "core/JcGbService.h"
+#endif
+#if FASTBEE_ENABLE_CAMERA
+#include "camera/Slot.h"
+#include "camera/NetworkLease.h"
+#include <esp_timer.h>
+#endif
+#if FASTBEE_ENABLE_AUDIO || FASTBEE_ENABLE_SD_AUDIO
+#include "core/AudioService.h"
+#endif
+#if FASTBEE_ENABLE_AI
+#include "core/AiConversationManager.h"
+#include "core/AiFeatureLifecycle.h"
+#endif
 #if FASTBEE_ENABLE_SCREEN_PANEL
 #include "core/ScreenPanelManager.h"
 #endif
@@ -30,6 +51,9 @@
 #endif
 #if FASTBEE_ENABLE_PERIPH_EXEC
 #include "core/PeriphExecManager.h"
+#if FASTBEE_ENABLE_CAMERA
+#include "core/PeriphExecConfigValidation.h"
+#endif
 #endif
 #if FASTBEE_ENABLE_RULE_SCRIPT
 #include "core/RuleScriptManager.h"
@@ -53,6 +77,12 @@
 #if FASTBEE_ENABLE_BLE
 #include "network/BLEProvisioner.h"
 #endif
+#if FASTBEE_ENABLE_SERIAL_PROVISION
+#include "network/SerialProvisioningService.h"
+#endif
+#if FASTBEE_ENABLE_ESP_NOW
+#include "network/EspNowService.h"
+#endif
 #include "systems/TaskManager.h"
 #include "systems/HealthMonitor.h"
 #include "systems/RestartDiagnostics.h"
@@ -60,12 +90,28 @@
 #include "security/UserManager.h"
 #include "security/AuthManager.h"
 #include "protocols/ProtocolManager.h"
+#if FASTBEE_ENABLE_MQTT
+#include "protocols/MqttSecureIntent.h"
+#endif
 #include "systems/ConfigStorage.h"
 #include "utils/TimeUtils.h"
 #include "utils/SystemTimeQuality.h"
 #include "utils/SystemTimeZone.h"
 #include "utils/FileUtils.h"
 #include <WiFi.h>
+#if CHIP_IS_ESP32P4 && CONFIG_ESP_WIFI_REMOTE_ENABLED
+#include <esp32-hal-hosted.h>
+#include <esp_hosted.h>
+#if FASTBEE_JC_V3_APP
+#include "camera/boards/Jc1060P470C.h"
+#include <driver/gpio.h>
+#include <esp32-hal-periman.h>
+extern "C" int jc_v3_c6_select(unsigned major, unsigned minor, unsigned patch);
+extern "C" int jc_v3_c6_permit(unsigned request, int extended);
+extern "C" unsigned jc_v3_ram_ack(void);
+extern "C" uint8_t is_transport_tx_ready(void);
+#endif
+#endif
 #include <ESPmDNS.h>
 #include <Arduino.h>
 #include <ESPAsyncWebServer.h>
@@ -75,6 +121,7 @@
 #include <esp_sntp.h>
 #include <esp_heap_caps.h>
 #include <esp_task_wdt.h>
+#include <esp_timer.h>
 
 // 启动期 heap 采样：定位哪个 STEP 吞掉了堆（OOM 排查辅助）
 // tag 仅作日志标记，与上一行 LOGGER.infof("[Boot] xxx: ms") 配合使用
@@ -88,19 +135,210 @@
 // ============================================================================
 namespace {
 
+#if FASTBEE_JC_V3_APP
+// Start the V3 panel while the display still has its full boot-time memory
+// budget. The screen worker owns DSI and touch throughout the Hosted handshake.
+bool startJcBootPanel() {
+    auto& features = FastBee::RuntimeFeatureManager::instance();
+    auto& panel = ScreenPanelManager::instance();
+    if (!panel.initialize()) {
+        Serial.println("JC_V3_BOOT_LAYOUT_FAILED");
+        return false;
+    }
+    if (!features.shouldEnable("screenPanel")) {
+        Serial.printf("JC_V3_BOOT_PANEL_BLOCKED enabled=%u budgetDenied=%u\n",
+                      unsigned(features.isUserEnabled("screenPanel")),
+                      unsigned(FastBee::FeatureBudgetRegistry::instance().isDenied("screenPanel")));
+        return false;
+    }
+    auto& screen = FastBee::Screen::ScreenRuntime::instance();
+    screen.holdJcBootPage(true);
+    String error;
+    const bool started = screen.start(error);
+    panel.reportApplication(started, false, error);
+    if (!started) {
+        screen.holdJcBootPage(false);
+        // Only the leading driver error code is public. Do not log text from a layout.
+        const char* code = error.c_str();
+        const size_t n = strspn(code, "ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789");
+        if (n >= 8 && n <= 64 && !strncmp(code, "SCREEN_", 7))
+            Serial.printf("JC_V3_BOOT_PANEL_FAILED %.*s\n", int(n), code);
+        else Serial.println("JC_V3_BOOT_PANEL_FAILED");
+    }
+    return started;
+}
+#endif
+
+#if CHIP_IS_ESP32P4 && CONFIG_ESP_WIFI_REMOTE_ENABLED
+#if FASTBEE_JC_V3_APP
+// The V3 P4's USB reset does not restart the C6. Start both ends of
+// ESP-Hosted in the same session, before SDIO or RPC can own any traffic.
+// GPIO54 is reserved for CHIP_PU. Only pull it low, never drive it high.
+bool startJcC6() {
+    constexpr auto pin = static_cast<gpio_num_t>(FastBee::Camera::Boards::Jc1060P470C::c6Reset);
+    static_assert(pin == GPIO_NUM_54 && BOARD_SDIO_ESP_HOSTED_RESET == pin &&
+                  CONFIG_ESP_HOSTED_CP_TARGET_ESP32C6 && CONFIG_ESP_HOSTED_SDIO_SLOT == 1 &&
+                  CONFIG_ESP_HOSTED_SDIO_RESET_ACTIVE_HIGH && CONFIG_ESP_HOSTED_SDIO_RESET_DELAY_MS == 1500);
+    static bool attempted = false;
+    if (attempted) return false;
+    attempted = true;
+    if (!perimanPinIsValid(pin) || perimanGetPinBusType(pin) != ESP32_BUS_TYPE_INIT) return false;
+    gpio_config_t enable{};
+    enable.pin_bit_mask = 1ULL << pin;
+    enable.mode = GPIO_MODE_INPUT_OUTPUT_OD;
+    enable.pull_up_en = GPIO_PULLUP_ENABLE;
+    if (gpio_set_level(pin, 1) != ESP_OK || gpio_config(&enable) != ESP_OK) {
+        gpio_reset_pin(pin);
+        return false;
+    }
+    delay(10);
+    const bool asserted = gpio_get_level(pin) == 1 && gpio_set_level(pin, 0) == ESP_OK;
+    if (asserted) delay(10);
+    const bool low = asserted && gpio_get_level(pin) == 0;
+    // Always release EN, including failures while it was held low.
+    const bool released = gpio_set_level(pin, 1) == ESP_OK;
+    delay(10);
+    const bool high = gpio_get_level(pin) == 1;
+    const bool detached = gpio_reset_pin(pin) == ESP_OK;
+    if (!low || !released || !high || !detached) return false;
+    delay(CONFIG_ESP_HOSTED_SDIO_RESET_DELAY_MS);
+    return true;
+}
+#endif
+
+// Arduino sets lowLevelInitDone before SDIO is up. Only this boot path may
+// enter the first handshake. A successful init alone does not prove RPC
+// readiness (ESP-Hosted 2.12.3 logs but swallows a transport setup error).
+bool startHostedLink() {
+    const uint32_t started = millis();
+#if FASTBEE_JC_V3_APP
+    if (!startJcC6()) {
+        Serial.println("JC_V3_C6_START_FAILED");
+        return false;
+    }
+    Serial.println("JC_V3_C6_EN_RELEASED");
+#endif
+    if (!Network.begin() || !hostedInitWiFi()) return false;
+
+    // hostedInitWiFi already waits for SDIO with bounded SDK retries and
+    // queries the slave version. Retry only the read, never the C5 reset.
+    esp_hosted_coprocessor_fwver_t version{};
+    hostedGetSlaveVersion(&version.major1, &version.minor1, &version.patch1);
+    const uint32_t queried = millis();
+    for (unsigned attempt = 0; !version.major1 && attempt < 8; ++attempt) {
+        delay(250);
+        if (uint32_t(millis() - queried) > 2000U) break;
+        if (esp_hosted_get_coprocessor_fwversion(&version) != ESP_OK) version = {};
+    }
+    if (!version.major1) return false;
+#if FASTBEE_JC_V3_APP
+    const int profile = jc_v3_c6_select(version.major1, version.minor1, version.patch1);
+    if (!profile) {
+        Serial.println("JC_V3_C6_VERSION_REJECTED");
+        return false;
+    }
+    // The V3 build strips LOG_INFOF. Keep an auditable, nonsecret version
+    // marker after the RPC response and INIT have selected the same peer.
+    Serial.printf("[Hosted] RPC ready, slave=%u.%u.%u elapsed=%lu ms\n",
+                  unsigned(version.major1), unsigned(version.minor1), unsigned(version.patch1),
+                  static_cast<unsigned long>(millis() - started));
+    Serial.printf("JC_V3_C6_PROFILE host=2.12.3 mode=%s\n", profile == 1 ? "legacy232" : "native2123");
+#else
+    LOG_INFOF("[Hosted] RPC ready, slave=%u.%u.%u elapsed=%lu ms",
+              unsigned(version.major1), unsigned(version.minor1), unsigned(version.patch1),
+              static_cast<unsigned long>(millis() - started));
+#endif
+    return true;
+}
+#endif
+
+#if FASTBEE_ENABLE_AI
+struct AiRuntime {
+    AiProviderClient provider;
+    AiProposalService proposals;
+    AiConversationManager conversation;
+    AiRuntime() : conversation(provider, proposals) {}
+};
+std::unique_ptr<AiRuntime> aiRuntime;
+
+void startAiRuntime() {
+    std::unique_ptr<AiRuntime> candidate(new (std::nothrow) AiRuntime());
+    String error;
+    if (candidate && candidate->conversation.start(error)) aiRuntime = std::move(candidate);
+}
+
+void syncAiFeature() {
+    const bool enabled = FastBee::RuntimeFeatureManager::instance().shouldEnable("aiAssistant");
+    const bool running = aiRuntime && aiRuntime->conversation.isRunning();
+    const bool workerActive = aiRuntime && aiRuntime->conversation.isWorkerActive();
+    switch (nextAiFeatureAction(enabled, aiRuntime != nullptr, running, workerActive)) {
+        case AiFeatureAction::REQUEST_STOP:
+            aiRuntime->conversation.requestStop();
+            break;
+        case AiFeatureAction::RESET:
+            aiRuntime.reset();
+            break;
+        case AiFeatureAction::RESET_AND_START:
+            aiRuntime.reset();
+            startAiRuntime();
+            break;
+        case AiFeatureAction::START:
+            startAiRuntime();
+            break;
+        default:
+            break;
+    }
+}
+#endif
+
 // 检查顺序按 DRAM 需求从大到小，确保重型功能优先获得内存
 const FastBee::FeatureBudget kFeatureBudgets[] = {
+#if FASTBEE_ENABLE_MICRO_ROS
+    {"microRos", 109},      // 25 KiB reserve + local robot 20 KiB + session 64 KiB.
+#endif
+#if FASTBEE_ENABLE_BLE
+    {"ble", 104},           // Host and worker, with a second gate at manual start.
+#endif
+#if FASTBEE_ENABLE_SD_BACKGROUND
+    {"sdBackground", 52},
+#endif
+#if FASTBEE_ENABLE_SD_AUDIO
+    {"sdAudio", 52},
+#endif
+#if FASTBEE_MODBUS_SLAVE_ENABLE
+    {"modbusSlave", 40},
+#endif
+#if FASTBEE_ENABLE_UART_FRAMES
+    {"uartFrames", 36},
+#endif
+#if FASTBEE_ENABLE_LORA_UART
+    {"loraUart", 40},
+#endif
+#if FASTBEE_ENABLE_WIFI_CSI
+    {"wifiCsi", 48},       // Boot admission only. Recheck internal RAM and largest block per session.
+#elif FASTBEE_ENABLE_ESP_NOW
+    {"espNow", 48},
+#endif
+#if FASTBEE_JC_V3_GB
+    {"jcGb", 80},
+#endif
+#if FASTBEE_ENABLE_CAMERA
+    {"camera", FASTBEE_CAMERA_MIN_DRAM_KB},
+#endif
 #if FASTBEE_ENABLE_SCREEN_PANEL
     // The task/backend retain at least 20KB internal DRAM. ScreenRuntime then
     // admits snapshot + stripe from PSRAM, or requires their full contiguous
     // internal allocation on targets without usable PSRAM.
     {"screenPanel", 20},
 #endif
+#if FASTBEE_ENABLE_AUDIO
+    {"audio", 32},          // Worker + I2S DMA. Recheck contiguous internal RAM per request.
+#endif
+#if FASTBEE_ENABLE_ROBOT_CONSOLE
+    {"robot", 45},           // Reserve + motion/control. Admit sensor buffers at allocation.
+#endif
 #if FASTBEE_ENABLE_MQTT
     {"mqtts", 45},           // TLS 握手 ~42KB DRAM（无 PSRAM 准入需 ~52KB 空闲）
-#endif
-#if FASTBEE_ENABLE_BLE
-    {"ble", 35},             // NimBLE 初始化
 #endif
 #if FASTBEE_ENABLE_WEB_SERVER
     {"webServer", 30},       // AsyncWebServer PCB + 路由处理器 + TCP 连接池 (~35KB)
@@ -292,6 +530,9 @@ bool FastBeeFramework::initialize() {
     // D5 白名单：以下 [STEPn]/[Boot] 启动进度与计时日志保留 Serial 直出——
     // 它们是发布构建中唯一的启动可见轨迹（LOG_INFO 被 FASTBEE_STRIP_INFO_LOGS
     // 编译期剔除），迁移后将无法在发布固件中定位启动卡死位置。
+#if defined(FASTBEE_A0_MEASURE) && FASTBEE_A0_MEASURE
+    FastBee::A0::boot("init");
+#endif
     // 步骤1: 初始化配置存储（Logger 之前，只能用 Serial）
     stepStart = millis();
     Serial.println("[STEP1] Initializing Config Storage...");
@@ -370,6 +611,9 @@ bool FastBeeFramework::initialize() {
     LOGGER.infof("[Boot] Logger: %lu ms", loggerMs);
     LOG_INFO("Logger system initialized and file logging enabled");
 
+#if defined(FASTBEE_A0_MEASURE) && FASTBEE_A0_MEASURE
+    FastBee::A0::boot("config");
+#endif
     // 步骤2.2: 功能内存预算校验（PeripheralManager/WiFi/MQTT 之前，尽早确定功能降级集合）
     Serial.println("[STEP2.2] Checking feature memory budgets...");
     FastBee::FeatureBudgetRegistry::instance().runChecks();
@@ -378,6 +622,9 @@ bool FastBeeFramework::initialize() {
     stepStart = millis();
     Serial.println("[STEP2.3] Loading runtime feature config...");
     FastBee::RuntimeFeatureManager::instance().loadConfig();
+#if FASTBEE_ENABLE_CAMERA
+    if (const auto* slot = FastBee::Camera::compiledSlot()) slot->owner->boot();
+#endif
     // 文件日志是可选的运行时功能。Logger 在 STEP2 早于功能配置初始化，
     // 因此配置加载完成后必须再次同步，避免统一镜像在无 PSRAM 设备上
     // 无条件打开 LittleFS 写盘和周期性文件轮转造成堆碎片。
@@ -391,6 +638,14 @@ bool FastBeeFramework::initialize() {
     // 依赖：LittleFS（STEP1）、Logger（STEP2），无需网络
     stepStart = millis();
     Serial.println("[STEP2.5] Initializing PeripheralManager...");
+#if FASTBEE_ENABLE_ROBOT_CONSOLE
+    // Reserve reviewed outputs before PM can apply initial duty, even when
+    // activation will be denied by the runtime feature budget.
+    if (!FastBee::Robot::registerStartupRobotBoard()) {
+        LOG_WARNING("[STEP2.5] Robot board registration failed");
+        return false;
+    }
+#endif
     if (!PeripheralManager::getInstance().initialize()) {
         LOG_WARNING("[STEP2.5] WARN: Peripheral manager init failed");
     } else {
@@ -400,6 +655,31 @@ bool FastBeeFramework::initialize() {
     Serial.printf("[Boot] PeripheralManager: %lu ms\n", millis() - stepStart);
     LOG_BOOT_HEAP("PeripheralManager");
 
+#if defined(FASTBEE_A0_MEASURE) && FASTBEE_A0_MEASURE
+    FastBee::A0::boot("peripherals");
+#endif
+#if FASTBEE_JC_V3_APP
+    const bool jcPanelStarted = startJcBootPanel();
+#endif
+#if CHIP_IS_ESP32P4 && CONFIG_ESP_WIFI_REMOTE_ENABLED
+    if (!startHostedLink()) {
+        LOG_ERROR("[Hosted] RPC unavailable, stopping before network startup");
+#if FASTBEE_JC_V3_APP
+        // Local workers have no network dependency. Do not run the general
+        // supervisor with a partially constructed HTTP or protocol stack.
+        auto& features = FastBee::RuntimeFeatureManager::instance();
+        features.setNetworkReady(false);
+        FastBee::AudioService::instance().configure(features.shouldEnable("audio"));
+        if (jcPanelStarted) {
+            auto& screen = FastBee::Screen::ScreenRuntime::instance();
+            _jcLocalPanelOnly = screen.running();
+            screen.holdJcBootPage(false);
+            if (_jcLocalPanelOnly) Serial.println("JC_V3_LOCAL_ONLY");
+        }
+#endif
+        return false;
+    }
+#endif
     // 步骤3: 创建HTTP服务器
     stepStart = millis();
     Serial.println("[STEP3] Creating HTTP server...");
@@ -432,6 +712,9 @@ bool FastBeeFramework::initialize() {
         return false;
     }
     Serial.println("[STEP5-E] Auth manager OK");
+#if FASTBEE_ENABLE_ROBOT_CONSOLE
+    FastBee::Robot::startRobotServices(*authManager);
+#endif
     Serial.printf("[Boot] User/AuthManager (early): %lu ms\n", millis() - stepStart);
 
     // 步骤6-E: 初始化 Web配置管理器（仅注册路由，暂不调用 server->begin()）
@@ -448,6 +731,9 @@ bool FastBeeFramework::initialize() {
     Serial.printf("[Boot] WebConfigManager routes: %lu ms\n", millis() - stepStart);
     LOG_BOOT_HEAP("WebConfigManager-routes");
 
+#if defined(FASTBEE_A0_MEASURE) && FASTBEE_A0_MEASURE
+    FastBee::A0::boot("web-init");
+#endif
     // 步骤7-E: 初始化网络管理器（启动 WiFi，带起 LwIP TCP/IP 栈）
     stepStart = millis();
     Serial.println("[STEP7-E] Creating NetworkManager...");
@@ -544,6 +830,9 @@ bool FastBeeFramework::initialize() {
         return false;
     }
     Serial.println("[STEP6] Auth manager OK");
+#if FASTBEE_ENABLE_ROBOT_CONSOLE
+    FastBee::Robot::startRobotServices(*authManager);
+#endif
     Serial.printf("[Boot] User/AuthManager: %lu ms\n", millis() - stepStart);
     LOG_BOOT_HEAP("User/AuthManager");
 
@@ -566,29 +855,47 @@ bool FastBeeFramework::initialize() {
 
 #endif  // FASTBEE_WEB_START_EARLY
 
+#if defined(FASTBEE_A0_MEASURE) && FASTBEE_A0_MEASURE
+    FastBee::A0::boot("net-web");
+#endif
     // 步骤7.8: 延迟初始化解锁 —— 标记网络子系统已就绪（两条启动路径均已过 network->initialize()）
     // requiresNetwork 功能（modbus/ruleScript/i2cSensors/rfid/irRemote）在启动
     // 早期被 shouldEnable() 门控为 false，此处解锁后激活；把重型外设/协议的内存分配
     // 错峰到 WiFi 启动之后，抬高启动期可用 DRAM（见内存优化方向 4）。
     FastBee::RuntimeFeatureManager::instance().setNetworkReady(true);
+#if FASTBEE_ENABLE_AUDIO
+    FastBee::AudioService::instance().configure(
+        FastBee::RuntimeFeatureManager::instance().isUserEnabled("audio"));
+#if FASTBEE_ENABLE_VOICE_CHAT
+    FastBee::AudioService::instance().configureVoice(
+        FastBee::RuntimeFeatureManager::instance().shouldEnable("voiceChat"));
+#endif
+#endif
     // 重试因门控在早期被跳过的 eager 外设（如 IR 接收头），惰性外设无需处理
     PeripheralManager::getInstance().retryDeferredPeripherals();
+#if FASTBEE_ENABLE_AI
+    syncAiFeature();
+#endif
 
 #if FASTBEE_ENABLE_BLE
     // 步骤7.6: BLE 配网器仅在编译能力和运行开关同时开启时创建。
-    // AP 模式（无可用 STA 配置的配网场景）自动启动广播，其余情况由 Web/API 手动启动。
+    // 仅由本地管理会话手动申请一个限时窗口，开机不广播。
     if (FastBee::RuntimeFeatureManager::instance().shouldEnable("ble")) {
-        bleProvisioner.reset(new BLEProvisioner(network.get()));
-        webConfig->setBLEProvisioner(bleProvisioner.get());
-        if (network && network->getConfig().mode == NetworkMode::NETWORK_AP) {
-            if (bleProvisioner->begin(false)) {
-                Serial.println("[STEP7.6] BLE provisioning auto-started (AP mode)");
-            } else {
-                LOG_WARNING("[STEP7.6] WARN: BLE provisioning auto-start failed");
-            }
+        bleProvisioner.reset(new (std::nothrow) BLEProvisioner(network.get()));
+        if (bleProvisioner) {
+            webConfig->setBLEProvisioner(bleProvisioner.get());
+        } else {
+            FastBee::RuntimeFeatureManager::instance().setRuntimeDisabled("ble", "no-memory");
         }
     } else {
         Serial.println("[STEP7.6] BLE provisioning disabled by runtime feature config");
+    }
+#endif
+
+#if FASTBEE_ENABLE_SERIAL_PROVISION
+    serialProvisioner.reset(new SerialProvisioningService());
+    if (network) {
+        serialProvisioner->begin(*network);
     }
 #endif
 
@@ -640,6 +947,9 @@ bool FastBeeFramework::initialize() {
     ensureDeviceIdentity();
     Serial.printf("[Boot] ensureDeviceIdentity: %lu ms\n", millis() - stepStart);
 
+#if defined(FASTBEE_A0_MEASURE) && FASTBEE_A0_MEASURE
+    FastBee::A0::boot("services");
+#endif
     // 步骤11: 初始化协议管理器
     stepStart = millis();
     Serial.println("[STEP11] Initializing ProtocolManager...");
@@ -671,6 +981,10 @@ bool FastBeeFramework::initialize() {
         unsigned long modbusStart = millis();
         ets_printf("[STEP11.2] Starting Modbus handler...\n");
         const ModbusRestartResult result = protocolManager->restartModbus();
+        // The RTU bus is local. First network connectivity must not replace
+        // a running controller, its delay receipts, or a latched UART fault.
+        modbusAutoStarted = result == ModbusRestartResult::Started ||
+                            result == ModbusRestartResult::DeferredBusy;
         if (result == ModbusRestartResult::Started) {
             ets_printf("[Boot] Modbus handler created: %lu ms\n", millis() - modbusStart);
         } else if (result == ModbusRestartResult::IdleNoEnabledTargets) {
@@ -702,6 +1016,9 @@ bool FastBeeFramework::initialize() {
 #endif
     }
 
+#if defined(FASTBEE_A0_MEASURE) && FASTBEE_A0_MEASURE
+    FastBee::A0::boot("protocols");
+#endif
     // 步骤11.5: 初始化外设执行管理器
 #if FASTBEE_ENABLE_REMOTE_RESOURCES
     FastBee::RemoteResourceManager::instance().initialize();
@@ -738,10 +1055,26 @@ bool FastBeeFramework::initialize() {
         });
 
         // MQTT 设备事件上报回调（DEVICE_EVENT 主题）
-        pem.setMqttEventPublishCallback([pm](const String& eventId, const String& eventName, const String& eventData) -> bool {
+        pem.setMqttEventPublishCallback([pm](const String& eventId, const String& eventName, const String& eventData
+#if FASTBEE_ENABLE_CAMERA
+                                            , const FastBee::UartEventOrigin* cameraOrigin
+#endif
+                                            ) -> bool {
             auto mqtt = pm->acquireMQTTClient();
             if (!mqtt) return false;
-            return mqtt->publishDeviceEvent(eventId, eventName, eventData);
+#if FASTBEE_ENABLE_CAMERA
+            // A protocol reload after confirmation must not turn a template
+            // into a broadcast. Count on the very lease used for publishing.
+            const auto* slot = cameraOrigin ? FastBee::Camera::compiledSlot() : nullptr;
+            if (cameraOrigin && (!slot || mqtt->isConnectionTestOnly() || !mqtt->getIsConnected() ||
+                FastBee::PeriphExecConfig::cameraEventTopicCount(mqtt->getConfig().publishTopics) != 1 ||
+                !slot->owner->eventCurrent(*cameraOrigin))) return false;
+#endif
+            const bool sent = mqtt->publishDeviceEvent(eventId, eventName, eventData);
+#if FASTBEE_ENABLE_CAMERA
+            if (slot) slot->owner->recordPublish(*cameraOrigin, sent);
+#endif
+            return sent;
         });
 
 #if FASTBEE_ENABLE_MODBUS
@@ -1142,6 +1475,9 @@ bool FastBeeFramework::initialize() {
         });
     }
 
+#if FASTBEE_JC_V3_APP
+    if (jcPanelStarted) FastBee::Screen::ScreenRuntime::instance().holdJcBootPage(false);
+#else
 #if FASTBEE_ENABLE_SCREEN_PANEL
     if (!ScreenPanelManager::instance().initialize()) {
         LOG_WARNING("Screen panel configuration could not be loaded");
@@ -1154,7 +1490,11 @@ bool FastBeeFramework::initialize() {
         ScreenPanelManager::instance().reportApplication(started,false,screenError);
     }
 #endif
+#endif
 
+#if defined(FASTBEE_A0_MEASURE) && FASTBEE_A0_MEASURE
+    FastBee::A0::boot("rules");
+#endif
     // 步骤12: 添加系统任务
     stepStart = millis();
     Serial.println("[STEP12] Adding system tasks...");
@@ -1164,6 +1504,9 @@ bool FastBeeFramework::initialize() {
     Serial.printf("[Boot] addSystemTasks: %lu ms\n", millis() - stepStart);
     LOG_BOOT_HEAP("addSystemTasks");
 
+#if defined(FASTBEE_A0_MEASURE) && FASTBEE_A0_MEASURE
+    FastBee::A0::boot("ready");
+#endif
     // 步骤13: 检查系统健康状态
     Serial.println("[STEP13] Checking system health...");
     if (!healthMonitor->isSystemHealthy()) {
@@ -1396,7 +1739,7 @@ bool FastBeeFramework::addSystemTasks() {
                         {
                             JsonDocument mqttDoc;
                             if (ConfigStorage::getInstance().loadProtocolSection("mqtt", mqttDoc)) {
-                                mqttEnabled = mqttDoc["mqtt"]["enabled"].as<bool>();
+                                mqttEnabled = FastBee::mqttMayStart(mqttDoc["mqtt"]);
                             }
                         }
 #endif
@@ -1435,7 +1778,7 @@ bool FastBeeFramework::addSystemTasks() {
                         } else {
                             LOG_INFO("[Modbus] Modbus enabled, auto-starting...");
                             const ModbusRestartResult result =
-                                framework->protocolManager->restartModbus();
+                                framework->protocolManager->startModbusIfAbsent();
                             if (result == ModbusRestartResult::Failed) {
                                 framework->modbusAutoStarted = false;
                             } else if (result == ModbusRestartResult::IdleNoEnabledTargets) {
@@ -1480,7 +1823,13 @@ bool FastBeeFramework::addSystemTasks() {
             framework->ntpSyncPending = false;
             LOG_INFO("[NTP] Starting NTP sync...");
             framework->ntpStartSequence = FastBee::SystemTimeQuality::sequence();
+#if defined(FASTBEE_A0_MEASURE) && FASTBEE_A0_MEASURE
+            FastBee::A0::event("ntp-in");
+#endif
             framework->ntpAttemptConfigured = framework->syncTimeFromConfig();
+#if defined(FASTBEE_A0_MEASURE) && FASTBEE_A0_MEASURE
+            FastBee::A0::event("ntp-out");
+#endif
             framework->ntpSyncStarted = true;  // Track accepted/rejected attempt through bounded retry policy.
             return;  // 等待下一次任务检查结果
         }
@@ -1689,6 +2038,69 @@ bool FastBeeFramework::addSystemTasks() {
     return true;
 }
 
+#if FASTBEE_ENABLE_CAMERA
+namespace {
+// Evaluate the live policy on each tick. A network switch can invalidate
+// the ticket at any time, even between reading the address and publishing it.
+bool refreshCameraOwner(FBNetworkManager* network) {
+    const auto* slot = FastBee::Camera::compiledSlot();
+    if (!slot) return false;
+    auto& features = FastBee::RuntimeFeatureManager::instance();
+    const bool enabled = features.shouldEnable("camera");
+    auto& link = FastBee::Camera::networkLease();
+    if (enabled && slot->owner->needsSta()) {
+        auto read = network->acquireWorkerBudgetBaselineRead();
+        const auto ticket = link.ticket();
+        if (read && network->networkTransitionAvailable() &&
+            network->getNetworkType() == NetworkType::NET_WIFI &&
+            network->isNetworkConnected() && WiFi.status() == WL_CONNECTED) {
+            auto numeric = [](const IPAddress& value) {
+                return (uint32_t(value[0]) << 24) | (uint32_t(value[1]) << 16) |
+                       (uint32_t(value[2]) << 8) | uint32_t(value[3]);
+            };
+            const auto ip = numeric(WiFi.localIP());
+            const auto mask = numeric(WiFi.subnetMask());
+            link.publish(ticket, ip, mask, esp_timer_get_time() / 1000);
+        } else link.revoke();
+    } else link.revoke();
+    slot->owner->supervise(enabled, features.shouldEnable("mqtts"));
+    return enabled;
+}
+
+#if FASTBEE_HIWONDER_CAMERA_TRIAL
+// The foreground loop can stall for 2.2 s during Web activity. Use one
+// bounded supervisor only while enabled. Do not extend the 1.5 s lease.
+std::atomic<bool> cameraSupervisorRunning{false}, cameraSupervisorClosing{false};
+
+void ensureCameraSupervisor(FBNetworkManager* network) {
+    constexpr uint32_t stackBytes = 6144;
+    if (!network || cameraSupervisorClosing.load() || cameraSupervisorRunning.load() ||
+        !FastBee::Camera::compiledSlot() ||
+        !FastBee::RuntimeFeatureManager::instance().shouldEnable("camera") ||
+        FastBee::MemoryBudget::dram8Free() < 224U * 1024 + stackBytes ||
+        FastBee::MemoryBudget::dram8Largest() < 96U * 1024) return;
+    if (cameraSupervisorRunning.exchange(true)) return;
+    if (cameraSupervisorClosing.load() || xTaskCreate([](void* arg) {
+            auto* net = static_cast<FBNetworkManager*>(arg);
+            while (!cameraSupervisorClosing.load() && refreshCameraOwner(net))
+                vTaskDelay(pdMS_TO_TICKS(250));
+            FastBee::Camera::networkLease().revoke();
+            cameraSupervisorRunning.store(false);
+            vTaskDelete(nullptr);
+        }, "cam_supervisor", stackBytes, network, tskIDLE_PRIORITY + 2, nullptr) != pdPASS)
+        cameraSupervisorRunning.store(false);
+}
+
+bool closeCameraSupervisor() {
+    cameraSupervisorClosing.store(true);
+    for (unsigned i = 0; i < 40 && cameraSupervisorRunning.load(); ++i)
+        vTaskDelay(pdMS_TO_TICKS(10));
+    return !cameraSupervisorRunning.load();
+}
+#endif
+}  // namespace
+#endif
+
 // 运行框架主循环
 void FastBeeFramework::run() {
     if (!systemInitialized) {
@@ -1699,9 +2111,35 @@ void FastBeeFramework::run() {
     // 周期性系统状态串口输出（每 30 秒，提供完整运行状态）
     static unsigned long lastStatusPrint = 0;
     unsigned long nowMs = millis();
+#if FASTBEE_JC_V3_GB
+    static uint32_t lastGbUpdate = 0;
+    if (network && uint32_t(nowMs - lastGbUpdate) >= 1000) {
+        lastGbUpdate = nowMs;
+        FastBee::Camera::JcGb::maintain(*network);
+    }
+#endif
+#if FASTBEE_ENABLE_CAMERA
+    static uint32_t lastCameraUpdate = 0;
+    if (uint32_t(nowMs - lastCameraUpdate) >= 500) {
+        lastCameraUpdate = nowMs;
+#if FASTBEE_HIWONDER_CAMERA_TRIAL
+        ensureCameraSupervisor(network.get());
+#else
+        if (network) refreshCameraOwner(network.get());
+#endif
+    }
+#endif
     if (nowMs - lastStatusPrint > 30000) {
         lastStatusPrint = nowMs;
-        unsigned long uptimeSec = nowMs / 1000;
+#if FASTBEE_JC_V3_APP && CHIP_IS_ESP32P4 && CONFIG_ESP_WIFI_REMOTE_ENABLED
+        // Sample the live TX state and the accepted Wi-Fi storage response.
+        // No new request or network change is needed for this observation.
+        Serial.printf("JC_V3_C6_LINK ms=%lu tx=%u peer=%u ram=%u\n", nowMs,
+                      unsigned(is_transport_tx_ready()), unsigned(jc_v3_c6_permit(313, 0)),
+                      jc_v3_ram_ack());
+#endif
+        // Match HealthMonitor's serial uptime beyond the 32-bit millis wrap.
+        unsigned long uptimeSec = static_cast<unsigned long>(esp_timer_get_time() / 1000000);
         unsigned long hours = uptimeSec / 3600;
         unsigned long mins = (uptimeSec % 3600) / 60;
         unsigned long secs = uptimeSec % 60;
@@ -1712,8 +2150,8 @@ void FastBeeFramework::run() {
         uint32_t maxBlock = FastBee::MemoryBudget::dram8Largest();
         ets_printf("[STATUS] uptime=%luh%lum%lus free8=%lu blk8=%lu",
                       hours, mins, secs, (unsigned long)freeHeap, (unsigned long)maxBlock);
-        // 停摆取证：TCP 连接积压数与距上次 HTTP 请求时长。
-        // 停摆时若 tcp 高 → 连接层积压；若 noReq 持续增长但 tcp=0 → 请求未到达设备
+        // 停摆取证：全端口 TCP 瞬时计数与 Web 空闲时长。
+        // 首次请求前从服务启动计时。单次快照不能判断端口 80 是否收到请求或送达正文。
         if (webConfig) {
             uint16_t tcpTotal = 0;
             uint8_t tcpTw = 0;
@@ -1773,16 +2211,35 @@ void FastBeeFramework::run() {
         }
     }
 
+#if FASTBEE_ENABLE_AI
+    syncAiFeature();
+#endif
+
+#if FASTBEE_ENABLE_AUDIO
+    FastBee::AudioService::instance().poll();
+#endif
+#if FASTBEE_ENABLE_ROBOT_CONSOLE
+    FastBee::Robot::pollRobotServices();
+#endif
     // 执行任务调度
     if (taskManager) {
         taskManager->run();
     }
 
 #if FASTBEE_ENABLE_BLE
-    // BLE 配网轮询（载荷处理/结果通知排空/断连恢复广播，未启动时直接返回）
+    // BLE 配网轮询，停止或断连均需用户再次启动。
     if (bleProvisioner) {
         bleProvisioner->update();
     }
+#endif
+#if FASTBEE_ENABLE_SERIAL_PROVISION
+    if (serialProvisioner) {
+        serialProvisioner->update();
+    }
+#endif
+#if FASTBEE_ENABLE_ESP_NOW
+    FastBee::EspNowService::update(network.get(), ota.get(),
+        serialProvisioner && serialProvisioner->releasedConsole() && webConfig && webConfig->isServerRunning());
 #endif
 
     // 检查是否有配置变更触发的待执行重启
@@ -1864,12 +2321,52 @@ void FastBeeFramework::shutdown() {
     }
 
     LOG_INFO("Shutting down FastBee IoT Platform...");
+#if FASTBEE_ENABLE_ROBOT_CONSOLE
+    if (!FastBee::Robot::shutdownRobotServices()) {
+        LOG_WARNING("Framework shutdown deferred: ROBOT_CLEANUP_PENDING");
+        return;
+    }
+#endif
+#if FASTBEE_ENABLE_SD_AUDIO
+    if (!FastBee::AudioService::instance().shutdownSdPlayback()) {
+        LOG_WARNING("Framework shutdown deferred: SD_AUDIO_CLEANUP_PENDING");
+        return;
+    }
+#endif
+#if FASTBEE_ENABLE_BLE
+    if (bleProvisioner && !bleProvisioner->shutdown()) {
+        LOG_WARNING("Framework shutdown deferred: BLE_CLEANUP_PENDING");
+        return;
+    }
+#endif
+#if FASTBEE_JC_V3_GB
+    if (!FastBee::Camera::JcGb::shutdown()) {
+        LOG_WARNING("Framework shutdown deferred: JC_GB_CLEANUP_PENDING");
+        return;
+    }
+#endif
+#if FASTBEE_ENABLE_CAMERA
+    FastBee::Camera::networkLease().revoke();
+#if FASTBEE_HIWONDER_CAMERA_TRIAL
+    if (!closeCameraSupervisor()) {
+        LOG_WARNING("Framework shutdown deferred: CAMERA_SUPERVISOR_BUSY");
+        return;
+    }
+#endif
+    if (const auto* slot = FastBee::Camera::compiledSlot(); slot && !slot->owner->shutdown()) {
+        LOG_WARNING("Framework shutdown deferred: CAMERA_CLEANUP_PENDING");
+        return;
+    }
+#endif
 
 #if FASTBEE_ENABLE_SCREEN_UI
     String screenStopError;
     if (!FastBee::Screen::ScreenRuntime::instance().stop(&screenStopError)) {
         LOG_WARNINGF("Framework shutdown: screen task did not stop: %s",
                      screenStopError.c_str());
+#if FASTBEE_ENABLE_SD_BACKGROUND
+        return; // The screen worker may still own an SD read.
+#endif
     }
 #endif
 
@@ -1885,6 +2382,13 @@ void FastBeeFramework::shutdown() {
     if (!PeriphExecManager::getInstance().shutdownThermostats()) {
         LOG_WARNING("Framework shutdown deferred: THERMOSTAT_OUTPUT_UNCONFIRMED");
         return;
+    }
+#endif
+
+#if FASTBEE_ENABLE_AI
+    if (aiRuntime) {
+        aiRuntime->conversation.requestStop();
+        if (!aiRuntime->conversation.isWorkerActive()) aiRuntime.reset();
     }
 #endif
 
@@ -1941,6 +2445,11 @@ UserManager* FastBeeFramework::getUserManager() const { return userManager.get()
 AuthManager* FastBeeFramework::getAuthManager() const { return authManager.get(); }
 
 ProtocolManager* FastBeeFramework::getProtocolManager() const { return protocolManager.get(); }
+#if FASTBEE_ENABLE_AI
+AiConversationManager* FastBeeFramework::getAiConversationManager() const {
+    return aiRuntime ? &aiRuntime->conversation : nullptr;
+}
+#endif
 
 // 检查系统是否已初始化
 bool FastBeeFramework::isInitialized() const {

@@ -1,7 +1,7 @@
 import { defineConfig, devices } from '@playwright/test';
 
 /**
- * FastBee-Arduino 长期稳定性测试配置
+ * FastBee-ESP32 长期稳定性测试配置
  *
  * 设计目标：
  *   - 跑完几乎所有测试套件（P0-P4 全覆盖），验证设备在长时间压力下的稳定性

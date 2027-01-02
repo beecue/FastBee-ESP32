@@ -2,10 +2,12 @@
 
 const assert = require('assert');
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
+const { spawnSync } = require('node:child_process');
 
-const { BuildArtifactsValidator, REQUIRED_BUILD_FILES, sha256 } = require('./test-build-artifacts');
+const { BuildArtifactsValidator, REQUIRED_BUILD_FILES, sha256, parseArguments } = require('./test-build-artifacts');
+const temporary = path.resolve(__dirname, '../tmp');
+fs.mkdirSync(temporary, {recursive: true});
 
 const ENVIRONMENT = 'esp32c3-F4R0';
 const HEAD_SHA = 'a'.repeat(40);
@@ -34,7 +36,7 @@ function createFixture(options = {}) {
     const bootloaderFlashMB = options.bootloaderFlashMB || flashMB;
     const firmwareFlashMB = options.firmwareFlashMB || flashMB;
     const flashBytes = flashMB * 1024 * 1024;
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'fastbee-artifacts-'));
+    const root = fs.mkdtempSync(path.join(temporary, 'fastbee-artifacts-'));
     const buildDir = path.join(root, '.pio', 'build', environment);
     const deployDir = path.join(root, 'dist', 'firmware', environment);
     const firmware = createEspImage(firmwareFlashMB);
@@ -101,12 +103,12 @@ function createReleaseManifest(fixture, gitSha = HEAD_SHA.slice(0, 12)) {
     }, null, 2)}\n`);
 }
 
-function validator(root) {
+function validator(root, expectedFramework) {
     // Existing fixtures always select their own build tree, including when the
     // surrounding consolidated gate exports a real PlatformIO build cache.
     return new BuildArtifactsValidator({
         rootDir: root, buildDir: path.join(root, '.pio', 'build'),
-        headSha: HEAD_SHA, gitDirty: false, quiet: true
+        headSha: HEAD_SHA, gitDirty: false, quiet: true, expectedFramework
     });
 }
 
@@ -129,12 +131,86 @@ function copyBuildToCache(fixture, cacheRoot) {
     }
 }
 
+function rejectPioArchive(fixture, error, ini = '') {
+    write(path.join(fixture.root, 'platformio.ini'), ini);
+    const scripts = path.join(fixture.root, 'scripts');
+    fs.mkdirSync(scripts, { recursive: true });
+    for (const file of ['build-all-artifacts.ps1', 'test-build-artifacts.js', 'firmware-build-lock.ps1',
+        'firmware-build-lock-runner.js', 'with-firmware-build-lock.ps1', 'lib/firmware-identity.js',
+        'idf/libraries.json', 'idf/development.json']) {
+        write(path.join(scripts, file), fs.readFileSync(path.join(__dirname, file)));
+    }
+    const previous = path.join(fixture.root, 'dist/firmware/all-latest/manifest.json');
+    write(previous, 'preserve');
+    const env = Object.fromEntries(Object.entries(process.env)
+        .filter(([name]) => !/^(FASTBEE_FIRMWARE_LOCK_|PLATFORMIO_BUILD_DIR$)/i.test(name)));
+    const result = spawnSync(process.platform === 'win32' ? 'powershell' : 'pwsh', [
+        '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', './scripts/build-all-artifacts.ps1',
+        '-Framework', 'pio', '-SkipBuild', '-CleanOutput', '-Environments', ENVIRONMENT
+    ], {cwd:fixture.root, env, encoding:'utf8', timeout:30000, windowsHide:true});
+    if (result.error) throw result.error;
+    assert.notStrictEqual(result.status, 0);
+    assert.match(result.stdout + result.stderr, error);
+    assert.strictEqual(fs.readFileSync(previous, 'utf8'), 'preserve');
+}
+
 const roots = [];
 try {
+    const development = 'esp32s3-F4R0';
+    const local = createFixture({environment: development});
+    roots.push(local.root);
+    assert.strictEqual(validator(local.root).validateCurrentBuild([development]), false);
+    updateManifest(local, item => { item.developmentOnly = true; });
+    assert.strictEqual(validator(local.root).validateCurrentBuild([development]), true);
+    assert.strictEqual(validator(local.root).validateEnvironment(development, false), false);
+    assert.deepStrictEqual(parseArguments(['--current-build', '--env', development]).environments, [development]);
+    for (const name of [development + '-ros', 'esp32s3-F4R2-ros']) {
+        assert.throws(() => parseArguments(['--current-build', '--env', name]));
+    }
+    updateManifest(local, item => { item.releaseApproved = true; });
+    assert.strictEqual(validator(local.root).validateCurrentBuild([development]), false);
     const complete = createFixture();
     roots.push(complete.root);
     assert.strictEqual(validator(complete.root).validateCurrentBuild([ENVIRONMENT]), true,
         'all four manifest-defined flash segments must pass at non-default offsets');
+
+    const runner = fs.readFileSync(path.join(__dirname, 'run-firmware-tests.js'), 'utf8');
+    assert.match(runner, /run\('pio', .*'buildfs'.*\);\s*const validator = new BuildArtifactsValidator\(\{[^}]*expectedFramework: framework/,
+        'the PIO runner must bind validation to the requested framework after buildfs');
+    const pio = validator(complete.root, 'pio');
+    assert.strictEqual(pio.validateCurrentBuild([ENVIRONMENT]), true, 'legacy PIO manifests omit framework');
+    rejectPioArchive(complete, /Custom feature selection is active/, '\t-DFASTBEE_CUSTOM_FEATURES=1 ; fastbee-feature-override\n');
+    updateManifest(complete, manifest => { manifest.customFeatures = true; });
+    assert.strictEqual(pio.validateCurrentBuild([ENVIRONMENT]), true);
+    rejectPioArchive(complete, /Rebuild .* with the recommended features/);
+    updateManifest(complete, manifest => { delete manifest.customFeatures; });
+    for (const [field, value] of [['boardProfile', 'osptek-touch-lcd-4-pro'],
+        ['imageId', 'esp32s3-F16R8/osptek4pro'], ['releaseApproved', false]]) {
+        updateManifest(complete, manifest => { manifest[field] = value; });
+        assert.strictEqual(pio.validateCurrentBuild([ENVIRONMENT]), false);
+        assert.ok(pio.errors.some(message => message.includes('board-restricted')));
+        updateManifest(complete, manifest => { delete manifest[field]; });
+    }
+    updateManifest(complete, manifest => { manifest.framework = 'pio'; });
+    assert.strictEqual(pio.validateCurrentBuild([ENVIRONMENT]), true);
+    updateManifest(complete, manifest => { manifest.framework = 'idf'; });
+    assert.strictEqual(pio.validateCurrentBuild([ENVIRONMENT]), false);
+    assert.deepStrictEqual(pio.errors, [`[${ENVIRONMENT}] expected pio firmware, found idf`],
+        'reject a prior IDF archive before resolving IDF receipts even when every segment matches');
+    rejectPioArchive(complete, /expected pio firmware, found idf/);
+    assert.strictEqual(parseArguments(['--current-build', '--framework=pio']).expectedFramework, 'pio');
+    assert.throws(() => parseArguments(['--framework=pio']));
+    assert.throws(() => parseArguments(['--current-build', '--framework=pio', '--framework=idf']));
+    for (const framework of [null, '', false, 'other']) {
+        updateManifest(complete, manifest => { manifest.framework = framework; });
+        assert.strictEqual(pio.validateCurrentBuild([ENVIRONMENT]), false);
+    }
+    updateManifest(complete, manifest => { delete manifest.framework; });
+    for (const key of ['source', 'build']) {
+        updateManifest(complete, manifest => { manifest[key] = 'stale'; });
+        assert.strictEqual(pio.validateCurrentBuild([ENVIRONMENT]), false);
+        updateManifest(complete, manifest => { delete manifest[key]; });
+    }
 
     withPlatformioBuildDir(undefined, () => {
         const defaultValidator = new BuildArtifactsValidator({ rootDir: complete.root, quiet: true });
@@ -246,6 +322,7 @@ try {
     assert.strictEqual(partitionsValidator.validateCurrentBuild([ENVIRONMENT]), false,
         'a corrupted partition table segment in the merged image must fail');
     assert.ok(partitionsValidator.errors.some((error) => error.includes('partitions.bin')));
+    rejectPioArchive(corruptedPartitions, /does not contain partitions\.bin/);
 
     const missingBootloaderSegment = createFixture();
     roots.push(missingBootloaderSegment.root);
@@ -281,6 +358,9 @@ try {
     createReleaseManifest(release);
     assert.strictEqual(validator(release.root).validateRelease([ENVIRONMENT]), true,
         'a complete release tied to current HEAD must pass');
+    updateManifest(release, manifest => { manifest.customFeatures = true; });
+    assert.strictEqual(validator(release.root).validateRelease([ENVIRONMENT]), false);
+    updateManifest(release, manifest => { delete manifest.customFeatures; });
 
     createReleaseManifest(release, 'b'.repeat(12));
     const staleValidator = validator(release.root);
@@ -288,12 +368,15 @@ try {
         'a stale release gitSha must fail');
     assert.ok(staleValidator.errors.some((error) => error.includes('stale gitSha')));
 
-    const emptyRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'fastbee-artifacts-empty-'));
+    const emptyRoot = fs.mkdtempSync(path.join(temporary, 'fastbee-artifacts-empty-'));
     roots.push(emptyRoot);
     assert.strictEqual(validator(emptyRoot).validateCurrentBuild([ENVIRONMENT]), false,
         'missing build and deployment directories must never pass silently');
 } finally {
-    roots.forEach((root) => fs.rmSync(root, { recursive: true, force: true }));
+    roots.forEach((root) => {
+        assert.strictEqual(path.dirname(fs.realpathSync(root)), fs.realpathSync(temporary));
+        fs.rmSync(root, { recursive: true, force: true });
+    });
 }
 
 console.log('FastBee build artifact validator contract OK');

@@ -1,5 +1,6 @@
 #pragma once
 #include "systems/ConfigMigrationJournal.h"
+#include "systems/ConfigTransaction.h"
 #include <Arduino.h>
 #include <atomic>
 
@@ -8,9 +9,11 @@ namespace FastBee { namespace ConfigMigration {
 // reboot recovery runs before handlers/tasks and takes the same guard.
 class Guard {
     static std::atomic_flag& gate() {static std::atomic_flag value=ATOMIC_FLAG_INIT;return value;}
+    std::lock_guard<std::recursive_mutex> transaction_;
     bool held;
 public:
-    Guard():held(!gate().test_and_set(std::memory_order_acquire)){}
+    Guard():transaction_(FastBee::ConfigTransaction::mutex()),
+        held(!gate().test_and_set(std::memory_order_acquire)){}
     ~Guard(){if(held)gate().clear(std::memory_order_release);}
     explicit operator bool()const{return held;}
     Guard(const Guard&)=delete;Guard& operator=(const Guard&)=delete;
@@ -29,6 +32,7 @@ public:
     // Begin/copy/upload never writes an active configuration generation.
     bool begin(const char* session,const Selection* selected,size_t count,String& error);
     bool append(const char* session,uint32_t fileId,uint32_t offset,const uint8_t* data,size_t size,String& error);
+    bool appendText(const char* session,uint32_t fileId,const String& content,String& error);
     // Read-only comparison of browser-preserved rule bytes with this session's
     // immutable baseline; no original content is returned by the endpoint.
     bool matchesOriginalRange(const char* session,uint32_t fileId,uint32_t offset,uint32_t total,
