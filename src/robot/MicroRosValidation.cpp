@@ -208,6 +208,22 @@ const char* microRosValidate(const MicroRosConfig& c) {
     return MicroRosValidation::mappings(c, false);
 }
 
+#if FASTBEE_ROBOT_PROFILE == 6 && FASTBEE_ENABLE_MICRO_ROS_SERIAL
+bool MicroRosValidation::serialFits(const MicroRosConfig& c, uint32_t baud) {
+    // Full duplex 8N1. Reserve 64 bytes of framing per 448 bytes of CDR,
+    // allow worst-case byte stuffing and leave 25% for control / retries.
+    if (!baud || !c.count || c.count > MicroRosConfig::capacity) return false;
+    uint64_t bits[2]{};
+    for (uint8_t i = 0; i < c.count; ++i) {
+        const auto& m = c.mappings[i];
+        const unsigned size = bytes(m.type, m.subscribe);
+        if (!size || !m.hz || m.type == MicroRosType::LaserScan) return false;
+        bits[m.subscribe] += (size + ((size + 447) / 448) * 64) * 20ULL * m.hz;
+    }
+    return bits[0]*4 <= 3ULL*baud && bits[1]*4 <= 3ULL*baud;
+}
+#endif
+
 const char* MicroRosValidation::mappings(const MicroRosConfig& c, bool draft) {
     if (!c.count || c.count > MicroRosConfig::capacity) return "mapping-count";
     unsigned pubs = 0, subs = 0, rate = 0, bandwidth = 0, scans = 0;

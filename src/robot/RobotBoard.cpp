@@ -4,6 +4,7 @@
 #include "robot/MotionHardware.h"
 #include "robot/RobotAuxHardware.h"
 #include "robot/RobotAuxYahboom.h"
+#include "robot/RobotBoardYahboom.h"
 #if FASTBEE_ENABLE_PCNT
 #include "robot/RobotAxisRuntime.h"
 #endif
@@ -53,6 +54,29 @@ Startup& state() {
 
 const char* check(const RobotBoardProfile& board, const Startup& boot) {
     const auto& approved = board.commissioned;
+#if FASTBEE_ROBOT_PROFILE == 6
+    if (board.yahboom) {
+        if (approved.kind != RobotBoardKind::YahboomFourMotorN4R2 || !approved.wiringReview ||
+            !board.observe || std::strncmp(approved.pcbRevision, Four::photographedPcb, sizeof(approved.pcbRevision)))
+            return "YB_REVISION_REQUIRED";
+        if (!boot.capacityObserved || board.capacityProfile != Profile ||
+            !Four::matchesMemory(boot.flash, boot.psram, approved.flashLines, approved.psramLines) ||
+            approved.psramLines != PsramLines || getCompiledBoardProfile().id != BoardProfileId::ESP32_S3_GENERIC)
+            return "BOARD_CAPACITY_MISMATCH";
+        uint8_t mac[6]{};
+        RobotBoardIdentity actual{};
+        if (esp_efuse_mac_get_default(mac) != ESP_OK || (mac[0] & 1) ||
+            !(mac[0] | mac[1] | mac[2] | mac[3] | mac[4] | mac[5]) ||
+            std::memcmp(mac, board.factoryMac, sizeof(mac))) return "BOARD_ID_MISMATCH";
+        if (!board.observe(actual) || actual.kind != approved.kind || actual.wiringReview != approved.wiringReview ||
+            std::strncmp(actual.pcbRevision, approved.pcbRevision, sizeof(actual.pcbRevision)) ||
+            actual.flashLines != approved.flashLines || actual.psramLines != approved.psramLines)
+            return "BOARD_REVIEW_MISMATCH";
+        // A diagnostic can only narrow the reason for quarantine. Never reach install().
+        const char* diagnostic = board.yahboom->inspect();
+        return diagnostic ? diagnostic : Quarantined;
+    }
+#endif
     if (approved.kind == RobotBoardKind::YahboomFourMotorN4R2) return Quarantined;
     if (approved.kind != RobotBoardKind::ReviewedS3 || !approved.wiringReview || !board.observe ||
         !reviewedRobotRevision(approved.pcbRevision) ||

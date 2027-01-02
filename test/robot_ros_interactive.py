@@ -1,8 +1,20 @@
 """Build the host-only interactive proof receiver for the Jazzy loopback."""
 import os
 from pathlib import Path
+import runpy
 import shutil
 import subprocess
+
+
+def isolated_fixture():
+    """Use the companion test-only CA, never package credentials in the robot client."""
+    import fastbee_robot_command_link
+    repo = os.environ.get("FASTBEE_ROBOT_REPO")
+    package = (Path(repo) / "src/fastbee_robot_command_link" if repo else
+               Path(fastbee_robot_command_link.__file__).resolve().parents[1])
+    if not package.is_absolute():
+        raise ValueError("absolute robot test checkout required")
+    return runpy.run_path(str(package / "test/loopback_fixture.py"))
 
 
 def build(exe):

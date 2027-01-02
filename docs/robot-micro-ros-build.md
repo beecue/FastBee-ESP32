@@ -187,6 +187,30 @@ python scripts/robot-ros/compare_control.py \
 
 [对比工具](../scripts/robot-ros/compare_control.py)复核应用、合并镜像、Web 能力、ELF 和 SDK 清单，对比 SDK 工具版本，按相邻两档输出后者减前者的字节差。第一段反映整组多映射和受控订阅的成本，第二段反映整帧驱动、发布和传输缓冲的合计成本。静态 DRAM 计 data 与 bss，IRAM 计 vectors 与 text，noinit 单列。若容量受限，先考虑无扫描档，只需单话题时退回 compact。超限档保留失败记录，仅比较有完整证据的两档或三档。切换前先核对所选档支持原配置中的全部映射，不能用静态差值推断运行堆或直接减小安全余量。
 
+### 7.3 R74 亚博四电机候选
+
+[只读模板](../include/robot/RobotBoardYahboom.h)仅编入独立 F4R2 控制工程。默认不登记。离线 BSP 测试通过常驻 `Yahboom::FourMotorCandidate` 和 `Yahboom::candidateTemplate` 生成常驻板档，补入本地审核记录与只读观察回调，再经 `stageRobotBoard`、`registerStartupRobotBoard` 复核。禁止从配置、Web 或模型直接生成受信板档。
+
+预检区分 YB-EET01-V2.0 样照、其他修订、芯片身份、Flash/PSRAM 容量和总线、32 个引脚角色、绑带负载、相机及独占 UART、PCNT、桥驱动和舵机的 LEDC 总量、标定和独立断能反馈。示例引脚只用于冲突核对。门控回读、静止信号、独立截止与现场复位反馈缺任一项均拒绝。全部模拟证据齐备也返回 `AUX_YAHBOOM_N4R2_UNVERIFIED`，不进入驱动安装。错误修订不得改名为通用 S3。测试中的通道数、身份和安全证据不能用于实机。
+
+### 7.4 R84 独立整车串口
+
+在第 7 节同一隔离流程中另建一档。专用 SDK 与独立遥测、UDP 三档均不可互换。
+
+```bash
+python scripts/robot-ros/prepare.py --transport serial --groups scalar odometry motion sensors --control-sdk esp32s3-F4R2-ros --build
+```
+
+按新包设置目录和摘要，用 `$target = 'esp32s3-F4R2-ros'`、`$ini = node scripts/robot-ros/control.js $target --vehicle-serial` 替换第 7 节示例开头，再执行应用和 buildfs 两步。清单须为 `vehicle-serial` 和 `serial`。该档可作为第 7.2 节的第四份输入，紧接 UDP 无扫描档比较通信成本。
+
+发布 3 槽、订阅 4 槽。保留鉴权 Web 和本地 MS200 扇区，禁整帧扫描、UDP 端点和共享控制台。默认无串口绑定，必须通过现有板档、专用 UART1/2 和租约检查。按全双工 8N1 单向分别计费，每 448 B 载荷计 64 B 开销，允许两倍转义，预留 25% 线路容量。IMU 与里程各 20 Hz、电量 1 Hz 的上行预算为 538,960 bit/s，921600 可通过预算，460800 超限。该估算不证明引脚可用、实际吞吐或时延达标。传输与动作授权分别验证。
+
+### 7.5 R84 BLE 主机模拟
+
+[候选服务](../include/robot/RobotBleCandidate.h)由主机测试显式引用，没有无线栈、真实广播、配对入口或执行器绑定。仅在模拟适配器报告已加密、已认证、身份一致、独占且本地明确许可时接收单帧预览。14 字节依次为版本 1、操作码、小端 32 位代次和连续序号、两个小端有符号 16 位参数。操作 1 是虚拟速度与转速，2 是虚拟双轴角度，3 是最长 100 ms 的鸣笛提示，4 是停止并释放。应答仅表示模拟收帧。
+
+单任务调用，适配器在本地记录接收时刻并持续轮询。帧龄和链路观察均限 50 ms，普通写入间隔至少 50 ms，停止优先。200 ms 无新输入、30 秒会话到期、身份改变、乱序或撤权均清空预览。释放失败保留原代次并拒绝重入，确认清理后只接受更高代次。真机 BLE、原厂手机应用和物理反馈未验证。
+
 <a id="robot-kit"></a>
 
 ## 8. R51～R57 整车开发组合

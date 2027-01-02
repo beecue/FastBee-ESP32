@@ -50,6 +50,9 @@ const char* bindings(const MicroRosConfig& c, const MicroRosHooks& h, bool probe
     if ((!uart && !cdc) || !p.exclusive || p.sharesLogs || p.sharesConsole ||
         !p.acquire || !p.release || !p.owned || !p.read || !p.write || (uart && !p.baud))
         return "dedicated-serial-required";
+#if FASTBEE_ROBOT_PROFILE == 6
+    if (!uart || !Check::serialFits(c, p.baud)) return "serial-budget";
+#endif
 #endif
     if (probeOnly) return nullptr;
     for (uint8_t i = 0; i < c.count; ++i) {

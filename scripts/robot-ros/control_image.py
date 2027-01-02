@@ -29,7 +29,8 @@ def static_memory(path):
 
 
 def check_mode(target, mode):
-    if mode != "compact" and (target != "esp32s3-F4R2-ros" or mode not in ("vehicle", "vehicle-no-scan")):
+    if mode != "compact" and (target != "esp32s3-F4R2-ros" or
+                              mode not in ("vehicle", "vehicle-no-scan", "vehicle-serial")):
         raise ValueError("invalid F4 control mode")
 
 
@@ -40,11 +41,13 @@ def inspect_web(www, target, mode="compact"):
     required = ("webServer", "webApi", "webStatic", "auth", "session", "periphExec",
                 "robotConsole", "robotPreview", "dcMotor", "pcnt", "pidControl", "motorClosedLoop",
                 "chassis", "odometry", "robotBattery", "lidarMs200", "imuIcm42670p",
-                "microRos", "microRosUdp", "microRosScalar", "microRosOdometry")
+                "microRos", "microRosScalar", "microRosOdometry")
     if (manifest["environment"] != target or not all(caps.get(k) is True for k in required)
             or any(caps.get(k, False) is not (mode != "compact") for k in ("microRosMotion", "microRosSensors"))
             or any(caps.get(k, False) is not (mode == "vehicle") for k in ("microRosScan", "lidarFullScan"))
-            or any(caps.get(k) for k in ("microRosSerial", "ota", "otaFs"))):
+            or caps.get("microRosSerial", False) is not (mode == "vehicle-serial")
+            or caps.get("microRosUdp", False) is not (mode != "vehicle-serial")
+            or any(caps.get(k) for k in ("ota", "otaFs"))):
         raise ValueError("F4 control Web capabilities mismatch")
     for name in ("pages/robot.html", "pages/features.html", "js/modules/robot.js", "js/modules/robot-axes.js", "js/modules/robot-video.js"):
         if name not in manifest["resources"] or not (www / (name + ".gz")).is_file():
@@ -60,7 +63,8 @@ def inspect_image(folder, target):
     if (manifest["environment"] != target or manifest["application"] != "fastbee-control"
             or manifest["releaseApproved"] is not False or manifest["developmentOnly"] is not True
             or manifest["customFeatures"] is not True or manifest["status"] != "UNVERIFIED"
-            or manifest["transport"] != "udp" or manifest["psramMiB"] != RAM[target]
+            or manifest["transport"] != ("serial" if mode == "vehicle-serial" else "udp")
+            or manifest["psramMiB"] != RAM[target]
             or manifest["flashMiB"] != 4 or (RAM[target] and manifest["psramBus"] != "qspi")
             or len(pin) != 64 or any(c not in "0123456789abcdef" for c in pin)):
         raise ValueError("invalid F4 control identity")

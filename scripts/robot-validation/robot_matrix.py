@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import re
 from pathlib import Path
 
 from robot_contract import (Blocked, ROS_NAME, TOPICS, digest, fields, label, read_json,
@@ -22,6 +23,7 @@ for capacity in ("F4R0", "F4R2", "F16R8"):
 for variant, capacity, transport, scan in (
     ("F16R8-standard", "F16R8", "serial", False),
     ("F16R8-full", "F16R8", "udp", True),
+    ("F4R2-vehicle-serial", "F4R2", "serial", False),
     ("F4R2-vehicle", "F4R2", "udp", True),
     ("F4R2-vehicle-no-scan", "F4R2", "udp", False),
 ):
@@ -30,7 +32,7 @@ for variant, capacity, transport, scan in (
     PROFILES[variant + "-battery"] = (capacity, transport, names + ["battery"])
 
 
-def template(profile, namespace="/", domain=20):
+def template(profile, namespace="/", domain=20, robot=None):
     require(isinstance(profile, str) and profile in PROFILES, "PROFILE")
     capacity, transport, names = PROFILES[profile]
     require(uint(domain, 0, 101) and isinstance(namespace, str) and len(namespace) < 48
@@ -38,16 +40,25 @@ def template(profile, namespace="/", domain=20):
     serial_pair = profile.endswith("-telemetry")
     if serial_pair:
         require(domain == 20 and namespace == "/", "FIXED_SERIAL")
+    identity = {}
+    prefix = ""
+    if robot is not None:
+        require(type(robot) is str and re.fullmatch("[a-z][a-z0-9]{0,15}", robot)
+                and len(names) >= 6, "ROBOT_ID")
+        prefix = "/qualification/" + robot
+        require(namespace in ("/", prefix), "NAMESPACE_MISMATCH")
+        namespace = prefix
+        identity = dict(robot=robot, node="fastbee_" + robot, tfPrefix=robot + "/")
     topics = []
     for name in names:
         direction, msg = TYPES[name]
         # RobotConfig uses absolute mappings. A node namespace does not remap them.
-        topic = ("/fastbee/" if serial_pair else "/") + name
+        topic = ("/fastbee/" if serial_pair else prefix + "/") + name
         topics.append(dict(topic=topic, direction=direction, type=msg,
                            hz=1 if len(names) == 1 else RATES.get(name, 1),
                            depth=1, history="KEEP_LAST", durability="VOLATILE",
                            reliability="RELIABLE" if name in ("odom_raw", "scan") else "BEST_EFFORT"))
-    return dict(version=1, distro="jazzy", profile=profile, namespace=namespace, domain=domain,
+    return dict(**identity, version=2 if identity else 1, distro="jazzy", profile=profile, namespace=namespace, domain=domain,
                 environment="esp32s3-" + capacity + ("-ros" if capacity.startswith("F4") else ""),
                 flashMiB=16 if capacity == "F16R8" else 4, psramMiB=int(capacity[-1]),
                 transport=transport, web=not serial_pair, topics=topics, runId=None, boardId=None,
@@ -60,7 +71,7 @@ def canonical(value):
 
 def validate(scope):
     require(type(scope) is dict, "SCHEMA")
-    expected = template(scope.get("profile"), scope.get("namespace"), scope.get("domain"))
+    expected = template(scope.get("profile"), scope.get("namespace"), scope.get("domain"), scope.get("robot"))
     for k in ("runId", "boardId", "firmwareSha256", "configSha256", "webSha256"):
         value = scope.get(k)
         if k == "webSha256" and not expected["web"]:
@@ -99,12 +110,36 @@ def check(scope, report):
     return verdict(profile=expected["profile"], endpointCount=len(rows), observationOnly=True)
 
 
+def fleet(entries):
+    """Cross-check 2-4 versioned, independently bound endpoint observations."""
+    require(type(entries) is list and 2 <= len(entries) <= 4, "FLEET_COUNT")
+    batch = None
+    used = {key: set() for key in ("robot", "boardId", "configSha256")}
+    for entry in entries:
+        fields(entry, ("scope", "report", "observed"))
+        scope = entry["scope"]
+        check(scope, entry["report"])
+        require(scope["version"] == 2, "QUALIFIED_SCOPE_REQUIRED")
+        actual = entry["observed"]
+        keys = ("robot", "node", "namespace", "tfPrefix", "domain", "transport", "boardId")
+        fields(actual, keys)
+        require(canonical(actual) == canonical({k: scope[k] for k in keys}), "FLEET_OWNER")
+        pair = (scope["domain"], scope["runId"])
+        require(batch is None or pair == batch, "FLEET_BATCH")
+        batch = pair
+        for key, values in used.items():
+            require(scope[key] not in values, "FLEET_REUSE")
+            values.add(scope[key])
+    return verdict(vehicles=len(entries), observationOnly=True, commandAuthorized=False)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="action", required=True)
     new = sub.add_parser("template")
     new.add_argument("profile", choices=sorted(PROFILES))
     new.add_argument("--namespace", default="/")
+    new.add_argument("--robot", help="qualified multi-topic vehicle, e.g. rb1")
     new.add_argument("--domain", type=int, default=20)
     review = sub.add_parser("check")
     for key in ("scope", "report"):
@@ -113,13 +148,18 @@ def main():
     draft = sub.add_parser("draft")
     draft.add_argument("scope", type=Path)
     draft.add_argument("scope_sha256")
+    group = sub.add_parser("fleet")
+    group.add_argument("file", type=Path)
+    group.add_argument("sha256")
     sub.add_parser("profiles")
     args = parser.parse_args()
     try:
         if args.action == "template":
-            result = template(args.profile, args.namespace, args.domain)
+            result = template(args.profile, args.namespace, args.domain, args.robot)
         elif args.action == "profiles":
             result = sorted(PROFILES)
+        elif args.action == "fleet":
+            result = fleet(read_json(args.file, args.sha256, 262144))
         elif args.action == "draft":
             scope = read_json(args.scope, args.scope_sha256, 65536)
             validate(scope)

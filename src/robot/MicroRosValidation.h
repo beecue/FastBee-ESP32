@@ -12,6 +12,9 @@ bool stamped(MicroRosType type);
 // Drafts have no actuator limits. The client always requires the trusted limits.
 const char* mappings(const MicroRosConfig& config, bool draft);
 const char* endpoint(const MicroRosConfig& config);
+#if FASTBEE_ROBOT_PROFILE == 6 && FASTBEE_ENABLE_MICRO_ROS_SERIAL
+bool serialFits(const MicroRosConfig& config, uint32_t baud);
+#endif
 
 }  // namespace FastBee::Robot::MicroRosValidation
 #endif

@@ -72,6 +72,9 @@ bool robotBatteryMotionAllowed() { return packOk; }
 } // namespace Robot
 } // namespace FastBee
 
+#if FASTBEE_ROBOT_PROFILE == 6
+#include "robot_board_candidates.h"
+#else
 static void cutoff() {
     TestGate gate(7);
     MotionPower power(gate, 42, 7, 20000, 15000);
@@ -189,3 +192,4 @@ int main(int argc, char** argv) {
                               (mode == "sensors" || passive) ? 88 : mode == "partial" ? 13 : 0;
     assert(registered == expected);
 }
+#endif

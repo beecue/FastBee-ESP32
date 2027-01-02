@@ -66,9 +66,9 @@ def profile(transport, groups, firmware=None, *, control=None):
     compact = control is not None and set(groups) == BASE_GROUPS
     if control is not None:
         vehicle = control == "esp32s3-F4R2-ros" and set(groups) in (VEHICLE_GROUPS, VEHICLE_GROUPS | {"scan"})
-        if (firmware is not None or control not in CONTROL or transport != "udp"
-                or not (compact or vehicle)):
-            raise ValueError("FastBee F4 control requires UDP, scalar and odometry; vehicle groups require F4R2")
+        if (firmware is not None or control not in CONTROL or not (compact or vehicle)
+                or (transport == "serial" and (compact or "scan" in groups))):
+            raise ValueError("F4 control requires UDP or a dedicated F4R2 serial vehicle without scan")
         lock["sdk"].update(board=CONTROL_BOARD, flashMiB=4, psramMiB=STANDALONE[control],
                            status="UNVERIFIED", application="fastbee-control",
                            partitionSha256=sha(HERE.parents[1] / "partitions/4MB.csv"))
@@ -139,14 +139,15 @@ def selected(target, defines):
                     "FASTBEE_ENABLE_ROBOT_PREVIEW", "FASTBEE_ROBOT_DEVELOPMENT",
                     *("FASTBEE_ENABLE_" + key for key in CONTROL_FEATURES))
         groups = [key for key in GROUPS if PREFIX + "_" + key.upper() in enabled]
-        if (not {PREFIX, PREFIX + "_UDP"} <= enabled or PREFIX + "_SERIAL" in enabled
+        transports = [x for x in ("udp", "serial") if PREFIX + "_" + x.upper() in enabled]
+        if (PREFIX not in enabled or len(transports) != 1
                 or ("scan" in groups) != (str(defines.get("FASTBEE_ENABLE_LIDAR_FULL_SCAN", "0")) == "1")
                 or str(defines.get("FASTBEE_ROBOT_PROFILE")) != CONTROL[target]
                 or str(defines.get("FASTBEE_USE_PSRAM")) != ("1" if STANDALONE[target] else "0")
                 or not all(str(defines.get(k)) == "1" for k in required)
                 or any(k.startswith("FASTBEE_BOARD_") and str(v) != "0" for k, v in defines.items())):
             raise ValueError("invalid FastBee F4 control or memory profile")
-        return profile("udp", groups, control=target)
+        return profile(transports[0], groups, control=target)
     if not enabled:
         return None
     required = ("FASTBEE_CUSTOM_FEATURES", "FASTBEE_ENABLE_ROBOT_CONSOLE", "FASTBEE_ENABLE_ROBOT_PREVIEW",

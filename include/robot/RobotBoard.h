@@ -16,6 +16,7 @@ struct RobotAuxHardware;
 class RobotAuxInterlock;
 class RobotRosAuthority;
 class RobotSerialPort;
+namespace Yahboom { struct FourMotorCandidate; }
 
 // Only a trusted, local BSP may supply these references before framework
 // startup. No saved registration or binding by capacity, MAC or bus address.
@@ -34,6 +35,9 @@ struct RobotBoardProfile {
     // Obtain the actual board identity and independent wiring review before
     // PM starts. Do not initialize pins, read Web configuration or arm power.
     bool (*observe)(RobotBoardIdentity& result) = nullptr;
+#if FASTBEE_ROBOT_PROFILE == 6
+    const Yahboom::FourMotorCandidate* yahboom = nullptr;
+#endif
 #if FASTBEE_ENABLE_PCNT
     const RobotAxisBoard* counter = nullptr;
     RobotAxisAuthority* counterAuthority = nullptr;

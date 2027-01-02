@@ -539,12 +539,13 @@ def write_manifest(out_dir, firmware_path, include_fs=False):
         manifest["developmentOnly"] = True
     flags = resolved_build_flags()
     if pio_env_name() in F4_CONTROL:
-        mode = ("vehicle" if "-DFASTBEE_ENABLE_MICRO_ROS_SCAN=1" in flags else
+        serial = "-DFASTBEE_ENABLE_MICRO_ROS_SERIAL=1" in flags
+        mode = ("vehicle-serial" if serial else "vehicle" if "-DFASTBEE_ENABLE_MICRO_ROS_SCAN=1" in flags else
                 "vehicle-no-scan" if "-DFASTBEE_ENABLE_MICRO_ROS_MOTION=1" in flags else "compact")
         manifest.update(developmentOnly=True, releaseApproved=False, status="UNVERIFIED",
                         application="fastbee-control", flashMiB=4, psramMiB=F4_CONTROL[pio_env_name()],
                         imageId=pio_env_name() + "/fastbee-control" + ("" if mode == "compact" else "/" + mode),
-                        controlMode=mode, transport="udp")
+                        controlMode=mode, transport="serial" if serial else "udp")
     if "-DFASTBEE_CUSTOM_FEATURES=1" in flags:
         manifest["customFeatures"] = True
     pin = micro_ros_pin(flags)

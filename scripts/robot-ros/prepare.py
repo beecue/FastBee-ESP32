@@ -158,7 +158,7 @@ def build(plan):
           'include("$ENV{IDF_PATH}/tools/cmake/project.cmake")\nproject(fastbee_ros_deps)\n')
     write(project / "main/CMakeLists.txt", "idf_component_register(REQUIRES micro_ros_espidf_component)\n")
     f4 = plan["target"] in STANDALONE
-    standalone = f4 and plan["transport"] == "serial"
+    standalone = f4 and plan["lock"]["sdk"]["board"] == "yahboom-microros-robot"
     write(project / "sdkconfig.defaults",
           ("CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y\n" if f4 else "CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y\n")
           + "CONFIG_FREERTOS_HZ=1000\nCONFIG_LWIP_MAX_SOCKETS=16\n"
@@ -215,7 +215,7 @@ if __name__ == "__main__":
     parser.add_argument("--transport", choices=("udp", "serial"), required=True)
     parser.add_argument("--groups", choices=tuple(GROUPS), nargs="+", required=True)
     parser.add_argument("--firmware", choices=tuple(STANDALONE), help="also build an isolated serial telemetry image")
-    parser.add_argument("--control-sdk", choices=tuple(STANDALONE), help="prepare only the FastBee F4 UDP SDK")
+    parser.add_argument("--control-sdk", choices=tuple(STANDALONE), help="prepare only the FastBee F4 control SDK")
     parser.add_argument("--build", action="store_true", help="fetch pinned dependencies and cross-compile")
     args = parser.parse_args()
     spec = profile(args.transport, sorted(set(args.groups)), args.firmware, control=args.control_sdk)

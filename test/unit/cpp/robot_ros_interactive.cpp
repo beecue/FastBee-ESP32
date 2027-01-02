@@ -4,15 +4,27 @@
 #undef main
 
 #include <iostream>
+#include <cstdio>
+#include <cstdlib>
 
-static RobotRosConfig reviewedConfig() {
+static RobotRosConfig reviewedConfig(const char* vehicle) {
     RobotRosConfig cfg;
+    const auto domain = std::getenv("ROS_DOMAIN_ID");
+    assert(domain && std::strlen(domain) == 2 && domain[0] >= '7' && domain[0] <= '9' &&
+           domain[1] >= '0' && domain[1] <= '9' && std::strcmp(domain, "70"));
+    cfg.domain = (domain[0] - '0') * 10 + (domain[1] - '0');
+    if (*vehicle) {
+        assert(!std::strcmp(vehicle, "rb1") || !std::strcmp(vehicle, "rb2"));
+        std::snprintf(cfg.nameSpace, sizeof(cfg.nameSpace), "/qualification/%s", vehicle);
+    }
     const char* topics[] = {"/cmd_vel", "/servo_s1", "/servo_s2", "/beep"};
     const char* types[] = {"Twist", "Int32", "Int32", "UInt16"};
     cfg.mappingCount = 4;
     for (int i = 0; i < 4; ++i) {
         auto& item = cfg.mappings[i];
-        std::strcpy(item.topic, topics[i]);
+        const int len = std::snprintf(item.topic, sizeof(item.topic), "%s%s",
+                                      *vehicle ? cfg.nameSpace : "", topics[i]);
+        assert(len > 0 && size_t(len) < sizeof(item.topic));
         std::strcpy(item.source, topics[i] + 1);
         std::strcpy(item.direction, "sub");
         std::strcpy(item.type, types[i]);
@@ -51,11 +63,13 @@ static bool consume(RobotRosGateway& gateway, const RobotRosConfig& cfg, const B
     return gateway.consume(mapping, msg, proof) && proof.serial == 7 && proof.generation == 3;
 }
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc > 2 || (argc == 2 && std::strcmp(argv[1], "rb1") && std::strcmp(argv[1], "rb2")))
+        return 1;
     clockUs = 1050000;
     Channel board;
     RobotRosInbox inbox(board);
-    const auto cfg = reviewedConfig();
+    const auto cfg = reviewedConfig(argc == 2 ? argv[1] : "");
     RobotRosGateway gateway(cfg, {9, 0.5f, 1.0f}, inbox);
     RobotRosApproval limits;
     if (!gateway.review(cfg, limits)) return 2;
@@ -86,9 +100,24 @@ int main() {
             return stopped ? 0 : 4;
         }
         bool ok = false;
-        if (valid && size > 2 && line[1] == ' ') {
+        if (valid && !std::strcmp(line, "V")) {
+            const auto p = gateway.observe(3);
+            ok = p.serial == 7 && p.review == 9 && p.generation == 3 && p.isolatedLink &&
+                 p.localApproval && p.independentStop && p.armedUs == 1000000 && p.expiresUs == 2000000;
+        } else if (valid && !std::strcmp(line, "D")) {
+            clockUs += 100000; // deterministic delayed delivery with refreshed interlock sample
+            board.permit.observedUs = clockUs;
+            ok = true;
+        } else if (valid && size > 2 && line[1] == ' ') {
             const auto bytes = unhex(line + 2);
-            if (line[0] == 'R') ok = inbox.reserveVerified(bytes.data(), bytes.size());
+            if (line[0] == 'R' && bytes.size() > RobotRosLink::Header &&
+                bytes[4] && bytes[4] <= cfg.mappingCount) {
+                const auto& route = cfg.mappings[bytes[4] - 1];
+                const auto length = bytes.size() - RobotRosLink::Header;
+                ok = length == std::strlen(route.topic) &&
+                     !std::memcmp(bytes.data() + RobotRosLink::Header, route.topic, length) &&
+                     inbox.reserveVerified(bytes.data(), bytes.size());
+            }
             if (line[0] == 'C') ok = consume(gateway, cfg, bytes);
         }
         if (!ok) gateway.inhibit(3, 7);

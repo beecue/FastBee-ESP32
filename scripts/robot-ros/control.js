@@ -88,8 +88,9 @@ function render(text, target, mode = 'compact') {
 module.exports = { render };
 if (require.main === module) {
     const option = process.argv[3];
-    if (process.argv.length !== 3 && !(process.argv.length === 4 && ['--vehicle', '--vehicle-no-scan'].includes(option)))
-        throw new Error('node scripts/robot-ros/control.js <esp32s3-F4R0-ros|esp32s3-F4R2-ros> [--vehicle|--vehicle-no-scan]');
+    const choices = ['--vehicle', '--vehicle-no-scan', '--vehicle-serial'];
+    if (process.argv.length !== 3 && !(process.argv.length === 4 && choices.includes(option)))
+        throw new Error('node scripts/robot-ros/control.js <esp32s3-F4R0-ros|esp32s3-F4R2-ros> [' + choices.join('|') + ']');
     const target = process.argv[2];
     const config = render(fs.readFileSync(PLATFORMIO_INI, 'utf8'), target, option?.slice(2));
     const dir = path.resolve(__dirname, '../../tmp/fastbee-ros-control');

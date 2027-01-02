@@ -28,7 +28,7 @@ def inspect(folder, elf, manifest):
         groups.extend(("motion", "sensors"))
     if mode == "vehicle":
         groups.append("scan")
-    plan = ROS["profile"]("udp", groups, control=TARGET)
+    plan = ROS["profile"]("serial" if mode == "vehicle-serial" else "udp", groups, control=TARGET)
     if (IMAGE["digest"](manifest) != actual["microRosSha256"] or sdk["profile"] != plan
             or not ROS["identity"](plan).items() <= sdk.items() or not sdk["tools"].get("compiler")
             or not sdk["tools"].get("idf")):
@@ -37,8 +37,8 @@ def inspect(folder, elf, manifest):
 
 
 def compare(builds):
-    if not 2 <= len(builds) <= 3:
-        raise ValueError("supply two or three archived builds")
+    if not 2 <= len(builds) <= 4:
+        raise ValueError("supply two to four archived builds")
     results = []
     deltas = []
     for build in builds:

@@ -25,9 +25,22 @@ def sample(profile="F4R2-vehicle-battery"):
                    windowMs=10000, endpoints=rows)
 
 
+def vehicle(robot, **overrides):
+    base, report = sample()
+    scope = matrix.template(base["profile"], robot=robot)
+    scope.update(runId=base["runId"], boardId="board-" + robot, firmwareSha256=base["firmwareSha256"],
+                 webSha256=base["webSha256"], configSha256=hashlib.sha256(robot.encode()).hexdigest())
+    scope.update(overrides)
+    for t, row in zip(scope["topics"], report["endpoints"]):
+        row.update(t)
+    report["scopeSha256"] = hashlib.sha256(matrix.canonical(scope).encode()).hexdigest()
+    keys = ("robot", "node", "namespace", "tfPrefix", "domain", "transport", "boardId")
+    return dict(scope=scope, report=report, observed={k: scope[k] for k in keys})
+
+
 class RobotMatrixTest(unittest.TestCase):
     def test_all_reference_profiles(self):
-        self.assertEqual(len(matrix.PROFILES), 16)
+        self.assertEqual(len(matrix.PROFILES), 18)
         for name in matrix.PROFILES:
             with self.subTest(name=name):
                 s, report = sample(name)
@@ -67,6 +80,39 @@ class RobotMatrixTest(unittest.TestCase):
         with self.assertRaises(matrix.Blocked):
             matrix.check(s, r)
 
+    def test_qualified_absolute_topics(self):
+        for profile in ("F4R2-vehicle", "F4R2-vehicle-serial", "F16R8-full"):
+            s, report = sample(profile)
+            v = matrix.template(profile, domain=80, robot="rb1")
+            self.assertEqual(v["node"], "fastbee_rb1")
+            self.assertEqual(v["tfPrefix"], "rb1/")
+            for t, row in zip(v["topics"], report["endpoints"]):
+                self.assertEqual(t["topic"], "/qualification/rb1" + row["topic"])
+                row.update(t)
+            v.update({k: s[k] for k in ("boardId", "runId", "configSha256", "webSha256", "firmwareSha256")})
+            report["scopeSha256"] = hashlib.sha256(matrix.canonical(v).encode()).hexdigest()
+            self.assertEqual(matrix.check(v, report)["release"], "HOLD")
+            report["endpoints"][0]["topic"] = "/qualification/rb2/imu"
+            with self.assertRaises(matrix.Blocked):
+                matrix.check(v, report)
+        for bad in ("", "../", "RB1", "a"*17, 42):
+            with self.assertRaises(matrix.Blocked):
+                matrix.template("F4R2-vehicle", robot=bad)
+        with self.assertRaises(matrix.Blocked):
+            matrix.template("F4R0-telemetry", robot="rb1")
+        with self.assertRaises(matrix.Blocked):
+            matrix.template("F4R2-vehicle", "/rb2", robot="rb1")
+
+    def test_fleet_binding(self):
+        a, b = vehicle("rb1"), vehicle("rb2")
+        self.assertEqual(matrix.fleet([a, b])["vehicles"], 2)
+        for invalid in ([a], [a, a], [a, vehicle("rb2", domain=21)], [a, vehicle("rb2", runId="other")],
+                        [a, vehicle("rb2", boardId=a["scope"]["boardId"])],
+                        [a, vehicle("rb2", configSha256=a["scope"]["configSha256"])],
+                        [a, dict(b, observed=a["observed"])], [a, dict(b, report=a["report"])]):
+            with self.assertRaises(matrix.Blocked):
+                matrix.fleet(invalid)
+
     def test_cli(self):
         with tempfile.TemporaryDirectory() as directory:
             def save(key, data):
@@ -81,6 +127,8 @@ class RobotMatrixTest(unittest.TestCase):
                 return json.loads(proc.stdout)
 
             s, r = sample()
+            cars = save("vehicles", [vehicle("rb1"), vehicle("rb2")])
+            self.assertFalse(run("fleet", *cars)["commandAuthorized"])
             scope = save("scope", s)
             self.assertEqual(run("draft", *scope)["scopeSha256"], r["scopeSha256"])
             report = save("report", r)
