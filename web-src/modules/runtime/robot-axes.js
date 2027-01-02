@@ -244,7 +244,7 @@
     /* ext:robotBoard:start */
     // Compare against the board service's reference. No pin, polarity, ID or
     // measurement from this read-only panel is copied into an editable field.
-    methods.robotBoard = function (s, {rows, fields, fresh, output, reason}) {
+    methods.robotBoard = function (s, {rows, fields, fresh, output, reason, same, canUndo, undo}) {
         const box = s.el('board'), note = add(box, 'p'), list = add(box, 'dl');
         const guide = add(box, 'div');
         guide.className = 'rb-line';
@@ -266,6 +266,10 @@
         step('差速底盘', 'geometry');
         const sense = step('感知外设绑定', 'sense');
         step('话题映射', 'protocol');
+        const back = add(guide, 'button', '撤销修改');
+        back.type = 'button';
+        back.onclick = undo;
+        const summary = add(box, 'dl');
         const motors = ['M1 · 左前', 'M2 · 左后', 'M3 · 右前', 'M4 · 右后'];
         const pins = ['m1', 'm2', 'm3', 'm4', 'imu', 'lidar', 'servo', 'battery', 'beep', 'consoleOrAgent',
             'expansion', 'boot', 'key', 'led'];
@@ -275,6 +279,27 @@
             box.hidden = !s.caps.chassis;
             if (!box.open || s.view !== 'manage' || box.hidden) return;
             sense.hidden = !(s.caps.battery || s.caps.imu || s.caps.lidar);
+            back.hidden = !s.previous;
+            back.disabled = !canUndo();
+            const wheels = [...s.el('wheels').children].map(fields);
+            const ids = wheels.flatMap(w => [w.motor, w.encoder]).filter(Boolean);
+            const plan = s.checked || (!s.dirty && s.config);
+            const maps = plan?.ros?.mappings || [];
+            const diff = [];
+            if (s.checked) for (const [label, k] of [['差速底盘', 'drive'], ['话题映射', 'ros']]) {
+                for (const [key, value] of Object.entries(plan[k] || {})) {
+                    const old = s.config[k]?.[key];
+                    if (!same(old, value)) diff.push([label + ' · ' + key, Array.isArray(value) ?
+                        old?.length + ' → ' + value.length : old + ' → ' + value]);
+                }
+            }
+            rows(summary, [
+                ['PCNT', wheels.length + ' / ' + (s.caps.maxWheels ?? '—') + ' · ' +
+                    (wheels.length && ids.length === 2 * wheels.length && new Set(ids).size === ids.length ?
+                        '✓' : '请核对')],
+                ['ROS', !plan?.ros ? '—' : maps.length + ' · ' + maps.reduce((hz, m) => hz + m.hz, 0) + ' Hz'],
+                ...diff
+            ]);
             if (ref?.id !== 'yahboom-microros-robot' || ref.verified !== false || !ref.pins) {
                 output(note, '无可用的参考板档');
                 list.replaceChildren();
@@ -291,7 +316,6 @@
                     ['diameterMm', 'trackMm', 'maxSpeedMps'].map((key, i) =>
                         (s.el(key).value || '—') + (i < 2 ? ' mm' : ' m/s')).join(' / ') : '—']
             ];
-            const wheels = [...s.el('wheels').children].map(fields);
             for (const [i, key] of pins.entries()) {
                 const nums = ref.pins[key];
                 let text = Array.isArray(nums) && nums.length > 0 && nums.length <= 4 &&

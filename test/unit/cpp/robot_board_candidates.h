@@ -2,6 +2,8 @@
 #include "robot/RobotBoardYahboom.h"
 #include "robot/RobotBleCandidate.h"
 #include "MicroRosValidation.h"
+#include "robot_bench_checks.h"
+#include "robot/RobotBleService.h"
 
 static void serialBudget() {
     MicroRosConfig config{};
@@ -87,6 +89,80 @@ static void ble() {
         }
         assert(service.state() == Ble::State::Idle && service.poll(500).action == Action::Idle);
     }
+#if FASTBEE_ROBOT_BLE_PREVIEW
+    using namespace FakeGatt;
+    auto& radio = RobotBleService::instance();
+    failed = true;
+    assert(!radio.install() && !radio.install() && radio.retire() && radio.hostStopped());
+    failed = false;
+    assert(radio.install() && !radio.install() && !radio.hostStopped());
+    assert(rx && rx->min_key_size == 16 && (rx->flags & BLE_GATT_CHR_F_WRITE_AUTHEN));
+    testMicros = 1000000;
+    o = {42, 11, 1000, true, true, true, true};
+    packet[2] = 11;
+    packet[10] = 100;
+    os_mbuf bytes{packet, sizeof(packet)};
+    ble_gatt_access_ctxt ctx{BLE_GATT_ACCESS_OP_WRITE_CHR, &bytes};
+    auto push = [&](int id) { return rx->access_cb(id, 0, &ctx, rx->arg); };
+    peer.sec_state.bonded = true;
+    assert(!radio.attach(7, link));
+    peer.sec_state.bonded = false;
+    assert(!radio.attach(9, link) && radio.attach(7, link));
+    uint8_t statusPacket[14]{};
+    os_mbuf response{statusPacket, sizeof(statusPacket)};
+    ble_gatt_access_ctxt readCtx{BLE_GATT_ACCESS_OP_READ_CHR, &response};
+    auto read = [&]() { return rx[1].access_cb(7, 20, &readCtx, rx[1].arg); };
+    assert(!read() && statusPacket[2] == 11 && !statusPacket[1] && !statusPacket[6]);
+    ble_gap_event event{};
+    event.type = BLE_GAP_EVENT_SUBSCRIBE;
+    event.subscribe = {7, 20, true};
+    assert(radio.gap(event) && notices == 1 && !payload[1]);
+    assert(push(9) && !push(7) && radio.poll().action == Action::Drive);
+    assert(notices == 2 && !std::memcmp(payload, packet, sizeof(packet)));
+    assert(!read() && !std::memcmp(statusPacket, packet, sizeof(packet)));
+    peer.sec_state.encrypted = false;
+    assert(push(7) == BLE_ATT_ERR_INSUFFICIENT_AUTHEN && radio.poll().action == Action::Idle);
+    peer.sec_state.encrypted = true;
+    assert(!radio.attach(7, link));
+    ++o.generation;
+    bytes.size = 13;
+    assert(radio.attach(7, link) && push(7) == BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN);
+    ++o.generation;
+    assert(radio.attach(7, link) && !radio.disconnect(4));
+    link.clean = false;
+    assert(!radio.retire() && !radio.hostStopped() && push(7) && !radio.install());
+    link.clean = true;
+    assert(radio.retire() && radio.hostStopped() && radio.install());
+    assert(!radio.attach(7, link));
+    ++o.generation;
+    assert(radio.attach(7, link) && radio.gap(event));
+    event.subscribe.cur_notify = false;
+    assert(radio.gap(event) && read() && push(7));
+    ++o.generation;
+    event.subscribe.cur_notify = true;
+    notifyFail = true;
+    assert(radio.attach(7, link) && !radio.gap(event) && read());
+    notifyFail = false;
+    ++o.generation;
+    assert(radio.attach(7, link) && radio.gap(event));
+    packet[1] = 3;
+    packet[2] = uint8_t(o.generation);
+    packet[10] = 20;
+    bytes.size = 14;
+    assert(!push(7) && payload[1] == 3 && payload[6] == 1);
+    testMicros += 21000;
+    assert(radio.poll().action == Action::Idle && !payload[1] && payload[6] == 1);
+    event.type = BLE_GAP_EVENT_ENC_CHANGE;
+    event.enc_change = {7, 1};
+    assert(radio.gap(event) && read());
+    ++o.generation;
+    assert(radio.attach(7, link) && radio.stopGap() && terminations == 1 && read());
+    event.type = BLE_GAP_EVENT_DISCONNECT;
+    event.disconnect.conn.conn_handle = 7;
+    assert(!radio.attach(7, link) && !radio.stopGap() && radio.gap(event));
+    ++o.generation;
+    assert(radio.attach(7, link) && radio.gap(event) && radio.retire() && radio.hostStopped());
+#endif
 }
 
 int main(int argc, char** argv) {
@@ -115,6 +191,7 @@ int main(int argc, char** argv) {
     c.gateReview = 27;
     c.independentCutoff = c.cutoffObserved = c.signalsIdle = c.localResetFeedback = c.deadlineObserved = true;
     const char* why = "AUX_YAHBOOM_N4R2_UNVERIFIED";
+    if (mode == "bench") benchChecks(c, board);
     if (mode == "revision") { std::strcpy(id.pcbRevision, "YB-EET01-V1.0"); why = "YB_REVISION_REQUIRED"; }
     if (mode == "capacity") { boardRam = 0; why = "BOARD_CAPACITY_MISMATCH"; }
     if (mode == "identity") { ++board.factoryMac[4]; why = "BOARD_ID_MISMATCH"; }

@@ -313,6 +313,9 @@
             if (save && (config?.revision === draft.revision ||
                 s.savedRevision !== undefined && s.savedRevision !== config?.revision ||
                 !same({...draft, revision: config?.revision}, config))) throw {reason: '配置回读不一致'};
+            /* ext:robotBoard:start */
+            s.previous = save ? s.config : null;
+            /* ext:robotBoard:end */
             install(s, config);
             output(el('result'), save ? '已保存并回读，请核对运行状态和重启要求' : '');
             s.notice = '';
@@ -1362,6 +1365,9 @@
     }
 
     function lost(s, text) {
+        /* ext:robotBoard:start */
+        s.previous = null;
+        /* ext:robotBoard:end */
         s.error = text;
         if (s.motion.busy?.() || s.waitStop || s.locking || s.blocked || s.stopResult) s.alert = unknown;
         s.stopResult = false;
@@ -1558,7 +1564,24 @@
         s.geometry = geometryWizard(s, on);
         /* ext:chassis:end */
         /* ext:robotBoard:start */
-        s.board = AppState.robotBoard(s, {rows, fields, fresh, output, reason});
+        const canUndo = () => s.previous && s.view === 'manage' && !s.dirty && !s.sensors.dirty() &&
+            developer() && editable(s);
+        s.board = AppState.robotBoard(s, {rows, fields, fresh, output, reason, same, canUndo, undo() {
+            if (!canUndo()) return;
+            const old = s.previous;
+            s.previous = null;
+            changed(s);
+            try {
+                s.motion.fill?.(old);
+                s.protocol.fill?.(old);
+            } catch {
+                s.uncertain = true;
+                render(s);
+                return;
+            }
+            render(s);
+            output(el('result'), '请重新预检');
+        }});
         /* ext:robotBoard:end */
         /* ext:microRos:start */
         s.protocol = AppState.robotProtocol(s, {editable, integer, between, live, render, output, reason,

@@ -145,12 +145,13 @@ process.stdout.write(JSON.stringify(results));
                        str(SOURCE / "MicroRosValidation.cpp"), str(CPP / "robot_board.cpp"), "-o", str(exe)]
             subprocess.run(command, cwd=tmp, check=True, timeout=120)
             for case in ("revision", "capacity", "pins", "duplicate", "straps", "uart", "resources", "gate",
-                         "calibration", "complete", "identity", "relabel", "ble", "budget"):
+                         "calibration", "complete", "identity", "relabel", "ble", "budget", "bench"):
                 with self.subTest(case=case):
                     subprocess.run([str(exe), case], cwd=tmp, timeout=10, check=True)
             command.insert(1, "-DFASTBEE_LOCAL_ROBOT_BSP=1")
+            command.insert(1, "-DFASTBEE_ROBOT_BLE_PREVIEW=1")
             subprocess.run(command, cwd=tmp, check=True, timeout=120)
-            for case in ("complete", "identity", "gate", "relabel", "revision", "pins"):
+            for case in ("complete", "identity", "gate", "relabel", "revision", "pins", "bench", "ble"):
                 with self.subTest(local_provider=case):
                     subprocess.run([str(exe), case], cwd=tmp, timeout=10, check=True)
 

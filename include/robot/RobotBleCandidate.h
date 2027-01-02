@@ -34,6 +34,8 @@ public:
     RobotBleCandidate(const RobotBleCandidate&) = delete;
     RobotBleCandidate& operator=(const RobotBleCandidate&) = delete;
     State state() const { return state_; }
+    uint32_t generation() const { return generation_; }
+    uint32_t sequence() const { return sequence_; }
 
     // A single task owns the service and its persistent adapter. Failed release
     // retains this exact generation for explicit retry; it cannot be replaced.

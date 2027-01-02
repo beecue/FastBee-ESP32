@@ -1,4 +1,7 @@
 #include "robot/RobotBoard.h"
+#if defined(FASTBEE_ROBOT_BLE_PREVIEW) && FASTBEE_ROBOT_BLE_PREVIEW
+#include "robot/RobotBleService.h"
+#endif
 #if FASTBEE_ENABLE_ROBOT_CONSOLE
 #include "core/BoardProfile.h"
 #include "robot/MotionHardware.h"

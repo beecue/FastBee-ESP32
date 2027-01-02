@@ -923,6 +923,7 @@ test('WEB-UX-ROBOT-130 四轮对照只显示参考与草案，容量匹配不能
   for (const item of await page.locator('#rb-wheels [data-field]').all()) await expect(item).toHaveValue('');
   await page.locator('#rb-wheels [data-field=motor]').first().fill('front_left');
   await expect(board).toContainText('front_left');
+  await expect(board).toContainText('4 / 4 · 请核对');
   expect(await board.evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
   expect(await posts(page)).toEqual([]);
 });
@@ -962,6 +963,31 @@ test('WEB-UX-ROBOT-131 三发四收逐行填草案，预检只送变更分支，
   await expect(page.locator('#rb-agent')).toContainText('未授权控制');
   await expect(page.locator('#rb-agent')).toContainText('APPROVAL_REQUIRED');
   await expect(page.locator('#rb-agent')).toContainText('拒绝次数 7');
+  expect(await actions(page)).toEqual([]);
+});
+
+test('WEB-UX-ROBOT-138 整车草案比较与回退保留当前修订，撤销只在内存中完成', async ({ page }) => {
+  await open(page, { microRos: true, multi: true, status: integratedStatus });
+  await view(page, 'manage');
+  await page.click('#rb-board summary');
+  const panel = page.locator('#rb-board');
+  const undo = panel.getByRole('button', { name: '撤销修改' });
+  await expect(panel).toContainText('2 / 4 · ✓');
+  await expect(undo).toBeHidden();
+  await page.fill('#rb-trackMm', '172');
+  await page.click('#rb-check');
+  await expect(panel).toContainText('160 → 172');
+  await page.click('#rb-save');
+  await expect(page.locator('#rb-result')).toContainText('已保存并回读');
+  await expect(undo).toBeEnabled();
+  await undo.click();
+  await expect(page.locator('#rb-trackMm')).toHaveValue('160');
+  await expect(page.locator('#rb-save')).toBeDisabled();
+  await expect(undo).toBeHidden();
+  expect(await posts(page)).toHaveLength(2);
+  await page.click('#rb-check');
+  await expect(panel).toContainText('172 → 160');
+  expect((await posts(page))[2].body).toMatchObject({ revision: 2, dryRun: true, drive: { trackMm: 160 } });
   expect(await actions(page)).toEqual([]);
 });
 
