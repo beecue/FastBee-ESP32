@@ -41,6 +41,9 @@ struct Startup {
     const char* reason = nullptr;
     uint32_t flash = 0, psram = 0;
     bool sealed = false, registered = false, capacityObserved = false;
+#if defined(FASTBEE_LOCAL_ROBOT_BSP) && FASTBEE_LOCAL_ROBOT_BSP
+    bool collecting = false;
+#endif
 #if FASTBEE_ENABLE_PCNT
     bool counterAttempted = false;
     const char* counterReason = nullptr;
@@ -209,6 +212,27 @@ bool stageRobotBoard(const RobotBoardProfile& profile) {
 
 bool registerStartupRobotBoard() {
     auto& s = state();
+#if defined(FASTBEE_LOCAL_ROBOT_BSP) && FASTBEE_LOCAL_ROBOT_BSP
+    // Select one source of truth before PM starts. Never run local board
+    // code under the registration mutex or fall back to a pre-staged board.
+    {
+        std::lock_guard<std::mutex> lock(s.registration);
+        if (s.sealed) return false;
+        if (s.collecting || s.staged) {
+            s.reason = "BOARD_CONFLICT";
+            s.sealed = true;
+            return false;
+        }
+        s.collecting = true;
+    }
+    const auto* local = localRobotBoardProfile();
+    if (!local || !stageRobotBoard(*local)) {
+        std::lock_guard<std::mutex> lock(s.registration);
+        if (!s.reason) s.reason = "BOARD_UNVERIFIED";
+        s.sealed = true;
+        return false;
+    }
+#endif
     {
         std::lock_guard<std::mutex> lock(s.registration);
         if (s.sealed) return false;

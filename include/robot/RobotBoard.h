@@ -72,6 +72,12 @@ struct RobotBoardProfile {
 // A conflicting second registration poisons startup. The framework must
 // abort on false before PM setup, including on a partial registrar failure.
 bool stageRobotBoard(const RobotBoardProfile& profile);
+#if defined(FASTBEE_LOCAL_ROBOT_BSP) && FASTBEE_LOCAL_ROBOT_BSP
+// Explicitly linked BSP only. Return an immutable, boot-long profile, without
+// calling a registrar, configuring pins or obtaining any runtime permission.
+// A missing implementation fails the link. A null result aborts startup.
+const RobotBoardProfile* localRobotBoardProfile();
+#endif
 bool registerStartupRobotBoard();
 #if FASTBEE_ENABLE_PCNT
 // Called once by RobotService, after PM admission. Counters own the same

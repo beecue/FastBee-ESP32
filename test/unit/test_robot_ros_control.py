@@ -89,6 +89,9 @@ for (const bad of ['esp32s3-F4R4-ros', 'esp32s3-F4R0', 'esp32s3-F16R8'])
 process.stdout.write(JSON.stringify(results));
 """
         cls.profiles = json.loads(subprocess.check_output(["node", "-e", script], cwd=ROOT, timeout=30))
+        for item in cls.profiles.values():
+            if "FASTBEE_LOCAL_ROBOT_BSP" in item["defines"]:
+                raise AssertionError("Generic F4 builds must not select a local board provider")
         cls.vehicles = {key: cls.profiles.pop(key) for key in ("vehicle", "vehicle-no-scan", "vehicle-serial")}
         (ROOT / "tmp").mkdir(exist_ok=True)
 
@@ -134,7 +137,8 @@ process.stdout.write(JSON.stringify(results));
         with tempfile.TemporaryDirectory(dir=ROOT / "tmp", prefix="fastbee-ros-serial-") as tmp:
             exe = Path(tmp) / ("serial.exe" if os.name == "nt" else "serial")
             command = [compiler, "-std=c++17", "-pthread", "-DUNIT_TEST", "-DNOMINMAX",
-                       "-DCONFIG_IDF_TARGET_ESP32S3=1", "-DCONFIG_SPIRAM_MODE_QUAD=1", *flags,
+                       "-DCONFIG_IDF_TARGET_ESP32S3=1", "-DCONFIG_SPIRAM_MODE_QUAD=1",
+                       *flags,
                        "-DARDUINOJSON_ENABLE_STD_STRING=1", "-DARDUINOJSON_ENABLE_ARDUINO_STRING=0",
                        f"-I{headers}", *[f"-I{CPP / name}" for name in mocks], f"-I{ROOT / 'test/mocks'}",
                        f"-I{ROOT / 'include'}", f"-I{SOURCE}", str(SOURCE / "RobotBoard.cpp"),
@@ -143,6 +147,11 @@ process.stdout.write(JSON.stringify(results));
             for case in ("revision", "capacity", "pins", "duplicate", "straps", "uart", "resources", "gate",
                          "calibration", "complete", "identity", "relabel", "ble", "budget"):
                 with self.subTest(case=case):
+                    subprocess.run([str(exe), case], cwd=tmp, timeout=10, check=True)
+            command.insert(1, "-DFASTBEE_LOCAL_ROBOT_BSP=1")
+            subprocess.run(command, cwd=tmp, check=True, timeout=120)
+            for case in ("complete", "identity", "gate", "relabel", "revision", "pins"):
+                with self.subTest(local_provider=case):
                     subprocess.run([str(exe), case], cwd=tmp, timeout=10, check=True)
 
     def test_comparison_keeps_signed_deltas_and_rejects_mixed_toolchains(self):

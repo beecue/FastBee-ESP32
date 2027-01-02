@@ -1096,8 +1096,67 @@ test('WEB-UX-ROBOT-135 串口只在独占绑定后可探测，单发档无多话
   await expect(page.locator('#rb-add')).toBeDisabled();
   await page.click('#rb-template');
   await expect(page.locator('[data-suggest]')).toHaveCount(0);
+  await expect(page.locator('[data-batch]')).toHaveCount(0);
   await expect(page.locator('#rb-probe')).toBeDisabled();
   await page.evaluate(() => { (window as any).fixture.status.agent.serialBound = true; });
   await expect(page.locator('#rb-probe')).toBeEnabled();
+  expect(await posts(page)).toEqual([]);
+});
+
+test('WEB-UX-ROBOT-136 分开发送与接收模板，撤销后重新预检，保留原有发布', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 740 });
+  await open(page, { microRos: true, multi: true, status: integratedStatus });
+  await view(page, 'manage');
+  await page.click('#rb-protocol summary');
+  await page.fill('#rb-namespace', '/car');
+  await page.click('#rb-template');
+  const batch = (kind: string) => page.locator('#rb-diff [data-batch=' + kind + ']');
+  const rows = page.locator('#rb-mappings fieldset');
+  await batch('pub').click();
+  await expect(rows).toHaveCount(4);
+  await expect(rows.first().locator('[data-field=topic]')).toHaveValue('/elapsed');
+  await batch('sub').click();
+  await expect(rows).toHaveCount(8);
+  await expect(batch('pub')).toHaveCount(0);
+  await expect(page.locator('#rb-save')).toBeDisabled();
+  expect(await posts(page)).toEqual([]);
+  await page.click('#rb-check');
+  await expect(page.locator('#rb-result')).toContainText('预检通过');
+  const first = (await posts(page))[0].body;
+  expect(first.dryRun).toBe(true);
+  expect(first.ros.mappings.map((m: any) => m.hz)).toEqual([1, 20, 20, 10, 20, 1, 10, 10]);
+  await batch('undo').click();
+  await expect(rows).toHaveCount(4);
+  await expect(page.locator('#rb-save')).toBeDisabled();
+  await page.click('#rb-check');
+  await expect(page.locator('#rb-result')).toContainText('预检通过');
+  const second = (await posts(page))[1].body;
+  expect(second.dryRun).toBe(true);
+  expect(second.ros.mappings.map((m: any) => m.topic)).toEqual(
+    ['/elapsed', '/car/imu', '/car/odom_raw', '/car/scan']);
+  await page.click('#rb-save');
+  await expect(page.locator('#rb-result')).toContainText('已保存并回读');
+  await page.click('#rb-template');
+  await expect(batch('undo')).toHaveCount(0);
+  expect(await actions(page)).toEqual([]);
+});
+
+test('WEB-UX-ROBOT-137 裁剪草案不加整帧扫描，编辑或命名冲突不得覆盖', async ({ page }) => {
+  await open(page, { microRos: true, multi: true, status: {
+    ...integratedStatus, agent: { ...integratedStatus.agent, scanPublisher: false }
+  } });
+  await view(page, 'manage');
+  await page.click('#rb-protocol summary');
+  await page.click('#rb-template');
+  const rows = page.locator('#rb-mappings fieldset');
+  const init = page.locator('#rb-diff [data-batch=pub]');
+  await init.click();
+  await expect(rows).toHaveCount(3);
+  await expect(rows.last().locator('[data-field=topic]')).toHaveValue('/odom_raw');
+  await rows.last().locator('[data-field=topic]').fill('/other/odom_raw');
+  await expect(page.locator('[data-batch=undo]')).toHaveCount(0);
+  await rows.nth(1).locator('button').click();
+  await expect(init).toHaveCount(0);
+  await expect(rows.last().locator('[data-field=topic]')).toHaveValue('/other/odom_raw');
   expect(await posts(page)).toEqual([]);
 });

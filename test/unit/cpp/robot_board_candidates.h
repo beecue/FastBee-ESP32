@@ -126,7 +126,12 @@ int main(int argc, char** argv) {
     if (mode == "resources") { c.ledcNeeded = 10; why = "YB_DRIVER_RESOURCES"; }
     if (mode == "gate") { c.deadlineObserved = false; why = "YB_INTERLOCK_REQUIRED"; }
     if (mode == "calibration") { c.calibrationReview = 0; why = "YB_CALIBRATION_REQUIRED"; }
+#if FASTBEE_LOCAL_ROBOT_BSP
+    supplied = &board;
+    assert(!registerStartupRobotBoard() && assembled == 1);
+#else
     assert(stageRobotBoard(board) && !registerStartupRobotBoard());
+#endif
     assert(!registered && !counters && !stageRobotBoard(board));
     JsonDocument status;
     robotBoardStatus(status.to<JsonObject>());

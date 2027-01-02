@@ -45,9 +45,13 @@ class RobotBoardTests(unittest.TestCase):
                                 encoding="utf-8", errors="replace")
         if result.returncode:
             raise AssertionError(result.stdout + result.stderr)
+        cls.factory = cls.exe.with_name("local-" + cls.exe.name)
+        command.insert(1, "-DFASTBEE_LOCAL_ROBOT_BSP=1")
+        command[-1] = str(cls.factory)
+        subprocess.run(command, cwd=ROOT, check=True, timeout=120)
 
-    def run_case(self, name):
-        result = subprocess.run([str(self.exe), name], cwd=ROOT, capture_output=True, timeout=10,
+    def run_case(self, name, binary=None):
+        result = subprocess.run([str(binary or self.exe), name], cwd=ROOT, capture_output=True, timeout=10,
                                 text=True, encoding="utf-8", errors="replace")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
@@ -61,6 +65,12 @@ class RobotBoardTests(unittest.TestCase):
 
     def test_battery_cutoff(self):
         self.run_case("battery")
+
+    def test_compiled_board_factory(self):
+        for name in ("full", "pid", "sensors", "counter", "preloaded", "null", "recursive",
+                     "capacity", "identity", "quarantine", "relabel", "missing", "partial"):
+            with self.subTest(name=name):
+                self.run_case(name, self.factory)
 
 
 if __name__ == "__main__":

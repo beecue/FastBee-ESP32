@@ -39,7 +39,7 @@ function trimmed(chassis, microRos) {
     assert.equal(config.includes("'connect'"), microRos);
     assert.equal(config.includes('/api/robot/axes'), chassis);
     assert.equal(config.includes('robotBoard'), chassis);
-    assert.doesNotMatch(config, /mapping-budget|choices\.cmd_vel|servo_s1 =|cache\\\./);
+    assert.doesNotMatch(config, /mapping-budget|choices\.cmd_vel|servo_s1 =|cache\\\.|dataset\.batch/);
     assert.doesNotMatch(code + config + page, /(?:localStorage|sessionStorage|WebSocket|sendBeacon|innerHTML|eval\()/);
     if (!microRos) assert.doesNotMatch(code + page, /microRos|Agent|rosEnabled|\/cmd_vel|Float32/);
     if (!microRos) assert.doesNotMatch(config, /microRos|rosEnabled|\/cmd_vel|Float32|robotProtocol/);

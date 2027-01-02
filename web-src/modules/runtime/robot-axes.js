@@ -479,7 +479,7 @@
             ['imu', 'Imu'], ['base', 'Odometry'], ['scan', 'LaserScan'],
             ['cmd_vel', 'Twist'], ['beep', 'UInt16'], ['servo_s1', 'Int32'], ['servo_s2', 'Int32']
         ];
-        let previous;
+        let previous, undo;
         function compare() {
             if (!expanded) {
                 output(box, '· 亚博模板仅供对照，本机未开放以下类型和订阅');
@@ -492,6 +492,49 @@
             if (signature === previous) return;
             previous = signature;
             output(box, '对照当前草案。添加只修改本页，订阅仍需现场授权。');
+            /* ext:microRos:end */
+            /* ext:robotMulti:start */
+            if (multi() && policy && !el('form').disabled) {
+                const action = (label, kind, run) => {
+                    const b = add(box, 'button', label);
+                    b.dataset.batch = kind;
+                    b.type = 'button';
+                    b.onclick = () => {
+                        if (!b.isConnected || !editable(s) || s.view !== 'manage' || el('form').disabled ||
+                            !multi() || !plan() || JSON.stringify([draftRows(), el('namespace').value,
+                                plan().choices, false]) !== signature) return;
+                        run();
+                        changed(s);
+                    };
+                };
+                // Append one direction at a time. No inferred outputs, no
+                // replacement of existing bindings and no automatic save.
+                for (const direction of ['pub', 'sub']) {
+                    const extra = [];
+                    let conflict = false;
+                    template.forEach(([source, type], i) => {
+                        if ((i < 3 ? 'pub' : 'sub') !== direction || !policy.choices[source]) return;
+                        const name = topic(source);
+                        const found = draft.find(m => m.source === source || m.topic === name);
+                        if (found) conflict ||= found.source !== source || found.topic !== name;
+                        else extra.push({source, direction, topic: name, type,
+                            hz: source === 'beep' ? 1 : policy.choices[source][1]});
+                    });
+                    const space = el('namespace').value.trim();
+                    if (conflict || !extra.length || space !== '/' && !path.test(space) ||
+                        policy.error([...draft, ...extra])) continue;
+                    action((direction === 'pub' ? '发布' : '订阅') + ' · ' + '填入草案', direction, () => {
+                        extra.forEach(mapping);
+                        undo = {size: draft.length, after: JSON.stringify(draftRows())};
+                    });
+                }
+                if (undo && JSON.stringify(draft) === undo.after) action('撤销', 'undo', () => {
+                    while (list.childElementCount > undo.size) list.lastElementChild.remove();
+                    undo = null;
+                });
+            }
+            /* ext:robotMulti:end */
+            /* ext:microRos:start */
             const table = add(box, 'dl');
             rows(table, template.map(([source, type], i) => {
                 const direction = i < 3 ? 'pub' : 'sub';
@@ -558,6 +601,7 @@
             maxBytes: () => expanded && multi() ? 3072 : 2048,
             fill({ros}) {
                 if (!s.caps.microRos) return;
+                previous = undo = null;
                 if (!Array.isArray(ros?.mappings) || !plan() || plan().error(ros.mappings) ||
                     ros.mappings.some(m => Object.keys(m).length !== 5))
                     throw {reason: '映射超出本机能力'};

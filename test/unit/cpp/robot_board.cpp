@@ -20,6 +20,11 @@ unsigned registered = 0;
 unsigned counters = 0;
 bool packOk = true, duplicateSensor = false;
 RobotBoardIdentity observed;
+#if FASTBEE_LOCAL_ROBOT_BSP
+const RobotBoardProfile* supplied = nullptr;
+unsigned assembled = 0;
+bool recursive = false;
+#endif
 struct Counter final : DriveCounterBackend {
     bool open(const DrivePcntConfig&) override { assert(false); return false; }
     bool read(uint32_t&) override { assert(false); return false; }
@@ -56,6 +61,13 @@ const BoardProfile& getCompiledBoardProfile() {
     return s3;
 }
 namespace Robot {
+#if FASTBEE_LOCAL_ROBOT_BSP
+const RobotBoardProfile* localRobotBoardProfile() {
+    ++assembled;
+    if (recursive) assert(!registerStartupRobotBoard());
+    return supplied;
+}
+#endif
 const char* bindRobotAxis(const RobotAxisBoard& b, RobotAxisAuthority&) {
     assert(b.kind == RobotAxisKind::Counter);
     ++counters;
@@ -169,8 +181,14 @@ int main(int argc, char** argv) {
     if (mode == "terminals") ++observed.wiringReview;
     if (mode == "width") observed.psramLines = 4;
     if (mode == "partial") duplicateSensor = true;
+#if FASTBEE_LOCAL_ROBOT_BSP
+    supplied = mode == "null" ? nullptr : &profile;
+    recursive = mode == "recursive";
+    if (mode == "preloaded") assert(stageRobotBoard(profile));
+#else
     if (mode != "none") assert(stageRobotBoard(profile));
     if (mode == "duplicate") assert(!stageRobotBoard(profile));
+#endif
     const bool ready = mode == "full" || mode == "pid" || mode == "sensors" || passive;
     assert(registerStartupRobotBoard() == (ready || mode == "none"));
     assert(!stageRobotBoard(profile) && !registerStartupRobotBoard() && gate.arms == 0);
@@ -191,5 +209,23 @@ int main(int argc, char** argv) {
     const unsigned expected = mode == "full" ? 125 : mode == "pid" ? 90 :
                               (mode == "sensors" || passive) ? 88 : mode == "partial" ? 13 : 0;
     assert(registered == expected);
+#if FASTBEE_LOCAL_ROBOT_BSP
+    assert(assembled == unsigned(mode != "preloaded"));
+    if (mode == "null") assert(board["reason"] == "BOARD_UNVERIFIED");
+    if (mode == "recursive" || mode == "preloaded") assert(board["reason"] == "BOARD_CONFLICT");
+    if (mode == "full") {
+        assert(profile.motionSafety == &gate && !gate.arms && gate.state.inhibited);
+        MotionPower power(*profile.motionSafety, group.interlockId, 7, 20000, 15000);
+        const OrdinaryControl::Permit permit{{OrdinaryControl::Source::Http, 42}, 36, 1};
+        assert(power.arm(permit, testMicros + 10000) && power.current());
+        assert(power.stop() && !gate.state.armed && gate.state.inhibited);
+        assert(power.arm(permit, testMicros + 10000));
+        packOk = false;
+        assert(!power.arm(permit, testMicros + 10000));
+        assert(!power.current() && !gate.state.armed && gate.state.inhibited);
+        packOk = true;
+        assert(!power.current() && gate.arms == 2 && gate.trips == 1);
+    }
+#endif
 }
 #endif
