@@ -1,5 +1,7 @@
 # ESP32-S3 的 micro-ROS 开发包与接入
 
+[FastBee-Robot 隔离联测](#r58-link)
+
 整车多话题、控制权限和观测回放见[第 8 节](#robot-kit)。
 
 本专项对应[机器人计划第 7 节](micro-ros-robot-peripherals-plan-20261231.md#ros)。通用产品默认不编入 micro-ROS。第 1 至 5 节说明 S3-F16R8 控制台定制包，第 6 节说明独立的 S3 4 MiB 串口固件，第 7 节说明 4 MiB Web 控制版。各目标单独准备依赖并核验，禁止互换。主机隔离回环结果见 5.2，板端 Agent 联调、USB/UART 隔离和硬件仍待验证。
@@ -215,3 +217,42 @@ python -B scripts/robot-validation/robot_observations.py recording.json --sha256
 ```
 
 首条在已加载 Jazzy 的环境运行，仅序列化和反序列化。第二条使用本地记录的实际 SHA-256 校验有界 JSON。结构见[两类记录样例及反例](../test/unit/test_robot_observations.py)。`scope` 固定身份与发布者，`samples` 中每条保留话题、类型、域、GID、时钟、当前时间、到达单调时间及消息正文。输入异常或时钟回退须结束本次回放。输出的频率与最大间隔供离线诊断，不能用于板卡放行或连续稳定性判定。
+
+<a id="r58-link"></a>
+
+## 9. FastBee-Robot 与板端的隔离联测
+
+FastBee-Robot 的 `fastbee_robot_microros` 负责只读观测，`fastbee_robot_command_link` 提供独立授权通道与 Jazzy 发布器。两个包都不随仿真自动启动。观测包不发布指令，控制包不订阅导航速度、回放、浏览器或 MCP 请求。当前范围限 Linux 隔离网络和临时命名空间，不包含真实电机驱动。
+
+### 9.1 授权与消息怎样对应
+
+1. 受信监督端为一次本地许可固定审核号、连接代次、许可号、板端单调时钟、速度及舵机限位。客户端使用匿名 Unix 套接字对，核实创建进程 PID 和 UID。文件描述符须保持私有。进程身份、发现图和话题名称各自都不能代替独立的设备授权。
+2. `Broker.supervise()` 监视请求、断开和空闲退出。每次请求只允许一个在途命令。板端授权记录为网络字节序 `!4sBBHIIIIQQdd`，56 B 头部加 1～63 B 绝对话题。只接受 Twist、S1、S2、短鸣四种操作码。序号在四路间递增，许可最长 30 秒。
+3. 板级适配实现 [RobotRosInterlock](../include/robot/RobotRosLink.h) 的实时观察与独立停机。常驻 `RobotRosInbox` 接入 [RobotRosGateway](../include/robot/RobotRosGateway.h)，由可信板档交给 `RobotBoardProfile.ros` 对应的授权接口。只有经认证且独占的外部通道才能调用 `reserveVerified`。拒绝覆盖未消费的记录。没有可信板档就保持未绑定，不得从 Web、配置 JSON、普通 ROS 消息或仿真时间构造硬件许可。
+4. 预留成功才返回 RDY1。发布前再次核对端点、套接字和 45 ms 截止。独立订阅者收到标准消息后，网关校验映射、值、时效、代次和序号。断链或失败必须触发独立禁能，旧许可和旧记录不得重新使用。预留成功、已发布、网关受理及实际动作分别取证。
+5. 真实板级传输仍需认证、独占、时钟和断能回读。记录没有自带签名，测试中的进程间管道、合成许可和固定时间值都不能作为实车的信任来源。硬件档案不得注册测试替身。
+
+### 9.2 离线复验
+
+在 Ubuntu 24.04 的 Jazzy 环境中，从 FastBee-Robot 根目录运行。设置 `ESP32_ROOT` 指向固件检出，`FASTBEE_TEST_ARDUINOJSON_INCLUDE` 指向已安装的 ArduinoJson 头文件目录。先按各仓要求固定输入并取得共享锁。下列命令不启动完整 Gazebo 世界或访问任何串口。
+
+```bash
+set -eo pipefail
+source /opt/ros/jazzy/setup.bash
+export PYTHONPATH="$PWD/src/fastbee_robot_sim:$PWD/src/fastbee_robot_microros:$PWD/src/fastbee_robot_command_link:${PYTHONPATH:-}"
+mkdir -p .runs
+export ROBOT_RUN="$(mktemp -d "$PWD/.runs/robot-link.XXXXXXXX")"
+bash deploy/isolate.sh bash -ec '
+  export TMPDIR=/dev/shm PYTEST_ADDOPTS="--capture=sys -p no:cacheprovider"
+  python3 -B -m pytest -q src/fastbee_robot_command_link/test src/fastbee_robot_microros/test
+  python3 -B "$ESP32_ROOT/test/robot-jazzy-command-link.py"
+  for mode in simulation hardware; do
+    file="$ROBOT_RUN/$mode.json"
+    python3 -B src/fastbee_robot_microros/test/isolated_probe.py "$mode" "$file"
+    sha=$(sha256sum "$file" | cut -d " " -f1)
+    python3 -B "$ESP32_ROOT/scripts/robot-validation/robot_observations.py" "$file" --sha256 "$sha"
+  done
+'
+```
+
+[控制探针](../test/robot-jazzy-command-link.py) 通过 [C++ 交互进程](../test/unit/cpp/robot_ros_interactive.cpp) 在同一进程生命周期内预留、消费和撤权，覆盖值不符、跨话题重放、重复发布者及有未消费记录时退出。两类观测均为合成消息，覆盖 IMU、里程计和 360 点扫描。硬件格式使用顺时针负角步，要求里程计坐标系为 `odom` 和 `base_link`。部分 Jazzy 版本只能从发现图取得发布者 GID，观测端验证唯一发布者与持续一致性，不将其视为逐包身份认证。
