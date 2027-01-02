@@ -48,6 +48,33 @@ public:
     bool exhausted() const { return registration_.exhausted(); }
 #if FASTBEE_JC_V3_GB
     bool authenticationFailed() const { return authenticationFailed_; }
+    // Only the owner doing an orderly shutdown may retain the SIP socket.
+    // Reuse the single client transaction and never renew a lease while closing.
+    template<class Send>
+    bool beginUnregister(uint32_t now, Send&& send) {
+        clear();
+        deferred_.erase();
+        queryCall_.reset();
+        confirmed_ = false;
+        job_ = registration_.poll(now, false, true);
+        started_ = now;
+        challenged_ = false;
+        return unregisterPending() && issue(now, {}, send);
+    }
+    bool unregisterPending() const { return job_.request == Request::Unregister; }
+    bool unregisterConfirmed() const { return confirmed_; }
+    bool unregisterExpired(uint32_t now) const { return now - started_ >= 1500; }
+    void abortUnregister() { if (unregisterPending()) clear(); }
+
+    template<class Send>
+    void retryUnregister(uint32_t now, Send&& send) {
+        if (unregisterPending() && now - last_ >= interval_) {
+            last_ = now;
+            interval_ *= 2;
+            if (!send(wire_.view())) clear();
+        }
+    }
+
     template<class Send>
     void idle(uint32_t now, const Messages::Channel& channel, Send&& send) {
         if (deferred_.view().empty() || queryPending_ || job_.request != Request::None) return;
@@ -165,7 +192,7 @@ public:
             (res.toTag.empty() && !(javaMode() && res.to == sent.to)) ||
             res.to.substr(0, res.to.find(';')) != sent.to) return;
         if (queryPending_) { clear(); return; }
-        const bool reg = job_.request == Request::Register;
+        const bool reg = job_.request == Request::Register || job_.request == Request::Unregister;
         if (reg && res.status == 401 && !challenged_ && Sip::same(res.challenge.substr(0, 7), "Digest ")) {
             const auto value = sign(res.challenge, sent.method, sent.uri, p_.device);
             const Text auth = value;
@@ -179,6 +206,12 @@ public:
             return;
         }
 #if FASTBEE_JC_V3_GB
+        if (unregisterPending()) {
+            // An old REGISTER success or a second challenge must not re-arm the camera.
+            confirmed_ = challenged_ && res.status == 200 && res.body.empty() && res.expires == "0";
+            clear();
+            return;
+        }
         if (reg && (res.status == 401 || res.status == 403)) {
             rejectAuth(now);
             return;
@@ -265,6 +298,7 @@ private:
     SipBuffer<DeferredBytes> deferred_;
     uint32_t deferredAt_ = 0;
     bool authenticationFailed_ = false;
+    bool confirmed_ = false;
 #endif
     Registration registration_;
     Registration::Work job_{Request::None, 0};

@@ -2,10 +2,12 @@
 import argparse
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 
 import camera_bsp
+import compare
 import entry
 import lvgl_desktop
 import jc1060_host as host
@@ -20,6 +22,10 @@ from build import _environment, job_limit
 
 ROOT = entry.ROOT
 MODE = ROOT / "vendor/jc1060-ov02c10"
+# Main component only. Host tests and the Web feature profile also call
+# options(), so keep architecture-specific switches out of those definitions.
+APP_CODEGEN = ("-msave-restore", "-malign-data=natural", "-mstrict-align")
+APP_LTO = ("-flto=2", "-fuse-linker-plugin", "-Werror=lto-type-mismatch")
 SETTINGS = {
     **jc.settings(302),
     # OEM V3.8 boots with 256 KiB of L2 already occupying low HP SRAM.
@@ -73,6 +79,14 @@ def inputs(libraries):
     return {**jc.inputs(ROOT, libraries), **{p.relative_to(ROOT).as_posix(): entry.sha(p) for p in fixed}}
 
 
+def use_lto(path):
+    # Keep the board entry points, media, screen and vendor libraries in
+    # separate objects. The final ELF checks rely on their public boundaries.
+    return (path.parent in (ROOT / "src/core", ROOT / "src/network", ROOT / "src/network/handlers",
+                            ROOT / "src/protocols", ROOT / "src/systems", ROOT / "src/utils")
+            and path.suffix == ".cpp" and not path.name.startswith(("Jc", "Voice")))
+
+
 def prepare(work, tools, libraries, flags, lvgl=None):
     includes = [ROOT / "include", ROOT / "src", *app.library_headers(
         libraries, entry.read(entry.HERE / "libraries.json")["common"])]
@@ -88,12 +102,23 @@ def prepare(work, tools, libraries, flags, lvgl=None):
     shutil.copyfile(tools["constraints"], work / "tools/espidf.constraints.v5.5.txt")
     shutil.copyfile(jc.LOCK, work / "dependencies.lock")
     defaults = "".join(f"CONFIG_{key}={value}\n" for key, value in SETTINGS.items())
-    app.prepare_project(work, tools, [*includes, MODE], units, defaults, flags, jc.BOARD, elf=True)
+    app.prepare_project(work, tools, [*includes, MODE], units, defaults,
+                        [*flags, *APP_CODEGEN], jc.BOARD, elf=True)
     p4_hwcdc.stage_cdc(work)
     with (work / "components/framework-arduinoespressif32/CMakeLists.txt").open("a", encoding="utf8") as f:
         f.write("\ntarget_compile_definitions(${COMPONENT_LIB} PUBLIC ARDUINO_USB_MODE=1 ARDUINO_USB_CDC_ON_BOOT=1)\n")
     with (work / "main/CMakeLists.txt").open("a", encoding="utf8") as f:
         f.write('\nidf_build_set_property(COMPILE_OPTIONS "-g0" APPEND)\n')
+        for path in units:
+            if use_lto(path):
+                f.write(f'set_property(SOURCE "{path.as_posix()}" APPEND PROPERTY COMPILE_OPTIONS '
+                        + " ".join(APP_LTO) + ")\n")
+    with (work / "CMakeLists.txt").open("a", encoding="utf8") as f:
+        f.write("\nget_target_property(jc_link fastbee_p4_objects.elf LINK_OPTIONS)\n"
+                "list(REMOVE_ITEM jc_link -fno-lto)\n"
+                'set_property(TARGET fastbee_p4_objects.elf PROPERTY LINK_OPTIONS "${jc_link}")\n'
+                "target_link_options(fastbee_p4_objects.elf PRIVATE -Os --param=lto-partitions=8 "
+                + " ".join((*APP_LTO, *APP_CODEGEN)) + ")\n")
     (work / "partitions.csv").write_text(p4_firmware.partition_csv(slot.PARTS), encoding="ascii")
     dsi = jc_dsi_patch.stage(work, tools["idf"])
     expected = {**slot.stage(work, tools["idf"]), **host.stage(work),
@@ -115,6 +140,24 @@ def verify_cdc(work, database):
         raise ValueError("Expected the guarded V3 HWCDC component")
 
 
+def verify_codegen(options):
+    compare.check_shared_spills(options)
+    compare.check_alignment(options)
+    if [x for x in options if x.startswith("-O")] != ["-Os"]:
+        raise ValueError("Expected size optimization for JC V3")
+
+
+def verify_spill_helpers(symbols):
+    # An IRAM function can call libgcc while external memory is inaccessible.
+    # IDF's noflash mapping must include every save/restore entry point.
+    bounds = {key: int(addr, 16) for addr, key in re.findall(
+        r"(?m)^([0-9a-fA-F]+) \w _iram_text_(start|end)$", symbols)}
+    helpers = re.findall(r"(?m)^([0-9a-fA-F]+) \w __riscv_(save|restore)_\d+$", symbols)
+    if (set(bounds) != {"start", "end"} or {kind for _, kind in helpers} != {"save", "restore"} or
+            any(not bounds["start"] <= int(addr, 16) < bounds["end"] for addr, _ in helpers)):
+        raise ValueError("Expected RISC-V save and restore helpers in IRAM")
+
+
 def build(work, tools, plan, flags):
     build_dir = Path(plan["build_dir"])
     if build_dir.resolve() != build_dir or build_dir.name != work.name + "-build":
@@ -130,6 +173,7 @@ def build(work, tools, plan, flags):
     settings = (work / "sdkconfig").read_text(encoding="utf8").splitlines()
     camera_bsp.require_config(settings, {
         **jc.BOARD, **SETTINGS, **jc.RESOLVED, **app.ELF_TLS, "MBEDTLS_CERTIFICATE_BUNDLE": "y",
+        "COMPILER_CXX_EXCEPTIONS": "y", "COMPILER_CXX_RTTI": "y",
         "CACHE_L2_CACHE_SIZE": "0x40000", "MMU_PAGE_SIZE": "0x10000",
         "SPIRAM_FETCH_INSTRUCTIONS": "y", "SPIRAM_RODATA": "y", "SPIRAM_FLASH_LOAD_TO_PSRAM": "y",
     })
@@ -148,11 +192,15 @@ def build(work, tools, plan, flags):
              "PeripheralManagerPersistence.cpp", "PeripheralManagerValidation.cpp", "PeripheralResourcePlanner.cpp",
              "JcGbService.cpp", "FeatureRouteHandler.cpp", "PeripheralManager.cpp", "AudioService.cpp", "VoiceDeviceClient.cpp", "board_check.cpp"}
     targets = {}
-    required = {*flags, "-DARDUINO_USB_MODE=1", "-DARDUINO_USB_CDC_ON_BOOT=1", "-Os"}
+    required = {*flags, "-DARDUINO_USB_MODE=1", "-DARDUINO_USB_CDC_ON_BOOT=1"}
     for row in database:
         path = Path(row["file"]).resolve()
         if path in units:
-            if not required.issubset(row["command"].split()):
+            args = row["command"].split()
+            verify_codegen(args)
+            if use_lto(path) != set(APP_LTO).issubset(args) or (use_lto(path) and "-fno-lto" in args):
+                raise ValueError("Unexpected JC V3 LTO selection for " + path.name)
+            if not required.issubset(args):
                 raise ValueError("Incorrect options for " + path.name)
             if path.name in early:
                 targets[path.name] = Path(row["output"]).as_posix()
@@ -160,7 +208,10 @@ def build(work, tools, plan, flags):
             targets["partition.c"] = Path(row["output"]).as_posix()
     if set(targets) != early | {"partition.c"}:
         raise ValueError("Incomplete JC component inventory")
-    probe_p4_atomic.verify(tools, build_dir / "toolchain/cxxflags", env, "-Os")
+    probe_flags = work / "atomic.rsp"
+    probe_flags.write_bytes((build_dir / "toolchain/cxxflags").read_bytes() + b"\n" +
+                            " ".join(APP_CODEGEN).encode("ascii") + b"\n")
+    probe_p4_atomic.verify(tools, probe_flags, env, "-Os")
     effective = {**plan["expected"], **plan["dsi"], **{name: entry.sha(work / name) for name in
                  ("sdkconfig", "dependencies.lock")}}
     generated = {name: entry.sha(build_dir / name) for name in ("build.ninja", "compile_commands.json")}
@@ -172,6 +223,7 @@ def build(work, tools, plan, flags):
     effective.update({"build/" + name: value for name, value in generated.items()})
     jc_dsi_patch.verify(work, tools["idf"], plan["dsi"], build_dir=build_dir)
     symbols = app.verify_elf(tools, work, env, build_dir=build_dir)
+    verify_spill_helpers(symbols)
     jc.check_symbols(symbols, True, True, native_gb=True)
     for name in ("esp_cam_new_csi_ctlr", "esp_isp_new_processor", "JcStill",
                  "VoiceDeviceClient", "VoiceHttpsChannel", "_binary_x509_crt_bundle_start"):
@@ -201,7 +253,8 @@ def main():
     out = entry.local(ROOT / "artifacts/jc1060" / entry.stamp())
     out.mkdir(parents=True)
     entry.save(out / "inputs.json", before)
-    entry.save(out / "flags.json", dict(environment=jc.ENVIRONMENT, buildFlags=flags))
+    entry.save(out / "flags.json", dict(environment=jc.ENVIRONMENT, buildFlags=flags,
+                                        appCodegen=APP_CODEGEN, appLto=APP_LTO))
     if args.resume:
         work = entry.local(args.resume.resolve())
         if work.parent != ROOT / "tmp" or not work.name.startswith("fastbee-jv3-"):

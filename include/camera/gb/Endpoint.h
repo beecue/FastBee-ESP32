@@ -68,6 +68,7 @@ public:
     bool start(uint32_t now, uint64_t generation, uint32_t lease, uint32_t heartbeat,
                uint32_t bootRandom) {
 #if FASTBEE_JC_V3_GB
+        if (registrar_.unregisterPending()) return false;
         if (p_.javaUdp && (p_.auth.mode != Digest::Mode::LegacyMd5 || p_.auth.realm != p_.domain ||
             p_.domain.size() != 10 || p_.domain.find_first_not_of("0123456789") != Text::npos ||
             !Messages::validJavaName(p_.name))) return false;
@@ -102,6 +103,13 @@ public:
     }
 
     void stop(uint32_t now, bool sameNetwork) {
+#if FASTBEE_JC_V3_GB
+        if (registrar_.unregisterPending()) {
+            registrar_.abortUnregister();
+            sip_.stop();
+            clearInput();
+        }
+#endif
         if (!generation_) return;
         lastTick_ = now;
         generation_ = 0;
@@ -112,6 +120,43 @@ public:
         sip_.stop();
         clearInput();
     }
+
+#if FASTBEE_JC_V3_GB
+    enum class Logout { Pending, Confirmed, Failed };
+
+    // Cut capture and RTP first. A valid network lease allows only the
+    // authenticated Expires: 0 exchange on the original connected socket.
+    bool beginUnregister(uint32_t now, bool sameNetwork) {
+        if (!sameNetwork || !peerCurrent() || !registered(now)) {
+            stop(now, false);
+            return false;
+        }
+        generation_ = 0;
+        lastTick_ = now;
+        expireDialog(now);
+        clearInput();
+        if (registrar_.beginUnregister(now, sender())) return true;
+        sip_.stop();
+        return false;
+    }
+
+    template<class Crypto>
+    Logout pollUnregister(uint32_t now, bool peerAllowed, Text password, Crypto& crypto) {
+        if (!registrar_.unregisterPending()) return Logout::Failed;
+        if (!peerAllowed || !peerCurrent() || registrar_.unregisterExpired(now)) {
+            stop(now, false);
+            return Logout::Failed;
+        }
+        const auto packet = sip_.read(input_);
+        if (peerCurrent() && packet.substr(0, 8) == "SIP/2.0 ")
+            registrar_.receiveDigest(packet, now, digest_, p_.auth, password, crypto, sender());
+        if (!packet.empty()) clearInput();
+        registrar_.retryUnregister(now, sender());
+        if (registrar_.unregisterPending()) return Logout::Pending;
+        sip_.stop();
+        return registrar_.unregisterConfirmed() ? Logout::Confirmed : Logout::Failed;
+    }
+#endif
 
     // A generation of zero means offline. Source filtering on UDP is not
     // sufficient authorization. Re-evaluate policy for every call and frame.

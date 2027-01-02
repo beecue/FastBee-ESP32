@@ -387,12 +387,13 @@ static void nativeChecks(Service& service, Driver& driver, bool java) {
         return packet;
     };
     unsigned renewals = 0, beats = 0;
+    auto challenge = [&](const string& nonce) {
+        return reply("401 Unauthorized", "WWW-Authenticate: Digest realm=\"1234567890\",nonce=\"" +
+            nonce + "\",algorithm=MD5" + (java ? ",opaque=\"\",stale=FALSE\r\n" : ",qop=\"auth\"\r\n"));
+    };
     auto login = [&] {
         assert(wire.find("REGISTER ") == 0);
-        const string challenge = "WWW-Authenticate: Digest realm=\"1234567890\",nonce=\"n" +
-            std::to_string(++renewals) + "\",algorithm=MD5" +
-            (java ? ",opaque=\"\",stale=FALSE\r\n" : ",qop=\"auth\"\r\n");
-        poll(reply("401 Unauthorized", challenge));
+        poll(challenge("n" + std::to_string(++renewals)));
         assert(wire.find("Authorization: Digest ") != string::npos);
         poll(reply("200 OK", "Expires: 60\r\n"));
         assert(ep.registered(now) && !ep.authenticationFailed());
@@ -461,6 +462,15 @@ static void nativeChecks(Service& service, Driver& driver, bool java) {
     const auto second = begin("second");
     poll(bye);
     assert(ep.session() > session && wire.find("SIP/2.0 200 ") == 0);
+    // A peer can deliver BYE for an older, uncached dialog after the new
+    // stream has already sent data. Reject it without touching this session.
+    const auto live = ep.session();
+    assert(ep.pump(1, true, 1806 * 90000ULL, [&] { return now; }));
+    const auto beforeLate = ScriptSocket::packets;
+    poll(play("BYE", "obsolete", first));
+    assert(wire.find("SIP/2.0 481 ") == 0 && ep.streaming() && ep.session() == live);
+    assert(ep.pump(1, true, 1807 * 90000ULL, [&] { return now; }));
+    assert(ScriptSocket::packets > beforeLate && ScriptSocket::sockets == 2);
     now += 5000;
     poll();
     assert(wire.find("<CmdType>Keepalive") != string::npos);
@@ -501,6 +511,75 @@ static void nativeChecks(Service& service, Driver& driver, bool java) {
     ep.stop(now, false);
     assert(!ScriptSocket::sockets);
     ScriptSocket::packets = 0;
+
+    // Graceful shutdown must release the camera immediately. Only the SIP
+    // socket survives, for a bounded, authenticated Expires: 0 exchange.
+    using Logout = Terminal::Logout;
+    auto leave = [&](bool streaming = false) {
+        assert(ep.start(now, 1, 60, 5, 100 + renewals));
+        poll();
+        login();
+        if (streaming) begin("logout");
+        wire.clear();
+        assert(ep.beginUnregister(now, true));
+        assert(!ep.running() && !ep.registered(now) && !ep.streaming() && !ep.session());
+        assert(ScriptSocket::sockets == 1 && wire.find("REGISTER ") == 0);
+        assert(wire.find("Expires: 0\r\n") != string::npos && wire.find("Authorization:") == string::npos);
+    };
+    auto logoutPoll = [&](const string& packet = "", bool allowed = true, Sip::Text password = "fixture") {
+        ScriptSocket::incoming = packet;
+        wire.clear();
+        const auto result = ep.pollUnregister(now, allowed, password, crypto);
+        assert(!ep.running() && !ep.streaming() && !ScriptSocket::packets);
+        assert(ScriptSocket::sockets == (result == Logout::Pending ? 1U : 0U));
+        return result;
+    };
+    auto authorizeLogout = [&] {
+        const string plain = wire;
+        assert(logoutPoll(challenge("end" + std::to_string(renewals))) == Logout::Pending);
+        Sip firstRequest, signedRequest;
+        assert(firstRequest.parse(plain) && signedRequest.parse(wire));
+        assert(signedRequest.method == "REGISTER" && signedRequest.expires == "0" &&
+               signedRequest.call == firstRequest.call && signedRequest.sequence > firstRequest.sequence &&
+               signedRequest.branch != firstRequest.branch && wire.find("Authorization: Digest ") != string::npos);
+    };
+    now = UINT32_MAX - 255;
+    leave(true);
+    assert(driver.trace == "CEec" && !ep.pump(1, true, 0, [&] { return now; }));
+    driver.trace.clear();
+    const string initial = wire;
+    now += 499;
+    assert(logoutPoll() == Logout::Pending && wire.empty());
+    ++now;
+    assert(logoutPoll() == Logout::Pending && wire == initial);
+    const string stale = reply("200 OK", "Expires: 0\r\n");
+    authorizeLogout();
+    const string confirmed = reply("200 OK", "Expires: 0\r\n");
+    assert(logoutPoll(stale) == Logout::Pending && wire.empty());
+    assert(logoutPoll(confirmed) == Logout::Confirmed && wire.empty());
+
+    leave();
+    assert(logoutPoll(reply("200 OK", "Expires: 0\r\n")) == Logout::Failed);
+    leave();
+    authorizeLogout();
+    assert(logoutPoll(reply("200 OK", "Expires: 60\r\n")) == Logout::Failed);
+    leave();
+    authorizeLogout();
+    assert(logoutPoll(reply("403 Forbidden")) == Logout::Failed);
+    leave();
+    assert(logoutPoll(challenge("no-password"), true, {}) == Logout::Failed && wire.empty());
+    leave();
+    assert(logoutPoll(challenge("revoked"), false) == Logout::Failed && wire.empty());
+    leave();
+    assert(!ep.start(now, 2, 60, 5, 777));
+    ep.stop(now, false);
+    assert(!ScriptSocket::sockets && logoutPoll() == Logout::Failed);
+    now = UINT32_MAX - 1000;
+    leave();
+    now += 1499;
+    assert(logoutPoll() == Logout::Pending);
+    ++now;
+    assert(logoutPoll() == Logout::Failed && wire.empty());
 
     JcRtpPacing pacing;
     now = UINT32_MAX - 2;

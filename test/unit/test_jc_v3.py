@@ -441,6 +441,39 @@ int main() {
             with self.assertRaises(ValueError):
                 slot.boot_layout(bad)
 
+    def test_jc_size_flags_are_private_and_unambiguous(self):
+        ini = (ROOT / "platformio.ini").read_text(encoding="utf-8-sig")
+        for flags in (firmware.options(ini), firmware.jc.options(ini, True, True)):
+            self.assertFalse(set(flags).intersection(firmware.APP_CODEGEN))
+        args = ["-Os", *firmware.APP_CODEGEN]
+        firmware.verify_codegen(args)
+        for flag in args:
+            with self.subTest(missing=flag), self.assertRaises(ValueError):
+                firmware.verify_codegen([x for x in args if x != flag])
+        for flag in ("-O2", "-mno-save-restore", "-mno-strict-align", "-malign-data=xlen"):
+            with self.subTest(conflict=flag), self.assertRaises(ValueError):
+                firmware.verify_codegen([*args, flag])
+
+    def test_jc_lto_scope(self):
+        for name in ("core/PeripheralManager.cpp", "network/handlers/ProtocolRouteHandler.cpp",
+                     "protocols/ModbusManager.cpp"):
+            self.assertTrue(firmware.use_lto(ROOT / "src" / name))
+        for name in ("src/core/JcGbService.cpp", "src/protocols/VoiceDeviceClient.cpp", "src/main.cpp",
+                     "src/screen/ScreenRuntime.cpp", "src/core/test.c", "vendor/src/core/test.cpp"):
+            self.assertFalse(firmware.use_lto(ROOT / name))
+        self.assertIn("-Werror=lto-type-mismatch", firmware.APP_LTO)
+
+    def test_jc_shared_spills_must_remain_in_iram(self):
+        bounds = "4ff40500 A _iram_text_start\n4ff56000 A _iram_text_end\n"
+        save = "4ff40500 T __riscv_save_2\n"
+        restore = "4ff40520 T __riscv_restore_2\n"
+        firmware.verify_spill_helpers(bounds + restore + save)
+        for invalid in (save + restore, bounds + save, bounds + restore,
+                        bounds + save + restore + "48000020 T __riscv_save_0\n",
+                        bounds + save + restore.replace("4ff40520", "4ff56000")):
+            with self.subTest(symbols=invalid), self.assertRaises(ValueError):
+                firmware.verify_spill_helpers(invalid)
+
     def test_voice_is_confined_to_the_authenticated_v3_image(self):
         compiler = shutil.which("g++") or shutil.which("clang++")
         self.assertIsNotNone(compiler)

@@ -186,12 +186,13 @@ struct Session {
                     if (rejected) problem = "CAMERA_AUTH_REJECTED";
                     else if (media->failed()) problem = "CAMERA_CAPTURE_FAILED";
                     else if (!problem) problem = "CAMERA_NETWORK";
+                    // Terminal failures use the same teardown as an operator stop.
+                    if (rejected || media->failed()) break;
                     endpoint->stop(clockMs(), connected());
                     endpoint.reset();
                     since = clockMs();
                     paused = backoff;
                     if (backoff < 30000) backoff *= 2;
-                    if (rejected || media->failed()) break;
                 }
             }
             const auto id = endpoint ? endpoint->session() : 0;
@@ -218,7 +219,16 @@ struct Session {
         if (endpoint) {
             // Only the registration teardown is allowed after intent changes.
             endpoint->watchPeer(this, [](const void* ctx) { return static_cast<const Session*>(ctx)->connected(); });
-            endpoint->stop(clockMs(), connected());
+            const auto started = clockMs();
+            if (endpoint->beginUnregister(started, connected())) {
+                while (endpoint->pollUnregister(clockMs(), connected(), settings.password, crypto)
+                       == Endpoint::Logout::Pending) {
+                    media->tick(clockMs());
+                    // Leave room for worker cleanup within shutdown()'s one-second budget.
+                    if (closing.load() && uint32_t(clockMs() - started) >= 750) break;
+                    vTaskDelay(pdMS_TO_TICKS(10) + (pdMS_TO_TICKS(10) == 0));
+                }
+            }
             endpoint.reset();
         }
         media->halt(clockMs());
