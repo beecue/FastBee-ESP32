@@ -507,6 +507,10 @@ function verifyCase({ environment, expected, buildFlags, expectedRequestConcurre
         app.registerModule = (name, methods) => context.ModuleLoader.registerModule(name, methods, app);
         for (const name of moduleSequences['screen-panel']) {
             const editor = readGzipText(`js/modules/${name}.js`);
+            if (name === 'screen-panel') {
+                assert.strictEqual((editor.match(/stopJcMonitor/g) || []).length,
+                    manifest.compiledCapabilities.jcMonitor ? 2 : 0, environment + ': monitor shutdown hooks');
+            }
             if (name !== 'screen-panel-geometry') {
                 assert.strictEqual(editor.includes('robot.hold'), !!manifest.compiledCapabilities.chassis,
                     environment + ': dedicated drive card must follow chassis selection');

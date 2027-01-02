@@ -13,6 +13,13 @@
   },
   "entries": [
     {
+      "path": "docs/examples/pending/jc1060p470c/dawn.png",
+      "classification": "documentation-asset",
+      "status": "retain",
+      "owner": "firmware-maintainers",
+      "reason": "JC7 桌面示例的山湖壁纸原图，供示例说明和 scripts/generate-jc-dawn.cjs 使用"
+    },
+    {
       "path": "docs/driver-reliability/purchase.xlsx",
       "classification": "driver-test-budget",
       "status": "retain",

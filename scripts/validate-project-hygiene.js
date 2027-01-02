@@ -16,8 +16,14 @@ const REQUIRED_IGNORES = [
     '/.device-config-backups/',
     'docs/.device-config-backups/'
 ];
+// The public JC7 example is shipped as source. Its local build directory,
+// captured media, generated files and unlisted tools stay private.
+const JC_GATEWAY_SOURCES = new Set([
+    'CMakeLists.txt', 'README.md', 'endpoint.cpp', 'endpoint.h', 'java_udp.h',
+    'gateway.py', 'panel.py', 'test_edge.py', 'test_gateway.py', 'test_java_udp.cpp',
+    'test_platform.java', 'test_platform.py', 'test_platform_fixtures.py'
+].map(name => 'tools/jc-gb28181/' + name));
 const FORBIDDEN_TRACKED = [
-    /^tools\//,
     /^artifacts\//,
     /^test-results\//,
     /^test\/browser\/reports\//,
@@ -184,7 +190,8 @@ function readFactoryAPPassword(root = ROOT) {
 
 function validateForbiddenTracked(files, issues) {
     files.forEach((file) => {
-        if (FORBIDDEN_TRACKED.some((pattern) => pattern.test(file))) {
+        if ((file.startsWith('tools/') && !JC_GATEWAY_SOURCES.has(file)) ||
+            FORBIDDEN_TRACKED.some((pattern) => pattern.test(file))) {
             issues.push(`${file}: generated, private, or internal file must not be tracked`);
         }
     });

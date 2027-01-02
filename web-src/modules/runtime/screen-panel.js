@@ -1484,7 +1484,7 @@
 
         _spStopStatePolling() {
             var model = this._spEnsureModel();
-            model.stopJcMonitor?.();
+            /* jc-still:start */model.stopJcMonitor?.();/* jc-still:end */
             model.loadId = (model.loadId || 0) + 1;
             if (model.historyFrame) cancelAnimationFrame(model.historyFrame.id);
             model.historyFrame = null;
@@ -1752,7 +1752,7 @@
 
     // @device-only
     function hidePanel(event) {
-        AppState._spModel?.stopJcMonitor?.();
+        /* jc-still:start */AppState._spModel?.stopJcMonitor?.();/* jc-still:end */
         if (AppState.currentPage === 'screen-panel') AppState._spStopStatePolling();
         else if (!event) return;
         AppState._spFlushDraft();

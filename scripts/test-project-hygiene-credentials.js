@@ -94,6 +94,16 @@ secretValues.forEach((secret) => {
     assert(!issues.some((issue) => issue.includes(secret)), 'credential values must never appear in diagnostics');
 });
 
+const gatewayIssues = [];
+validateForbiddenTracked(['tools/jc-gb28181/gateway.py', 'tools/jc-gb28181/endpoint.cpp'], gatewayIssues);
+assert.deepStrictEqual(gatewayIssues, []);
+for (const file of ['tools/other/gateway.py', 'tools/jc-gb28181/build/gateway.py',
+    'tools/jc-gb28181/config.json', 'tools/jc-gb28181/test_platform.class', 'tools/jc-gb28181/capture.mp4']) {
+    const blocked = [];
+    validateForbiddenTracked([file], blocked);
+    assert.strictEqual(blocked.length, 1, file);
+}
+
 const privatePathIssues = [];
 validateForbiddenTracked([
     '.device-config-backups/latest/example/network.json',

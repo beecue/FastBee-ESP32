@@ -1,5 +1,5 @@
 {
-  "applicationUnits": 227,
+  "applicationUnits": 235,
   "audio": true,
   "buildFlags": [
     "-DFASTBEE_BOARD_JC1060P470C=1",
@@ -26,8 +26,8 @@
       ],
       "effective": {
         "board_check.cpp": "a77624157b53f6f5a854dc6020b67963e9934fdf8ae6e1d353012ed87e6358d7",
-        "build/build.ninja": "4f60fd46395c1c3a375055c49572957e7a12b353c6c0cfec692b31ce8f52e400",
-        "build/compile_commands.json": "b2711fe969bf6073a2ab0f2526d058b8a4bd57421d1f1ad7d4fbf1519a92849a",
+        "build/build.ninja": "ca1cc78bbdb7831965bcc11aba3eeab490ac7ffcb488ccc69a6356e0dcea65fb",
+        "build/compile_commands.json": "dc8307703a4ebc1ee3e30246f1a55ae8da353aff8b1afe256f9908964bc8f73e",
         "components/esp_lcd/dsi/esp_lcd_mipi_dsi_bus.c": "ec3a39d312d1fc4a862889663243317ce1e342a5caf5de914a623d1a34c1b09f",
         "components/esp_lcd/dsi/esp_lcd_panel_dpi.c": "7b99264bf0cf50157fe44fdeac8224b81a89b7e1413bb330125343c1fd752312",
         "components/esp_lcd/dsi/esp_lcd_panel_io_dbi.c": "67ab6f0f9cf4c9319f912728727e562b947cf92444e1ef4d088dc055f8251e5e",
@@ -35,22 +35,22 @@
         "components/esp_lcd/dsi/jc1060-dsi-5.5.4.inc": "143bdd8708e6686524f566816b4e7b19ee050583175a80a00e7f26b0f9678e44",
         "components/esp_lcd/dsi/mipi_dsi_priv.h": "30a2d063612661482ed981a9cf1487f59b5cf224c90ed8beea5185fead8a5c43",
         "dependencies.lock": "4397bb8875ac01a84c1fa050e901a4701a9e22af782a39eedee74a3310fcc1a8",
-        "main/CMakeLists.txt": "bfe3ec6c5643498d5d0a307059bb5c32bac0c827c56faa79da57d50b89900958",
+        "main/CMakeLists.txt": "6c0930b714366164ff52b5b8461b4711a80815a5da25966f849e370848d6869a",
         "sdkconfig": "bcfd8c115375c274970a62782104238602bf354cae65ddf2b2f43b66fff4081a",
         "sdkconfig.defaults": "004a812ce82095a13622580b15b1b2aa38b29733e869375f89f9e60a8cb6db8f"
       },
-      "elfSha256": "7a63cf522888836303b3f4db79f96cf30bef1c7bcf9888eaa35d6354bd86f398",
-      "loadSegmentBytes": 7426178,
+      "elfSha256": "8f1d7ddff9b3e9c479c17e2e32fae3c2b0059ca32d9f56dc93caf4f806b2e8d6",
+      "loadSegmentBytes": 7426528,
       "objects": {
-        "AudioEs8311.cpp": "758bfdb55aaf5aa147030fde4fe8582d231af0a83b47bfe30d660dfc742840d1",
-        "BoardProfile.cpp": "aa2c215281c657d1be922c8a2035469d85b9ecc1abc160d7a42ca8bfc7e6b67b",
-        "Gt911TouchBackend.cpp": "38ad441cd1e772699a7356b622c7c14a6e658520f92f5861a20dd978586732a4",
-        "JcDisplayBackend.cpp": "385387707f8ad83fc9c49ee58a12eb81dbc1d2aae0653fe1c83fe84fad67bf50",
-        "PeripheralCatalogRoutes.cpp": "7acb46360f756ec8f95181d99035365222d0e11cd327aa2900d7ee93a8346c56",
-        "PeripheralManagerPersistence.cpp": "9403e70d5234e91e1328c8c7a9bfd4e35dcad5b1ad74bc2bdd464147160db8aa",
-        "RuntimeFeatureManager.cpp": "4f1cab60b21035450eb1e6d586201a4e2219dbd7a90146d88e92c6f36f9ff405",
-        "ScreenRuntime.cpp": "a4458ff88b89fd0a0a971f761ebdf3cdcd7276cda589734f89b948118618fee3",
-        "board_check.cpp": "ccd35f9936d058a60c739967c9ce2e60d5c673ace8c2a3d88a8c50136970ac35"
+        "AudioEs8311.cpp": "075e799d3fe0c1f16281bc8995aedf5fa756712fe8551b499f305e8065cb6ea7",
+        "BoardProfile.cpp": "c162943187c4442bb71b0204baf24af98a89cd2e2a2034e79bd416d7caccfe18",
+        "Gt911TouchBackend.cpp": "9b36a5cfec7583ef96903e7a26e71ad19b5649efbbf6ec0d6b2ec0e78a54f5ef",
+        "JcDisplayBackend.cpp": "f352ffffdc098cc8082670d840030f604f22870d57ec04aa5a044626a836c0d8",
+        "PeripheralCatalogRoutes.cpp": "724b9008c002e3b61e039fbcdc8b8dc63006cb8e95ad77c26d6668efef933625",
+        "PeripheralManagerPersistence.cpp": "a4c3497d26ff83efe06e76e888eddc30d95c1ee82f67128b387a52283532fa91",
+        "RuntimeFeatureManager.cpp": "403800e3a59a455631a96918633e612eb2f8b653afe44cb909204ab1d07a607e",
+        "ScreenRuntime.cpp": "11dba34d56dfff1f019b156386a653bdfd96966cd8ccb606e8f566d7d7981c8b",
+        "board_check.cpp": "858124f02f0a6990136e2392173568cd665a5cb79c2a898a766b1ea7017875cb"
       },
       "witness": {
         "loads": [
@@ -61,12 +61,12 @@
           ],
           [
             1073741856,
-            2912810,
+            2913068,
             5
           ],
           [
             1073741856,
-            4398000,
+            4398092,
             6
           ],
           [
@@ -88,7 +88,7 @@
         "machine": "EM_RISCV",
         "symbols": [
           {
-            "address": 1075837364,
+            "address": 1075837622,
             "kind": "STT_FUNC",
             "name": "app_main",
             "section": ".flash.text",
@@ -112,7 +112,7 @@
             "size": 794
           },
           {
-            "address": 1075703780,
+            "address": 1075704038,
             "kind": "STT_FUNC",
             "name": "esp_hosted_init",
             "section": ".flash.text",
@@ -135,8 +135,8 @@
       ],
       "effective": {
         "board_check.cpp": "a77624157b53f6f5a854dc6020b67963e9934fdf8ae6e1d353012ed87e6358d7",
-        "build/build.ninja": "eb6fd264e26ada46229fcb24fe8a59c878bd5f803e56ad128f2f3c2f29686966",
-        "build/compile_commands.json": "682fcd85f8a9d4a59642806fbcacc603be66efe8945c41f4025f07e9dceccc05",
+        "build/build.ninja": "68f0bcf12ed84462e8dee5d0dcee9e9f879fe72b258e36947d35fabc93441b30",
+        "build/compile_commands.json": "411818a226c2824c35313067a7de0d356d08084641ce6b8da7805feaa3e864b2",
         "components/esp_lcd/dsi/esp_lcd_mipi_dsi_bus.c": "ec3a39d312d1fc4a862889663243317ce1e342a5caf5de914a623d1a34c1b09f",
         "components/esp_lcd/dsi/esp_lcd_panel_dpi.c": "7b99264bf0cf50157fe44fdeac8224b81a89b7e1413bb330125343c1fd752312",
         "components/esp_lcd/dsi/esp_lcd_panel_io_dbi.c": "67ab6f0f9cf4c9319f912728727e562b947cf92444e1ef4d088dc055f8251e5e",
@@ -144,25 +144,25 @@
         "components/esp_lcd/dsi/jc1060-dsi-5.5.4.inc": "143bdd8708e6686524f566816b4e7b19ee050583175a80a00e7f26b0f9678e44",
         "components/esp_lcd/dsi/mipi_dsi_priv.h": "30a2d063612661482ed981a9cf1487f59b5cf224c90ed8beea5185fead8a5c43",
         "dependencies.lock": "4397bb8875ac01a84c1fa050e901a4701a9e22af782a39eedee74a3310fcc1a8",
-        "main/CMakeLists.txt": "bc81d223224d86f1de3ab0160c2435f7c80a513632b0a468d99372a899451bb2",
+        "main/CMakeLists.txt": "dc5b4dbb614886bd663e7ff8b790c3ae780123d3c8ccd553d0f69b95dd7331a6",
         "sdkconfig": "bcfd8c115375c274970a62782104238602bf354cae65ddf2b2f43b66fff4081a",
         "sdkconfig.defaults": "004a812ce82095a13622580b15b1b2aa38b29733e869375f89f9e60a8cb6db8f"
       },
-      "elfSha256": "7372f288e2f36ac51d57ae41d530abed0c6d9bafd3cbeb243b9ceca83a9684ea",
-      "loadSegmentBytes": 8091386,
+      "elfSha256": "828bf218b106a8d43c3d6597e428729bef03c089c6972884234d7c90a38cb7df",
+      "loadSegmentBytes": 8094924,
       "objects": {
-        "AudioEs8311.cpp": "211ef4a43a20202ad7c8af02316a962783930cd50474602c12c4bf4f87cf2a6f",
-        "BoardProfile.cpp": "aa2c215281c657d1be922c8a2035469d85b9ecc1abc160d7a42ca8bfc7e6b67b",
-        "Gt911TouchBackend.cpp": "fd81e0dfb049be35a70f543b7133aa6944c3ef0bd329294ca566199d23a3de4e",
-        "JcDisplayBackend.cpp": "b49266f6c67c381a8861c4deac16f8475a776541aba45f08937014ac2e5490ef",
-        "PeripheralCatalogRoutes.cpp": "df7e11caf29b379aed30e6d6e3f292449c0212ae1153744db8b427521b4f92e8",
-        "PeripheralManagerPersistence.cpp": "9b04d3516aea7ea38d9263f143ab8e1468d2ed602327f5168b519f99720a84cc",
-        "RuntimeFeatureManager.cpp": "ab26d58e7e1536bf8554e9c0f70ada3fc46e7bde261d2ed5ca1180f15b1fb257",
-        "ScreenRuntime.cpp": "036d9ffad949163c4cc77cc4339677e155933581b1e50e9601f432c05f4e3b20",
-        "board_check.cpp": "ccd35f9936d058a60c739967c9ce2e60d5c673ace8c2a3d88a8c50136970ac35",
-        "esp_lcd_mipi_dsi_bus.c": "25bb9cb3dc5bbc127523357d754915c877d683372a0cafcadef5a02e2cfbb4fc",
-        "esp_lcd_panel_dpi.c": "8bc6effd15a14fd8d660eb937a9a3aac19b1bd922378949b994fb5dd5ce81edc",
-        "esp_lcd_panel_io_dbi.c": "90494ba11c7f285f168d395083ec7101457b17359e95a97bec238340b310b953"
+        "AudioEs8311.cpp": "e4325582ebbdeca514e2fb374a46ebbd3434f0ac6693be23dab9a545f4b8c36e",
+        "BoardProfile.cpp": "c162943187c4442bb71b0204baf24af98a89cd2e2a2034e79bd416d7caccfe18",
+        "Gt911TouchBackend.cpp": "f38cb237cf5beca5702253830b846e80de1080e7af316b7ce47611d13f2aba21",
+        "JcDisplayBackend.cpp": "03b37affb693286a5b92f18327893d73a52b128098a9ad0607075ae3d176662b",
+        "PeripheralCatalogRoutes.cpp": "6b4c1d670c705a8f4934f1f54e1a3ef9f3b7aeed1d1616bb755c9ae92560e8e6",
+        "PeripheralManagerPersistence.cpp": "8fa0f05708cd2483c5b377e740f08ea0885f260070f55174ee4f05ed2af24a29",
+        "RuntimeFeatureManager.cpp": "296433efccdadb269d54900c26c07c821add0224ae2b30a633ed41373ebe46e9",
+        "ScreenRuntime.cpp": "6564b897c8026194d99f95b27a11e8534be05b608f148e6ca99c5ca8936fc805",
+        "board_check.cpp": "858124f02f0a6990136e2392173568cd665a5cb79c2a898a766b1ea7017875cb",
+        "esp_lcd_mipi_dsi_bus.c": "03ec61dfb79ed1eb547a9590659c2b8a372557469208cc874f2a17b1c50bc79a",
+        "esp_lcd_panel_dpi.c": "8c8d88e514ce66123d46a76681cb2a8e5a5b053c1a08e308876239bd76bf0d47",
+        "esp_lcd_panel_io_dbi.c": "08fabd756acb974923c36dd24147a2d413454ab9d8fb156da45d3690316f897a"
       },
       "witness": {
         "loads": [
@@ -173,12 +173,12 @@
           ],
           [
             1073741856,
-            3162174,
+            3164912,
             5
           ],
           [
             1073741856,
-            4810688,
+            4811488,
             6
           ],
           [
@@ -200,7 +200,7 @@
         "machine": "EM_RISCV",
         "symbols": [
           {
-            "address": 1076063108,
+            "address": 1076065846,
             "kind": "STT_FUNC",
             "name": "app_main",
             "section": ".flash.text",
@@ -224,7 +224,7 @@
             "size": 794
           },
           {
-            "address": 1075929524,
+            "address": 1075932262,
             "kind": "STT_FUNC",
             "name": "esp_hosted_init",
             "section": ".flash.text",
@@ -232,7 +232,7 @@
             "size": 314
           },
           {
-            "address": 1075710506,
+            "address": 1075713244,
             "kind": "STT_FUNC",
             "name": "_ZN7FastBee6Screen22createJcDisplayBackendERK19DisplayConfigParamsR6String",
             "section": ".flash.text",
@@ -240,7 +240,7 @@
             "size": 190
           },
           {
-            "address": 1075710198,
+            "address": 1075712936,
             "kind": "STT_FUNC",
             "name": "_ZN7FastBee6Screen12_GLOBAL__N_116JcDisplayBackend5beginERK19DisplayConfigParamsR6String",
             "section": ".flash.text",
@@ -248,7 +248,7 @@
             "size": 308
           },
           {
-            "address": 1075708216,
+            "address": 1075710954,
             "kind": "STT_FUNC",
             "name": "_ZN7FastBee6Screen12_GLOBAL__N_116JcDisplayBackend10pushPixelsEttttPKtj",
             "section": ".flash.text",
@@ -256,7 +256,7 @@
             "size": 634
           },
           {
-            "address": 1075708976,
+            "address": 1075711714,
             "kind": "STT_FUNC",
             "name": "_ZN7FastBee6Screen12_GLOBAL__N_116JcDisplayBackend4stopER6String",
             "section": ".flash.text",
@@ -264,7 +264,7 @@
             "size": 306
           },
           {
-            "address": 1075705818,
+            "address": 1075708556,
             "kind": "STT_FUNC",
             "name": "_ZN7FastBee6Screen12_GLOBAL__N_117Gt911TouchBackend5beginERK19DisplayConfigParamsR6String",
             "section": ".flash.text",
@@ -272,7 +272,7 @@
             "size": 1276
           },
           {
-            "address": 1076174164,
+            "address": 1076176902,
             "kind": "STT_FUNC",
             "name": "esp_lcd_new_dsi_bus",
             "section": ".flash.text",
@@ -280,7 +280,7 @@
             "size": 1282
           },
           {
-            "address": 1076176268,
+            "address": 1076179006,
             "kind": "STT_FUNC",
             "name": "esp_lcd_new_panel_io_dbi",
             "section": ".flash.text",
@@ -288,7 +288,7 @@
             "size": 446
           },
           {
-            "address": 1076889836,
+            "address": 1076892574,
             "kind": "STT_FUNC",
             "name": "esp_lcd_new_panel_dpi",
             "section": ".flash.text",
@@ -296,7 +296,7 @@
             "size": 2058
           },
           {
-            "address": 1077806328,
+            "address": 1077806656,
             "kind": "STT_OBJECT",
             "name": "_ZN7FastBee6ScreenL15kJcNewPanelInitE",
             "section": ".flash.rodata",
@@ -311,8 +311,8 @@
   "display": true,
   "effective": {
     "board_check.cpp": "a77624157b53f6f5a854dc6020b67963e9934fdf8ae6e1d353012ed87e6358d7",
-    "build/build.ninja": "b0acad16f63ec2274b30fb2a32a71d3cd684f0c4a765fdca663c711f9df54f47",
-    "build/compile_commands.json": "272c8497ba701f9548d754dfbbdce9355d2014ba5337a4e1cb982ae81b285fdf",
+    "build/build.ninja": "87a7ef1f310127b48cec8351fe1cb4a71bdd8935075bd401d93739a02b5a36df",
+    "build/compile_commands.json": "e169658bdc80486338551cb17abc0853b540903cb20a633f9e40551aef494d25",
     "components/esp_lcd/dsi/esp_lcd_mipi_dsi_bus.c": "ec3a39d312d1fc4a862889663243317ce1e342a5caf5de914a623d1a34c1b09f",
     "components/esp_lcd/dsi/esp_lcd_panel_dpi.c": "7b99264bf0cf50157fe44fdeac8224b81a89b7e1413bb330125343c1fd752312",
     "components/esp_lcd/dsi/esp_lcd_panel_io_dbi.c": "67ab6f0f9cf4c9319f912728727e562b947cf92444e1ef4d088dc055f8251e5e",
@@ -320,28 +320,28 @@
     "components/esp_lcd/dsi/jc1060-dsi-5.5.4.inc": "143bdd8708e6686524f566816b4e7b19ee050583175a80a00e7f26b0f9678e44",
     "components/esp_lcd/dsi/mipi_dsi_priv.h": "30a2d063612661482ed981a9cf1487f59b5cf224c90ed8beea5185fead8a5c43",
     "dependencies.lock": "4397bb8875ac01a84c1fa050e901a4701a9e22af782a39eedee74a3310fcc1a8",
-    "main/CMakeLists.txt": "2e5397784669fbf270372b131ea5745c6e0cc9b089f172ab015e77df6ae7ba13",
+    "main/CMakeLists.txt": "a8c5dae3da372215be13908e7d65b18574d791dd614f3ae6e4acfa3a3ebe828b",
     "sdkconfig": "bcfd8c115375c274970a62782104238602bf354cae65ddf2b2f43b66fff4081a",
     "sdkconfig.defaults": "004a812ce82095a13622580b15b1b2aa38b29733e869375f89f9e60a8cb6db8f"
   },
-  "elfSha256": "860b1738a865a9cdc43536782e32046202523421e877c0cfdf2e400f33be4f6f",
+  "elfSha256": "ed38b5b2a4de39a5c0f870b19c5c1e3220c1f742455448c3ea10ba2585b7efc9",
   "environment": "esp32p4-F16R32",
   "hardware": "NOT_RUN",
-  "inputs": "3d3bc3d392003a3b8dc2700860b250e7ea6d9a48a1d61034a45c4e5f12157437",
-  "loadSegmentBytes": 8267828,
+  "inputs": "2c2720a6961597bce4fa853f54d9f79b8073903a00e5f65a9584a5d05039a046",
+  "loadSegmentBytes": 8271358,
   "objects": {
-    "AudioEs8311.cpp": "e7817bc7903617fab18f8ed65d2a410aa2b88836999f3154c84d943b766f556c",
-    "BoardProfile.cpp": "aa2c215281c657d1be922c8a2035469d85b9ecc1abc160d7a42ca8bfc7e6b67b",
-    "Gt911TouchBackend.cpp": "fd81e0dfb049be35a70f543b7133aa6944c3ef0bd329294ca566199d23a3de4e",
-    "JcDisplayBackend.cpp": "b49266f6c67c381a8861c4deac16f8475a776541aba45f08937014ac2e5490ef",
-    "PeripheralCatalogRoutes.cpp": "df7e11caf29b379aed30e6d6e3f292449c0212ae1153744db8b427521b4f92e8",
-    "PeripheralManagerPersistence.cpp": "917d36a2f8423b97f7ef9381838502d7737358637765acc0c7e8e6e35f4bca85",
-    "RuntimeFeatureManager.cpp": "d421ad604c59e024983cf6c891fb3adf038cf360ac863fe4e038312860cde352",
-    "ScreenRuntime.cpp": "ea8f6f9481f4da47fc974e5d20cead1b3e21ab9e05606c192dd269604209a08d",
-    "board_check.cpp": "ccd35f9936d058a60c739967c9ce2e60d5c673ace8c2a3d88a8c50136970ac35",
-    "esp_lcd_mipi_dsi_bus.c": "25bb9cb3dc5bbc127523357d754915c877d683372a0cafcadef5a02e2cfbb4fc",
-    "esp_lcd_panel_dpi.c": "8bc6effd15a14fd8d660eb937a9a3aac19b1bd922378949b994fb5dd5ce81edc",
-    "esp_lcd_panel_io_dbi.c": "90494ba11c7f285f168d395083ec7101457b17359e95a97bec238340b310b953"
+    "AudioEs8311.cpp": "a1703d4f980d3633afc634865d36f281cfaca0ed6add2583bb5187d16dafad22",
+    "BoardProfile.cpp": "c162943187c4442bb71b0204baf24af98a89cd2e2a2034e79bd416d7caccfe18",
+    "Gt911TouchBackend.cpp": "f38cb237cf5beca5702253830b846e80de1080e7af316b7ce47611d13f2aba21",
+    "JcDisplayBackend.cpp": "03b37affb693286a5b92f18327893d73a52b128098a9ad0607075ae3d176662b",
+    "PeripheralCatalogRoutes.cpp": "6b4c1d670c705a8f4934f1f54e1a3ef9f3b7aeed1d1616bb755c9ae92560e8e6",
+    "PeripheralManagerPersistence.cpp": "f8fca2eefd0ef87471da2bf3bd12749fc0b80c1411c527a73245c20cad46de4d",
+    "RuntimeFeatureManager.cpp": "033d6a3fc87075103e18f2815b7ece655da4434fcc51ad930c7fb6ace629dc01",
+    "ScreenRuntime.cpp": "ba4e8c9aba544e66ac96bf6587d830cd0b2303656d20e6b97f65ca8c39848e15",
+    "board_check.cpp": "858124f02f0a6990136e2392173568cd665a5cb79c2a898a766b1ea7017875cb",
+    "esp_lcd_mipi_dsi_bus.c": "03ec61dfb79ed1eb547a9590659c2b8a372557469208cc874f2a17b1c50bc79a",
+    "esp_lcd_panel_dpi.c": "8c8d88e514ce66123d46a76681cb2a8e5a5b053c1a08e308876239bd76bf0d47",
+    "esp_lcd_panel_io_dbi.c": "08fabd756acb974923c36dd24147a2d413454ab9d8fb156da45d3690316f897a"
   },
   "profile": "jc1060p470c-i-w-y-v3",
   "profileStatus": "UNVERIFIED",
@@ -360,12 +360,12 @@
       ],
       [
         1073741856,
-        3194268,
+        3196994,
         5
       ],
       [
         1073741856,
-        4953016,
+        4953820,
         6
       ],
       [
@@ -387,7 +387,7 @@
     "machine": "EM_RISCV",
     "symbols": [
       {
-        "address": 1076078706,
+        "address": 1076081432,
         "kind": "STT_FUNC",
         "name": "app_main",
         "section": ".flash.text",
@@ -411,7 +411,7 @@
         "size": 794
       },
       {
-        "address": 1075945122,
+        "address": 1075947848,
         "kind": "STT_FUNC",
         "name": "esp_hosted_init",
         "section": ".flash.text",
@@ -419,7 +419,7 @@
         "size": 314
       },
       {
-        "address": 1075725558,
+        "address": 1075728284,
         "kind": "STT_FUNC",
         "name": "_ZN7FastBee6Screen22createJcDisplayBackendERK19DisplayConfigParamsR6String",
         "section": ".flash.text",
@@ -427,7 +427,7 @@
         "size": 194
       },
       {
-        "address": 1075725246,
+        "address": 1075727972,
         "kind": "STT_FUNC",
         "name": "_ZN7FastBee6Screen12_GLOBAL__N_116JcDisplayBackend5beginERK19DisplayConfigParamsR6String",
         "section": ".flash.text",
@@ -435,7 +435,7 @@
         "size": 312
       },
       {
-        "address": 1075723260,
+        "address": 1075725986,
         "kind": "STT_FUNC",
         "name": "_ZN7FastBee6Screen12_GLOBAL__N_116JcDisplayBackend10pushPixelsEttttPKtj",
         "section": ".flash.text",
@@ -443,7 +443,7 @@
         "size": 634
       },
       {
-        "address": 1075724020,
+        "address": 1075726746,
         "kind": "STT_FUNC",
         "name": "_ZN7FastBee6Screen12_GLOBAL__N_116JcDisplayBackend4stopER6String",
         "section": ".flash.text",
@@ -451,7 +451,7 @@
         "size": 306
       },
       {
-        "address": 1075720854,
+        "address": 1075723580,
         "kind": "STT_FUNC",
         "name": "_ZN7FastBee6Screen12_GLOBAL__N_117Gt911TouchBackend5beginERK19DisplayConfigParamsR6String",
         "section": ".flash.text",
@@ -459,7 +459,7 @@
         "size": 1280
       },
       {
-        "address": 1076189762,
+        "address": 1076192488,
         "kind": "STT_FUNC",
         "name": "esp_lcd_new_dsi_bus",
         "section": ".flash.text",
@@ -467,7 +467,7 @@
         "size": 1282
       },
       {
-        "address": 1076191866,
+        "address": 1076194592,
         "kind": "STT_FUNC",
         "name": "esp_lcd_new_panel_io_dbi",
         "section": ".flash.text",
@@ -475,7 +475,7 @@
         "size": 446
       },
       {
-        "address": 1076921930,
+        "address": 1076924656,
         "kind": "STT_FUNC",
         "name": "esp_lcd_new_panel_dpi",
         "section": ".flash.text",
@@ -483,7 +483,7 @@
         "size": 2058
       },
       {
-        "address": 1077944736,
+        "address": 1077945072,
         "kind": "STT_OBJECT",
         "name": "_ZN7FastBee6ScreenL15kJcNewPanelInitE",
         "section": ".flash.rodata",

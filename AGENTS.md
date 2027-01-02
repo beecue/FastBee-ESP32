@@ -58,6 +58,12 @@ FastBee-ESP32 是面向 ESP32 系列的零代码 Web 物联网固件：通过外
 | 设备手册、在线烧录、配网与在线助手 | FastBee-doc 的 `docs/` 与 `tools/` | 合并镜像和 manifest、共享 JS 摘要及跨仓契约，禁止手改 vendor 副本 |
 | MCP 云服务与管理后台 | fastbee-admin 的 `springboot/fastbee-ai-mcp/` 与 `vue/` | 工具注册、自助与企业会话边界、草案及回读 |
 
+### AI 助手与 MCP 的三仓联动
+
+- **FastBee-ESP32** 维护设备 API、编译能力、MCP 连接器和共享脚本上游 `web-src/modules/ai/`。变更工具名、参数、配置分节或读写行为时，按[设备 AI MCP 契约](docs/ai-mcp-tool-contract.md)核对设备实际能力、认证、版本冲突和回读。新增设备 API 不自动授予模型调用权限。
+- **FastBee-doc** 维护在线设备助手、手册和浏览器端工具执行。共享脚本按该仓 `docs/AGENTS.md` 和 `tools/AGENTS.md` 同步并校验摘要，禁止手改 vendor 副本。**fastbee-admin** 的 `springboot/fastbee-ai-mcp/` 维护云端工具注册表 `FastBeeToolRegistry`、会话授权与调用校验，`vue/` 维护管理界面。三端逐项核对工具参数、浏览器注入的设备身份和基准版本、自助与企业权限、草案确认及执行后回读。
+- 涉及上述契约时，按[三仓协作与文档检查](scripts/README.md#三仓协作与文档检查)将 `FASTBEE_ARDUINO_REPO` 和 `FASTBEE_ADMIN_REPO` 指向实际检出，在 FastBee-doc 根目录设置 `FASTBEE_REQUIRE_CROSS_REPO=1`，依次执行 `node tools/sync-device-ai-tools.mjs --source="$env:FASTBEE_ARDUINO_REPO" --check` 和 `node --test tools/device-ai-sync.test.mjs tools/device-ai-cross-repo-contract.test.mjs tools/device-ai-screen.test.mjs`。屏幕编辑器由固件仓 `scripts/export-screen-editor.mjs` 导出。需更新副本时用同一同步命令去掉 `--check`，随后复验。改动云端工具时另在 Admin 运行 `DeviceAiToolContractTest`。分别记录各仓版本和结果，缺仓或跳过时标记待验证。三仓各自提交、推送和部署须遵守对应授权。
+
 | 路径 | 职责 |
 | --- | --- |
 | `src/`、`include/` | 固件实现及头文件，按 `core`、`network`、`peripherals`、`protocols`、`screen`、`security`、`systems`、`utils` 分层 |

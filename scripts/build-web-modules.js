@@ -680,7 +680,7 @@ function selectPanelMedia(file, source, context = BUILD_CONTEXT) {
     if (file === 'pages/screen-panel.html')
         return still ? source : removeElementsByAttribute(
             removeElementsByAttribute(source, 'data-sp-add', 'jc-snapshot'), 'id', 'sp-monitor');
-    const regions = { 'screen-panel-model.js': 7, 'screen-panel-geometry.js': 2, 'screen-panel.js': 5 };
+    const regions = { 'screen-panel-model.js': 7, 'screen-panel-geometry.js': 2, 'screen-panel.js': 7 };
     if (Object.hasOwn(regions, file)) {
         const marker = /\/\* jc-still:start \*\/([\s\S]*?)\/\* jc-still:end \*\//g;
         if (source.match(marker)?.length !== regions[file]) throw new Error('Unexpected JC regions: ' + file);
@@ -940,7 +940,7 @@ function syncDirectRuntimeModules() {
         'configEqual', 'mergeConfig', 'minimumCardSize', 'layoutTemplatePage', 'ensurePageRects',
         'validateConfig', 'isNumericChoice', 'choiceRef', 'choiceLabel', 'unwrapList', 'isControlChoice',
         'isWeatherChoice', 'buildThreeScreenTemplate', 'buildPageTemplate', 'rectsOverlap', 'displayStateMeta',
-        'rotationDegrees', 'rotatedSize', 'rotateRect', 'unrotateRect',
+        'rotationDegrees', 'rotatedSize', 'rotateRect', 'unrotateRect', 'navLimit', 'navIds',
         'isMotorChoice', 'referenceSize', 'templatePageNeedsLayout', 'designCatalog',
         // Editor-local state only. Keep historyDraft, deviceMac and other wire/storage keys intact.
         'weatherDirty', 'historyDirty', 'configConflict', 'orderPointer', 'propertyMode', 'flushDraft',
@@ -950,7 +950,9 @@ function syncDirectRuntimeModules() {
         // Only the in-memory editor and gestures. preview and blocked also occur in weather responses.
         'choices', 'weatherStatus', 'saving', 'guides', 'peers', 'cleanup',
         'groupIds', 'groupPage', 'marquee', 'rowSpan', 'colSpan', 'rowHeight', 'contentHeight',
-        'isApp', 'multi', 'expanded', 'original', 'changes', 'element', 'ratio'
+        'isApp', 'multi', 'expanded', 'original', 'changes', 'element', 'ratio',
+        // Drag ordering state only. The browser's pointerId and page IDs stay public.
+        'highlight', 'pinPage', 'sourceId', 'targetId'
     ];
     const panelPropertyRegex = new RegExp('^(?:_sp|_screenPanel|(?:' + panelHelperKeys.join('|') +
         '|savedConfig|historyConfig|historyStatus|choiceCapabilities|previewPageId' +

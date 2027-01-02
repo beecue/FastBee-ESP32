@@ -296,7 +296,10 @@
 .sp-motor-actions { gap:3%; }
 .sp-motor-preview button,.sp-system-preview button { border-color:var(--sp-muted); background:none; }
 .sp-motor-preview button { min-height:14cqh; padding:2px; }
-.sp-motor-actions button { min-height:min(18cqh,64px); border-color:currentColor; }
+.sp-motor-actions button {
+    min-height:min(18cqh,64px); border-color:currentColor;
+    background:color-mix(in srgb,currentColor 12%,transparent);
+}
 .sp-motor-preview .sp-motor-forward { color:var(--success); }
 .sp-motor-preview .sp-motor-stop { color:var(--danger); }
 .sp-motor-preview .sp-motor-reverse { color:var(--sp-accent); }

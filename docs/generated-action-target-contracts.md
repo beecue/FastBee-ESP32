@@ -159,7 +159,7 @@ unknown 保留未知；timeoutBudgetMs 为空表示没有该预算字段，不�
 | include/core/H1ParameterJson.h | bdb345748432ba04d12ecc606612bfbd76100c8eba3b44a9b41b33b42c0ec4df |
 | src/core/H1ParameterJson.cpp | 864b07a80c87b621016d894aa2fa6c5b8a481f02d9affbaad0bc2abbb96402d1 |
 | include/peripherals/drivers/PCA9685Contract.h | c74b2c49f4abf542fea4a13b2659b8da52b78e6bb6e9c49e416a3777ef620e90 |
-| include/core/FeatureFlags.h | 0eb17b4d885af54bb1f1aa0a60e18b9302165b8000401ce403039b4bf65713b0 |
+| include/core/FeatureFlags.h | 36f3b7b92f36810b242bc8640c91569e0cd5f6c1d59c1b428f486538c0359d7f |
 | include/core/ChipConfig.h | 414d18b4e9d0a1dd1f487f014c6caff160d45e061e9a5af07c1356ad28a39014 |
 | include/systems/GpioConfig.h | 80d5cc4c212cce0499e9d56365907bb4b34b4fc249088d2813ad9a30f967da1d |
 | test/mocks/Arduino.h | 84051ad4fce5f15c39106f82ca814eaf370bc5824475da56a917cf09bc7513ee |

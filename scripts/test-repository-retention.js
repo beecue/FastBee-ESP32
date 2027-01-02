@@ -63,7 +63,9 @@ const report = auditRepository();
 assert.deepStrictEqual(report.issues, [], 'repository retention manifest must match the live inventory');
 assert(report.references['docs/driver-reliability/purchase.xlsx'].includes('docs/driver-reliability/purchase.md'),
     'the test bench budget must be linked from the purchasing guide');
-assert.strictEqual(report.images.length, 7, 'all tracked and committable repository images must be audited');
+assert.strictEqual(report.images.length, 8, 'all tracked and committable repository images must be audited');
+assert(report.references['docs/examples/pending/jc1060p470c/dawn.png'].includes('docs/examples/pending/jc1060p470c/README.md'),
+    'the JC7 source wallpaper must remain linked from its example');
 assert.deepStrictEqual(report.duplicates, [], 'duplicate image assets must be removed after quarantine');
 for (const image of ['images/screen-desktop-1024.png', 'images/screen-lake-480.png']) {
     assert(report.references[image].includes('README.md'), image + ' must retain its README consumer');

@@ -1,5 +1,7 @@
 # ESP32-S3 的 micro-ROS 开发包与接入
 
+整车多话题、控制权限和观测回放见[第 8 节](#robot-kit)。
+
 本专项对应[机器人计划第 7 节](micro-ros-robot-peripherals-plan-20261231.md#ros)。通用产品默认不编入 micro-ROS。第 1 至 5 节说明 S3-F16R8 控制台定制包，第 6 节说明独立的 S3 4 MiB 串口固件，第 7 节说明 4 MiB Web 控制版。各目标单独准备依赖并核验，禁止互换。主机隔离回环结果见 5.2，板端 Agent 联调、USB/UART 隔离和硬件仍待验证。
 
 ## 1. 首轮试验范围
@@ -10,7 +12,7 @@
 - 开启 `microRosOdometry` 及其本地依赖后，可改用[原始里程计](../include/robot/MotionTelemetry.h)单发。映射固定为 `pub`、`/odom_raw`、`Odometry`、`base`、1 Hz。必须具备受信绑定、标定和有效的轮组反馈。缺失或过期时不发布。两种试验共用一个发布名额，不能同时启用。标量加里程计的开发包选择 `--transport udp --groups scalar odometry`，与纯标量包分开核验。
 - 预览命令为 `npm run configure:features -- esp32s3-F16R8 --robot-dev --on microRos,microRosUdp,microRosScalar`。确认实际输入、冲突和预算后由主构建流程决定是否追加 `--write`。运行时 `robot`、`microRos` 均默认关闭，沿用功能配置页。编入没有自动连接、开串口或接管运动的副作用。
 - 关闭时不需要 ROS 包、额外 Python 模块或网络下载。回退时先由所有者停用连接，核实清理结果，再按原配置关闭传输、消息组和核心并重新构建。若原先就是推荐配置，可先预览 `npm run configure:features -- esp32s3-F16R8 --reset`。不要用重置覆盖不相关的定制项。
-- 双链使用相同静态库和头文件。固件直接调用 Jazzy 的 `rmw_microxrcedds` 与生成的 C 类型支持，不启动另一套网络初始化、DNS、定时器或执行器。其余映射为底层定向验证接口。当前控制台不授予执行器许可。串行定制需要本地受信板档先通过 [bindRobotSerial](../include/robot/RobotAgent.h) 提供独占租约，网络请求不能选择硬件端口。
+- 双链使用相同静态库和头文件。固件直接调用 Jazzy 的 `rmw_microxrcedds` 与生成的 C 类型支持，不启动另一套网络初始化、DNS、定时器或执行器。本节单话题试验只用一条发布映射。整车多话题配置见[第 8 节](#robot-kit)。当前控制台不授予执行器许可。串行定制需要本地受信板档先通过 [bindRobotSerial](../include/robot/RobotAgent.h) 提供独占租约，网络请求不能选择硬件端口。
 
 ## 2. 单独准备依赖
 
@@ -56,7 +58,7 @@ python scripts/robot-ros/prepare.py --transport udp --groups scalar --build
 
 1. `start` 只受理配置。短探测只有 `reachable` 或 `unreachable`，不创建 ROS 节点。正式连接逐项完成探测、会话、节点、实体和同步。带 Header 的发布缺时间同步时不进入运行。探测与心跳单次预算 40 ms，创建超时设为 100 ms，连接尝试 2 次，间隔参数 100 ms。单次操作可能包含多条中间件请求，最大占用时间待实测。
 2. 每轮先取就绪输入，再至多发布一个样本。每秒心跳，约每分钟校时。断线后先撤权再逆序销毁，退避从 500 ms 倍增至 16 s，另加 0 至 250 ms 抖动。销毁使用 Best Effort，成功仅说明本地清理返回成功，远端实体消失另验。任何本地清理失败进入 `blocked`，禁止覆盖或自动重用。重连时产生新代次，旧授权、命令及结果不明的样本不能自动重发。
-3. `tx` 为中间件受理的发布数，`rx` 为取出的输入数，均不能替代对端观测或动作反馈。订阅需要 `authorized`、`input`、`revoke`。只允许受信上层按代次授权并重新校验有限数、单位、速率和本地时效。Twist 仅接受线速度 x 和角速度 z，必须设置正的双轴上限及 ≤250 ms 的年龄上限。普通 Twist 没有源时间和序号，不能证明端到端新鲜度。实际输出还需独立停机、绑定校准、蜂鸣器白名单和限时、舵机机械行程等上层保护。当前试验不提供这些动作许可。
+3. `tx` 为中间件受理的发布数，`rx` 为取出的输入数，均不能替代对端观测或动作反馈。订阅需要 `authorized`、`input`、`revoke`。只允许受信上层按代次授权并重新校验有限数、单位、速率和本地时效。Twist 仅接受线速度 x 和角速度 z，必须设置正的双轴上限及 ≤250 ms 的年龄上限。普通 Twist 没有源时间和序号，不能证明端到端新鲜度。实际输出还需独立停机、绑定校准、蜂鸣器白名单和限时、舵机机械行程等上层保护。单话题发布试验不提供这些动作许可。整车接入仍须独立授权。
 4. 串行回调只接受平台独占租约。UART 限控制器 1 或 2，需要明确波特率。独立 USB CDC 必须与控制台和日志通道分开。平台负责核对物理端口、引脚、资源冲突和所有权，读写回调遵守超时，短写触发撤销；未绑定时拒绝启动。UDP 不调用 WiFi 配网，域名只允许已有非阻塞解析器提供已解析 IPv4，当前正式入口只接受字面单播地址。
 
 ## 5. 主会话统一验收清单
@@ -157,3 +159,59 @@ if ($LASTEXITCODE) { throw 'control receipt' }
 [镜像验证器](../scripts/robot-ros/control_image.py)检查镜像身份、引导、分区、初始 OTA 数据、应用与 LittleFS，核对应用收据、ELF 和 Web 所需资源。4 MiB 镜像要求应用不超过 3,066,912 B。F4R0 禁用 PSRAM，F4R2 使用 Quad SPI。启动前核对实际容量和分区，失败停止启动。通用 F4 的部分驱动、脚本、设备大屏与日志功能在控制版裁掉，具体以 [控制配置](../scripts/robot-ros/control.js) 和产物能力清单为准。
 
 **资源与输出。** [RobotAgent](../src/robot/RobotAgent.cpp) 要求内部可用堆至少 109 KiB 并通过任务池检查。F4R0 还要求内部最大连续块至少 64 KiB，F4R2 则要求 PSRAM 最大连续块至少 64 KiB。静态占用不能证明客户端能在高负载下取得这些资源。校准、绑定、急停和独立断能条件未满足前不得执行云台、鸣笛、点动与驾驶。镜像仅供离线验收，保持 `UNVERIFIED`、`releaseApproved=false`。资源实测表见[计划 11.2](micro-ros-robot-peripherals-plan-20261231.md)。
+
+<a id="robot-kit"></a>
+
+## 8. R51～R57 整车开发组合
+
+`esp32s3-F16R8` 支持两种显式开发组合。普通固件保持默认关闭。专用组合保留认证、Web、I²C 传感、规则、Modbus 和设备控制，裁去屏幕、LCD 及中文字库。带屏单话题组合仍可用。各档实测见[计划 11.3](micro-ros-robot-peripherals-plan-20261231.md#r51-r57)。
+
+### 8.1 准备构建
+
+`--robot-kit` 只接受尚未定制的基线。先预览，再在隔离工作区持锁选择一种组合。恢复时使用 `--reset` 并复核差异。下面的 `--write` 只调整该环境的本地编译配置。
+
+```sh
+node scripts/configure-build-features.js esp32s3-F16R8 --robot-dev --robot-kit udp
+node scripts/configure-build-features.js esp32s3-F16R8 --robot-dev --robot-kit udp --write
+python scripts/robot-ros/prepare.py --transport udp --groups scalar motion sensors odometry scan --build
+```
+
+按第 2、3 节分别把生成目录和清单摘要交给构建入口。串口档把上述命令中的 `udp` 改成 `serial`，并从消息组移除 `scan`。使用通过审核的常驻串口驱动和 [RobotSerialPort](../include/robot/RobotSerialPort.h) 申请 UART1 或 UART2。板级适配负责管脚、日志与控制台隔离，失败时确认停止后才能释放控制器。串口档保留 MS200 本地摘要，整帧扫描只在 UDP 组合提供。
+
+两种 F4 Web 控制包按第 7 节的 `--control-sdk` 分别重建，旧清单不可复用。中间件各保留一个发布、订阅和历史槽。固件移除接收路径并限制为一个发布映射。带 Web 控制的固件仍经设备认证控制。第 6 节的独立串口遥测固件没有 Web，不能用于控制。
+
+### 8.2 板档和零代码配置
+
+1. 已核验的板级集成可在框架初始化前调用 [stageRobotBoard](../include/robot/RobotBoard.h)。对象需常驻。外设管理器初始化前封存并核对板档，身份冲突或部分登记失败则阻止启动。未提供板档时保留诊断。原版亚博四电机参考档保持隔离。
+2. 机器人页先查板档、轮位和外设占用。模板只供对照，填入草案不会注册板档、打开串口或执行动作。按实际能力分别预检、保存、读回。变更硬件身份需重新审核。Agent 运行中先断开再改绑定。
+3. IMU 的 `imu.bias` 同时填写 `ax/ay/az`（m/s²）和 `gx/gy/gz`（rad/s），全部留空可取消补偿。未校准读数不进 ROS。MS200 同时填写从零起算的 `sectorIndex` 和 `tripMm`，用 `robot:lidarNear` 作规则条件。低电池事件为 `robot:batteryLow`。只接受设备本地产生的有效事件，样本过期后不能继续执行旧告警的延迟动作。低压锁存需要按板档现场复位。雷达告警不能替代独立急停。
+4. 整车 UDP 档最多 4 发 4 收，串口标准档最多 3 发 4 收。话题采用绝对路径，跨车时显式加命名空间。相同方向的每个来源只能绑定一次。多映射只对编入 `microRosMotion`、`microRosSensors` 或 `microRosScan` 的 F16R8 开放，主配置上限 3,072 B，其余档为 2,048 B。按下表配置时还需满足速率、带宽、新鲜度及本地许可条件。
+
+| 方向 | 话题示例 | 消息类型 | 来源或目标 | 配置示例或限制 |
+| --- | --- | --- | --- | --- |
+| 发 | `/imu` | Imu | `imu` | 20 Hz |
+| 发 | `/odom_raw` | Odometry | `base` | 20 Hz，需有效轮反馈 |
+| 发 | `/scan` | LaserScan | `scan` | UDP 10 Hz |
+| 发 | `/battery` | Float32 | `battery` | 1 Hz，电压 V |
+| 收 | `/cmd_vel` | Twist | `cmd_vel` | 20 Hz，差速纵向和偏航 |
+| 收 | `/servo_s1`、`/servo_s2` | Int32 | `servo_s1`、`servo_s2` | 各不超过 10 Hz，按审核角度范围 |
+| 收 | `/beep` | UInt16 | `beep` | 仅短鸣码 1 |
+
+标量还可选择 `uptimeSeconds` 或 `cache.<缓存键>`。后者使用外设执行中的精确缓存键，键长不超过 31 字节。需要已配置、正在采样并携带有效配置代次的数字观测。按原通道单位解释，布尔只接受 0 或 1，整数须在目标类型范围内。配置替换、重复、超龄、错型或无读数时不发布，不另行轮询传感器。
+
+实际配置 LaserScan 才可发布四路，未配置扫描的标准映射最多三发。纯标量整车组合最多两发两收，合计不超过 10 Hz。订阅来源必须等于话题末段。启用 `/scan` 需开启 MS200 的 `fullScan` 并取得有效非空整帧，扇区告警可单独使用。
+
+`/beep` 建议配置 1 Hz，命令值为 1，板档脉宽不超过 250 ms，两次短鸣至少间隔 1,000 ms。两路云台和短鸣共用独占脉冲，必须等待上一次动作结束并确认清理。进入执行层后因资源忙或冷却被拒绝会撤销该次 ROS 驾驶许可。
+
+### 8.3 本地许可和 FastBee-Robot 对接
+
+[RobotRosGateway](../include/robot/RobotRosGateway.h) 可封装板级 `RobotVerifiedLink`。须单独审核连接、全部映射、速度限值、单写者隔离、独立停机和每包认证记录。记录需匹配审核号、连接代次、许可序号、跨通道递增序号、签发单调时刻、话题、类型及原始指令。当前实现要求许可观察小于 50 ms，指令年龄小于 100 ms，单次许可不超过 30 s。裸 Twist 没有签发时刻与发送者证明。新连接不能继承授权，控制消息不能自行申请驾驶权。没有独立可信输入时不安装授权者。禁止从仿真速度、Web 请求或 ROS 发现结果生成许可。
+
+[观测适配器](../scripts/robot-validation/robot_observations.py) 的 `ObservationPort.receive_ros` 接受已授权的外部观察者传入的 Jazzy 原始消息。每个来源、域、车号和连续时钟各建一个对象。绑定三路 16 字节发布者 GID 的小写十六进制值，记录中的 GID 只用于一致性检查。仿真示例使用 `/rb1/imu`、`/rb1/scan`、`/rb1/diff_drive_controller/odom` 和 `gazebo` 时钟。硬件示例使用 `/imu`、`/scan`、`/odom_raw` 和 `unix` 时钟。保留源 frame、符号、米制、协方差和采样时戳，不做安装变换、TF 发布、数据补帧或控制转发。
+
+```sh
+python -B test/robot-jazzy-observations.py
+python -B scripts/robot-validation/robot_observations.py recording.json --sha256 "$RECORDING_SHA256"
+```
+
+首条在已加载 Jazzy 的环境运行，仅序列化和反序列化。第二条使用本地记录的实际 SHA-256 校验有界 JSON。结构见[两类记录样例及反例](../test/unit/test_robot_observations.py)。`scope` 固定身份与发布者，`samples` 中每条保留话题、类型、域、GID、时钟、当前时间、到达单调时间及消息正文。输入异常或时钟回退须结束本次回放。输出的频率与最大间隔供离线诊断，不能用于板卡放行或连续稳定性判定。
