@@ -29,6 +29,10 @@ jobs:
           node-version: '20'
       - name: Validate test registration and build matrix
         run: node scripts/validate-test-coverage.js
+      - name: Check offline Jazzy profiles and read-only boundaries
+        run: |
+          python3 -B -m unittest discover -s test/unit -p 'test_robot_matrix.py'
+          python3 -B -m unittest discover -s test/unit -p 'test_robot_mcp_boundary.py'
 
   regression-tests:
     name: Host and Native Regression

@@ -28,6 +28,14 @@ const controlModules = Object.freeze([
     'robotBattery', 'lidarMs200', 'microRos', 'microRosUdp', 'microRosScalar', 'microRosOdometry'
 ]);
 
+function controlSelection(environment, mode) {
+    if (mode === 'compact') return controlModules;
+    if (environment !== 'esp32s3-F4R2-ros' || !['vehicle', 'vehicle-no-scan'].includes(mode))
+        throw new Error('整车 UDP 仅限 F4R2 独立开发目标');
+    return [...controlModules, 'microRosMotion', 'microRosSensors',
+        ...(mode === 'vehicle' ? ['lidarFullScan', 'microRosScan'] : [])];
+}
+
 // Compile selections do not each consume a runtime feature slot. Keep these
 // out of the recommended capabilities and the unrelated device extension set.
 const macros = Object.freeze({
@@ -106,8 +114,10 @@ function validateRobot(flags, definitions, environment, caps) {
     const consoleOn = definitions[consoleMacro] === '1';
     const value = definitions[previewMacro];
     const profile = definitions[profileMacro];
-    if (control && (profile !== control || chosen.length !== controlModules.length ||
-        !controlModules.every(key => chosen.includes(key)) ||
+    const expected = control && controlSelection(environment, chosen.includes('microRosMotion') ?
+        (chosen.includes('microRosScan') ? 'vehicle' : 'vehicle-no-scan') : 'compact');
+    if (control && (profile !== control || chosen.length !== expected.length ||
+        !expected.every(key => chosen.includes(key)) ||
         !caps.apMode || !caps.sensorDriver || !caps.i2cSensors || !caps.gpio || caps.ota ||
         definitions.FASTBEE_ENABLE_OTA_FS !== '0' || definitions.FASTBEE_ENABLE_OTA !== '0'))
         throw new Error('F4 机器人开发固件须保留完整控制台、传感器和 UDP 遥测，并禁用 OTA');
@@ -152,7 +162,7 @@ function validateRobot(flags, definitions, environment, caps) {
 }
 
 module.exports = { retain, developmentRetain, targets, previewMacro, consoleMacro, developmentMacro, profileMacro,
-    controlProfiles, controlModules,
+    controlProfiles, controlModules, controlSelection,
     macros, keys, reserved, supports, derivedFlags, validateRobot };
 
 // Both Python builders pass resolved flags through stdin. No files or network.

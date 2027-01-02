@@ -28,7 +28,13 @@ def static_memory(path):
                 noinitBytes=sizes.get(".noinit", 0), elfSha256=digest(path))
 
 
-def inspect_web(www, target):
+def check_mode(target, mode):
+    if mode != "compact" and (target != "esp32s3-F4R2-ros" or mode not in ("vehicle", "vehicle-no-scan")):
+        raise ValueError("invalid F4 control mode")
+
+
+def inspect_web(www, target, mode="compact"):
+    check_mode(target, mode)
     manifest = json.loads((www / "web-resource-manifest.json").read_text(encoding="utf-8"))
     caps = manifest["compiledCapabilities"]
     required = ("webServer", "webApi", "webStatic", "auth", "session", "periphExec",
@@ -36,7 +42,9 @@ def inspect_web(www, target):
                 "chassis", "odometry", "robotBattery", "lidarMs200", "imuIcm42670p",
                 "microRos", "microRosUdp", "microRosScalar", "microRosOdometry")
     if (manifest["environment"] != target or not all(caps.get(k) is True for k in required)
-            or any(caps.get(k) for k in ("microRosMotion", "microRosSerial", "ota", "otaFs"))):
+            or any(caps.get(k, False) is not (mode != "compact") for k in ("microRosMotion", "microRosSensors"))
+            or any(caps.get(k, False) is not (mode == "vehicle") for k in ("microRosScan", "lidarFullScan"))
+            or any(caps.get(k) for k in ("microRosSerial", "ota", "otaFs"))):
         raise ValueError("F4 control Web capabilities mismatch")
     for name in ("pages/robot.html", "pages/features.html", "js/modules/robot.js", "js/modules/robot-axes.js", "js/modules/robot-video.js"):
         if name not in manifest["resources"] or not (www / (name + ".gz")).is_file():
@@ -46,6 +54,8 @@ def inspect_web(www, target):
 
 def inspect_image(folder, target):
     manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
+    mode = manifest.get("controlMode", "compact")
+    check_mode(target, mode)
     pin = manifest.get("microRosSha256", "")
     if (manifest["environment"] != target or manifest["application"] != "fastbee-control"
             or manifest["releaseApproved"] is not False or manifest["developmentOnly"] is not True
@@ -76,7 +86,7 @@ def inspect_image(folder, target):
     used = app.stat().st_size
     if parts[3]["file"] != app.name or parts[4]["file"] != "littlefs.bin" or used > LIMIT:
         raise ValueError("F4 control application budget or component mismatch")
-    return dict(environment=target, application="fastbee-control", status="UNVERIFIED", releaseApproved=False,
+    return dict(environment=target, application="fastbee-control", controlMode=mode, status="UNVERIFIED", releaseApproved=False,
                 appBytes=used, appSha256=digest(app), slotBytes=SLOT, slotFreeBytes=SLOT - used,
                 budgetBytes=LIMIT, budgetFreeBytes=LIMIT - used, imageSha256=digest(image),
                 filesystemBytes=len(blob) - FILESYSTEM, microRosSha256=pin, runtimeHeap="NOT_RUN",
@@ -89,7 +99,7 @@ def measure(folder, elf, target):
     receipt = json.loads(elf.with_suffix(".bin.fastbee.json").read_text(encoding="utf-8"))
     if receipt["firmwareSha256"] != result["appSha256"] or digest(app) != result["appSha256"]:
         raise ValueError("application receipt mismatch")
-    result.update(inputsSha256=receipt["inputsSha256"], webGzipBytes=inspect_web(folder / "www", target),
+    result.update(inputsSha256=receipt["inputsSha256"], webGzipBytes=inspect_web(folder / "www", target, result["controlMode"]),
                   **static_memory(elf))
     return result
 

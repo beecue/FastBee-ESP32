@@ -9,8 +9,8 @@
 
 namespace FastBee::Robot {
 
-// Keep the scalar / raw odometry cost trial and both F4 profiles unchanged.
-#if FASTBEE_ENABLE_MICRO_ROS && FASTBEE_ROBOT_PROFILE == 4 && \
+// Compact builds keep their single mapping and smaller configuration budget.
+#if FASTBEE_ENABLE_MICRO_ROS && (FASTBEE_ROBOT_PROFILE == 4 || FASTBEE_ROBOT_PROFILE == 6) && \
     (FASTBEE_ENABLE_MICRO_ROS_MOTION || FASTBEE_ENABLE_MICRO_ROS_SENSORS || FASTBEE_ENABLE_MICRO_ROS_SCAN)
 #define FASTBEE_ROS_MULTI 1
 #else

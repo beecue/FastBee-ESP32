@@ -45,15 +45,16 @@
 
 namespace FastBee::Robot {
 
-#if FASTBEE_ROBOT_PROFILE == 5 || FASTBEE_ROBOT_PROFILE == 6
-inline constexpr bool kF4Control = true;
+#if FASTBEE_ROBOT_PROFILE == 5 || (FASTBEE_ROBOT_PROFILE == 6 && !FASTBEE_ENABLE_MICRO_ROS_MOTION)
+inline constexpr bool kCompactF4 = true;
+#define FASTBEE_ROS_PUBLISH_ONLY 1
 #else
-inline constexpr bool kF4Control = false;
-#endif
-#if defined(FASTBEE_ROS_STANDALONE_RAM_MB) || FASTBEE_ROBOT_PROFILE == 5 || FASTBEE_ROBOT_PROFILE == 6
+inline constexpr bool kCompactF4 = false;
+#if defined(FASTBEE_ROS_STANDALONE_RAM_MB)
 #define FASTBEE_ROS_PUBLISH_ONLY 1
 #else
 #define FASTBEE_ROS_PUBLISH_ONLY 0
+#endif
 #endif
 
 enum class MicroRosType : uint8_t { Invalid, Float32, Bool, Int32, UInt16, Twist, Imu, Odometry, LaserScan };
@@ -78,7 +79,7 @@ struct MicroRosConfig {
     char nameSpace[48] = "/";
     uint16_t domain = 0;
     uint8_t count = 0;
-    static constexpr uint8_t capacity = kF4Control ? 1 : 8;
+    static constexpr uint8_t capacity = kCompactF4 ? 1 : 8;
     MicroRosMapping mappings[capacity] = {};
 };
 

@@ -5,7 +5,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { PLATFORMIO_INI, parseIni, capabilitiesFromBuildFlags } = require('../web-profile');
-const { controlProfiles, controlModules, macros, profileMacro, previewMacro, consoleMacro,
+const { controlProfiles, controlSelection, macros, profileMacro, previewMacro, consoleMacro,
     developmentMacro, reserved } = require('../product-profiles');
 
 const source = 'esp32s3-F4R0';
@@ -32,10 +32,11 @@ function compilerFlags(sections, base) {
     return expand(base.get('build_flags')).filter(flag => !excluded.has(flag));
 }
 
-function render(text, target) {
+function render(text, target, mode = 'compact') {
     const number = controlProfiles.get(target);
     if (!number) throw new Error('请选择独立 F4 ROS 控制目标');
     const ram = number === '6';
+    const controlModules = controlSelection(target, mode);
     const sections = parseIni(text);
     const base = sections.get('env:' + source);
     if (!base || sections.has('env:' + target) || base.get('board')?.join() !== 'esp32-s3-devkitc-1' ||
@@ -86,12 +87,14 @@ function render(text, target) {
 
 module.exports = { render };
 if (require.main === module) {
-    if (process.argv.length !== 3) throw new Error('node scripts/robot-ros/control.js <esp32s3-F4R0-ros|esp32s3-F4R2-ros>');
+    const option = process.argv[3];
+    if (process.argv.length !== 3 && !(process.argv.length === 4 && ['--vehicle', '--vehicle-no-scan'].includes(option)))
+        throw new Error('node scripts/robot-ros/control.js <esp32s3-F4R0-ros|esp32s3-F4R2-ros> [--vehicle|--vehicle-no-scan]');
     const target = process.argv[2];
-    const config = render(fs.readFileSync(PLATFORMIO_INI, 'utf8'), target);
+    const config = render(fs.readFileSync(PLATFORMIO_INI, 'utf8'), target, option?.slice(2));
     const dir = path.resolve(__dirname, '../../tmp/fastbee-ros-control');
     fs.mkdirSync(dir, { recursive: true });
-    const output = path.join(dir, target + '.ini');
+    const output = path.join(dir, target + (option ? '-' + option.slice(2) : '') + '.ini');
     fs.writeFileSync(output, config, 'utf8');
     console.log(output);
 }

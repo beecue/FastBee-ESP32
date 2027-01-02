@@ -11,6 +11,8 @@ TARGET = "esp32s3-F16R8"
 STANDALONE = {"esp32s3-F4R0-ros": 0, "esp32s3-F4R2-ros": 2}
 CONTROL = {"esp32s3-F4R0-ros": "5", "esp32s3-F4R2-ros": "6"}
 CONTROL_BOARD = "esp32-s3-devkitc-1"
+BASE_GROUPS = {"scalar", "odometry"}
+VEHICLE_GROUPS = BASE_GROUPS | {"motion", "sensors"}
 CONTROL_FEATURES = ("WEB_SERVER", "WEB_STATIC", "WEB_API", "AUTH", "SESSION", "PERIPH_EXEC",
                     "DC_MOTOR", "PCNT", "PID_CONTROL", "MOTOR_CLOSED_LOOP", "CHASSIS", "ODOMETRY",
                     "IMU_ICM42670P", "ROBOT_BATTERY", "LIDAR_MS200")
@@ -61,10 +63,12 @@ def profile(transport, groups, firmware=None, *, control=None):
     if transport not in ("udp", "serial") or not groups or not set(groups) <= set(GROUPS):
         raise ValueError("unknown micro-ROS transport or message profile")
     lock = locked()
+    compact = control is not None and set(groups) == BASE_GROUPS
     if control is not None:
+        vehicle = control == "esp32s3-F4R2-ros" and set(groups) in (VEHICLE_GROUPS, VEHICLE_GROUPS | {"scan"})
         if (firmware is not None or control not in CONTROL or transport != "udp"
-                or set(groups) != {"scalar", "odometry"}):
-            raise ValueError("FastBee F4 control requires UDP, scalar and odometry")
+                or not (compact or vehicle)):
+            raise ValueError("FastBee F4 control requires UDP, scalar and odometry; vehicle groups require F4R2")
         lock["sdk"].update(board=CONTROL_BOARD, flashMiB=4, psramMiB=STANDALONE[control],
                            status="UNVERIFIED", application="fastbee-control",
                            partitionSha256=sha(HERE.parents[1] / "partitions/4MB.csv"))
@@ -90,11 +94,10 @@ def profile(transport, groups, firmware=None, *, control=None):
             "RMW_UXRCE_MAX_SESSIONS": 1,
             "RMW_UXRCE_MAX_NODES": 1,
             "RMW_UXRCE_MAX_WAIT_SETS": 1,
-            # F4 control publishes one scalar or one raw odometry sample.
-            # Keep the middleware minimum pool but compile out all subscribers.
-            "RMW_UXRCE_MAX_PUBLISHERS": 1 if control else 4 if scan else 3 if standard else 2,
-            "RMW_UXRCE_MAX_SUBSCRIPTIONS": 1 if control else 4 if standard else 2,
-            "RMW_UXRCE_MAX_HISTORY": 1 if control else 4 if standard else 2,
+            # Only compact F4 control uses a single mapping without subscriptions.
+            "RMW_UXRCE_MAX_PUBLISHERS": 1 if compact else 4 if scan else 3 if standard else 2,
+            "RMW_UXRCE_MAX_SUBSCRIPTIONS": 1 if compact else 4 if standard else 2,
+            "RMW_UXRCE_MAX_HISTORY": 1 if compact else 4 if standard else 2,
             "RMW_UXRCE_NODE_NAME_MAX_LENGTH": 96,
             "RMW_UXRCE_TOPIC_NAME_MAX_LENGTH": 128,
             "RMW_UXRCE_STREAM_HISTORY_INPUT": 2,
@@ -135,13 +138,15 @@ def selected(target, defines):
         required = ("FASTBEE_CUSTOM_FEATURES", "FASTBEE_ENABLE_ROBOT_CONSOLE",
                     "FASTBEE_ENABLE_ROBOT_PREVIEW", "FASTBEE_ROBOT_DEVELOPMENT",
                     *("FASTBEE_ENABLE_" + key for key in CONTROL_FEATURES))
-        if (enabled != {PREFIX, PREFIX + "_UDP", PREFIX + "_SCALAR", PREFIX + "_ODOMETRY"}
+        groups = [key for key in GROUPS if PREFIX + "_" + key.upper() in enabled]
+        if (not {PREFIX, PREFIX + "_UDP"} <= enabled or PREFIX + "_SERIAL" in enabled
+                or ("scan" in groups) != (str(defines.get("FASTBEE_ENABLE_LIDAR_FULL_SCAN", "0")) == "1")
                 or str(defines.get("FASTBEE_ROBOT_PROFILE")) != CONTROL[target]
                 or str(defines.get("FASTBEE_USE_PSRAM")) != ("1" if STANDALONE[target] else "0")
                 or not all(str(defines.get(k)) == "1" for k in required)
                 or any(k.startswith("FASTBEE_BOARD_") and str(v) != "0" for k, v in defines.items())):
             raise ValueError("invalid FastBee F4 control or memory profile")
-        return profile("udp", ["scalar", "odometry"], control=target)
+        return profile("udp", groups, control=target)
     if not enabled:
         return None
     required = ("FASTBEE_CUSTOM_FEATURES", "FASTBEE_ENABLE_ROBOT_CONSOLE", "FASTBEE_ENABLE_ROBOT_PREVIEW",

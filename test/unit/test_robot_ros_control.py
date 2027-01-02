@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(os.environ.get("FASTBEE_TEST_ROOT", Path(__file__).resolve().parents[2]))
 SUPPORT = Path(os.environ.get("FASTBEE_TEST_SUPPORT_ROOT", ROOT))
@@ -14,6 +15,8 @@ CPP = ROOT / "test/unit/cpp"
 SOURCE = ROOT / "src/robot"
 ROS = runpy.run_path(str(ROOT / "scripts/robot-ros/integration.py"))
 IMAGE = runpy.run_path(str(ROOT / "scripts/robot-ros/control_image.py"))
+COMPARE = runpy.run_path(str(ROOT / "scripts/robot-ros/compare_control.py"))
+R2 = "esp32s3-F4R2-ros"
 
 
 class ControlTests(unittest.TestCase):
@@ -60,12 +63,67 @@ for (const ram of [0, 2]) {
     assert.throws(() => web.capabilitiesFromBuildFlags([], target));
     results[target] = {flags, defines: web.parseDefines(flags), caps};
 }
+const r2 = 'esp32s3-F4R2-ros';
+for (const mode of ['vehicle', 'vehicle-no-scan']) {
+    const flags = web.resolveBuildFlagsFromIni(render(source, r2, mode), r2).buildFlags;
+    const caps = web.capabilitiesFromBuildFlags(flags, r2);
+    for (const key of ['microRosMotion', 'microRosSensors', 'microRosUdp', 'microRosOdometry',
+                       'microRosScalar', 'robotConsole', 'auth', 'session', 'motorClosedLoop'])
+        assert.equal(caps[key], true, key);
+    for (const key of ['microRosScan', 'lidarFullScan']) assert.equal(!!caps[key], mode === 'vehicle');
+    for (const key of ['microRosSerial', 'ota', 'otaFs', 'camera']) assert(!caps[key]);
+    assert.throws(() => render(source, 'esp32s3-F4R0-ros', mode));
+    for (const key of ['AUTH', 'MICRO_ROS_SENSORS', 'MICRO_ROS_MOTION', 'ROBOT_CONSOLE'])
+        assert.throws(() => web.capabilitiesFromBuildFlags(
+            flags.filter(x => x !== '-DFASTBEE_ENABLE_' + key + '=1'), r2));
+    results[mode] = {flags, defines: web.parseDefines(flags), caps};
+}
+assert.throws(() => render(source, r2, 'unknown'));
 for (const bad of ['esp32s3-F4R4-ros', 'esp32s3-F4R0', 'esp32s3-F16R8'])
     assert.throws(() => render(source, bad));
 process.stdout.write(JSON.stringify(results));
 """
         cls.profiles = json.loads(subprocess.check_output(["node", "-e", script], cwd=ROOT, timeout=30))
+        cls.vehicles = {key: cls.profiles.pop(key) for key in ("vehicle", "vehicle-no-scan")}
         (ROOT / "tmp").mkdir(exist_ok=True)
+
+    def test_vehicle_requires_matching_sdk_and_web(self):
+        for mode, data in self.vehicles.items():
+            scan = mode == "vehicle"
+            groups = ["scalar", "odometry", "motion", "sensors"] + (["scan"] if scan else [])
+            plan = ROS["selected"](R2, data["defines"])
+            self.assertEqual(plan, ROS["profile"]("udp", groups, control=R2))
+            self.assertEqual(plan["rmw"]["RMW_UXRCE_MAX_PUBLISHERS"], 4 if scan else 3)
+            self.assertEqual(plan["rmw"]["RMW_UXRCE_MAX_SUBSCRIPTIONS"], 4)
+            self.assertEqual(plan["rmw"]["RMW_UXRCE_STREAM_HISTORY_OUTPUT"], 8 if scan else 4)
+            with self.assertRaises(ValueError):
+                ROS["profile"]("udp", groups, control="esp32s3-F4R0-ros")
+            for key in ("MICRO_ROS_SENSORS", "MICRO_ROS_MOTION", "AUTH", "SESSION", "LIDAR_FULL_SCAN"):
+                bad = dict(data["defines"])
+                bad["FASTBEE_ENABLE_" + key] = "1" if key == "LIDAR_FULL_SCAN" and not scan else "0"
+                with self.assertRaises(ValueError):
+                    ROS["selected"](R2, bad)
+            with tempfile.TemporaryDirectory(dir=ROOT / "tmp", prefix="fastbee-ros-web-") as tmp:
+                web = Path(tmp) / "web-resource-manifest.json"
+                web.write_text(json.dumps(dict(environment=R2, compiledCapabilities=data["caps"], resources=[])))
+                for wrong in ("compact", "vehicle-no-scan" if scan else "vehicle"):
+                    with self.assertRaisesRegex(ValueError, "capabilities"):
+                        IMAGE["inspect_web"](Path(tmp), R2, wrong)
+                with self.assertRaisesRegex(ValueError, "missing compressed"):
+                    IMAGE["inspect_web"](Path(tmp), R2, mode)
+
+    def test_comparison_keeps_signed_deltas_and_rejects_mixed_toolchains(self):
+        compare = COMPARE["compare"]
+        def sample(mode, value, compiler="same"):
+            return dict(controlMode=mode, **dict.fromkeys(COMPARE["FIELDS"], value)), {"compiler": compiler}
+        with patch.dict(compare.__globals__, inspect=sample):
+            builds = [("compact", 10), ("vehicle-no-scan", 9), ("vehicle", 20)]
+            diff = compare(builds)
+            self.assertEqual([r["staticDramBytes"] for r in diff["deltas"]], [-1, 11])
+            self.assertEqual(diff["runtimeHeap"], "NOT_RUN")
+            for bad in (builds[:1], builds[:1] * 2, [builds[0], ("vehicle", 2, "other")]):
+                with self.assertRaises(ValueError):
+                    compare(bad)
 
     def test_sealed_sdk_and_telemetry_are_not_interchangeable(self):
         for target, data in self.profiles.items():
@@ -101,17 +159,26 @@ process.stdout.write(JSON.stringify(results));
         explicit = os.environ.get("FASTBEE_TEST_ARDUINOJSON_INCLUDE")
         paths = [Path(explicit)] if explicit else sorted(deps.glob("*/ArduinoJson/src"))
         headers = next(p for p in paths if (p / "ArduinoJson.h").is_file())
-        for target, data in self.profiles.items():
+        for target, data in [*self.profiles.items(), ("vehicle", self.vehicles["vehicle"])]:
             flags = [x for x in data["flags"] if x.startswith(("-DFASTBEE_", "-DBOARD_HAS_PSRAM"))]
             for name, sources in (("config", ["RobotConfig.cpp"]),
                                   ("agent", ["RobotAgent.cpp", "MicroRosClient.cpp", "MicroRosValidation.cpp"])):
+                if target == "vehicle" and name == "config":
+                    continue  # The multi-mapping harness links and exercises RobotConfig as well.
                 with self.subTest(target=target, harness=name), tempfile.TemporaryDirectory(
                         dir=ROOT / "tmp", prefix="fastbee-ros-control-") as tmp:
                     exe = Path(tmp) / ("robot.exe" if os.name == "nt" else "robot")
+                    mocks = [f"-I{CPP / ('robot_' + name + '_mock')}"]
+                    harness = CPP / f"robot_{name}_harness.cpp"
+                    if target == "vehicle":
+                        harness = CPP / "robot_ros_runtime_harness.cpp"
+                        mocks.append(f"-I{CPP / 'robot_config_mock'}")
+                        sources.extend(["RobotConfig.cpp", "RobotRosRuntime.cpp",
+                                        "RobotRosControl.cpp", "RobotRosMappings.cpp"])
                     command = [compiler, "-std=c++17", "-pthread", "-DCONFIG_IDF_TARGET_ESP32S3=1", *flags,
-                               f"-I{headers}", f"-I{CPP / ('robot_' + name + '_mock')}",
+                               f"-I{headers}", *mocks,
                                f"-I{ROOT / 'include'}", f"-I{SOURCE}",
-                               str(CPP / f"robot_{name}_harness.cpp"), *(str(SOURCE / s) for s in sources),
+                               str(harness), *(str(SOURCE / s) for s in sources),
                                "-o", str(exe)]
                     if name == "agent":
                         command.insert(1, "-DUNIT_TEST")

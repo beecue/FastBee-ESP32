@@ -72,9 +72,9 @@ constexpr bool kStandard = FASTBEE_ENABLE_MICRO_ROS_MOTION || FASTBEE_ENABLE_MIC
 static_assert(offsetof(rosidl_message_type_support_t, get_type_hash_func) == 3 * sizeof(void*) &&
               sizeof(rosidl_message_type_support_t) == 6 * sizeof(void*), "Expected Jazzy rosidl type support");
 static_assert(RMW_UXRCE_MAX_SESSIONS == 1 && RMW_UXRCE_MAX_WAIT_SETS == 1 && RMW_UXRCE_MAX_NODES == 1);
-static_assert(RMW_UXRCE_MAX_PUBLISHERS == (kF4Control ? 1 : FASTBEE_ENABLE_MICRO_ROS_SCAN ? 4 : kStandard ? 3 : 2));
-static_assert(RMW_UXRCE_MAX_SUBSCRIPTIONS == (kF4Control ? 1 : kStandard ? 4 : 2));
-static_assert(RMW_UXRCE_MAX_HISTORY == (kF4Control ? 1 : kStandard ? 4 : 2));
+static_assert(RMW_UXRCE_MAX_PUBLISHERS == (kCompactF4 ? 1 : FASTBEE_ENABLE_MICRO_ROS_SCAN ? 4 : kStandard ? 3 : 2));
+static_assert(RMW_UXRCE_MAX_SUBSCRIPTIONS == (kCompactF4 ? 1 : kStandard ? 4 : 2));
+static_assert(RMW_UXRCE_MAX_HISTORY == (kCompactF4 ? 1 : kStandard ? 4 : 2));
 static_assert(RMW_UXRCE_MAX_TRANSPORT_MTU == 512 && RMW_UXRCE_STREAM_HISTORY_INPUT == 2);
 static_assert(RMW_UXRCE_STREAM_HISTORY_OUTPUT == (FASTBEE_ENABLE_MICRO_ROS_SCAN ? 8 : 4));
 static_assert(RMW_UXRCE_NODE_NAME_MAX_LENGTH >= 80 && RMW_UXRCE_TOPIC_NAME_MAX_LENGTH >= 114);

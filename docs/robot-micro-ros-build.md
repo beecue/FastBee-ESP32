@@ -131,7 +131,7 @@ python scripts/robot-ros/prepare.py --transport serial --groups scalar --firmwar
 | 项目 | ESP-IDF 串口遥测 | FastBee Web 控制 |
 | --- | --- | --- |
 | 入口 | `prepare.py --firmware` | `prepare.py --control-sdk` 加 [control.js](../scripts/robot-ros/control.js) |
-| 通信 | 独占串口，运行时间和内部空闲堆 | STA 上的 UDP，运行时间或受信里程，运动指令只走已鉴权的本地服务 |
+| 通信 | 独占串口，运行时间和内部空闲堆 | STA 上的 UDP。默认发布运行时间或受信里程，F4R2 整车另支持多话题和受控订阅 |
 | 页面与存储 | 不包含 Web 和 LittleFS | 机器人控制台、功能配置、外设和零代码执行，包含 LittleFS |
 | 能力限制 | 无驱动和运动指令 | F4R0 最多两轴、两轮，F4R2 最多四轴、四轮。仅在实际资源、板档和安全许可符合条件时可用 |
 | 产物证据 | `candidate/receipt.json` | `dist/firmware/<目标>/control.json` 和 `manifest.json` |
@@ -161,6 +161,31 @@ if ($LASTEXITCODE) { throw 'control receipt' }
 [镜像验证器](../scripts/robot-ros/control_image.py)检查镜像身份、引导、分区、初始 OTA 数据、应用与 LittleFS，核对应用收据、ELF 和 Web 所需资源。4 MiB 镜像要求应用不超过 3,066,912 B。F4R0 禁用 PSRAM，F4R2 使用 Quad SPI。启动前核对实际容量和分区，失败停止启动。通用 F4 的部分驱动、脚本、设备大屏与日志功能在控制版裁掉，具体以 [控制配置](../scripts/robot-ros/control.js) 和产物能力清单为准。
 
 **资源与输出。** [RobotAgent](../src/robot/RobotAgent.cpp) 要求内部可用堆至少 109 KiB 并通过任务池检查。F4R0 还要求内部最大连续块至少 64 KiB，F4R2 则要求 PSRAM 最大连续块至少 64 KiB。静态占用不能证明客户端能在高负载下取得这些资源。校准、绑定、急停和独立断能条件未满足前不得执行云台、鸣笛、点动与驾驶。镜像仅供离线验收，保持 `UNVERIFIED`、`releaseApproved=false`。资源实测表见[计划 11.2](micro-ros-robot-peripherals-plan-20261231.md)。
+
+### 7.1 R60 整车与扫描裁剪
+
+以下三档共用 `esp32s3-F4R2-ros` 目标，均为独立开发包。依次替换上例的目标名、`--groups` 和生成配置命令。每档单独准备 SDK，重新设置对应的目录和摘要。构建下一档前单独归档本档的完整 `dist/firmware/esp32s3-F4R2-ros`、`.pio/build/esp32s3-F4R2-ros/firmware.elf` 和 SDK 的 `manifest.json`。同名目标的下次构建会覆盖工作目录中的产物。
+
+| controlMode | prepare.py 的 --groups 参数 | 生成配置 | 发布 / 订阅槽 |
+| --- | --- | --- | --- |
+| compact | `scalar odometry` | `node scripts/robot-ros/control.js $target` | 1 / 0 |
+| vehicle-no-scan | `scalar odometry motion sensors` | `node scripts/robot-ros/control.js $target --vehicle-no-scan` | 3 / 4 |
+| vehicle | `scalar odometry motion sensors scan` | `node scripts/robot-ros/control.js $target --vehicle` | 4 / 4 |
+
+无扫描档保留 MS200 扇区和本地传感器，裁掉整帧采集和 LaserScan 发布。整车档可同时映射电量、IMU、里程、扫描和底盘、双舵机、鸣笛订阅。必须满足消息类型、频率和带宽预算。订阅需要设备侧受信审核、逐帧许可及现有运动服务授权，只有 Agent 连通或已保存映射不能取得输出许可。未审核的亚博板仍禁止动作。F4R0 只接受 compact。
+
+### 7.2 R69 对比静态成本
+
+固定源代码、分区、PIO 工具链和构建选项，按上述三档的顺序比较。例中每档归档目录包含完整的 `dist` 子目录、`firmware.elf` 和单独保存为 `sdk.json` 的 SDK 清单。在已安装 pyelftools 的环境中执行。
+
+```bash
+python scripts/robot-ros/compare_control.py \
+  --build compact/dist compact/firmware.elf compact/sdk.json \
+  --build no-scan/dist no-scan/firmware.elf no-scan/sdk.json \
+  --build vehicle/dist vehicle/firmware.elf vehicle/sdk.json
+```
+
+[对比工具](../scripts/robot-ros/compare_control.py)复核应用、合并镜像、Web 能力、ELF 和 SDK 清单，对比 SDK 工具版本，按相邻两档输出后者减前者的字节差。第一段反映整组多映射和受控订阅的成本，第二段反映整帧驱动、发布和传输缓冲的合计成本。静态 DRAM 计 data 与 bss，IRAM 计 vectors 与 text，noinit 单列。若容量受限，先考虑无扫描档，只需单话题时退回 compact。超限档保留失败记录，仅比较有完整证据的两档或三档。切换前先核对所选档支持原配置中的全部映射，不能用静态差值推断运行堆或直接减小安全余量。
 
 <a id="robot-kit"></a>
 
