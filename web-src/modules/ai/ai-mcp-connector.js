@@ -590,6 +590,27 @@
         return compact;
     }
 
+    // Project only the metadata advertised by the managed configuration service.
+    function _reviewMetadata(meta) {
+        if (!meta || meta.success !== true || meta.schemaVersion !== 1 || meta.compiled !== true ||
+            meta.runtimeAvailable !== true || meta.developerModeEnabled !== true || meta.mcpConfigBridge !== true ||
+            !_isNonBlankString(meta.revision, 128) || !meta.limits || !meta.reviewSections) return null;
+        var sections = {}, limits = {};
+        for (var key of ['maxOperations', 'maxSnapshotResultBytes', 'maxApplyBodyBytes']) {
+            if (!Number.isSafeInteger(meta.limits[key]) || meta.limits[key] < 1) return null;
+            limits[key] = meta.limits[key];
+        }
+        for (var name of ['peripherals', 'periphExec']) {
+            var row = meta.reviewSections[name];
+            if (!row || row.schemaVersion !== 1 || row.readOnly !== false ||
+                row.preflightAdapter !== name + '.preflight.v1' || row.readbackAdapter !== name + '.readback.v1') return null;
+            sections[name] = { schemaVersion: row.schemaVersion, readOnly: row.readOnly,
+                preflightAdapter: row.preflightAdapter, readbackAdapter: row.readbackAdapter };
+        }
+        return { success: true, schemaVersion: 1, compiled: true, runtimeAvailable: true,
+            revision: meta.revision, limits: limits, sections: sections };
+    }
+
     function _buildCapabilities(sysCaps, catalog, execution, mcpCapabilities, summary, refresh) {
         if (!sysCaps && !catalog && !execution && !mcpCapabilities) return null;
         var combined = {};
@@ -598,6 +619,8 @@
                 if (Object.prototype.hasOwnProperty.call(sysCaps, key)) combined[key] = sysCaps[key];
             }
         }
+        delete combined.schemeReview;
+        delete combined.mcpConfigBridge;
         // Whitelist measurements only. Never forward network identifiers or the raw summary.
         if (summary && summary.device && Number.isSafeInteger(summary.device.flashSize)) {
             combined.flashBytes = summary.device.flashSize;
@@ -626,6 +649,11 @@
         // device.execution-catalog.read 任务），不占用能力载荷预算；这里只保留状态标记
         var executionCatalog = execution && execution.failed === false ? execution.catalog : null;
         combined.executionCatalogAvailable = !!executionCatalog;
+        var review = _reviewMetadata(mcpCapabilities);
+        if (review && executionCatalog && executionCatalog.configRevision === review.revision && catalog) {
+            combined.schemeReview = review;
+            combined.mcpConfigBridge = mcpCapabilities.mcpConfigBridge;
+        }
         if (execution && execution.failed === true) {
             combined.executionCatalogFailed = true;
         }
@@ -635,6 +663,10 @@
         var fw = summary && summary.device && summary.device.firmwareVersion;
         if (refresh && typeof fw === 'string' && fw) combined.firmwareVersion = fw;
         try {
+            if (combined.schemeReview && _utf8Bytes(JSON.stringify(combined)) > MAX_CAPABILITIES_BYTES) {
+                delete combined.schemeReview;
+                delete combined.mcpConfigBridge;
+            }
             if (combined.peripheralCatalog && _utf8Bytes(JSON.stringify(combined)) > MAX_CAPABILITIES_BYTES) {
                 combined.peripheralCatalog = _compactPeripheralCatalog(catalog, false);
             }
@@ -1017,8 +1049,9 @@
                 var lightPath = LIGHT_SNAPSHOT_PATHS[job.section];
                 var request;
                 if (lightPath) {
-                    var revision = '';
+                    var revision = '', initialReview;
                     request = _deviceGetRaw(EXEC_REVISION_PATH).then(function (before) {
+                        initialReview = _reviewMetadata(before);
                         revision = before && before.revision;
                         if (typeof revision !== 'string' || !revision) throw new Error('DEVICE_API_FAILED');
                         if (job.section === 'peripherals') return _deviceGetPeripheralConfig();
@@ -1047,7 +1080,15 @@
                             else if (Array.isArray(value) && job.section === 'periphExec') normalized = { rules: value };
                             else if (Array.isArray(value) && job.section === 'ruleScripts') normalized = { scripts: value };
                             var sections = {};
-                            sections[job.section] = { revision: revision, value: normalized };
+                            var row = { revision: revision, value: normalized };
+                            if (initialReview) {
+                                if (JSON.stringify(initialReview) !== JSON.stringify(_reviewMetadata(after))) {
+                                    throw new Error('DEVICE_API_FAILED');
+                                }
+                                row.schemaVersion = initialReview.sections[job.section].schemaVersion;
+                                row.readOnly = initialReview.sections[job.section].readOnly;
+                            }
+                            sections[job.section] = row;
                             return { success: true, revision: revision, sections: sections };
                         });
                     });

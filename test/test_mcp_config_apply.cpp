@@ -403,11 +403,27 @@ void test_revision_adapter_can_hash_without_dom_read() {
     JsonDocument metadata;
     TEST_ASSERT_TRUE(service.capabilities(metadata, error, true));
     TEST_ASSERT_TRUE(metadata["sections"].isNull());
+    TEST_ASSERT_TRUE(metadata["reviewSections"]["raw"].isNull());
     TEST_ASSERT_EQUAL_STRING(capabilities["revision"], metadata["revision"]);
     TEST_ASSERT_TRUE(capabilities["sections"].is<JsonObject>());
     TEST_ASSERT_EQUAL(capabilities["limits"]["maxOperations"].as<int>(),
                       metadata["limits"]["maxOperations"].as<int>());
     TEST_ASSERT_EQUAL(0, adapter.readCalls);
+    FakeAdapter peripherals("peripherals"), rules("periphExec");
+    TEST_ASSERT_TRUE(service.registerAdapter(&peripherals));
+    TEST_ASSERT_TRUE(service.registerAdapter(&rules));
+    TEST_ASSERT_TRUE(service.capabilities(metadata, error, true));
+    TEST_ASSERT_TRUE(metadata["sections"].isNull());
+    TEST_ASSERT_TRUE(metadata["mcpConfigBridge"].is<bool>());
+    TEST_ASSERT_EQUAL(2, metadata["reviewSections"].size());
+    for (const char* name : {"peripherals", "periphExec"}) {
+        auto section = metadata["reviewSections"][name].as<JsonObjectConst>();
+        TEST_ASSERT_EQUAL(4, section.size());
+        TEST_ASSERT_EQUAL(1, section["schemaVersion"].as<int>());
+        TEST_ASSERT_FALSE(section["readOnly"] | true);
+        TEST_ASSERT_EQUAL_STRING((String(name) + ".preflight.v1").c_str(), section["preflightAdapter"]);
+        TEST_ASSERT_EQUAL_STRING((String(name) + ".readback.v1").c_str(), section["readbackAdapter"]);
+    }
 }
 
 void test_snapshot_is_redacted_and_read_only_sections_cannot_apply() {

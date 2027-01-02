@@ -1644,15 +1644,19 @@ bool ManagedConfigApplyService::capabilities(JsonDocument& output, String& error
     limits["maxApplyBodyBytes"] = kMaxRequestBodyBytes;
     limits["maxSnapshotResultBytes"] = kMaxSnapshotResultBytes;
     limits["maxOperations"] = kMaxOperations;
-    if (metadataOnly) return !output.overflowed() || fail(output, "QUOTA_EXCEEDED", error, "CAPACITY");
-    JsonObject sections = output["sections"].to<JsonObject>();
+    if (metadataOnly) output["mcpConfigBridge"] = FASTBEE_ENABLE_MCP_CONFIG != 0;
+    // Pairing needs only the two managed adapters, never section hashes or configuration rows.
+    JsonObject sections = output[metadataOnly ? "reviewSections" : "sections"].to<JsonObject>();
     for (size_t index = 0; index < adapters_.size(); ++index) {
         auto* adapterValue = adapters_[index];
+        if (metadataOnly && strcmp(adapterValue->section(), "peripherals") != 0 &&
+            strcmp(adapterValue->section(), "periphExec") != 0) continue;
         JsonObject row = sections[adapterValue->section()].to<JsonObject>();
         row["schemaVersion"] = adapterValue->schemaVersion();
         row["readOnly"] = adapterValue->readOnly();
         row["preflightAdapter"] = String(adapterValue->section()) + ".preflight.v1";
         row["readbackAdapter"] = String(adapterValue->section()) + ".readback.v1";
+        if (metadataOnly) continue;
         row["hash"] = hashes[index].second;
         row["revision"] = hashes[index].second;
         size_t count = 0;

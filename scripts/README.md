@@ -4,18 +4,21 @@
 
 > **跨平台提示**：以下 PowerShell 脚本支持 Windows / Linux / macOS，后两者需安装 [PowerShell Core](https://learn.microsoft.com/powershell/scripting/install/installing-powershell) 并使用 `pwsh` 替代 `powershell`。
 
-## 三仓协作与文档检查
+<a id="三仓协作与文档检查"></a>
+
+## 四仓协作与文档检查
 
 设备文档全量审计用 `FASTBEE_DOC_ROOT` 指定文档目录。复验时可用 `FASTBEE_DOC_REVIEW_DIR` 指向本次独立的 `*-review.json` 评审记录目录。未指定时仍读取 `artifacts/device-doc-audit-20261011`。保留旧记录，在新目录重新核实失效的来源，所有文档仍须逐一匹配评审记录并通过源码、JSON 与链接检查。
 
 固件仓库为 [fastbee-esp32](https://gitee.com/beecue/fastbee-esp32)，本机检出目录为 `D:\project\gitee\fastbee-esp32`。跨仓检查沿用 `FASTBEE_ARDUINO_REPO`，从固件根目录获取实际路径。请在新路径重新生成 PlatformIO 的 VS Code 配置和依赖本机绝对路径的 IDF Python 环境。既有构建收据和历史日志记录的是生成时的路径。
 
-下列 PowerShell 示例从 FastBee-ESP32 根目录执行，路径按本机检出位置调整。先检查三个仓库的分支、工作区和适用的协作说明。Arduino 用 Node.js 20+，FastBee-doc 用 Node.js ≥22.12 和 pnpm。主机测试与构建按 [共享锁约定](../AGENTS.md#构建与共享资源)串行执行。逐条检查退出码，失败时停止。
+下列 PowerShell 示例从 FastBee-ESP32 根目录执行，路径按本机检出位置调整。按[四仓多会话协调](../AGENTS.md#四仓多会话协调)核对涉及仓库的分支、工作区、协作说明与批次登记。Arduino 用 Node.js 20+，FastBee-doc 用 Node.js ≥22.12 和 pnpm。主机测试与构建按 [共享锁约定](../AGENTS.md#构建与共享资源)串行执行。逐条检查退出码，失败时停止。
 
 ```powershell
 $docRepo = 'D:\project\gitlab\FastBee-doc'
 $env:FASTBEE_ARDUINO_REPO = (Get-Location).Path
 $env:FASTBEE_ADMIN_REPO = 'D:\project\gitlab\fastbee-admin'
+$env:FASTBEE_EDGE_REPO = 'D:\project\gitee\fastbee-edge'
 $env:FASTBEE_FIM_DIR = Join-Path $docRepo 'docs\device\fim'
 ```
 
@@ -34,15 +37,34 @@ node scripts/sync-fim-to-docs.js --dry-run
 node scripts/validate-fim-manifest.js --require
 ```
 
-**在线助手。** 共享脚本以 Arduino 的 `web-src/modules/ai/` 为上游。Doc 的 `--check` 校验站内副本与摘要，跨仓测试还需上面两个仓库路径，核对实际上游和 Admin 工具注册表。需要更新副本时按 Doc 的 `tools/AGENTS.md` 操作。
+**在线助手。** 共享脚本以 Arduino 的 `web-src/modules/ai/` 为上游。Doc 的 `--check` 校验站内副本与摘要，联测时显式指定 ESP32 与 Admin 根目录。网关方案另需 Edge 检出。需要更新副本时按 Doc 的 `tools/AGENTS.md` 操作。
 
 ```powershell
 Push-Location $docRepo
 try {
-    node tools/sync-device-ai-tools.mjs --check
+    $env:FASTBEE_REQUIRE_CROSS_REPO = '1'
+    node tools/sync-device-ai-tools.mjs --source="$env:FASTBEE_ARDUINO_REPO" --check
     if ($LASTEXITCODE -ne 0) { throw 'Device AI vendor check failed' }
-    node --test tools/device-ai-cross-repo-contract.test.mjs
+    node --test tools/device-ai-sync.test.mjs tools/device-ai-cross-repo-contract.test.mjs tools/device-ai-screen.test.mjs
     if ($LASTEXITCODE -ne 0) { throw 'Device AI contract failed' }
+} finally { Pop-Location }
+```
+
+**跨产品方案。** 在 ESP32 根目录使用上方变量及同一共享锁。以下用例读取可信本地检出和脱敏样例，仅验证离线契约和模拟交互。Edge 与 Admin 的服务端验收另见 Edge 的 `docs/release-checks.md`「USB 和设备方案」。
+
+```powershell
+node --test test/unit/test_device_scheme.mjs test/browser/device-scheme-review.mjs
+if ($LASTEXITCODE) { throw 'ESP32 scheme checks failed' }
+Push-Location -LiteralPath $docRepo -ErrorAction Stop
+try {
+    $env:FASTBEE_REQUIRE_CROSS_REPO = '1'
+    node --test tools/device-scheme-paired.test.mjs tools/edge-onboarding.test.mjs
+    if ($LASTEXITCODE) { throw 'Doc scheme checks failed' }
+} finally { Pop-Location }
+Push-Location -LiteralPath $env:FASTBEE_EDGE_REPO -ErrorAction Stop
+try {
+    node test/integration/device_scheme_interop.mjs "$docRepo" "$env:FASTBEE_ADMIN_REPO" "$env:FASTBEE_ARDUINO_REPO"
+    if ($LASTEXITCODE) { throw 'Device scheme interop failed' }
 } finally { Pop-Location }
 ```
 

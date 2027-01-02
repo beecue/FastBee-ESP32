@@ -53,7 +53,7 @@
 
 ## 5. 统一验证与回退
 
-- **收齐**　按[协作规则](../AGENTS.md#三仓多会话协调)核对每个会话的新任务、交叉文件、在途作业及阻塞。开发阶段只准备改动和用例。冻结时记录三仓实际输入、工具链、选项、测试范围、环境和档案。不得以 HEAD 相同代替内容一致。
+- **收齐**　按[协作规则](../AGENTS.md#四仓多会话协调)核对每个会话的新任务、交叉文件、在途作业及阻塞。开发阶段只准备改动和用例。冻结时按四仓分工记录受影响仓库的实际输入、工具链、选项、测试范围、环境和档案。不得以 HEAD 相同代替内容一致。
 - **去重**　按[统一入口](../scripts/README.md)持锁串行执行。先检查已有同输入结果。静态阶段已调用 npm test，包含主机、契约和 Web 配置测试。Web 配置入口默认调用离线矩阵，核对 summary.json 和报告后仅补缺项。Native、驱动、跨仓契约和代表固件按证据补齐。
 - **重点用例**　[协议页](../test/browser/suites/34-protocol-direct-entry.spec.ts)、[设备控制](../test/browser/suites/40-device-control-actions.spec.ts)、[共享动作观察](../test/unit/test_manual_output_web.py)、[受理路由](../test/unit/test_periph_route_shared_json.py)、[结果查询](../test/unit/test_periph_exec_recent_results.py)。覆盖窄屏、桌面、原始模块与发布包。记录真实用例数，失败从该步续验。
 - **预算**　核对 C3 F4R0、经典 ESP32 F4R0、S3 F16R8 的实际编译、Web 压缩体积、分区和 LittleFS。与[实用工具专项](practical-tools-wifi-sensing-lora-plan-20261226.md)合并双开、单开和恢复验证。超限时保留失败、排查增长，不放宽门禁或静默关闭功能。运行内存、触摸、负载与长期稳定需另留实测。

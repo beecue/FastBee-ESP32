@@ -171,6 +171,7 @@ async function setup(page: any) {
       if (path === '/api/modbus/status') return { success: true, data: { state: 'DISCONNECTED', connected: false } };
       if (path.startsWith('/api/mcp/capabilities')) {
         if ((window as any).revisionFail) throw new Error('revision down');
+        if (w.reviewMetadata) return structuredClone(w.reviewMetadata);
         return { success: true, revision: 'rev-heartbeat', sections: {}, developerModeEnabled: (window as any).devMode,
           limits: { maxOperations: 8, maxApplyBodyBytes: 32768, maxSnapshotResultBytes: 49152 } };
       }
@@ -485,6 +486,39 @@ test('transient snapshot failures retry read-only requests with a bounded recove
   const snapshotCalls = (await page.evaluate(() => (window as any).apiCalls))
     .filter((path: string) => path.startsWith('/api/mcp/config/snapshot'));
   expect(snapshotCalls).toHaveLength(3);
+});
+
+test('paired sampling registers only adapter evidence and stamps both current light snapshots', async ({ page }) => {
+  await setup(page);
+  await page.evaluate(() => {
+    (window as any).reviewMetadata = {
+      mcpConfigBridge: true,
+      success: true, schemaVersion: 1, compiled: true, runtimeAvailable: true, developerModeEnabled: true,
+      revision: 'rev-heartbeat', limits: { maxOperations: 8, maxApplyBodyBytes: 32768, maxSnapshotResultBytes: 49152 },
+      reviewSections: Object.fromEntries(['peripherals', 'periphExec'].map(name => [name, {
+        schemaVersion: 1, readOnly: false, preflightAdapter: name + '.preflight.v1',
+        readbackAdapter: name + '.readback.v1', value: { ignoredInventory: [] }
+      }]))
+    };
+  });
+  await pair(page);
+  const report = await page.evaluate(() => (window as any).cloudCalls.find((c: any) =>
+    c.path === '/connector/v1/pair').body.device.capabilities);
+  expect(report.mcpConfigBridge).toBe(true);
+  expect(report.schemeReview.revision).toBe('rev-heartbeat');
+  expect(JSON.stringify(report)).not.toContain('ignoredInventory');
+  await page.evaluate(() => (window as any).FastBeeAiMcpConnector.start());
+  for (const section of ['peripherals', 'periphExec']) {
+    expect(report.schemeReview.sections[section].readbackAdapter).toBe(section + '.readback.v1');
+    await expect.poll(() => page.evaluate(() => (window as any).pendingPolls.length)).toBe(1);
+    await page.evaluate(section => {
+      (window as any).pendingPolls.shift()([{ jobId: 'paired-' + section, type: 'device.config.snapshot.read',
+        section, idempotencyKey: 'review-' + section, deadlineAt: Date.now() + 60_000 }]);
+    }, section);
+    await expect.poll(() => page.evaluate(section => (window as any).cloudCalls.find((c: any) =>
+      c.path.includes('paired-' + section))?.body?.result?.sections?.[section], section))
+      .toMatchObject({ revision: 'rev-heartbeat', schemaVersion: 1, readOnly: false });
+  }
 });
 
 test('peripheral snapshot uses lightweight direct reads with matching revision guards', async ({ page }) => {

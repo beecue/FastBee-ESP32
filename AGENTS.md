@@ -37,32 +37,52 @@
 - `--pull-only` 只快进 `D:\project\github\FastBee-ESP32` 的本地 `master`。用户明确要求同步到 GitHub 时直接执行 `--sync`，它会先获取最新代码，再按需快进、推送并核验。两个选项都不再提示确认。
 - 检查 `$LASTEXITCODE`，逐项报告提交 ID、是否推送及跳过或失败原因。保留未提交改动，遇到分叉不强推。详细用法见 `D:\project\github\AGENTS.md`。
 
-## 三仓多会话协调
+## 四仓多会话协调
 
-- 本轮由 Codex「主协调会话」统筹 fastbee-esp32、FastBee-doc、fastbee-admin。新会话、续接和追加需求开始时先读本机固件主检出的 `artifacts/coordination/ACTIVE.md` 和所指批次总表，再查 `artifacts/coordination/inbox/` 与相关交接。路径按 [三仓说明](scripts/README.md#三仓协作与文档检查) 识别。只讨论、评估和诊断保持只读，在回复中说明范围。
-- 本机启用周额度监测时，开始、换阶段、长作业返回及持续工作约两分钟时检查协调目录的 `weekly.json`。按用户指示，周余量百分比仅供参考。若 `hold=true`、普通使用不可用、查询失败或状态过期，暂停需模型的步骤并由主协调核实。保留可独立运行的本地作业、锁、日志和退出码，不终止、不重复启动、不循环调用模型。只给未完成事项留脱敏停点，按入口等待主协调确认可用性恢复后续接。只读任务仅在回复中记录。恢复时先查在途作业和已有结果，不自动重放写入。
-- 修改前先登记。已分配编号的专项只更新本批自己的交接文件，新专项在 inbox 下独占新建 `<日期时间>-<任务短名>.md`，重名换名。写明会话、仓库、任务、文件或函数、设备范围、依赖、拟测项和状态。创建后复查交叉登记，同一区域由一个会话负责，冲突时标记待协调，先做独立项。仅主协调更新入口与总表。记录不含凭据、原始私有配置或日志，不提交。
-- 开发中随代码补用例。收尾更新为“就绪”或“阻塞”，列出实际改动、输入摘要或范围、已有结果与证据、待统一项、是否还改输入。追加需求立即重新登记为“进行中”。禁止把旧交接、静默或会话结束视为本轮通过。
-- 本批各专项完成后由主协调核对在途任务、冻结实际输入、持锁统一编译和测试。收齐前不另开公共回归、Web、Native 或固件构建，专项测试也按当批安排，当前批次先交用例。已启动的操作安全收尾。仅复用输入、环境、工具链和范围一致且成功的收据，变化时只重验受影响项。设备、提交、发布仍按原授权。
-- 入口缺失或过期时先查本机 FastBee 会话和在途作业。有并行任务时登记并留待合并，确为单独任务且无活动批次时沿用原验证流程。用户可在主协调会话直接说“汇总进度”“检查冲突”“统一验收”。统一验收先检查完成条件，不跳过未完成项。
+| 仓库 | 本机主检出 | 开发分支 | 职责 |
+| --- | --- | --- | --- |
+| FastBee-ESP32 | `D:/project/gitee/fastbee-esp32` | `ai-assistant` | 固件能力、烧录与配网协议、个人配对、设备配置和共享脚本上游 |
+| FastBee-Edge | `D:/project/gitee/fastbee-edge` | `master` | Linux 安装、本机能力、设备预检、停用保存、回读、导入导出和批量应用 |
+| FastBee-Doc | `D:/project/gitlab/FastBee-doc` | `vitepress` | 双语设备初始化、AI 助手、资料授权、方案审核、单台 HTTPS 交接和共享脚本副本 |
+| FastBee-Admin | `D:/project/gitlab/fastbee-admin` | `mcp` | MCP 工具目录、文档解析、在线规划、授权、审计、方案库及批次预检 |
+
+1. **确定范围**　新开、续接或追加任务时，先对照四仓职责确定影响。检查涉及仓库的根目录及就近 `AGENTS.md`、分支、工作树和 `git status --short --branch`，保留在途改动。各仓独立构建、验权和发布。本机路径只用于定位和显式联测，产品和常规构建不依赖相邻源码。单仓任务按本仓流程处理，无需为无关功能构建其余仓库。
+2. **登记与分工**　新开、续接、追加均先查 ESP32 主检出的 `artifacts/coordination/ACTIVE.md`、所指批次总表和 `artifacts/coordination/inbox/`。只读讨论不写文件。修改前已有专项更新自己的交接，新专项独占新建 `<日期时间>-<任务短名>.md`，追加需求标为进行中。登记负责人、仓库、文件或改动块、设备范围、依赖和待测项。复查交叉登记，同一改动块只由一个会话负责，冲突时先做独立项。仅主协调会话更新入口和总表。入口缺失或过期时核对在途作业，有并行任务时登记并在回复中保留交接。无活动批次时按本仓约定继续。不建立或恢复额度轮询。
+3. **同步开发**　按任务风险和可用模型分工。接口变更先对齐版本、字段、权限、失败行为和公开样例，同步更新受影响仓库的实现、用例与说明。修改公共协作规则时同步更新四份根 `AGENTS.md`，统一换行后逐字比对本节。共享脚本从上游生成并校验摘要，禁止手改 Doc 的 vendor 副本。
+4. **统一验收**　有活动批次时，专项按分工补用例，收齐前不重复启动公共回归或构建。主协调会话核对在途作业、冻结实际输入，按各仓锁和工具链组织验收。ESP32 主机测试、Native、Web 和固件构建按 `scripts/firmware-build-lock.ps1` 串行。保留已启动作业及其锁和日志。仅复用输入、环境、工具链、范围一致且成功的结果。缺仓、跳过、输入已变的旧收据及未执行项均不能算通过。
+5. **交接与授权**　结束或阻塞时标明就绪或阻塞、是否停止修改输入、各仓分支和提交、未提交输入范围、测试结果与剩余条件。登记和交接不含凭据、原始私有配置或日志，不提交本机登记。模拟、实际进程、实机、真实租户分别记录。USB 与设备方案由主线汇总到 Edge 的 `docs/device-onboarding-ai-plan.md` 和 `docs/device-onboarding-field-acceptance.md`，各仓其他计划入口不变。跨仓任务不自动授权连接现场、写设备、部署、提交或推送。
+
+### 四仓联动测试
+
+按变更选择下列联测，并保留各仓原有门禁。路径以所属仓库根目录为准。显式联测前按 ESP32 的 `scripts/README.md` 设置 PowerShell 变量 `$docRepo`、`FASTBEE_ARDUINO_REPO`、`FASTBEE_ADMIN_REPO`、`FASTBEE_EDGE_REPO`。后三项是环境变量，均指向可信仓库根目录。Doc 契约测试另设 `FASTBEE_REQUIRE_CROSS_REPO=1`。逐项核对退出码、实际用例和跳过数。
+
+| 变更 | 联测入口与验收重点 |
+| --- | --- |
+| 设备类型、USB、配网或恢复 | Doc 的 `tools/e2e/device-onboarding.spec.mjs` 和 `tools/e2e/edge-onboarding.spec.mjs` 核对双语切换、串口释放和身份隔离。Linux 安装联跑 Doc 的 `tools/edge-bootstrap-pty.mjs`、Edge 的 `edge_bootstrap_test.py` 和 `bootstrap_serial_live.py`。结果不明只查原任务 |
+| ESP32 工具、配对或共享脚本 | Doc 运行 `node tools/sync-device-ai-tools.mjs --source="$env:FASTBEE_ARDUINO_REPO" --check`，联验 `device-ai-sync`、`device-ai-cross-repo-contract`、`device-ai-screen` 和 Admin 的 `DeviceAiToolContractTest`。MCP 测试 JVM 的 `fastbee.device.ai.contract` 指向 ESP32 的 `test/fixtures/mcp/device-ai-tools-v1.json` 绝对路径。配置桥另验 ESP32 Native 与浏览器 52～55，56 实机单列 |
+| 方案版本、分节、转换或绑定 | 从 Edge 根目录执行 `node test/integration/device_scheme_interop.mjs "$docRepo" "$env:FASTBEE_ADMIN_REPO" "$env:FASTBEE_ARDUINO_REPO"`。联验 ESP32 的 `test_device_scheme.mjs`、`device-scheme-review.mjs`，Doc 的 `device-scheme-paired.test.mjs`、`edge-onboarding.test.mjs`，Edge 的 `DeviceSchemeTest`、`GatewayLive.Schemes` 和 Admin 的 `GatewaySchemeTest`。将 MCP 测试 JVM 的 `fastbee.gateway.web` 指向 Edge 的 `web-src` 绝对路径 |
+| MCP、资料、权限或回执 | 联验 Doc 的助手、Edge 的本地助手与浏览器、Admin 的工具注册表、授权、方案库、管理前端和受影响的 Worker 用例。企业预检另跑 `GatewayLive.SchemeConnector` 和 `EdgeSchemeLibraryTest`。覆盖旧端降级、越权、撤销、断线、重复提交、重启和拒绝后状态 |
+
+ESP32 个人配对、MCP 用户和网关登录身份不得互换。仅网关工具发现使用 `/mcp?client=fastbee-gateway-web`，握手、文档工具发现和调用保留原 `/mcp` 地址与代理前缀。上传原件与发送摘录分别确认。模型、文档和方案不能授予权限。未知版本或分节保留原文并提示升级。目标机重新核对能力、绑定和修订，保存、回读、启采及现场输出分别验收。ESP32 个人方案仅单台确认、停用保存和回读，当前仅模拟验证，保持 `batchApply=false`。Edge 浏览器批量导入逐台授权，先试点再分组。企业预检 `/connector/v1/edge` 默认关闭，只读，不允许写配置、执行系统命令或控制设备。
 
 ## 项目定位与目录
 
 FastBee-ESP32 是面向 ESP32 系列的零代码 Web 物联网固件：通过外设配置初始化硬件，通过外设执行配置触发器、条件、动作和联动规则，支持 MQTT/MQTTS 与 Modbus RTU 主站。固件使用 C++、Arduino 和 PlatformIO；Node.js 仅用于 Web 构建及主机测试。芯片、Flash、PSRAM、分区和功能裁剪以 `platformio.ini` 及板卡配置为准。
 
-跨仓改动前检查各仓库的分支、适用的 `AGENTS.md` 与 `git status --short`。本机路径、工具链与复验命令见 [三仓协作与文档检查](scripts/README.md#三仓协作与文档检查)，助手边界见 [设备 AI MCP 工具与文档契约](docs/ai-mcp-tool-contract.md)。
+跨仓工具链与命令见[四仓协作与文档检查](scripts/README.md#四仓协作与文档检查)，助手边界见[设备 AI MCP 工具与文档契约](docs/ai-mcp-tool-contract.md)。
 
 | 改动 | 维护位置 | 联动检查 |
 | --- | --- | --- |
 | 设备配置、受控 API、MCP 连接器和共享 JS | FastBee-ESP32 的固件与 `web-src/` | 工具参数、浏览器注入字段、Doc 副本及 Admin 注册表 |
 | 设备手册、在线烧录、配网与在线助手 | FastBee-doc 的 `docs/` 与 `tools/` | 合并镜像和 manifest、共享 JS 摘要及跨仓契约，禁止手改 vendor 副本 |
 | MCP 云服务与管理后台 | fastbee-admin 的 `springboot/fastbee-ai-mcp/` 与 `vue/` | 工具注册、自助与企业会话边界、草案及回读 |
+| Linux 网关初始化与跨产品设备方案 | FastBee-Edge 的 `scripts/`、`src/web/SchemeRoutes.cpp` 和 `web-src/` | Doc 的 DEBUG 串口向导、Admin 的网关工具、ESP32 的方案转换与目标机预检 |
 
-### AI 助手与 MCP 的三仓联动
+### AI 助手与 MCP 的四仓联动
 
 - **FastBee-ESP32** 维护设备 API、编译能力、MCP 连接器和共享脚本上游 `web-src/modules/ai/`。变更工具名、参数、配置分节或读写行为时，按[设备 AI MCP 契约](docs/ai-mcp-tool-contract.md)核对设备实际能力、认证、版本冲突和回读。新增设备 API 不自动授予模型调用权限。
-- **FastBee-doc** 维护在线设备助手、手册和浏览器端工具执行。共享脚本按该仓 `docs/AGENTS.md` 和 `tools/AGENTS.md` 同步并校验摘要，禁止手改 vendor 副本。**fastbee-admin** 的 `springboot/fastbee-ai-mcp/` 维护云端工具注册表 `FastBeeToolRegistry`、会话授权与调用校验，`vue/` 维护管理界面。三端逐项核对工具参数、浏览器注入的设备身份和基准版本、自助与企业权限、草案确认及执行后回读。
-- 涉及上述契约时，按[三仓协作与文档检查](scripts/README.md#三仓协作与文档检查)将 `FASTBEE_ARDUINO_REPO` 和 `FASTBEE_ADMIN_REPO` 指向实际检出，在 FastBee-doc 根目录设置 `FASTBEE_REQUIRE_CROSS_REPO=1`，依次执行 `node tools/sync-device-ai-tools.mjs --source="$env:FASTBEE_ARDUINO_REPO" --check` 和 `node --test tools/device-ai-sync.test.mjs tools/device-ai-cross-repo-contract.test.mjs tools/device-ai-screen.test.mjs`。屏幕编辑器由固件仓 `scripts/export-screen-editor.mjs` 导出。需更新副本时用同一同步命令去掉 `--check`，随后复验。改动云端工具时另在 Admin 运行 `DeviceAiToolContractTest`。分别记录各仓版本和结果，缺仓或跳过时标记待验证。三仓各自提交、推送和部署须遵守对应授权。
+- **FastBee-doc** 维护在线设备助手、手册和浏览器端工具执行。共享脚本按该仓 `docs/AGENTS.md` 和 `tools/AGENTS.md` 同步并校验摘要，禁止手改 vendor 副本。**fastbee-admin** 的 `springboot/fastbee-ai-mcp/` 维护云端工具注册表 `FastBeeToolRegistry`、会话授权与调用校验，`vue/` 维护管理界面。涉及 Edge 时联查 `web-src/js/mcp.js` 和 `src/web/SchemeRoutes.cpp`。按产品逐项核对工具参数、浏览器注入的设备身份和基准版本、自助与企业权限、草案确认及执行后回读。
+- 涉及上述契约时，按[四仓协作与文档检查](scripts/README.md#四仓协作与文档检查)将 `FASTBEE_ARDUINO_REPO` 和 `FASTBEE_ADMIN_REPO` 指向实际检出，在 FastBee-doc 根目录设置 `FASTBEE_REQUIRE_CROSS_REPO=1`，依次执行 `node tools/sync-device-ai-tools.mjs --source="$env:FASTBEE_ARDUINO_REPO" --check` 和 `node --test tools/device-ai-sync.test.mjs tools/device-ai-cross-repo-contract.test.mjs tools/device-ai-screen.test.mjs`。屏幕编辑器由固件仓 `scripts/export-screen-editor.mjs` 导出。需更新副本时用同一同步命令去掉 `--check`，随后复验。改动云端工具时另在 Admin 运行 `DeviceAiToolContractTest`。分别记录各仓版本和结果，缺仓或跳过时标记待验证。涉及网关或方案适配时，按[四仓联动测试](#四仓联动测试)追加对应验证。
 
 | 路径 | 职责 |
 | --- | --- |
@@ -78,6 +98,14 @@ FastBee-ESP32 是面向 ESP32 系列的零代码 Web 物联网固件：通过外
 | `managed_components/` | ESP-IDF 组件管理器输出，不提交 |
 | `tmp/` | 本地临时产物，不提交 |
 | `.pio/`、`node_modules/`、`dist/`、`artifacts/` | 构建缓存、依赖、发布产物和验证证据，不作为业务源码编辑 |
+
+### FastBee-Edge 设备方案与四仓联动
+
+- **设备初始化**　Doc 的 `docs/.vitepress/theme/components/DeviceOnboarding/` 分开处理 ESP32 烧录与配网、已有 Linux 的 Edge 安装。Edge 的 `FBEDGE1` 只用于用户选定的私密 DEBUG 控制台。切换设备类型时核对串口释放和会话隔离，禁止将控制台内容、口令或安装授权发给 MCP，配对凭据不得进入模型上下文。安装不依赖 Admin。
+- **方案兼容**　以 Edge 的 `docs/device-scheme-v1.schema.json` 和本仓 [device-scheme.mjs](scripts/device-scheme.mjs) 支持的交集为准。当前仅转换双方支持的温湿度意图，具体映射见[方案说明](docs/device-scheme.md)。逐台重新核对能力、当前库存、绑定与修订，禁止沿用源设备引脚、地址、凭据或确认。未知版本或分节保留原文并提示升级。缺少目标能力时不开放保存。ESP32 个人配对只限本机单台，停用保存须逐次确认并回读，当前仅模拟验证，保持 `batchApply=false`。Edge 批量导入逐台授权，通过目标机 `/api/schemes/` 预检后先试点再分组。
+- **MCP 边界**　按 Admin 的 `docs/gateway-chat.md` 区分 ESP32 工具与 `fastbee_gateway_*`。仅网关工具发现使用 `/mcp?client=fastbee-gateway-web`，ESP32 沿用原目录。个人配对、平台用户和网关登录身份不能互换。企业预检 `/connector/v1/edge` 默认关闭，只读，不能写配置或控制设备。预检结果不证明已保存或已执行。
+
+联测按[共享锁约定](#构建与共享资源)和[脚本说明](scripts/README.md#四仓协作与文档检查)执行。固件配置桥改动重点核对 Native 的 `test_ai_mcp_tools.cpp`、`test_mcp_config_apply.cpp`。个人配对缺能力时保留原流程，验证取消、撤销、迟到回执及 `UNKNOWN` 只读恢复。
 
 ## 修改原则
 
@@ -169,7 +197,7 @@ npx --prefix test/browser playwright install chromium
 
 - `scripts/build-all-artifacts.ps1` 生成 `dist/firmware/all-latest/fastbee-<env>.bin` 合并固件，包含 bootloader、分区表、应用和从仓库根目录 `data/` 打包的 LittleFS。正式环境缺一不可，禁止只发布应用 bin。
 - 出厂配置须为基本空的默认配置，不得包含现场备份、用户启用项、WiFi/MQTT/模型 Key、设备账号或配对码；不得用 `docs/` 示例或现场提取配置替代。
-- 发布产物生成后，先按[路径说明](scripts/README.md#三仓协作与文档检查)核对目标并预演。非相邻检出须显式指定 `--fim-dir` 或设置 `FASTBEE_FIM_DIR`。正式同步必须执行 `node scripts/sync-fim-to-docs.js`，同步到 FastBee-doc 的 `docs/device/fim/`，再用 `node scripts/validate-fim-manifest.js --require` 复核。构建入口可使用 `-SyncFimDocs`；脚本参数及覆盖方式见 `scripts/README.md`。
+- 发布产物生成后，先按[路径说明](scripts/README.md#四仓协作与文档检查)核对目标并预演。非相邻检出须显式指定 `--fim-dir` 或设置 `FASTBEE_FIM_DIR`。正式同步必须执行 `node scripts/sync-fim-to-docs.js`，同步到 FastBee-doc 的 `docs/device/fim/`，再用 `node scripts/validate-fim-manifest.js --require` 复核。构建入口可使用 `-SyncFimDocs`；脚本参数及覆盖方式见 `scripts/README.md`。
 - 同步脚本不代替 FastBee-doc 的提交、`pnpm docs:build` 和部署。线上烧录验收须覆盖环境选择、manifest 下载、真实浏览器下载、烧录启动、AP 配网和 AI 入口；未执行的步骤明确标记 `NOT_RUN`。
 - FastBee-doc 侧以其 `AGENTS.md` 为准；移动 `docs/device/fim/` 时须同步修改 `FastBeeArduinoFlasher` 组件。
 
@@ -227,4 +255,4 @@ npx --prefix test/browser playwright install chromium
 - 设备样例与备份边界：[docs/README.md](docs/README.md) 及目标板卡子目录。
 - 系统改进：[项目审计与改进计划](docs/project-audit-and-improvement-plan-20261013.md)。
 - 持续集成：[.github/workflows/ci.yml](.github/workflows/ci.yml)。
-- 设备端文档本机路径见 [scripts/README.md](scripts/README.md#三仓协作与文档检查)，本机目录不存在时查阅[在线设备端文档](https://fastbee.cn/doc/device/)。
+- 设备端文档本机路径见 [scripts/README.md](scripts/README.md#四仓协作与文档检查)，本机目录不存在时查阅[在线设备端文档](https://fastbee.cn/doc/device/)。
